@@ -403,6 +403,9 @@ fn paragraph_text(text: &str) -> String {
 /// The wrapped lines, and for each the paragraph it starts (see [`wrap_paragraphs`]).
 type Wrapped = (Vec<(String, bool, usize)>, Vec<Option<usize>>);
 
+/// [`Wrapped`], borrowed: the wrapped lines and which paragraph each paragraph's first line opens.
+type WrappedRows<'a> = (&'a [(String, bool, usize)], &'a [Option<usize>]);
+
 /// Every paragraph (text between line breaks) wrapped on its own, with, per line, the number of
 /// the paragraph it starts when it is a paragraph's first line after the first paragraph. `indent`
 /// says how far in a paragraph's first row starts, how far in the rows it wraps onto (a list
@@ -938,12 +941,14 @@ impl LineWriter<'_> {
         Ok(())
     }
 
-    /// Writes every wrapped line, returning their underlines. `listed` says, for a paragraph of the
-    /// text and whether the row is one it wrapped onto, how far in the row starts and whether it
-    /// opens a list item.
+    /// Writes every wrapped line, returning their underlines. `starts` names the paragraph of the
+    /// text each paragraph's first line (but the first's) opens ([`wrap_paragraphs`]): a line the
+    /// list writes as a wrap is still a paragraph of the text. `listed` says, for a paragraph of
+    /// the text and whether the row is one it wrapped onto, how far in the row starts and whether
+    /// it opens a list item.
     fn write_all(
         &self,
-        wrapped: &[(String, bool, usize)],
+        (wrapped, starts): WrappedRows<'_>,
         gaps: &[f64],
         listed: &dyn Fn(usize, bool) -> (f64, bool),
         cursor: &mut LineCursor,
@@ -954,13 +959,15 @@ impl LineWriter<'_> {
             .iter()
             .enumerate()
             .map(|(i, (line, soft, gap))| {
-                if i > 0 && !soft {
-                    row = row.saturating_add(1);
+                if let Some(paragraph) = starts.get(i).copied().flatten() {
+                    row = paragraph;
                 }
                 // Every line but the last is justified: a line break in the draft separates the rows
                 // of one paragraph, as the paragraph editor sends them, not paragraphs.
                 let last = i + 1 >= wrapped.len();
-                let (indent, item) = listed(row, *soft);
+                // The first row of a paragraph the list writes as a wrap is laid out as its first.
+                let first_row = starts.get(i).copied().flatten().is_some();
+                let (indent, item) = listed(row, *soft && !first_row);
                 let pos = LineRow { last, gap: gaps.get(i).copied().unwrap_or(0.0), indent, item };
                 self.write_line(i, line, (row, *soft, *gap), pos, cursor, ops)
             })
@@ -986,7 +993,7 @@ struct BlockPlan<'a> {
 fn block_ops(
     plan: &BlockPlan<'_>,
     writer: &LineWriter<'_>,
-    wrapped: &[(String, bool, usize)],
+    wrapped: WrappedRows<'_>,
     gaps: &[f64],
     listed: &dyn Fn(usize, bool) -> (f64, bool),
     show_font: String,
@@ -1325,7 +1332,7 @@ pub(crate) fn rewrite_block_from(
         size,
         underline: style.underline == Some(true),
     };
-    let mut block_ops = block_ops(&plan, &writer, &wrapped, &gaps, &listed, font.show_font.clone())?;
+    let mut block_ops = block_ops(&plan, &writer, (&wrapped, &starts), &gaps, &listed, font.show_font.clone())?;
     let on_top = crate::lift_on_top(over, &mut block_ops);
     block_ops.extend(after.ops().into_iter().filter(|op| !op.is("Tf") || after.font.is_some()));
     if split {

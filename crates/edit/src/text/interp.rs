@@ -1124,6 +1124,10 @@ pub(super) fn interpret(
                     ts.ctm = Matrix(m).then(&ts.ctm);
                 }
             }
+            // A `/PCSoft` or `/PCHard` marker left at the end of a text object, after its last row,
+            // names no break: the next text object's first row is no wrap of it. (A rewrite's
+            // marker between two text objects, after the first one's `ET`, still counts.)
+            b"ET" => (soft_break, hard_break, soft_gap) = (false, false, 1),
             b"BT" => {
                 tm = Matrix::IDENTITY;
                 tlm = Matrix::IDENTITY;

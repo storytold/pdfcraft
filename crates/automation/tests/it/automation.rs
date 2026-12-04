@@ -5051,6 +5051,26 @@ fn a_list_through_tools_numbers_paragraphs_not_their_wrapped_rows() {
     assert_eq!(rows(&mut a, doc), centred);
 }
 
+/// text_list on the paragraphs under a box's first row: the list reads back as a box of its own
+/// (an item joins only a box with items, #2564), and the result follows that box: it names it,
+/// and no listed paragraph goes stale.
+#[test]
+fn a_list_set_under_a_first_row_is_followed_by_the_result() {
+    let dir = workdir("text-list-intro");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let text = "Intro\nApples\nPears";
+    ok(&mut a, "text_edit", json!({ "doc": doc, "page": 1, "paragraph": 1, "text": text, "paragraph_spacing": 0 }));
+    let listed = ok(&mut a, "text_paragraphs", json!({ "doc": doc, "page": 1 }));
+    assert_eq!(listed["paragraphs"][0]["editor_text"], text, "{listed}");
+    let start = text.find("Apples").unwrap();
+    let r = ok(&mut a, "text_list", json!({ "doc": doc, "page": 1, "paragraph": 1, "list": "bulleted", "range": [start, text.len()] }));
+    assert_eq!((r["paragraph"]["text"].as_str(), r.get("stale_paragraphs")), (Some("• Apples • Pears"), None), "{r}");
+    let after = ok(&mut a, "text_paragraphs", json!({ "doc": doc, "page": 1 }));
+    let boxes: Vec<&str> = after["paragraphs"].as_array().unwrap().iter().filter_map(|p| p["editor_text"].as_str()).collect();
+    assert_eq!(boxes, ["Intro", "• Apples\n• Pears"]);
+}
+
 /// Format text ▸ Superscript and Subscript without the GUI: a range, then back again over a space
 /// (which has no superscript form), each one undo step; refusals change nothing.
 #[test]

@@ -5241,6 +5241,22 @@ fn a_list_set_in_format_text_goes_on_with_enter_and_stops_with_backspace() {
     }
 }
 
+/// A list set on the rows under a paragraph's first row is read back as a box of its own (an
+/// item joins only a box with items, #2564): the editor goes on with the list's box.
+#[test]
+fn the_editor_follows_a_list_set_under_the_first_row() {
+    let mut h = three_row_paragraph();
+    let caret = "One two\n".chars().count();
+    h.state_mut().views[0].session.line_editor.as_mut().unwrap().selection = Some(craft::text::ui::editor::TextSelection::caret_at(caret));
+    h.run_steps(1);
+    h.get_by_role_and_label(Role::Button, "Numbered list").click();
+    h.run_steps(4);
+    let s = h.state();
+    let ed = s.views[0].session.line_editor.as_ref().expect("still editing");
+    let boxes: Vec<String> = s.session.get(s.views[0].id).unwrap().text_blocks(ed.page).into_iter().map(|block| block.editor_text).collect();
+    assert!(boxes.len() == 2 && ed.text == boxes[ed.block] && ed.text.starts_with("1. three"), "{boxes:?}: editing {:?}", ed.text);
+}
+
 /// Horizontal scale and Character spacing take any value in their ranges, not only the listed
 /// ones: values between the listed ones and beyond them, typed in Format text, reach the saved
 /// file as the engine writes them.

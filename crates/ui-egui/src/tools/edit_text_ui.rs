@@ -98,16 +98,20 @@ pub(crate) fn toggle_script(text: &mut String, selection: &mut Option<TextSelect
 /// The rows a paragraph wraps onto stay its rows, without a marker. The selection keeps its place
 /// in the text after the markers. Whether the text changed.
 pub(crate) fn toggle_list(ed: &mut LineEditor, kind: pdfcraft_engine::text_list::ListKind) -> bool {
-    let wraps = ed.wraps_of(&ed.text);
+    let (wraps, items) = ed.list_lines_of(&ed.text);
+    let page = pdfcraft_engine::text_list::PageLines { wraps: &wraps, items: &items };
     let range = ed.selection.as_ref().map(|s| selected_bytes(&ed.text, s));
-    let Some((toggled, lines)) = pdfcraft_engine::text_list::toggle(&ed.text, &wraps, range.as_ref(), kind) else { return false };
+    let Some((toggled, lines)) = pdfcraft_engine::text_list::toggle(&ed.text, page, range.as_ref(), kind) else { return false };
     ed.selection =
         ed.selection.map(|s| TextSelection::new(follow_line_starts(&ed.text, &toggled, s.anchor), follow_line_starts(&ed.text, &toggled, s.caret)));
     ed.text = toggled;
-    // The lines this press set, with any an earlier press set since the paragraph was applied.
-    ed.list.resize(ed.list.len().max(lines.len()), false);
-    for (set, on) in ed.list.iter_mut().zip(lines) {
-        *set |= on;
+    // The lines this press set, with any an earlier press set since the paragraph was applied. A
+    // press that set none (it took markers off) leaves the style as it was.
+    if lines.iter().any(|on| *on) {
+        ed.list.resize(ed.list.len().max(lines.len()), false);
+        for (set, on) in ed.list.iter_mut().zip(lines) {
+            *set |= on;
+        }
     }
     true
 }
@@ -514,10 +518,27 @@ impl LineEditor {
         self.focus = true;
     }
 
-    /// Which lines of `text`, a draft of the paragraph, continue the line above as a wrap the page
-    /// has ([`pdfcraft_engine::text_list::draft_wraps`]): no list item starts there.
-    pub(crate) fn wraps_of(&self, text: &str) -> Vec<Option<usize>> {
-        self.source.as_ref().map(|(block, lines)| pdfcraft_engine::text_list::draft_wraps(block, lines, text)).unwrap_or_default()
+    /// For each line of `text`, a draft of the paragraph, whether it continues the line above as a
+    /// wrap the page has, and whether it is a list item the rewrite writes without a press
+    /// ([`pdfcraft_engine::text_list::PageLines`]).
+    pub(crate) fn list_lines_of(&self, text: &str) -> (Vec<Option<usize>>, Vec<bool>) {
+        self.source.as_ref().map_or_else(Default::default, |(block, lines)| {
+            (pdfcraft_engine::text_list::draft_wraps(block, lines, text), pdfcraft_engine::text_list::list_items(block, lines, text))
+        })
+    }
+
+    /// After a list press was applied: the paragraph that holds the list. A list set on rows under
+    /// a paragraph's first row is read back as a box of its own (an item joins only a box with
+    /// items of its list, #2564), so the editor goes on with that box, the one of `blocks` that has
+    /// list items where the paragraph was. `None` when the paragraph it had still has them, or no
+    /// box does.
+    pub(crate) fn list_box(&self, blocks: &[pdfcraft_engine::TextBlock], lines: &[pdfcraft_engine::TextLine]) -> Option<usize> {
+        let has_items = |block: &pdfcraft_engine::TextBlock| pdfcraft_engine::text_list::has_list_items(block, lines);
+        if blocks.get(self.block).is_none_or(has_items) {
+            return None;
+        }
+        let [x0, y0, x1, y1] = self.source_rect.map(f64::from);
+        blocks.iter().position(|block| has_items(block) && block.rect[0] < x1 && x0 < block.rect[2] && block.rect[1] < y1 && y0 < block.rect[3])
     }
 
     /// Whether the page has the paragraph as a list the list buttons set, so Enter goes on with it and
@@ -1220,13 +1241,14 @@ impl ParagraphHost<'_> {
         if !self.ed.in_list() {
             return None;
         }
-        let wraps = self.ed.wraps_of(before);
+        let (wraps, items) = self.ed.list_lines_of(before);
+        let page = pdfcraft_engine::text_list::PageLines { wraps: &wraps, items: &items };
         let (start, end) = (byte_of(before, range.start), byte_of(before, range.end));
         let (listed, caret) = match (kind, text) {
-            (EditKind::Typed, "\n") if start == end => pdfcraft_engine::text_list::enter(before, &wraps, start)?,
+            (EditKind::Typed, "\n") if start == end => pdfcraft_engine::text_list::enter(before, page, start)?,
             // Backspace deletes the char before the caret; Delete, the one after it.
             (EditKind::Deleted, "") if range.len() == 1 && self.ed.selection.is_some_and(|s| s.is_empty() && s.caret == range.end) => {
-                pdfcraft_engine::text_list::backspace(before, &wraps, end)?
+                pdfcraft_engine::text_list::backspace(before, page, end)?
             }
             _ => return None,
         };
@@ -1242,8 +1264,10 @@ impl ParagraphHost<'_> {
             return None;
         }
         let now = &self.ed.text;
-        let old_wraps = self.ed.wraps_of(before);
-        let (text, at) = pdfcraft_engine::text_list::renumber_after_delete((before, &old_wraps), now, &self.ed.wraps_of(now), byte_of(now, caret))?;
+        let (old_wraps, _) = self.ed.list_lines_of(before);
+        let (wraps, items) = self.ed.list_lines_of(now);
+        let page = pdfcraft_engine::text_list::PageLines { wraps: &wraps, items: &items };
+        let (text, at) = pdfcraft_engine::text_list::renumber_after_delete((before, &old_wraps), now, page, byte_of(now, caret))?;
         let caret = char_of(&text, at);
         self.ed.text = text;
         Some(caret)

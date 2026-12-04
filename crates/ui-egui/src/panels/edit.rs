@@ -415,7 +415,16 @@ impl PdfCraftApp {
     /// Apply the open paragraph's formatting as one change; the paragraph stays open.
     pub(crate) fn apply_line_format(&mut self, ctx: &egui::Context, index: usize, mut ed: crate::edit_text_ui::LineEditor) {
         let edit = pdfcraft_engine::Edit::EditTextBlock { page: ed.page, block: ed.block, text: ed.text.clone(), style: ed.style() };
+        let listed = ed.list.iter().any(|on| *on);
         if self.apply_edit(ctx, edit) {
+            if let Some(doc) = self.session.get(self.views[index].id) {
+                let (blocks, lines) = (doc.text_blocks(ed.page), doc.text_lines(ed.page));
+                // A list set under the paragraph's first row may now be a box of its own: the
+                // editor follows the list.
+                if let Some(list) = ed.list_box(&blocks, &lines).filter(|_| listed) {
+                    ed.block = list;
+                }
+            }
             ed.applied();
             if let Some(doc) = self.session.get(self.views[index].id)
                 && let Some(block) = doc.text_blocks(ed.page).get(ed.block)

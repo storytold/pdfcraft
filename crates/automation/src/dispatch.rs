@@ -1005,7 +1005,7 @@ impl Automation {
     /// editor text touches, written as `text_edit` writes the paragraph, with the list's items laid
     /// out at a hanging indent.
     fn text_list(&mut self, a: &Args) -> Result<Value> {
-        use pdfcraft_engine::text_list::{ListKind, draft_wraps, set};
+        use pdfcraft_engine::text_list::{ListKind, PageLines, draft_wraps, has_list_items, list_items, set};
         let name = a.str("list")?;
         let kind = match name {
             "bulleted" => Some(ListKind::Bulleted),
@@ -1015,17 +1015,18 @@ impl Automation {
         };
         let page = self.page(a)?;
         let k = a.int("paragraph")?;
-        let (text, wraps) = {
+        let (text, wraps, items, rect) = {
             let doc = self.doc(a)?;
             let blocks = doc.text_blocks(page);
             let index = self.paragraph_index(doc.id, page, k, &blocks)?;
             let block = blocks.get(index).ok_or_else(|| ToolError::InvalidArgs(format!("paragraph {k} is out of range")))?;
-            // The editor text has a line for every row: the rows a paragraph wraps onto get no marker.
-            let wraps = draft_wraps(block, &doc.text_lines(page), &block.editor_text);
-            (block.editor_text.clone(), wraps)
+            // The editor text has a line for every row: the rows a paragraph wraps onto get no
+            // marker, and only the page's items (and the lines set here) are renumbered.
+            let lines = doc.text_lines(page);
+            (block.editor_text.clone(), draft_wraps(block, &lines, &block.editor_text), list_items(block, &lines, &block.editor_text), block.rect)
         };
         let range = editor_range(a, &text)?;
-        let (listed, lines) = set(&text, &wraps, range.as_ref(), kind).ok_or_else(|| {
+        let (listed, lines) = set(&text, PageLines { wraps: &wraps, items: &items }, range.as_ref(), kind).ok_or_else(|| {
             ToolError::InvalidArgs(match kind {
                 Some(_) => format!("nothing to change: the paragraphs touched are blank, or {name} list items already"),
                 None => "nothing to change: no paragraph touched is a list item".to_owned(),
@@ -1039,6 +1040,27 @@ impl Automation {
             Some(Content::Json(out)) => out,
             _ => json!({}),
         };
+        // A list set on rows under the paragraph's first row is read back as a box of its own (an
+        // item joins only a box with items of its list, #2564): the result, and the paragraph's
+        // number, follow the box that holds the list.
+        if out.get("paragraph").is_none() && kind.is_some() {
+            let doc = self.doc(a)?;
+            let (id, copy, after, lines) = (doc.id, doc.allows_copying(), doc.text_blocks(page), doc.text_lines(page));
+            let overlaps = |r: [f64; 4]| r[0] < rect[2] && rect[0] < r[2] && r[1] < rect[3] && rect[1] < r[3];
+            if let Some(block) = after.iter().find(|block| has_list_items(block, &lines) && overlaps(block.rect)) {
+                out["paragraph"] = json!({ "lines": block.lines.len(), "font": block.base_font });
+                if copy {
+                    out["paragraph"]["text"] = json!(block.text);
+                }
+                let stale = self.follow_edit(id, page, k, Some(block), &after);
+                match out.as_object_mut() {
+                    Some(fields) if stale.is_empty() => {
+                        fields.remove("stale_paragraphs");
+                    }
+                    _ => out["stale_paragraphs"] = json!(stale),
+                }
+            }
+        }
         out["list"] = json!(name);
         Ok(out)
     }
@@ -1048,10 +1070,11 @@ impl Automation {
 /// where it opens with a marker, an array the lines it names (0-based, between line breaks);
 /// `false` or nothing, none ([`pdfcraft_engine::BlockStyle::list`]).
 fn list_lines(a: &Args, text: &str) -> Result<Vec<bool>> {
-    let count = text.split('\n').count();
+    // The lines the rewrite reads the text as, at every row break.
+    let count = pdfcraft_engine::text_list::draft_line_count(text);
     match a.get("list") {
-        None | Some(Value::Null) => Ok(Vec::new()),
-        Some(Value::Bool(on)) => Ok(vec![*on; count]),
+        None | Some(Value::Null | Value::Bool(false)) => Ok(Vec::new()),
+        Some(Value::Bool(true)) => Ok(vec![true; count]),
         Some(_) => {
             let mut lines = vec![false; count];
             for n in a.opt_ints("list")?.unwrap_or_default() {
@@ -1061,7 +1084,8 @@ fn list_lines(a: &Args, text: &str) -> Result<Vec<bool>> {
                 };
                 *line = true;
             }
-            Ok(lines)
+            // Naming no line is no list: the paragraph is rewritten as without one.
+            Ok(if lines.contains(&true) { lines } else { Vec::new() })
         }
     }
 }

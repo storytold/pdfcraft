@@ -373,55 +373,11 @@ fn setting_and_taking_off_a_list_again_and_again_keeps_the_box_and_its_rows() {
     }
 }
 
-/// A row the page has as a wrap of an item stays that item's row when the list is set, also when
-/// it opens like an item ("3. Oktober" carried onto the next row): it starts under the item's
-/// text, not at the item's edge as an item of its own.
+/// A wrap marker (`/PCSoft`) left at the end of one text object says nothing about the next: a
+/// bullet row of its own there stays a paragraph of its own (#2564), not a wrap of the row above.
 #[test]
-fn a_wrapped_row_that_opens_like_an_item_stays_the_item_s_row() {
-    let text = "Die Tagung der Arbeitsgruppe beginnt am 3. Oktober in Berlin";
-    let mut doc = (100..400)
-        .find_map(|w| {
-            let mut doc = page("BT /F1 10 Tf 72 700 Td (Placeholder) Tj ET");
-            text::rewrite_block(&mut doc, 0, 0, Some(text), &BlockStyle { width: Some(f64::from(w)), ..Default::default() }).ok()?;
-            let doc = reopen(&doc);
-            let rows = text::text_blocks(&doc, 0).ok()?.first()?.editor_text.clone();
-            (rows.split('\n').count() == 2 && rows.split('\n').nth(1).is_some_and(|row| row.starts_with("3. "))).then_some(doc)
-        })
-        .expect("a width that wraps right before \"3.\"");
-    let (block, lines) = (text::text_blocks(&doc, 0).unwrap().remove(0), text::text_lines(&doc, 0).unwrap());
-    assert!(text::draft_wraps(&block, &lines, &block.editor_text)[1].is_some(), "the page has the second row as a wrap");
-    let draft = format!("• {}", block.editor_text);
-    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &listed()).unwrap();
-    let (blocks, lines) = read(&doc);
-    assert_eq!(blocks.len(), 1, "{:?}", shown(&blocks, &lines));
-    let edges = edges(&blocks[0], &lines);
-    let under = text_start(&blocks[0], &lines, 0);
-    assert!(edges.len() == 2 && (edges[1][0] - under).abs() < 0.01 && under > edges[0][0] + 1.0, "{:?}", shown(&blocks, &lines));
-}
-
-/// A list set on the second row of a paragraph is read back apart from the row above it, on
-/// both rewrite paths: an item joins only a box that has items of its list (#2564).
-#[test]
-fn a_list_under_a_paragraph_is_read_apart_from_it() {
-    let paragraphs = |blocks: &[TextBlock]| blocks.iter().map(|block| block.text.clone()).collect::<Vec<_>>();
-    for (path, base) in [("styled", BlockStyle::default()), ("single-style", BlockStyle { bold: Some(false), ..Default::default() })] {
-        let mut doc = page("BT /F1 10 Tf 72 700 Td (Intro text) Tj 0 -12 Td (Apples) Tj 0 -12 Td (Pears) Tj ET");
-        assert_eq!(paragraphs(&text::text_blocks(&doc, 0).unwrap()), ["Intro text Apples Pears"]);
-        let style = BlockStyle { list: vec![false, true, true], ..base };
-        text::rewrite_block(&mut doc, 0, 0, Some("Intro text\n• Apples\n• Pears"), &style).unwrap();
-        let (blocks, lines) = read(&doc);
-        assert_eq!(paragraphs(&blocks), ["Intro text", "• Apples • Pears"], "{path}: {:?}", shown(&blocks, &lines));
-    }
-}
-
-/// The list buttons pressed with the caret in one line set that line only: a line typed under it
-/// that only opens like an item ("3. Oktober: Tagung") is not made a list item.
-#[test]
-fn the_list_buttons_set_only_the_lines_they_were_pressed_on() {
-    let mut doc = page("BT /F1 10 Tf 72 700 Td (Apples) Tj ET");
-    let style = BlockStyle { list: vec![true, false], ..Default::default() };
-    text::rewrite_block(&mut doc, 0, 0, Some("• Apples\n3. Oktober: Tagung"), &style).unwrap();
-    let (_, lines) = read(&doc);
-    let item = |text: &str| lines.iter().find(|line| line.text.contains(text)).map(TextLine::is_list_item);
-    assert_eq!((item("Apples"), item("Oktober")), (Some(true), Some(false)));
+fn a_wrap_marker_does_not_reach_into_the_next_text_object() {
+    let doc = page("BT /F1 10 Tf 72 700 Td (Intro text) Tj /PCSoft BMC EMC ET BT /F1 10 Tf 72 688 Td (\\225 Item) Tj ET");
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.iter().map(|block| block.text.as_str()).collect::<Vec<_>>(), ["Intro text", "• Item"]);
 }

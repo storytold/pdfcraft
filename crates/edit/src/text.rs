@@ -30,7 +30,7 @@ use regions::{
     LIST_REFUSED, alignment_frame, existing_gap, group_blocks, is_centred, list_indents, rewrite_changed_words, rewrite_styled_block, row_sources,
     source_row_step,
 };
-pub use regions::{ListMarker, MAX_LIST_NUMBER, draft_wraps, has_list_items, list_marker};
+pub use regions::{ListMarker, MAX_LIST_NUMBER, draft_line_count, draft_wraps, has_list_items, list_items, list_marker};
 pub use session::TextSession;
 
 #[path = "text_containers.rs"]

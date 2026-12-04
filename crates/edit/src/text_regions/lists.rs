@@ -15,6 +15,7 @@
 
 use std::ops::Range;
 
+use super::super::blocks::row_break;
 use super::grouping::{break_gap, row_rect};
 use super::styled::row_sources;
 use super::{EditError, TextBlock, TextLine};
@@ -105,6 +106,24 @@ pub fn draft_wraps(block: &TextBlock, lines: &[TextLine], draft: &str) -> Vec<Op
         .enumerate()
         .map(|(i, source)| source.filter(|_| i > 0).and_then(|row| break_gap(block, lines, row)))
         .collect()
+}
+
+/// How many lines the rewrite reads `text` as: it breaks at every row break (`\n`, `\r\n`,
+/// U+2028 and the others [`super::super::blocks::row_break`] names). [`BlockStyle::list`] has an
+/// entry per such line.
+///
+/// [`BlockStyle::list`]: super::super::BlockStyle::list
+pub fn draft_line_count(text: &str) -> usize {
+    text.replace("\r\n", "\n").chars().filter(|c| row_break(*c)).count().saturating_add(1)
+}
+
+/// For each line of `draft` (a draft of `block`'s editor text), whether the rewrite writes it as
+/// a list item without a press: a line the page has as one (`/PCItem`), and a line typed into
+/// such a list. The one rule [`list_indents`] lays lines out by, so what the list's numbering
+/// counts is what the page then has as items.
+pub fn list_items(block: &TextBlock, lines: &[TextLine], draft: &str) -> Vec<bool> {
+    let items = list_indents(block, lines, draft, &[], |_| Ok(0.0)).ok().flatten().map(|layout| layout.lines.iter().map(|line| line.item).collect());
+    items.unwrap_or_else(|| vec![false; draft_lines(draft).len()])
 }
 
 /// Whether `block` has a list item this app set (`/PCItem`): its list goes on with Enter, and
@@ -204,19 +223,13 @@ pub(crate) fn list_indents(
     for (i, (range, text)) in rows.iter().enumerate() {
         let source = sources.get(i).copied().flatten();
         let plain = |first: f64| LineIndent { first, rest: first, item: false, listed: false, glued: 0, wrap: None };
-        // A row the item above wrapped onto stays that item's row, under its text, even when it
-        // opens like an item ("3. Oktober" carried onto the next row). For a row that opens like
-        // one, only a wrap this app wrote (`/PCSoft`) says so: a short item under a full one can
-        // look like a wrap.
-        if let Some(Above::Item { rest, .. }) = above
-            && let Some(gap) = wrap_gap(i)
-            && (list_marker(text).is_none() || source.and_then(first_run).is_some_and(|run| run.soft_break))
-        {
-            out.push(LineIndent { first: rest, rest, item: false, listed: true, glued: 0, wrap: Some(gap) });
-            continue;
-        }
+        // A row this app wrote as a wrap of the row above (`/PCSoft`) continues the paragraph
+        // above, item or not, even when it opens like an item ("3. Oktober" carried onto the next
+        // row). Only such a wrap says so for a row that opens like one: a short item under a full
+        // one can look like a wrap.
+        let soft = source.and_then(first_run).is_some_and(|run| run.soft_break);
         let set_here = set.get(i).copied().unwrap_or(false);
-        let Some((_, marker)) = list_marker(text) else {
+        let Some((_, marker)) = list_marker(text).filter(|_| !(above.is_some() && soft && wrapped(i))) else {
             // A row the paragraph above wrapped onto: under an item's text, and back at the edge
             // of a paragraph that was an item. Any other paragraph's rows stay where they are. It
             // stays a wrap, so taking the list off and setting it again leaves it the row it was.
