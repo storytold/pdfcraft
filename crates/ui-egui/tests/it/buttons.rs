@@ -154,7 +154,8 @@ fn hide_actions_hide_and_show_fields() {
     assert!(name_hidden(&h), "the Hide action hid the field");
     // A hidden field takes no clicks: clicking where it was doesn't start editing it.
     click_field(&mut h, "name");
-    assert!(h.state().views[0].session.forms.focus.is_none(), "a hidden field can't be focused");
+    // (The push button clicked before it still has the focus, as a check box would.)
+    assert!(h.state().views[0].session.forms.focus.as_ref().is_none_or(|f| f.name != "name"), "a hidden field can't be focused");
     click_field(&mut h, "show");
     assert!(!name_hidden(&h), "the Hide action with /H false showed it again");
 }
