@@ -1,7 +1,10 @@
 use super::draw::{draw, params};
-use super::layout::{first_undrawable, is_thai, nums, shaped_arabic, thai_error};
+use super::layout::{first_undrawable_for_write, is_thai, nums, script_error};
 use super::types::{Added, AddedImage, AddedText, CHAR_SPACING_LIMIT, Family, Ink, MarkerScan, TAG};
-use super::{Content, Dict, Document, EditError, GlyphError, MarkKind, ObjRef, Object, Stream, align_from, check, contents, page_list, place_tagged};
+use super::{
+    Content, Dict, Document, EditError, GlyphError, MarkKind, ObjRef, Object, ShapedScript, Stream, align_from, check, contents, page_list,
+    place_tagged,
+};
 
 /// A text item's gray or CMYK ink. Items written before inks, and an ink out of range or not
 /// made only of numbers (a `/Gray` name, a `/CMYK` entry that isn't a number), have none: the
@@ -185,20 +188,9 @@ fn validate(c: &Content) -> Result<(), EditError> {
             }
             if t.font_resource.is_none() {
                 if t.text.chars().any(is_thai) && pdfcraft_fonts::document_thai_font().is_none() {
-                    return Err(thai_error(GlyphError::NoFont, &t.text));
+                    return Err(script_error(ShapedScript::Thai, GlyphError::NoFont, &t.text));
                 }
-                // Without the Arabic face, `draw` decides for the Arabic letters themselves (#403): a new
-                // item is refused with what's missing, and one that already holds Arabic stays movable.
-                // Everything else in it is drawn in the standard font, so it still has to fit.
-                let undrawable = if t.text.chars().any(shaped_arabic) && pdfcraft_fonts::document_arabic_font().is_none() {
-                    t.text.split('\n').find_map(|line| {
-                        line.chars()
-                            .find(|c| !(shaped_arabic(*c) || is_thai(*c) && pdfcraft_fonts::thai_has(*c) || pdfcraft_fonts::win_ansi_encodable(*c)))
-                    })
-                } else {
-                    first_undrawable(t)
-                };
-                if let Some(c) = undrawable {
+                if let Some(c) = first_undrawable_for_write(t) {
                     return Err(crate::undrawable(c));
                 }
             }

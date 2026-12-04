@@ -64,6 +64,10 @@ set). Without that variable `CRAFT_FONTS` is empty and everything below copes:
   the document). `wrap_with` never breaks a line before a Thai mark.
 - `craft_glyph(face, ch)` and `face_has(bytes, ch)`: bounded outlines and glyph coverage for any bundled face.
 - `SHIPPORI_MINCHO`: Shippori Mincho's bytes, or `None`.
+- Add Text uses `shape_latin` and `latin_has` for Cyrillic glyphs from bundled Inter Regular.
+  The shared Type 3 writer stores their outlines, with ToUnicode and ActualText for copying and
+  searching. With a standard family selected, Cyrillic appears in Inter Regular regardless of
+  the requested bold or italic style. Selecting a document font uses that font's own path.
 - `TextPlan::for_words`: how the OCR output writes text beyond WinAnsi — per word the first
   face (document face first) whose glyphs cover it, planned once per page into Type 3 fonts
   (codes, advances, `?` stand-ins) that `pdfcraft-edit` registers and the `pdfcraft-ocr` layers
