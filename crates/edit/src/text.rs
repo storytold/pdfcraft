@@ -128,6 +128,9 @@ pub struct TextLine {
     /// does not require one rendering mode, so a line that starts as ink can continue as a mask;
     /// [`refuse_clipping_text`] reads this rather than the origin's mode alone.
     clips: bool,
+    /// Whether any of the line's runs is invisible text (`3 Tr`). A visible run can continue as an
+    /// invisible one, so the origin's mode alone does not tell.
+    hides: bool,
     /// Why the line can't be edited: its font's writing mode (its CMap's `WMode`) couldn't be read,
     /// so which way its glyphs advance is unknown. The line is listed as horizontal text.
     unreadable_mode: Option<String>,
@@ -152,6 +155,11 @@ impl TextLine {
     /// Refuses editing a line whose font's writing mode couldn't be read (§9.7.4.3).
     fn ensure_editable(&self) -> Result<(), EditError> {
         self.unreadable_mode.as_ref().map_or(Ok(()), |why| Err(EditError::Invalid(why.clone())))
+    }
+
+    /// Whether any run of the line is invisible text (`3 Tr`), as an OCR layer over a scan is written.
+    pub fn hides(&self) -> bool {
+        self.hides
     }
 
     /// Origin of the source baseline in PDF user space, independent of font ascent/descent.

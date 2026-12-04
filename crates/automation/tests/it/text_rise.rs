@@ -181,6 +181,30 @@ fn superscript_on_hidden_text_leaves_it_hidden_and_searchable_after_save() {
     assert!(rise.abs() < 1e-9 && (size - 24.0).abs() < 1e-9, "unchanged: rise {rise}, size {size}");
 }
 
+/// A visible run followed by hidden text on one baseline joins one line that starts visible, so
+/// the paragraph is not hidden as a whole; its hidden run is still not drawn: `text_script` refuses
+/// the paragraph in both modes and the page keeps its `3 Tr` run.
+#[test]
+fn a_paragraph_that_ends_in_hidden_text_is_refused_too() {
+    let dir = workdir("mixed-hidden");
+    std::fs::write(dir.join("a.pdf"), page("BT /F1 24 Tf 40 150 Td 0 Tr (Q ) Tj 3 Tr (Q2) Tj ET")).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let blocks = a.session().get(pdfcraft_engine::DocId(doc)).unwrap().text_blocks(0);
+    assert!(blocks.len() == 1 && !blocks[0].invisible, "the fixture is one paragraph that starts visible: {blocks:?}");
+    for name in ["superscript", "subscript"] {
+        let error = a.call("text_script", &script(doc, name, [2, 4])).map(|_| ()).unwrap_err().to_string();
+        assert!(error.contains("hidden text"), "{name}: {error}");
+        let mut characters = script(doc, name, [2, 4]);
+        characters["mode"] = json!("characters");
+        let error = a.call("text_script", &characters).map(|_| ()).unwrap_err().to_string();
+        assert!(error.contains("hidden text"), "{name} characters: {error}");
+    }
+    assert_eq!(text(&mut a, doc), "Q Q2");
+    let lines = a.session().get(pdfcraft_engine::DocId(doc)).unwrap().text_lines(0);
+    assert!(lines.iter().any(|l| l.hides()), "the hidden run is still hidden: {lines:?}");
+}
+
 #[test]
 fn the_size_and_distance_are_settings() {
     let dir = workdir("ratios");
