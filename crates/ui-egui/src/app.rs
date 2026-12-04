@@ -583,7 +583,8 @@ impl PdfCraftApp {
             }
             Arc::new(sizes)
         });
-        let lang = i18n::Lang::from_pref(&self.language);
+        // Open Preferences previews its language pick, reading direction included.
+        let lang = self.drawn_language();
         let direction = if lang.rtl() { craft_i18n::Direction::Rtl } else { craft_i18n::Direction::Ltr };
         let system = craft::ui::runtime::env::system_text_scale(ctx).unwrap_or(1.0);
         let native = ctx.native_pixels_per_point().unwrap_or(1.0);
@@ -810,7 +811,8 @@ impl PdfCraftApp {
         self.poll_script_dialog(ctx);
         // Notices raised outside `ui` (opened files, the control channel) translate too.
         let lang = i18n::Lang::from_pref(&self.language);
-        i18n::set_current(lang);
+        // Open Preferences previews its language pick: the saved language would undo it every frame.
+        i18n::set_current(self.drawn_language());
         self.apply_status_captions(lang);
         // Form date fields name months in the date language (Preferences ▸ Date format), which
         // follows the interface language until one is picked (#5303).
@@ -899,7 +901,7 @@ impl PdfCraftApp {
         let ctx = ui.ctx().clone();
         // The chosen language becomes the current one; when it changes, its fonts are installed with it (the
         // runtime installed the starting language's fonts at creation, L-227).
-        let lang = i18n::Lang::from_pref(&self.language);
+        let lang = self.drawn_language();
         if i18n::current().code() != lang.code() {
             i18n::set_current(lang);
             crate::fonts::ui_fonts(lang).install(&ctx);

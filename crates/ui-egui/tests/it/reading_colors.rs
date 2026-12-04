@@ -3,7 +3,7 @@
 
 use crate::support::AppHarness as _;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use pdfcraft_render::ReadingColors;
 use pdfcraft_ui_egui::PdfCraftApp;
 
@@ -72,6 +72,7 @@ fn pending_pages_use_document_reading_background() {
 
 /// Picks `option` in the Appearance page's Reading colours row, a select whose options show once it is opened.
 fn pick_reading_colours(h: &mut Harness<'static, PdfCraftApp>, option: &str) {
+    crate::support::preferences_page(h, "Appearance");
     h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Reading colours").scroll_to_me();
     h.run_steps(3);
     h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Reading colours").click();
@@ -108,10 +109,11 @@ fn reading_colours_preference_round_trips() {
         h.run_steps(2);
         h.get_by_label(label).click();
         h.run_steps(3);
-        assert!(h.state().reading_colors.params.unwrap().only_black, "custom controls are editable starting from {preset}");
+        let ticked = h.get_by_label(label).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True);
+        assert!(ticked, "custom controls are editable starting from {preset}");
     }
     pick_reading_colours(&mut h, "White on black");
-    assert_eq!(h.state().reading_colors, ReadingColors::WHITE_ON_BLACK, "the row applies immediately");
+    assert_eq!(h.state().reading_colors, ReadingColors::default(), "the row waits for OK");
     h.get_by_label("OK").click();
     h.run_steps(3);
     assert_eq!(h.state().reading_colors, ReadingColors::WHITE_ON_BLACK);
@@ -150,6 +152,7 @@ fn reading_presets_follow_appearance_and_do_not_change_the_interface_theme() {
         }
     });
     h.run_steps(6);
+    crate::support::preferences_page(&mut h, "Appearance");
     // The document's own colours: the row starts on Off.
     let row = h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Reading colours");
     assert_eq!(row.value().as_deref(), Some("Off"));

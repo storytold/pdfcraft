@@ -68,18 +68,28 @@ fn checkbox_and_multiple_documents_do_not_edit_pdf_state() {
     h.set_option("dialog", "preferences").unwrap();
     h.run_steps(3);
     assert_eq!(h.state().settings_snapshot().behavior.show_page_edge_shadows, Some(true));
-    // Preferences is one scrolling page; the shadows are in the Appearance card.
+    // The shadows are on the Appearance page: its entry is the first thing in the window that names it.
+    h.get_by_role(egui::accesskit::Role::Dialog).query_all_by_label("Appearance").next().expect("the Appearance page entry").click();
+    h.run_steps(3);
     h.get_by_label("Show Page Edge Shadows").scroll_to_me();
     h.run_steps(3);
     let checkbox = h.get_by_label("Show Page Edge Shadows");
     checkbox.click();
     h.run_steps(2);
-    // The preference applies as the row changes.
-    assert_eq!(h.state().settings_snapshot().behavior.show_page_edge_shadows, Some(false), "a click turns it off");
+    // Preferences is staged: the row waits for Apply, which keeps the window open.
+    let shadows = |h: &Harness<'static, PdfCraftApp>| h.state().settings_snapshot().behavior.show_page_edge_shadows;
+    assert_eq!(shadows(&h), Some(true), "a click waits for Apply");
+    h.get_by_label("Apply").click();
+    h.run_steps(2);
+    assert_eq!(shadows(&h), Some(false), "Apply turns it off");
+    // The window's search field shows while it is open.
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::TextInput, "Search settings").is_some(), "Apply keeps Preferences open");
     h.get_by_label("Show Page Edge Shadows").focus();
     h.key_press(egui::Key::Space);
     h.run_steps(2);
-    assert_eq!(h.state().settings_snapshot().behavior.show_page_edge_shadows, Some(true), "Space turns it on");
+    h.get_by_label("Apply").click();
+    h.run_steps(2);
+    assert_eq!(shadows(&h), Some(true), "Space and Apply turn it on");
     h.set_option("show_page_edge_shadows", "false").unwrap();
     h.run_steps(2);
     h.set_option("dialog", "none").unwrap();
