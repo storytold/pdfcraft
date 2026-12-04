@@ -18,10 +18,7 @@
 //! `tests/round_trip.rs`), and the comment-list ordering rule of `summaries`, which is
 //! deterministic and checked there instead.
 
-mod support {
-    pub mod bytes;
-    pub mod fixture;
-}
+use crate::support;
 
 use pdfcraft_annot::{LineEnding, Markup, Meta, NewAnnotation, NoteIcon, Shape, Style, add_annotation, props, summaries};
 use pdfcraft_cos::Document;
