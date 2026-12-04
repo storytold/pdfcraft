@@ -11457,6 +11457,62 @@ fn a_group_scale_measures_its_members_again_in_one_undo_step() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Out-of-range and malformed scale arguments are refused and leave the group, its scale and its
+/// member's value as they were.
+#[test]
+fn hostile_group_scale_arguments_are_refused_and_change_nothing() {
+    let dir = workdir("measure-group-hostile");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    ok(&mut a, "measure_distance", json!({"doc":doc,"page":1,"points":[[10,20],[10,100]]}));
+    let list = ok(&mut a, "measure_list", json!({"doc":doc}));
+    let member = json!({"page": list["measurements"][0]["page"], "index": list["measurements"][0]["index"]});
+    let group = ok(&mut a, "measure_group_add", json!({"doc":doc,"name":"Site plan"}))["group"].as_u64().unwrap();
+    ok(&mut a, "measure_group_assign", json!({"doc":doc,"group":group,"members":[member]}));
+    ok(&mut a, "measure_group_scale", json!({"doc":doc,"group":group,"units_per_point":2.0,"unit":"m"}));
+    let state = |a: &mut Automation| (ok(a, "measure_groups", json!({"doc":doc})), ok(a, "measure_list", json!({"doc":doc}))["measurements"].clone());
+    let before = state(&mut a);
+    let scale = |extra: Value| {
+        let mut args = json!({"doc":doc,"group":group});
+        args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        args
+    };
+    let hostile = [
+        ("measure_group_scale", scale(json!({"places":7}))),
+        ("measure_group_scale", scale(json!({"places":-1}))),
+        ("measure_group_scale", scale(json!({"places":u64::MAX}))),
+        ("measure_group_scale", scale(json!({"denominator":0}))),
+        ("measure_group_scale", scale(json!({"denominator":65537}))),
+        ("measure_group_scale", scale(json!({"denominator":i64::MIN}))),
+        ("measure_group_scale", scale(json!({"places":2,"denominator":8}))),
+        ("measure_group_scale", scale(json!({"units_per_point":0}))),
+        ("measure_group_scale", scale(json!({"units_per_point":-1}))),
+        ("measure_group_scale", scale(json!({"units_per_point":1e13}))),
+        ("measure_group_scale", scale(json!({"units_per_point":1e-13}))),
+        ("measure_group_scale", scale(json!({"units_per_point":f64::MAX}))),
+        ("measure_group_scale", scale(json!({"units_per_point":"NaN"}))),
+        ("measure_group_scale", scale(json!({"state":"never","units_per_point":2}))),
+        ("measure_group_scale", scale(json!({"state":"sideways"}))),
+        ("measure_group_scale", scale(json!({"unit":"furlong"}))),
+        ("measure_group_scale", scale(json!({"reduce":true,"places":2}))),
+        ("measure_group_calibrate", scale(json!({"unit":"m","paper":0,"real":100}))),
+        ("measure_group_calibrate", scale(json!({"unit":"m","paper":-1,"real":100}))),
+        ("measure_group_calibrate", scale(json!({"unit":"m","paper":1,"real":"Infinity"}))),
+        ("measure_group_calibrate", scale(json!({"unit":"m","paper":1e-300,"real":1e300}))),
+        ("measure_group_calibrate", scale(json!({"unit":"m","paper":f64::MAX,"real":f64::MIN_POSITIVE}))),
+        ("measure_group_calibrate", scale(json!({"unit":"m","page":1,"points":[[1,1],[1,1]],"distance":5}))),
+        ("measure_group_calibrate", scale(json!({"unit":"m","page":1,"points":[[1,1],[1,9]],"distance":-5}))),
+        ("measure_group_calibrate", scale(json!({"unit":"m","page":9,"points":[[1,1],[1,9]],"distance":5}))),
+        ("measure_group_calibrate", scale(json!({"unit":"m","page":1,"points":[[1,1],[1,9],[3,3]],"distance":5}))),
+        ("measure_group_calibrate", scale(json!({"unit":"m"}))),
+    ];
+    for (tool, args) in hostile {
+        assert!(a.call(tool, &args).is_err(), "{tool} {args} was accepted");
+        assert_eq!(state(&mut a), before, "{tool} {args} changed the document");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn measurements_calibrate_draw_save_reopen_and_export() {
     let dir = workdir("measurements");
