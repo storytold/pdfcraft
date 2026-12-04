@@ -167,6 +167,7 @@ pub fn add_field(doc: &mut Document, page: usize, rect: [f64; 4], kind: &NewFiel
                 on_state: Some(export.clone()),
                 state: Some("Off".into()),
                 tab: usize::MAX,
+                xfa: false,
                 locked: false,
                 hidden: false,
                 read_only: false,
