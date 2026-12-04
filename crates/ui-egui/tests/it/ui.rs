@@ -2142,6 +2142,55 @@ fn growing_short_rail_keeps_navigation_clear_on_the_next_frame() {
     assert!(comments.bottom() <= after.top(), "the first visible panel button {comments:?} clears navigation {after:?}");
 }
 
+/// At the supported minimum and the logical heights of a 1080px display at 150% and 200%,
+/// every fixed navigation control stays in the rail, separated from its neighbours.
+#[test]
+fn short_rail_navigation_controls_remain_reachable_at_scaled_heights() {
+    for height in [pdfcraft_ui_egui::MIN_WINDOW_SIZE[1], 540.0, 720.0] {
+        let width = 960.0;
+        let mut h = Harness::builder().with_size(egui::vec2(width, height)).build_eframe(|cc| {
+            crate::support::install_runtime(&cc.egui_ctx);
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "short.pdf", None, FIXTURE.to_vec()).unwrap();
+            app
+        });
+        crate::support::settle(&mut h);
+        let labels = [
+            "Current page",
+            "Previous view",
+            "Next view",
+            "Previous page",
+            "Next page",
+            "Zoom",
+            "Zoom in",
+            "Zoom out",
+            "Full screen mode",
+            "Toggle fit",
+            "Rotate view clockwise",
+            "Page display",
+            "Dock navigation rail on Left",
+        ];
+        let rects: Vec<_> = labels
+            .iter()
+            .map(|label| {
+                let rect = h
+                    .query_all_by_label(label)
+                    .map(|node| node.rect())
+                    .find(|r| r.left() >= width - 50.0)
+                    .unwrap_or_else(|| panic!("{height}: {label} is missing from the rail"));
+                assert!(rect.top() >= 0.0 && rect.bottom() <= height, "{height}: {label} is outside the window: {rect:?}");
+                (*label, rect)
+            })
+            .collect();
+        for (i, (name, rect)) in rects.iter().enumerate() {
+            for (other, other_rect) in &rects[i + 1..] {
+                assert!(!rect.intersects(*other_rect), "{height}: {name} {rect:?} overlaps {other} {other_rect:?}");
+            }
+        }
+    }
+}
+
 /// A PDF with `n` empty 200×300 pt pages.
 fn pages_fixture(n: usize) -> Vec<u8> {
     let mut objs: Vec<Vec<u8>> = vec![b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()];
