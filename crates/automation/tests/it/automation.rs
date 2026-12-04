@@ -15402,8 +15402,8 @@ APPLE=1
 }
 
 /// A synthetic add-on folder: a verified model, a tampered one named by its file, a duplicate
-/// name reported as shadowed, a broken manifest named in notes; the default roots lie outside the
-/// automation root and are counted, not searched.
+/// name reported as shadowed, a broken manifest named in notes; a folder outside the automation
+/// root is refused and the default roots, which lie outside it, are counted, not searched or named.
 #[test]
 fn ocr_models_lists_verifies_and_reports_shadowed_addons() {
     let dir = workdir("ocr-models");
@@ -15446,7 +15446,8 @@ fn ocr_models_lists_verifies_and_reports_shadowed_addons() {
     assert_eq!(unhashed["models"][0]["verified"], false);
     assert!(a.call("ocr_models", &json!({ "folder": "../outside" })).is_err());
     let defaults = ok(&mut a, "ocr_models", json!({}));
-    assert!(defaults["models"].as_array().unwrap().is_empty() && defaults["outside_roots"].as_u64().unwrap() > 0, "{defaults}");
+    assert!(defaults["models"].as_array().unwrap().is_empty() && defaults["outside"].as_u64().unwrap() > 0, "{defaults}");
+    assert!(defaults["roots"].as_array().unwrap().is_empty(), "{defaults}");
 }
 
 #[test]

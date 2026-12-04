@@ -13,14 +13,11 @@
 //! | `version` | free text, at most 64 characters | optional |
 //! | `licence` (alias `license`) | free text, at most 64 characters, e.g. an SPDX id | optional |
 //! | `sha256` | `<relative file> <64 hex digits>`; repeatable | optional |
-//! | `kind` | `data` or `program` | optional, default `data` |
-//! | `program` | a bare file name in the folder | required when `kind = program`, else refused |
-//! | `data` | relative folder handed to the program | optional, `kind = program` only |
 //!
 //! A repeated single-valued key, a bad value or a line without `=` is an error naming the line. An
 //! unknown key is kept in [`OcrModelManifest::unknown_keys`] rather than refused, so an add-on
-//! written for a newer build still loads and the caller can say what was ignored. Parsing a
-//! `program` add-on runs nothing; whether one may run is the caller's decision.
+//! written for a newer build still loads and the caller can say what was ignored. Every add-on is
+//! model data for an engine; there is no key for a program to run.
 
 use std::collections::HashSet;
 
@@ -55,49 +52,13 @@ pub struct OcrModelManifest {
     pub files: Vec<FileDigest>,
     /// Keys this build does not know, in file order.
     pub unknown_keys: Vec<String>,
-    /// Data for an in-process engine, or a program to run.
-    pub kind: AddonKind,
-    /// The executable's file name, directly in the folder; `Some` exactly when `kind` is
-    /// [`AddonKind::Program`].
-    pub program: Option<String>,
-    /// The data folder handed to the program, relative and `/`-separated.
-    pub data: Option<String>,
-}
-
-/// The `kind` key.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub enum AddonKind {
-    /// Model files an engine built into PdfCraft loads in-process.
-    #[default]
-    Data,
-    /// An engine executable run as a separate process.
-    Program,
-}
-
-impl AddonKind {
-    /// The manifest spelling, `data` or `program`.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Data => "data",
-            Self::Program => "program",
-        }
-    }
-}
-
-impl OcrModelManifest {
-    /// The `sha256` line covering the program file, if there is one.
-    #[must_use]
-    pub fn program_digest(&self) -> Option<&FileDigest> {
-        let program = self.program.as_deref()?;
-        self.files.iter().find(|f| f.file == program)
-    }
 }
 
 /// One `sha256 = FILE HEX` line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileDigest {
-    /// Path relative to the add-on folder, `/`-separated; never absolute, never containing `..`.
+    /// Path relative to the add-on folder, `/`-separated; never absolute, never containing `..`,
+    /// never a Windows device name.
     pub file: String,
     /// The expected SHA-256.
     pub sha256: [u8; 32],
@@ -127,9 +88,6 @@ pub enum ManifestError {
     /// A required key is absent.
     #[error("the manifest has no `{0}` line")]
     Missing(&'static str),
-    /// `program` or `data` without `kind = program`.
-    #[error("`program` and `data` need `kind = program`")]
-    DataKindWithProgram,
 }
 
 /// Parse manifest bytes: size check, UTF-8, then [`parse_manifest`].
@@ -190,9 +148,6 @@ struct Builder {
     files: Vec<FileDigest>,
     file_names: HashSet<String>,
     unknown_keys: Vec<String>,
-    kind: Option<AddonKind>,
-    program: Option<String>,
-    data: Option<String>,
 }
 
 impl Builder {
@@ -205,9 +160,6 @@ impl Builder {
             "licence" | "license" => set(&mut self.licence, "licence", bounded(key, value, MAX_SHORT)?),
             "languages" => set(&mut self.languages, key, languages(value)?),
             "sha256" => self.add_digest(value),
-            "kind" => set(&mut self.kind, key, checked_kind(value)?),
-            "program" => set(&mut self.program, key, checked_program(value)?),
-            "data" => set(&mut self.data, key, checked_path(key, value)?),
             _ => {
                 self.unknown_keys.push(key.to_owned());
                 Ok(())
@@ -227,13 +179,6 @@ impl Builder {
     }
 
     fn finish(self) -> Result<OcrModelManifest, ManifestError> {
-        let kind = self.kind.unwrap_or_default();
-        if kind == AddonKind::Program && self.program.is_none() {
-            return Err(ManifestError::Missing("program"));
-        }
-        if kind == AddonKind::Data && (self.program.is_some() || self.data.is_some()) {
-            return Err(ManifestError::DataKindWithProgram);
-        }
         Ok(OcrModelManifest {
             name: self.name.ok_or(ManifestError::Missing("name"))?,
             engine: self.engine.ok_or(ManifestError::Missing("engine"))?,
@@ -243,9 +188,6 @@ impl Builder {
             licence: self.licence,
             files: self.files,
             unknown_keys: self.unknown_keys,
-            kind,
-            program: self.program,
-            data: self.data,
         })
     }
 }
@@ -300,35 +242,33 @@ fn languages(value: &str) -> Result<Vec<String>, String> {
 
 /// A relative, `/`-separated path with no `..`, `.` or empty component, no drive and no
 /// backslash. `\` would be a separator on Windows only, so it is refused everywhere to keep one
-/// manifest meaning one file on every system.
+/// manifest meaning one file on every system; for the same reason a component may not end in `.`
+/// or a space (Windows drops them) or be a Windows device name.
 fn checked_path(key: &str, file: &str) -> Result<String, String> {
     let bad = file.is_empty()
         || file.len() > MAX_FILE_PATH
         || file.starts_with('/')
         || file.contains(['\\', ':'])
         || file.chars().any(char::is_control)
-        || file.split('/').any(|c| c.is_empty() || c == "." || c == "..");
+        || file.split('/').any(|c| c.is_empty() || c.ends_with(['.', ' ']) || is_device_name(c));
     if bad {
-        return Err(format!("{key} {file:?} must be a relative path inside the add-on folder, `/`-separated"));
+        return Err(format!("{key} {file:?} must be a relative path inside the add-on folder, `/`-separated, with no device names"));
     }
     Ok(file.to_owned())
 }
 
-fn checked_kind(value: &str) -> Result<AddonKind, String> {
-    match value {
-        "data" => Ok(AddonKind::Data),
-        "program" => Ok(AddonKind::Program),
-        _ => Err(format!("kind is {value:?}; use `data` or `program`")),
+/// Whether Windows opens `component` as a device: `con`, `prn`, `aux`, `nul`, `com0`-`com9` or
+/// `lpt0`-`lpt9` (the digit may also be superscript 1-3), in any case, with or without an
+/// extension.
+fn is_device_name(component: &str) -> bool {
+    let stem = component.split('.').next().unwrap_or(component).trim_end_matches(' ').to_ascii_lowercase();
+    if matches!(stem.as_str(), "con" | "prn" | "aux" | "nul") {
+        return true;
     }
-}
-
-/// A bare file name directly in the add-on folder, so the program cannot be outside it.
-fn checked_program(value: &str) -> Result<String, String> {
-    let bad = value.len() > MAX_SHORT || value.contains(['/', '\\', ':']) || value == "." || value == ".." || value.chars().any(char::is_control);
-    if bad {
-        return Err(format!("program is {value:?}; use a bare file name in the add-on folder, at most {MAX_SHORT} characters"));
-    }
-    Ok(value.to_owned())
+    let mut chars = stem.chars();
+    let prefix: String = chars.by_ref().take(3).collect();
+    let digit = chars.next();
+    (prefix == "com" || prefix == "lpt") && chars.next().is_none() && digit.is_some_and(|d| d.is_ascii_digit() || matches!(d, '¹' | '²' | '³'))
 }
 
 fn parse_hex32(hex: &str) -> Option<[u8; 32]> {
@@ -406,6 +346,7 @@ mod tests {
             (&format!("sha256 = a\\b {HEX}"), "relative path"),
             (&format!("sha256 = a//b {HEX}"), "relative path"),
             (&format!("sha256 = x {HEX}\nsha256 = x {HEX}"), "line 2: sha256 for \"x\" is given twice"),
+            (&format!("sha256 = a./b {HEX}"), "relative path"),
         ] {
             let err = parse_manifest(text).unwrap_err().to_string();
             assert!(err.contains(needle), "{text:?} -> {err}");
@@ -413,38 +354,19 @@ mod tests {
     }
 
     #[test]
-    fn program_kind_keys_parse() {
-        let m = parse_manifest(&format!(
-            "name = t\nengine = tesseract\nkind = program\nprogram = tesseract.exe\n\
-             data = share/tessdata\nsha256 = tesseract.exe {HEX}\n"
-        ))
-        .unwrap();
-        assert_eq!(m.kind, AddonKind::Program);
-        assert_eq!(m.data.as_deref(), Some("share/tessdata"));
-        assert_eq!(m.program_digest().map(|d| d.file.as_str()), Some("tesseract.exe"));
-        let plain = parse_manifest("name = d\nengine = ocrs\n").unwrap();
-        assert_eq!(plain.kind, AddonKind::Data);
-        assert!(plain.program_digest().is_none());
-        let unhashed = parse_manifest("name = u\nengine = x\nkind = program\nprogram = p\n");
-        assert!(unhashed.unwrap().program_digest().is_none());
+    fn program_keys_are_only_unknown_keys() {
+        let m = parse_manifest("name = t\nengine = tesseract\nkind = program\nprogram = tesseract.exe\ndata = share\n").unwrap();
+        assert_eq!(m.unknown_keys, ["kind", "program", "data"]);
     }
 
     #[test]
-    fn program_kind_mistakes_are_refused() {
-        for (text, needle) in [
-            ("kind = program", "no `program` line"),
-            ("program = p", "need `kind = program`"),
-            ("kind = data\ndata = d", "need `kind = program`"),
-            ("kind = exe", "use `data` or `program`"),
-            ("kind = program\nprogram = bin/p", "bare file name"),
-            ("kind = program\nprogram = ..\\p", "bare file name"),
-            ("kind = program\nprogram = C:p", "bare file name"),
-            ("kind = program\nprogram = ..", "bare file name"),
-            ("kind = program\nprogram = p\ndata = ../d", "data \"../d\" must be"),
-            ("kind = program\nprogram = p\nprogram = q", "program is set twice"),
-        ] {
-            let err = parse_manifest(&format!("name = n\nengine = e\n{text}")).unwrap_err().to_string();
-            assert!(err.contains(needle), "{text:?} -> {err}");
+    fn windows_device_names_are_refused_on_every_system() {
+        for path in ["con", "NUL", "nul.onnx", "models/Aux.txt", "com1", "LPT9.bin", "com\u{b9}", "prn /x"] {
+            let err = parse_manifest(&format!("name = n\nengine = e\nsha256 = {path} {HEX}\n")).unwrap_err().to_string();
+            assert!(err.contains("device names"), "{path:?} -> {err}");
+        }
+        for path in ["console.onnx", "com10", "lpt", "nullable/x", "auxiliary.bin", "con-ja/m.onnx"] {
+            assert!(parse_manifest(&format!("name = n\nengine = e\nsha256 = {path} {HEX}\n")).is_ok(), "{path:?}");
         }
     }
 
