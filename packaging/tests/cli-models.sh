@@ -21,6 +21,8 @@ cp "$SOURCE_ROOT/packaging/macos/package.sh" "$SOURCE_ROOT/packaging/macos/Info.
 cp "$SOURCE_ROOT/packaging/linux/package.sh" "$SOURCE_ROOT/packaging/linux/ai.storyteller.pdfcraft."* "$FIXTURE/packaging/linux/"
 printf '[workspace.package]\nversion = "0.0.0"\n' >"$FIXTURE/Cargo.toml"
 printf 'CLI archive fixture\n' >"$FIXTURE/README.md"
+printf 'Synthetic embedded font notices\n' >"$FIXTURE/NOTICE"
+printf '{\rtf1 Synthetic credits}\n' >"$FIXTURE/packaging/macos/Credits.rtf"
 printf 'Original synthetic test inputs, MIT OR Apache-2.0\n' >"$FIXTURE/LICENSE-MIT"
 mkdir -p "$FIXTURE/assets/app-icon/hicolor"
 printf 'synthetic icon\n' >"$FIXTURE/assets/app-icon/pdfcraft.icns"
