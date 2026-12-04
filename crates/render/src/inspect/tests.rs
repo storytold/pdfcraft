@@ -1045,6 +1045,29 @@ trailer << /Root 1 0 R >>
 %%EOF";
 
 #[test]
+fn field_count_includes_children_when_the_parent_name_does_not_fit() {
+    for (name, admitted) in [("group", 2), ("a long group name that exceeds the allowance", 0)] {
+        let pdf = pdf_of(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>".into(),
+            format!("<< /T ({name}) /Kids [5 0 R 6 0 R] >>"),
+            "<< /Parent 4 0 R /FT /Btn /Ff 32768 /T (r) /Kids [7 0 R 8 0 R] >>".into(),
+            "<< /Parent 4 0 R /FT /Tx /T (t) >>".into(),
+            "<< /Subtype /Widget /Parent 5 0 R >>".into(),
+            "<< /Subtype /Widget /Parent 5 0 R >>".into(),
+        ]);
+        let doc = Document::load_mem(&pdf).unwrap();
+        let inspector = Inspector::new(&doc);
+        inspector.field_text.set(32);
+        let mut info = DocInfo::default();
+        inspector.fill(&mut info);
+        assert_eq!(info.fields.len(), admitted);
+        assert_eq!(info.field_count, 2, "two logical fields, irrespective of retained names or widgets");
+    }
+}
+
+#[test]
 fn fields_listed_only_on_the_pages_are_listed() {
     let info = inspect(Arc::new(ORPHAN_FIELDS.to_vec()), None).expect("opens");
     let listed: Vec<_> = info.fields.iter().map(|f| (f.name.as_str(), f.value.as_deref(), f.page)).collect();

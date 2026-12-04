@@ -392,7 +392,7 @@ impl DockSpecs {
         DockSpecs {
             side_labels: SIDE.into_iter().filter_map(PanelId::side).map(side_label).collect(),
             comments: info.map(crate::comments_panel::count),
-            fields: info.map(|info| info.fields.len()),
+            fields: info.map(|info| info.field_count),
             replies: replies.map(|replies| crate::i18n::trn(crate::i18n::current(), replies as u64, "{n} reply", "{n} replies")),
             tools_title: tools_title.to_owned(),
             tools_footer: !calc_order && super::tools::has_footer(app),

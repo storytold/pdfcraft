@@ -798,7 +798,7 @@ impl<'a> Inspector<'a> {
     pub(super) fn field(
         &self,
         o: &'a Object,
-        parent: Option<(&str, Option<String>, Option<i64>)>,
+        parent: (Option<&str>, Option<String>, Option<i64>),
         out: &mut Vec<Field>,
         walk: &mut FieldWalk,
         depth: u32,
@@ -812,38 +812,28 @@ impl<'a> Inspector<'a> {
             return;
         }
         let Some(d) = self.dict(o) else { return };
-        let (parent_name, parent_ft, parent_ff) = parent.unwrap_or(("", None, None));
+        let (parent_name, parent_ft, parent_ff) = parent;
         // Non-terminal: has kids that are fields (they carry /T). Widgets-only kids are terminal.
-        let mut kids: Vec<Object> = match d.get(b"Kids").map(|k| self.resolve(k)) {
-            Ok(Object::Array(k)) => k.clone(),
+        let mut kids: Vec<&Object> = match d.get(b"Kids").map(|k| self.resolve(k)) {
+            Ok(Object::Array(k)) => k.iter().collect(),
             _ => Vec::new(),
         };
-        // A field left unlisted for want of text allowance still has its actions counted, through
-        // its whole subtree: an action can sit on a descendant widget, not only on the field.
-        let unlisted = || {
-            if self.has_action(o, 0) {
-                self.field_actions.set(true);
-            }
-        };
-        // A /T that does not fit the allowance lists no field (not one under its parent's name).
-        let Ok(partial) = self.field_text_within(d, b"T") else {
-            unlisted();
-            return;
-        };
-        let full = match (&partial, parent_name.is_empty()) {
-            (Some(t), true) => t.clone(),
-            (Some(t), false) => format!("{parent_name}.{t}"),
-            (None, _) => parent_name.to_string(),
-        };
-        // Every field copies its parent's full name: charge it, and list no more once it is spent.
-        if !self.field_charge(full.len()) {
-            unlisted();
-            return;
+        // A missing full name suppresses this subtree's rows, not its logical field count.
+        let full = parent_name.and_then(|parent| {
+            let partial = self.field_text_within(d, b"T").ok()?;
+            let name = match partial {
+                Some(t) if parent.is_empty() => t,
+                Some(t) => format!("{parent}.{t}"),
+                None => parent.to_owned(),
+            };
+            self.field_charge(name.len()).then_some(name)
+        });
+        if parent_name.is_some() && full.is_none() && !self.field_actions.get() && self.has_action(o, 0) {
+            self.field_actions.set(true);
         }
-        let ft = self.name(d, b"FT").or(parent_ft);
+        let ft = full.as_ref().and_then(|_| self.name(d, b"FT").or(parent_ft));
         let ff = d.get(b"Ff").ok().and_then(|x| x.as_i64().ok()).or(parent_ff);
-        let (field_kids, widget_kids): (Vec<Object>, Vec<Object>) =
-            kids.iter().cloned().partition(|k| self.dict(k).is_some_and(|kd| kd.get(b"T").is_ok()));
+        let (field_kids, widget_kids): (Vec<_>, Vec<_>) = kids.iter().copied().partition(|k| self.dict(k).is_some_and(|kd| kd.get(b"T").is_ok()));
         let field_kids: Vec<_> = field_kids.iter().filter(|k| !self.not_a_child(walk, o, k)).collect();
         if !field_kids.is_empty() {
             let here = match o {
@@ -859,11 +849,11 @@ impl<'a> Inspector<'a> {
                     Some(Ok(Object::Reference(p))) => Some(*p),
                     _ => None,
                 };
-                if parent == here {
-                    self.field(k, Some((&full, ft.clone(), ff)), out, walk, depth + 1);
+                if parent == here || full.is_none() {
+                    self.field(k, (full.as_deref(), ft.clone(), ff), out, walk, depth + 1);
                 } else {
                     let own = parent.map(|p| self.qualified_name(p)).unwrap_or_default();
-                    self.field(k, Some((&own, ft.clone(), ff)), out, walk, depth + 1);
+                    self.field(k, (Some(&own), ft.clone(), ff), out, walk, depth + 1);
                 }
             }
             if here.is_some() {
@@ -872,11 +862,17 @@ impl<'a> Inspector<'a> {
             // "A field's children in the hierarchy may also include widget annotations" (ISO
             // 32000-2 §12.7.4): widget annotations listed beside named kids are still this
             // field's widgets, listed as a field of this name, as the form reader reads them.
-            kids.retain(|k| self.dict(k).is_some_and(|kd| kd.get(b"T").is_err() && self.name(kd, b"Subtype").as_deref() == Some("Widget")));
+            kids.retain(|k| {
+                self.dict(k).is_some_and(|kd| {
+                    kd.get(b"T").is_err() && kd.get(b"Subtype").ok().and_then(|s| self.resolve(s).as_name().ok()) == Some(b"Widget")
+                })
+            });
             if kids.is_empty() {
                 return;
             }
         }
+        walk.count += 1;
+        let Some(full) = full else { return };
         let flags = ff.unwrap_or(0);
         let kind = match ft.as_deref() {
             Some("Tx") => FieldKind::Text,
@@ -990,9 +986,12 @@ impl<'a> Inspector<'a> {
     }
 
     /// The first page whose `/Annots` lists the field or one of its kids.
-    fn find_widget_page(&self, field: &Object, kids: &[Object]) -> Option<usize> {
+    fn find_widget_page(&self, field: &Object, kids: &[&Object]) -> Option<usize> {
         let pages = self.annotation_pages.get_or_init(|| self.annotation_pages());
-        std::iter::once(field).chain(kids).filter_map(|o| if let Object::Reference(id) = o { pages.get(id).copied() } else { None }).min()
+        std::iter::once(field)
+            .chain(kids.iter().copied())
+            .filter_map(|o| if let Object::Reference(id) = o { pages.get(id).copied() } else { None })
+            .min()
     }
 
     /// Each annotation listed in a page's `/Annots`, with the first page that lists it.
@@ -1065,6 +1064,7 @@ impl<'a> Inspector<'a> {
 /// and the fields whose `/Kids` are being read, outermost first.
 #[derive(Default)]
 pub(super) struct FieldWalk {
+    pub(super) count: usize,
     pub(super) seen: HashSet<ObjectId>,
     pub(super) roots: HashSet<ObjectId>,
     path: Vec<ObjectId>,

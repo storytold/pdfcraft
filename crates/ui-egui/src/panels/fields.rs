@@ -137,7 +137,8 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
     let Some(view) = app.views.get_mut(index) else { return result };
     let info = &doc.info;
     if info.fields.is_empty() {
-        empty_state(ui, "text-cursor-input", tl!("This document has no form fields."));
+        let message = if info.field_count == 0 { tl!("This document has no form fields.") } else { tl!("Field names exceed the inspection limit.") };
+        empty_state(ui, "text-cursor-input", message);
         return result;
     }
     let selection = &mut view.session.prepare;
