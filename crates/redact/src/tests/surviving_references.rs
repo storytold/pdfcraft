@@ -1126,6 +1126,10 @@ fn a_content_stream_reached_only_through_a_selected_pattern_or_soft_mask_refuses
     }
 }
 
+/// One case of an original drawn only through a selection: its name, the unmarked page's
+/// resources, what that page draws, the extra objects, and the keys the original's dictionary gains.
+type SelectedOriginal<'a> = (&'a str, &'a str, &'a [u8], Vec<Vec<u8>>, &'a [(&'a [u8], Object)]);
+
 /// The original is not a form at all but an unmarked page's tiling pattern cell, painted with
 /// `scn`, or a Type 3 glyph procedure it shows. Either is drawn only through a selection, so
 /// Apply refuses rather than repoint the page's pattern or font at the redacted copy (#7922).
@@ -1138,7 +1142,7 @@ fn a_content_stream_that_is_also_a_pattern_cell_or_glyph_refuses_the_redaction()
         (b"XStep", Object::Int(300)),
         (b"YStep", Object::Int(300)),
     ];
-    let cases: [(&str, &str, &[u8], Vec<Vec<u8>>, &[(&[u8], Object)]); 2] = [
+    let cases: [SelectedOriginal<'_>; 2] = [
         (
             "a tiling pattern painted with scn",
             "/Resources << /Font << /F1 6 0 R >> /Pattern << /P 5 0 R >> >>",
