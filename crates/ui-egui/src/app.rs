@@ -316,6 +316,7 @@ impl PdfCraftApp {
             portfolio_seen: None,
             portfolio_panel: None,
             quick_tool: QuickTool::Select,
+            text_tool_up: None,
             full_screen_tool: None,
             comment_prefs: Default::default(),
             recent_colours: Default::default(),
@@ -373,6 +374,8 @@ impl PdfCraftApp {
             reload_changed_files: true,
             update_check_at_start: true,
             at_exit: None,
+            #[cfg(target_os = "windows")]
+            save_window_placement: None,
             startup_time: None,
             show_secured_notice: true,
             text_links: true,
@@ -452,6 +455,7 @@ impl PdfCraftApp {
             cert_viewer: None,
             space_audit: Default::default(),
             space_audit_of: None,
+            space_audit_pending: Default::default(),
             combine_draft: Vec::new(),
             combine_conflicts: Default::default(),
             combine_tab: Default::default(),
@@ -523,6 +527,7 @@ impl PdfCraftApp {
             startup_superseded: false,
             startup_files: Vec::new(),
             community_card_closed: false,
+            embedded: false,
             pending_link: None,
             pending_window: None,
             pending_remote_link: None,
@@ -741,6 +746,10 @@ impl eframe::App for PdfCraftApp {
 
     /// The preferences go to the settings store, which writes them when they changed.
     fn save(&mut self, _storage: &mut dyn eframe::Storage) {
+        #[cfg(target_os = "windows")]
+        if let Some(save) = &self.save_window_placement {
+            save(_storage);
+        }
         self.save_settings();
     }
 
@@ -863,6 +872,7 @@ impl PdfCraftApp {
                 view.cancel_pointer_gestures(ctx);
             }
         }
+        self.apply_text_of_put_down_tool(ctx);
         self.process_pending_edits(ctx);
         self.poll_export();
         self.auto_ocr_scanned_page(ctx);

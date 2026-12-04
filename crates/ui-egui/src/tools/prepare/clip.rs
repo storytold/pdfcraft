@@ -60,7 +60,7 @@ pub(crate) fn paste_copied(view: &mut DocView, form: &[FormField], pages: &[Page
         }
         None => [dx, -dy],
     };
-    let mut edits: Vec<Edit> = sources.into_iter().map(|(name, widgets)| Edit::CopyField { name, widgets, page: current, offset }).collect();
+    let mut edits: Vec<Edit> = sources.into_iter().map(|(name, widgets)| Edit::PasteField { name, widgets, page: current, offset }).collect();
     prepare.selected = None;
     prepare.also.clear();
     prepare.select_pasted = Some(form.len());

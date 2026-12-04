@@ -18,7 +18,7 @@ use craft::pages::PageDisplay;
 use craft::theme::ModeChoice;
 
 /// Commands only the catalog knows: id, English label and icon. Their handlers are the board's.
-const CATALOG_ONLY: &[(&str, &str, &str)] = &[
+pub(crate) const CATALOG_ONLY: &[(&str, &str, &str)] = &[
     ("app.theme", "Switch theme", "moon"),
     ("home.unpin_tool", "Unpin tool", "pin-off"),
     ("form.calculation_order.back", "Back to Prepare a form", "chevron_left"),

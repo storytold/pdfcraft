@@ -513,11 +513,8 @@ pub(super) fn selection_bar(
     can_comment: bool,
     can_copy: bool,
 ) -> bool {
-    if body.pass.is_some_and(|p| p.press.phase.button_down())
-        || ui.ctx().text_edit_focused()
-        || session.comments.composer.is_some()
-        || session.comments.panel.editing.is_some()
-    {
+    // An inline note draft may stay open after focus returns to the page.
+    if body.pass.is_some_and(|p| p.press.phase.button_down()) || ui.ctx().text_edit_focused() || session.comments.composer.is_some() {
         return false;
     }
     let Some(selection) = session.text.selection else {
