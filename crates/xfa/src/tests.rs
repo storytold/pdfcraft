@@ -8744,3 +8744,5 @@ fn a_data_element_64_levels_deep_imports_and_65_is_refused() {
     assert!(crate::parse_data_file(&data(64), None).is_ok());
     assert!(crate::parse_data_file(&data(65), None).is_err());
 }
+
+mod relayout_widgets;
