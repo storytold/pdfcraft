@@ -860,7 +860,10 @@ impl<'a> Inspector<'a> {
                         Some(p) => self.qualified_name(p),
                         None => Some(String::new()),
                     };
-                    self.field(k, (own.as_deref(), ft.clone(), ff), out, walk, depth + 1);
+                    // The type and flags are inherited up the same chain; a kid with no `/Parent`
+                    // keeps what the field listing it passes down.
+                    let (own_ft, own_ff) = parent.map_or((ft.clone(), ff), |p| self.inherited_type_and_flags(p));
+                    self.field(k, (own.as_deref(), own_ft, own_ff), out, walk, depth + 1);
                 }
             }
             if here.is_some() {
@@ -1014,6 +1017,28 @@ impl<'a> Inspector<'a> {
             }
         }
         pages
+    }
+
+    /// The `/FT` and `/Ff` a kid inherits from field `id`: the nearest value up its `/Parent` chain.
+    /// A `/Parent` loop ends the walk.
+    fn inherited_type_and_flags(&self, id: ObjectId) -> (Option<String>, Option<i64>) {
+        let (mut ft, mut ff) = (None, None);
+        let mut visited = HashSet::new();
+        let mut cur = Some(id);
+        while let Some(c) = cur {
+            if visited.len() > 64 || !visited.insert(c) || (ft.is_some() && ff.is_some()) {
+                break;
+            }
+            let o = Object::Reference(c);
+            let Some(d) = self.dict(&o) else { break };
+            ft = ft.or_else(|| self.name(d, b"FT"));
+            ff = ff.or_else(|| d.get(b"Ff").ok().and_then(|x| x.as_i64().ok()));
+            cur = match d.get(b"Parent") {
+                Ok(Object::Reference(p)) => Some(*p),
+                _ => None,
+            };
+        }
+        (ft, ff)
     }
 
     /// The fully qualified name of the field `id`: the partial names (`/T`) up its `/Parent`
