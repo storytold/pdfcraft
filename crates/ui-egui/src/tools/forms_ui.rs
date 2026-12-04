@@ -69,10 +69,12 @@ pub struct FormView {
     /// the value, the editor reopens with it rather than losing the typing. A value the field's
     /// validate action rejects is dropped, and the field keeps its value.
     pub(crate) committed: Option<Focus>,
-    /// The field whose draft was committed because its page scrolled out of view: if the field refuses it, the
-    /// draft stays open (`refused_off_screen`) rather than being committed again every pass.
-    pub(crate) scrolled_out: Option<String>,
-    /// The field whose draft was refused after its page scrolled out of view, held open until the page shows again.
+    /// The typing of a field whose page scrolled out of view, committed in a slot of its own: the edit with the
+    /// draft it came from. Nothing else writes it, so no other edit of the pass replaces it; the app applies it
+    /// before the pass's `pending_edit`, as its own undo step.
+    pub(crate) scroll_commit: Option<(Edit, Focus)>,
+    /// The field whose draft was refused after its page scrolled out of view. It stays open and is not committed
+    /// again (each try would say the refusal again) until its page is shown.
     pub(crate) refused_off_screen: Option<String>,
     /// The editor handed the keys on (Tab, Shift+Tab): the field the session moved to takes the key focus in the
     /// next pass, from its page part, as Tab onto the part would give it.
@@ -691,6 +693,15 @@ pub(crate) fn commit(session: &mut PageSession, form: &[FormField]) {
     if let Some(edit) = draft_edit(&focus, form) {
         session.pending_edit = Some(edit);
         session.forms.committed = Some(focus);
+    }
+}
+
+/// [`commit`] for a field whose page scrolled out of view: the edit goes in `forms.scroll_commit`, not over
+/// whatever edit the pass queued. Nothing is queued when the draft is the field's value already.
+pub(crate) fn commit_off_screen(session: &mut PageSession, form: &[FormField]) {
+    let Some(focus) = session.forms.focus.take() else { return };
+    if let Some(edit) = draft_edit(&focus, form) {
+        session.forms.scroll_commit = Some((edit, focus));
     }
 }
 

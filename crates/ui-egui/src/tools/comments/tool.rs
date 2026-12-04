@@ -536,8 +536,6 @@ pub(crate) fn page_after_text(cx: &PageCx<'_>, tool: QuickTool, finished: bool, 
                 author: cx.prefs.author.clone(),
             })
         });
-        if let Some(edit) = session.selection_marks_edit(edits.collect(), head) {
-            session.queue_edit(edit);
-        }
+        session.pending_edit = session.selection_marks_edit(edits.collect(), head);
     }
 }

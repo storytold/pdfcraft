@@ -103,6 +103,8 @@ impl PdfCraftApp {
                     view.session.forms.committed = None;
                     view.session.forms.unbaked.clear();
                     view.session.pending_edit = None;
+                    view.session.forms.scroll_commit = None;
+                    view.session.forms.refused_off_screen = None;
                     // The redactions applied since the last save are discarded too. Those in the
                     // last web download stay, so later downloads keep the `_Redacted` name.
                     view.redactions_applied = view.redactions_downloaded;

@@ -425,20 +425,6 @@ pub struct PageSession {
 }
 
 impl PageSession {
-    /// Queue `edit` after any edit already queued this frame, in one batch (one undo step, all or nothing), so
-    /// neither replaces the other: a field's text committed as the focus left it must land with the edit the same
-    /// pass makes.
-    pub(crate) fn queue_edit(&mut self, edit: Edit) {
-        self.pending_edit = Some(match self.pending_edit.take() {
-            Some(Edit::Batch { label, mut edits }) => {
-                edits.push(edit);
-                Edit::Batch { label, edits }
-            }
-            Some(first) => Edit::Batch { label: "Edit".into(), edits: vec![first, edit] },
-            None => edit,
-        });
-    }
-
     /// Whether a page-box drag (Snapshot, Crop, Redact, or signature area) is currently active.
     pub fn is_box_dragging(&self) -> bool {
         self.box_drag.is_active()
@@ -1235,7 +1221,7 @@ fn route_press(
         // The Edit text families' presses, a modified press first taking it for the objects selected together.
         Owner::Paragraph { .. } | Owner::Added { .. } | Owner::Picture { .. } | Owner::Objects { .. } | Owner::Frame { .. } => {
             if let Some(edit) = page_tools::edit_text_press(session, cx.doc, cx.info, press, body.pages, geo, cx.tool) {
-                session.queue_edit(edit);
+                session.pending_edit = Some(edit);
             }
         }
     }
@@ -1312,21 +1298,22 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
     let parts = page_parts_of(ui, body, session, cx);
     let focus = crate::forms_ui::focus_owner(&session.forms, cx.form);
     // A focused field whose page has scrolled out of view lets go, unless Tab is scrolling to it;
-    // what was typed is committed, as clicking elsewhere would, never discarded. The edit batches with any
-    // other the pass queues ([`PageSession::queue_edit`]). A draft the field's format refused comes back as the
-    // focus; it is not committed again while its page stays out of view (each try would post the notice again
-    // and drop the keys), but once the page is shown again.
+    // what was typed is committed, as clicking elsewhere would, never discarded. The edit has its own slot
+    // (`forms.scroll_commit`), applied before the pass's own edit, which it does not replace. A draft the field's
+    // format refused comes back as the focus and is not committed again while its page stays out of view (each try
+    // would say the refusal again), but once the page is shown.
     if let Some(Owner::Field { field, widget }) = focus
-        && let Some(page) = cx.form.get(field).and_then(|f| f.widgets.get(widget)).and_then(|w| w.page)
+        && let Some(f) = cx.form.get(field)
+        && let Some(page) = f.widgets.get(widget).and_then(|w| w.page)
     {
         if body.pages.iter().any(|p| p.page == page) {
             session.forms.refused_off_screen = None;
         } else if !session.forms.refocus
             && session.pending_page.is_none()
-            && session.forms.refused_off_screen.as_deref() != cx.form.get(field).map(|f| f.name.as_str())
+            && session.forms.scroll_commit.is_none()
+            && session.forms.refused_off_screen.as_deref() != Some(f.name.as_str())
         {
-            session.forms.scrolled_out = cx.form.get(field).map(|f| f.name.clone());
-            crate::forms_ui::commit(session, cx.form);
+            crate::forms_ui::commit_off_screen(session, cx.form);
         }
     }
     let focus = crate::forms_ui::focus_owner(&session.forms, cx.form);
@@ -1398,7 +1385,7 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
         let map = comments::PageMap::new(cx.info, body.pages, cx.rotation, body.view);
         let now = ui.input(|i| i.time);
         if let Some(edit) = comments::take_edits(&mut session.comments, &map, cx.info, cx.prefs, now) {
-            session.queue_edit(edit);
+            session.pending_edit = Some(edit);
         }
         finish.apply(fill, area_mark, session, &tool_cx);
         if let Some(why) = finish.refused.take() {
@@ -1425,7 +1412,7 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
         out.open_signature = finish.open_signature;
         let mut outcome = session.prepare.take_outcome();
         if let Some(edit) = outcome.edit.take() {
-            session.queue_edit(edit);
+            session.pending_edit = Some(edit);
         }
         out.back_to_select |= outcome.placed;
         out.prepare = Some(outcome);
@@ -1496,7 +1483,7 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
         ];
         // One edit per pass, the first control's that made one, as each control's own `or` keeps its first.
         if let Some(edit) = edits.into_iter().flatten().next() {
-            session.queue_edit(edit);
+            session.pending_edit = Some(edit);
         }
         // Done on the open box keeps its text and goes back to Select, the new text selected; read in the real run,
         // whose report is the one kept.
@@ -1516,7 +1503,7 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
         focus::request(ui.ctx(), FocusTarget::Id(editor));
     }
     if let Some(e) = crate::fill_sign::type_box::show(ui, body, session, cx.info, &cx.prefs.author) {
-        session.queue_edit(e);
+        session.pending_edit = Some(e);
     }
     if cx.tool == QuickTool::Link {
         crate::link_ui::link_outlines(ui, body, &session.links, cx.doc.links(), cx.info);
@@ -1997,14 +1984,17 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     // The in-place editors and comment windows over the pages, in their old order, mapped through this pass's
     // placement.
     if let Some(e) = crate::comments::composer(ui, view, info, &app.comment_prefs) {
-        view.session.queue_edit(e);
+        view.session.pending_edit = Some(e);
     }
     let popups = crate::comments::note_popups(ui, view, info, &app.comment_prefs, doc.comments_hidden(), allowed, body_out.hovered_comment);
     if let Some(e) = popups {
         let session = &mut view.session;
         // A click on the composer's Post also takes the focus from a pop-up's box, saving what
         // was typed there: both edits land in this pass, so both are kept, in one batch.
-        session.queue_edit(e);
+        session.pending_edit = Some(match session.pending_edit.take() {
+            Some(first) => Edit::Batch { label: "Edit comment".into(), edits: vec![first, e] },
+            None => e,
+        });
     }
 
     let refused = view.session.objects.notice.take();
@@ -2057,7 +2047,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let mut recolour: Option<pdfcraft_engine::Rgb> = None;
     let mut image_action = pick.image;
     match pick.canvas {
-        Some(comments::CanvasAction::Edit(e)) => app.views[index].session.queue_edit(*e),
+        Some(comments::CanvasAction::Edit(e)) => app.views[index].session.pending_edit = Some(*e),
         Some(comments::CanvasAction::OpenComments) => {
             app.comments_panel_closed = false;
             crate::side_panels::set_panel_visible(app, RightPanel::Comments.into(), true);
@@ -2209,9 +2199,8 @@ fn apply_frame_requests(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize
                 }
             })
             .collect();
-        if let Some(edit) = app.views[index].selection_marks_edit(edits, head) {
-            app.views[index].session.queue_edit(edit);
-        }
+        let edit = app.views[index].selection_marks_edit(edits, head);
+        app.views[index].session.pending_edit = edit;
     }
     match image_action {
         Some(crate::edit_text_ui::ImageAction::Replace(page, index)) => app.replace_page_image_dialog(page, index),

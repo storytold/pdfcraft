@@ -55,8 +55,8 @@ impl<'a> EditTextTool<'a> {
 
     /// Queue `edit` for the app to apply, when there is one.
     fn queue(&mut self, edit: Option<pdfcraft_engine::Edit>) {
-        if let Some(edit) = edit {
-            self.session.queue_edit(edit);
+        if edit.is_some() {
+            self.session.pending_edit = edit;
         }
     }
 }
