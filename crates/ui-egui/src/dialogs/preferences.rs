@@ -79,10 +79,12 @@ struct PrefsDraft {
     view_defaults: ViewDefaults,
     full_screen_fill: bool,
     full_screen_escape_exits: bool,
+    show_form_field_reminder: bool,
     highlight_fields: bool,
     always_default_view: bool,
     text_links: bool,
     units: Unit,
+    show_page_boxes: bool,
     scroll_speed: ScrollSpeed,
     invert_middle_drag: bool,
     author: String,
@@ -116,10 +118,12 @@ impl PrefsDraft {
             view_defaults: app.view_defaults,
             full_screen_fill: app.full_screen_fill,
             full_screen_escape_exits: app.full_screen_escape_exits,
+            show_form_field_reminder: app.show_form_field_reminder,
             highlight_fields: app.highlight_fields,
             always_default_view: app.always_default_view,
             text_links: app.text_links,
             units: app.units,
+            show_page_boxes: app.show_page_boxes,
             scroll_speed: app.scroll_speed,
             invert_middle_drag: app.invert_middle_drag,
             author: app.comment_prefs.author.clone(),
@@ -158,10 +162,12 @@ impl PrefsDraft {
             view_defaults: ViewDefaults::default(),
             full_screen_fill: true,
             full_screen_escape_exits: true,
+            show_form_field_reminder: true,
             highlight_fields: true,
             always_default_view: false,
             text_links: true,
             units: Unit::default(),
+            show_page_boxes: false,
             scroll_speed: ScrollSpeed::default(),
             invert_middle_drag: false,
             author: prefs.author,
@@ -202,6 +208,13 @@ impl PdfCraftApp {
     pub(crate) fn sync_open_date_language(&mut self) {
         if let Some(prefs) = self.preferences.as_mut() {
             prefs.draft.date_language = self.session.date_language().map(str::to_owned);
+        }
+    }
+
+    /// Keep a control-channel page-box change in an open Preferences draft.
+    pub(crate) fn sync_open_show_page_boxes(&mut self) {
+        if let Some(prefs) = self.preferences.as_mut() {
+            prefs.draft.show_page_boxes = self.show_page_boxes;
         }
     }
 
@@ -437,6 +450,7 @@ impl PreferencesModel for Prefs<'_> {
             ("general.recent", PrefValue::Int(v)) => d.recent_limit = usize::try_from(v).unwrap_or(0).min(crate::RECENT_FILES_MAX),
             ("general.title_bar", PrefValue::Bool(v)) => d.system_title_bar = v,
             ("appearance.edge_shadows", PrefValue::Bool(v)) => d.show_page_edge_shadows = v,
+            ("view.form_reminder", PrefValue::Bool(v)) => d.show_form_field_reminder = v,
             ("appearance.highlight_fields", PrefValue::Bool(v)) => d.highlight_fields = v,
             ("appearance.reading.mode", PrefValue::Choice(id)) => {
                 if id == "custom" {
@@ -482,6 +496,7 @@ impl PreferencesModel for Prefs<'_> {
             }
             ("view.always", PrefValue::Bool(v)) => d.always_default_view = v,
             ("view.text_links", PrefValue::Bool(v)) => d.text_links = v,
+            ("view.show_page_boxes", PrefValue::Bool(on)) => d.show_page_boxes = on,
             ("view.units", PrefValue::Choice(id)) => d.units = lookup(&unit_table(), &id).unwrap_or(d.units),
             ("view.scroll_speed", PrefValue::Choice(id)) => d.scroll_speed = lookup(&speed_table(), &id).unwrap_or(d.scroll_speed),
             ("view.invert_middle", PrefValue::Bool(v)) => d.invert_middle_drag = v,
@@ -573,8 +588,10 @@ impl PreferencesModel for Prefs<'_> {
                 d.full_screen_fill = fresh.full_screen_fill;
                 d.full_screen_escape_exits = fresh.full_screen_escape_exits;
                 d.always_default_view = fresh.always_default_view;
+                d.show_form_field_reminder = fresh.show_form_field_reminder;
                 d.text_links = fresh.text_links;
                 d.units = fresh.units;
+                d.show_page_boxes = fresh.show_page_boxes;
                 d.scroll_speed = fresh.scroll_speed;
                 d.invert_middle_drag = fresh.invert_middle_drag;
             }
@@ -653,10 +670,12 @@ impl PreferencesDraft for Prefs<'_> {
         self.app.view_defaults = d.view_defaults;
         self.app.full_screen_fill = d.full_screen_fill;
         self.app.full_screen_escape_exits = d.full_screen_escape_exits;
+        self.app.show_form_field_reminder = d.show_form_field_reminder;
         self.app.highlight_fields = d.highlight_fields;
         self.app.always_default_view = d.always_default_view;
         self.app.text_links = d.text_links;
         self.app.units = d.units;
+        self.app.show_page_boxes = d.show_page_boxes;
         self.app.scroll_speed = d.scroll_speed;
         self.app.invert_middle_drag = d.invert_middle_drag;
         self.app.comment_prefs.author = d.author;
@@ -778,6 +797,7 @@ impl Prefs<'_> {
         let rows = vec![
             choice_row("view.mode", tl!("Default workspace mode"), d.default_mode, &mode_table())
                 .help(tl!("Used when opening PDFs. An explicit launch or control mode takes precedence for the session.")),
+            RowSpec::new("view.form_reminder", tl!("Show form field reminder"), RowKind::Bool(d.show_form_field_reminder)),
             choice_row("view.layout", tl!("Default page display"), v.display, &layout_table()),
             RowSpec::new("view.continuous", tl!("Continuous scrolling"), RowKind::Bool(v.continuous)),
             RowSpec::new("view.gaps", tl!("Show gaps between pages"), RowKind::Bool(v.page_gaps))
@@ -793,6 +813,8 @@ impl Prefs<'_> {
             RowSpec::new("view.text_links", tl!("Open web and email addresses written in the page text"), RowKind::Bool(d.text_links))
                 .help(tl!("Only web (http, https) and email addresses open, and PdfCraft asks first, as for other links.")),
             choice_row("view.units", tl!("Units"), d.units, &unit_table()).help(tl!("For page sizes and margins.")),
+            RowSpec::new("view.show_page_boxes", tl!("Show art, trim and bleed boxes"), RowKind::Bool(d.show_page_boxes))
+                .help(tl!("Box edge marks: bleed has one tick, trim has two, and art has three.")),
             choice_row("view.scroll_speed", tl!("Scroll speed (mouse wheel and arrow keys)"), d.scroll_speed, &speed_table()),
             RowSpec::new("view.invert_middle", tl!("Invert middle-button drag"), RowKind::Bool(d.invert_middle_drag))
                 .help(tl!("Panning or auto-scrolling with the middle (wheel) button moves the page the other way.")),

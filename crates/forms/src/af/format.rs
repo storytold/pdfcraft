@@ -518,6 +518,13 @@ pub fn format_date(dt: DateTime, fmt: &str) -> String {
 
 /// [`format_date`] with month and weekday names from `names`.
 pub fn format_date_in(dt: DateTime, fmt: &str, names: &DateNames) -> String {
+    format_date_meridiem(dt, fmt, names, ["am", "pm"])
+}
+
+/// [`format_date_in`] with `tt` written as `meridiem` (morning, afternoon) and `t` as their first letters: an
+/// XFA time picture's `A` is upper case (`2:30 PM`), where Acrobat's `tt` is lower case.
+pub(crate) fn format_date_meridiem(dt: DateTime, fmt: &str, names: &DateNames, meridiem: [&str; 2]) -> String {
+    let meridiem = meridiem[usize::from(dt.hh >= 12)];
     let chars: Vec<char> = fmt.chars().collect();
     let mut out = String::new();
     let mut i = 0;
@@ -582,8 +589,8 @@ pub fn format_date_in(dt: DateTime, fmt: &str, names: &DateNames) -> String {
             ('s', _) => {
                 let _ = write!(out, "{}", dt.ss);
             }
-            ('t', 2) => out.push_str(if dt.hh < 12 { "am" } else { "pm" }),
-            ('t', _) => out.push(if dt.hh < 12 { 'a' } else { 'p' }),
+            ('t', 2) => out.push_str(meridiem),
+            ('t', _) => out.extend(meridiem.chars().next()),
             (c, n) => out.extend(std::iter::repeat_n(c, n)),
         }
         i += n;
