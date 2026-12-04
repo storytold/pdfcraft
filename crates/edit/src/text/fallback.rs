@@ -126,6 +126,54 @@ pub(crate) fn compose_hangul(text: &str) -> Option<(String, Vec<(usize, usize)>)
     changed.then_some((out, map))
 }
 
+/// Styled `ranges` of the text [`compose_hangul`] read, as ranges of its result. A syllable is
+/// drawn as one glyph in one style, so a range that styles part of one (a jamo of a decomposed
+/// syllable) is widened to the whole syllable rather than shrinking to nothing; where two ranges
+/// then share a syllable, the one that starts first in the text read keeps it. An empty range stays empty, and the
+/// ranges stay disjoint, in the order given.
+pub(crate) fn composed_ranges(map: &[(usize, usize)], ranges: &[std::ops::Range<usize>]) -> Vec<std::ops::Range<usize>> {
+    // The map entry at `offset`, or the one before it.
+    let at = |offset: usize| match map.binary_search_by_key(&offset, |(from, _)| *from) {
+        Ok(i) => i,
+        Err(i) => i.saturating_sub(1),
+    };
+    // A jamo folded into the syllable before it adds nothing to the result: it maps where the
+    // boundary after it does. Any other character maps to where it starts.
+    let folded = |i: usize| map.get(i + 1).is_some_and(|next| map.get(i).is_some_and(|m| m.1 == next.1));
+    let widened: Vec<std::ops::Range<usize>> = ranges
+        .iter()
+        .map(|r| {
+            let end = composed_offset(map, r.end);
+            if r.is_empty() {
+                return end..end;
+            }
+            let mut i = at(r.start);
+            while i > 0 && folded(i) {
+                i -= 1;
+            }
+            map.get(i).map_or(0, |m| m.1).min(end)..end
+        })
+        .collect();
+    let mut order: Vec<usize> = (0..widened.len()).collect();
+    order.sort_by_key(|&i| (widened[i].start, ranges[i].start, i));
+    let mut out = widened.clone();
+    let mut taken = 0;
+    for i in order {
+        if !widened[i].is_empty() {
+            out[i].start = widened[i].start.max(taken).min(widened[i].end);
+            taken = taken.max(widened[i].end);
+        }
+    }
+    out
+}
+
+/// Source runs (`(range, run)`, covering the text in order) of the text [`compose_hangul`] read,
+/// as runs of its result: a syllable takes the run its first jamo had, and a run left with no
+/// text is left out, so the others still cover the text in order.
+pub(crate) fn composed_sources(map: &[(usize, usize)], sources: &[(std::ops::Range<usize>, usize)]) -> Vec<(std::ops::Range<usize>, usize)> {
+    sources.iter().map(|(r, run)| (composed_offset(map, r.start)..composed_offset(map, r.end), *run)).filter(|(r, _)| !r.is_empty()).collect()
+}
+
 /// `offset` in the text [`compose_hangul`] read, as an offset in its result. An offset that isn't
 /// a char boundary takes the boundary before it.
 pub(crate) fn composed_offset(map: &[(usize, usize)], offset: usize) -> usize {

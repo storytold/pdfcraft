@@ -392,6 +392,31 @@ mod tests {
         assert!(compose_hangul("\u{1112}\u{1176}").is_none());
     }
 
+    /// A style range over part of a decomposed syllable styles the whole syllable instead of
+    /// becoming empty; two ranges sharing a syllable leave it to the first; source runs still cover
+    /// the composed text in order, a syllable taking its first jamo's run.
+    #[test]
+    fn ranges_and_runs_over_decomposed_hangul_follow_whole_syllables() {
+        use fallback::{compose_hangul, composed_ranges, composed_sources};
+        // "A 한글 B": A, space (0..2), 한 as 2..5 5..8 8..11, 글 as 11..14 14..17 17..20, " B" 20..22.
+        let nfd = "A \u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF} B";
+        let (nfc, map) = compose_hangul(nfd).unwrap();
+        assert_eq!(nfc, "A 한글 B");
+        let one = |r: std::ops::Range<usize>| composed_ranges(&map, &[r]).swap_remove(0);
+        assert_eq!(one(5..8), 2..5, "the vowel alone styles 한");
+        assert_eq!(one(8..11), 2..5, "the final consonant alone styles 한");
+        assert_eq!(one(2..5), 2..5, "the initial alone styles 한");
+        assert_eq!(one(5..14), 2..8, "part of 한 and part of 글 style both");
+        assert_eq!(one(21..22), 9..10, "B keeps its place");
+        assert_eq!(one(5..5), 5..5, "an empty range stays empty");
+        // Two ranges in one syllable: the first keeps it, the second is left with nothing.
+        assert_eq!(composed_ranges(&map, &[2..5, 5..8]), [2..5, 5..5]);
+        assert_eq!(composed_ranges(&map, &[5..8, 2..5]), [5..5, 2..5], "the one that starts first, wherever it is listed");
+        assert_eq!(composed_ranges(&map, &[8..11, 0..2]), [2..5, 0..2], "the order given is kept");
+        assert_eq!(composed_sources(&map, &[(0..5, 0), (5..22, 1)]), [(0..5, 0), (5..10, 1)]);
+        assert_eq!(composed_sources(&map, &[(0..2, 0), (2..5, 1), (5..11, 2), (11..22, 3)]), [(0..2, 0), (2..5, 1), (5..10, 3)]);
+    }
+
     #[test]
     fn fallback_face_moves_on_when_the_best_face_lacks_a_character() {
         static JPAN: &[&str] = &["Jpan"];

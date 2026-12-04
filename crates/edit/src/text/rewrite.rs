@@ -1,8 +1,8 @@
 use super::blocks::{BlockStyle, RangeStyle, TextBlock, paragraph_separator, row_break, wrap};
 use super::fallback::{
-    Encoder, MAX_TYPE3_GLYPHS, Type3Fallback, Type3Run, compose_hangul, composed_offset, drop_unused_fallback_fonts, is_variation_selector,
-    needs_type3, no_japanese_font, source_character_advance, source_encodes, source_fallback_runs, source_family, source_program_completes,
-    source_runs, source_show, source_space, source_width, type3_encode, type3_font,
+    Encoder, MAX_TYPE3_GLYPHS, Type3Fallback, Type3Run, compose_hangul, composed_ranges, composed_sources, drop_unused_fallback_fonts,
+    is_variation_selector, needs_type3, no_japanese_font, source_character_advance, source_encodes, source_fallback_runs, source_family,
+    source_program_completes, source_runs, source_show, source_space, source_width, type3_encode, type3_font,
 };
 use super::interp::{Carry, Origin, TextState, interpret};
 use super::lines::{
@@ -1053,17 +1053,24 @@ pub(crate) fn rewrite_block_from(
     style: &BlockStyle,
     max_glyphs: usize,
 ) -> Result<LineEdit, EditError> {
-    // Decomposed Hangul is drawn as syllables; the styled ranges follow the text they style.
+    // Decomposed Hangul is drawn as syllables; the styled ranges and the source runs follow the
+    // text they style. A range over part of a syllable styles all of it, and one a range before
+    // it took that syllable from is left out. A run left with no text is left out, the others
+    // still covering the text in order.
     let composed = text.and_then(compose_hangul);
     let restyled;
     let (text, style) = match &composed {
         Some((composed, map)) => {
+            let given: Vec<_> = style.ranges.iter().map(|r| r.range.clone()).collect();
             restyled = BlockStyle {
                 ranges: style
                     .ranges
                     .iter()
-                    .map(|r| RangeStyle { range: composed_offset(map, r.range.start)..composed_offset(map, r.range.end), ..r.clone() })
+                    .zip(composed_ranges(map, &given))
+                    .filter(|(r, range)| r.range.is_empty() || !range.is_empty())
+                    .map(|(r, range)| RangeStyle { range, ..r.clone() })
                     .collect(),
+                sources: composed_sources(map, &style.sources),
                 ..style.clone()
             };
             (Some(composed.as_str()), &restyled)
