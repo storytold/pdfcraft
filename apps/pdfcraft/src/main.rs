@@ -253,6 +253,10 @@ fn rejoin_split_paths(args: Vec<String>, exists: impl Fn(&str) -> bool) -> Vec<S
 }
 
 fn main() -> eframe::Result {
+    #[cfg(windows)]
+    if let Some(code) = pdfcraft_engine::print::spool::helper_main() {
+        std::process::exit(code);
+    }
     // Before anything uses aws-lc: an `OPENSSL_ia32cap` naming a CPU feature this processor lacks
     // would stop it, so PdfCraft runs again without it (#2916, `crypto_env`).
     if let Some(code) = pdfcraft_platform::crypto_env::run_without_cpu_override() {
@@ -685,8 +689,6 @@ fn app_creator<'a>(
             set_taskbar_icon(window);
         }
         app.set_startup_update_check(!is_nightly());
-        app.printer_source = Some(pdfcraft_ui_egui::system_printers());
-        app.two_sided_source = Some(pdfcraft_ui_egui::system_two_sided());
         app.os_key_store_ids = cfg!(any(target_os = "macos", target_os = "windows"));
         // The native menu bar. Its Quit (⌘Q) closes the window rather than ending the process as
         // winit's does (#1136), so the close path asks about unsaved changes, as for the close

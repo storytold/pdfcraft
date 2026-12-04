@@ -58,6 +58,7 @@ pub(crate) fn rig_on(files: ScriptedFiles, setup: impl FnOnce(&mut PdfCraftApp) 
         {
             let mut app = crate::support::test_app(crate::support::host_with(host_jobs, host_files));
             app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.printer_source = Some(Arc::new(Vec::new));
             setup(&mut app);
             app
         }
@@ -730,45 +731,29 @@ fn a_listed_two_sided_answer_is_not_asked_again() {
     assert!(asked.lock().unwrap().is_empty(), "the list's answers are used: {:?}", asked.lock().unwrap());
 }
 
-/// Reads that hang (printers Windows can't reach) don't pile up as the user picks printer after
-/// printer: only as many run at once as the lane cap allows, and once one finishes the printer picked now is
-/// asked; a printer picked earlier whose read found no free lane is not asked unless picked again.
+/// A read superseded before the host runs it must not query an obsolete printer.
 #[test]
-fn hanging_two_sided_reads_are_capped() {
-    // The first printer says it prints two-sided and is never asked; the others are read.
-    let names: Vec<String> = (0..12).map(|i| format!("Away WSD {i:02}")).collect();
-    let listed = names.clone();
+fn obsolete_capability_reads_do_not_hold_the_selected_printer() {
     let mut h = harness();
-    h.state_mut().printer_source = Some(Arc::new(move || {
-        listed.iter().enumerate().map(|(i, n)| spool::Printer { two_sided: (i == 0).then_some(true), ..printer(n, i == 0) }).collect()
-    }));
-    h.state_mut().printer_papers_source = Some(Arc::new(|_| Vec::new()));
-    h.state_mut().default_paper_source = Some(Arc::new(|_| None));
-    let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+    list_printers(&mut h, &["Office", "Away", "Label"]);
+    let asked = Arc::new(Mutex::new(Vec::new()));
     let log = asked.clone();
-    h.state_mut().two_sided_source = Some(Arc::new(move |name: &str| {
-        log.lock().unwrap().push(name.to_string());
-        Some(true)
+    h.state_mut().capabilities_source = Some(Arc::new(move |name, _| {
+        log.lock().unwrap().push(name.to_owned());
+        Some(spool::query::Capabilities { two_sided: Some(true), ..Default::default() })
     }));
     h.open();
+    h.list();
+    assert!(h.state().print_draft.papers_loading());
+    h.pick(Some("Away"));
+    h.pick(Some("Label"));
     h.settle();
-    assert!(asked.lock().unwrap().is_empty(), "the listed answer is used");
-    // One pick per pass, with the host's jobs held like unreachable printers.
-    for name in &names[1..] {
-        h.pick(Some(name));
-    }
-    h.jobs.run_all();
-    let first = asked.lock().unwrap().clone();
-    let lanes = first.len();
-    assert!(lanes > 0 && lanes < names.len() - 1, "the cap holds back some picks: {lanes} of {}", names.len() - 1);
-    assert_eq!(first, names[1..=lanes], "the first picks fill the lanes, the rest find none free");
-    // The lanes are free again: the printer picked now is asked, not the one picked before it.
-    h.run_steps(2);
-    h.jobs.run_all();
-    let asked = asked.lock().unwrap().clone();
-    let (last, skipped) = (&names[names.len() - 1], &names[names.len() - 2]);
-    assert_eq!(asked.last(), Some(last), "the printer picked is asked once a read finishes");
-    assert!(!asked.contains(skipped), "a printer picked while every lane was busy isn't asked unless picked again");
+    assert_eq!(*asked.lock().unwrap(), ["Label"]);
+    assert_eq!(h.state().print_draft.printer.as_deref(), Some("Label"));
+    assert!(!h.state().print_draft.papers_loading());
+    h.pick(Some("Office"));
+    h.settle();
+    assert_eq!(*asked.lock().unwrap(), ["Label", "Office"]);
 }
 
 /// Print as image (Acrobat's Advanced Print Setup) is a choice in the Print dialog's Advanced
@@ -1137,7 +1122,7 @@ fn auto_select_default_paper_preserves_user_orientation() {
 }
 
 #[test]
-fn cached_papers_apply_immediately_and_refresh_in_background() {
+fn reopening_keeps_the_paper_choice_and_refreshes_driver_metadata() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let calls = Arc::new(AtomicUsize::new(0));
     let calls_clone = calls.clone();
@@ -1154,7 +1139,7 @@ fn cached_papers_apply_immediately_and_refresh_in_background() {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     let a4 = h.state().print_draft.paper;
     h.close();
-    // The cached papers apply before the refresh is read.
+    // The paper choice stays visible while the new dialog reads current driver metadata.
     h.open();
     assert_eq!(h.state().print_draft.paper, a4);
     h.settle();
@@ -1455,9 +1440,13 @@ fn a_booklet_decides_two_sided_itself() {
     // Printers of its own, listed as the dialog lists them (drivers unasked, #3554), with what each
     // driver said about two-sided: the machine's would decide what a booklet asks for, and on a
     // machine with none the list that loads would take these away.
-    h.state_mut().printer_source = Some(Arc::new(|| vec![printer("Laser", true), printer("Inkjet", false)]));
+    h.state_mut().printer_source = Some(Arc::new(|| {
+        vec![
+            spool::Printer { two_sided: Some(true), ..printer("Laser", true) },
+            spool::Printer { two_sided: Some(false), ..printer("Inkjet", false) },
+        ]
+    }));
     h.state_mut().two_sided_source = None;
-    h.state_mut().print_draft.two_sided = [("Laser".to_string(), Some(true)), ("Inkjet".to_string(), Some(false))].into_iter().collect();
     h.open();
     h.settle();
     assert_eq!(h.destination(), Destination::Printer("Laser".into()));
@@ -1745,4 +1734,73 @@ fn each_printer_keeps_what_it_last_printed_with_across_a_restart() {
     gone.open();
     gone.settle();
     assert_eq!(setup(&gone), office);
+}
+
+/// Names arrive before metadata, successful reads are shared by selections, and reopening
+/// starts a new session rather than reviving a driver's old default paper.
+#[test]
+fn hosted_print_uses_a_fresh_capability_session_with_selected_printer_caching() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut h = harness();
+    list_printers(&mut h, &["Office", "Label"]);
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let calls = asked.clone();
+    let changed = Arc::new(AtomicBool::new(false));
+    let change = changed.clone();
+    h.state_mut().capabilities_source = Some(Arc::new(move |name, _| {
+        calls.lock().unwrap().push(name.to_owned());
+        let width_pt = if change.load(Ordering::Acquire) {
+            360.0
+        } else if name == "Label" {
+            288.0
+        } else {
+            333.0
+        };
+        let size = spool::query::PaperSize { width_pt, height_pt: 432.0 };
+        Some(spool::query::Capabilities {
+            two_sided: Some(name == "Office"),
+            papers: vec![spool::query::Paper { name: "Stock".into(), size: size.clone() }],
+            default_paper: Some(size),
+        })
+    }));
+    h.open();
+    h.list();
+    assert_eq!(h.hosted().state().printers.len(), 2);
+    assert!(asked.lock().unwrap().is_empty(), "metadata is still held by the host");
+    h.pick(Some("Label"));
+    h.settle();
+    assert_eq!(h.state().print_draft.paper_size(), (288.0, 432.0));
+    h.pick(Some("Office"));
+    h.settle();
+    assert_eq!(h.state().print_draft.paper_size(), (333.0, 432.0));
+    h.pick(Some("Label"));
+    h.settle();
+    assert_eq!(h.state().print_draft.paper_size(), (288.0, 432.0));
+    assert_eq!(*asked.lock().unwrap(), ["Label", "Office"]);
+    changed.store(true, Ordering::Release);
+    h.reopen();
+    assert_eq!(h.state().print_draft.paper_size(), (360.0, 432.0));
+    assert_eq!(*asked.lock().unwrap(), ["Label", "Office", "Label"]);
+}
+
+/// A failed discovery must clear a stale destination and retain the framework's failure state.
+#[test]
+fn failed_discovery_does_not_report_no_printers_or_keep_a_stale_destination() {
+    let mut h = harness();
+    list_printers(&mut h, &["Office"]);
+    h.open();
+    h.settle();
+    assert_eq!(h.destination(), Destination::Printer("Office".into()));
+    h.close();
+    h.state_mut().printer_source = Some(Arc::new(|| panic!("synthetic discovery failure")));
+    h.open();
+    h.settle();
+    assert!(matches!(h.hosted().state().message, Some(craft::print::ui::Feedback::DiscoveryFailed)));
+    assert!(h.hosted().state().printers.is_empty());
+    assert!(!h.has_note("note.no_printers"));
+    assert_eq!(h.state().print_draft.printer, None);
+    h.pick(None);
+    h.ok();
+    assert!(!h.is_open());
+    assert!(!h.saved(0).is_empty());
 }

@@ -107,8 +107,8 @@ pub struct PrintDraft {
     pub driver_options_loading: Option<String>,
     /// The printer whose papers and default paper are being read in the background.
     pub papers_loading: Option<String>,
-    /// Whether each printer's driver takes two-sided settings, as read in the background for
-    /// the printer picked (see [`TwoSidedSource`](super::TwoSidedSource)); `None` when it couldn't be read.
+    /// Advisory duplex answers used when composing the selected printer's job.
+    /// `None` means support is unknown.
     pub two_sided: std::collections::BTreeMap<String, Option<bool>>,
     /// The paper, sizing and two-sided choice each printer was last printed with, the printer
     /// printed to last first; kept across restarts (#2001).

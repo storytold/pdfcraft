@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 #[cfg(not(target_arch = "wasm32"))]
-use craft::host::queue::{JobQueue, Priority, QueueOptions, QueueOrder};
+use craft::host::queue::{JobQueue, Priority, QueueOptions};
 use craft::host::{Jobs, Wake};
 use craft::print::ui::HostedPrint;
 use pdfcraft_engine::print::{self, Binding, BookletSubset, Content, Layout, Orientation, PageOrder, SizeMode, Subset, spool};
@@ -26,15 +26,7 @@ pub(crate) use setups::{from_json as setups_from_json, to_json as setups_to_json
 /// Label printing reads the printed area of at most this many pages (each is a quick render on
 /// the UI thread); further pages print whole.
 pub(crate) const LABEL_CROP_PAGES: usize = 50;
-/// Two-sided reads running at once. A driver Windows can't reach holds its read for about 48 s,
-/// so picking printer after printer could otherwise start a thread for each; past this, the
-/// printer picked is asked once a read finishes.
-#[cfg(not(target_arch = "wasm32"))]
-const TWO_SIDED_READS: usize = 4;
-
-/// Lists the printers off the UI thread (the desktop app sets [`PdfCraftApp::printer_source`]):
-/// CUPS' driverless discovery can wait on the network. Without a source the dialog reads them as
-/// it opens, so tests stay deterministic.
+/// A scripted printer list in place of system discovery, read through the host's jobs.
 pub type PrinterSource = std::sync::Arc<dyn Fn() -> Vec<spool::Printer> + Send + Sync>;
 
 /// Where a printer's driver options come from: the spooler's (`spool::printer_options_in`, in the
@@ -53,25 +45,8 @@ pub type PrinterPapersSource = std::sync::Arc<dyn Fn(&str) -> Vec<spool::Paper> 
 /// print-ready PDF and the job and answers as the spooler would. Called off the GUI thread.
 pub type Spooler = std::sync::Arc<dyn Fn(&[u8], &spool::Job) -> Result<String, String> + Send + Sync>;
 
-/// The system spooler's printers, as the desktop app's [`PrinterSource`]: its queues only, with
-/// no driver asked anything, so the list never waits on a printer (#2192).
-pub fn system_printers() -> PrinterSource {
-    std::sync::Arc::new(spool::printer_queues)
-}
-
-/// Reads whether one printer's driver takes two-sided settings, off the UI thread, for the
-/// printer picked (the desktop app sets [`PdfCraftApp::two_sided_source`]). The printer list
-/// leaves it unknown: reading a driver Windows can't reach takes it about 48 s, so the list
-/// doesn't wait for every printer's (#2192).
+/// A scripted duplex reader for the selected printer, run through the host's jobs.
 pub type TwoSidedSource = std::sync::Arc<dyn Fn(&str) -> Option<bool> + Send + Sync>;
-
-/// The system spooler's answer, as the desktop app's [`TwoSidedSource`].
-pub fn system_two_sided() -> TwoSidedSource {
-    std::sync::Arc::new(spool::two_sided)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-type PaperInfo = (Vec<spool::Paper>, Option<spool::Paper>);
 
 /// A print job being spooled: the ticket its queue entry has, where it goes, and the sheets the
 /// spooler has so far.
@@ -90,16 +65,22 @@ pub(crate) struct RunningPrint {
 pub(crate) struct PrintTasks {
     /// The printer list being read; a list already queued is as fresh as a new one.
     #[cfg(not(target_arch = "wasm32"))]
-    lists: JobQueue<(), Option<Vec<spool::Printer>>>,
+    lists: JobQueue<u64, Option<Vec<spool::Printer>>>,
+    /// The discovery requested by the current dialog; older replies are discarded.
+    #[cfg(not(target_arch = "wasm32"))]
+    list_ticket: u64,
     /// Driver options, by printer (`read_options_in_background`).
     #[cfg(not(target_arch = "wasm32"))]
     options: JobQueue<String, Vec<spool::PrinterOption>>,
-    /// The papers and default paper, by printer (`read_papers_in_background`).
+    /// Selected-printer metadata and session invalidation policy.
     #[cfg(not(target_arch = "wasm32"))]
-    papers: JobQueue<String, PaperInfo>,
-    /// Two-sided support, by printer; at most [`TWO_SIDED_READS`] run at once.
+    capabilities: spool::CapabilitiesSession,
+    /// The selection whose metadata has been applied to the draft.
     #[cfg(not(target_arch = "wasm32"))]
-    two_sided: JobQueue<String, Option<bool>>,
+    applied: Option<String>,
+    /// Native preferences windows, whose completion invalidates only that printer.
+    #[cfg(not(target_arch = "wasm32"))]
+    preferences: JobQueue<String, Result<(), String>>,
     /// The jobs being spooled, by ticket.
     #[cfg(not(target_arch = "wasm32"))]
     jobs: JobQueue<u64, Result<String, String>>,
@@ -109,9 +90,6 @@ pub(crate) struct PrintTasks {
     /// The ticket the next job gets.
     #[cfg(not(target_arch = "wasm32"))]
     next_ticket: u64,
-    /// Cached papers and default paper per printer so switching printers avoids re-querying.
-    #[cfg(not(target_arch = "wasm32"))]
-    papers_cache: std::collections::HashMap<String, PaperInfo>,
     /// The last printer list, which the dialog offers at once the next time it opens.
     pub(crate) listed: Vec<craft::print::ui::Printer>,
     /// Wakes the app when a job reports.
@@ -136,18 +114,15 @@ impl PrintTasks {
             let options = |name| QueueOptions { name, ..QueueOptions::default() };
             Self {
                 lists: JobQueue::new(jobs.clone(), wake.clone(), options("print-printers")),
+                list_ticket: 0,
                 options: JobQueue::new(jobs.clone(), wake.clone(), options("print-options")),
-                papers: JobQueue::new(jobs.clone(), wake.clone(), options("print-papers")),
-                two_sided: JobQueue::new(
-                    jobs.clone(),
-                    wake.clone(),
-                    // A read for each pick, in the order the picks came.
-                    QueueOptions { lanes: TWO_SIDED_READS, name: "print-two-sided", order: QueueOrder::OldestFirst },
-                ),
+
+                capabilities: spool::CapabilitiesSession::new(jobs.clone()),
+                applied: None,
+                preferences: JobQueue::new(jobs.clone(), wake.clone(), options("printer-preferences")),
                 jobs: JobQueue::new(jobs, wake.clone(), options("print-jobs")),
                 running: Vec::new(),
                 next_ticket: 0,
-                papers_cache: std::collections::HashMap::new(),
                 listed: Vec::new(),
                 wake,
             }
@@ -163,14 +138,11 @@ impl PrintTasks {
 
 /// The printers to offer when no [`PrinterSource`] is set: the spooler's, or in a browser its
 /// print dialog.
+#[cfg(target_arch = "wasm32")]
 fn listed_printers() -> Vec<spool::Printer> {
     #[cfg(target_arch = "wasm32")]
     {
         vec![spool::Printer { name: crate::web_print::BROWSER_PRINTER.to_string(), default: true, two_sided: None, description: String::new() }]
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        spool::printer_queues()
     }
 }
 
@@ -272,7 +244,7 @@ impl PdfCraftApp {
     pub(crate) fn record_listed(&mut self, list: &[spool::Printer]) {
         self.print_tasks.listed = offered_printers(list);
         for p in list {
-            // Only a known answer: an inserted `None` would stop `poll_two_sided` asking.
+            // An unknown list answer must not replace selected-printer metadata.
             if let Some(two_sided) = p.two_sided {
                 self.print_draft.two_sided.insert(p.name.clone(), Some(two_sided));
             }
@@ -286,12 +258,22 @@ impl PdfCraftApp {
     fn list_printers(&mut self) -> std::sync::mpsc::Receiver<Vec<craft::print::ui::Printer>> {
         let (tx, rx) = std::sync::mpsc::channel();
         let source = self.printer_source.clone();
-        self.print_tasks.lists.submit((), Priority::VISIBLE, move |_| {
+        self.print_tasks.lists.reprioritize(|_, _| None);
+        self.print_tasks.list_ticket = self.print_tasks.list_ticket.wrapping_add(1);
+        let ticket = self.print_tasks.list_ticket;
+        self.print_tasks.lists.submit(ticket, Priority::VISIBLE, move |cancel| {
+            if cancel.is_cancelled() {
+                return None;
+            }
             let list = pdfcraft_engine::guard(|| match &source {
-                Some(source) => source(),
-                None => listed_printers(),
+                Some(source) => Ok(source()),
+                None => spool::query_printers(),
             })
+            .ok()?
             .ok()?;
+            if cancel.is_cancelled() {
+                return None;
+            }
             // The receiver may be gone (the dialog closed): nothing to report to then.
             let _ = tx.send(offered_printers(&list));
             Some(list)
@@ -327,52 +309,50 @@ impl PdfCraftApp {
         }
     }
 
-    /// Read `printer`'s papers and default paper off the GUI thread (#5861); `poll_print` picks them up.
-    /// A read already under way for the same printer is left to finish.
+    /// Select metadata through the shared dialog session.
     #[cfg(not(target_arch = "wasm32"))]
     fn read_papers_in_background(&mut self, printer: String) {
-        if let Some((papers, default_paper)) = self.print_tasks.papers_cache.get(&printer).cloned() {
-            let d = &mut self.print_draft;
-            if d.printer.as_deref() == Some(printer.as_str()) {
-                d.apply_printer_papers(papers);
-                if !d.paper_overridden {
-                    d.apply_default_paper(default_paper);
-                }
-            }
+        self.print_tasks.applied = None;
+        self.print_draft.papers_loading = Some(printer);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn metadata_source(&self) -> spool::CapabilitiesSource {
+        if let Some(source) = &self.capabilities_source {
+            return source.clone();
         }
-        self.print_draft.papers_loading = Some(printer.clone());
-        if self.print_tasks.papers.contains(&printer) {
-            return;
+        if self.printer_source.is_none()
+            && self.two_sided_source.is_none()
+            && self.printer_papers_source.is_none()
+            && self.default_paper_source.is_none()
+        {
+            return Arc::new(spool::query_capabilities);
         }
-        let papers_source = self.printer_papers_source.clone();
-        let default_source = self.default_paper_source.clone();
-        let name = printer.clone();
-        self.print_tasks.papers.submit(printer, Priority::VISIBLE, move |_| {
-            pdfcraft_engine::guard(|| match (&papers_source, &default_source) {
-                (None, None) => spool::printer_paper_info(&name),
-                (papers_s, def_s) => {
-                    let papers = match papers_s {
-                        Some(s) => s(&name),
-                        None => spool::printer_papers(&name),
-                    };
-                    let def = match def_s {
-                        Some(s) => s(&name),
-                        None => spool::printer_default_paper(&name),
-                    };
-                    (papers, def)
-                }
+        let duplex = self.two_sided_source.clone();
+        let papers = self.printer_papers_source.clone();
+        let default = self.default_paper_source.clone();
+        let known = self.print_draft.two_sided.clone();
+        Arc::new(move |name, _| {
+            Some(spool::query::Capabilities {
+                two_sided: known.get(name).copied().flatten().or_else(|| duplex.as_ref().and_then(|s| s(name))),
+                papers: papers
+                    .as_ref()
+                    .map(|s| s(name))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(name, (width_pt, height_pt))| spool::query::Paper { name, size: spool::query::PaperSize { width_pt, height_pt } })
+                    .collect(),
+                default_paper: default
+                    .as_ref()
+                    .and_then(|s| s(name))
+                    .map(|(_, (width_pt, height_pt))| spool::query::PaperSize { width_pt, height_pt }),
             })
-            // A read that died leaves the paper list as it is.
-            .unwrap_or_default()
-        });
+        })
     }
 
     /// The papers and default paper read for `printer` arrived.
     #[cfg(not(target_arch = "wasm32"))]
     fn receive_papers(&mut self, printer: String, papers: Vec<spool::Paper>, default_paper: Option<spool::Paper>) {
-        if !papers.is_empty() || default_paper.is_some() {
-            self.print_tasks.papers_cache.insert(printer.clone(), (papers.clone(), default_paper.clone()));
-        }
         let d = &mut self.print_draft;
         if d.papers_loading.as_deref() == Some(printer.as_str()) {
             d.papers_loading = None;
@@ -419,20 +399,25 @@ impl PdfCraftApp {
         self.poll_web_print();
         #[cfg(not(target_arch = "wasm32"))]
         {
-            while let Some(done) = self.print_tasks.papers.try_recv() {
-                let (papers, default_paper) = done.result;
-                self.receive_papers(done.key, papers, default_paper);
+            while let Some(done) = self.print_tasks.preferences.try_recv() {
+                self.print_tasks.capabilities.invalidate(&done.key);
+                self.print_draft.two_sided.remove(&done.key);
+                if self.print_draft.printer.as_ref() == Some(&done.key) {
+                    self.print_tasks.applied = None;
+                    self.print_draft.driver_error = done.result.err();
+                } else if let Err(error) = done.result {
+                    self.notify_error(error);
+                }
             }
             while let Some(done) = self.print_tasks.options.try_recv() {
                 self.receive_options(done.key, done.result);
             }
             while let Some(done) = self.print_tasks.lists.try_recv() {
-                // A source that died lists nothing new; the dialog keeps what it has.
-                if let Some(list) = done.result {
-                    self.receive_list(list);
+                if done.key == self.print_tasks.list_ticket {
+                    self.receive_list(done.result.unwrap_or_default());
                 }
             }
-            self.poll_two_sided();
+            self.poll_capabilities();
             self.poll_jobs();
         }
     }
@@ -486,31 +471,41 @@ impl PdfCraftApp {
         );
     }
 
-    /// Pick up two-sided answers that arrived, and ask for the picked printer's when the list
-    /// doesn't say, nobody has asked yet and a lane is free: a read never waits in the queue for
-    /// a printer that is no longer the one picked.
+    /// Apply only the current selection's metadata; obsolete replies stay in the shared session.
     #[cfg(not(target_arch = "wasm32"))]
-    fn poll_two_sided(&mut self) {
-        while let Some(done) = self.print_tasks.two_sided.try_recv() {
-            self.print_draft.two_sided.insert(done.key, done.result);
-        }
-        if !self.dialogs.is_open::<HostedPrint>() {
+    fn poll_capabilities(&mut self) {
+        let name = self.print_draft.printer.clone().filter(|name| {
+            self.dialogs.is_open::<HostedPrint>()
+                && !self.print_tasks.lists.contains(&self.print_tasks.list_ticket)
+                && self.print_tasks.listed.iter().any(|p| &p.name == name)
+        });
+        let source = self.metadata_source();
+        let tasks = &mut self.print_tasks;
+        tasks.capabilities.select(name.as_deref(), &source, tasks.wake.clone());
+        tasks.capabilities.poll();
+        let Some(name) = name else {
+            tasks.applied = None;
+            self.print_draft.papers_loading = None;
+            return;
+        };
+        if tasks.applied.as_ref() == Some(&name) {
             return;
         }
-        let Some(source) = self.two_sided_source.clone() else { return };
-        let Some(name) = self.print_draft.printer.clone() else { return };
-        let queue = &self.print_tasks.two_sided;
-        // A read is out from its submit until its answer arrives, whether or not its lane has started it yet.
-        let out = queue.counts();
-        if !self.print_tasks.listed.iter().any(|p| p.name == name)
-            || self.print_draft.two_sided.contains_key(&name)
-            || queue.contains(&name)
-            || out.queued + out.running >= TWO_SIDED_READS
-        {
+        let Some(answer) = tasks.capabilities.answer(&name).cloned() else {
+            self.print_draft.papers_loading = Some(name);
             return;
-        }
-        let asked = name.clone();
-        queue.submit(name, Priority::VISIBLE, move |_| pdfcraft_engine::guard(|| source(&asked)).unwrap_or(None));
+        };
+        tasks.applied = Some(name.clone());
+        self.print_draft.two_sided.insert(name.clone(), answer.as_ref().and_then(|caps| caps.two_sided));
+        let (papers, default) = answer.as_ref().map(spool::capability_papers).unwrap_or_default();
+        self.receive_papers(name, papers, default);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn refresh_capabilities(&mut self) {
+        self.print_tasks.capabilities.refresh();
+        self.print_tasks.applied = None;
+        self.print_draft.two_sided.clear();
     }
 
     /// Report the outcome of a finished print job to the user.
@@ -527,7 +522,7 @@ impl PdfCraftApp {
     /// the file is written when the user has chosen where, and that write answers the held OK.
     pub fn print_now(&mut self, ctx: &egui::Context) -> Result<PrintStart, String> {
         let discovering = self.dialogs.get::<HostedPrint>().is_some_and(|p| p.state().discovering());
-        if still_looking(&self.print_draft, discovering) || self.print_draft.papers_loading() {
+        if still_looking(&self.print_draft, discovering) || (discovering && self.print_draft.printer.is_some()) || self.print_draft.papers_loading() {
             return Err(tl!("Looking for printers…").to_string());
         }
         // What's typed in a form field is part of what's printed (#166).
@@ -926,6 +921,54 @@ mod tests {
         d.printer = None;
         d.booklet_subset = BookletSubset::BothSides;
         assert_eq!(d.job("a.pdf").duplex, Some(spool::Duplex::ShortEdge));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn closing_preferences_invalidates_only_that_printers_metadata() {
+        let jobs = Arc::new(craft::host::ManualJobs::new());
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.print_tasks = PrintTasks::new(jobs.clone(), Wake::none());
+        let list: Vec<_> = ["Office", "Other"]
+            .map(|name| spool::Printer { name: name.into(), default: name == "Office", two_sided: None, description: String::new() })
+            .into();
+        app.record_listed(&list);
+        app.print_draft.printer = Some("Office".into());
+        let mut state = craft::print::ui::State::default();
+        state.printers = offered_printers(&list);
+        state.settings.destination = craft::print::ui::Destination::Printer("Office".into());
+        app.dialogs.open(HostedPrint::new(state, body::fields_from_draft(&app.print_draft), Vec::new()));
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let calls = asked.clone();
+        app.capabilities_source = Some(Arc::new(move |name, _| {
+            let mut calls = calls.lock().unwrap();
+            calls.push(name.to_owned());
+            let size = spool::query::PaperSize { width_pt: 250.0 + calls.len() as f64, height_pt: 400.0 };
+            Some(spool::query::Capabilities {
+                two_sided: Some(true),
+                papers: vec![spool::query::Paper { name: "Stock".into(), size: size.clone() }],
+                default_paper: Some(size),
+            })
+        }));
+        for name in ["Office", "Other"] {
+            app.print_draft.printer = Some(name.into());
+            app.poll_print();
+            jobs.run_all();
+            app.poll_print();
+        }
+        let other_paper = app.print_draft.paper_size();
+        // A stand-in completion, without opening a driver window or submitting a job.
+        app.print_tasks.preferences.submit("Office".into(), Priority::VISIBLE, |_| Ok(()));
+        jobs.run_all();
+        app.poll_print();
+        assert_eq!(app.print_draft.paper_size(), other_paper);
+        assert_eq!(*asked.lock().unwrap(), ["Office", "Other"]);
+        app.print_draft.printer = Some("Office".into());
+        app.poll_print();
+        jobs.run_all();
+        app.poll_print();
+        assert_eq!(*asked.lock().unwrap(), ["Office", "Other", "Office"]);
+        assert_ne!(app.print_draft.paper_size(), other_paper);
     }
 
     /// A job being spooled holds the print progress card, counting its sheets as the spooler

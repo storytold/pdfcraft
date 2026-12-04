@@ -8,7 +8,7 @@ use pdfcraft_engine::print::{self, spool};
 
 use super::draft::{Handling, PrintDraft, Which};
 use super::sheet::SheetInput;
-use super::{PREVIEW_MAX_SIDE, PrintStart, body, default_printer, listed_printers, offered, offered_printers, sheet, still_looking};
+use super::{PREVIEW_MAX_SIDE, PrintStart, body, default_printer, offered, sheet, still_looking};
 use crate::PdfCraftApp;
 use crate::canvas::pictures::{DocPages, PrintPage};
 
@@ -50,16 +50,11 @@ impl PdfCraftApp {
     pub fn open_print(&mut self) {
         let Some((i, id)) = self.active_ids() else { return };
         #[cfg(not(target_arch = "wasm32"))]
-        let (printers, listening) = if self.printer_source.is_some() {
-            // The list from the last time the dialog opened, until the fresh one arrives.
-            let receiver = self.list_printers();
-            (self.print_tasks.listed.clone(), Some(receiver))
-        } else {
-            (self.sync_listed(), None)
-        };
+        self.refresh_capabilities();
+        #[cfg(not(target_arch = "wasm32"))]
+        let (printers, listening) = (self.print_tasks.listed.clone(), Some(self.list_printers()));
         #[cfg(target_arch = "wasm32")]
         let printers = self.sync_listed();
-
         let current = self.views[i].current();
         let selected: Vec<usize> = self.views[i].selected.items.to_vec();
         let mut keep = std::mem::take(&mut self.print_draft);
@@ -133,7 +128,7 @@ impl PdfCraftApp {
 
         let Some((sizes, _)) = self.page_geometry(id) else { return };
         let fields = body::fields_from_draft(&self.print_draft);
-        let no_printers = state.printers.is_empty() && !state.discovering();
+        let no_printers = state.printers.is_empty() && matches!(state.message, Some(craft::print::ui::Feedback::NoPrinters));
         let sections = body::build(&self.print_draft, &sizes, self.units, self.print_draft.area.is_some(), no_printers);
         let mut dialog = HostedPrint::new(state, fields, sections).layout(PrintLayout::Document).held_ok();
         dialog.set_driver(DriverControls::Properties);
@@ -144,10 +139,11 @@ impl PdfCraftApp {
     }
 
     /// The printers the spooler lists right now, recorded as the last list.
+    #[cfg(target_arch = "wasm32")]
     fn sync_listed(&mut self) -> Vec<craft::print::ui::Printer> {
-        let list = listed_printers();
+        let list = super::listed_printers();
         self.record_listed(&list);
-        offered_printers(&list)
+        super::offered_printers(&list)
     }
 
     /// The page sizes and labels of the document.
@@ -158,7 +154,7 @@ impl PdfCraftApp {
         Some((sizes, labels))
     }
 
-    /// Asks for a fresh printer list: the app's source reads it in the background, without one the spooler is asked now.
+    /// Refresh the printer list and capability session through the host's jobs.
     /// A list already being read is the fresh one (the dialog's first pass asks too, as `State::refresh` refuses to
     /// while it discovers): reading again would replace the job that owns the dialog's receiver.
     fn refresh_printers(&mut self) {
@@ -166,16 +162,19 @@ impl PdfCraftApp {
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if self.printer_source.is_some() {
+        {
+            self.refresh_capabilities();
             let receiver = self.list_printers();
             if let Some(dialog) = self.dialogs.get_mut::<HostedPrint>() {
                 dialog.listen(receiver);
             }
-            return;
         }
-        let printers = self.sync_listed();
-        if let Some(dialog) = self.dialogs.get_mut::<HostedPrint>() {
-            dialog.state_mut().printers = printers;
+        #[cfg(target_arch = "wasm32")]
+        {
+            let printers = self.sync_listed();
+            if let Some(dialog) = self.dialogs.get_mut::<HostedPrint>() {
+                dialog.state_mut().printers = printers;
+            }
         }
     }
 
@@ -208,7 +207,7 @@ impl PdfCraftApp {
         let step = dialog.take_preview_step();
         let paper_px = dialog.take_paper_px();
         let ok = dialog.take_ok();
-        let no_printers = dialog.state().printers.is_empty() && !dialog.state().discovering();
+        let no_printers = dialog.state().printers.is_empty() && matches!(dialog.state().message, Some(craft::print::ui::Feedback::NoPrinters));
         if refresh {
             self.refresh_printers();
         }
@@ -318,11 +317,15 @@ impl PdfCraftApp {
     /// the dialog's own fallback for a printer the list doesn't have would otherwise win.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn show_chosen_printer(&mut self) {
-        let Some(printer) = self.print_draft.printer.clone() else { return };
+        let destination = match self.print_draft.printer.clone() {
+            Some(printer) => Destination::Printer(printer),
+            None if self.print_draft.printer_picked => Destination::File,
+            None => Destination::Printer(String::new()),
+        };
         let duplex = duplex_to_ui(self.print_draft.duplex);
         let Some(dialog) = self.dialogs.get_mut::<HostedPrint>() else { return };
         let settings = &mut dialog.state_mut().settings;
-        settings.destination = Destination::Printer(printer);
+        settings.destination = destination;
         settings.duplex = duplex;
     }
 
@@ -387,7 +390,7 @@ impl PdfCraftApp {
         let d = &mut self.print_draft;
         let Some(p) = d.printer.clone() else { return };
         d.driver_error = None;
-        match spool::show_printer_properties(&p, parent) {
+        match spool::show_printer_properties(&p, parent, &d.papers) {
             Ok(Some((name, size))) => d.apply_driver_paper(name, size),
             Ok(None) => {}
             Err(e) => d.driver_error = Some(e.to_string()),
@@ -400,7 +403,14 @@ impl PdfCraftApp {
         let d = &mut self.print_draft;
         let Some(p) = d.printer.clone() else { return };
         if spool::HAS_PRINTER_PREFERENCES {
-            d.driver_error = spool::open_printer_preferences(&p).err().map(|e| e.to_string());
+            #[cfg(not(target_arch = "wasm32"))]
+            if !self.print_tasks.preferences.contains(&p) {
+                d.driver_error = None;
+                let name = p.clone();
+                self.print_tasks
+                    .preferences
+                    .submit(p, super::Priority::VISIBLE, move |_| spool::wait_printer_preferences(&name).map_err(|e| e.to_string()));
+            }
             return;
         }
         let read = d.driver_options.as_ref().is_none_or(|(read_for, _)| *read_for != p) && d.driver_options_loading.as_deref() != Some(p.as_str());
