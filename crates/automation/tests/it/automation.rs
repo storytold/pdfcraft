@@ -11764,6 +11764,28 @@ fn centre_lengths_are_points_on_a_user_unit_page() {
     // Half the 10-point text height, listed in points like the centre beside it.
     assert!((centre[1]["arm"].as_f64().unwrap() - 5.0).abs() < 1e-6, "{centre}");
     assert_eq!(centre[1]["points"][0], json!([150.0, 250.0]));
+    // A fixed arm is in points too, and listed as given.
+    ok(&mut a, "measure_centre_mark", json!({"doc":doc,"page":1,"centre":[300,250],"radius":40,"size":"fixed:10"}));
+    let centre = ok(&mut a, "measure_list", json!({"doc":doc}))["centre"].clone();
+    assert!((centre[2]["arm"].as_f64().unwrap() - 10.0).abs() < 1e-6, "{centre}");
+    // So is the radius: a 10-point arm and gap leave no room within 1 point past a 15-point
+    // rim, though 15 units would (30 points); past a 40-point one they are drawn.
+    let mark = |r: u32| json!({"doc":doc,"page":1,"centre":[300,400],"radius":r,"size":"fixed:10","extension":"fixed:1","extension_lines":true});
+    assert_eq!(ok(&mut a, "measure_centre_mark", mark(15))["centre_mark"]["extension_lines_drawn"], false);
+    assert_eq!(ok(&mut a, "measure_centre_mark", mark(40))["centre_mark"]["extension_lines_drawn"], true);
+    // A 2-point width is written as 1 unit; the width limit is 100 points, not 100 units.
+    ok(&mut a, "measure_centre_line", json!({"doc":doc,"page":1,"lines":[[[20,500],[220,500]],[[20,540],[220,540]]],"width":2}));
+    let before = ok(&mut a, "doc_list", json!({}));
+    let wide = json!({"doc":doc,"page":1,"lines":[[[20,500],[220,500]],[[20,540],[220,540]]],"width":150});
+    assert!(a.call("measure_centre_line", &wide).is_err());
+    assert_eq!(ok(&mut a, "doc_list", json!({})), before);
+    ok(&mut a, "doc_save", json!({"doc":doc,"path":"out.pdf"}));
+    let d = pdfcraft_cos::Document::open(std::sync::Arc::new(std::fs::read(dir.join("out.pdf")).unwrap())).unwrap();
+    let page = pdfcraft_model::page_at(&d, 0).unwrap();
+    let annots = d.resolve(page.dict.get(b"Annots").unwrap()).as_array().unwrap().clone();
+    let last = d.resolve(annots.last().unwrap()).as_dict().unwrap().clone();
+    let bs = d.resolve(last.get(b"BS").unwrap()).as_dict().unwrap().clone();
+    assert_eq!(bs.get(b"W").and_then(pdfcraft_cos::Object::as_f64), Some(1.0), "{bs:?}");
     let _ = std::fs::remove_dir_all(dir);
 }
 

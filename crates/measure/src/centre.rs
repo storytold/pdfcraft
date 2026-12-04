@@ -528,11 +528,15 @@ fn dashes(p: Point, q: Point, new: &NewCentre) -> Vec<Vec<Point>> {
 }
 
 fn check(new: &NewCentre) -> Result<()> {
-    if !(in_range(new.style.width, MAX_WIDTH) && in_range(new.line_type_scale, MAX_SCALE) && in_range(new.text_height, MAX_SCALE)) {
-        return Err(invalid("a centre line or mark needs a width up to 100, and a line-type scale and text height up to 1000"));
-    }
     if !(new.user_unit.is_finite() && new.user_unit > 0.0) {
         return Err(invalid("the user unit must be finite and positive"));
+    }
+    // The width and text height limits are in points, whatever the page's /UserUnit.
+    let (width, text_height) = (new.style.width * new.user_unit, new.text_height * new.user_unit);
+    if !(in_range(width, MAX_WIDTH) && in_range(new.line_type_scale, MAX_SCALE) && in_range(text_height, MAX_SCALE)) {
+        return Err(invalid(
+            "a centre line or mark needs a width up to 100 points, a line-type scale up to 1000 and a text height up to 1000 points",
+        ));
     }
     if new.author.len() > 512 {
         return Err(invalid("author must be at most 512 bytes"));
