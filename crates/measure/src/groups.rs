@@ -718,7 +718,9 @@ fn geometry(doc: &Document, r: ObjRef) -> Option<Dict> {
     let mut d = Dict::new();
     let numbers = |key: &[u8]| -> Vec<f64> {
         let v = a.get(key).map(|v| doc.resolve(v));
-        let list = v.as_deref().and_then(Object::as_array).map(|xs| xs.iter().take(MAX_POINTS.saturating_mul(2)).map(Object::as_f64).collect());
+        // A path past the point limit has no shape here: a truncated one would be stored as if whole.
+        let list = v.as_deref().and_then(Object::as_array).filter(|xs| xs.len() <= MAX_POINTS.saturating_mul(2));
+        let list = list.map(|xs| xs.iter().map(|x| doc.resolve(x).as_f64()).collect());
         list.and_then(|xs: Option<Vec<f64>>| xs).filter(|xs| xs.iter().all(|x| x.is_finite())).unwrap_or_default()
     };
     if kind == b"linear" {

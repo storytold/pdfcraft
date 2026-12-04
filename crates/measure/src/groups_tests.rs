@@ -486,3 +486,32 @@ fn a_measurement_without_readable_geometry_gets_no_entry_and_cant_be_moved() {
     let e = apply(&mut d, &GroupEdit::Assign { group: g, members: vec![At { page: 0, index: 0 }] }, &meta()).unwrap_err();
     assert!(e.to_string().contains("measurement 1 on page 1"), "{e}");
 }
+
+#[test]
+fn a_path_past_the_point_limit_is_not_stored_cut_short() {
+    let mut d = doc("", &[]);
+    let vertices: Vec<Object> = (0..crate::MAX_POINTS * 2 + 2).map(|i| Object::Real(i as f64)).collect();
+    let mut a = line_dimension(None);
+    a.set(b"Subtype".to_vec(), Object::name("PolyLine"));
+    a.set(b"IT".to_vec(), Object::name("PolyLineDimension"));
+    a.set(b"Vertices".to_vec(), Object::Array(vertices));
+    let long = d.add(Object::Dict(a));
+    set_annots(&mut d, vec![Object::Ref(long)]);
+    let g = add_group(&mut d, "Plan");
+    assert!(stored(&d, b"Dimensions").is_empty(), "no entry holds the first points of a longer path");
+    let e = apply(&mut d, &GroupEdit::Assign { group: g, members: vec![At { page: 0, index: 0 }] }, &meta()).unwrap_err();
+    assert!(e.to_string().contains("measurement 1 on page 1"), "{e}");
+}
+
+#[test]
+fn a_line_whose_ends_are_indirect_numbers_can_be_moved() {
+    let mut d = doc("", &[]);
+    let ends: Vec<Object> = [0.0, 10.0, 50.0, 10.0].into_iter().map(|x| Object::Ref(d.add(Object::Real(x)))).collect();
+    let mut a = line_dimension(None);
+    a.set(b"L".to_vec(), Object::Array(ends));
+    let line = d.add(Object::Dict(a));
+    set_annots(&mut d, vec![Object::Ref(line)]);
+    let g = add_group(&mut d, "Plan");
+    apply(&mut d, &GroupEdit::Assign { group: g, members: vec![At { page: 0, index: 0 }] }, &meta()).unwrap();
+    assert_eq!(members(&reopen(&d), g), vec![At { page: 0, index: 0 }]);
+}
