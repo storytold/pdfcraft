@@ -1,6 +1,6 @@
 use super::build::{Build, CONFLICT, CONTROL, NewNodes, STRUCTURED, TOO_MANY, build_children, escape, fresh_datasets, skipped, xml_name};
 use super::import::{ImportNode, serialize_nodes};
-use super::values::Want;
+use super::values::{InPlace, Want};
 use super::write::MAX_PACKET_WRITE;
 use super::{DataPath, HashMap, MAX_NODES, XFA_DATA_NS};
 
@@ -309,39 +309,112 @@ fn mark_data_group_edit(src: &str, node: crate::xml::Node) -> Option<Edit> {
     Some(Edit { start: at, end: at, text })
 }
 
+/// Element children by local name, per element visited (built once each).
+type ChildIndex = HashMap<crate::xml::NodeId, HashMap<String, Vec<crate::xml::NodeId>>>;
+
+/// Where `path` leads below `data`: the deepest element along it, how many of its steps lead
+/// there, and how many elements named as the next step that element holds.
+fn locate<'a>(data: crate::xml::Node<'a>, path: &[(String, usize)], index: &mut ChildIndex) -> (crate::xml::Node<'a>, usize, usize) {
+    let tree = data.document();
+    let mut node = data;
+    let mut depth = 0;
+    for (name, idx) in path {
+        let kids = index.entry(node.id()).or_insert_with(|| {
+            let mut by: HashMap<String, Vec<crate::xml::NodeId>> = HashMap::new();
+            for c in node.children().filter(|c| c.is_element()) {
+                by.entry(c.tag_name().name().to_string()).or_default().push(c.id());
+            }
+            by
+        });
+        let same = kids.get(name.as_str());
+        match same.and_then(|v| v.get(*idx)).and_then(|id| tree.get_node(*id)) {
+            Some(next) => {
+                node = next;
+                depth += 1;
+            }
+            None => return (node, depth, same.map_or(0, Vec::len)),
+        }
+    }
+    (node, depth, 0)
+}
+
+/// What of `path` must be added below the element [`locate`] found `depth` steps along it: the
+/// remaining steps, the first one's index counted past the `have` elements of its name there.
+fn missing_part(path: &[(String, usize)], depth: usize, have: usize) -> DataPath {
+    let mut rest: DataPath = path.get(depth..).unwrap_or_default().to_vec();
+    if let Some(first) = rest.first_mut() {
+        first.1 = first.1.saturating_sub(have);
+    }
+    rest
+}
+
+/// The first of `buttons` (one long-format group's) whose node the merger would have to add but
+/// can't: past [`Build::at`]'s limits, given what `added` builds already and what `budget` has
+/// left, which the other fields' writes spend too. Tried on copies, so nothing is spent.
+fn first_unaddable<'w>(
+    data: crate::xml::Node,
+    buttons: &'w [Want],
+    index: &mut ChildIndex,
+    added: &[(crate::xml::NodeId, Build)],
+    budget: &NewNodes,
+) -> Option<&'w Want> {
+    let mut budget = budget.clone();
+    let mut trial: Vec<(crate::xml::NodeId, Build)> = Vec::new();
+    buttons.iter().find(|w| {
+        // An empty value needs no new node.
+        if w.text.is_empty() && !w.ensure {
+            return false;
+        }
+        let (node, depth, have) = locate(data, &w.path, index);
+        if depth == w.path.len() {
+            return false;
+        }
+        let pos = trial.iter().position(|(id, _)| *id == node.id()).unwrap_or_else(|| {
+            let built = added.iter().find(|(id, _)| *id == node.id()).map(|(_, b)| b.clone()).unwrap_or_default();
+            trial.push((node.id(), built));
+            trial.len() - 1
+        });
+        trial.get_mut(pos).and_then(|(_, b)| b.at(&missing_part(&w.path, depth, have), &mut budget)).is_none()
+    })
+}
+
 /// The edits that put `wants` into the `data` element.
 fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut Vec<Edit>, warnings: &mut Vec<String>) {
-    // Element children by local name, per element visited (built once each).
-    let mut index: HashMap<crate::xml::NodeId, HashMap<String, Vec<crate::xml::NodeId>>> = HashMap::new();
+    let mut index: ChildIndex = HashMap::new();
     let tree = data.document();
     // Nodes to add, per existing element they go into.
     let mut added: Vec<(crate::xml::NodeId, Build)> = Vec::new();
     let mut budget = NewNodes::new();
-    for w in wants {
-        let (escaped, dropped) = escape(&w.text);
-        let mut node = data;
-        let mut depth = 0;
-        let mut have = 0;
-        for (name, idx) in &w.path {
-            let kids = index.entry(node.id()).or_insert_with(|| {
-                let mut by: HashMap<String, Vec<crate::xml::NodeId>> = HashMap::new();
-                for c in node.children().filter(|c| c.is_element()) {
-                    by.entry(c.tag_name().name().to_string()).or_default().push(c.id());
+    // The long-format group whose buttons are being skipped.
+    let mut refused_group = None;
+    for (n, w) in wants.iter().enumerate() {
+        match w.in_place {
+            InPlace::Write => {}
+            InPlace::Button(g) => {
+                // A group's buttons are written together or not at all: a button whose node
+                // can't be added would otherwise be skipped alone, after the old choice's
+                // button was cleared, leaving the group with no choice. So they are all tried
+                // before the first is written, and refused together.
+                if n == 0 || wants.get(n - 1).map(|p| p.in_place) != Some(w.in_place) {
+                    let len = wants.get(n..).unwrap_or_default().iter().take_while(|v| v.in_place == w.in_place).count();
+                    let buttons = wants.get(n..n + len).unwrap_or_default();
+                    refused_group = first_unaddable(data, buttons, &mut index, &added, &budget).map(|b| {
+                        skipped(warnings, TOO_MANY, &b.som);
+                        g
+                    });
                 }
-                by
-            });
-            let same = kids.get(name.as_str());
-            match same.and_then(|v| v.get(*idx)).and_then(|id| tree.get_node(*id)) {
-                Some(next) => {
-                    node = next;
-                    depth += 1;
-                }
-                None => {
-                    have = same.map_or(0, Vec::len);
-                    break;
+                if refused_group == Some(g) {
+                    continue;
                 }
             }
+            InPlace::Held => continue,
+            InPlace::Refused => {
+                skipped(warnings, STRUCTURED, &w.som);
+                continue;
+            }
         }
+        let (escaped, dropped) = escape(&w.text);
+        let (node, depth, have) = locate(data, &w.path, &mut index);
         if depth == w.path.len() {
             // The data node exists: give it the value, unless it already holds it. A node
             // only wanted to exist (a row instance) is left as it is.
@@ -409,10 +482,7 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
             if w.text.is_empty() && !w.ensure {
                 continue;
             }
-            let mut rest: DataPath = w.path.get(depth..).unwrap_or_default().to_vec();
-            if let Some(first) = rest.first_mut() {
-                first.1 = first.1.saturating_sub(have);
-            }
+            let rest = missing_part(&w.path, depth, have);
             let pos = match added.iter().position(|(id, _)| *id == node.id()) {
                 Some(p) => p,
                 None => {

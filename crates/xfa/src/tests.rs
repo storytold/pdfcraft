@@ -1827,6 +1827,205 @@ fn data_fills_the_fields_and_adds_rows() {
     assert_eq!(by("agree").items, vec!["1".to_string(), "0".to_string()]);
 }
 
+/// An exclusion group's data in the long format (XFA 3.3 pp. 195-197), one child per button
+/// named after it, selects the button whose child holds its on value, as the short format's
+/// `<answer>N</answer>` does.
+#[test]
+fn a_group_in_the_long_data_format_selects_the_button_whose_child_holds_its_value() {
+    let selected = |answer: &str| {
+        let form = layout_xml(&template_with_data(1, &format!("<form><head>{answer}</head></form>"))).unwrap();
+        let all: Vec<&Widget> = form.pages.iter().flat_map(widgets).collect();
+        let on = |v: &str| all.iter().find(|w| matches!(&w.kind, WidgetKind::Radio { on, .. } if on == v)).unwrap().value.is_some();
+        (on("Y"), on("N"))
+    };
+    assert_eq!(selected("<answer>N</answer>"), (false, true), "short format");
+    assert_eq!(selected("<answer><yes/><no>N</no></answer>"), (false, true), "long format");
+    assert_eq!(selected("<answer><yes>Y</yes><no/></answer>"), (true, false), "long format");
+    // A child holding another button's value selects nothing.
+    assert_eq!(selected("<answer><yes>N</yes><no/></answer>"), (false, false));
+    // Scripts read the same choice: the group's rawValue is the chosen button's on value.
+    let scripts_read = |answer: &str| {
+        let xml = template_with_data(1, &format!("<form><head>{answer}</head></form>"));
+        let (tpl, _) = parse(&xml).unwrap();
+        let data = parse_datasets(&xml).unwrap();
+        let live = form_tree(&tpl, Some(&data), &Overrides::default()).root;
+        node_at(&live, "form[0].head[0].answer[0]").map(|n| n.value.clone())
+    };
+    assert_eq!(scripts_read("<answer>N</answer>").as_deref(), Some("N"), "short format");
+    assert_eq!(scripts_read("<answer><yes/><no>N</no></answer>").as_deref(), Some("N"), "long format");
+    assert_eq!(scripts_read("<answer><yes>N</yes><no/></answer>").as_deref(), Some(""));
+}
+
+/// A static form reads an exclusion group kept in the long data format, and writes a new choice
+/// back in that format: the chosen button's child holds its on value and the others are
+/// emptied, with no text put beside them in the group's element. A choice no button has is
+/// reported rather than clearing every button.
+#[test]
+fn a_static_group_in_the_long_data_format_is_read_and_written_in_that_format() {
+    let mut doc =
+        Document::open(Arc::new(crate::fixtures::static_radio_shell("<form1><page1><lang><en/><fr>2</fr></lang></page1></form1>"))).unwrap();
+    let group = |sel: Option<&str>| FieldDatum {
+        obj: pdfcraft_cos::ObjRef::new(8, 0),
+        name: "form1[0].page1[0].lang[0]".into(),
+        data: FieldData::Radio(sel.map(str::to_string)),
+    };
+    assert_eq!(read_values(&doc, &[group(None)]), vec![("form1[0].page1[0].lang[0]".to_string(), FieldData::Radio(Some("2".into())))]);
+    // Choosing the first button (state `/0`, item `1`).
+    let w = write_datasets(&mut doc, &[group(Some("0"))]).unwrap();
+    assert!(w.written && w.warnings.is_empty(), "{w:?}");
+    let xdp = String::from_utf8(xfa_bytes(&doc)).unwrap();
+    let d = parse_datasets(&xdp).unwrap();
+    let lang = som_to_path("form1[0].page1[0].lang[0]");
+    let child = |name: &str| d.text_at(&[lang.clone(), vec![(name.to_string(), 0)]].concat()).map(str::to_string);
+    assert_eq!((child("en").as_deref(), child("fr").as_deref()), (Some("1"), Some("")), "{xdp}");
+    let inner = xdp.split_once("<lang>").and_then(|(_, rest)| rest.split_once("</lang>")).map(|(inner, _)| inner).unwrap_or_default();
+    let beside = inner.replace("<en>1</en>", "").replace("<fr></fr>", "").replace("<fr/>", "");
+    assert!(beside.trim().is_empty(), "no value beside the buttons' elements: {xdp}");
+    assert_eq!(read_values(&doc, &[group(None)]), vec![("form1[0].page1[0].lang[0]".to_string(), FieldData::Radio(Some("1".into())))]);
+    // A choice no button has is reported, and the buttons keep what they hold.
+    let w = write_datasets(&mut doc, &[group(Some("9"))]).unwrap();
+    assert!(!w.warnings.is_empty(), "{w:?}");
+    assert_eq!(read_values(&doc, &[group(None)]), vec![("form1[0].page1[0].lang[0]".to_string(), FieldData::Radio(Some("1".into())))]);
+}
+
+/// A choice in the long data format is written to every button's element or to none: when a
+/// button's element holds elements of its own, which a value can't be written into, the choice is
+/// reported and the button chosen before stays chosen, rather than every button being cleared.
+#[test]
+fn a_long_format_choice_that_one_button_cannot_take_leaves_every_button_as_it_was() {
+    let mut doc =
+        Document::open(Arc::new(crate::fixtures::static_radio_shell("<form1><page1><lang><en>1</en><fr><note>n</note></fr></lang></page1></form1>")))
+            .unwrap();
+    let group = |sel: Option<&str>| FieldDatum {
+        obj: pdfcraft_cos::ObjRef::new(8, 0),
+        name: "form1[0].page1[0].lang[0]".into(),
+        data: FieldData::Radio(sel.map(str::to_string)),
+    };
+    let chosen = vec![("form1[0].page1[0].lang[0]".to_string(), FieldData::Radio(Some("1".into())))];
+    assert_eq!(read_values(&doc, &[group(None)]), chosen);
+    // Choosing the second button (state `/1`, item `2`), whose element holds `note`.
+    let w = write_datasets(&mut doc, &[group(Some("1"))]).unwrap();
+    assert!(!w.warnings.is_empty(), "{w:?}");
+    let xdp = String::from_utf8(xfa_bytes(&doc)).unwrap();
+    assert!(xdp.contains("<en>1</en>") && xdp.contains("<fr><note>n</note></fr>"), "{xdp}");
+    assert_eq!(read_values(&doc, &[group(None)]), chosen);
+}
+
+/// The other long-format choices that can't be written in full: a button whose element is marked
+/// a data group (`xfa:dataNode="dataGroup"`, which the packet writer would fill with `value`
+/// elements), and a group whose text happens to read as the choice (`<en/><fr><note>2</note></fr>`
+/// reads as `2`, the second button's on value). Each is reported, the data is left as it was, and
+/// reopening finds the choice made before. Saving the choice the group already holds reports
+/// nothing.
+#[test]
+fn a_long_format_choice_that_cannot_be_written_is_reported_and_the_old_choice_is_kept() {
+    let group = |sel: Option<&str>| FieldDatum {
+        obj: pdfcraft_cos::ObjRef::new(8, 0),
+        name: "form1[0].page1[0].lang[0]".into(),
+        data: FieldData::Radio(sel.map(str::to_string)),
+    };
+    let read = |doc: &Document| read_values(doc, &[group(None)]);
+    let open = |lang: &str| Document::open(Arc::new(crate::fixtures::static_radio_shell(&format!("<form1><page1>{lang}</page1></form1>")))).unwrap();
+    for (lang, before) in
+        [(r#"<lang><en>1</en><fr xfa:dataNode="dataGroup"/></lang>"#, Some("1")), ("<lang><en/><fr><note>2</note></fr></lang>", None)]
+    {
+        let mut doc = open(lang);
+        let before = vec![("form1[0].page1[0].lang[0]".to_string(), FieldData::Radio(before.map(str::to_string)))];
+        assert_eq!(read(&doc), before, "{lang}");
+        // Choosing the second button (state `/1`, item `2`).
+        let w = write_datasets(&mut doc, &[group(Some("1"))]).unwrap();
+        assert!(w.warnings.iter().any(|w| w.contains("lang[0]")), "{lang}: {w:?}");
+        let xdp = String::from_utf8(xfa_bytes(&doc)).unwrap();
+        assert!(xdp.contains(lang), "{lang} left as it was: {xdp}");
+        assert_eq!(read(&doc), before, "{lang}");
+    }
+    // The first button is chosen already, so saving it again has nothing to write or report.
+    let lang = "<lang><en>1</en><fr><note>n</note></fr></lang>";
+    let mut doc = open(lang);
+    let w = write_datasets(&mut doc, &[group(Some("0"))]).unwrap();
+    assert!(w.warnings.is_empty(), "{w:?}");
+    assert!(String::from_utf8(xfa_bytes(&doc)).unwrap().contains(lang));
+}
+
+/// In the long data format each button binds to its own element, so a button that is not chosen
+/// writes its off value (its second item) there, and one without an off value writes nothing.
+#[test]
+fn a_group_in_the_long_data_format_writes_each_unchosen_buttons_off_value() {
+    let tpl = template_with_data(1, "<form><head><answer><yes>Y</yes><no/></answer></head></form>")
+        .replace("<items><text>Y</text></items>", "<items><text>Y</text><text>off</text></items>");
+    assert!(tpl.contains("<text>off</text>"), "the fixture was reshaped");
+    let mut doc = Document::open(Arc::new(shell(&tpl))).unwrap();
+    render_into(&mut doc).unwrap();
+    let mut fields = field_data(&doc);
+    let answer = fields.iter_mut().find(|f| f.name == "answer").expect("the group's field");
+    assert_eq!(answer.data, FieldData::Radio(Some("Y".into())), "read from the long format");
+    answer.data = FieldData::Radio(Some("N".into()));
+    let w = write_datasets(&mut doc, &fields).unwrap();
+    assert!(w.written && w.warnings.is_empty(), "{w:?}");
+    let d = parse_datasets(&read_packets(&doc).unwrap().unwrap().xdp).unwrap();
+    let at = |button: &str| d.text_at(&som_to_path(&format!("form[0].head[0].answer[0].{button}[0]"))).map(str::to_string);
+    assert_eq!((at("yes").as_deref(), at("no").as_deref()), (Some("off"), Some("N")));
+}
+
+/// A button with no element in the long-format data, whose name the packet writer can't keep
+/// (it writes only ASCII in element names, so `nié` would be added as `ni_`), can't be given a
+/// value that reads back: choosing it is reported and the old choice is kept. Writing nothing
+/// into it (it is not chosen and has no off value) still goes ahead.
+#[test]
+fn a_long_format_choice_for_a_button_whose_element_would_be_renamed_keeps_the_old_choice() {
+    let tpl = template_with_data(1, "<form><head><answer><yes>Y</yes></answer></head></form>").replace("<field name=\"no\"", "<field name=\"nié\"");
+    assert!(tpl.contains("name=\"nié\""), "the fixture was reshaped");
+    let mut doc = Document::open(Arc::new(shell(&tpl))).unwrap();
+    render_into(&mut doc).unwrap();
+    let choose = |doc: &mut Document, v: &str| {
+        let mut fields = field_data(doc);
+        let answer = fields.iter_mut().find(|f| f.name == "answer").expect("the group's field");
+        assert_eq!(answer.data, FieldData::Radio(Some("Y".into())), "the old choice is read");
+        answer.data = FieldData::Radio(Some(v.into()));
+        write_datasets(doc, &fields).unwrap()
+    };
+    let w = choose(&mut doc, "N");
+    assert!(w.warnings.iter().any(|w| w.contains("answer")), "{w:?}");
+    let xdp = read_packets(&doc).unwrap().unwrap().xdp;
+    assert!(xdp.contains("<answer><yes>Y</yes></answer>"), "{xdp}");
+    let w = choose(&mut doc, "Y");
+    assert!(w.warnings.is_empty(), "{w:?}");
+    let xdp = read_packets(&doc).unwrap().unwrap().xdp;
+    assert!(xdp.contains("<answer><yes>Y</yes></answer>"), "{xdp}");
+}
+
+/// A long-format choice whose button has no element is written only if the writer can still add
+/// that element: when the fields written before it have spent every new node one write may add,
+/// the choice is reported and the button chosen before keeps its value, rather than being
+/// cleared with nothing chosen in its place.
+#[test]
+fn a_long_format_choice_past_the_new_node_limit_keeps_the_old_choice() {
+    let mut doc = Document::open(Arc::new(crate::fixtures::static_radio_shell("<form1><page1><lang><en>1</en></lang></page1></form1>"))).unwrap();
+    let group = |sel: Option<&str>| FieldDatum {
+        obj: pdfcraft_cos::ObjRef::new(8, 0),
+        name: "form1[0].page1[0].lang[0]".into(),
+        data: FieldData::Radio(sel.map(str::to_string)),
+    };
+    let chosen = vec![("form1[0].page1[0].lang[0]".to_string(), FieldData::Radio(Some("1".into())))];
+    assert_eq!(read_values(&doc, &[group(None)]), chosen);
+    // Two fields at index 9 999 each add 10 000 nodes: the 20 000 one write may add.
+    let pad = |name: &str| FieldDatum {
+        obj: pdfcraft_cos::ObjRef::new(99, 0),
+        name: format!("form1[0].page1[0].{name}[9999]"),
+        data: FieldData::Text("x".into()),
+    };
+    // Choosing the second button (state `/1`, item `2`), whose element `fr` would have to be added.
+    let w = write_datasets(&mut doc, &[pad("p"), pad("q"), group(Some("1"))]).unwrap();
+    assert!(w.warnings.iter().any(|w| w.contains("lang[0]")), "{w:?}");
+    let xdp = String::from_utf8(xfa_bytes(&doc)).unwrap();
+    assert!(xdp.contains("<lang><en>1</en></lang>"), "the old choice is kept");
+    assert_eq!(read_values(&doc, &[group(None)]), chosen);
+    // With room to add it, the same choice is written.
+    let w = write_datasets(&mut doc, &[group(Some("1"))]).unwrap();
+    assert!(w.warnings.is_empty(), "{w:?}");
+    assert_eq!(read_values(&doc, &[group(None)]), vec![("form1[0].page1[0].lang[0]".to_string(), FieldData::Radio(Some("2".into())))]);
+}
+
 /// The AcroForm's terminal fields as the engine would hand them over.
 fn field_data(doc: &Document) -> Vec<FieldDatum> {
     let root = doc.get(doc.root().unwrap());

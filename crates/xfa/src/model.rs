@@ -568,6 +568,13 @@ pub struct ExclGroup {
     pub required: bool,
 }
 
+impl ExclGroup {
+    /// The on value of button `i`: its first item, else its position counted from 1.
+    pub(crate) fn on_value(&self, i: usize) -> String {
+        self.fields.get(i).and_then(|f| f.items.first()).filter(|s| !s.trim().is_empty()).cloned().unwrap_or_else(|| (i + 1).to_string())
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Ui {
     #[default]
