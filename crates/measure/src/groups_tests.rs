@@ -378,12 +378,9 @@ fn an_edit_that_would_overfill_the_record_is_refused_at_the_limit_not_before() {
     }
 }
 
-#[test]
-fn an_edit_that_would_add_too_much_geometry_is_refused() {
-    let mut d = doc("", &[]);
+fn long_paths(d: &mut Document, paths: usize) -> Vec<Object> {
     let vertices: Vec<Object> = (0..crate::MAX_POINTS * 2).map(|i| Object::Real(i as f64)).collect();
-    let paths = MAX_NEW_COORDINATES / vertices.len() + 1;
-    let annots = (0..paths)
+    (0..paths)
         .map(|_| {
             let mut a = line_dimension(None);
             a.set(b"Subtype".to_vec(), Object::name("PolyLine"));
@@ -391,10 +388,70 @@ fn an_edit_that_would_add_too_much_geometry_is_refused() {
             a.set(b"Vertices".to_vec(), Object::Array(vertices.clone()));
             Object::Ref(d.add(Object::Dict(a)))
         })
-        .collect();
+        .collect()
+}
+
+#[test]
+fn geometry_past_the_budget_stays_unlisted_and_moving_it_is_refused() {
+    let mut d = doc("", &[]);
+    let paths = MAX_NEW_COORDINATES / (crate::MAX_POINTS * 2) + 1;
+    let annots = long_paths(&mut d, paths);
     set_annots(&mut d, annots);
-    assert!(apply(&mut d, &GroupEdit::Add { name: "Plan".into() }, &meta()).is_err());
-    assert!(private_dict(&d).is_none(), "nothing is written");
+    let plan = add_group(&mut d, "Plan");
+    let listed = stored(&d, b"Dimensions").len();
+    assert_eq!(listed, paths - 1, "the paths that fit are listed, the last waits");
+    assert_eq!(members(&d, DEFAULT_GROUP).len(), paths, "an unlisted measurement is still in the default group");
+    let before = private_dict(&d);
+    let all: Vec<At> = (0..paths).map(|index| At { page: 0, index }).collect();
+    let mut fresh = doc("", &[]);
+    let annots = long_paths(&mut fresh, paths);
+    set_annots(&mut fresh, annots);
+    let mut plan_group = Dict::new();
+    plan_group.set(b"Id".to_vec(), Object::Int(1));
+    plan_group.set(b"Name".to_vec(), Object::String(PdfString::text("Plan")));
+    let mut private = Dict::new();
+    private.set(b"Version".to_vec(), Object::Int(3));
+    private.set(b"Groups".to_vec(), Object::Array(vec![Object::Dict(plan_group)]));
+    set_private(&mut fresh, private);
+    let before_fresh = private_dict(&fresh);
+    let moved = apply(&mut fresh, &GroupEdit::Assign { group: 1, members: all }, &meta());
+    assert!(moved.is_err(), "moving more than the budget at once is refused");
+    assert_eq!(private_dict(&fresh), before_fresh, "nothing is written");
+    apply(&mut d, &GroupEdit::Assign { group: plan, members: vec![At { page: 0, index: paths - 1 }] }, &meta()).unwrap();
+    assert_ne!(private_dict(&d), before);
+    assert_eq!(members(&reopen(&d), plan), vec![At { page: 0, index: paths - 1 }], "the waiting one is listed once it is moved");
+}
+
+#[test]
+fn a_listed_measurement_moves_with_its_stored_shape_even_when_the_annotation_has_none() {
+    let mut d = doc("", &[]);
+    let broken = d.add(Object::Dict(line_dimension(None)));
+    set_annots(&mut d, vec![Object::Ref(broken)]);
+    let mut entry = Dict::new();
+    entry.set(b"Id".to_vec(), Object::Int(0));
+    entry.set(b"Group".to_vec(), Object::Int(0));
+    entry.set(b"Annot".to_vec(), Object::Ref(broken));
+    entry.set(b"Kind".to_vec(), Object::name("linear"));
+    entry.set(b"A".to_vec(), Object::Array(vec![Object::Real(0.0), Object::Real(0.0)]));
+    entry.set(b"B".to_vec(), Object::Array(vec![Object::Real(5.0), Object::Real(0.0)]));
+    let mut private = Dict::new();
+    private.set(b"Version".to_vec(), Object::Int(3));
+    private.set(b"Groups".to_vec(), Object::Array(vec![]));
+    private.set(b"Dimensions".to_vec(), Object::Array(vec![Object::Dict(entry)]));
+    set_private(&mut d, private);
+    let g = add_group(&mut d, "Plan");
+    apply(&mut d, &GroupEdit::Assign { group: g, members: vec![At { page: 0, index: 0 }] }, &meta()).unwrap();
+    assert_eq!(members(&reopen(&d), g), vec![At { page: 0, index: 0 }]);
+}
+
+#[test]
+fn next_group_is_written_only_when_a_deleted_id_needs_it() {
+    let mut d = doc("", &[]);
+    add_group(&mut d, "Plan");
+    let site = add_group(&mut d, "Site");
+    assert_eq!(int(&private_dict(&d).unwrap(), b"NextGroup"), None, "the highest live id already says it");
+    apply(&mut d, &GroupEdit::Delete { group: site, move_to: None }, &meta()).unwrap();
+    assert_eq!(int(&private_dict(&d).unwrap(), b"NextGroup"), Some(i64::from(site) + 1));
 }
 
 #[test]

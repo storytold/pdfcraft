@@ -16,8 +16,14 @@
 //! Group [`DEFAULT_GROUP`] always exists. A measurement the record does not name is in it. An
 //! entry whose annotation is no longer on any page is dropped at the next write. A measurement
 //! written inside its page's `/Annots` array, not as its own object, has no reference for the
-//! record to name: it is listed in the default group and can't be moved. `/NextGroup` keeps the
-//! id after the highest one ever given, so a deleted group's id is not given again.
+//! record to name: it is listed in the default group and can't be moved. `/NextGroup` is the next
+//! group id to give out, written only when it is past the highest live id plus one (a deleted
+//! group's id must not be given again), as the shared layout writes it. Measurements are found by
+//! their `/IT`, so one [`crate::list`] can't read is still listed in a group.
+//!
+//! One edit adds at most [`MAX_NEW_COORDINATES`] of new geometry. Measurements the edit moves are
+//! counted first and refuse the edit past it; measurements the record doesn't list yet are added
+//! while they fit and the rest stay unlisted, which is the default group, until a later edit.
 use super::{MAX_ANNOTATIONS, MAX_POINTS, MeasureError, Result, invalid};
 use pdfcraft_annot::Meta;
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString};
@@ -38,6 +44,8 @@ pub const DEFAULT_GROUP: u32 = 0;
 const DEFAULT_NAME: &str = "Default";
 pub const MAX_GROUPS: usize = 1024;
 pub const MAX_NAME_BYTES: usize = 256;
+/// The `/Private` keys this module writes; the others are kept as stored.
+const OWN_KEYS: [&[u8]; 4] = [b"Version", b"NextGroup", b"Groups", b"Dimensions"];
 /// The coordinates one edit may add to the record for measurements new to it.
 pub const MAX_NEW_COORDINATES: usize = 1 << 20;
 
@@ -65,8 +73,8 @@ pub struct Record {
     /// Index into `entries` by annotation.
     by_annot: HashMap<ObjRef, usize>,
     version: i64,
-    /// The stored `/Private` dictionary, so keys this module doesn't use are written back.
-    private: Dict,
+    /// The stored `/Private` keys this module doesn't use, written back as they were.
+    extra: Dict,
     /// The stored `/NextGroup`: no group id below it is given out again.
     next_group: u32,
     /// The stored `/Version` is newer than [`MAX_VERSION`]: edits are refused.
@@ -84,7 +92,7 @@ impl Default for Record {
             entries: Vec::new(),
             by_annot: HashMap::new(),
             version: 0,
-            private: Dict::new(),
+            extra: Dict::new(),
             next_group: 0,
             newer: false,
             capped: false,
@@ -164,7 +172,11 @@ pub fn read(doc: &Document) -> Record {
     let Some(private) = private_dict(doc) else { return Record::default() };
     let version = private.get(b"Version").and_then(|v| doc.resolve(v).as_int()).unwrap_or(0);
     let next_group = private.get(b"NextGroup").and_then(|v| doc.resolve(v).as_int()).and_then(|v| u32::try_from(v).ok()).unwrap_or(0);
-    let mut record = Record { version, next_group, newer: version > MAX_VERSION, private: private.clone(), ..Record::default() };
+    let mut extra = Dict::new();
+    for (k, v) in private.iter().filter(|(k, _)| !OWN_KEYS.contains(&k.as_slice())) {
+        extra.set(k.to_vec(), v.clone());
+    }
+    let mut record = Record { version, next_group, newer: version > MAX_VERSION, extra, ..Record::default() };
     if let Some(list) = private.get(b"Groups").map(|g| doc.resolve(g)) {
         let list = list.as_array().map(Vec::as_slice).unwrap_or_default();
         record.capped |= list.len() > MAX_GROUPS;
@@ -238,7 +250,7 @@ fn clip(name: &str) -> &str {
 struct OnPages {
     all: HashSet<ObjRef>,
     measurements: Vec<(ObjRef, At)>,
-    /// Measurements written inside a page's `/Annots` array: listed, never moved.
+    /// Measurements written inside a page's `/Annots` array, in page order: listed, never moved.
     direct: Vec<At>,
     /// The pages hold more annotations than are read; entries can't be proven off the pages.
     truncated: bool,
@@ -404,7 +416,7 @@ fn assign(doc: &Document, record: &mut Record, group: u32, members: &[At]) -> Re
     }
     let pages = on_pages(doc);
     let at_pages: HashMap<At, ObjRef> = pages.measurements.into_iter().map(|(r, at)| (at, r)).collect();
-    let refs = members.iter().map(|at| member_ref(doc, &at_pages, &pages.direct, at)).collect::<Result<Vec<_>>>()?;
+    let refs = members.iter().map(|at| member_ref(doc, record, &at_pages, &pages.direct, at)).collect::<Result<Vec<_>>>()?;
     for r in refs {
         match record.by_annot.get(&r).copied().and_then(|i| record.entries.get_mut(i)) {
             Some(e) => e.group = group,
@@ -414,15 +426,17 @@ fn assign(doc: &Document, record: &mut Record, group: u32, members: &[At]) -> Re
     Ok(group)
 }
 
-fn member_ref(doc: &Document, at_pages: &HashMap<At, ObjRef>, direct: &[At], at: &At) -> Result<ObjRef> {
+/// The annotation to move. One the record already lists keeps its stored entry, so only a
+/// measurement new to the record needs a readable shape.
+fn member_ref(doc: &Document, record: &Record, at_pages: &HashMap<At, ObjRef>, direct: &[At], at: &At) -> Result<ObjRef> {
     let (page, index) = (at.page.saturating_add(1), at.index.saturating_add(1));
-    if direct.contains(at) {
+    if direct.binary_search(at).is_ok() {
         return Err(invalid(&format!(
             "measurement {index} on page {page} is stored inside the page's annotation list, so it can't be moved to a group"
         )));
     }
     let r = at_pages.get(at).copied().ok_or_else(|| invalid("there is no measurement at that place"))?;
-    if geometry(doc, r).is_none() {
+    if !record.by_annot.contains_key(&r) && geometry(doc, r).is_none() {
         return Err(invalid(&format!("measurement {index} on page {page} has no shape that can be read, so it can't be moved to a group")));
     }
     Ok(r)
@@ -477,9 +491,10 @@ fn private_object(doc: &Document, record: &Record) -> Result<Object> {
         return Err(invalid("the document would have more measurement groups or measurements than PdfCraft can read back"));
     }
     let floor = if area { AREA_VERSION } else { BASE_VERSION };
-    let mut d = record.private.clone();
+    let mut d = record.extra.clone();
     d.set(b"Version".to_vec(), Object::Int(record.version.max(floor)));
-    if record.next_group > 0 {
+    let live = record.groups.iter().map(|g| u64::from(g.id) + 1).max().unwrap_or(0);
+    if u64::from(record.next_group) > live {
         d.set(b"NextGroup".to_vec(), Object::Int(i64::from(record.next_group)));
     }
     d.set(b"Groups".to_vec(), Object::Array(groups));
@@ -509,22 +524,24 @@ fn group_dict(record: &Record, g: &Group) -> Dict {
 }
 
 /// The `/Dimensions` entries: stored ones whose annotation is still on a page (or that have
-/// none), with their group set, then one for each measurement not yet listed. Also says whether
-/// any entry is a closed area.
+/// none), with their group set, then one for each measurement not yet listed while the
+/// [`MAX_NEW_COORDINATES`] budget lasts. A stored entry new to the record (a moved measurement)
+/// past the budget refuses the edit. Also says whether any entry is a closed area.
 fn dimension_dicts(doc: &Document, record: &Record) -> Result<(Vec<Object>, bool)> {
     let pages = on_pages(doc);
-    let mut entries: Vec<Entry> = record.entries.iter().filter(|e| e.annot.is_none_or(|a| pages.all.contains(&a))).cloned().collect();
-    for (r, _) in &pages.measurements {
-        if !record.by_annot.contains_key(r) {
-            entries.push(Entry { dict: Dict::new(), annot: Some(*r), group: DEFAULT_GROUP });
-        }
-    }
+    let stored = record.entries.iter().filter(|e| e.annot.is_none_or(|a| pages.all.contains(&a))).map(|e| (e.clone(), false));
+    let unlisted = pages
+        .measurements
+        .iter()
+        .filter(|(r, _)| !record.by_annot.contains_key(r))
+        .map(|(r, _)| (Entry { dict: Dict::new(), annot: Some(*r), group: DEFAULT_GROUP }, true));
+    let entries: Vec<(Entry, bool)> = stored.chain(unlisted).collect();
     // Past every stored id, dropped entries' too, so a stale reference elsewhere can't match a new entry.
     let mut next = record.entries.iter().filter_map(|e| e.dict.get(b"Id").and_then(Object::as_int)).max().unwrap_or(-1);
     let known_ids: HashSet<u32> = record.groups.iter().map(|g| g.id).collect();
     let mut out = Vec::with_capacity(entries.len());
     let (mut area, mut added) = (false, 0usize);
-    for e in entries {
+    for (e, optional) in entries {
         let mut d = e.dict;
         let new = d.is_empty();
         if let Some(r) = e.annot
@@ -532,7 +549,14 @@ fn dimension_dicts(doc: &Document, record: &Record) -> Result<(Vec<Object>, bool
         {
             match geometry(doc, r) {
                 Some(g) => {
-                    added = added.saturating_add(coordinates(&g));
+                    let total = added.saturating_add(coordinates(&g));
+                    if total > MAX_NEW_COORDINATES {
+                        if optional {
+                            continue;
+                        }
+                        return Err(invalid("the measurements are too large to add to the measurement groups"));
+                    }
+                    added = total;
                     for (k, v) in g.iter() {
                         d.set(k.to_vec(), v.clone());
                     }
@@ -541,9 +565,6 @@ fn dimension_dicts(doc: &Document, record: &Record) -> Result<(Vec<Object>, bool
                 None if new => continue,
                 None => {}
             }
-        }
-        if added > MAX_NEW_COORDINATES {
-            return Err(invalid("the measurements are too large to add to the measurement groups"));
         }
         if d.get(b"Id").and_then(Object::as_int).is_none() {
             next = next.checked_add(1).ok_or_else(|| invalid("no measurement ids are left"))?;
