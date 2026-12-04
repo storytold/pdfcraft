@@ -2,6 +2,9 @@ use craft::host::queue::Priority;
 // PLAN: needs the `platform-clipboard` feature on the `craft` dependency in crates/ui-egui/Cargo.toml (owner: pdf-hub-w1); `craft::platform::clipboard` exists only with it
 use craft::platform::clipboard::{ClipboardImage, Flavor, HTML, RGBA8, TEXT};
 
+#[cfg(target_os = "linux")]
+mod wayland;
+
 use super::{CommentClip, DocId, DocView, DocumentCopyJob, PdfCraftApp, QuickTool, comments};
 
 /// The browser's clipboard: a page can't read it outside a paste event, so pastes arrive as events
@@ -60,6 +63,12 @@ fn color_image(image: &ClipboardImage) -> Option<egui::ColorImage> {
 }
 
 impl PdfCraftApp {
+    /// Use the window's selection seat for regular clipboard transfers under Wayland.
+    #[cfg(target_os = "linux")]
+    pub fn use_wayland_clipboard(&mut self, ctx: &egui::Context) {
+        self.clipboard = wayland::clipboard(ctx);
+    }
+
     /// Whether text and images may be copied out of document `id`; says why not when they may
     /// not. Reading aloud and accessibility tools don't ask (assistive technology may read
     /// anything, §7.6.4.2).
@@ -204,9 +213,11 @@ impl PdfCraftApp {
             rgba.extend(img.pixels.iter().flat_map(egui::Color32::to_srgba_unmultiplied));
             Some(ClipboardImage { width, height, rgba })
         });
-        let text = delivered_text
-            .or_else(|| if self.clipboard.has(&[TEXT]) { self.clipboard.read_text().ok().flatten().filter(|t| !t.is_empty()) } else { None });
-        let image = delivered_image.or_else(|| self.clipboard.read_image().ok().flatten());
+        let received = delivered_text.is_some() || delivered_image.is_some();
+        let text = delivered_text.or_else(|| {
+            if !received && self.clipboard.has(&[TEXT]) { self.clipboard.read_text().ok().flatten().filter(|t| !t.is_empty()) } else { None }
+        });
+        let image = delivered_image.or_else(|| if received { None } else { self.clipboard.read_image().ok().flatten() });
         if self.quick_tool == QuickTool::EditText && self.object_clipboard.is_some() && self.pastes_objects(text.as_deref(), image.as_ref()) {
             self.paste_objects(ctx, i);
             return;
@@ -502,6 +513,17 @@ mod review_tests {
         let (mut app, _) = app_with_clipboard();
         assert_eq!(paste(&mut app, vec![egui::Event::Paste("newer OS contents".into()), green()]), 1);
         assert_eq!(app.last_copied_image.as_ref().unwrap().2, vec![0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn delivered_text_does_not_paste_an_unrelated_native_image() {
+        let (mut app, _) = app_with_clipboard();
+        let image = ClipboardImage { width: 1, height: 1, rgba: vec![0, 255, 0, 255] };
+        app.clipboard.offer_paste(vec![Flavor::rgba8(&image)]);
+        let mut pasted = craft::ui::runtime::commands::ClipContent::default();
+        pasted.text = Some("from the focused seat".into());
+        app.paste_from_clipboard_at(&egui::Context::default(), 0, Some(&pasted), None);
+        assert!(app.session.get(app.views[0].id).unwrap().page_images(0).is_empty());
     }
 
     /// The clipboard holds one paste at a time: an image offered with text pastes, with the
