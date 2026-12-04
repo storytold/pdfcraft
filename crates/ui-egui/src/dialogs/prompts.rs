@@ -72,12 +72,14 @@ impl PdfCraftApp {
             tl!("Revert to the previously saved version of “{name}”? Changes since then can't be undone afterwards."),
             &[("name", &name)],
         );
-        let prompt = StandardPrompt::custom(message)
+        let mut prompt = StandardPrompt::custom(message)
             .title(tl!("Revert"))
             .button(PromptChoice::Proceed, tl!("Revert"))
             .button(PromptChoice::Cancel, tl!("Cancel"))
             .default_choice(PromptChoice::Cancel)
             .instance("revert");
+        // A host-side confirm remains the explicit Revert action; keyboard focus stays on Cancel.
+        prompt.set_choice(PromptChoice::Proceed);
         self.prompts.revert = Some(self.dialogs.open(prompt));
     }
 
