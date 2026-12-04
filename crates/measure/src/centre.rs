@@ -80,14 +80,16 @@ pub enum DashFit {
     Nominal,
     /// Every run scaled by one factor so a long dash ends each end.
     Stretched,
-    /// Too short for one cycle and a closing long dash: drawn solid.
+    /// Too short for one cycle and a closing long dash, or for a cycle of the minimum length:
+    /// drawn solid.
     SolidTooShort,
 }
 
 /// `nominal` fitted to `length`: a whole number of cycles plus a closing first run, every run
 /// scaled by one factor, so the line starts and ends on its first (long) dash. An odd-length
-/// pattern is doubled first, as §8.4.3.6 repeats it. Empty runs mean solid.
-pub fn fit_dash(nominal: &[f64], length: f64) -> (Vec<f64>, DashFit) {
+/// pattern is doubled first, as §8.4.3.6 repeats it. Empty runs mean solid, as they are when the
+/// fitted cycle would be shorter than `min_cycle`.
+pub fn fit_dash(nominal: &[f64], length: f64, min_cycle: f64) -> (Vec<f64>, DashFit) {
     let Some(&first) = nominal.first() else { return (Vec::new(), DashFit::Nominal) };
     let runs: Vec<f64> = if nominal.len() % 2 == 1 { nominal.iter().chain(nominal).copied().collect() } else { nominal.to_vec() };
     let cycle: f64 = runs.iter().sum();
@@ -96,6 +98,9 @@ pub fn fit_dash(nominal: &[f64], length: f64) -> (Vec<f64>, DashFit) {
         return (Vec::new(), DashFit::SolidTooShort);
     }
     let k = length / cycles.mul_add(cycle, first);
+    if cycle * k < min_cycle {
+        return (Vec::new(), DashFit::SolidTooShort);
+    }
     let fit = if (k - 1.0).abs() <= 1e-9 { DashFit::Nominal } else { DashFit::Stretched };
     (runs.iter().map(|r| r * k).collect(), fit)
 }
@@ -210,11 +215,18 @@ pub fn classify(a: &PickedLine, b: &PickedLine, policy: ParallelPolicy) -> Optio
     let apex = intersection(a, u, b, v)?;
     let apex_is_real = on_segment(a, apex) && on_segment(b, apex);
     // A pick on the apex offers no side: the smaller angle, rather than a refusal.
-    let degrees = match (unit(sub(a.pick, apex)), unit(sub(b.pick, apex))) {
+    let degrees = match (pick_side(a, apex), pick_side(b, apex)) {
         (Some(p), Some(q)) => dot(p, q).clamp(-1.0, 1.0).acos().to_degrees(),
         _ => between,
     };
     Some(Relation::Angled { degrees, apex, apex_is_real })
+}
+
+/// The unit direction from `apex` to `l`'s pick; `None` for a pick on the apex, to within
+/// rounding relative to the line's length.
+fn pick_side(l: &PickedLine, apex: Point) -> Option<Point> {
+    let d = sub(l.pick, apex);
+    (d[0].hypot(d[1]) > l.length().max(1.0) * 1e-9).then(|| unit(d)).flatten()
 }
 
 /// Where the two infinite lines cross.
@@ -254,7 +266,7 @@ pub struct CentreLineFit {
 
 /// The centre line of two picked lines: midway between parallel lines, on the bisector of
 /// crossing ones (of the angle on the picked sides). It spans the stretch both lines cover,
-/// plus `overshoot` points past each end; from crossing lines it never runs back past the apex.
+/// plus `overshoot` past each end; from crossing lines it never runs back past the apex.
 pub fn centre_line(a: &PickedLine, b: &PickedLine, policy: ParallelPolicy, overshoot: f64) -> std::result::Result<CentreLineFit, Refusal> {
     if !(overshoot.is_finite() && overshoot >= 0.0) {
         return Err(Refusal::BadOvershoot);
@@ -275,12 +287,15 @@ pub fn centre_line(a: &PickedLine, b: &PickedLine, policy: ParallelPolicy, overs
         (s.min(e), s.max(e))
     };
     let ((a_lo, a_hi), (b_lo, b_hi)) = (span(a), span(b));
-    let (lo, hi) = (a_lo.max(b_lo), a_hi.min(b_hi));
+    let angled = matches!(relation, Relation::Angled { .. });
+    // From crossing lines only the picked side of the apex counts.
+    let lo = if angled { a_lo.max(b_lo).max(0.0) } else { a_lo.max(b_lo) };
+    let hi = a_hi.min(b_hi);
     if (hi - lo).partial_cmp(&(a.length().max(b.length()).max(1.0) * 1e-6)) != Some(std::cmp::Ordering::Greater) {
         return Err(Refusal::NoOverlap);
     }
     let at = |t: f64| [dir[0].mul_add(t, origin[0]), dir[1].mul_add(t, origin[1])];
-    let floor = if matches!(relation, Relation::Angled { .. }) { lo.min(0.0) } else { f64::NEG_INFINITY };
+    let floor = if angled { 0.0 } else { f64::NEG_INFINITY };
     Ok(CentreLineFit {
         from: at((lo - overshoot).max(floor)),
         to: at(hi + overshoot),
@@ -291,11 +306,19 @@ pub fn centre_line(a: &PickedLine, b: &PickedLine, policy: ParallelPolicy, overs
     })
 }
 
-/// Unit bisector of the wedge from `apex` toward each line's pick; a pick on the apex falls
-/// back to that line's own direction.
+/// Unit bisector of the wedge from `apex` toward each line's pick. A pick on the apex falls
+/// back to that line's own direction, turned if need be so the wedge is the smaller angle, as
+/// [`classify`] reports it; a pick off the apex is kept as picked.
 fn bisector(apex: Point, a: &PickedLine, b: &PickedLine) -> Option<Point> {
-    let arm = |l: &PickedLine| unit(sub(l.pick, apex)).or_else(|| l.direction());
-    let (p, q) = (arm(a)?, arm(b)?);
+    let (pa, pb) = (pick_side(a, apex), pick_side(b, apex));
+    let (mut p, mut q) = (pa.or_else(|| a.direction())?, pb.or_else(|| b.direction())?);
+    if dot(p, q) < 0.0 {
+        if pb.is_none() {
+            q = [-q[0], -q[1]];
+        } else if pa.is_none() {
+            p = [-p[0], -p[1]];
+        }
+    }
     let s = [p[0] + q[0], p[1] + q[1]];
     let len = s[0].hypot(s[1]);
     (len > 1e-9).then(|| [s[0] / len, s[1] / len])
@@ -419,10 +442,13 @@ pub struct NewCentre {
     pub standard: Standard,
     /// Multiplies every dash run except the ISO dot.
     pub line_type_scale: f64,
-    /// What a [`MarkSize::TextHeight`] is a fraction of, in points.
+    /// What a [`MarkSize::TextHeight`] is a fraction of.
     pub text_height: f64,
     pub style: Style,
     pub author: String,
+    /// Points in one user-space unit: the page's `/UserUnit`. Every length here is in user
+    /// space; the ANSI dash and the 1-point minimum cycle, set in points, are converted with it.
+    pub user_unit: f64,
 }
 
 impl NewCentre {
@@ -435,10 +461,21 @@ impl NewCentre {
             text_height: DEFAULT_TEXT_HEIGHT,
             style: Style { color: [0.0, 0.0, 0.0], width: DEFAULT_WIDTH, ..Style::default() },
             author: String::new(),
+            user_unit: 1.0,
         }
     }
-    fn nominal_dash(&self) -> Vec<f64> {
-        self.standard.centre_dash(self.style.width, self.line_type_scale)
+    /// The nominal dash in user space: the ISO dash follows the width, already in user space;
+    /// the ANSI one is in points.
+    pub fn nominal_dash(&self) -> Vec<f64> {
+        let scale = match self.standard {
+            Standard::Ansi => self.line_type_scale / self.user_unit,
+            Standard::Iso => self.line_type_scale,
+        };
+        self.standard.centre_dash(self.style.width, scale)
+    }
+    /// The nominal dash fitted to `length` user-space units, solid under a 1-point cycle.
+    pub fn fitted_dash(&self, length: f64) -> (Vec<f64>, DashFit) {
+        fit_dash(&self.nominal_dash(), length, MIN_DASH_CYCLE / self.user_unit)
     }
 }
 
@@ -457,11 +494,10 @@ fn mark_strokes(m: &Mark, new: &NewCentre) -> Result<Vec<Vec<Point>>> {
     let segments = m.segments(new.text_height);
     let ends: Vec<Point> = segments.iter().flat_map(|(p, q)| [*p, *q]).collect();
     check_points(&ends)?;
-    let nominal = new.nominal_dash();
     let mut strokes = Vec::new();
     for (i, (p, q)) in segments.into_iter().enumerate() {
         if m.line_font && i >= 2 {
-            strokes.extend(dashes(p, q, &nominal));
+            strokes.extend(dashes(p, q, new));
         } else {
             strokes.push(vec![p, q]);
         }
@@ -469,11 +505,11 @@ fn mark_strokes(m: &Mark, new: &NewCentre) -> Result<Vec<Vec<Point>>> {
     Ok(strokes)
 }
 
-/// The drawn pieces of `p`–`q` in `nominal` fitted to its length; the whole line when the
+/// The drawn pieces of `p`–`q` in `new`'s dash fitted to its length; the whole line when the
 /// pattern is solid, too long for it or would cut it into more than [`MAX_PIECES`].
-fn dashes(p: Point, q: Point, nominal: &[f64]) -> Vec<Vec<Point>> {
+fn dashes(p: Point, q: Point, new: &NewCentre) -> Vec<Vec<Point>> {
     let length = distance(p, q);
-    let (runs, _) = fit_dash(nominal, length);
+    let (runs, _) = new.fitted_dash(length);
     let Some(dir) = unit(sub(q, p)).filter(|_| !runs.is_empty()) else { return vec![vec![p, q]] };
     let at = |t: f64| [dir[0].mul_add(t, p[0]), dir[1].mul_add(t, p[1])];
     let mut out = Vec::new();
@@ -495,6 +531,9 @@ fn check(new: &NewCentre) -> Result<()> {
     if !(in_range(new.style.width, MAX_WIDTH) && in_range(new.line_type_scale, MAX_SCALE) && in_range(new.text_height, MAX_SCALE)) {
         return Err(invalid("a centre line or mark needs a width up to 100, and a line-type scale and text height up to 1000"));
     }
+    if !(new.user_unit.is_finite() && new.user_unit > 0.0) {
+        return Err(invalid("the user unit must be finite and positive"));
+    }
     if new.author.len() > 512 {
         return Err(invalid("author must be at most 512 bytes"));
     }
@@ -502,7 +541,7 @@ fn check(new: &NewCentre) -> Result<()> {
         Geometry::Line { .. } => true,
         Geometry::Mark(m) => m.line_font && m.extension_lines,
     };
-    if dashed && new.nominal_dash().iter().sum::<f64>() < MIN_DASH_CYCLE {
+    if dashed && new.nominal_dash().iter().sum::<f64>() * new.user_unit < MIN_DASH_CYCLE {
         return Err(Refusal::DashTooFine.into());
     }
     Ok(())
@@ -529,7 +568,7 @@ pub fn add(doc: &mut Document, new: &NewCentre, meta: &Meta) -> Result<usize> {
     let (r, mut d) = annot(doc, new.page, index)?;
     d.set(KIND_KEY.to_vec(), Object::name(kind));
     if let Geometry::Line { from, to } = new.geometry {
-        let (runs, _) = fit_dash(&new.nominal_dash(), distance(from, to));
+        let (runs, _) = new.fitted_dash(distance(from, to));
         if !runs.is_empty() {
             let mut bs = Dict::new();
             bs.set(b"W".to_vec(), Object::Real(new.style.width));

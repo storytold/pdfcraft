@@ -11746,6 +11746,28 @@ fn centre_lines_and_marks_draw_list_undo_save_and_refuse() {
 }
 
 #[test]
+fn centre_lengths_are_points_on_a_user_unit_page() {
+    let dir = workdir("measure-centre-user-unit");
+    let mut a = auto(&dir);
+    let source = String::from_utf8(fixture(1)).unwrap();
+    let old = "/Resources << /Font << /F1 3 0 R >> >>";
+    let source = source.replace(old, &format!("{:<width$}", "/UserUnit 2", width = old.len()));
+    std::fs::write(dir.join("big.pdf"), source).unwrap();
+    let doc = ok(&mut a, "doc_open", json!({"path":"big.pdf"}))["doc"].as_u64().unwrap();
+    // Display points: the 9-point overshoot reaches 51, not 42, and the overlap is 160 points.
+    let line = ok(&mut a, "measure_centre_line", json!({"doc":doc,"page":1,"lines":[[[20,100],[220,100]],[[60,140],[260,140]]]}));
+    let fit = &line["centre_line"];
+    assert!((fit["from"][0].as_f64().unwrap() - 51.0).abs() < 1e-6, "{fit}");
+    assert!((fit["overlap"].as_f64().unwrap() - 160.0).abs() < 1e-6, "{fit}");
+    ok(&mut a, "measure_centre_mark", json!({"doc":doc,"page":1,"centre":[150,250],"radius":40}));
+    let centre = ok(&mut a, "measure_list", json!({"doc":doc}))["centre"].clone();
+    // Half the 10-point text height, listed in points like the centre beside it.
+    assert!((centre[1]["arm"].as_f64().unwrap() - 5.0).abs() < 1e-6, "{centre}");
+    assert_eq!(centre[1]["points"][0], json!([150.0, 250.0]));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn measurement_snap_tool_covers_all_targets() {
     let dir = workdir("measurement-snap");
     let mut a = auto(&dir);

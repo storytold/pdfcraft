@@ -79,7 +79,7 @@ fn the_refusals_are_named() {
 fn a_fitted_dash_starts_and_ends_on_a_long_dash() {
     let nominal = Standard::Ansi.centre_dash(DEFAULT_WIDTH, 1.0);
     for length in [100.0, 168.0, 1000.0, 1234.5] {
-        let (runs, fit) = fit_dash(&nominal, length);
+        let (runs, fit) = fit_dash(&nominal, length, MIN_DASH_CYCLE);
         assert_ne!(fit, DashFit::SolidTooShort);
         let cycle: f64 = runs.iter().sum();
         let cycles = ((length - runs[0]) / cycle).round();
@@ -87,9 +87,9 @@ fn a_fitted_dash_starts_and_ends_on_a_long_dash() {
         assert!((cycles.mul_add(cycle, runs[0]) - length).abs() < 1e-9, "{length}: {runs:?}");
         assert!((runs[0] / runs[1] - nominal[0] / nominal[1]).abs() < 1e-9);
     }
-    assert_eq!(fit_dash(&nominal, 60.0), (Vec::new(), DashFit::SolidTooShort));
+    assert_eq!(fit_dash(&nominal, 60.0, MIN_DASH_CYCLE), (Vec::new(), DashFit::SolidTooShort));
     // An odd pattern repeats twice per cycle (§8.4.3.6), so it is doubled before fitting.
-    let (runs, _) = fit_dash(&[10.0, 5.0, 5.0], 100.0);
+    let (runs, _) = fit_dash(&[10.0, 5.0, 5.0], 100.0, MIN_DASH_CYCLE);
     assert_eq!(runs.len(), 6);
 }
 
@@ -266,4 +266,59 @@ fn mark_sizes_parse_their_own_tokens_and_refuse_undrawable_ones() {
     for bad in ["fixed:-1", "text:0", "text:nan", "huge:3", "9"] {
         assert_eq!(MarkSize::parse(bad), None, "{bad}");
     }
+}
+
+#[test]
+fn crossing_segments_through_the_apex_keep_to_the_picked_angle() {
+    let a = PickedLine::new([-100.0, 0.0], [100.0, 0.0], Some([50.0, 0.0]));
+    let b = PickedLine::new([0.0, -100.0], [0.0, 100.0], Some([0.0, 50.0]));
+    let fit = centre_line(&a, &b, ParallelPolicy::default(), 9.0).unwrap();
+    // Both segments run on past the apex; the line still starts there, in the picked angle.
+    assert!(close(fit.from, [0.0, 0.0]), "{fit:?}");
+    assert!(fit.to[0] > 0.0 && fit.to[1] > 0.0, "{fit:?}");
+    assert!((fit.overlap - 100.0 * std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-9, "{fit:?}");
+}
+
+#[test]
+fn apex_picks_bisect_the_smaller_angle_whichever_way_a_line_runs() {
+    // Both midpoints, the default picks, are the apex: no side was picked.
+    let a = line(-100.0, 0.0, 100.0, 0.0);
+    let heading = |b: PickedLine| {
+        let fit = centre_line(&a, &b, ParallelPolicy::default(), 9.0).unwrap();
+        assert!(matches!(fit.relation, Relation::Angled { degrees, .. } if (degrees - 45.0).abs() < 1e-9), "{fit:?}");
+        unit(sub(fit.to, fit.from)).unwrap()
+    };
+    let (forward, reversed) = (heading(line(100.0, -100.0, -100.0, 100.0)), heading(line(-100.0, 100.0, 100.0, -100.0)));
+    assert!(close(forward, reversed), "{forward:?} {reversed:?}");
+    // Half the 45-degree angle from each line.
+    let from_line = |d: Point| dot(forward, d).abs().clamp(-1.0, 1.0).acos().to_degrees();
+    assert!((from_line([1.0, 0.0]) - 22.5).abs() < 1e-9, "{forward:?}");
+    assert!((from_line([std::f64::consts::FRAC_1_SQRT_2, -std::f64::consts::FRAC_1_SQRT_2]) - 22.5).abs() < 1e-9, "{forward:?}");
+}
+
+#[test]
+fn a_dash_fitted_under_the_minimum_cycle_is_drawn_solid() {
+    // A 1-point nominal cycle passes the check, but on a 1.2-point line it would shrink to 0.72.
+    let new = NewCentre { line_type_scale: 1.0 / 81.0, ..NewCentre::new(0, Geometry::Line { from: [10.0, 10.0], to: [11.2, 10.0] }) };
+    assert!((new.nominal_dash().iter().sum::<f64>() - MIN_DASH_CYCLE).abs() < 1e-9);
+    assert_eq!(new.fitted_dash(1.2), (Vec::new(), DashFit::SolidTooShort));
+    let mut d = doc();
+    let i = add(&mut d, &new, &Meta::default()).unwrap();
+    let bs = annot_dict(&d, i).get(b"BS").map(|b| d.resolve(b).clone());
+    assert!(bs.as_ref().and_then(|b| b.as_dict()).is_none_or(|b| b.get(b"D").is_none()), "{bs:?}");
+}
+
+#[test]
+fn on_a_user_unit_page_the_ansi_dash_and_its_minimum_stay_in_points() {
+    let on = |user_unit: f64, line_type_scale: f64| NewCentre {
+        user_unit,
+        line_type_scale,
+        ..NewCentre::new(0, Geometry::Line { from: [10.0, 10.0], to: [300.0, 10.0] })
+    };
+    assert_eq!(on(2.0, 1.0).nominal_dash(), vec![27.0, 4.5, 4.5, 4.5]);
+    // A 1.5-point cycle is 0.75 units on a /UserUnit 2 page, and drawn.
+    let mut d = doc();
+    assert!(add(&mut d, &on(2.0, 1.5 / 81.0), &Meta::default()).is_ok());
+    // A 0.9-point cycle is refused, though it is 1.8 units on a /UserUnit 0.5 page.
+    assert_eq!(add(&mut d, &on(0.5, 0.9 / 81.0), &Meta::default()), Err(Refusal::DashTooFine.into()));
 }

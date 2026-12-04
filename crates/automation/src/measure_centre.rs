@@ -18,15 +18,21 @@ impl Automation {
         let y = pair.get(1).and_then(Value::as_f64).filter(|y| y.is_finite() && y.abs() <= 1e9).ok_or_else(wrong)?;
         self.doc(a)?.measurement_to_user(page, [x, y]).map_err(failed)
     }
-    /// The look both tools share: standard, line-type scale, width and author.
+    /// Points in one of `page`'s user-space units: lengths given in points are divided by it.
+    fn centre_unit(&self, a: &Args, page: usize) -> Result<f64> {
+        Ok(self.doc(a)?.page_user_unit(page))
+    }
+    /// The look both tools share: standard, line-type scale, width and author, the lengths
+    /// turned from points into user space.
     fn centre_new(&self, a: &Args, page: usize, geometry: Geometry) -> Result<NewCentre> {
         let mut new = NewCentre::new(page, geometry);
+        new.user_unit = self.centre_unit(a, page)?;
         if let Some(s) = a.opt_str("standard")? {
             new.standard = Standard::from_name(s).ok_or_else(|| failed("standard must be ansi or iso"))?;
         }
         new.line_type_scale = a.opt_num("line_type_scale")?.unwrap_or(1.0);
-        new.style.width = a.opt_num("width")?.unwrap_or(centre::DEFAULT_WIDTH);
-        new.text_height = a.opt_num("text_height")?.unwrap_or(centre::DEFAULT_TEXT_HEIGHT);
+        new.style.width = a.opt_num("width")?.unwrap_or(centre::DEFAULT_WIDTH) / new.user_unit;
+        new.text_height = a.opt_num("text_height")?.unwrap_or(centre::DEFAULT_TEXT_HEIGHT) / new.user_unit;
         new.author = a.opt_str("author")?.unwrap_or(super::comments::DEFAULT_AUTHOR).into();
         Ok(new)
     }
@@ -54,26 +60,32 @@ impl Automation {
             epsilon_degrees: a.opt_num("parallel_degrees")?.unwrap_or(centre::DEFAULT_PARALLEL_DEGREES),
             force_parallel: a.opt_bool("force_parallel")?.unwrap_or(false),
         };
-        let overshoot = a.opt_num("overshoot")?.unwrap_or(centre::DEFAULT_OVERSHOOT);
+        let unit = self.centre_unit(a, page)?;
+        let overshoot = a.opt_num("overshoot")?.unwrap_or(centre::DEFAULT_OVERSHOOT) / unit;
         let fit = centre::centre_line(first, second, policy, overshoot).map_err(failed)?;
         let new = self.centre_new(a, page, Geometry::Line { from: fit.from, to: fit.to })?;
-        let dash =
-            centre::fit_dash(&new.standard.centre_dash(new.style.width, new.line_type_scale), pdfcraft_engine::measure::distance(fit.from, fit.to)).1;
+        let dash = new.fitted_dash(pdfcraft_engine::measure::distance(fit.from, fit.to)).1;
         let mut out = self.apply(a, Edit::AddCentreGeometry(new))?;
         let doc = self.doc(a)?;
         out["centre_line"] = json!(fit);
         out["centre_line"]["from"] = json!(doc.measurement_to_view(page, fit.from).map_err(failed)?);
         out["centre_line"]["to"] = json!(doc.measurement_to_view(page, fit.to).map_err(failed)?);
         out["centre_line"]["dash"] = json!(dash);
+        out["centre_line"]["overlap"] = json!(fit.overlap * unit);
         Ok(out)
     }
     pub(crate) fn centre_mark_add(&mut self, a: &Args) -> Result<Value> {
         let page = self.page(a)?;
         let centre = self.centre_point(a, page, a.get("centre"), "centre")?;
-        let radius = a.opt_num("radius")?.ok_or_else(|| failed("radius is required"))?;
+        let unit = self.centre_unit(a, page)?;
+        let radius = a.opt_num("radius")?.ok_or_else(|| failed("radius is required"))? / unit;
         let size = |key: &str| -> Result<Option<MarkSize>> {
             a.opt_str(key)?
-                .map(|s| MarkSize::parse(s).ok_or_else(|| failed(format!("{key} must be text:<factor> or fixed:<points>, above 0"))))
+                .map(|s| match MarkSize::parse(s) {
+                    Some(MarkSize::Fixed(pt)) => Ok(MarkSize::Fixed(pt / unit)),
+                    Some(m) => Ok(m),
+                    None => Err(failed(format!("{key} must be text:<factor> or fixed:<points>, above 0"))),
+                })
                 .transpose()
         };
         let mark = Mark {
@@ -104,6 +116,9 @@ impl Automation {
                 v["index"] = json!(s.index.saturating_add(1));
                 let points = s.points.iter().map(|p| doc.measurement_to_view(s.page, *p).map_err(failed)).collect::<Result<Vec<_>>>()?;
                 v["points"] = json!(points);
+                if let Some(arm) = s.arm {
+                    v["arm"] = json!(arm * doc.page_user_unit(s.page));
+                }
                 Ok(v)
             })
             .collect::<Result<_>>()?;
