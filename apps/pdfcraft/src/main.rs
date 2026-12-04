@@ -51,6 +51,8 @@ mod profile_root;
 mod reopen;
 mod single_instance;
 mod startup;
+#[cfg(target_os = "windows")]
+mod window_placement;
 #[cfg(test)]
 #[path = "windows_manifest.rs"]
 mod windows_manifest;
@@ -126,37 +128,29 @@ fn report_launch_profile_error(error: &str) {
 /// the version query before any of that: `None` means the query has been answered.
 fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
     let argv: Vec<_> = std::env::args_os().skip(1).collect();
-    if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 && (build_flavor::version_query(&argv) || launch_profile::version_query(&argv))
-    {
+    if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 && build_flavor::version_query(&argv) {
         let _ = std::io::Write::write_fmt(&mut std::io::stdout().lock(), format_args!("{}\n", nightly_version_line()));
         return None;
     }
-    let early = launch_profile::parse(argv)
-        .and_then(|launch| {
-            build_flavor::require_profile(build_flavor::COMPILED, &launch.profile)?;
-            initialize_nightly_process_identity()?;
-            Ok(launch)
-        })
-        .and_then(|launch| {
-            launch_profile::prepare(launch, |root| {
-                launch_profile::validate_root(root, |key| std::env::var_os(key), std::env::current_exe().ok().as_deref())
-            })
-        })
-        .unwrap_or_else(|error| {
-            report_launch_profile_error(&error);
-            std::process::exit(2)
-        });
+    let early = launch_profile::prepare(build_flavor::COMPILED, argv).unwrap_or_else(|error| {
+        report_launch_profile_error(&error.to_string());
+        std::process::exit(2)
+    });
+    if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 && early.is_version_query() {
+        let _ = std::io::Write::write_fmt(&mut std::io::stdout().lock(), format_args!("{}\n", nightly_version_line()));
+        return None;
+    }
+    if let Err(error) = initialize_nightly_process_identity() {
+        report_launch_profile_error(&error);
+        std::process::exit(2);
+    }
     if let Some(root) = early.profile.root()
         && let Err(error) = pdfcraft_ui_egui::settings::install_nightly_profile_root(root.to_path_buf())
     {
         report_launch_profile_error(&error);
         std::process::exit(2);
     }
-    if let Err(error) = launch_profile::install(early.profile) {
-        report_launch_profile_error(&error);
-        std::process::exit(2);
-    }
-    Some(early.args)
+    Some(early.passthrough_args)
 }
 
 /// What `-h` / `--help` prints (#4076): a hint, not the full option list (that is this file's
@@ -297,14 +291,7 @@ fn main() -> eframe::Result {
             let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("pdfcraft: {report}\n"));
         }
     }));
-    let mut startup = if is_nightly() {
-        // Nightly-v1 already parsed `--launch-profile ... --profile-root ... -- [files...]`;
-        // every token after the leading `--` is a literal file path.
-        let files = raw_args.into_iter().skip(1).map(|a| craft::platform::default_app::path_from_arg(a.to_string_lossy().into_owned())).collect();
-        startup::Arguments { files, ..Default::default() }
-    } else {
-        startup::Arguments::parse(raw_args.into_iter().map(|a| a.to_string_lossy().into_owned()))
-    };
+    let mut startup = startup::Arguments::parse_for_profile(raw_args.into_iter().map(|a| a.to_string_lossy().into_owned()), is_nightly());
     if startup.version {
         return print_and_exit(&format!("pdfcraft {}", pdfcraft_engine::build_info::version()));
     }
@@ -348,6 +335,8 @@ fn main() -> eframe::Result {
     // window.
     // Absolute for this instance too: links relative to a document resolve against its folder,
     // never the working directory.
+    let startup_time = std::time::Instant::now();
+    startup_stage(startup_time, "claiming application instance");
     let files = single_instance::absolute(&files);
     let instance = match single_instance::claim(&files, may_hand_off, combine, launch_profile::current().root()) {
         single_instance::Claim::HandedOff => return Ok(()),
@@ -375,6 +364,7 @@ fn main() -> eframe::Result {
     // unless `PDFCRAFT_TITLEBAR` overrides them. The store is read here and opened again by the
     // app (each window attempt opens its own: the OpenGL retry runs the creator again).
     // The interface language is read the same way, for the fonts the runtime installs with.
+    startup_stage(startup_time, "reading startup preferences");
     let (title_bar, saved_lang) = {
         let settings = pdfcraft_ui_egui::settings::open();
         let saved = settings.get();
@@ -386,7 +376,8 @@ fn main() -> eframe::Result {
     let frame = craft::window::policy::decide_for(craft::window::Prefix::new("PDFCRAFT"), craft::window::policy::Backend::from_env(), title_bar);
     let lang = startup_lang(saved_lang.as_deref(), &options);
     let choice = renderer_choice(std::env::var("PDFCRAFT_RENDERER").ok().as_deref());
-    let launch = Launch { files, options, control, create_images, combine, frame, lang, two_paged, nightly_watch: nightly_watch.clone() };
+    let launch =
+        Launch { startup_time, files, options, control, create_images, combine, frame, lang, two_paged, nightly_watch: nightly_watch.clone() };
     // Finder, Open With and the Dock deliver files as Apple events, not arguments; catch the one
     // that launched us as well as later ones. Lives until the event loop returns.
     #[cfg(target_os = "macos")]
@@ -394,6 +385,7 @@ fn main() -> eframe::Result {
     // Set once the app is created, which is after the renderer has started.
     let started = Rc::new(Cell::new(false));
     let first = if choice == RendererChoice::Gl { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu };
+    startup_stage(startup_time, if choice == RendererChoice::Gl { "initializing OpenGL" } else { "initializing wgpu" });
     let result = eframe::run_native(
         app_title(),
         native_options(launch.integrated(), first),
@@ -412,6 +404,7 @@ fn main() -> eframe::Result {
             // Old or unusual GPUs and drivers (#461, #435, #392) can't give wgpu a device; OpenGL
             // usually still works there, so that's better than quitting.
             log::error!("the GPU renderer (wgpu) didn't start: {e}. Starting with OpenGL instead; set PDFCRAFT_RENDERER=gl to skip wgpu.");
+            startup_stage(startup_time, "retrying with OpenGL");
             eframe::run_native(
                 app_title(),
                 native_options(launch.integrated(), eframe::Renderer::Glow),
@@ -428,6 +421,10 @@ fn main() -> eframe::Result {
     };
     nightly_session::finish_once(&nightly_watch, started.get());
     final_result
+}
+
+fn startup_stage(start: std::time::Instant, stage: &str) {
+    log::info!(target: "pdfcraft::startup", "+{} ms: {stage}", start.elapsed().as_millis());
 }
 
 /// Which renderer to start with, from `PDFCRAFT_RENDERER`.
@@ -542,6 +539,7 @@ fn native_options(integrated: bool, renderer: eframe::Renderer) -> eframe::Nativ
 /// What the command line asked for, kept so a second run (with OpenGL) can start the same way.
 #[derive(Clone)]
 struct Launch {
+    startup_time: std::time::Instant,
     files: Vec<String>,
     options: Vec<(String, String)>,
     /// The control server's port and token, when `--control` asked for one.
@@ -641,9 +639,10 @@ fn app_creator<'a>(
     instance: Option<&'a single_instance::Server>,
     #[cfg(target_os = "macos")] apple_events: &'a apple_events::AppleEvents,
 ) -> eframe::AppCreator<'a> {
-    let Launch { files, options, control, create_images, combine, frame, lang, two_paged, nightly_watch } = launch;
+    let Launch { startup_time, files, options, control, create_images, combine, frame, lang, two_paged, nightly_watch } = launch;
     Box::new(move |cc| {
         started.set(true);
+        startup_stage(startup_time, "renderer ready, installing fonts and runtime");
         install_runtime(cc, frame, lang)?;
         let ctx = cc.egui_ctx.clone();
         let wake = craft::host::Wake::new(move || ctx.request_repaint());
@@ -657,7 +656,15 @@ fn app_creator<'a>(
         // drains them into the intake.
         #[cfg(target_os = "macos")]
         let apple_events_poll = apple_events.connect(intake.sender(), &cc.egui_ctx);
+        startup_stage(startup_time, "initializing application and recovery");
         let mut app = PdfCraftApp::with_intake(&cc.egui_ctx, intake);
+        #[cfg(target_os = "linux")]
+        if let Some(window) = cc.winit_window() {
+            use raw_window_handle::{HasDisplayHandle as _, RawDisplayHandle};
+            if window.display_handle().is_ok_and(|h| matches!(h.as_raw(), RawDisplayHandle::Wayland(_))) {
+                app.use_wayland_clipboard(&cc.egui_ctx);
+            }
+        }
         let exit_watch = nightly_watch.clone();
         app.at_exit = Some(Box::new(move || nightly_session::finish_once(&exit_watch, true)));
         #[cfg(target_os = "macos")]
@@ -668,11 +675,13 @@ fn app_creator<'a>(
         app.units = pdfcraft_ui_egui::units::Unit::system();
         // The system's reopen-windows choice (macOS) starts the preference; a saved choice replaces it.
         app.reopen_last_session = reopen::system_default();
+        startup_stage(startup_time, "applying preferences");
         let settings = pdfcraft_ui_egui::settings::open();
         app.apply_settings(settings.get());
         app.attach_settings(settings);
         #[cfg(target_os = "windows")]
         if let Some(window) = cc.winit_window() {
+            window_placement::restore(window);
             set_taskbar_icon(window);
         }
         app.set_startup_update_check(!is_nightly());
@@ -713,6 +722,7 @@ fn app_creator<'a>(
         if let Some(warning) = &pdfcraft_ui_egui::settings::resolution().warning {
             app.notify(warning.clone());
         }
+        startup_stage(startup_time, "restoring session and opening requested documents");
         let defer_layout = two_paged && !files.is_empty() && !create_images;
         if create_images {
             if let Err(e) = app.begin_image_import_paths(&cc.egui_ctx, &files) {
@@ -733,6 +743,8 @@ fn app_creator<'a>(
                 log::warn!("--{k} {v}: {e}");
             }
         }
+        startup_stage(startup_time, "entering UI event loop");
+        app.startup_time = Some(startup_time);
         Ok(Box::new(app))
     })
 }
@@ -793,21 +805,36 @@ fn configure_gpu(native: &mut eframe::NativeOptions) {
         descriptor.required_limits = surface_texture_limits(descriptor.required_limits, &adapter.limits());
         descriptor
     });
-    if std::env::var_os("WGPU_POWER_PREF").is_none() {
+    let power_chosen = std::env::var_os("WGPU_POWER_PREF").is_some();
+    let explicit_renderer = renderer_choice(std::env::var("PDFCRAFT_RENDERER").ok().as_deref()) == RendererChoice::Wgpu;
+    if !power_chosen {
         setup.power_preference = eframe::wgpu::PowerPreference::LowPower;
         let displays = display_gpus();
         let compositor = compositor_gpu::compositor_gpu();
-        if !displays.is_empty() || compositor.is_some() {
+        // Always on Windows, so that an OpenGL-only GPU is declined (`wgpu_draws_with`) even when
+        // no display names its GPU, as over Remote Desktop; `pick_adapter` then ranks by kind,
+        // most frugal first, as wgpu's own low-power choice does.
+        if !displays.is_empty() || compositor.is_some() || cfg!(target_os = "windows") {
+            let backend_chosen = explicit_renderer || std::env::var_os("WGPU_BACKEND").is_some();
             setup.native_adapter_selector = Some(std::sync::Arc::new(move |adapters, surface| {
                 let usable: Vec<&eframe::wgpu::Adapter> = adapters.iter().filter(|a| surface.is_none_or(|s| a.is_surface_supported(s))).collect();
-                let infos: Vec<(u32, u32, eframe::wgpu::DeviceType)> = usable
+                let infos: Vec<(u32, u32, eframe::wgpu::DeviceType, eframe::wgpu::Backend)> = usable
                     .iter()
                     .map(|a| {
                         let info = a.get_info();
-                        (info.vendor, info.device, info.device_type)
+                        (info.vendor, info.device, info.device_type, info.backend)
                     })
                     .collect();
                 let picked = pick_adapter(&infos, &displays, compositor).and_then(|i| usable.get(i)).map(|a| (*a).clone());
+                if let Some(a) = &picked
+                    && !wgpu_draws_with(a.get_info().backend, cfg!(target_os = "windows"), backend_chosen)
+                {
+                    log::warn!(
+                        "wgpu found no Direct3D 12 adapter for {}, only its OpenGL backend: drawing with eframe's OpenGL renderer instead",
+                        a.get_info().name
+                    );
+                    return Err("wgpu would draw through its OpenGL backend".to_string());
+                }
                 match &picked {
                     // Which GPU draws is the first question when a window stays black (#8, #378, #445).
                     Some(a) => {
@@ -820,12 +847,34 @@ fn configure_gpu(native: &mut eframe::NativeOptions) {
             }));
         }
     }
-    if cfg!(target_os = "windows") && std::env::var_os("WGPU_BACKEND").is_none() {
-        setup.instance_descriptor.backends = eframe::wgpu::Backends::DX12 | eframe::wgpu::Backends::GL;
+    if let Some(backends) =
+        automatic_windows_backends(cfg!(target_os = "windows"), std::env::var_os("WGPU_BACKEND").is_some(), power_chosen, explicit_renderer)
+    {
+        setup.instance_descriptor.backends = backends;
     }
     if cfg!(target_os = "windows") {
         setup.instance_descriptor.backend_options.dx12.presentation_system = dx12_presentation(eframe::wgpu::Dx12SwapchainKind::from_env());
     }
+}
+
+/// A power preference delegates adapter ranking to wgpu, bypassing the selector that declines
+/// its OpenGL surface on Windows. Auto mode must then try DX12 alone before native OpenGL.
+fn automatic_windows_backends(windows: bool, explicit_backend: bool, power_chosen: bool, explicit_renderer: bool) -> Option<eframe::wgpu::Backends> {
+    use eframe::wgpu::Backends;
+    if !windows || explicit_backend {
+        return None;
+    }
+    Some(if power_chosen && !explicit_renderer { Backends::DX12 } else { Backends::DX12 | Backends::GL })
+}
+
+/// Whether wgpu should draw with the adapter it picked on `backend`. On Windows (`windows`) wgpu
+/// reaches its OpenGL backend only for a GPU with no Direct3D 12 driver, such as Intel's Ivy
+/// Bridge, and there that backend fails in `Surface::configure` a few seconds after the window
+/// opens: too late for the start-up retry with OpenGL, so the app closed (#519, #4134, #5553).
+/// eframe's own OpenGL renderer works on the same GPUs, so wgpu declines and that retry takes over.
+/// An explicit `PDFCRAFT_RENDERER=wgpu` or `WGPU_BACKEND` selection (`backend_chosen`) is kept.
+fn wgpu_draws_with(backend: eframe::wgpu::Backend, windows: bool, backend_chosen: bool) -> bool {
+    !(windows && backend == eframe::wgpu::Backend::Gl && !backend_chosen)
 }
 
 /// How Direct3D 12 presents on Windows: through a DirectComposition visual (issue #2738), unless
@@ -955,14 +1004,25 @@ fn linux_display_gpus(drm: &std::path::Path) -> Vec<DisplayGpu> {
 /// primary display (a hybrid laptop's panel, #8; the primary display on Windows, #378), or else,
 /// with no primary display known (a Linux desktop with a monitor on each GPU, #445), the discrete
 /// one. Otherwise the most frugal kind: integrated, discrete, other, virtual, software.
-fn pick_adapter(adapters: &[(u32, u32, eframe::wgpu::DeviceType)], displays: &[DisplayGpu], compositor: Option<(u32, u32)>) -> Option<usize> {
-    use eframe::wgpu::DeviceType;
+///
+/// On Windows wgpu offers a Direct3D 12 GPU through OpenGL too, and declines OpenGL there
+/// (`wgpu_draws_with`), so an OpenGL adapter comes after another adapter of its vendor. wgpu's
+/// OpenGL adapter has no device id and guesses its kind (every Intel GPU is integrated), so it is
+/// matched by vendor alone, before its kind is compared: an Intel discrete GPU's Direct3D 12
+/// adapter beats its own OpenGL one. A GPU with only OpenGL (Intel's Ivy Bridge) still beats the
+/// software adapter, Microsoft's.
+fn pick_adapter(
+    adapters: &[(u32, u32, eframe::wgpu::DeviceType, eframe::wgpu::Backend)],
+    displays: &[DisplayGpu],
+    compositor: Option<(u32, u32)>,
+) -> Option<usize> {
+    use eframe::wgpu::{Backend, DeviceType};
     let display = |pci: (u32, u32)| displays.iter().find(|g| g.pci == pci);
     let multi_gpu_desktop = displays.len() > 1 && !displays.iter().any(|g| g.primary);
     adapters
         .iter()
         .enumerate()
-        .min_by_key(|(_, (vendor, device, kind))| {
+        .min_by_key(|(_, (vendor, device, kind, backend))| {
             let shown = display((*vendor, *device));
             let drives_display = shown.is_some();
             let drives_primary = shown.is_some_and(|g| g.primary);
@@ -976,7 +1036,9 @@ fn pick_adapter(adapters: &[(u32, u32, eframe::wgpu::DeviceType)], displays: &[D
                 DeviceType::VirtualGpu => 4,
                 DeviceType::Cpu => 5,
             };
-            (compositor != Some((*vendor, *device)), !drives_display, !drives_primary, rank)
+            let gl = *backend == Backend::Gl;
+            let vendor_has_more = gl && adapters.iter().any(|(v, _, _, b)| v == vendor && *b != Backend::Gl);
+            (compositor != Some((*vendor, *device)), !drives_display, !drives_primary, vendor_has_more, rank, gl)
         })
         .map(|(i, _)| i)
 }
