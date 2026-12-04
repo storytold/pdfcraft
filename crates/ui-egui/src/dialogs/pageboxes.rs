@@ -171,13 +171,27 @@ fn body_end_id(layer: egui::LayerId) -> egui::Id {
     layer.id.with("page.boxes.body_end")
 }
 
-/// The footer step of the dialog: records where its body ends for the preview's next pass.
+/// The footer step of the dialog: records where its body ends for the preview's next pass, and asks for that pass
+/// when the end moved, so the preview takes the room on first open and after a resize without waiting for input.
 fn note_body_end(ui: &egui::Ui, footer_top: f32) {
     if ui.is_sizing_pass() || !footer_top.is_finite() {
         return;
     }
     let end = footer_top - Env::of(ui).tokens.space.gap.section;
-    ui.ctx().data_mut(|d| d.insert_temp(body_end_id(ui.layer_id()), end));
+    let id = body_end_id(ui.layer_id());
+    let before = ui.ctx().data_mut(|d| {
+        let before = d.get_temp::<f32>(id);
+        d.insert_temp(id, end);
+        before
+    });
+    if body_end_moved(before, end) {
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Whether the body's end moved from `before` by enough to change the preview's slot, which is in whole points.
+fn body_end_moved(before: Option<f32>, end: f32) -> bool {
+    before.is_none_or(|before| (before - end).abs() >= 0.5)
 }
 
 /// The preview's slot: `width` wide and as tall as the body has `left` under the fields, at least `PREVIEW_LEAST`.
@@ -312,6 +326,38 @@ impl PdfCraftApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One pass that runs the footer step with the footer at `footer_top`; whether that pass asked for another at once.
+    fn footer_pass(ctx: &egui::Context, footer_top: f32) -> bool {
+        pass(ctx, |ui| note_body_end(ui, footer_top))
+    }
+
+    /// One pass of `ui_fn` on a bare context; whether that pass asked for another at once.
+    fn pass(ctx: &egui::Context, ui_fn: impl FnMut(&mut egui::Ui)) -> bool {
+        let mut out = ctx.run_ui(egui::RawInput::default(), ui_fn);
+        // No painter takes the font atlas here; a delta left in the output fails egui's drop check.
+        out.textures_delta.clear();
+        out.viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.repaint_delay.is_zero())
+    }
+
+    /// #9076: the preview reads the body end a pass late, so storing a new one must ask for that pass; with no input
+    /// after a first open, nothing else may.
+    #[test]
+    fn a_new_body_end_asks_for_the_pass_that_reads_it() {
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            footer_pass(&ctx, 500.0);
+        }
+        assert!(!footer_pass(&ctx, 500.0), "an unchanged end asks for nothing");
+        pass(&ctx, |ui| ui.ctx().data_mut(|d| d.remove::<f32>(body_end_id(ui.layer_id()))));
+        assert!(footer_pass(&ctx, 500.0), "the first end, as on first open, asks for the pass that reads it");
+        // egui carries a request into the pass after it as well; the one after that is quiet again.
+        footer_pass(&ctx, 500.0);
+        assert!(!footer_pass(&ctx, 500.0), "the end read, nothing more is asked for");
+        assert!(footer_pass(&ctx, 400.0), "a moved end, as after a resize, asks again");
+        footer_pass(&ctx, 400.0);
+        assert!(!footer_pass(&ctx, 400.2), "a fraction of a point does not");
+    }
 
     #[test]
     fn zero_margins_remove_the_box_except_for_the_media_box() {

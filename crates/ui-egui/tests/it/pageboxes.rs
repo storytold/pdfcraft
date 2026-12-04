@@ -88,6 +88,14 @@ const FULL_HD: egui::Vec2 = egui::vec2(1920.0, 1080.0);
 
 /// Opens Set Page Boxes in a `window` (points), at the interface size `scale` when one is given.
 fn open_page_boxes(window: egui::Vec2, scale: Option<&'static str>) -> Harness<'static, PdfCraftApp> {
+    let mut h = page_boxes_ready(window, scale);
+    assert!(h.execute("page.boxes"));
+    h.run_steps(4);
+    h
+}
+
+/// The app in a `window` with the fixture loaded, before Set Page Boxes opens.
+fn page_boxes_ready(window: egui::Vec2, scale: Option<&'static str>) -> Harness<'static, PdfCraftApp> {
     let mut h = Harness::builder().with_size(window).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         let mut app = crate::control::new_app();
@@ -100,8 +108,6 @@ fn open_page_boxes(window: egui::Vec2, scale: Option<&'static str>) -> Harness<'
         app
     });
     h.run_steps(6);
-    assert!(h.execute("page.boxes"));
-    h.run_steps(4);
     h
 }
 
@@ -148,6 +154,17 @@ fn set_page_boxes_preview_fills_the_dialog_at_its_default_size() {
     let window = egui::Rect::from_min_size(egui::Pos2::ZERO, FULL_HD);
     assert!(window.contains_rect(dialog), "the dialog fits the window: {dialog:?}");
     assert!(preview.height() > 300.0, "the preview is not a thumbnail at the default size: {preview:?}");
+    assert_preview_fills_the_room(&mut h);
+}
+
+/// #9076: on first open the preview has no footer measurement yet; with no input after the command, the frames the
+/// app asks for itself must bring it to the room under the fields. The footer step's own request is pinned by
+/// `a_new_body_end_asks_for_the_pass_that_reads_it`, since here the window's first-show frame also asks for one.
+#[test]
+fn set_page_boxes_preview_fills_the_room_on_first_open_without_input() {
+    let mut h = page_boxes_ready(FULL_HD, None);
+    assert!(h.execute("page.boxes"));
+    h.run();
     assert_preview_fills_the_room(&mut h);
 }
 
