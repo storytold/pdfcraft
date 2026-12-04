@@ -2195,3 +2195,13 @@ kind = "icon"
 usage = "UI icon, embedded via crates/ui-egui/src/icon_data.rs"
 sha256 = "327d197328f9feb1f88c36c9db04e9b00fe717d877459f92fcd892f5e4c349fa"
 
+[[asset]]
+path = "vendor/fmv-macos-events/src/macos.rs"
+title = "fmv-macos-events 0.1.0 (crates.io), vendored with one patch: open-documents items are decoded from their raw descriptor bytes (PdfCraft #6324)"
+author = "FastMarkdownViewer contributors"
+source = "https://github.com/Quetzalcohuatl/fastmarkdownviewer/tree/d60be0bd516439f1774fce99240cdadce1e4ac3b/crates/macos-events at commit d60be0bd516439f1774fce99240cdadce1e4ac3b (published to crates.io as fmv-macos-events 0.1.0); the patch is proposed upstream as Quetzalcohuatl/fastmarkdownviewer#22"
+licence = "MIT OR Apache-2.0"
+licence_file = "vendor/fmv-macos-events/LICENSE-MIT"
+kind = "code"
+usage = "The macOS open-documents and quit Apple-event adapter of apps/pdfcraft (the `=0.1.0` pin resolves to this copy through the root [patch.crates-io]). This entry covers the whole vendored copy, all ten files of the crate under `vendor/`; `path` and `sha256` anchor it to src/macos.rs, the upstream file that carries the patch. Changed against upstream: src/macos.rs is upstream's src/lib.rs with the open-documents handler's item walk and decode replaced by odoc_paths; src/lib.rs (module wiring), src/odoc_path.rs (the decoder) and src/macos_tests.rs (its tests) are new; Cargo.toml adds the NSData feature of objc2-foundation. README.md, Cargo.toml.orig and both licence files are upstream's, unchanged. The changes and their tests are listed in vendor/README.md; remove the copy once upstream releases the fix"
+sha256 = "acf650949383700f0fa3382d69bda43a1d806732fe0320def443708f3cfb0af8"

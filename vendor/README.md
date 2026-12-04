@@ -103,7 +103,13 @@ version, is the registry package's. The registry lockfile is not committed: the
 workspace build resolves through the root `Cargo.lock`, and the crate's `.gitignore`
 leaves its standalone lock untracked, as `vendor/lopdf` does (review on #6334).
 Remove the vendored copy once upstream releases
-the fix; a fix note for the upstream project is on issue #6324.
+the fix. The patch is proposed upstream as
+[Quetzalcohuatl/fastmarkdownviewer#22](https://github.com/Quetzalcohuatl/fastmarkdownviewer/pull/22)
+(in upstream's layout: `crates/macos-events/src/lib.rs` keeps the handler and calls
+`odoc_paths`; the decoder and its tests are the same files). The provenance and licence
+are also recorded in `ATTRIBUTION.toml` (the `vendor/fmv-macos-events/src/macos.rs`
+entry, generated into `ATTRIBUTION.md`) and `LICENSES.toml`; a fix note for the
+upstream project is on issue #6324.
 
 Renderer startup errors: `egui-wgpu::RenderState::create` also wraps `Renderer::new` in
 `winit::catch_errors` when the winit feature is enabled. A rejected shader or render pipeline

@@ -4,7 +4,7 @@
 
 Every asset PdfCraft includes, bundles or uses to build its published material, with its author, source and licence. The policy is in [AGENTS.md](AGENTS.md) §1. The machine-readable list, with the SHA-256 of every asset, is [ATTRIBUTION.toml](ATTRIBUTION.toml). Licence texts are kept beside the assets and summarised in [NOTICE](NOTICE).
 
-## In this repository (144)
+## In this repository (145)
 
 | Asset | Title | Author | Licence | Source | Used for |
 |---|---|---|---|---|---|
@@ -152,6 +152,7 @@ Every asset PdfCraft includes, bundles or uses to build its published material, 
 | `assets/icons/move-horizontal.svg` | Lucide icon "move-horizontal" | Lucide Contributors (portions Cole Bemis, Feather) | ISC AND MIT | https://github.com/lucide-icons/lucide (npm lucide-static 1.49.0, icons/move-horizontal.svg) | UI icon, embedded via crates/ui-egui/src/icons.rs |
 | `assets/icons/panel-left.svg` | Lucide icon "panel-left" | Lucide Contributors (portions Cole Bemis, Feather) | ISC AND MIT | https://github.com/lucide-icons/lucide (npm lucide-static 1.49.0, icons/panel-left.svg) | UI icon, embedded via crates/ui-egui/src/icon_data.rs |
 | `assets/icons/panel-right.svg` | Lucide icon "panel-right" | Lucide Contributors (portions Cole Bemis, Feather) | ISC AND MIT | https://github.com/lucide-icons/lucide (npm lucide-static 1.49.0, icons/panel-right.svg) | UI icon, embedded via crates/ui-egui/src/icon_data.rs |
+| `vendor/fmv-macos-events/src/macos.rs` | fmv-macos-events 0.1.0 (crates.io), vendored with one patch: open-documents items are decoded from their raw descriptor bytes (PdfCraft #6324) | FastMarkdownViewer contributors | MIT OR Apache-2.0 | https://github.com/Quetzalcohuatl/fastmarkdownviewer/tree/d60be0bd516439f1774fce99240cdadce1e4ac3b/crates/macos-events at commit d60be0bd516439f1774fce99240cdadce1e4ac3b (published to crates.io as fmv-macos-events 0.1.0); the patch is proposed upstream as Quetzalcohuatl/fastmarkdownviewer#22 | The macOS open-documents and quit Apple-event adapter of apps/pdfcraft (the `=0.1.0` pin resolves to this copy through the root [patch.crates-io]). This entry covers the whole vendored copy, all ten files of the crate under `vendor/`; `path` and `sha256` anchor it to src/macos.rs, the upstream file that carries the patch. Changed against upstream: src/macos.rs is upstream's src/lib.rs with the open-documents handler's item walk and decode replaced by odoc_paths; src/lib.rs (module wiring), src/odoc_path.rs (the decoder) and src/macos_tests.rs (its tests) are new; Cargo.toml adds the NSData feature of objc2-foundation. README.md, Cargo.toml.orig and both licence files are upstream's, unchanged. The changes and their tests are listed in vendor/README.md; remove the copy once upstream releases the fix |
 
 ## Compiled in through dependencies (24)
 

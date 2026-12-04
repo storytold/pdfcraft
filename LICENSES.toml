@@ -31,6 +31,18 @@ destination = "vendor/edit-session/LICENSE-APACHE"
 sha256 = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
 
 [[document]]
+source = "vendor/fmv-macos-events/LICENSE-MIT"
+licences = ["MIT"]
+destination = "vendor/fmv-macos-events/LICENSE-MIT"
+sha256 = "02a217c5d6bf177746f94b41d5ece15739c4bb376a9bd4f8cdd7ce37e2a1de0c"
+
+[[document]]
+source = "vendor/fmv-macos-events/LICENSE-APACHE"
+licences = ["Apache-2.0"]
+destination = "vendor/fmv-macos-events/LICENSE-APACHE"
+sha256 = "a1d459d0274af8535673466a916b3464f2f9cc7f1c117103b421628da1861e8e"
+
+[[document]]
 source = "assets/app-icon/LICENSE-document.txt"
 destination = "assets/app-icon/LICENSE-document.txt"
 sha256 = "64a3137e3d5cc41e5b78d2ad8dd9ddddd6588283f9f7b3128aa6a8a50852fb9a"
