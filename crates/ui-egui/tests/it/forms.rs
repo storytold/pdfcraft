@@ -2070,6 +2070,33 @@ fn the_field_editor_sizes_auto_size_text_as_the_page_does() {
 const GUIDE_INNER: &str = "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
                  3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF";
 
+/// A push button takes the focus on a click and is a Tab stop, as another viewer treats it, so its
+/// On Focus and On Blur run; Space presses the focused button.
+#[test]
+fn a_push_button_takes_the_focus_on_a_click_and_as_a_tab_stop() {
+    let bytes = pdf_from_objects(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (a) /Rect [20 330 120 356] /P 3 0 R /F 4 >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (go) /Rect [20 280 120 306] /P 3 0 R /F 4 /A << /S /JavaScript /JS (this.getField\\(\"a\"\\).value = \"pressed\";) >> >>",
+    ]);
+    let mut h = harness_with_bytes("button-focus.pdf", bytes);
+    click_field(&mut h, "a", 0);
+    assert_eq!(focused(&h), Some(("a".into(), 0)));
+    h.key_press(egui::Key::Tab);
+    h.run_steps(4);
+    assert_eq!(focused(&h), Some(("go".into(), 0)), "Tab reaches the push button");
+    assert_eq!(value(&h, "a"), Vec::<String>::new(), "and does not press it");
+    h.key_press(egui::Key::Space);
+    h.run_steps(4);
+    assert_eq!(value(&h, "a"), ["pressed"], "Space presses the focused button");
+    click_field(&mut h, "a", 0);
+    assert_eq!(focused(&h), Some(("a".into(), 0)));
+    click_field(&mut h, "go", 0);
+    assert_eq!(focused(&h), Some(("go".into(), 0)), "a click focuses the push button");
+}
+
 /// A page with a push button `go`, and three attached files: a one-page PDF filed under the key
 /// `Guide.pdf` (its own file name `inner.pdf`), `notes.txt`, and `fake.pdf`, which holds text.
 fn guide_fixture() -> Vec<u8> {

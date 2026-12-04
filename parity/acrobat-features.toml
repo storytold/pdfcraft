@@ -1858,11 +1858,11 @@ title = "Show art, trim and bleed boxes"
 area = "B"
 tier = "P2"
 milestone = "M11"
-status = "planned"
+status = "shipped"
 commands = []
 tools = []
-evidence = []
-notes = ""
+evidence = ["crates/ui-egui/tests/it/show_boxes.rs::a_trim_box_inside_the_crop_is_outlined_where_it_is_on_the_page", "crates/ui-egui/tests/it/show_boxes.rs::a_page_without_its_own_boxes_draws_none", "crates/ui-egui/tests/it/show_boxes.rs::boxes_on_a_rotated_page_turn_with_it", "crates/ui-egui/tests/it/show_boxes.rs::boxes_are_hidden_until_the_preference_is_on", "crates/ui-egui/tests/it/show_boxes.rs::preferences_turn_the_boxes_on_and_the_choice_is_remembered"]
+notes = "Preferences ▸ Documents and view, remembered across restarts (control channel: page-boxes on/off). Only boxes the page sets are drawn, clipped to the crop box, in Set Page Boxes ▸ Show All Boxes' colours: art red, trim green, bleed blue. Not yet: the same checkbox in Output Preview, which PdfCraft does not have."
 
 [[feature]]
 id = "view.web-app"
@@ -2532,8 +2532,8 @@ milestone = "M7"
 status = "shipped"
 commands = ["edit.watermark"]
 tools = ["doc_watermark"]
-evidence = ["crates/engine/src/tests.rs::backgrounds_and_watermarks_from_files", "crates/automation/tests/it/automation.rs::pdf_watermark_uses_visible_source_crop_through_tools"]
-notes = "an image or a page of a PDF (source CropBox clipped to MediaBox, #7687), scaled relative to the page, rotated, with opacity, behind or on top; the dialog's preview shows its frame and file name over the page, not the picture itself"
+evidence = ["crates/engine/src/tests.rs::backgrounds_and_watermarks_from_files", "crates/automation/tests/it/automation.rs::pdf_watermark_uses_visible_source_crop_through_tools", "crates/engine/src/mark_picture.rs::an_image_keeps_its_size_colours_and_transparency", "crates/engine/src/mark_picture.rs::a_pdf_page_is_transparent_where_it_draws_nothing_and_upright", "crates/ui-egui/tests/it/marks.rs::a_mark_from_a_file_previews_its_picture_where_ok_puts_it"]
+notes = "an image or a page of a PDF (source CropBox clipped to MediaBox, #7687), scaled relative to the page, rotated, with opacity, behind or on top; the dialog previews the picture itself over the page's own thumbnail where OK puts it (scale, turn, offset, opacity), brought in and rendered off the UI thread the way OK brings it in, with its own transparency; behind the page it multiplies the page's picture on a grid of 2-pixel cells (exact over white and black content, darker than the result over coloured content); a frame and the file name until it arrives, or when the file can't be drawn"
 
 [[feature]]
 id = "edit.watermark-update-remove"
@@ -2568,8 +2568,8 @@ milestone = "M7"
 status = "shipped"
 commands = ["edit.background"]
 tools = ["doc_background", "doc_backdrops"]
-evidence = ["crates/ui-egui/tests/it/marks.rs::watermark_and_background_dialogs", "crates/engine/src/tests.rs::headers_footers_watermarks_and_backgrounds_show_update_and_remove", "crates/engine/src/tests.rs::backgrounds_and_watermarks_from_files", "crates/ui-egui/tests/it/marks.rs::backgrounds_and_watermarks_from_a_file", "crates/organize/src/tests.rs::a_page_becomes_a_form_xobject_upright", "crates/automation/tests/it/backdrop.rs::a_background_shows_on_a_page_that_paints_its_own_white_backdrop", "crates/ui-egui/tests/it/marks.rs::the_background_dialog_offers_to_replace_a_white_backdrop_and_warns_about_scans", "crates/ui-egui/tests/it/marks.rs::the_background_preview_follows_the_replace_checkbox", "crates/edit/src/backdrop_tests.rs::content_that_is_not_a_page_backdrop_is_left_alone", "crates/ui-egui/tests/it/marks.rs::the_preview_shows_the_page_the_range_selects_under_the_marks", "crates/ui-egui/tests/it/marks.rs::update_previews_the_page_without_the_marks_it_replaces", "crates/engine/src/tests.rs::update_previews_on_the_page_without_the_marks_it_replaces"]
-notes = "colour, or a picture from a file (an image or a page of a PDF) scaled relative to the page. A page that paints its own opaque white backdrop (browsers' Save as PDF, print drivers) used to hide the background entirely; the dialog now offers to replace that fill (on by default; Remove turns it back on, after edits and redactions too, unless the operators before it changed or it would no longer be painted first, and then says which pages keep it off). The replaced copy's tag holds no page content or reference, so text a redaction or Remove Hidden Information takes off such a page leaves the file. Our own choice: Acrobat's behaviour on such pages has not been observed. Still hidden: scanned pages (warned), backdrops drawn inside a form XObject, by a non-rectangular path, or in a named colour space, and white fills drawn translucent, through a soft mask, a non-Normal blend mode or a transfer function (TR/TR2) as the graphics state stands after every gs, which are real content and stay. The dialog previews a colour as a tint of the page's own thumbnail (opaque pictures on the page are tinted there too, not in the result), a file as its frame and name; a page that will still hide the background (a scan, or a white backdrop with Replace unticked) previews without the colour; Update previews on the page without the backgrounds it replaces, not tinting the old one"
+evidence = ["crates/ui-egui/tests/it/marks.rs::watermark_and_background_dialogs", "crates/engine/src/tests.rs::headers_footers_watermarks_and_backgrounds_show_update_and_remove", "crates/engine/src/tests.rs::backgrounds_and_watermarks_from_files", "crates/ui-egui/tests/it/marks.rs::backgrounds_and_watermarks_from_a_file", "crates/organize/src/tests.rs::a_page_becomes_a_form_xobject_upright", "crates/automation/tests/it/backdrop.rs::a_background_shows_on_a_page_that_paints_its_own_white_backdrop", "crates/ui-egui/tests/it/marks.rs::the_background_dialog_offers_to_replace_a_white_backdrop_and_warns_about_scans", "crates/ui-egui/tests/it/marks.rs::the_background_preview_follows_the_replace_checkbox", "crates/edit/src/backdrop_tests.rs::content_that_is_not_a_page_backdrop_is_left_alone", "crates/ui-egui/tests/it/marks.rs::the_preview_shows_the_page_the_range_selects_under_the_marks", "crates/ui-egui/tests/it/marks.rs::update_previews_the_page_without_the_marks_it_replaces", "crates/engine/src/tests.rs::update_previews_on_the_page_without_the_marks_it_replaces", "crates/ui-egui/tests/it/marks.rs::a_mark_from_a_file_previews_its_picture_where_ok_puts_it", "crates/ui-egui/tests/it/marks.rs::a_background_from_a_file_previews_only_where_ok_lets_it_show"]
+notes = "colour, or a picture from a file (an image or a page of a PDF) scaled relative to the page. A page that paints its own opaque white backdrop (browsers' Save as PDF, print drivers) used to hide the background entirely; the dialog now offers to replace that fill (on by default; Remove turns it back on, after edits and redactions too, unless the operators before it changed or it would no longer be painted first, and then says which pages keep it off). The replaced copy's tag holds no page content or reference, so text a redaction or Remove Hidden Information takes off such a page leaves the file. Our own choice: Acrobat's behaviour on such pages has not been observed. Still hidden: scanned pages (warned), backdrops drawn inside a form XObject, by a non-rectangular path, or in a named colour space, and white fills drawn translucent, through a soft mask, a non-Normal blend mode or a transfer function (TR/TR2) as the graphics state stands after every gs, which are real content and stay. The dialog previews a colour as a tint of the page's own thumbnail, and a file's picture multiplied into it where OK puts it, on a grid of 2-pixel cells (opaque pictures on the page are tinted there too, not in the result); a frame and the file name until the picture arrives, or when the file can't be drawn; a page that will still hide the background (a scan, or a white backdrop with Replace unticked) previews without the colour or picture; Update previews on the page without the backgrounds it replaces, not tinting the old one"
 
 [[feature]]
 id = "edit.background-update-remove"
@@ -3708,9 +3708,9 @@ tier = "P0"
 milestone = "M5"
 status = "shipped"
 commands = ["comment.highlight"]
-tools = ["comment_add"]
-evidence = ["crates/ui-egui/tests/it/comments.rs::dragging_over_text_with_the_highlighter_highlights_it", "crates/ui-egui/tests/it/comments.rs::a_new_highlight_opens_its_note_for_typing", "crates/engine/src/tests.rs::highlight_multiplies_over_text"]
-notes = "drag over text, or pick the tool with text selected; a new highlight opens its note for typing in the Comments panel; agents can highlight by text search"
+tools = ["comment_add", "comment_edit"]
+evidence = ["crates/ui-egui/tests/it/comments.rs::dragging_over_text_with_the_highlighter_highlights_it", "crates/ui-egui/tests/it/comments.rs::a_new_highlight_opens_its_note_for_typing", "crates/engine/src/tests.rs::highlight_multiplies_over_text", "crates/ui-egui/tests/it/comments.rs::a_highlights_range_is_changed_to_the_selected_text", "crates/automation/tests/it/automation.rs::a_markups_marked_text_can_be_changed", "crates/annot/src/tests.rs::set_quads_changes_the_marked_range_and_keeps_the_rest", "crates/annot/src/tests.rs::set_quads_rejects_zero_area_quads_without_changing_the_markup", "crates/annot/src/tests.rs::set_quads_refuses_inline_locked_or_non_markup_annotations_without_promotion", "crates/automation/tests/it/automation.rs::comment_edit_rejects_zero_area_quads_without_changing_the_document", "crates/annot/src/tests.rs::set_quads_redraw_failure_preserves_inline_and_indirect_annotations_byte_for_byte"]
+notes = "drag over text, or pick the tool with text selected; a new highlight opens its note for typing in the Comments panel; agents can highlight by text search. The range of a highlight, underline, strikethrough or squiggly underline is changed by selecting text and choosing Mark the selected text instead in its context menu (#4824), or through comment_edit find/quads; colour, note and replies are kept, one undo step. Zero-area and collinear quadrilaterals are refused without changing the markup or undo history. Unsupported appearance redraws are refused before promoting inline annotations, preserving saved bytes, /Annots, object count and dirty state. Not yet: dragging a handle at either end of the markup to extend or reduce it"
 
 [[feature]]
 id = "comment.underline"
@@ -3745,8 +3745,8 @@ milestone = "M5"
 status = "shipped"
 commands = ["comment.squiggly"]
 tools = ["comment_add"]
-evidence = ["crates/annot/src/tests.rs::every_tool_creates_a_drawable_comment", "crates/ui-egui/tests/it/comments.rs::a_selection_action_or_tool_makes_its_comment_kind"]
-notes = "Highlight ▸ Squiggly underline (with Underline and Strikethrough), the agent tool and the engine"
+evidence = ["crates/annot/src/tests.rs::every_tool_creates_a_drawable_comment", "crates/ui-egui/tests/it/comments.rs::a_selection_action_or_tool_makes_its_comment_kind", "crates/annot/src/tests.rs::set_quads_keeps_every_squiggly_zigzag_within_the_total_vertex_budget", "crates/annot/src/tests.rs::restyling_a_squiggly_refuses_more_quads_than_the_minimum_vertex_budget_allows"]
+notes = "Highlight ▸ Squiggly underline (with Underline and Strikethrough), the agent tool and the engine. Every squiggly quad retains at least three vertices within a shared 200,000-vertex appearance budget, including 50,000 mixed long/short areas. Imported squigglies whose minimum paths cannot fit are refused on restyling and retain their existing appearance."
 
 [[feature]]
 id = "comment.replace-text"
@@ -4697,8 +4697,8 @@ milestone = "M6"
 status = "shipped"
 commands = ["form.fields"]
 tools = []
-evidence = ["crates/ui-egui/tests/it/forms.rs::tabbing_into_a_filled_field_selects_it_so_typing_replaces"]
-notes = "Tab / Shift+Tab move between text and choice fields in field order; entering with Tab selects the value"
+evidence = ["crates/ui-egui/tests/it/forms.rs::tabbing_into_a_filled_field_selects_it_so_typing_replaces", "crates/ui-egui/tests/it/forms.rs::a_push_button_takes_the_focus_on_a_click_and_as_a_tab_stop"]
+notes = "Tab / Shift+Tab move between the fields that take the focus (text, choice and push button fields) in field order; entering with Tab selects the value; a click focuses a push button, and Space or Enter presses it"
 
 [[feature]]
 id = "form.appearance-regeneration"
