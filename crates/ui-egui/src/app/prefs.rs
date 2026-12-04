@@ -179,6 +179,7 @@ impl PdfCraftApp {
             full_screen_fill: Some(self.full_screen_fill),
             full_screen_escape_exits: Some(self.full_screen_escape_exits),
             units: Some(self.units),
+            show_page_boxes: Some(self.show_page_boxes),
             always_default_view: Some(self.always_default_view),
             show_form_field_reminder: Some(self.show_form_field_reminder),
             highlight_fields: Some(self.highlight_fields),
@@ -192,6 +193,7 @@ impl PdfCraftApp {
             fill_text_size: Some(self.fill_text_size),
             fill_text_color: Some(self.fill_text_color),
             show_page_edge_shadows: Some(self.show_page_edge_shadows),
+            show_rulers: Some(self.show_rulers),
             fill_text_border: Some(self.fill_text_default.width),
             fill_text_border_shape: Some(self.fill_text_default.shape.name().to_string()),
             // Absent is "the text's colour": TOML has no null.
@@ -477,6 +479,9 @@ impl PdfCraftApp {
         if let Some(units) = b.units {
             self.units = units;
         }
+        if let Some(on) = b.show_page_boxes {
+            self.show_page_boxes = on;
+        }
         if let Some(on) = b.always_default_view {
             self.always_default_view = on;
         }
@@ -515,6 +520,9 @@ impl PdfCraftApp {
         }
         if let Some(show) = b.show_page_edge_shadows {
             self.show_page_edge_shadows = show;
+        }
+        if let Some(show) = b.show_rulers {
+            self.show_rulers = show;
         }
         if let Some(width) = b.fill_text_border.and_then(fill_sign::valid_text_border) {
             self.fill_text_default.width = width;
