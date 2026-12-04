@@ -65,6 +65,10 @@ pub struct Document {
     /// since they last gained focus: their exit on losing focus has run already
     /// ([`Session::field_focus`]).
     pub(crate) xfa_exited: std::collections::HashSet<String>,
+    /// An XFA button click run on a worker ([`Session::start_javascript_target`]) had a script
+    /// run away: the next edit turns the form's scripts off, as it would have had the click been
+    /// kept (it may have been dropped: the document changed, or the app stopped waiting).
+    pub(crate) xfa_ran_away: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// A content-only refresh keeps `info` from before the edit; an edit may have added or
     /// embedded fonts, so the font list is read again on demand ([`Session::refresh_fonts`]).
     pub(crate) fonts_stale: bool,
@@ -76,6 +80,8 @@ pub struct Document {
     /// applied redactions left that still hold the removed text. The interface shows it; tools
     /// return it.
     pub edit_notices: Vec<EditNotice>,
+    /// Which parts of pictures with transparency show, for picking them ([`Document::image_shows_at`]).
+    pub(crate) alpha: crate::image_alpha::AlphaCache,
 }
 
 /// Something the last successful edit did that the user should hear about, never left silent
@@ -616,6 +622,21 @@ impl Document {
             .marks
     }
 
+    /// The headers and footers Update can tell apart (`pdfcraft_edit::header_footers`).
+    pub fn header_footers(&self) -> Vec<pdfcraft_edit::HeaderFooterMark> {
+        self.editor.as_ref().map(|e| pdfcraft_edit::header_footers(&e.cos)).unwrap_or_default()
+    }
+
+    /// The header and footer added last to page `page` (`pdfcraft_edit::newest_header_footer`).
+    pub fn newest_header_footer(&self, page: usize) -> Option<Option<pdfcraft_edit::HeaderFooter>> {
+        self.editor.as_ref().and_then(|e| pdfcraft_edit::newest_header_footer(&e.cos, page))
+    }
+
+    /// Pages whose header and footer records no settings (`pdfcraft_edit::unrecorded_header_footer_pages`).
+    pub fn unrecorded_header_footer_pages(&self) -> Vec<usize> {
+        self.editor.as_ref().map(|e| pdfcraft_edit::unrecorded_header_footer_pages(&e.cos)).unwrap_or_default()
+    }
+
     /// Text and images added with Edit a PDF ▸ Add content (still editable).
     pub fn added(&self) -> &[pdfcraft_edit::Added] {
         &self
@@ -753,6 +774,11 @@ impl Document {
     /// Every page's media, crop, bleed, trim and art boxes (user space), for Set Page Boxes.
     pub fn page_boxes(&self) -> Vec<[[f64; 4]; 5]> {
         self.editor.as_ref().and_then(|e| pdfcraft_organize::page_boxes(&e.cos).ok()).unwrap_or_default()
+    }
+
+    /// The page-defined bleed, trim and art boxes in user space, without fallback boxes.
+    pub fn defined_page_boxes(&self) -> Vec<[Option<[f64; 4]>; 3]> {
+        self.editor.as_ref().and_then(|e| pdfcraft_organize::defined_page_boxes(&e.cos).ok()).unwrap_or_default()
     }
 
     /// Every page's `/UserUnit`: points per user-space unit, read as Acrobat reads it (1 when absent or invalid).

@@ -81,7 +81,7 @@ chmod +x "$SHIMS/"*
 
 export PATH="$SHIMS:$PATH" TEST_MODELS="$MODELS"
 export PDFCRAFT_VERSION=0.0.0 PDFCRAFT_BUILD_SHA=fixture PDFCRAFT_BUILD_DATE=2026-01-01
-export MACOS_SIGN_IDENTITY=- APPLE_ID= APPLE_PASSWORD= APPLE_TEAM_ID=
+export MACOS_SIGN_IDENTITY=- APPLE_ID='' APPLE_PASSWORD='' APPLE_TEAM_ID=''
 unset CRAFT_FONTS_DIR
 
 make_binary() {
@@ -93,7 +93,8 @@ make_binary() {
 check_archive() {
   local unpacked="$1" file
   [ -x "$unpacked/pdfcraft-cli" ]
-  [ -f "$unpacked/README.md" ] && [ -f "$unpacked/LICENSE-MIT" ]
+  [ -f "$unpacked/README.md" ]
+  [ -f "$unpacked/LICENSE-MIT" ]
   for file in "$MODELS/"*; do
     cmp "$file" "$unpacked/models/$(basename "$file")"
   done
