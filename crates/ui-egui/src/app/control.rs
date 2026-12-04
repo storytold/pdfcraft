@@ -45,6 +45,13 @@ impl PdfCraftApp {
             ("show_page_edge_shadows", _) => {
                 self.show_page_edge_shadows = value.parse::<bool>().map_err(|_| "show_page_edge_shadows must be true or false")?;
             }
+            ("rulers", _) => {
+                self.show_rulers = match value {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err("rulers must be on or off".into()),
+                };
+            }
             ("update_check_at_start", _) => {
                 self.update_check_at_start = value.parse::<bool>().map_err(|_| "update_check_at_start must be true or false")?;
             }
@@ -89,6 +96,13 @@ impl PdfCraftApp {
             }
             ("default-mode", _) => {
                 self.default_mode = Mode::parse(value).ok_or("default-mode must be all, read, edit, convert or sign")?;
+            }
+            ("form-reminder", _) => {
+                self.show_form_field_reminder = match value {
+                    "on" | "true" => true,
+                    "off" | "false" => false,
+                    _ => return Err("form-reminder must be on or off".to_string()),
+                };
             }
             ("date-format", _) => {
                 self.session.set_date_format(value)?;
@@ -321,6 +335,13 @@ impl PdfCraftApp {
                 }
             }
             ("notice", Some(v)) => v.notice_dismissed = value == "off",
+            ("embedded", _) => {
+                self.embedded = match value {
+                    "true" | "on" | "1" => true,
+                    "false" | "off" | "0" => false,
+                    _ => return Err("embedded must be true or false".into()),
+                };
+            }
             ("quick", _) => {
                 // `--quick select|hand|note|freetext|highlight|underline|strikeout|ink|line|arrow|square|circle`
                 self.quick_tool = match value {
@@ -384,6 +405,14 @@ impl PdfCraftApp {
                     "false" => false,
                     _ => return Err("hide-empty-highlight-hover must be true or false".into()),
                 };
+            }
+            ("page-boxes", _) => {
+                self.show_page_boxes = match value {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err("page-boxes must be on or off".into()),
+                };
+                self.sync_open_show_page_boxes();
             }
             ("text-links", _) => {
                 self.text_links = match value {
