@@ -220,7 +220,7 @@ impl CanvasTool for LinkTool<'_> {
         match key {
             ToolKey::Delete { .. } => {
                 let Some((page, index)) = self.session.links.selected.take() else { return false };
-                self.session.pending_edit = Some(Edit::DeleteLink { page, index });
+                self.session.queue_edit(Edit::DeleteLink { page, index });
                 true
             }
             ToolKey::Cancel => self.session.links.selected.take().is_some(),

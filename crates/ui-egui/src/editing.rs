@@ -969,10 +969,15 @@ impl PdfCraftApp {
         let signature_page = self.views.get_mut(i).and_then(|v| v.session.fill_signature.take());
         let doc_id = self.views.get(i).map(|v| v.id);
         let committed = self.views.get_mut(i).and_then(|v| v.session.forms.committed.take());
-        let typed = match (&edit, &committed) {
-            (Edit::SetFieldValue { name, .. }, Some(draft)) => *name == draft.name,
-            _ => false,
-        };
+        let scrolled_out = self.views.get_mut(i).and_then(|v| v.session.forms.scrolled_out.take());
+        // The field's typing is the edit or, queued with another edit of the pass, one of a batch's.
+        let typed = committed.as_ref().is_some_and(|draft| {
+            let is_draft = |e: &Edit| matches!(e, Edit::SetFieldValue { name, .. } if *name == draft.name);
+            match &edit {
+                Edit::Batch { edits, .. } => edits.iter().any(is_draft),
+                e => is_draft(e),
+            }
+        });
         if let Err(e) = self.try_apply_edit(ctx, edit) {
             if !typed {
                 return true;
@@ -980,6 +985,9 @@ impl PdfCraftApp {
             if !e.is_rejected_value()
                 && let (Some(draft), Some(view)) = (committed, self.views.get_mut(i))
             {
+                if scrolled_out.as_deref() == Some(draft.name.as_str()) {
+                    view.session.forms.refused_off_screen = scrolled_out;
+                }
                 view.session.forms.focus = Some(draft);
             }
             return false;
@@ -1541,6 +1549,44 @@ mod revert_draft_tests {
         let form = app.session.get(app.views[index].id).unwrap().form.clone();
         crate::forms_ui::commit(&mut app.views[index].session, &form);
         assert!(app.views[index].session.forms.committed.is_some() && app.views[index].session.pending_edit.is_some());
+    }
+
+    fn value_of(app: &PdfCraftApp, name: &str) -> Vec<String> {
+        app.session.get(app.views[0].id).unwrap().form.iter().find(|f| f.name == name).unwrap().value.clone()
+    }
+
+    /// A field's text committed as its page scrolled away and an edit the same pass made both land.
+    #[test]
+    fn an_edit_queued_after_a_field_commit_lands_with_it() {
+        let mut app = app();
+        queue_draft(&mut app, 0, "Typed");
+        app.views[0].session.queue_edit(Edit::SetFieldValue { name: "city".into(), value: FieldValue::Text("Oslo".into()) });
+        assert!(matches!(&app.views[0].session.pending_edit, Some(Edit::Batch { edits, .. }) if edits.len() == 2));
+        assert!(app.apply_queued_edit(&egui::Context::default(), 0));
+        assert_eq!(value_of(&app, "name"), ["Typed"]);
+        assert_eq!(value_of(&app, "city"), ["Oslo"]);
+    }
+
+    /// The field's format refusing its typing inside a batch still brings the draft back, as it does alone.
+    #[test]
+    fn a_refused_field_commit_in_a_batch_reopens_the_draft() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        assert!(app.apply_edit(
+            &ctx,
+            Edit::SetFieldProps {
+                name: "name".into(),
+                props: Box::new(pdfcraft_engine::FieldProps {
+                    format: Some(pdfcraft_engine::form_scripts::Format::Date("mm/dd/yyyy".into())),
+                    ..Default::default()
+                }),
+            }
+        ));
+        queue_draft(&mut app, 0, "12/");
+        app.views[0].session.queue_edit(Edit::SetFieldValue { name: "city".into(), value: FieldValue::Text("Oslo".into()) });
+        assert!(!app.apply_queued_edit(&ctx, 0), "the refusal is reported");
+        assert_eq!(app.views[0].session.forms.focus.as_ref().map(|f| f.text.as_str()), Some("12/"), "the typing is not lost");
+        assert!(value_of(&app, "city").is_empty(), "the batch is all or nothing");
     }
 
     #[test]

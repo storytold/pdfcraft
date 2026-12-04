@@ -2774,3 +2774,59 @@ fn scrolling_a_field_out_of_view_while_typing_commits_the_text() {
     assert_eq!(focused(&h), None, "the field let go");
     assert_eq!(value(&h, "first"), ["alpha"], "the text was committed, not lost");
 }
+
+/// A date draft the format refuses, scrolled out of view, is held open: it is not committed (and refused, and the
+/// keys dropped) again every frame, so the page keys still scroll back to it.
+#[test]
+fn a_refused_draft_scrolled_out_of_view_is_not_retried_every_frame() {
+    let mut h = check_box_harness();
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(
+        &ctx,
+        pdfcraft_engine::Edit::AddField {
+            page: 0,
+            rect: [20.0, 100.0, 200.0, 120.0],
+            kind: pdfcraft_engine::NewField::Date,
+            name: Some("due".into())
+        },
+    ));
+    assert!(h.state_mut().apply_edit(
+        &ctx,
+        pdfcraft_engine::Edit::SetFieldProps {
+            name: "due".into(),
+            props: Box::new(pdfcraft_engine::FieldProps {
+                format: Some(pdfcraft_engine::form_scripts::Format::Date("mm/dd/yyyy".into())),
+                ..Default::default()
+            }),
+        }
+    ));
+    h.run_steps(4);
+    click_field(&mut h, "due", 0);
+    h.event(egui::Event::Text("12/".into()));
+    h.run_steps(3);
+    assert_eq!(focused(&h), Some(("due".into(), 0)));
+    let spot = h.state().views[0].viewport_rect().center();
+    for _ in 0..80 {
+        if h.state().views[0].page_screen_rect(0).is_none() {
+            break;
+        }
+        h.hover_at(spot);
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -200.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        h.run_steps(3);
+    }
+    h.run_steps(6);
+    assert_eq!(card_count(&h), 1, "the refusal was said once, not again every frame: {:?}", notice(&h));
+    assert!(h.state().views[0].page_screen_rect(0).is_none(), "page 0 scrolled out of view");
+    assert_eq!(focused(&h), Some(("due".into(), 0)), "the refused draft stays open");
+    assert!(value(&h, "due").is_empty(), "the refused text was not stored");
+    // A page key still works.
+    h.key_press(egui::Key::Home);
+    h.run_steps(6);
+    assert!(h.state().views[0].page_screen_rect(0).is_some(), "the Home key took the view back to page 0");
+}

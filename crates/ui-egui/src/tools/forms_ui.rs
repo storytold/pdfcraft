@@ -69,6 +69,11 @@ pub struct FormView {
     /// the value, the editor reopens with it rather than losing the typing. A value the field's
     /// validate action rejects is dropped, and the field keeps its value.
     pub(crate) committed: Option<Focus>,
+    /// The field whose draft was committed because its page scrolled out of view: if the field refuses it, the
+    /// draft stays open (`refused_off_screen`) rather than being committed again every pass.
+    pub(crate) scrolled_out: Option<String>,
+    /// The field whose draft was refused after its page scrolled out of view, held open until the page shows again.
+    pub(crate) refused_off_screen: Option<String>,
     /// The editor handed the keys on (Tab, Shift+Tab): the field the session moved to takes the key focus in the
     /// next pass, from its page part, as Tab onto the part would give it.
     pub(crate) refocus: bool,

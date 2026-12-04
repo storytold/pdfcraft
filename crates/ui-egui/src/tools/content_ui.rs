@@ -576,8 +576,8 @@ impl<'a> AddTextTool<'a> {
         let mut draft = TextDraft::new(page, None, rect, String::new(), style);
         draft.focus = true;
         cv.draft = Some(draft);
-        if typed.is_some() {
-            self.session.pending_edit = typed;
+        if let Some(typed) = typed {
+            self.session.queue_edit(typed);
         }
     }
 }
