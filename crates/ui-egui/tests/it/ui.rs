@@ -2102,6 +2102,46 @@ fn short_window_rail_buttons_scroll_clear_of_page_navigation() {
     }
 }
 
+/// The rail's first document frame must put its visible panel buttons above navigation.
+#[test]
+fn short_rail_keeps_navigation_clear_on_the_first_document_frame() {
+    let mut h = Harness::builder().with_size(egui::vec2(1000.0, 560.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app
+    });
+    crate::support::settle(&mut h);
+    h.state_mut().open_bytes(&egui::Context::default(), "short.pdf", None, FIXTURE.to_vec()).unwrap();
+    h.step();
+    let page = h.get(By::new().role(egui::accesskit::Role::TextInput).label("Current page")).rect();
+    let comments = h.query_all_by_label("Comments").map(|n| n.rect()).find(|r| r.left() >= 950.0).expect("Comments in the rail");
+    assert!(comments.bottom() <= page.top(), "the first visible panel button {comments:?} clears navigation {page:?}");
+    assert!(page.bottom() <= 560.0, "navigation {page:?} remains inside the window");
+}
+
+/// Adding the Accessibility Checker must leave navigation fixed on the very next frame.
+#[test]
+fn growing_short_rail_keeps_navigation_clear_on_the_next_frame() {
+    let mut h = Harness::builder().with_size(egui::vec2(1000.0, 560.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "short.pdf", None, FIXTURE.to_vec()).unwrap();
+        app
+    });
+    crate::support::settle(&mut h);
+    assert!(!h.query_all_by_label("Accessibility Checker").any(|n| n.rect().left() >= 950.0));
+    let page = h.get(By::new().role(egui::accesskit::Role::TextInput).label("Current page")).rect();
+    h.state_mut().run_accessibility_check();
+    h.step();
+    assert!(h.query_all_by_label("Accessibility Checker").any(|n| n.rect().left() >= 950.0), "the rail gained its checker button");
+    let after = h.get(By::new().role(egui::accesskit::Role::TextInput).label("Current page")).rect();
+    let comments = h.query_all_by_label("Comments").map(|n| n.rect()).find(|r| r.left() >= 950.0).expect("Comments in the rail");
+    assert_eq!(after, page, "navigation stays fixed when the rail grows");
+    assert!(comments.bottom() <= after.top(), "the first visible panel button {comments:?} clears navigation {after:?}");
+}
+
 /// A PDF with `n` empty 200×300 pt pages.
 fn pages_fixture(n: usize) -> Vec<u8> {
     let mut objs: Vec<Vec<u8>> = vec![b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()];
