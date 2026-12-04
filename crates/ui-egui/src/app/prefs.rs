@@ -246,7 +246,7 @@ impl PdfCraftApp {
             javascript: Some(self.session.javascript()),
         };
         // PLAN: assumed app fields `dock`, `rail_side`, `recent_view`, `recent_sort` (chrome-w13, chrome-w16)
-        let dock = settings::Dock { dock: json_text(&*self.dock), rail_side: name_of(&self.rail_side) };
+        let dock = settings::Dock { dock: json_text(&*self.dock), rail_side: name_of(&self.rail_side), rail_hidden: Some(self.rail_hidden) };
         let recent = settings::Recent {
             recent: json_text(&self.recent.iter().take(self.recent_limit).collect::<Vec<_>>()),
             recent_limit: u32::try_from(self.recent_limit).ok(),
@@ -291,6 +291,9 @@ impl PdfCraftApp {
         }
         if let Some(side) = s.rail_side.as_deref().and_then(from_name) {
             self.rail_side = side;
+        }
+        if let Some(hidden) = s.rail_hidden {
+            self.rail_hidden = hidden;
         }
     }
 

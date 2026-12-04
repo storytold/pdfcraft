@@ -283,6 +283,7 @@ impl PdfCraftApp {
             dock_shown: Default::default(),
             command_states: Default::default(),
             rail_side: craft::behavior::DockSide::End,
+            rail_hidden: false,
             session: Session::new(),
             status_captions_lang: None,
             views: Vec::new(),
@@ -559,6 +560,16 @@ impl PdfCraftApp {
     /// Opens or closes the Tools panel in the dock, the one record of it (L-136).
     pub fn set_left_open(&mut self, open: bool) {
         side_panels::set_panel_visible(self, side_panels::PanelId::Tools, open);
+    }
+
+    /// Whether the dock has the Toolbar open; Read mode and full screen hide it without closing it.
+    pub fn toolbar_open(&self) -> bool {
+        self.dock.layout().contains(&side_panels::PanelId::Toolbar)
+    }
+
+    /// Opens or closes the Toolbar in the dock.
+    pub fn set_toolbar_open(&mut self, open: bool) {
+        side_panels::set_panel_visible(self, side_panels::PanelId::Toolbar, open);
     }
 
     /// The app's root values for this frame: appearance mode, motion, interface scale and the

@@ -116,14 +116,40 @@ fn cases() -> Vec<Case> {
             name: "tools side and rail side",
             page: "General & Interface",
             edit: |h| {
-                // Each side row is a drop-down of Left and Right.
                 choose(h, "Tools panel side", "Right");
                 choose(h, "Navigation rail side", "Left");
             },
             applied: |a| {
                 let dock = side_panels::state(a);
-                dock["tools_side"] == "right" && dock["rail_side"] == "left"
+                dock["tools_side"] == "right" && dock["rail_side"] == "left" && dock["rail_hidden"] == false
             },
+        },
+        Case {
+            name: "hide tools panel",
+            page: "General & Interface",
+            edit: |h| {
+                choose(h, "Tools panel side", "Hide");
+            },
+            applied: |a| !a.left_open(),
+        },
+        Case {
+            name: "hide navigation rail",
+            page: "General & Interface",
+            edit: |h| {
+                choose(h, "Navigation rail side", "Hide");
+            },
+            applied: |a| {
+                let dock = side_panels::state(a);
+                dock["rail_hidden"] == true
+            },
+        },
+        Case {
+            name: "hide toolbar",
+            page: "General & Interface",
+            edit: |h| {
+                choose(h, "Toolbar", "Hide");
+            },
+            applied: |a| !a.toolbar_open(),
         },
         Case {
             name: "animation effects",
@@ -179,4 +205,34 @@ fn preference_rows_apply_live_and_survive_closing() {
         assert!(!preferences_shown(&h), "{}: Escape closes the window", case.name);
         assert!((case.applied)(h.state()), "{}: Escape keeps the change", case.name);
     }
+}
+
+#[test]
+fn unrelated_preference_save_preserves_panel_edges_and_hidden_rail_state() {
+    let mut h = harness();
+    side_panels::command(h.state_mut(), false, &serde_json::json!({ "panel": "toolbar", "edge": "left" })).unwrap();
+    side_panels::command(h.state_mut(), false, &serde_json::json!({ "panel": "bookmarks", "open": true, "edge": "left" })).unwrap();
+    h.run_steps(3);
+    let before = side_panels::dock_inspect(h.state());
+
+    h.state_mut().open_preferences();
+    h.run_steps(4);
+    choose(&mut h, "Units", Unit::Millimetres.label());
+    click(&mut h, "OK");
+    h.run_steps(3);
+    assert_eq!(h.state().units, Unit::Millimetres);
+    assert_eq!(side_panels::dock_inspect(h.state()), before, "saving an unrelated preference leaves dock placement unchanged");
+
+    side_panels::command(h.state_mut(), false, &serde_json::json!({ "rail_side": "hide" })).unwrap();
+    side_panels::command(h.state_mut(), false, &serde_json::json!({ "panel": "bookmarks", "open": true })).unwrap();
+    h.run_steps(3);
+    assert_eq!(side_panels::state(h.state())["side_open"], true);
+
+    h.state_mut().open_preferences();
+    h.run_steps(4);
+    choose(&mut h, "Units", Unit::Centimetres.label());
+    click(&mut h, "OK");
+    h.run_steps(3);
+    assert_eq!(h.state().units, Unit::Centimetres);
+    assert_eq!(side_panels::state(h.state())["side_open"], true, "saving an unrelated preference keeps an explicitly opened panel open");
 }

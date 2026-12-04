@@ -217,7 +217,10 @@ impl PdfCraftApp {
                 crate::side_panels::command(self, false, &serde_json::json!({ "panel": "tools", "edge": edge }))?;
             }
             ("rail-side", _) => {
-                let side = side_name(value, "rail-side")?;
+                let side = match value {
+                    "left" | "right" | "hide" => value,
+                    _ => return Err("rail-side must be left, right or hide".into()),
+                };
                 crate::side_panels::command(self, false, &serde_json::json!({ "rail_side": side }))?;
             }
             ("organize", Some(v)) => {
