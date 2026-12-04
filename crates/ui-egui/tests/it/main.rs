@@ -88,6 +88,7 @@ mod redact;
 mod reload;
 mod scan_clean;
 mod script_noop;
+mod scrollbars;
 mod search_position;
 mod show_boxes;
 mod side_panels;
