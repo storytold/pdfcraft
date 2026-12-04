@@ -4,10 +4,9 @@ use std::borrow::Cow;
 
 use craft::behavior::{DisplayOrder, IconId, ItemSource, SelectionChange};
 use craft::keymap::CommandRef;
-use craft::menu::Target;
 use craft::ui::bars::{Bar, BarKind};
 use craft::ui::buttons::{CommandSearch, IconButton};
-use craft::ui::contract::{Bind, CollectionEvent, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::contract::{Bind, CollectionEvent, Pad, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
 use craft::ui::layout_components::Row;
 use craft::ui::menu::HelpEntry;
 use craft::ui::patterns::panels::CommandPalette;
@@ -49,15 +48,17 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let menus = app.native_menu.is_none() && !hidden.menubar;
     Row::new().show(ui, |ui, _| {
         if menus {
-            app.menu_bar_ui(ui);
+            // The mode bar insets its controls by the control pad. Give the menu titles the same inset.
+            Row::new().pad(Pad::Control).show(ui, |ui, _| app.menu_bar_ui(ui));
         }
         // Production replaces the search field with its icon when the field cannot keep its minimum width.
         let compact_search = ui.available_width() < 140.0 + 116.0;
         // Below room for the current mode, the search icon and the three document buttons, the buttons give way
         // (their commands stay in the menus and on their shortcuts) so the search never lands on the strip.
         let document_buttons = ui.available_width() >= 200.0;
-        // The document may hide the tools (`crate::viewer_prefs`): the mode strip, the buttons and the search.
-        let shown = MODES.iter().position(|(mode, _)| *mode == app.mode);
+        // A tab shows its tools panel. With the panel closed, no tab is selected, so the
+        // framework can select the same workspace again by pointer, keyboard, or accessibility.
+        let shown = MODES.iter().position(|(mode, _)| app.left_open() && *mode == app.mode);
         Bar::new(tl!("Modes"), BarKind::Tool)
             .trailing(|ui, _| {
                 if hidden.toolbar {
@@ -85,7 +86,8 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                     Some(at) => strip.shown(at),
                     None => strip,
                 };
-                let out = strip.show_items(ui, &ModeTabs, &mut |key, _| Tab::new(tl!(MODES[*key % MODES.len()].1)));
+                let out = strip
+                    .show_items(ui, &ModeTabs, &mut |key, _| Tab::new(tl!(MODES[*key % MODES.len()].1)).text_role(craft::theme::TypeRole::Label));
                 for event in out.response.events {
                     if let CollectionEvent::Selection(SelectionChange::Set(keys)) = event
                         && let Some((mode, _)) = keys.last().and_then(|at| MODES.get(*at))
@@ -105,10 +107,9 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 /// What the palette searches: the menus' commands, each ready tool group, and the catalogue items
 /// that are not commands of their own.
 fn palette_entries(app: &PdfCraftApp, ctx: &egui::Context) -> Vec<HelpEntry> {
-    let mut entries = app.menu_bar(ctx).help_entries(Target::current(), &crate::menus::layout_options());
+    let mut entries = app.menu_bar(ctx).help_entries(crate::menus::shell_target(ctx), &crate::menus::layout_options());
     for group in TOOL_GROUPS {
         if group.availability == Availability::Ready {
-            // PLAN: assumed `tool.group` reads a `group` parameter (pdf-chrome-w9)
             let select = CommandRef::with_params("tool.group", serde_json::json!({ "group": group.id }));
             entries.push(HelpEntry::new(select, tl!(group.label)).with_path([tl!("Tool")]));
         }
