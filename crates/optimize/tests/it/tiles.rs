@@ -128,14 +128,16 @@ fn a_cmyk_image_with_a_decode_array_keeps_both() {
 
 #[test]
 fn a_soft_mask_is_cut_into_the_same_tiles() {
-    let (doc, im) = page_drawing(W, H, "0 0 1 rg 0 0 4200 1000 re f", |doc| {
+    // Split both axes so mask tiles from different rows and columns cannot be interchanged.
+    let (w, h) = (2200, 2100);
+    let (doc, im) = page_drawing(w, h, "0 0 1 rg 0 0 2200 2100 re f", |doc| {
         // Without `/ColorSpace`, as many writers leave a soft mask.
-        let mask = image_dict(W, H, &[("BitsPerComponent", Object::Int(8))]);
-        let mask = doc.add(Object::Stream(Stream::flate(mask, &texture(W, H, 1))));
-        let d = image_dict(W, H, &[("ColorSpace", Object::name("DeviceRGB")), ("BitsPerComponent", Object::Int(8)), ("SMask", Object::Ref(mask))]);
-        doc.add(Object::Stream(Stream::flate(d, &texture(W, H, 3))))
+        let mask = image_dict(w, h, &[("BitsPerComponent", Object::Int(8))]);
+        let mask = doc.add(Object::Stream(Stream::flate(mask, &texture(w, h, 1))));
+        let d = image_dict(w, h, &[("ColorSpace", Object::name("DeviceRGB")), ("BitsPerComponent", Object::Int(8)), ("SMask", Object::Ref(mask))]);
+        doc.add(Object::Stream(Stream::flate(d, &texture(w, h, 3))))
     });
-    tiles_and_looks_the_same(doc, im, 3, 0);
+    tiles_and_looks_the_same(doc, im, 4, 0);
 }
 
 #[test]

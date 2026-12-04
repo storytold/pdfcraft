@@ -6,7 +6,7 @@ use pdfcraft_cos::{Dict, Document, ObjRef, Object, SaveOptions, Stream, write_fu
 use pdfcraft_filters::{Filter, Params};
 use pdfcraft_optimize::{
     Compatibility, Compression, ImageSettings, MonoCompression, MonoSettings, OptimizeError, Settings, SpaceCategory, audit_space,
-    effective_resolutions, measured_resolutions, optimize,
+    effective_resolutions, image_measurements, measured_resolutions, optimize,
 };
 
 /// What image `s` decodes to, its fax or JBIG2 data included, with no limit on the work: the
@@ -4090,8 +4090,8 @@ fn strips_on_a_page_damaged_partway_are_left_as_they_are() {
 }
 
 /// `measured_resolutions` reports whether the walk finished in full, while `effective_resolutions`
-/// keeps its map-only result (empty when the only image is behind a damaged form, `INFINITY` for
-/// images recorded before the damage).
+/// and `image_measurements` keep their map-only results (empty when the only image is behind a
+/// damaged form, `INFINITY` for images recorded before the damage).
 #[test]
 fn measured_resolutions_says_whether_every_form_was_read() {
     let mut healthy = Document::new_empty();
@@ -4100,8 +4100,13 @@ fn measured_resolutions_says_whether_every_form_was_read() {
     let p = page(&mut healthy, &[("Fm", fm)], "/Fm Do");
     let res = measured_resolutions(&healthy, &[p]);
     assert!(res.complete);
-    assert_eq!(res.ppi.get(&img).copied(), Some(720.0));
-    assert_eq!(effective_resolutions(&healthy, &[p]), res.ppi);
+    assert_eq!(res.images.len(), 1);
+    assert_eq!(res.images.get(&img).map(|m| m.ppi), Some(720.0));
+    assert_eq!(res.images[&img].pixels, [720, 720]);
+    assert!(res.images[&img].in_form);
+    let ppi_map: std::collections::HashMap<_, _> = res.images.iter().map(|(r, m)| (*r, m.ppi)).collect();
+    assert_eq!(effective_resolutions(&healthy, &[p]), ppi_map);
+    assert_eq!(image_measurements(&healthy, &[p]).get(&img).map(|m| m.ppi), Some(720.0));
 
     let mut damaged = Document::new_empty();
     let img = image(&mut damaged, 720, 720, 1, false, None);
@@ -4115,18 +4120,21 @@ fn measured_resolutions_says_whether_every_form_was_read() {
     let p = page(&mut damaged, &[("Fm", bad_fm)], "/Fm Do");
     let res = measured_resolutions(&damaged, &[p]);
     assert!(!res.complete);
-    assert!(res.ppi.is_empty());
+    assert!(res.images.is_empty());
     assert!(effective_resolutions(&damaged, &[p]).is_empty());
+    assert!(image_measurements(&damaged, &[p]).is_empty());
 
-    // With a direct image also drawn on the same page, `measured_resolutions` keeps the ppi it
-    // measured, while `effective_resolutions` marks it `INFINITY` so Reduce File Size will not
-    // resample it.
+    // With a direct image also drawn on the same page, `measured_resolutions` keeps the measurement
+    // it recorded, while `effective_resolutions` and `image_measurements` mark it `INFINITY` so
+    // Reduce File Size will not resample it.
     let direct = image(&mut damaged, 720, 720, 1, false, None);
     let p_both = page(&mut damaged, &[("Im", direct), ("Fm", bad_fm)], "q 72 0 0 72 0 0 cm /Im Do Q /Fm Do");
     let res = measured_resolutions(&damaged, &[p_both]);
     assert!(!res.complete);
-    assert_eq!(res.ppi.get(&direct).copied(), Some(720.0));
+    assert_eq!(res.images.get(&direct).map(|m| m.ppi), Some(720.0));
+    assert!(!res.images[&direct].in_form);
     assert_eq!(effective_resolutions(&damaged, &[p_both]).get(&direct).copied(), Some(f64::INFINITY));
+    assert_eq!(image_measurements(&damaged, &[p_both]).get(&direct).map(|m| m.ppi), Some(f64::INFINITY));
 }
 
 /// An image may be drawn larger past the damage in a page's or a form's content, so no image is

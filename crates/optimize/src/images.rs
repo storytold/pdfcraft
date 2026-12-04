@@ -72,7 +72,9 @@ struct Walk<'a> {
     budget: DecodeBudget,
     /// False once a use may have been missed (depth or work limit).
     complete: bool,
-    out: HashMap<ObjRef, f64>,
+    out: HashMap<ObjRef, ImageMeasurement>,
+    /// Reports retain measurable uses separately from unusable transforms.
+    reporting: bool,
     /// Images drawn or listed at least once where `/DefaultGray` or `/DefaultRGB` is in force, by
     /// object number: a reference with another generation reaches the same image.
     defaults: HashSet<u32>,
@@ -147,11 +149,31 @@ impl Walk<'_> {
                         Some(b"Image") => {
                             let (w, h) = (s.dict.int(b"Width").unwrap_or(0) as f64, s.dict.int(b"Height").unwrap_or(0) as f64);
                             let [a, b, c, d, ..] = top.0;
-                            let (sx, sy) = ((a * a + b * b).sqrt(), (c * c + d * d).sqrt());
-                            if w > 0.0 && h > 0.0 && sx > 1e-6 && sy > 1e-6 {
-                                let ppi = (w / (sx / 72.0)).min(h / (sy / 72.0));
-                                let e = self.out.entry(r).or_insert(f64::INFINITY);
-                                *e = e.min(ppi);
+                            let (sx, sy) = (a.hypot(b), c.hypot(d));
+                            let measurable = w > 0.0 && h > 0.0 && sx > 1e-6 && sy > 1e-6;
+                            let ppi = (w / (sx / 72.0)).min(h / (sy / 72.0));
+                            let measurement = ImageMeasurement {
+                                ppi,
+                                pixels: [
+                                    s.dict.int(b"Width").and_then(|n| n.try_into().ok()).unwrap_or(0),
+                                    s.dict.int(b"Height").and_then(|n| n.try_into().ok()).unwrap_or(0),
+                                ],
+                                size_pt: [sx, sy],
+                                in_form: !self.path.is_empty(),
+                                unmeasurable: 0,
+                            };
+                            if self.reporting && (!measurable || !ppi.is_finite() || !sx.is_finite() || !sy.is_finite()) {
+                                // An overflowing use must not erase a known low-resolution use.
+                                // Direct unusable placements are counted by the page inventory.
+                                let e = self.out.entry(r).or_insert(ImageMeasurement { ppi: f64::NAN, ..measurement });
+                                if measurement.in_form {
+                                    e.unmeasurable = e.unmeasurable.saturating_add(1);
+                                }
+                            } else if measurable {
+                                let e = self.out.entry(r).or_insert(measurement);
+                                if ppi < e.ppi || (self.reporting && !e.ppi.is_finite()) {
+                                    *e = ImageMeasurement { unmeasurable: e.unmeasurable, ..measurement };
+                                }
                             }
                             if defaults {
                                 self.defaults.insert(r.num);
@@ -255,45 +277,69 @@ fn remaps_device_spaces(doc: &Document, resources: &Dict) -> bool {
     spaces.as_deref().and_then(Object::as_dict).is_some_and(|c| c.contains(b"DefaultGray") || c.contains(b"DefaultRGB"))
 }
 
-/// What [`measured_resolutions`] found for a set of pages.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Resolutions {
-    /// Each drawn image's smallest effective resolution (ppi) over the uses the walk read. When
-    /// `complete` is `false`, a use in the content that wasn't read may be smaller.
-    pub ppi: HashMap<ObjRef, f64>,
-    /// `true` when every page and form XObject was read in full; `false` when a stream failed to
-    /// decode or was damaged, the decode budget ran out, or form nesting or rewalks reached their
-    /// limit, so uses (or whole images) may have been missed.
-    pub complete: bool,
-}
-
 /// The effective resolution (ppi) of every image drawn by `pages`: the smallest over its uses.
 ///
 /// If forms nest too deeply, are drawn too many times, or a page's or form's content doesn't
 /// decode within its budget or is damaged partway, every image is given `INFINITY` (never
 /// resampled), since its largest use may be among those missed.
 pub fn effective_resolutions(doc: &Document, pages: &[ObjRef]) -> HashMap<ObjRef, f64> {
-    let Ok(walked) = walk_pages(doc, pages, &mut |_| true) else { return HashMap::new() };
-    walked.assume_missed_uses().ppi
+    let Ok(walked) = walk_pages(doc, pages, false, &mut |_| true) else { return HashMap::new() };
+    walked.assume_missed_uses().images.into_iter().map(|(r, image)| (r, image.ppi)).collect()
 }
 
-/// Like [`effective_resolutions`], and also reports whether every page and form XObject was read
+/// An image's lowest-resolution placement, with dimensions from that same use.
+#[derive(Clone, Copy, Debug)]
+pub struct ImageMeasurement {
+    /// Minimum pixels per inch over measurable uses; NaN if none, infinity if the walk was incomplete.
+    pub ppi: f64,
+    /// Pixel dimensions, or zero for a dimension outside the supported `u32` range.
+    pub pixels: [u32; 2],
+    /// Length of each transformed image axis in physical points, including the page's UserUnit.
+    pub size_pt: [f64; 2],
+    /// Whether the selected placement is inside a Form rather than directly on the page.
+    pub in_form: bool,
+    /// Unmeasurable Form placements encountered separately from the selected finite use.
+    pub unmeasurable: usize,
+}
+
+/// The lowest-ppi measurable placement, retaining its dimensions and counting unusable Form uses.
+/// On a tie the first placement wins. Dimensions must not be used when `ppi` is not finite.
+pub fn image_measurements(doc: &Document, pages: &[ObjRef]) -> HashMap<ObjRef, ImageMeasurement> {
+    let Ok(walked) = walk_pages(doc, pages, true, &mut |_| true) else { return HashMap::new() };
+    walked.assume_missed_uses().images
+}
+
+/// What [`measured_resolutions`] found for a set of pages.
+#[derive(Clone, Debug, Default)]
+pub struct Resolutions {
+    /// Each drawn image's lowest-ppi measurable placement over the uses the walk read, retaining
+    /// its dimensions and counting unusable Form uses. On a tie the first placement wins.
+    /// Dimensions must not be used when `ppi` is not finite. When `complete` is `false`, a use in
+    /// the content that wasn't read may be lower.
+    pub images: HashMap<ObjRef, ImageMeasurement>,
+    /// `true` when every page and form XObject was read in full; `false` when a stream failed to
+    /// decode or was damaged, the decode budget ran out, or form nesting or rewalks reached their
+    /// limit, so uses (or whole images) may have been missed.
+    pub complete: bool,
+}
+
+/// Like [`image_measurements`], and also reports whether every page and form XObject was read
 /// in full ([`Resolutions::complete`]).
 ///
-/// Unlike [`effective_resolutions`], the images the walk did reach keep the resolution it measured
-/// when `complete` is `false`; images drawn only inside unreadable or skipped content are absent
-/// from [`Resolutions::ppi`].
+/// Unlike [`image_measurements`] and [`effective_resolutions`], the images the walk did reach
+/// keep the measurement it recorded when `complete` is `false`; images drawn only inside
+/// unreadable or skipped content are absent from [`Resolutions::images`].
 pub fn measured_resolutions(doc: &Document, pages: &[ObjRef]) -> Resolutions {
-    match walk_pages(doc, pages, &mut |_| true) {
-        Ok(walked) => Resolutions { ppi: walked.ppi, complete: walked.complete },
-        Err(_) => Resolutions { ppi: HashMap::new(), complete: false },
+    match walk_pages(doc, pages, true, &mut |_| true) {
+        Ok(walked) => Resolutions { images: walked.images, complete: walked.complete },
+        Err(_) => Resolutions { images: HashMap::new(), complete: false },
     }
 }
 
 /// What a walk of the pages found: each image's resolution, the images under remapped device
 /// spaces, the references followed, and whether every page and form was read in full.
 struct PagesWalked {
-    ppi: HashMap<ObjRef, f64>,
+    images: HashMap<ObjRef, ImageMeasurement>,
     defaults: HashSet<u32>,
     read: Read,
     complete: bool,
@@ -304,8 +350,8 @@ impl PagesWalked {
     /// spaces when the walk didn't read everything, since a use it missed may be larger or remapped.
     fn assume_missed_uses(mut self) -> Self {
         if !self.complete {
-            self.ppi.values_mut().for_each(|v| *v = f64::INFINITY);
-            self.defaults.extend(self.ppi.keys().map(|r| r.num));
+            self.images.values_mut().for_each(|v| v.ppi = f64::INFINITY);
+            self.defaults.extend(self.images.keys().map(|r| r.num));
         }
         self
     }
@@ -316,7 +362,7 @@ impl PagesWalked {
 /// form was read in full. [`PagesWalked::assume_missed_uses`] makes this safe to resample with.
 ///
 /// `tick` hears how many pages are done, and stops the walk by returning false.
-fn walk_pages(doc: &Document, pages: &[ObjRef], tick: &mut dyn FnMut(usize) -> bool) -> Result<PagesWalked, OptimizeError> {
+fn walk_pages(doc: &Document, pages: &[ObjRef], reporting: bool, tick: &mut dyn FnMut(usize) -> bool) -> Result<PagesWalked, OptimizeError> {
     let mut walk = Walk {
         doc,
         path: Vec::new(),
@@ -326,6 +372,7 @@ fn walk_pages(doc: &Document, pages: &[ObjRef], tick: &mut dyn FnMut(usize) -> b
         budget: DecodeBudget::page(),
         complete: true,
         out: HashMap::new(),
+        reporting,
         defaults: HashSet::new(),
         read: Read::default(),
     };
@@ -347,7 +394,7 @@ fn walk_pages(doc: &Document, pages: &[ObjRef], tick: &mut dyn FnMut(usize) -> b
         let unit = page.user_unit(doc);
         walk.content(&data, &res, holder, Matrix([unit, 0.0, 0.0, unit, 0.0, 0.0]), false);
     }
-    Ok(PagesWalked { ppi: walk.out, defaults: walk.defaults, read: walk.read, complete: walk.complete })
+    Ok(PagesWalked { images: walk.out, defaults: walk.defaults, read: walk.read, complete: walk.complete })
 }
 
 /// Whether image `r` is one [`one_bit`] may make grey: eight-bit `DeviceRGB`, not in an image codec.
@@ -1419,8 +1466,8 @@ pub(crate) fn run(
     progress: &mut dyn FnMut(Stage) -> bool,
     budget: &mut ImageBudget,
 ) -> Result<(), OptimizeError> {
-    let PagesWalked { ppi, mut defaults, read, .. } =
-        walk_pages(doc, pages, &mut |done| progress(Stage::Reading { done, total: pages.len() }))?.assume_missed_uses();
+    let PagesWalked { images: ppi, mut defaults, read, .. } =
+        walk_pages(doc, pages, false, &mut |done| progress(Stage::Reading { done, total: pages.len() }))?.assume_missed_uses();
     // Black-and-white RGB becomes grey, which default colour spaces would draw otherwise, and an
     // indexed image's palette says which of its samples a resampled one keeps, which they may
     // change: one used where the walk didn't look may be drawn so.
@@ -1436,7 +1483,7 @@ pub(crate) fn run(
             _ => None,
         })
         .collect();
-    let mut refs: Vec<(ObjRef, f64)> = ppi.into_iter().filter(|(r, _)| !masks.contains(r)).collect();
+    let mut refs: Vec<(ObjRef, f64)> = ppi.into_iter().filter(|(r, _)| !masks.contains(r)).map(|(r, image)| (r, image.ppi)).collect();
     refs.sort_by_key(|(r, _)| (r.num, r.generation));
     // Then the pictures' masks of one bit a sample, each once ([`decide_mask`]).
     let mask_refs = picture_masks(doc, &refs);
