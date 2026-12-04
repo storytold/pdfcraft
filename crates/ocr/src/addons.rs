@@ -7,12 +7,18 @@
 //!
 //! Links are not followed below a root: a linked folder, manifest or model file (a symbolic link,
 //! or a junction on Windows) is skipped with a note or refused, so an add-on cannot reach outside
-//! the folder it was found in. A manifest or model file is opened without following a link at its
-//! own name, and the open handle is checked again: on Unix it must be the very file that was
-//! looked at (same device and inode), which also catches a folder on the way swapped for a link;
-//! on Windows it must not be a link or junction. On Windows a folder on the way that is swapped for
-//! a junction between the look and the open is still followed; the folders are ones the user
-//! installed.
+//! the folder it was found in. A manifest or model file is looked at first, then opened, and the
+//! open handle is checked against the look:
+//! - On Unix the open is a plain open, so a link swapped in at the file's own name is followed;
+//!   the handle must then be the very file that was looked at (same device and inode), which
+//!   refuses the swapped link and also a folder on the way swapped for one. A FIFO swapped in
+//!   between the look and the open makes the open wait for a writer before any check runs.
+//! - On Windows a link or junction at the file's own name is opened itself, not followed, and
+//!   refused. A plain file swapped for another plain file is not detected (std has no stable file
+//!   index to compare), and a folder on the way swapped for a junction is still followed.
+//!
+//! The folders are ones the user installed; these checks stop an add-on reaching outside its
+//! folder through a link, not a local process racing the reader.
 //!
 //! A folder named after an in-process engine ([`BARE_ENGINE_FOLDERS`]) directly under a root,
 //! with no manifest, is a *bare* model of that engine, named after it.
@@ -279,12 +285,9 @@ fn plain_file(folder: &Path, rel: &str) -> Result<(PathBuf, Metadata), VerifyErr
 #[cfg(windows)]
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
-/// `FILE_ATTRIBUTE_REPARSE_POINT`: the file is a link, junction or other reparse point.
-#[cfg(windows)]
-const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-
-/// Open `path` for reading; on Windows a link or junction at its last name is opened itself, not
-/// followed, so [`same_plain_file`] sees it.
+/// Open `path` for reading. On Windows a link or junction at its last name is opened itself, not
+/// followed, so [`same_plain_file`] sees it; on Unix this is a plain open that follows it, and
+/// [`same_plain_file`] refuses the result by device and inode.
 fn open_unfollowed(path: &Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
@@ -294,7 +297,9 @@ fn open_unfollowed(path: &Path) -> std::io::Result<std::fs::File> {
 }
 
 /// Whether the open handle's metadata `opened` is still the plain file `seen` described: not a
-/// link, and on Unix the same device and inode.
+/// link (on Windows, any name-surrogate reparse point: symbolic link or junction), and on Unix the
+/// same device and inode. Other reparse points, such as cloud placeholders and deduplicated or
+/// compressed files, are plain files here.
 fn same_plain_file(seen: &Metadata, opened: &Metadata) -> bool {
     if !opened.is_file() || opened.file_type().is_symlink() {
         return false;
@@ -304,12 +309,7 @@ fn same_plain_file(seen: &Metadata, opened: &Metadata) -> bool {
         use std::os::unix::fs::MetadataExt as _;
         (seen.dev(), seen.ino()) == (opened.dev(), opened.ino())
     }
-    #[cfg(windows)]
-    {
-        let _ = seen;
-        std::os::windows::fs::MetadataExt::file_attributes(opened) & FILE_ATTRIBUTE_REPARSE_POINT == 0
-    }
-    #[cfg(not(any(unix, windows)))]
+    #[cfg(not(unix))]
     {
         let _ = seen;
         true
