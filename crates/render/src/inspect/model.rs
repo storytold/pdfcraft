@@ -262,6 +262,15 @@ pub enum LinkTarget {
         destination: RemoteDestination,
         new_window: Option<bool>,
     },
+    /// An embedded Go-To action (ISO 32000-2 §12.6.4.4, Tables 204–205) to a PDF embedded in
+    /// this document: the attachment its target dictionary names as a child (`/R /C`), by its
+    /// `/N` key in the EmbeddedFiles name tree or by its file attachment annotation (`/P`, `/A`),
+    /// and the destination `/D` in it. The caller opens it from this document's bytes.
+    EmbeddedGoTo {
+        source: AttachmentSource,
+        destination: RemoteDestination,
+        new_window: Option<bool>,
+    },
     Other(String),
 }
 
@@ -354,6 +363,8 @@ pub struct Annotation {
     pub author: Option<String>,
     pub contents: Option<String>,
     pub modified: Option<String>,
+    /// The original PDF `/M` value, before user-facing date formatting.
+    pub modified_pdf: Option<String>,
     /// `/NM` of this annotation, and of the one it replies to (`/IRT`).
     pub name: Option<String>,
     pub in_reply_to: Option<String>,
@@ -814,7 +825,12 @@ pub struct Attachment {
     pub description: Option<String>,
     /// Whether the file specification contained `/Desc`, including an empty value.
     pub has_description: bool,
+    /// The file's size in bytes: counted when its stream is stored unfiltered, else the
+    /// `/Params /Size` it declares (ISO 32000-2 §7.11.4), else the stored length.
     pub size: Option<usize>,
+    /// The `/Params /Size` the file declares when it is not the size counted (`size`). Only an
+    /// unfiltered stream is counted without decoding it, so a filtered one is never flagged.
+    pub declared_size: Option<usize>,
     pub source: AttachmentSource,
 }
 
@@ -905,6 +921,7 @@ mod review_state_tests {
                 author: Some(author.into()),
                 contents: None,
                 modified: None,
+                modified_pdf: None,
                 name: Some(nm.into()),
                 in_reply_to: irt.map(Into::into),
                 parent: irt.map(|k| (0, specs.iter().position(|s| s.0 == k).unwrap_or(usize::MAX))),
