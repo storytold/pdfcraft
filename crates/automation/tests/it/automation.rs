@@ -248,6 +248,111 @@ fn doc_info_lists_page_transitions_and_display_times() {
     );
 }
 
+/// `doc_info` gives the size an attachment holds, and the size it declares only when the two
+/// differ.
+#[test]
+fn doc_info_gives_a_declared_size_only_when_the_bytes_contradict_it() {
+    let dir = workdir("declared-size");
+    let body = b"0123456789";
+    let objects: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(honest.txt) 4 0 R (lies.txt) 6 0 R] >> >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R >>".to_vec(),
+        b"<< /Type /Filespec /F (honest.txt) /EF << /F 5 0 R >> >>".to_vec(),
+        [
+            format!(
+                "<< /Type /EmbeddedFile /Length {0} /Params << /Size {0} >> >>
+stream
+",
+                body.len()
+            )
+            .as_bytes(),
+            body,
+            b"
+endstream",
+        ]
+        .concat(),
+        b"<< /Type /Filespec /F (lies.txt) /EF << /F 7 0 R >> >>".to_vec(),
+        [
+            format!(
+                "<< /Type /EmbeddedFile /Length {} /Params << /Size 999999 >> >>
+stream
+",
+                body.len()
+            )
+            .as_bytes(),
+            body,
+            b"
+endstream",
+        ]
+        .concat(),
+    ];
+    let mut bytes = b"%PDF-1.7
+"
+    .to_vec();
+    let mut offsets = Vec::new();
+    for (i, object) in objects.iter().enumerate() {
+        offsets.push(bytes.len());
+        bytes.extend_from_slice(
+            format!(
+                "{} 0 obj
+",
+                i + 1
+            )
+            .as_bytes(),
+        );
+        bytes.extend_from_slice(object);
+        bytes.extend_from_slice(
+            b"
+endobj
+",
+        );
+    }
+    let xref = bytes.len();
+    bytes.extend_from_slice(
+        format!(
+            "xref
+0 {}
+0000000000 65535 f 
+",
+            objects.len() + 1
+        )
+        .as_bytes(),
+    );
+    for o in offsets {
+        bytes.extend_from_slice(
+            format!(
+                "{o:010} 00000 n 
+"
+            )
+            .as_bytes(),
+        );
+    }
+    bytes.extend_from_slice(
+        format!(
+            "trailer
+<< /Size {} /Root 1 0 R >>
+startxref
+{xref}
+%%EOF
+",
+            objects.len() + 1
+        )
+        .as_bytes(),
+    );
+    std::fs::write(dir.join("files.pdf"), bytes).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "files.pdf" }))["doc"].as_u64().unwrap();
+    let info = ok(&mut a, "doc_info", json!({ "doc": doc }));
+    let listed = info["attachments"].as_array().unwrap();
+    let get = |name: &str| listed.iter().find(|a| a["name"] == name).unwrap_or_else(|| panic!("{name} is listed: {listed:?}"));
+    let (honest, lies) = (get("honest.txt"), get("lies.txt"));
+    assert_eq!(honest["size"].as_u64(), Some(body.len() as u64), "{honest}");
+    assert!(honest["declared_size"].is_null(), "an honest file declares nothing extra: {honest}");
+    assert_eq!(lies["size"], honest["size"], "the same bytes count the same: {lies}");
+    assert_eq!(lies["declared_size"].as_u64(), Some(999_999), "{lies}");
+}
+
 /// `doc_info` says where the document opens: the `/OpenAction` destination, a named one
 /// resolved (ISO 32000-2 §12.3.2.4), as a 1-based page and a destination in view coordinates.
 #[test]
@@ -10401,6 +10506,50 @@ fn comparing_documents_through_tools() {
 /// `action_list` and `action_run`: built-in actions by name and ad-hoc steps run on files,
 /// missing inputs are reported per file, and an unknown step is refused.
 #[test]
+fn compare_pages_limits_text_comparison() {
+    let dir = workdir("compare-pages");
+    let mut a = auto(&dir);
+    let v1 = ok(&mut a, "doc_create", json!({ "from": "text", "text": "First page alpha\u{c}Second page 900" }))["doc"].as_u64().unwrap();
+    let v2 = ok(&mut a, "doc_create", json!({ "from": "text", "text": "First page beta\u{c}Second page 950" }))["doc"].as_u64().unwrap();
+    let pages = page_text(&mut a, v2);
+    assert_eq!(pages.len(), 2, "{pages:?}");
+    // Scoping the comparison to page 2 alone must report only the 950 change on page 2,
+    // not the page 1 alpha/beta change. old_words/new_words are the scoped
+    // counts for page 2 alone ("Second page 900" / "Second page 950" = 3 words each).
+    let r = ok(&mut a, "doc_compare", json!({ "doc": v2, "other": v1, "pages": [2], "visual": true }));
+    assert_eq!((r["replaced"].as_u64(), r["inserted"].as_u64(), r["deleted"].as_u64()), (Some(1), Some(0), Some(0)), "{r}");
+    assert_eq!(r["changes"].as_array().unwrap().len(), 1, "{r}");
+    assert_eq!(r["changes"][0]["old"]["text"], "900", "{r}");
+    assert_eq!(r["changes"][0]["new"]["text"], "950", "{r}");
+    assert_eq!(r["changes"][0]["new"]["page"], 2, "{r}");
+    assert_eq!((r["old_words"].as_u64(), r["new_words"].as_u64()), (Some(3), Some(3)), "{r}");
+    assert!(r["visual"].as_array().unwrap().iter().all(|v| v["page"] == 2), "{r}");
+    // Scoping to page 1 alone must report only the alpha/beta change, with the
+    // page 1 word counts ("First page alpha" / "First page beta").
+    let r = ok(&mut a, "doc_compare", json!({ "doc": v2, "other": v1, "pages": [1] }));
+    assert_eq!(r["changes"].as_array().unwrap().len(), 1, "{r}");
+    assert_eq!(r["changes"][0]["new"]["page"], 1, "{r}");
+    assert_eq!((r["old_words"].as_u64(), r["new_words"].as_u64()), (Some(3), Some(3)), "{r}");
+    // A deletion present only on the old document's page 2 keeps that page on
+    // both sides, so it can be marked in the new document.
+    let v3 = ok(&mut a, "doc_create", json!({ "from": "text", "text": "First page alpha\u{c}Second page 900" }))["doc"].as_u64().unwrap();
+    let v4 = ok(&mut a, "doc_create", json!({ "from": "text", "text": "First page alpha\u{c}" }))["doc"].as_u64().unwrap();
+    let r = ok(&mut a, "doc_compare", json!({ "doc": v4, "other": v3, "pages": [2] }));
+    assert!(!r["changes"].as_array().unwrap().is_empty(), "{r}");
+    assert!(r["changes"].as_array().unwrap().iter().all(|ch| ch["old"]["page"] == 2 && ch["new"]["page"] == 2), "{r}");
+}
+
+#[test]
+fn doc_compare_mark_rejects_an_empty_pages_array() {
+    let dir = workdir("compare-mark-empty-pages");
+    let mut a = auto(&dir);
+    let v1 = ok(&mut a, "doc_create", json!({ "from": "text", "text": "Rent is 900 per month." }))["doc"].as_u64().unwrap();
+    let v2 = ok(&mut a, "doc_create", json!({ "from": "text", "text": "Rent is 950 per month." }))["doc"].as_u64().unwrap();
+    let refused = a.call("doc_compare_mark", &json!({ "doc": v2, "other": v1, "pages": [] }));
+    assert!(matches!(refused, Err(ToolError::InvalidArgs(_))), "{refused:?}");
+}
+
+#[test]
 fn actions_through_tools() {
     let dir = workdir("actions");
     let mut a = auto(&dir);
@@ -10544,6 +10693,28 @@ fn pdfa_through_tools() {
     let r = ok(&mut a, "pdfa_verify", json!({ "doc": doc }));
     assert!(r["declared"]["pdfa"].is_null() && !r["declared"]["output_intents"].as_array().unwrap().is_empty(), "{r}");
     assert!(matches!(a.call("standards_remove_id", &json!({ "doc": doc, "standard": "pdfa" })), Err(ToolError::Failed(_))), "nothing left");
+}
+
+#[test]
+fn print_readiness_keeps_form_image_dimensions_through_tools() {
+    let dir = workdir("print-readiness-form-images");
+    std::fs::write(dir.join("form.pdf"), table_in_a_form_pdf()).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "form.pdf" }))["doc"].as_u64().unwrap();
+    let before = ok(&mut a, "doc_info", json!({ "doc": doc }));
+    let r = ok(&mut a, "print_readiness", json!({ "doc": doc }));
+    let images = r["images"].as_array().unwrap();
+    assert_eq!(images.len(), 2, "{r}");
+    for (name, pixels, points, ppi) in [("object 7 0 R", 4, [100.0, 30.0], 2.88), ("object 9 0 R", 2, [60.0, 40.0], 2.4)] {
+        let image = images.iter().find(|image| image["name"] == name).unwrap();
+        assert_eq!(image["pixels"], json!([pixels, pixels]));
+        for (axis, pt) in points.into_iter().enumerate() {
+            assert!((image["size_mm"][axis].as_f64().unwrap() - pt * 25.4 / 72.0).abs() < 1e-6, "{image}");
+        }
+        assert!((image["ppi"].as_f64().unwrap() - ppi).abs() < 1e-6, "{image}");
+    }
+    assert_eq!(r["resolution_unknown"], 0);
+    assert_eq!(ok(&mut a, "doc_info", json!({ "doc": doc })), before);
 }
 
 #[test]
@@ -11500,10 +11671,26 @@ fn measurements_bad_arguments_leave_document_and_history_unchanged() {
         ("measure_scale", json!({"doc":doc,"page":1,"points":[[0,0],[0,0]],"distance":10})),
         ("measure_snap", json!({"doc":doc,"page":1,"at":[1e100,0]})),
         ("measure_scale", json!({"doc":doc,"page":1,"units_per_point":1,"precision":8})),
+        // A page filter is a page number, not a clamp: 0 and past the end are mistakes.
+        ("measure_list", json!({"doc":doc,"page":0})),
+        ("measure_list", json!({"doc":doc,"page":-1})),
+        ("measure_list", json!({"doc":doc,"page":4})),
+        // Snapping cannot reach a negative distance, and a huge tolerance would collect every path.
+        ("measure_snap", json!({"doc":doc,"page":1,"at":[1,1],"tolerance":-1})),
+        ("measure_snap", json!({"doc":doc,"page":1,"at":[1,1],"tolerance":1e10})),
+        ("measure_snap", json!({"doc":doc,"page":1,"at":[1,1],"tolerance":10001})),
     ] {
         assert!(a.call(tool, &args).is_err(), "{tool} {args}");
         assert_eq!(ok(&mut a, "doc_list", json!({})), before);
     }
+    // The valid forms still read and snap.
+    assert_eq!(ok(&mut a, "measure_list", json!({"doc":doc,"page":1}))["count"], 0);
+    assert!(ok(&mut a, "measure_snap", json!({"doc":doc,"page":1,"at":[1,1],"tolerance":0}))["snap"].is_null());
+    // The public schema and the handler agree on the same 10000-point bound, which is also the
+    // measure layer's own limit: 10000 is accepted, 10001 refused.
+    let snap = tools().into_iter().find(|t| t.name == "measure_snap").unwrap();
+    assert_eq!(snap.input_schema["properties"]["tolerance"]["maximum"], 10_000);
+    assert!(ok(&mut a, "measure_snap", json!({"doc":doc,"page":1,"at":[1,1],"tolerance":10000}))["snap"].is_null());
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -13463,9 +13650,31 @@ fn printing_with_printer_marks_through_tools() {
     let sheet = page_text(&mut a, printed).concat();
     assert!(sheet.contains("a.pdf") && sheet.contains("2 of 3"), "the page information line: {sheet}");
     ok(&mut a, "doc_close", json!({ "doc": printed }));
-    ok(&mut a, "doc_print", json!({ "doc": doc, "pages": "2", "marks": ["trim", "registration"], "path": "trim.pdf" }));
+    // Only the marks asked for, beside the page where an unmarked print of it at the same
+    // size has blank paper: the 200 x 300 page sits centred on the Letter sheet either way.
+    let print = json!({ "doc": doc, "pages": "2", "layout": "actual", "marks": ["trim", "registration"], "marks_weight": 1, "path": "trim.pdf" });
+    ok(&mut a, "doc_print", print);
+    ok(&mut a, "doc_print", json!({ "doc": doc, "pages": "2", "layout": "actual", "path": "plain.pdf" }));
     let trim = ok(&mut a, "doc_open", json!({ "path": "trim.pdf" }))["doc"].as_u64().unwrap();
     assert!(!page_text(&mut a, trim).concat().contains("2 of 3"), "only the marks asked for");
+    let plain = ok(&mut a, "doc_open", json!({ "path": "plain.pdf" }))["doc"].as_u64().unwrap();
+    let mut sheet = |doc: u64| {
+        let rendered = a.call("page_render", &json!({ "doc": doc, "page": 1, "dpi": 72 })).unwrap();
+        let Some(Content::Png { data, .. }) = rendered.first() else { panic!("expected a PNG") };
+        decode_rgba(data)
+    };
+    let (marked, unmarked) = (sheet(trim), sheet(plain));
+    assert_eq!((marked.0, marked.1), (612, 792));
+    // Ink in the box from (x0, y0) to (x1, y1), top-left origin.
+    let inked = |(w, _, rgba): &(u32, u32, Vec<u8>), [x0, y0, x1, y1]: [u32; 4]| {
+        (y0..=y1).any(|y| (x0..=x1).any(|x| rgba_at(*w, rgba, x, y)[..3].iter().any(|c| *c < 200)))
+    };
+    // The page's top-left corner is at (206, 246): a trim mark runs left of it, 6 to 24 pt out,
+    // and a registration target sits 16 pt above the middle of its top edge.
+    for (what, at) in [("trim mark", [184, 245, 198, 247]), ("registration target", [304, 228, 308, 232])] {
+        assert!(inked(&marked, at), "the {what} is printed");
+        assert!(!inked(&unmarked, at), "an unmarked print has blank paper where the {what} goes");
+    }
     // The document itself is untouched.
     assert_eq!(page_text(&mut a, doc), before);
     let info = ok(&mut a, "doc_info", json!({ "doc": doc }));
@@ -15575,6 +15784,36 @@ fn explicit_bundled_thai_font_choice_layout_edit_undo_and_reopen() {
     assert_eq!(page_text(&mut a, reopened), edited);
     let image = a.call("page_render", &json!({"doc":reopened,"page":1,"dpi":144})).unwrap();
     assert!(image.iter().any(|c| matches!(c, Content::Png { .. })));
+}
+
+#[test]
+fn doc_compare_mark_places_marks_on_their_pages() {
+    let dir = workdir("compare-mark-pages");
+    let mut a = auto(&dir);
+    let v1 = ok(&mut a, "doc_create", json!({ "from": "text", "text": "alpha beta\x0Cgamma delta" }))["doc"].as_u64().unwrap();
+    let v2 = ok(&mut a, "doc_create", json!({ "from": "text", "text": "alpha one\x0Ctwo delta" }))["doc"].as_u64().unwrap();
+    let r = ok(&mut a, "doc_compare_mark", json!({ "doc": v2, "other": v1 }));
+    assert_eq!(r["comments"], 2, "{r}");
+    let list = ok(&mut a, "comment_list", json!({ "doc": v2 }));
+    let comments = list["comments"].as_array().unwrap();
+    assert_eq!(comments.len(), 2, "{list}");
+    let pages: Vec<u64> = comments.iter().map(|c| c["page"].as_u64().unwrap()).collect();
+    assert!(pages.contains(&1) && pages.contains(&2), "{list}");
+}
+
+#[test]
+fn doc_compare_mark_does_not_place_repeated_text_on_an_earlier_page() {
+    let dir = workdir("compare-mark-repeated-text");
+    let mut a = auto(&dir);
+    let v1 = ok(&mut a, "doc_create", json!({ "from": "text", "text": "same\x0Cother" }))["doc"].as_u64().unwrap();
+    let v2 = ok(&mut a, "doc_create", json!({ "from": "text", "text": "same\x0Csame" }))["doc"].as_u64().unwrap();
+    let r = ok(&mut a, "doc_compare_mark", json!({ "doc": v2, "other": v1 }));
+    assert_eq!(r["comments"], 1, "{r}");
+    let list = ok(&mut a, "comment_list", json!({ "doc": v2 }));
+    let comments = list["comments"].as_array().unwrap();
+    assert_eq!(comments.len(), 1, "{list}");
+    let pages: Vec<u64> = comments.iter().map(|c| c["page"].as_u64().unwrap()).collect();
+    assert_eq!(pages, vec![2], "{list}");
 }
 
 /// `text_prepare` refuses what it can't act on, changing nothing: a page with no grouped text
