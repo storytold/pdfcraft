@@ -4896,6 +4896,12 @@ fn copied_comments_paste_onto_another_page_where_they_were() {
     assert!(h.execute("comment.paste"));
     assert!(h.state().views[0].session.comments.paste.is_some(), "on their own page they wait for a click");
     assert_eq!(h.state().session.get(id).unwrap().info.annotations.len(), count, "nothing placed yet");
+    // Pasting again on another page places the copies there and lets the waiting bundle go, so
+    // the next click adds nothing.
+    h.state_mut().views[0].go_to_page(1);
+    h.run_steps(2);
+    assert!(h.execute("comment.paste"));
+    assert!(h.state().views[0].session.comments.paste.is_none(), "the waiting bundle is let go");
 }
 
 /// Connected lines (and polygons) finish from the right-click menu too, as other editors do;

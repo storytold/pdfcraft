@@ -413,6 +413,10 @@ impl PdfCraftApp {
             None if in_place => {
                 let pasted = self.apply_edit(ctx, pdfcraft_engine::Edit::PasteComments { xfdf, page: current, offset: None });
                 if pasted {
+                    // A bundle still on the pointer from an earlier paste goes, as a hung paste replaces it.
+                    if let Some(view) = self.views.get_mut(i) {
+                        view.session.comments.paste = None;
+                    }
                     self.notify_tr("Pasted in the same place as the originals");
                 }
                 pasted
