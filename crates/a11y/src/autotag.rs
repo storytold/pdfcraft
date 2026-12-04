@@ -5,12 +5,13 @@
 //! tool after human review. Each image outside a text object (an image XObject or an inline
 //! image) becomes a `Figure` with its own marked content and no alternate text, in content order,
 //! so the figures-alt-text check lists it until a person describes it or marks it decorative.
+//! The figure carries a Layout `/BBox` where the image's visible place is known ([`Placement`]).
 //! Painted paths and shadings are wrapped in `/Artifact BMC … EMC` so the resulting page passes
 //! the tagged-content check.
 
 use std::collections::{HashMap, HashSet};
 
-use pdfcraft_content::{Op, Pieces, serialize_ops};
+use pdfcraft_content::{Matrix, Op, Pieces, serialize_ops};
 use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object, Stream};
 
 use crate::autotag_roles::{self, Evidence};
@@ -54,9 +55,142 @@ struct Plan {
     ops: Vec<Op>,
     spans: Vec<(usize, usize)>,
     evidence: Vec<Evidence>,
-    /// The operator index of each image painted outside a text object, in content order.
-    figures: Vec<usize>,
+    /// Each image painted outside a text object, in content order: its operator index and the
+    /// box of what is visible of it, when that is known ([`Placement::image_box`]).
+    figures: Vec<(usize, Option<[f64; 4]>)>,
     artifacts: HashMap<usize, usize>,
+}
+
+/// The part of the graphics state that places an image: what `q` saves and `Q` restores.
+#[derive(Clone, Copy, PartialEq)]
+struct Placed {
+    ctm: Matrix,
+    /// How far a viewer's value of each entry of `ctm` may be from ours ([`drift`]).
+    drifts: [f64; 6],
+    /// A box that holds everything the page and the clipping paths so far leave visible, as
+    /// left, bottom, right, top. It can be empty (right at or before left).
+    clip: [f64; 4],
+    /// False once the matrix cannot be followed, until an earlier state is restored.
+    known: bool,
+}
+
+/// Where images outside text objects are visible, in default user space: the matrix and clip
+/// that `q`, `Q`, `cm` and clipping paths set. Content that viewers place differently is not
+/// followed (each case is noted where it is handled): the matrix becomes unknown, which gives
+/// no box until an earlier state is restored, or the path is left out of the clip, which makes
+/// the box larger. A box is meant never to be smaller than what shows, or displaced, by more
+/// than [`MAX_DRIFT`].
+struct Placement {
+    /// The state at the start of the page.
+    start: Placed,
+    /// The largest size of a coordinate of the page's visible region.
+    extent: f64,
+    now: Placed,
+    saved: Vec<Placed>,
+    /// `q` past [`autotag_roles::MAX_SAVED`] saves nothing, so its `Q` restores nothing. A `cm`
+    /// in between makes the matrix unknown; a clip in between is not applied.
+    unsaved: usize,
+    /// The box of the points of the path under construction, placed by the matrix in force at
+    /// each; `None` before the first point.
+    path: Option<[f64; 4]>,
+    /// The path is not one every viewer reads alike, or has a point that could not be read or
+    /// placed: it is not applied as a clip.
+    path_unknown: bool,
+    /// `W` or `W*` was given: the path becomes part of the clip when it ends.
+    clipping: bool,
+}
+
+impl Placement {
+    /// `visible` is the page's visible region, which clips everything on it.
+    fn new(visible: [f64; 4]) -> Self {
+        let start = Placed { ctm: Matrix::IDENTITY, drifts: [0.0; 6], clip: visible, known: true };
+        let extent = visible.iter().fold(0.0, |far: f64, v| far.max(v.abs()));
+        Placement { start, extent, now: start, saved: Vec::new(), unsaved: 0, path: None, path_unknown: false, clipping: false }
+    }
+
+    /// Adds a path operator's points. `begins` is whether the operator may begin a path (`m`,
+    /// `re`); the others need a current point, and viewers differ on a path without one.
+    fn points<const N: usize>(&mut self, op: &Op, begins: bool, corners: impl Fn([f64; N]) -> Vec<(f64, f64)>) {
+        self.path_unknown |= !begins && self.path.is_none();
+        let Some(numbers) = exactly::<N>(op) else {
+            self.path_unknown = true;
+            return;
+        };
+        for (x, y) in corners(numbers) {
+            let Some((x, y)) = place(&self.now.ctm, self.now.drifts, x, y) else {
+                self.path_unknown = true;
+                return;
+            };
+            let b = self.path.unwrap_or([x, y, x, y]);
+            self.path = Some([b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)]);
+        }
+    }
+
+    fn step(&mut self, op: &Op) {
+        // `q`, `Q` and `cm` are not allowed inside a path, and viewers differ on what the path
+        // is afterwards: a path that one of them interrupts is not applied.
+        if matches!(op.op.as_slice(), b"q" | b"Q" | b"cm") {
+            self.path_unknown |= self.path.is_some();
+        }
+        match op.op.as_slice() {
+            b"q" if self.saved.len() < autotag_roles::MAX_SAVED => self.saved.push(self.now),
+            b"q" => self.unsaved = self.unsaved.saturating_add(1),
+            b"Q" if self.unsaved > 0 => self.unsaved -= 1,
+            b"Q" => match self.saved.pop() {
+                Some(saved) => self.now = saved,
+                // Nothing to restore: some viewers ignore the `Q`, others go back to the state
+                // at the start of the page. Unless those are the same, the state is unknown.
+                None => self.now.known &= self.now == self.start,
+            },
+            b"cm" => match exactly::<6>(op) {
+                Some(m) if self.unsaved == 0 => (self.now.ctm, self.now.drifts) = compose(m, &self.now.ctm, self.now.drifts, self.extent),
+                _ => self.now.known = false,
+            },
+            b"m" => self.points(op, true, |[x, y]: [f64; 2]| vec![(x, y)]),
+            b"l" => self.points(op, false, |[x, y]: [f64; 2]| vec![(x, y)]),
+            b"v" | b"y" => self.points(op, false, |[x1, y1, x2, y2]: [f64; 4]| vec![(x1, y1), (x2, y2)]),
+            b"c" => self.points(op, false, |[x1, y1, x2, y2, x3, y3]: [f64; 6]| vec![(x1, y1), (x2, y2), (x3, y3)]),
+            b"re" => self.points(op, true, |[x, y, w, h]: [f64; 4]| vec![(x, y), (x + w, y), (x, y + h), (x + w, y + h)]),
+            // A `W` before the path has a point has no path to mark; whether it still clips with
+            // the path that follows is not something to rely on.
+            b"W" | b"W*" => (self.clipping, self.path_unknown) = (true, self.path_unknown || self.path.is_none()),
+            // The path ends: a curve stays inside the box of its control points, so the box of
+            // the points holds the clipping path, whatever its shape or winding rule.
+            name if name == b"n" || is_path_paint(name) => {
+                if let (true, false, 0, Some(path)) = (self.clipping, self.path_unknown, self.unsaved, self.path) {
+                    let clip = self.now.clip;
+                    self.now.clip = [clip[0].max(path[0]), clip[1].max(path[1]), clip[2].min(path[2]), clip[3].min(path[3])];
+                }
+                (self.path, self.path_unknown, self.clipping) = (None, false, false);
+            }
+            _ => {}
+        }
+    }
+
+    /// The box of what is visible of an image painted now, for its `/BBox`: the unit square an
+    /// image is painted into (ISO 32000-2 §8.9.4) through the matrix, inside the clip. `None`
+    /// when the matrix is unknown, a viewer may put a corner somewhere else, or no rectangle
+    /// with area is left.
+    fn image_box(&self) -> Option<[f64; 4]> {
+        if !self.now.known {
+            return None;
+        }
+        let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+        for (x, y) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+            let (x, y) = place(&self.now.ctm, self.now.drifts, x, y)?;
+            b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
+        }
+        let clip = self.now.clip;
+        let b = [b[0].max(clip[0]), b[1].max(clip[1]), b[2].min(clip[2]), b[3].min(clip[3])];
+        (b[0] < b[2] && b[1] < b[3]).then_some(b)
+    }
+}
+
+/// What gets a tag: a text object, or an image with the box of its visible part when known.
+#[derive(Clone, Copy)]
+enum Item {
+    Text,
+    Image(Option<[f64; 4]>),
 }
 
 fn unsupported(page: usize, reason: impl Into<String>) -> AutoTagError {
@@ -156,16 +290,88 @@ fn harmless_outside(op: &[u8]) -> bool {
     )
 }
 
-/// Painted paths and shadings, which become artifacts.
-fn painted_outside(op: &[u8]) -> bool {
-    matches!(op, b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"S" | b"s" | b"sh")
+/// The share of a sum's terms that single-precision arithmetic, which viewers place content
+/// with, can lose: about four roundings of 2⁻²⁴ each, for the operands read and the products
+/// added.
+const ROUNDING: f64 = 1.0 / 4_194_304.0;
+/// About how far, in points, a viewer's place for a point may be from ours before we stop
+/// saying where it is.
+const MAX_DRIFT: f64 = 0.05;
+/// Nonzero numbers outside this range are not read or held alike by viewers: larger ones
+/// overflow the integers some read numbers into, smaller ones are below what single
+/// precision holds in full.
+const HELD_ALIKE: std::ops::Range<f64> = 1.2e-38..2_147_483_648.0;
+
+/// How far a viewer's `x·t1 + y·t2 + t3` may be from ours through rounding of numbers this
+/// size, when its `t`s may be `d`s from ours. Infinite when a number in the sum is outside
+/// [`HELD_ALIKE`].
+fn drift(x: f64, y: f64, [t1, t2, t3]: [f64; 3], [d1, d2, d3]: [f64; 3]) -> f64 {
+    let terms = [x * t1, y * t2, t3];
+    if [x, y].iter().chain(&terms).any(|v| *v != 0.0 && !HELD_ALIKE.contains(&v.abs())) {
+        return f64::INFINITY;
+    }
+    x.abs() * d1 + y.abs() * d2 + d3 + ROUNDING * terms.iter().map(|t| t.abs()).sum::<f64>()
 }
 
-/// An inline image, or an image XObject, which becomes a figure.
+/// [`drift`] for a matrix entry that has no translation in it. One that a `1 0` or `0 1` (or
+/// their negatives) only copies or negates, as a translation, an axis flip and a quarter turn
+/// do, is rounded by no viewer: moving the origin costs the scale nothing.
+fn scale_drift(x: f64, y: f64, [t1, t2]: [f64; 2], [d1, d2]: [f64; 2]) -> f64 {
+    match (x.abs(), y.abs()) {
+        (1.0, 0.0) => d1,
+        (0.0, 1.0) => d2,
+        _ => drift(x, y, [t1, t2, 0.0], [d1, d2, 0.0]),
+    }
+}
+
+/// `first` then `ctm`, and the drift of each entry of the result given `ctm`'s. `extent` is
+/// the page's farthest coordinate: a viewer keeps the origin in device space, that far from
+/// zero, so it rounds each new origin at that size however small the move is.
+fn compose(first: [f64; 6], ctm: &Matrix, drifts: [f64; 6], extent: f64) -> (Matrix, [f64; 6]) {
+    let ([a, b, c, d, e, f], [a2, b2, c2, d2, e2, f2], [da, db, dc, dd, de, df]) = (first, ctm.0, drifts);
+    let moved = ROUNDING * extent;
+    let drifts = [
+        scale_drift(a, b, [a2, c2], [da, dc]),
+        scale_drift(a, b, [b2, d2], [db, dd]),
+        scale_drift(c, d, [a2, c2], [da, dc]),
+        scale_drift(c, d, [b2, d2], [db, dd]),
+        drift(e, f, [a2, c2, e2], [da, dc, de]) + moved,
+        drift(e, f, [b2, d2, f2], [db, dd, df]) + moved,
+    ];
+    (Matrix(first).then(ctm), drifts)
+}
+
+/// A point through `ctm`, when a viewer's rounding leaves it within about [`MAX_DRIFT`] of the
+/// same place: not when large numbers cancel, rounding has piled up, or a number is outside
+/// [`HELD_ALIKE`] or not finite.
+fn place(ctm: &Matrix, drifts: [f64; 6], x: f64, y: f64) -> Option<(f64, f64)> {
+    let ([a, b, c, d, e, f], [da, db, dc, dd, de, df]) = (ctm.0, drifts);
+    let near = drift(x, y, [a, c, e], [da, dc, de]) <= MAX_DRIFT && drift(x, y, [b, d, f], [db, dd, df]) <= MAX_DRIFT;
+    near.then(|| ctm.apply(x, y))
+}
+
+/// An operator's `N` numbers when it has exactly `N` operands: with more, viewers differ on which
+/// ones it takes.
+fn exactly<const N: usize>(op: &Op) -> Option<[f64; N]> {
+    op.nums::<N>().filter(|_| op.operands.len() == N)
+}
+
+/// The operators that paint the current path and end it.
+fn is_path_paint(op: &[u8]) -> bool {
+    matches!(op, b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"S" | b"s")
+}
+
+/// Painted paths and shadings, which become artifacts.
+fn painted_outside(op: &[u8]) -> bool {
+    is_path_paint(op) || op == b"sh"
+}
+
+/// An inline image, or an image XObject, which becomes a figure. A `Do` with more than its one
+/// operand is neither: viewers differ on which XObject it paints.
 fn image_outside(doc: &Document, xobjects: &Dict, op: &Op) -> bool {
     match op.op.as_slice() {
         b"BI" => true,
-        b"Do" => op
+        b"Do" if op.operands.len() == 1 => op
             .name(0)
             .and_then(|n| xobjects.get(n))
             .map(|o| doc.resolve(o))
@@ -237,12 +443,16 @@ fn plan_page(
     }
     let xobjects = page_xobjects(doc, &page.dict);
     let (mut start, mut has_text, mut spans, mut figures, mut artifacts) = (None, false, Vec::new(), Vec::new(), HashMap::new());
+    let mut placement = Placement::new(page.crop(doc));
     // Marked-content boundaries must enclose the whole path, not just its paint operator.
     let mut path = None;
     for (at, op) in parsed.ops.iter().enumerate() {
         if path.is_some() && matches!(op.op.as_slice(), b"BT" | b"Do" | b"BI" | b"sh") {
             return Err(unsupported(index, "painted content interrupts an unfinished path"));
         }
+        // `q`, `Q`, `cm` and paths are refused inside a text object, so the placement is the one
+        // outside it.
+        placement.step(op);
         match op.op.as_slice() {
             b"BT" if start.is_none() => (start, has_text) = (Some(at), false),
             b"ET" => {
@@ -264,7 +474,7 @@ fn plan_page(
                 _ => {}
             },
             _ if start.is_none() && image_outside(doc, &xobjects, op) => {
-                figures.push(at);
+                figures.push((at, placement.image_box()));
                 if spans.len().saturating_add(figures.len()) > MAX_TEXT_OBJECTS {
                     return Err(unsupported(index, "too many text objects and images (maximum 4096)"));
                 }
@@ -378,9 +588,10 @@ fn write_structure(
 
 /// Tag every text object in an untagged PDF as a paragraph or a heading, tag every image outside a
 /// text object as a figure without alternate text, and mark painted paths and shadings as
-/// artifacts. Marked-content IDs and the Document's children follow content order. The full
-/// structure tree, parent tree and marked-content IDs are written together. Unsupported operators are refused before any
-/// mutation. On success the caller can use tag-property edits to correct the roles after review.
+/// artifacts. A figure gets a Layout `/BBox` when the visible place of its image is known.
+/// Marked-content IDs and the Document's children follow content order. The full structure tree,
+/// parent tree and marked-content IDs are written together. Unsupported operators are refused
+/// before any mutation. On success the caller can use tag-property edits to correct the roles after review.
 pub fn autotag_text(doc: &mut Document) -> Result<AutoTagResult, AutoTagError> {
     let plans = plan(doc)?;
     let all: Vec<Evidence> = plans.iter().flat_map(|p| p.evidence.iter().copied()).collect();
@@ -394,31 +605,38 @@ pub fn autotag_text(doc: &mut Document) -> Result<AutoTagResult, AutoTagError> {
         if page.spans.is_empty() && page.figures.is_empty() && page.artifacts.is_empty() {
             continue;
         }
-        // Text objects (`true`) and images in content order, each with its first and last operator.
-        let mut items: Vec<(usize, usize, bool)> = page.spans.iter().map(|&(first, last)| (first, last, true)).collect();
-        items.extend(page.figures.iter().map(|&at| (at, at, false)));
+        // Text objects and images in content order, each with its first and last operator.
+        let mut items: Vec<(usize, usize, Item)> = page.spans.iter().map(|&(first, last)| (first, last, Item::Text)).collect();
+        items.extend(page.figures.iter().map(|&(at, visible)| (at, at, Item::Image(visible))));
         items.sort_unstable_by_key(|&(first, _, _)| first);
         let (mut starts, mut ends) = (HashMap::new(), HashSet::new());
         if !items.is_empty() {
             let key = i64::try_from(tagged_pages).map_err(|_| AutoTagError::TooManyPages)?;
             let mut parents = Vec::with_capacity(items.len());
-            for (mcid, (first, last, text)) in items.into_iter().enumerate() {
-                let role = if text { roles.next().unwrap_or("P") } else { "Figure" };
+            for (mcid, (first, last, item)) in items.into_iter().enumerate() {
+                let role = if matches!(item, Item::Text) { roles.next().unwrap_or("P") } else { "Figure" };
                 let mut element = Dict::new();
                 element.set(b"Type".to_vec(), Object::name("StructElem"));
                 element.set(b"S".to_vec(), Object::name(role));
                 element.set(b"P".to_vec(), Object::Ref(document));
                 element.set(b"Pg".to_vec(), Object::Ref(page.page));
                 element.set(b"K".to_vec(), Object::Int(i64::try_from(mcid).map_err(|_| AutoTagError::TooManyPages)?));
+                if let Item::Image(Some(visible)) = item {
+                    // ISO 32000-1 §14.8.5.4.3, Table 344: left, bottom, right, top in default user space.
+                    let mut layout = Dict::new();
+                    layout.set(b"O".to_vec(), Object::name("Layout"));
+                    layout.set(b"BBox".to_vec(), Object::Array(visible.iter().map(|v| Object::Real(*v)).collect()));
+                    element.set(b"A".to_vec(), Object::Dict(layout));
+                }
                 let reference = next.add(element);
                 parents.push(Object::Ref(reference));
                 children.push(Object::Ref(reference));
                 starts.insert(first, (mcid, role));
                 ends.insert(last);
-                let count = match (text, role) {
-                    (false, _) => &mut figures,
-                    (true, "P") => &mut paragraphs,
-                    (true, _) => &mut headings,
+                let count = match (item, role) {
+                    (Item::Image(_), _) => &mut figures,
+                    (Item::Text, "P") => &mut paragraphs,
+                    (Item::Text, _) => &mut headings,
                 };
                 *count = count.saturating_add(1);
             }

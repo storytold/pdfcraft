@@ -22,7 +22,7 @@ const MAX_LINES: usize = 3;
 const MAX_WEIGHT_LINES: usize = 2;
 const MAX_CHARS: usize = 200;
 /// Saved graphics states followed; deeper `q` nesting keeps the current state.
-const MAX_SAVED: usize = 64;
+pub(crate) const MAX_SAVED: usize = 64;
 /// Distinct fonts measured per document; text in any further font counts as unstyled.
 const MAX_FONTS: usize = 256;
 

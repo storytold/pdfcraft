@@ -197,6 +197,205 @@ fn autotag_text_tags_images_as_figures_and_paths_as_artifacts() {
     assert!(figures(&doc).iter().all(|f| f.alt.is_none()), "Apply writes no alternate text");
 }
 
+/// The `/BBox` Apply writes for each image of `content`, on a 200 × 200 page with one line of
+/// text, read back after a save and reopen.
+fn figure_boxes(content: &str) -> Vec<Option<[f64; 4]>> {
+    figure_boxes_on("/MediaBox [0 0 200 200]", content)
+}
+
+fn figure_boxes_on(boxes: &str, content: &str) -> Vec<Option<[f64; 4]>> {
+    let mut doc = pdf(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            format!("<< /Type /Page /Parent 2 0 R {boxes} /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /XObject << /Im1 6 0 R >> >> >>"),
+            stream(&format!("BT /F1 12 Tf 20 100 Td (Hello) Tj ET {content}")),
+            FONT.into(),
+            "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\n\u{0}\nendstream"
+                .into(),
+        ],
+        "",
+    );
+    autotag_text(&mut doc).unwrap();
+    let bytes = pdfcraft_cos::write_incremental(&doc, &pdfcraft_cos::SaveOptions::default()).unwrap();
+    let doc = Document::open(Arc::new(bytes)).unwrap();
+    let placed = figures(&doc);
+    let boxes: Vec<Option<[f64; 4]>> = tags(&doc)
+        .into_iter()
+        .filter(|t| t.kind == "Figure")
+        .map(|t| {
+            let element = doc.get(t.object);
+            let attributes = element.as_dict()?.get(b"A")?.as_dict()?;
+            assert_eq!(attributes.name(b"O"), Some(&b"Layout"[..]), "BBox is a Layout attribute");
+            let numbers: Vec<f64> = attributes.get(b"BBox")?.as_array()?.iter().filter_map(Object::as_f64).collect();
+            Some(<[f64; 4]>::try_from(numbers).expect("four numbers"))
+        })
+        .collect();
+    assert_eq!(boxes.len(), placed.len());
+    for (written, figure) in boxes.iter().zip(&placed) {
+        let (Some(b), Some(drawn)) = (written, figure.bbox) else { continue };
+        assert!(b[0] < b[2] && b[1] < b[3], "left, bottom, right, top: {b:?}");
+        let slack = 1e-6;
+        assert!(
+            b[0] >= drawn[0] - slack && b[1] >= drawn[1] - slack && b[2] <= drawn[2] + slack && b[3] <= drawn[3] + slack,
+            "{b:?} is inside where the figures list places the image, {drawn:?}"
+        );
+    }
+    boxes
+}
+
+fn assert_boxes(content: &str, expected: &[Option<[f64; 4]>]) {
+    let found = figure_boxes(content);
+    assert_eq!(found.len(), expected.len(), "{content}: {found:?}");
+    for (f, e) in found.iter().zip(expected) {
+        let same = match (f, e) {
+            (Some(f), Some(e)) => f.iter().zip(e).all(|(a, b)| (a - b).abs() < 1e-6),
+            (None, None) => true,
+            _ => false,
+        };
+        assert!(same, "{content}: found {found:?}, expected {expected:?}");
+    }
+}
+
+const INLINE: &str = "BI /W 1 /H 1 /CS /G /BPC 8 ID \u{0} EI";
+
+/// #1366: each Figure carries a Layout `/BBox` in default user space: the unit square the image
+/// is painted into, through every `cm` in force, whatever `q`/`Q` nesting set it.
+#[test]
+fn autotag_figure_bbox_follows_the_matrix_through_saved_states() {
+    assert_boxes("q 20 0 0 20 80 140 cm /Im1 Do Q", &[Some([80.0, 140.0, 100.0, 160.0])]);
+    // Two matrices compose, innermost first; an inline image is placed like an XObject; each `Q`
+    // brings back the matrix its `q` saved.
+    assert_boxes(
+        &format!("q 2 0 0 2 10 10 cm q 10 0 0 10 5 5 cm {INLINE} Q 30 0 0 30 0 0 cm /Im1 Do Q 4 0 0 4 0 0 cm /Im1 Do"),
+        &[Some([20.0, 20.0, 40.0, 40.0]), Some([10.0, 10.0, 70.0, 70.0]), Some([0.0, 0.0, 4.0, 4.0])],
+    );
+    // A page that moves to each of its images and back with a second `cm`, not `q` and `Q`,
+    // still has its images placed, at least for dozens of them: a translation costs the scale
+    // nothing.
+    let there_and_back = "1 0 0 1 300.5 400 cm 1 0 0 1 -300.5 -400 cm ".repeat(40);
+    assert_boxes(&format!("0.5 0 0 0.5 0 0 cm {there_and_back} q 40 0 0 40 160 280 cm /Im1 Do Q"), &[Some([80.0, 140.0, 100.0, 160.0])]);
+    // A quarter turn, a skew, and a flip: the box holds all four corners, smallest numbers first.
+    assert_boxes("q 0 20 -20 0 100 50 cm /Im1 Do Q", &[Some([80.0, 50.0, 100.0, 70.0])]);
+    assert_boxes("q 20 0 10 20 50 50 cm /Im1 Do Q", &[Some([50.0, 50.0, 80.0, 70.0])]);
+    assert_boxes("q 20 0 0 -20 50 70 cm /Im1 Do Q", &[Some([50.0, 50.0, 70.0, 70.0])]);
+    // A `Q` with nothing saved, before anything it could undo, changes nothing in any viewer.
+    assert_boxes("Q 20 0 0 20 10 10 cm /Im1 Do q Q", &[Some([10.0, 10.0, 30.0, 30.0])]);
+}
+
+/// The box is the visible content's: what the page and the clipping paths in force leave of the image.
+#[test]
+fn autotag_figure_bbox_is_what_the_page_and_clips_leave_visible() {
+    // A rectangular clip, gone again after its `Q`.
+    assert_boxes(
+        "q 60 60 20 20 re W n 40 0 0 40 50 50 cm /Im1 Do Q q 40 0 0 40 50 50 cm /Im1 Do Q",
+        &[Some([60.0, 60.0, 80.0, 80.0]), Some([50.0, 50.0, 90.0, 90.0])],
+    );
+    // Clips intersect; a path that is painted as well as clipped still clips; `W*` clips too.
+    assert_boxes("q 0 0 80 200 re W n 0 60 200 20 re W* f 40 0 0 40 50 50 cm /Im1 Do Q", &[Some([50.0, 60.0, 80.0, 80.0])]);
+    // A clip is placed by the matrix in force when its path is built, not the image's.
+    assert_boxes("q 2 0 0 2 0 0 cm 30 30 10 10 re W n 40 0 0 40 20 20 cm /Im1 Do Q", &[Some([60.0, 60.0, 80.0, 80.0])]);
+    // A triangle and a curve clip no further than the box of their points.
+    assert_boxes("q 60 60 m 80 60 l 70 80 l h W n 40 0 0 40 50 50 cm /Im1 Do Q", &[Some([60.0, 60.0, 80.0, 80.0])]);
+    assert_boxes("q 60 60 m 60 80 80 80 80 60 c h W n 40 0 0 40 50 50 cm /Im1 Do Q", &[Some([60.0, 60.0, 80.0, 80.0])]);
+    // Every point of a curve operator counts (each curve point here is alone at an edge of the box),
+    // and a stroke ends a clipping path as `n` does.
+    assert_boxes("q 60 62 m 55 70 70 85 82 60 c h W n 40 0 0 40 50 50 cm /Im1 Do Q", &[Some([55.0, 60.0, 82.0, 85.0])]);
+    assert_boxes("q 60 60 m 70 88 85 70 v 58 75 70 59 y h W S 40 0 0 40 50 50 cm /Im1 Do Q", &[Some([58.0, 59.0, 85.0, 88.0])]);
+    // A rectangle under a turned matrix clips to the box of all four of its corners.
+    assert_boxes("q 1 1 -1 1 100 50 cm 0 0 10 10 re W n 40 0 0 40 -20 -20 cm /Im1 Do Q", &[Some([90.0, 50.0, 110.0, 70.0])]);
+    // Viewers differ on a path that `q`, `Q` or `cm` interrupts, that starts without `m` or `re`,
+    // that has an operator with too many operands, or whose `W` comes before its first point; and
+    // a point that is unreadable or not finite has no place. None of these clips. The next path does.
+    let whole = [Some([50.0, 50.0, 90.0, 90.0])];
+    assert_boxes("q 60 60 20 20 re Q W n 40 0 0 40 50 50 cm /Im1 Do", &whole);
+    assert_boxes("60 60 20 20 re q W n 40 0 0 40 50 50 cm /Im1 Do Q", &whole);
+    assert_boxes("60 60 20 20 re W q Q n 40 0 0 40 50 50 cm /Im1 Do", &whole);
+    assert_boxes("q 25 25 20 20 re 2 0 0 2 0 0 cm W n 20 0 0 20 20 20 cm /Im1 Do Q", &[Some([40.0, 40.0, 80.0, 80.0])]);
+    assert_boxes("q W 60 60 20 20 re n 40 0 0 40 50 50 cm /Im1 Do Q", &whole);
+    assert_boxes("q 60 60 80 80 v W n 40 0 0 40 50 50 cm /Im1 Do Q", &whole);
+    assert_boxes("q 60 60 80 80 y W n 40 0 0 40 50 50 cm /Im1 Do Q", &whole);
+    assert_boxes("q 5 60 60 m 80 60 l 80 80 l W n 40 0 0 40 50 50 cm /Im1 Do Q", &whole);
+    assert_boxes("q 60 60 m 5 80 60 l 80 80 l W n 40 0 0 40 50 50 cm /Im1 Do Q", &whole);
+    assert_boxes("q 1 2 60 60 20 20 re W n 40 0 0 40 50 50 cm /Im1 Do Q", &whole);
+    assert_boxes("q 60 60 16777219 20 re W n 40 0 0 40 50 50 cm /Im1 Do Q", &whole);
+    // Two quarter turns written with the tiny cosine a producer computes still place the image.
+    let turn = "0.00000000000000006123 1 -1 0.00000000000000006123";
+    assert_boxes(&format!("q {turn} 100 50 cm {turn} 0 0 cm 20 0 0 20 0 0 cm /Im1 Do Q"), &[Some([80.0, 30.0, 100.0, 50.0])]);
+    // Nor does a path with numbers too large for a viewer to place where they are written.
+    assert_boxes("q 1000000060 60 -1000000000 20 re W n 40 0 0 40 50 50 cm /Im1 Do Q", &whole);
+    assert_boxes("q 1000 0 0 1 0 0 cm 0.06 60 m 0.08 60 l 1500.1 80 l h W n 0.04 0 0 40 0.05 50 cm /Im1 Do Q", &whole);
+    assert_boxes("q 60 60 m 80 l 80 80 l W n 40 0 0 40 50 50 cm /Im1 Do Q", &whole);
+    assert_boxes("q 60 60 l 80 60 l 80 80 l W n 40 0 0 40 50 50 cm /Im1 Do Q", &whole);
+    assert_boxes("q 60 60 80 60 80 80 60 80 c W n 40 0 0 40 50 50 cm /Im1 Do Q", &whole);
+    assert_boxes(&format!("q 60 60 m 1{} 60 l 80 80 l W n 40 0 0 40 50 50 cm /Im1 Do Q", "0".repeat(400)), &whole);
+    assert_boxes("q 5 5 l W n 60 60 20 20 re W n 40 0 0 40 50 50 cm /Im1 Do Q", &[Some([60.0, 60.0, 80.0, 80.0])]);
+    // A path painted after a clip was set is not a second clip.
+    assert_boxes("q 0 0 200 200 re W n 60 60 20 20 re f 40 0 0 40 50 50 cm /Im1 Do Q", &[Some([50.0, 50.0, 90.0, 90.0])]);
+    // A path that is not a clip, and a clip that holds the whole image, change nothing.
+    assert_boxes("q 60 60 20 20 re f 40 0 0 40 50 50 cm /Im1 Do Q", &[Some([50.0, 50.0, 90.0, 90.0])]);
+    assert_boxes("q 0 0 200 200 re W n 40 0 0 40 50 50 cm /Im1 Do Q", &[Some([50.0, 50.0, 90.0, 90.0])]);
+    // The page edge cuts an image that runs past it; so does a crop box, which need not start at 0.
+    assert_boxes("q 100 0 0 100 150 150 cm /Im1 Do Q", &[Some([150.0, 150.0, 200.0, 200.0])]);
+    let cropped = figure_boxes_on("/MediaBox [0 0 200 200] /CropBox [60 60 180 180]", "q 100 0 0 100 0 0 cm /Im1 Do Q");
+    assert_eq!(cropped, [Some([60.0, 60.0, 100.0, 100.0])]);
+    let offset = figure_boxes_on("/MediaBox [-100 -100 100 100]", "q 50 0 0 50 -120 -20 cm /Im1 Do Q");
+    assert_eq!(offset, [Some([-100.0, -20.0, -70.0, 30.0])]);
+}
+
+/// A Figure whose image has no visible rectangle, or whose place is not known, gets no `/BBox`
+/// rather than a wrong one. It is still tagged.
+#[test]
+fn autotag_figure_without_a_known_visible_place_gets_no_bbox() {
+    // Off the page, clipped away, and drawn with no area.
+    assert_boxes("q 10 0 0 10 300 300 cm /Im1 Do Q", &[None]);
+    assert_boxes("q 0 0 10 10 re W n 20 0 0 20 100 100 cm /Im1 Do Q", &[None]);
+    assert_boxes("q 0 0 0 0 50 50 cm /Im1 Do Q", &[None]);
+    assert_boxes("q 20 0 0 0 50 50 cm /Im1 Do Q", &[None]);
+    // Viewers work in single precision: where large numbers cancel, what is left of them is
+    // multiplied up, or rounding piles up over many matrices, the image is somewhere else.
+    assert_boxes("q 1 0 0 1 1000000000 0 cm 20 0 0 20 -999999950 50 cm /Im1 Do Q", &[None]);
+    assert_boxes("q 1 0 0 1 0 1000000000 cm 20 0 0 20 50 -999999950 cm /Im1 Do Q", &[None]);
+    // That is so even for numbers single precision holds exactly, and for moves too small to
+    // matter one at a time: a viewer rounds each matrix in device units, where the page's own
+    // offset is added in.
+    assert_boxes("q 1 0 0 1 0 1000000000 cm 20 0 0 20 50 -999999936 cm /Im1 Do Q", &[None]);
+    let creep = "1 0 0 1 0 0.00001 cm ".repeat(20_000);
+    assert_boxes(&format!("q {creep} 20 0 0 20 80 40 cm /Im1 Do Q"), &[None]);
+    let step = "1 0 0 1 0.00390625 0 cm 1 0 0 1 20000 0 cm 1 0 0 1 -20000 0 cm ".repeat(1000);
+    assert_boxes(&format!("q {step} 20 0 0 20 80 140 cm /Im1 Do Q"), &[None]);
+    assert_boxes("q 316 316 -315.99 -316.02 -47300 94900 cm 316 316 0 0.01 0 0 cm 1 0 0 1 15000 0 cm 5 0 0 5 0 0 cm /Im1 Do Q", &[None]);
+    assert_boxes(&format!("q {} 100 0 0 100 50 50 cm /Im1 Do Q", "1.0000001 0 0 1.0000001 0 0 cm ".repeat(20_000)), &[None]);
+    // Some viewers read a number past 2³¹ as another number, and very small ones underflow.
+    assert_boxes("q 0.00000001 0 0 0.00000001 0 0 cm 5000000000 0 0 5000000000 10000000000 12000000000 cm /Im1 Do Q", &[None]);
+    let (down, up) = ("0.0000000001 0 0 0.0000000001 0 0 cm ".repeat(4), "1000000000 0 0 1000000000 0 0 cm ".repeat(4));
+    assert_boxes(&format!("q {down} {up} 60 0 0 60 100 120 cm /Im1 Do Q"), &[None]);
+    // A matrix that overflows is not a place, and neither is anything drawn under it.
+    let huge = format!("1{} 0 0 1{} 0 0 cm", "0".repeat(200), "0".repeat(200));
+    assert_boxes(&format!("q {huge} {huge} /Im1 Do {INLINE} Q q 20 0 0 20 10 10 cm /Im1 Do Q"), &[None, None, Some([10.0, 10.0, 30.0, 30.0])]);
+    // A `Q` with nothing saved after a `cm` or a clip: some viewers ignore it, others start over.
+    assert_boxes("40 0 0 40 50 50 cm Q /Im1 Do q 1 0 0 1 0 0 cm /Im1 Do Q", &[None, None]);
+    assert_boxes("60 60 20 20 re W n Q q 40 0 0 40 50 50 cm /Im1 Do Q", &[None]);
+    // Viewers differ on which six of a `cm`'s seven operands count.
+    assert_boxes("q 9 40 0 0 40 50 50 cm /Im1 Do Q 40 0 0 40 50 50 cm /Im1 Do", &[None, Some([50.0, 50.0, 90.0, 90.0])]);
+    // A `cm` without its six numbers leaves the matrix unknown until the state before it is restored.
+    assert_boxes(
+        "q 20 0 0 20 cm /Im1 Do q 5 0 0 5 0 0 cm /Im1 Do Q /Im1 Do Q 20 0 0 20 10 10 cm /Im1 Do",
+        &[None, None, None, Some([10.0, 10.0, 30.0, 30.0])],
+    );
+    // Saved states are followed only so deep. Past that, a `cm` must not outlive its `Q`: each
+    // image has its true box or none, and a deep `q` without a `cm` loses nothing.
+    let down = "q ".repeat(65);
+    let deep = figure_boxes(&format!("20 0 0 20 10 10 cm {down} /Im1 Do 2 0 0 2 0 0 cm /Im1 Do Q /Im1 Do Q /Im1 Do {} /Im1 Do", "Q ".repeat(63)));
+    let (outer, inner) = (Some([10.0, 10.0, 30.0, 30.0]), Some([10.0, 10.0, 50.0, 50.0]));
+    assert_eq!((deep[0], deep[3], deep[4]), (outer, outer, outer), "{deep:?}");
+    assert!(deep[1].is_none() || deep[1] == inner, "{deep:?}");
+    assert!(deep[2].is_none() || deep[2] == outer, "{deep:?}");
+    // A clip made that deep is not undone by its `Q` either, so it is not applied: the box may be
+    // larger than what shows, never smaller.
+    assert_boxes(&format!("{down} 0 0 5 5 re W n Q 20 0 0 20 10 10 cm /Im1 Do {}", "Q ".repeat(64)), &[Some([10.0, 10.0, 30.0, 30.0])]);
+}
+
 #[test]
 fn autotag_artifacts_wrap_complete_paths_and_leave_unpainted_clips_outside() {
     let content = "0 0 m 10 0 l 10 10 l h f 0 0 20 20 re W B 0 0 50 50 re W* n /Shade sh BT /F1 12 Tf (Text) Tj ET 3 3 5 5 re S";
@@ -288,6 +487,21 @@ fn autotag_text_refuses_form_xobjects_and_does_not_modify_the_document() {
     assert!(matches!(autotag_text(&mut doc), Err(AutoTagError::Unsupported { .. })));
     assert!(!doc.get(doc.root().unwrap()).as_dict().unwrap().contains(b"StructTreeRoot"));
     assert_eq!(autotag_text(&mut pdf(&good(), "")), Err(AutoTagError::AlreadyTagged));
+    // Viewers differ on which of two names a `Do` paints, so one that names an image and a form
+    // is not taken for the image.
+    let mut two = pdf(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /XObject << /Im1 6 0 R /Fm1 7 0 R >> >> >>".into(),
+            stream("BT /F1 12 Tf 20 100 Td (Hello) Tj ET /Im1 /Fm1 Do"),
+            FONT.into(),
+            "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\n\u{0}\nendstream".into(),
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 50 50] /Length 12 >>\nstream\n0 0 10 10 re f\nendstream".into(),
+        ],
+        "",
+    );
+    assert!(matches!(autotag_text(&mut two), Err(AutoTagError::Unsupported { .. })));
 }
 
 #[test]
