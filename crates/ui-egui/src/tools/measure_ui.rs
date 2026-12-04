@@ -653,9 +653,15 @@ impl CanvasTool for MeasureTool<'_> {
         // The hover outlives the pass that set it, but a pointer that has left the canvas shows none.
         let Some((hover_page, hover_point, snap)) = self.view.hover.filter(|_| cx.pointer.is_some()) else { return };
         let Some(at) = screen(hover_page, hover_point) else { return };
+        let back = style.color(style.tokens.color.surface.canvas);
+        // On a plate, so the text reads over map imagery and drawings alike.
         let label = |text: String, at: egui::Pos2, color| {
-            let rect = egui::Rect::from_min_size(at, egui::vec2((cx.rect.right() - at.x).max(0.0), cx.slop * 2.0));
-            draw.text(rect, &TextRun::new(text).color(color));
+            let run = TextRun::new(text).color(color);
+            let room = (cx.rect.right() - at.x).max(0.0);
+            let width = (draw.layout(&run, room).size().x + cx.slop).min(room);
+            let rect = egui::Rect::from_min_size(at, egui::vec2(width, cx.slop * 2.0));
+            draw.fill(&PaintShape::Rect(rect, egui::CornerRadius::same(3)), back);
+            draw.text(rect.shrink2(egui::vec2(cx.slop * 0.5, 0.0)), &run);
         };
         // Where the next point lands, the first one included (#6116): it snaps before any is placed.
         if let Some(kind) = snap {
