@@ -1,4 +1,4 @@
-use super::{Arc, Face, HAlign, Rect, Span};
+use super::{Arc, Face, HAlign, Rect, Span, Views};
 
 /// How far below its baseline an underline is drawn, in the text's size: an underline is the
 /// level line pushed just before its span, this far below it (the PDF writer tells it apart from
@@ -27,6 +27,12 @@ pub enum Item {
         content_type: String,
     },
     Widget(Box<Widget>),
+    /// An item drawn only on screen or only in print (XFA `relevant`, `presence`): written in an
+    /// optional content group whose usage says so.
+    Only {
+        views: Views,
+        item: Box<Item>,
+    },
     /// A draw turned about its anchor.
     Turned(Box<Turned>),
 }
@@ -80,6 +86,9 @@ pub enum WidgetKind {
     Image,
     /// A date field with its Acrobat format pattern (`yyyy-mm-dd`).
     Date(String),
+    /// A time field (#8411) with its Acrobat time pattern (`h:MM tt`): it holds the time in that
+    /// pattern, and the data holds it canonically (`HH:MM:SS`).
+    Time(String),
     CheckBox {
         on: String,
         round: bool,
@@ -144,6 +153,13 @@ pub struct Widget {
     pub items: Vec<String>,
     /// A text field that doesn't scroll: it takes no more text than it shows (`DoNotScroll`).
     pub no_scroll: bool,
+    /// Date and time fields: the Acrobat pattern of the display picture (`<format><picture>`), how
+    /// the value shows when it isn't being typed in. `None`: as the edit pattern writes it.
+    pub display_date: Option<String>,
+    /// Where the field is shown: on screen, in print, or both (its annotation flags).
+    pub views: Views,
+    /// The field must be filled in (`Required`); a radio button, when its group must be.
+    pub required: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -151,6 +167,8 @@ pub struct Page {
     pub width: f64,
     pub height: f64,
     pub items: Vec<Item>,
+    /// The name of the page area the page was made from (`None` for an unnamed one).
+    pub area: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
