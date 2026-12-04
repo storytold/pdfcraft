@@ -52,6 +52,8 @@ pub(super) enum Notice {
     Close,
     /// Stop showing the secured-document notice, in every document (#4035).
     HideSecured,
+    /// Dismiss only the ordinary AcroForm reminder across sessions.
+    DismissFormReminder,
     /// Lock the placed signatures into the page (#2149).
     LockSignatures,
 }
@@ -62,6 +64,19 @@ fn bar(_tone: Tone, icon: IconId, text: String) -> Bar<'static> {
     Bar::new(Tone::Info, text).layout(NoticeLayout::Bar).icon(NoticeIcon::Custom(icon.into()))
 }
 
+/// What decides which notices [`notices`] shows, besides the document itself.
+#[derive(Clone, Copy)]
+pub(super) struct NoticeFlags {
+    /// The form-field reminder is on in Preferences.
+    pub show_form_field_reminder: bool,
+    /// Opened without the owner password and something is restricted, and the notice is not turned off (#4035).
+    pub secured: bool,
+    /// The file was damaged and has been repaired.
+    pub repaired: bool,
+    /// Offer to lock a signature just placed into the page; false for a digitally signed document.
+    pub lock_offer: bool,
+}
+
 /// The notices above the pages, one after another: a file changed on disk first, then what a historical
 /// snapshot is, then pages cut at the renderer's limits, then the offer to lock a signature just
 /// placed, then the signature status bar, a form's scripts having been turned off, security,
@@ -70,12 +85,11 @@ fn bar(_tone: Tone, icon: IconId, text: String) -> Bar<'static> {
 pub(super) fn notices(
     view: &mut DocView,
     doc: &pdfcraft_engine::Document,
-    secured: bool,
-    repaired: bool,
-    lock_offer: bool,
-    signed: Option<(&'static str, Tone, &str, String)>,
+    flags: NoticeFlags,
+    signed: Option<(&'static str, Tone, &str, String, String)>,
     ui: &mut egui::Ui,
 ) -> Option<Notice> {
+    let NoticeFlags { show_form_field_reminder, secured, repaired, lock_offer } = flags;
     // Full screen shows the page and nothing else (#1459), so the notice bar above the pages waits
     // until it is left; filling the screen, a bar would push the page past its bottom (#576).
     if view.presenting() {
@@ -145,18 +159,36 @@ pub(super) fn notices(
             return Some(Notice::LockSignatures);
         }
     }
-    if let Some((icon, tone, template, arg)) = signed {
-        let out = bar(tone, IconId::new(icon), crate::i18n::fmt(tl!(template), &[("by", &arg)]))
-            .action(NoticeAction::new(tl!("Signature panel").to_string()))
-            .show(ui);
-        return (out.action == Some(0)).then_some(Notice::Signatures);
-    }
-    if view.notice_dismissed {
-        return None;
+    if let Some((icon, tone, template, arg, key)) = signed {
+        // State-aware dismissal (#8637): a dismissed bar stays hidden while the signature state
+        // is unchanged, reloads included, and only it is skipped: the form, security and other
+        // notices below take its place. A changed state shows the bar again.
+        if view.signature_dismissed.as_deref() != Some(key.as_str()) {
+            view.signature_dismissed = None;
+            let out = bar(tone, IconId::new(icon), crate::i18n::fmt(tl!(template), &[("by", &arg)]))
+                .action(NoticeAction::new(tl!("Signature panel").to_string()))
+                .dismiss()
+                .show(ui);
+            if out.dismissed {
+                view.signature_dismissed = Some(key);
+                // The notice it hid shows from the next frame.
+                ui.ctx().request_repaint();
+                return None;
+            }
+            return (out.action == Some(0)).then_some(Notice::Signatures);
+        }
+    } else {
+        // No signature bar: clear any stale dismissal so a later signature isn't wrongly hidden (#8637).
+        view.signature_dismissed = None;
     }
     // A form whose scripts were turned off no longer calculates or answers its buttons: that
     // comes before what else there is to say about the document.
     let scripts_off = doc.xfa_scripts_off();
+    let fillable_form = info.fields.iter().any(|f| f.kind != pdfcraft_render::FieldKind::PushButton);
+    let ordinary = show_form_field_reminder && fillable_form && !scripts_off && !secured && xfa.is_none() && info.xfa.is_none();
+    if view.notice_dismissed && !ordinary {
+        return None;
+    }
     // What the document is as a form, if it is one: what the bar says first, secured or not.
     let form = if let Some(x) = xfa {
         let lang = crate::i18n::current();
@@ -188,7 +220,7 @@ pub(super) fn notices(
             tl!("XFA form: its fields and its XFA data are kept in step, so other viewers show what you fill in.").to_string(),
             true,
         ))
-    } else if info.fields.iter().any(|f| f.kind != pdfcraft_render::FieldKind::PushButton) {
+    } else if fillable_form && (show_form_field_reminder || secured) {
         // Push buttons alone (LaTeX `animate` frames, navigation buttons) leave nothing to fill in.
         Some((
             IconId::new("text-cursor-input"),
@@ -257,6 +289,9 @@ pub(super) fn notices(
     }
     let out = notice.show(ui);
     if out.dismissed {
+        if ordinary {
+            return Some(Notice::DismissFormReminder);
+        }
         view.notice_dismissed = true;
     }
     let taken = results.into_iter().nth(out.action?)?;
