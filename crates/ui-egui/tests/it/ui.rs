@@ -58,6 +58,22 @@ fn side(h: &mut Harness<'static, PdfCraftApp>, key: &str) -> String {
     pdfcraft_ui_egui::side_panels::state(h.state())[key].as_str().unwrap_or_default().to_owned()
 }
 
+#[test]
+fn page_controls_full_screen_button_enters_full_screen() {
+    let mut h = harness(|app| app.open_bytes(&egui::Context::default(), "fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens"));
+    h.run_steps(3);
+    let zoom_out = h.get_by_label("Zoom out").rect();
+    let full_screen = h.get_by_label("Full screen mode");
+    assert!(full_screen.rect().top() >= zoom_out.bottom(), "the full-screen button sits below Zoom out");
+    // The pinned icon toggle omits the AccessKit property in its unpressed state.
+    assert_eq!(full_screen.accesskit_node().toggled(), None);
+    full_screen.click();
+    h.run_steps(2);
+    assert!(h.state().full_screen());
+    // Full-screen reading shows the document body alone, so the rail is hidden while on.
+    assert!(h.query_by_label("Full screen mode").is_none());
+}
+
 /// The side panel the workspace has open, as `ui.state` reports it (`side_panel`).
 pub(crate) fn right(app: &PdfCraftApp) -> Option<RightPanel> {
     let state = pdfcraft_ui_egui::side_panels::state(app);
@@ -743,6 +759,52 @@ fn tabs_shrink_to_fit_then_arrows_step_through_them_and_open_stays_in_sight() {
     let open = h.get_by_label("Open…").rect();
     let discord = h.get_by_label("Discord").rect();
     assert!(open.left() > 0.0 && open.right() <= discord.left(), "Open {open:?} stays in sight left of Discord {discord:?}");
+}
+
+#[test]
+fn the_wheel_reveals_overflowing_document_tabs_without_switching_documents() {
+    use egui::accesskit::Role;
+    const COUNT: usize = 20;
+    let name = |i: usize| format!("Statement {i:02} for the office records, scanned.pdf");
+    let mut h = harness(move |app| {
+        for i in 0..COUNT {
+            app.open_bytes(&egui::Context::default(), &name(i), None, FIXTURE.to_vec()).unwrap();
+        }
+    });
+    h.get_by_role_and_label(Role::Tab, &name(0)).click();
+    h.run_steps(4);
+    let active = h.state().views[0].id;
+    let visible = |h: &Harness<'static, PdfCraftApp>| -> Vec<usize> {
+        (0..COUNT).filter(|&i| h.query_by_role_and_label(Role::Tab, &name(i)).is_some()).collect()
+    };
+    let before = visible(&h);
+    assert!(before.contains(&0) && before.len() < COUNT);
+    assert_eq!(h.state().active_ids().map(|(_, id)| id), Some(active));
+    h.get_by_label("More tabs");
+    let over = h.get_by_role_and_label(Role::Tab, &name(0)).rect().center();
+    h.hover_at(over);
+    h.run_steps(1);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0.0, -1.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Wheel,
+    });
+    h.run_steps(4);
+    let after = visible(&h);
+    assert!(!after.contains(&0), "the active document's tab can move out of sight");
+    let revealed = after.into_iter().find(|i| !before.contains(i)).expect("a previously hidden tab is visible");
+    assert_eq!(h.state().active_ids().map(|(_, id)| id), Some(active));
+    h.get_by_label("More tabs").click();
+    h.run_steps(3);
+    h.get_by_label(&name(0)); // The active document still appears in the overflow menu.
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    let expected = h.state().views[revealed].id;
+    h.get_by_role_and_label(Role::Tab, &name(revealed)).click();
+    h.run_steps(3);
+    assert_eq!(h.state().active_ids().map(|(_, id)| id), Some(expected));
 }
 
 #[test]
@@ -1813,6 +1875,121 @@ fn the_combine_tab_does_not_move_and_documents_stay_in_order() {
     assert_eq!(h.state().views.iter().map(|view| view.id).collect::<Vec<_>>(), ids);
 }
 
+#[test]
+fn tab_group_collapsing_and_expanding_harness() {
+    use egui::accesskit::Role;
+    let mut h = three_tab_harness();
+    let gid = h.state_mut().create_tab_group("Project".into(), pdfcraft_ui_egui::TabGroupColor::Cyan);
+    h.state_mut().add_tab_to_group(0, gid);
+    h.state_mut().add_tab_to_group(1, gid);
+    h.run_steps(3);
+
+    // Both grouped tabs and last tab are visible
+    assert!(h.query_by_role_and_label(Role::Tab, "first.pdf").is_some());
+    assert!(h.query_by_role_and_label(Role::Tab, "middle.pdf").is_some());
+    assert!(h.query_by_role_and_label(Role::Tab, "last.pdf").is_some());
+
+    // Collapse the group
+    h.state_mut().toggle_group_collapsed(gid);
+    h.run_steps(3);
+
+    // Grouped tabs are collapsed into the pill
+    assert!(h.query_by_role_and_label(Role::Tab, "first.pdf").is_none());
+    assert!(h.query_by_role_and_label(Role::Tab, "middle.pdf").is_none());
+    assert!(h.query_by_role_and_label(Role::Tab, "last.pdf").is_some());
+
+    // Expand the group again
+    h.state_mut().toggle_group_collapsed(gid);
+    h.run_steps(3);
+
+    assert!(h.query_by_role_and_label(Role::Tab, "first.pdf").is_some());
+    assert!(h.query_by_role_and_label(Role::Tab, "middle.pdf").is_some());
+    assert!(h.query_by_role_and_label(Role::Tab, "last.pdf").is_some());
+
+    // Clicking the group pill collapses and expands the group
+    h.get_by_role_and_label(Role::Tab, "Project").click();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::Tab, "first.pdf").is_none());
+    assert!(h.query_by_role_and_label(Role::Tab, "middle.pdf").is_none());
+
+    h.get_by_role_and_label(Role::Tab, "Project").click();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::Tab, "first.pdf").is_some());
+    assert!(h.query_by_role_and_label(Role::Tab, "middle.pdf").is_some());
+
+    // Secondary-clicking the group pill opens the group editor popover
+    h.get_by_role_and_label(Role::Tab, "Project").click_secondary();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::TextInput, "Group name").is_some());
+    assert!(h.query_by_label("New tab in group").is_some());
+    assert!(h.query_by_label("Ungroup").is_some());
+    assert!(h.query_by_label("Close group").is_some());
+
+    // Clicking Ungroup disbands the group and closes the editor popover
+    h.get_by_role_and_label(Role::Button, "Ungroup").click();
+    h.run_steps(3);
+    assert!(h.state().tab_groups.is_empty());
+    assert_eq!(h.state().views[0].group, None);
+    assert_eq!(h.state().views[1].group, None);
+    assert!(h.query_by_role_and_label(Role::TextInput, "Group name").is_none());
+}
+
+#[test]
+fn tab_dragging_between_grouped_tabs_adopts_group() {
+    let mut h = three_tab_harness();
+    let gid = h.state_mut().create_tab_group("Work".into(), pdfcraft_ui_egui::TabGroupColor::Green);
+    h.state_mut().add_tab_to_group(0, gid);
+    h.state_mut().add_tab_to_group(1, gid);
+    h.run_steps(3);
+
+    // doc 0 and 1 are in group, doc 2 is ungrouped
+    assert_eq!(h.state().views[0].group, Some(gid));
+    assert_eq!(h.state().views[1].group, Some(gid));
+    assert_eq!(h.state().views[2].group, None);
+
+    // Drag last.pdf between doc 0 and doc 1
+    let last_key = h.state().views[2].view_key();
+    let tab = |h: &Harness<'static, PdfCraftApp>, name: &str| h.get_by_role_and_label(egui::accesskit::Role::Tab, name).rect();
+    let to = tab(&h, "first.pdf").right_center() + egui::vec2(2.0, 0.0);
+    drag_named_tab(&mut h, "last.pdf", to, true);
+
+    // last.pdf was dropped between two members of the group, so it adopted the group!
+    assert_eq!(h.state().views[1].view_key(), last_key);
+    assert_eq!(h.state().views[1].group, Some(gid));
+}
+
+#[test]
+fn pinned_tabs_cannot_be_closed_with_middle_click() {
+    let mut h = three_tab_harness();
+    h.state_mut().set_tab_pinned(0, true);
+    h.run_steps(3);
+
+    assert!(h.state().views[0].pinned);
+    let initial_count = h.state().views.len();
+
+    // Middle click on pinned tab
+    let pinned_rect = h.get_by_role_and_label(egui::accesskit::Role::Tab, "first.pdf (pinned)").rect();
+    h.event(egui::Event::PointerMoved(pinned_rect.center()));
+    h.event(egui::Event::PointerButton {
+        pos: pinned_rect.center(),
+        button: egui::PointerButton::Middle,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton {
+        pos: pinned_rect.center(),
+        button: egui::PointerButton::Middle,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(3);
+
+    // Tab was NOT closed because pinned tabs stay protected
+    assert_eq!(h.state().views.len(), initial_count);
+    assert!(h.state().views[0].pinned);
+}
+
 /// The Edit tab turns on Edit text & images at once, as Acrobat does, so every paragraph and image
 /// is boxed and editable with one click; another tab puts the tool down again.
 #[test]
@@ -1871,6 +2048,41 @@ fn the_edit_panel_keeps_the_add_update_remove_menu() {
     h.run_steps(3);
     // The watermark question is open on the dialog host: its Cancel is on screen.
     h.get_by_label("Cancel");
+}
+
+/// #8989: the editable page label is centred in its rail field without changing navigation,
+/// and the page-size hint has room for its whole text inside the document area.
+#[test]
+fn page_rail_value_is_centred_and_page_size_hint_fits() {
+    let mut h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "rail.pdf", None, FIXTURE.to_vec()).unwrap();
+    });
+    let page_field = |h: &Harness<'static, PdfCraftApp>| h.get(By::new().role(egui::accesskit::Role::TextInput).label("Current page")).rect();
+    let check = |h: &Harness<'static, PdfCraftApp>, value: &str| {
+        let field = page_field(h);
+        let text = painted_text(h).into_iter().find(|(s, _, r)| s == value && field.contains_rect(*r)).expect("the page value is painted");
+        assert!(!text.1 && (text.2.center().x - field.center().x).abs() <= 3.0, "{text:?} in {field:?}");
+        assert!((text.2.center().y - field.center().y).abs() <= 2.0, "{text:?} in {field:?}");
+    };
+    check(&h, "1");
+    h.get(By::new().role(egui::accesskit::Role::TextInput).label("Current page")).focus();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get(By::new().role(egui::accesskit::Role::TextInput).label("Current page")).type_text("2");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].current(), 1, "the centred field still navigates");
+    check(&h, "2");
+
+    let area = h.state().views[0].viewport_rect();
+    let size = {
+        let app = h.state();
+        let p = &app.session.get(app.views[0].id).unwrap().info.pages[1];
+        app.units.size(f64::from(p.width), f64::from(p.height))
+    };
+    h.event(egui::Event::PointerMoved(area.left_bottom() + egui::vec2(80.0, -80.0)));
+    h.run_steps(3);
+    let text = painted_text(&h).into_iter().find(|(s, _, _)| s == &size).expect("the page size is painted");
+    assert!(!text.1 && area.contains_rect(text.2), "whole size {text:?} inside {area:?}");
 }
 
 /// #3282: in a short window the rail's panel buttons scroll above the page navigation instead of
@@ -2123,4 +2335,83 @@ fn home_recent_context_menu_reveals_the_target_without_opening_or_removing_it() 
     assert_eq!(h.state().recent.len(), 2, "reveal must not remove missing recent files");
     assert_eq!(h.state().recent[1].path, expected);
     assert!(!posted_notices(&h).is_empty(), "the selected path is checked and the reveal error is shown");
+}
+
+#[test]
+fn unused_document_tab_space_moves_and_maximizes_the_integrated_window() {
+    unused_document_tab_space_moves_and_zooms_the_window(craft::window::policy::Os::Windows);
+}
+
+#[test]
+fn unused_document_tab_space_moves_and_zooms_the_macos_inset_window() {
+    unused_document_tab_space_moves_and_zooms_the_window(craft::window::policy::Os::Mac);
+}
+
+fn unused_document_tab_space_moves_and_zooms_the_window(os: craft::window::policy::Os) {
+    use craft::ui::testing::windows::set_os;
+    use craft::window::policy::{self, Backend, Desktop, Runtime, TitleBarPref, WindowKind};
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_eframe(|cc| {
+        let desktop = Desktop { kind: Default::default(), ssd: None, gtk_theme: None, icon_theme: None };
+        let frame = policy::decide(os, Runtime::Native, Backend::X11, &desktop, WindowKind::Main, TitleBarPref::Integrated, None);
+        assert!(os != policy::Os::Mac || matches!(frame.frame, policy::Frame::Inset(_)), "macOS draws an inset title bar");
+        let spec = craft::ui::InstallSpec::new(Default::default(), std::sync::Arc::new(craft::window::system::NoWindows)).frame(frame);
+        craft::ui::shell::embed::install(&cc.egui_ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(pdfcraft_ui_egui::i18n::Lang::EN)).unwrap();
+        set_os(&cc.egui_ctx, os);
+        crate::control::new_app()
+    });
+    h.run_steps(6);
+    let strip = h.get_by_label("Documents").rect();
+    let open = h.get_by_label("Open…").rect();
+    let empty = egui::pos2((open.right() + strip.right()) / 2.0, strip.center().y);
+    assert!(strip.contains(empty) && !open.contains(empty));
+    let button = |pressed| egui::Event::PointerButton { pos: empty, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    h.hover_at(empty);
+    h.run_steps(1);
+    for _ in 0..2 {
+        support::input::one_frame(&mut h, [button(true)]);
+        support::input::one_frame(&mut h, [button(false)]);
+    }
+    let commands = &h.output().viewport_output[&egui::ViewportId::ROOT].commands;
+    assert!(
+        commands.contains(&egui::ViewportCommand::Maximized(true)),
+        "title gap at {empty:?}, strip {strip:?}, Open {open:?}, emitted {commands:?}"
+    );
+    h.run_steps(4);
+    support::input::one_frame(&mut h, [button(true)]);
+    support::input::one_frame(&mut h, [egui::Event::PointerMoved(empty + egui::vec2(20.0, 0.0))]);
+    assert!(h.output().viewport_output[&egui::ViewportId::ROOT].commands.contains(&egui::ViewportCommand::StartDrag));
+}
+
+/// #8999: the reader, rather than the zoom spin button, gets keys after a click beside a page.
+#[test]
+fn clicking_blank_page_view_returns_keyboard_from_zoom() {
+    let mut h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "rail.pdf", None, FIXTURE.to_vec()).unwrap();
+        app.set_option(&egui::Context::default(), "zoom", "50").unwrap();
+    });
+    h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Zoom").focus();
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Zoom").is_focused(), "zoom keeps intentional focus without a click");
+    let (area, pages) = {
+        let app = h.state();
+        (app.views[0].viewport_rect(), app.views[0].visible_page_rects())
+    };
+    let p = [area.left_center() + egui::vec2(12.0, 0.0), area.right_center() - egui::vec2(12.0, 0.0)]
+        .into_iter()
+        .find(|p| pages.iter().all(|(_, rect)| !rect.contains(*p)))
+        .expect("a blank point beside the page");
+    h.hover_at(p);
+    h.run_steps(1);
+    h.drag_at(p);
+    h.run_steps(1);
+    h.drop_at(p);
+    h.run_steps(3);
+    assert!(!h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Zoom").is_focused(), "the pasteboard click leaves the zoom editor");
+    let before = h.state().views[0].view.zoom;
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].view.zoom, before, "reader keys do not edit zoom");
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Current page").focus();
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Current page").is_focused(), "other controls retain intentional focus");
 }
