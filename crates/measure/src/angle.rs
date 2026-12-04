@@ -13,6 +13,9 @@ const ARC_STEP_DEGREES: f64 = 3.0;
 pub const DEFAULT_ARC_FRACTION: f64 = 0.5;
 /// The smallest default arc radius, in user units, so short arms still get a visible arc.
 pub const MIN_ARC_RADIUS: f64 = 20.0;
+/// The smallest angle `add` accepts: half the label's last digit, since anything smaller is
+/// labelled 0.0°. Saved angles below it are still read.
+pub const MIN_DEGREES: f64 = 0.05;
 /// Points closer than this are the same point.
 const SAME: f64 = 1e-6;
 /// The private key that marks a polyline as an angle measurement, and its value.

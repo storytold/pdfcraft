@@ -21,6 +21,9 @@ pub enum MeasureError {
     Invalid(String),
     #[error(transparent)]
     Annotation(#[from] pdfcraft_annot::AnnotError),
+    /// An angle smaller than [`angle::MIN_DEGREES`], which its label would show as 0.0°.
+    #[error("an angle of {degrees:.3}° is under {min}° and would be labelled 0.0°")]
+    AngleTooSmall { degrees: f64, min: f64 },
 }
 type Result<T> = std::result::Result<T, MeasureError>;
 fn invalid(s: &str) -> MeasureError {
@@ -453,6 +456,9 @@ fn annot(doc: &Document, page_index: usize, index: usize) -> Result<(ObjRef, Dic
 pub fn add(doc: &mut Document, new: &NewMeasurement, meta: &Meta) -> Result<usize> {
     validate_geometry(new.kind, &new.points)?;
     let info = reading(new.kind, &new.points, &new.scale)?;
+    if new.kind == Kind::Angle && info.value < angle::MIN_DEGREES {
+        return Err(MeasureError::AngleTooSmall { degrees: info.value, min: angle::MIN_DEGREES });
+    }
     if info.value <= 0.0 {
         return Err(invalid("measurement must have a positive length or area"));
     }

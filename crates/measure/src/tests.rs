@@ -750,6 +750,16 @@ fn an_angle_path_draws_both_arms_and_an_arc_inside_the_wedge() {
     }
 }
 #[test]
+fn an_angle_too_small_to_label_is_refused_by_name() {
+    let mut d = fixture("", "", &[]);
+    let meta = Meta { date: None, id: "angle".into() };
+    // About 0.029°, which one decimal would show as 0.0°.
+    let tiny = add(&mut d, &new(Kind::Angle, vec![[1100.0, 100.0], [100.0, 100.0], [1100.0, 100.5]]), &meta);
+    assert!(matches!(tiny, Err(MeasureError::AngleTooSmall { degrees, .. }) if degrees > 0.0 && degrees < angle::MIN_DEGREES), "{tiny:?}");
+    // About 0.086°, labelled 0.1°, is kept.
+    add(&mut d, &new(Kind::Angle, vec![[1100.0, 100.0], [100.0, 100.0], [1100.0, 101.5]]), &meta).unwrap();
+}
+#[test]
 fn an_angle_saves_reopens_and_lists_with_its_three_points() {
     let mut d = fixture("", "", &[]);
     let meta = Meta { date: None, id: "angle".into() };
