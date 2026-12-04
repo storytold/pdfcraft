@@ -179,6 +179,7 @@ impl PdfCraftApp {
             full_screen_fill: Some(self.full_screen_fill),
             full_screen_escape_exits: Some(self.full_screen_escape_exits),
             units: Some(self.units),
+            show_page_boxes: Some(self.show_page_boxes),
             always_default_view: Some(self.always_default_view),
             show_form_field_reminder: Some(self.show_form_field_reminder),
             highlight_fields: Some(self.highlight_fields),
@@ -476,6 +477,9 @@ impl PdfCraftApp {
         }
         if let Some(units) = b.units {
             self.units = units;
+        }
+        if let Some(on) = b.show_page_boxes {
+            self.show_page_boxes = on;
         }
         if let Some(on) = b.always_default_view {
             self.always_default_view = on;

@@ -165,6 +165,7 @@ pub struct DocView {
     pub from_attachment: Option<(DocId, String)>,
     /// What the page view shows: the page, display, zoom, fit, rotation and scroll offset.
     pub view: PageViewState,
+    shown_boxes: crate::shown_boxes::ShownBoxes,
     /// Everything the page body touches: the tools' and editors' state, the text selection, the pages placed.
     pub session: PageSession,
     /// The momentary tools (Space for the Hand, with Cmd or Alt the Zoom), held across passes by the tool host.
@@ -606,6 +607,7 @@ impl DocView {
             id,
             from_attachment: None,
             view: PageViewState::from_defaults(&defaults),
+            shown_boxes: Default::default(),
             session: PageSession::new(info, highlight_fields),
             momentary: Momentary::new(NavigationOptions::default()),
             momentary_options: NavigationOptions::default(),
@@ -931,6 +933,7 @@ struct PageBodyCx<'a> {
     form: &'a Arc<Vec<pdfcraft_engine::FormField>>,
     today: (i64, u32, u32),
     units: crate::units::Unit,
+    shown_boxes: &'a [[Option<[f64; 4]>; 3]],
     find_marks: &'a [TextMark],
     table_preview: Option<&'a crate::field_table_ui::Preview>,
 }
@@ -1431,6 +1434,9 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
             (placed.page, xf, overlay.tabs)
         })
         .collect();
+    for (page, xf, _) in &tabs {
+        crate::shown_boxes::paint_shown(ui.painter(), xf, cx.info, *page, cx.shown_boxes);
+    }
     // 5. The overlays.
     page_overlays::PageBackdrop::new(
         body.pages,
@@ -1795,6 +1801,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         _ => None,
     };
     let view_key = view.view_key();
+    let shown_boxes = if app.show_page_boxes { view.shown_boxes.get(doc) } else { Default::default() };
     let DocView { view: state, session, momentary, revisions, reports, page_sizes, .. } = &mut *view;
     let tools = page_tools::PageToolCx {
         doc,
@@ -1863,6 +1870,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         form: &form,
         today: app.session.today(),
         units: app.units,
+        shown_boxes: &shown_boxes,
         find_marks: &find_marks,
         table_preview: table_preview.as_ref(),
     };

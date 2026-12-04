@@ -89,6 +89,7 @@ mod reload;
 mod scan_clean;
 mod script_noop;
 mod search_position;
+mod show_boxes;
 mod side_panels;
 mod signing;
 mod snapshot_tabs;

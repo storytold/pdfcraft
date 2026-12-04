@@ -399,6 +399,14 @@ impl PdfCraftApp {
                     _ => return Err("hide-empty-highlight-hover must be true or false".into()),
                 };
             }
+            ("page-boxes", _) => {
+                self.show_page_boxes = match value {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err("page-boxes must be on or off".into()),
+                };
+                self.sync_open_show_page_boxes();
+            }
             ("text-links", _) => {
                 self.text_links = match value {
                     "true" => true,
