@@ -4235,6 +4235,15 @@ fn moving_a_paragraph_moves_its_own_clip_too() {
     let doc = reopen(&doc);
     assert!(close(first_rect_in_user_space(&doc), [40.0, 560.0, 340.0, 620.0]));
     assert!(ink_in(&doc, [40.0, 560.0, 340.0, 580.0]) > 30, "the text left behind still shows");
+
+    // Nor does a field clip nested in a clip shared with other drawing take a translation:
+    // the outer clip stays, so moving the field's clip alone would gain nothing.
+    let nested = "q 40 400 300 220 re W n 0 0 1 rg 300 600 10 10 re f q 40 590 200 20 re W n BT /F1 12 Tf 0 0 0 rg 50 595 Td (Nested) Tj ET Q Q";
+    let mut doc = text_page(nested);
+    let index = editable_objects(&doc, 0).unwrap().iter().position(|o| o.text.as_deref() == Some("Nested")).unwrap();
+    move_objects(&mut doc, 0, &[ObjectTarget { kind: ObjectKind::Text, index }], [0.0, -150.0]).unwrap();
+    let doc = reopen(&doc);
+    assert!(!pdfcraft_content::parse(&page_content_bytes(&doc, 0)).ops.iter().any(|o| o.is("cm")), "no clip took a translation");
 }
 
 fn close(a: [f64; 4], b: [f64; 4]) -> bool {

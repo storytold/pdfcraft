@@ -1235,7 +1235,21 @@ fn own_clip_scopes(ops: &[Op], selected: &std::collections::BTreeSet<usize>, hid
                     }
                     k += 1;
                 }
-                scanned = k;
+                // A scan stopped by other drawing makes the clip shared: none of the scopes
+                // nested in it may move either, so the next scan starts after its own `Q`.
+                let mut end = k;
+                if !ops.get(k).is_some_and(|o| o.is("Q")) {
+                    while let Some(o) = ops.get(end) {
+                        if o.is("q") {
+                            depth = depth.saturating_add(1);
+                        } else if o.is("Q") {
+                            let Some(up) = depth.checked_sub(1) else { break };
+                            depth = up;
+                        }
+                        end += 1;
+                    }
+                }
+                scanned = end;
                 if own && shows > 0 && k < hidden && ops.get(k).is_some_and(|o| o.is("Q")) {
                     scopes.push((i, k, ctm));
                 }
