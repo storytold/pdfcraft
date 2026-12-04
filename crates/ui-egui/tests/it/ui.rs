@@ -58,6 +58,22 @@ fn side(h: &mut Harness<'static, PdfCraftApp>, key: &str) -> String {
     pdfcraft_ui_egui::side_panels::state(h.state())[key].as_str().unwrap_or_default().to_owned()
 }
 
+#[test]
+fn page_controls_full_screen_button_enters_full_screen() {
+    let mut h = harness(|app| app.open_bytes(&egui::Context::default(), "fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens"));
+    h.run_steps(3);
+    let zoom_out = h.get_by_label("Zoom out").rect();
+    let full_screen = h.get_by_label("Full screen mode");
+    assert!(full_screen.rect().top() >= zoom_out.bottom(), "the full-screen button sits below Zoom out");
+    // The pinned icon toggle omits the AccessKit property in its unpressed state.
+    assert_eq!(full_screen.accesskit_node().toggled(), None);
+    full_screen.click();
+    h.run_steps(2);
+    assert!(h.state().full_screen());
+    // Full-screen reading shows the document body alone, so the rail is hidden while on.
+    assert!(h.query_by_label("Full screen mode").is_none());
+}
+
 /// The side panel the workspace has open, as `ui.state` reports it (`side_panel`).
 pub(crate) fn right(app: &PdfCraftApp) -> Option<RightPanel> {
     let state = pdfcraft_ui_egui::side_panels::state(app);
@@ -2205,14 +2221,24 @@ fn home_recent_context_menu_reveals_the_target_without_opening_or_removing_it() 
 
 #[test]
 fn unused_document_tab_space_moves_and_maximizes_the_integrated_window() {
+    unused_document_tab_space_moves_and_zooms_the_window(craft::window::policy::Os::Windows);
+}
+
+#[test]
+fn unused_document_tab_space_moves_and_zooms_the_macos_inset_window() {
+    unused_document_tab_space_moves_and_zooms_the_window(craft::window::policy::Os::Mac);
+}
+
+fn unused_document_tab_space_moves_and_zooms_the_window(os: craft::window::policy::Os) {
     use craft::ui::testing::windows::set_os;
-    use craft::window::policy::{self, Backend, Desktop, Os, Runtime, TitleBarPref, WindowKind};
+    use craft::window::policy::{self, Backend, Desktop, Runtime, TitleBarPref, WindowKind};
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_eframe(|cc| {
         let desktop = Desktop { kind: Default::default(), ssd: None, gtk_theme: None, icon_theme: None };
-        let frame = policy::decide(Os::Windows, Runtime::Native, Backend::X11, &desktop, WindowKind::Main, TitleBarPref::Integrated, None);
+        let frame = policy::decide(os, Runtime::Native, Backend::X11, &desktop, WindowKind::Main, TitleBarPref::Integrated, None);
+        assert!(os != policy::Os::Mac || matches!(frame.frame, policy::Frame::Inset(_)), "macOS draws an inset title bar");
         let spec = craft::ui::InstallSpec::new(Default::default(), std::sync::Arc::new(craft::window::system::NoWindows)).frame(frame);
         craft::ui::shell::embed::install(&cc.egui_ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(pdfcraft_ui_egui::i18n::Lang::EN)).unwrap();
-        set_os(&cc.egui_ctx, Os::Windows);
+        set_os(&cc.egui_ctx, os);
         crate::control::new_app()
     });
     h.run_steps(6);
@@ -2236,4 +2262,38 @@ fn unused_document_tab_space_moves_and_maximizes_the_integrated_window() {
     support::input::one_frame(&mut h, [button(true)]);
     support::input::one_frame(&mut h, [egui::Event::PointerMoved(empty + egui::vec2(20.0, 0.0))]);
     assert!(h.output().viewport_output[&egui::ViewportId::ROOT].commands.contains(&egui::ViewportCommand::StartDrag));
+}
+
+/// #8999: the reader, rather than the zoom spin button, gets keys after a click beside a page.
+#[test]
+fn clicking_blank_page_view_returns_keyboard_from_zoom() {
+    let mut h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "rail.pdf", None, FIXTURE.to_vec()).unwrap();
+        app.set_option(&egui::Context::default(), "zoom", "50").unwrap();
+    });
+    h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Zoom").focus();
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Zoom").is_focused(), "zoom keeps intentional focus without a click");
+    let (area, pages) = {
+        let app = h.state();
+        (app.views[0].viewport_rect(), app.views[0].visible_page_rects())
+    };
+    let p = [area.left_center() + egui::vec2(12.0, 0.0), area.right_center() - egui::vec2(12.0, 0.0)]
+        .into_iter()
+        .find(|p| pages.iter().all(|(_, rect)| !rect.contains(*p)))
+        .expect("a blank point beside the page");
+    h.hover_at(p);
+    h.run_steps(1);
+    h.drag_at(p);
+    h.run_steps(1);
+    h.drop_at(p);
+    h.run_steps(3);
+    assert!(!h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Zoom").is_focused(), "the pasteboard click leaves the zoom editor");
+    let before = h.state().views[0].view.zoom;
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].view.zoom, before, "reader keys do not edit zoom");
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Current page").focus();
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Current page").is_focused(), "other controls retain intentional focus");
 }

@@ -470,6 +470,38 @@ fn command_click_toggles_and_rotation_applies_to_selection() {
     assert_eq!(rot, [90, 0, 90]);
 }
 
+/// #8983: each Organize delete path removes the intended original pages, not merely the
+/// thumbnail that happens to occupy their old positions after the page tree changes.
+#[test]
+fn organize_delete_targets_selected_range_and_the_clicked_tile() {
+    let expected =
+        |deleted: &[usize]| -> Vec<String> { (1..=28).filter(|page| !deleted.contains(page)).map(|page| format!("Page {page}")).collect() };
+
+    let mut range = organize(28);
+    type_selection(&mut range, "19-23");
+    range.key_press(Key::Enter);
+    range.run_steps(2);
+    assert_eq!(range.state().views[0].target_pages(), [18, 19, 20, 21, 22]);
+    range.get_by_label("Delete pages (Delete)").click();
+    range.run_steps(3);
+    assert_eq!(page_texts(range.state()), expected(&[19, 20, 21, 22, 23]), "sidebar deletes the selected originals in order");
+
+    // Open the grid on page 20 so its virtualized tile is already in view; a different
+    // selection must not redirect that tile's own delete action.
+    let mut tile = harness(28, |app| {
+        app.views[0].go_to_page(19);
+        app.set_option(&egui::Context::default(), "organize", "on").unwrap();
+    });
+    tile.state_mut().views[0].select_pages(&[0, 1]);
+    tile.run_steps(2);
+    assert_eq!(tile.state().views[0].target_pages(), [0, 1]);
+    tile.get_by_label("Page 20").hover();
+    tile.run_steps(2);
+    tile.get_by_label("Delete page 20").click();
+    tile.run_steps(3);
+    assert_eq!(page_texts(tile.state()), expected(&[20]), "tile deletes its own original, not the selection");
+}
+
 #[test]
 fn delete_is_refused_when_it_would_remove_every_page() {
     let mut h = organize(2);
@@ -3287,6 +3319,95 @@ fn dragging_thumbnails_reorders_pages() {
     assert_eq!(sel, vec![2], "the moved page stays selected");
 }
 
+/// Retain the actual textures painted by the thumbnail grid, including those replaced after an edit.
+#[derive(Clone, Default)]
+struct OrganizeUploads(std::sync::Arc<std::sync::Mutex<std::collections::HashMap<egui::TextureId, std::sync::Arc<egui::ColorImage>>>>);
+
+impl egui_kittest::TestRenderer for OrganizeUploads {
+    fn handle_delta(&mut self, delta: &mut egui::TexturesDelta) {
+        let mut images = self.0.lock().unwrap();
+        for (id, changes) in delta.set.drain() {
+            for change in changes.into_iter().filter(|c| c.pos.is_none()) {
+                let egui::ImageData::Color(image) = change.image;
+                images.insert(id, image);
+            }
+        }
+        delta.free.clear();
+    }
+
+    fn render(&mut self, _: &egui::Context, _: &egui::FullOutput) -> Result<image::RgbaImage, String> {
+        Err("this renderer records texture uploads".into())
+    }
+}
+
+/// The largest uploaded picture actually drawn inside a named Organize tile.
+fn organize_tile_image(h: &Harness<'static, PdfCraftApp>, uploads: &OrganizeUploads, label: &str) -> Option<std::sync::Arc<egui::ColorImage>> {
+    fn collect<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Shape>) {
+        match shape {
+            egui::Shape::Vec(children) => children.iter().for_each(|s| collect(s, out)),
+            _ => out.push(shape),
+        }
+    }
+    let tile = h.query_by_label(label)?.rect();
+    let images = uploads.0.lock().unwrap();
+    let mut shapes = Vec::new();
+    h.output().shapes.iter().for_each(|s| collect(&s.shape, &mut shapes));
+    shapes
+        .into_iter()
+        .filter_map(|s| {
+            let egui::Shape::Mesh(mesh) = s else { return None };
+            let bounds = mesh.calc_bounds();
+            let image = images.get(&mesh.texture_id)?;
+            (bounds.width() > 30.0 && bounds.height() > 30.0 && tile.contains(bounds.center()) && image.size[0] > 30 && image.size[1] > 30)
+                .then(|| (bounds.area(), image.clone()))
+        })
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, image)| image)
+}
+
+#[test]
+fn moved_organize_page_updates_the_painted_thumbnail_in_the_same_session() {
+    use std::sync::Arc;
+    let jobs = Arc::new(craft::host::ManualJobs::new());
+    let uploads = OrganizeUploads::default();
+    let on = jobs.clone();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).renderer(uploads.clone()).build_eframe(move |cc| {
+        support::install_runtime(&cc.egui_ctx);
+        let mut app = support::test_app(support::host_with(on.clone(), Arc::new(craft::host::ScriptedFiles::new())));
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "doc.pdf", None, fixture(4)).unwrap();
+        app.set_option(&egui::Context::default(), "organize", "on").unwrap();
+        app
+    });
+    let mut before_images = None;
+    for _ in 0..200 {
+        jobs.run_all();
+        h.run_steps(1);
+        let pictures: Option<Vec<_>> = ["Page 1", "Page 2", "Page 3"].iter().map(|label| organize_tile_image(&h, &uploads, label)).collect();
+        if let Some(p) = pictures.filter(|p| p[0].pixels != p[1].pixels && p[1].pixels != p[2].pixels && p[0].pixels != p[2].pixels) {
+            before_images = Some(p);
+            break;
+        }
+    }
+    let before_images = before_images.expect("three visibly distinct page thumbnails are painted");
+    let before = page_texts(h.state());
+    let from = h.get_by_label("Page 1").rect().center();
+    let to = h.get_by_label("Page 3").rect().right_center() - egui::vec2(10.0, 0.0);
+    page_drag(&mut h, from, to, Modifiers::NONE);
+    assert_eq!(page_texts(h.state()), vec![before[1].clone(), before[2].clone(), before[0].clone(), before[3].clone()]);
+    for _ in 0..200 {
+        jobs.run_all();
+        h.run_steps(1);
+        let after: Option<Vec<_>> = ["Page 1", "Page 2", "Page 3"].iter().map(|label| organize_tile_image(&h, &uploads, label)).collect();
+        if after.is_some_and(|p| {
+            p[0].pixels == before_images[1].pixels && p[1].pixels == before_images[2].pixels && p[2].pixels == before_images[0].pixels
+        }) {
+            return;
+        }
+    }
+    panic!("the painted thumbnails did not follow the committed reorder");
+}
+
 /// A page drag with the copy modifier held — Ctrl (Option on macOS) — instead of none.
 /// Modifiers are input state: `ModifiersChanged` once, as the column-select drag does.
 fn copy_drag(h: &mut Harness<'static, PdfCraftApp>, from: egui::Pos2, to: egui::Pos2) {
@@ -4313,6 +4434,21 @@ fn the_edit_panel_back_arrow_applies_an_open_paragraph_and_puts_edit_text_down()
     assert_edit_text_put_down_and_the_paragraph_applied(h.state());
 }
 
+/// Choosing Select from the toolbar (or its key or command) applies the paragraph open in the
+/// editor as leaving Edit does; it stayed open, with the document unmodified.
+#[test]
+fn choosing_select_applies_an_open_paragraph() {
+    let mut h = harness(1, |_| {});
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(3);
+    open_the_first_line(&mut h);
+    assert!(h.execute("view.select_tool"));
+    h.run_steps(3);
+    assert_edit_text_put_down_and_the_paragraph_applied(h.state());
+    let s = h.state();
+    assert!(s.session.get(s.views[0].id).unwrap().dirty, "the document is modified");
+}
+
 /// Organize pages, opened under the Edit tab, leaves Edit the same way through its own back arrow.
 #[test]
 fn the_organize_back_arrow_applies_an_open_paragraph_and_puts_edit_text_down() {
@@ -5120,6 +5256,40 @@ fn the_format_panel_restyles_the_paragraph_being_edited() {
     let doc = s.session.get(s.views[0].id).unwrap();
     assert_eq!(doc.text_blocks(0)[0].base_font, "Helvetica-Bold");
     assert!(s.views[0].session.line_editor.as_ref().is_some_and(|e| e.extras.underline));
+}
+
+/// Bold on a selected word keeps the word selected, as Acrobat does, so the next letter typed
+/// replaces it rather than landing after the paragraph's last character.
+#[test]
+fn bold_keeps_the_selection_it_was_applied_to() {
+    let mut h = harness(1, |_| {});
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(2);
+    let r = h.state().views[0].page_screen_rect(0).expect("on screen");
+    let at = egui::pos2(r.left() + 40.0 / 200.0 * r.width(), r.top() + (300.0 - 158.0) / 300.0 * r.height());
+    h.hover_at(at);
+    h.run_steps(1);
+    h.drag_at(at);
+    h.run_steps(1);
+    h.drop_at(at);
+    h.run_steps(3);
+    let selected = craft::text::ui::editor::TextSelection::new(0, 4);
+    let ed = h.state_mut().views[0].session.line_editor.as_mut().expect("editing");
+    assert_eq!(ed.text, "Page 1");
+    ed.selection = Some(selected);
+    ed.focus = true;
+    h.run_steps(1);
+
+    h.get_by_label("Bold").click();
+    h.run_steps(4);
+    let s = h.state();
+    assert_eq!(s.session.get(s.views[0].id).unwrap().text_blocks(0)[0].base_font, "Helvetica-Bold");
+    let ed = s.views[0].session.line_editor.as_ref().expect("still editing");
+    assert_eq!(ed.selection, Some(selected), "the word stays selected after Bold");
+
+    h.event(egui::Event::Text("X".into()));
+    h.run_steps(2);
+    assert_eq!(h.state().views[0].session.line_editor.as_ref().expect("still editing").text, "X 1", "typing replaces the selected word");
 }
 
 #[test]
@@ -10594,7 +10764,14 @@ fn format_panel_shows_selection_size_and_updates_after_font_applied() {
     h.query_all_by_label("Times").next().expect("the Times row").click();
     h.run_steps(4);
 
-    // Font combo box for the whole block is now Mixed because Heading is Helvetica and Paragraph is Times
+    // The word stays selected, so the panel shows its new font.
+    let font_node = h.get_by_role_and_label(Role::ComboBox, "Font family");
+    assert_eq!(font_node.value().as_deref(), Some("Times"), "the selected word is Times");
+
+    // With the selection collapsed to a caret the panel shows the whole block: Mixed, because
+    // Heading is Helvetica and Paragraph is Times.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::ArrowRight);
+    h.run_steps(2);
     let font_node = h.get_by_role_and_label(Role::ComboBox, "Font family");
     assert_eq!(font_node.value().as_deref(), Some("Mixed"), "whole block has mixed fonts");
 
