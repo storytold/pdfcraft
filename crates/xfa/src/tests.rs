@@ -1785,6 +1785,17 @@ fn a_group_in_the_long_data_format_selects_the_button_whose_child_holds_its_valu
     assert_eq!(selected("<answer><yes>Y</yes><no/></answer>"), (true, false), "long format");
     // A child holding another button's value selects nothing.
     assert_eq!(selected("<answer><yes>N</yes><no/></answer>"), (false, false));
+    // Scripts read the same choice: the group's rawValue is the chosen button's on value.
+    let scripts_read = |answer: &str| {
+        let xml = template_with_data(1, &format!("<form><head>{answer}</head></form>"));
+        let (tpl, _) = parse(&xml).unwrap();
+        let data = parse_datasets(&xml).unwrap();
+        let live = form_tree(&tpl, Some(&data), &Overrides::default()).root;
+        node_at(&live, "form[0].head[0].answer[0]").map(|n| n.value.clone())
+    };
+    assert_eq!(scripts_read("<answer>N</answer>").as_deref(), Some("N"), "short format");
+    assert_eq!(scripts_read("<answer><yes/><no>N</no></answer>").as_deref(), Some("N"), "long format");
+    assert_eq!(scripts_read("<answer><yes>N</yes><no/></answer>").as_deref(), Some(""));
 }
 
 /// A static form reads an exclusion group kept in the long data format, and writes a new choice

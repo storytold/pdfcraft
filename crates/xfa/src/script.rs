@@ -381,8 +381,13 @@ impl Walker<'_> {
                 }
                 Node::ExclGroup(g) => {
                     let som = child_som(parent_som, g.common.name.as_deref().or(Some("group")), sib);
-                    let selected =
-                        self.data.and_then(|d| d.text_at(&data_path(self.tpl, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+                    // The group's value in either data format: its own text, or (the long format)
+                    // the on value of the button whose element holds it, as the layout reads it.
+                    let selected = self
+                        .data
+                        .and_then(|d| d.get(&data_path(self.tpl, &som)))
+                        .map(|n| n.group_value(g).trim().to_string())
+                        .filter(|t| !t.is_empty());
                     self.push_events(&som, &g.scripts, None, None, None);
                     let fields: Vec<Node> = g.fields.iter().map(|f| Node::Field(Box::new(f.clone()))).collect();
                     let fsibs = SomIndices::of(&fields);
