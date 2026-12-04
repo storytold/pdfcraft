@@ -1,0 +1,19 @@
+name: Short rail validation
+
+on:
+  push:
+    branches: [fredapps/2905-short-rail-validation]
+
+permissions:
+  contents: read
+
+jobs:
+  short-rail:
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      os: '["ubuntu-24.04"]'
+      craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      packages: >-
+        libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev
+        libgl1-mesa-dev libgtk-3-dev qpdf poppler-utils xvfb libxkbcommon-x11-0
+      command: cargo test --locked -p pdfcraft-ui-egui --test it short_ -- --nocapture
