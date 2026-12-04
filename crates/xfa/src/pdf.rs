@@ -1177,7 +1177,12 @@ pub fn write_form(doc: &mut Document, form: &Form) -> Result<Written, XfaError> 
     let images = earlier_images(doc, pages_ref);
     // The pages this pass replaces, in order: bookmarks and named destinations that name them
     // are pointed at the replacements, by page position, after the new pages are written.
-    let old_pages = page_list(doc, pages_ref)?;
+    // A page tree the walk cannot list (a cycle, a node listed twice, past the bound) is
+    // reported, not fatal: the layout is written and its destinations are left as they were.
+    let (old_pages, remap_skipped) = match page_list(doc, pages_ref) {
+        Ok(pages) => (pages, None),
+        Err(why) => (Vec::new(), Some(why.to_string())),
+    };
     let (signed, taken) = existing_fields(doc, &catalog);
     let groups = earlier_groups(doc, &catalog);
     let mut em = Emitter {
@@ -1220,7 +1225,7 @@ pub fn write_form(doc: &mut Document, form: &Form) -> Result<Written, XfaError> 
     for (node, kids) in nodes {
         em.doc.update_dict(node, |d| d.set(b"Kids".to_vec(), Object::Array(kids.iter().map(|r| Object::Ref(*r)).collect())))?;
     }
-    let Emitter { doc, fields, field_count, warnings, groups, used, .. } = em;
+    let Emitter { doc, fields, field_count, mut warnings, groups, used, .. } = em;
     let drawn: Vec<ObjRef> = groups.iter().zip(used).filter(|(_, u)| *u).filter_map(|(g, _)| *g).collect();
     if !drawn.is_empty() {
         catalog_changed |= register_groups(doc, &mut catalog, &groups, used)?;
@@ -1235,7 +1240,16 @@ pub fn write_form(doc: &mut Document, form: &Form) -> Result<Written, XfaError> 
         d.set(b"Count".to_vec(), Object::Int(count as i64));
         d.remove(b"Parent");
     })?;
-    catalog_changed |= remap_destinations(doc, &mut catalog, &old_pages, &new_pages)?;
+    let remap_skipped = match remap_destinations(doc, &mut catalog, &old_pages, &new_pages) {
+        Ok(changed) => {
+            catalog_changed |= changed;
+            remap_skipped
+        }
+        Err(why) => Some(why.to_string()),
+    };
+    if let Some(why) = remap_skipped {
+        warnings.push(format!("bookmarks and named destinations were not all pointed at the new pages: {why}"));
+    }
     // AcroForm: keep what is there (the XFA packets above all), add our fields and fonts.
     let acro_ref = catalog.get(b"AcroForm").and_then(Object::as_ref);
     let mut acro = match catalog.get(b"AcroForm") {
@@ -1298,7 +1312,7 @@ pub fn write_form(doc: &mut Document, form: &Form) -> Result<Written, XfaError> 
 /// A bookmark list or name tree past [`MAX_PAGES_SEARCHED`], or a destination or name tree
 /// that refers to itself, is an error. The bookmark walk is checked before anything is written,
 /// but a name or destination walk can fail after earlier ones were written, so the document may
-/// be partly remapped: a caller on a live document must treat an error as a failed layout.
+/// be partly remapped: `write_form` reports that as a warning and keeps the layout.
 /// Returns whether `catalog` itself changed (a direct `/Dests` or `/Names`).
 fn remap_destinations(doc: &mut Document, catalog: &mut Dict, old: &[ObjRef], new: &[ObjRef]) -> Result<bool, XfaError> {
     if old.is_empty() {
