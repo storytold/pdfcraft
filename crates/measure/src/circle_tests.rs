@@ -39,7 +39,33 @@ fn degenerate_points_fit_nothing() {
     assert!(fit(&[[0.0, 0.0], [1.0, 1.0]]).is_none());
     assert!(fit(&[[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]]).is_none(), "collinear");
     assert!(fit(&[[f64::NAN, 0.0], [f64::INFINITY, 0.0], [1.0, 1.0]]).is_none(), "too few finite points");
-    assert!(fit(&[[1e300, 1e300], [-1e300, 1e300], [0.0, -1e300]]).is_none_or(|c| c.radius.is_finite()));
+    assert!(fit(&[[1e300, 1e300], [-1e300, 1e300], [0.0, -1e300]]).is_none(), "a circle past the coordinate bound");
+}
+
+/// Every pick may be in bounds while the circle they fit is not: its leader would be written past
+/// the coordinates any measurement may hold.
+#[test]
+fn a_circle_reaching_past_the_coordinate_bound_is_refused() {
+    let picks = [[6e8, 6e8], [0.0, 0.0], [6e8, -6e8]];
+    assert!(crate::check_points(&picks).is_ok(), "the picks themselves are in bounds");
+    assert!(fit(&picks).is_none());
+    let scale = Scale::new(1.0, "pt", 2).unwrap();
+    assert!(crate::reading(Kind::Diameter, &picks, &scale).is_err());
+    // Half the size, the same shape fits.
+    assert!(fit(&picks.map(|[x, y]| [x / 2.0, y / 2.0])).is_some());
+}
+
+#[test]
+fn noisy_picks_along_a_line_at_large_scale_fit_nothing() {
+    let picks: Vec<Point> = (0..21).map(|i| [-1e6 + 1e5 * f64::from(i), if i % 2 == 0 { 0.5 } else { -0.5 }]).collect();
+    assert!(fit(&picks).is_none(), "{:?}", fit(&picks));
+}
+
+#[test]
+fn a_tiny_circle_fits_as_well_as_a_large_one() {
+    let (center, radius) = ([100.0, 100.0], 1e-4);
+    let c = fit(&arc(center, radius, TAU * 0.9, 8)).unwrap();
+    assert!((c.radius - radius).abs() < radius * 1e-6 && distance(c.center, center) < radius * 1e-6, "{c:?}");
 }
 
 #[test]
@@ -88,7 +114,7 @@ fn taubin_is_less_biased_than_kasa_on_a_quarter_arc() {
                 [center[0] + r * t.cos(), center[1] + r * t.sin()]
             })
             .collect();
-        taubin_sum += fit(&points).unwrap().radius;
+        taubin_sum += taubin(&points).unwrap().1;
         kasa_sum += kasa(&points).unwrap();
     }
     let (taubin_bias, kasa_bias) = ((taubin_sum / f64::from(trials) - truth).abs(), (kasa_sum / f64::from(trials) - truth).abs());
@@ -154,4 +180,25 @@ fn saved_radius_and_diameter_list_as_themselves_until_their_line_moves() {
     let m = moved.measurements.get(1).unwrap();
     assert_eq!(m.reading.kind, Kind::Distance);
     assert!((m.reading.value - listed.measurements.get(1).unwrap().reading.value).abs() < 1e-9);
+}
+
+/// Many annotations sharing one maximal `/PCMeasurePoints` array: the array is fitted once to
+/// decide what each annotation is, and the fits that read each one are charged against the
+/// listing's work bound, so the listing stops rather than fitting 2,048 points for every copy.
+#[test]
+fn many_radii_sharing_one_point_array_fit_within_the_work_bound() {
+    let mut doc = page();
+    let points = arc([300.0, 400.0], 100.0, TAU * 0.99, crate::MAX_POINTS);
+    add(&mut doc, &new(Kind::Radius, points), &Meta::default()).unwrap();
+    let (_, mut radius) = crate::annot(&doc, 0, 0).unwrap();
+    let shared = doc.add(radius.get(b"PCMeasurePoints").unwrap().clone());
+    radius.set(b"PCMeasurePoints".to_vec(), Object::Ref(shared));
+    let page_ref = pdfcraft_model::pages(&doc)[0].obj;
+    doc.update_dict(page_ref, |p| p.set(b"Annots".to_vec(), Object::Array(vec![Object::Dict(radius); 600]))).unwrap();
+    FITS_RUN.with(|n| n.set(0));
+    let listing = list(&doc);
+    let fits = FITS_RUN.with(std::cell::Cell::get);
+    assert!(listing.truncated, "{} listed", listing.measurements.len());
+    assert!(fits <= crate::MAX_LISTED_WORK / fit_work(crate::MAX_POINTS) + 2, "{fits} fits");
+    assert!(!listing.measurements.is_empty() && listing.measurements.iter().all(|m| m.reading.kind == Kind::Radius));
 }

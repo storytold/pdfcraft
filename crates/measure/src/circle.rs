@@ -1,8 +1,8 @@
 //! Radius and diameter from points picked on a circle: a best-fit circle (Taubin's algebraic fit,
 //! refined geometrically), written as a line dimension along a radius or a diameter so any viewer
 //! that reads the line's `/Measure` shows the same value (ISO 32000-2 §12.5.6.7, §12.9).
-use crate::{Kind, Point, Reading, Result, Scale, distance, format_value, invalid};
-use pdfcraft_cos::{Dict, Document, Object};
+use crate::{Kind, MAX_COORD, Point, Reading, Result, Scale, distance, format_value, invalid};
+use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 use serde::Serialize;
 
 /// Newton steps for the root of Taubin's characteristic cubic.
@@ -13,6 +13,20 @@ const MIN_POINTS: usize = 3;
 /// How far a saved leader's ends may sit from the ones its points fit, in user units, and still be
 /// read as that radius or diameter.
 const LEADER_TOLERANCE: f64 = 1e-3;
+/// A determinant this small next to the size of its terms is singular: the points lie on one line
+/// to within rounding, whatever their scale.
+const SINGULAR: f64 = 1e-12;
+
+#[cfg(test)]
+thread_local! {
+    /// Circle fits run on this thread.
+    pub(crate) static FITS_RUN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The work [`fit`] is charged for `n` points by a listing: an upper bound on its passes over them.
+pub(crate) fn fit_work(n: usize) -> usize {
+    n.saturating_mul(NEWTON_ITERS + REFINE_ITERS)
+}
 
 /// A best-fit circle in PDF user space.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -24,17 +38,24 @@ pub struct Circle {
 }
 
 /// The circle through `points`, or `None` for fewer than three finite points, points on one line,
-/// or a fit that overflows. Non-finite points are skipped.
+/// or a circle that does not fit within the coordinate bound (its centre plus or minus its
+/// radius). Non-finite points are skipped.
 pub fn fit(points: &[Point]) -> Option<Circle> {
+    #[cfg(test)]
+    FITS_RUN.with(|n| n.set(n.get() + 1));
     let (center, radius) = taubin(points)?;
     let base = Circle { center, radius, residual: rms(points, center, radius)? };
-    let Some((center, radius)) = refine(points, center, radius) else {
-        return Some(base);
+    let best = match refine(points, center, radius).and_then(|(center, radius)| Some((center, radius, rms(points, center, radius)?))) {
+        Some((center, radius, residual)) if residual <= base.residual => Circle { center, radius, residual },
+        _ => base,
     };
-    match rms(points, center, radius) {
-        Some(residual) if residual <= base.residual => Some(Circle { center, radius, residual }),
-        _ => Some(base),
-    }
+    within_bounds(&best).then_some(best)
+}
+
+/// Whether the whole circle, and so any radius or diameter drawn on it, lies within the bound.
+fn within_bounds(c: &Circle) -> bool {
+    let [x, y] = c.center;
+    [x - c.radius, x + c.radius, y - c.radius, y + c.radius].iter().all(|v| v.is_finite() && v.abs() <= MAX_COORD)
 }
 
 fn finite(points: &[Point]) -> impl Iterator<Item = &Point> {
@@ -111,7 +132,7 @@ fn taubin(points: &[Point]) -> Option<(Point, f64)> {
         (x, y) = (next, y_next);
     }
     let det = x * x - x * mz + cov;
-    if !det.is_finite() || det.abs() <= f64::EPSILON {
+    if !det.is_finite() || det.abs() <= SINGULAR * mz * mz {
         return None;
     }
     let uc = (m.uz * (m.vv - x) - m.vz * m.uv) / det / 2.0;
@@ -154,7 +175,7 @@ impl Normal {
         let c1 = [self.a01, self.a11, self.a12];
         let c2 = [self.a02, self.a12, self.a22];
         let det = det3(c0, c1, c2);
-        if !det.is_finite() || det.abs() <= f64::EPSILON {
+        if !det.is_finite() || det.abs() <= SINGULAR * self.a00 * self.a11 * self.a22 {
             return None;
         }
         let x = [det3(self.b, c1, c2) / det, det3(c0, self.b, c2) / det, det3(c0, c1, self.b) / det];
@@ -249,21 +270,46 @@ pub(crate) fn reading(kind: Kind, points: &[Point], scale: &Scale) -> Result<Rea
     })
 }
 
+/// Circles one listing has fitted, by the indirect `/PCMeasurePoints` array: points shared by many
+/// annotations are fitted once, failures included.
+pub(crate) type Fits = std::collections::HashMap<ObjRef, Option<Circle>>;
+
 /// The radius or diameter a saved line dimension is, read from its subject and the points it was
 /// fitted to (`/PCMeasurePoints`), when its `/L` still runs where those points put it. A moved or
-/// foreign line reads as a plain distance.
-pub(crate) fn saved_kind(doc: &Document, d: &Dict) -> Option<Kind> {
+/// foreign line reads as a plain distance. Each fit run is charged to `work` before it runs, and
+/// none runs once `work` would pass `limit`.
+pub(crate) fn saved_kind(doc: &Document, d: &Dict, fits: &mut Fits, work: &mut usize, limit: usize) -> Option<Kind> {
     let subject = d.get(b"Subj").and_then(|o| doc.resolve(o).as_string().map(|s| s.to_text()))?;
     let kind = Kind::from_name(&subject).filter(|k| is_circular(*k))?;
-    let points = numbers(doc, d, b"PCMeasurePoints")?;
+    let raw = d.get(b"PCMeasurePoints")?;
+    let circle = match raw.as_ref().and_then(|r| fits.get(&r).copied()) {
+        Some(cached) => cached,
+        None => {
+            let held = doc.resolve(raw);
+            let n = held.as_array().map_or(0, |a| a.len() / 2).min(crate::MAX_POINTS);
+            *work = work.saturating_add(fit_work(n.max(1)));
+            if *work > limit {
+                return None;
+            }
+            let circle = points_of(doc, &held).and_then(|p| fit(&p));
+            if let Some(r) = raw.as_ref() {
+                fits.insert(r, circle);
+            }
+            circle
+        }
+    }?;
     let line = numbers(doc, d, b"L")?;
     let [from, to] = line.as_slice() else { return None };
-    let (a, b) = leader(kind, &fit(&points)?);
+    let (a, b) = leader(kind, &circle);
     (distance(a, *from) <= LEADER_TOLERANCE && distance(b, *to) <= LEADER_TOLERANCE).then_some(kind)
 }
 
 fn numbers(doc: &Document, d: &Dict, key: &[u8]) -> Option<Vec<Point>> {
-    let o = doc.resolve(d.get(key)?);
+    points_of(doc, &doc.resolve(d.get(key)?))
+}
+
+/// The points of a flat number array, or `None` for an odd, oversized or non-numeric one.
+fn points_of(doc: &Document, o: &Object) -> Option<Vec<Point>> {
     let a = o.as_array()?;
     if a.len() % 2 != 0 || a.len() > crate::MAX_POINTS * 2 {
         return None;

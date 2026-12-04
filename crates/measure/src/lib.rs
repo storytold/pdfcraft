@@ -13,7 +13,7 @@ use serde::Serialize;
 
 pub type Point = [f64; 2];
 pub const MAX_POINTS: usize = 2048;
-const MAX_COORD: f64 = 1e9;
+pub(crate) const MAX_COORD: f64 = 1e9;
 
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum MeasureError {
@@ -561,9 +561,10 @@ pub struct Listing {
     pub truncated: bool,
 }
 const MAX_ANNOTATIONS: usize = 100_000;
-/// Vertex pairs one listing compares for self-intersection in all: an area's boundary check
-/// is quadratic in its vertices, and many areas (or many annotations sharing one indirect vertex
-/// array) must not multiply that into a stall.
+/// Work one listing does in all, counted in vertex pairs compared for self-intersection and in
+/// points passed over by circle fits: an area's boundary check is quadratic in its vertices, a fit
+/// makes many passes, and many annotations (or many sharing one indirect array) must not multiply
+/// that into a stall.
 const MAX_LISTED_WORK: usize = 50_000_000;
 /// Scales already read by one listing, by the indirect `/Measure` object: one scale shared by
 /// many annotations is read (and its ratio decoded) once, failures included.
@@ -627,6 +628,7 @@ pub fn list(doc: &Document) -> Listing {
     let mut work = 0usize;
     let mut seen = std::collections::HashSet::new();
     let mut scales = Scales::new();
+    let mut fits = circle::Fits::new();
     for (page, p) in pdfcraft_model::pages(doc).iter().enumerate() {
         let Some(o) = p.dict.get(b"Annots") else { continue };
         let o = doc.resolve(o);
@@ -647,7 +649,7 @@ pub fn list(doc: &Document) -> Listing {
             let Some(d) = o.as_dict() else { continue };
             let it = d.get(b"IT").map(|o| doc.resolve(o));
             let kind = match it.as_deref().and_then(Object::as_name) {
-                Some(b"LineDimension") => circle::saved_kind(doc, d).unwrap_or(Kind::Distance),
+                Some(b"LineDimension") => circle::saved_kind(doc, d, &mut fits, &mut work, MAX_LISTED_WORK).unwrap_or(Kind::Distance),
                 Some(b"PolyLineDimension") => Kind::Perimeter,
                 Some(b"PolygonDimension") => Kind::Area,
                 _ => continue,
@@ -667,6 +669,9 @@ pub fn list(doc: &Document) -> Listing {
                     continue;
                 }
                 work = work.saturating_add(n.saturating_mul(n));
+            } else if circle::is_circular(kind) {
+                // Reading a radius or diameter fits its points twice (checking, then measuring).
+                work = work.saturating_add(circle::fit_work(n.max(1)).saturating_mul(2));
             } else {
                 work = work.saturating_add(n.max(1));
             }
