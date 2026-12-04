@@ -15,7 +15,7 @@ use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, NumberU
 use craft::ui::primitives::StrokeWidth;
 use craft::ui::runtime::env::{Env, UnitKind};
 use egui::{CornerRadius, Rect, Stroke, pos2, vec2};
-use pdfcraft_engine::{BoxSpec, Edit, PageBox};
+use pdfcraft_engine::{BoxSpec, DocId, Edit, PageBox};
 
 use crate::PdfCraftApp;
 use crate::units::Unit;
@@ -65,15 +65,47 @@ pub struct BoxesDraft {
     pub range: PageRange,
     /// The page and box the margins were seeded from when the dialog opened.
     pub seeded: Option<(usize, PageBox)>,
+    /// The crop rectangle the dialog was opened from, if it was (#5695). `None` when it was opened from the menu or by a
+    /// double-click, which are for the current page.
+    pub drawn: Option<DrawnCrop>,
+}
+
+/// Where a crop rectangle was drawn: the dialog it opens is for that page of that document as it was then. Its margins
+/// are measured on that page, so another document coming forward, or any edit to this one (pages moved, deleted or
+/// inserted, the page's boxes changed), closes the dialog: OK never crops a different page to them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DrawnCrop {
+    pub doc: DocId,
+    /// The page (0-based) the rectangle was drawn on.
+    pub page: usize,
+    /// The document's edit generation when it was drawn.
+    pub generation: u64,
 }
 
 impl Default for BoxesDraft {
     fn default() -> Self {
-        Self { which: PageBox::Crop, unit: Unit::Inches, margins: [0.0; 4], range: PageRange::default(), seeded: None }
+        Self { which: PageBox::Crop, unit: Unit::Inches, margins: [0.0; 4], range: PageRange::default(), seeded: None, drawn: None }
     }
 }
 
 impl BoxesDraft {
+    /// Seeds the draft from a rectangle drawn on `page` with the Crop tool: the crop box of that page alone, its margins
+    /// measured in from `media` (both in user space) and kept in physical points by the page's `user_unit`, as
+    /// [`page_margins`] does, so they can be fine-tuned before anything is cropped (#5695). An edge of the rectangle past
+    /// the media box gives a zero margin, as the crop box can't reach past it, and a coordinate that is not a number
+    /// gives zero too, never a margin the engine refuses.
+    pub fn seed_crop_rect(&mut self, page: usize, media: [f64; 4], rect: [f64; 4], user_unit: f64, unit: Unit) {
+        let user_unit = if user_unit.is_finite() && user_unit > 0.0 { user_unit } else { 1.0 };
+        let m = [media[0].min(media[2]), media[1].min(media[3]), media[0].max(media[2]), media[1].max(media[3])];
+        let r = [rect[0].min(rect[2]), rect[1].min(rect[3]), rect[0].max(rect[2]), rect[1].max(rect[3])];
+        self.which = PageBox::Crop;
+        self.unit = unit;
+        self.range.scope = PageScope::Current;
+        self.margins = [r[0] - m[0], r[1] - m[1], m[2] - r[2], m[3] - r[3]]
+            .map(|v| if v.is_finite() { (v.max(0.0) * user_unit * 100.0).round() / 100.0 } else { 0.0 });
+        self.seeded = Some((page, PageBox::Crop));
+    }
+
     /// The edit setting the box on `pages` (0-based). `user_units` is each page's `/UserUnit` (points
     /// per user-space unit): the margins are physical, the page box is written in user space, so pages
     /// with different units get their own margins in one undo step.
@@ -263,11 +295,11 @@ impl PdfCraftApp {
         let Some((i, id)) = self.active_ids() else { return };
         let current = self.views[i].current();
         let Some(doc) = self.session.get(id) else { return };
-        let boxes = doc.page_boxes();
-        let count = boxes.len().max(1);
-        let page = boxes.get(current).copied();
+        let page = doc.page_boxes().get(current).copied();
         let page_unit = doc.page_user_unit(current);
         let d = &mut self.boxes_draft;
+        // For the current page, not a rectangle drawn before.
+        d.drawn = None;
         // Opening the dialog starts in the unit chosen in Preferences.
         d.unit = self.units;
         if let Some(b) = page {
@@ -277,6 +309,37 @@ impl PdfCraftApp {
         if current_only {
             d.range.scope = PageScope::Current;
         }
+        self.show_page_boxes(ctx, id, current);
+    }
+
+    /// Opens Set Page Boxes on a rectangle drawn with the Crop tool on `page` of `doc` (`rect` in that page's user
+    /// space): the crop box of that page, with the margins the rectangle makes, to adjust before OK crops it (#5695).
+    /// The dialog is for that page of that document as it is now; [`page_boxes_pass`](Self::page_boxes_pass) closes it
+    /// once either changes. Nothing opens when the page is not there.
+    pub(crate) fn open_page_boxes_for_rect(&mut self, ctx: &egui::Context, doc: DocId, page: usize, rect: [f64; 4]) {
+        let Some(d) = self.session.get(doc) else { return };
+        let Some(media) = d.page_boxes().get(page).map(|b| b[0]) else { return };
+        let (user_unit, generation) = (d.page_user_unit(page), d.edit_generation());
+        let units = self.units;
+        self.boxes_draft.seed_crop_rect(page, media, rect, user_unit, units);
+        self.boxes_draft.drawn = Some(DrawnCrop { doc, page, generation });
+        self.show_page_boxes(ctx, doc, page);
+    }
+
+    /// Whether a crop rectangle's dialog still has its page: its document is the active one and unedited since.
+    fn drawn_crop_holds(&self, drawn: DrawnCrop) -> bool {
+        self.active_ids().map(|(_, id)| id) == Some(drawn.doc)
+            && self.session.get(drawn.doc).is_some_and(|d| d.edit_generation() == drawn.generation && drawn.page < d.info.pages.len())
+    }
+
+    /// Shows the dialog for `page` of `doc` from the draft as it stands.
+    fn show_page_boxes(&mut self, ctx: &egui::Context, id: DocId, current: usize) {
+        let Some(doc) = self.session.get(id) else { return };
+        let boxes = doc.page_boxes();
+        let count = boxes.len().max(1);
+        let page = boxes.get(current).copied();
+        let page_unit = doc.page_user_unit(current);
+        let d = &self.boxes_draft;
         let mut fields = DialogFields::new();
         fields.set("box", BOXES.iter().find(|(b, ..)| *b == d.which).map_or("crop", |(_, id, _)| *id));
         fields.set("unit", unit_id(d.unit));
@@ -297,13 +360,34 @@ impl PdfCraftApp {
         crate::dialogs::host::open(self, dialog);
     }
 
-    /// Sets the boxes when the dialog was answered with OK.
+    /// Sets the boxes when the dialog was answered with OK. A dialog opened from a crop rectangle closes, setting
+    /// nothing, once its page may no longer be the one drawn on (see [`DrawnCrop`]); it is never moved to another page.
     pub(crate) fn page_boxes_pass(&mut self, ctx: &egui::Context) {
-        let Some(answer) = self.dialogs.take_by_id::<HostedParamDialog>(dialog_id(KEY)) else { return };
+        let key = dialog_id(KEY);
+        if let Some(drawn) = self.boxes_draft.drawn
+            && !self.drawn_crop_holds(drawn)
+        {
+            self.boxes_draft.drawn = None;
+            self.boxes_draft.seeded = None;
+            self.dialogs.cancel_by_id(ctx, key);
+            // An OK given in this very pass is for a page that is no longer there as it was drawn.
+            let _ = self.dialogs.take_by_id::<HostedParamDialog>(key);
+            return;
+        }
+        let Some(answer) = self.dialogs.take_by_id::<HostedParamDialog>(key) else {
+            if self.dialogs.get_by_id::<HostedParamDialog>(key).is_none() {
+                // Closed without an answer: opened again by any route, it is for the current page.
+                self.boxes_draft.drawn = None;
+            }
+            return;
+        };
+        // However it closed, the rectangle is used up.
+        let drawn = self.boxes_draft.drawn.take();
         let Some(result) = answer.ok() else { return };
         let Some((i, id)) = self.active_ids() else { return };
         let (count, user_units) = self.session.get(id).map_or((0, Vec::new()), |d| (d.info.pages.len(), d.page_user_units()));
-        let current = self.views[i].current();
+        // The page the dialog was for: the one the rectangle was drawn on (checked above), else the current one.
+        let current = drawn.map_or_else(|| self.views[i].current(), |d| d.page);
         let f = &result.fields;
         let d = &mut self.boxes_draft;
         if let Some((b, ..)) = BOXES.iter().find(|(_, id, _)| Some(*id) == f.text("box")) {
@@ -423,5 +507,27 @@ mod tests {
         boxes[1] = [18.0, 18.0, 414.0, 342.0];
         assert_eq!(page_margins(&boxes, PageBox::Crop, 2.0), [36.0; 4], "18 user units on a UserUnit 2 page are half an inch");
         assert_eq!(page_margins(&boxes, PageBox::Media, 2.0), [0.0; 4]);
+    }
+
+    #[test]
+    fn a_drawn_crop_rectangle_seeds_margins_for_its_page_alone() {
+        let mut d = BoxesDraft { which: PageBox::Trim, ..Default::default() };
+        d.range.scope = PageScope::All;
+        // A rectangle drawn backwards, past the media box's left edge, on an off-origin page.
+        d.seed_crop_rect(3, [10.0, 20.0, 310.0, 420.0], [250.333, 380.0, -5.0, 60.0], 1.0, Unit::Millimetres);
+        assert_eq!(d.which, PageBox::Crop);
+        assert_eq!(d.unit, Unit::Millimetres);
+        assert_eq!(d.range.scope, PageScope::Current);
+        assert_eq!(d.range.pages(5, 3, &[]), [3], "the page drawn on alone");
+        assert_eq!(d.margins, [0.0, 40.0, 59.67, 40.0]);
+        assert_eq!(d.seeded, Some((3, PageBox::Crop)));
+        assert_eq!(d.edit(vec![3], &[]), Edit::SetPageBox { pages: vec![3], which: PageBox::Crop, spec: BoxSpec::Margins([0.0, 40.0, 59.67, 40.0]) });
+        // A coordinate that is not a number never gives a margin the engine refuses.
+        d.seed_crop_rect(0, [0.0, 0.0, 300.0, 400.0], [f64::NAN, 10.0, 290.0, f64::INFINITY], f64::NAN, Unit::Points);
+        assert!(d.margins.iter().all(|m| m.is_finite() && *m >= 0.0), "{:?}", d.margins);
+        // On a `/UserUnit` 2 page the margins are physical points, and the edit writes the rectangle back.
+        d.seed_crop_rect(1, [0.0, 0.0, 432.0, 360.0], [18.0, 18.0, 414.0, 342.0], 2.0, Unit::Points);
+        assert_eq!(d.margins, [36.0; 4]);
+        assert_eq!(d.edit(vec![1], &[1.0, 2.0]), Edit::SetPageBox { pages: vec![1], which: PageBox::Crop, spec: BoxSpec::Margins([18.0; 4]) });
     }
 }
