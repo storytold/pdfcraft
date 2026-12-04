@@ -321,7 +321,7 @@ fn side_label(panel: RightPanel) -> String {
         RightPanel::Comments => "Comments",
         RightPanel::Bookmarks => "Bookmarks",
         RightPanel::Pages => "Page thumbnails",
-        RightPanel::Fields => "Form fields",
+        RightPanel::Fields => "Fields",
         RightPanel::Layers => "Layers",
         RightPanel::Attachments => "Attachments",
         RightPanel::Signatures => "Signatures",
@@ -358,6 +358,8 @@ pub(crate) struct DockSpecs {
     side_labels: Vec<String>,
     /// The Comments panel's comment count, with a document open.
     comments: Option<usize>,
+    /// The Fields panel's field count, with a document open.
+    fields: Option<usize>,
     /// The Comments panel's reply count caption, when the document has replies.
     replies: Option<String>,
     /// The Tools panel's heading: the tool's name, All tools or Calculation order.
@@ -390,6 +392,7 @@ impl DockSpecs {
         DockSpecs {
             side_labels: SIDE.into_iter().filter_map(PanelId::side).map(side_label).collect(),
             comments: info.map(crate::comments_panel::count),
+            fields: info.map(|info| info.fields.len()),
             replies: replies.map(|replies| crate::i18n::trn(crate::i18n::current(), replies as u64, "{n} reply", "{n} replies")),
             tools_title: tools_title.to_owned(),
             tools_footer: !calc_order && super::tools::has_footer(app),
@@ -421,6 +424,10 @@ impl PanelSpecs<PanelId> for DockSpecs {
                     if let Some(replies) = &self.replies {
                         spec = spec.caption(replies.clone());
                     }
+                } else if *side == PanelId::Fields
+                    && let Some(count) = self.fields
+                {
+                    spec = spec.count(count);
                 }
                 spec
             }

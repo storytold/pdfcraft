@@ -894,6 +894,18 @@ fn options_tab_sets_flags_alignment_and_defaults() {
 }
 
 #[test]
+fn fields_panel_title_counts_fields_not_widgets() {
+    let mut h = harness(); // form.pdf has five fields; its radio field has two widgets.
+    assert!(h.execute("form.fields"));
+    h.run_steps(3);
+    assert_eq!(crate::support::right(h.state()), Some(pdfcraft_ui_egui::RightPanel::Fields));
+    let panel = h.get_by_role_and_label(Role::TabPanel, "Fields");
+    let title = panel.get_by_role_and_label(Role::Label, "Fields").rect();
+    let count = panel.get_by_role_and_label(Role::Label, "5").rect();
+    assert!(count.left() >= title.right() && title.y_range().contains(count.center().y), "the field count belongs beside the heading");
+}
+
+#[test]
 fn the_fields_panel_orders_tabs_manually() {
     let mut h = harness();
     h.execute("form.prepare");
