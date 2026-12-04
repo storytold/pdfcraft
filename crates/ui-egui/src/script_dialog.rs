@@ -1,6 +1,7 @@
 //! Script prompts suspend the document worker, never the egui event loop. Each prompt is a hosted dialog
 //! (`app.dialogs`) whose answer `poll_script_dialog` takes by id and sends back to the waiting worker.
 use crate::PdfCraftApp;
+use crate::workflows::js_ui::document_name;
 use craft::behavior::{DisplayOrder, ItemSource, Selection};
 use craft::theme::variant::Tone;
 use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, Props as _, SelectMode, Show as _, ShowCollection as _};
@@ -39,14 +40,6 @@ pub(crate) struct Pending {
     started: Instant,
     zoom: f64,
     page: usize,
-}
-
-/// The document's name as a prompt shows it: document data, so control and direction characters go and it is capped.
-pub(crate) fn document_name(name: &str) -> String {
-    name.chars()
-        .filter(|c| !c.is_control() && !matches!(c, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
-        .take(160)
-        .collect()
 }
 
 /// The line naming the document a prompt comes from.

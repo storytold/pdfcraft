@@ -39,6 +39,14 @@ pub(crate) fn failure_notice(error: &str) -> String {
     crate::i18n::fmt(tl!("A script in this form failed: {error}"), &[("error", error)])
 }
 
+/// The document's name as a prompt shows it: document data, so control and direction characters go and it is capped.
+pub(crate) fn document_name(name: &str) -> String {
+    name.chars()
+        .filter(|c| !c.is_control() && !matches!(c, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        .take(160)
+        .collect()
+}
+
 /// `error`'s first line, cut to [`MAX_FAILURE_CHARS`] characters with an ellipsis when longer:
 /// what the failure notice quotes.
 fn clip_error(error: &str) -> String {
@@ -200,7 +208,7 @@ impl PdfCraftApp {
             && self.js_dialog != Some(crate::JsDialog::Console)
             && let Some(e) = out.errors.iter().find(|e| !out.doc_errors.contains(e))
         {
-            let document = self.session.get(id).map(|d| crate::script_dialog::document_name(&d.name)).unwrap_or_default();
+            let document = self.session.get(id).map(|d| document_name(&d.name)).unwrap_or_default();
             self.note_script_failure(ctx, e, document);
         }
     }
