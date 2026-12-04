@@ -372,8 +372,9 @@ fn named_pages() -> Vec<u8> {
 }
 
 /// A script navigates as a manual's buttons do (#8697): `gotoNamedDest` shows the named page as a
-/// link to it does, `app.goBack` and `app.goForward` step through the views, and a name the
-/// document doesn't define is said on the JavaScript console and leaves the page as it was.
+/// link to it does, `app.goBack` and `app.goForward` step through the views, a name the
+/// document doesn't define is said on the JavaScript console and leaves the page as it was, and a
+/// later move in the same run isn't undone when the name's lookup finishes.
 #[test]
 fn a_script_goes_to_a_named_destination_and_back() {
     let _gpu = gpu();
@@ -393,6 +394,10 @@ fn a_script_goes_to_a_named_destination_and_back() {
     run(&mut h, "this.gotoNamedDest('elsewhere');");
     support::wait_until(&mut h, "the console note", |app| app.js_console.log.iter().any(|l| l.contains("elsewhere")));
     assert_eq!(h.state().views[0].current(), 2, "an unknown name leaves the page");
+    // A later move in the same run wins over the name still being looked up.
+    run(&mut h, "this.gotoNamedDest('here'); this.pageNum = 0;");
+    support::wait_until(&mut h, "the lookup to finish", |app| !app.named_destination_pending());
+    assert_eq!(h.state().views[0].current(), 0, "the later page, not the named one");
 }
 
 #[cfg(not(target_arch = "wasm32"))]

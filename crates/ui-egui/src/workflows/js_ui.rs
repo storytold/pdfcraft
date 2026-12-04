@@ -115,8 +115,10 @@ impl PdfCraftApp {
                         self.open_print();
                     }
                 }
+                // A later move wins over a named destination this run is still looking up.
                 Request::GoToPage(p) => {
                     if let Some(i) = view {
+                        self.drop_pending_destination(id);
                         self.views[i].go_to_page(p);
                     }
                 }
@@ -126,15 +128,17 @@ impl PdfCraftApp {
                     }
                 }
                 Request::Scroll { page, x, y } => {
-                    if let Some(i) = view
-                        && let Some(doc) = self.session.get(id)
-                    {
-                        let (x, y) = (x as f32, y as f32);
-                        self.views[i].reveal_rect(page, [x, y, x, y], &doc.info);
+                    if let Some(i) = view {
+                        self.drop_pending_destination(id);
+                        if let Some(doc) = self.session.get(id) {
+                            let (x, y) = (x as f32, y as f32);
+                            self.views[i].reveal_rect(page, [x, y, x, y], &doc.info);
+                        }
                     }
                 }
                 Request::ViewHistory { forward } => {
                     if let Some(i) = view {
+                        self.drop_pending_destination(id);
                         self.views[i].view_history(forward);
                     }
                 }
