@@ -1906,18 +1906,24 @@ fn a_printer_setup_s_two_sided_choice_updates_eco_mode() {
     d.grayscale = true;
     d.duplex = Some(Duplex::LongEdge);
     d.printer = Some("Office".into());
-    d.setups = vec![("Office".into(), PrinterSetup { paper: "A4".into(), size: SizeMode::Fit, custom_scale: 100.0, duplex: None })];
+    d.setups = vec![("Office".into(), PrinterSetup { paper: "A4".into(), size: SizeMode::Fit, custom_scale: 100.0, duplex: None, reverse: false })];
     d.apply_setup();
     assert!(!d.eco_mode, "a one-sided setup is not Eco mode");
-    d.setups = vec![("Office".into(), PrinterSetup { paper: "A4".into(), size: SizeMode::Fit, custom_scale: 100.0, duplex: Some(Duplex::LongEdge) })];
+    d.setups = vec![(
+        "Office".into(),
+        PrinterSetup { paper: "A4".into(), size: SizeMode::Fit, custom_scale: 100.0, duplex: Some(Duplex::LongEdge), reverse: false },
+    )];
     d.apply_setup();
     assert!(d.eco_mode, "grayscale with long-edge two-sided printing is Eco mode again");
 
     let mut h = harness();
     list_printers(&mut h, &["Duplexer", "Simplexer"]);
     h.state_mut().print_draft.setups = vec![
-        ("Duplexer".into(), PrinterSetup { paper: "A4".into(), size: SizeMode::Fit, custom_scale: 100.0, duplex: Some(Duplex::LongEdge) }),
-        ("Simplexer".into(), PrinterSetup { paper: "A4".into(), size: SizeMode::Fit, custom_scale: 100.0, duplex: None }),
+        (
+            "Duplexer".into(),
+            PrinterSetup { paper: "A4".into(), size: SizeMode::Fit, custom_scale: 100.0, duplex: Some(Duplex::LongEdge), reverse: false },
+        ),
+        ("Simplexer".into(), PrinterSetup { paper: "A4".into(), size: SizeMode::Fit, custom_scale: 100.0, duplex: None, reverse: false }),
     ];
     h.open();
     h.settle();
