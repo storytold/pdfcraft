@@ -572,8 +572,8 @@ fn scale_of(doc: &Document, d: &Dict, scales: &mut Scales) -> Result<Scale> {
 }
 
 fn read_measurement(doc: &Document, d: &Dict, kind: Kind, page: usize, index: usize, scales: &mut Scales) -> Result<Measurement> {
-    // An angle saved without `/Measure` takes its decimal mark from the scale at its first point,
-    // as it was given when drawn.
+    // An angle saved without `/Measure` takes its decimal mark from the scale in force at its first
+    // point when it is read, which a viewport added since can change.
     let saved = if kind == Kind::Angle && !d.contains(b"Measure") { None } else { Some(scale_of(doc, d, scales)?) };
     let key = if kind == Kind::Distance { &b"L"[..] } else { b"Vertices" };
     let o = doc.resolve(d.get(key).ok_or_else(|| invalid("measurement has no vertices"))?);

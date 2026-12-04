@@ -785,6 +785,7 @@ fn an_angle_saves_reopens_and_lists_with_its_three_points() {
     assert!(add(&mut d, &new(Kind::Angle, vec![[200.0, 100.0], [100.0, 100.0], [100.0, 200.0], [100.0, 100.0]]), &meta).is_err());
     assert!(list(&d).measurements.is_empty());
 }
+
 #[test]
 fn an_angle_is_saved_without_a_scale() {
     let mut d = fixture("", "", &[]);
@@ -793,10 +794,12 @@ fn an_angle_is_saved_without_a_scale() {
     let (_, dict) = annot(&d, 0, 0).unwrap();
     assert_eq!((dict.get(b"Measure"), dict.name(b"PCMeasureKind")), (None, Some(&b"Angle"[..])));
 }
+
 #[test]
 fn an_angle_saved_without_a_scale_reads_back_in_degrees() {
     // A polyline marked as an angle and carrying no `/Measure`, as another writer saves one.
-    let angle = "<< /Type /Annot /Subtype /PolyLine /Rect [90 90 210 210] /PCMeasureKind /Angle         /Vertices [200 100 100 100 100 200 120 100 100 120] >>";
+    let angle =
+        "<< /Type /Annot /Subtype /PolyLine /Rect [90 90 210 210] /PCMeasureKind /Angle /Vertices [200 100 100 100 100 200 120 100 100 120] >>";
     let d = fixture("", "/Annots [5 0 R]", &[angle]);
     let listing = list(&d);
     assert_eq!(listing.unsupported, vec![]);
@@ -804,6 +807,7 @@ fn an_angle_saved_without_a_scale_reads_back_in_degrees() {
     assert_eq!((m.reading.kind, &m.points), (Kind::Angle, &vec![[200.0, 100.0], [100.0, 100.0], [100.0, 200.0]]));
     close(m.reading.value, 90.0);
 }
+
 #[test]
 fn an_angle_saved_without_a_scale_keeps_its_points() {
     let mut d = fixture("", "", &[]);
@@ -812,4 +816,20 @@ fn an_angle_saved_without_a_scale_keeps_its_points() {
     let moved = pdfcraft_annot::set_points(&mut d, 0, 0, &[[0.0, 0.0], [10.0, 10.0]], &meta);
     assert!(moved.is_err(), "{moved:?}");
     close(list(&d).measurements[0].reading.value, 90.0);
+}
+
+#[test]
+fn an_angle_saved_without_a_scale_takes_the_decimal_mark_of_the_viewport_at_its_first_point() {
+    // A two-unit format keeps its separators (a single-unit decimal scale is read for its
+    // precision alone), so the viewport's comma reaches the angle.
+    let m_cm = "[<< /U (m) /C 0.000352778 /RD (,) >> << /U (cm) /C 100 /D 10 /RD (,) >>]";
+    let measure = format!("<< /Type /Measure /Subtype /RL /R (1:1) /X {m_cm} /D {m_cm} /A [<< /U (sq m) /C 1 /RD (,) >>] >>");
+    let viewport = format!("/VP [<< /Type /Viewport /BBox [0 0 300 300] /Measure {measure} >>]");
+    let angle = "<< /Type /Annot /Subtype /PolyLine /Rect [90 90 210 210] /PCMeasureKind /Angle /Vertices [200 100 100 100 100 200] >>";
+    let inside = fixture("", &format!("/Annots [5 0 R] {viewport}"), &[angle]);
+    let listing = list(&inside);
+    let [m] = &listing.measurements[..] else { panic!("{listing:?}") };
+    assert_eq!(m.reading.label, "90,0\u{b0}");
+    let outside = fixture("", "/Annots [5 0 R]", &[angle]);
+    assert_eq!(list(&outside).measurements[0].reading.label, "90.0\u{b0}");
 }
