@@ -2743,3 +2743,34 @@ fn an_auto_sized_drop_downs_list_shows_its_items_at_the_fields_text_size() {
     let item = text_rect(&h, long).expect("the long item in the open list");
     assert!(item.width() <= field.width(), "the item fits as the field's value does: {} wide in a {} field", item.width(), field.width());
 }
+
+/// #9269: scrolling a field's page out of view while typing in it lets the field go; the text
+/// is committed like a click elsewhere commits it, not discarded.
+#[test]
+fn scrolling_a_field_out_of_view_while_typing_commits_the_text() {
+    let mut h = check_box_harness();
+    click_field(&mut h, "first", 0);
+    h.event(egui::Event::Text("alpha".into()));
+    h.run_steps(3);
+    assert_eq!(focused(&h), Some(("first".into(), 0)));
+    assert!(value(&h, "first").is_empty(), "still a draft while typing");
+    let spot = h.state().views[0].viewport_rect().center();
+    for _ in 0..80 {
+        if h.state().views[0].page_screen_rect(0).is_none() {
+            break;
+        }
+        h.hover_at(spot);
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -200.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        h.run_steps(3);
+    }
+    h.run_steps(6);
+    assert!(h.state().views[0].page_screen_rect(0).is_none(), "page 0 scrolled out of view");
+    assert_eq!(focused(&h), None, "the field let go");
+    assert_eq!(value(&h, "first"), ["alpha"], "the text was committed, not lost");
+}

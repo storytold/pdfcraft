@@ -1297,14 +1297,15 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
     // 2-3. Every part on the pages, in one control: hit priority ranks parts inside one control only.
     let parts = page_parts_of(ui, body, session, cx);
     let focus = crate::forms_ui::focus_owner(&session.forms, cx.form);
-    // A focused field whose page has scrolled out of view lets go, unless Tab is scrolling to it.
+    // A focused field whose page has scrolled out of view lets go, unless Tab is scrolling to it;
+    // what was typed is committed, as clicking elsewhere would, never discarded.
     if !session.forms.refocus
         && session.pending_page.is_none()
         && let Some(Owner::Field { field, widget }) = focus
         && let Some(page) = cx.form.get(field).and_then(|f| f.widgets.get(widget)).and_then(|w| w.page)
         && !body.pages.iter().any(|p| p.page == page)
     {
-        session.forms.focus = None;
+        crate::forms_ui::commit(session, cx.form);
     }
     let focus = crate::forms_ui::focus_owner(&session.forms, cx.form);
     let parts_out = PageParts::new(&parts).id(page_parts::control_id(cx.view_key)).focus(focus).show_at(ui, body.rect);
