@@ -178,7 +178,7 @@ fn saving_or_closing_clears_the_entry_and_nothing_is_written_for_clean_documents
     h.state_mut().autosave_now();
     assert_eq!(files_in(&dir), 2);
     let out = std::env::temp_dir().join(format!("pdfcraft-recovery-saved-{}.pdf", std::process::id()));
-    rig.files.queue(Picked::Paths(vec![out.clone()]));
+    rig.files.queue(Picked::Saved { path: out.clone(), file_type: None });
     let ctx_h = h.ctx.clone();
     h.state_mut().save_active(&ctx_h, pdfcraft_ui_egui::SaveTarget::InPlace);
     settle(&mut h, &rig, "the save clearing the entry", |_| files_in(&dir) == 0);

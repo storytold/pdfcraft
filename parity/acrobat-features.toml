@@ -8304,8 +8304,20 @@ milestone = "M10"
 status = "shipped"
 commands = ["print.dialog"]
 tools = ["doc_print"]
-evidence = ["crates/print/src/tests.rs::spooler_arguments_and_printer_list", "crates/ui-egui/src/workflows/print_ui.rs::two_sided_follows_the_printer_until_chosen", "crates/automation/src/printing.rs::duplex_printer_leaves_two_sided_to_the_printer", "crates/print/src/spool/windows_duplex.rs::printer_default_reaches_the_windows_job_for_each_binding", "crates/print/src/spool/windows_duplex.rs::failed_or_invalid_settings_fall_back_and_keep_the_resolved_queue", "crates/print/src/spool/windows_duplex.rs::manual_duplex_defaults_remain_unspecified_without_automatic_support"]
-notes = "Manual two-sided defaults stay unspecified unless driver capabilities confirm automatic duplex (#5772); long/short edge via the spooler: lp -o sides=…, and the Windows driver's Duplex setting. Two-sided starts at Printer default: Windows reads the driver's current DEVMODE duplex and sends it explicitly (#5130), logging lookup failures and leaving duplex unspecified as a fallback; CUPS leaves duplex unspecified so the queue default applies (doc_print: duplex \"printer\"). Off or an edge overrides either. Physical output still needs hardware validation. Missing: the document's /ViewerPreferences /Duplex preset isn't read yet"
+evidence = ["crates/print/src/tests.rs::spooler_arguments_and_printer_list", "crates/ui-egui/src/workflows/print_ui.rs::two_sided_follows_the_printer_until_chosen", "crates/automation/src/printing.rs::duplex_printer_leaves_two_sided_to_the_printer"]
+notes = "Manual two-sided defaults stay unspecified unless driver capabilities confirm automatic duplex (#5772); long/short edge via the spooler: lp -o sides=…, and the Windows driver's Duplex setting. Two-sided starts at Printer default: craft-print reads the selected Windows driver's DEVMODE when no per-job choice was made and applies its supported default (#5130), logging lookup failures and leaving duplex unspecified as a fallback; CUPS leaves duplex unspecified so the queue default applies (doc_print: duplex \"printer\"). Off or an edge overrides either. Physical output still needs hardware validation. Missing: the document's /ViewerPreferences /Duplex preset isn't read yet"
+
+[[feature]]
+id = "print.manual-duplex"
+title = "Manual two-sided printing"
+area = "L"
+tier = "P2"
+milestone = "M10"
+status = "shipped"
+commands = ["print.dialog"]
+tools = ["doc_print"]
+evidence = ["crates/print/src/manual_duplex.rs::five_sides_give_the_last_sheet_a_blank_back", "crates/print/src/manual_duplex.rs::six_sides_fill_three_sheets", "crates/print/src/manual_duplex.rs::a_pass_lists_its_sides_blanks_and_turns", "crates/automation/tests/it/automation.rs::manual_duplex_prints_fronts_then_backs", "crates/ui-egui/tests/it/print.rs::manual_two_sided_prints_the_fronts_then_the_backs_on_continue", "crates/ui-egui/tests/it/print.rs::manual_two_sided_opens_at_once_and_no_stray_key_prints_the_backs", "crates/ui-egui/tests/it/print.rs::manual_two_sided_drops_the_backs_when_the_fronts_fail", "crates/ui-egui/tests/it/print.rs::manual_two_sided_offers_the_backs_again_when_they_fail", "crates/ui-egui/tests/it/print.rs::manual_two_sided_keeps_failed_backs_while_a_second_print_is_open", "crates/ui-egui/src/workflows/print_ui.rs::a_manual_two_sided_print_waits_for_the_last_ones_backs", "crates/ui-egui/src/workflows/print_ui.rs::backs_that_fail_partway_are_not_offered_again", "crates/print/src/manual_duplex.rs::a_pass_of_landscape_sheets_runs_landscape_in_a_mixed_job"]
+notes = "Requested in #2860 and #5407, for printers that print one side. Print ▸ Manual two-sided (long or short edge, second side in reverse order) sends the fronts of the sheets one-sided; a window says how to put the printed stack back (top of the pages in first, printed side up on most front-tray printers), and its Continue, enabled once the fronts have reached the spooler, sends the backs last sheet first (on by default, for the stack put back printed side up; off sends them in sheet order, for a stack turned over), with a blank back for the last sheet of an odd count. Fronts the spooler refuses drop the backs; backs it refuses before any of their sheets reach it bring the window back (over a Print opened meanwhile), so only they are sent again; backs that fail partway are dropped with a notice to check the stack, and a new manual two-sided print is refused while the last one's backs are saved. Each pass tells CUPS its own sheets' orientation. A short-edge flip turns each back 180°, so the stack always goes back the same way. Works on the laid-out sheets, so Size, Multiple, Poster and Label layouts all take it; booklets keep their own front/back choice and cut-and-stack refuses it. doc_print: manual_duplex front/back, duplex for the edge, reverse_backs (off unless given). Not yet: a calibration page to find how a printer feeds the stack; checked on paper on one printer (an HP OfficeJet Pro 9120e: long edge, short edge, Multiple 2 per sheet, Cancel), others untested."
 
 [[feature]]
 id = "print.n-up"
@@ -8431,7 +8443,7 @@ evidence = [
     "crates/print/src/tests.rs::ppd_papers_come_from_the_ppd",
     "crates/print/src/tests.rs::a_job_on_a_ppd_paper_names_the_ppd_keyword",
     "crates/print/src/tests.rs::a_job_on_a_standard_size_names_the_ppd_keyword_of_that_size",
-    "crates/print/src/tests.rs::printer_papers_are_read_from_the_queue_ppd",
+    "crates/print/src/tests.rs::printer_papers_use_the_effective_queue_default_and_driver_labels",
     "crates/print/src/tests.rs::overlapping_paper_discovery_two_sided_and_queue_queries",
     "crates/ui-egui/tests/it/print.rs::a_custom_paper_prints_at_its_size_and_its_printer_keeps_it",
     "crates/ui-egui/src/workflows/print_paper.rs::the_paper_list_is_the_standard_sizes_then_the_custom_ones",

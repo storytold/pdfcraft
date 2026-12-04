@@ -707,6 +707,8 @@ fn file_open_converts_an_office_document_on_the_worker() {
     }
 }
 
+/// The least Word package LibreOffice opens: content types, the package relationship to the main
+/// document, and the document.
 fn synthetic_docx() -> Vec<u8> {
     let mut writer = craft::zip::Writer::new();
     {
@@ -714,6 +716,10 @@ fn synthetic_docx() -> Vec<u8> {
             (
                 "[Content_Types].xml",
                 "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/></Types>",
+            ),
+            (
+                "_rels/.rels",
+                "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/></Relationships>",
             ),
             (
                 "word/document.xml",

@@ -82,6 +82,9 @@ struct OcrReview {
 
 /// A headless PdfCraft session driven by tool calls.
 pub struct Automation {
+    /// Set by a Windows executable that handles the shared spooler's worker mode at startup.
+    #[cfg(windows)]
+    print_spool: Option<pdfcraft_engine::print::spool::Spool>,
     session: Session,
     root: Option<PathBuf>,
     /// The read and write folders of `--automation-read-root` / `--automation-write-root`.
@@ -117,6 +120,8 @@ impl Automation {
     pub fn new() -> Self {
         Self {
             session: Session::new(),
+            #[cfg(windows)]
+            print_spool: None,
             root: None,
             roots: None,
             renderers: HashMap::new(),
@@ -129,6 +134,14 @@ impl Automation {
             header_footer_ids: HashMap::new(),
             last_header_footer: 0,
         }
+    }
+
+    /// Route printer submissions through the current executable's Windows print helper. Hosts
+    /// that enable this must dispatch [`pdfcraft_engine::print::spool::helper_main`] before parsing commands.
+    #[cfg(windows)]
+    pub fn with_print_helper(mut self) -> Self {
+        self.print_spool = Some(pdfcraft_engine::print::spool::Spool::new(Arc::new(craft::host::InlineJobs)));
+        self
     }
 
     /// Confine every path the tools read or write to `root` (relative paths resolve inside it).

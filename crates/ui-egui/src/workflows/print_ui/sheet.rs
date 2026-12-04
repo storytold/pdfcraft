@@ -11,6 +11,7 @@ use egui::{Pos2, Rect, Vec2, pos2, vec2};
 use pdfcraft_engine::print::{self, Sheet};
 
 use super::draft::{Handling, PrintDraft};
+use super::imageable::Imageable;
 use super::preview_rasters;
 use crate::canvas::pictures::PrintPage;
 
@@ -35,6 +36,8 @@ pub(super) struct SheetInput<'a> {
     pub too_much_creep: bool,
     /// The page box the preview drew last pass, in physical pixels; `None` before it is drawn.
     pub paper_px: Option<[u32; 2]>,
+    /// Bounds measured for this destination and selected stock, in feed coordinates.
+    pub imageable: Option<Imageable>,
 }
 
 /// The preview for the sheet `d.sheet` of `sheets`, and the pager under it.
@@ -47,7 +50,7 @@ pub(super) fn build(
     source: &dyn ThumbSource<PrintPage>,
     ctx: &egui::Context,
 ) -> (PrintSheet, Option<PanePager>) {
-    let SheetInput { d, sizes: _, labels: _, settings, sheets, too_much_creep, paper_px: _ } = input;
+    let SheetInput { d, settings, sheets, too_much_creep, .. } = input;
     let count = sheets.len();
     let pager = PanePager { shown: d.sheet + 1, count, shown_label: None, back: d.sheet > 0, next: d.sheet + 1 < count, unit: PagerUnit::Sheet };
     let paper = vec2(d.paper_size().0 as f32, d.paper_size().1 as f32);
@@ -71,7 +74,7 @@ fn shown_sheet(
     source: &dyn ThumbSource<PrintPage>,
     ctx: &egui::Context,
 ) -> PrintSheet {
-    let SheetInput { d, sizes, labels, paper_px, .. } = input;
+    let SheetInput { d, sizes, labels, paper_px, sheets, imageable, .. } = input;
     let ppp = ctx.pixels_per_point();
     let on_sheet: Vec<usize> = shown.placed.iter().map(|p| p.page).collect();
     // The preview drew its page box in physical pixels; the rasters are sized from it in points.
@@ -129,5 +132,22 @@ fn shown_sheet(
             notes.push(lbl(tl!("Drawing scale changes. Use Actual size for full-scale plans.")));
         }
     }
-    PrintSheet::pages(paper, pages, readout).borders(borders).cuts(cuts).notes(notes)
+    let preview = PrintSheet::pages(paper, pages, readout).borders(borders).cuts(cuts).notes(notes);
+    add_imageable(preview, imageable, shown, sheets)
+}
+
+pub(super) fn add_imageable(mut preview: PrintSheet, imageable: Option<Imageable>, shown: &Sheet, sheets: &[Sheet]) -> PrintSheet {
+    let Some(area) = imageable else { return preview };
+    let landscape = shown.size.0 > shown.size.1;
+    if sheets.iter().any(|s| (s.size.0 > s.size.1) != landscape) {
+        return preview;
+    }
+    if let Some([left, bottom, right, top]) = area.bounds(shown.size, landscape) {
+        let height = shown.size.1;
+        preview = preview.printable(Rect::from_min_max(pos2(left as f32, (height - top) as f32), pos2(right as f32, (height - bottom) as f32)));
+    }
+    if sheets.iter().any(|sheet| area.clips(sheet, landscape)) {
+        preview.notes.push(lbl(tl!("Pages extend into the printer’s margins. Content outside the printable area may be clipped.")));
+    }
+    preview
 }

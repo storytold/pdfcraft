@@ -254,7 +254,7 @@ fn save_as_writes_on_a_later_frame_including_edits_made_meanwhile() {
     // The user keeps working while the panel is open.
     let ctx_h = h.ctx.clone();
     h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::DeletePages { pages: vec![0] });
-    h.answer(Picked::Paths(vec![out.clone()]));
+    h.answer(Picked::Saved { path: out.clone(), file_type: None });
     assert_eq!(page_count(h.files.file(&out).unwrap()), 2, "the edit made while choosing is saved too");
     assert!(!dirty(h.state(), 0));
     assert!(matches!(h.files.requests().first().map(|r| r.kind), Some(PickKind::Save)));
@@ -273,7 +273,7 @@ fn save_on_close_closes_the_tab_only_once_the_file_is_written() {
     press(&mut h, &save_answer());
     assert_eq!(h.state().views.len(), 1, "the tab stays open until the save is written");
     assert_eq!(h.files.open(), 1, "the Save picker is open");
-    h.answer(Picked::Paths(vec![out.clone()]));
+    h.answer(Picked::Saved { path: out.clone(), file_type: None });
     assert!(h.files.file(&out).is_some());
     assert!(h.state().views.is_empty(), "then it closes");
     let _ = std::fs::remove_dir_all(&dir);
@@ -304,7 +304,7 @@ fn close_all_saves_each_untitled_document_in_turn() {
     for (n, name) in ["first.pdf", "second.pdf"].iter().enumerate() {
         press(&mut h, &save_answer());
         assert_eq!(h.files.open(), 1, "one Save pick for document {n}");
-        h.answer(Picked::Paths(vec![dir.join(name)]));
+        h.answer(Picked::Saved { path: dir.join(name), file_type: None });
     }
     assert!(h.state().views.is_empty());
     let asked = h.files.requests();
@@ -554,7 +554,7 @@ fn a_close_prompt_still_means_its_own_document_after_a_pending_save_closes_anoth
     h.state_mut().active = Some(1);
     assert!(h.execute("file.close"));
     h.steps(2);
-    h.answer(Picked::Paths(vec![dir.join("a.pdf")]));
+    h.answer(Picked::Saved { path: dir.join("a.pdf"), file_type: None });
     assert_eq!(h.state().views.len(), 2, "the first tab closed once saved");
     // Don't Save: the prompt was about the second document, which is now the first tab.
     press(&mut h, &dont_save_answer());
@@ -700,7 +700,7 @@ fn a_late_startup_url_preserves_the_current_edit_workspace_and_save_target() {
     let path = dir.join("saved.pdf");
     assert!(h.execute("file.save"));
     h.steps(2);
-    h.answer(Picked::Paths(vec![path.clone()]));
+    h.answer(Picked::Saved { path: path.clone(), file_type: None });
     let saved = PageRenderer::new(std::sync::Arc::new(h.files.file(&path).unwrap()), Default::default());
     assert_eq!(saved.page_count(), 2, "the saved file contains the local deletion");
     assert!(!dirty(h.state(), 0), "the local document was saved, not the startup document");
@@ -1049,8 +1049,8 @@ fn a_saved_attachment_carries_the_documents_zone() {
             self.0.forget(id);
         }
 
-        fn pick_pending(&self) -> bool {
-            self.0.pick_pending()
+        fn pending_pick(&self) -> Option<craft::host::PendingPick> {
+            self.0.pending_pick()
         }
 
         fn read(&self, path: &std::path::Path) -> Result<Vec<u8>, craft::host::FileError> {

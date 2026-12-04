@@ -74,7 +74,7 @@ pub(super) fn pages(app: &PdfCraftApp, ui: &mut egui::Ui, n: &mut Intents) {
             if suspects > 0 { row.detail(crate::i18n::fmt(tl!("{n} word(s) to review"), &[("n", &suspects.to_string())])) } else { row }
         });
     for event in out.events {
-        if let CollectionEvent::Selection(change) = event {
+        if let CollectionEvent::Selection { change, .. } = event {
             match change {
                 SelectionChange::Set(keys) => n.select_page = keys.last().copied().or(n.select_page),
                 SelectionChange::Toggle(key) => n.select_page = Some(key),

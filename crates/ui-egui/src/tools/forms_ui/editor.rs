@@ -9,10 +9,13 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use crate::tools::text_host;
 use craft::behavior::CanvasView;
 use craft::behavior::kurbo::Point;
 use craft::pages::ui::view::PageBody;
-use craft::text::ui::editor::{CaretLine, EditKind, EditorEnd, EditorMode, HostLine, HostRun, TextEditor, TextEditorHost};
+use craft::text::ui::editor::{
+    CaretAffinity, CaretLine, EditKind, EditorEnd, EditorMode, HostLine, HostRun, TextEditor, TextEditorHost, TextReplacement,
+};
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use egui::text::{CCursor, CharIndex, LayoutJob};
 use egui::{Align, Color32, CornerRadius, FontId, Pos2, Rect, pos2, vec2};
@@ -221,38 +224,19 @@ impl TextEditorHost for FieldHost<'_> {
         self.text
     }
 
-    fn replace(&mut self, range: Range<usize>, text: &str, _kind: EditKind) -> Option<usize> {
-        let len = self.text.chars().count();
-        if range.start > range.end || range.end > len {
-            return None;
-        }
-        let byte = |s: &str, at: usize| s.char_indices().nth(at).map_or(s.len(), |(b, _)| b);
-        // The framework drops a refused replace whole, so a paste keeps the part that fits here.
-        let room = self.field.max_len.map_or(usize::MAX, |max| max.saturating_sub(len - range.len()));
-        let insert: String = text.chars().take(room).collect();
-        let before = self.text.clone();
-        let mut after = before.clone();
-        after.replace_range(byte(&before, range.start)..byte(&before, range.end), &insert);
-        if after != before
-            && let Some(room) = &self.room
-        {
-            after = room.fitted_edit(&before, &after).0;
-        }
-        if after == before && insert.chars().count() < text.chars().count() {
-            return None;
-        }
-        // The editor puts the caret after the chars kept, not after the whole `text` it gave.
-        let kept = after.chars().count().saturating_sub(len - range.len()).min(text.chars().count());
-        *self.text = after;
-        self.laid = None;
-        Some(kept)
+    fn replace(&mut self, range: Range<usize>, text: &str, kind: EditKind) -> Option<TextReplacement> {
+        let start = range.start;
+        let inserted = self.replace_chars(range, text, kind)?;
+        Some(text_host::replaced(start, inserted))
     }
 
     fn hit(&mut self, at: Point) -> (usize, usize) {
         self.with(|laid, view| laid.hit_box(laid.frame.in_box(view.to_screen(at))))
     }
 
-    fn caret(&mut self, offset: usize, line: Option<usize>) -> Option<CaretLine> {
+    fn caret(&mut self, offset: usize, affinity: CaretAffinity) -> Option<CaretLine> {
+        let rows = self.lines();
+        let line = text_host::wrap_line(&rows, offset, affinity);
         self.with(|laid, view| {
             let [top, bottom] = laid.caret_box(offset, line.unwrap_or_else(|| laid.row_of(offset)));
             Some(CaretLine::new(Self::doc(laid, view, top), Self::doc(laid, view, bottom)))
@@ -296,7 +280,52 @@ impl TextEditorHost for FieldHost<'_> {
         self.with(|laid, _| laid.rows.get(line.min(laid.last_row())).map_or(0..0, |row| row.chars.clone()))
     }
 
-    fn line_step(&mut self, offset: usize, lines: i32) -> usize {
+    fn line_step(&mut self, offset: usize, affinity: CaretAffinity, lines: i32) -> (usize, CaretAffinity) {
+        let rows = self.lines();
+        let target = text_host::stepped(text_host::line_of(&rows, offset, affinity), lines, rows.len());
+        let to = self.step_offset(offset, lines);
+        (to, text_host::affinity_on(&rows, to, target))
+    }
+
+    fn line_edge(&mut self, offset: usize, affinity: CaretAffinity, end: bool) -> (usize, CaretAffinity) {
+        let rows = self.lines();
+        let line = text_host::line_of(&rows, offset, affinity);
+        let to = self.edge_offset(offset, end);
+        (to, text_host::affinity_on(&rows, to, line))
+    }
+}
+
+impl FieldHost<'_> {
+    /// Replaces the chars in `range` with `text`: how many chars of `text` went in, or `None` when refused.
+    fn replace_chars(&mut self, range: Range<usize>, text: &str, _kind: EditKind) -> Option<usize> {
+        let len = self.text.chars().count();
+        if range.start > range.end || range.end > len {
+            return None;
+        }
+        let byte = |s: &str, at: usize| s.char_indices().nth(at).map_or(s.len(), |(b, _)| b);
+        // The framework drops a refused replace whole, so a paste keeps the part that fits here.
+        let room = self.field.max_len.map_or(usize::MAX, |max| max.saturating_sub(len - range.len()));
+        let insert: String = text.chars().take(room).collect();
+        let before = self.text.clone();
+        let mut after = before.clone();
+        after.replace_range(byte(&before, range.start)..byte(&before, range.end), &insert);
+        if after != before
+            && let Some(room) = &self.room
+        {
+            after = room.fitted_edit(&before, &after).0;
+        }
+        if after == before && insert.chars().count() < text.chars().count() {
+            return None;
+        }
+        // The editor puts the caret after the chars kept, not after the whole `text` it gave.
+        let kept = after.chars().count().saturating_sub(len - range.len()).min(text.chars().count());
+        *self.text = after;
+        self.laid = None;
+        Some(kept)
+    }
+
+    /// The char offset `lines` lines up (negative) or down from `offset`.
+    fn step_offset(&mut self, offset: usize, lines: i32) -> usize {
         self.with(|laid, _| {
             let row = laid.row_of(offset);
             let target = (row as i64 + i64::from(lines)).clamp(0, laid.last_row() as i64) as usize;
@@ -305,7 +334,8 @@ impl TextEditorHost for FieldHost<'_> {
         })
     }
 
-    fn line_edge(&mut self, offset: usize, end: bool) -> usize {
+    /// The char offset at the start, or with `end` the end, of `offset`'s line.
+    fn edge_offset(&mut self, offset: usize, end: bool) -> usize {
         self.with(|laid, _| laid.rows.get(laid.row_of(offset)).map_or(offset, |row| if end { row.chars.end } else { row.chars.start }))
     }
 }

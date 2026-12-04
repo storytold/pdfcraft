@@ -20,7 +20,7 @@ fn scripted_harness(
     zoom: &'static str,
     out: &std::path::Path,
 ) -> (Harness<'static, PdfCraftApp>, Arc<ScriptedFiles>) {
-    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![out.to_path_buf()])]));
+    let files = Arc::new(ScriptedFiles::answering([Picked::Saved { path: out.to_path_buf(), file_type: None }]));
     let host = Arc::new(Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).files(files.clone()).build());
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
@@ -1612,7 +1612,7 @@ fn overlay_clears_after_fresh_tiles_zoom_then_edit_and_rejected_edit() {
     h.run_steps(2);
 
     // 3. Zoom then edit: zoom to another scale, let tiles settle, then edit.
-    h.state_mut().views[0].view.zoom_step(true);
+    h.state_mut().views[0].view.zoom_step(true, &craft::behavior::ZoomScheme::PHOTOSHOP);
     crate::support::settle(&mut h);
     // The larger page can put the field above the viewport; scroll back to the page top.
     h.state_mut().views[0].view.go_to(0);
