@@ -431,19 +431,22 @@ fn remeasure(doc: &mut Document, record: &Record, members: &[(ObjRef, At, u32)],
     for (r, at, group) in members {
         let stored = *scales.entry(*group).or_insert_with(|| scale_of(doc, record, *group));
         let (Some(stored), Some(&user_unit)) = (stored, user_units.get(at.page)) else { continue };
+        // A group without a scale changes no member, so none of its geometry is checked.
+        if stored.per_point().is_none() {
+            continue;
+        }
+        // Checking a member's geometry is quadratic for an area: charged before the check, one bound
+        // for the change, whether the member then turns out to be kept as drawn or not.
+        work = work.saturating_add(group_scale::redraw_work(doc, *r));
+        if work > MAX_LISTED_WORK {
+            return Err(invalid("the measurements this change would measure again have more vertices than PdfCraft checks in one change"));
+        }
         // A member kept as drawn never takes this scale, so a scale its page can't hold doesn't refuse it.
         if group_scale::redrawable(doc, *r).is_none() {
             continue;
         }
         let done = stored.scale(user_unit).and_then(|scale| match scale {
-            Some(scale) => {
-                // Checking a member's geometry is quadratic for an area: one bound for the change.
-                work = work.saturating_add(group_scale::redraw_work(doc, *r));
-                if work > MAX_LISTED_WORK {
-                    return Err(invalid("the measurements this change would measure again have more vertices than PdfCraft checks in one change"));
-                }
-                group_scale::remeasure(doc, *r, &scale, meta)
-            }
+            Some(scale) => group_scale::remeasure(doc, *r, &scale, meta),
             None => Ok(Remeasured::Kept),
         });
         let (page, index) = (at.page.saturating_add(1), at.index.saturating_add(1));

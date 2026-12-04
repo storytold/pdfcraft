@@ -376,3 +376,36 @@ fn the_kept_count_and_a_scale_change_are_bounded_by_the_work_they_do() {
     assert!(!groups(&few).kept_incomplete, "one area is well inside the bound");
     set(&mut few, small, calibrated(0.5, Unit::Metre));
 }
+
+/// A group without a scale changes no member: moving maximal areas into it and setting it to never
+/// check none of their geometry, so no work bound can be reached.
+#[test]
+fn a_group_without_a_scale_checks_no_member_geometry() {
+    let mut d = doc("");
+    let areas: Vec<At> = (0..3).map(|_| big_area(&mut d)).collect();
+    CHECKED.with(|c| c.set(0));
+    let g = group(&mut d, "Plan", areas);
+    set(&mut d, g, GroupScale::default());
+    assert_eq!(CHECKED.with(std::cell::Cell::get), 0);
+}
+
+/// Work is charged before a member's geometry is checked, so members kept as drawn because that
+/// check fails still count: 13 maximal areas whose vertices can't be read refuse a scale change.
+#[test]
+fn members_kept_as_drawn_count_toward_the_work_bound() {
+    let mut d = doc("");
+    let areas: Vec<At> = (0..13).map(|_| big_area(&mut d)).collect();
+    let g = group(&mut d, "Plan", areas.clone());
+    for &at in &areas {
+        let r = annot(&d, at).0;
+        d.update_dict(r, |x| {
+            if let Some(Object::Array(v)) = x.get(b"Vertices").cloned() {
+                x.set(b"Vertices".to_vec(), Object::Array(v.into_iter().skip(1).collect()));
+            }
+        })
+        .unwrap();
+        assert!(redrawable(&d, r).is_none(), "an odd vertex count is kept as drawn");
+    }
+    let refused = apply(&mut d, &GroupEdit::SetScale { group: g, scale: calibrated(0.5, Unit::Metre) }, &meta());
+    assert!(refused.is_err(), "{refused:?}");
+}

@@ -377,10 +377,18 @@ pub(crate) fn redraw_work(doc: &Document, r: ObjRef) -> usize {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times [`redrawable`] has checked a member's geometry on this thread.
+    pub(crate) static CHECKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The kind and points of `r` when PdfCraft drew it and can draw it again with a group's scale.
 /// Another application's measurement, or one whose geometry can't be read, keeps its own scale
 /// and appearance.
 pub(crate) fn redrawable(doc: &Document, r: ObjRef) -> Option<(Kind, Vec<Point>)> {
+    #[cfg(test)]
+    CHECKED.with(|c| c.set(c.get().saturating_add(1)));
     let o = doc.get(r);
     let d = o.as_dict()?;
     if !d.contains(b"PCMeasureValue") {
