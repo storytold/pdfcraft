@@ -63,7 +63,7 @@ const CKB_DAYS: [&str; 7] = ["یەکشەممە", "دووشەممە", "سێشەم
 
 /// The languages month and weekday names can be written in (Preferences ▸ Date format ▸ Language):
 /// the interface languages, in the same order and with the same names.
-pub static DATE_LANGUAGES: [DateLanguage; 36] = [
+pub static DATE_LANGUAGES: [DateLanguage; 37] = [
     DateLanguage {
         code: "en",
         name: "English",
@@ -121,6 +121,28 @@ pub static DATE_LANGUAGES: [DateLanguage; 36] = [
         months_short: ["led", "úno", "bře", "dub", "kvě", "čvn", "čvc", "srp", "zář", "říj", "lis", "pro"],
         days: ["neděle", "pondělí", "úterý", "středa", "čtvrtek", "pátek", "sobota"],
         days_short: ["ne", "po", "út", "st", "čt", "pá", "so"],
+    },
+    DateLanguage {
+        code: "sk",
+        name: "Slovenčina",
+        months: ["január", "február", "marec", "apríl", "máj", "jún", "júl", "august", "september", "október", "november", "december"],
+        months_with_day: Some([
+            "januára",
+            "februára",
+            "marca",
+            "apríla",
+            "mája",
+            "júna",
+            "júla",
+            "augusta",
+            "septembra",
+            "októbra",
+            "novembra",
+            "decembra",
+        ]),
+        months_short: ["jan", "feb", "mar", "apr", "máj", "jún", "júl", "aug", "sep", "okt", "nov", "dec"],
+        days: ["nedeľa", "pondelok", "utorok", "streda", "štvrtok", "piatok", "sobota"],
+        days_short: ["ne", "po", "ut", "st", "št", "pi", "so"],
     },
     DateLanguage {
         code: "pt-br",
@@ -920,6 +942,14 @@ mod tests {
         assert_eq!(in_lang("mmmm yyyy", "ru"), "март 2026");
         // A weekday (dddd) is not a day number.
         assert_eq!(in_lang("dddd, mmmm", "cs"), "sobota, březen");
+    }
+
+    #[test]
+    fn slovak_date_language_inflects_months_after_a_day_number() {
+        let sk = date_language("sk").expect("Slovak date language");
+        let thursday = (2026, 4, 23);
+        assert_eq!(format_day("dddd d. mmmm yyyy", thursday, sk), "štvrtok 23. apríla 2026");
+        assert_eq!(format_day("dddd, mmmm yyyy", thursday, sk), "štvrtok, apríl 2026");
     }
 
     /// Indonesian month and weekday names are the same with and after a day number. (Vietnamese
