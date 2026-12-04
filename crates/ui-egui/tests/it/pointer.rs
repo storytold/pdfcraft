@@ -665,8 +665,10 @@ fn escape_cancels_a_crop_rectangle() {
     h.run_steps(1);
     h.drop_at(b);
     h.run_steps(4);
+    assert!(h.query_by_label("Set Page Boxes").is_none(), "an abandoned rectangle doesn't open Set Page Boxes");
     let s = h.state();
     assert_eq!(s.session.get(s.views[0].id).unwrap().can_undo(), None, "no page box was set");
+    assert_eq!(s.boxes_draft.drawn, None);
 }
 
 // ---------------------------------------------------------------------------------------------
