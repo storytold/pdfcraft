@@ -707,6 +707,27 @@ fn file_open_converts_an_office_document_on_the_worker() {
     }
 }
 
+/// An Office document LibreOffice converted with no sandbox (none works on this computer, as on
+/// Windows) still opens, and the user is told so; with a sandbox nothing is said (#6953). Skips
+/// where LibreOffice isn't installed.
+#[test]
+fn an_office_document_converted_without_a_sandbox_says_so() {
+    let mut rig = Rig::empty();
+    let file = TempFile::new("unsandboxed", "rtf", br"{\rtf1\ansi{\fonttbl\f0\fswiss Helvetica;}\f0\pard Synthetic\par}");
+    rig.choose("file.open", &file);
+    rig.release();
+    if rig.notice_says("LibreOffice, which isn't installed") {
+        eprintln!("skipped: LibreOffice isn't installed");
+        return;
+    }
+    assert_eq!(rig.tabs(), 1, "the converted document opens");
+    assert_eq!(
+        rig.notice_says("was converted without a sandbox"),
+        pdfcraft_engine::office_unsandboxed(),
+        "the user is told exactly when the conversion had no sandbox"
+    );
+}
+
 fn synthetic_docx() -> Vec<u8> {
     let mut writer = craft::zip::Writer::new();
     {

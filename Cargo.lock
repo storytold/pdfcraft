@@ -6303,6 +6303,7 @@ dependencies = [
  "hayro-ccitt",
  "hayro-syntax",
  "image",
+ "log",
  "pdfcraft-cos",
  "pdfcraft-filters",
  "pdfcraft-fonts",
