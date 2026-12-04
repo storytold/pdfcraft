@@ -15450,6 +15450,19 @@ fn ocr_models_lists_verifies_and_reports_shadowed_addons() {
     assert!(defaults["roots"].as_array().unwrap().is_empty(), "{defaults}");
 }
 
+/// An add-on folder outside the automation root, named by its full path, is refused and its
+/// add-on is not listed.
+#[test]
+fn ocr_models_refuses_an_addon_folder_outside_the_root() {
+    let dir = workdir("ocr-models-root");
+    let away = workdir("ocr-models-away");
+    let mut a = auto(&dir);
+    std::fs::create_dir_all(away.join("far")).unwrap();
+    std::fs::write(away.join("far").join("pdfcraft-ocr-model.txt"), "name = far\nengine = ocrs\n").unwrap();
+    let refused = a.call("ocr_models", &json!({ "folder": away.to_string_lossy() }));
+    assert!(refused.is_err(), "{refused:?}");
+}
+
 #[test]
 fn ocr_retained_reviews_have_eight_document_cap_and_close_releases_slot() {
     let dir = workdir("ocr-review-cap");
