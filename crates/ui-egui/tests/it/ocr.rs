@@ -79,7 +79,9 @@ fn recognize_text_dialog_adds_searchable_text() {
 
 /// The Recognize Text dialog open on `pdf`, its document language picked from the menu as a user
 /// picks it: the menu opened on English and `label` clicked. `None` when `code`'s models are not
-/// installed: its entry is then disabled, and clicking it leaves the language as it was.
+/// installed. If the built-in engine can run, the entry is then disabled and clicking it leaves the
+/// language as it was; if it cannot (no models at all), the engine's reason holds OK back and the
+/// language is still chosen.
 fn dialog_with_language(pdf: Vec<u8>, label: &str, code: &str) -> Option<Harness<'static, PdfCraftApp>> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
@@ -98,13 +100,18 @@ fn dialog_with_language(pdf: Vec<u8>, label: &str, code: &str) -> Option<Harness
     h.get_by_label(label).click();
     // The menu closes on the following frame. A click before that hits the menu.
     h.run_steps(2);
-    if !pdfcraft_engine::ocr::available_for(code) {
+    let engine = h.state().ocr_draft.engine;
+    if pdfcraft_engine::ocr::engine_unavailable_reason(engine).is_none() && !pdfcraft_engine::ocr::available_for(code) {
         assert_ne!(dialog_language(&h), code, "{label} cannot be chosen while its models are missing");
         eprintln!("skipped: the {label} OCR models are not installed");
         return None;
     }
     assert!(h.query_by_label("Polish").is_none(), "the language menu stayed open");
     assert_eq!(dialog_language(&h), code);
+    if !pdfcraft_engine::ocr::available_for(code) {
+        eprintln!("skipped: the {label} OCR models are not installed");
+        return None;
+    }
     Some(h)
 }
 

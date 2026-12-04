@@ -353,9 +353,14 @@ fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> 
     let engine = EngineChoice::parse(fields.text("engine").unwrap_or_default());
     let language = fields.text("language").unwrap_or_default().to_string();
     // A language the chosen engine cannot read is offered disabled, with the reason; choosing it
-    // anyway (a remembered choice) holds OK back for the same reason.
-    let language_reason = |code: &str| pdfcraft_engine::ocr::language_unavailable_reason(engine, code).map(|why| crate::i18n::t(&why).to_string());
-    let reason = engine_unavailable_text(engine).or_else(|| language_reason(&language));
+    // anyway (a remembered choice) holds OK back for the same reason. While the engine cannot run
+    // at all, its own reason says so and the languages stay as they are.
+    let engine_reason = engine_unavailable_text(engine);
+    let engine_runs = engine_reason.is_none();
+    let language_reason = |code: &str| {
+        engine_runs.then(|| pdfcraft_engine::ocr::language_unavailable_reason(engine, code)).flatten().map(|why| crate::i18n::t(&why).to_string())
+    };
+    let reason = engine_reason.or_else(|| language_reason(&language));
 
     let languages = pdfcraft_engine::ocr::offered_languages().map(|(code, name)| ((*code).to_string(), tl!(*name).into())).collect();
     let mut language_row = Param::new("language", tl!("Document language"), ParamKind::choice(languages, None));

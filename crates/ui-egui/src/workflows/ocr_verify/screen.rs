@@ -201,11 +201,13 @@ fn options_bar(app: &mut PdfCraftApp, ui: &mut Ui, n: &mut Intents) {
     let page_done = review && v.review.verified_pages.contains(&v.current);
 
     // Only the languages this build can offer; one the chosen engine cannot read is disabled with
-    // the reason, as the Engine dropdown does.
+    // the reason, as the Engine dropdown does (while the engine cannot run at all, its own entry
+    // says why).
+    let engine_runs = pdfcraft_engine::ocr::engine_unavailable_reason(d.engine).is_none();
     let languages: Vec<Entry<String>> = pdfcraft_engine::ocr::offered_languages()
         .map(|(code, name)| {
             let entry = Entry::new((*code).to_string(), language_name(code, name));
-            match pdfcraft_engine::ocr::language_unavailable_reason(d.engine, code) {
+            match engine_runs.then(|| pdfcraft_engine::ocr::language_unavailable_reason(d.engine, code)).flatten() {
                 Some(reason) => entry.disabled_reason(crate::i18n::t(&reason).to_string()),
                 None => entry,
             }
