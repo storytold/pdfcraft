@@ -242,18 +242,30 @@ pub(super) fn classify_changes(doc: &Document, old: Option<Document>, p: Option<
 /// the security store, and document timestamps that draw nothing. A later approval signature, a
 /// visible widget or a changed catalog `/Perms` breaks the certification.
 fn only_validation_data(allowed: &mut Vec<&'static str>, disallowed: &mut Vec<&'static str>, doc: &Document, old: &Document) {
-    if allowed.contains(&kind::SIGNATURE) && !only_invisible_timestamps_added(doc, old) {
-        allowed.retain(|k| *k != kind::SIGNATURE);
-        if !disallowed.contains(&kind::SIGNATURE) {
-            disallowed.push(kind::SIGNATURE);
-        }
-    }
     // The catalog's /Perms names the certification signature itself. Elsewhere a change to it is
     // judged as signing; under P=1 dropping or redirecting it is a change like any other.
     // Compared by content: an indirect /Perms rewritten in place keeps its reference (and, shared
     // with the trailer's /Info, would otherwise pass as a metadata change).
     let perms = |d: &Document| d.root().and_then(|r| d.get(r).as_dict().and_then(|c| c.get(b"Perms").map(|p| (*d.resolve(p)).clone())));
-    if !same_entry(perms(doc).as_ref(), perms(old).as_ref()) && !disallowed.contains(&kind::STRUCTURE) {
+    let perms_changed = !same_entry(perms(doc).as_ref(), perms(old).as_ref());
+    if allowed.contains(&kind::SIGNATURE) {
+        match only_invisible_timestamps_added(doc, old) {
+            // Only invisible document timestamps: validation data, which P=1 permits.
+            Some(true) => {}
+            // No signature object added or changed, and /Perms changed: the signing label is the
+            // /Perms change, refused below as a structure change.
+            None if perms_changed => allowed.retain(|k| *k != kind::SIGNATURE),
+            // Anything else labelled signing: an approval signature, a visible or empty widget, or
+            // a form change (a lone /SigFlags) that signs nothing (review of #6771).
+            _ => {
+                allowed.retain(|k| *k != kind::SIGNATURE);
+                if !disallowed.contains(&kind::SIGNATURE) {
+                    disallowed.push(kind::SIGNATURE);
+                }
+            }
+        }
+    }
+    if perms_changed && !disallowed.contains(&kind::STRUCTURE) {
         disallowed.push(kind::STRUCTURE);
     }
 }
@@ -265,9 +277,10 @@ fn only_validation_data(allowed: &mut Vec<&'static str>, disallowed: &mut Vec<&'
 /// or the Hidden or NoView flag set. An approval signature, an empty signature widget, or a
 /// visible one fails, whatever `/Type` or `/SubFilter` it claims. Judged on the objects
 /// themselves, not on the `/AcroForm /Fields` listing, so a widget with no `/T` or one reached
-/// only through a page's `/Annots` is covered too. At least one must have been added: a change
-/// labelled signing that adds none (a lone `/SigFlags` change) signs nothing (review of #6771).
-fn only_invisible_timestamps_added(doc: &Document, old: &Document) -> bool {
+/// only through a page's `/Annots` is covered too. `None` when no signature object was added or
+/// changed: then a change labelled signing (a lone `/SigFlags` change) signs nothing (review of
+/// #6771).
+fn only_invisible_timestamps_added(doc: &Document, old: &Document) -> Option<bool> {
     let mut added = false;
     /// A widget shows nothing: no `/Rect` enclosing a positive area, or Hidden (2) / NoView (32).
     fn invisible(doc: &Document, w: &Dict) -> bool {
@@ -294,11 +307,11 @@ fn only_invisible_timestamps_added(doc: &Document, old: &Document) -> bool {
         // widget with no value (an empty signature field placed on the page) never does.
         let timestamp = value.as_ref().is_some_and(super::validate::is_doc_timestamp);
         if !timestamp || (is_field && !invisible(doc, d)) {
-            return false;
+            return Some(false);
         }
         added = true;
     }
-    added
+    added.then_some(true)
 }
 
 struct ChangedObjectClassifier<'a> {
