@@ -2202,3 +2202,38 @@ fn home_recent_context_menu_reveals_the_target_without_opening_or_removing_it() 
     assert_eq!(h.state().recent[1].path, expected);
     assert!(!posted_notices(&h).is_empty(), "the selected path is checked and the reveal error is shown");
 }
+
+#[test]
+fn unused_document_tab_space_moves_and_maximizes_the_integrated_window() {
+    use craft::ui::testing::windows::set_os;
+    use craft::window::policy::{self, Backend, Desktop, Os, Runtime, TitleBarPref, WindowKind};
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_eframe(|cc| {
+        let desktop = Desktop { kind: Default::default(), ssd: None, gtk_theme: None, icon_theme: None };
+        let frame = policy::decide(Os::Windows, Runtime::Native, Backend::X11, &desktop, WindowKind::Main, TitleBarPref::Integrated, None);
+        let spec = craft::ui::InstallSpec::new(Default::default(), std::sync::Arc::new(craft::window::system::NoWindows)).frame(frame);
+        craft::ui::shell::embed::install(&cc.egui_ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(pdfcraft_ui_egui::i18n::Lang::EN)).unwrap();
+        set_os(&cc.egui_ctx, Os::Windows);
+        crate::control::new_app()
+    });
+    h.run_steps(6);
+    let strip = h.get_by_label("Documents").rect();
+    let open = h.get_by_label("Open…").rect();
+    let empty = egui::pos2((open.right() + strip.right()) / 2.0, strip.center().y);
+    assert!(strip.contains(empty) && !open.contains(empty));
+    let button = |pressed| egui::Event::PointerButton { pos: empty, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    h.hover_at(empty);
+    h.run_steps(1);
+    for _ in 0..2 {
+        support::input::one_frame(&mut h, [button(true)]);
+        support::input::one_frame(&mut h, [button(false)]);
+    }
+    let commands = &h.output().viewport_output[&egui::ViewportId::ROOT].commands;
+    assert!(
+        commands.contains(&egui::ViewportCommand::Maximized(true)),
+        "title gap at {empty:?}, strip {strip:?}, Open {open:?}, emitted {commands:?}"
+    );
+    h.run_steps(4);
+    support::input::one_frame(&mut h, [button(true)]);
+    support::input::one_frame(&mut h, [egui::Event::PointerMoved(empty + egui::vec2(20.0, 0.0))]);
+    assert!(h.output().viewport_output[&egui::ViewportId::ROOT].commands.contains(&egui::ViewportCommand::StartDrag));
+}
