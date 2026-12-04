@@ -31,7 +31,7 @@ pub(crate) fn info(args: &[String]) -> Result<(), CliError> {
     let render_password = pdfcraft_engine::render_password_for(bytes.clone(), password);
     let mut info = inspect(bytes.clone(), render_password.as_deref()).map_err(|e| e.to_string())?;
     let pdf_pages = info.pages.len();
-    let acroform_fields = info.fields.len();
+    let acroform_fields = info.field_count;
     // The document as the app opens it: the notes about damage repaired while opening, which the
     // app shows in Document Properties, and for a dynamic XFA form the laid-out pages and fields.
     // Inspection runs none of the document's scripts: an XFA form's initialize and calculate
@@ -73,7 +73,7 @@ pub(crate) fn info(args: &[String]) -> Result<(), CliError> {
         "output_intents": declared.output_intents,
         "xfa": info.xfa.map(|x| match x { pdfcraft_render::Xfa::Static => "static", pdfcraft_render::Xfa::Dynamic => "dynamic" }),
         "xfa_layout": xfa_layout,
-        "bookmarks": info.outline.len(), "annotations": info.annotations.len(), "fields": info.fields.len(),
+        "bookmarks": info.outline.len(), "annotations": info.annotations.len(), "fields": info.field_count,
         "links": info.links.len(), "layers": info.layers.len(), "attachments": info.attachments.len(),
         "transitions": info.transitions.len(),
         "custom_properties": info.custom.len(),

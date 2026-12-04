@@ -556,7 +556,7 @@ impl DockSpecs {
             pages: info.map(|info| info.pages.len()),
             attachments: info.map(|info| info.attachments.len()),
             signed: doc.map(|doc| doc.signatures.iter().filter(|signature| signature.signed).count()),
-            fields: info.map(|info| info.fields.len()),
+            fields: info.map(|info| info.field_count),
             tools_title: tools_title.to_owned(),
             tools_footer: !calc_order && super::tools::has_footer(app),
             toolbar_title: tl!("Toolbar").to_string(),
