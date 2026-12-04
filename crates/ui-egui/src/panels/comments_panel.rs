@@ -298,6 +298,8 @@ pub(crate) fn show(
             message.deletable = map.key(lead, index).is_some_and(|(page, at)| doc.annotation_deletable(page, at));
         }
     }
+    // The panel ends an edit at or after a deleted reply. Below, the editor of a later reply follows that reply up.
+    let edited_before = view.session.comments.panel.editing.clone();
     let output = CommentsPanel::new(tl!("Comments"), &list, &mut view.session.comments.panel)
         .header(CommentsHeader::Hosted)
         .page_order(PageOrder::Document)
@@ -345,14 +347,11 @@ pub(crate) fn show(
                 {
                     if index == 0 {
                         view.session.comments.clear_selection();
-                    } else if let Some((et, ei, _)) = view.session.comments.panel.editing.as_mut()
-                        && *et == thread
+                    } else if let Some((et, ei, text)) = edited_before.clone()
+                        && et == thread
                     {
-                        if *ei == index {
-                            view.session.comments.panel.editing = None;
-                        } else if *ei > index {
-                            *ei -= 1;
-                        }
+                        // The reply the editor was on moved up one place; an edit of the deleted reply ends.
+                        view.session.comments.panel.editing = (ei > index).then(|| (et, ei - 1, text));
                     }
                     applied.push(Edit::DeleteAnnotation { page, index: at });
                 }

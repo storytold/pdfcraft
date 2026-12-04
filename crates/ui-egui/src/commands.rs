@@ -6,6 +6,7 @@
 //! one a key fired while it is disabled to [`PdfCraftApp::run_declined`].
 
 pub(crate) mod catalog;
+use craft::behavior::canvas::ZoomScheme;
 use craft::pages::PageDisplay;
 use craft::theme::ModeChoice;
 use craft::ui::runtime::commands::Fired;
@@ -534,8 +535,8 @@ impl PdfCraftApp {
                         }
                         "view.zoom.page_level" => v.view.fit = Fit::Page,
                         "view.zoom.fit_width" => v.view.fit = Fit::Width,
-                        "view.zoom.in" => v.view.zoom_step(true),
-                        "view.zoom.out" => v.view.zoom_step(false),
+                        "view.zoom.in" => v.view.zoom_step(true, &ZoomScheme::PHOTOSHOP),
+                        "view.zoom.out" => v.view.zoom_step(false, &ZoomScheme::PHOTOSHOP),
                         "view.rotate.cw" => v.view.rotation = (v.view.rotation + 90) % 360,
                         _ => v.view.rotation = (v.view.rotation + 270) % 360,
                     }

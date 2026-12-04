@@ -193,8 +193,8 @@ impl PdfCraftApp {
                     }
                     images
                 }
-                // Save answers (a failed write, a download) never come to an open pick.
-                Picked::Cancelled | Picked::Unavailable(_) | Picked::Failed(_) | Picked::Downloaded(_) => return,
+                // Save answers (a saved file, a failed write, a download) never come to an open pick.
+                Picked::Cancelled | Picked::Unavailable(_) | Picked::Saved { .. } | Picked::Failed(_) | Picked::Downloaded(_) => return,
             };
             app.begin_image_import(ctx, images);
         });
@@ -379,7 +379,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
 
-    use craft::host::{AppInfo, FileError, Files, Host, ManualJobs, PickId, PickRequest, Picked, ScriptedFiles, WriteIntent};
+    use craft::host::{AppInfo, FileError, Files, Host, ManualJobs, PendingPick, PickId, PickRequest, Picked, ScriptedFiles, WriteIntent};
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
 
@@ -450,8 +450,8 @@ mod tests {
         fn forget(&self, id: PickId) {
             self.inner.forget(id);
         }
-        fn pick_pending(&self) -> bool {
-            self.inner.pick_pending()
+        fn pending_pick(&self) -> Option<PendingPick> {
+            self.inner.pending_pick()
         }
         fn read(&self, path: &Path) -> Result<Vec<u8>, FileError> {
             self.inner.read(path)
