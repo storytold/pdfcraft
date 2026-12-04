@@ -20,6 +20,8 @@
 //! [`convert`] fixes what can be fixed without changing how pages look (XMP, the sRGB output
 //! intent, forbidden actions, annotation flags, Interpolate, NeedAppearances, encryption) and
 //! returns what remains. Fonts that aren't embedded can't be fixed here.
+//!
+//! [`pdfx::verify`] checks a document against PDF/X-1a, PDF/X-3 and PDF/X-4 (ISO 15930).
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -27,6 +29,7 @@ mod gstate;
 mod header;
 pub mod icc;
 mod limits;
+pub mod pdfx;
 mod spot;
 mod trailer;
 mod transparency;
@@ -230,6 +233,9 @@ pub struct Declared {
     /// `pdfaid:part` and `pdfaid:conformance`, e.g. (2, "B").
     pub pdfa: Option<(u8, String)>,
     pub pdfua: Option<u8>,
+    /// The PDF/X version, e.g. "PDF/X-4": `GTS_PDFXVersion` from the document information or the
+    /// XMP metadata, and for PDF/X-1:2001 its conformance level ("PDF/X-1a:2001").
+    pub pdfx: Option<String>,
     /// Output intents' condition identifiers: every intent the document lists (each object
     /// once), each identifier cut to [`MAX_IDENTIFIER_BYTES`].
     pub output_intents: Vec<String>,
@@ -277,6 +283,7 @@ pub fn declared(doc: &Document) -> Declared {
         d.pdfa = part.map(|p| (p, conf.to_uppercase()));
         d.pdfua = xmp::identifier(&x, xmp::PDFUA_ID, "part").and_then(|p| p.parse().ok());
     }
+    d.pdfx = pdfx::declared_version(doc);
     let cat = catalog(doc);
     let list = cat.get(b"OutputIntents").map(|o| doc.resolve(o));
     if let Some(list) = list.as_deref().and_then(Object::as_array) {

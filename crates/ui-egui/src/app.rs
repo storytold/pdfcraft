@@ -250,6 +250,7 @@ impl PdfCraftApp {
             action_run: None,
             action_files_override: None,
             pdfa: Default::default(),
+            pdfx: Default::default(),
             compare_old: None,
             compare_pages: String::new(),
             compare: None,
