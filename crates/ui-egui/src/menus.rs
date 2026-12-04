@@ -109,6 +109,7 @@ const FILE: &[&str] = &[
     SEP,
     "file.close",
     "file.close_all",
+    "file.detach_tab",
     SEP,
     "optimize.reduce",
     "optimize.advanced",
@@ -537,14 +538,19 @@ impl PdfCraftApp {
         craft::menu::MenuBarUi::new(&self.window_menu_bar).target(target).keyboard(!modal).icons(false).compact(true).show(ui);
     }
 
+    pub(crate) fn has_native_menu(&self) -> bool {
+        self.native_menu_available || self.native_menu.is_some()
+    }
+
     /// Install the native menu bar (macOS), once, from the eframe app creator. `false` when
     /// AppKit refused it: the in-window bar stays.
     #[cfg(target_os = "macos")]
     pub fn install_native_menu(&mut self, ctx: &egui::Context) -> bool {
         crate::i18n::set_current(crate::i18n::Lang::from_pref(&self.language));
         let bar = self.native_bar(ctx).bar;
-        // The Window menu lists the open documents itself, so AppKit's window list stays off.
-        self.native_menu = craft::menu::mac::install_with(ctx, &bar, craft::menu::mac::MacOptions::default().window_list(false));
+        // Document tabs are listed by the app; AppKit also lists the native document windows.
+        self.native_menu = craft::menu::mac::install_with(ctx, &bar, craft::menu::mac::MacOptions::default());
+        self.native_menu_available = self.native_menu.is_some();
         self.native_menu.is_some()
     }
 }

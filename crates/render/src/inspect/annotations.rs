@@ -154,7 +154,7 @@ impl<'a> Inspector<'a> {
     // ── annotations ─────────────────────────────────────────────────────────────────────────
 
     /// `text_budget` is what is left of [`MAX_LINK_ATTACHMENT_TEXT_BYTES`].
-    pub(super) fn annotations(&self, info: &mut DocInfo, text_budget: &mut usize) {
+    pub(super) fn annotations(&self, info: &mut DocInfo, text_budget: &mut usize, include_comments: bool) {
         // Indirect `/QuadPoints` arrays whose quadrilaterals did not fit what was left of the budget:
         // the budget only shrinks, so they are not read again (review on #4474).
         let mut unfit_quads: HashSet<ObjectId> = HashSet::new();
@@ -188,7 +188,7 @@ impl<'a> Inspector<'a> {
         let mut kept = 0usize;
         // Once the comment budget is spent, comments are no longer built, but links and attachments
         // are still listed.
-        let mut comments_full = false;
+        let mut comments_full = !include_comments;
         // Link JavaScript has its own source budget, apart from link text (#2081).
         let mut scripts = LinkScripts::default();
         for (page, index, a) in entries {
@@ -208,7 +208,9 @@ impl<'a> Inspector<'a> {
                 && let Ok(fs) = d.get(b"FS")
             {
                 let fallback = |budget: &mut usize| self.budgeted_text(d, b"Contents", budget);
-                info.attachments.push(self.attachment(fs, AttachmentSource::Annotation { page, index }, text_budget, fallback));
+                let mut attachment = self.attachment(fs, AttachmentSource::Annotation { page, index }, text_budget, fallback);
+                attachment.object = self.resolved_id(a);
+                info.attachments.push(attachment);
             }
             if subtype == "Link" {
                 self.collect_link(info, (page, index), d, text_budget, &mut unfit_quads, &mut scripts);

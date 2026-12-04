@@ -25,6 +25,10 @@ impl PdfCraftApp {
     /// Help ▸ Check for updates: ask for the latest release. The result dialog opens while the
     /// updater's status is not idle ([`Self::update_logic`]).
     pub fn check_for_updates(&mut self) {
+        if self.open_document_window_count > 1 {
+            self.notify_tr("Close detached document windows before checking for updates");
+            return;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         self.updater.check_now();
         #[cfg(target_arch = "wasm32")]
@@ -35,6 +39,12 @@ impl PdfCraftApp {
     /// startup prompt, shows the result of a check and carries out what they ask for.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn update_logic(&mut self, ctx: &egui::Context) {
+        // The restart flow's save guard covers this window. Defer it while another
+        // open document window may hold unsaved work. The hidden original has already
+        // passed its close guard and keeps only the native event loop alive.
+        if self.open_document_window_count > 1 {
+            return;
+        }
         self.updater.tick(ctx);
         // Settled on the first frame: a preference turned on later waits for the next start.
         if std::mem::take(&mut self.startup_check) && self.update_check_at_start {

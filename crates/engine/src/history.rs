@@ -25,6 +25,8 @@ pub(crate) enum Scope {
     Metadata,
     /// Only comments: re-read the comment list from the object graph.
     Comments,
+    /// Comments plus the attachment list and portfolio indexes.
+    CommentsAndAttachments,
     /// Only form field values (and their widget appearances).
     Form,
     /// Link annotations; the full inspection is refreshed, but page-content indexes stay valid.
@@ -55,7 +57,7 @@ pub(crate) fn scope_of(edit: &Edit) -> Scope {
         // The Attachments list is read from the whole document.
         Edit::AddAttachment { .. } | Edit::DeleteAttachment { .. } | Edit::EditAttachmentDescription { .. } => Scope::Full,
         // A file attachment also changes the Attachments list.
-        Edit::AddAnnotation(a) if matches!(a.shape, Shape::Attachment { .. }) => Scope::Full,
+        Edit::AddAnnotation(a) if matches!(a.shape, Shape::Attachment { .. }) => Scope::CommentsAndAttachments,
         Edit::AddMeasurement(_)
         | Edit::AddAnnotation(_)
         | Edit::PasteComments { .. }
@@ -115,9 +117,13 @@ pub(crate) fn scope_of(edit: &Edit) -> Scope {
         // a large file.
         | Edit::AddOcrText { .. } => Scope::Content,
         Edit::Batch { edits, .. } => {
-            let mut scopes = edits.iter().map(scope_of);
-            let first = scopes.next().unwrap_or(Scope::Full);
-            if scopes.all(|s| s == first) { first } else { Scope::Full }
+            edits.iter().map(scope_of).reduce(|left, right| match (left, right) {
+                (Scope::Comments, Scope::CommentsAndAttachments) | (Scope::CommentsAndAttachments, Scope::Comments) => {
+                    Scope::CommentsAndAttachments
+                }
+                (left, right) if left == right => left,
+                _ => Scope::Full,
+            }).unwrap_or(Scope::Full)
         }
         _ => Scope::Full,
     }
