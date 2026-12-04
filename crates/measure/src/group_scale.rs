@@ -156,7 +156,7 @@ impl GroupScale {
             Some(_) => return None,
         };
         out.fraction = match name(b"Frac").as_deref() {
-            None | Some(b"decimal") => Fraction::Decimal { places: u8::try_from(int(b"Places").unwrap_or(2)).ok()?.min(MAX_PLACES) },
+            None | Some(b"decimal") => Fraction::Decimal { places: u8::try_from(int(b"Places").unwrap_or(2)).ok().filter(|p| *p <= MAX_PLACES)? },
             Some(b"fraction") => {
                 let denominator = u32::try_from(int(b"Denom").unwrap_or(16)).ok().filter(|v| (1..=MAX_DENOMINATOR).contains(v))?;
                 Fraction::Fraction { denominator, reduce: matches!(get(b"Reduce").as_deref(), Some(Object::Bool(true))) }

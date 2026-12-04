@@ -302,7 +302,8 @@ pub fn groups(doc: &Document) -> Groups {
 }
 
 /// Apply `edit` and write the record back. Returns the new group's id for [`GroupEdit::Add`],
-/// otherwise the group edited.
+/// otherwise the group edited. On an error `doc` may be partly changed: callers apply this to a
+/// working copy and discard it, as the engine's edits do.
 pub fn apply(doc: &mut Document, edit: &GroupEdit, meta: &Meta) -> Result<u32> {
     let mut record = read(doc);
     if record.newer {
@@ -322,10 +323,10 @@ pub fn apply(doc: &mut Document, edit: &GroupEdit, meta: &Meta) -> Result<u32> {
     };
     // Members whose group, or whose group's scale, changed.
     let rescaled = matches!(edit, GroupEdit::SetScale { .. } | GroupEdit::Calibrate { .. }).then_some(id);
-    let changed: Vec<(ObjRef, usize, u32)> = on_pages(doc)
+    let changed: Vec<(ObjRef, At, u32)> = on_pages(doc)
         .measurements
         .into_iter()
-        .map(|(r, at)| (r, at.page, record.group_of(r)))
+        .map(|(r, at)| (r, at, record.group_of(r)))
         .filter(|(r, _, g)| Some(*g) == rescaled || before.get(r) != Some(g))
         .collect();
     write(doc, &record, meta)?;
@@ -362,16 +363,24 @@ fn calibrate(doc: &Document, record: &mut Record, group: u32, entry: ScaleEntry)
     set_scale(record, group, GroupScale { state: ScaleState::Calibrated { per_point: preview.per_point }, ..base })
 }
 
-/// Measure each of `members` (annotation, page, group) again with its group's scale. A group
-/// whose scale was never set, or can't be read, leaves its members as they are.
-fn remeasure(doc: &mut Document, record: &Record, members: &[(ObjRef, usize, u32)], meta: &Meta) -> Result<()> {
+/// Measure each of `members` (annotation, place, group) again with its group's scale. A group
+/// whose scale was never set, or can't be read, leaves its members as they are. A member that
+/// can't be measured or drawn with the scale refuses the edit, naming it.
+fn remeasure(doc: &mut Document, record: &Record, members: &[(ObjRef, At, u32)], meta: &Meta) -> Result<()> {
     let user_units: Vec<f64> = pdfcraft_model::pages(doc).iter().map(|p| p.user_unit(doc)).collect();
     let mut scales: HashMap<u32, Option<GroupScale>> = HashMap::new();
-    for (r, page, group) in members {
+    for (r, at, group) in members {
         let stored = *scales.entry(*group).or_insert_with(|| scale_of(doc, record, *group));
-        let (Some(stored), Some(&user_unit)) = (stored, user_units.get(*page)) else { continue };
-        if let Some(scale) = stored.scale(user_unit)? {
-            group_scale::remeasure(doc, *r, &scale, meta)?;
+        let (Some(stored), Some(&user_unit)) = (stored, user_units.get(at.page)) else { continue };
+        let done = stored.scale(user_unit).and_then(|scale| match scale {
+            Some(scale) => group_scale::remeasure(doc, *r, &scale, meta),
+            None => Ok(false),
+        });
+        if let Err(e) = done {
+            let (page, index) = (at.page.saturating_add(1), at.index.saturating_add(1));
+            return Err(invalid(&format!(
+                "measurement {index} on page {page} can't be measured with this group's scale ({e}); move it to another group first"
+            )));
         }
     }
     Ok(())

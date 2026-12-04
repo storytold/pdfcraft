@@ -255,9 +255,35 @@ fn a_stored_scale_that_cant_be_read_is_none_so_nothing_is_measured_with_a_guess(
     unknown_unit.set(b"Unit".to_vec(), PdfString::text("furlong"));
     let mut unknown_state = Dict::new();
     unknown_state.set(b"Scale".to_vec(), Object::name("sometimes"));
+    let mut too_many_places = Dict::new();
+    too_many_places.set(b"Places".to_vec(), Object::Int(i64::from(MAX_PLACES) + 1));
     let mut unknown_format = Dict::new();
     unknown_format.set(b"Frac".to_vec(), Object::name("roman"));
-    for stored in [calibrated_without_value, unknown_unit, unknown_state, unknown_format] {
+    for stored in [calibrated_without_value, unknown_unit, unknown_state, unknown_format, too_many_places] {
         assert_eq!(GroupScale::read(&d, &stored), None, "{stored:?}");
     }
+}
+
+#[test]
+fn turning_a_setting_off_is_saved() {
+    let mut d = doc("");
+    let g = group(&mut d, "Plan", vec![]);
+    let fraction = GroupScale { comma: true, fraction: Fraction::Fraction { denominator: 8, reduce: true }, ..calibrated(0.25, Unit::Inch) };
+    set(&mut d, g, fraction);
+    let mut d = reopen(&d);
+    let plain = GroupScale { comma: false, fraction: Fraction::Decimal { places: 3 }, ..fraction };
+    set(&mut d, g, plain);
+    assert_eq!(listed(&reopen(&d), g).scale, Some(plain), "the comma and the fraction are gone from the saved record");
+}
+
+#[test]
+fn a_member_the_scale_cant_measure_refuses_the_edit_and_is_named() {
+    let mut d = doc("/UserUnit 2");
+    let a = measure(&mut d, 10.0);
+    let g = group(&mut d, "Plan", vec![a]);
+    // Usable per point of paper, but past the scale limit once the page's UserUnit applies.
+    let huge = calibrated(1e12, Unit::Metre);
+    let refused = apply(&mut d, &GroupEdit::SetScale { group: g, scale: huge }, &meta());
+    let message = refused.map(|_| String::new()).unwrap_or_else(|e| e.to_string());
+    assert!(message.contains("measurement 1 on page 1"), "{message}");
 }
