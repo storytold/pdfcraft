@@ -150,13 +150,14 @@ fn a_superscript_from_another_producer_reads_as_raised_and_goes_back_to_the_size
     assert_eq!(text(&mut a, doc), "E = mc2");
 }
 
-/// Hidden text (`3 Tr`, as OCR layers are written) is not raised: a rewrite would draw it over the
-/// scan. The refusal leaves it as it was, so after save and reopen it is still found by text
-/// extraction, still hidden and still on its baseline.
+/// Hidden text (`3 Tr`, as OCR layers are written) is not raised or converted: either rewrite would
+/// draw it over the scan. The refusal leaves it as it was, so after save and reopen it is still found
+/// by text extraction, still hidden and still on its baseline. `2` has a superscript character, so
+/// mode characters would have changed it.
 #[test]
 fn superscript_on_hidden_text_leaves_it_hidden_and_searchable_after_save() {
     let dir = workdir("hidden");
-    std::fs::write(dir.join("a.pdf"), page("BT /F1 24 Tf 3 Tr 40 150 Td (Q QQ) Tj ET")).unwrap();
+    std::fs::write(dir.join("a.pdf"), page("BT /F1 24 Tf 3 Tr 40 150 Td (Q Q2) Tj ET")).unwrap();
     let mut a = auto(&dir);
     let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
     let hidden = |a: &Automation, doc: u64| {
@@ -167,12 +168,16 @@ fn superscript_on_hidden_text_leaves_it_hidden_and_searchable_after_save() {
     for name in ["superscript", "subscript"] {
         let error = a.call("text_script", &script(doc, name, [2, 4])).map(|_| ()).unwrap_err().to_string();
         assert!(error.contains("hidden text"), "{name}: {error}");
+        let mut characters = script(doc, name, [2, 4]);
+        characters["mode"] = json!("characters");
+        let error = a.call("text_script", &characters).map(|_| ()).unwrap_err().to_string();
+        assert!(error.contains("hidden text"), "{name} characters: {error}");
     }
     ok(&mut a, "doc_save", json!({ "doc": doc, "path": "hidden.pdf" }));
     let reopened = ok(&mut a, "doc_open", json!({ "path": "hidden.pdf" }))["doc"].as_u64().unwrap();
-    assert_eq!(text(&mut a, reopened), "Q QQ", "still searchable");
+    assert_eq!(text(&mut a, reopened), "Q Q2", "still searchable");
     assert!(hidden(&a, reopened), "still hidden after save and reopen");
-    let (rise, size, _) = run(&a, reopened, "QQ");
+    let (rise, size, _) = run(&a, reopened, "Q2");
     assert!(rise.abs() < 1e-9 && (size - 24.0).abs() < 1e-9, "unchanged: rise {rise}, size {size}");
 }
 
