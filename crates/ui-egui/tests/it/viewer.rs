@@ -2736,7 +2736,9 @@ fn selection_point_scroll_is_not_applied_twice() {
         let held = selection_wheel_delta(egui::MouseWheelUnit::Point, 30.0, true, animated);
         eprintln!("Point animated={animated}: released={normal}, held={held}");
         assert!(normal > 1.0, "point wheel must scroll: {normal}");
-        assert!((held - 30.0).abs() < 1.0, "animated={animated}: held precision motion={held}, normal={normal}");
+        // The touchpad gain (Linux, #1904) scales the delta once, in the runtime; the held drag must not scale it again.
+        let expected = 30.0 * pdfcraft_ui_egui::scroll_speed::ScrollSpeed::default().touchpad_gain();
+        assert!((held - expected).abs() < 1.0, "animated={animated}: held precision motion={held}, expected={expected}, normal={normal}");
     }
 }
 
