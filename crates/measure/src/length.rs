@@ -9,6 +9,10 @@
 /// Longest text read as a length, in characters. Real lengths are far shorter.
 pub const MAX_LENGTH_TEXT: usize = 64;
 
+/// Largest value read, in the unit the text names: a billion of any unit here is past any
+/// drawing, and refusing it here names the cause instead of a scale-factor error later.
+pub const MAX_LENGTH_VALUE: f64 = 1e9;
+
 /// Why a typed length could not be read.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 #[non_exhaustive]
@@ -29,6 +33,8 @@ pub enum LengthError {
     /// user did not write.
     #[error("{input:?} has {inches} inches after the feet; that part should be under 12")]
     InchesOutOfRange { input: String, inches: f64 },
+    #[error("{input:?} is longer than any drawing measures; the most read is {MAX_LENGTH_VALUE}")]
+    TooLarge { input: String },
 }
 
 /// The unit a typed length named.
@@ -111,6 +117,9 @@ pub fn parse_length(input: &str) -> Result<TypedLength, LengthError> {
     if !parsed.value.is_finite() || parsed.value <= 0.0 {
         return Err(LengthError::NotPositive { input: input.to_owned() });
     }
+    if parsed.value > MAX_LENGTH_VALUE {
+        return Err(LengthError::TooLarge { input: input.to_owned() });
+    }
     Ok(parsed)
 }
 
@@ -136,15 +145,19 @@ fn read(s: &str, input: &str) -> Option<Result<TypedLength, LengthError>> {
     Some(mixed(s, input).map(|value| TypedLength { value, unit: None }))
 }
 
-/// Feet before the first `'`, inches after it.
+/// Feet before the first `'`, inches after it. One hyphen may separate them; with inches
+/// present neither part takes a sign, since `-0'-6"` would otherwise read as half a foot.
 fn feet_inches(s: &str, idx: usize, input: &str) -> Result<TypedLength, LengthError> {
     let unrecognised = || LengthError::Unrecognised { input: input.to_owned() };
-    let feet_txt = s.get(..idx).ok_or_else(unrecognised)?;
-    let rest = s.get(idx.saturating_add(1)..).ok_or_else(unrecognised)?;
-    let rest = rest.trim_start().trim_start_matches('-').trim();
-    let feet = mixed(feet_txt.trim(), input)?;
+    let feet_txt = s.get(..idx).ok_or_else(unrecognised)?.trim();
+    let rest = s.get(idx.saturating_add(1)..).ok_or_else(unrecognised)?.trim_start();
+    let rest = rest.strip_prefix('-').unwrap_or(rest).trim();
+    let feet = mixed(feet_txt, input)?;
     if rest.is_empty() {
         return Ok(TypedLength { value: feet, unit: Some(LengthUnit::Foot) });
+    }
+    if [feet_txt, rest].iter().any(|part| part.starts_with(['-', '+'])) {
+        return Err(unrecognised());
     }
     let inches = mixed(strip_inch_marker(rest).unwrap_or(rest).trim(), input)?;
     if !(0.0..12.0).contains(&inches) {
@@ -304,6 +317,21 @@ mod tests {
         }
         let msg = parse_length("abc").map(|_| ()).unwrap_err().to_string();
         assert!(msg.contains("55 5/8") && msg.contains("1200mm"), "{msg}");
+    }
+
+    #[test]
+    fn a_sign_or_a_second_hyphen_with_feet_and_inches_is_refused() {
+        for s in ["-0'-6\"", "+4'-6\"", "4'--3\"", "4'--0\"", "4'-+3\"", "4'- -3\""] {
+            assert!(matches!(parse_length(s), Err(LengthError::Unrecognised { .. })), "{s:?} gave {:?}", parse_length(s));
+        }
+    }
+
+    #[test]
+    fn a_length_past_any_drawing_is_refused_by_name() {
+        for s in ["1e300 ft", "2e9 mm", "1000000001"] {
+            assert!(matches!(parse_length(s), Err(LengthError::TooLarge { .. })), "{s:?} gave {:?}", parse_length(s));
+        }
+        assert!(near(ok("1e9 mm").value, 1e9));
     }
 
     #[test]

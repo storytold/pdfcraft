@@ -16,7 +16,7 @@ fn real_distance(a: &Args) -> Result<(Option<f64>, String)> {
     };
     let typed = parse_length(text).map_err(failed)?;
     match (typed.unit.map(|u| u.label()), unit) {
-        (Some(named), Some(given)) if named != given.trim() => {
+        (Some(named), Some(given)) if !named.eq_ignore_ascii_case(given.trim()) => {
             Err(failed(format!("distance {text:?} is in {named} but unit is {given}; pass one or make them agree")))
         }
         (Some(named), _) => Ok((Some(typed.value), named.into())),

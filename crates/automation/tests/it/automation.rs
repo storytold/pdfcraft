@@ -11628,11 +11628,24 @@ fn measurement_scale_reads_a_length_typed_as_a_drawing_writes_it() {
     // A bare number in text stays in the given unit; a ratio takes typed text too.
     ok(&mut a, "measure_scale", json!({"doc":doc,"page":1,"points":line,"distance":"55 5/8","unit":"in"}));
     assert!((read(&mut a) - 55.625).abs() < 1e-9);
+    // The unit a caller passes matches the typed one in any case.
+    let set = ok(&mut a, "measure_scale", json!({"doc":doc,"page":1,"points":line,"distance":"12ft","unit":"FT"}));
+    assert_eq!(set["scale"]["unit"], "ft");
+    assert!((read(&mut a) - 12.0).abs() < 1e-9);
     ok(&mut a, "measure_scale", json!({"doc":doc,"page":1,"page_distance":1,"page_unit":"mm","distance":"50mm"}));
     assert_eq!(ok(&mut a, "measure_scale", json!({"doc":doc,"page":1,"at":[20,20]}))["scale"]["ratio"], "1 mm = 50 mm");
     let before = ok(&mut a, "doc_list", json!({}));
     let scale = ok(&mut a, "measure_scale", json!({"doc":doc,"page":1,"at":[20,20]}));
-    for (distance, unit) in [("4'-15\"", None), ("5/0\"", None), ("0 mm", None), ("abc", None), ("inf", None), ("1200mm", Some("in"))] {
+    for (distance, unit) in [
+        ("4'-15\"", None),
+        ("5/0\"", None),
+        ("0 mm", None),
+        ("abc", None),
+        ("inf", None),
+        ("-0'-6\"", None),
+        ("1e300 ft", None),
+        ("1200mm", Some("in")),
+    ] {
         let args = json!({"doc":doc,"page":1,"points":line,"distance":distance,"unit":unit});
         assert!(a.call("measure_scale", &args).is_err(), "{args}");
     }
