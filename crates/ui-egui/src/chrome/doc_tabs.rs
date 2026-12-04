@@ -7,6 +7,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use craft::behavior::{EditEvent, IconId, SelectionChange, keyed};
+use craft::host::target::WindowState;
 use craft::platform::open::CAN_REVEAL;
 use craft::ui::buttons::Button;
 use craft::ui::contract::overlay::Dismiss;
@@ -16,8 +17,9 @@ use craft::ui::contract::{
 use craft::ui::layout_components::Row;
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::popover::Popover;
-use craft::ui::runtime::windows::{WindowAction, WindowHost};
+use craft::ui::runtime::windows::{self, WindowAction, WindowHost};
 use craft::ui::tabs::{Tab, TabStrip, TabStripOutput};
+use craft::window::policy::Frame;
 
 use crate::PdfCraftApp;
 use crate::panes::Place;
@@ -57,9 +59,11 @@ pub(crate) fn strip(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place) {
     let item_count = entries.len();
     let entries_ref = &entries;
     let local_views: HashSet<u64> = app.views.iter().map(|view| view.view_key()).collect();
+    let wheel_viewport = ui.scope_id().with(("document tab wheel viewport", place));
     let make_strip = || {
         let local_views = local_views.clone();
         let mut strip = TabStrip::new(strip_label.clone())
+            .wheel_browse(wheel_viewport)
             .takes_drop(DropKind::new(DropPlace::Between, move |drag: &ListDrag<StripTab>, _| {
                 drag.keys.iter().all(|key| matches!(key, StripTab::View(key) if local_views.contains(key)))
             }))
@@ -224,6 +228,8 @@ fn show_strip_row<'a>(
         let memory = ui.scope_id().with("document-tabs-trailing-width");
         let held = ui.ctx().data_mut(|d| d.get_temp::<f32>(memory).unwrap_or(0.0));
         let slot = ui.allocate_exact_size(egui::vec2(held, strip.response.response.rect.height()), egui::Sense::hover()).0;
+        // The strip stands on the row's line; a plain allocation starts at the row's top.
+        let slot = egui::Rect::from_x_y_ranges(slot.x_range(), strip.response.response.rect.y_range());
         let all_show = strip.tab_rects.len() == item_count;
         let after = match strip.tab_rects.last() {
             Some((_, rect)) if all_show => Some(rect.right() + ui.spacing().item_spacing.x),
@@ -249,7 +255,13 @@ fn show_strip_row<'a>(
         };
         let builder = egui::UiBuilder::new().max_rect(room).layout(layout);
         let shown_open = ui.scope_builder(builder, |ui| {
-            Button::command("file.open").variant(craft::theme::Variant::GHOST).icon(IconId::new("plus")).show(ui).response.rect
+            Button::command("file.open")
+                .label(crate::commands::control_label("file.open"))
+                .variant(craft::theme::Variant::GHOST)
+                .icon(IconId::new("plus"))
+                .show(ui)
+                .response
+                .rect
         });
         let drawn = shown_open.response.rect.width();
         let open = shown_open.inner;
@@ -278,12 +290,19 @@ fn window_drag_gap(ui: &mut egui::Ui, strip: egui::Rect, occupied: egui::Rect) {
         return;
     }
     let host = WindowHost::of(ui.ctx());
-    if matches!(host.frame(), craft::window::policy::Frame::Integrated(_)) {
+    let frame = host.frame();
+    // An integrated (Windows, Linux) or inset (macOS) title bar is the app's own, so the strip's free space is its.
+    if matches!(frame, Frame::Integrated(_) | Frame::Inset(_)) {
         let handle = ui.interact(gap, ui.scope_id().with("document-strip-window-drag"), egui::Sense::click_and_drag());
+        let viewport = host.current();
         if handle.double_clicked() {
-            host.act(host.current(), WindowAction::ToggleMaximize);
+            // The same as a double click on the title bar: on macOS it follows the system setting.
+            let shell = windows::shell_of(ui.ctx(), viewport);
+            if let Some(action) = windows::double_click_action(&frame, shell.double_click, shell.window.state == WindowState::Maximized) {
+                host.act(viewport, action);
+            }
         } else if handle.drag_started_by(egui::PointerButton::Primary) {
-            host.act(host.current(), WindowAction::StartMove);
+            host.act(viewport, WindowAction::StartMove);
         }
     }
 }

@@ -398,9 +398,13 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
             }
             let obj = node_object(ctx, c)?;
             ctx.register_global_property(JsString::from(name.as_str()), obj, rw)?;
-            if repeatable {
+            // The instance manager's name is resolved nearest first too: a nearer `_name`
+            // keeps it, and a farther one doesn't replace it.
+            let alias = format!("_{name}");
+            if repeatable && !defined.contains(&alias) {
                 let im = instance_manager(ctx, scope, &name)?;
-                ctx.register_global_property(JsString::from(format!("_{name}").as_str()), im, rw)?;
+                ctx.register_global_property(JsString::from(alias.as_str()), im, rw)?;
+                defined.insert(alias);
             }
             defined.insert(name);
         }
@@ -408,13 +412,15 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
     Ok(())
 }
 
+/// A name a script can write bare. JavaScript names take any Unicode letter, and forms name
+/// fields in their own language (`Prénom`); these are the letters the FormCalc lexer accepts.
 fn is_identifier(name: &str) -> bool {
     let mut chars = name.chars();
     match chars.next() {
-        Some(c) if c.is_ascii_alphabetic() || c == '_' || c == '$' => {}
+        Some(c) if c.is_alphabetic() || c == '_' || c == '$' => {}
         _ => return false,
     }
-    chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+    chars.all(|c| c.is_alphanumeric() || c == '_' || c == '$')
         && !matches!(
             name,
             "var"
