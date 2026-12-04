@@ -73,9 +73,10 @@ pub struct FormView {
     /// draft it came from. Nothing else writes it, so no other edit of the pass replaces it; the app applies it
     /// before the pass's `pending_edit`, as its own undo step.
     pub(crate) scroll_commit: Option<(Edit, Focus)>,
-    /// The field whose draft was refused after its page scrolled out of view. It stays open and is not committed
-    /// again (each try would say the refusal again) until its page is shown.
-    pub(crate) refused_off_screen: Option<String>,
+    /// The draft (field name, object, widget, text) whose commit was refused after its page scrolled out of view. It
+    /// stays open and is not committed again (each try would say the refusal again) until its text changes or the
+    /// focus moves elsewhere: showing its page does not end the hold, or the user could not scroll away.
+    pub(crate) refused_off_screen: Option<(String, Option<ObjRef>, usize, String)>,
     /// The editor handed the keys on (Tab, Shift+Tab): the field the session moved to takes the key focus in the
     /// next pass, from its page part, as Tab onto the part would give it.
     pub(crate) refocus: bool,

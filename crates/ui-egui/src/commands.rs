@@ -962,8 +962,10 @@ impl PdfCraftApp {
                 self.quick_tool = crate::QuickTool::Field(tool);
                 self.left = crate::LeftPanel::Tool("form");
                 self.reveal_tools();
+                // As before: the open draft is dropped, but a queued scroll commit is typing that choosing a tool
+                // doesn't discard, so it stays queued and lands.
                 if let Some(i) = active {
-                    self.views[i].session.forms.discard_typing();
+                    self.views[i].session.forms.focus = None;
                 }
                 self.notify_fmt(
                     "Click on the page to add a {tool}, or drag to set its size",

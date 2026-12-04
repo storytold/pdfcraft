@@ -1299,29 +1299,25 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
     let focus = crate::forms_ui::focus_owner(&session.forms, cx.form);
     // A focused field whose page has scrolled out of view lets go, unless Tab is scrolling to it;
     // what was typed is committed, as clicking elsewhere would, never discarded. The edit has its own slot
-    // (`forms.scroll_commit`), applied before the pass's own edit, which it does not replace. A draft the field's
-    // format refused comes back as the focus and is not committed again while its page stays out of view (each try
-    // would say the refusal again), but once the page is shown.
-    // The hold belongs to the draft it was set for: once the focus is elsewhere, or none, a later off-screen focus
-    // of that field commits again.
-    if session.forms.refused_off_screen.is_some()
-        && session.forms.refused_off_screen.as_deref() != session.forms.focus.as_ref().map(|f| f.name.as_str())
+    // (`forms.scroll_commit`), applied first, as a step of its own, and then the pass's own edit, which it does not
+    // replace. A draft the field's format refused comes back as the focus, and its widget is shown once; it is not
+    // committed again (each try would say the refusal again) until its text changes or the focus moves elsewhere,
+    // however the user scrolls meanwhile.
+    if let Some((name, obj, widget, text)) = &session.forms.refused_off_screen
+        && !session.forms.focus.as_ref().is_some_and(|f| f.name == *name && f.obj == *obj && f.widget == *widget && f.text == *text)
     {
         session.forms.refused_off_screen = None;
     }
     if let Some(Owner::Field { field, widget }) = focus
         && let Some(f) = cx.form.get(field)
         && let Some(page) = f.widgets.get(widget).and_then(|w| w.page)
+        && !body.pages.iter().any(|p| p.page == page)
+        && !session.forms.refocus
+        && session.pending_page.is_none()
+        && session.forms.scroll_commit.is_none()
+        && session.forms.refused_off_screen.is_none()
     {
-        if body.pages.iter().any(|p| p.page == page) {
-            session.forms.refused_off_screen = None;
-        } else if !session.forms.refocus
-            && session.pending_page.is_none()
-            && session.forms.scroll_commit.is_none()
-            && session.forms.refused_off_screen.as_deref() != Some(f.name.as_str())
-        {
-            crate::forms_ui::commit_off_screen(session, cx.form);
-        }
+        crate::forms_ui::commit_off_screen(session, cx.form);
     }
     let focus = crate::forms_ui::focus_owner(&session.forms, cx.form);
     let parts_out = PageParts::new(&parts).id(page_parts::control_id(cx.view_key)).focus(focus).show_at(ui, body.rect);
