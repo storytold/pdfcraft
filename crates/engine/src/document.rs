@@ -65,6 +65,13 @@ pub struct Document {
     /// since they last gained focus: their exit on losing focus has run already
     /// ([`Session::field_focus`]).
     pub(crate) xfa_exited: std::collections::HashSet<String>,
+    /// SOM paths of the XFA list boxes picked in while they had the focus: they validate when they
+    /// lose it, before their exit ([`Session::field_focus`]).
+    pub(crate) xfa_unvalidated: std::collections::HashSet<String>,
+    /// SOM path of the XFA object that has the focus (a field's widget, a radio button), as
+    /// [`Session::field_focus`] last heard: a check box or radio group set while it has the focus
+    /// runs its exit scripts only when it loses it ([`xfa::on_changes`]).
+    pub(crate) xfa_focus: Option<String>,
     /// An XFA button click run on a worker ([`Session::start_javascript_target`]) had a script
     /// run away: the next edit turns the form's scripts off, as it would have had the click been
     /// kept (it may have been dropped: the document changed, or the app stopped waiting).
