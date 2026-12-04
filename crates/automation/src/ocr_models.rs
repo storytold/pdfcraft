@@ -2,7 +2,7 @@
 
 use pdfcraft_engine::ocr::addons::{DiscoveryNote, OcrModel, VerifyBudget, default_roots, discover_ocr_models_within};
 
-use super::{Args, Automation, Path, Result, Value, file_access, json};
+use super::{Args, Automation, Result, Value, file_access, json};
 
 impl Automation {
     /// Find add-ons under `folder` (or the default roots), check each listed file's SHA-256
@@ -35,11 +35,6 @@ impl Automation {
             "notes": notes,
             "outside": found.outside,
         }))
-    }
-
-    /// Whether `path` lies inside the automation read root (always, without roots).
-    fn readable(&self, path: &Path) -> bool {
-        self.resolve_for(&path.to_string_lossy(), file_access::Access::Read, true).is_ok()
     }
 
     fn model_json(&self, model: &OcrModel, budget: Option<&mut VerifyBudget>) -> Value {
