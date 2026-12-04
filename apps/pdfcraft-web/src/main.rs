@@ -92,6 +92,12 @@ fn main() {
                         app.attach_control(craft::automation::ControlChannel::new(receiver));
                         api::install(requests);
                     }
+                    // Open and Save against cloud storage: the real craft-ui cloud feature, see
+                    // crates/ui-egui/src/cloud.rs's module doc. Nothing connects a backend
+                    // today, so the cloud UI stays hidden and the app runs local-only.
+                    // Open and Save against cloud storage: the real craft-ui cloud feature, see
+                    // crates/ui-egui/src/cloud.rs's module doc. Nothing connects a backend
+                    // today, so the cloud UI stays hidden and the app runs local-only.
                     Ok(Box::new(app))
                 }),
             )

@@ -18,7 +18,13 @@ craft-markdown = { version = "0.1.0", git = "https://github.com/storytold/craft-
 # Small, revision-bound UI drafts; the existing engine remains the owner of PDF edits/history.
 edit-session = { path = "vendor/edit-session", version = "=0.1.0-alpha.2" }
 # Shared frontend components; engines remain independent of egui.
-craft-ui = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "6afe03f5b6de3c288ddcd3dbf0bb0320a2b20ca8" }
+# craft-libs#160 merged: the cloud feature below is the real, storytold-reviewable Open/Save pages, CloudBackend
+# and ShareBackend contracts, not a local placeholder. Nobody connects a backend yet (crates/ui-egui/src/cloud.rs
+# says why), so the pages render but every surface that reaches them stays hidden.
+craft-ui = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "6afe03f5b6de3c288ddcd3dbf0bb0320a2b20ca8", features = ["cloud"] }
+# The vendor-neutral file, sharing and identity vocabulary craft-ui's cloud feature speaks. Used directly for
+# Entry, EntryKind, Identity and Capability; at craft-ui's own rev, so one checkout.
+craft-cloud = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "6afe03f5b6de3c288ddcd3dbf0bb0320a2b20ca8" }
 # Quit the macOS way (#1136): ⌘Q asks about unsaved changes, and closing quits through `terminate:`.
 craft-quit = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "6afe03f5b6de3c288ddcd3dbf0bb0320a2b20ca8" }
 # One menu definition for the native macOS menu bar and the in-window bar elsewhere.

@@ -11,7 +11,8 @@ use craft::platform::open::CAN_REVEAL;
 use craft::ui::buttons::Button;
 use craft::ui::contract::overlay::Dismiss;
 use craft::ui::contract::{
-    Bind, CollectionEvent, DropAt, DropKind, DropPlace, ListDrag, Props as _, ReorderRule, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
+    Bind, CollectionEvent, DropAt, DropKind, DropPlace, ListDrag, Props as _, ReorderRule, Show as _, ShowCollection as _, ShowContainer as _,
+    Sizing, Trigger,
 };
 use craft::ui::layout_components::Row;
 use craft::ui::menu::{Menu, MenuItem};
@@ -93,7 +94,7 @@ pub(crate) fn strip(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place) {
         })
     };
 
-    let shown = show_strip_row(ui, place, entries.len(), make_strip, show_strip);
+    let shown = show_strip_row(ui, place, entries.len(), crate::cloud::available(app), make_strip, show_strip);
     let Ok(output) = shown else { return };
     let group_rects = paint_group_overlays(app, ui, &output.tab_rects);
     let response = output.response.response.clone();
@@ -176,6 +177,10 @@ fn show_strip_row<'a>(
     ui: &mut egui::Ui,
     place: Place,
     item_count: usize,
+    // Open from cloud…: shown in the Open popup only when a cloud backend is connected; hidden
+    // otherwise. The real craft-ui cloud feature (storytold/craft-libs#160), not a local
+    // placeholder, see crate::cloud's module doc for why nothing connects a backend yet.
+    cloud_available: bool,
     mut make_strip: impl FnMut() -> TabStrip<'a, StripTab>,
     mut show_strip: impl FnMut(&mut egui::Ui, TabStrip<'a, StripTab>) -> TabStripOutput<StripTab>,
 ) -> Result<TabStripOutput<StripTab>, egui::Response> {
@@ -213,7 +218,19 @@ fn show_strip_row<'a>(
         };
         let builder = egui::UiBuilder::new().max_rect(room).layout(layout);
         let shown_open = ui.scope_builder(builder, |ui| {
-            Button::command("file.open").variant(craft::theme::Variant::GHOST).icon(IconId::new("plus")).show(ui).response.rect
+            if cloud_available {
+                // Cloud connected: a popup lets the user choose local or cloud, the same rule
+                // the menus and the hotbar use (crate::cloud's module doc).
+                let open_out = Button::new(tl!("Open")).variant(craft::theme::Variant::GHOST).icon(IconId::new("plus")).show(ui);
+                let rect = open_out.response.rect;
+                Menu::new(tl!("Open")).opened_by(&open_out.response, Trigger::Press).show(ui, |ui, _| {
+                    MenuItem::command("file.open").label(tl!("Open local file…")).show(ui);
+                    MenuItem::command("file.open_cloud").label(tl!("Open from cloud…")).show(ui);
+                });
+                rect
+            } else {
+                Button::command("file.open").variant(craft::theme::Variant::GHOST).icon(IconId::new("plus")).show(ui).response.rect
+            }
         });
         let drawn = shown_open.response.rect.width();
         let open = shown_open.inner;

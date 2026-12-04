@@ -100,6 +100,22 @@ fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let out = TitleBar::new()
         .trailing(|ui, _| {
             Button::command("help.discord").label("Discord").icon(IconId::new("messages-square")).tooltip(tl!("Join the ArtCraft Discord")).show(ui);
+            // Cloud: presence and the share button. The real craft-ui pages and title-bar
+            // controls (storytold/craft-libs#160), not a local placeholder; see cloud.rs's
+            // module doc for why nothing ever connects a backend yet, which is what keeps both
+            // of these drawing nothing below.
+            if crate::cloud::available(app) {
+                // Share button: shown only when the provider supports sharing.
+                if crate::cloud::shares(app) {
+                    let copies = crate::cloud::copies();
+                    if let Some(fmt) = crate::cloud::share_button(app, ui, &copies) {
+                        // "Save a Copy as PDF": the only copy format PdfCraft offers.
+                        let _ = fmt; // the format id is always "pdf" for us
+                    }
+                }
+                // Who else has this document open (viewer presence only).
+                crate::cloud::who(app, ui);
+            }
             IconButton::command(IconId::new("circle-help"), "help.shortcuts").show(ui);
             let theme_button = IconButton::command(IconId::new(theme_icon), ThemeChoice::NextMode.command()).label(theme_label.clone()).show(ui);
             let opener = theme_button.response().clone();

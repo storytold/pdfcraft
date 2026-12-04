@@ -745,6 +745,9 @@ fn app_creator<'a>(
         }
         startup_stage(startup_time, "entering UI event loop");
         app.startup_time = Some(startup_time);
+        // Open and Save against cloud storage: the real craft-ui cloud feature, see
+        // crates/ui-egui/src/cloud.rs's module doc. Nothing connects a backend today, so
+        // the cloud UI stays hidden and the app runs local-only.
         Ok(Box::new(app))
     })
 }
