@@ -185,6 +185,60 @@ fn line_font_extension_lines_are_cut_into_dashes_and_the_arms_stay_whole() {
 }
 
 #[test]
+fn without_the_line_font_the_same_extension_lines_are_drawn_whole() {
+    let mut d = doc();
+    let mark =
+        Mark { size: MarkSize::Fixed(60.0), extension_lines: true, extension: Some(MarkSize::Fixed(200.0)), ..Mark::new([300.0, 400.0], 100.0) };
+    add(&mut d, &NewCentre::new(0, Geometry::Mark(mark)), &Meta::default()).unwrap();
+    let drawn = strokes(&d, &annot_dict(&d, 0));
+    assert_eq!(drawn.len(), 6);
+    for (s, (p, q)) in drawn.iter().zip(mark.segments(DEFAULT_TEXT_HEIGHT)) {
+        assert!(close([s[0], s[1]], p) && close([s[2], s[3]], q), "{s:?}");
+    }
+}
+
+#[test]
+fn a_line_font_extension_too_fine_to_cut_in_512_pieces_is_drawn_whole() {
+    let mut d = doc();
+    // A 1.0125 pt cycle: just above the minimum, so about 450 pt of extension line needs more
+    // than 512 pieces.
+    let mark = Mark { extension_lines: true, extension: Some(MarkSize::Fixed(400.0)), line_font: true, ..Mark::new([300.0, 400.0], 100.0) };
+    let new = NewCentre { line_type_scale: 0.0125, ..NewCentre::new(0, Geometry::Mark(mark)) };
+    add(&mut d, &new, &Meta::default()).unwrap();
+    let drawn = strokes(&d, &annot_dict(&d, 0));
+    assert_eq!(drawn.len(), 6);
+    for (s, (p, q)) in drawn.iter().zip(mark.segments(DEFAULT_TEXT_HEIGHT)) {
+        assert!(close([s[0], s[1]], p) && close([s[2], s[3]], q), "{s:?}");
+    }
+}
+
+#[test]
+fn a_dash_cycle_under_one_point_is_refused_by_name() {
+    let mut d = doc();
+    let p = [10.0, 10.0];
+    let line = |scale: f64, width: f64, standard: Standard| NewCentre {
+        line_type_scale: scale,
+        standard,
+        style: Style { width, ..NewCentre::new(0, Geometry::Line { from: p, to: [300.0, 10.0] }).style },
+        ..NewCentre::new(0, Geometry::Line { from: p, to: [300.0, 10.0] })
+    };
+    let fine_mark = Mark { extension_lines: true, line_font: true, ..Mark::new([200.0, 200.0], 50.0) };
+    for new in [
+        line(0.01, DEFAULT_WIDTH, Standard::Ansi),
+        line(1.0, 0.02, Standard::Iso),
+        NewCentre { line_type_scale: 0.01, ..NewCentre::new(0, Geometry::Mark(fine_mark)) },
+    ] {
+        assert_eq!(add(&mut d, &new, &Meta::default()), Err(Refusal::DashTooFine.into()), "{new:?}");
+    }
+    assert!(list(&d).0.is_empty());
+    // A mark without the line font draws no dash, so its scale is not checked against it.
+    let plain = NewCentre { line_type_scale: 0.01, ..NewCentre::new(0, Geometry::Mark(Mark::new([200.0, 200.0], 50.0))) };
+    add(&mut d, &plain, &Meta::default()).unwrap();
+    // Just above the minimum is drawn.
+    add(&mut d, &line(1.0 / 80.0, DEFAULT_WIDTH, Standard::Ansi), &Meta::default()).unwrap();
+}
+
+#[test]
 fn degenerate_or_absurd_centre_geometry_is_refused_before_anything_is_written() {
     let mut d = doc();
     let p = [10.0, 10.0];

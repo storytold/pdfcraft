@@ -11732,6 +11732,12 @@ fn centre_lines_and_marks_draw_list_undo_save_and_refuse() {
         ("measure_centre_mark", json!({"doc":doc,"page":1,"centre":[10,10],"radius":0})),
         ("measure_centre_mark", json!({"doc":doc,"page":1,"centre":[10,10],"radius":5,"size":"fixed:-2"})),
         ("measure_centre_mark", json!({"doc":doc,"page":1,"centre":[1e100,10],"radius":5})),
+        ("measure_centre_line", json!({"doc":doc,"page":1,"lines":[[[0,0],[100,0]],[[0,40],[100,40]]],"line_type_scale":0.01})),
+        ("measure_centre_line", json!({"doc":doc,"page":1,"lines":[[[0,0],[100,0]],[[0,40],[100,40]]],"standard":"iso","width":0.02})),
+        (
+            "measure_centre_mark",
+            json!({"doc":doc,"page":1,"centre":[150,250],"radius":40,"extension_lines":true,"line_font":true,"line_type_scale":0.01}),
+        ),
     ] {
         assert!(a.call(tool, &args).is_err(), "{tool} {args}");
         assert_eq!(ok(&mut a, "doc_list", json!({})), before);

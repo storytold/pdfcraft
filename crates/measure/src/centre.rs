@@ -18,7 +18,9 @@ pub const MARK_KIND: &str = "CentreMark";
 const LINE_CONTENTS: &str = "Centre line";
 const MARK_CONTENTS: &str = "Centre mark";
 
-/// How far a centre line runs past the overlap of its two lines, in points (1/8 in).
+/// How far a centre line runs past the overlap of its two lines, in points (1/8 in). This,
+/// the parallel tolerance and the mark size below are design defaults, not derived from any
+/// viewer's output.
 pub const DEFAULT_OVERSHOOT: f64 = 9.0;
 /// Two lines within this many degrees are parallel. A judgement, so callers may change it.
 pub const DEFAULT_PARALLEL_DEGREES: f64 = 0.5;
@@ -32,6 +34,8 @@ const MAX_WIDTH: f64 = 100.0;
 const MAX_SCALE: f64 = 1000.0;
 /// Most dashes one line-font extension line is cut into; a longer one is drawn solid.
 const MAX_PIECES: usize = 512;
+/// Shortest dash cycle drawn, in points; a finer one would read as a solid grey line.
+pub const MIN_DASH_CYCLE: f64 = 1.0;
 
 /// The drafting standard a centre line's dash follows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -51,9 +55,11 @@ impl Standard {
         }
     }
     /// The nominal long-short-long centre-line dash, in points, for a line `width` wide at
-    /// line-type `scale`. ANSI: a 3/4 in long dash, then 1/8 in gap, short dash and gap. ISO:
-    /// ISO 128's long-dash-dot proportions to the width, `[24w 3w w 3w]`, its 0.5w dot drawn at
-    /// w so it stays visible; the dot is not scaled. Empty (solid) for a width or scale that is
+    /// line-type `scale`. ANSI does not specify one; `ansi` is a 3/4 in long dash, then a 1/8 in
+    /// gap, short dash and gap: the long dash six short dashes long, the shape of the usual CAD
+    /// centre-line type. ISO: ISO 128 type 04 (long-dash-dot) proportions to the width,
+    /// `[24w 3w w 3w]`, its 0.5w dot widened to w so it stays visible; the dot is not scaled.
+    /// Neither is measured from any viewer's output. Empty (solid) for a width or scale that is
     /// not finite and positive.
     pub fn centre_dash(self, width: f64, scale: f64) -> Vec<f64> {
         if !(width.is_finite() && width > 0.0 && scale.is_finite() && scale > 0.0) {
@@ -162,6 +168,8 @@ pub enum Refusal {
     NoOverlap,
     #[error("the overshoot must be a finite number of points, zero or more")]
     BadOvershoot,
+    #[error("the centre-line dash would repeat in under 1 point; raise the width or line_type_scale")]
+    DashTooFine,
 }
 
 fn sub(p: Point, q: Point) -> Point {
@@ -489,6 +497,13 @@ fn check(new: &NewCentre) -> Result<()> {
     }
     if new.author.len() > 512 {
         return Err(invalid("author must be at most 512 bytes"));
+    }
+    let dashed = match &new.geometry {
+        Geometry::Line { .. } => true,
+        Geometry::Mark(m) => m.line_font && m.extension_lines,
+    };
+    if dashed && new.nominal_dash().iter().sum::<f64>() < MIN_DASH_CYCLE {
+        return Err(Refusal::DashTooFine.into());
     }
     Ok(())
 }
