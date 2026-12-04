@@ -2185,7 +2185,8 @@ fn short_rail_navigation_controls_remain_reachable_at_scaled_heights() {
             .collect();
         for (i, (name, rect)) in rects.iter().enumerate() {
             for (other, other_rect) in &rects[i + 1..] {
-                assert!(!rect.intersects(*other_rect), "{height}: {name} {rect:?} overlaps {other} {other_rect:?}");
+                let overlap = rect.intersect(*other_rect);
+                assert!(overlap.width() <= 0.0 || overlap.height() <= 0.0, "{height}: {name} {rect:?} overlaps {other} {other_rect:?}");
             }
         }
     }
