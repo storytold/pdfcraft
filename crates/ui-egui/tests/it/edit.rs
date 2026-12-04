@@ -191,6 +191,10 @@ fn format_text_font_picker_applies_document_font_to_added_text() {
     assert!(h.execute("edit.edit_text"));
     h.state_mut().views[0].session.content.selected = Some((0, 0));
     h.run_steps(4);
+    // The font field is shut ("Loading fonts…") while the installed fonts are catalogued on a
+    // worker thread, and a list opened before then closes when the catalogue arrives. A runner
+    // that reads many fonts (Windows) is still at it after these frames.
+    crate::support::wait_until(&mut h, "the installed fonts", |app| !app.installed_fonts_pending());
 
     let font_node = h.get_by_role_and_label(Role::ComboBox, "Font family");
     font_node.click();
