@@ -797,6 +797,56 @@ fn a_parent_fields_default_appearance_changed_without_its_value_is_not_form_fill
     }
 }
 
+/// From review on #6771: the same restyle one level up. A field node between the typed field and
+/// the widget has `/T` and `/Kids` but no `/FT`: its type is inherited from its parent, or set on
+/// the kid below it. Its `/DA` rewritten with no value change is a change to how the widget looks,
+/// refused at P=2 and permitted at P=3 as a comment change, wherever the type is. Giving the node a
+/// value is still form fill.
+#[test]
+fn a_middle_field_nodes_default_appearance_changed_without_a_value_is_not_form_fill() {
+    let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
+    let trust = TrustStore { certs: vec![id.certificate.clone()], ..TrustStore::default() };
+    let catalog: &[u8] = b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R 7 0 R] /DA (/Helv 0 Tf 0 g) >> >>";
+    let widget: &[u8] = b"<< /Type /Annot /Subtype /Widget /Parent 8 0 R /Rect [20 200 120 220] /P 3 0 R >>";
+    // Each tree, with the typeless node that is edited.
+    let trees: [(&str, [&[u8]; 3], u32); 2] = [
+        (
+            "type on the parent",
+            [b"<< /FT /Tx /T (Name) /V (Ann) /Kids [8 0 R] >>", b"<< /T (first) /Parent 7 0 R /DA (/Helv 12 Tf 0 g) /Kids [9 0 R] >>", widget],
+            8,
+        ),
+        (
+            "type on the kid",
+            [b"<< /T (group) /DA (/Helv 12 Tf 0 g) /Kids [8 0 R] >>", b"<< /FT /Tx /T (Name) /Parent 7 0 R /V (Ann) /Kids [9 0 R] >>", widget],
+            7,
+        ),
+    ];
+    for (tree, objects, node) in trees {
+        let form = fixture_with(catalog, &objects);
+        let set = |key: &'static [u8], value: &'static str| {
+            move |doc: &mut Document| {
+                doc.update_dict(ObjRef { num: node, generation: 0 }, |f| f.set(key.to_vec(), Object::String(PdfString::literal(value)))).unwrap()
+            }
+        };
+        for p in [2, 3] {
+            let certified = pdfcraft_sign::sign(&open(&form), &id, &SignOptions { certify: Some(p), ..opts() }).unwrap();
+            let check = |bytes: &[u8]| signatures(&open(bytes), bytes, &trust).into_iter().find(|s| s.certify == Some(p)).unwrap();
+            let s = check(&edit_after(&certified, set(b"DA", "/Helv 30 Tf 1 0 0 rg")));
+            if p == 2 {
+                assert_ne!(s.status, Status::Valid, "{tree}: {:?}", s.modification);
+                assert_eq!(s.modification, Modification::Disallowed(vec![kind::COMMENTS]), "{tree}");
+            } else {
+                assert_eq!((s.status, s.modification), (Status::Valid, Modification::Allowed(vec![kind::COMMENTS])), "{tree}");
+            }
+            if node == 8 {
+                // The widget's value is now the middle node's.
+                let s = check(&edit_after(&certified, set(b"V", "Bob")));
+                assert_eq!((s.status, s.modification), (Status::Valid, Modification::Allowed(vec![kind::FORM_FILL])), "P={p}, filled");
+            }
+        }
+    }
+}
+
 /// A signature brings its widget with it: signing writes the value and the widget that shows it in
 /// one revision. Under a P=2 certification an approval signature may follow, but a widget added
 /// in a later revision that takes that signature's value (pointing at it, or as a kid of the

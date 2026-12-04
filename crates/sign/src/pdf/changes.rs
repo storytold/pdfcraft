@@ -1256,13 +1256,17 @@ fn change_kind(doc: &Document, old: &Document, ends: &RevisionEnds, num: u32, d:
     if role.contains(b"Fields") {
         return acroform_kind(doc, old, ends, d, before);
     }
+    // A form field: one with a type, or a named node with kids, whose type is inherited from its
+    // parent or set on its kids.
+    let field = role.contains(b"FT") || (role.contains(b"T") && role.contains(b"Kids"));
     // As for a widget: filling the form changes a field's value. A signed field rewritten with
     // its value unchanged (a new `/DA` on a field its widgets inherit from) is a change to how its
-    // widgets look, as the same change on a widget is (review of #6771).
-    if before.is_some_and(|b| b.contains(b"FT") && !value_changed(doc, old, d, b)) {
+    // widgets look, as the same change on a widget is, wherever the field's type is set (review
+    // of #6771).
+    if before.is_some_and(|b| field && !value_changed(doc, old, d, b)) {
         return kind::COMMENTS;
     }
-    if role.contains(b"FT") || (role.contains(b"T") && role.contains(b"Kids")) || role.contains(b"DR") {
+    if field || role.contains(b"DR") {
         return kind::FORM_FILL;
     }
     if before.is_none() {
