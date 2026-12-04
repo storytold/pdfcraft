@@ -15,6 +15,8 @@ pdfcraft-ui-egui = { workspace = true }
 # The framework, through its facade (contract head): host, platform, automation, pages and quit,
 # and the UI runtime and window policy the window is installed with.
 craft = { workspace = true, features = ["platform", "automation", "pages", "quit", "ui", "window"] }
+# Shared nightly-v1 profile isolation, launch protocol, and security fence.
+craft-nightly = { workspace = true }
 # `build_info`: the version and compile-time build label for `--version` and the log.
 pdfcraft-engine = { workspace = true }
 # `crypto_env`: the cryptography environment the engine opens files with.
@@ -26,7 +28,7 @@ egui = { workspace = true, features = ["default_fonts", "monochrome_emoji_fonts"
 serde_json = { workspace = true }
 # Records from every crate go to standard error and the log file (`craft_platform::logs`).
 log = { workspace = true }
-# Native error dialog when a Nightly build is launched outside the Launcher.
+# Native error dialog when a Nightly profile cannot be prepared.
 rfd = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
