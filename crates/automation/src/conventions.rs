@@ -33,6 +33,12 @@ impl Automation {
             Some(Value::Object(params)) => params.clone(),
             Some(_) => return Err(ToolError::InvalidArgs("params must be an object".into())),
         };
+        // Without it the tool would do something else: add a header and footer, not update one.
+        if let Some(arg) = tools::command_needs(id)
+            && params.get(arg).is_none_or(Value::is_null)
+        {
+            return Err(ToolError::InvalidArgs(format!("{id} needs params.{arg} (see {tool})")));
+        }
         let props = def.input_schema.get("properties").and_then(Value::as_object).ok_or_else(|| failed("tool has no parameter schema"))?;
         let accepted = props.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
         let mut warnings = Vec::new();
