@@ -409,4 +409,25 @@ mod tests {
         other.set(b"Name".to_vec(), Object::name("PCHebrewX"));
         assert!(!is_type3_fallback(&other));
     }
+
+    /// A line remembers a hidden run (`3 Tr`) whichever side of the join it is on, on both the
+    /// plain line reader and the reading-order one (#8880 review).
+    #[test]
+    fn a_line_hides_when_any_of_its_runs_is_hidden_text() {
+        use crate::paragraph_spacing_tests::page;
+        let cases = [
+            ("BT /F1 12 Tf 72 700 Td 0 Tr (Q ) Tj 3 Tr (Q2) Tj ET", true),
+            ("BT /F1 12 Tf 72 700 Td 3 Tr (Q ) Tj 0 Tr (Q2) Tj ET", true),
+            ("BT /F1 12 Tf 72 700 Td 0 Tr (Q ) Tj (Q2) Tj ET", false),
+        ];
+        for (content, hidden) in cases {
+            let doc = page(content);
+            let plain = text_lines(&doc, 0).unwrap();
+            let (reading, _) = lines::reading_lines(&doc, 0).unwrap();
+            for (path, got) in [("text_lines", &plain), ("reading_lines", &reading)] {
+                assert_eq!(got.len(), 1, "{path}: {content}: one joined line expected, got {got:?}");
+                assert_eq!(got.first().map(TextLine::hides), Some(hidden), "{path}: {content}");
+            }
+        }
+    }
 }

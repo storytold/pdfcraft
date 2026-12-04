@@ -1017,7 +1017,7 @@ impl Automation {
         // starts visible can continue hidden, so any hidden run refuses, not only a hidden block.
         if block.invisible || block.lines.iter().any(|&i| lines.get(i).is_some_and(|l| l.hides())) {
             return Err(ToolError::InvalidArgs(format!(
-                "the paragraph is hidden text (rendering mode 3, as an OCR layer over a scan is written): {name} would draw it on the page, so it was left unchanged; text_edit rewrites it if drawing it is what you want"
+                "the paragraph contains hidden text (rendering mode 3, as an OCR layer over a scan is written): {name} would draw it on the page, so it was left unchanged; text_edit rewrites it if drawing it is what you want"
             )));
         }
         let args = if characters {
