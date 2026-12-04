@@ -1,0 +1,19 @@
+name: PDFCraft unsaved dialog validation
+on:
+  push:
+    branches: [fredapps/9292-unsaved-dialog-validation]
+permissions:
+  contents: read
+jobs:
+  unsaved-dialog:
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      os: '["ubuntu-24.04"]'
+      craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      timeout-minutes: 90
+      packages: >-
+        libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev
+        libgl1-mesa-dev libgtk-3-dev qpdf poppler-utils xvfb libxkbcommon-x11-0
+      command: |
+        cargo test --locked -p pdfcraft-ui-egui --test it editing::
+        cargo test --locked -p pdfcraft-ui-egui --test it split_view::
