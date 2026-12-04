@@ -482,6 +482,7 @@ impl PdfCraftApp {
             "protect.remove_hidden" => self.open_remove_hidden(),
             "print.dialog" => self.open_print(),
             "optimize.advanced" => crate::optimize_ui::open_optimizer(self, ctx),
+            "optimize.audit" => crate::optimize_ui::open_space_audit(self, ctx, false),
             "doc.compare" => crate::compare_ui::open_compare_dialog(self, ctx),
             "standards.pdfa" => self.open_pdfa(),
             "actions.wizard" => crate::actions_ui::open_wizard(self, ctx, None),
@@ -790,6 +791,7 @@ impl PdfCraftApp {
                 self.marks_draft.focused_box = 5;
                 self.open_marks(ctx, pdfcraft_engine::MarkKind::HeaderFooter, false);
             }
+            "edit.bates_files" => self.open_bates_files(ctx),
             "prepress.marks" => self.open_printer_marks(ctx),
             "edit.header_footer.remove" | "edit.watermark.remove" | "edit.background.remove" | "prepress.marks.remove" => {
                 use pdfcraft_engine::MarkKind as K;
