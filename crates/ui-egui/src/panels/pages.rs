@@ -3,7 +3,7 @@ use super::{Nav, PdfCraftApp};
 use craft::behavior::GesturePhase;
 use craft::keymap::CommandRef;
 use craft::pages::ui::{PageThumbnails, ThumbnailEvent, moved_page};
-use craft::ui::contract::{Props, Show, ShowContainer};
+use craft::ui::contract::{Props, Show, ShowContainer, Sizing};
 use craft::ui::display::Text;
 use craft::ui::menu::{Menu, MenuItem, PanelRow};
 use craft::ui::style::DataColor;
@@ -50,6 +50,7 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
         .editable(editable)
         .reveal(reveal)
         .size(&mut zoom)
+        .size_row_sizing(Sizing::FillWidth)
         .show(ui);
     let zoom = zoom as f32;
     if zoom != before {
