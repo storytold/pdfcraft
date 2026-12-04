@@ -160,11 +160,13 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
         None,
     );
     let mode = if preparing { SelectMode::Multi } else { SelectMode::None };
-    // A row keeps its value only while the field's name keeps room beside it, so a preview gets at most half the row
-    // (#9248): wide letters or a large interface size make even the character cut too wide.
+    // A row keeps its value only while the field's name keeps room beside it, so a preview gets at most half of what
+    // the row leaves once its tab-order arrows (while preparing) are placed (#9248): wide letters or a large interface
+    // size make even the character cut too wide.
     let painter = ui.painter().clone();
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let room = ui.available_width() * 0.5;
+    let arrows = if preparing { 2.0 * (ui.spacing().interact_size.y + ui.spacing().item_spacing.x) } else { 0.0 };
+    let room = (ui.available_width() - arrows) * 0.5;
     let width = |text: &str| painter.layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::PLACEHOLDER).size().x;
     let out = List::<FieldRow>::new(tl!("Fields").to_string()).select(mode).selection(Bind::given(shown)).natural_height(true).show_items(
         ui,
@@ -446,7 +448,7 @@ mod value_preview_tests {
 
     /// The texts painted inside the `comments` row of the Fields panel, with `value` in the field, at interface size
     /// `scale`. The row's value is painted text, not an accessible node of its own.
-    fn painted_row(value: &str, scale: &str) -> Vec<String> {
+    fn painted_row(value: &str, scale: &str, prepare: bool) -> Vec<String> {
         let (bytes, scale) = (form_pdf(value), scale.to_string());
         let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
             PdfCraftApp::install_runtime(&cc.egui_ctx);
@@ -455,6 +457,10 @@ mod value_preview_tests {
             app.set_option(&cc.egui_ctx, "ui-scale", &scale).unwrap();
             app.open_bytes(&cc.egui_ctx, "form.pdf", None, bytes).unwrap();
             app.choose_right_panel(Some(RightPanel::Fields));
+            if prepare {
+                app.run_command(&cc.egui_ctx, "form.prepare");
+                assert!(app.is_preparing());
+            }
             app
         });
         h.run_steps(8);
@@ -471,19 +477,21 @@ mod value_preview_tests {
 
     #[test]
     fn the_fields_list_shows_a_multiline_values_start() {
-        let painted = painted_row("PdfCraft renders every page of the document\\rand keeps the form's fields as they were.", "100%");
+        let painted = painted_row("PdfCraft renders every page of the document\\rand keeps the form's fields as they were.", "100%", false);
         assert!(painted.iter().any(|t| t == "PdfCraft renders …"), "the row shows the start of the field's value: {painted:?}");
     }
 
     /// Wide letters at a large interface size: the character cut alone is wider than the row leaves for a value.
     #[test]
     fn a_wide_value_still_shows_at_every_interface_size() {
-        for scale in ["100%", "150%", "200%"] {
-            let painted = painted_row(&"W".repeat(40), scale);
-            assert!(
-                painted.iter().any(|t| t.starts_with('W') && t.ends_with('…')),
-                "at {scale} the row shows the start of a wide value: {painted:?}"
-            );
+        for prepare in [false, true] {
+            for scale in ["100%", "150%", "200%"] {
+                let painted = painted_row(&"W".repeat(40), scale, prepare);
+                assert!(
+                    painted.iter().any(|t| t.starts_with('W') && t.ends_with('…')),
+                    "at {scale} (preparing: {prepare}) the row shows the start of a wide value: {painted:?}"
+                );
+            }
         }
     }
 }
