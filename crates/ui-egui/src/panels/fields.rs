@@ -160,6 +160,12 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
         None,
     );
     let mode = if preparing { SelectMode::Multi } else { SelectMode::None };
+    // A row keeps its value only while the field's name keeps room beside it, so a preview gets at most half the row
+    // (#9248): wide letters or a large interface size make even the character cut too wide.
+    let painter = ui.painter().clone();
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let room = ui.available_width() * 0.5;
+    let width = |text: &str| painter.layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::PLACEHOLDER).size().x;
     let out = List::<FieldRow>::new(tl!("Fields").to_string()).select(mode).selection(Bind::given(shown)).natural_height(true).show_items(
         ui,
         &rows,
@@ -171,7 +177,7 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
             };
             let mut list_row = ListRow::new(field.name.clone()).icon(IconSpec::svg(kind_icon(&field.kind))).tooltip(field_tip(field));
             if let Some(value) = &field.value {
-                list_row = list_row.optional(value_preview(value));
+                list_row = list_row.optional(fit_width(&value_preview(value), room, &width));
             }
             if preparing && field.page.is_some() {
                 // Each arrow names the field it moves.
@@ -252,6 +258,24 @@ fn value_preview(value: &str) -> String {
     } else {
         first.to_string()
     }
+}
+
+/// `text` cut to `room` as `width` measures it: as many of its characters as fit with "…" after them. A text that
+/// fits is kept whole; one already ending in "…" keeps it.
+fn fit_width(text: &str, room: f32, width: &dyn Fn(&str) -> f32) -> String {
+    if width(text) <= room {
+        return text.to_string();
+    }
+    let body = text.strip_suffix('…').unwrap_or(text);
+    let chars: Vec<char> = body.chars().collect();
+    // The most characters whose cut fits: widths grow with the count, so a binary search finds it.
+    let cut = |n: usize| format!("{}…", chars[..n].iter().collect::<String>().trim_end());
+    let (mut fits, mut over) = (0, chars.len());
+    while fits + 1 < over {
+        let mid = (fits + over) / 2;
+        if width(&cut(mid)) <= room { fits = mid } else { over = mid }
+    }
+    cut(fits)
 }
 
 /// A Fields panel row's tooltip: the field's kind, its own tooltip and whether it has scripts.
@@ -368,7 +392,7 @@ mod value_preview_tests {
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
 
-    use super::value_preview;
+    use super::{fit_width, value_preview};
     use crate::{PdfCraftApp, RightPanel};
 
     #[test]
@@ -384,15 +408,26 @@ mod value_preview_tests {
         assert_eq!(value_preview("ÄÖÜäöüßÄÖÜäöüßÄÖÜäöü"), "ÄÖÜäöüßÄÖÜäöüßÄÖÜ…");
     }
 
-    /// A one-page document with a multiline text field holding a paragraph (#9248).
-    fn multiline_pdf() -> Vec<u8> {
+    #[test]
+    fn a_preview_too_wide_for_its_room_is_cut_to_fit() {
+        // Ten units a character, "…" included.
+        let width = |t: &str| t.chars().count() as f32 * 10.0;
+        assert_eq!(fit_width("Ada", 100.0, &width), "Ada");
+        assert_eq!(fit_width("PdfCraft renders …", 100.0, &width), "PdfCraft…");
+        assert_eq!(fit_width("WWWWWWWWWWWW", 60.0, &width), "WWWWW…");
+        assert_eq!(fit_width("WWWWWW", 60.0, &width), "WWWWWW");
+        assert_eq!(fit_width("Long", 5.0, &width), "…");
+    }
+
+    /// A one-page document with a multiline text field holding `value` (#9248).
+    fn form_pdf(value: &str) -> Vec<u8> {
         let objects = [
             "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".to_string(),
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Annots [4 0 R] >>".to_string(),
             "<< /Type /Annot /Subtype /Widget /FT /Tx /Ff 4096 /T (comments) /Rect [10 10 290 120] /P 3 0 R \
-             /V (PdfCraft renders every page of the document\rand keeps the form's fields as they were.) >>"
-                .to_string(),
+             /V ({value}) >>"
+                .replace("{value}", value),
         ];
         let mut out = b"%PDF-1.7\n".to_vec();
         let mut offsets = Vec::new();
@@ -409,29 +444,46 @@ mod value_preview_tests {
         out
     }
 
-    #[test]
-    fn the_fields_list_shows_a_multiline_values_start() {
-        let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+    /// The texts painted inside the `comments` row of the Fields panel, with `value` in the field, at interface size
+    /// `scale`. The row's value is painted text, not an accessible node of its own.
+    fn painted_row(value: &str, scale: &str) -> Vec<String> {
+        let (bytes, scale) = (form_pdf(value), scale.to_string());
+        let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
             PdfCraftApp::install_runtime(&cc.egui_ctx);
             let mut app = PdfCraftApp::for_unit_tests();
             app.set_option(&cc.egui_ctx, "language", "en").unwrap();
-            app.open_bytes(&cc.egui_ctx, "form.pdf", None, multiline_pdf()).unwrap();
+            app.set_option(&cc.egui_ctx, "ui-scale", &scale).unwrap();
+            app.open_bytes(&cc.egui_ctx, "form.pdf", None, bytes).unwrap();
             app.choose_right_panel(Some(RightPanel::Fields));
             app
         });
         h.run_steps(8);
-        assert!(h.query_by_label("comments").is_some(), "the field's row is listed");
-        // The row's value is painted text, not an accessible node of its own.
         let row = h.get_by_label("comments").rect();
-        let painted: Vec<String> = h
-            .output()
+        h.output()
             .shapes
             .iter()
             .filter_map(|clipped| match &clipped.shape {
                 egui::Shape::Text(text) if row.contains(text.visual_bounding_rect().center()) => Some(text.galley.text().to_string()),
                 _ => None,
             })
-            .collect();
+            .collect()
+    }
+
+    #[test]
+    fn the_fields_list_shows_a_multiline_values_start() {
+        let painted = painted_row("PdfCraft renders every page of the document\\rand keeps the form's fields as they were.", "100%");
         assert!(painted.iter().any(|t| t == "PdfCraft renders …"), "the row shows the start of the field's value: {painted:?}");
+    }
+
+    /// Wide letters at a large interface size: the character cut alone is wider than the row leaves for a value.
+    #[test]
+    fn a_wide_value_still_shows_at_every_interface_size() {
+        for scale in ["100%", "150%", "200%"] {
+            let painted = painted_row(&"W".repeat(40), scale);
+            assert!(
+                painted.iter().any(|t| t.starts_with('W') && t.ends_with('…')),
+                "at {scale} the row shows the start of a wide value: {painted:?}"
+            );
+        }
     }
 }
