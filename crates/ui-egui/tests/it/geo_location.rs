@@ -124,6 +124,20 @@ fn a_kept_location_stays_to_copy_on_a_page_without_a_map() {
 }
 
 /// Press and release the primary button at `at`.
+/// The text painted in the last frame.
+fn painted_text(h: &Harness<'static, PdfCraftApp>) -> Vec<String> {
+    fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
+            egui::Shape::Text(text) => out.push(text.galley.text().to_string()),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    h.output().shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut out));
+    out
+}
+
 fn click(h: &mut Harness<'static, PdfCraftApp>, at: egui::Pos2) {
     h.hover_at(at);
     h.run_steps(2);
@@ -154,6 +168,10 @@ fn a_distance_on_a_map_is_read_on_the_ground_and_not_saved() {
     let live = h.state().views[0].session.measure.geodesic.clone().expect("a live reading on the map").expect("both points on the map");
     assert!((85_000.0..92_000.0).contains(&live.metres), "{live:?}");
     assert!(h.query_by_label_contains("On the ground:").is_some());
+    // The label beside the pointer stays while the pointer rests: the tool is hovered only when
+    // the pointer moves.
+    h.run_steps(3);
+    assert!(painted_text(&h).contains(&live.label), "{:?} not in {:?}", live.label, painted_text(&h));
 
     // The second click finishes the distance: the reading stays, and nothing is saved, which the
     // panel says.

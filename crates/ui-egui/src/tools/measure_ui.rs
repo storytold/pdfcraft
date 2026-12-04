@@ -113,6 +113,9 @@ pub struct MeasureView {
     pub pinned: Option<measure::geo::Location>,
     /// On a map page, the measurement on the Earth (or why the points can't be measured there).
     pub geodesic: Option<Result<measure::geo::GeoMeasure, String>>,
+    /// The pointer's page, point (user space) and snap kind of the last hover or press. The tool
+    /// is rebuilt every pass but hovered only when the pointer moves, so it lives here.
+    hover: Option<(usize, Point, Option<measure::snap::SnapKind>)>,
 }
 impl Default for MeasureView {
     fn default() -> Self {
@@ -146,6 +149,7 @@ impl Default for MeasureView {
             location: None,
             pinned: None,
             geodesic: None,
+            hover: None,
         }
     }
 }
@@ -352,8 +356,6 @@ pub(crate) struct MeasureTool<'a> {
     tool: Tool,
     units: crate::units::Unit,
     author: String,
-    /// The pointer's page, point (user space) and snap kind of the last hover or press.
-    hover: Option<(usize, Point, Option<measure::snap::SnapKind>)>,
     edit: Option<Edit>,
 }
 
@@ -377,7 +379,7 @@ impl<'a> MeasureTool<'a> {
         }
         view.reads
             .get_or_insert_with(|| JobQueue::new(host.jobs_shared().clone(), wake, QueueOptions { name: "measure-snap", ..QueueOptions::default() }));
-        Self { view, doc, pages, tool, units, author: author.into(), hover: None, edit: None }
+        Self { view, doc, pages, tool, units, author: author.into(), edit: None }
     }
 
     /// The measurement the tool finished this pass, for the page body to apply.
@@ -421,7 +423,7 @@ impl<'a> MeasureTool<'a> {
     fn vertices(&self, with_hover: bool) -> Vec<Point> {
         let mut points = self.view.points.clone();
         if with_hover
-            && let Some((page, p, _)) = self.hover
+            && let Some((page, p, _)) = self.view.hover
             && self.view.page == Some(page)
             && points.last().is_none_or(|last| measure::distance(*last, p) > 1e-6)
         {
@@ -462,7 +464,7 @@ impl<'a> MeasureTool<'a> {
 
     /// Where the page point under the pointer is on the Earth, if it is on a map.
     fn geo_location(&mut self) -> Option<measure::geo::Location> {
-        let (page, point, _) = self.hover?;
+        let (page, point, _) = self.view.hover?;
         match geo_of(&mut self.view.geo, self.doc, page) {
             Ok(geo) => geo.locate(point),
             Err(_) => None,
@@ -471,7 +473,7 @@ impl<'a> MeasureTool<'a> {
 
     /// The latitude and longitude beside the pointer, on a panel so they read over map imagery.
     fn paint_location(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
-        let (Some(style), Some(location), Some((page, point, _))) = (cx.style(), &self.view.location, self.hover) else { return };
+        let (Some(style), Some(location), Some((page, point, _))) = (cx.style(), &self.view.location, self.view.hover) else { return };
         if cx.pointer.is_none() {
             return;
         }
@@ -495,7 +497,7 @@ impl CanvasTool for MeasureTool<'_> {
         // The Geospatial location tool only reads the page, so it needs no permission: a click
         // keeps the location under the pointer.
         if self.tool == Tool::Geo {
-            self.hover = self.locate(pointer.pos, cx);
+            self.view.hover = self.locate(pointer.pos, cx);
             self.view.location = self.geo_location();
             self.view.pinned = self.view.location.clone();
             return ToolAction::Done;
@@ -504,7 +506,7 @@ impl CanvasTool for MeasureTool<'_> {
             return ToolAction::Ignored;
         }
         let Some((page, point, snap)) = self.locate(pointer.pos, cx) else { return ToolAction::Done };
-        self.hover = Some((page, point, snap));
+        self.view.hover = Some((page, point, snap));
         if !takes_clicks(self.view) {
             return ToolAction::Done;
         }
@@ -557,7 +559,7 @@ impl CanvasTool for MeasureTool<'_> {
     fn release(&mut self, _pointer: &ToolPointer, _cx: &mut ToolContext<'_>) {}
 
     fn hover(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
-        self.hover = self.locate(pointer.pos, cx);
+        self.view.hover = self.locate(pointer.pos, cx);
         if self.tool == Tool::Geo {
             self.view.location = self.geo_location();
             return;
@@ -568,7 +570,7 @@ impl CanvasTool for MeasureTool<'_> {
     fn cancel(&mut self, _reason: CancelReason, _cx: &mut ToolContext<'_>) {
         self.view.cancel();
         self.view.location = None;
-        self.hover = None;
+        self.view.hover = None;
     }
 
     fn claims(&self) -> ToolClaims {
@@ -592,7 +594,7 @@ impl CanvasTool for MeasureTool<'_> {
             }
             ToolKey::Cancel => {
                 self.view.cancel();
-                self.hover = None;
+                self.view.hover = None;
                 true
             }
             _ => false,
@@ -622,12 +624,18 @@ impl CanvasTool for MeasureTool<'_> {
         for &p in &positions {
             draw.fill(&glyph::dot(p, side), accent);
         }
-        let Some((hover_page, hover_point, snap)) = self.hover.filter(|(p, ..)| *p == page) else { return };
+        let Some((hover_page, hover_point, snap)) = self.view.hover.filter(|(p, ..)| *p == page) else { return };
         let _ = hover_page;
         let Some(at) = screen(hover_point) else { return };
+        let back = style.color(style.tokens.color.surface.canvas);
+        // On a plate, so the text reads over map imagery and drawings alike.
         let label = |text: String, at: egui::Pos2, color| {
-            let rect = egui::Rect::from_min_size(at, egui::vec2((cx.rect.right() - at.x).max(0.0), cx.slop * 2.0));
-            draw.text(rect, &TextRun::new(text).color(color));
+            let run = TextRun::new(text).color(color);
+            let room = (cx.rect.right() - at.x).max(0.0);
+            let width = (draw.layout(&run, room).size().x + cx.slop).min(room);
+            let rect = egui::Rect::from_min_size(at, egui::vec2(width, cx.slop * 2.0));
+            draw.fill(&PaintShape::Rect(rect, egui::CornerRadius::same(3)), back);
+            draw.text(rect.shrink2(egui::vec2(cx.slop * 0.5, 0.0)), &run);
         };
         if let Some(kind) = snap {
             draw.stroke(&PaintShape::Circle(at, cx.slop), StrokeWidth::Thin, good);
