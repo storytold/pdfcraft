@@ -165,8 +165,9 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
     // size make even the character cut too wide.
     let painter = ui.painter().clone();
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let arrows = if preparing { 2.0 * (ui.spacing().interact_size.y + ui.spacing().item_spacing.x) } else { 0.0 };
-    let room = (ui.available_width() - arrows) * 0.5;
+    let (row_width, arrows) = (ui.available_width(), 2.0 * (ui.spacing().interact_size.y + ui.spacing().item_spacing.x));
+    // Only a placed field's row gets the arrows.
+    let room = |arrowed: bool| (row_width - if arrowed { arrows } else { 0.0 }) * 0.5;
     let width = |text: &str| painter.layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::PLACEHOLDER).size().x;
     let out = List::<FieldRow>::new(tl!("Fields").to_string()).select(mode).selection(Bind::given(shown)).natural_height(true).show_items(
         ui,
@@ -179,7 +180,7 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
             };
             let mut list_row = ListRow::new(field.name.clone()).icon(IconSpec::svg(kind_icon(&field.kind))).tooltip(field_tip(field));
             if let Some(value) = &field.value {
-                list_row = list_row.optional(fit_width(&value_preview(value), room, &width));
+                list_row = list_row.optional(fit_width(&value_preview(value), room(preparing && field.page.is_some()), &width));
             }
             if preparing && field.page.is_some() {
                 // Each arrow names the field it moves.
