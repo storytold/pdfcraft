@@ -494,6 +494,17 @@ pub struct PdfCraftApp {
     pub(crate) opens: Queue<u64, open_worker::ResultKind>,
     #[cfg(not(target_arch = "wasm32"))]
     pending_opens: Vec<PendingOpen>,
+    /// Shell Combine reads, sequenced separately from normal document opens.
+    #[cfg(not(target_arch = "wasm32"))]
+    combine_reads: Queue<u64, (String, Result<combine_ui::Incoming, String>)>,
+    #[cfg(not(target_arch = "wasm32"))]
+    combine_read_paths: std::collections::VecDeque<(String, bool)>,
+    #[cfg(not(target_arch = "wasm32"))]
+    combine_read_active: Option<(u64, bool)>,
+    #[cfg(not(target_arch = "wasm32"))]
+    combine_read_batch: Vec<combine_ui::Incoming>,
+    #[cfg(not(target_arch = "wasm32"))]
+    combine_read_token: u64,
     /// The open retrying a closed password prompt's file with its password: replies behind it
     /// wait for it.
     #[cfg(not(target_arch = "wasm32"))]

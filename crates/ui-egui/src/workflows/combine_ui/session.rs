@@ -279,6 +279,12 @@ impl PdfCraftApp {
     /// Close the Combine files tab and forget its list; the last document shows, if any.
     pub fn close_combine_tab(&mut self, ctx: &egui::Context) {
         let showing = self.combine_showing();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.combine_read_paths.clear();
+            self.combine_read_batch.clear();
+            self.combine_read_active = None;
+        }
         crate::combine_grid::release_thumbnails(ctx, &self.combine_tab);
         // (Revisions keep counting: a drag begun before can never match a list made after.)
         let revision = self.combine_tab.revision.wrapping_add(1);
@@ -310,6 +316,10 @@ impl PdfCraftApp {
 
     /// Add files to the Combine files list, with what can be known about them up front.
     pub(crate) fn stage_combine_with(&mut self, files: Vec<Incoming>) {
+        self.stage_combine_with_focus(files, true);
+    }
+
+    fn stage_combine_with_focus(&mut self, files: Vec<Incoming>, focus: bool) {
         let mut added = Vec::new();
         for Incoming { name, bytes, modified, note, open_doc } in files {
             // Images and text files become PDFs as they join the list (#569): from then on they
@@ -383,7 +393,9 @@ impl PdfCraftApp {
                 }
             });
         }
-        self.open_combine_tab();
+        if focus {
+            self.open_combine_tab();
+        }
     }
 
     /// Open Unlock…'s password dialog for `rows`.
@@ -477,23 +489,44 @@ impl PdfCraftApp {
             prompt.activate = false;
         }
         self.open_combine_tab();
-        // A file that can't be read is said and left out; the others still join.
-        let mut incoming = Vec::new();
-        for path in paths.iter().map(std::path::Path::new) {
-            let name = path.file_name().map_or_else(|| path.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
-            match std::fs::read(path) {
-                Ok(bytes) => {
-                    let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
-                    incoming.push(Incoming { name, bytes: Arc::new(bytes), modified, note: None, open_doc: None });
-                }
-                Err(e) => self.notify_fmt("Couldn't read {name}: {e}", &[("name", &name), ("e", &e.to_string())]),
-            }
+        let last = paths.len().saturating_sub(1);
+        self.combine_read_paths.extend(paths.iter().enumerate().map(|(i, path)| (path.clone(), i == last)));
+        self.start_next_combine_read();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn start_next_combine_read(&mut self) {
+        if self.combine_read_active.is_some() {
+            return;
         }
-        if !incoming.is_empty() {
-            // Files handed over by the file manager keep the order they arrived in (the combined
-            // document follows it), not the sort a person last picked in the list.
-            self.combine_tab.sort = None;
-            self.stage_combine_with(incoming);
+        let Some((path, last)) = self.combine_read_paths.pop_front() else { return };
+        self.combine_read_token = self.combine_read_token.wrapping_add(1);
+        let token = self.combine_read_token;
+        self.combine_read_active = Some((token, last));
+        self.combine_reads.submit(token, craft::host::queue::Priority::VISIBLE, move |_| read_combine_path(&path));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn poll_combine_reads(&mut self) {
+        while let Some(done) = self.combine_reads.try_recv() {
+            // Closing the tab invalidates its outstanding work, including after a reopen.
+            let Some((token, last)) = self.combine_read_active else { continue };
+            if token != done.key {
+                continue;
+            }
+            self.combine_read_active = None;
+            let (name, result) = done.result;
+            match result {
+                Ok(incoming) => self.combine_read_batch.push(incoming),
+                Err(e) => self.notify_fmt("Couldn't read {name}: {e}", &[("name", &name), ("e", &e)]),
+            }
+            if last && !self.combine_read_batch.is_empty() {
+                self.combine_tab.sort = None;
+                let batch = std::mem::take(&mut self.combine_read_batch);
+                // A completion belongs to this tab but must not bring it to the front.
+                self.stage_combine_with_focus(batch, false);
+            }
+            self.start_next_combine_read();
         }
     }
 
@@ -556,4 +589,44 @@ impl PdfCraftApp {
             Err(e) => self.notify_fmt("Couldn't combine files: {e}", &[("e", &e.to_string())]),
         }
     }
+}
+
+/// Read one shell-selected regular file on the host queue. The pre-open check avoids opening
+/// devices and directories; the handle check also rejects a path replaced during the open.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn read_combine_path(path: &str) -> (String, Result<Incoming, String>) {
+    use std::io::Read as _;
+    let path = std::path::Path::new(path);
+    let name = path.file_name().map_or_else(|| path.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
+    let read = || -> Result<Incoming, String> {
+        let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+        if !meta.is_file() {
+            return Err("not a regular file".into());
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.custom_flags(if cfg!(target_os = "linux") { 0o4000 } else { 0x4 });
+        }
+        let mut file = options.open(path).map_err(|e| e.to_string())?;
+        let meta = file.metadata().map_err(|e| e.to_string())?;
+        if !meta.is_file() {
+            return Err("not a regular file".into());
+        }
+        let mut bytes = Vec::new();
+        let mut chunk = [0; 64 * 1024];
+        loop {
+            let count = file.read(&mut chunk).map_err(|e| e.to_string())?;
+            if count == 0 {
+                break;
+            }
+            bytes.try_reserve(count).map_err(|e| e.to_string())?;
+            bytes.extend_from_slice(&chunk[..count]);
+        }
+        Ok(Incoming { name: name.clone(), bytes: Arc::new(bytes), modified: meta.modified().ok(), note: None, open_doc: None })
+    };
+    let result = read();
+    (name, result)
 }

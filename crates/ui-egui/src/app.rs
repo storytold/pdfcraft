@@ -253,6 +253,18 @@ impl PdfCraftApp {
             // PLAN: assumed open_worker::queue(&Host, Wake) -> JobQueue<u64, ResultKind> (pdf-shell-w13).
             opens: open_worker::queue(&host, wake.clone()),
             #[cfg(not(target_arch = "wasm32"))]
+            combine_reads: JobQueue::new(host.jobs_shared().clone(), wake.clone(), QueueOptions {
+                lanes: 1, name: "pdfcraft-combine-read", order: craft::host::queue::QueueOrder::OldestFirst,
+            }),
+            #[cfg(not(target_arch = "wasm32"))]
+            combine_read_paths: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            combine_read_active: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            combine_read_batch: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            combine_read_token: 0,
+            #[cfg(not(target_arch = "wasm32"))]
             named_destinations: queue(&host, &wake, "pdfcraft-destinations"),
             #[cfg(not(target_arch = "wasm32"))]
             pending_destinations: Vec::new(),
@@ -837,6 +849,7 @@ impl PdfCraftApp {
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.poll_pending_opens(ctx);
+            self.poll_combine_reads();
             self.poll_pending_destinations();
         }
         self.check_restored_recent();

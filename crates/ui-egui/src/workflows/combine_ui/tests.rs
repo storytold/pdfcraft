@@ -266,8 +266,42 @@ fn files_from_the_file_manager_keep_their_arrival_order_over_a_chosen_sort() {
     let mut app = PdfCraftApp::for_unit_tests();
     app.combine_tab.sort = Some((SortKey::Name, true));
     app.combine_paths(&egui::Context::default(), &paths);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while app.combine_draft.len() < 2 && std::time::Instant::now() < deadline {
+        app.poll_combine_reads();
+        std::thread::sleep(Duration::from_millis(5));
+    }
     let names: Vec<&str> = app.combine_draft.iter().map(|f| f.name.as_str()).collect();
     assert_eq!(names, ["b.pdf", "a.pdf"], "arrival order, not name order");
     assert_eq!(app.combine_tab.sort, None);
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn shell_combine_reads_refuse_directories_and_keep_tab_lifecycle() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("first.pdf");
+    let second = dir.path().join("second.pdf");
+    std::fs::write(&first, locked()).unwrap();
+    std::fs::write(&second, locked()).unwrap();
+    assert!(super::session::read_combine_path(&dir.path().to_string_lossy()).1.is_err());
+    assert!(super::session::read_combine_path(&dir.path().join("missing.pdf").to_string_lossy()).1.is_err());
+
+    let ctx = egui::Context::default();
+    let mut app = PdfCraftApp::for_unit_tests();
+    app.combine_paths(&ctx, &[first.to_string_lossy().into_owned()]);
+    app.close_combine_tab(&ctx);
+    app.combine_paths(&ctx, &[dir.path().to_string_lossy().into_owned(), second.to_string_lossy().into_owned()]);
+    // Switching away while the read runs must not let completion steal focus.
+    app.combine_tab.focused = false;
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while (app.combine_read_active.is_some() || !app.combine_read_paths.is_empty()) && std::time::Instant::now() < deadline {
+        app.poll_combine_reads();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(app.combine_read_active.is_none());
+    let names: Vec<&str> = app.combine_draft.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["second.pdf"], "the closed tab's pending file is not restored");
+    assert!(!app.combine_showing(), "a background result does not focus Combine");
 }
