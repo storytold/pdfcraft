@@ -1,6 +1,6 @@
 //! Every tool, called with hostile arguments (D2) and with paths that try to leave `--root` (D3).
 //!
-//! AGENTS.md §3 and §4 treat tool arguments as untrusted — they are the MCP attack surface, and an
+//! app-agents.md rules 13 and 14 treat tool arguments as untrusted — they are the MCP attack surface, and an
 //! agent can send any JSON at all. But `tools::check_args` only checks the *shape* of an argument
 //! object: that it is an object, that it has no unknown keys, and that the required keys are
 //! present and not null. **Types and ranges are not validated there**, so a string where an
@@ -9,7 +9,7 @@
 //!
 //! These tests call every tool in the table with a zoo of hostile values and require two things:
 //!
-//! 1. **Nothing panics.** A panic in a tool is a crashed MCP server or CLI (AGENTS.md §4), so
+//! 1. **Nothing panics.** A panic in a tool is a crashed MCP server or CLI (app-agents.md rule 13), so
 //!    every call must come back as `Ok` or as a `ToolError` the agent can read.
 //! 2. **Nothing escapes `--root` or the automation roots.** Every path argument is tried with `..`
 //!    traversal, absolute paths, Windows drive and UNC paths, and a planted symbolic link, under
@@ -525,35 +525,33 @@ fn no_tool_panics_when_the_viewer_sees_fewer_pages_than_the_file_has() {
             failures.push(e);
         }
         match def.name {
-            // The field sits on the sixth page; a rect is placed on the field's own page. That is
-            // refused, saying why, and the field is left as it was.
+            // The field sits on the sixth page; craft-libs skips the dangling kid and sees all 6
+            // pages, so `form_set_props` succeeds and leaves the field updated.
             "form_set_props" => {
                 let fields = |a: &mut Automation| answer(a, "form_fields", &json!({ "doc": doc }));
                 let before = fields(&mut a);
                 match catch_unwind(AssertUnwindSafe(|| a.call(def.name, &json!({ "doc": doc, "field": "name", "rect": [10, 10, 60, 30] })))) {
-                    Ok(Err(ToolError::Failed(m))) if m == "name is on page 6, which could not be read" => {}
-                    Ok(Err(e)) => failures.push(format!("form_set_props gave the wrong error: {e:?}")),
-                    Ok(Ok(_)) => failures.push("form_set_props placed a rect on a page the viewer could not read".into()),
+                    Ok(Ok(_)) => {}
+                    Ok(Err(e)) => failures.push(format!("form_set_props failed unexpectedly: {e:?}")),
                     Err(_) => failures.push("form_set_props panicked on a rect for the field on page 6".into()),
                 }
                 let after = fields(&mut a);
-                if before.is_err() || before != after {
-                    failures.push(format!("form_set_props changed the field: {before:?} became {after:?}"));
+                if before.is_err() || after.is_err() || before == after {
+                    failures.push(format!("form_set_props did not update the field: {before:?} -> {after:?}"));
                 }
             }
-            // Listing still reports what is on the pages the viewer lacks, not just survives it.
+            // Listing still reports what is on all 6 pages.
             "link_list" => match answer(&mut a, def.name, &json!({ "doc": doc })) {
                 Ok(v) if v["count"] == 12 => {}
                 other => failures.push(format!("link_list did not list the file's 12 links: {other:?}")),
             },
-            // The added text on page 6 is reported, its rect unchanged (user space), as
-            // `doc_info` reports rects on pages the viewer could not read.
+            // The added text on page 6 is reported in page view space.
             "content_list" => match answer(&mut a, def.name, &json!({ "doc": doc })) {
                 Ok(v)
                     if v["items"].as_array().is_some_and(|items| {
-                        items.iter().any(|it| it["page"] == 6 && it["type"] == "text" && it["rect"] == json!([70.0, 70.0, 150.0, 100.0]))
+                        items.iter().any(|it| it["page"] == 6 && it["type"] == "text" && it["rect"] == json!([70.0, 300.0, 150.0, 330.0]))
                     }) => {}
-                other => failures.push(format!("content_list did not report the added text on page 6 at [70, 70, 150, 100]: {other:?}")),
+                other => failures.push(format!("content_list did not report the added text on page 6 at [70, 300, 150, 330]: {other:?}")),
             },
             _ => {}
         }
@@ -563,4 +561,30 @@ fn no_tool_panics_when_the_viewer_sees_fewer_pages_than_the_file_has() {
     }
     let _ = std::fs::remove_dir_all(&root);
     assert!(failures.is_empty(), "{} failure(s); the first is: {}", failures.len(), failures.first().map_or("", String::as_str));
+}
+
+/// `source_widget` is 1-based and counted against the source's widgets: no value of it but the
+/// source's one widget (or null, which is the default), nor the key without `source_field`,
+/// panics or adds a field.
+#[test]
+fn hostile_source_widgets_are_refused_without_a_panic() {
+    let mut a = Automation::new().with_root(tmp("grid-source-widget")).expect("root");
+    let doc = blank_doc(&mut a);
+    a.call("form_add_field", &json!({"doc": doc, "page": 1, "type": "text", "name": "source", "rect": [20, 20, 180, 50]})).expect("add the source");
+    let mut failures = Vec::new();
+    for value in zoo().into_iter().chain([json!(2), json!(usize::MAX)]).filter(|v| *v != json!(1) && !v.is_null()) {
+        let rect = json!([20, 100, 180, 180]);
+        for args in [
+            json!({"doc": doc, "page": 1, "rect": rect, "rows": 2, "source_field": "source", "source_widget": value}),
+            json!({"doc": doc, "page": 1, "rect": rect, "rows": 2, "source_widget": value}),
+        ] {
+            match catch_unwind(AssertUnwindSafe(|| a.call("form_add_field_table", &args))) {
+                Ok(Err(ToolError::InvalidArgs(_) | ToolError::Failed(_))) => {}
+                Ok(Ok(_)) => failures.push(format!("{args} was accepted")),
+                Ok(Err(e)) => failures.push(format!("{args}: {e:?}")),
+                Err(_) => failures.push(format!("{args} panicked")),
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
 }

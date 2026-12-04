@@ -39,6 +39,278 @@ fn fixture() -> Document {
     document(&objs)
 }
 
+#[test]
+fn grid_copy_preserves_properties_and_has_an_independent_value() {
+    let mut doc = fixture();
+    let source = field(&fields(&doc), "notes").clone();
+    copy_field(&mut doc, "notes", 0, 0, [50.0, 400.0, 250.0, 480.0], "notes_1").unwrap();
+    let copied = field(&fields(&doc), "notes_1").clone();
+    assert_eq!(copied.kind, source.kind);
+    assert_eq!(copied.flags, source.flags);
+    assert_eq!(copied.da, source.da);
+    assert_eq!(copied.widgets[0].rect, [50.0, 400.0, 250.0, 480.0]);
+    set_value(&mut doc, "notes_1", &FieldValue::Text("new value".into())).unwrap();
+    let reopened = reopen(&doc);
+    let all = fields(&reopened);
+    assert_eq!(field(&all, "notes_1").value, ["new value"]);
+    assert_ne!(field(&all, "notes").value, ["new value"]);
+}
+
+#[test]
+fn grid_copy_checkbox_preserves_appearance_and_rejects_taken_names() {
+    let mut doc = fixture();
+    copy_field(&mut doc, "agree", 0, 0, [350.0, 400.0, 370.0, 420.0], "agree_copy").unwrap();
+    let all = fields(&doc);
+    assert_eq!(field(&all, "agree_copy").kind, FieldKind::CheckBox);
+    assert_eq!(field(&all, "agree_copy").widgets[0].on_state, field(&all, "agree").widgets[0].on_state);
+    let (copied, source) = (normal_states(&doc, field(&all, "agree_copy")), normal_states(&doc, field(&all, "agree")));
+    assert_eq!(copied.len(), source.len(), "every appearance state is copied");
+    for ((state, copy_ref), (source_state, source_ref)) in copied.iter().zip(&source) {
+        assert_eq!(state, source_state);
+        assert_ne!(copy_ref, source_ref, "the copy has a stream of its own");
+        assert_eq!(doc.get(*copy_ref), doc.get(*source_ref), "and it draws the same custom look");
+    }
+    set_value(&mut doc, "agree_copy", &FieldValue::Check(true)).unwrap();
+    let reopened = reopen(&doc);
+    let all = fields(&reopened);
+    assert_ne!(field(&all, "agree_copy").value, field(&all, "agree").value);
+    let before = all.len();
+    assert!(copy_field(&mut doc, "agree", 0, 0, [0.0, 0.0, 20.0, 20.0], "agree_copy").is_err());
+    assert_eq!(fields(&doc).len(), before);
+    assert!(copy_field(&mut doc, "size", 0, 0, [0.0, 0.0, 20.0, 20.0], "radio_copy").is_err());
+}
+
+#[test]
+fn grid_copy_does_not_share_indirect_appearance_dictionaries() {
+    let mut doc = fixture();
+    let source = field(&fields(&doc), "name").obj;
+    let source_dict = doc.get(source).as_dict().unwrap().clone();
+    let mk = doc.add(source_dict.get(b"MK").unwrap().clone());
+    let mut bs = pdfcraft_cos::Dict::new();
+    bs.set(b"W".to_vec(), Object::Real(1.0));
+    let bs = doc.add(Object::Dict(bs));
+    doc.update_dict(source, |d| {
+        d.set(b"MK".to_vec(), Object::Ref(mk));
+        d.set(b"BS".to_vec(), Object::Ref(bs));
+    })
+    .unwrap();
+    copy_field(&mut doc, "name", 0, 0, [50.0, 400.0, 250.0, 420.0], "name_copy").unwrap();
+    let before = look(&doc, field(&fields(&doc), "name"));
+    let props = FieldProps {
+        appearance: Some(LookPatch { fill: Some(Some([0.0, 0.0, 1.0])), width: Some(3.0), ..Default::default() }),
+        ..Default::default()
+    };
+    set_props(&mut doc, "name_copy", &props).unwrap();
+    let all = fields(&doc);
+    assert_eq!(look(&doc, field(&all, "name")), before);
+    assert_ne!(look(&doc, field(&all, "name_copy")), before);
+}
+
+#[test]
+fn grid_copy_preserves_inherited_properties_and_rejects_invalid_geometry() {
+    let mut doc = fixture();
+    let source = field(&fields(&doc), "address.city").obj;
+    let parent = doc.get(source).as_dict().unwrap().reference(b"Parent").unwrap();
+    doc.update_dict(source, |d| {
+        d.remove(b"FT");
+    })
+    .unwrap();
+    doc.update_dict(parent, |d| {
+        d.set(b"FT".to_vec(), Object::name("Tx"));
+        d.set(b"Ff".to_vec(), Object::Int(i64::from(flags::MULTILINE)));
+    })
+    .unwrap();
+    copy_field(&mut doc, "address.city", 0, 0, [50.0, 400.0, 250.0, 420.0], "city_copy").unwrap();
+    let all = fields(&doc);
+    assert!(field(&all, "city_copy").has(flags::MULTILINE));
+    let before = all.len();
+    for rect in [[f64::NAN, 0.0, 20.0, 20.0], [0.0, 0.0, f64::INFINITY, 20.0], [-f64::MAX, 0.0, f64::MAX, 20.0], [0.0; 4]] {
+        assert!(copy_field(&mut doc, "address.city", 0, 0, rect, "invalid_copy").is_err());
+        assert_eq!(fields(&doc).len(), before);
+    }
+}
+
+#[test]
+fn grid_copy_keeps_widget_overrides_when_field_and_widget_are_separate() {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>".into(),
+        "<< /Fields [5 0 R] >>".into(),
+        "<< /FT /Tx /T (source) /DA (/Helv 12 Tf 0 g) /Kids [6 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /Parent 5 0 R /P 3 0 R /Rect [20 300 120 320] /DA (/Helv 8 Tf 1 0 0 rg) /Foo (kept) /NM (unique) >>".into(),
+    ];
+    let mut doc = document(&objs);
+    copy_field(&mut doc, "source", 0, 0, [20.0, 250.0, 120.0, 270.0], "copy").unwrap();
+    let all = fields(&doc);
+    let copy = field(&all, "copy");
+    let object = doc.get(copy.obj);
+    let dict = object.as_dict().unwrap();
+    assert!(dict.contains(b"Foo"));
+    assert!(!dict.contains(b"NM"), "an annotation name must not be duplicated");
+    assert_eq!(copy.da, "/Helv 8 Tf 1 0 0 rg");
+}
+
+/// One page with a check box `box` of two widgets drawing on states `first` and `second`, with
+/// `opt` (`/Opt`, PDF array body) when given.
+fn two_widget_box(first: &str, second: &str, opt: Option<&str>) -> Document {
+    let opt = opt.map_or(String::new(), |o| format!(" /Opt [{o}]"));
+    let kid = |state: &str, x: u32| {
+        format!(
+            "<< /Type /Annot /Subtype /Widget /Parent 4 0 R /AS /Off /Rect [{x} 300 {} 315] /P 3 0 R /AP << /N << /{state} 7 0 R /Off 7 0 R >> >> >>",
+            x + 15
+        )
+    };
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R] >>".into(),
+        format!("<< /FT /Btn /T (box) /V /Off{opt} /Kids [5 0 R 6 0 R] >>"),
+        kid(first, 20),
+        kid(second, 60),
+        "<< /Length 0 >>
+stream
+
+endstream"
+            .into(),
+    ];
+    document(&objs)
+}
+
+#[test]
+fn grid_copy_refuses_a_check_box_whose_widgets_export_different_values() {
+    for doc in [two_widget_box("A", "B", None), two_widget_box("Yes", "Yes", Some("(A) (B)"))] {
+        let mut doc = doc;
+        let before = fields(&doc).len();
+        assert!(copy_field(&mut doc, "box", 0, 0, [20.0, 200.0, 35.0, 215.0], "box_copy").is_err());
+        assert_eq!(fields(&doc).len(), before);
+    }
+}
+
+#[test]
+fn grid_copy_takes_a_check_box_whose_widgets_export_one_value() {
+    let mut doc = two_widget_box("Yes", "Yes", Some("(X) (X)"));
+    copy_field(&mut doc, "box", 1, 0, [20.0, 200.0, 35.0, 215.0], "box_copy").unwrap();
+    let all = fields(&doc);
+    let copy = field(&all, "box_copy");
+    assert_eq!(copy.export_of(0), Some("X"), "the copy exports what its source widget did");
+    assert_eq!(copy.export_of(0), field(&all, "box").export_of(1));
+}
+
+#[test]
+fn grid_copy_of_a_check_box_exports_its_on_state_when_opt_is_not_one_per_widget() {
+    let mut doc = two_widget_box("Yes", "Yes", Some("(A) (B) (C)"));
+    assert_eq!(field(&fields(&doc), "box").export_of(1), Some("Yes"));
+    copy_field(&mut doc, "box", 1, 0, [20.0, 200.0, 35.0, 215.0], "box_copy").unwrap();
+    assert_eq!(field(&fields(&doc), "box_copy").export_of(0), Some("Yes"), "a stray /Opt entry must not become the copy's export value");
+}
+
+#[test]
+fn grid_copy_of_a_check_box_exports_the_value_its_widget_did_past_an_unreadable_opt_entry() {
+    let mut doc = two_widget_box("Yes", "Yes", Some("5 (X) (X)"));
+    assert_eq!(field(&fields(&doc), "box").export_of(0), Some("X"));
+    copy_field(&mut doc, "box", 0, 0, [20.0, 200.0, 35.0, 215.0], "box_copy").unwrap();
+    assert_eq!(field(&fields(&doc), "box_copy").export_of(0), Some("X"));
+}
+
+#[test]
+fn grid_copy_keeps_a_widget_that_is_read_only_on_its_own() {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>".into(),
+        "<< /Fields [5 0 R] >>".into(),
+        format!("<< /FT /Tx /T (source) /Ff {} /DA (/Helv 12 Tf 0 g) /Kids [6 0 R] >>", flags::MULTILINE),
+        "<< /Type /Annot /Subtype /Widget /Parent 5 0 R /Ff 1 /P 3 0 R /Rect [20 300 120 320] >>".into(),
+    ];
+    let mut doc = document(&objs);
+    assert!(field(&fields(&doc), "source").widgets[0].read_only);
+    copy_field(&mut doc, "source", 0, 0, [20.0, 250.0, 120.0, 270.0], "copy").unwrap();
+    let all = fields(&doc);
+    let copy = field(&all, "copy");
+    assert!(copy.widgets[0].read_only && copy.read_only(), "the copy is read-only as its source widget was");
+    assert!(copy.has(flags::MULTILINE), "and keeps the field's own flags");
+}
+
+#[test]
+fn grid_copy_of_a_check_box_ignores_its_widgets_button_kind_bits() {
+    for bits in [flags::RADIO, flags::PUSH_BUTTON] {
+        let ff = bits | flags::READ_ONLY;
+        let objs: Vec<String> = vec![
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>".into(),
+            "<< /Fields [5 0 R] >>".into(),
+            "<< /FT /Btn /T (box) /V /Off /Kids [6 0 R] >>".into(),
+            format!("<< /Type /Annot /Subtype /Widget /Parent 5 0 R /Ff {ff} /AS /Off /P 3 0 R /Rect [20 300 35 315] >>"),
+        ];
+        let mut doc = document(&objs);
+        assert_eq!(field(&fields(&doc), "box").kind, FieldKind::CheckBox);
+        copy_field(&mut doc, "box", 0, 0, [20.0, 250.0, 35.0, 265.0], "box_copy").unwrap();
+        let all = fields(&doc);
+        let copy = field(&all, "box_copy");
+        assert_eq!(copy.kind, FieldKind::CheckBox, "widget /Ff {ff} must not change the copy's kind");
+        assert!(copy.read_only(), "the widget's read-only bit still reaches the copy");
+    }
+}
+
+#[test]
+fn grid_copy_keeps_a_transparent_borderless_multiline_look() {
+    let mut doc = fixture();
+    let bare = FieldProps {
+        appearance: Some(LookPatch { fill: Some(None), border: Some(None), width: Some(0.0), ..Default::default() }),
+        ..Default::default()
+    };
+    set_props(&mut doc, "notes", &bare).unwrap();
+    let source = field(&fields(&doc), "notes").clone();
+    let styled = look(&doc, &source);
+    assert!(source.has(flags::MULTILINE) && styled.fill.is_none() && styled.border.is_none());
+    copy_field(&mut doc, "notes", 0, 0, [50.0, 400.0, 250.0, 480.0], "notes_2").unwrap();
+    set_value(&mut doc, "notes_2", &FieldValue::Text("one\ntwo".into())).unwrap();
+    let reopened = reopen(&doc);
+    let all = fields(&reopened);
+    let copy = field(&all, "notes_2");
+    assert!(copy.has(flags::MULTILINE), "the copy stays multi-line");
+    assert_eq!(look(&reopened, copy), styled, "the copy keeps no background and no border");
+}
+
+#[test]
+fn grid_copy_is_no_longer_part_of_an_xfa_template() {
+    let mut doc = fixture();
+    let source = field(&fields(&doc), "notes").obj;
+    doc.update_dict(source, |d| d.set(b"PCSom".to_vec(), Object::String(PdfString::text("form1[0].notes[0]")))).unwrap();
+    copy_field(&mut doc, "notes", 0, 0, [50.0, 400.0, 250.0, 480.0], "notes_3").unwrap();
+    let all = fields(&doc);
+    assert!(doc.get(field(&all, "notes").obj).as_dict().unwrap().contains(b"PCSom"));
+    assert!(!doc.get(field(&all, "notes_3").obj).as_dict().unwrap().contains(b"PCSom"), "a new layout would drop a copy bound to the template");
+}
+
+#[test]
+fn grid_copy_redraws_its_own_appearance_not_the_sources() {
+    let mut doc = fixture();
+    // A password field's edited appearance is redrawn in place.
+    set_value(&mut doc, "pin", &FieldValue::Text("12".into())).unwrap();
+    copy_field(&mut doc, "pin", 0, 0, [50.0, 400.0, 150.0, 420.0], "pin_copy").unwrap();
+    let source = normal(&doc, field(&fields(&doc), "pin"));
+    let before = doc.get(source);
+    set_value(&mut doc, "pin_copy", &FieldValue::Text("123456".into())).unwrap();
+    assert_eq!(normal(&doc, field(&fields(&doc), "pin")), source);
+    assert_eq!(doc.get(source), before, "setting the copy leaves the source's look as it was");
+}
+
+/// The widget's `/AP /N` stream.
+fn normal(doc: &Document, f: &Field) -> pdfcraft_cos::ObjRef {
+    let ap = doc.resolve(doc.get(f.widgets[0].obj).as_dict().unwrap().get(b"AP").unwrap());
+    ap.as_dict().unwrap().reference(b"N").unwrap()
+}
+
+/// The widget's `/AP /N` states and their streams.
+fn normal_states(doc: &Document, f: &Field) -> Vec<(Vec<u8>, pdfcraft_cos::ObjRef)> {
+    let ap = doc.resolve(doc.get(f.widgets[0].obj).as_dict().unwrap().get(b"AP").unwrap());
+    let states = doc.resolve(ap.as_dict().unwrap().get(b"N").unwrap());
+    states.as_dict().unwrap().iter().map(|(k, v)| (k.clone(), v.as_ref().unwrap())).collect()
+}
+
 /// A PDF of the given objects (numbered from 1).
 fn document(objs: &[String]) -> Document {
     let mut out = b"%PDF-1.7\n".to_vec();
@@ -1260,6 +1532,83 @@ fn thai_a_field_font_cannot_hold_is_drawn_from_the_thai_face() {
     }
 }
 
+/// #6822: Greek typed into a field whose font (Helvetica, WinAnsi) can't hold it is stored as typed
+/// (a UTF-16BE text string) and drawn from the bundled Inter face, beside the field's font, rather
+/// than as `?`: nothing is marked and other viewers aren't asked to redraw. Latin beside it stays
+/// in the field's font, and text WinAnsi holds is drawn in it alone, as before.
+#[test]
+fn greek_a_field_font_cannot_hold_is_drawn_from_the_bundled_face() {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 7 0 R 8 0 R] >>".into(),
+        "<< /Fields [6 0 R 7 0 R 8 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (greek) /DA (/Helv 10 Tf 0 g) /Rect [50 700 250 720] /P 3 0 R >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (mixed) /Ff 4096 /DA (/Helv 10 Tf 0 g) /Rect [50 600 350 660] /P 3 0 R >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (western) /DA (/Helv 10 Tf 0 g) /Rect [50 500 250 520] /P 3 0 R >>".into(),
+    ];
+    let mut doc = document(&objs);
+    let greek = "Γειά σου";
+    let mixed = "Name: Γειά\nσου ok";
+    let western = "Café (±)";
+    set_value(&mut doc, "greek", &FieldValue::Text(greek.into())).unwrap();
+    set_value(&mut doc, "mixed", &FieldValue::Text(mixed.into())).unwrap();
+    set_value(&mut doc, "western", &FieldValue::Text(western.into())).unwrap();
+    let doc = reopen(&doc);
+    // The values, as typed: /V is UTF-16BE behind its byte order mark.
+    for (name, typed) in [("greek", greek), ("mixed", mixed), ("western", western)] {
+        let all = fields(&doc);
+        let f = field(&all, name);
+        assert_eq!(f.value, [typed]);
+        let v = doc.get(f.obj).as_dict().unwrap().get(b"V").unwrap().as_string().unwrap().bytes.clone();
+        let utf16: Vec<u8> = [0xFE, 0xFF].into_iter().chain(typed.encode_utf16().flat_map(u16::to_be_bytes)).collect();
+        assert_eq!(v, utf16, "{name}");
+    }
+    assert!(undrawn_fields(&doc).is_empty(), "{:?}", undrawn_fields(&doc));
+    assert!(!need_appearances(&doc), "no viewer needs to redraw what is drawn");
+    // The normal appearance's content and its font resources.
+    let drawn = |name: &str| {
+        let all = fields(&doc);
+        let w = &field(&all, name).widgets[0];
+        let wd = doc.get(w.obj).as_dict().unwrap().clone();
+        assert_eq!(pdfcraft_fonts::undrawn_mark(&wd), None, "{name}");
+        assert!(wd.get(b"DA").and_then(|o| o.as_string()).is_some_and(|s| s.to_text().starts_with("/Helv ")), "the /DA is kept");
+        let n = wd.get(b"AP").unwrap().as_dict().unwrap().reference(b"N").unwrap();
+        let Object::Stream(s) = &*doc.get(n) else { panic!() };
+        let fonts = s.dict.get(b"Resources").and_then(|r| r.as_dict()).and_then(|r| r.get(b"Font")).and_then(|f| f.as_dict()).unwrap().clone();
+        (s.decoded().unwrap(), fonts)
+    };
+    fn has(hay: &[u8], needle: &[u8]) -> bool {
+        hay.windows(needle.len()).any(|w| w == needle)
+    }
+    for name in ["greek", "mixed"] {
+        let (ap, fonts) = drawn(name);
+        assert!(!ap.contains(&b'?'), "{name}: {}", String::from_utf8_lossy(&ap));
+        let (key, font) = fonts.iter().find(|(k, _)| k.starts_with(b"PCLa")).expect("a font from the bundled face");
+        assert!(has(&ap, &[&b"/"[..], key.as_slice(), &b" "[..]].concat()), "{name} shows it");
+        let font = font.as_dict().unwrap();
+        assert_eq!(font.name(b"Subtype"), Some(&b"Type3"[..]));
+        let Object::Stream(cmap) = &*doc.get(font.reference(b"ToUnicode").unwrap()) else { panic!("ToUnicode is a stream object") };
+        let cmap = String::from_utf8_lossy(&cmap.decoded().unwrap()).into_owned();
+        assert!(cmap.contains("<03C3>") && cmap.contains("<03BF>") && cmap.contains("<03C5>"), "σου copies as typed: {cmap}");
+    }
+    let (greek_ap, _) = drawn("greek");
+    assert!(has(&greek_ap, b"( ) Tj"), "the space between the words is Helvetica's");
+    let (mixed_ap, _) = drawn("mixed");
+    assert!(has(&mixed_ap, b"(Name: ) Tj") && has(&mixed_ap, b"( ok) Tj"), "{}", String::from_utf8_lossy(&mixed_ap));
+    // Text WinAnsi holds: Helvetica alone, with the bytes it always had.
+    let (ap, fonts) = drawn("western");
+    assert_eq!(fonts.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(), [b"Helv".to_vec()]);
+    let shown = [pdfcraft_fonts::literal(&pdfcraft_fonts::win_ansi(western)), b" Tj".to_vec()].concat();
+    assert!(has(&ap, &shown), "{}", String::from_utf8_lossy(&ap));
+    // A character the bundled face lacks is still drawn as `?` and reported, beside drawn Greek.
+    let mut doc = doc;
+    set_value(&mut doc, "greek", &FieldValue::Text("Γειά 北".into())).unwrap();
+    assert_eq!(undrawn_fields(&doc), [("greek".to_string(), '北')]);
+    assert!(need_appearances(&doc));
+}
+
 /// A document that declares PDF/A can't ask other viewers to redraw its fields (PDF/A forbids
 /// `/NeedAppearances`): the value is still kept and its widget marked, and the flag stays off.
 #[test]
@@ -1868,7 +2217,7 @@ fn formats_validation_and_calculations_run_like_acrobat() {
     );
     assert_eq!(
         set_value(&mut doc, "Qty", &FieldValue::Text("120".into())),
-        Err(FormError::Invalid("Invalid value: must be greater than or equal to 1 and less than or equal to 99.".into()))
+        Err(FormError::Rejected("Invalid value: must be greater than or equal to 1 and less than or equal to 99.".into()))
     );
     assert_eq!(field(&fields(&doc), "Qty").value, ["2"]);
     // Dates: stored as typed, shown in the format; impossible dates are refused.
@@ -2002,7 +2351,7 @@ fn unsupported_first_validation_call_preserves_custom_script_dispatch() {
         let mut scripts = RejectingInterpreter { calls: 0 };
         assert_eq!(
             set_value_with(&mut doc, "amount", &FieldValue::Text("10".into()), &mut scripts),
-            Err(FormError::Invalid("custom validation ran".into()))
+            Err(FormError::Rejected("custom validation ran".into()))
         );
         assert_eq!(scripts.calls, 1);
         assert_eq!(field(&fields(&doc), "amount").value, ["20"]);
@@ -3784,6 +4133,23 @@ fn check_box_redraw_keeps_down_states_it_still_draws() {
     assert!(!d.contains(b"Gone"), "a state the box no longer draws");
 }
 
+/// A script that sets a check box keeps its on and off appearances: only text and combo boxes are
+/// redrawn through a Format script.
+#[test]
+fn a_check_box_a_script_sets_keeps_its_state_appearances() {
+    let mut doc = one_page();
+    add_field(&mut doc, 0, [10.0, 40.0, 30.0, 60.0], &NewField::CheckBox, Some("agree")).unwrap();
+    let change = FieldChange { name: "agree".into(), value: Some(vec!["Yes".into()]), formatted: true, ..Default::default() };
+    apply_script_changes(&mut doc, &[change], &mut NoScripts).unwrap();
+
+    let widget = fields(&doc).into_iter().find(|f| f.name == "agree").unwrap().widgets[0].obj;
+    let d = doc.get(widget).as_dict().unwrap().clone();
+    assert_eq!(d.name(b"AS"), Some(b"Yes".as_slice()), "the box is drawn checked");
+    let ap = d.get(b"AP").map(|a| doc.resolve(a)).unwrap();
+    let normal = ap.as_dict().unwrap().get(b"N").map(|n| doc.resolve(n)).unwrap();
+    assert!(normal.as_dict().is_some_and(|n| n.contains(b"Yes") && n.contains(b"Off")), "{normal:?}");
+}
+
 #[test]
 /// A calculation side effect on a checkbox is visible to following calculated fields.
 fn recalc_chain_where_script_changes_checkbox() {
@@ -4314,6 +4680,132 @@ fn document_scripts_read_each_name_tree_node_once() {
         "<< /S /JavaScript /JS (var ready = true;) >>".into(),
     ]);
     assert_eq!(document_scripts_named(&doc), [("init".to_string(), "var ready = true;".to_string())]);
+}
+
+#[test]
+fn detection_names_check_boxes_from_the_nearer_neighbouring_label() {
+    use crate::detect::*;
+    let w = |t: &str, x0: f64, y0: f64, x1: f64| Word { text: t.into(), rect: [x0, y0, x1, y0 + 10.0] };
+    let names_of = |words: &[Word], boxes: &[[f64; 4]]| -> Vec<String> {
+        detect(words, &Shapes { boxes: boxes.to_vec(), rules: Vec::new() }, &[], &[])
+            .into_iter()
+            .map(|c| {
+                assert_eq!(c.kind, Kind::CheckBox);
+                c.name
+            })
+            .collect()
+    };
+
+    // #2943: "Monsieur [box]   Madame [box]" — each label ends ~4-5 pt before its box, while
+    // the next label begins 23 pt after the first box. Drawing order does not change the names.
+    let french_words = [w("Monsieur", 100.0, 532.0, 141.0), w("Madame", 180.0, 532.0, 218.0)];
+    let french_boxes = [[146.0, 532.0, 157.0, 542.0], [222.0, 532.0, 233.0, 542.0]];
+    assert_eq!(names_of(&french_words, &french_boxes), ["Monsieur", "Madame"]);
+    assert_eq!(names_of(&french_words, &[french_boxes[1], french_boxes[0]]), ["Monsieur", "Madame"]);
+
+    // Two filers on the same form ("Monsieur [ ] Madame [ ]" repeated) number the second pair.
+    let two_filers_words =
+        [w("Monsieur", 100.0, 532.0, 141.0), w("Madame", 180.0, 532.0, 218.0), w("Monsieur", 320.0, 532.0, 361.0), w("Madame", 400.0, 532.0, 438.0)];
+    let two_filers_boxes = [[146.0, 532.0, 157.0, 542.0], [222.0, 532.0, 233.0, 542.0], [366.0, 532.0, 377.0, 542.0], [442.0, 532.0, 453.0, 542.0]];
+    assert_eq!(names_of(&two_filers_words, &two_filers_boxes), ["Monsieur", "Madame", "Monsieur2", "Madame2"]);
+
+    // Even with equal 5 pt gaps ("Label [ ] Label [ ]" vs "[ ] Label [ ] Label"), each box pairs
+    // with its own neighbour rather than leaving an outer box or label orphaned.
+    let tight_left_words = [w("Monsieur", 100.0, 400.0, 140.0), w("Madame", 160.0, 400.0, 200.0)];
+    let tight_left_boxes = [[145.0, 400.0, 155.0, 410.0], [205.0, 400.0, 215.0, 410.0]];
+    assert_eq!(names_of(&tight_left_words, &tight_left_boxes), ["Monsieur", "Madame"]);
+
+    let tight_right_words = [w("Monsieur", 115.0, 400.0, 155.0), w("Madame", 175.0, 400.0, 215.0)];
+    let tight_right_boxes = [[100.0, 400.0, 110.0, 410.0], [160.0, 400.0, 170.0, 410.0]];
+    assert_eq!(names_of(&tight_right_words, &tight_right_boxes), ["Monsieur", "Madame"]);
+
+    // An unlabelled box does not steal a label that sits closer to the adjacent box.
+    assert_eq!(names_of(&[w("Madame", 180.0, 532.0, 218.0)], &french_boxes), ["Check Box1", "Madame"]);
+    assert_eq!(
+        names_of(&[w("Monsieur", 115.0, 400.0, 155.0)], &[[100.0, 400.0, 110.0, 410.0], [178.0, 400.0, 188.0, 410.0]]),
+        ["Monsieur", "Check Box1"]
+    );
+
+    // Deliberate ambiguity: "[ ] 4pt Yes 3pt [ ] No" gives Yes to the closer box.
+    assert_eq!(
+        names_of(&[w("Yes", 114.0, 400.0, 134.0), w("No", 151.0, 400.0, 166.0)], &[[100.0, 400.0, 110.0, 410.0], [137.0, 400.0, 147.0, 410.0]]),
+        ["Check Box1", "Yes"]
+    );
+
+    // A row heading ending with a colon ("Status: [ ] Single [ ] Married" or French
+    // "Civilité : Monsieur [ ] Madame [ ]") does not beat or merge into the option label,
+    // while a standalone "Married: [ ]" or "Date of birth : [ ]" still uses its prompt.
+    let prompt_words = [w("Status:", 50.0, 300.0, 96.0), w("Single", 115.0, 300.0, 145.0), w("Married", 185.0, 300.0, 225.0)];
+    let prompt_boxes = [[100.0, 300.0, 110.0, 310.0], [170.0, 300.0, 180.0, 310.0]];
+    assert_eq!(names_of(&prompt_words, &prompt_boxes), ["Single", "Married"]);
+    let civilite_words =
+        [w("Civilité", 30.0, 532.0, 72.0), w(":", 75.0, 532.0, 78.0), w("Monsieur", 100.0, 532.0, 141.0), w("Madame", 180.0, 532.0, 218.0)];
+    assert_eq!(names_of(&civilite_words, &french_boxes), ["Monsieur", "Madame"]);
+    assert_eq!(names_of(&[w("Married:", 50.0, 300.0, 95.0)], &[[100.0, 300.0, 110.0, 310.0]]), ["Married"]);
+    assert_eq!(
+        names_of(
+            &[w("Date", 30.0, 300.0, 52.0), w("of", 55.0, 300.0, 65.0), w("birth", 68.0, 300.0, 90.0), w(":", 92.0, 300.0, 95.0)],
+            &[[100.0, 300.0, 110.0, 310.0]]
+        ),
+        ["Date of birth"]
+    );
+
+    // "[ ] Oui   Non [ ]" with an 18 pt gap between "Oui" and "Non" splits the two labels
+    // between their respective boxes instead of merging "Oui Non".
+    let mixed_words = [w("Oui", 115.0, 300.0, 135.0), w("Non", 153.0, 300.0, 175.0)];
+    let mixed_boxes = [[100.0, 300.0, 110.0, 310.0], [180.0, 300.0, 190.0, 310.0]];
+    assert_eq!(names_of(&mixed_words, &mixed_boxes), ["Oui", "Non"]);
+
+    // An existing check-box widget still claims its own label so a neighbouring unlabelled box
+    // does not steal it.
+    let existing = [[100.0, 400.0, 110.0, 410.0]];
+    let remaining =
+        detect(&[w("Monsieur", 115.0, 400.0, 155.0)], &Shapes { boxes: vec![[178.0, 400.0, 188.0, 410.0]], rules: Vec::new() }, &existing, &[]);
+    assert_eq!(remaining.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Check Box1"]);
+
+    // A stray punctuation token right after the first box does not pull the next box's label in.
+    assert_eq!(names_of(&[w(".", 158.0, 532.0, 160.0), w("Madame", 180.0, 532.0, 218.0)], &french_boxes), ["Check Box1", "Madame"]);
+}
+
+/// A hostile vector page can contain arbitrarily many small squares; detection must not run
+/// pairwise comb/overlap/neighbor work on all of them, nor cubic default-name lookup.
+#[test]
+fn detection_bounds_many_small_squares_before_pairwise_work() {
+    use crate::detect::*;
+    let boxes = (0..MAX_DETECTION_BOXES * 50)
+        .map(|i| {
+            let x = (i % 100) as f64 * 30.0;
+            let y = (i / 100) as f64 * 30.0;
+            [x, y, x + 10.0, y + 10.0]
+        })
+        .collect();
+    let shapes = Shapes { boxes, rules: Vec::new() };
+    let found = detect(&[], &shapes, &[], &["Check Box1".into(), "Check Box3".into()]);
+    assert_eq!(found.len(), MAX_DETECTION_BOXES);
+    assert!(found.iter().all(|c| c.kind == Kind::CheckBox));
+    assert_eq!(found.first().unwrap().name, "Check Box2");
+    assert_eq!(found.get(1).unwrap().name, "Check Box4");
+    assert_eq!(found.last().unwrap().name, format!("Check Box{}", MAX_DETECTION_BOXES + 2));
+    assert_eq!(found.iter().map(|c| &c.name).collect::<std::collections::HashSet<_>>().len(), found.len());
+    let prefix = Shapes { boxes: shapes.boxes.iter().take(MAX_DETECTION_BOXES).copied().collect(), rules: Vec::new() };
+    assert_eq!(found, detect(&[], &prefix, &[], &["Check Box1".into(), "Check Box3".into()]));
+}
+
+#[test]
+fn detection_box_budget_counts_rejected_inputs_and_keeps_existing_exclusions() {
+    use crate::detect::*;
+    let first = [0.0, 0.0, 10.0, 10.0];
+    let last = [30.0, 0.0, 40.0, 10.0];
+    // The final input at the limit is included; the next is not, even if earlier inputs are
+    // duplicates. A later input higher on the page stays outside the budget despite reading first.
+    let mut boxes = vec![first; MAX_DETECTION_BOXES - 1];
+    boxes.push(last);
+    boxes.push([60.0, 30.0, 70.0, 40.0]);
+    let shapes = Shapes { boxes, rules: Vec::new() };
+    assert_eq!(detect(&[], &shapes, &[], &[]).iter().map(|c| c.rect).collect::<Vec<_>>(), [first, last]);
+    let mut existing = vec![[90.0, 0.0, 100.0, 10.0]; MAX_DETECTION_BOXES];
+    existing.push(last);
+    assert_eq!(detect(&[], &shapes, &existing, &[]).iter().map(|c| c.rect).collect::<Vec<_>>(), [first]);
 }
 
 #[test]
@@ -6909,6 +7401,58 @@ fn locked_button_export_edits_leave_the_document_unchanged() {
         assert!(error.to_string().contains("locked"));
         assert_eq!(write_incremental(&doc, &SaveOptions::default()).unwrap(), before);
     }
+}
+
+/// A validate action (ISO 32000-2 Table 199 `/V`) that refuses a value is a rejection the
+/// caller can tell apart: the field keeps its value and the interface drops the typing. A
+/// keystroke refusal is not one: it is about the typing, which the user may want to fix.
+#[test]
+fn a_validate_refusal_is_a_rejection_and_a_keystroke_refusal_is_not() {
+    use crate::af::Validate;
+    struct Checks;
+    impl Scripts for Checks {
+        fn run(&mut self, event: FieldEvent, script: &str, _: &Field, value: &str, _: &[Field], _: &Document) -> ScriptResult {
+            let (rc, message) = match (event, script) {
+                (FieldEvent::Validate, "short") => (value.chars().count() <= 3, Some("At most 3 characters".to_string())),
+                (FieldEvent::Validate, "never") => (false, None),
+                (FieldEvent::Keystroke, "digits") => (value.chars().all(|c| c.is_ascii_digit()), Some("Digits only".to_string())),
+                _ => (true, None),
+            };
+            ScriptResult { rc, value: value.to_string(), value_set: false, changes: Vec::new(), message: if rc { None } else { message } }
+        }
+    }
+    let mut doc = one_page();
+    for (i, name) in ["G_range", "H_short", "code", "never"].into_iter().enumerate() {
+        let y = 10.0 + 30.0 * i as f64;
+        add_field(&mut doc, 0, [10.0, y, 100.0, y + 20.0], &NewField::Text { multiline: false }, Some(name)).unwrap();
+    }
+    set_props(&mut doc, "G_range", &FieldProps { validate: Some(Validate::Range { min: Some(1.0), max: Some(100.0) }), ..FieldProps::default() })
+        .unwrap();
+    set_field_script(&mut doc, "H_short", "validate", Some("short")).unwrap();
+    set_field_script(&mut doc, "code", "keystroke", Some("digits")).unwrap();
+    set_field_script(&mut doc, "never", "validate", Some("never")).unwrap();
+    let set = |doc: &mut Document, name: &str, v: &str| set_value_with(doc, name, &FieldValue::Text(v.into()), &mut Checks);
+
+    assert_eq!(
+        set(&mut doc, "G_range", "150"),
+        Err(FormError::Rejected("Invalid value: must be greater than or equal to 1 and less than or equal to 100.".into()))
+    );
+    assert!(field(&fields(&doc), "G_range").value.is_empty(), "the field keeps its (blank) value");
+    assert_eq!(set(&mut doc, "G_range", "50"), Ok(()));
+    assert_eq!(field(&fields(&doc), "G_range").value, ["50"], "a value in range commits");
+    assert_eq!(
+        set(&mut doc, "G_range", "0"),
+        Err(FormError::Rejected("Invalid value: must be greater than or equal to 1 and less than or equal to 100.".into()))
+    );
+    assert_eq!(field(&fields(&doc), "G_range").value, ["50"], "and stays when the next one is refused");
+
+    assert_eq!(set(&mut doc, "H_short", "abcd"), Err(FormError::Rejected("At most 3 characters".into())), "the script's alert is the message");
+    assert!(field(&fields(&doc), "H_short").value.is_empty());
+    assert_eq!(set(&mut doc, "H_short", "abc"), Ok(()));
+    assert_eq!(set(&mut doc, "never", "x"), Err(FormError::Rejected("The value entered is not valid for the field [ never ]".into())), "no alert");
+
+    assert_eq!(set(&mut doc, "code", "x1"), Err(FormError::Invalid("Digits only".into())), "a keystroke refusal is not a rejected value");
+    assert_eq!(set(&mut doc, "code", "12"), Ok(()));
 }
 
 /// A widget reached from `/Fields` as an unnamed kid of a plain field, whose own `/Parent` is an

@@ -313,6 +313,7 @@ fn autotag_refuses_marked_content_it_cannot_nest() {
         ("a mark closed and another opened inside a path", "/P BMC 0 0 m EMC /Span BMC 10 10 l S BT /F1 12 Tf 72 700 Td (a) Tj ET EMC"),
         ("surplus operands before BMC", "/P /OC BMC BT /F1 12 Tf 72 700 Td (a) Tj ET EMC"),
         ("surplus operands before BDC", "/P <<>> /Span <</MCID 0>> BDC BT /F1 12 Tf 72 700 Td (a) Tj ET EMC"),
+        ("an operand before EMC", "/P BMC BT /F1 12 Tf 72 700 Td (a) Tj ET /Unexpected EMC"),
         ("another writer's span with an MCID", "/Span <</MCID 0>> BDC BT /F1 12 Tf 72 700 Td (a) Tj ET EMC"),
     ] {
         let mut doc = one_stream(content);
