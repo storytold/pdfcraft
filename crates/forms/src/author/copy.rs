@@ -184,7 +184,7 @@ fn field_half(doc: &Document, f: &Field, own: &Dict, picked: &[&Widget]) -> (Dic
     }
     let moved = if matches!(f.kind, FieldKind::CheckBox | FieldKind::Radio) { copy_opt(doc, f, picked, &mut field) } else { HashMap::new() };
     // Radio buttons copied without the selected one: none of the copies is selected.
-    if f.kind == FieldKind::Radio && !f.value.iter().any(|v| picked.iter().any(|w| w.on_state.as_ref() == Some(v))) {
+    if f.kind == FieldKind::Radio && !f.value.iter().any(|v| picked.iter().any(|w| w.on_state.as_ref() == Some(v) && w.state.as_ref() == Some(v))) {
         field.set(b"V".to_vec(), Object::name("Off"));
     }
     (field, moved)

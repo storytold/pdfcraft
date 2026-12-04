@@ -8245,6 +8245,24 @@ fn numbered_radio() -> Document {
 }
 
 #[test]
+fn copying_shared_state_radios_keeps_selection_only_with_the_selected_widget() {
+    let mut doc = radio_groups();
+    set_value(&mut doc, "plain", &FieldValue::Widget(0)).unwrap();
+    let off = paste_field(&mut doc, "plain", &[1], 0, [0.0, -40.0]).unwrap();
+    let on = paste_field(&mut doc, "plain", &[0], 0, [0.0, -80.0]).unwrap();
+    let all = paste_field(&mut doc, "plain", &[], 0, [0.0, -120.0]).unwrap();
+    let doc = reopen(&doc);
+    let fields = fields(&doc);
+    assert!(field(&fields, &off).value.is_empty());
+    assert_eq!(field(&fields, &off).widgets[0].state.as_deref(), Some("Off"));
+    assert_eq!(field(&fields, &on).value, ["Yes"]);
+    assert_eq!(field(&fields, &on).widgets[0].state.as_deref(), Some("Yes"));
+    assert_eq!(field(&fields, &all).value, ["Yes"]);
+    assert_eq!(field(&fields, &all).widgets[0].state.as_deref(), Some("Yes"));
+    assert_eq!(field(&fields, &all).widgets[1].state.as_deref(), Some("Off"));
+}
+
+#[test]
 fn copying_a_numbered_radio_button_renumbers_its_state() {
     let mut doc = numbered_radio();
     let copy = paste_field(&mut doc, "pick", &[2], 0, [0.0, -40.0]).unwrap();
