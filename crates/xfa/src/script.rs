@@ -830,6 +830,12 @@ pub fn path_is_embedded(tpl: &Template, path: &crate::DataPath) -> bool {
     !tpl.embedded_paths.is_empty() && tpl.embedded_paths.contains(&path.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>())
 }
 
+/// Does `path` hold the data of a field the page draws as text (a bound non-interactive field),
+/// in any instance of a repeating subform? A new value there needs the form laid out again.
+pub fn path_is_drawn(tpl: &Template, path: &crate::DataPath) -> bool {
+    !tpl.drawn_paths.is_empty() && tpl.drawn_paths.contains(&path.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>())
+}
+
 /// Give the field at `som` in `live`, and every other field bound to the same data node (a
 /// field inside an area shares its node with one outside, since areas are left out of data
 /// paths), the value [`form_tree`] would give it from `data` now, so a value change needs no
