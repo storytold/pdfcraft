@@ -1,19 +1,15 @@
-# Internal printer validation only. The general UI regression suite is still open.
-# Unsigned print release candidate for storytold/craft-libs#4859 (cross-app check with
-# VectorCraft). Builds this branch's head as PdfCraft 0.24.0-print-rc.2 on Windows x64 and Linux x86_64,
-# checks that craft-print resolves to craft-libs integration/print-4859 (befd8544), and uploads the
-# packages. Nothing is signed or released; the release, main and tag refs are not touched.
-name: Verify print RC (#4859)
+# Internal macOS companion to the Windows and Linux print RC builds. No publishing or notarization.
+name: Verify macOS print RC (#4859)
 
 on:
   push:
-    branches: [verify/pdfcraft-print-rc-4859]
+    branches: [verify/pdfcraft-print-rc-4859-macos]
 
 permissions:
   contents: read
 
 concurrency:
-  group: verify-print-rc-4859
+  group: verify-print-rc-4859-macos
   cancel-in-progress: false
 
 env:
@@ -48,15 +44,14 @@ jobs:
           name: pdfcraft-print-rc-cargo-lock
           path: Cargo.lock
 
-  windows:
-    name: Windows x64
+  macos:
+    name: macOS universal (Apple silicon and Intel)
     needs: graph
-    runs-on: windows-latest
+    runs-on: macos-15
     timeout-minutes: 180
     env:
-      CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: 0
-      RUST_BACKTRACE: 1
+      MACOS_SIGN_IDENTITY: "-"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -76,7 +71,7 @@ jobs:
       - id: rust
         uses: storytold/craft-common-actions/actions/rust-channel@main
         with:
-          targets: x86_64-pc-windows-msvc
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: step-security/dtolnay-rust-toolchain@8dd607977d06adf4ed49b190381e74c17a9dd25f # v1.0.0
         with:
           toolchain: ${{ steps.rust.outputs.toolchain }}
@@ -84,101 +79,38 @@ jobs:
           components: ${{ steps.rust.outputs.components }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: release-windows-x64
-          save-if: false
-      - name: Apply the RC version
-        shell: bash
-        run: cargo xtask version set "$RC_VERSION"
-      - name: Install WiX
-        uses: storytold/craft-common-actions/actions/install-wix@main
-      - name: Build and package (unsigned)
-        shell: pwsh
-        env:
-          CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
-          CRAFT_FONTS_REQUIRED: "1"
-        run: ./packaging/windows/package.ps1 -Arch x64
-      - name: Verify the portable ZIP version and hash release packages
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $zip = Get-Item "dist/release/pdfcraft-$env:RC_VERSION-windows-x64-portable.zip"
-          $extract = Join-Path $env:RUNNER_TEMP 'pdfcraft-print-rc-check'
-          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $extract
-          $cli = @(Get-ChildItem $extract -Recurse -File -Filter pdfcraft-cli.exe)
-          if ($cli.Count -ne 1) { throw "Expected exactly one portable CLI" }
-          $line = & $cli[0].FullName --version
-          if ($LASTEXITCODE -ne 0 -or (@($line)[0]) -cne "pdfcraft-cli $env:RC_VERSION") {
-            throw "Unexpected portable version: $line"
-          }
-          $line
-          Get-ChildItem dist/release -File | Sort-Object Name | ForEach-Object {
-            "{0}  {1}" -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name
-          } | Set-Content -Encoding ascii dist/release/SHA256SUMS
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pdfcraft-0.24.0-print-rc.2-windows-x64
-          path: dist/release/*
-          if-no-files-found: error
-
-  linux:
-    name: Linux x86_64
-    needs: graph
-    runs-on: ubuntu-22.04
-    timeout-minutes: 90
-    env:
-      CARGO_TERM_COLOR: always
-      CARGO_INCREMENTAL: 0
-      RUST_BACKTRACE: 1
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Export the app's build variables
-        uses: storytold/craft-common-actions/actions/export-app-build-env@main
-        with:
-          app-name: pdfcraft
-          version: ${{ env.RC_VERSION }}
-          date: "2026-12-03"
-      - name: Check out craft-fonts
-        uses: storytold/craft-common-actions/actions/checkout-craft-fonts@main
-        with:
-          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
-      - name: Check out craft-i18n
-        uses: storytold/craft-common-actions/actions/checkout-craft-i18n@main
-      - uses: storytold/craft-common-actions/actions/install-linux-deps@main
-        with:
-          deb-arch: amd64
-      - id: rust
-        uses: storytold/craft-common-actions/actions/rust-channel@main
-      - uses: step-security/dtolnay-rust-toolchain@8dd607977d06adf4ed49b190381e74c17a9dd25f # v1.0.0
-        with:
-          toolchain: ${{ steps.rust.outputs.toolchain }}
-          targets: ${{ steps.rust.outputs.targets }}
-          components: ${{ steps.rust.outputs.components }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: release-linux-x86_64
+          key: release-macos-universal
           save-if: false
       - name: Apply the RC version
         run: cargo xtask version set "$RC_VERSION"
-      - name: Build and package (AppImage, deb, rpm, tar.gz)
+      - name: Build and package (ad-hoc signed, not notarized)
         env:
           CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
           CRAFT_FONTS_REQUIRED: "1"
-        run: packaging/linux/package.sh
-      - name: Verify the AppImage version and hash release packages
+        run: bash packaging/macos/package.sh --arch universal
+      - name: Verify the packaged binaries and hash the artifacts
         run: |
           set -euo pipefail
-          shopt -s nullglob
-          images=(dist/release/*.AppImage)
-          (( ${#images[@]} == 1 ))
-          version=$(APPIMAGE_EXTRACT_AND_RUN=1 "${images[0]}" --version)
+          dmg="dist/release/pdfcraft-$RC_VERSION-macos-universal.dmg"
+          zip="dist/release/pdfcraft-cli-$RC_VERSION-macos-universal.zip"
+          mountpoint="$(mktemp -d)"
+          extracted="$(mktemp -d)"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mountpoint" "$dmg"
+          trap 'hdiutil detach "$mountpoint" >/dev/null' EXIT
+          app="$mountpoint/PdfCraft.app/Contents/MacOS/PdfCraft"
+          lipo -verify_arch arm64 x86_64 "$app"
+          version="$("$app" --version)"
           printf '%s\n' "$version"
           [[ "$version" == "pdfcraft $RC_VERSION" ]]
-          (cd dist/release && sha256sum -- *) > dist/SHA256SUMS
-          mv dist/SHA256SUMS dist/release/SHA256SUMS
+          ditto -x -k "$zip" "$extracted"
+          cli="$extracted/pdfcraft-cli-$RC_VERSION-macos-universal/pdfcraft-cli"
+          lipo -verify_arch arm64 x86_64 "$cli"
+          version="$("$cli" --version)"
+          printf '%s\n' "$version"
+          [[ "$version" == "pdfcraft-cli $RC_VERSION" ]]
+          (cd dist/release && shasum -a 256 ./*.dmg ./*.zip) > dist/release/SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: pdfcraft-0.24.0-print-rc.2-linux-x86_64
+          name: pdfcraft-0.24.0-print-rc.2-macos-universal
           path: dist/release/*
           if-no-files-found: error
