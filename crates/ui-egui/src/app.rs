@@ -377,6 +377,8 @@ impl PdfCraftApp {
             at_exit: None,
             #[cfg(target_os = "windows")]
             save_window_placement: None,
+            #[cfg(target_os = "windows")]
+            window_frame: None,
             startup_time: None,
             show_secured_notice: true,
             text_links: true,

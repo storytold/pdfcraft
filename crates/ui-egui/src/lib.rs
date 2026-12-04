@@ -464,6 +464,10 @@ pub struct PdfCraftApp {
     /// Preserve the normal Win32 placement if eframe saved a minimized window.
     #[cfg(target_os = "windows")]
     pub save_window_placement: Option<Box<WindowPlacementSaver>>,
+    /// Keeps the undecorated window's OS frame from offsetting its content and pointer (Windows,
+    /// integrated title bar). Called once per frame, before the frame's input is read.
+    #[cfg(target_os = "windows")]
+    pub window_frame: Option<Box<dyn FnMut()>>,
     /// Native launch time, consumed after the first UI pass for startup diagnostics.
     pub startup_time: Option<std::time::Instant>,
     /// Preferences: tell the user, above the pages, that a document is secured (its security
