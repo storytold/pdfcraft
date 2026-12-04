@@ -86,7 +86,7 @@ pub struct Scale {
     /// or whose values show as fractions or cut off to whole units (ISO 32000-2 §12.9.2):
     /// readings are labelled with them, and a measurement added with this scale writes them
     /// back. `unit`, `area_unit` and the factors are their first units'. `None` for single-unit
-    /// decimal scales, which `unit`, `area_unit` and `precision` describe.
+    /// decimal scales with a decimal point, which `unit`, `area_unit` and `precision` describe.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub formats: Option<Formats>,
 }
@@ -260,7 +260,11 @@ impl Scale {
         }
         let areas = format(b"A")?;
         let (area_unit, area_factor) = first(&areas)?;
-        let plain = [&xs, &distances, &areas].into_iter().chain(ys.as_ref()).all(|a| number_format::plain_precision(a).is_some());
+        // A decimal mark other than the point is kept with the formats, so readings and angles show it.
+        let plain = [&xs, &distances, &areas]
+            .into_iter()
+            .chain(ys.as_ref())
+            .all(|a| number_format::plain_precision(a).is_some() && a.iter().all(|f| f.decimal == "."));
         // The decimals a distance shows: of its only unit, or of its last one when compound.
         let precision = number_format::plain_precision(&distances)
             .or_else(|| {
@@ -443,6 +447,8 @@ fn nums(v: impl IntoIterator<Item = f64>) -> Object {
     Object::Array(v.into_iter().map(Object::Real).collect())
 }
 fn page(doc: &Document, index: usize) -> Result<pdfcraft_model::Page> {
+    #[cfg(test)]
+    PAGE_LOOKUPS.with(|n| n.set(n.get() + 1));
     pdfcraft_model::pages(doc).get(index).cloned().ok_or_else(|| invalid("measurement page does not exist"))
 }
 fn annot(doc: &Document, page_index: usize, index: usize) -> Result<(ObjRef, Dict)> {
@@ -571,7 +577,14 @@ fn scale_of(doc: &Document, d: &Dict, scales: &mut Scales) -> Result<Scale> {
     }
 }
 
-fn read_measurement(doc: &Document, d: &Dict, kind: Kind, page: usize, index: usize, scales: &mut Scales) -> Result<Measurement> {
+fn read_measurement(
+    doc: &Document,
+    d: &Dict,
+    kind: Kind,
+    (page, p): (usize, &pdfcraft_model::Page),
+    index: usize,
+    scales: &mut Scales,
+) -> Result<Measurement> {
     // An angle saved without `/Measure` takes its decimal mark from the scale in force at its first
     // point when it is read, which a viewport added since can change.
     let saved = if kind == Kind::Angle && !d.contains(b"Measure") { None } else { Some(scale_of(doc, d, scales)?) };
@@ -590,7 +603,7 @@ fn read_measurement(doc: &Document, d: &Dict, kind: Kind, page: usize, index: us
     validate_geometry(kind, &points)?;
     let scale = match saved {
         Some(scale) => scale,
-        None => points.first().and_then(|at| scale_at(doc, page, *at).ok()).unwrap_or_default(),
+        None => points.first().and_then(|at| scale_on(doc, p, *at, 1.0 / 72.0, "in").ok()).unwrap_or_default(),
     };
     let reading = reading(kind, &points, &scale)?;
     Ok(Measurement {
@@ -666,7 +679,7 @@ pub fn list(doc: &Document) -> Listing {
                 out.truncated = true;
                 return out;
             }
-            match read_measurement(doc, d, kind, page, index, &mut scales) {
+            match read_measurement(doc, d, kind, (page, p), index, &mut scales) {
                 Ok(m) => {
                     kept = kept.saturating_add(retained(&m));
                     if kept > MAX_LISTED_BYTES {
@@ -688,6 +701,8 @@ const MAX_VIEWPORTS: usize = 1024;
 thread_local! {
     /// Numbers read from viewport `/BBox` arrays.
     pub(crate) static VIEWPORT_NUMBERS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Page trees walked to find one page.
+    pub(crate) static PAGE_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Last containing viewport wins, using the first point of the measurement (ISO 32000-2 §12.9).
@@ -699,7 +714,10 @@ pub fn scale_at(doc: &Document, page_index: usize, at: Point) -> Result<Scale> {
 /// are `per_point` in a PDF point (25.4 / 72 for millimetres).
 pub fn scale_at_or(doc: &Document, page_index: usize, at: Point, per_point: f64, unit: &str) -> Result<Scale> {
     check_points(&[at])?;
-    let p = page(doc, page_index)?;
+    scale_on(doc, &page(doc, page_index)?, at, per_point, unit)
+}
+/// [`scale_at_or`] on a page already found, so a listing walks the page tree once.
+fn scale_on(doc: &Document, p: &pdfcraft_model::Page, at: Point, per_point: f64, unit: &str) -> Result<Scale> {
     if let Some(o) = p.dict.get(b"VP") {
         let o = doc.resolve(o);
         let arr = o.as_array().ok_or_else(|| invalid("invalid page viewports"))?;

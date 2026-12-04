@@ -820,8 +820,7 @@ fn an_angle_saved_without_a_scale_keeps_its_points() {
 
 #[test]
 fn an_angle_saved_without_a_scale_takes_the_decimal_mark_of_the_viewport_at_its_first_point() {
-    // A two-unit format keeps its separators (a single-unit decimal scale is read for its
-    // precision alone), so the viewport's comma reaches the angle.
+    // A two-unit format keeps its separators, so the viewport's comma reaches the angle.
     let m_cm = "[<< /U (m) /C 0.000352778 /RD (,) >> << /U (cm) /C 100 /D 10 /RD (,) >>]";
     let measure = format!("<< /Type /Measure /Subtype /RL /R (1:1) /X {m_cm} /D {m_cm} /A [<< /U (sq m) /C 1 /RD (,) >>] >>");
     let viewport = format!("/VP [<< /Type /Viewport /BBox [0 0 300 300] /Measure {measure} >>]");
@@ -832,4 +831,35 @@ fn an_angle_saved_without_a_scale_takes_the_decimal_mark_of_the_viewport_at_its_
     assert_eq!(m.reading.label, "90,0\u{b0}");
     let outside = fixture("", "/Annots [5 0 R]", &[angle]);
     assert_eq!(list(&outside).measurements[0].reading.label, "90.0\u{b0}");
+}
+
+#[test]
+fn a_single_unit_scale_with_a_decimal_comma_labels_angles_and_lengths_with_it() {
+    let x = "[<< /U (m) /C 0.000352778 /D 100 /RD (,) >>]";
+    let measure =
+        format!("<< /Type /Measure /Subtype /RL /R (1:1) /X {x} /D [<< /U (m) /C 1 /D 100 /RD (,) >>] /A [<< /U (sq m) /C 1 /RD (,) >>] >>");
+    let viewport = format!("/VP [<< /Type /Viewport /BBox [0 0 300 300] /Measure {measure} >>]");
+    let angle = "<< /Type /Annot /Subtype /PolyLine /Rect [90 90 210 210] /PCMeasureKind /Angle /Vertices [200 100 100 100 100 200] >>";
+    let d = fixture("", &format!("/Annots [5 0 R] {viewport}"), &[angle]);
+    let listing = list(&d);
+    let [m] = &listing.measurements[..] else { panic!("{listing:?}") };
+    assert_eq!(m.reading.label, "90,0\u{b0}");
+    let scale = scale_at(&d, 0, [100.0, 100.0]).unwrap();
+    let line = reading(Kind::Distance, &[[0.0, 0.0], [720.0, 0.0]], &scale).unwrap();
+    assert!(line.label.starts_with("0,25"), "{line:?}");
+}
+
+#[test]
+fn listing_angles_without_a_scale_walks_the_page_tree_once() {
+    let angle = |n: u32| {
+        format!("<< /Type /Annot /Subtype /PolyLine /Rect [90 90 210 210] /PCMeasureKind /Angle /NM (a{n}) /Vertices [200 100 100 100 100 200] >>")
+    };
+    let angles = [angle(1), angle(2), angle(3)];
+    let d = fixture("", "/Annots [5 0 R 6 0 R 7 0 R]", &angles.iter().map(String::as_str).collect::<Vec<_>>());
+    PAGE_LOOKUPS.with(|c| c.set(0));
+    let listing = list(&d);
+    assert_eq!(listing.measurements.len(), 3, "{listing:?}");
+    assert_eq!(PAGE_LOOKUPS.with(std::cell::Cell::get), 0);
+    // The public lookup still finds its page.
+    assert_eq!(scale_at(&d, 0, [100.0, 100.0]).unwrap().unit, "in");
 }
