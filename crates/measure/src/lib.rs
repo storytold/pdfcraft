@@ -3,6 +3,7 @@
 //! annotations use the measurement intents of line, polygon and polyline annotations (§12.5.6).
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+pub mod angle;
 pub mod number_format;
 pub mod snap;
 use number_format::{Formats, NumberFormat};
@@ -32,6 +33,7 @@ pub enum Kind {
     Distance,
     Perimeter,
     Area,
+    Angle,
 }
 impl Kind {
     pub fn name(self) -> &'static str {
@@ -39,6 +41,7 @@ impl Kind {
             Self::Distance => "distance",
             Self::Perimeter => "perimeter",
             Self::Area => "area",
+            Self::Angle => "angle",
         }
     }
     pub fn from_name(s: &str) -> Option<Self> {
@@ -46,14 +49,17 @@ impl Kind {
             "distance" => Some(Self::Distance),
             "perimeter" => Some(Self::Perimeter),
             "area" => Some(Self::Area),
+            "angle" => Some(Self::Angle),
             _ => None,
         }
     }
-    fn intent(self) -> &'static str {
+    /// The standard `/IT`; ISO 32000-2 names none for an angle.
+    fn intent(self) -> Option<&'static str> {
         match self {
-            Self::Distance => "LineDimension",
-            Self::Perimeter => "PolyLineDimension",
-            Self::Area => "PolygonDimension",
+            Self::Distance => Some("LineDimension"),
+            Self::Perimeter => Some("PolyLineDimension"),
+            Self::Area => Some("PolygonDimension"),
+            Self::Angle => None,
         }
     }
 }
@@ -331,6 +337,9 @@ pub struct Reading {
 pub fn reading(kind: Kind, points: &[Point], scale: &Scale) -> Result<Reading> {
     check_points(points)?;
     scale.validate()?;
+    if kind == Kind::Angle {
+        return angle::reading(points, scale);
+    }
     let points = if kind == Kind::Area { open_polygon(points) } else { points };
     let mut length = 0.0;
     for w in points.windows(2) {
@@ -394,6 +403,9 @@ pub fn open_polygon(points: &[Point]) -> &[Point] {
     }
 }
 fn validate_geometry(kind: Kind, points: &[Point]) -> Result<()> {
+    if kind == Kind::Angle {
+        return angle::validate(points);
+    }
     check_points(points)?;
     let points = if kind == Kind::Area { open_polygon(points) } else { points };
     match kind {
@@ -458,6 +470,9 @@ pub fn add(doc: &mut Document, new: &NewMeasurement, meta: &Meta) -> Result<usiz
             Shape::PolyLine { vertices: new.points.clone(), start: pdfcraft_annot::LineEnding::None, end: pdfcraft_annot::LineEnding::None }
         }
         Kind::Area => Shape::Polygon { vertices: new.points.clone(), cloud: false },
+        Kind::Angle => {
+            Shape::PolyLine { vertices: angle::path(&new.points)?, start: pdfcraft_annot::LineEnding::None, end: pdfcraft_annot::LineEnding::None }
+        }
     };
     let index = pdfcraft_annot::add_annotation(
         doc,
@@ -465,7 +480,10 @@ pub fn add(doc: &mut Document, new: &NewMeasurement, meta: &Meta) -> Result<usiz
         meta,
     )?;
     let (r, mut d) = annot(doc, new.page, index)?;
-    d.set(b"IT".to_vec(), Object::name(new.kind.intent()));
+    match new.kind.intent() {
+        Some(it) => d.set(b"IT".to_vec(), Object::name(it)),
+        None => d.set(angle::KIND_KEY.to_vec(), Object::name(angle::KIND_VALUE)),
+    }
     d.set(b"Measure".to_vec(), Object::Dict(new.scale.dictionary()?));
     d.set(b"Subj".to_vec(), PdfString::text(new.kind.name()));
     d.set(b"PCMeasureLabel".to_vec(), PdfString::text(&new.label));
@@ -552,7 +570,11 @@ fn read_measurement(doc: &Document, d: &Dict, kind: Kind, page: usize, index: us
         return Err(invalid("invalid measurement vertex count"));
     }
     let v: Vec<f64> = a.iter().map(|n| doc.resolve(n).as_f64().ok_or_else(|| invalid("invalid vertex"))).collect::<Result<_>>()?;
-    let points: Vec<Point> = v.as_chunks::<2>().0.to_vec();
+    let mut points: Vec<Point> = v.as_chunks::<2>().0.to_vec();
+    // A saved angle's first three vertices are the measured points; the rest draw its arc.
+    if kind == Kind::Angle {
+        points.truncate(3);
+    }
     validate_geometry(kind, &points)?;
     let reading = reading(kind, &points, &scale)?;
     Ok(Measurement {
@@ -598,6 +620,9 @@ pub fn list(doc: &Document) -> Listing {
                 Some(b"LineDimension") => Kind::Distance,
                 Some(b"PolyLineDimension") => Kind::Perimeter,
                 Some(b"PolygonDimension") => Kind::Area,
+                _ if d.get(angle::KIND_KEY).map(|o| doc.resolve(o)).as_deref().and_then(Object::as_name) == Some(angle::KIND_VALUE.as_bytes()) => {
+                    Kind::Angle
+                }
                 _ => continue,
             };
             // An area's boundary check compares every pair of edges: charge it before reading the
