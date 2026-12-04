@@ -217,6 +217,7 @@ impl PdfCraftApp {
             }
             _ => Vec::new(),
         };
+        let redactions_before = self.session.get(id).map(|d| d.redaction_lineage());
         match self.session.apply(id, edit.clone()) {
             Ok(()) => {
                 let Some(doc) = self.session.get(id) else { return Ok(()) };
@@ -289,7 +290,7 @@ impl PdfCraftApp {
                 // (the Apply redactions dialog then says it after its count): said, not silent.
                 // Before the scripts' output, so an alert they raise still shows.
                 self.notify_first_edit_notice(id);
-                if matches!(edit, Edit::ApplyRedactions { .. }) {
+                if self.session.get(id).map(|d| d.redaction_lineage()) != redactions_before {
                     self.count_applied_redactions(i);
                 }
                 let out = self.session.take_js_output(id);
@@ -353,7 +354,7 @@ impl PdfCraftApp {
     pub(crate) fn share_redaction_state(&mut self, i: usize) {
         let Some((id, state)) = self.views.get(i).map(|v| (v.id, v.redaction_state())) else { return };
         for view in self.views.iter_mut().filter(|v| v.id == id) {
-            view.set_redaction_state(state);
+            view.set_redaction_state(state.clone());
         }
     }
 
@@ -435,6 +436,7 @@ impl PdfCraftApp {
             Some((s.page, target, ambiguous))
         });
         let had_selection = self.views.get(i).and_then(|v| v.session.image_selection.as_ref()).is_some();
+        let redactions_before = self.session.get(id).map(|d| d.redaction_lineage());
         let result = if undo { self.session.undo(id) } else { self.session.redo(id) };
         match result {
             Ok(label) => {
@@ -453,7 +455,7 @@ impl PdfCraftApp {
                 if let Some(view) = self.views.get_mut(i) {
                     view.session.comments.history_stepped();
                 }
-                if label == (Edit::ApplyRedactions { pages: None }).label() {
+                if self.session.get(id).map(|d| d.redaction_lineage()) != redactions_before {
                     let view = &mut self.views[i];
                     let (applied, undone) = (view.redactions_applied, view.redactions_undone_after_save);
                     // Undo past the last save counts as undone; Redo first takes those back.
@@ -1312,6 +1314,7 @@ fn comment_page(edit: &Edit) -> Option<usize> {
         | Edit::MoveAnnotation { page, .. }
         | Edit::ReshapeAnnotation { page, .. }
         | Edit::SetAnnotationPopup { page, .. }
+        | Edit::SetMarkupRange { page, .. }
         | Edit::ResizeAnnotation { page, .. }
         | Edit::StyleAnnotation { page, .. }
         | Edit::FillAnnotation { page, .. }
@@ -1348,6 +1351,8 @@ fn is_form_edit(edit: &Edit) -> bool {
             | Edit::DeleteField { .. }
             | Edit::DeleteWidget { .. }
             | Edit::DuplicateField { .. }
+            | Edit::CopyField { .. }
+            | Edit::PasteField { .. }
             | Edit::SetFieldProps { .. }
             | Edit::SetFieldImage { .. }
             | Edit::SetFieldImageTarget { .. }

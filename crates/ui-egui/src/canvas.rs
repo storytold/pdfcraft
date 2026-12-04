@@ -45,6 +45,7 @@ pub(crate) mod page_parts;
 pub(crate) mod page_tools;
 pub(crate) mod pictures;
 mod presenter;
+pub mod rulers;
 pub mod scroll_speed;
 mod selection;
 pub(super) mod signature_drag;
@@ -165,6 +166,7 @@ pub struct DocView {
     pub from_attachment: Option<(DocId, String)>,
     /// What the page view shows: the page, display, zoom, fit, rotation and scroll offset.
     pub view: PageViewState,
+    shown_boxes: crate::shown_boxes::ShownBoxes,
     /// Everything the page body touches: the tools' and editors' state, the text selection, the pages placed.
     pub session: PageSession,
     /// The momentary tools (Space for the Hand, with Cmd or Alt the Zoom), held across passes by the tool host.
@@ -289,6 +291,8 @@ pub struct DocView {
     /// `redactions_applied` is below it, a delivered step is undone and Save asks where. A desktop
     /// save leaves it at 0.
     pub redactions_downloaded: usize,
+    /// Redaction identities present in the last browser delivery of this document.
+    pub(crate) redactions_delivered_lineage: Arc<Vec<u64>>,
     /// The "Signature added … Lock now" notice was dismissed; placing another signature shows it
     /// again (#2149).
     pub(crate) lock_offer_dismissed: bool,
@@ -541,13 +545,25 @@ pub enum ViewAction {
 
 impl DocView {
     /// The Apply redactions fields Save reads, which every view of a document shares.
-    pub(crate) fn redaction_state(&self) -> (usize, usize, bool, usize) {
-        (self.redactions_applied, self.redactions_undone_after_save, self.saved_redactions_cut_off, self.redactions_downloaded)
+    pub(crate) fn redaction_state(&self) -> (usize, usize, bool, usize, Arc<Vec<u64>>) {
+        (
+            self.redactions_applied,
+            self.redactions_undone_after_save,
+            self.saved_redactions_cut_off,
+            self.redactions_downloaded,
+            self.redactions_delivered_lineage.clone(),
+        )
     }
 
     /// Sets the fields [`Self::redaction_state`] returns.
-    pub(crate) fn set_redaction_state(&mut self, state: (usize, usize, bool, usize)) {
-        (self.redactions_applied, self.redactions_undone_after_save, self.saved_redactions_cut_off, self.redactions_downloaded) = state;
+    pub(crate) fn set_redaction_state(&mut self, state: (usize, usize, bool, usize, Arc<Vec<u64>>)) {
+        (
+            self.redactions_applied,
+            self.redactions_undone_after_save,
+            self.saved_redactions_cut_off,
+            self.redactions_downloaded,
+            self.redactions_delivered_lineage,
+        ) = state;
     }
 
     /// Whether a middle-button scrolling gesture is active (tests and automation).
@@ -618,6 +634,7 @@ impl DocView {
             id,
             from_attachment: None,
             view: PageViewState::from_defaults(&defaults),
+            shown_boxes: Default::default(),
             session: PageSession::new(info, highlight_fields),
             momentary: Momentary::new(NavigationOptions::default()),
             momentary_options: NavigationOptions::default(),
@@ -668,6 +685,7 @@ impl DocView {
             redactions_undone_after_save: 0,
             saved_redactions_cut_off: false,
             redactions_downloaded: 0,
+            redactions_delivered_lineage: Arc::new(Vec::new()),
             lock_offer_dismissed: false,
         }
     }
@@ -946,6 +964,7 @@ struct PageBodyCx<'a> {
     form: &'a Arc<Vec<pdfcraft_engine::FormField>>,
     today: (i64, u32, u32),
     units: crate::units::Unit,
+    shown_boxes: &'a [[Option<[f64; 4]>; 3]],
     find_marks: &'a [TextMark],
     table_preview: Option<&'a crate::field_table_ui::Preview>,
 }
@@ -1446,6 +1465,9 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
             (placed.page, xf, overlay.tabs)
         })
         .collect();
+    for (page, xf, _) in &tabs {
+        crate::shown_boxes::paint_shown(ui.painter(), xf, cx.info, *page, cx.shown_boxes);
+    }
     // 5. The overlays.
     page_overlays::PageBackdrop::new(
         body.pages,
@@ -1597,7 +1619,11 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
     };
     marks.show_at(ui, body.rect);
     image_pick::drop_stale(cx.doc, session);
-    image_pick::resolve_pending(session, cx.geometry(body), cx.doc, cx.info, cx.tools.host.jobs_shared(), cx.tools.wake);
+    // Until release the press may become a text drag. Picking the scan underneath now would erase
+    // the text selection's anchor before the first drag event can extend it.
+    if !ui.input(|i| i.pointer.primary_down()) {
+        image_pick::resolve_pending(session, cx.geometry(body), cx.doc, cx.info, cx.tools.host.jobs_shared(), cx.tools.wake);
+    }
     image_pick::show_picked(ui, body, session, cx.rotation, cx.info);
     if let Some(at) = cx.present_at {
         let (now, pointer) = ui.input(|i| (i.time, i.pointer.hover_pos()));
@@ -1733,6 +1759,8 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     }
     // The room under the notice bars, inside the rect the caller gave.
     let rect = rect.intersect(ui.available_rect_before_wrap());
+    let (ruler_outer, rect) =
+        if app.show_rulers && !app.views[index].presenting() && !app.full_screen() { rulers::reserve(rect) } else { (None, rect) };
 
     let preparing = app.is_preparing();
     // Prepare a form ▸ Calculation order: the order's steps and links on the page.
@@ -1810,6 +1838,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         _ => None,
     };
     let view_key = view.view_key();
+    let shown_boxes = if app.show_page_boxes { view.shown_boxes.get(doc) } else { Default::default() };
     let DocView { view: state, session, momentary, revisions, reports, page_sizes, .. } = &mut *view;
     let tools = page_tools::PageToolCx {
         doc,
@@ -1878,6 +1907,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         form: &form,
         today: app.session.today(),
         units: app.units,
+        shown_boxes: &shown_boxes,
         find_marks: &find_marks,
         table_preview: table_preview.as_ref(),
     };
@@ -1893,12 +1923,24 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
                 .border(border)
                 .pasteboard(surround)
                 .keep(&keep)
+                .pixel_aligned_pages()
+                .turn_per_line_event(cfg!(target_os = "windows"))
                 // Production's Go To: the page gap above the page's top.
                 .go_to_place(GoToPlace::GapAbove)
                 .fill_screen(fill_screen)
                 .show_at_with(ui, rect, &mut callbacks, page_before, page_body)
         })
         .inner;
+    // A primary click on the unclaimed pasteboard gives the reader its keyboard back. In
+    // particular, a focused zoom editor must not keep the arrow keys after the reader clicks
+    // beside a page. Canvas controls and page parts handle their own focus and are excluded.
+    // An open form editor has its own focus handoff; leave it to that path.
+    if view.session.forms.focus.is_none()
+        && let Some(pos) = out.canvas.click_at()
+        && !out.pages.iter().any(|page| page.rect.contains(pos))
+    {
+        focus::request(ui.ctx(), FocusTarget::Id(out.canvas.response.id));
+    }
     if view.view.continuous
         && let Some(page) = body_out.pressed_page
     {
@@ -1963,6 +2005,22 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     view.viewport = rect;
     view.canvas = body_out.shown;
     view.middle_scrolling = out.canvas.auto_scrolling;
+    if let Some(outer) = ruler_outer {
+        let pointer =
+            if unobstructed && ui.rect_contains_pointer(rect) { ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.contains(*p)) } else { None };
+        rulers::show(
+            ui,
+            outer,
+            rect,
+            &view.session.placed,
+            &view.page_sizes,
+            view.view.current,
+            view.view.rotation,
+            view.view.zoom,
+            app.units,
+            pointer,
+        );
+    }
     // Addresses written as plain text are found once per text layer that has arrived; the link parts read them.
     if app.text_links {
         for page in out.visible.clone() {
@@ -2133,6 +2191,29 @@ struct FrameRequests {
     generation: u64,
 }
 
+/// Opens what a field's menu item picked in view `index`; Properties is handled with the other property requests.
+fn open_field_menu_pick(
+    app: &mut PdfCraftApp,
+    ctx: &egui::Context,
+    index: usize,
+    pick: FieldMenu,
+    form: &[pdfcraft_engine::FormField],
+    generation: u64,
+) {
+    match pick {
+        FieldMenu::Duplicate(name) => crate::dialogs::duplicate_field::open(app, ctx, name),
+        FieldMenu::Copies(name, widget) => {
+            let doc = app.views[index].id;
+            // As for a drawn table: the window lasts while the form is prepared.
+            if crate::field_table_ui::open_copies(app, doc, name, widget, form, generation) {
+                app.left = crate::LeftPanel::Tool("form");
+                app.reveal_tools();
+            }
+        }
+        FieldMenu::Properties => {}
+    }
+}
+
 /// Opens the dialogs and runs the app commands the frame asked for.
 #[allow(clippy::cognitive_complexity)]
 fn apply_frame_requests(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize, requests: FrameRequests) {
@@ -2172,8 +2253,8 @@ fn apply_frame_requests(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize
     if let Some((name, w)) = field_props {
         crate::prepare::dialog::open(app, &name, w, crate::prepare::FieldTab::General);
     }
-    if let Some(FieldMenu::Duplicate(name)) = field_menu {
-        crate::dialogs::duplicate_field::open(app, ctx, name);
+    if let Some(pick) = field_menu {
+        open_field_menu_pick(app, ctx, index, pick, &form, generation);
     }
     if let Some((page, rect)) = app.views[index].session.links.open_new.take() {
         app.open_link_props(page, Some(rect), None);

@@ -32,6 +32,8 @@ pub struct Document {
     pub dirty: bool,
     /// Bumped on every change to the working file (edit, undo, redo, save); autosave compares it.
     pub(crate) generation: u64,
+    /// Changes when reload replaces this document while retaining its id.
+    pub(crate) reload_generation: u64,
     /// Why the document cannot be edited (e.g. encryption), if so.
     pub read_only_reason: Option<String>,
     /// Interactive form fields of the current state (empty without a form).
@@ -433,6 +435,16 @@ impl Document {
         self.generation
     }
 
+    /// Identities of redaction edits present in the working state, restored by undo and redo.
+    pub fn redaction_lineage(&self) -> Arc<Vec<u64>> {
+        self.editor.as_ref().map_or_else(|| Arc::new(Vec::new()), |editor| editor.redaction_lineage.clone())
+    }
+
+    /// Identifies the current loaded incarnation of this document id.
+    pub fn reload_generation(&self) -> u64 {
+        self.reload_generation
+    }
+
     /// The styles the document's text is set in, the largest first, for bookmarks from text
     /// styles (#1693).
     /// Empty when the document doesn't allow copying: the samples are its text.
@@ -774,6 +786,11 @@ impl Document {
     /// Every page's media, crop, bleed, trim and art boxes (user space), for Set Page Boxes.
     pub fn page_boxes(&self) -> Vec<[[f64; 4]; 5]> {
         self.editor.as_ref().and_then(|e| pdfcraft_organize::page_boxes(&e.cos).ok()).unwrap_or_default()
+    }
+
+    /// The page-defined bleed, trim and art boxes in user space, without fallback boxes.
+    pub fn defined_page_boxes(&self) -> Vec<[Option<[f64; 4]>; 3]> {
+        self.editor.as_ref().and_then(|e| pdfcraft_organize::defined_page_boxes(&e.cos).ok()).unwrap_or_default()
     }
 
     /// Every page's `/UserUnit`: points per user-space unit, read as Acrobat reads it (1 when absent or invalid).

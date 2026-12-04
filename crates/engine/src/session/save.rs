@@ -88,6 +88,7 @@ impl Session {
                 let _ = xfa_sync_datasets(&mut editor.cos, doc.xfa_template.as_deref(), &mut datasets);
             }
             editor.saved = bytes;
+            editor.saved_redaction_lineage = editor.redaction_lineage.clone();
             editor.saved_keys = keys;
             editor.unsaved_file = false;
             // The saved file holds what opening appended: from now on it is the file.
@@ -128,7 +129,7 @@ impl Session {
         reopen_as_owner(&editor.cos, &mut editor.keys);
         // Other states with the same restricted access are unlocked too; states opened with
         // other passwords (protection changed and saved since) stay as they are.
-        for (_, cos, keys, _) in editor.undo.iter_mut().chain(editor.redo.iter_mut()) {
+        for (_, cos, keys, _, _) in editor.undo.iter_mut().chain(editor.redo.iter_mut()) {
             if cos.permissions().is_some_and(|p| !p.owner) && cos.unlock(password).is_ok() {
                 reopen_as_owner(cos, keys);
             }
@@ -154,6 +155,7 @@ impl Session {
             .ok_or_else(|| EditError::Reopen("the saved file can't be opened".into()))?;
         editor.cos = cos;
         editor.keys = keys;
+        editor.redaction_lineage = editor.saved_redaction_lineage.clone();
         editor.undo.clear();
         editor.redo.clear();
         Self::adopt_keys(doc);
@@ -182,7 +184,7 @@ impl Session {
         if doc.js_runtime.lock().map_err(|_| OpenError::Invalid("script runtime unavailable".into()))?.is_executing() {
             return Err(OpenError::Invalid("a script is still running in this document; retry the reload once it finishes".into()));
         }
-        let (name, path, generation) = (doc.name.clone(), doc.path.clone(), doc.generation);
+        let (name, path, generation, reload_generation) = (doc.name.clone(), doc.path.clone(), doc.generation, doc.reload_generation);
         let password = doc.editor.as_ref().and_then(|e| e.keys.reopen.clone()).or_else(|| doc.password.clone());
         let new_id = self.open(name, path, bytes, password.as_deref())?;
         let at = self.docs.iter().position(|d| d.id == new_id).ok_or_else(|| OpenError::Invalid("the new version was not kept".into()))?;
@@ -199,6 +201,7 @@ impl Session {
         }
         // Caches keyed by the edit generation (edit lines, images, measurements) must see a new one.
         doc.generation = generation + 1;
+        doc.reload_generation = reload_generation + 1;
         // `open` pushed the new version last, so the old one is still at `old`.
         *self.docs.get_mut(old).ok_or_else(|| OpenError::Invalid("the document is not open".into()))? = doc;
         Ok(())
