@@ -55,7 +55,11 @@ repeated moves. Ordinary content updates replace that stream and reset the basis
 
 Existing text moves without retyping, font substitution, or reflow: its original encoded glyph
 strings and kerning are replayed with temporary numeric `TJ` adjustments and text rise. The reader
-performs the original glyph advances, so following unselected text keeps its position. Paragraph
+performs the original glyph advances, so following unselected text keeps its position. Text drawn
+alone in a clip of its own (`q re W n BT … ET Q`, as report generators draw each field) moves with
+that clip instead: one translation `cm` after the scope's `q` moves both, so the text isn't left
+clipped out of sight, before or after it is edited (#9276). A clip shared with other content stays
+where it is. Paragraph
 indices can change when detection groups lines differently after a move. The UI remaps its own
 selection only when the new geometry matches uniquely; other document edits clear stale selection.
 
