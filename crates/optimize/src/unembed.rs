@@ -7,6 +7,8 @@
 //!   installed font is guaranteed to share;
 //! - a symbolic font without a standard encoding uses the program's own built-in encoding, which
 //!   leaves with the program;
+//! - a font whose `/Differences` names a glyph outside the standard Latin character set
+//!   (Annex D) has codes only its program can resolve;
 //! - a font without `/Widths` would be laid out with the substitute's widths;
 //! - a font written directly in a resource dictionary, or whose descriptor is written directly in
 //!   the font, or is also used by a font that stays, can't be changed alone.
@@ -51,6 +53,7 @@ pub enum Refusal {
     Type3,
     Composite,
     SymbolicEncoding,
+    NonstandardGlyphNames,
     NoWidths,
     ProgramUnreadable,
     UnknownSubtype,
@@ -66,6 +69,7 @@ impl Refusal {
             Self::Type3 => "type3",
             Self::Composite => "composite",
             Self::SymbolicEncoding => "symbolic-encoding",
+            Self::NonstandardGlyphNames => "nonstandard-glyph-names",
             Self::NoWidths => "no-widths",
             Self::ProgramUnreadable => "program-unreadable",
             Self::UnknownSubtype => "unknown-subtype",
@@ -81,6 +85,7 @@ impl Refusal {
             Self::Type3 => "a Type 3 font draws its glyphs with content in the file",
             Self::Composite => "a composite font reaches its glyphs by CID, which a substitute need not share",
             Self::SymbolicEncoding => "a symbolic font without a standard encoding uses the program's own encoding",
+            Self::NonstandardGlyphNames => "its /Differences names glyphs outside the standard Latin set, which only its program can resolve",
             Self::NoWidths => "without /Widths the text would take the substitute's widths",
             Self::ProgramUnreadable => "its font program or descriptor can't be read",
             Self::UnknownSubtype => "its font type isn't one that can be substituted",
@@ -290,6 +295,9 @@ fn classify(doc: &Document, font: &Dict) -> Result<Candidate, Outcome> {
     if doc.resolve(font.get(b"Widths").unwrap_or(&Object::Null)).as_array().is_none() {
         return refused(Refusal::NoWidths);
     }
+    if !standard_differences(doc, font.get(b"Encoding")) {
+        return refused(Refusal::NonstandardGlyphNames);
+    }
     let symbolic = fd.get(b"Flags").map(|f| doc.resolve(f)).and_then(|f| f.as_int()).is_some_and(|f| f & SYMBOLIC != 0);
     if symbolic && !standard_encoding(doc, font.get(b"Encoding")) {
         return refused(Refusal::SymbolicEncoding);
@@ -306,6 +314,21 @@ fn standard_encoding(doc: &Document, encoding: Option<&Object>) -> bool {
         _ => None,
     };
     base.is_some_and(|b| STANDARD_ENCODINGS.contains(&b))
+}
+
+/// Whether every glyph name an encoding dictionary's `/Differences` gives is one a substitute
+/// font knows (§9.6.5.1, Annex D). A name encoding, or a dictionary without `/Differences`, has none.
+fn standard_differences(doc: &Document, encoding: Option<&Object>) -> bool {
+    let Some(e) = encoding.map(|e| doc.resolve(e)) else { return true };
+    let Some(d) = e.as_dict() else { return true };
+    let Some(differences) = d.get(b"Differences") else { return true };
+    let differences = doc.resolve(differences);
+    let Some(items) = differences.as_array() else { return false };
+    items.iter().all(|item| match &*doc.resolve(item) {
+        Object::Int(_) => true,
+        Object::Name(n) => pdfcraft_model::encodings::is_standard_latin_glyph(n),
+        _ => false,
+    })
 }
 
 fn selected(name: &str, request: &Request) -> bool {

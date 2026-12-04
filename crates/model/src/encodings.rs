@@ -1,5 +1,5 @@
 //! Predefined font encodings (ISO 32000 Annex D) mapping character codes to glyph names.
-
+//!
 //! Each encoding lists only the codes it maps; every other code is unmapped.
 
 type Entries = &'static [(u8, &'static [u8])];
@@ -166,7 +166,8 @@ const STANDARD_ENTRIES: Entries = &[
     (251, b"germandbls"),
 ];
 
-pub(crate) static STANDARD: [Option<&[u8]>; 256] = build(STANDARD_ENTRIES);
+/// The standard encoding (`/StandardEncoding`).
+pub static STANDARD: [Option<&[u8]>; 256] = build(STANDARD_ENTRIES);
 
 const WIN_ANSI_ENTRIES: Entries = &[
     (32, b"space"),
@@ -389,7 +390,8 @@ const WIN_ANSI_ENTRIES: Entries = &[
     (255, b"ydieresis"),
 ];
 
-pub(crate) static WIN_ANSI: [Option<&[u8]>; 256] = build(WIN_ANSI_ENTRIES);
+/// `/WinAnsiEncoding`.
+pub static WIN_ANSI: [Option<&[u8]>; 256] = build(WIN_ANSI_ENTRIES);
 
 const MAC_ROMAN_ENTRIES: Entries = &[
     (32, b"space"),
@@ -602,7 +604,8 @@ const MAC_ROMAN_ENTRIES: Entries = &[
     (255, b"caron"),
 ];
 
-pub(crate) static MAC_ROMAN: [Option<&[u8]>; 256] = build(MAC_ROMAN_ENTRIES);
+/// `/MacRomanEncoding`.
+pub static MAC_ROMAN: [Option<&[u8]>; 256] = build(MAC_ROMAN_ENTRIES);
 
 const MAC_EXPERT_ENTRIES: Entries = &[
     (32, b"space"),
@@ -772,4 +775,12 @@ const MAC_EXPERT_ENTRIES: Entries = &[
     (251, b"Ringsmall"),
 ];
 
-pub(crate) static MAC_EXPERT: [Option<&[u8]>; 256] = build(MAC_EXPERT_ENTRIES);
+/// `/MacExpertEncoding`.
+pub static MAC_EXPERT: [Option<&[u8]>; 256] = build(MAC_EXPERT_ENTRIES);
+
+/// Whether `name` is a glyph name of the standard Latin character set: one that the standard,
+/// WinAnsi or MacRoman encoding gives a code (Annex D). A font whose `/Differences` uses only
+/// such names needs nothing from its program to say which character a code draws.
+pub fn is_standard_latin_glyph(name: &[u8]) -> bool {
+    [&STANDARD, &WIN_ANSI, &MAC_ROMAN].iter().any(|table| table.contains(&Some(name)))
+}

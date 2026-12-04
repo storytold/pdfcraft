@@ -207,3 +207,43 @@ fn a_font_written_directly_in_the_resources_is_refused_not_lost() {
     assert!(report.fonts.iter().any(|p| p.font.is_none() && p.outcome == Outcome::Refused(Refusal::FontNotIndirect)));
     assert!(dict(&doc, fd).contains(b"FontFile2"));
 }
+
+/// A font whose `/Encoding` is a dictionary with this `/BaseEncoding` and `/Differences`.
+fn differenced(doc: &mut Document, name: &str, flags: i64, base: Option<&str>, names: &[&str]) -> (ObjRef, ObjRef) {
+    let p = program(doc, 1000);
+    let fd = descriptor(doc, name, flags, "FontFile", p);
+    let f = font(doc, "Type1", name, None, true, fd);
+    let mut enc = Dict::new();
+    if let Some(b) = base {
+        enc.set(b"BaseEncoding".to_vec(), Object::name(b));
+    }
+    let mut diffs = vec![Object::Int(32)];
+    diffs.extend(names.iter().map(|n| Object::name(n)));
+    enc.set(b"Differences".to_vec(), Object::Array(diffs));
+    doc.update_dict(f, |d| d.set(b"Encoding".to_vec(), Object::Dict(enc))).unwrap();
+    (f, fd)
+}
+
+#[test]
+fn differences_naming_glyphs_outside_the_latin_set_keep_the_program() {
+    let mut doc = Document::new_empty();
+    let made = [
+        ("F0", differenced(&mut doc, "Coded", 32, None, &["g0024", "g0025", "g0026"]), Outcome::Refused(Refusal::NonstandardGlyphNames)),
+        (
+            "F1",
+            differenced(&mut doc, "CodedSym", 4, Some("WinAnsiEncoding"), &["space", "c033", "quotedbl"]),
+            Outcome::Refused(Refusal::NonstandardGlyphNames),
+        ),
+        ("F2", differenced(&mut doc, "Latin", 32, Some("WinAnsiEncoding"), &["space", "Euro", "Aring"]), Outcome::Unembed),
+        ("F3", differenced(&mut doc, "LatinNoBase", 32, None, &["bullet", "fi", "Lslash"]), Outcome::Unembed),
+    ];
+    let named: Vec<(&str, ObjRef)> = made.iter().map(|(n, (f, _), _)| (*n, *f)).collect();
+    text_page(&mut doc, &named);
+    let report = unembed(&mut doc, &Request::default()).unwrap();
+    for (name, (f, fd), want) in &made {
+        let got = report.fonts.iter().find(|p| p.font == Some(*f)).map(|p| p.outcome);
+        assert_eq!(got, Some(*want), "{name}");
+        assert_eq!(dict(&doc, *fd).contains(b"FontFile"), *want != Outcome::Unembed, "{name}");
+    }
+    assert!(!Refusal::NonstandardGlyphNames.reason().is_empty());
+}
