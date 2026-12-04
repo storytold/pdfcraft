@@ -1,5 +1,5 @@
 //! Left tool panel (All tools + tool sub-panels, generated from the engine catalogue) and the
-//! right-hand panels (Comments, Bookmarks, Pages, Fields, Layers, Attachments).
+//! right-hand panels (Comments, Bookmarks, Pages, Fields, Layers, Attachments, Measurements).
 
 use pdfcraft_engine::catalog::{self, Availability, TOOL_GROUPS, ToolGroup, ToolItem};
 
@@ -13,6 +13,7 @@ mod edit;
 mod fields;
 pub(super) mod format_text_ui;
 mod layers;
+mod measurements;
 pub(super) mod organize_panel;
 mod pages;
 mod right;
