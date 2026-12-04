@@ -13463,9 +13463,31 @@ fn printing_with_printer_marks_through_tools() {
     let sheet = page_text(&mut a, printed).concat();
     assert!(sheet.contains("a.pdf") && sheet.contains("2 of 3"), "the page information line: {sheet}");
     ok(&mut a, "doc_close", json!({ "doc": printed }));
-    ok(&mut a, "doc_print", json!({ "doc": doc, "pages": "2", "marks": ["trim", "registration"], "path": "trim.pdf" }));
+    // Only the marks asked for, beside the page where an unmarked print of it at the same
+    // size has blank paper: the 200 x 300 page sits centred on the Letter sheet either way.
+    let print = json!({ "doc": doc, "pages": "2", "layout": "actual", "marks": ["trim", "registration"], "marks_weight": 1, "path": "trim.pdf" });
+    ok(&mut a, "doc_print", print);
+    ok(&mut a, "doc_print", json!({ "doc": doc, "pages": "2", "layout": "actual", "path": "plain.pdf" }));
     let trim = ok(&mut a, "doc_open", json!({ "path": "trim.pdf" }))["doc"].as_u64().unwrap();
     assert!(!page_text(&mut a, trim).concat().contains("2 of 3"), "only the marks asked for");
+    let plain = ok(&mut a, "doc_open", json!({ "path": "plain.pdf" }))["doc"].as_u64().unwrap();
+    let mut sheet = |doc: u64| {
+        let rendered = a.call("page_render", &json!({ "doc": doc, "page": 1, "dpi": 72 })).unwrap();
+        let Some(Content::Png { data, .. }) = rendered.first() else { panic!("expected a PNG") };
+        decode_rgba(data)
+    };
+    let (marked, unmarked) = (sheet(trim), sheet(plain));
+    assert_eq!((marked.0, marked.1), (612, 792));
+    // Ink in the box from (x0, y0) to (x1, y1), top-left origin.
+    let inked = |(w, _, rgba): &(u32, u32, Vec<u8>), [x0, y0, x1, y1]: [u32; 4]| {
+        (y0..=y1).any(|y| (x0..=x1).any(|x| rgba_at(*w, rgba, x, y)[..3].iter().any(|c| *c < 200)))
+    };
+    // The page's top-left corner is at (206, 246): a trim mark runs left of it, 6 to 24 pt out,
+    // and a registration target sits 16 pt above the middle of its top edge.
+    for (what, at) in [("trim mark", [184, 245, 198, 247]), ("registration target", [304, 228, 308, 232])] {
+        assert!(inked(&marked, at), "the {what} is printed");
+        assert!(!inked(&unmarked, at), "an unmarked print has blank paper where the {what} goes");
+    }
     // The document itself is untouched.
     assert_eq!(page_text(&mut a, doc), before);
     let info = ok(&mut a, "doc_info", json!({ "doc": doc }));
