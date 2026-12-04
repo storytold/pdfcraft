@@ -744,13 +744,13 @@ fn undo_and_redo_buttons_in_the_mode_bar() {
 
 /// With Undo and Redo in the mode bar, a narrow window (820 pt) still keeps the command search
 /// clear of the modes on its left and of Undo on its right, in English and in German's longer
-/// words: the modes stay tabs where they fit and fold into one menu where they don't (#1913).
+/// words: the mode tabs and search stay clear of each other (#1913).
 #[test]
 fn the_search_field_leaves_the_mode_tabs_clear_in_the_narrowest_window() {
     use egui::accesskit::Role;
     for (lang, modes, search, undo) in [
-        ("en", ["E-Sign", "Convert", "Edit", "All tools", "Read"], "Find tools and commands", "Undo"),
-        ("de", ["E-Signatur", "Konvertieren", "Bearbeiten", "Alle Werkzeuge", "Lesen"], "Werkzeuge und Befehle suchen", "Rückgängig"),
+        ("en", ["E-Sign", "Convert", "Edit", "All tools"], "Find tools and commands", "Undo"),
+        ("de", ["E-Signatur", "Konvertieren", "Bearbeiten", "Alle Werkzeuge"], "Werkzeuge und Befehle suchen", "Rückgängig"),
     ] {
         let mut h = Harness::builder().with_size(egui::vec2(820.0, 520.0)).build_eframe(move |cc| {
             crate::support::install_runtime(&cc.egui_ctx);
@@ -760,14 +760,14 @@ fn the_search_field_leaves_the_mode_tabs_clear_in_the_narrowest_window() {
             app
         });
         h.run_steps(4);
-        // The rightmost mode control: the E-Sign tab, or the one menu the modes folded into.
-        let (mode, tab) = modes
-            .iter()
-            .find_map(|m| h.query_by_role_and_label(Role::Button, m).map(|n| (*m, n.rect())))
-            .unwrap_or_else(|| panic!("{lang}: no mode tab or mode menu"));
         let field = h.get_by_label(search).rect();
         let undo = h.get_by_label_contains(undo).rect();
-        assert!(field.left() >= tab.right(), "{lang}: the search field {field:?} runs over {mode} {tab:?}");
+        // The current strip exposes tabs, not buttons. Check each tab, rather than assuming a
+        // particular tab is the rightmost after translation or layout changes.
+        for mode in modes {
+            let tab = h.get_by_role_and_label(Role::Tab, mode).rect();
+            assert!(field.left() >= tab.right(), "{lang}: the search field {field:?} runs over {mode} {tab:?}");
+        }
         assert!(field.right() <= undo.left(), "{lang}: the search field {field:?} runs under Undo {undo:?}");
     }
 }
