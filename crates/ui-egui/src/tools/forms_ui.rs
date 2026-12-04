@@ -103,6 +103,16 @@ pub struct FormView {
     pub(crate) triggers: Vec<(WidgetRef, pdfcraft_engine::FieldTrigger)>,
 }
 
+impl FormView {
+    /// Throw the typing away on purpose (Form ▸ Clear, a reset button, a new field tool): the open draft, and the
+    /// scroll-out commit and refusal hold that belong to it, so nothing queued is written back over the reset.
+    pub(crate) fn discard_typing(&mut self) {
+        self.focus = None;
+        self.scroll_commit = None;
+        self.refused_off_screen = None;
+    }
+}
+
 /// A form message for the app to show, with document data kept separate so the visible
 /// text follows the UI language.
 #[derive(Clone, Debug)]

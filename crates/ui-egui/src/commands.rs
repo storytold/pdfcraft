@@ -910,7 +910,7 @@ impl PdfCraftApp {
             }
             "form.clear" => {
                 if let Some(i) = active {
-                    self.views[i].session.forms.focus = None;
+                    self.views[i].session.forms.discard_typing();
                 }
                 self.apply_edit(ctx, Edit::ResetForm { names: None });
             }
@@ -963,7 +963,7 @@ impl PdfCraftApp {
                 self.left = crate::LeftPanel::Tool("form");
                 self.reveal_tools();
                 if let Some(i) = active {
-                    self.views[i].session.forms.focus = None;
+                    self.views[i].session.forms.discard_typing();
                 }
                 self.notify_fmt(
                     "Click on the page to add a {tool}, or drag to set its size",

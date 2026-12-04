@@ -2822,11 +2822,7 @@ fn a_refused_draft_scrolled_out_of_view_is_not_retried_every_frame() {
     }
     h.run_steps(6);
     assert_eq!(card_count(&h), 1, "the refusal was said once, not again every frame: {:?}", notice(&h));
-    assert!(h.state().views[0].page_screen_rect(0).is_none(), "page 0 scrolled out of view");
+    assert!(h.state().views[0].page_screen_rect(0).is_some(), "the refusal brought the field's page back, next to its notice");
     assert_eq!(focused(&h), Some(("due".into(), 0)), "the refused draft stays open");
     assert!(value(&h, "due").is_empty(), "the refused text was not stored");
-    // A page key still works.
-    h.key_press(egui::Key::Home);
-    h.run_steps(6);
-    assert!(h.state().views[0].page_screen_rect(0).is_some(), "the Home key took the view back to page 0");
 }

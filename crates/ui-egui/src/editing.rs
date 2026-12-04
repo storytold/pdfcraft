@@ -513,14 +513,13 @@ impl PdfCraftApp {
         // click that brought this pane forward took the focus). It goes in first, as it came first.
         let (other_applied, stay) = self.apply_other_pane_edit(ctx, i);
         let modal = self.modal_open();
-        let generation = |app: &Self| app.views.get(i).and_then(|v| app.session.get(v.id)).map(|d| d.edit_generation());
-        let before = generation(self);
         let queued = self.views.get(i).is_some_and(|v| v.session.pending_edit.is_some());
-        let applied = self.apply_queued_edit(ctx, i) && other_applied;
+        let (own, landed) = self.apply_queued_edit(ctx, i);
+        let applied = own && other_applied;
         // A click's Mouse Up waits on the edit it queued (a check box's toggle, a list's pick):
         // when that was refused, the click did nothing and its Mouse Up doesn't run either.
         if queued
-            && generation(self) == before
+            && !landed
             && let Some(view) = self.views.get_mut(i)
         {
             view.session.forms.triggers.retain(|(_, t)| *t != pdfcraft_engine::FieldTrigger::MouseUp);
@@ -615,7 +614,7 @@ impl PdfCraftApp {
         let generation = |app: &Self| app.session.get(id).map(|d| d.edit_generation());
         let (before, modal) = (generation(self), self.modal_open());
         self.active = Some(k);
-        let applied = self.apply_queued_edit(ctx, k);
+        let (applied, _) = self.apply_queued_edit(ctx, k);
         let opened = !modal && self.modal_open();
         self.active = Some(i);
         // Tab `i` on the same document catches up now, keeping what it holds (this frame's click
@@ -837,7 +836,7 @@ impl PdfCraftApp {
     /// dropped and the field keeps its value (see [`Self::apply_queued_edit`]).
     pub(crate) fn commit_form_typing(&mut self, ctx: &egui::Context) -> bool {
         let Some((i, id)) = self.active_ids() else { return true };
-        if !self.apply_queued_edit(ctx, i) {
+        if !self.apply_queued_edit(ctx, i).0 {
             return false;
         }
         let Some(draft) = self.views.get(i).and_then(|v| v.session.forms.focus.clone()) else {
@@ -960,11 +959,23 @@ impl PdfCraftApp {
     /// A value the field's validate action rejects (ISO 32000-2 Table 199 `/V`) is dropped
     /// instead, as other readers do: the field keeps the value it had, and the editor Tab or a
     /// click opened on the next field stays open, so the user can go on filling the form.
-    fn apply_queued_edit(&mut self, ctx: &egui::Context, i: usize) -> bool {
-        // A field that let go as its page scrolled away goes in first, as its own step; the pass's edit follows
-        // whether or not the field refused its text.
-        let scrolled = self.apply_scroll_commit(ctx, i);
-        let Some(edit) = self.views.get_mut(i).and_then(|v| v.session.pending_edit.take()) else { return scrolled };
+    ///
+    /// Returns `(applied, landed)` for the pass's OWN edit: `landed` is whether it changed the document (a check
+    /// box's Mouse Up runs only then). A field that let go as its page scrolled away (`forms.scroll_commit`) goes
+    /// in after it, as its own undo step, so that one-shot per-pass state (`marks_across_pages`, the finished
+    /// comment tool, the applied editor, a picked image) belongs to the pass's edit. Its refusal is announced by
+    /// itself and never makes the pass's edit look refused.
+    fn apply_queued_edit(&mut self, ctx: &egui::Context, i: usize) -> (bool, bool) {
+        let generation = |app: &Self| app.views.get(i).and_then(|v| app.session.get(v.id)).map(|d| d.edit_generation());
+        let before = generation(self);
+        let applied = self.apply_pass_edit(ctx, i);
+        let landed = generation(self) != before;
+        self.apply_scroll_commit(ctx, i);
+        (applied, landed)
+    }
+
+    fn apply_pass_edit(&mut self, ctx: &egui::Context, i: usize) -> bool {
+        let Some(edit) = self.views.get_mut(i).and_then(|v| v.session.pending_edit.take()) else { return true };
         let signature_page = self.views.get_mut(i).and_then(|v| v.session.fill_signature.take());
         let doc_id = self.views.get(i).map(|v| v.id);
         let committed = self.views.get_mut(i).and_then(|v| v.session.forms.committed.take());
@@ -974,7 +985,7 @@ impl PdfCraftApp {
         };
         if let Err(e) = self.try_apply_edit(ctx, edit) {
             if !typed {
-                return scrolled;
+                return true;
             }
             if !e.is_rejected_value()
                 && let (Some(draft), Some(view)) = (committed, self.views.get_mut(i))
@@ -1015,24 +1026,33 @@ impl PdfCraftApp {
             view.session.comments.reveal = true;
             self.quick_tool = crate::QuickTool::Select;
         }
-        scrolled
+        true
     }
 
     /// Apply the typing of a field whose page scrolled out of view (`forms.scroll_commit`) on tab `i`, as its own
-    /// undo step. Returns false when the field's format refused it: its draft is the focus again (unless the pass
-    /// opened another field) and is held there until its page is shown, as the refusal was said already. A value
-    /// the field's validate action rejects is dropped, as for any commit.
-    fn apply_scroll_commit(&mut self, ctx: &egui::Context, i: usize) -> bool {
-        let Some((edit, draft)) = self.views.get_mut(i).and_then(|v| v.session.forms.scroll_commit.take()) else { return true };
-        let Err(e) = self.try_apply_edit(ctx, edit) else { return true };
-        if !e.is_rejected_value()
-            && let Some(view) = self.views.get_mut(i)
-            && view.session.forms.focus.is_none()
-        {
+    /// undo step, after the pass's edit. When the field's format refuses it, its draft is the focus again and is
+    /// held there (`refused_off_screen`: the refusal was said already) while its page is brought back into view,
+    /// so the notice and the draft are on screen together. The draft is restored even when the pass opened or
+    /// refused something of its own: if both are refused the scroll draft wins, because it is the older typing
+    /// and its page is the one shown again. A value the field's validate action rejects is dropped, as for any
+    /// commit.
+    fn apply_scroll_commit(&mut self, ctx: &egui::Context, i: usize) {
+        let Some((edit, draft)) = self.views.get_mut(i).and_then(|v| v.session.forms.scroll_commit.take()) else { return };
+        let Err(e) = self.try_apply_edit(ctx, edit) else { return };
+        if e.is_rejected_value() {
+            return;
+        }
+        let page = self.views.get(i).and_then(|v| self.session.get(v.id)).and_then(|d| {
+            let f = d.form.iter().find(|f| f.name == draft.name && draft.obj.is_none_or(|o| o == f.obj))?;
+            f.widgets.get(draft.widget).and_then(|w| w.page)
+        });
+        if let Some(view) = self.views.get_mut(i) {
             view.session.forms.refused_off_screen = Some(draft.name.clone());
             view.session.forms.focus = Some(draft);
+            if let Some(page) = page {
+                view.go_to_page(page);
+            }
         }
-        false
     }
 
     /// [`Self::commit_form_typing`] for document `id`, which may not be the active tab (a save
@@ -1580,12 +1600,14 @@ mod revert_draft_tests {
         let mut app = app();
         let ctx = egui::Context::default();
         scroll_commit_and_edit(&mut app, "Typed");
-        assert!(app.apply_queued_edit(&ctx, 0));
+        assert_eq!(app.apply_queued_edit(&ctx, 0), (true, true));
         assert_eq!(value_of(&app, "name"), ["Typed"]);
         assert_eq!(value_of(&app, "city"), ["Oslo"]);
         app.undo(&ctx);
-        assert!(value_of(&app, "city").is_empty(), "the pass's edit is the last step");
-        assert_eq!(value_of(&app, "name"), ["Typed"], "the field's commit is a step of its own");
+        assert!(value_of(&app, "name").is_empty(), "the field's commit, applied after the pass's edit, is the last step");
+        assert_eq!(value_of(&app, "city"), ["Oslo"]);
+        app.undo(&ctx);
+        assert!(value_of(&app, "city").is_empty(), "and the pass's edit a step of its own");
     }
 
     /// A refused scroll commit reopens the draft, held there, and the pass's edit still lands.
@@ -1604,11 +1626,74 @@ mod revert_draft_tests {
             }
         ));
         scroll_commit_and_edit(&mut app, "12/");
-        assert!(!app.apply_queued_edit(&ctx, 0), "the refusal is reported");
+        assert_eq!(app.apply_queued_edit(&ctx, 0), (true, true), "the refusal is the field's to announce, not the pass's");
         let forms = &app.views[0].session.forms;
         assert_eq!(forms.focus.as_ref().map(|f| f.text.as_str()), Some("12/"), "the typing is not lost");
         assert_eq!(forms.refused_off_screen.as_deref(), Some("name"), "and not committed again");
         assert_eq!(value_of(&app, "city"), ["Oslo"], "the other edit is not lost");
+    }
+
+    fn date_format_on_name(app: &mut PdfCraftApp, ctx: &egui::Context) {
+        assert!(app.apply_edit(
+            ctx,
+            Edit::SetFieldProps {
+                name: "name".into(),
+                props: Box::new(pdfcraft_engine::FieldProps {
+                    format: Some(pdfcraft_engine::form_scripts::Format::Date("mm/dd/yyyy".into())),
+                    ..Default::default()
+                }),
+            }
+        ));
+    }
+
+    /// A press of the same pass that opened another field's editor (a check box, a list, a combo) must not make
+    /// the refused scroll draft vanish. If both are refused the scroll draft wins.
+    /// Fails on 2231cf94b (the draft was restored only when the focus was empty).
+    #[test]
+    fn a_refused_scroll_draft_is_kept_when_the_pass_opened_another_field() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        date_format_on_name(&mut app, &ctx);
+        scroll_commit_and_edit(&mut app, "12/");
+        let mut other = focus("");
+        other.name = "city".into();
+        app.views[0].session.forms.focus = Some(other);
+        let _ = app.apply_queued_edit(&ctx, 0);
+        let f = app.views[0].session.forms.focus.as_ref().map(|f| (f.name.clone(), f.text.clone()));
+        assert_eq!(f, Some(("name".to_string(), "12/".to_string())), "the typing is not lost");
+        assert_eq!(value_of(&app, "city"), ["Oslo"]);
+    }
+
+    /// A refused scroll draft brings its page back, so the notice is next to the field; the pass's own edit
+    /// that landed is what the pass reports (the generation bump of a scroll commit is not it).
+    #[test]
+    fn a_scroll_commit_is_not_taken_for_the_passes_own_edit_landing() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        scroll_commit_and_edit(&mut app, "Typed");
+        // The pass's own edit names a field the document does not have: refused, nothing changed.
+        app.views[0].session.pending_edit = Some(Edit::SetFieldValue { name: "nope".into(), value: FieldValue::Text("x".into()) });
+        let (_, landed) = app.apply_queued_edit(&ctx, 0);
+        assert_eq!(value_of(&app, "name"), ["Typed"], "the scroll commit landed");
+        assert!(!landed, "but the pass's own edit did not, so a check box's Mouse Up must not run");
+    }
+
+    /// Typing discarded on purpose (Form > Clear) takes the queued scroll commit and the refusal hold with it.
+    /// Fails on 2231cf94b (only the focus was cleared, so the typing was written back over the reset).
+    #[test]
+    fn form_clear_discards_a_queued_scroll_commit() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.views[0].session.forms.focus = Some(focus("Typed"));
+        let form = app.session.get(app.views[0].id).unwrap().form.clone();
+        crate::forms_ui::commit_off_screen(&mut app.views[0].session, &form);
+        app.views[0].session.forms.refused_off_screen = Some("name".into());
+        assert!(app.views[0].session.forms.scroll_commit.is_some());
+        app.execute(&ctx, "form.clear");
+        let forms = &app.views[0].session.forms;
+        assert!(forms.scroll_commit.is_none() && forms.refused_off_screen.is_none() && forms.focus.is_none());
+        let _ = app.apply_queued_edit(&ctx, 0);
+        assert!(value_of(&app, "name").is_empty(), "the reset is not overwritten by the old typing");
     }
 
     #[test]

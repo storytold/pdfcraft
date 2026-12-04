@@ -193,7 +193,7 @@ pub(super) fn run_button(
                 (false, false) => Some(all.iter().filter(|n| listed(n)).cloned().collect()),
                 (false, true) => Some(all.iter().filter(|n| !listed(n)).cloned().collect()),
             };
-            app.views[index].session.forms.focus = None;
+            app.views[index].session.forms.discard_typing();
             app.views[index].session.pending_edit = Some(pdfcraft_engine::Edit::ResetForm { names });
         }
         B::Named(n) => match n.as_str() {

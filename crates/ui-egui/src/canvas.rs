@@ -1302,6 +1302,13 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
     // (`forms.scroll_commit`), applied before the pass's own edit, which it does not replace. A draft the field's
     // format refused comes back as the focus and is not committed again while its page stays out of view (each try
     // would say the refusal again), but once the page is shown.
+    // The hold belongs to the draft it was set for: once the focus is elsewhere, or none, a later off-screen focus
+    // of that field commits again.
+    if session.forms.refused_off_screen.is_some()
+        && session.forms.refused_off_screen.as_deref() != session.forms.focus.as_ref().map(|f| f.name.as_str())
+    {
+        session.forms.refused_off_screen = None;
+    }
     if let Some(Owner::Field { field, widget }) = focus
         && let Some(f) = cx.form.get(field)
         && let Some(page) = f.widgets.get(widget).and_then(|w| w.page)
