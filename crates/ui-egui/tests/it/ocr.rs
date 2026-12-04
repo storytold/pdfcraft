@@ -109,8 +109,8 @@ fn dialog_language(h: &Harness<'_, PdfCraftApp>) -> String {
 
 /// Recognize the open dialog's document, then check that it finished as one undoable step.
 fn recognize_and_expect_one_step(h: &mut Harness<'_, PdfCraftApp>) {
-    confirm_recognize(h);
-    h.run_steps(3);
+    h.get_by_label("Recognize text").click();
+    h.run_steps(6);
     assert!(h.state().ocr_run.is_none(), "finished");
     let toast = notice(h);
     let app = h.state();
