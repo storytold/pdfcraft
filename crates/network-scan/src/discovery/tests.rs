@@ -50,6 +50,25 @@ fn one_selectable_multifunction_device_and_a_disabled_print_queue() {
 }
 
 #[test]
+fn standalone_queues_keep_distinct_keys_when_their_matching_names_coincide() {
+    let mut c = Catalog::default();
+    add_service(&mut c, SERVICES[0], "Reception", "front.local", 80, &["ty=Office"]);
+    add_service(&mut c, SERVICES[0], "Back room", "back.local", 80, &["ty=Office"]);
+    let mut queues = ["Office".to_owned(), "Office series".to_owned(), "Office".to_owned()];
+    for _ in 0..2 {
+        for devices in [c.devices(), Vec::new()] {
+            let rows = with_printers(devices, &queues);
+            let standalone: Vec<_> = rows.iter().filter(|row| !row.can_scan()).collect();
+            assert_eq!(standalone.len(), 2);
+            assert_eq!(standalone[0].name, "Office");
+            assert_eq!(standalone[1].name, "Office series");
+            assert_ne!(standalone[0].id, standalone[1].id);
+        }
+        queues.swap(0, 1);
+    }
+}
+
+#[test]
 fn two_scanners_of_the_same_model_keep_distinct_endpoints() {
     let mut c = Catalog::default();
     for (name, host, id) in [("Reception", "front.local", "UUID=first"), ("Back room", "back.local", "UUID=second")] {

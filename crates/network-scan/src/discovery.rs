@@ -341,12 +341,14 @@ fn merge_installed(mut devices: Vec<Device>, printers: &[String], scanners: &[(S
             devices.push(d);
         }
     }
+    let device_count = devices.len();
+    let mut seen_queues = BTreeSet::new();
     for name in printers {
         let key = comparable(name);
-        if key.is_empty() {
+        if key.is_empty() || !seen_queues.insert(name) {
             continue;
         }
-        let mut candidates = devices.iter_mut().filter(|d| matches(d, &key));
+        let mut candidates = devices[..device_count].iter_mut().filter(|d| matches(d, &key));
         if let Some(candidate) = candidates.next()
             && candidates.next().is_none()
         {
@@ -354,7 +356,7 @@ fn merge_installed(mut devices: Vec<Device>, printers: &[String], scanners: &[(S
             continue;
         }
         devices.push(Device {
-            id: format!("queue:{key}"),
+            id: format!("queue:{name}"),
             name: name.clone(),
             model: String::new(),
             printer: true,
