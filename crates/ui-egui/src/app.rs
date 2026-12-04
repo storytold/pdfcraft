@@ -295,9 +295,11 @@ impl PdfCraftApp {
             rename_returned: rename_ui::Returned::default(),
             active: None,
             last_frame_active: None,
+            typing_refused: false,
             mode: Mode::AllTools,
             default_mode: Mode::AllTools,
             view_defaults: Default::default(),
+            show_form_field_reminder: true,
             highlight_fields: true,
             units: Default::default(),
             blank_paper: crate::paper::Paper::system(),
@@ -314,6 +316,7 @@ impl PdfCraftApp {
             portfolio_seen: None,
             portfolio_panel: None,
             quick_tool: QuickTool::Select,
+            text_tool_up: None,
             full_screen_tool: None,
             comment_prefs: Default::default(),
             recent_colours: Default::default(),
@@ -332,6 +335,7 @@ impl PdfCraftApp {
             language: i18n::AUTO.to_string(),
             ui_scale: None,
             title_bar_choice: Default::default(),
+            applied_title_bar: None,
             flatten_fill_sign_on_save: false,
             ask_to_lock_signatures: true,
             placed_signatures: Default::default(),
@@ -370,6 +374,8 @@ impl PdfCraftApp {
             reload_changed_files: true,
             update_check_at_start: true,
             at_exit: None,
+            #[cfg(target_os = "windows")]
+            save_window_placement: None,
             startup_time: None,
             show_secured_notice: true,
             text_links: true,
@@ -380,6 +386,8 @@ impl PdfCraftApp {
             reload_request: None,
             #[cfg(not(target_arch = "wasm32"))]
             pending_opens: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            opening_notice: None,
             #[cfg(not(target_arch = "wasm32"))]
             password_retry: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -447,6 +455,7 @@ impl PdfCraftApp {
             cert_viewer: None,
             space_audit: Default::default(),
             space_audit_of: None,
+            space_audit_pending: Default::default(),
             combine_draft: Vec::new(),
             combine_conflicts: Default::default(),
             combine_tab: Default::default(),
@@ -518,6 +527,7 @@ impl PdfCraftApp {
             startup_superseded: false,
             startup_files: Vec::new(),
             community_card_closed: false,
+            embedded: false,
             pending_link: None,
             pending_window: None,
             pending_remote_link: None,
@@ -557,8 +567,21 @@ impl PdfCraftApp {
         static SIZES: std::sync::OnceLock<Arc<craft::theme::AppSizes>> = std::sync::OnceLock::new();
         let sizes = SIZES.get_or_init(|| {
             let mut sizes = craft::theme::AppSizes::default();
-            sizes.all.insert("typography.display.size".into(), craft::theme::SizeValue::Number(24.0));
-            sizes.all.insert("typography.display.line_height".into(), craft::theme::SizeValue::Number(29.0));
+            // PdfCraft's shapes and sizes from before the framework port (v0.22.0's `theme.rs`), over the
+            // framework's Comfortable set: buttons with 6-point corners rather than pills, windows with 10-point
+            // corners, 13-point button labels, 11-point small text and 8 points between neighbouring controls.
+            // They go in the Comfortable section only, so Compact keeps the framework's own tighter set.
+            for (path, value) in [
+                ("typography.display.size", 24.0),
+                ("typography.display.line_height", 29.0),
+                ("radius.button", 6.0),
+                ("radius.window", 10.0),
+                ("typography.label.size", 13.0),
+                ("typography.caption.size", 11.0),
+                ("space.gap.item", 8.0),
+            ] {
+                sizes.comfortable.insert(path.into(), craft::theme::SizeValue::Number(value));
+            }
             Arc::new(sizes)
         });
         let lang = i18n::Lang::from_pref(&self.language);
@@ -661,6 +684,21 @@ impl PdfCraftApp {
         self.views.iter().any(|v| v.render_pending())
     }
 
+    /// `true` until the installed fonts have been found and catalogued, which the Format text
+    /// font field starts when it first shows. The field is shut ("Loading fonts…") while the
+    /// catalogue is built, and a list opened before that closes when it arrives, so a headless
+    /// test waits for this to be `false` before it opens the field.
+    pub fn installed_fonts_pending(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.document_fonts.as_ref().is_none_or(|fonts| !fonts.catalog.is_ready())
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
+    }
+
     /// Check whether a tool group is pinned to Home.
     pub fn is_tool_pinned(&self, id: &str) -> bool {
         self.pinned_tools.iter().any(|t| t == id)
@@ -710,6 +748,10 @@ impl eframe::App for PdfCraftApp {
 
     /// The preferences go to the settings store, which writes them when they changed.
     fn save(&mut self, _storage: &mut dyn eframe::Storage) {
+        #[cfg(target_os = "windows")]
+        if let Some(save) = &self.save_window_placement {
+            save(_storage);
+        }
         self.save_settings();
     }
 
@@ -832,6 +874,7 @@ impl PdfCraftApp {
                 view.cancel_pointer_gestures(ctx);
             }
         }
+        self.apply_text_of_put_down_tool(ctx);
         self.process_pending_edits(ctx);
         self.poll_export();
         self.auto_ocr_scanned_page(ctx);
