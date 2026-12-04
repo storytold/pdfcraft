@@ -145,15 +145,22 @@ fn read(s: &str, input: &str) -> Option<Result<TypedLength, LengthError>> {
     Some(mixed(s, input).map(|value| TypedLength { value, unit: None }))
 }
 
-/// Feet before the first `'`, inches after it. One hyphen may separate them; with inches
-/// present neither part takes a sign, since `-0'-6"` would otherwise read as half a foot.
+/// Feet before the first `'`, inches after it. One hyphen may separate them, and needs inches
+/// after it; with inches present neither part takes a sign, since `-0'-6"` would otherwise
+/// read as half a foot.
 fn feet_inches(s: &str, idx: usize, input: &str) -> Result<TypedLength, LengthError> {
     let unrecognised = || LengthError::Unrecognised { input: input.to_owned() };
     let feet_txt = s.get(..idx).ok_or_else(unrecognised)?.trim();
     let rest = s.get(idx.saturating_add(1)..).ok_or_else(unrecognised)?.trim_start();
-    let rest = rest.strip_prefix('-').unwrap_or(rest).trim();
+    let (separated, rest) = match rest.strip_prefix('-') {
+        Some(after) => (true, after.trim()),
+        None => (false, rest.trim()),
+    };
     let feet = mixed(feet_txt, input)?;
     if rest.is_empty() {
+        if separated {
+            return Err(unrecognised());
+        }
         return Ok(TypedLength { value: feet, unit: Some(LengthUnit::Foot) });
     }
     if [feet_txt, rest].iter().any(|part| part.starts_with(['-', '+'])) {
@@ -181,7 +188,7 @@ fn strip_inch_marker(s: &str) -> Option<&str> {
     ["inches", "inch", "in"].into_iter().find_map(|suffix| strip_suffix_ci(s, suffix))
 }
 
-/// `55 5/8`, `5/8` or `55.625`.
+/// `55 5/8`, `5/8` or `55.625`. Only a lone fraction's numerator may carry a sign.
 fn mixed(s: &str, input: &str) -> Result<f64, LengthError> {
     let unrecognised = || LengthError::Unrecognised { input: input.to_owned() };
     if s.is_empty() {
@@ -191,11 +198,17 @@ fn mixed(s: &str, input: &str) -> Result<f64, LengthError> {
         return decimal(s, input);
     };
     let head = s.get(..slash).ok_or_else(unrecognised)?;
-    let start = head.rfind(char::is_whitespace).map_or(0, |i| i.saturating_add(1));
+    let start = head.char_indices().rfind(|(_, c)| c.is_whitespace()).map_or(0, |(i, c)| i.saturating_add(c.len_utf8()));
     let whole_txt = s.get(..start).ok_or_else(unrecognised)?.trim();
     let (num, den) = s.get(start..).ok_or_else(unrecognised)?.split_once('/').ok_or_else(unrecognised)?;
-    let num = decimal(num.trim(), input)?;
-    let den = decimal(den.trim(), input)?;
+    let (num, den) = (num.trim(), den.trim());
+    // A sign belongs only on a lone numerator: `-0 1/2` or `-1/-2` would otherwise turn positive.
+    let signed = |part: &str| part.starts_with(['-', '+']);
+    if signed(den) || (!whole_txt.is_empty() && (signed(whole_txt) || signed(num))) {
+        return Err(unrecognised());
+    }
+    let num = decimal(num, input)?;
+    let den = decimal(den, input)?;
     if den == 0.0 {
         return Err(LengthError::ZeroDenominator { input: input.to_owned() });
     }
@@ -204,14 +217,34 @@ fn mixed(s: &str, input: &str) -> Result<f64, LengthError> {
 }
 
 /// A plain decimal; `inf` and `nan`, which Rust's float parser takes, are not lengths.
+/// Commas are read only as thousands separators in whole groups of three (`1,200`).
 fn decimal(s: &str, input: &str) -> Result<f64, LengthError> {
+    let unrecognised = || LengthError::Unrecognised { input: input.to_owned() };
+    if !grouped(s.trim()) {
+        return Err(unrecognised());
+    }
     let cleaned: String = s.chars().filter(|c| *c != ',').collect();
     let cleaned = cleaned.trim();
-    let unrecognised = || LengthError::Unrecognised { input: input.to_owned() };
     if !cleaned.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E')) {
         return Err(unrecognised());
     }
     cleaned.parse::<f64>().map_err(|_| unrecognised())
+}
+
+/// Whether every comma in `s` separates a whole group of three digits in its integer part.
+fn grouped(s: &str) -> bool {
+    if !s.contains(',') {
+        return true;
+    }
+    let unsigned = s.strip_prefix(['-', '+']).unwrap_or(s);
+    let int_end = unsigned.find(['.', 'e', 'E']).unwrap_or(unsigned.len());
+    let (int, tail) = unsigned.split_at_checked(int_end).unwrap_or((unsigned, ""));
+    if tail.contains(',') {
+        return false;
+    }
+    let mut groups = int.split(',');
+    let first_ok = groups.next().is_some_and(|g| (1..=3).contains(&g.len()) && g.bytes().all(|b| b.is_ascii_digit()));
+    first_ok && groups.all(|g| g.len() == 3 && g.bytes().all(|b| b.is_ascii_digit()))
 }
 
 #[cfg(test)]
@@ -340,5 +373,38 @@ mod tests {
         for s in ["é'", "'é", "5 é/8\"", "\u{2033}\u{2032}", "ü mm", "/", "'", "-'-\""] {
             assert!(parse_length(s).is_err(), "{s:?}");
         }
+    }
+
+    #[test]
+    fn a_hyphen_after_the_feet_needs_inches_after_it() {
+        for s in ["12'-", "12' -", "12'- "] {
+            assert!(matches!(parse_length(s), Err(LengthError::Unrecognised { .. })), "{s:?} gave {:?}", parse_length(s));
+        }
+        assert!(near(ok("12'").value, 12.0));
+        assert!(near(ok("12'-6\"").value, 12.5));
+    }
+
+    #[test]
+    fn a_no_break_space_before_the_fraction_reads_like_a_space() {
+        for s in ["55\u{a0}5/8\"", "55\u{2009}5/8 in"] {
+            assert!(near(ok(s).value, 55.625), "{s:?}");
+        }
+    }
+
+    #[test]
+    fn a_sign_inside_a_mixed_number_or_under_the_bar_is_refused() {
+        for s in ["-0 1/2\"", "-1 3/2\"", "1 -1/2\"", "+1 1/2\"", "-1/-2\"", "1/+2"] {
+            assert!(matches!(parse_length(s), Err(LengthError::Unrecognised { .. })), "{s:?} gave {:?}", parse_length(s));
+        }
+        assert!(near(ok("1 1/2\"").value, 1.5));
+    }
+
+    #[test]
+    fn a_comma_counts_only_between_whole_groups_of_three() {
+        for s in ["1,2mm", "1,5 m", "12,00", "1,2345 mm", ",100mm", "100,mm", "1.2,5 mm", "1,,200mm"] {
+            assert!(matches!(parse_length(s), Err(LengthError::Unrecognised { .. })), "{s:?} gave {:?}", parse_length(s));
+        }
+        assert!(near(ok("1,200mm").value, 1200.0));
+        assert!(near(ok("12,345,678.5").value, 12_345_678.5));
     }
 }
