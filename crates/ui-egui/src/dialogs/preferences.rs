@@ -211,6 +211,13 @@ impl PdfCraftApp {
         }
     }
 
+    /// Keep a control-channel page-box change in an open Preferences draft.
+    pub(crate) fn sync_open_show_page_boxes(&mut self) {
+        if let Some(prefs) = self.preferences.as_mut() {
+            prefs.draft.show_page_boxes = self.show_page_boxes;
+        }
+    }
+
     /// Shows the Preferences window for this pass while it is open, and closes it when answered.
     pub(crate) fn show_preferences(&mut self, ui: &mut Ui) {
         let Some(mut session) = self.preferences.take() else {
@@ -806,7 +813,8 @@ impl Prefs<'_> {
             RowSpec::new("view.text_links", tl!("Open web and email addresses written in the page text"), RowKind::Bool(d.text_links))
                 .help(tl!("Only web (http, https) and email addresses open, and PdfCraft asks first, as for other links.")),
             choice_row("view.units", tl!("Units"), d.units, &unit_table()).help(tl!("For page sizes and margins.")),
-            RowSpec::new("view.show_page_boxes", tl!("Show art, trim and bleed boxes"), RowKind::Bool(d.show_page_boxes)),
+            RowSpec::new("view.show_page_boxes", tl!("Show art, trim and bleed boxes"), RowKind::Bool(d.show_page_boxes))
+                .help(tl!("Box edge marks: bleed has one tick, trim has two, and art has three.")),
             choice_row("view.scroll_speed", tl!("Scroll speed (mouse wheel and arrow keys)"), d.scroll_speed, &speed_table()),
             RowSpec::new("view.invert_middle", tl!("Invert middle-button drag"), RowKind::Bool(d.invert_middle_drag))
                 .help(tl!("Panning or auto-scrolling with the middle (wheel) button moves the page the other way.")),

@@ -143,3 +143,16 @@ fn preferences_turn_the_boxes_on_and_the_choice_is_remembered() {
     next.apply_settings(&saved);
     assert!(next.show_page_boxes, "the preference survives a restart");
 }
+
+#[test]
+fn control_page_box_change_survives_another_open_preference_edit() {
+    let mut h = harness(BOXED, None);
+    let ctx = h.ctx.clone();
+    h.state_mut().set_option(&ctx, "dialog", "preferences").unwrap();
+    h.run_steps(2);
+    h.state_mut().set_option(&ctx, "page-boxes", "on").unwrap();
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Show form field reminder").click();
+    h.run_steps(2);
+    assert!(h.state().show_page_boxes, "the unrelated preference must not overwrite the control change");
+}

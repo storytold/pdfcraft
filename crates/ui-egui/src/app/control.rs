@@ -398,6 +398,7 @@ impl PdfCraftApp {
                     "off" => false,
                     _ => return Err("page-boxes must be on or off".into()),
                 };
+                self.sync_open_show_page_boxes();
             }
             ("text-links", _) => {
                 self.text_links = match value {
