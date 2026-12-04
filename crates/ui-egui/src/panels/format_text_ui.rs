@@ -320,7 +320,7 @@ pub(crate) fn values(target: &Target, fmt: Option<&SelectionFormatting>, sources
     let styleable = look.font_resource.is_none();
     character.faux_bold = fmt.map_or(Some(look.bold && styleable), |f| f.bold);
     character.faux_italic = fmt.map_or(Some(look.italic && styleable), |f| f.italic);
-    character.underline = Some(extras.is_some_and(|e| e.underline));
+    character.underline = Some(extras.map_or(look.underline, |e| e.underline));
     character.position = Some(match &paragraphs {
         Some(p) if pdfcraft_engine::text_script::is_in(p.text, p.selection.as_ref(), Script::Super) => BaselinePosition::Superscript,
         Some(p) if pdfcraft_engine::text_script::is_in(p.text, p.selection.as_ref(), Script::Sub) => BaselinePosition::Subscript,
@@ -355,8 +355,8 @@ pub(crate) fn values(target: &Target, fmt: Option<&SelectionFormatting>, sources
     Values { character, paragraph, line_spacing, font }
 }
 
-/// The controls `target` can't apply, each with why: the two list buttons always; underline, line
-/// and paragraph spacing and scale for added text; bold and italic when added text uses an
+/// The controls `target` can't apply, each with why: the two list buttons always; line
+/// and paragraph spacing and scale for added text; bold, italic and underline when added text uses an
 /// explicit document font; superscript and subscript for text that is not open for typing;
 /// alignment while a paragraph selection is not tidy.
 pub(crate) fn unsupported(target: &Target) -> Vec<(FormatControl, Label)> {
@@ -365,7 +365,6 @@ pub(crate) fn unsupported(target: &Target) -> Vec<(FormatControl, Label)> {
     let paragraphs = target.paragraphs();
     if target.extras().is_none() {
         out.extend([
-            (FormatControl::Underline, planned()),
             (FormatControl::LineSpacing, planned()),
             (FormatControl::ParagraphSpacing, planned()),
             (FormatControl::HorizontalScale, planned()),
@@ -375,6 +374,7 @@ pub(crate) fn unsupported(target: &Target) -> Vec<(FormatControl, Label)> {
         out.extend([
             (FormatControl::Bold, Label::from(tl!("Bold is determined by the selected document font").to_string())),
             (FormatControl::Italic, Label::from(tl!("Italic is determined by the selected document font").to_string())),
+            (FormatControl::Underline, Label::from(tl!("Underline is not available for the selected document font").to_string())),
         ]);
     }
     if paragraphs.is_none() {
@@ -568,8 +568,9 @@ fn step(look: &mut AddedText, extras: Option<&mut Extras>, paragraphs: Option<&P
                 None
             }
             CharacterChange::Underline(on) => {
-                if let Some(extras) = extras {
-                    extras.underline = *on;
+                match extras {
+                    Some(extras) => extras.underline = *on,
+                    None => look.underline = *on,
                 }
                 None
             }
