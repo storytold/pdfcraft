@@ -317,8 +317,9 @@ impl<'a> Runs<'a> {
     /// bytes; all of it when `None`) in `script` — smaller, on a raised or lowered baseline, its
     /// characters and font unchanged — or, when it is all in `script` already
     /// ([`Runs::script`]), back on the baseline at the size around it. Empty when the range has
-    /// no text, and when putting it in `script` would move it less than [`MIN_SCRIPT_SHIFT`] (it
-    /// would then read as on the baseline, so a second call would shrink it again). Neighbouring
+    /// no text, and when putting it in `script` would move it less than [`MIN_SCRIPT_SHIFT`] or
+    /// so little that [`Script::of_rise`] reads it as on the baseline (a second call would then
+    /// shrink it again instead of clearing it). Neighbouring
     /// parts of one size and rise, apart by spaces at most, are one range.
     pub fn rise_ranges(self, range: Option<&Range<usize>>, script: Script) -> Vec<RangeStyle> {
         let off = self.script(range) == Some(script);
@@ -326,8 +327,12 @@ impl<'a> Runs<'a> {
         if !off && (shift.is_nan() || shift < MIN_SCRIPT_SHIFT) {
             return Vec::new();
         }
+        let parts = self.styled_parts(range, script, off);
+        if !off && parts.iter().any(|p| Script::of_rise(p.rise.unwrap_or(0.0)) != Some(script)) {
+            return Vec::new();
+        }
         let mut merged: Vec<RangeStyle> = Vec::new();
-        for next in self.styled_parts(range, script, off) {
+        for next in parts {
             if let Some(last) = merged.last_mut().filter(|last| self.joins(last, &next)) {
                 last.range.end = next.range.end;
             } else {
@@ -537,6 +542,14 @@ mod tests {
             assert!(runs.rise_ranges(Some(&two), refused).is_empty(), "{ratios:?}");
             assert_eq!(runs.rise_ranges(Some(&two), kept).len(), 1, "{ratios:?}");
         }
+        // At a small enough size even the least share moves too little to read back as raised.
+        let (tiny, tiny_lines) = paragraph("BT /F1 0.00005 Tf 72 700 Td (x2) Tj ET");
+        let tiny_two = bytes_of(&tiny.editor_text, "2");
+        let least = ScriptRatios::new(0.6, MIN_SCRIPT_SHIFT, MIN_SCRIPT_SHIFT).unwrap();
+        let tiny_runs = Runs::of(&tiny, &tiny_lines).with_ratios(least);
+        assert!(tiny_runs.rise_ranges(Some(&tiny_two), Script::Super).is_empty(), "a rise read as the baseline is not applied");
+        let big = Runs::of(&block, &lines).with_ratios(least).rise_ranges(Some(&two), Script::Super);
+        assert!(big.len() == 1 && Script::of_rise(big[0].rise.unwrap()) == Some(Script::Super), "at a usual size it is: {big:?}");
         for bad in [(0.0, 0.3, 0.2), (1.5, 0.3, 0.2), (0.6, -0.1, 0.2), (0.6, 0.3, f64::NAN), (f64::INFINITY, 0.3, 0.2)] {
             assert_eq!(ScriptRatios::new(bad.0, bad.1, bad.2), None, "{bad:?}");
         }
