@@ -794,20 +794,27 @@ struct PenPath {
     reach: (f64, f64),
     stretches: Vec<Stretch>,
     jumped_back: bool,
+    /// Whether an adjustment took the pen back by more than tracking or kerning does. Only then
+    /// can a glyph lie outside the span from where the pen started to where it stopped.
+    far_back: bool,
     /// 1, or -1 when a negative size or `Tz` runs the glyphs backwards.
     forwards: f64,
     /// How far a glyph may reach into the stretch before it and still lie before it.
     slack: f64,
+    /// Vertical text is read as it is drawn.
+    vertical: bool,
 }
 
 impl PenPath {
-    fn new(em: f64) -> Self {
+    fn new(em: f64, vertical: bool) -> Self {
         Self {
             reach: (0.0, 0.0),
             stretches: vec![Stretch::default()],
             jumped_back: false,
+            far_back: false,
             forwards: if em < 0.0 { -1.0 } else { 1.0 },
             slack: em.abs() * 0.05,
+            vertical,
         }
     }
 
@@ -819,19 +826,38 @@ impl PenPath {
     /// A `TJ` adjustment moved the pen by `dx` to `x`.
     fn moved(&mut self, dx: f64, x: f64) {
         self.jumped_back |= dx * self.forwards < 0.0;
+        // The same reach that ends a word in `show_text`.
+        self.far_back |= dx * self.forwards < -self.slack * 4.0;
         self.at(x);
     }
 
-    /// A glyph is drawn from `start` to `end`, with `text` and `words` of the run read before
-    /// it. Whether it opens a new stretch: the pen went back and the glyph lies before everything
+    /// The run's span along its baseline (text space), with the pen stopped at `end`: from where
+    /// the pen started to there, as far as it went to either side once it has jumped back.
+    fn span(&self, end: f64) -> (f64, f64) {
+        if self.far_back { self.reach } else { (0.0, end) }
+    }
+
+    /// A glyph is about to be drawn from `start` to `end`, after `text` and `words` of the run.
+    /// Whether it opens a new stretch: the pen went back and the glyph lies before everything
     /// drawn since the last such jump, as when a producer writes a row's pieces from its far end
     /// (Acrobat does, for right-to-left text it has edited). An accent or a second strike drawn
-    /// over the glyph before it opens none.
-    fn glyph(&mut self, start: f64, end: f64, text: usize, words: usize) -> bool {
+    /// over the glyph before it opens none, and neither does a mark without an advance set at
+    /// that glyph's edge. A space read from the gap before the jump (`after_gap`) separated
+    /// nothing, since no glyph followed it there: it is taken out of `text`, and
+    /// [`Self::in_reading_order`] reads the spaces between stretches from where they lie.
+    fn glyph(&mut self, start: f64, end: f64, text: &mut String, after_gap: &mut bool, words: usize) -> bool {
+        if self.vertical {
+            return false;
+        }
         let (from, to) = ((start * self.forwards).min(end * self.forwards), (start * self.forwards).max(end * self.forwards));
-        let opens = std::mem::take(&mut self.jumped_back) && self.stretches.last().is_some_and(|last| last.drawn && to <= last.from + self.slack);
+        let before = |last: &Stretch| if to > from { to <= last.from + self.slack } else { to < last.from - self.slack };
+        let opens = std::mem::take(&mut self.jumped_back) && self.stretches.last().is_some_and(|last| last.drawn && before(last));
         if opens {
-            self.stretches.push(Stretch { text, words, ..Stretch::default() });
+            self.far_back = true;
+            if std::mem::take(after_gap) && text.ends_with(' ') {
+                text.pop();
+            }
+            self.stretches.push(Stretch { text: text.len(), words, ..Stretch::default() });
         }
         if let Some(last) = self.stretches.last_mut() {
             (last.from, last.to) = if last.drawn { (last.from.min(from), last.to.max(to)) } else { (from, to) };
@@ -910,7 +936,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
     // the next glyph continues the last word.
     let mut words: Vec<(f64, f64)> = Vec::new();
     let mut in_word = false;
-    let mut path = PenPath::new(ts.size * ts.scale);
+    let mut path = PenPath::new(ts.size * ts.scale, vertical.is_some());
     // Whether the text ends in a space read from a gap rather than from a glyph. The run just
     // before may have ended in one: a justified line can be split over `TJ` and `Tj`.
     let mut gap_space = std::mem::take(&mut carry.gap_space);
@@ -928,8 +954,9 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                     let blank = m.is_space(code, len) || shown.as_deref().is_some_and(|t| !t.is_empty() && t.chars().all(char::is_whitespace));
                     // A space glyph right after a gap that read as a space is that space:
                     // LibreOffice stretches a justified line on both sides of each space glyph.
-                    let after_gap = std::mem::take(&mut gap_space);
-                    let text_before = text.len();
+                    let mut after_gap = std::mem::take(&mut gap_space);
+                    // A glyph that opens a new stretch starts a new word too.
+                    in_word &= !path.glyph(x_text, x_text + m.width(code) * ts.size * ts.scale, &mut text, &mut after_gap, words.len());
                     match shown {
                         Some(shown) => {
                             let t: &str = if after_gap { shown.strip_prefix(' ').unwrap_or(&shown) } else { &shown };
@@ -957,8 +984,6 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                         continue;
                     }
                     let glyph_end = x_text + m.width(code) * ts.size * ts.scale;
-                    // A glyph that opens a new stretch starts a new word too.
-                    in_word &= !path.glyph(x_text, glyph_end, text_before, words.len());
                     if !blank {
                         // A negative font size or `Tz` runs the glyphs backwards:
                         // the word is the union of its glyphs, whichever way they go.
@@ -1023,7 +1048,8 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
             trm0.apply(b, ts.rise + m.ascent * ts.size),
         ],
     };
-    let corners = if vertical.is_some() { span(0.0, y_text) } else { span(path.reach.0, path.reach.1) };
+    let along = path.span(x_text);
+    let corners = if vertical.is_some() { span(0.0, y_text) } else { span(along.0, along.1) };
     let rect = corners.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)]);
     // The same corners along and across the baseline: the run's own box, not its
     // upright bounding box turned (which is wider by the box's height on a slant).
