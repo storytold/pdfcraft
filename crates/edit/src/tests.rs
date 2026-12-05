@@ -8374,6 +8374,11 @@ fn images_after_a_content_stream_damaged_partway_are_not_moved() {
 /// One page whose font draws a few Hebrew letters (ToUnicode): A ב, B ד, C י, D ו, E ק, F ש,
 /// G ל, H ם. Content streams draw Hebrew in visual order, so "בדיוק" is `(EDCBA)`.
 fn hebrew_page(content: &str) -> Document {
+    hebrew_page_with(content, "")
+}
+
+/// [`hebrew_page`] with more entries in the page's font dictionary (`/F2 << … >>`).
+fn hebrew_page_with(content: &str, more_fonts: &str) -> Document {
     let cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapType 2 def \
                 1 begincodespacerange <00> <FF> endcodespacerange 9 beginbfchar \
                 <20> <0020> <41> <05D1> <42> <05D3> <43> <05D9> <44> <05D5> <45> <05E7> <46> <05E9> <47> <05DC> <48> <05DD> \
@@ -8393,7 +8398,7 @@ fn hebrew_page(content: &str) -> Document {
     let objs: Vec<String> = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".into(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R {more_fonts} >> >> >>"),
         format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
         format!(
             "<< /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+FakeHebrew /FirstChar 32 /LastChar 72 /Widths [{}] /ToUnicode 6 0 R >>",
@@ -8425,6 +8430,28 @@ fn hebrew_lines_read_in_typing_order() {
     assert_eq!(lines, ["בדיוק", "שלום בדיוק"]);
     let blocks: Vec<String> = text::text_blocks(&doc, 0).unwrap().into_iter().map(|b| b.text).collect();
     assert_eq!(blocks, ["בדיוק", "שלום בדיוק"]);
+}
+
+/// A right-to-left row drawn as several runs (a Word file rewritten elsewhere draws a word or a
+/// number in another font) reads as one line: joining runs that are each in reading order from
+/// left to right put the row's leftmost word first, and an edit wrote the paragraph back so.
+#[test]
+fn a_hebrew_row_drawn_in_several_fonts_reads_right_to_left() {
+    // Left to right on the page: בדיוק, 12, שלום.
+    let doc = hebrew_page_with(
+        "BT /F1 12 Tf 300 700 Td (EDCBA) Tj ET BT /F2 12 Tf 334 700 Td (12) Tj ET BT /F1 12 Tf 351 700 Td (HDGF) Tj ET",
+        "/F2 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    );
+    let lines = text::text_lines(&doc, 0).unwrap();
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    let [block] = &blocks[..] else { panic!("one paragraph: {blocks:?}") };
+    assert_eq!(block.text, "שלום 12 בדיוק");
+    assert_eq!(block.editor_text, "שלום 12 בדיוק");
+    // Each run keeps the characters it draws.
+    for (range, index) in &block.spans {
+        let piece = block.editor_text[range.clone()].trim();
+        assert_eq!(piece, lines[*index].text.trim(), "{:?}", block.spans);
+    }
 }
 
 /// Text the page's own font can show is written back in drawing order, right-aligned to where
