@@ -2,7 +2,7 @@ use super::ast::{Expr, Stmt};
 use super::value::{Val, is_numeric_text, num_text};
 use super::{
     CALLS_TOO_DEEP, Flow, Func, HashMap, HashSet, Interp, LIST_TOO_LONG, LOOPED_TOO_MUCH, MAX_LIST, Message, MessageButtons, MessageIcon, R, Rc,
-    TOO_DEEP, XfaEffect, child_named, clip, descendants_named, instances, reset_names, resolve_som,
+    TOO_DEEP, XfaEffect, clip, descendants_named, instance_pattern, instances, reset_names, resolve_som,
 };
 
 impl Interp<'_> {
@@ -434,7 +434,7 @@ impl Interp<'_> {
                     other => {
                         // `page1.qty = 7`: the child object named by the last step takes the value.
                         if let Some(child) = other.strip_prefix('_') {
-                            if child_named(self.h, i, child).is_some() {
+                            if instance_pattern(self.h, i, child).is_some() {
                                 return self.assign_to(Val::Im(i, child.to_string()), "count", v);
                             }
                             return Ok(());

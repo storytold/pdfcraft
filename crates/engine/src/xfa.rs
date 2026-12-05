@@ -1036,6 +1036,14 @@ impl<'a, 'b> Runner<'a, 'b> {
                 XfaEffect::Relayout => relayout = true,
             }
         }
+        // A subform the script left with no instance (`occur min="0"`) loses its data, but the
+        // layout can't show a subform with none yet: it lays out a new, empty one instead.
+        let mut emptied: Vec<_> = counts.into_iter().filter(|(_, n)| *n == 0).map(|((parent, name), _)| (parent, name)).collect();
+        emptied.sort();
+        let notes = emptied.into_iter().map(|(parent, name)| {
+            format!("{} ({}): the script removed every {name} in {parent}; the form shows a new, empty one in its place", ev.som, ev.activity)
+        });
+        self.console(notes);
         Ok(relayout)
     }
 
