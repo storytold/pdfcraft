@@ -763,7 +763,17 @@ fn app_creator<'a>(
         }
         startup_stage(startup_time, "entering UI event loop");
         app.startup_time = Some(startup_time);
-        Ok(Box::new(app))
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        {
+            let windows = pdfcraft_ui_egui::tab_windows::NativeWindows::new(app);
+            #[cfg(target_os = "linux")]
+            let windows = windows.require_native_windows();
+            Ok(Box::new(windows))
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+        {
+            Ok(Box::new(app))
+        }
     })
 }
 

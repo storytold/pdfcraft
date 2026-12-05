@@ -1258,11 +1258,11 @@ title = "Multiple windows; drag a tab out into a window"
 area = "B"
 tier = "P1"
 milestone = "M14"
-status = "planned"
-commands = []
+status = "partial"
+commands = ["file.detach_tab"]
 tools = []
-evidence = []
-notes = ""
+evidence = ["crates/ui-egui/src/tab_windows.rs::moving_a_tab_keeps_the_live_document_history_and_view", "crates/ui-egui/src/tab_windows.rs::dragging_out_requests_a_new_window_and_escape_cancels", "crates/ui-egui/src/tab_windows.rs::keyboard_tab_menu_moves_the_focused_tab"]
+notes = "Windows and Linux (X11/Wayland): dragging a tab away from the strip or File / tab menu > Move Tab to New Window moves its live document into a native window, preserving edits, history, page, zoom and recovery ownership. Closing the original window keeps remaining documents running; Wayland rehomes a remaining window instead of hiding the root. Wayland chooses placement and uses each window for clipboard transfers. Linux refuses native-window fallback states and restores a covering root while retaining work. UI automation runs file.detach_tab. macOS/web, moving tabs between existing windows and restoring window arrangements remain unsupported; see docs/tab-windows.md."
 
 [[feature]]
 id = "view.split-window"

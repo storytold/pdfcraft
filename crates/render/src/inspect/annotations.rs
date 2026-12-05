@@ -208,7 +208,9 @@ impl<'a> Inspector<'a> {
                 && let Ok(fs) = d.get(b"FS")
             {
                 let fallback = |budget: &mut usize| self.budgeted_text(d, b"Contents", budget);
-                info.attachments.push(self.attachment(fs, AttachmentSource::Annotation { page, index }, text_budget, fallback));
+                let mut attachment = self.attachment(fs, AttachmentSource::Annotation { page, index }, text_budget, fallback);
+                attachment.object = self.resolved_id(a);
+                info.attachments.push(attachment);
             }
             if subtype == "Link" {
                 self.collect_link(info, (page, index), d, text_budget, &mut unfit_quads, &mut scripts);

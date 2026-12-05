@@ -83,6 +83,15 @@ impl PdfCraftApp {
     /// (a text being typed) is lost. If even that panics, the close is cancelled; the user can
     /// close again. It runs `embed::logic` once, which also runs the windows' own logic.
     pub(crate) fn run_close_path(&mut self, ctx: &egui::Context) {
+        if self.managed_windows {
+            if self.window_close_requested || ctx.input(|i| i.viewport().close_requested()) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.window_close_requested = false;
+                self.window_close_ready = pdfcraft_engine::guard(|| self.close_requested(ctx))
+                    .is_ok_and(|decision| decision == craft::ui::shell::embed::CloseDecision::Close);
+            }
+            return;
+        }
         if pdfcraft_engine::guard(|| craft::ui::shell::embed::logic(ctx, || self.close_requested(ctx))).is_err() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
