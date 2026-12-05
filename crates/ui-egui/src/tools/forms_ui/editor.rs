@@ -453,7 +453,8 @@ pub(crate) fn show(
     if types {
         let room = (f.kind == FormFieldKind::Text && f.has(field_flags::DO_NOT_SCROLL)).then(|| doc.field_text_box(&focus.name, widget)).flatten();
         let focus = session.forms.focus.as_mut()?;
-        let Focus { text, selection, scroll_y, .. } = focus;
+        let Focus { text, selection, scroll_y, drag_moved_caret, .. } = focus;
+        let dragged = std::mem::take(drag_moved_caret);
         let multiline = f.kind == FormFieldKind::Text && f.has(field_flags::MULTILINE);
         let scrollable = multiline && !f.has(field_flags::DO_NOT_SCROLL);
         let layout = FieldLayout::build(ui.ctx(), f, w, geo, text, selection.caret, scroll_y.map(|y| y * zoom));
@@ -504,7 +505,7 @@ pub(crate) fn show(
             if layout.max_scroll > 0.0 && clip.is_positive() {
                 FieldWheel { common: Common::new(), layout }.id_salt((f.obj, widget)).show_at(ui, clip);
             }
-            if out.changed || out.selection_changed || navigated {
+            if out.changed || out.selection_changed || navigated || dragged {
                 layout.reveal_caret(selection.caret);
             }
             *scroll_y = Some(layout.scroll / zoom);

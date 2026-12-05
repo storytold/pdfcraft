@@ -1506,6 +1506,7 @@ mod revert_draft_tests {
             // PLAN: assumed forms-w7's new fields `selection: TextSelection` (with `Default`), `list_open`, `calendar_open` (pdf-forms-w7 sheet :14)
             selection: Default::default(),
             scroll_y: None,
+            drag_moved_caret: false,
             list_open: false,
             calendar_open: false,
         }

@@ -291,6 +291,32 @@ fn multiline_overflow_wheel_reveals_text_without_moving_the_caret_or_page() {
     }
 }
 
+/// A pointer drag past the bottom keeps the selection end visible inside the widget.
+#[test]
+fn multiline_overflow_drag_reveals_the_selection_end() {
+    let (mut h, _, text, rect) = overflowing_multiline(std::path::Path::new("unused.pdf"));
+    let start = multiline_paint(&h, &text, 0).0.center();
+    let below = egui::pos2(start.x + 12.0, rect.bottom() + 50.0);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().views[0].session.forms.focus.is_none());
+    h.hover_at(start);
+    h.run_steps(1);
+    h.drag_at(start);
+    h.run_steps(1);
+    let initial = overflow_selection(&h);
+    h.event(egui::Event::PointerMoved(below));
+    h.run_steps(4);
+    let dragged = overflow_selection(&h);
+    assert_eq!(dragged.anchor, initial.anchor, "dragging keeps the original anchor");
+    assert!(dragged.caret > initial.caret, "dragging extends the selection");
+    assert_multiline_visible(&h, &text, dragged.caret, rect);
+    h.drop_at(below);
+    h.run_steps(3);
+    assert_eq!(overflow_selection(&h), dragged);
+    assert_eq!(value(&h, "overflow"), [text]);
+}
+
 /// Tab selects the whole overflowing value and reveals its primary caret; typing replaces the
 /// selection, while Escape cancels the draft and a fresh click reopens the field at the top.
 #[test]

@@ -58,6 +58,8 @@ pub struct Focus {
     pub selection: TextSelection,
     /// Vertical scroll of a multiline draft in PDF points. The first layout reveals its caret.
     pub(crate) scroll_y: Option<f32>,
+    /// A page drag moved the caret before the text editor could observe the change.
+    pub(crate) drag_moved_caret: bool,
     /// Drop-downs: whether the option list is open.
     pub list_open: bool,
     /// Date fields: whether the calendar is open.
@@ -280,6 +282,7 @@ pub(crate) fn open_focus(f: &FormField, widget: usize) -> Focus {
         picked: f.value.clone(),
         selection: TextSelection::caret_at(0),
         scroll_y: None,
+        drag_moved_caret: false,
         list_open: f.kind == FormFieldKind::Combo,
         calendar_open: matches!(f.actions.format, pdfcraft_engine::form_scripts::Format::Date(_)),
     }
@@ -477,6 +480,7 @@ pub(crate) fn field_press(
             if f.kind == FormFieldKind::Text && session.forms.focus.as_ref().is_some_and(|x| x.is_on(f, wi)) {
                 let at = editor::offset_at(ctx, session, form, info, field, wi, *pos, geo);
                 if let Some(x) = session.forms.focus.as_mut() {
+                    x.drag_moved_caret |= x.selection.caret != at;
                     x.selection = TextSelection::new(x.selection.anchor, at);
                 }
             }
@@ -1014,6 +1018,7 @@ mod tests {
             picked: value.iter().map(|s| s.to_string()).collect(),
             selection: TextSelection::caret_at(0),
             scroll_y: None,
+            drag_moved_caret: false,
             list_open: false,
             calendar_open: false,
         }
