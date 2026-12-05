@@ -133,6 +133,9 @@ pub(super) struct Inspector<'a> {
     /// Named destinations (`/Names /Dests` tree), keyed by raw string bytes, built once.
     /// Looking each name up by walking the tree was O(links × names): minutes on manuals.
     pub(super) named: HashMap<Vec<u8>, &'a Object>,
+    /// Set when a name tree key went unindexed because the key allowance was spent: a listing of the names is then
+    /// incomplete.
+    pub(super) name_keys_dropped: Cell<bool>,
     /// The page of each annotation (the first page that lists it), built when a field's widget
     /// has no `/P`. Searching every page's `/Annots` for each such field was O(fields ×
     /// annotations): a second on a form of 8,000 fields.
@@ -165,6 +168,7 @@ impl<'a> Inspector<'a> {
             page_ids,
             page_index,
             named: HashMap::new(),
+            name_keys_dropped: Cell::new(false),
             annotation_pages: OnceCell::new(),
             annotation_names: OnceCell::new(),
             annotation_name_budget: Cell::new(MAX_ANNOTATION_NAME_INDEX_BYTES),
