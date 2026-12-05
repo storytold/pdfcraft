@@ -119,13 +119,17 @@ fn reduce(name: &'static str, bytes: Vec<u8>) -> (Harness<'static, PdfCraftApp>,
     (h, files, out)
 }
 
-#[test]
-fn reduce_file_size_writes_a_compact_copy() {
-    // A photo-like picture, stored losslessly: Reduce recompresses it as JPEG.
+/// An original synthetic photo-like image, stored losslessly for the Reduce tests.
+pub(super) fn reducible_photo() -> Vec<u8> {
     let (w, h) = (600u32, 400u32);
     let px: Vec<u8> = (0..w * h).flat_map(|i| [(i % w * 255 / w) as u8 ^ (i & 7) as u8, (i / w * 255 / h) as u8, 128]).collect();
     let img = craft_image_codecs::Image::from_u8(w, h, craft_image_codecs::ChannelLayout::Rgb, px).unwrap();
-    let photo = craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap();
+    craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap()
+}
+
+#[test]
+fn reduce_file_size_writes_a_compact_copy() {
+    let photo = reducible_photo();
     let (h, files, out) = reduce("photo.png", photo);
     let bytes = files.file(&out).expect("the copy is written");
     assert!(bytes.starts_with(b"%PDF-"));

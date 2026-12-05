@@ -827,6 +827,10 @@ impl PdfCraftApp {
         if let Some(folder) = folder {
             request = request.default_directory(folder);
         }
+        if self.host.files().browser_saves() {
+            self.save_browser_output(request, bytes, None, None);
+            return;
+        }
         self.pick_file(request, None, move |app, _, picked| {
             let Some(path) = picked.first_path() else { return };
             match app.host.files().write(&path, &bytes, WriteIntent::SaveAs) {
@@ -858,6 +862,10 @@ impl PdfCraftApp {
         };
         let count = files.len();
         let request = PickRequest::save("export.data").title(tl!("Save the spreadsheet")).filter("CSV", &["csv"]).file_name("report.csv");
+        if self.host.files().browser_saves() {
+            self.save_browser_output(request, csv.into_bytes(), None, None);
+            return;
+        }
         self.pick_file(request, None, move |app, _, picked| {
             let Some(path) = picked.first_path() else { return };
             match app.host.files().write(&path, csv.as_bytes(), WriteIntent::SaveAs) {
@@ -898,6 +906,15 @@ impl PdfCraftApp {
         };
         if let Some(folder) = folder {
             request = request.default_directory(folder);
+        }
+        if self.host.files().browser_saves() {
+            // The browser needs the bytes before it can ask where they go, so export the suggested format.
+            let format = if xfa && !comments { pdfcraft_engine::DataFormat::Xml } else { pdfcraft_engine::DataFormat::Xfdf };
+            match self.session.export_data(id, format, comments, fields) {
+                Ok(bytes) => self.save_browser_output(request, bytes, None, None),
+                Err(e) => self.notify_error(e),
+            }
+            return;
         }
         self.pick_file(request, None, move |app, ctx, picked| {
             let Some(path) = picked.first_path() else { return };
