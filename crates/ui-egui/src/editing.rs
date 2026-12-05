@@ -1070,19 +1070,16 @@ impl PdfCraftApp {
     /// Plans how the queued scroll commit's draft follows the widget deletes of the tab's queued pass edit (a
     /// DeleteWidget, or each top-level DeleteWidget of a Batch, in order), entirely against the form as it stands
     /// before the pass; it is applied only if the pass lands. The draft's field is found as `focused_field` finds it
-    /// (by object and name, else the first field with the name). Each delete hits the first
-    /// field with its name that still has a widget (as `delete_widget` does; a field that lost its last widget is gone,
-    /// so the next twin is hit). When the hit is the draft's field: a later widget moves down one, the deleted widget's
-    /// draft moves to the widget that slid into its slot (the one before when the last was deleted), and with no widget
-    /// left the commit is dropped without a word, as for DeleteField.
+    /// (by object and name, else the first field with the name). Each delete hits the first field with its name that
+    /// still has a widget (as `delete_widget` does; a field that lost its last widget is gone, so the next twin is
+    /// hit). When the hit is the draft's field: a later widget moves down one, the deleted widget's draft moves to
+    /// the widget that slid into its slot (the one before when the last was deleted), and with no widget left the
+    /// commit is dropped without a word, as for DeleteField.
     fn plan_widget_follow(&self, i: usize) -> Option<Follow> {
         let view = self.views.get(i)?;
         let (_, draft) = view.session.forms.scroll_commit.as_ref()?;
         let form = self.session.get(view.id).map(|d| d.form.as_slice()).unwrap_or(&[]);
-        let field = draft
-            .obj
-            .and_then(|o| form.iter().find(|f| f.obj == o && f.name == draft.name))
-            .or_else(|| form.iter().find(|f| f.name == draft.name))?;
+        let field = crate::forms_ui::focused_field(draft, form)?;
         let (target, mut n, mut idx) = (field.obj, field.widgets.len(), draft.widget);
         let mut fields: Vec<(&str, pdfcraft_cos::ObjRef, usize)> = form.iter().map(|f| (f.name.as_str(), f.obj, f.widgets.len())).collect();
         let deletes: Vec<&Edit> = match view.session.pending_edit.as_ref()? {
