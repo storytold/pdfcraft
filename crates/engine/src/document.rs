@@ -485,9 +485,13 @@ impl Document {
     }
 
     /// What `Edit::MarkUntaggedArtifact` would do to `pages` (0-based; empty is every page),
-    /// refused the same way the edit is: `ReadOnly` when the document can't be edited.
+    /// refused the same way the edit is: `ReadOnly` when the document can't be edited and
+    /// `NotPermitted` when its permissions forbid the edit.
     pub fn untagged_artifacts(&self, pages: &[usize]) -> Result<a11y::UntaggedArtifacts, EditError> {
         let editor = self.editor.as_ref().ok_or_else(|| EditError::ReadOnly(self.read_only_reason.clone().unwrap_or_default()))?;
+        if let Some(p) = editor.cos.permissions() {
+            crate::edit::check_permission(&Edit::MarkUntaggedArtifact { pages: Vec::new() }, &p)?;
+        }
         a11y::plan_untagged_artifacts(&editor.cos, pages).map_err(|e| EditError::Accessibility(e.to_string()))
     }
 

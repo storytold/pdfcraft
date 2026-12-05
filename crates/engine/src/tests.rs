@@ -16873,4 +16873,10 @@ fn planning_untagged_artifacts_on_a_read_only_document_is_refused() {
     s.docs.iter_mut().find(|d| d.id == id).expect("open").editor = None;
     let refused = s.get(id).expect("open").untagged_artifacts(&[]);
     assert!(matches!(refused, Err(EditError::ReadOnly(_))), "{refused:?}");
+
+    let mut s = Session::new();
+    let id = s.open("r.pdf", None, protected("", "owner", 0b0100), None).unwrap();
+    let planned = s.get(id).unwrap().untagged_artifacts(&[]);
+    assert!(matches!(planned, Err(EditError::NotPermitted(_))), "{planned:?}");
+    assert_eq!(planned.err(), s.apply(id, Edit::MarkUntaggedArtifact { pages: Vec::new() }).err(), "the plan is refused as the edit is");
 }
