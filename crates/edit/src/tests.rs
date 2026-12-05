@@ -5311,6 +5311,79 @@ fn moving_an_image_moves_its_own_clip_too() {
     assert!(close(first_rect_in_user_space(&doc), [100.0, 100.0, 300.0, 200.0]));
 }
 
+/// Dark pixels of page 0 (an 800 pt page rendered at scale 1) inside user-space box `r`.
+fn ink_in(doc: &Document, r: [f64; 4]) -> usize {
+    let bytes = write_incremental(doc, &SaveOptions::default()).unwrap();
+    let mut renderer = pdfcraft_render::PageRenderer::new(Arc::new(bytes), pdfcraft_render::RenderConfig::default());
+    let page =
+        renderer.render(pdfcraft_render::RenderRequest { page: 0, kind: pdfcraft_render::RequestKind::Pixels, scale: 1.0, ..Default::default() });
+    let mut dark = 0;
+    for y in (800.0 - r[3]) as u32..(800.0 - r[1]) as u32 {
+        for x in r[0] as u32..r[2] as u32 {
+            let i = ((y * page.width + x) * 4) as usize;
+            dark += usize::from(page.rgba.get(i..i + 4).is_some_and(|p| p[0] < 128 && p[3] > 0));
+        }
+    }
+    dark
+}
+
+/// #9276: report generators draw every field in a clip of its own (`q re W n BT … ET Q`). A
+/// paragraph moved out of its row takes that clip along, so it still shows where it was dropped,
+/// and so does its text after an edit. A clip that also holds text left behind stays put.
+#[test]
+fn moving_a_paragraph_moves_its_own_clip_too() {
+    let field = "q 40 590 300 20 re W n BT /F1 12 Tf 0 0 0 rg 50 595 Td (Mobile: 12345) Tj ET Q";
+    let content = format!("{field} BT /F1 12 Tf 50 700 Td (Heading) Tj ET");
+    let mut doc = text_page(&content);
+    let row = [40.0, 590.0, 340.0, 610.0];
+    let below = [40.0, 440.0, 340.0, 460.0];
+    assert!(ink_in(&doc, row) > 50);
+    let index = editable_objects(&doc, 0).unwrap().iter().position(|o| o.text.as_deref() == Some("Mobile: 12345")).unwrap();
+    move_objects(&mut doc, 0, &[ObjectTarget { kind: ObjectKind::Text, index }], [0.0, -150.0]).unwrap();
+    let mut doc = reopen(&doc);
+    assert!(ink_in(&doc, below) > 50, "the moved text shows below");
+    assert_eq!(ink_in(&doc, row), 0, "and is gone from its row");
+    assert!(close(first_rect_in_user_space(&doc), below), "its clip moved with it: {:?}", first_rect_in_user_space(&doc));
+    assert!(ink_in(&doc, [40.0, 690.0, 340.0, 720.0]) > 50, "the text outside the clip stays");
+    // Edited where it now is, it still shows (the editor's draft looked right; the page did not).
+    let block = text::text_blocks(&doc, 0).unwrap().iter().position(|b| b.text == "Mobile: 12345").unwrap();
+    text::replace_block(&mut doc, 0, block, "Mobile: 67890").unwrap();
+    let mut doc = reopen(&doc);
+    assert!(ink_in(&doc, below) > 50, "the edited text shows");
+    // Moved again, sideways this time, the clip follows once more.
+    let index = editable_objects(&doc, 0).unwrap().iter().position(|o| o.text.as_deref() == Some("Mobile: 67890")).unwrap();
+    move_objects(&mut doc, 0, &[ObjectTarget { kind: ObjectKind::Text, index }], [200.0, 0.0]).unwrap();
+    let doc = reopen(&doc);
+    assert!(close(first_rect_in_user_space(&doc), [240.0, 440.0, 540.0, 460.0]), "{:?}", first_rect_in_user_space(&doc));
+    assert!(ink_in(&doc, [240.0, 440.0, 540.0, 460.0]) > 50);
+
+    // Under a scaled page transform the move is still in user space.
+    let scaled = "q 0.5 0 0 0.5 0 0 cm q 80 1180 600 40 re W n BT /F1 24 Tf 100 1190 Td (Scaled) Tj ET Q Q";
+    let mut doc = text_page(scaled);
+    move_objects(&mut doc, 0, &[ObjectTarget { kind: ObjectKind::Text, index: 0 }], [0.0, -150.0]).unwrap();
+    let doc = reopen(&doc);
+    assert!(close(first_rect_in_user_space(&doc), below), "{:?}", first_rect_in_user_space(&doc));
+    assert!(ink_in(&doc, below) > 50);
+
+    // A clip that also holds a paragraph left behind stays where it is.
+    let shared = "q 40 560 300 60 re W n BT /F1 12 Tf 50 595 Td (Moved) Tj ET BT /F1 12 Tf 50 565 Td (Stays) Tj ET Q";
+    let mut doc = text_page(shared);
+    let index = editable_objects(&doc, 0).unwrap().iter().position(|o| o.text.as_deref() == Some("Moved")).unwrap();
+    move_objects(&mut doc, 0, &[ObjectTarget { kind: ObjectKind::Text, index }], [0.0, -150.0]).unwrap();
+    let doc = reopen(&doc);
+    assert!(close(first_rect_in_user_space(&doc), [40.0, 560.0, 340.0, 620.0]));
+    assert!(ink_in(&doc, [40.0, 560.0, 340.0, 580.0]) > 30, "the text left behind still shows");
+
+    // Nor does a field clip nested in a clip shared with other drawing take a translation:
+    // the outer clip stays, so moving the field's clip alone would gain nothing.
+    let nested = "q 40 400 300 220 re W n 0 0 1 rg 300 600 10 10 re f q 40 590 200 20 re W n BT /F1 12 Tf 0 0 0 rg 50 595 Td (Nested) Tj ET Q Q";
+    let mut doc = text_page(nested);
+    let index = editable_objects(&doc, 0).unwrap().iter().position(|o| o.text.as_deref() == Some("Nested")).unwrap();
+    move_objects(&mut doc, 0, &[ObjectTarget { kind: ObjectKind::Text, index }], [0.0, -150.0]).unwrap();
+    let doc = reopen(&doc);
+    assert!(!pdfcraft_content::parse(&page_content_bytes(&doc, 0)).ops.iter().any(|o| o.is("cm")), "no clip took a translation");
+}
+
 fn close(a: [f64; 4], b: [f64; 4]) -> bool {
     a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6)
 }
