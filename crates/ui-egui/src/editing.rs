@@ -17,6 +17,13 @@ pub use save::SaveTarget;
 #[cfg(test)]
 use save::unredacted_file_name;
 
+/// The scroll commit either settled, was refused without reopening, or must reopen its refused draft.
+enum ScrollCommit {
+    Settled,
+    Refused,
+    Reopen(crate::forms_ui::Focus),
+}
+
 /// Text typed into a new text box that isn't added to the page yet.
 fn new_text_typed(v: &crate::DocView) -> bool {
     v.session.content.draft.as_ref().is_some_and(|d| d.index.is_none() && !d.text.trim().is_empty())
@@ -987,9 +994,8 @@ impl PdfCraftApp {
     /// goes after the pass's edit when that edit is addressed by position or object (a page edit, a comment, a widget
     /// index (DeleteWidget is always pass-first), a deleted field) or built against the old document (see the list below);
     /// the pass's one-shot state (`marks_across_pages`, the finished comment tool, the applied editor, a picked
-    /// image) is set aside meanwhile, so it belongs to the pass's edit. `scroll_refused` says the field's format
-    /// refused its text: that was announced, the draft is open again, and callers that mean "the typing was
-    /// refused" (Save, a queued action, the other pane) treat it like a refused pass edit.
+    /// image) is set aside meanwhile, so it belongs to the pass's edit. `scroll_refused` reports rejected
+    /// typing even when the editor does not reopen, so Save and other queued actions can stop.
     ///
     /// A view marked `settle_quietly` (the user chose a field tool this frame) applies the same way, but a refusal is
     /// said once and dropped: no draft, hold or scrolling.
@@ -1022,7 +1028,7 @@ impl PdfCraftApp {
                     | Edit::XfaToStatic
             )
         });
-        let mut refused = if scroll_first { self.apply_scroll_commit(ctx, i, reopen) } else { None };
+        let mut scroll = if scroll_first { self.apply_scroll_commit(ctx, i, reopen) } else { ScrollCommit::Settled };
         let generation = |app: &Self| app.views.get(i).and_then(|v| app.session.get(v.id)).map(|d| d.edit_generation());
         let before = generation(self);
         // The typed value the pass commits, to tell its refusal (back in the focus) from an editor open elsewhere.
@@ -1033,10 +1039,10 @@ impl PdfCraftApp {
             self.apply_widget_follow(i, follow);
         }
         if !scroll_first {
-            refused = self.apply_scroll_commit(ctx, i, reopen);
+            scroll = self.apply_scroll_commit(ctx, i, reopen);
         }
         // The older, refused draft wins over one the pass opened or refused itself.
-        if let Some(draft) = &refused
+        if let ScrollCommit::Reopen(draft) = &scroll
             && let Some(view) = self.views.get_mut(i)
         {
             view.session.forms.focus = Some(draft.clone());
@@ -1048,7 +1054,7 @@ impl PdfCraftApp {
                 forms.refused_off_screen = None;
             }
         }
-        (applied, landed, refused.is_some())
+        (applied, landed, !matches!(scroll, ScrollCommit::Settled))
     }
 
     /// Choosing a form-field tool: the typing queued on tab `i` (its scroll commit or pending edit) and on the other
@@ -1199,13 +1205,21 @@ impl PdfCraftApp {
     ///
     /// A commit whose field no longer exists (a page edit of the pass took it) is dropped without a word. With
     /// `reopen` false (the user chose another tool) a refusal is said once and dropped: no draft, hold or scrolling.
-    pub(crate) fn apply_scroll_commit(&mut self, ctx: &egui::Context, i: usize, reopen: bool) -> Option<crate::forms_ui::Focus> {
-        let (edit, draft) = self.views.get_mut(i).and_then(|v| v.session.forms.scroll_commit.take())?;
+    fn apply_scroll_commit(&mut self, ctx: &egui::Context, i: usize, reopen: bool) -> ScrollCommit {
+        let Some((edit, draft)) = self.views.get_mut(i).and_then(|v| v.session.forms.scroll_commit.take()) else {
+            return ScrollCommit::Settled;
+        };
         let exists =
             self.views.get(i).and_then(|v| self.session.get(v.id)).is_some_and(|d| crate::forms_ui::focused_field(&draft, &d.form).is_some());
         if !exists {
-            return None;
+            return ScrollCommit::Settled;
         }
+        // Another widget may have opened its editor with the old model value in this pass.
+        let before = self.views.get(i).and_then(|v| {
+            let focus = v.session.forms.focus.as_ref()?;
+            let field = crate::forms_ui::focused_field(focus, &self.session.get(v.id)?.form)?;
+            Some((crate::forms_ui::draft_text(field), field.value.clone()))
+        });
         // Set the pass's one-shot state aside: the scroll commit's own follow-ups must not consume it.
         let aside = self.views.get_mut(i).map(|v| {
             (
@@ -1222,9 +1236,18 @@ impl PdfCraftApp {
             v.session.applied_editor = editor;
             v.session.picked_image = image;
         }
-        let e = result.err()?;
+        let Err(e) = result else {
+            if let Some((text, value)) = before
+                && let Some(view) = self.views.get_mut(i)
+                && let Some(focus) = view.session.forms.focus.as_mut()
+                && let Some(field) = self.session.get(view.id).and_then(|d| crate::forms_ui::focused_field(focus, &d.form))
+            {
+                crate::forms_ui::refresh_draft(focus, (&text, &value), (crate::forms_ui::draft_text(field), &field.value));
+            }
+            return ScrollCommit::Settled;
+        };
         if e.is_rejected_value() || !reopen {
-            return None;
+            return ScrollCommit::Refused;
         }
         // The field is found as the editor finds it (its object may have changed since the draft opened): the draft
         // takes that object, so it opens on the field and the reveal below shows the same widget.
@@ -1245,7 +1268,7 @@ impl PdfCraftApp {
                 view.session.pending_page = Some(target);
             }
         }
-        Some(draft)
+        ScrollCommit::Reopen(draft)
     }
 
     /// [`Self::commit_form_typing`] for document `id`, which may not be the active tab (a save
@@ -1801,6 +1824,40 @@ mod revert_draft_tests {
         assert_eq!(value_of(&app, "name"), ["Typed"], "the field's commit, applied first, is a step of its own");
         app.undo(&ctx);
         assert!(value_of(&app, "name").is_empty());
+    }
+
+    /// A widget opened before the scroll commit applies starts with the old value.
+    #[test]
+    fn a_scroll_commit_refreshes_an_untouched_editor_without_overwriting_new_typing() {
+        let ctx = egui::Context::default();
+        for (new_draft, expected) in [("", "Typed"), ("New typing", "New typing")] {
+            let mut app = app();
+            scroll_commit_and_edit(&mut app, "Typed");
+            app.views[0].session.forms.focus = Some(focus(new_draft));
+            assert!(app.process_pending_edits(&ctx));
+            assert_eq!(app.views[0].session.forms.focus.as_ref().unwrap().text, expected);
+            assert!(app.commit_form_typing(&ctx));
+            assert_eq!(value_of(&app, "name"), [expected]);
+        }
+    }
+
+    #[test]
+    fn a_scroll_commit_rejected_by_validation_blocks_save_without_reopening() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        assert!(
+            app.apply_edit(&ctx, Edit::SetFieldScript { name: "name".into(), event: "validate".into(), script: Some("event.rc = false;".into()) })
+        );
+        scroll_commit_and_edit(&mut app, "Rejected");
+        app.views[0].pending_action = Some(crate::canvas::ViewAction::Save);
+        assert!(!app.process_pending_edits(&ctx));
+        assert!(app.typing_refused);
+        assert!(!app.modal_open(), "the queued Save did not open the save dialog");
+        let view = &app.views[0];
+        assert!(view.session.forms.focus.is_none() && view.session.forms.refused_off_screen.is_none());
+        assert!(view.session.pending_page.is_none());
+        assert!(value_of(&app, "name").is_empty());
+        assert_eq!(value_of(&app, "city"), ["Oslo"], "the pass's own edit still landed");
     }
 
     /// A refused scroll commit reopens the draft, held there, and the pass's edit still lands.
@@ -2626,7 +2683,8 @@ mod revert_draft_tests {
         crate::forms_ui::commit_off_screen(&mut app.views[0].session, &form);
         assert!(app.views[0].session.forms.scroll_commit.is_some());
         assert_eq!(app.run_form_command(&ctx, "form.add.text", Some(0)), Some(true));
-        app.process_pending_edits(&ctx);
+        assert!(!app.process_pending_edits(&ctx), "the dropped refusal still blocks queued actions such as Save");
+        assert!(app.typing_refused);
         let forms = &app.views[0].session.forms;
         assert!(forms.focus.is_none() && forms.scroll_commit.is_none() && forms.refused_off_screen.is_none());
         assert!(app.views[0].session.pending_page.is_none());
@@ -2894,6 +2952,23 @@ mod revert_draft_tests {
             assert!(untouched.dirty && app.has_unsaved_work(1));
             assert_eq!(app.active_ids(), Some((0, source)));
         }
+    }
+
+    #[test]
+    fn revert_discards_a_scroll_commit_from_the_other_pane() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let id = app.views[0].id;
+        app.split_tab(&ctx, 0, false);
+        let other = app.views.iter().position(|v| v.place() == crate::panes::Place::Second).unwrap();
+        let form = app.session.get(id).unwrap().form.clone();
+        app.views[other].session.forms.focus = Some(focus("Unsaved typing"));
+        crate::forms_ui::commit_off_screen(&mut app.views[other].session, &form);
+        assert!(app.views[other].session.forms.scroll_commit.is_some());
+        app.active = Some(1 - other);
+        app.revert_active(&ctx);
+        assert!(app.commit_typing_in(&ctx, id));
+        assert!(value_of(&app, "name").is_empty(), "settling the other pane did not restore discarded typing");
     }
 
     #[test]

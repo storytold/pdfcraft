@@ -197,8 +197,10 @@ pub(super) fn run_button(
             // The reset drops the typing of the fields it covers: the open draft, and a queued scroll commit with its
             // refusal hold. A partial reset leaves the typing of other fields alone.
             let covers = |n: &str| names.as_ref().is_none_or(|l: &Vec<String>| l.iter().any(|x| x == n));
-            if forms.scroll_commit.as_ref().is_none_or(|(_, d)| covers(&d.name)) {
+            if forms.scroll_commit.as_ref().is_some_and(|(_, d)| covers(&d.name)) {
                 forms.scroll_commit = None;
+            }
+            if forms.refused_off_screen.as_ref().is_some_and(|(name, ..)| covers(name)) {
                 forms.refused_off_screen = None;
             }
             if forms.focus.as_ref().is_none_or(|f| covers(&f.name)) {
@@ -314,9 +316,9 @@ mod tests {
         }
     }
 
-    /// The same for the open draft: only a reset that covers its field drops it.
+    /// A refused draft and its hold survive a reset that covers another field.
     #[test]
-    fn a_partial_reset_keeps_the_open_draft_of_another_field() {
+    fn a_partial_reset_keeps_the_refused_draft_of_another_field() {
         for (fields, kept) in [("city", true), ("name", false)] {
             let mut app = PdfCraftApp::for_unit_tests();
             let ctx = egui::Context::default();
@@ -331,8 +333,11 @@ mod tests {
                 list_open: false,
                 calendar_open: false,
             });
+            app.views[0].session.forms.refused_off_screen = Some(("name".into(), None, 0, "Typed".into()));
             run_button(&mut app, &ctx, 0, "reset", 0, ButtonAction::Reset { fields: vec![fields.into()], exclude: false });
-            assert_eq!(app.views[0].session.forms.focus.is_some(), kept, "resetting {fields}");
+            let forms = &app.views[0].session.forms;
+            assert_eq!(forms.focus.is_some(), kept, "resetting {fields}");
+            assert_eq!(forms.refused_off_screen.is_some(), kept, "resetting {fields}");
         }
     }
 }
