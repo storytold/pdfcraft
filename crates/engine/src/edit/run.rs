@@ -99,6 +99,10 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         Edit::ConvertColours { settings, .. } if settings.annotations && !(p.modify() && p.annotate()) => {
             Err(EditError::NotPermitted(if p.modify() { "comments" } else { "changes to the document" }))
         }
+        // Spots in the appearances of comments and form fields are converted too.
+        Edit::ConvertSpotsToProcess { .. } if !(p.modify() && p.annotate()) => {
+            Err(EditError::NotPermitted(if p.modify() { "comments" } else { "changes to the document" }))
+        }
         // Converting to PDF/A takes the encryption off (PDF/A forbids it), so on an encrypted
         // document it is a change of security (#3921).
         Edit::ConvertPdfA { .. } => {

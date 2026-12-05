@@ -43,6 +43,11 @@ pub(super) fn image(spaces: &mut Spaces<'_>, at: ObjRef, s: &Stream, report: &mu
     if s.dict.get(b"Mask").is_some_and(|m| spaces.doc.resolve(m).as_array().is_some()) {
         return refuse(report, "has a colour-key mask given in its spot tints");
     }
+    // A soft mask's matte is given in the image's own colour space and its samples are
+    // pre-blended with it (§11.6.5.3), so both would need undoing first.
+    if s.dict.get(b"SMask").is_some_and(|m| spaces.doc.resolve(m).as_dict().is_some_and(|d| d.contains(b"Matte"))) {
+        return refuse(report, "has a soft mask with a matte given in its spot tints");
+    }
     let (Some(w), Some(h), Some(bpc)) = (int(spaces, &s.dict, b"Width"), int(spaces, &s.dict, b"Height"), int(spaces, &s.dict, b"BitsPerComponent"))
     else {
         return refuse(report, "has no readable size or bits per component");

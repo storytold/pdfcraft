@@ -17,7 +17,8 @@
 //! `DeviceCMYK` (that is a colour conversion), a `DeviceN` that also names a spot not chosen, a
 //! tint transform that can't be read or doesn't map the space's tints to 4 values, an uncoloured
 //! pattern or inline image painting in the space, other shading types, images whose data isn't
-//! decoded here (picture codecs) or that carry a colour-key mask, and short lookup tables.
+//! decoded here (picture codecs) or that carry a colour-key mask or a soft mask with a matte, and
+//! short lookup tables.
 //!
 //! Overprint: an overprinted spot paint left the process plates alone. As `DeviceCMYK` it
 //! replaces them where its components are nonzero, and under overprint mode 0 (and always for
@@ -27,6 +28,7 @@
 mod content;
 mod samples;
 mod tint;
+mod units;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -263,6 +265,9 @@ impl<'d> Spaces<'d> {
         pdfcraft_cos::serialize(&resolved, &mut key);
         if let Some(hit) = self.memo.get(&key) {
             return *hit;
+        }
+        if let Some(space) = ink_space(self.doc, items) {
+            self.defined.extend(space.names);
         }
         let hit = self.decide(items, cs.as_ref().or(at), report).map(|c| {
             self.conversions.push(c);

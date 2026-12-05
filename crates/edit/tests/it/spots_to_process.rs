@@ -258,3 +258,152 @@ fn an_ink_named_with_hex_escapes_is_the_one_with_those_bytes() {
     assert!(done.paints > 0, "{done:?}");
     assert!(convert_spots_to_process(&mut doc, &["Black".into()]).is_err(), "a process ink is not a spot");
 }
+
+#[test]
+fn an_image_whose_soft_mask_has_a_matte_is_refused() {
+    let more = [
+        "<< /Type /XObject /Subtype /Image /Width 2 /Height 1 /BitsPerComponent 8 /SMask 7 0 R /ColorSpace [/Separation /Gold /DeviceCMYK 5 0 R] >>hex:00FF",
+        "<< /Type /XObject /Subtype /Image /Width 2 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Matte [0] >>hex:FF80",
+    ];
+    let mut doc = page("/XObject << /I 6 0 R >>", "/I Do", &more);
+    let done = convert_spots_to_process(&mut doc, &["Gold".into()]).unwrap();
+    assert_eq!(done.images, 0, "{done:?}");
+    assert!(done.refused.iter().any(|f| f.reason.contains("matte")), "{done:?}");
+    assert_eq!(stream(&doc, r(6)).dict.get(b"ColorSpace").and_then(Object::as_array).map(Vec::len), Some(4), "the image is left as it was");
+}
+
+#[test]
+fn an_ink_named_only_by_a_converted_image_is_not_reported_missing() {
+    let more =
+        ["<< /Type /XObject /Subtype /Image /Width 2 /Height 1 /BitsPerComponent 8 /ColorSpace [/Separation /Gold /DeviceCMYK 5 0 R] >>hex:00FF"];
+    let mut doc = page("/XObject << /I 6 0 R >>", "/I Do", &more);
+    let done = convert_spots_to_process(&mut doc, &["Gold".into()]).unwrap();
+    assert_eq!(done.images, 1, "{done:?}");
+    assert!(!done.notes.iter().any(|n| n.contains("Gold")), "Gold is named by the image's space: {done:?}");
+}
+
+/// One page drawing content streams 4 and 6 (object 5 is the Gold tint transform), then `more`.
+fn two_streams(resources: &str, first: &str, second: &str, more: &[&str]) -> Document {
+    let page = format!("<< /Type /Page /Parent 2 0 R /Resources << {resources} >> /Contents [4 0 R 6 0 R] >>");
+    let (a, b) = (format!("<< >>stream:{first}"), format!("<< >>stream:{second}"));
+    let mut objs = vec![CATALOG, PAGES, &page, &a, GOLD_TINT, &b];
+    objs.extend_from_slice(more);
+    pdf(&objs)
+}
+
+#[test]
+fn a_colour_whose_operands_end_one_content_stream_keeps_them() {
+    let mut doc = two_streams(GOLD_SPACE, "/G cs 0.5", "scn 0 0 10 10 re f", &[]);
+    convert_spots_to_process(&mut doc, &["Gold".into()]).unwrap();
+    let fills: Vec<Vec<f64>> = [r(4), r(6)].iter().flat_map(|s| operands(&doc, *s, "k")).collect();
+    assert!(close(fills.last().unwrap(), &gold(0.5)), "the tint in the first stream is the colour's: {fills:?}");
+    assert!(operands(&doc, r(6), "scn").is_empty(), "the split operator is replaced whole");
+}
+
+#[test]
+fn a_page_with_unreadable_content_converts_none_of_its_forms() {
+    let more = ["<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] >>stream:0.25 sc 0 0 10 10 re f"];
+    let page = format!("<< /Type /Page /Parent 2 0 R /Resources << {GOLD_SPACE} /XObject << /F 7 0 R >> >> /Contents [4 0 R 6 0 R] >>");
+    // Object 6 is not a stream.
+    let mut doc = pdf(&[CATALOG, PAGES, &page, "<< >>stream:/G cs /F Do", GOLD_TINT, "<< /Kind /NotAStream >>", more[0]]);
+    let done = convert_spots_to_process(&mut doc, &["Gold".into()]).unwrap();
+    assert!(operands(&doc, r(7), "k").is_empty() && operands(&doc, r(4), "k").is_empty(), "nothing on the page changes: {done:?}");
+    assert!(done.refused.iter().any(|f| f.reason.contains("none of its page")), "{done:?}");
+}
+
+const SILVER: &str = "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 0 0.3] /N 1 >>";
+
+#[test]
+fn a_form_drawn_under_two_colour_states_is_left_whole() {
+    let more = [SILVER, "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] >>stream:0.25 sc 0 0 10 10 re f"];
+    let res = "/ColorSpace << /G [/Separation /Gold /DeviceCMYK 5 0 R] /S [/Separation /Silver /DeviceCMYK 6 0 R] >> /XObject << /F 7 0 R >>";
+    let mut doc = page(res, "/G cs /F Do /S cs /F Do", &more);
+    let done = convert_spots_to_process(&mut doc, &["Gold".into()]).unwrap();
+    assert!(operands(&doc, r(7), "k").is_empty(), "Silver's call must not draw Gold's CMYK: {done:?}");
+    assert!(operands(&doc, r(4), "k").is_empty(), "and the page keeps its spot");
+    assert!(!done.refused.is_empty(), "{done:?}");
+}
+
+#[test]
+fn a_form_two_pages_draw_under_different_inks_is_left_on_both() {
+    let pages = "<< /Type /Pages /Kids [3 0 R 8 0 R] /Count 2 /MediaBox [0 0 200 200] >>";
+    let res =
+        |cs: &str| format!("<< /Type /Page /Parent 2 0 R /Resources << /ColorSpace << /C {cs} >> /XObject << /F 7 0 R >> >> /Contents 4 0 R >>");
+    let gold_page = res("[/Separation /Gold /DeviceCMYK 5 0 R]");
+    let silver_page = res("[/Separation /Silver /DeviceCMYK 6 0 R]");
+    let mut doc = pdf(&[
+        CATALOG,
+        pages,
+        &gold_page,
+        "<< >>stream:/C cs /F Do",
+        GOLD_TINT,
+        SILVER,
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] >>stream:0.25 sc 0 0 10 10 re f",
+        &silver_page,
+    ]);
+    let done = convert_spots_to_process(&mut doc, &["Gold".into()]).unwrap();
+    assert!(operands(&doc, r(7), "k").is_empty(), "the Silver page draws the form too: {done:?}");
+    assert!(done.refused.iter().any(|f| f.reason.contains("different colour states")), "{done:?}");
+}
+
+#[test]
+fn a_form_shared_with_a_page_that_is_refused_is_left_on_both() {
+    // Both pages draw the form under Gold, so its rewrite agrees; the second page also has a
+    // content stream that can't be read, which refuses it, and so the first page too.
+    let pages = "<< /Type /Pages /Kids [3 0 R 8 0 R] /Count 2 /MediaBox [0 0 200 200] >>";
+    let res = format!("/Resources << {GOLD_SPACE} /XObject << /F 7 0 R >> >>");
+    let first = format!("<< /Type /Page /Parent 2 0 R {res} /Contents 4 0 R >>");
+    let second = format!("<< /Type /Page /Parent 2 0 R {res} /Contents [9 0 R 6 0 R] >>");
+    let mut doc = pdf(&[
+        CATALOG,
+        pages,
+        &first,
+        "<< >>stream:/G cs 0.5 scn 0 0 5 5 re f /F Do",
+        GOLD_TINT,
+        "<< /Kind /NotAStream >>",
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] >>stream:0.25 scn 0 0 10 10 re f",
+        &second,
+        "<< >>stream:/G cs /F Do",
+    ]);
+    let done = convert_spots_to_process(&mut doc, &[]).unwrap();
+    assert!(operands(&doc, r(7), "k").is_empty() && operands(&doc, r(4), "k").is_empty(), "{done:?}");
+    assert!(done.refused.iter().any(|f| f.reason.contains("could not be converted")), "{done:?}");
+}
+
+#[test]
+fn type_3_text_shown_in_a_converted_colour_leaves_the_page() {
+    let res = format!("{GOLD_SPACE} /Font << /T << /Type /Font /Subtype /Type3 >> >>");
+    let mut doc = page(&res, "/G cs 0.5 scn BT /T 12 Tf (a) Tj ET", &[]);
+    let done = convert_spots_to_process(&mut doc, &["Gold".into()]).unwrap();
+    assert!(operands(&doc, r(4), "k").is_empty(), "its glyphs may set colours in Gold: {done:?}");
+    assert!(done.refused.iter().any(|f| f.reason.contains("Type 3")), "{done:?}");
+    let res = format!("{GOLD_SPACE} /ExtGState << /T << /Font [<< /Type /Font /Subtype /Type3 >> 12] >> >>");
+    let mut doc = page(&res, "/G cs 0.5 scn /T gs BT (a) Tj ET", &[]);
+    let done = convert_spots_to_process(&mut doc, &["Gold".into()]).unwrap();
+    assert!(operands(&doc, r(4), "k").is_empty(), "a graphics state can select the font too: {done:?}");
+}
+
+#[test]
+fn text_overprint_follows_the_rendering_mode() {
+    let res = format!("{GOLD_SPACE} /ExtGState << /O << /OP true >> >>");
+    let mut stroked = page(&res, "/O gs /G CS 1 SCN BT 1 Tr (a) Tj ET", &[]);
+    let done = convert_spots_to_process(&mut stroked, &[]).unwrap();
+    assert_eq!(done.overprint_changed, vec![r(4)], "stroked text overprints in the converted stroke: {done:?}");
+    let mut hidden = page(&res, "/O gs /G cs 1 scn BT 3 Tr (a) Tj ET", &[]);
+    let done = convert_spots_to_process(&mut hidden, &[]).unwrap();
+    assert!(done.overprint_changed.is_empty() && done.paints > 0, "invisible text paints nothing: {done:?}");
+    let mut restored = page(&res, "/O gs /G cs 1 scn q 3 Tr Q BT (a) Tj ET", &[]);
+    let done = convert_spots_to_process(&mut restored, &[]).unwrap();
+    assert_eq!(done.overprint_changed, vec![r(4)], "Q restores filled text: {done:?}");
+}
+
+#[test]
+fn a_page_whose_saves_are_too_deep_to_follow_is_left() {
+    // After the saves and restores the fill space is DeviceGray again, not Gold; a tracker that
+    // dropped saves past its limit but still restored would hand the second stream Gold.
+    let first = format!("/G cs q /DeviceGray cs {}{}", "q ".repeat(600), "Q ".repeat(600));
+    let mut doc = two_streams(GOLD_SPACE, &first, "0.5 scn 0 0 10 10 re f", &[]);
+    let done = convert_spots_to_process(&mut doc, &[]).unwrap();
+    assert!(operands(&doc, r(6), "k").is_empty() && operands(&doc, r(4), "k").is_empty(), "{done:?}");
+    assert!(done.refused.iter().any(|f| f.reason.contains("deep")), "{done:?}");
+}

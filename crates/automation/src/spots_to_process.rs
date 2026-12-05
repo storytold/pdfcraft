@@ -3,6 +3,7 @@
 use pdfcraft_engine::{Edit, SpotsConverted};
 use serde_json::{Value, json};
 
+use crate::json::summary;
 use crate::{Args, Automation, Result, ToolError};
 
 /// The counts and disclosures of a conversion, as the tool returns them.
@@ -25,8 +26,8 @@ fn report(done: &SpotsConverted) -> Value {
 
 impl Automation {
     /// The spot inks named in `inks` (every spot ink when it is absent or empty) become the CMYK
-    /// their tint transforms give. Nothing to convert is not an error: `converted` is 0, the
-    /// refusals say why, and no edit is made.
+    /// their tint transforms give, returned with the document summary. Nothing to convert is not
+    /// an error: `converted` is 0, the refusals say why, and no edit is made.
     pub(crate) fn convert_spots(&mut self, a: &Args) -> Result<Value> {
         let inks: Vec<String> = match a.get("inks") {
             None => Vec::new(),
@@ -38,10 +39,9 @@ impl Automation {
         };
         let id = self.doc(a)?.id;
         let found = self.session.count_spots_to_process(id, &inks).map_err(ToolError::InvalidArgs)?;
-        let mut out = report(&found);
-        if found.converted() > 0 {
-            let r = self.apply(a, Edit::ConvertSpotsToProcess { inks })?;
-            out["undo"] = r["undo"].clone();
+        let mut out = if found.converted() > 0 { self.apply(a, Edit::ConvertSpotsToProcess { inks })? } else { summary(self.doc(a)?) };
+        if let (Some(fields), Value::Object(counts)) = (out.as_object_mut(), report(&found)) {
+            fields.extend(counts);
         }
         Ok(out)
     }

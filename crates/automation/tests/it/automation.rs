@@ -15766,6 +15766,7 @@ fn converting_a_spot_ink_to_process_through_the_tool() {
     assert!(r["notes"].as_array().is_some_and(|n| !n.is_empty()), "and says so: {r}");
     let r = ok(&mut a, "doc_convert_spots", json!({ "doc": doc, "inks": ["Gold"] }));
     assert!(r["converted"].as_u64() > Some(0) && r["undo"].is_string(), "{r}");
+    assert_eq!((r["doc"].as_u64(), r["pages"].as_u64(), r["dirty"].as_bool()), (Some(doc), Some(1), Some(true)), "with the document summary: {r}");
     let again = ok(&mut a, "doc_convert_spots", json!({ "doc": doc }));
     assert_eq!(again["converted"].as_u64(), Some(0), "nothing is left in the spot: {again}");
     for bad in [json!({ "inks": "Gold" }), json!({ "inks": [1] }), json!({ "inks": ["Black"] }), json!({ "inks": ["A#G0"] })] {

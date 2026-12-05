@@ -2,22 +2,25 @@
 //! through page content, forms, tiling patterns and annotation appearances, and paints whose
 //! overprint does not survive are reported (ISO 32000-1 §8.6.7).
 //!
-//! A form is drawn with its caller's graphics state (§8.10.1), so it is rewritten for the state
-//! of the first place that draws it; a later place drawing it under a different state is
-//! reported. Only the operators that change are replaced: the rest of each stream keeps its bytes.
+//! A form is drawn with its caller's graphics state (§8.10.1), so a form drawn under different
+//! colour states is not converted (see `units`). A page's content streams are parsed as the one
+//! stream they are (§7.8.2). Only the operators that change are replaced: the rest of each stream
+//! keeps its bytes.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::sync::Arc;
 
-use pdfcraft_content::{Op, parse, serialize_ops};
+use pdfcraft_content::{Op, Parsed, Pieces, parse, serialize_ops};
 use pdfcraft_cos::{Dict, ObjRef, Object, Stream};
 
+use super::units::{Unit, settle};
 use super::{Spaces, SpotsConverted, Work, real};
 use crate::page_list;
 
 /// Forms, patterns and appearances nest at most this deep.
 const MAX_DEPTH: usize = 32;
-/// Streams walked in all, counting a form once per time it is drawn.
+/// Streams walked for one page and its appearances, counting a form once per time it is drawn.
 const MAX_VISITS: usize = 4096;
 /// `q` nesting tracked.
 const MAX_SAVES: usize = 512;
@@ -32,34 +35,43 @@ struct GState {
     op_stroke: bool,
     /// `/op`, or `/OP` when `/op` is absent (§8.6.7).
     op_fill: bool,
+    /// The text rendering mode, `Tr` (§9.3.6).
+    text_mode: u8,
+    /// The `Tf` font is a Type 3 font, whose glyphs may set colours in the caller's space.
+    type3: bool,
 }
-
-/// A stream's new decoded bytes and how many colour operators they rewrite.
-type Rewrite = (Vec<u8>, usize);
 
 struct Rewriter<'a, 'd> {
     spaces: &'a mut Spaces<'d>,
     report: &'a mut SpotsConverted,
     active: Vec<ObjRef>,
+    /// Streams walked in the current unit, counting a form once per time it is drawn.
     visits: usize,
-    /// Each stream's new decoded bytes and the colour operators rewritten in them, from the
-    /// first time it was drawn; `None` when it needed no change.
-    out: BTreeMap<ObjRef, Option<Rewrite>>,
+    unit: Unit,
+    /// The distinct rewrites kept so far for each stream, which units share instead of copying.
+    kept: BTreeMap<ObjRef, Vec<Arc<Vec<u8>>>>,
 }
+
+/// Distinct rewrites kept for one stream: past two the units drawing it disagree whichever is
+/// kept, so the bytes of later ones need not be.
+const MAX_KEPT: usize = 2;
 
 /// Rewrite every page's content and its annotations' appearances.
 pub(super) fn rewrite_pages(spaces: &mut Spaces<'_>, work: &mut Work<'_>, report: &mut SpotsConverted) {
     let doc = spaces.doc;
-    let mut r = Rewriter { spaces, report, active: Vec::new(), visits: 0, out: BTreeMap::new() };
+    let mut r = Rewriter { spaces, report, active: Vec::new(), visits: 0, unit: Unit::default(), kept: BTreeMap::new() };
+    let mut units = Vec::new();
     for page in page_list(doc) {
+        r.unit = Unit { page: Some(page.obj), ..Unit::default() };
+        r.visits = 0;
         let resources = dict_at(doc, page.dict.get(b"Resources"));
         r.page(&page.dict, &resources);
         for ap in appearances(doc, &page.dict) {
             r.form(ap, &Dict::new(), GState::default(), 0);
         }
+        units.push(std::mem::take(&mut r.unit));
     }
-    for (at, rewrite) in r.out {
-        let Some((bytes, paints)) = rewrite else { continue };
+    for (at, (bytes, paints)) in settle(units, r.report) {
         r.report.paints += paints;
         let Object::Stream(s) = work.current(at) else { continue };
         let mut dict = s.dict;
@@ -106,7 +118,8 @@ fn decoded(doc: &pdfcraft_cos::Document, at: ObjRef) -> Option<(Dict, Vec<u8>)> 
 }
 
 impl Rewriter<'_, '_> {
-    /// A page's content streams, which share one graphics state.
+    /// A page's content streams, parsed as one: an operator's operands may end one stream and
+    /// its keyword start the next.
     fn page(&mut self, page: &Dict, resources: &Dict) {
         let doc = self.spaces.doc;
         let refs: Vec<Object> = match page.get(b"Contents").map(|c| doc.resolve(c)) {
@@ -116,65 +129,108 @@ impl Rewriter<'_, '_> {
                 _ => page.get(b"Contents").cloned().into_iter().collect(),
             },
         };
-        let mut stack = vec![GState::default()];
-        let mut results = Vec::new();
+        let (mut ats, mut datas) = (Vec::new(), Vec::new());
         for o in &refs {
             let Some((at, (_, data))) = o.as_ref().and_then(|at| decoded(doc, at).map(|d| (at, d))) else {
-                let why = "a page's content cannot be read, so none of that page was converted".into();
-                self.report.refuse(o.as_ref(), b"", why);
-                return;
+                // The rest is still walked, so the page is refused if it would change.
+                self.doubt(o.as_ref(), "a page's content cannot be read".into());
+                continue;
             };
-            let bytes = self.walk(at, &data, resources, &mut stack, 0);
-            results.push((at, bytes));
+            ats.push(at);
+            datas.push(data);
         }
-        for (at, bytes) in results {
-            self.record(at, bytes);
+        let Some(&first) = ats.first() else { return };
+        let pieces = Pieces::join(&datas);
+        let parsed = pieces.parse();
+        let owner = |op: &Op| ats.get(pieces.piece_of(op.span.start)).copied().unwrap_or(first);
+        let edits = self.walk(&owner, &parsed, resources, &mut vec![GState::default()], 0);
+        let mut counts = vec![0usize; ats.len()];
+        for (range, _) in &edits {
+            if let Some(c) = counts.get_mut(pieces.piece_of(range.start)) {
+                *c += 1;
+            }
+        }
+        if edits.is_empty() {
+            for at in ats {
+                self.record(at, None);
+            }
+            return;
+        }
+        let new = pieces.splice(edits);
+        for (((at, old), new), count) in ats.iter().zip(&datas).zip(new).zip(counts) {
+            self.record(*at, (new != *old).then_some((new, count)));
         }
     }
 
-    /// Keep a stream's first rewrite; report a later, different one.
-    fn record(&mut self, at: ObjRef, bytes: Option<Rewrite>) {
-        match self.out.get(&at) {
+    /// Something that makes converting the current unit unsafe.
+    fn doubt(&mut self, at: Option<ObjRef>, why: String) {
+        let doubt = (at, why);
+        if !self.unit.doubts.contains(&doubt) {
+            self.unit.doubts.push(doubt);
+        }
+    }
+
+    /// Keep a stream's rewrite; a different one for the same stream is a doubt.
+    fn record(&mut self, at: ObjRef, bytes: Option<(Vec<u8>, usize)>) {
+        let bytes = bytes.map(|(new, count)| (self.share(at, new), count));
+        match self.unit.streams.get(&at) {
             None => {
-                self.out.insert(at, bytes);
+                self.unit.streams.insert(at, bytes);
             }
-            Some(first) if *first != bytes => {
-                let why = "it is drawn under different colour states; it was converted for the first".into();
-                self.report.refuse(Some(at), b"", why);
-            }
+            Some(first) if *first != bytes => self.doubt(Some(at), "it is drawn under different colour states".into()),
             Some(_) => {}
         }
     }
 
+    /// `new` as kept for `at`: an equal rewrite kept before, or these bytes, kept.
+    fn share(&mut self, at: ObjRef, new: Vec<u8>) -> Arc<Vec<u8>> {
+        let kept = self.kept.entry(at).or_default();
+        if let Some(same) = kept.iter().find(|k| ***k == new) {
+            return Arc::clone(same);
+        }
+        let new = Arc::new(new);
+        if kept.len() < MAX_KEPT {
+            kept.push(Arc::clone(&new));
+            return new;
+        }
+        // Two different rewrites are kept already, so this stream's units disagree.
+        kept.last().map_or(new, Arc::clone)
+    }
+
     /// A form, tiling pattern or appearance, drawn with `caller`'s state.
     fn form(&mut self, at: ObjRef, outer: &Dict, caller: GState, depth: usize) {
-        if depth >= MAX_DEPTH || self.active.contains(&at) {
+        if self.active.contains(&at) {
+            return;
+        }
+        if depth >= MAX_DEPTH {
+            self.doubt(Some(at), format!("forms are drawn more than {MAX_DEPTH} deep"));
             return;
         }
         self.visits += 1;
         if self.visits > MAX_VISITS {
-            self.report.disclose(format!("The document draws more than {MAX_VISITS} nested streams; the rest were not converted."));
+            self.doubt(Some(at), format!("the page draws more than {MAX_VISITS} nested streams"));
             return;
         }
         let doc = self.spaces.doc;
         let Some((dict, data)) = decoded(doc, at) else {
-            self.report.refuse(Some(at), b"", "its content cannot be read".into());
+            self.doubt(Some(at), "its content cannot be read".into());
             return;
         };
         let own = dict.get(b"Resources").map(|o| dict_at(doc, Some(o)));
         self.active.push(at);
-        let mut stack = vec![caller];
-        let bytes = self.walk(at, &data, own.as_ref().unwrap_or(outer), &mut stack, depth);
+        let parsed = parse(&data);
+        let edits = self.walk(&|_| at, &parsed, own.as_ref().unwrap_or(outer), &mut vec![caller], depth);
         self.active.pop();
-        self.record(at, bytes);
+        let count = edits.len();
+        self.record(at, (count > 0).then(|| (splice(&data, &edits), count)));
     }
 
-    /// Walk one stream; its new bytes when an operator changed.
-    fn walk(&mut self, at: ObjRef, data: &[u8], resources: &Dict, stack: &mut Vec<GState>, depth: usize) -> Option<Rewrite> {
-        let parsed = parse(data);
-        let mut edits: Vec<(Range<usize>, Vec<u8>)> = Vec::new();
-        let mut too_deep = false;
+    /// Walk one parsed stream; the replacements of the operators that change. `owner` gives the
+    /// stream each operator is in.
+    fn walk(&mut self, owner: &dyn Fn(&Op) -> ObjRef, parsed: &Parsed, resources: &Dict, stack: &mut Vec<GState>, depth: usize) -> Edits {
+        let mut edits = Edits::new();
         for op in &parsed.ops {
+            let at = owner(op);
             if let Some((params, _)) = &op.inline {
                 self.inline_image(at, params, resources);
                 continue;
@@ -185,7 +241,7 @@ impl Rewriter<'_, '_> {
                     if stack.len() < MAX_SAVES {
                         stack.push(top);
                     } else {
-                        too_deep = true;
+                        self.doubt(Some(at), format!("its graphics state is saved more than {MAX_SAVES} deep, so its colours can't be followed"));
                     }
                 }
                 b"Q" if stack.len() > 1 => {
@@ -194,7 +250,7 @@ impl Rewriter<'_, '_> {
                 _ => {
                     let mut state = stack.last().copied().unwrap_or_default();
                     if let Some(new) = self.operator(at, op, resources, &mut state, depth) {
-                        edits.push((op.span.clone(), serialize_ops(&[new])));
+                        edits.push((op.span.clone(), padded(&new)));
                     }
                     match stack.last_mut() {
                         Some(top) => *top = state,
@@ -203,20 +259,13 @@ impl Rewriter<'_, '_> {
                 }
             }
         }
-        if edits.is_empty() {
-            return None;
+        if parsed.ambiguous_images > 0
+            && let Some(op) = parsed.ops.first()
+        {
+            let why = "an inline image in its content can't be read with certainty, so where its operators end is a guess";
+            self.doubt(Some(owner(op)), why.into());
         }
-        if parsed.ambiguous_images > 0 {
-            let why = "an inline image in its content can't be read with certainty, so where its operators end is a guess".into();
-            self.report.refuse(Some(at), b"", why);
-            return None;
-        }
-        if too_deep {
-            let why = format!("its graphics state is saved more than {MAX_SAVES} deep, so its colours can't be followed");
-            self.report.refuse(Some(at), b"", why);
-            return None;
-        }
-        Some((splice(data, &edits), edits.len()))
+        edits
     }
 
     /// One operator other than `q`/`Q`: update `state`, and return its replacement when it is
@@ -250,6 +299,16 @@ impl Rewriter<'_, '_> {
             }
             b"gs" => {
                 self.ext_gstate(op, resources, state);
+                None
+            }
+            b"Tr" => {
+                state.text_mode = op.num(0).filter(|m| (0.0..=7.0).contains(m)).map_or(0, |m| m as u8);
+                None
+            }
+            b"Tf" => {
+                let doc = self.spaces.doc;
+                let font = op.name(0).and_then(|n| resource(doc, resources, b"Font", n));
+                state.type3 = dict_at(doc, font.as_ref()).name(b"Subtype") == Some(b"Type3");
                 None
             }
             b"Do" => {
@@ -319,16 +378,28 @@ impl Rewriter<'_, '_> {
         if let Some(fill) = flag(b"op") {
             state.op_fill = fill;
         }
+        // `/Font [font size]` selects a font as `Tf` does (§8.4.5, Table 57).
+        if let Some(font) = d.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_array().and_then(|a| a.first().cloned())) {
+            state.type3 = dict_at(doc, Some(&font)).name(b"Subtype") == Some(b"Type3");
+        }
     }
 
-    /// Report a fill or stroke that overprints in a converted colour.
+    /// Note a fill or stroke that overprints in a converted colour, and doubt Type 3 text shown
+    /// while a converted space is set: its glyphs may set colours in that space.
     fn paint(&mut self, at: ObjRef, op: &Op, state: GState) {
         let name = op.op.as_slice();
-        let fills = matches!(name, b"f" | b"F" | b"f*" | b"b" | b"b*" | b"B" | b"B*" | b"Tj" | b"TJ" | b"'" | b"\"");
-        let strokes = matches!(name, b"S" | b"s" | b"b" | b"b*" | b"B" | b"B*");
+        let text = matches!(name, b"Tj" | b"TJ" | b"'" | b"\"");
+        let (fills, strokes) = if text {
+            (matches!(state.text_mode, 0 | 2 | 4 | 6), matches!(state.text_mode, 1 | 2 | 5 | 6))
+        } else {
+            (matches!(name, b"f" | b"F" | b"f*" | b"b" | b"b*" | b"B" | b"B*"), matches!(name, b"S" | b"s" | b"b" | b"b*" | b"B" | b"B*"))
+        };
         let lost = (fills && state.fill.is_some() && state.op_fill) || (strokes && state.stroke.is_some() && state.op_stroke);
-        if lost {
-            self.report.overprinted(at);
+        if lost && !self.unit.overprinted.contains(&at) {
+            self.unit.overprinted.push(at);
+        }
+        if text && state.type3 && (state.fill.is_some() || state.stroke.is_some()) {
+            self.doubt(Some(at), "text in a Type 3 font is shown in a converted colour, and its glyphs may set colours in that space".into());
         }
     }
 
@@ -399,6 +470,19 @@ fn cmyk_op(cmyk: [f64; 4], stroke: bool) -> Op {
     Op::new(if stroke { "K" } else { "k" }, cmyk.iter().map(|v| real(*v)).collect())
 }
 
+/// `op` written between spaces, so it can't run into the tokens around it.
+fn padded(op: &Op) -> Vec<u8> {
+    let text = serialize_ops(std::slice::from_ref(op));
+    let mut out = Vec::with_capacity(text.len() + 2);
+    out.push(b' ');
+    out.extend_from_slice(text.trim_ascii());
+    out.push(b' ');
+    out
+}
+
+/// Replacements of byte ranges, in stream order.
+type Edits = Vec<(Range<usize>, Vec<u8>)>;
+
 /// `data` with each range replaced; `edits` are in stream order and don't overlap.
 fn splice(data: &[u8], edits: &[(Range<usize>, Vec<u8>)]) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len().saturating_add(edits.len().saturating_mul(16)));
@@ -408,9 +492,7 @@ fn splice(data: &[u8], edits: &[(Range<usize>, Vec<u8>)]) -> Vec<u8> {
             continue;
         }
         out.extend_from_slice(data.get(at..range.start).unwrap_or_default());
-        out.push(b' ');
-        out.extend_from_slice(text.trim_ascii());
-        out.push(b' ');
+        out.extend_from_slice(text);
         at = range.end;
     }
     out.extend_from_slice(data.get(at..).unwrap_or_default());
