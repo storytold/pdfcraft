@@ -262,6 +262,86 @@ fn breaks_follow_their_properties() {
     assert_eq!(pages(&crate::apply_overrides(&t, &ov)), 2);
 }
 
+/// A script's write to a subform's `breakBefore` or `breakAfter` (as the scripting host keeps it,
+/// through [`Overrides::set_prop`]) changes how the break moves on as well as whether it breaks:
+/// `targetType="contentArea"` goes to the next (or the named) content area rather than to a new
+/// page, and `startNew="1"` starts a new one even when the flow is already in the target (XFA 3.3
+/// p. 635, breakAfter; p. 637, breakBefore: the startNew, target and targetType properties).
+#[test]
+fn a_break_write_keeps_start_new_and_content_area_in_step() {
+    const COLUMNS: &str = r##"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="p"><contentArea name="left" x="0.5in" y="0.5in" w="3.5in" h="10in"/><contentArea name="right" x="4.5in" y="0.5in" w="3.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <subform name="first" layout="tb"><field name="a" w="1in" h="0.3in"/></subform>
+ <subform name="second" layout="tb"><field name="b" w="1in" h="0.3in"/></subform>
+</subform></template>"##;
+    let t = crate::parse(COLUMNS).unwrap().0;
+    let sub = |t: &Template, name: &str| -> crate::model::Subform {
+        t.root
+            .children
+            .iter()
+            .find_map(|n| match n {
+                Node::Subform(s) if s.common.name.as_deref() == Some(name) => Some((**s).clone()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    // The page count, and the page and left edge of field `b`.
+    let placed = |t: &Template| {
+        let form = crate::layout(t, None).unwrap();
+        let b = form.pages.iter().enumerate().find_map(|(i, p)| {
+            p.items.iter().find_map(|it| match it {
+                Item::Widget(w) if w.som == "form[0].second[0].b[0]" => Some((i, w.rect.x)),
+                _ => None,
+            })
+        });
+        (form.pages.len(), b.unwrap())
+    };
+    let mode = |content_area, start_new| crate::model::BreakMode { content_area, start_new };
+    let right = 4.5 * 72.0;
+    let (pages, (page, x)) = placed(&t);
+    assert_eq!((pages, page), (1, 0));
+    assert!(x < right, "{x}");
+
+    // breakBefore to the named content area: the right column of the same page.
+    let ov = overrides("form[0].second[0]", &[("breakBefore#0", Some("targetType"), "contentArea"), ("breakBefore#0", Some("target"), "right")]);
+    let laid = crate::apply_overrides(&t, &ov);
+    let s = sub(&laid, "second");
+    assert!(s.break_before_page);
+    assert_eq!((s.break_before_target.as_deref(), s.break_before_mode), (Some("right"), mode(true, false)));
+    let (pages, (page, x)) = placed(&laid);
+    assert_eq!((pages, page), (1, 0));
+    assert!(x >= right, "{x}");
+    // breakBefore to the page area the flow is in: kept there, unless startNew asks for a new one.
+    let to_p = [("breakBefore#0", Some("targetType"), "pageArea"), ("breakBefore#0", Some("target"), "p")];
+    assert_eq!(placed(&crate::apply_overrides(&t, &overrides("form[0].second[0]", &to_p))), placed(&t));
+    let ov = overrides("form[0].second[0]", &[to_p[0], to_p[1], ("breakBefore#0", Some("startNew"), "1")]);
+    let laid = crate::apply_overrides(&t, &ov);
+    assert_eq!(sub(&laid, "second").break_before_mode, mode(false, true));
+    let (pages, (page, x)) = placed(&laid);
+    assert_eq!((pages, page), (2, 1));
+    assert!(x < right, "{x}");
+
+    // breakAfter to the next content area: what follows goes to the right column, not a new page.
+    let ov = overrides("form[0].first[0]", &[("breakAfter#0", Some("targetType"), "contentArea")]);
+    let laid = crate::apply_overrides(&t, &ov);
+    let s = sub(&laid, "first");
+    assert!(s.break_after_page);
+    assert_eq!(s.break_after_mode, mode(true, false));
+    let (pages, (page, x)) = placed(&laid);
+    assert_eq!((pages, page), (1, 0));
+    assert!(x >= right, "{x}");
+    // breakAfter to the page area the flow is in: a new page only with startNew.
+    let to_p = [("breakAfter#0", Some("targetType"), "pageArea"), ("breakAfter#0", Some("target"), "p")];
+    assert_eq!(placed(&crate::apply_overrides(&t, &overrides("form[0].first[0]", &to_p))), placed(&t));
+    let ov = overrides("form[0].first[0]", &[to_p[0], to_p[1], ("breakAfter#0", Some("startNew"), "1")]);
+    let laid = crate::apply_overrides(&t, &ov);
+    assert_eq!(sub(&laid, "first").break_after_mode, mode(false, true));
+    let (pages, (page, x)) = placed(&laid);
+    assert_eq!((pages, page), (2, 1));
+    assert!(x < right, "{x}");
+}
+
 #[test]
 fn scripts_read_the_changes_back_from_the_live_form() {
     let t = template();
