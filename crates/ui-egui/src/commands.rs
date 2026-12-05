@@ -627,7 +627,7 @@ impl PdfCraftApp {
             "view.next_tab" => self.step_tab(true),
             "view.previous_tab" => self.step_tab(false),
             "view.theme" => self.toggle_theme(ctx),
-            command if command.starts_with("measure.") => crate::measure_ui::command(self, command),
+            command if command.starts_with("measure.") => crate::measure_ui::command(self, ctx, command),
             "view.theme.system" => self.set_theme_preference(ModeChoice::System),
             "view.theme.light" => self.set_theme_preference(ModeChoice::Light),
             "view.theme.dark" => self.set_theme_preference(ModeChoice::Dark),
