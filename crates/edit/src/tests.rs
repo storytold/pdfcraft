@@ -334,6 +334,14 @@ fn one_call_mixing_bates_and_other_text_loses_only_the_bates_numbers() {
     assert!(s.iter().any(|x| x.contains("(CONFIDENTIAL)")), "the header from the same call stays: {s:?}");
     let shrinks = |s: &[String]| s.iter().filter(|x| x.contains(" cm") && !x.contains("/PCMark")).count();
     assert_eq!(shrinks(&s), shrinks(&original), "no shrink is left: {s:?}");
+    let left = newest_header_footer(&doc, 0).flatten().expect("the header left records its settings");
+    assert_eq!((left.text[1].as_str(), left.text[5].as_str(), left.shrink), ("CONFIDENTIAL", "", false), "only what it still draws");
+    let mut changed = left.clone();
+    changed.text[1] = "DRAFT".into();
+    update_header_footer(&mut doc, &left, &[0], &changed, &cx()).unwrap();
+    let s = streams(&doc, 0);
+    assert!(s.iter().any(|x| x.contains("(DRAFT)")) && s.iter().all(|x| !x.contains("X-000001")), "Update brings no Bates back: {s:?}");
+    assert_eq!(shrinks(&s), shrinks(&original), "nor the shrink: {s:?}");
     assert_eq!(remove_marks(&mut doc, &[0], MarkKind::HeaderFooter).unwrap(), 1);
     assert_eq!(streams(&reopen(&doc), 0), original, "back to exactly the original content");
 }

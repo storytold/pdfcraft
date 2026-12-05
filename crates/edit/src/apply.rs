@@ -542,9 +542,40 @@ pub fn remove_marks(doc: &mut Document, pages: &[usize], kind: MarkKind) -> Resu
 /// Remove the headers and footers that draw Bates numbers (see [`add_header_footer`]) from
 /// `pages`, leaving every other header, footer and mark; returns how many were removed. Wrappers
 /// go as in [`remove_marks`]. A header or footer without a Bates token, or one written before
-/// Bates numbers were told apart, is not one.
+/// Bates numbers were told apart, is not one. Where the same call added other text, the streams
+/// left record settings without the Bates slots and the shrink, so Update doesn't bring them back.
 pub fn remove_bates(doc: &mut Document, pages: &[usize]) -> Result<usize, EditError> {
-    remove_matching(doc, pages, MarkKind::HeaderFooter, is_bates, |_, _, _| None)
+    let all = page_list(doc);
+    check(pages, all.len())?;
+    let mut had: Vec<(usize, HeaderFooter)> = Vec::new();
+    for &i in pages {
+        for o in all.get(i).map(|p| content_list(doc, p)).unwrap_or_default() {
+            if is_bates(doc, &o)
+                && let Some(s) = recorded_settings(doc, &o)
+                && !had.iter().any(|(p, h)| *p == i && *h == s)
+            {
+                had.push((i, s));
+            }
+        }
+    }
+    let removed = remove_matching(doc, pages, MarkKind::HeaderFooter, is_bates, |_, _, _| None)?;
+    for (i, old) in had {
+        let mut rest = old.clone();
+        for t in rest.text.iter_mut().filter(|t| bates_start(t).is_some()) {
+            t.clear();
+        }
+        rest.shrink = false;
+        let settings = rest.to_object();
+        let Some(page) = page_list(doc).into_iter().nth(i) else { continue };
+        for o in content_list(doc, &page) {
+            if let Some(r) = o.as_ref()
+                && recorded_settings(doc, &o).as_ref() == Some(&old)
+            {
+                doc.update_dict(r, |d| d.set(SETTINGS_KEY.to_vec(), settings.clone()))?;
+            }
+        }
+    }
+    Ok(removed)
 }
 
 /// Remove the header and footer recorded with `old` from every page it is on, and no other
