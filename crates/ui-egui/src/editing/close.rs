@@ -105,9 +105,11 @@ impl PdfCraftApp {
                     view.session.pending_edit = None;
                     // The redactions applied since the last save are discarded too. Those in the
                     // last web download stay, so later downloads keep the `_Redacted` name.
-                    view.redactions_applied = view.redactions_downloaded;
+                    let delivered_retained = d.redaction_lineage().starts_with(&view.redactions_delivered_lineage);
+                    view.redactions_applied = if delivered_retained { view.redactions_downloaded } else { 0 };
                     view.redactions_undone_after_save = 0;
-                    view.saved_redactions_cut_off = false;
+                    view.saved_redactions_cut_off = !delivered_retained;
+                    self.share_redaction_state(i);
                 }
                 // A signature placed since the last save is gone with the rest: the next save
                 // doesn't ask to lock it (#2149).

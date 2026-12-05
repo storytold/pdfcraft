@@ -124,7 +124,16 @@ pub(crate) fn scope_of(edit: &Edit) -> Scope {
 }
 
 /// One undo/redo step: its label, the document state, its passwords, and what it changed.
-pub(crate) type Snapshot = (Label, pdfcraft_cos::Document, Keys, Scope);
+pub(crate) type Snapshot = (Label, pdfcraft_cos::Document, Keys, Scope, Arc<Vec<u64>>);
+
+/// Whether this undoable edit includes an Apply redactions step.
+pub(crate) fn applies_redactions(edit: &Edit) -> bool {
+    match edit {
+        Edit::ApplyRedactions { .. } => true,
+        Edit::Batch { edits, .. } => edits.iter().any(applies_redactions),
+        _ => false,
+    }
+}
 
 /// Editing state of a document (absent when the document cannot be edited yet, e.g. encrypted).
 #[derive(Clone)]
@@ -141,6 +150,9 @@ pub(crate) struct Editor {
     pub(crate) unsaved_file: bool,
     pub(crate) undo: Vec<Snapshot>,
     pub(crate) redo: Vec<Snapshot>,
+    /// Identities of redaction edits present in the working state and the last saved base.
+    pub(crate) redaction_lineage: Arc<Vec<u64>>,
+    pub(crate) saved_redaction_lineage: Arc<Vec<u64>>,
     pub(crate) keys: Keys,
     /// Display appearances built for annotations without any, reused while no annotation edit
     /// runs (content edits leave every annotation dictionary alone). Cleared on any refresh
