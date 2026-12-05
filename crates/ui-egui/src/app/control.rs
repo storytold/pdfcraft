@@ -26,6 +26,19 @@ impl PdfCraftApp {
         let view = self.active.and_then(|i| self.views.get_mut(i));
         match (key, view) {
             ("hotbar-tools", _) => self.hotbar.set_tools(value)?,
+            ("signature" | "initials", _) => {
+                // The saved signature (initials) to sign with: its number in its list (from 1) or its label.
+                let library = if key == "initials" { &mut self.initials } else { &mut self.signatures };
+                let n = value.trim().parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+                if !n.is_some_and(|i| library.select(i)) && !library.select_label(value) {
+                    let labels: Vec<&str> = library.entries().iter().map(|e| e.label.as_str()).collect();
+                    return Err(if labels.is_empty() {
+                        if key == "initials" { "no initials are saved" } else { "no signature is saved" }.to_string()
+                    } else {
+                        format!("{key} must be a number from 1 to {} or one of the labels: {}", labels.len(), labels.join(", "))
+                    });
+                }
+            }
             ("language", _) => {
                 let language = i18n::normalize_pref(value).ok_or_else(|| {
                     let codes: Vec<&str> = std::iter::once(i18n::AUTO).chain(i18n::Lang::all().map(i18n::Lang::code)).collect();
@@ -532,11 +545,7 @@ impl PdfCraftApp {
             "compare-files" => crate::compare_ui::open_compare_dialog(self, ctx),
             "action-wizard" => crate::actions_ui::open_wizard(self, ctx, None),
             "pdfa" => self.open_pdfa(),
-            "signature" => {
-                let initials = field == Some("initials");
-                let editing = if initials { self.initials.is_some() } else { self.signature.is_some() };
-                crate::dialogs::signature::open(self, initials, editing);
-            }
+            "signature" => crate::dialogs::signature::open(self, field == Some("initials"), true),
             "optimize" => crate::optimize_ui::open_optimizer(self, ctx),
             "sign" | "certify" => {
                 // Sign with a Digital ID for an invisible signature on the current page.

@@ -22,8 +22,11 @@ use pdfcraft_render::{DocInfo, PageInfo};
 use crate::canvas::PageXform;
 use crate::canvas::page_tools::PageToolCx;
 
+pub mod library;
 pub(crate) mod scan;
 pub mod type_box;
+
+pub use library::{LabelledSignature, MAX_SAVED_SIGNATURES, SignatureLibrary};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FillTool {
@@ -546,68 +549,127 @@ impl CanvasTool for FillSignTool<'_> {
     }
 }
 
-/// One saved slot of the signature cards: what it holds and the commands it runs.
-struct Slot<'a> {
-    saved: &'a SavedSignature,
-    what: &'static str,
+/// One saved list in the signature cards: its names and the commands it runs.
+struct SavedList {
+    initials: bool,
     use_id: &'static str,
+    add_id: &'static str,
     change_id: &'static str,
     remove_id: &'static str,
-    on: bool,
+    tool: FillTool,
 }
 
-/// Saved previews and add/remove controls, shared by the left panel and quick-tool picker. Returns
-/// the command the user chose.
+/// A saved signature's preview, wide over high, as the cards show it.
+const PREVIEW_ASPECT: f32 = 3.0;
+
+const SAVED_LISTS: [SavedList; 2] = [
+    SavedList {
+        initials: false,
+        use_id: "sign.fill.signature",
+        add_id: "sign.fill.signature.add",
+        change_id: "sign.fill.signature.change",
+        remove_id: "sign.fill.signature.remove",
+        tool: FillTool::Signature,
+    },
+    SavedList {
+        initials: true,
+        use_id: "sign.fill.initials",
+        add_id: "sign.fill.initials.add",
+        change_id: "sign.fill.initials.change",
+        remove_id: "sign.fill.initials.remove",
+        tool: FillTool::Initials,
+    },
+];
+
+/// Saved previews and add/change/remove controls, shared by the left panel and quick-tool picker: a card for every
+/// saved signature, then every saved initials, each list followed by its Add button. Returns the command the user
+/// chose, with the card it acts on made the active one.
 pub(crate) fn signature_entries(ui: &mut egui::Ui, app: &mut crate::PdfCraftApp) -> Option<&'static str> {
-    let label = |template: &str, what: &str| crate::i18n::fmt(tl!(template), &[("what", tl!(what))]);
-    let slots = [
-        (app.signature.as_ref(), "signature", "sign.fill.signature", "sign.fill.signature.change", "sign.fill.signature.remove", FillTool::Signature),
-        (app.initials.as_ref(), "initials", "sign.fill.initials", "sign.fill.initials.change", "sign.fill.initials.remove", FillTool::Initials),
-    ];
     let mut command = None;
-    let mut shown = Vec::new();
-    for (saved, what, use_id, change_id, remove_id, tool) in slots {
-        let Some(saved) = saved else {
-            if craft::ui::buttons::Button::new(label("Add {what}", what)).icon(IconId::new("plus")).show(ui).clicked() {
-                command = Some(use_id);
+    for list in &SAVED_LISTS {
+        if let Some(chosen) = ui.push_id(list.add_id, |ui| saved_cards(ui, app, list)).inner {
+            command = Some(chosen);
+        }
+    }
+    command
+}
+
+/// One list's cards and its Add button, or while the list is full a note saying why there is none.
+///
+/// One saved signature (set of initials) is the default, and it reads as it did before the lists: "Use signature",
+/// "Change signature", "Remove saved signature". Labels name the cards once a list holds two.
+fn saved_cards(ui: &mut egui::Ui, app: &mut crate::PdfCraftApp, list: &SavedList) -> Option<&'static str> {
+    let picked = app.quick_tool == crate::QuickTool::Fill(list.tool);
+    let library = if list.initials { &app.initials } else { &app.signatures };
+    let what = if list.initials { "initials" } else { "signature" };
+    let about = |template: &str| crate::i18n::fmt(tl!(template), &[("what", tl!(what))]);
+    let grid = if list.initials { tl!("Saved initials") } else { tl!("Saved signatures") };
+    let add = match (library.is_empty(), list.initials) {
+        (true, _) => about("Add {what}"),
+        (false, false) => tl!("Add another signature").to_owned(),
+        (false, true) => tl!("Add other initials").to_owned(),
+    };
+    let mut chosen = None;
+    if !library.is_empty() {
+        // The active entry shows selected while its tool is the one picked.
+        let mut selection = match library.active_index() {
+            Some(i) if picked => Selection::single(i),
+            _ => Selection::default(),
+        };
+        let entries = library.entries();
+        let keys: Vec<usize> = (0..entries.len()).collect();
+        let source = keyed(&keys, |k: &usize| *k);
+        let named = |template: &str, label: &str| crate::i18n::fmt(tl!(template), &[("label", label)]);
+        // A card's caption and its Change and Remove names.
+        let single = entries.len() == 1;
+        let names = |label: &str| {
+            if single {
+                (about("Use {what}"), about("Change {what}"), about("Remove saved {what}"))
+            } else {
+                (label.to_owned(), named("Change {label}", label), named("Remove {label}", label))
             }
-            continue;
         };
-        shown.push(Slot { saved, what, use_id, change_id, remove_id, on: app.quick_tool == crate::QuickTool::Fill(tool) });
+        // The grid places the actions of every tile; a tile never sets it. In the panel body, which scrolls, the grid
+        // is as tall as its cards and owns no scroll. Its cards have the previews' 3:1 shape, so a list of 20 is not
+        // twenty squares tall.
+        let out = TileGrid::new(grid)
+            .aspect(PREVIEW_ASPECT)
+            .sizing(Sizing::Content)
+            .natural_height(true)
+            .select(SelectMode::Single)
+            .activate(ActivateOn::Click)
+            .action_place(TileActionPlace::Band)
+            .selection(Bind::bound(&mut selection))
+            .show_items(ui, &source, &mut |key, _| {
+                let entry = &entries[*key];
+                let saved = &entry.signature;
+                let (caption, change, remove) = names(&entry.label);
+                Tile::new(caption)
+                    .thumb(ThumbAspect::new(3, 1), move |cx, rect| {
+                        cx.with_draw(|draw| paint_signature(cx.painter.ctx(), draw, rect, saved, DataColor::new(cx.ink())));
+                    })
+                    .action_named(IconId::new("pencil"), CommandRef::new(list.change_id), change)
+                    .action_named(IconId::new("close"), CommandRef::new(list.remove_id), remove)
+            });
+        for event in out.response.events {
+            chosen = match event {
+                CollectionEvent::Activate(key) => Some((key, list.use_id)),
+                CollectionEvent::Item(key, TilePartEvent::Action(0)) => Some((key, list.change_id)),
+                CollectionEvent::Item(key, TilePartEvent::Action(1)) => Some((key, list.remove_id)),
+                _ => chosen,
+            };
+        }
     }
-    if shown.is_empty() {
-        return command;
-    }
-    let mut selection = shown.iter().position(|s| s.on).map_or_else(Selection::default, Selection::single);
-    let keys: Vec<usize> = (0..shown.len()).collect();
-    let source = keyed(&keys, |k: &usize| *k);
-    let ctx_less_label = &label;
-    // The grid places the actions of every tile; a tile never sets it. Two cards at most, in a panel body that
-    // scrolls: the grid is as tall as its cards and owns no scroll.
-    let out = TileGrid::new(tl!("Saved signatures"))
-        .sizing(Sizing::Content)
-        .natural_height(true)
-        .select(SelectMode::Single)
-        .activate(ActivateOn::Click)
-        .action_place(TileActionPlace::Band)
-        .selection(Bind::bound(&mut selection))
-        .show_items(ui, &source, &mut |key, _| {
-            let slot = &shown[*key];
-            let saved = slot.saved;
-            Tile::new(ctx_less_label("Use {what}", slot.what))
-                .thumb(ThumbAspect::new(3, 1), move |cx, rect| {
-                    cx.with_draw(|draw| paint_signature(cx.painter.ctx(), draw, rect, saved, DataColor::new(cx.ink())));
-                })
-                .action_named(IconId::new("pencil"), CommandRef::new(slot.change_id), ctx_less_label("Change {what}", slot.what))
-                .action_named(IconId::new("close"), CommandRef::new(slot.remove_id), ctx_less_label("Remove saved {what}", slot.what))
-        });
-    for event in out.response.events {
-        command = match event {
-            CollectionEvent::Activate(key) => shown.get(key).map(|s| s.use_id),
-            CollectionEvent::Item(key, TilePartEvent::Action(0)) => shown.get(key).map(|s| s.change_id),
-            CollectionEvent::Item(key, TilePartEvent::Action(1)) => shown.get(key).map(|s| s.remove_id),
-            _ => command,
-        };
+    let mut command = chosen.and_then(|(key, id)| {
+        let library = if list.initials { &mut app.initials } else { &mut app.signatures };
+        library.select(key).then_some(id)
+    });
+    let full = if list.initials { app.initials.is_full() } else { app.signatures.is_full() };
+    if full {
+        // In place of Add: why there is none.
+        craft::ui::display::Text::new(crate::dialogs::signature::full_note(list.initials)).show(ui);
+    } else if craft::ui::buttons::Button::new(add).icon(IconId::new("plus")).show(ui).clicked() {
+        command = Some(list.add_id);
     }
     command
 }
