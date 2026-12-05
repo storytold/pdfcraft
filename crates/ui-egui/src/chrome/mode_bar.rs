@@ -56,8 +56,9 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         // Below room for the current mode, the search icon and the three document buttons, the buttons give way
         // (their commands stay in the menus and on their shortcuts) so the search never lands on the strip.
         let document_buttons = ui.available_width() >= 200.0;
-        // The document may hide the tools (`crate::viewer_prefs`): the mode strip, the buttons and the search.
-        let shown = MODES.iter().position(|(mode, _)| *mode == app.mode);
+        // A tab shows its tools panel. With the panel closed, no tab is selected, so the
+        // framework can select the same workspace again by pointer, keyboard, or accessibility.
+        let shown = MODES.iter().position(|(mode, _)| app.left_open() && *mode == app.mode);
         Bar::new(tl!("Modes"), BarKind::Tool)
             .trailing(|ui, _| {
                 if hidden.toolbar {

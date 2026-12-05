@@ -39,6 +39,66 @@ pub struct PreferencesSession {
     host: DialogHost,
     /// The colours the picker answered, waiting for `Prefs::nested` to write them into the draft.
     answers: Answers,
+    /// The AI Integrations page, where the window lets agents in.
+    #[cfg(not(target_arch = "wasm32"))]
+    agents: Option<AgentsPart>,
+}
+
+/// Preferences › AI Integrations: the agent settings, saved apart from the preferences where
+/// `pdfcraft-cli mcp` reads them ([`crate::agents`]), and the link's state the page shows.
+#[cfg(not(target_arch = "wasm32"))]
+struct AgentsPart {
+    /// The settings as the page edits them, under [`crate::agents::PAGE`].
+    draft: craft::ui::patterns::preferences::SettingsDraft,
+    /// The settings last saved.
+    saved: craft::automation::agents::AgentSettings,
+    status: craft::automation::agents::AgentLinkStatus,
+    mcp_flag: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl AgentsPart {
+    fn new((saved, status, mcp_flag): (craft::automation::agents::AgentSettings, craft::automation::agents::AgentLinkStatus, bool)) -> Self {
+        let mut part = Self { draft: Default::default(), saved, status, mcp_flag };
+        part.reset();
+        part
+    }
+
+    /// The draft back to the settings last saved.
+    fn reset(&mut self) {
+        self.draft.set(crate::agents::PAGE, &self.saved);
+    }
+
+    /// The settings the draft holds.
+    fn edited(&self) -> craft::automation::agents::AgentSettings {
+        self.draft.get(crate::agents::PAGE).unwrap_or_else(|| self.saved.clone())
+    }
+
+    /// Follows the settings and the link as the window has them now.
+    fn refresh(&mut self, app: &PdfCraftApp) {
+        let Some((saved, status, mcp_flag)) = app.agents_page_state() else { return };
+        if saved != self.saved {
+            self.saved = saved;
+            self.reset();
+        }
+        self.status = status;
+        self.mcp_flag = mcp_flag;
+    }
+
+    /// The page: with the suite's `AI-MCP` flag, the framework's Agents page over the draft (the
+    /// ArtCraft Launcher's switch decides; the page has none of its own); without it, a line that
+    /// says so, as PdfCraft had no agent settings before the switch. Returns whether the draft changed.
+    fn show(&mut self, ui: &mut Ui) -> bool {
+        if !self.mcp_flag {
+            craft::ui::display::Text::new(tl!(
+                "Agents use PdfCraft without a window. The ArtCraft Launcher's Settings › AI agents switch lets them into the open window once the suite's AI-MCP flag is on."
+            ))
+            .shade(craft::ui::display::Shade::Muted)
+            .show(ui);
+            return false;
+        }
+        craft::automation::ui::agents::AgentsPage::new(crate::agents::PAGE, &mut self.draft, &self.status).mcp_flag(true).show(ui).changed
+    }
 }
 
 /// Colour answers by row key, filled by the picker's `then` and drained in the same window's pass.
@@ -52,6 +112,8 @@ impl PreferencesSession {
             selection: SelectionChange::default(),
             host: DialogHost::new(),
             answers: Answers::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            agents: app.agents_page_state().map(AgentsPart::new),
         }
     }
 }
@@ -223,10 +285,22 @@ impl PdfCraftApp {
         let Some(mut session) = self.preferences.take() else {
             return;
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(agents) = session.agents.as_mut() {
+            agents.refresh(self);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let PreferencesSession { state, draft, selection, host, answers, agents } = &mut session;
+        #[cfg(target_arch = "wasm32")]
         let PreferencesSession { state, draft, selection, host, answers } = &mut session;
         let ctx = ui.ctx().clone();
         let output = {
+            #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
             let mut prefs = Prefs::new(self, draft, selection, host, answers, &ctx);
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                prefs.agents = agents.as_mut();
+            }
             PreferencesWindow::new(Bind::bound(state))
                 .mode(PreferencesMode::Live)
                 .layout(PreferencesLayout::Cards)
@@ -313,6 +387,9 @@ struct Prefs<'a> {
     answers: &'a Answers,
     ctx: &'a egui::Context,
     texts: Texts,
+    /// The AI Integrations page, when the window lets agents in.
+    #[cfg(not(target_arch = "wasm32"))]
+    agents: Option<&'a mut AgentsPart>,
 }
 
 impl<'a> Prefs<'a> {
@@ -325,7 +402,17 @@ impl<'a> Prefs<'a> {
         ctx: &'a egui::Context,
     ) -> Self {
         let texts = Texts::new(app, draft, ctx);
-        Self { app, draft, selection, host, answers, ctx, texts }
+        Self {
+            app,
+            draft,
+            selection,
+            host,
+            answers,
+            ctx,
+            texts,
+            #[cfg(not(target_arch = "wasm32"))]
+            agents: None,
+        }
     }
 }
 
@@ -427,7 +514,21 @@ fn date_language_picker_name(ctx: &egui::Context, l: &pdfcraft_engine::dates::Da
 
 impl PreferencesModel for Prefs<'_> {
     fn pages(&self) -> Vec<PageSpec<'_>> {
-        vec![self.general_page(), self.appearance_page(), self.documents_page(), self.comment_page(), self.fill_sign_page(), self.javascript_page()]
+        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+        let mut pages = vec![
+            self.general_page(),
+            self.appearance_page(),
+            self.documents_page(),
+            self.comment_page(),
+            self.fill_sign_page(),
+            self.javascript_page(),
+        ];
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.agents.is_some() {
+            let keywords = "agents AI MCP ArtCraft Launcher control port folders";
+            pages.push(PageSpec::custom(crate::agents::PAGE, tl!(crate::agents::PAGE_TITLE)).keywords(keywords));
+        }
+        pages
     }
 
     fn set(&mut self, key: &str, value: PrefValue) {
@@ -539,6 +640,12 @@ impl PreferencesModel for Prefs<'_> {
     }
 
     fn custom_page(&mut self, ui: &mut Ui, page: &str) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if page == crate::agents::PAGE
+            && let Some(agents) = self.agents.as_deref_mut()
+        {
+            return agents.show(ui);
+        }
         if page != "appearance" {
             return false;
         }
@@ -557,6 +664,13 @@ impl PreferencesModel for Prefs<'_> {
     }
 
     fn reset_page(&mut self, page: &str) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if page == crate::agents::PAGE
+            && let Some(agents) = self.agents.as_deref_mut()
+        {
+            agents.draft.set(crate::agents::PAGE, &craft::automation::agents::AgentSettings::default());
+            return;
+        }
         let fresh = PrefsDraft::defaults();
         let d = &mut *self.draft;
         match page {
@@ -628,6 +742,10 @@ impl PreferencesDraft for Prefs<'_> {
         let mut saved = PrefsDraft::from_app(self.app);
         // Opening the custom colour controls is a UI choice, even if no colour has changed.
         saved.custom_reading_colors = self.draft.custom_reading_colors;
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.agents.as_deref().is_some_and(|agents| agents.edited() != agents.saved) {
+            return true;
+        }
         *self.draft != saved || *self.selection != SelectionChange::default()
     }
 
@@ -636,6 +754,19 @@ impl PreferencesDraft for Prefs<'_> {
     }
 
     fn apply(&mut self) -> Result<(), String> {
+        // The agent settings first: an agent's input clicking through this page is refused, and
+        // the page goes back to what is saved.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(agents) = self.agents.as_deref_mut() {
+            let edited = agents.edited();
+            if edited != agents.saved {
+                if let Err(refused) = self.app.set_agent_settings(edited.clone()) {
+                    agents.reset();
+                    return Err(refused);
+                }
+                agents.saved = edited;
+            }
+        }
         let d = self.draft.clone();
         self.app.date_text(Some(&d.date_format))?;
         let old_defaults = self.app.view_defaults;
@@ -706,6 +837,10 @@ impl PreferencesDraft for Prefs<'_> {
     }
 
     fn cancel(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(agents) = self.agents.as_deref_mut() {
+            agents.reset();
+        }
         i18n::set_current(Lang::from_pref(&self.app.language));
         *self.selection = SelectionChange::default();
     }
