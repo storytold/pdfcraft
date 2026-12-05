@@ -12,8 +12,9 @@ use crate::text::{content_streams, joined};
 const PREFIX: &str = "PCAlpha";
 /// How many names past the first are tried when one is taken by a different state.
 const MAX_NAME_TRIES: u32 = 64;
-/// The deepest `q` nesting followed when reading opacity.
-const MAX_DEPTH: usize = 256;
+/// The deepest `q` nesting followed when reading opacity: the depth past which [`page_images`]
+/// refuses the page, so every image it lists is read at the opacity it is drawn with.
+const MAX_DEPTH: usize = 4096;
 /// Opacities closer than this are the same.
 const SAME: f64 = 1e-6;
 
@@ -24,7 +25,7 @@ pub fn image_opacities(doc: &Document, page: usize) -> Result<Vec<f64>, EditErro
     let p = crate::images::page_of(doc, page)?;
     let ops = joined(&content_streams(doc, &p.dict)?).parse().ops;
     let states = ext_g_states(doc, &p.dict);
-    let at = alpha_at(doc, &states, &ops, None);
+    let at = alpha_at(doc, &states, &ops, None)?;
     Ok(page_images(doc, page)?.iter().map(|i| at.get(&i.op).copied().unwrap_or(1.0)).collect())
 }
 
@@ -47,8 +48,8 @@ pub(crate) fn set_image_opacity(doc: &mut Document, page: usize, img: &PageImage
     let mut res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut states = ext_g_states(doc, &p.dict);
     let ours = own_state(&ops, img.op, hidden);
-    let without = alpha_at(doc, &states, &ops, ours).get(&img.op).copied().unwrap_or(1.0);
-    let now = alpha_at(doc, &states, &ops, None).get(&img.op).copied().unwrap_or(1.0);
+    let without = alpha_at(doc, &states, &ops, ours)?.get(&img.op).copied().unwrap_or(1.0);
+    let now = alpha_at(doc, &states, &ops, None)?.get(&img.op).copied().unwrap_or(1.0);
     if (alpha - now).abs() < SAME {
         return Err(EditError::Invalid(format!("the image is already at {}% opacity", (alpha * 100.0).round())));
     }
@@ -176,13 +177,19 @@ fn paints(op: &Op) -> bool {
 }
 
 /// The fill opacity in effect at each `Do`, by operator index, ignoring the `gs` at `skip`.
-fn alpha_at(doc: &Document, states: &Dict, ops: &[Op], skip: Option<usize>) -> std::collections::BTreeMap<usize, f64> {
+/// Saves nested past [`MAX_DEPTH`] are refused rather than dropped, as `page_images` refuses them.
+fn alpha_at(doc: &Document, states: &Dict, ops: &[Op], skip: Option<usize>) -> Result<std::collections::BTreeMap<usize, f64>, EditError> {
     let mut out = std::collections::BTreeMap::new();
     let mut stack: Vec<f64> = Vec::new();
     let mut ca = 1.0;
     for (i, op) in ops.iter().enumerate() {
         match op.op.as_slice() {
-            b"q" if stack.len() < MAX_DEPTH => stack.push(ca),
+            b"q" => {
+                if stack.len() >= MAX_DEPTH {
+                    return Err(EditError::Invalid("the image graphics state is too deeply nested".into()));
+                }
+                stack.push(ca);
+            }
             b"Q" => ca = stack.pop().unwrap_or(ca),
             b"gs" if Some(i) != skip => {
                 let value = op
@@ -202,5 +209,5 @@ fn alpha_at(doc: &Document, states: &Dict, ops: &[Op], skip: Option<usize>) -> s
             _ => {}
         }
     }
-    out
+    Ok(out)
 }

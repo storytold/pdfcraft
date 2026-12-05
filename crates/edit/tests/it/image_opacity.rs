@@ -213,3 +213,17 @@ fn a_scope_that_closes_after_unread_content_is_not_reused() {
     assert_eq!(count(&doc, &["/PCAlpha500"]), [1], "the state the unread content draws under stays");
     assert!((image_opacities(&doc, 0).unwrap()[0] - 0.25).abs() < 1e-6);
 }
+
+/// Under hundreds of nested saves an empty `q Q` restores the opacity set inside them, so the
+/// picture after it is read at the 50% it is drawn with; nested past the depth the page's
+/// images are listed to, both are refused alike.
+#[test]
+fn the_opacity_is_read_back_under_deeply_nested_saves() {
+    let content = format!("{}/Half gs q Q q 100 0 0 100 0 0 cm /Im0 Do Q {}", "q ".repeat(300), "Q ".repeat(300));
+    let doc = page(&content, "");
+    assert!((image_opacities(&doc, 0).unwrap()[0] - 0.5).abs() < 1e-6, "the page draws it at 50%");
+
+    let content = format!("{}100 0 0 100 0 0 cm /Im0 Do {}", "q ".repeat(4097), "Q ".repeat(4097));
+    let doc = page(&content, "");
+    assert!(page_images(&doc, 0).is_err() && image_opacities(&doc, 0).is_err());
+}
