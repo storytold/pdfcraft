@@ -193,7 +193,7 @@ mod tests {
         h.state_mut().panic_next = None;
         h.run_steps(2);
         assert_eq!(h.state().views.len(), 2);
-        h.get_by_label_contains("injected Logic panic");
+        assert!(h.query_all_by_label_contains("injected Logic panic").next().is_some(), "the logic panic is reported");
         assert_eq!(snapshots(&store), 1);
 
         let ctx = h.ctx.clone();

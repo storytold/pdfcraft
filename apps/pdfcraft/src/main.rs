@@ -44,6 +44,8 @@ mod apple_events;
 mod build_channel;
 mod build_flavor;
 mod compositor_gpu;
+#[cfg(target_os = "windows")]
+mod desktop_monitors;
 mod launch_profile;
 mod nightly_session;
 mod process_identity;
@@ -51,6 +53,8 @@ mod profile_root;
 mod reopen;
 mod single_instance;
 mod startup;
+#[cfg(target_os = "windows")]
+mod window_frame;
 #[cfg(target_os = "windows")]
 mod window_placement;
 #[cfg(test)]
@@ -579,13 +583,13 @@ fn install_runtime(
 ) -> Result<(), String> {
     use craft::host::target::{Backend, ShellInfo};
     use craft::ui::InstallSpec;
-    use craft::window::system::SystemWindows;
     let ctx = cc.egui_ctx.clone();
     let system = craft::ui::runtime::env::SystemReader::start(move || ctx.request_repaint());
-    let spec = InstallSpec::new(ShellInfo::default().backend(Backend::from_env()), std::sync::Arc::new(SystemWindows))
-        .system(system)
-        .app_id(app_id())
-        .frame(frame);
+    #[cfg(target_os = "windows")]
+    let windows = std::sync::Arc::new(desktop_monitors::DesktopWindows::new(cc.winit_window()));
+    #[cfg(not(target_os = "windows"))]
+    let windows = std::sync::Arc::new(craft::window::system::SystemWindows);
+    let spec = InstallSpec::new(ShellInfo::default().backend(Backend::from_env()), windows).system(system).app_id(app_id()).frame(frame);
     craft::ui::shell::embed::install(&cc.egui_ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(lang))
         .map(drop)
         .map_err(|error| format!("the runtime could not be installed: {error}"))
@@ -640,6 +644,9 @@ fn app_creator<'a>(
     #[cfg(target_os = "macos")] apple_events: &'a apple_events::AppleEvents,
 ) -> eframe::AppCreator<'a> {
     let Launch { startup_time, files, options, control, create_images, combine, frame, lang, two_paged, nightly_watch } = launch;
+    // Whether the app's own bar is the title bar, so the window is undecorated.
+    #[cfg(target_os = "windows")]
+    let integrated = !matches!(frame.frame, craft::window::policy::Frame::Native);
     Box::new(move |cc| {
         started.set(true);
         startup_stage(startup_time, "renderer ready, installing fonts and runtime");
@@ -681,7 +688,18 @@ fn app_creator<'a>(
         app.attach_settings(settings);
         #[cfg(target_os = "windows")]
         if let Some(window) = cc.winit_window() {
-            window_placement::restore(window);
+            window_placement::restore(window, cc.storage, cc.egui_ctx.zoom_factor());
+            let root = std::sync::Arc::downgrade(window);
+            app.save_window_placement = Some(Box::new(move |storage| {
+                if let Some(window) = root.upgrade() {
+                    window_placement::save(&window, storage);
+                }
+            }));
+            // The undecorated window must stay borderless, or the caption and border the toolkit gives it
+            // offset the drawn content from the pointer on some systems (#8845, #8793).
+            if integrated {
+                app.window_frame = window_frame::guard(window);
+            }
             set_taskbar_icon(window);
         }
         app.set_startup_update_check(!is_nightly());

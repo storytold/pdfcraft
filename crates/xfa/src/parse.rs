@@ -26,9 +26,9 @@ const MAX_TEXT: usize = 1 << 20;
 /// which `next_area` walks before starting a new page, costs time quadratic in the paragraphs.
 const MAX_CONTENT_AREAS: usize = 128;
 
-/// Parse a measurement such as `12.7mm`, `72pt`, `1in`, `2.54cm` into points. Bare numbers are
-/// points. `None` for anything else (including `em`).
-pub fn measure(s: &str) -> Option<f64> {
+/// Parse a measurement `s` such as `12.7mm`, `72pt`, `1in`, `2.54cm` into points, scaling a
+/// bare number (no unit) by `bare_scale`. `None` for anything else (including `em` and `%`).
+fn parse_measure(s: &str, bare_scale: f64) -> Option<f64> {
     let s = s.trim();
     let split = s.find(|c: char| c.is_ascii_alphabetic() || c == '%').unwrap_or(s.len());
     let (num, unit) = s.split_at(split);
@@ -37,7 +37,8 @@ pub fn measure(s: &str) -> Option<f64> {
         return None;
     }
     let k = match unit.trim() {
-        "" | "pt" => 1.0,
+        "" => bare_scale,
+        "pt" => 1.0,
         "mm" => 72.0 / 25.4,
         "cm" => 72.0 / 2.54,
         "in" => 72.0,
@@ -46,6 +47,20 @@ pub fn measure(s: &str) -> Option<f64> {
         _ => return None,
     };
     Some((v * k).clamp(-100_000.0, 100_000.0))
+}
+
+/// Parse an XFA template measurement such as `12.7mm`, `72pt`, `1in`, `2.54cm` into points.
+/// Per XFA 3.3 §Measurements (p. 36–38), a bare number with no unit means inches (`72pt`).
+/// `None` for anything else (including `em` and `%`).
+pub fn measure(s: &str) -> Option<f64> {
+    parse_measure(s, 72.0)
+}
+
+/// Parse a rich-text XHTML/CSS measurement (such as `font-size`) into points. Unlike XFA
+/// template attributes, a bare number with no unit is treated as points (`1pt`). `None` for
+/// anything else (including `em` and `%`).
+pub(crate) fn measure_css(s: &str) -> Option<f64> {
+    parse_measure(s, 1.0)
 }
 
 /// The attribute `name` of `n` read as a measurement in points (see [`measure`]); `None`
@@ -568,7 +583,7 @@ fn parse_rich(body: XmlNode) -> RichText {
                 "font-weight" => s.bold = Some(v == "bold" || v.parse::<u32>().is_ok_and(|w| w >= 600)),
                 "font-style" => s.italic = Some(v == "italic" || v == "oblique"),
                 "text-decoration" => s.underline = Some(v.contains("underline")),
-                "font-size" => s.size = measure(v).filter(|x| *x > 0.0),
+                "font-size" => s.size = measure_css(v).filter(|x| *x > 0.0),
                 "xfa-font-horizontal-scale" => s.h_scale = scale(v),
                 _ => {}
             }
@@ -824,6 +839,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
     let scripts = parse_events(n);
     let numeric = matches!(kind, Ui::NumericEdit)
         || value_el.is_some_and(|v| v.children().any(|c| c.is_element() && matches!(c.tag_name().name(), "decimal" | "integer" | "float")));
+    let time = value_el.is_some_and(|v| v.children().any(|c| c.is_element() && c.tag_name().name() == "time"));
     let (items, item_values) = parse_items(n, warnings);
     let choice = match (kind == Ui::ChoiceList, ui_el) {
         (true, Some(e)) => {
@@ -876,6 +892,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         validate_message,
         required: must_be_filled(validate_el),
         numeric,
+        time,
         display_picture: child(n, "format").and_then(|f| child(f, "picture")).map(text_of).map(|p| p.trim().to_string()).filter(|p| !p.is_empty()),
         keep_intact: child(n, "keep").and_then(|k| k.attribute("intact")).is_some_and(|v| v == "contentArea" || v == "pageArea"),
     }
@@ -1056,21 +1073,27 @@ fn breaks_to_page(n: XmlNode, name: &str, legacy: &str) -> bool {
         || child(n, "break").is_some_and(|b| b.attribute(legacy).is_some_and(|v| v == "pageArea" || v == "contentArea"))
 }
 
+/// The break element of kind `name` that applies: the first to a page or content area. Its target
+/// and its mode are read from it together, so neither comes from another element.
+fn break_el<'a>(n: XmlNode<'a>, name: &'a str) -> Option<XmlNode<'a>> {
+    children(n, name).find(|b| match b.attribute("targetType") {
+        Some(t) => t == "pageArea" || t == "contentArea",
+        None => non_empty(b.attribute("target")).is_some(),
+    })
+}
+
 /// The `target` of break element `name`, or of the legacy `break`'s `target_attr`.
 fn break_target(n: XmlNode, name: &str, break_attr: &str, target_attr: &str) -> Option<String> {
-    children(n, name)
-        .filter(|b| is_page_target(b.attribute("targetType")))
-        .find_map(|b| non_empty(b.attribute("target")))
-        .or_else(|| child(n, "break").filter(|b| is_page_target(b.attribute(break_attr))).and_then(|b| non_empty(b.attribute(target_attr))))
+    match break_el(n, name) {
+        Some(b) => non_empty(b.attribute("target")),
+        None => child(n, "break").filter(|b| is_page_target(b.attribute(break_attr))).and_then(|b| non_empty(b.attribute(target_attr))),
+    }
 }
 
 /// How break element `name` (or the legacy `break`'s `legacy` attribute) moves on, and its leader
 /// and trailer. The legacy `break` has no break leader or trailer (XFA 3.3 p. 632).
 fn break_mode(n: XmlNode, name: &str, legacy: &str) -> BreakMode {
-    let el = children(n, name).find(|b| match b.attribute("targetType") {
-        Some(t) => t == "pageArea" || t == "contentArea",
-        None => non_empty(b.attribute("target")).is_some(),
-    });
+    let el = break_el(n, name);
     let start_new = |b: XmlNode| b.attribute("startNew").map(str::trim) == Some("1");
     // Leaders and trailers are read from any break element of that kind.
     let leader = children(n, name).find_map(|b| non_empty(b.attribute("leader")));
