@@ -328,7 +328,7 @@ impl<'a> Runs<'a> {
             return Vec::new();
         }
         let parts = self.styled_parts(range, script, off);
-        if !off && parts.iter().any(|p| Script::of_rise(p.rise.unwrap_or(0.0)) != Some(script)) {
+        if !off && parts.iter().any(|p| !Self::reads_as(p, script)) {
             return Vec::new();
         }
         let mut merged: Vec<RangeStyle> = Vec::new();
@@ -340,6 +340,18 @@ impl<'a> Runs<'a> {
             }
         }
         merged
+    }
+
+    /// Whether putting the text in `range` in `script` would give some run a rise that
+    /// [`Script::of_rise`] reads as the baseline, the text being that small: [`Runs::rise_ranges`]
+    /// then returns no ranges. False when the text is in `script` already, as clearing it is
+    /// never too small.
+    pub fn too_small(self, range: Option<&Range<usize>>, script: Script) -> bool {
+        self.script(range) != Some(script) && self.styled_parts(range, script, false).iter().any(|p| !Self::reads_as(p, script))
+    }
+
+    fn reads_as(part: &RangeStyle, script: Script) -> bool {
+        Script::of_rise(part.rise.unwrap_or(0.0)) == Some(script)
     }
 
     /// Whether `next` continues `last`: the same size and rise, and only spaces between them.
@@ -548,6 +560,8 @@ mod tests {
         let least = ScriptRatios::new(0.6, MIN_SCRIPT_SHIFT, MIN_SCRIPT_SHIFT).unwrap();
         let tiny_runs = Runs::of(&tiny, &tiny_lines).with_ratios(least);
         assert!(tiny_runs.rise_ranges(Some(&tiny_two), Script::Super).is_empty(), "a rise read as the baseline is not applied");
+        assert!(tiny_runs.too_small(Some(&tiny_two), Script::Super), "and the text is said to be too small");
+        assert!(!Runs::of(&block, &lines).with_ratios(least).too_small(Some(&two), Script::Super));
         let big = Runs::of(&block, &lines).with_ratios(least).rise_ranges(Some(&two), Script::Super);
         assert!(big.len() == 1 && Script::of_rise(big[0].rise.unwrap()) == Some(Script::Super), "at a usual size it is: {big:?}");
         for bad in [(0.0, 0.3, 0.2), (1.5, 0.3, 0.2), (0.6, -0.1, 0.2), (0.6, 0.3, f64::NAN), (f64::INFINITY, 0.3, 0.2)] {

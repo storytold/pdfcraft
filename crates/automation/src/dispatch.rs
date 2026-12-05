@@ -1041,15 +1041,16 @@ impl Automation {
             json!({ "doc": a.get("doc"), "page": a.get("page"), "paragraph": k, "text": toggled })
         } else {
             let runs = Runs::of(&block, &lines).with_ratios(ratios);
-            let styles = runs.rise_ranges(range.as_ref(), script);
-            let clearing = runs.script(range.as_ref()) == Some(script);
-            if !clearing && styles.iter().any(|r| r.rise.map(Script::of_rise) != Some(Some(script))) {
+            if runs.too_small(range.as_ref(), script) {
                 return Err(ToolError::InvalidArgs(format!(
                     "the text is too small to draw as {name}: its run would move too little to read as off the baseline"
                 )));
             }
-            let ranges: Vec<Value> =
-                styles.into_iter().map(|r| json!({ "range": [r.range.start, r.range.end], "size": r.size, "rise": r.rise })).collect();
+            let ranges: Vec<Value> = runs
+                .rise_ranges(range.as_ref(), script)
+                .into_iter()
+                .map(|r| json!({ "range": [r.range.start, r.range.end], "size": r.size, "rise": r.rise }))
+                .collect();
             if ranges.is_empty() {
                 return Err(ToolError::InvalidArgs("nothing to change: the range has no text".into()));
             }

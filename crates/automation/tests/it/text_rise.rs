@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use pdfcraft_automation::{Automation, Content};
+use pdfcraft_automation::{Automation, Content, ToolError};
 use serde_json::{Value, json};
 
 fn workdir(test: &str) -> PathBuf {
@@ -64,6 +64,20 @@ fn run(a: &Automation, doc: u64, word: &str) -> (f64, f64, String) {
 
 fn script(doc: u64, script: &str, range: [usize; 2]) -> Value {
     json!({ "doc": doc, "page": 1, "paragraph": 1, "script": script, "range": range })
+}
+
+#[test]
+fn text_too_small_to_raise_is_refused_as_too_small() {
+    let dir = workdir("tiny");
+    std::fs::write(dir.join("a.pdf"), page("BT /F1 0.00005 Tf 72 700 Td (Say hello world) Tj ET")).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let mut args = script(doc, "superscript", [4, 9]);
+    args["superscript_rise"] = json!(pdfcraft_engine::text_script::MIN_SCRIPT_SHIFT);
+    match a.call("text_script", &args) {
+        Err(ToolError::InvalidArgs(m)) => assert!(m.contains("too small"), "{m}"),
+        other => panic!("expected a refusal: {other:?}"),
+    }
 }
 
 #[test]
