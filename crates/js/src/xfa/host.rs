@@ -114,6 +114,8 @@ pub(crate) struct XHost {
     pub(crate) answers: Vec<Option<String>>,
     /// Message boxes shown so far ([`super::XfaOutcome::messages`]).
     pub(crate) messages: usize,
+    /// What the script's `execEvent` calls have run ([`super::events`]).
+    pub(crate) exec: super::events::ExecState,
 }
 
 impl XHost {
@@ -159,6 +161,7 @@ impl XHost {
             copied: 0,
             answers: Vec::new(),
             messages: 0,
+            exec: super::events::ExecState::default(),
         }
     }
 
@@ -321,6 +324,9 @@ impl XHost {
         }
         if self.clipped_values > 0 {
             out.push(format!("the script set {} value(s) longer than {MAX_VALUE} characters; they were cut", self.clipped_values));
+        }
+        if let Some(n) = self.exec.note() {
+            out.push(n);
         }
         if self.dropped_prop_writes > 0 {
             out.push(format!(
