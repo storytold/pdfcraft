@@ -2,34 +2,50 @@
 //! "Break to Empty pageArea or contentArea", pp. 361-362; "Break on Exit", p. 365).
 
 use super::pages::{Dest, TargetKeys};
-use super::{Layouter, Subform, XfaError};
+use super::{Ctx, Layouter, Subform, XfaError};
 use crate::model::BreakMode;
 
 impl Layouter<'_> {
-    /// Move on as the `breakBefore` of an instance of `sf` says, before it is laid out. The root
-    /// subform (`root`) always starts a new page and content area, so its `startNew` has no
+    /// Move on as the `breakBefore` of an instance of `sf` says, before it is laid out in a
+    /// container laid out with `ctx` at `depth`, with the break's leader and trailer. The root
+    /// subform (`depth` 0) always starts a new page and content area, so its `startNew` has no
     /// effect (p. 362).
-    pub(super) fn break_before(&mut self, sf: &Subform, root: bool) -> Result<(), XfaError> {
+    pub(super) fn break_before(&mut self, sf: &Subform, ctx: &Ctx, depth: usize) -> Result<(), XfaError> {
         if !sf.break_before_page {
             return Ok(());
         }
-        let mode = BreakMode { start_new: sf.break_before_mode.start_new && !root, ..sf.break_before_mode };
-        self.apply_break(sf.break_before_target.as_deref(), mode, false)
+        let mode = BreakMode { start_new: sf.break_before_mode.start_new && depth > 0, ..sf.break_before_mode.clone() };
+        self.ready_break_extras(&mode, ctx, depth);
+        let broke = self.apply_break(sf.break_before_target.as_deref(), &mode, false);
+        self.finish_break(broke)
     }
 
     /// Move on as the `breakAfter` of an instance of `sf` says, once it is laid out.
-    pub(super) fn break_after(&mut self, sf: &Subform) -> Result<(), XfaError> {
+    pub(super) fn break_after(&mut self, sf: &Subform, ctx: &Ctx, depth: usize) -> Result<(), XfaError> {
         if !sf.break_after_page {
             return Ok(());
         }
-        self.apply_break(sf.break_after_target.as_deref(), sf.break_after_mode, true)
+        self.ready_break_extras(&sf.break_after_mode, ctx, depth);
+        let broke = self.apply_break(sf.break_after_target.as_deref(), &sf.break_after_mode, true);
+        self.finish_break(broke)
+    }
+
+    /// End a break that went as `broke` says: a leader and trailer it did not lay out, as it did
+    /// not move, go where the flow is ([`Self::lay_break_unmoved`]).
+    fn finish_break(&mut self, broke: Result<(), XfaError>) -> Result<(), XfaError> {
+        let left = self.break_extras.take();
+        broke?;
+        match left {
+            Some(e) => self.lay_break_unmoved(&e),
+            None => Ok(()),
+        }
     }
 
     /// One break. A page or content area the flow has placed nothing in yet is the new one
     /// already, so the flow stays there, unless `startNew` asks for a fresh one, on the first page
     /// too (p. 362). A target the flow is already in is kept unless `startNew` is set. `after`: a
     /// `breakAfter`, which leaves what was just laid out behind whether or not it placed anything.
-    fn apply_break(&mut self, target: Option<&str>, mode: BreakMode, after: bool) -> Result<(), XfaError> {
+    fn apply_break(&mut self, target: Option<&str>, mode: &BreakMode, after: bool) -> Result<(), XfaError> {
         if mode.content_area {
             return self.break_to_content(target, mode.start_new, after);
         }
@@ -73,7 +89,7 @@ impl Layouter<'_> {
         let (Some(keys), Some((idx, i))) = (keys, named) else {
             let placed = self.cur.as_ref().is_some_and(|c| c.placed);
             if after || placed || start_new {
-                return self.break_frames(0.0, false);
+                return self.break_frames_into(0.0, Dest::Next);
             }
             return Ok(());
         };

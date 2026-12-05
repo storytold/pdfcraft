@@ -1,6 +1,7 @@
 #[cfg(test)]
 use super::EMBED_COPIED;
 use super::items::{Item, Page, UNDERLINE_DROP};
+use super::leaders::BreakExtras;
 use super::{
     Block, Border, Common, Ctx, Cursor, FlowMark, Font, Frame, Layouter, MAX_DRAW_CHARS, MAX_ITEMS, MAX_MEASURES, MAX_PAGES, Node, PAGE_COUNT_MARK,
     PageRole, Para, Rc, Rect, SomIndices, Views, XfaError, data_path, text,
@@ -242,7 +243,7 @@ impl Layouter<'_> {
 
     /// Start a page from page area `idx`.
     fn new_page_of(&mut self, idx: usize) -> Result<(), XfaError> {
-        let old_area = self.cursor().0;
+        let old_area = self.cur.as_ref().map_or_else(|| self.cursor().0, |c| c.rect);
         if self.pages.len() >= MAX_PAGES {
             return Err(XfaError::TooLarge(format!("the form lays out to more than {MAX_PAGES} pages")));
         }
@@ -327,7 +328,15 @@ impl Layouter<'_> {
     /// placed in it; before the first page, an empty letter-size page from its top.
     pub(super) fn cursor(&self) -> (Rect, f64, bool) {
         match &self.cur {
-            Some(c) => (c.rect, c.y, c.placed),
+            Some(c) => {
+                // Room kept for the next overflow's trailers, unless they would take it all.
+                let mut rect = c.rect;
+                let reserve = self.trailer_reserve();
+                if reserve > 0.0 && reserve < rect.h {
+                    rect.h -= reserve;
+                }
+                (rect, c.y, c.placed)
+            }
             None => (Rect::new(0.0, 0.0, 612.0, 792.0), 0.0, false),
         }
     }
@@ -344,7 +353,7 @@ impl Layouter<'_> {
     }
 
     /// Whether page `page` (an index) got anything from item `at` on.
-    fn has_items_from(&self, page: usize, at: usize) -> bool {
+    pub(super) fn has_items_from(&self, page: usize, at: usize) -> bool {
         self.pages.get(page).is_some_and(|p| p.items.len() > at)
     }
 
@@ -356,8 +365,13 @@ impl Layouter<'_> {
     /// leave of the new area: a child that fits a fresh area but not after the margins would
     /// otherwise run past its bottom, out of its border. `to_page` moves to a new page instead (a
     /// child's own page break), which breaks the subforms around it the same way.
+    /// A break this way that is not a page break is an overflow: it lays out the overflow
+    /// trailers and leaders ([`Self::lay_overflow`]).
     pub(super) fn break_frames(&mut self, need: f64, to_page: bool) -> Result<(), XfaError> {
-        self.break_frames_to(need, to_page, None)
+        if to_page {
+            return self.break_frames_to(need, true, None);
+        }
+        self.break_frames_as(need, Dest::Next, true)
     }
 
     pub(super) fn break_frames_to(&mut self, need: f64, to_page: bool, target_area: Option<usize>) -> Result<(), XfaError> {
@@ -369,8 +383,39 @@ impl Layouter<'_> {
         self.break_frames_into(need, dest)
     }
 
-    /// [`Self::break_frames`] to `dest`.
+    /// [`Self::break_frames`] to `dest`, an explicit break, with the leader and trailer it has
+    /// ([`Self::ready_break_extras`]).
     pub(super) fn break_frames_into(&mut self, need: f64, dest: Dest) -> Result<(), XfaError> {
+        self.break_frames_as(need, dest, false)
+    }
+
+    /// [`Self::break_frames_into`]; `overflow`: the content did not fit.
+    fn break_frames_as(&mut self, need: f64, dest: Dest, overflow: bool) -> Result<(), XfaError> {
+        let reserving = std::mem::replace(&mut self.reserving, false);
+        let extras = self.break_extras.take();
+        let broke = self.break_frames_round(need, dest, overflow, extras.as_ref(), reserving);
+        self.reserving = reserving;
+        broke
+    }
+
+    /// [`Self::break_frames_as`] with the trailers laid out before the move and the leaders after.
+    /// `reserving`: room is kept for the next overflow's trailers once the round is over.
+    fn break_frames_round(
+        &mut self,
+        need: f64,
+        dest: Dest,
+        overflow: bool,
+        extras: Option<&BreakExtras<'_>>,
+        reserving: bool,
+    ) -> Result<(), XfaError> {
+        let cut = if overflow { self.overflow_cut() } else { None };
+        let late = match extras {
+            Some(e) => self.lay_break_before(e)?,
+            None => {
+                self.lay_overflow(false, cut)?;
+                None
+            }
+        };
         let (rect, mut y, _) = self.cursor();
         let page = self.pages.len().saturating_sub(1);
         let here: Vec<bool> = self.frames.iter().map(|f| self.on_area(&f.part)).collect();
@@ -385,7 +430,10 @@ impl Layouter<'_> {
         }
         self.move_to(dest)?;
         let (rect, y, _) = self.cursor();
-        let mut room = (rect.bottom() - y - need).max(0.0);
+        // What comes next must fit above the room [`Self::cursor`] will keep for trailers.
+        let reserve = if reserving { self.trailer_room() } else { 0.0 };
+        let bottom = if reserve > 0.0 && reserve < rect.h { rect.bottom() - reserve } else { rect.bottom() };
+        let mut room = (bottom - y - need).max(0.0);
         for i in 0..self.frames.len() {
             let Some(mark) = self.flow_mark() else { break };
             let Some(f) = self.frames.get_mut(i) else { break };
@@ -396,7 +444,10 @@ impl Layouter<'_> {
             room = (room - top).max(0.0);
             self.advance(top);
         }
-        Ok(())
+        match extras {
+            Some(e) => self.lay_break_after(e, late),
+            None => self.lay_overflow(true, cut),
+        }
     }
 
     /// Move the flow to `dest`, leaving frames as they are.
