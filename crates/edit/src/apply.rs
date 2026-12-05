@@ -559,6 +559,8 @@ pub fn remove_bates(doc: &mut Document, pages: &[usize]) -> Result<usize, EditEr
         }
     }
     let removed = remove_matching(doc, pages, MarkKind::HeaderFooter, is_bates, |_, _, _| None)?;
+    // Read again: removal rewrote the pages' /Contents.
+    let all = page_list(doc);
     for (i, old) in had {
         let mut rest = old.clone();
         for t in rest.text.iter_mut().filter(|t| bates_start(t).is_some()) {
@@ -566,8 +568,8 @@ pub fn remove_bates(doc: &mut Document, pages: &[usize]) -> Result<usize, EditEr
         }
         rest.shrink = false;
         let settings = rest.to_object();
-        let Some(page) = page_list(doc).into_iter().nth(i) else { continue };
-        for o in content_list(doc, &page) {
+        let Some(page) = all.get(i) else { continue };
+        for o in content_list(doc, page) {
             if let Some(r) = o.as_ref()
                 && recorded_settings(doc, &o).as_ref() == Some(&old)
             {
