@@ -361,3 +361,47 @@ fn a_form_that_turns_field_highlighting_on_gets_it() {
     h.run_steps(4);
     assert!(h.state().views[1].highlight_fields, "the next document opens highlighted");
 }
+
+/// A page dragged out while typing in an XFA field that grows onto another page offers nothing:
+/// committing the typing laid the form out again, so the dragged page number now names another
+/// page.
+#[cfg(windows)]
+#[test]
+fn a_page_dragged_out_while_typing_moves_the_pages_offers_nothing() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-xfa-drag-out-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut h = open(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::growable_text_template(false)));
+    crate::support::settle(&mut h);
+    h.state_mut().drag_root_override = Some(dir.clone());
+    h.state_mut().drag_result_override = Some(true);
+    let pages = |h: &Harness<'static, PdfCraftApp>| h.state().session.get(h.state().views[0].id).unwrap().info.pages.len();
+    assert_eq!(pages(&h), 2);
+    let top = {
+        let s = h.state();
+        let doc = s.session.get(s.views[0].id).unwrap();
+        let f = doc.form.iter().find(|f| f.name.contains("ACTIVIDADES")).expect("the growing field");
+        pdfcraft_ui_egui::forms_ui::field_screen_rect(&s.views[0], &doc.info, f, 0).expect("on screen").left_top()
+    };
+    let p = top + egui::vec2(20.0, 20.0);
+    h.hover_at(p);
+    h.run_steps(1);
+    h.drag_at(p);
+    h.run_steps(1);
+    h.drop_at(p);
+    h.run_steps(4);
+    assert!(h.state().views[0].forms.focus.is_some(), "typing in the field");
+    let text: String = (0..150).map(|i| format!("Row{i:03} {}sample\n", "sample ".repeat(8))).collect();
+    h.event(egui::Event::Text(text));
+    h.run_steps(2);
+    // The second page, dragged from the Pages panel and held outside the window.
+    h.state_mut().views[0].panel_drag = Some(vec![1]);
+    let outside = egui::pos2(-300.0, 450.0);
+    h.hover_at(outside);
+    h.event(egui::Event::PointerButton { pos: outside, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.run_steps(2);
+    assert!(pages(&h) > 2, "the typing grew the field onto another page");
+    assert!(h.state().dragged_out.is_none(), "nothing was offered");
+    assert!(std::fs::read_dir(&dir).map_or(true, |mut d| d.next().is_none()), "nor written");
+    assert!(h.state().toast.as_ref().is_some_and(|t| t.0.contains("Drag the pages again")), "{:?}", h.state().toast);
+    let _ = std::fs::remove_dir_all(&dir);
+}

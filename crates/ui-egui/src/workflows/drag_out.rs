@@ -48,8 +48,13 @@ pub(crate) fn file_name(document: &str, pages: &[usize], limit: usize) -> Option
 
 /// Write `bytes` in a folder of its own under `root`, named as [`file_name`] names the `pages`
 /// of `document` within the shell's path limit, and marked as a drag's with [`MARK`]. First
-/// removes the folders of drags older than [`KEEP`].
+/// removes the folders of drags older than [`KEEP`]. A `root` that is a link or junction is
+/// refused: the cleanup won't reach through it, so a file written there would stay.
 pub(crate) fn write_offered(root: &Path, document: &str, pages: &[usize], bytes: &[u8]) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(root)?;
+    if !real_folder(root) {
+        return Err(std::io::Error::other("the temporary folder for dragged files is a link"));
+    }
     remove_old(root, SystemTime::now());
     let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let dir = root.join(format!("{}-{stamp}", std::process::id()));
@@ -176,7 +181,15 @@ impl crate::PdfCraftApp {
         crate::platform::window_controls::release_after_system_drag(ctx);
         // What's typed in a form field is part of the document, as for Extract Pages (#166).
         // Typing the field won't take offers nothing.
+        let page_count = |app: &Self| app.session.get(id).map(|d| d.info.pages.len());
+        let before = page_count(self);
         if !self.commit_form_typing() {
+            return;
+        }
+        // An XFA field that grows lays the form out again, so the dragged numbers may now name
+        // other pages.
+        if page_count(self) != before {
+            self.notify_tr("Typing in the form changed its pages. Drag the pages again.");
             return;
         }
         pages.sort_unstable();
@@ -314,6 +327,8 @@ mod tests {
         assert!(made, "mklink /J made the junction");
         remove_old(&junction, SystemTime::now() + KEEP * 2);
         assert!(drag.exists(), "a drag's folder reached through a junction stays");
+        assert!(write_offered(&junction, "b", &[0], b"%PDF").is_err(), "nothing is offered through a junction");
+        assert_eq!(std::fs::read_dir(&target).unwrap().count(), 1, "so nothing is left there either");
         let _ = std::fs::remove_dir(&junction);
         let _ = std::fs::remove_dir_all(&base);
     }
