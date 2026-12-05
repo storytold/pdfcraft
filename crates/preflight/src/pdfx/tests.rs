@@ -26,10 +26,12 @@ fn stream(dict: &str, data: &[u8]) -> Vec<u8> {
     s
 }
 
-/// An ICC profile header and tag table: `class` and `space` as ICC.1 spells them, and one empty
-/// tag entry per signature in `tags`.
+/// An ICC profile header and tag table: `class` and `space` as ICC.1 spells them, and per
+/// signature in `tags` an entry pointing at 16 bytes of data of the type such a tag holds.
 fn icc(class: &[u8; 4], space: &[u8; 4], tags: &[&[u8; 4]]) -> Vec<u8> {
-    let size = 132 + 12 * tags.len();
+    const DATA: usize = 16;
+    let table_end = 132 + 12 * tags.len();
+    let size = table_end + DATA * tags.len();
     let mut p = vec![0u8; 128];
     p[0..4].copy_from_slice(&(size as u32).to_be_bytes());
     p[12..16].copy_from_slice(class);
@@ -37,9 +39,19 @@ fn icc(class: &[u8; 4], space: &[u8; 4], tags: &[&[u8; 4]]) -> Vec<u8> {
     p[20..24].copy_from_slice(b"XYZ ");
     p[36..40].copy_from_slice(b"acsp");
     p.extend_from_slice(&(tags.len() as u32).to_be_bytes());
-    for tag in tags {
+    for (i, tag) in tags.iter().enumerate() {
         p.extend_from_slice(*tag);
-        p.extend_from_slice(&[0; 8]);
+        p.extend_from_slice(&((table_end + DATA * i) as u32).to_be_bytes());
+        p.extend_from_slice(&(DATA as u32).to_be_bytes());
+    }
+    for tag in tags {
+        let kind: &[u8; 4] = match *tag {
+            b"A2B0" | b"A2B1" | b"B2A0" | b"B2A1" => b"mft2",
+            b"kTRC" => b"curv",
+            _ => b"desc",
+        };
+        p.extend_from_slice(kind);
+        p.extend_from_slice(&[0; DATA - 4]);
     }
     p
 }
@@ -234,7 +246,8 @@ fn pdfx4_metadata_has_its_title_dates_and_identity() {
     }
     // Older packets spell the XMP schemas `xap`.
     let mut f = Fixture::new(Level::X4);
-    f.xmp = f.xmp.replace("xmp:", "xap:").replace("xmpMM:", "xapMM:");
+    f.xmp = f.xmp.replace("xmp:", "xap:").replace("xmpMM:", "xapMM:").replace("xmlns:xmp=", "xmlns:xap=").replace("xmlns:xmpMM=", "xmlns:xapMM=");
+    assert!(crate::xmp::parse(&f.xmp).is_some(), "the packet must stay well-formed: {}", f.xmp);
     clean(&f);
     // An empty title is no title.
     let mut f = Fixture::new(Level::X4);
@@ -734,6 +747,157 @@ fn pdfx3_and_4_device_colour_matches_the_output_intent() {
     }
 }
 
+/// What a document declares: a blank entry in the document information leaves the metadata's
+/// version to be read; a conformance level that isn't one of PDF/X-1:2001's names nothing; and the
+/// metadata's version is found by its namespace, whatever prefix the packet gives it.
+#[test]
+fn the_declared_version_is_read_whole() {
+    // A blank GTS_PDFXVersion, with PDF/X-4 in the metadata.
+    let mut f = Fixture::new(Level::X4);
+    f.info = "/Title (Proof) /GTS_PDFXVersion ( ) /Trapped /False".into();
+    assert_eq!(declared(&f.doc()), Some(Level::X4));
+    assert_eq!(declared_version(&f.doc()).as_deref(), Some("PDF/X-4"));
+    // PDF/X-1:2001 with another version where its conformance level goes.
+    let mut f = Fixture::new(Level::X1a2001);
+    f.info = "/Title (Proof) /GTS_PDFXVersion (PDF/X-1:2001) /GTS_PDFXConformance (PDF/X-3:2003) /Trapped /False".into();
+    assert_eq!(declared(&f.doc()), None);
+    assert_eq!(declared_version(&f.doc()).as_deref(), Some("PDF/X-1:2001"));
+    // The full PDF/X-1 conformance level is declared but not one checked here.
+    f.info = "/Title (Proof) /GTS_PDFXVersion (PDF/X-1:2001) /GTS_PDFXConformance (PDF/X-1:2001) /Trapped /False".into();
+    assert_eq!(declared(&f.doc()), None);
+    // The identification namespace bound to another prefix.
+    let mut f = Fixture::new(Level::X4);
+    f.info = "/Title (Proof) /Trapped /False".into();
+    f.xmp = f.xmp.replace("xmlns:pdfxid=", "xmlns:px=").replace("pdfxid:GTS_PDFXVersion", "px:GTS_PDFXVersion");
+    assert_eq!(declared(&f.doc()), Some(Level::X4));
+    clean(&f);
+}
+
+/// An output profile's transform is data the profile holds, not only an entry naming it.
+#[test]
+fn the_output_profile_holds_its_transform() {
+    for (offset, len, kind) in [(0u32, 0u32, *b"mft2"), (4000, 16, *b"mft2"), (0, 16, *b"mft2"), (0, 16, *b"desc")] {
+        let mut profile = icc(b"prtr", b"CMYK", &[b"A2B1"]);
+        let data = 132 + 12;
+        profile[136..140].copy_from_slice(&(if offset == 0 { data as u32 } else { offset }).to_be_bytes());
+        profile[140..144].copy_from_slice(&len.to_be_bytes());
+        profile[data..data + 4].copy_from_slice(&kind);
+        let mut f = Fixture::new(Level::X4);
+        f.profile = profile;
+        if len == 16 && offset == 0 && kind == *b"mft2" {
+            clean(&f);
+        } else {
+            only(&f, "pdfx.output-profile", "The output intent's profile has no device-to-PCS transform (AToB1 or grayTRC)");
+        }
+    }
+}
+
+/// An empty OutputConditionIdentifier names no printing condition.
+#[test]
+fn an_empty_output_condition_identifier_is_none() {
+    for level in Level::ALL {
+        let mut f = Fixture::new(level);
+        f.intent = f.intent.replace("(FOGRA39)", "()");
+        only(&f, "pdfx.output-intent", "The PDF/X output intent has no OutputConditionIdentifier");
+    }
+    // Nor does it when the intent names a registry characterization instead of a profile.
+    let mut f = Fixture::new(Level::X1a2003);
+    f.intent = "<< /Type /OutputIntent /S /GTS_PDFX /OutputConditionIdentifier ( ) /RegistryName (http://www.color.org) >>".into();
+    only(&f, "pdfx.output-intent", "The PDF/X output intent has no OutputConditionIdentifier");
+}
+
+/// A page box with an entry that isn't a number is malformed, not a shorter rectangle.
+#[test]
+fn a_page_box_with_a_non_number_is_malformed() {
+    let mut f = Fixture::new(Level::X4);
+    f.boxes = "/MediaBox [0 0 620 820] /BleedBox [1 1 619 819] /TrimBox [10 10 /Bad 610 810]".into();
+    only(&f, "pdfx.page-boxes", "The page has neither a TrimBox nor an ArtBox");
+    let mut f = Fixture::new(Level::X4);
+    f.boxes = "/MediaBox [0 0 620 820 5] /BleedBox [1 1 619 819] /TrimBox [10 10 610 810]".into();
+    only(&f, "pdfx.page-boxes", "The page has no valid MediaBox");
+}
+
+/// A font file entry embeds a font only when it is a stream.
+#[test]
+fn a_font_file_entry_must_be_a_stream() {
+    let mut f = Fixture::new(Level::X4);
+    f.font = "<< /Type /Font /Subtype /TrueType /BaseFont /Sans /FirstChar 32 /LastChar 126 /FontDescriptor 11 0 R >>".into();
+    f.extra = vec![
+        b"<< /Type /FontDescriptor /FontName /Sans /Flags 32 /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 800 /Descent -200 \
+          /CapHeight 700 /StemV 80 /FontFile2 42 >>"
+            .to_vec(),
+    ];
+    assert_eq!(only(&f, "pdfx.fonts", "The font {} isn't embedded").value.as_deref(), Some("Sans"));
+}
+
+/// Any opacity below 1 is transparency, however close to 1.
+#[test]
+fn an_opacity_just_below_one_is_transparency() {
+    for (ca, transparent) in [("0.9999995", true), ("1", false), ("1.0", false)] {
+        let mut f = Fixture::new(Level::X3_2003);
+        f.resources = "/ExtGState << /G0 11 0 R >>".into();
+        f.extra = vec![format!("<< /Type /ExtGState /ca {ca} >>").into_bytes()];
+        if transparent {
+            only(&f, "pdfx.transparency", "A graphics state sets an opacity below 1");
+        } else {
+            clean(&f);
+        }
+    }
+}
+
+/// Content that can't be read can't be cleared of colour the level forbids.
+#[test]
+fn content_that_cannot_be_read_is_reported() {
+    for level in Level::ALL {
+        let mut doc = Fixture::new(level).doc();
+        let mut dict = Dict::new();
+        // Damaged data decodes leniently; a filter there is no decoder for can't be read at all.
+        dict.set(b"Filter".to_vec(), Object::name("NoSuchDecode"));
+        doc.set(ObjRef::new(4, 0), Object::Stream(pdfcraft_cos::Stream::from_raw(dict, b"0 0 0 1 k".to_vec())));
+        let found = findings(&doc, level);
+        assert!(found.iter().any(|f| f.pattern == "Some content could not be read for device colour"), "{}: {found:#?}", level.label());
+    }
+}
+
+/// A `Default` space maps device colour only where it is defined: one page's DefaultRGB doesn't
+/// clear RGB drawn in a form with resources of its own.
+#[test]
+fn a_default_space_maps_colour_only_in_its_own_resources() {
+    let rgb_profile = || stream("/N 3", &icc(b"mntr", b"RGB ", &[b"A2B0"]));
+    let image = || stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8", b"\0\0\0");
+    let form_with_default = || {
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /ColorSpace << /DefaultRGB [/ICCBased 11 0 R] >> /XObject << /Im0 12 0 R >> >>",
+            b"/Im0 Do 1 0 0 rg 0 0 1 1 re f",
+        )
+    };
+    for level in [Level::X3_2003, Level::X4] {
+        // The page's DefaultRGB covers the RGB the page lists and draws, and its only scope.
+        let mut f = Fixture::new(level);
+        f.resources = "/ColorSpace << /DefaultRGB [/ICCBased 11 0 R] /CS0 /DeviceRGB >> /XObject << /Im0 12 0 R >>".into();
+        f.content = "1 0 0 rg 0 0 10 10 re f /Im0 Do".into();
+        f.extra = vec![rgb_profile(), image()];
+        clean(&f);
+        // A form with resources of its own and no DefaultRGB is a scope the page's doesn't reach:
+        // an RGB image drawn there is checked against the output intent,
+        let form = stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /XObject << /Im0 12 0 R >> >>", b"/Im0 Do");
+        f.resources = "/ColorSpace << /DefaultRGB [/ICCBased 11 0 R] >> /XObject << /Fm0 13 0 R >>".into();
+        f.content = "/Fm0 Do".into();
+        f.extra = vec![rgb_profile(), image(), form];
+        let found = only(&f, "pdfx.colour", "{} colour doesn't match the output intent's colour space");
+        assert_eq!((found.value.as_deref(), found.object), (Some("DeviceRGB"), Some(12)));
+        // and so is RGB set by content, whose scope isn't known, once a scope lacks DefaultRGB.
+        let form = stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << >>", b"1 0 0 rg 0 0 1 1 re f");
+        f.content = "1 0 0 rg 0 0 1 1 re f /Fm0 Do".into();
+        f.extra = vec![rgb_profile(), stream("", b""), form];
+        only(&f, "pdfx.colour", "Content uses {} colour, which doesn't match the output intent's colour space");
+        f.extra = vec![rgb_profile(), image(), form_with_default()];
+        f.content = "/Fm0 Do".into();
+        // The form's own DefaultRGB covers what it draws.
+        clean(&f);
+    }
+}
+
 /// Every problem the rules can report is listed in `WORDINGS`, so an interface showing them in
 /// another language has something to translate.
 #[test]
@@ -748,7 +912,16 @@ fn wordings_are_complete() {
         let rule = after.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(after.len());
         let after = after[rule..].trim_start().strip_prefix(',').unwrap_or(after).trim_start();
         rest = after;
-        let Some(text) = after.strip_prefix('"') else { continue };
+        // A wording held in a variable can't be read here, so it must not be skipped quietly: only
+        // the font check's, which reports PDF/A's font wordings (allowed for below), is.
+        let Some(text) = after.strip_prefix('"') else {
+            assert!(
+                after.starts_with("pattern,"),
+                "an f.add whose wording isn't written in the call: {}",
+                after.chars().take(80).collect::<String>()
+            );
+            continue;
+        };
         let Some(end) = text.find('"') else { break };
         said.push(&text[..end]);
         rest = &text[end..];

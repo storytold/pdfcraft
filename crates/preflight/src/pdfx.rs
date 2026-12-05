@@ -207,6 +207,7 @@ pub const WORDINGS: &[&str] = &[
     "{} colour doesn't match the output intent's colour space",
     "Content uses {} colour, which doesn't match the output intent's colour space",
     "Device-independent colour is used, so the output intent needs an embedded profile",
+    "Some content could not be read for device colour",
 ];
 
 /// A rule and where it is described.
@@ -294,14 +295,28 @@ pub fn declared(doc: &Document) -> Option<Level> {
 /// PDF/X-1:2001 its conformance level.
 pub(crate) fn declared_version(doc: &Document) -> Option<String> {
     let said = |v: String| (!v.trim().is_empty()).then_some(v);
-    let version =
-        super::info(doc, "GTS_PDFXVersion").or_else(|| super::metadata(doc).and_then(|x| xmp::value(&x, "pdfxid:GTS_PDFXVersion"))).and_then(said)?;
+    // A blank entry in the document information declares nothing, so the metadata is read then.
+    let version = super::info(doc, "GTS_PDFXVersion").and_then(said).or_else(|| xmp_version(doc).and_then(said))?;
+    // Only a conformance level of PDF/X-1:2001 refines it: another version written there names
+    // no level of PDF/X-1:2001, and must not stand in for the version the file declares.
     if version == Level::X1a2001.version_key()
-        && let Some(conformance) = super::info(doc, "GTS_PDFXConformance").and_then(said)
+        && let Some(conformance) = super::info(doc, "GTS_PDFXConformance").and_then(said).filter(|c| is_x1_2001_conformance(c))
     {
         return Some(conformance);
     }
     Some(version)
+}
+
+/// Whether `conformance` is one of PDF/X-1:2001's conformance levels ("PDF/X-1a:2001",
+/// "PDF/X-1:2001").
+fn is_x1_2001_conformance(conformance: &str) -> bool {
+    matches!(conformance, "PDF/X-1a:2001" | "PDF/X-1:2001")
+}
+
+/// `GTS_PDFXVersion` in the XMP metadata, found by its namespace whatever prefix the packet binds
+/// to it.
+fn xmp_version(doc: &Document) -> Option<String> {
+    super::metadata(doc).and_then(|x| xmp::identifier(&x, xmp::PDFX_ID, "GTS_PDFXVersion"))
 }
 
 fn info_object(doc: &Document, key: &[u8]) -> Option<Arc<Object>> {
@@ -324,7 +339,7 @@ fn identification(doc: &Document, level: Level, f: &mut Findings) {
         f.add(IDENTIFICATION, "The document has no XMP metadata", None, None, None);
         return;
     };
-    if xmp::value(&x, "pdfxid:GTS_PDFXVersion").as_deref() != Some(level.version_key()) {
+    if xmp::identifier(&x, xmp::PDFX_ID, "GTS_PDFXVersion").as_deref() != Some(level.version_key()) {
         f.add(IDENTIFICATION, "The metadata doesn't identify the file as {}", Some(level.label().to_owned()), None, None);
     }
     if version.is_some_and(|v| v != level.version_key()) {
@@ -447,9 +462,22 @@ fn read_profile(data: &[u8]) -> Option<Profile> {
         return None;
     }
     let (tags, _) = table.as_chunks::<12>();
-    let to_pcs = tags.iter().take(count).any(|tag| {
-        let sig = tag.get(..4);
-        sig == Some(b"A2B1".as_slice()) || (space == *b"GRAY" && sig == Some(b"kTRC".as_slice()))
+    // A tag entry is only a pointer: the transform is there when the data it points at lies inside
+    // the profile and is of a type that holds one (ICC.1 §7.3, §10).
+    let holds = |tag: &[u8; 12], types: &[&[u8; 4]]| {
+        let at = |i: usize| tag.get(i..i + 4).and_then(|b| <[u8; 4]>::try_from(b).ok()).map(u32::from_be_bytes);
+        let (Some(offset), Some(len)) = (at(4).and_then(|v| usize::try_from(v).ok()), at(8).and_then(|v| usize::try_from(v).ok())) else {
+            return false;
+        };
+        // The type signature and four reserved bytes come before any data.
+        len > 8
+            && offset.checked_add(len).is_some_and(|end| end <= size)
+            && data.get(offset..offset + 4).is_some_and(|t| types.iter().any(|ty| t == ty.as_slice()))
+    };
+    let to_pcs = tags.iter().take(count).any(|tag| match tag.get(..4) {
+        Some(b"A2B1") => holds(tag, &[b"mft1", b"mft2", b"mAB "]),
+        Some(b"kTRC") => space == *b"GRAY" && holds(tag, &[b"curv", b"para"]),
+        _ => false,
     });
     Some(Profile { class, space, to_pcs })
 }
@@ -477,7 +505,8 @@ fn output_intent(doc: &Document, level: Level, f: &mut Findings) -> Option<Inten
     if pdfx.len() > 1 {
         f.add(OUTPUT_INTENT, "There is more than one PDF/X output intent", None, None, at);
     }
-    if oi.get(b"OutputConditionIdentifier").and_then(|i| doc.resolve(i).as_string().cloned()).is_none() {
+    // An empty identifier names no printing condition, any more than a missing one does.
+    if oi.get(b"OutputConditionIdentifier").and_then(|i| doc.resolve(i).as_string().map(|s| s.to_text())).is_none_or(|s| s.trim().is_empty()) {
         f.add(OUTPUT_INTENT, "The PDF/X output intent has no OutputConditionIdentifier", None, None, at);
     }
     let Some(profile_at) = oi.get(b"DestOutputProfile") else {
@@ -535,13 +564,12 @@ fn output_intent(doc: &Document, level: Level, f: &mut Findings) -> Option<Inten
 }
 
 /// A rectangle, normalized so its corners are lower-left then upper-right.
+/// Exactly four numbers: an entry that isn't one makes the box malformed, not a shorter list.
 fn rect(doc: &Document, o: Option<&Object>) -> Option<[f64; 4]> {
     let o = doc.resolve(o?);
-    let v: Vec<f64> = o.as_array()?.iter().filter_map(|x| doc.resolve(x).as_f64()).collect();
-    match v.as_slice() {
-        &[a, b, c, d] if v.iter().all(|x| x.is_finite()) => Some([a.min(c), b.min(d), a.max(c), b.max(d)]),
-        _ => None,
-    }
+    let [a, b, c, d] = o.as_array()?.as_slice() else { return None };
+    let [Some(a), Some(b), Some(c), Some(d)] = [a, b, c, d].map(|x| doc.resolve(x).as_f64()) else { return None };
+    [a, b, c, d].iter().all(|x| x.is_finite()).then(|| [a.min(c), b.min(d), a.max(c), b.max(d)])
 }
 
 /// How far a box may stray past another before it counts: writers round to a few decimals.
@@ -722,7 +750,7 @@ fn graphics_state(g: &Dict, at: ObjRef, f: &mut Findings) {
     if g.get(b"SMask").is_some_and(|m| m.as_name() != Some(b"None")) {
         f.add(TRANSPARENCY, "A graphics state uses a soft mask", None, None, Some(at));
     }
-    if [b"CA".as_slice(), b"ca".as_slice()].iter().any(|k| g.get(k).and_then(Object::as_f64).is_some_and(|a| a < 1.0 - 1e-6)) {
+    if [b"CA".as_slice(), b"ca".as_slice()].iter().any(|k| g.get(k).and_then(Object::as_f64).is_some_and(|a| a < 1.0)) {
         f.add(TRANSPARENCY, "A graphics state sets an opacity below 1", None, None, Some(at));
     }
     let modes: Vec<&[u8]> = match g.get(b"BM") {
@@ -830,25 +858,72 @@ struct SpaceUse {
     family: &'static str,
     at: ObjRef,
     page: Option<usize>,
+    /// The `Default` spaces the resource dictionaries it was found in define.
+    local: Defaults,
 }
 
-/// Which device spaces a `Default` space maps (ISO 32000 8.6.5.6).
-#[derive(Default)]
+/// Which device spaces a `Default` space maps (ISO 32000 8.6.5.6). A `Default` space maps device
+/// colour only in the resource dictionary that defines it.
+#[derive(Clone, Copy, Default)]
 struct Defaults {
     gray: bool,
     rgb: bool,
     cmyk: bool,
 }
 
+impl Defaults {
+    /// The `Default` spaces `resources` defines in its `/ColorSpace` list.
+    fn of(doc: &Document, resources: &Dict) -> Defaults {
+        let list = resources.get(b"ColorSpace").map(|c| doc.resolve(c));
+        let has = |key: &[u8]| list.as_deref().and_then(Object::as_dict).is_some_and(|l| l.get(key).is_some());
+        Defaults { gray: has(b"DefaultGray"), rgb: has(b"DefaultRGB"), cmyk: has(b"DefaultCMYK") }
+    }
+
+    fn or(self, other: Defaults) -> Defaults {
+        Defaults { gray: self.gray || other.gray, rgb: self.rgb || other.rgb, cmyk: self.cmyk || other.cmyk }
+    }
+
+    fn and(self, other: Defaults) -> Defaults {
+        Defaults { gray: self.gray && other.gray, rgb: self.rgb && other.rgb, cmyk: self.cmyk && other.cmyk }
+    }
+
+    fn maps(self, family: &str) -> bool {
+        match family {
+            "DeviceGray" => self.gray,
+            "DeviceRGB" => self.rgb,
+            "DeviceCMYK" => self.cmyk,
+            _ => false,
+        }
+    }
+}
+
+/// The `Default` spaces every resource scope defines: each page's resources and the own resources
+/// of every form, tiling pattern and Type3 font. Only those map device colour whose scope isn't
+/// known (colour that content operators set); none when there is no scope at all.
+fn everywhere(doc: &Document, objs: &[(ObjRef, Arc<Object>)], pages: &[pdfcraft_model::Page]) -> Defaults {
+    let resources_of = |d: &Dict| d.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned());
+    let pages = pages.iter().map(|p| resources_of(&p.dict).map(|r| Defaults::of(doc, &r)).unwrap_or_default());
+    // A form or a pattern without resources of its own draws in its page's, so adds no scope.
+    let others = objs.iter().filter_map(|(_, o)| {
+        let d = super::dict_of(o)?;
+        let scope = d.name(b"Subtype") == Some(b"Form") || d.get(b"PatternType").is_some() || d.name(b"Subtype") == Some(b"Type3");
+        if !scope {
+            return None;
+        }
+        resources_of(d).map(|r| Defaults::of(doc, &r))
+    });
+    pages.chain(others).reduce(Defaults::and).unwrap_or_default()
+}
+
 /// The colour spaces the document defines: images' and shadings' own, and every space a resource
 /// dictionary lists (listed counts as used, whether or not content selects it).
-fn defined_spaces(doc: &Document, objs: &[(ObjRef, Arc<Object>)], pages: &[pdfcraft_model::Page]) -> (Vec<SpaceUse>, Defaults) {
+fn defined_spaces(doc: &Document, objs: &[(ObjRef, Arc<Object>)], pages: &[pdfcraft_model::Page]) -> Vec<SpaceUse> {
     let page_of: HashMap<ObjRef, usize> = pages.iter().enumerate().map(|(i, p)| (p.obj, i)).collect();
     let mut uses = Vec::new();
-    let mut defaults = Defaults::default();
     for (r, o) in objs {
         let Some(d) = super::dict_of(o) else { continue };
         let mut found = Vec::new();
+        let mut local = Defaults::default();
         // An image's or a shading's own space (a resource dictionary's /ColorSpace is a list).
         if let Some(cs) = d.get(b"ColorSpace")
             && doc.resolve(cs).as_dict().is_none()
@@ -863,16 +938,11 @@ fn defined_spaces(doc: &Document, objs: &[(ObjRef, Arc<Object>)], pages: &[pdfcr
             families(doc, cs, 0, &mut found);
         }
         for holder in resource_holders(d).into_iter().flatten() {
+            local = local.or(Defaults::of(doc, holder));
             if let Some(list) = holder.get(b"ColorSpace").map(|c| doc.resolve(c))
                 && let Some(list) = list.as_dict()
             {
-                for (name, cs) in list.iter() {
-                    match name.as_slice() {
-                        b"DefaultGray" => defaults.gray = true,
-                        b"DefaultRGB" => defaults.rgb = true,
-                        b"DefaultCMYK" => defaults.cmyk = true,
-                        _ => {}
-                    }
+                for (_, cs) in list.iter() {
                     families(doc, cs, 0, &mut found);
                 }
             }
@@ -891,17 +961,22 @@ fn defined_spaces(doc: &Document, objs: &[(ObjRef, Arc<Object>)], pages: &[pdfcr
         }
         found.sort_unstable();
         found.dedup();
-        uses.extend(found.into_iter().map(|family| SpaceUse { family, at: *r, page: page_of.get(r).copied() }));
+        uses.extend(found.into_iter().map(|family| SpaceUse { family, at: *r, page: page_of.get(r).copied(), local }));
     }
-    (uses, defaults)
+    uses
 }
 
 /// PDF/X-1a: CMYK, gray and spot colour only (CGATS notes 3.1.1, 3.3). PDF/X-3 and -4: device
 /// colour in the output intent's colour space, or DeviceGray under a CMYK one, unless a `Default`
 /// space maps it; device-independent colour needs the output intent to embed its profile (5.1).
 fn colour(doc: &Document, level: Level, objs: &[(ObjRef, Arc<Object>)], pages: &[pdfcraft_model::Page], intent: Option<Intent>, f: &mut Findings) {
-    let (uses, defaults) = defined_spaces(doc, objs, pages);
+    let uses = defined_spaces(doc, objs, pages);
+    let everywhere = everywhere(doc, objs, pages);
     let content = super::uses_device_colour(doc, objs);
+    // Content that couldn't be read may use colour nothing below saw.
+    if content.incomplete {
+        f.add(COLOUR, "Some content could not be read for device colour", None, None, None);
+    }
     let defined = |family: &str| uses.iter().any(|u| u.family == family);
     // Device colour that no definition explains was set by content operators.
     let set_by_content = [("DeviceGray", content.gray), ("DeviceRGB", content.rgb), ("DeviceCMYK", content.cmyk)];
@@ -930,17 +1005,23 @@ fn colour(doc: &Document, level: Level, objs: &[(ObjRef, Arc<Object>)], pages: &
     }
     // Without a profile there is no colour space to match device colour against.
     let Some(target) = intent.family else { return };
-    let fits = |family: &str| match family {
-        "DeviceGray" => matches!(target, Family::Gray | Family::Cmyk) || defaults.gray,
-        "DeviceRGB" => target == Family::Rgb || defaults.rgb,
-        "DeviceCMYK" => target == Family::Cmyk || defaults.cmyk,
-        _ => true,
+    // Device colour fits the output intent's space, or a `Default` space maps it where it is used.
+    let fits = |family: &str, defaults: Defaults| {
+        defaults.maps(family)
+            || match family {
+                "DeviceGray" => matches!(target, Family::Gray | Family::Cmyk),
+                "DeviceRGB" => target == Family::Rgb,
+                "DeviceCMYK" => target == Family::Cmyk,
+                _ => true,
+            }
     };
-    for u in uses.iter().filter(|u| DEVICE.contains(&u.family) && !fits(u.family)) {
+    for u in uses.iter().filter(|u| DEVICE.contains(&u.family) && !fits(u.family, u.local.or(everywhere))) {
         f.add(COLOUR, "{} colour doesn't match the output intent's colour space", Some(u.family.into()), u.page, Some(u.at));
     }
+    // Content operators' colour is checked where its scope isn't known: a `Default` space maps it
+    // only when every scope defines one.
     for (family, used) in set_by_content {
-        if used && !defined(family) && !fits(family) {
+        if used && !defined(family) && !fits(family, everywhere) {
             f.add(COLOUR, "Content uses {} colour, which doesn't match the output intent's colour space", Some(family.into()), None, None);
         }
     }
