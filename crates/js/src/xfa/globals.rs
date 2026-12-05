@@ -64,6 +64,61 @@ fn app_alert(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
     show(ctx, m)
 }
 
+/// A notice that a web service or data source was reached: the method returns false and a
+/// message names the connection and its address. PdfCraft never connects.
+fn web_service_notice(ctx: &mut Context, name: &str, address: &str) -> JsResult<JsValue> {
+    let text = format!("This form fetches data from {address} (connection {name}); PdfCraft doesn't connect to web services or databases");
+    let m = crate::Message::plain(text);
+    effect(ctx, XfaEffect::MessageBox(m))?;
+    Ok(JsValue::from(false))
+}
+
+fn web_service_execute(_: &JsValue, _: &[JsValue], captured: &(String, String), ctx: &mut Context) -> JsResult<JsValue> {
+    let (name, address) = captured;
+    web_service_notice(ctx, name, address)
+}
+
+fn source_method(_: &JsValue, _: &[JsValue], captured: &(String, String), ctx: &mut Context) -> JsResult<JsValue> {
+    let (name, address) = captured;
+    web_service_notice(ctx, name, address)
+}
+
+/// The `xfa.connectionSet` object: named connections, each with an `execute()` that returns
+/// false and raises a notice naming the connection and its address.
+fn connection_set_object(ctx: &mut Context, doc: &XfaDoc) -> JsResult<JsValue> {
+    let obj = ObjectInitializer::new(ctx).build();
+    for (name, address) in &doc.connections {
+        let captured = (name.clone(), address.clone());
+        let execute = NativeFunction::from_copy_closure_with_captures(web_service_execute, captured);
+        let conn = ObjectInitializer::new(ctx).function(execute, js_string!("execute"), 0).build();
+        obj.set(js_string!(name.as_str()), conn, true, ctx)?;
+    }
+    Ok(obj.into())
+}
+
+/// The `xfa.sourceSet` object: named sources, each with `open`/`first`/`next`/`addNew`/`update`
+/// that return false and raise a notice naming the source and its address.
+fn source_set_object(ctx: &mut Context, doc: &XfaDoc) -> JsResult<JsValue> {
+    let obj = ObjectInitializer::new(ctx).build();
+    for (name, address) in &doc.sources {
+        let captured = (name.clone(), address.clone());
+        let open = NativeFunction::from_copy_closure_with_captures(source_method, captured.clone());
+        let first = NativeFunction::from_copy_closure_with_captures(source_method, captured.clone());
+        let next = NativeFunction::from_copy_closure_with_captures(source_method, captured.clone());
+        let add_new = NativeFunction::from_copy_closure_with_captures(source_method, captured.clone());
+        let update = NativeFunction::from_copy_closure_with_captures(source_method, captured);
+        let src = ObjectInitializer::new(ctx)
+            .function(open, js_string!("open"), 0)
+            .function(first, js_string!("first"), 0)
+            .function(next, js_string!("next"), 0)
+            .function(add_new, js_string!("addNew"), 0)
+            .function(update, js_string!("update"), 0)
+            .build();
+        obj.set(js_string!(name.as_str()), src, true, ctx)?;
+    }
+    Ok(obj.into())
+}
+
 /// `xfa.host.resetData(names)`: asks to reset the comma-separated fields, or every field when
 /// the list is empty.
 fn reset_data(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -262,6 +317,8 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
     let template = sink(ctx)?;
     let resolve_one = xfa_resolve(ctx, false)?;
     let resolve_many = xfa_resolve(ctx, true)?;
+    let connection_set = connection_set_object(ctx, doc)?;
+    let source_set = source_set_object(ctx, doc)?;
     let xfa = ObjectInitializer::new(ctx)
         .property(js_string!("form"), form.clone(), rw)
         .property(js_string!("host"), host_obj, rw)
@@ -270,6 +327,8 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         .property(js_string!("datasets"), datasets, rw)
         .property(js_string!("record"), form.clone(), rw)
         .property(js_string!("template"), template, rw)
+        .property(js_string!("connectionSet"), connection_set, rw)
+        .property(js_string!("sourceSet"), source_set, rw)
         .property(js_string!("resolveNode"), resolve_one, rw)
         .property(js_string!("resolveNodes"), resolve_many, rw)
         .function(NativeFunction::from_fn_ptr(recalculate), js_string!("recalculate"), 1)
