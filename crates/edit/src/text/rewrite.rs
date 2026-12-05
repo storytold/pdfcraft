@@ -1168,9 +1168,11 @@ pub(crate) fn rewrite_block_from(
     // The lines are laid out from the paragraph's left edge. A left-to-right paragraph's first run
     // starts there; a right-aligned one's starts wherever its first row's text does, which is
     // further right once a shorter first row was written: from there, every row would end past
-    // the paragraph's right edge, and each edit would move the paragraph further.
+    // the paragraph's right edge, and each edit would move the paragraph further. Slanted text is
+    // left where it starts: its box reaches past its baseline on both sides, so the box's left
+    // edge is not where a row's baseline begins.
     let tm = match Matrix(tm).then(&Matrix(emit.ctm)).0 {
-        [a, b0, _, _, x, _] if rtl && upright && b0.abs() < 1e-9 && a.abs() > 1e-9 && (b.rect[0] - x).abs() > 0.01 => {
+        [a, b0, c, _, x, _] if rtl && upright && b0.abs() < 1e-9 && c.abs() < 1e-9 && a.abs() > 1e-9 && (b.rect[0] - x).abs() > 0.01 => {
             Matrix([1.0, 0.0, 0.0, 1.0, (b.rect[0] - x) / a, 0.0]).then(&Matrix(tm)).0
         }
         _ => tm,
