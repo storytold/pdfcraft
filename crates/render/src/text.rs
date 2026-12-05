@@ -377,6 +377,17 @@ impl PageText {
     /// (running text, a drag down one article or table column): the reading-order range is the
     /// answer.
     pub fn visual_between(&self, anchor: usize, head: usize, head_x: Option<f32>) -> Option<Vec<usize>> {
+        self.rows_by_position(anchor, head, head_x, false)
+    }
+
+    /// [`Self::visual_between`] for a drag inside a table the layout graph knows of ([`PageLayout::is_table_at`]):
+    /// its columns are a table's however much their cells look like running text, so the rows are taken without
+    /// looking for columns of running text on either side of the drag.
+    pub fn table_rows(&self, anchor: usize, head: usize, head_x: Option<f32>) -> Option<Vec<usize>> {
+        self.rows_by_position(anchor, head, head_x, true)
+    }
+
+    fn rows_by_position(&self, anchor: usize, head: usize, head_x: Option<f32>, table: bool) -> Option<Vec<usize>> {
         let (a, h) = (self.glyphs.get(anchor)?, self.glyphs.get(head)?);
         if self.line_of.get(anchor)? == self.line_of.get(head)? {
             return None;
@@ -416,6 +427,7 @@ impl PageText {
         let (near_top, near_bottom) = if one_row { (top - lh * GUTTER_ROWS, bottom + lh * GUTTER_ROWS) } else { (top, bottom) };
         let strip = if one_row { self.gutter_strip(from, to_x, near_top, near_bottom, lh) } else { strip };
         if let Some(strip) = strip
+            && !table
             && self.running_text_beside(strip, from.min(to_x), from.max(to_x), near_top, near_bottom)
         {
             return None;
@@ -449,7 +461,7 @@ impl PageText {
             // them. Rows would interleave the two, so reading order is kept. The whole rows of the
             // band within the columns, not just the glyphs picked: the bottom row is cut off at the
             // pointer and may show a single cell, and text left of the drag is no part of the rows.
-            if other_column {
+            if other_column && !table {
                 let band: Vec<usize> = (0..self.glyphs.len())
                     .filter(|&i| self.glyphs.get(i).is_some_and(|g| (top..=bottom).contains(&centre(g))))
                     .filter(|&i| self.line_of.get(i).is_some_and(|&l| in_column(l)))
@@ -769,13 +781,21 @@ const SIDE_BY_SIDE_LINES: usize = 256;
 use craft_pdf::interpret::TransformExt;
 
 mod device;
+mod fragments;
+mod fusion;
+mod graph;
 mod layout;
 mod order;
+mod provenance;
+pub mod selection;
+mod taix;
+mod xycut;
 
 use device::{CELL_GAP, WORD_GAP};
 #[cfg(test)]
 use device::{MAX_REDRAW_TEXT, REDRAW_TEXT_BYTES, Replaced, TextDevice, ligature_letters};
-pub(crate) use device::{extract_page, extract_page_filtered};
+pub(crate) use device::{extract_page, extract_page_filtered, extract_page_snapshot};
+pub use graph::{LayoutCell, LayoutLine, LayoutParagraph, LayoutRegion, LayoutTable, LayoutTableRow, PageLayout, RegionKind, TextCluster};
 pub use layout::layout;
 #[cfg(test)]
 use layout::{from_upright, to_upright};
@@ -783,6 +803,7 @@ use layout::{is_rtl, union};
 use order::barcode_rows;
 #[cfg(test)]
 use order::{Run, Scratch, Seg, collide, restarts_run};
+pub use provenance::{GlyphPaint, GlyphSource, NativeGlyph, NativePageText, Ruling};
 
 #[cfg(test)]
 mod tests;

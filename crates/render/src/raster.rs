@@ -583,6 +583,51 @@ impl PageRenderer {
             .map_err(|e| format!("text extraction failed: {}", panic_message(&e)))?
     }
 
+    /// Extract page text and preserve interpreter draw evidence in the same glyph index space.
+    pub fn text_snapshot(&mut self, page: usize) -> Result<crate::text::NativePageText, String> {
+        let pdf = self.pdf.as_ref().ok_or("the document could not be parsed")?;
+        self.stats.text_interpretations = self.stats.text_interpretations.saturating_add(1);
+        catch_unwind(AssertUnwindSafe(|| crate::text::extract_page_snapshot(pdf, page, &self.settings)))
+            .map_err(|e| format!("text extraction failed: {}", panic_message(&e)))?
+    }
+
+    /// Detect layout evidence on one bounded, whole-page raster. Quads are returned in the same
+    /// displayed page points as native glyphs, with the displayed crop and page rotation applied.
+    /// Call on a background worker; this renders the page and may run CPU inference.
+    pub fn detect_layout(
+        &mut self,
+        page: usize,
+        provider: &(impl crate::vision::LayoutProvider + ?Sized),
+    ) -> Result<Vec<crate::vision::VisionRegion>, crate::vision::VisionError> {
+        use crate::vision::{MAX_RASTER_SIDE, MAX_REGIONS, VisionError, VisionImage, opaque_rgb};
+
+        let pdf = self.pdf.as_ref().ok_or(VisionError::Raster)?;
+        let dimensions = catch_unwind(AssertUnwindSafe(|| pdf.pages().get(page).map(|p| p.render_dimensions())));
+        let (width, height) = dimensions.ok().flatten().ok_or(VisionError::Raster)?;
+        if !width.is_finite() || !height.is_finite() || width < 0.5 || height < 0.5 {
+            return Err(VisionError::Raster);
+        }
+        let scale = effective_scale(width, height, MAX_RASTER_SIDE as f32 / width.max(height));
+        let reading_colors = std::mem::take(&mut self.config.reading_colors);
+        let raster = self.render(RenderRequest { page, scale, ..RenderRequest::default() });
+        self.config.reading_colors = reading_colors;
+        if raster.error.is_some() || !raster.warnings.is_empty() {
+            return Err(VisionError::Raster);
+        }
+        let rgb = opaque_rgb(raster.width, raster.height, &raster.rgba)?;
+        let mut regions = provider.detect(VisionImage { width: raster.width, height: raster.height, rgb: &rgb })?;
+        if regions.len() > MAX_REGIONS {
+            return Err(VisionError::Output);
+        }
+        for region in &mut regions {
+            for corner in &mut region.quad {
+                corner[0] /= scale;
+                corner[1] /= scale;
+            }
+        }
+        Ok(regions)
+    }
+
     /// Render one page. Never panics.
     pub fn render(&mut self, req: RenderRequest) -> RenderedPage {
         let start = Stopwatch::start();

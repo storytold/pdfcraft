@@ -1,0 +1,327 @@
+//! Bounded local comparisons for line fragments, paragraphs and their reading precedence.
+
+use std::collections::{BTreeSet, VecDeque};
+
+use super::{
+    HashMap,
+    layout::union,
+    order::{Seg, is_script_on},
+};
+
+// A row of unusually dense fragments keeps its unjoined fragments. They still
+// take part in the subsequent block order and no glyph is dropped.
+const FRAGMENT_NEIGHBORS: usize = 48;
+const BLOCK_NEIGHBORS: usize = 96;
+
+pub(super) fn join_fragments(segs: Vec<Seg>) -> Vec<Seg> {
+    let mut groups: HashMap<u32, Vec<usize>> = HashMap::new();
+    for (i, seg) in segs.iter().enumerate() {
+        groups.entry(seg.region).or_default().push(i);
+    }
+    let mut slots: Vec<Option<Seg>> = segs.into_iter().map(Some).collect();
+    for mut group in groups.into_values() {
+        let coords = |i: usize| slots[i].as_ref().map_or([0.0, 0.0], |s| [s.cy(), s.bbox[0]]);
+        group.sort_by(|&a, &b| {
+            let (a, b) = (coords(a), coords(b));
+            a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1]))
+        });
+        let mut active: BTreeSet<usize> = (0..group.len()).collect();
+        for rank in 0..group.len() {
+            if !active.contains(&rank) {
+                continue;
+            }
+            // Re-evaluate the host after each merge. The cap also bounds wide rows
+            // of touching fragments whose boxes expand after each comparison.
+            let i = group[rank];
+            for _ in 0..FRAGMENT_NEIGHBORS {
+                let Some(host) = slots[i].as_ref() else { break };
+                let neighbor = neighbors(&active, rank).find(|&j| {
+                    let Some(other) = slots[group[j]].as_ref() else { return false };
+                    let h = host.h.min(other.h);
+                    let gap = horizontal_gap(host, other);
+                    let close = gap < 1.2 * h || host.padded_towards(other, h) || other.padded_towards(host, h);
+                    host.barcode == other.barcode && (host.cy() - other.cy()).abs() < 0.3 * h && (host.h / other.h - 1.0).abs() < 0.35 && close
+                });
+                let Some(other) = neighbor else { break };
+                merge_between(&mut slots, i, group[other]);
+                active.remove(&other);
+            }
+        }
+
+        for rank in 0..group.len() {
+            let Some(script) = slots[group[rank]].as_ref() else { continue };
+            let host = neighbors(&active, rank)
+                .filter_map(|j| {
+                    let host = slots[group[j]].as_ref()?;
+                    let width = |s: &Seg| s.bbox[2] - s.bbox[0];
+                    (width(host) > width(script)
+                        && horizontal_gap(host, script) < host.h * 1.2
+                        && host.barcode == script.barcode
+                        && is_script_on(&host.bbox, host.h, &script.bbox, script.h))
+                    .then(|| (j, (host.cy() - script.cy()).abs()))
+                })
+                .min_by(|&(a, d), &(b, e)| d.total_cmp(&e).then_with(|| group[a].cmp(&group[b])));
+            if let Some((host, _)) = host {
+                merge_between(&mut slots, group[host], group[rank]);
+                active.remove(&rank);
+            }
+        }
+    }
+    slots.into_iter().flatten().collect()
+}
+
+/// Consecutive rows of cells that line up, at least this many, are a grid ...
+const GRID_ROWS: usize = 3;
+/// ... of at least this many columns: two columns of short lines are as often two lists, or labels beside values,
+/// as a table, and keep the order the blocks give them (a drag across them still selects rows).
+const GRID_COLUMNS: usize = 3;
+/// ... the rows evenly spaced, each pitch within this fraction of the one before: a paragraph gap is no table row.
+const GRID_EVEN: f32 = 0.25;
+/// ... their cells' left edges, right edges or middles within this many line heights of the row above's ...
+const GRID_ALIGN: f32 = 0.65;
+/// ... each row at most this many line heights below the one above it.
+const GRID_PITCH: f32 = 3.0;
+/// A column of cells this many line heights wide (median) is running text, as `xycut.rs` measures columns.
+const GRID_PROSE: f32 = 8.0;
+/// Segments of one region a grid is looked for among, at most.
+const GRID_SEGMENTS: usize = 50_000;
+
+/// The rows of a grid read across: the cells of each row, separate segments on one baseline in one region, join one
+/// segment, its line. Their columns stack into blocks of their own otherwise, and a table set tighter than a paragraph
+/// gap would read column by column. A grid is [`GRID_ROWS`] evenly spaced rows or more, each with the same number of
+/// cells ([`GRID_COLUMNS`] or more), each cell lining up with the one above it. Not a grid: rows whose every column is
+/// running text (columns of prose the cut did not part), and rows beside lines of a running-text column that goes on
+/// above or below them (notes in the margin of a column).
+pub(super) fn join_grid_rows(segs: Vec<Seg>) -> Vec<Seg> {
+    let mut regions: HashMap<u32, Vec<usize>> = HashMap::new();
+    for (i, seg) in segs.iter().enumerate().filter(|(_, s)| !s.barcode) {
+        regions.entry(seg.region).or_default().push(i);
+    }
+    let mut joined: Vec<Vec<usize>> = Vec::new();
+    for ids in regions.values_mut().filter(|ids| ids.len() <= GRID_SEGMENTS) {
+        ids.sort_by(|&a, &b| baseline(&segs[a]).total_cmp(&baseline(&segs[b])).then(segs[a].bbox[0].total_cmp(&segs[b].bbox[0])));
+        let mut rows: Vec<Vec<usize>> = Vec::new();
+        let mut start = 0;
+        while let Some(&first) = ids.get(start) {
+            let h0 = segs[first].h.max(0.1);
+            let level =
+                |&&i: &&usize| (baseline(&segs[i]) - baseline(&segs[first])).abs() < 0.2 * h0.min(segs[i].h) && (segs[i].h / h0 - 1.0).abs() < 0.35;
+            let end = start + ids[start..].iter().take_while(level).count().max(1);
+            let mut row = ids[start..end].to_vec();
+            row.sort_by(|&a, &b| segs[a].bbox[0].total_cmp(&segs[b].bbox[0]));
+            rows.push(row);
+            start = end;
+        }
+        let mut k = 0;
+        while k < rows.len() {
+            let mut end = k + 1;
+            let mut pitch: Option<f32> = None;
+            while let Some(next) = rows.get(end).filter(|next| lined_up(&segs, &rows[end - 1], next)) {
+                let step = baseline(&segs[next[0]]) - baseline(&segs[rows[end - 1][0]]);
+                if pitch.is_some_and(|p| (step - p).abs() > GRID_EVEN * p) {
+                    break;
+                }
+                pitch = Some(step);
+                end += 1;
+            }
+            if end - k >= GRID_ROWS && rows[k].len() >= GRID_COLUMNS && !running_text(&segs, &rows, k..end) {
+                joined.extend(rows[k..end].iter().cloned());
+            }
+            k = end;
+        }
+    }
+    let mut slots: Vec<Option<Seg>> = segs.into_iter().map(Some).collect();
+    for row in joined {
+        if let Some((&host, rest)) = row.split_first() {
+            for &other in rest {
+                merge_between(&mut slots, host, other);
+            }
+        }
+    }
+    slots.into_iter().flatten().collect()
+}
+
+/// A segment's baseline, a fifth of its em box above its bottom, as [`super::order::same_line`] takes it.
+fn baseline(s: &Seg) -> f32 {
+    s.bbox[3] - 0.2 * s.h
+}
+
+/// Whether row `below` goes on the grid of row `above`: as many cells (two or more), close below it, each lining up.
+fn lined_up(segs: &[Seg], above: &[usize], below: &[usize]) -> bool {
+    let (Some(&a), Some(&b)) = (above.first(), below.first()) else { return false };
+    let h = segs[a].h.max(segs[b].h).max(0.1);
+    let pitch = baseline(&segs[b]) - baseline(&segs[a]);
+    above.len() == below.len()
+        && above.len() >= 2
+        && pitch > 0.0
+        && pitch <= GRID_PITCH * h
+        && above.iter().zip(below).all(|(&p, &q)| {
+            let (p, q) = (&segs[p].bbox, &segs[q].bbox);
+            let tol = GRID_ALIGN * h;
+            (p[0] - q[0]).abs() <= tol || (p[2] - q[2]).abs() <= tol || ((p[0] + p[2]) - (q[0] + q[2])).abs() <= 2.0 * tol
+        })
+}
+
+/// Whether the grid rows `rows[run]` are running text rather than a grid's cells: every column of them as wide as a
+/// column of prose, or one such column going on above or below them in lines as wide.
+fn running_text(segs: &[Seg], rows: &[Vec<usize>], run: std::ops::Range<usize>) -> bool {
+    let Some(columns) = rows.get(run.start).map(Vec::len) else { return true };
+    let wide = |s: &Seg| s.bbox[2] - s.bbox[0] >= GRID_PROSE * s.h.max(0.1);
+    let prose: Vec<bool> = (0..columns)
+        .map(|c| {
+            let mut ems: Vec<f32> =
+                rows[run.clone()].iter().filter_map(|row| row.get(c)).map(|&i| (segs[i].bbox[2] - segs[i].bbox[0]) / segs[i].h.max(0.1)).collect();
+            ems.sort_by(f32::total_cmp);
+            ems.get(ems.len() / 2).is_some_and(|&m| m >= GRID_PROSE)
+        })
+        .collect();
+    if prose.iter().all(|&p| p) {
+        return true;
+    }
+    // The rows just above and below the run: a running-text line there, lined up with a prose column of the run,
+    // is that column going on.
+    let goes_on = |row: Option<&Vec<usize>>, toward: &[usize]| {
+        row.into_iter().flatten().any(|&i| {
+            let s = &segs[i];
+            wide(s)
+                && toward.iter().zip(&prose).any(|(&t, &p)| {
+                    let t = &segs[t];
+                    p && (s.bbox[0] - t.bbox[0]).abs() <= GRID_ALIGN * s.h.max(t.h) && (baseline(s) - baseline(t)).abs() <= GRID_PITCH * s.h.max(t.h)
+                })
+        })
+    };
+    let (first, last) = (&rows[run.start], &rows[run.end - 1]);
+    goes_on(run.start.checked_sub(1).and_then(|k| rows.get(k)), first) || goes_on(rows.get(run.end), last)
+}
+
+fn neighbors(active: &BTreeSet<usize>, rank: usize) -> impl Iterator<Item = usize> + '_ {
+    let before = active.range(..rank).rev().take(FRAGMENT_NEIGHBORS);
+    let after = active.range((rank + 1)..).take(FRAGMENT_NEIGHBORS);
+    before.chain(after).copied()
+}
+
+fn horizontal_gap(a: &Seg, b: &Seg) -> f32 {
+    (b.bbox[0] - a.bbox[2]).max(a.bbox[0] - b.bbox[2])
+}
+
+fn merge_between(slots: &mut [Option<Seg>], host: usize, other: usize) {
+    if let Some(source) = slots[other].take()
+        && let Some(target) = slots[host].as_mut()
+    {
+        target.merge(source);
+    }
+}
+
+pub(super) struct Block {
+    pub(super) lines: Vec<usize>,
+    bounds: [f32; 4],
+}
+
+pub(super) fn group_blocks(segs: &[Seg]) -> Vec<Block> {
+    let mut by_top: Vec<usize> = (0..segs.len()).collect();
+    by_top.sort_by(|&a, &b| segs[a].bbox[1].total_cmp(&segs[b].bbox[1]));
+    let mut blocks: Vec<Block> = Vec::new();
+    let mut active: HashMap<u32, VecDeque<usize>> = HashMap::new();
+    for i in by_top {
+        let seg = &segs[i];
+        let nearby = active.entry(seg.region).or_default();
+        let target = nearby
+            .iter()
+            .copied()
+            .filter(|&b| {
+                let block = &blocks[b];
+                let Some(&last) = block.lines.last() else { return false };
+                let last = &segs[last];
+                let gap = seg.bbox[1] - last.bbox[3];
+                gap > -last.h * 0.5
+                    && gap < last.h.max(seg.h) * 1.1
+                    && shared_width(&block.bounds, &seg.bbox)
+                    && (last.h / seg.h - 1.0).abs() < 0.6
+                    && last.barcode == seg.barcode
+            })
+            .min();
+        let block = if let Some(b) = target {
+            let block = &mut blocks[b];
+            block.lines.push(i);
+            union(&mut block.bounds, &seg.bbox);
+            nearby.retain(|&other| other != b);
+            b
+        } else {
+            let b = blocks.len();
+            blocks.push(Block { lines: vec![i], bounds: seg.bbox });
+            b
+        };
+        nearby.push_back(block);
+        if nearby.len() > BLOCK_NEIGHBORS {
+            nearby.pop_front();
+        }
+    }
+    blocks
+}
+
+fn shared_width(a: &[f32; 4], b: &[f32; 4]) -> bool {
+    let overlap = a[2].min(b[2]) - a[0].max(b[0]);
+    let minw = (a[2] - a[0]).min(b[2] - b[0]).max(1.0);
+    overlap > minw * 0.3
+}
+
+fn beside_left(a: &[f32; 4], b: &[f32; 4]) -> bool {
+    let overlap = b[3].min(a[3]) - b[1].max(a[1]);
+    b[2] <= a[0] + 1.0 && overlap > 0.5 * (b[3] - b[1]).min(a[3] - a[1])
+}
+
+/// Resolve conflicting row and column continuations inside each region. Candidate
+/// edges are generated within a bounded frontier in stable top order. Once a block
+/// is emitted, it is removed from the frontier, so cycles cannot force a retry.
+pub(super) fn order_blocks(segs: &[Seg], blocks: &[Block]) -> Vec<usize> {
+    let first = |b: usize| blocks[b].lines.first().and_then(|&s| segs.get(s));
+    let (mut text, barcodes): (Vec<usize>, Vec<usize>) = (0..blocks.len()).partition(|&b| first(b).is_none_or(|s| !s.barcode));
+    let region_of = |b: usize| first(b).map_or(0, |s| s.region);
+    text.sort_by_key(|&b| region_of(b));
+    let mut order = Vec::with_capacity(blocks.len());
+    let first_line = |b: usize| first(b).map_or(blocks[b].bounds, |s| s.bbox);
+    let top_index = |y: f32| blocks.partition_point(|block| block.bounds[1] < y);
+    for region in text.chunk_by(|&a, &b| region_of(a) == region_of(b)) {
+        // Blocks have already been created in stable top order.
+        let mut remaining: BTreeSet<usize> = region.iter().copied().collect();
+        let mut previous: Option<usize> = None;
+        while let Some(&top) = remaining.first() {
+            let frontier = || remaining.iter().copied().take(BLOCK_NEIGHBORS);
+            let continuing = previous.and_then(|prev| {
+                let pb = blocks[prev].bounds;
+                let pl = blocks[prev].lines.last().and_then(|&s| segs.get(s)).map_or(pb, |s| s.bbox);
+                let tol = (pl[3] - pl[1]).max(0.1) * 0.5;
+                // Seek to the continuation's vertical band. Unread text in a parallel
+                // flow can accumulate far above it and fill the head of the queue.
+                let band = top_index(pb[3] - tol)..top_index(pb[3] + tol * 5.0);
+                let near = || remaining.range(band.clone()).copied().take(BLOCK_NEIGHBORS);
+                let c = near().find(|&c| {
+                    let cb = blocks[c].bounds;
+                    shared_width(&cb, &pb)
+                })?;
+                let cb = blocks[c].bounds;
+                let cl = first_line(c);
+                let blocked = frontier().chain(near()).filter(|&r| r != c).any(|r| {
+                    let rb = blocks[r].bounds;
+                    let rl = first_line(r);
+                    let overlap = rl[3].min(cl[3]) - rl[1].max(cl[1]);
+                    let row = overlap > 0.3 * (rl[3] - rl[1]).max(cl[3] - cl[1]);
+                    (rb[1] < cb[1] && rb[2].min(cb[2]) > rb[0].max(cb[0])) || beside_left(&cb, &rb) || row
+                });
+                (!blocked).then_some(c)
+            });
+            let pick = continuing.unwrap_or_else(|| {
+                let tb = blocks[top].bounds;
+                frontier()
+                    .filter(|&b| beside_left(&tb, &blocks[b].bounds))
+                    .min_by(|&a, &b| blocks[a].bounds[0].total_cmp(&blocks[b].bounds[0]))
+                    .unwrap_or(top)
+            });
+            remaining.remove(&pick);
+            order.push(pick);
+            previous = Some(pick);
+        }
+    }
+    order.extend(barcodes);
+    order
+}
