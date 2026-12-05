@@ -194,14 +194,16 @@ pub(super) fn run_button(
                 (false, true) => Some(all.iter().filter(|n| !listed(n)).cloned().collect()),
             };
             let forms = &mut app.views[index].session.forms;
-            // The reset drops the open draft, as it always did; a queued scroll commit and the hold go only when the
-            // reset covers that field, so a partial reset leaves unrelated typing alone.
+            // The reset drops the typing of the fields it covers: the open draft, and a queued scroll commit with its
+            // refusal hold. A partial reset leaves the typing of other fields alone.
             let covers = |n: &str| names.as_ref().is_none_or(|l: &Vec<String>| l.iter().any(|x| x == n));
             if forms.scroll_commit.as_ref().is_none_or(|(_, d)| covers(&d.name)) {
                 forms.scroll_commit = None;
                 forms.refused_off_screen = None;
             }
-            forms.focus = None;
+            if forms.focus.as_ref().is_none_or(|f| covers(&f.name)) {
+                forms.focus = None;
+            }
             app.views[index].session.pending_edit = Some(pdfcraft_engine::Edit::ResetForm { names });
         }
         B::Named(n) => match n.as_str() {
@@ -309,6 +311,28 @@ mod tests {
             assert!(app.views[0].session.forms.scroll_commit.is_some());
             run_button(&mut app, &ctx, 0, "reset", 0, ButtonAction::Reset { fields: vec![fields.into()], exclude: false });
             assert_eq!(app.views[0].session.forms.scroll_commit.is_some(), kept, "resetting {fields}");
+        }
+    }
+
+    /// The same for the open draft: only a reset that covers its field drops it.
+    #[test]
+    fn a_partial_reset_keeps_the_open_draft_of_another_field() {
+        for (fields, kept) in [("city", true), ("name", false)] {
+            let mut app = PdfCraftApp::for_unit_tests();
+            let ctx = egui::Context::default();
+            app.open_bytes(&ctx, "source.pdf", None, include_bytes!("../../tests/data/form.pdf").to_vec()).unwrap();
+            app.views[0].session.forms.focus = Some(crate::forms_ui::Focus {
+                name: "name".into(),
+                obj: None,
+                widget: 0,
+                text: "Typed".into(),
+                picked: Vec::new(),
+                selection: Default::default(),
+                list_open: false,
+                calendar_open: false,
+            });
+            run_button(&mut app, &ctx, 0, "reset", 0, ButtonAction::Reset { fields: vec![fields.into()], exclude: false });
+            assert_eq!(app.views[0].session.forms.focus.is_some(), kept, "resetting {fields}");
         }
     }
 }

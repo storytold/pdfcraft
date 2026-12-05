@@ -962,10 +962,17 @@ fn tab_to_next_field(
                 .map(|xf| widget_rect(&xf, info, page, widget.rect))
                 .is_some_and(|rect| geo.viewport.contains(rect.min) && geo.viewport.contains(rect.max))
         {
-            session.pending_page = Some((page, Some(widget.rect.map(|coord| coord as f32))));
+            session.pending_page = Some(reveal_target(page, widget.rect));
         }
     }
     pending
+}
+
+/// What to show of a widget on `page`: its rectangle, or just the page when the rectangle is hostile (a coordinate that
+/// is not finite, or no area), which a file may carry.
+pub(crate) fn reveal_target(page: usize, rect: [f64; 4]) -> (usize, Option<[f32; 4]>) {
+    let ok = rect.iter().all(|c| c.is_finite()) && rect[2] != rect[0] && rect[3] != rect[1];
+    (page, ok.then(|| rect.map(|coord| coord as f32)))
 }
 
 /// The arrows move to the group's next or previous button and select it, wrapping.
@@ -998,6 +1005,15 @@ pub fn field_screen_rect(view: &DocView, info: &DocInfo, f: &FormField, widget: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A rectangle a file made up (not finite, or flat) shows its page only.
+    #[test]
+    fn a_hostile_widget_rect_reveals_the_page_only() {
+        assert_eq!(reveal_target(2, [10.0, 20.0, 30.0, 40.0]), (2, Some([10.0, 20.0, 30.0, 40.0])));
+        for rect in [[f64::NAN, 0.0, 1.0, 1.0], [0.0, 0.0, f64::INFINITY, 1.0], [5.0, 5.0, 5.0, 9.0], [0.0, 3.0, 4.0, 3.0]] {
+            assert_eq!(reveal_target(2, rect), (2, None), "{rect:?}");
+        }
+    }
     use egui::pos2;
     use std::cell::Cell;
 

@@ -890,7 +890,7 @@ impl PdfCraftApp {
         Some(true)
     }
 
-    fn run_form_command(&mut self, ctx: &egui::Context, id: &str, active: Option<usize>) -> Option<bool> {
+    pub(crate) fn run_form_command(&mut self, ctx: &egui::Context, id: &str, active: Option<usize>) -> Option<bool> {
         match id {
             "form.fields" => self.choose_right_panel(Some(RightPanel::Fields)),
             "form.calculation_order" => {
@@ -962,10 +962,10 @@ impl PdfCraftApp {
                 self.quick_tool = crate::QuickTool::Field(tool);
                 self.left = crate::LeftPanel::Tool("form");
                 self.reveal_tools();
-                // As before: the open draft is dropped, but a queued scroll commit is typing that choosing a tool
-                // doesn't discard, so it stays queued and lands.
+                // Choosing a tool drops the typing: the open draft and a queued scroll commit with its refusal hold. A commit
+                // left queued could be refused, reopen the old editor and move the view while the user places a field.
                 if let Some(i) = active {
-                    self.views[i].session.forms.focus = None;
+                    self.views[i].session.forms.discard_typing();
                 }
                 self.notify_fmt(
                     "Click on the page to add a {tool}, or drag to set its size",

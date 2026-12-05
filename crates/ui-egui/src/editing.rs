@@ -964,17 +964,30 @@ impl PdfCraftApp {
     ///
     /// Returns `(applied, landed, scroll_refused)`. `applied` and `landed` are about the pass's OWN edit: `landed`
     /// is whether it changed the document (a check box's Mouse Up runs only then). A field that let go as its page
-    /// scrolled away (`forms.scroll_commit`) goes in before it, as its own undo step, in the order the user typed;
+    /// scrolled away (`forms.scroll_commit`) goes in before it, as its own undo step, in the order the user typed (after it
+    /// when the pass's edit is addressed by position, see below);
     /// the pass's one-shot state (`marks_across_pages`, the finished comment tool, the applied editor, a picked
     /// image) is set aside meanwhile, so it belongs to the pass's edit. `scroll_refused` says the field's format
     /// refused its text: that was announced, the draft is open again, and callers that mean "the typing was
     /// refused" (Save, a queued action, the other pane) treat it like a refused pass edit.
     fn apply_queued_edit(&mut self, ctx: &egui::Context, i: usize) -> (bool, bool, bool) {
-        let refused = self.apply_scroll_commit(ctx, i);
+        // The commit's field scripts can add or delete pages and comments, so an edit addressed by index or position
+        // (a deleted comment, a page edit) was built against the document as it stood: it goes first and the scroll
+        // commit after it (undo is then not chronological for that pass). An edit addressed by field name is safe either
+        // way, and then the steps are in the order the user typed.
+        let scroll_first = self
+            .views
+            .get(i)
+            .and_then(|v| v.session.pending_edit.as_ref())
+            .is_none_or(|e| matches!(e, Edit::SetFieldValue { .. } | Edit::ResetForm { .. } | Edit::SetFieldProps { .. }));
+        let mut refused = if scroll_first { self.apply_scroll_commit(ctx, i) } else { None };
         let generation = |app: &Self| app.views.get(i).and_then(|v| app.session.get(v.id)).map(|d| d.edit_generation());
         let before = generation(self);
         let applied = self.apply_pass_edit(ctx, i);
         let landed = generation(self) != before;
+        if !scroll_first {
+            refused = self.apply_scroll_commit(ctx, i);
+        }
         // The older, refused draft wins over one the pass opened or refused itself.
         if let Some(draft) = &refused
             && let Some(view) = self.views.get_mut(i)
@@ -1069,13 +1082,13 @@ impl PdfCraftApp {
         let widget = self.views.get(i).and_then(|v| self.session.get(v.id)).and_then(|d| {
             let f = d.form.iter().find(|f| f.name == draft.name && draft.obj.is_none_or(|o| o == f.obj))?;
             let w = f.widgets.get(draft.widget)?;
-            Some((w.page?, w.rect.map(|coord| coord as f32)))
+            Some(crate::forms_ui::reveal_target(w.page?, w.rect))
         });
         if let Some(view) = self.views.get_mut(i) {
             view.session.forms.refused_off_screen = Some((draft.name.clone(), draft.obj, draft.widget, draft.text.clone()));
             view.session.forms.focus = Some(draft.clone());
-            if let Some((page, rect)) = widget {
-                view.session.pending_page = Some((page, Some(rect)));
+            if let Some(target) = widget {
+                view.session.pending_page = Some(target);
             }
         }
         Some(draft)
@@ -1735,6 +1748,39 @@ mod revert_draft_tests {
         assert!(!app.commit_form_typing(&ctx), "the refusal stops the save");
         assert_eq!(crate::notices::texts(&mut app, &ctx).len(), 1, "one notice, not a second for the restored draft");
         assert_eq!(app.views[0].session.forms.focus.as_ref().map(|f| f.text.as_str()), Some("12/"));
+    }
+
+    /// An edit addressed by position was built against the document as it stood: a scroll commit's scripts may change
+    /// it, so the pass's edit goes first and the commit after it.
+    #[test]
+    fn a_scroll_commit_waits_for_a_pass_edit_addressed_by_position() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        scroll_commit_and_edit(&mut app, "Typed");
+        app.views[0].session.pending_edit = Some(Edit::RotatePages { pages: vec![0], degrees: 90 });
+        assert_eq!(app.apply_queued_edit(&ctx, 0), (true, true, false));
+        assert_eq!(value_of(&app, "name"), ["Typed"], "the commit landed too");
+        app.undo(&ctx);
+        assert!(value_of(&app, "name").is_empty(), "the commit came last, after the page edit");
+    }
+
+    /// Choosing a form-field tool drops the typing, a queued scroll commit included: nothing is refused, reopened or
+    /// scrolled to while the user places a new field.
+    #[test]
+    fn choosing_a_field_tool_drops_a_queued_scroll_commit() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        date_format_on_name(&mut app, &ctx);
+        app.views[0].session.forms.focus = Some(focus("12/"));
+        let form = app.session.get(app.views[0].id).unwrap().form.clone();
+        crate::forms_ui::commit_off_screen(&mut app.views[0].session, &form);
+        assert!(app.views[0].session.forms.scroll_commit.is_some());
+        assert_eq!(app.run_form_command(&ctx, "form.add.text", Some(0)), Some(true));
+        app.process_pending_edits(&ctx);
+        let forms = &app.views[0].session.forms;
+        assert!(forms.focus.is_none() && forms.scroll_commit.is_none() && forms.refused_off_screen.is_none());
+        assert!(app.views[0].session.pending_page.is_none());
+        assert!(value_of(&app, "name").is_empty());
     }
 
     #[test]
