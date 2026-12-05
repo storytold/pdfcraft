@@ -2416,11 +2416,11 @@ title = "Run-a-JavaScript action"
 area = "C"
 tier = "P1"
 milestone = "M6"
-status = "planned"
-commands = []
-tools = []
-evidence = []
-notes = ""
+status = "partial"
+commands = ["form.prepare"]
+tools = ["form_set_actions", "link_run_javascript"]
+evidence = ["crates/ui-egui/tests/it/prepare.rs::actions_tab_adds_and_removes_actions", "crates/ui-egui/tests/it/prepare.rs::actions_tab_edits_the_script_of_an_existing_action", "crates/automation/tests/it/link_javascript.rs::link_run_javascript_answers_menus_and_reports_requests"]
+notes = "Field Properties ▸ Actions adds, edits, and runs Run a JavaScript actions on six widget triggers (form_set_actions), and link JavaScript actions run on click or headlessly through link_run_javascript. Missing: authoring JavaScript actions on links, bookmarks, and pages, and running JavaScript actions on bookmarks."
 
 [[feature]]
 id = "edit.action-thread"
@@ -3293,7 +3293,7 @@ status = "shipped"
 commands = ["page.properties"]
 tools = ["form_tab_order"]
 evidence = ["crates/ui-egui/tests/it/editing.rs::page_properties_sets_the_tab_order_of_the_selected_pages", "crates/forms/src/tests.rs::tab_orders_are_read_for_each_page", "crates/forms/src/tests.rs::rows_and_columns_tab_right_to_left_in_a_document_bound_on_the_right", "crates/forms/src/tests.rs::an_indirect_tabs_value_orders_the_page", "crates/automation/tests/it/automation.rs::page_tab_orders_are_read_and_set_per_page_through_tools"]
-notes = "Organize pages ▸ Page properties ▸ Tab Order sets the selected pages' order: Use Row Order, Use Column Order, Use Document Structure or Unspecified, as one undo step. It opens on the pages' order, or with no choice when they differ. Rows and columns run right to left in a document bound on the right. form_tab_order reads each page's order (page_tabs) and sets it for chosen pages. Acrobat's Page Properties also has an Actions tab (organize.page-actions), still planned."
+notes = "Organize pages ▸ Page properties ▸ Tab Order sets the selected pages' order: Use Row Order, Use Column Order, Use Document Structure or Unspecified, as one undo step. It opens on the pages' order, or with no choice when they differ. Rows and columns run right to left in a document bound on the right. form_tab_order reads each page's order (page_tabs) and sets it for chosen pages. Acrobat's Page Properties also has an Actions tab (organize.page-actions), which is partial: JavaScript page open/close actions execute on navigation, while authoring them in Page Properties is still missing."
 
 [[feature]]
 id = "organize.page-actions"
@@ -4741,7 +4741,7 @@ status = "shipped"
 commands = ["form.field.properties"]
 tools = ["form_set_props", "form_fill"]
 evidence = ["crates/forms/src/af/tests.rs::numbers_format_like_acrobat", "crates/forms/src/tests.rs::formats_validation_and_calculations_run_like_acrobat", "crates/automation/tests/it/automation.rs::form_formats_and_calculations_through_tools"]
-notes = "AFNumber_Format/Keystroke run natively: decimals, 5 separator styles, currency before/after, negative styles (red shown as minus/parentheses)"
+notes = "AFNumber_Format runs natively (decimals, 5 separator styles, currency before/after, negative styles with red shown as minus/parentheses) and derives commit-time keystroke validation; AFNumber_Keystroke is written on save, while no parser reads standalone AFNumber_Keystroke calls natively (keystroke-only scripts fall back to JS without built-in AF* functions)."
 
 [[feature]]
 id = "form.af-percent"
@@ -4753,7 +4753,7 @@ status = "shipped"
 commands = ["form.field.properties"]
 tools = ["form_set_props", "form_fill"]
 evidence = ["crates/forms/src/af/tests.rs::numbers_format_like_acrobat"]
-notes = "AFPercent_Format/Keystroke"
+notes = "AFPercent_Format runs natively and derives commit-time keystroke validation; AFPercent_Keystroke is written on save, while standalone keystroke calls are not parsed natively (keystroke-only scripts fall back to JS without built-in AF* functions)."
 
 [[feature]]
 id = "form.af-date-time"
@@ -4825,7 +4825,7 @@ status = "shipped"
 commands = ["form.prepare"]
 tools = ["form_set_script"]
 evidence = ["crates/engine/src/tests.rs::form_javascript_validates_calculates_and_formats", "crates/automation/tests/it/automation.rs::javascript_through_tools", "crates/engine/src/tests.rs::a_calculate_script_setting_its_own_field_object_keeps_the_value", "crates/engine/src/tests.rs::a_calculate_script_assigning_event_value_wins_and_a_combo_keeps_its_selection", "crates/forms/src/tests.rs::a_calculated_combo_stores_the_export_value_of_the_option_it_names", "crates/forms/src/tests.rs::an_export_value_wins_over_an_earlier_options_display_text", "crates/ui-egui/tests/it/prepare.rs::the_calculate_tab_shows_a_custom_calculation_script", "crates/ui-egui/tests/it/prepare.rs::an_edited_custom_script_is_written_and_no_calculation_removes_it", "crates/ui-egui/tests/it/prepare.rs::an_edit_past_256_kib_is_refused_and_the_next_edit_is_taken", "crates/ui-egui/tests/it/prepare.rs::a_script_past_256_kib_shows_its_start_and_is_kept", "crates/forms/src/tests.rs::a_custom_calculation_script_is_written_as_given_and_a_blank_one_removes_it", "crates/ui-egui/tests/it/forms.rs::a_value_the_validate_action_rejects_reverts_and_tab_moves_on"]
-notes = "Custom keystroke (commit), validate, calculate and format scripts run in Acrobat's event order; AF calls still run natively. Field Properties ▸ Calculate ▸ Custom calculation script shows a field's calculate script and edits it (of one past 256 KiB the start is shown, read-only, and the script is kept); the Format and Validate tabs don't offer their custom scripts yet, so those are set with form_set_script. A calculate script may set its own field through the field object (getField(\"Total\").value = …) instead of event.value; that value is kept, text included, unless the script also assigns event.value (even the value it already had). A combo box a calculation moves to another option, named by export value (first) or display text, stores the export value in /V and selects it in /I. A validate script that sets event.rc false rejects the value: it is not stored, its alert is the message shown, and the field keeps its previous value."
+notes = "Custom keystroke (at commit only; per-change keystroke events do not fire), validate, calculate and format scripts run in Acrobat's event order; supported AF calls still run natively (standalone keystroke-only calls such as AFNumber_Keystroke and AFPercent_Keystroke are not parsed natively and fall back to JS without built-in AF* functions). Field Properties ▸ Calculate ▸ Custom calculation script shows a field's calculate script and edits it (of one past 256 KiB the start is shown, read-only, and the script is kept); the Format and Validate tabs don't offer their custom scripts yet, so those are set with form_set_script. A calculate script may set its own field through the field object (getField(\"Total\").value = …) instead of event.value; that value is kept, text included, unless the script also assigns event.value (even the value it already had). A combo box a calculation moves to another option, named by export value (first) or display text, stores the export value in /V and selects it in /I. A validate script that sets event.rc false rejects the value: it is not stored, its alert is the message shown, and the field keeps its previous value."
 
 [[feature]]
 id = "form.calculation-order"
@@ -4849,7 +4849,7 @@ status = "shipped"
 commands = ["form.prepare"]
 tools = ["form_fill"]
 evidence = ["crates/engine/src/tests.rs::form_javascript_validates_calculates_and_formats"]
-notes = "Keystroke (commit) \u2192 Validate \u2192 value \u2192 Calculate (in /CO order) \u2192 Format, for AF calls and custom scripts."
+notes = "Keystroke (commit only; per-change keystroke events do not fire) \u2192 Validate \u2192 value \u2192 Calculate (in /CO order) \u2192 Format, for supported AF calls and custom scripts."
 
 [[feature]]
 id = "form.date-picker"
@@ -5209,7 +5209,7 @@ status = "shipped"
 commands = ["form.field.properties"]
 tools = ["form_set_props", "form_fill"]
 evidence = ["crates/ui-egui/tests/it/prepare.rs::format_validate_and_calculate_tabs", "crates/automation/tests/it/automation.rs::form_formats_and_calculations_through_tools", "crates/forms/src/tests.rs::renaming_a_field_renames_it_in_the_calculations_that_read_it", "crates/forms/src/tests.rs::a_rename_reaches_every_stored_form_of_a_calculation", "crates/automation/tests/it/automation.rs::renaming_a_field_keeps_the_formulas_that_read_it", "crates/ui-egui/tests/it/prepare.rs::renaming_a_field_says_how_many_calculations_now_use_the_new_name", "crates/forms/src/af/tests.rs::a_regex_after_a_condition_is_not_read_as_code", "crates/forms/src/af/tests.rs::a_line_comment_ends_at_any_line_terminator", "crates/forms/src/af/tests.rs::a_token_ends_at_a_line_separator", "crates/automation/tests/it/automation.rs::the_calculation_order_shows_formulas_and_what_they_cannot_read"]
-notes = "sum/product/average/min/max of picked fields, simplified field notation; custom script pending. form_fields shows a custom Calculate script as {script}. Renaming a field renames it in the calculations that read it (field lists, notation, and getField calls naming it in a string literal), in the rename's undo step; Field Properties says how many changed and form_set_props lists them. Not rewritten: names built at run time, other events' scripts, document-level scripts. A regular expression that starts a statement right after a `}` is still read as code, so a quote inside one can hide the getField calls after it from a rename and from the calculation order. Whether Acrobat does this is not observed."
+notes = "sum/product/average/min/max of picked fields, simplified field notation, and custom calculation script (shown and edited in Field Properties ▸ Calculate up to 256 KiB; longer scripts show their start read-only and are kept). form_fields shows a custom Calculate script as {script}. Renaming a field renames it in the calculations that read it (field lists, notation, and getField calls naming it in a string literal), in the rename's undo step; Field Properties says how many changed and form_set_props lists them. Not rewritten: names built at run time, other events' scripts, document-level scripts. A regular expression that starts a statement right after a `}` is still read as code, so a quote inside one can hide the getField calls after it from a rename and from the calculation order. Whether Acrobat does this is not observed."
 
 [[feature]]
 id = "form.props-selection-change"
@@ -5391,7 +5391,7 @@ status = "partial"
 commands = ["file.save", "print.dialog"]
 tools = ["doc_open", "doc_save", "doc_print"]
 evidence = ["crates/engine/src/document_actions_tests.rs::the_open_action_runs_once_on_opening_in_the_document_realm", "crates/engine/src/document_actions_tests.rs::an_open_action_chain_runs_in_order_and_a_cycle_runs_each_action_once", "crates/engine/src/document_actions_tests.rs::an_open_action_may_not_open_a_url_or_print", "crates/engine/src/document_actions_tests.rs::the_open_action_does_not_run_with_javascript_off", "crates/engine/src/document_actions_tests.rs::revert_runs_the_open_action_again_in_a_fresh_realm", "crates/engine/src/document_actions_tests.rs::will_save_changes_what_is_saved_and_a_failing_one_does_not_stop_the_save", "crates/engine/src/document_actions_tests.rs::will_print_runs_in_the_document_realm", "crates/automation/tests/it/document_actions.rs::open_will_save_will_print_and_field_events_share_the_document_realm"]
-notes = "The catalog /OpenAction's JavaScript (with its /Next chain, bounded and cycle-safe) runs once on opening after the document scripts, and again on Revert in a fresh realm; /AA /WS runs before a save (the app's Save and Save As, doc_save) and /AA /WP before printing (the app's Print, doc_print), in the document's realm, so what they change is saved or printed. A failing action is reported and never stops the save or print. These scripts run unasked, so they may only ask for highlighting, zoom, focus or a page. Missing: Will Close (/WC), Did Save (/DS), Did Print (/DP) and page open/close actions (#269, ported from #344)."
+notes = "The catalog /OpenAction's JavaScript (with its /Next chain, bounded and cycle-safe) runs once on opening after the document scripts, and again on Revert in a fresh realm; /AA /WS runs before a save (the app's Save and Save As, doc_save) and /AA /WP before printing (the app's Print, doc_print), in the document's realm, so what they change is saved or printed. A failing action is reported and never stops the save or print. These scripts run unasked, so they may only ask for highlighting, zoom, focus or a page. Missing: Will Close (/WC), Did Save (/DS) and Did Print (/DP) (#269, ported from #344; page open/close actions are tracked under organize.page-actions)."
 
 [[feature]]
 id = "form.js-host"

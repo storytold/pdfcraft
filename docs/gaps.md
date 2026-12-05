@@ -351,12 +351,15 @@ update the numbers.
 
 ### 15. Forms: JavaScript object model, actions, submit, XFA depth
 
-- **Missing:** the wider Acrobat JavaScript object model (annotations, layers, dialogs), document
-  actions, the Actions tab triggers that run JavaScript, form submission, the debugger, barcode
-  fields, rich-text values; XFA flattening and complete dynamic-form fidelity.
-- **Evidence:** `form.js-host` partial, `form.document-actions`, `form.submit-form`,
-  `edit.action-javascript`, `form.js-debugger`, `form.xfa-flatten` planned; XFA layout, FormCalc
-  and data partial.
+- **Missing:** the wider Acrobat JavaScript object model (annotations, custom dialogs; layers are
+  exposed via `this.getOCGs()`), remaining document actions (Will Close, Did Save, Did Print;
+  Open, Will Save and Will Print run), authoring JavaScript actions on links/bookmarks/pages and
+  running bookmark scripts (Field Properties ▸ Actions JavaScript triggers and link actions run),
+  form submission, the debugger, barcode fields, rich-text values; XFA flattening and complete
+  dynamic-form fidelity.
+- **Evidence:** `form.js-host`, `form.document-actions`, `edit.action-javascript` partial,
+  `form.submit-form`, `form.js-debugger`, `form.xfa-flatten` planned; XFA layout, FormCalc and
+  data partial.
 - **Estimate:** 40–75 h. **Doc:** [pdf-spec-parity.md](pdf-spec-parity.md).
 
 ### 16. UI precision gaps
