@@ -2,13 +2,13 @@
 //!
 //! Overprint is asked for when content that is drawn invokes, with `gs`, a graphics state whose
 //! `/OP` or `/op` is true (§8.4.5, Table 57), or paints with a shading pattern whose own graphics
-//! state has one (§8.7.4.3). The content walked is each page's, the form XObjects, tiling
-//! patterns and soft-mask groups it draws, the glyph procedures of the Type 3 glyphs its text
-//! shows (with the font in force, whether set by `Tf`, by `gs` or before a form was drawn), and
-//! every appearance stream of the page's annotations, in any state and whatever their flags
-//! (§12.5.5), so an appearance that is never shown can still be reported. A graphics state that is listed in the resources but never
-//! invoked asks for nothing. The walk is bounded; where it stops short the answer is "not proven",
-//! never "no".
+//! state has one (§8.7.4.3). The content walked is each page's, the form XObjects and soft-mask
+//! groups it draws, the tiling patterns it paints with, the glyph procedures of the Type 3 glyphs
+//! its text shows (with the font in force, whether set by `Tf`, by `gs` or before a form was
+//! drawn), and every appearance stream of the page's annotations, in any state and whatever their
+//! flags (§12.5.5), so an appearance that is never shown can still be reported. A graphics state
+//! that is listed in the resources but never invoked asks for nothing. The walk is bounded; where
+//! it stops short the answer is "not proven", never "no".
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -83,9 +83,14 @@ pub(super) fn overprint_use_within(doc: &Document, pages: &[Page], limits: Limit
         found: None,
         unwalked: Vec::new(),
         type3: HashMap::new(),
+        page_resources: Arc::new(Dict::default()),
+        page_ref: None,
+        page_uses: 0,
     };
     for (index, page) in pages.iter().enumerate() {
         walk.page = u32::try_from(index).unwrap_or(u32::MAX).saturating_add(1);
+        walk.page_resources = Arc::new(resolved_dict(doc, page.dict.get(b"Resources")));
+        walk.page_ref = Some(page.obj);
         walk.page_content(page);
         walk.appearances(&page.dict);
         if walk.done() {
@@ -107,8 +112,9 @@ struct Walk<'a> {
     page: u32,
     /// Streams on the current drawing path (the cycle guard; the last is where an operator is).
     path: Vec<ObjRef>,
-    /// Streams already walked, by [`visit_key`].
-    seen: HashSet<(ObjRef, ObjRef, Option<ObjRef>)>,
+    /// Streams already walked, by [`visit_key`] and, when what they draw looks a name up in the
+    /// page's resources, the page.
+    seen: HashSet<(VisitKey, Option<u32>)>,
     operators: u64,
     /// A document-wide limit was reached: nothing more is read.
     stopped: bool,
@@ -116,6 +122,12 @@ struct Walk<'a> {
     unwalked: Vec<String>,
     /// What each indirect Type 3 font's encoding and glyph procedures are, read once.
     type3: HashMap<ObjRef, Arc<Glyphs>>,
+    /// The resources of the page being walked, which a Type 3 font without its own uses (§9.6.5).
+    page_resources: Arc<Dict>,
+    page_ref: Option<ObjRef>,
+    /// Counts the glyph walks that used the page's resources, so a stream whose walk did is
+    /// remembered for its page only.
+    page_uses: u64,
 }
 
 impl Walk<'_> {
@@ -177,7 +189,7 @@ impl Walk<'_> {
                 Err(_) => self.short(format!("a content stream of page {} can't be decoded", self.page)),
             }
         }
-        let resources = resolved_dict(self.doc, page.dict.get(b"Resources"));
+        let resources = Arc::clone(&self.page_resources);
         self.content(Pieces::join(&pieces).data(), &resources, Some(page.obj), None);
     }
 
@@ -215,8 +227,9 @@ impl Walk<'_> {
     /// the font `inherited` from the content that draws it.
     fn content(&mut self, data: &[u8], resources: &Dict, holder: Option<ObjRef>, inherited: Option<Font>) {
         let mut reader = pdfcraft_content::ops(data);
-        let mut font = inherited;
-        let mut saved: Vec<Option<Font>> = Vec::new();
+        let at = Here { resources, holder, start: inherited.clone() };
+        let mut state = Painting { font: inherited, fill: None, stroke: None };
+        let mut saved: Vec<Painting> = Vec::new();
         for op in reader.by_ref() {
             if !self.tick() {
                 return;
@@ -226,27 +239,32 @@ impl Walk<'_> {
                     self.short(format!("graphics states on page {} nest deeper than {MAX_SAVES}", self.page));
                     return;
                 }
-                b"q" => saved.push(font.clone()),
-                b"Q" => font = saved.pop().unwrap_or(font),
-                b"Tf" => font = op.name(0).and_then(|n| entry(self.doc, resources, b"Font", n)),
+                b"q" => saved.push(state.clone()),
+                b"Q" => state = saved.pop().unwrap_or(state),
+                b"Tf" => state.font = op.name(0).and_then(|n| entry(self.doc, resources, b"Font", n)),
+                b"scn" => state.fill = op.last_name().map(<[u8]>::to_vec),
+                b"SCN" => state.stroke = op.last_name().map(<[u8]>::to_vec),
+                b"cs" | b"sc" | b"g" | b"rg" | b"k" => state.fill = None,
+                b"CS" | b"SC" | b"G" | b"RG" | b"K" => state.stroke = None,
+                b"f" | b"F" | b"f*" | b"BI" => self.paint(&state, true, false, &at),
+                b"S" | b"s" => self.paint(&state, false, true, &at),
+                b"B" | b"B*" | b"b" | b"b*" => self.paint(&state, true, true, &at),
                 b"Tj" | b"TJ" | b"'" | b"\"" => {
-                    if let (Some(f), Some(shown)) = (&font, op.back(0)) {
+                    self.paint(&state, true, true, &at);
+                    if let (Some(f), Some(shown)) = (&state.font, op.back(0)) {
                         self.type3(f, shown, resources, holder);
                     }
                 }
                 b"Do" => {
+                    // What is drawn starts with this colour, so it may paint with these patterns.
+                    self.paint(&state, true, true, &at);
                     if let Some(n) = op.name(0) {
-                        self.xobject(n, resources, holder, &font);
-                    }
-                }
-                b"scn" | b"SCN" => {
-                    if let Some(n) = op.last_name() {
-                        self.pattern(n, resources, holder, &font);
+                        self.xobject(n, resources, holder, &state.font);
                     }
                 }
                 b"gs" => {
-                    if let Some(set) = op.name(0).and_then(|n| self.ext_gstate(n, resources, holder, &font)) {
-                        font = Some(set);
+                    if let Some(set) = op.name(0).and_then(|n| self.ext_gstate(n, &state, &at)) {
+                        state.font = Some(set);
                     }
                 }
                 _ => {}
@@ -265,21 +283,36 @@ impl Walk<'_> {
         if self.done() || self.path.contains(&r) {
             return;
         }
-        if let Some(key) = visit_key(r, holder, font)
-            && !self.seen.insert(key)
-        {
-            return;
+        let key = visit_key(r, holder, font);
+        if let Some(key) = key {
+            if self.seen.contains(&(key, Some(self.page))) {
+                self.page_uses = self.page_uses.saturating_add(1);
+                return;
+            }
+            if self.seen.contains(&(key, None)) {
+                return;
+            }
         }
+        // Checked before the visit is remembered, so a shallower visit later is still walked.
         if self.path.len() >= self.limits.depth {
             self.short(format!("drawing on page {} nests deeper than {} at {r}", self.page, self.limits.depth));
             return;
+        }
+        if let Some(key) = key {
+            self.seen.insert((key, None));
         }
         if !self.budget.enter_form() {
             self.stop(format!("the walk stopped after {} streams, on page {}", self.limits.streams, self.page));
             return;
         }
         let object = self.doc.get(r);
-        let Object::Stream(stream) = &*object else { return };
+        let Object::Stream(stream) = &*object else {
+            // A null is an absent object (§7.3.10); anything else is a stream that can't be read.
+            if !matches!(*object, Object::Null) {
+                self.short(format!("{r} on page {} is not a stream", self.page));
+            }
+            return;
+        };
         let data = match self.budget.decode_with_damage(self.doc, stream, usize::MAX) {
             Ok((data, damaged)) => {
                 if damaged {
@@ -294,9 +327,25 @@ impl Walk<'_> {
                 return;
             }
         };
+        let uses = self.page_uses;
         self.path.push(r);
         self.content(&data, resources, holder, font.clone());
         self.path.pop();
+        if let Some(key) = key
+            && self.page_uses != uses
+        {
+            self.seen.remove(&(key, None));
+            self.seen.insert((key, Some(self.page)));
+        }
+    }
+
+    /// Painting with the patterns `state` selects for fill and, when `stroke`, for stroke.
+    fn paint(&mut self, state: &Painting, fill: bool, stroke: bool, at: &Here) {
+        for (used, name) in [(fill, &state.fill), (stroke, &state.stroke)] {
+            if let (true, Some(name)) = (used, name) {
+                self.pattern(name, at);
+            }
+        }
     }
 
     fn xobject(&mut self, name: &[u8], resources: &Dict, holder: Option<ObjRef>, font: &Option<Font>) {
@@ -308,15 +357,15 @@ impl Walk<'_> {
         }
     }
 
-    fn pattern(&mut self, name: &[u8], resources: &Dict, holder: Option<ObjRef>, font: &Option<Font>) {
-        let Some((r, p)) = entry(self.doc, resources, b"Pattern", name) else { return };
+    fn pattern(&mut self, name: &[u8], at: &Here) {
+        let Some((r, p)) = entry(self.doc, at.resources, b"Pattern", name) else { return };
         match &*p {
             Object::Stream(tiling) => {
-                // The cell is given the font in force too: if it shows text without setting a
-                // font that can only add glyphs to read, so a "no" stays sound.
+                // The cell starts with the graphics state, font included, in force at the start
+                // of the stream that paints with it (§8.7.3.1).
                 if let Some(r) = r {
                     let own = own_resources(self.doc, &tiling.dict);
-                    self.drawing(r, own.as_ref().map(|d| (d, Some(r))), resources, holder, font);
+                    self.drawing(r, own.as_ref().map(|d| (d, Some(r))), at.resources, at.holder, &at.start);
                 }
             }
             // A shading pattern's own graphics state (§8.7.4.1).
@@ -332,10 +381,9 @@ impl Walk<'_> {
 
     /// A `gs`: its overprint flags, the group its soft mask draws, and the font it selects with
     /// `/Font`, which is returned (§8.4.5, Table 57). A `/Font` that can't be read leaves the
-    /// walk unproven. The mask's group, like a pattern cell, is given the font in force, which can
-    /// only add glyphs to read.
-    fn ext_gstate(&mut self, name: &[u8], resources: &Dict, holder: Option<ObjRef>, font: &Option<Font>) -> Option<Font> {
-        let doc = self.doc;
+    /// walk unproven. The mask's group is given the font and the patterns in force.
+    fn ext_gstate(&mut self, name: &[u8], state: &Painting, at: &Here) -> Option<Font> {
+        let (doc, resources, holder, font) = (self.doc, at.resources, at.holder, &state.font);
         let (_, gs) = entry(doc, resources, b"ExtGState", name)?;
         let gs = gs.as_dict()?;
         if asks_overprint(doc, gs) {
@@ -344,6 +392,7 @@ impl Walk<'_> {
         }
         let mask = resolved_dict(doc, gs.get(b"SMask"));
         if let Some(group) = mask.get(b"G").and_then(Object::as_ref) {
+            self.paint(state, true, true, at);
             let own = own_resources(doc, &resolved_dict(doc, Some(&Object::Ref(group))));
             self.drawing(group, own.as_ref().map(|d| (d, Some(group))), resources, holder, font);
         }
@@ -357,12 +406,14 @@ impl Walk<'_> {
 
     /// The glyph procedures of `font`, when it is a Type 3 font, that the codes in `shown` (a
     /// string, or a `TJ` array) select through its `/Encoding`. They draw against the font's
-    /// resources or, lacking them, the resources the text is shown with (§9.6.5). A code the
-    /// encoding gives no name, with no `/BaseEncoding`, or a name with no procedure, draws nothing.
+    /// resources or, lacking them, the page's (§9.6.5) and, as some readers do, those the text is
+    /// shown with: either can only add requests to find. A code the encoding gives no name, with
+    /// no `/BaseEncoding`, or a name with no procedure, draws nothing.
     fn type3(&mut self, font: &Font, shown: &Object, resources: &Dict, holder: Option<ObjRef>) {
         let (r, f) = font;
         let Some(dict) = f.as_dict() else { return };
-        if dict.name(b"Subtype") != Some(b"Type3") {
+        let codes = shown_codes(shown);
+        if dict.name(b"Subtype") != Some(b"Type3") || codes.is_empty() {
             return;
         }
         let glyphs = match r.and_then(|r| self.type3.get(&r)) {
@@ -392,8 +443,13 @@ impl Walk<'_> {
         let procs = glyphs.procs.as_dict();
         let own = glyphs.own.as_deref().and_then(Object::as_dict);
         let in_force = Some(font.clone());
+        let page = Arc::clone(&self.page_resources);
+        let mut readings = vec![(own.unwrap_or(&page), if own.is_some() { *r } else { self.page_ref })];
+        if own.is_none() && holder != self.page_ref {
+            readings.push((resources, holder));
+        }
         let mut unmapped = false;
-        for code in shown_codes(shown) {
+        for code in codes {
             if !self.tick() {
                 return;
             }
@@ -401,8 +457,17 @@ impl Walk<'_> {
                 unmapped = true;
                 continue;
             };
-            if let Some(g) = procs.and_then(|p| p.get(name)).and_then(Object::as_ref) {
-                self.drawing(g, own.map(|d| (d, *r)), resources, holder, &in_force);
+            match procs.and_then(|p| p.get(name)) {
+                Some(Object::Ref(g)) => {
+                    if own.is_none() {
+                        self.page_uses = self.page_uses.saturating_add(1);
+                    }
+                    for (res, from) in &readings {
+                        self.drawing(*g, Some((*res, *from)), res, *from, &in_force);
+                    }
+                }
+                None | Some(Object::Null) => {}
+                Some(_) => self.short(format!("{what} on page {} has a glyph procedure that is not a stream", self.page)),
             }
         }
         if unmapped && glyphs.based {
@@ -443,9 +508,28 @@ impl Glyphs {
 /// A font resource: the reference it was named by, when indirect, and the font dictionary.
 type Font = (Option<ObjRef>, Arc<Object>);
 
+/// What `q` saves and `Q` restores that the walk follows: the font, and the names of the fill
+/// and stroke patterns `scn` and `SCN` select, which are read when something paints with them.
+#[derive(Clone)]
+struct Painting {
+    font: Option<Font>,
+    fill: Option<Vec<u8>>,
+    stroke: Option<Vec<u8>>,
+}
+
+/// The stream being read: its resources, the object they come from, and its starting font.
+struct Here<'r> {
+    resources: &'r Dict,
+    holder: Option<ObjRef>,
+    start: Option<Font>,
+}
+
+/// A stream, the object its resources come from and, for a Type 3 font, the font in force.
+type VisitKey = (ObjRef, ObjRef, Option<ObjRef>);
+
 /// What a walk of stream `r` is remembered by: the stream, the object its resources come from
 /// and, when it is a Type 3 font, the font in force. `None` when one of them has no reference.
-fn visit_key(r: ObjRef, holder: Option<ObjRef>, font: &Option<Font>) -> Option<(ObjRef, ObjRef, Option<ObjRef>)> {
+fn visit_key(r: ObjRef, holder: Option<ObjRef>, font: &Option<Font>) -> Option<VisitKey> {
     let font = match font {
         Some((named, f)) if f.as_dict().and_then(|d| d.name(b"Subtype")) == Some(b"Type3") => Some((*named)?),
         _ => None,

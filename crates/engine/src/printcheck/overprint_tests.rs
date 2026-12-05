@@ -396,3 +396,93 @@ fn a_graphics_state_font_that_cant_be_read_leaves_the_walk_unproven() {
     let found = walk(&doc);
     assert!(!found.asks() && !found.proven(), "{found:?}");
 }
+
+/// A page whose tiling pattern `T` asks for overprint, with `content` and, as `F`, a form that
+/// paints with the colour it is drawn with.
+fn painted(content: &str) -> Overprint {
+    let mut doc = Document::new_empty();
+    let tile = stream(&mut doc, dict(&[("PatternType", Object::Int(1)), ("Resources", Object::Dict(dict(&[("ExtGState", over())])))]), "/Over gs");
+    let f = form(&mut doc, Dict::new(), "0 0 1 1 re f");
+    add_page(&mut doc, dict(&[("Pattern", xobjects(&[("T", tile)])), ("XObject", xobjects(&[("F", f)]))]), content);
+    walk(&doc)
+}
+
+#[test]
+fn a_pattern_is_read_when_it_paints_not_when_it_is_selected() {
+    for content in
+        ["/Pattern cs /T scn", "q /Pattern cs /T scn Q 0 0 9 9 re f", "/Pattern cs /T scn 0 g 0 0 9 9 re f", "/Pattern cs /T scn 0 0 9 9 re S"]
+    {
+        let found = painted(content);
+        assert!(!found.asks() && found.proven(), "{content}: {found:?}");
+    }
+    for content in ["q /Pattern cs /T scn 0 0 9 9 re f Q", "/Pattern CS /T SCN 0 0 9 9 re S", "/Pattern cs /T scn /F Do"] {
+        assert!(painted(content).asks(), "{content}");
+    }
+}
+
+#[test]
+fn a_pattern_cell_starts_with_the_font_its_parent_stream_starts_with() {
+    let mut doc = Document::new_empty();
+    let glyph = stream(&mut doc, Dict::new(), "0 0 d0 /Over gs 0 0 1 1 re f");
+    let t3 = type3(&mut doc, &[("a", glyph)], Some(dict(&[("ExtGState", over())])));
+    let plain = doc.add(Object::Dict(dict(&[("Subtype", Object::name("Type1")), ("BaseFont", Object::name("Helvetica"))])));
+    let tile = stream(&mut doc, dict(&[("PatternType", Object::Int(1)), ("Resources", Object::Dict(Dict::new()))]), "BT (a) Tj ET");
+    let f = form(
+        &mut doc,
+        dict(&[("Font", xobjects(&[("P", plain)])), ("Pattern", xobjects(&[("T", tile)]))]),
+        "/P 1 Tf /Pattern cs /T scn 0 0 9 9 re f",
+    );
+    add_page(&mut doc, dict(&[("Font", xobjects(&[("T3", t3)])), ("XObject", xobjects(&[("F", f)]))]), "/T3 1 Tf /F Do");
+
+    let found = walk(&doc);
+    assert!(found.asks(), "{found:?}");
+}
+
+#[test]
+fn a_stream_cut_off_by_depth_is_still_read_where_it_is_shallower() {
+    let mut doc = Document::new_empty();
+    let bare = || dict(&[("Subtype", Object::name("Form"))]);
+    let target = stream(&mut doc, bare(), "/Over gs");
+    let outer = stream(&mut doc, bare(), "/Target Do");
+    add_page(&mut doc, dict(&[("ExtGState", over()), ("XObject", xobjects(&[("Outer", outer), ("Target", target)]))]), "/Outer Do /Target Do");
+
+    let found = overprint_use_within(&doc, &pdfcraft_model::pages(&doc), Limits { depth: 1, ..Limits::DOCUMENT });
+    assert!(found.asks() && found.object == Some(target.to_string()), "{found:?}");
+}
+
+#[test]
+fn a_glyph_procedure_that_is_not_a_stream_leaves_the_walk_unproven() {
+    let mut doc = Document::new_empty();
+    let not_a_stream = doc.add(Object::Dict(Dict::new()));
+    let t3 = type3(&mut doc, &[("a", not_a_stream)], None);
+    add_page(&mut doc, dict(&[("Font", xobjects(&[("T3", t3)]))]), "BT /T3 1 Tf (a) Tj ET");
+
+    let found = walk(&doc);
+    assert!(!found.asks() && !found.proven(), "{found:?}");
+}
+
+#[test]
+fn text_that_shows_no_glyphs_needs_no_encoding() {
+    let mut doc = Document::new_empty();
+    let font = dict(&[("Subtype", Object::name("Type3")), ("CharProcs", Object::Dict(Dict::new())), ("Encoding", Object::name("StandardEncoding"))]);
+    let font = doc.add(Object::Dict(font));
+    add_page(&mut doc, dict(&[("Font", xobjects(&[("T3", font)]))]), "BT /T3 1 Tf () Tj [] TJ ET");
+
+    let found = walk(&doc);
+    assert!(!found.asks() && found.proven(), "{found:?}");
+}
+
+#[test]
+fn a_glyph_without_resources_uses_those_of_the_page_it_is_on() {
+    let mut doc = Document::new_empty();
+    let glyph = stream(&mut doc, Dict::new(), "0 0 d0 /Over gs 0 0 1 1 re f");
+    let t3 = type3(&mut doc, &[("a", glyph)], None);
+    let quiet = || Object::Dict(dict(&[("Over", gstate(false))]));
+    let f = form(&mut doc, dict(&[("ExtGState", quiet()), ("Font", xobjects(&[("T3", t3)]))]), "BT /T3 1 Tf (a) Tj ET");
+    // Page 1 binds `Over` to a state without overprint, page 2 to one with it; both draw `F`.
+    add_page(&mut doc, dict(&[("ExtGState", quiet()), ("XObject", xobjects(&[("F", f)]))]), "/F Do");
+    add_page(&mut doc, dict(&[("ExtGState", over()), ("XObject", xobjects(&[("F", f)]))]), "/F Do");
+
+    let found = walk(&doc);
+    assert!(found.asks() && found.page == Some(2), "{found:?}");
+}
