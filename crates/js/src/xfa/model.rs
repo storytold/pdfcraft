@@ -79,6 +79,9 @@ pub struct XfaDoc {
     /// The current page, 0-based.
     pub page: usize,
     pub page_count: usize,
+    /// The document's form fields, each named by the SOM expression of the XFA field it shows
+    /// (`form1[0].page1[0].total[0]`), as `event.target.getField(…)` finds them.
+    pub fields: std::sync::Arc<Vec<crate::FieldState>>,
     /// Whether the viewer highlights form fields (`app.runtimeHighlight`).
     pub highlight: bool,
 }
@@ -110,6 +113,10 @@ pub enum XfaEffect {
     MessageBox(Message),
     /// `xfa.host.resetData()`: the named fields, or every field when empty.
     ResetData(Vec<String>),
+    /// `event.target.resetForm(names)`: these document fields, each by the name scripts get it by
+    /// (its SOM expression with every index written), as the script matched the names
+    /// ([`super::SomNames`]).
+    ResetFields(Vec<String>),
     /// `event.target.exportDataObject(…)`: the attached file `name`, to open or to save.
     OpenAttachment {
         name: String,
@@ -199,21 +206,28 @@ pub(crate) fn clip_value(v: String) -> (String, bool) {
     }
 }
 
-/// The field names of a `resetData` list (comma-separated), each cut to [`MAX_LINE`] and
-/// named once, at most as many as a snapshot holds nodes.
-pub(crate) fn reset_names(list: &str) -> Vec<String> {
+/// The names of a `resetData` list (comma-separated; empty entries skipped, each name cut to
+/// [`MAX_LINE`] and kept once, at most [`MAX_NODES`]), each with its relative indexes worked
+/// out from the object at SOM expression `current` ([`super::som_names::absolute`]); a name
+/// whose relative index names no instance is left out. `None` when the list had names and none of them names anything: no
+/// reset at all, not a reset of the whole form. An empty list is `Some` of no names: the whole
+/// form.
+pub(crate) fn reset_names(list: &str, current: &str) -> Option<Vec<String>> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
+    let mut given = false;
     for name in list.split(',').map(str::trim).filter(|s| !s.is_empty()) {
         if out.len() >= MAX_NODES {
             break;
         }
-        let name = clip(name.to_string());
+        given = true;
+        let Some(name) = super::som_names::absolute(&clip(name.to_string()), current) else { continue };
+        let name = clip(name);
         if seen.insert(name.clone()) {
             out.push(name);
         }
     }
-    out
+    (!given || !out.is_empty()).then_some(out)
 }
 
 /// The (property, SOM) an effect setting a property of an object is merged by, see
@@ -237,7 +251,9 @@ pub(super) fn payload(e: &XfaEffect) -> usize {
         XfaEffect::OpenAttachment { name, .. } => name.len(),
         XfaEffect::MessageBox(m) => m.bytes(),
         XfaEffect::LaunchUrl(s) | XfaEffect::SetFocus(s) => s.len(),
-        XfaEffect::ResetData(names) => names.iter().fold(0usize, |n, s| n.saturating_add(s.len()).saturating_add(std::mem::size_of::<String>())),
+        XfaEffect::ResetData(names) | XfaEffect::ResetFields(names) => {
+            names.iter().fold(0usize, |n, s| n.saturating_add(s.len()).saturating_add(std::mem::size_of::<String>()))
+        }
         XfaEffect::Print
         | XfaEffect::SaveAs
         | XfaEffect::Beep
