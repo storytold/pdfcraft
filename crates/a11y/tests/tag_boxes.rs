@@ -391,3 +391,32 @@ fn a_form_placed_past_the_move_limit_is_outlined_whole() {
     assert_eq!(b.len(), 1024);
     assert!(b.iter().all(|t| t.rect == [0.0, 0.0, 2024.0, 1001.0]), "{:?}", &b[..2]);
 }
+
+#[test]
+fn a_form_matrix_given_by_reference_is_read() {
+    // The array itself, or one of its numbers, given as an indirect object.
+    for matrix in ["22 0 R", "[23 0 R 0 0 2 0 0]"] {
+        let doc = one_tag(
+            "q 1 0 0 1 100 100 cm /Fm1 Do Q",
+            "/XObject << /Fm1 21 0 R >>",
+            "<< /S /P /Pg 3 0 R /K << /Type /MCR /Stm 21 0 R /MCID 0 >> >>",
+            vec![
+                (21, stream(&format!("/Type /XObject /Subtype /Form /BBox [0 0 30 30] /Matrix {matrix}"), "/P << /MCID 0 >> BDC 0 0 10 10 re f EMC")),
+                (22, "[2 0 0 2 0 0]".into()),
+                (23, "2".into()),
+            ],
+        );
+        assert_eq!(boxes(&doc, 10), [TagBox { page: 0, rect: [100.0, 100.0, 120.0, 120.0] }], "{matrix}");
+    }
+}
+
+#[test]
+fn a_form_whose_content_does_not_decode_is_outlined_whole() {
+    let doc = one_tag(
+        "q 1 0 0 1 100 100 cm /Fm1 Do Q",
+        "/XObject << /Fm1 21 0 R >>",
+        "<< /S /P /Pg 3 0 R /K << /Type /MCR /Stm 21 0 R /MCID 0 >> >>",
+        vec![(21, stream("/Type /XObject /Subtype /Form /BBox [0 0 30 30] /Filter /FlateDecode", "not deflate data"))],
+    );
+    assert_eq!(boxes(&doc, 10), [TagBox { page: 0, rect: [100.0, 100.0, 130.0, 130.0] }]);
+}

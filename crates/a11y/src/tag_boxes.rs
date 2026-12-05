@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use pdfcraft_content::Matrix;
-use pdfcraft_cos::{Dict, Document, ObjRef, Object};
+use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object};
 
 use crate::alt::{self, union};
 use crate::glyphs::MAX_SAVED;
@@ -239,25 +239,30 @@ fn form_marks(doc: &Document, page: &Dict, items: &[Item]) -> HashMap<ObjRef, (M
         if s.dict.name(b"Subtype") != Some(b"Form") {
             continue;
         }
-        let Some(bbox) = form_bbox(&s.dict) else { continue };
-        let matrix =
-            Matrix::from_operands(s.dict.get(b"Matrix").and_then(|m| m.as_array()).map(Vec::as_slice).unwrap_or(&[])).unwrap_or(Matrix::IDENTITY);
+        let Some(bbox) = form_bbox(doc, &s.dict) else { continue };
+        let matrix = alt::form_matrix(doc, &s.dict);
         // The form read as if it were a page: its own content, and its own resources or else the page's.
         let mut form = Dict::new();
         form.set(b"Contents".to_vec(), Object::Ref(stream));
         if let Some(res) = s.dict.get(b"Resources").or_else(|| page.get(b"Resources")) {
             form.set(b"Resources".to_vec(), res.clone());
         }
-        let clipped = mark_bounds(doc, &form, &ids).into_iter().filter_map(|(id, b)| intersect(b, bbox).map(|b| (id, b))).collect();
+        let clipped: HashMap<i64, [f64; 4]> =
+            mark_bounds(doc, &form, &ids).into_iter().filter_map(|(id, b)| intersect(b, bbox).map(|b| (id, b))).collect();
+        // A form whose content doesn't decode, or is damaged and gave no marks, is left out, so it counts whole.
+        if clipped.is_empty()
+            && !DecodeBudget::page().decode_contents_with_damage(doc, &Object::Ref(stream)).iter().any(|read| matches!(read, Ok((_, false))))
+        {
+            continue;
+        }
         out.insert(stream, (matrix, clipped));
     }
     out
 }
 
 /// A form's `/BBox`, normalised so the first corner is the lower left.
-fn form_bbox(d: &Dict) -> Option<[f64; 4]> {
-    let b: Vec<f64> = d.get(b"BBox").and_then(|b| b.as_array().map(|a| a.iter().filter_map(Object::as_f64).collect()))?;
-    match b[..] {
+fn form_bbox(doc: &Document, d: &Dict) -> Option<[f64; 4]> {
+    match alt::numbers(doc, d, b"BBox")[..] {
         [a, b, c, e] => Some([a.min(c), b.min(e), a.max(c), b.max(e)]),
         _ => None,
     }
