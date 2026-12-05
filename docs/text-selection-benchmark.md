@@ -19,7 +19,14 @@ cargo run --release -p pdfcraft-render --features layout-model --example selecti
 
 Coordinates are top-left display-page points at native scale and default viewer rotation. Pages are one-based. The first point is the initial press, with subsequent points supplied in gesture order. `inspect` prints line index, logical glyph range, native-coordinate bounds and text for planning manual cases. `trace` prints selected glyph quadrilaterals and escaped clipboard text for each supplied move. These commands print document text to stdout, so keep the resulting traces local when using third-party documents.
 
-The checked-in harness adapter matches the engine alongside it. To compare older revisions, copy the example and its modules into the detached worktree and adjust only the adapter. On main `dc3ad35f` and PR #9325 `272f664a`, use `PageText::nearest` for both press and move, then query `visual_between` with the pointer x. On PR #7745 `46880118`, use `nearest` for press and `nearest_from` for moves. Pass the head center x into `visual_between` when `beside_column(head, x, head_y)` is true or when `nearest(x, head_y)` is outside the head's line. Otherwise use the pointer x. For those three baselines, `visual_between` returning no row selection means an inclusive anchor–head reading-order range. Each tracks the respective `crates/ui-egui/src/canvas/selection.rs` implementation, limited to a single page with default viewer rotation.
+The checked-in harness adapter matches the engine alongside it. To compare older revisions, copy `crates/render/examples/selection_bench.rs` and `crates/render/examples/selection_bench/` into a detached worktree of the baseline (`git worktree add --detach <dir> <rev>`). None of the three baselines has the layout graph or the layout model, so the copy needs these changes beside the adapter's before it builds:
+
+- `selection_bench.rs`: drop the `RegionKind` and `vision::LayoutProvider` imports, the `hybrid` arm of `main`, the `provider` parameter of `regressions` with the block that detects and prints regions (`detect_layout`, `layout_graph`, `layout_graph_with_vision`), and build each page's adapter with `adapter::Selection::new(&layer)` in place of `with_evidence`.
+- `selection_bench/adapter.rs`: drop the `SelectionLayout`, `selection::Selected` and `VisionRegion` imports, `with_evidence` and the policies, and keep `Selected` as the glyphs and text of a range or of rows, from the baseline's `PageText` calls described next.
+
+`selection_bench/synthetic.rs` needs no change: it uses only `text::layout`, `PageText`, `TextGlyph` and the adapter.
+
+On main `dc3ad35f` and PR #9325 `272f664a`, use `PageText::nearest` for both press and move, then query `visual_between` with the pointer x. On PR #7745 `46880118`, use `nearest` for press and `nearest_from` for moves. Pass the head center x into `visual_between` when `beside_column(head, x, head_y)` is true or when `nearest(x, head_y)` is outside the head's line. Otherwise use the pointer x. For those three baselines, `visual_between` returning no row selection means an inclusive anchor–head reading-order range. Each tracks the respective `crates/ui-egui/src/canvas/selection.rs` implementation, limited to a single page with default viewer rotation.
 
 ## Fixture provenance
 
@@ -43,7 +50,7 @@ The issue #2387 PDF returned HTTP 403 at its publisher link during acquisition. 
 - `page` records document and page, glyph and line counts, reading-text FNV-1a, a sorted native glyph/quad multiset FNV-1a, elapsed extraction time in ms, and truncation. Compare both hashes to distinguish ordering changes from representation changes. Finite-width diagnostic hashes are not proof of identity.
 - `pointer` records an unscored 192-move sample per nonempty page and p95 endpoint selection time in ms. The timer starts after anchor setup and stops before text assembly and painting. Page extraction time includes reading-order construction.
 - `check` rows are the annotated pass/fail probes. Use their booleans independently of the unscored page and timing rows.
-- `synthetic` splits a fixed list of pseudorandom seeds into development and held-out sets. Each seed varies font size, spaces between columns, spacing between lines, ragged edges and input glyph permutation. The annotation is emitted by the typesetting recipe and does not consult the engine. A synthetic identity is Unicode string plus exact box coordinates. Compare successor pairs of distinct run labels. Selection F1 is the mean of per-trace final glyph-set F1. Contamination counts traces with a glyph outside the annotation at any sampled point. `glyphs-lost` and `glyphs-added` compare the full page against the generated source. The layout and adapter preparation p95 values are separate from drag timings.
+- `synthetic` splits a fixed list of pseudorandom seeds into development and held-out sets. Each seed varies font size, spaces between columns, spacing between lines, ragged edges and input glyph permutation. The annotation is emitted by the typesetting recipe and does not consult the engine. A synthetic identity is Unicode string plus exact box coordinates. Compare successor pairs of distinct run labels. Selection F1 is the mean of per-trace final glyph-set F1. Contamination counts traces with a glyph outside the annotation at any sampled point. `glyphs-lost` and `glyphs-added` compare the full page against the generated source. `layout-p95-ms` times laying out each generated layer and `index-p95-ms` the selection index built over it, for both generators; both are separate from drag timings.
 
 The synthetic cases cover straight left-column selection into whitespace, reversal, intentional crossing and structured three-cell rows. Seeds vary parameters within those two layout families. Results do not establish accuracy on unseen document families, real multilingual PDFs, or independently annotated corpora such as OmniDocBench and DocLayNet.
 
@@ -78,18 +85,18 @@ D's native glyph/quad multiset hashes match A, B and C on all eight pages: no gl
 
 ### Synthetic suite
 
-| Arm | Split | Selection macro-F1 | Contaminated traces | Successor accuracy | Glyphs lost / added | Pointer p95 | Layout p95 |
+| Arm | Split | Selection macro-F1 | Contaminated traces | Successor accuracy | Glyphs lost / added | Pointer p95 | Preparation p95 (mixed) |
 |---|---|---|---|---|---|---|---|
 | A main | dev / held-out | 0.685 / 0.703 | 15 / 15 | 20.5% / 21.7% | 0 / 0 | 0.076 / 0.052 ms | 17.1 / 14.6 ms |
 | B #9325 | dev / held-out | 0.938 / 0.939 | 13 / 10 | 40.6% / 40.6% | 0 / 0 | 0.036 / 0.037 ms | 8.9 / 8.8 ms |
 | First redesign | dev / held-out | 0.883 / 0.884 | 15 / 13 | 40.6% / 40.6% | 0 / 0 | 0.001 / 0.002 ms | 1.8 / 1.5 ms |
 | D redesign | dev / held-out | **1.000 / 1.000** | **0 / 0** | **100% / 100%** (552/552) | 0 / 0 | 0.004 / 0.004 ms | 0.83 / 0.83 ms |
 
-Each split has 32 traces and 552 successor pairs. The held-out seeds were not used while developing D. They share the two generated layout families (columns with a spanning heading, and a three-column table), so they show no generalization to other document families.
+Each split has 32 traces and 552 successor pairs. The last column was measured before the harness timed layout and index apart: each value is one p95 over 16 layout samples and the 8 column-layer index samples, without the table layers' index, so it is neither a layout nor a whole preparation time. Rerun to read `layout-p95-ms` and `index-p95-ms` in its place. The held-out seeds were not used while developing D. They share the two generated layout families (columns with a spanning heading, and a three-column table), so they show no generalization to other document families.
 
 ### Ablations of D
 
-Each row removes one component and keeps everything else. The layout ablations were measured by reverting that component's call in a local build. The policy ablations use `SELECTION_BENCH_POLICY`.
+Each layout row removes one component and keeps everything else: they were measured by reverting that component's call in a local build. The policy rows use `SELECTION_BENCH_POLICY`, and are compound comparisons, not single components. `rows` also presses on the nearest glyph (`PageText::nearest`) where D takes the glyph under the pointer first (`SelectionLayout::press`), as main and #9325 do. The `flow` row was measured when its table branch still took `visual_between` rows with a reading-order range when they failed; the harness now takes the table's rows (`table_rows`) as D does, so that row's fixture result needs a rerun before it is read as the cost of rows from short lines alone.
 
 | Without | Synthetic F1 (dev / held-out) | Successors | Fixtures | What fails |
 |---|---|---|---|---|
@@ -99,8 +106,8 @@ Each row removes one component and keeps everything else. The layout ablations w
 | Shared stretch of running text (`is_gutter` level) | 1.000 / 1.000 | 552/552 | 5/6 | PDFBOX-2043 row split |
 | Occupied valleys (`occupied`) | 1.000 / 1.000 | 552/552 | 5/6 | PDFBOX-1049 contents interleaved |
 | Running-text guard on grids | 1.000 / 1.000 | 552/552 | 6/6 | Only `a_table_beside_running_text_does_not_take_its_lines` |
-| Running text holds the drag (policy `rows`) | 0.940 / 0.940 | 552/552 | 5/6 | Drags into the gutter take the next column (PDFBOX-2000) |
-| Rows from short lines (policy `flow`) | 1.000 / 1.000 | 552/552 | 5/6 | Table row drag (PDFBOX-980) |
+| Running text holds the drag, and presses on the nearest glyph (policy `rows`) | 0.940 / 0.940 | 552/552 | 5/6 | Drags into the gutter take the next column (PDFBOX-2000) |
+| Rows from short lines, and rows of a table by position (policy `flow`, before the table branch took `table_rows`) | 1.000 / 1.000 | 552/552 | 5/6 | Table row drag (PDFBOX-980) |
 
 ### Targets not met or not measured
 

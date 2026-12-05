@@ -211,6 +211,21 @@ impl SelectionLayout {
         self.graph.is_table_at(glyph)
     }
 
+    /// The glyphs of the table `glyph` is in, if the graph knows one there ([`PageLayout::table_glyphs`]).
+    pub fn table_glyphs(&self, glyph: usize) -> Option<Range<usize>> {
+        self.graph.table_glyphs(glyph)
+    }
+
+    /// The text Copy gives for `selected` ([`Selected::text`]), with the cells of the tables the graph knows: rows
+    /// tab-separate them however narrow the gap between two cells is. Rows elsewhere (a model's table whose cells are
+    /// not known) are parted by their geometry alone.
+    pub fn text(&self, text: &PageText, selected: &Selected) -> String {
+        match selected {
+            Selected::Rows(glyphs) => text.cell_text(glyphs, |i| self.graph.cell_of(i)),
+            _ => selected.text(text),
+        }
+    }
+
     /// The glyph a press at a view-space point anchors a selection on: the one under it, else
     /// the nearest one ([`PageText::nearest`]).
     pub fn press(&self, text: &PageText, at: [f32; 2]) -> Option<usize> {
@@ -230,10 +245,13 @@ impl SelectionLayout {
         let anchor_flow = self.flow_of(anchor)?;
         let range = |head: usize| anchor.min(head)..anchor.max(head).saturating_add(1);
         // In a table, reading order is row by row and its glyphs are still rows: Copy tab-separates their cells.
-        let table = self.is_table_at(anchor);
+        let table = self.table_glyphs(anchor);
         let by_rows = |head: usize| {
-            let rows = if table { text.table_rows(anchor, head, Some(at[0])) } else { text.visual_between(anchor, head, Some(at[0])) };
-            rows.map_or_else(|| if table { Selected::Rows(range(head).collect()) } else { Selected::Range(range(head)) }, Selected::Rows)
+            let rows = match &table {
+                Some(glyphs) => text.table_rows(anchor, head, Some(at[0]), glyphs.clone()),
+                None => text.visual_between(anchor, head, Some(at[0])),
+            };
+            rows.map_or_else(|| if table.is_some() { Selected::Rows(range(head).collect()) } else { Selected::Range(range(head)) }, Selected::Rows)
         };
         if !self.flows.get(&anchor_flow).is_some_and(|flow| flow.prose) {
             let glyph = self.press(text, at)?;
@@ -353,21 +371,38 @@ fn extend(span: &mut TextQuad, next: TextQuad) -> bool {
     let slack = 0.08 * height;
     let forwards = dot(sub(next[1], next[0]), along);
     let gap = dot(sub(next[0], span[1]), along).max(dot(sub(span[0], next[1]), along));
-    if forwards <= 0.0
-        || gap > height * 0.8
-        || [sub(next[0], span[1]), sub(next[1], span[1]), sub(next[2], span[2]), sub(next[3], span[2])]
-            .into_iter()
-            .any(|d| dot(d, across).abs() > slack)
-    {
+    let offsets = [sub(next[0], span[1]), sub(next[1], span[1]), sub(next[2], span[2]), sub(next[3], span[2])].map(|d| dot(d, across).abs());
+    if forwards <= 0.0 || gap > height * 0.8 || offsets.iter().any(|&d| d > slack) {
         return false;
     }
-    if dot(sub(next[1], span[1]), along) > 0.0 {
-        span[1] = next[1];
-        span[2] = next[2];
+    if offsets.iter().all(|&d| d <= ALIGNED * height) {
+        // One baseline and one height: the span's edges run on through the glyph, slanted with it if it is sheared.
+        if dot(sub(next[1], span[1]), along) > 0.0 {
+            span[1] = next[1];
+            span[2] = next[2];
+        }
+        if dot(sub(next[0], span[0]), along) < 0.0 {
+            span[0] = next[0];
+            span[3] = next[3];
+        }
+        return true;
     }
-    if dot(sub(next[0], span[0]), along) < 0.0 {
-        span[0] = next[0];
-        span[3] = next[3];
+    // A glyph a little above or below the span: the span becomes the box, along the writing and across it, that holds
+    // both, so no corner of either is left out.
+    let origin = span[0];
+    let (mut a0, mut a1, mut c0, mut c1) = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
+    for p in span.iter().chain(&next) {
+        let d = sub(*p, origin);
+        let (a, c) = (dot(d, along), dot(d, across));
+        (a0, a1, c0, c1) = (a0.min(a), a1.max(a), c0.min(c), c1.max(c));
     }
+    // The span's first corner is on its top edge, on whichever side of the writing that lies.
+    let (top, bottom) = if dot(sub(span[3], span[0]), across) >= 0.0 { (c0, c1) } else { (c1, c0) };
+    let at = |a: f32, c: f32| [origin[0] + along[0] * a + across[0] * c, origin[1] + along[1] * a + across[1] * c];
+    *span = [at(a0, top), at(a1, top), at(a1, bottom), at(a0, bottom)];
     true
 }
+
+/// How far, as a fraction of the span's height, a glyph's top and bottom may lie from the span's and still be on its
+/// edges (rounding).
+const ALIGNED: f32 = 1e-3;

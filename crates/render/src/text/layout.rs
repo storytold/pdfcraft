@@ -658,13 +658,33 @@ fn clustered(items: &[super::xycut::Item]) -> (Vec<super::xycut::Item>, Vec<usiz
     ink.sort_by(|&a, &b| mid(a).total_cmp(&mid(b)).then(items[a].bbox[0].total_cmp(&items[b].bbox[0])));
     let mut cluster_of = vec![usize::MAX; items.len()];
     let mut out: Vec<Item> = Vec::with_capacity(items.len());
+    // Pieces already in a row: a piece of another size passed over by an earlier row starts its own later.
+    let mut taken = vec![false; ink.len()];
     let mut start = 0;
     while let Some(&first) = ink.get(start) {
-        // A row: the pieces whose middles lie within a third of a line of the first one's, of about its size.
+        if taken[start] {
+            start += 1;
+            continue;
+        }
+        // A row: the pieces whose middles lie within a third of a line of the first one's, of about its size. A piece
+        // of another size whose middle falls among theirs (a mark elsewhere on the page) is passed over, not the end
+        // of the row, up to [`ROW_SKIPS`] of them.
         let h0 = items[first].h.max(0.1);
-        let same_row = |&&i: &&usize| (mid(i) - mid(first)).abs() < 0.3 * h0.min(items[i].h) && (items[i].h / h0 - 1.0).abs() < 0.35;
-        let end = start + ink[start..].iter().take_while(same_row).count().max(1);
-        let mut row = ink[start..end].to_vec();
+        let same_row = |i: usize| (mid(i) - mid(first)).abs() < 0.3 * h0.min(items[i].h) && (items[i].h / h0 - 1.0).abs() < 0.35;
+        let mut row = Vec::new();
+        let mut skipped = 0;
+        for (k, &i) in ink.iter().enumerate().skip(start) {
+            if mid(i) - mid(first) >= 0.3 * h0 || skipped > ROW_SKIPS {
+                break;
+            }
+            if k == start || (!taken[k] && same_row(i)) {
+                taken[k] = true;
+                row.push(i);
+            } else {
+                skipped += 1;
+            }
+        }
+        start += 1;
         row.sort_by(|&a, &b| items[a].bbox[0].total_cmp(&items[b].bbox[0]));
         let mut open: Option<usize> = None;
         for i in row {
@@ -682,7 +702,6 @@ fn clustered(items: &[super::xycut::Item]) -> (Vec<super::xycut::Item>, Vec<usiz
             }
             cluster_of[i] = out.len() - 1;
         }
-        start = end;
     }
     for (i, it) in items.iter().enumerate() {
         if cluster_of[i] == usize::MAX {
@@ -700,6 +719,10 @@ fn clustered(items: &[super::xycut::Item]) -> (Vec<super::xycut::Item>, Vec<usiz
     }
     (out, cluster_of)
 }
+
+/// Pieces of another size, or of an earlier row, a row of [`clustered`] passes over among its own at most: a hostile
+/// page of many sizes on one baseline is clustered in bounded time.
+const ROW_SKIPS: usize = 64;
 
 /// Whether `g` is punctuation a justified column may hang into its margins (a hyphen at the end of a line, a
 /// quotation mark at its start), which narrows the gutter beside it to less than a word gap.

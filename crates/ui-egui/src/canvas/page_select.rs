@@ -110,8 +110,9 @@ impl<'a> PageSelectTool<'a> {
             let Some(hit) = app.focus(at, anchor, active) else { return };
             hit
         } else {
+            // Another page keeps the drag's remembered flow; only the pieces belong to the anchor's page.
             let Some(glyph) = app.glyph_at(at) else { return };
-            (glyph, None, None)
+            (glyph, active, None)
         };
         self.selection.active = Some((page, anchor, flow));
         let selection = TextSelection::new(page, TextSpan::run(anchor, placed.page, glyph));
@@ -209,8 +210,10 @@ impl CanvasTool for PageSelectTool<'_> {
         }
         // Esc clears a text selection (Select All too) and counts as taken, so full screen stays until the next Esc
         // (#5302, L-318): the text tool answers true only when it had a selection to clear.
+        // Only a key that changes the selection drops the pieces kept for it.
+        let before = self.text.selection;
         let handled = self.framework().key(key, cx);
-        if handled {
+        if handled && self.text.selection != before {
             self.selection.current = None;
         }
         handled

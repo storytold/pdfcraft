@@ -35,10 +35,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let text = native.text.ok_or_else(|| native.error.unwrap_or_else(|| "could not extract native glyphs".to_owned()))?;
             let fallback = text.layout_graph();
             let fused = text.layout_graph_with_vision(&regions);
-            let labels_changed = fallback.regions().iter().zip(fused.regions()).filter(|(a, b)| a.kind != b.kind).count();
+            // The two graphs need not have the same regions in the same order: compare the kind each gives a native
+            // line, found by the line's first glyph.
+            let kind = |graph: &pdfcraft_render::PageLayout, glyph: usize| {
+                graph.row_of(glyph).and_then(|row| graph.lines().get(row)).and_then(|line| graph.regions().get(line.region)).map(|region| region.kind)
+            };
+            let labels_changed = fallback.lines().iter().filter(|line| kind(&fallback, line.glyphs.start) != kind(&fused, line.glyphs.start)).count();
             let order_changed = (0..text.glyphs.len()).filter(|&glyph| fallback.successor(glyph) != fused.successor(glyph)).count();
             println!(
-                "fallback_regions {} fused_regions {} region_labels_changed {} glyph_successors_changed {}",
+                "fallback_regions {} fused_regions {} line_labels_changed {} glyph_successors_changed {}",
                 fallback.regions().len(),
                 fused.regions().len(),
                 labels_changed,

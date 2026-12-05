@@ -104,6 +104,20 @@ fn same_zone(a: Option<Zone>, b: Option<Zone>) -> bool {
     }
 }
 
+/// Whether two lines may be rows of one table whose cells the lines show: [`same_zone`], or both in no zone, body
+/// text or a table (a model's table over only some of the rows agrees with the rows it leaves out), unless they are
+/// two different tables the model tells apart. A footer, a caption or a heading on a row ends the table there.
+fn table_zone(a: Option<Zone>, b: Option<Zone>) -> bool {
+    let tabular = |z: Option<Zone>| z.is_none_or(|z| z.body || matches!(z.kind, RegionKind::Table | RegionKind::Contents));
+    let two_tables = matches!((a, b), (Some(a), Some(b)) if !a.body && !b.body && a.id != b.id);
+    same_zone(a, b) || (tabular(a) && tabular(b) && !two_tables)
+}
+
+/// Regions looked back over for the flow a line of running text continues after an interruption ...
+const RESUME_REGIONS: usize = 4;
+/// ... and the most lines read between the two.
+const RESUME_LINES: usize = 64;
+
 impl PageText {
     /// Build once when accepting a page text snapshot, or on demand outside interaction.
     pub fn layout_graph(&self) -> PageLayout {
@@ -168,21 +182,31 @@ impl PageLayout {
         }
 
         // Aligned cell boundaries repeated on adjacent lines have priority over paragraph
-        // geometry. A single wide word gap is not enough to imply a table.
+        // geometry. A single wide word gap is not enough to imply a table. Each line's cells are
+        // found once; a run of them is scanned only as far as the model's zones let it be one table.
+        let analysed: Vec<Option<Cells>> = (0..layout.lines.len()).map(|l| cells(text, &layout.lines, l)).collect();
+        // Lines before this start no table: a scan from an earlier line found that none of them can.
+        let mut no_table_before = 0;
         let mut line = 0;
         while line < layout.lines.len() {
-            if let Some((kind, rows)) = repeated_cells(text, &layout.lines, line)
-                && (line..line + rows.len()).all(|l| same_zone(zone(line), zone(l)))
-            {
-                let end = line + rows.len();
-                let region = layout.append_region(line..end, kind);
-                layout.append_paragraph(region, line..end);
-                if kind == RegionKind::Table {
-                    let columns = rows[0].cells.len();
-                    layout.tables.push(LayoutTable { region, rows, columns });
+            if line >= no_table_before {
+                let first = line;
+                let fits = |l: usize| table_zone(zone(first), zone(l)) && table_zone(zone(l - 1), zone(l));
+                match repeated_cells(&analysed, &layout.lines, line, fits) {
+                    Scan::Table(kind, rows) => {
+                        let end = line + rows.len();
+                        let region = layout.append_region(line..end, kind);
+                        layout.append_paragraph(region, line..end);
+                        if kind == RegionKind::Table {
+                            let columns = rows.first().map_or(0, |row| row.cells.len());
+                            layout.tables.push(LayoutTable { region, rows, columns });
+                        }
+                        line = end;
+                        continue;
+                    }
+                    Scan::Retry(from) => no_table_before = from,
+                    Scan::None => {}
                 }
-                line = end;
-                continue;
             }
             // A table the model sees that the lines' own cells do not show (cells of running text, or merged): its
             // lines are one table region, each line a row whose cells are not known.
@@ -202,7 +226,19 @@ impl PageLayout {
                 {
                     layout.lines[prev].region
                 }
-                _ => layout.append_region(line..line + 1, zone(line).filter(|z| !z.body).map_or(RegionKind::Text, |z| z.kind)),
+                _ => {
+                    let kind = zone(line).filter(|z| !z.body).map_or(RegionKind::Text, |z| z.kind);
+                    let region = layout.append_region(line..line + 1, kind);
+                    // Running text that goes on after something read between its lines (a margin note): the same
+                    // flow as before it, so a drag along it leaves the interruption out.
+                    if kind == RegionKind::Text
+                        && let Some(flow) = layout.resumed_flow(line, |l| same_zone(zone(l), zone(line)))
+                        && let Some(r) = layout.regions.get_mut(region)
+                    {
+                        r.flow = flow;
+                    }
+                    region
+                }
             };
             let same_paragraph = line.checked_sub(1).is_some_and(|prev| {
                 layout.lines[prev].region == region && continuation(&layout.lines[prev], &layout.lines[line]).is_some_and(|gap| gap <= 0.9)
@@ -228,6 +264,29 @@ impl PageLayout {
             flow: region,
         });
         region
+    }
+
+    /// The flow of running text that `line`, starting a new region, goes on with after the lines of other regions read
+    /// between them (a margin note beside its column): that of the last line of one of the [`RESUME_REGIONS`] text
+    /// regions before, which `line` continues ([`continuation`]) in the same zone (`zoned`), when no line read between
+    /// the two stands in the column between them.
+    fn resumed_flow(&self, line: usize, zoned: impl Fn(usize) -> bool) -> Option<usize> {
+        let next = self.lines.get(line)?;
+        let own = self.regions.len().checked_sub(1)?;
+        (own.saturating_sub(RESUME_REGIONS)..own).rev().find_map(|r| {
+            let region = self.regions.get(r).filter(|region| region.kind == RegionKind::Text)?;
+            let paragraph = self.paragraphs.get(region.paragraphs.end.checked_sub(1)?)?;
+            let last = paragraph.lines.end.checked_sub(1)?;
+            let previous = self.lines.get(last)?;
+            if !zoned(last) || continuation(previous, next).is_none() || line.saturating_sub(last) > RESUME_LINES {
+                return None;
+            }
+            let (x0, x1) = (previous.bounds[0].min(next.bounds[0]), previous.bounds[2].max(next.bounds[2]));
+            let (y0, y1) = (previous.bounds[1].min(next.bounds[1]), previous.bounds[3].max(next.bounds[3]));
+            let in_column = |b: &[f32; 4]| b[0] < x1 && b[2] > x0 && b[1] < y1 && b[3] > y0;
+            let between = self.lines.get(last + 1..line)?;
+            (!between.iter().any(|l| in_column(&l.bounds))).then_some(region.flow)
+        })
     }
 
     fn append_paragraph(&mut self, region: usize, lines: Range<usize>) {
@@ -273,7 +332,28 @@ impl PageLayout {
     }
 
     pub fn is_table_at(&self, glyph: usize) -> bool {
-        self.row_of(glyph).is_some_and(|row| matches!(self.regions[self.lines[row].region].kind, RegionKind::Table | RegionKind::Contents))
+        self.table_glyphs(glyph).is_some()
+    }
+
+    /// The cell of a table the graph knows that `glyph` is in, as its row's line and its column.
+    pub fn cell_of(&self, glyph: usize) -> Option<(usize, usize)> {
+        let line = self.row_of(glyph)?;
+        let region = self.lines.get(line)?.region;
+        let table = self.tables.iter().find(|t| t.region == region)?;
+        let row = table.rows.get(table.rows.binary_search_by_key(&line, |r| r.line).ok()?)?;
+        row.cells.iter().find(|c| c.glyphs.contains(&glyph)).map(|c| (line, c.column))
+    }
+
+    /// The glyphs of the table or contents region `glyph` is in, if it is in one: a region's lines, and so its glyphs,
+    /// follow one another.
+    pub fn table_glyphs(&self, glyph: usize) -> Option<Range<usize>> {
+        let region = self.regions.get(self.lines.get(self.row_of(glyph)?)?.region)?;
+        if !matches!(region.kind, RegionKind::Table | RegionKind::Contents) {
+            return None;
+        }
+        let first = self.paragraphs.get(region.paragraphs.start)?.lines.start;
+        let last = self.paragraphs.get(region.paragraphs.end.checked_sub(1)?)?.lines.end.checked_sub(1)?;
+        Some(self.lines.get(first)?.glyphs.start..self.lines.get(last)?.glyphs.end)
     }
 
     /// Logical successor within the page, including across independent flows.
@@ -387,8 +467,19 @@ fn cells(text: &PageText, lines: &[LayoutLine], index: usize) -> Option<Cells> {
     })
 }
 
-fn repeated_cells(text: &PageText, lines: &[LayoutLine], first: usize) -> Option<(RegionKind, Vec<LayoutTableRow>)> {
-    let first_cells = cells(text, lines, first)?;
+/// What a scan for a table from one line found.
+enum Scan {
+    /// Rows from the line on, of a table or a contents list.
+    Table(RegionKind, Vec<LayoutTableRow>),
+    /// No table, and none starts before this line either: the rows after the first, alike, are too few figures.
+    Retry(usize),
+    None,
+}
+
+/// The table whose first row is line `first`, of rows whose cells `analysed` holds for each line, as far as `fits`
+/// lets each next line be one of its rows.
+fn repeated_cells(analysed: &[Option<Cells>], lines: &[LayoutLine], first: usize, fits: impl Fn(usize) -> bool) -> Scan {
+    let Some(Some(first_cells)) = analysed.get(first) else { return Scan::None };
     let height = |r: &[f32; 4]| (r[3] - r[1]).max(0.1);
     let compatible = |previous: &LayoutLine, next: &LayoutLine, row: &Cells| {
         let h = height(&previous.bounds).max(height(&next.bounds));
@@ -397,28 +488,45 @@ fn repeated_cells(text: &PageText, lines: &[LayoutLine], first: usize) -> Option
             && next.bounds[1] - previous.bounds[3] < 1.5 * h
             && row.bounds.iter().zip(&first_cells.bounds).all(|(a, b)| (a[0] - b[0]).abs().min((a[2] - b[2]).abs()) < 0.65 * h)
     };
-    let mut number_rows = usize::from(first_cells.numbers != 0);
-    let mut leader_rows = usize::from(first_cells.leaders);
-    let mut rows = Vec::new();
+    // Whether each row is figures, and whether it has leaders.
+    let mut all: Vec<(bool, bool)> = vec![(first_cells.numbers != 0, first_cells.leaders)];
     for index in first + 1..lines.len() {
-        let Some(row) = cells(text, lines, index).filter(|r| compatible(&lines[index - 1], &lines[index], r)) else { break };
-        number_rows += usize::from(row.numbers != 0);
-        leader_rows += usize::from(row.leaders);
-        rows.push(row.row);
+        let Some(row) = analysed.get(index).and_then(Option::as_ref).filter(|r| fits(index) && compatible(&lines[index - 1], &lines[index], r))
+        else {
+            break;
+        };
+        all.push((row.numbers != 0, row.leaders));
         // Reject an ambiguous sequence early, rather than rescanning the same page
         // from every line in a regular two-column layout.
-        if rows.len() == 3 && number_rows < 2 && leader_rows < 2 && first_cells.bounds.len() < 3 {
-            return None;
+        if all.len() == 4 && first_cells.bounds.len() < 3 && all.iter().filter(|f| f.0).count() < 2 && all.iter().filter(|f| f.1).count() < 2 {
+            return Scan::None;
         }
     }
-    let count = rows.len() + 1;
-    let kind = if leader_rows >= 2 && leader_rows * 2 >= count {
-        RegionKind::Contents
-    } else if count >= 3 && (first_cells.bounds.len() >= 3 || number_rows * 2 >= count) {
-        RegionKind::Table
-    } else {
-        return None;
+    let kind = |numbers: usize, leaders: usize, count: usize| {
+        if leaders >= 2 && leaders * 2 >= count {
+            Some(RegionKind::Contents)
+        } else if count >= 3 && (first_cells.bounds.len() >= 3 || numbers * 2 >= count) {
+            Some(RegionKind::Table)
+        } else {
+            None
+        }
     };
-    rows.insert(0, first_cells.row);
-    Some((kind, rows))
+    let count = all.len();
+    let mut numbers = all.iter().filter(|f| f.0).count();
+    let mut leaders = all.iter().filter(|f| f.1).count();
+    if let Some(kind) = kind(numbers, leaders, count) {
+        let rows = (first..first + count).filter_map(|l| analysed.get(l).and_then(Option::as_ref).map(|c| c.row.clone())).collect();
+        return Scan::Table(kind, rows);
+    }
+    // Too few figures or leaders over the whole run. A run from a later row of it is, as far as its rows go alike,
+    // this run's tail (every row has the first's cells): tried from the first tail with enough of them, if any; else
+    // from the run's end. A long schedule of figures and then text is scanned once, not once from each of its rows.
+    for (k, &(number, leader)) in all.iter().enumerate() {
+        numbers = numbers.saturating_sub(usize::from(number));
+        leaders = leaders.saturating_sub(usize::from(leader));
+        if kind(numbers, leaders, count.saturating_sub(k + 1)).is_some() {
+            return Scan::Retry(first + k + 1);
+        }
+    }
+    Scan::Retry(first + count)
 }

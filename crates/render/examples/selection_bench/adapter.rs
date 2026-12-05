@@ -73,7 +73,13 @@ impl<'a> Selection<'a> {
                 selected
             }
             Policy::Rows => rows(self.layer.nearest(point[0], point[1])?),
-            Policy::Flow if self.layout.is_table_at(anchor) => rows(self.layout.press(self.layer, point)?),
+            // Inside a table, its rows as the shared policy takes them: the table's own glyphs, nothing beside it.
+            Policy::Flow if self.layout.is_table_at(anchor) => {
+                let head = self.layout.press(self.layer, point)?;
+                let table = self.layout.table_glyphs(anchor)?;
+                let rows = self.layer.table_rows(anchor, head, Some(point[0]), table);
+                rows.map_or_else(|| selection::Selected::Rows(range(head).collect()), selection::Selected::Rows)
+            }
             Policy::Flow => {
                 let anchor_flow = self.layout.flow_of(anchor)?;
                 let hit = self.layout.focus(self.layer, point, self.active_flow.get().unwrap_or(anchor_flow))?;

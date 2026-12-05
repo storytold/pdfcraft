@@ -2097,10 +2097,19 @@ fn a_superscript_hung_into_a_narrow_gutter_stays_on_its_line() {
 }
 
 /// Two narrow columns of credits (5 pt role and 6 pt name on one baseline, 7.2 pt apart) 9.4 pt apart, the left one
-/// set flush right, under section heads centred across both, beside a column of 9 pt prose, all drawn row by row
-/// (#9325): each column reads down on its own, never a left entry and a right one as one line.
+/// set flush right, and again set ragged (its entries ending up to 8 pt short of the gutter), under section heads
+/// centred across both, beside a column of 9 pt prose, all drawn row by row (#9325): each column reads down on its
+/// own, never a left entry and a right one as one line.
 #[test]
 fn credit_columns_a_narrow_gutter_apart_read_apart_under_centred_heads() {
+    for ragged in [0.0, 4.0] {
+        credit_columns(ragged);
+    }
+}
+
+/// [`credit_columns_a_narrow_gutter_apart_read_apart_under_centred_heads`], each left entry ending `ragged` times 0,
+/// 1 or 2 before the flush edge.
+fn credit_columns(ragged: f32) {
     let mut v = Vec::new();
     for row in 0..50 {
         set(&mut v, &format!("prose line {row:02} of the article beside the list"), 40.0, 100.0 + row as f32 * 11.0, 9.0);
@@ -2112,7 +2121,7 @@ fn credit_columns_a_narrow_gutter_apart_read_apart_under_centred_heads() {
         for row in 0..10 {
             let (role, name) = (format!("Role{row}"), format!("Left Name {section}{row}{}", "x".repeat(row % 4 * 2)));
             let width = role.len() as f32 * 2.5 + 1.5 + name.len() as f32 * 3.0;
-            let x = 361.2 - width;
+            let x = 361.2 - width - (row % 3) as f32 * ragged;
             set(&mut v, &role, x, base, 5.0);
             set(&mut v, &name, x + role.len() as f32 * 2.5 + 1.5, base, 6.0);
             set(&mut v, "Role", 370.6, base, 5.0);
@@ -2122,7 +2131,7 @@ fn credit_columns_a_narrow_gutter_apart_read_apart_under_centred_heads() {
         base += 6.0;
     }
     let read = text_lines(&layout(v));
-    assert!(!read.iter().any(|l| l.contains("Left") && l.contains("Right")), "{read:#?}");
+    assert!(!read.iter().any(|l| l.contains("Left") && l.contains("Right")), "ragged {ragged}: {read:#?}");
     // Every entry, the left column down both sections, then the right one.
     let entries: Vec<String> = read
         .iter()
@@ -2130,7 +2139,7 @@ fn credit_columns_a_narrow_gutter_apart_read_apart_under_centred_heads() {
         .collect();
     let expected: Vec<String> =
         ["Left", "Right"].iter().flat_map(|side| (0..2).flat_map(move |s| (0..10).map(move |r| format!("{side} Name {s}{r}")))).collect();
-    assert_eq!(entries, expected, "{read:#?}");
+    assert_eq!(entries, expected, "ragged {ragged}: {read:#?}");
 }
 
 /// A heading over two narrow-gutter columns whose left one starts lower than the right one (a drop below the heading,
@@ -4879,7 +4888,8 @@ fn a_column_of_smaller_print_between_two_body_columns_keeps_its_lines_together()
 #[test]
 fn labels_over_a_table_make_no_gutter_between_its_cells() {
     let mut v = Vec::new();
-    set(&mut v, "Agent: AG90920 - Venkatesan R  Contact:", 16.0, 130.0, 8.0);
+    // Made-up names and codes, as long as and shaped like those on the form.
+    set(&mut v, "Agent: AG00000 - Exampleton Q  Contact:", 16.0, 130.0, 8.0);
     set(&mut v, "Carrier", 58.0, 142.0, 8.0);
     set(&mut v, "Policy", 168.0, 142.0, 8.0);
     for (x, label) in [(16.0, "ID"), (95.0, "Date"), (130.0, "ID"), (198.0, "Date"), (233.0, "Insured Name and Plan Category")] {
@@ -4887,16 +4897,18 @@ fn labels_over_a_table_make_no_gutter_between_its_cells() {
     }
     // Each name runs on into its plan's name a space away, as one piece of running text.
     let names =
-        ["VENKAT, RAJEND R APVPChoooePro", "RAAMESH, ANIRUG IovPresSURPlan", "WARGEEZ, MELSSA APVPClocKT25-L", "SAMPLE, TESTING T APVPChoooePr"];
-    for (row, name) in names.iter().enumerate() {
+        ["DOEJAN, SAMPLE A APVPChoooePro", "EXAMPLE, PERSON IovPresSURPlan", "TESTERS, FICTIO APVPClocKT25-L", "SAMPLE, TESTING T APVPChoooePr"];
+    // Each row its own date, so a name read on another row's line is caught.
+    let dates = ["11/20/2013", "11/21/2013", "11/22/2013", "11/23/2013"];
+    for (row, (name, date)) in names.iter().zip(dates).enumerate() {
         let base = 166.0 + row as f32 * 20.0;
-        for (x, cell) in [(16.0, "PVPC"), (58.0, "01/27/2014"), (130.0, "222222222"), (185.0, "11/20/2013"), (233.0, name)] {
+        for (x, cell) in [(16.0, "PVPC"), (58.0, "01/27/2014"), (130.0, "222222222"), (185.0, date), (233.0, name)] {
             set(&mut v, cell, x, base, 8.0);
         }
     }
     let lines = text_lines(&layout(v));
-    for name in names {
-        assert!(lines.iter().any(|l| l.contains("11/20/2013") && l.contains(name)), "{name:?} stays on its row: {lines:?}");
+    for (name, date) in names.iter().zip(dates) {
+        assert!(lines.iter().any(|l| l.contains(date) && l.contains(name)), "{name:?} stays on its row: {lines:?}");
     }
 }
 
@@ -4921,13 +4933,17 @@ fn a_text_snapshot_ties_glyphs_to_their_draws() {
 /// glyphs belongs to none.
 #[test]
 fn text_clusters_map_ligatures_and_combining_marks_to_their_glyphs() {
-    let mut v = vec![em_box("ﬁ", 0.0, 0.0, 6.0, 10.0), em_box("e", 6.0, 0.0, 12.0, 10.0), em_box("\u{301}", 6.5, 0.0, 6.5, 10.0)];
+    // One glyph whose text is two letters, as extraction gives a ligature ([`ligature_letters`]).
+    let mut v = vec![em_box("fi", 0.0, 0.0, 6.0, 10.0), em_box("e", 6.0, 0.0, 12.0, 10.0), em_box("\u{301}", 6.5, 0.0, 6.5, 10.0)];
     v.push(em_box("x", 30.0, 0.0, 36.0, 10.0));
     let t = layout(v);
     let text = t.plain_text();
     let clusters = t.text_clusters();
-    let of = |s: &str| clusters.iter().find(|c| &text[c.bytes.clone()] == s).map(|c| c.glyphs.clone());
-    assert_eq!(of("ﬁ").map(|g| g.len()), Some(1));
+    let of = |s: &str| clusters.iter().find(|c| &text[c.bytes.clone()] == s).map(|c| (c.bytes.clone(), c.glyphs.clone()));
+    let ((f, f_glyphs), (i, i_glyphs)) = (of("f").expect("an f cluster"), of("i").expect("an i cluster"));
+    assert!(f.end <= i.start, "the f and the i are clusters of their own: {clusters:?}");
+    assert_eq!((f_glyphs.clone(), i_glyphs), (0..1, 0..1), "both are the ligature's one glyph");
+    let of = |s: &str| of(s).map(|(_, glyphs)| glyphs);
     assert_eq!(of("e\u{301}").map(|g| g.len()), Some(2));
     assert!(clusters.iter().all(|c| !text[c.bytes.clone()].trim().is_empty()), "no cluster for a word gap: {clusters:?}");
 }
@@ -4988,4 +5004,276 @@ fn hostile_layout_evidence_keeps_every_native_line() {
         assert_eq!(lines(&fused), lines(&native), "{evidence:?}");
         assert!(fused.regions().iter().all(|r| r.kind == RegionKind::Text), "{evidence:?}");
     }
+}
+
+/// A page text whose lines, in reading order, are `lines`, each its glyphs in reading order (spaces drawn as glyphs).
+fn page_of(lines: Vec<Vec<TextGlyph>>) -> PageText {
+    let mut t = PageText::default();
+    for (l, line) in lines.into_iter().enumerate() {
+        for g in line {
+            t.glyphs.push(g);
+            t.line_of.push(l as u32);
+            t.space_before.push(false);
+        }
+    }
+    t
+}
+
+/// `rows` rows of a table of three 10 pt cells 14 pt apart from y 100, each row one line.
+fn three_column_rows(rows: usize) -> Vec<Vec<TextGlyph>> {
+    (0..rows)
+        .map(|row| {
+            let mut line = Vec::new();
+            for (x, cell) in [(40.0, "Alpha"), (160.0, "Beta"), (280.0, "Gamma")] {
+                set(&mut line, &format!("{cell} {row}"), x, 100.0 + row as f32 * 14.0, 10.0);
+            }
+            line
+        })
+        .collect()
+}
+
+/// A model region of `class` over the rows `rows` of [`three_column_rows`].
+fn over_rows(class: crate::vision::LayoutClass, rows: std::ops::Range<usize>) -> crate::vision::VisionRegion {
+    let (top, bottom) = (100.0 + rows.start as f32 * 14.0 - 9.0, 100.0 + (rows.end - 1) as f32 * 14.0 + 3.0);
+    crate::vision::VisionRegion { class, confidence: 0.95, quad: [[30.0, top], [400.0, top], [400.0, bottom], [30.0, bottom]] }
+}
+
+/// A layout model that takes a native table's last row for a footer leaves the rows above it the table they are, each
+/// row with its cells, and the footer a region of its own: the scan for the table stops at the footer.
+#[test]
+fn a_footer_the_model_sees_on_a_tables_last_row_leaves_the_rows_above_a_table() {
+    let t = page_of(three_column_rows(6));
+    assert_eq!(t.layout_graph().tables().first().map(|table| table.rows.len()), Some(6), "the native table");
+    let fused = t.layout_graph_with_vision(&[over_rows(crate::vision::LayoutClass::Footer, 5..6)]);
+    let tables: Vec<(usize, usize)> = fused.tables().iter().map(|table| (table.rows.len(), table.columns)).collect();
+    assert_eq!(tables, [(5, 3)]);
+    let last = fused.lines().last().map(|line| fused.regions()[line.region].kind);
+    assert_eq!(last, Some(RegionKind::Footer));
+}
+
+/// A model's table over only the first row of a native table agrees with the rows it leaves out: the native table
+/// keeps all of them, with their cells.
+#[test]
+fn a_model_table_over_some_rows_of_a_native_table_keeps_the_whole_table() {
+    let t = page_of(three_column_rows(3));
+    let fused = t.layout_graph_with_vision(&[over_rows(crate::vision::LayoutClass::Table, 0..1)]);
+    let tables: Vec<(usize, usize)> = fused.tables().iter().map(|table| (table.rows.len(), table.columns)).collect();
+    assert_eq!(tables, [(3, 3)]);
+}
+
+/// A long schedule of two columns, figures in its first rows and text in the rest, is too few figures to be a table
+/// from any of its rows: it is found so once, not by a scan from each row of figures to its end.
+#[test]
+fn a_long_two_column_schedule_of_too_few_figures_is_scanned_once() {
+    let lines = (0..6000)
+        .map(|row| {
+            let base = 100.0 + row as f32 * 14.0;
+            let mut line = Vec::new();
+            if row < 2000 {
+                set(&mut line, &format!("{row:06}"), 40.0, base, 10.0);
+                set(&mut line, &format!("{:06}", row * 7), 160.0, base, 10.0);
+            } else {
+                set(&mut line, &format!("item{row:06}"), 40.0, base, 10.0);
+                set(&mut line, &format!("text{row:06}"), 160.0, base, 10.0);
+            }
+            line
+        })
+        .collect();
+    let t = page_of(lines);
+    let start = std::time::Instant::now();
+    let graph = t.layout_graph();
+    assert!(start.elapsed() < std::time::Duration::from_secs(2), "{:?}", start.elapsed());
+    assert!(graph.tables().is_empty());
+}
+
+/// Lines of a column of running text with a margin note read between two of them are one flow: a drag down the
+/// column leaves the note out, and only the column's lines are selected and copied.
+#[test]
+fn a_margin_note_read_between_a_columns_lines_is_left_out_of_a_drag_down_it() {
+    let column = |row: usize| {
+        let mut line = Vec::new();
+        set(&mut line, &format!("column line {row} of the running text here"), 40.0, 100.0 + row as f32 * 12.0, 10.0);
+        line
+    };
+    let mut note = Vec::new();
+    set(&mut note, "Note", 420.0, 118.0, 8.0);
+    let t = page_of(vec![column(0), column(1), note, column(2), column(3)]);
+    let graph = t.layout_graph();
+    let flows: Vec<usize> = graph.lines().iter().map(|line| line.flow).collect();
+    assert_eq!((flows[3], flows[4]), (flows[0], flows[0]), "{flows:?}");
+    assert_ne!(flows[2], flows[0]);
+    let layout = selection::SelectionLayout::new(&t);
+    let end = graph.lines()[3].glyphs.start + 16;
+    let g = &t.glyphs[end];
+    let at = [(g.rect[0] + g.rect[2]) / 2.0, (g.rect[1] + g.rect[3]) / 2.0];
+    let (_, selected) = layout.drag(&t, 0, at, None).expect("a selection");
+    let copied = selected.text(&t);
+    assert!(!copied.contains("Note") && copied.contains("line 1") && copied.contains("line 2"), "{copied:?}");
+}
+
+/// A line of 10 pt prose, mostly letters, from `x` on the baseline `base`, `chars` half-em glyphs long.
+fn prose_line(v: &mut Vec<TextGlyph>, tag: &str, x: f32, base: f32, chars: usize) -> String {
+    let text: String = tag.chars().chain(std::iter::repeat('m')).take(chars).collect();
+    set(v, &text, x, base, 10.0);
+    text
+}
+
+/// Two columns of three lines an 8 pt gutter apart, their rows staggered (tops 0, 14 and 26 on the left, 6, 14 and 32
+/// on the right): each column's three rows run along the stretch the two share, though only two of each one's middles
+/// lie in it, so the gutter parts them and the two middle lines, on one baseline, are not fused into one.
+#[test]
+fn staggered_three_line_columns_a_narrow_gutter_apart_read_apart() {
+    let mut v = Vec::new();
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    for (k, top) in [0.0, 14.0, 26.0].into_iter().enumerate() {
+        left.push(prose_line(&mut v, &format!("left{k}"), 40.0, 108.0 + top, 32));
+    }
+    for (k, top) in [6.0, 14.0, 32.0].into_iter().enumerate() {
+        right.push(prose_line(&mut v, &format!("right{k}"), 208.0, 108.0 + top, 32));
+    }
+    let lines = text_lines(&layout(v));
+    for line in left.iter().chain(&right) {
+        assert!(lines.contains(line), "{line:?} reads as a line of its own: {lines:?}");
+    }
+}
+
+/// A last glyph set apart at the end of some lines of the left column, against the gutter, is that column's own: it
+/// does not stand in the gutter as a column of other text would, so the gutter still parts the columns.
+#[test]
+fn a_columns_last_glyphs_set_apart_at_its_edge_do_not_fill_its_gutter() {
+    let mut v = Vec::new();
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    for row in 0..6 {
+        let base = 100.0 + row as f32 * 12.0;
+        if row % 2 == 0 {
+            // 29 glyphs to x 185, then the last one alone at 195 to 200, the column's edge.
+            let mut text = prose_line(&mut v, &format!("left{row}"), 40.0, base, 29);
+            set(&mut v, "e", 195.0, base, 10.0);
+            text.push_str(" e");
+            left.push(text);
+        } else {
+            left.push(prose_line(&mut v, &format!("left{row}"), 40.0, base, 32));
+        }
+        right.push(prose_line(&mut v, &format!("right{row}"), 208.0, base, 32));
+    }
+    let lines = text_lines(&layout(v));
+    assert_eq!(lines, left.into_iter().chain(right).collect::<Vec<_>>());
+}
+
+/// Small labels set above a narrow gutter, less than half a line over the columns' tops (no band break parts them),
+/// are no text standing in the gutter beside the columns: the gutter still parts them.
+#[test]
+fn labels_above_a_narrow_gutter_do_not_fill_it() {
+    let mut v = Vec::new();
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    for k in 0..3 {
+        let top = 77.0 + k as f32 * 8.0;
+        v.push(em_box("x", 143.0, top, 145.0, top + 6.0));
+    }
+    for row in 0..6 {
+        let base = 108.0 + row as f32 * 12.0;
+        left.push(prose_line(&mut v, &format!("left{row}"), 40.0, base, 20));
+        right.push(prose_line(&mut v, &format!("right{row}"), 148.0, base, 20));
+    }
+    let lines = text_lines(&layout(v));
+    for line in left.iter().chain(&right) {
+        assert!(lines.contains(line), "{line:?} reads as a line of its own: {lines:?}");
+    }
+}
+
+/// A short list in 4 pt print on a 4.5 pt pitch in the white between two columns of 10 pt body text stands there as
+/// three rows, told apart at its own size: the white is no gutter, and the list's short and indented entries read in
+/// order, not parted by where their middles fall.
+#[test]
+fn a_list_in_small_print_between_two_columns_is_counted_at_its_own_size() {
+    let mut v = Vec::new();
+    for row in 0..8 {
+        let base = 100.0 + row as f32 * 12.0;
+        prose_line(&mut v, &format!("left{row}"), 40.0, base, 32);
+        prose_line(&mut v, &format!("right{row}"), 260.0, base, 32);
+    }
+    let entries = ["1 entry one of list", "continued line two", "2 entry three list"];
+    for (k, entry) in entries.iter().enumerate() {
+        let x = if k % 2 == 0 { 204.0 } else { 216.0 };
+        set(&mut v, entry, x, 122.0 + k as f32 * 4.5, 4.0);
+    }
+    let lines = text_lines(&layout(v));
+    let at: Vec<usize> = entries.iter().map(|e| lines.iter().position(|l| l == e).unwrap_or(usize::MAX)).collect();
+    assert!(at.windows(2).all(|w| w[1] == w[0].wrapping_add(1)), "the list reads in order: {lines:?}");
+}
+
+/// A drag inside a table the layout graph knows, from its top-right cell down to its bottom-left one, takes the
+/// table's rows only: a sidebar beside its middle row, read after the table, is not selected or copied.
+#[test]
+fn a_drag_across_a_known_table_leaves_a_sidebar_beside_it_out() {
+    let mut lines = three_column_rows(3);
+    let mut sidebar = Vec::new();
+    set(&mut sidebar, "Sidebar", 420.0, 114.0, 10.0);
+    lines.push(sidebar);
+    let t = page_of(lines);
+    let layout = selection::SelectionLayout::new(&t);
+    let anchor = t.find("Gamma 0").first().map(|r| r.end - 1).expect("the top-right cell");
+    let head = t.find("Alpha 2").first().map(|r| r.start).expect("the bottom-left cell");
+    assert!(layout.is_table_at(anchor) && layout.is_table_at(head));
+    let g = &t.glyphs[head];
+    let at = [(g.rect[0] + g.rect[2]) / 2.0, (g.rect[1] + g.rect[3]) / 2.0];
+    let (_, selected) = layout.drag(&t, anchor, at, None).expect("a selection");
+    let copied = selected.text(&t);
+    assert!(copied.contains("Beta 1") && !copied.contains("Sidebar"), "{copied:?}");
+}
+
+/// Two glyphs on one line, the second a little higher than the first: the highlight quads hold every corner of both.
+#[test]
+fn a_highlight_holds_every_corner_of_a_glyph_set_a_little_higher() {
+    let glyphs = vec![em_box("a", 0.0, 0.0, 10.0, 100.0), em_box("b", 10.0, -5.0, 20.0, 95.0)];
+    let t = page_of(vec![glyphs]);
+    let quads = t.selection_quads(0..2);
+    for g in &t.glyphs {
+        for [x, y] in g.quad {
+            assert!(quads.iter().any(|q| quad_contains(q, x, y)), "({x}, {y}) of {:?} outside {quads:?}", g.text);
+        }
+    }
+}
+
+/// Copy of a drag along a row of a table the layout graph knows tab-separates the row's cells, though they are only
+/// two line heights apart: the graph's cells, not a wider gap, part them.
+#[test]
+fn copy_along_a_known_table_row_tab_separates_its_cells() {
+    let lines = (0..3)
+        .map(|row| {
+            let mut line = Vec::new();
+            for (x, cell) in [(40.0, "Alpha"), (95.0, "Beta"), (145.0, "Gamma")] {
+                set(&mut line, &format!("{cell} {row}"), x, 100.0 + row as f32 * 14.0, 10.0);
+            }
+            line
+        })
+        .collect();
+    let t = page_of(lines);
+    let layout = selection::SelectionLayout::new(&t);
+    let anchor = t.find("Alpha 0").first().map(|r| r.start).expect("the first cell");
+    let head = t.find("Gamma 0").first().map(|r| r.end - 1).expect("the last cell");
+    assert!(layout.is_table_at(anchor));
+    let g = &t.glyphs[head];
+    let at = [(g.rect[0] + g.rect[2]) / 2.0, (g.rect[1] + g.rect[3]) / 2.0];
+    let (_, selected) = layout.drag(&t, anchor, at, None).expect("a selection");
+    assert_eq!(layout.text(&t, &selected), "Alpha 0\tBeta 0\tGamma 0");
+}
+
+/// A heading over narrow-gutter columns drawn word by word, its words' middles a little apart, with a small mark
+/// elsewhere on the page whose middle falls between theirs: the mark, of another size, does not end the heading's row,
+/// so its two words are still one line across the gutter.
+#[test]
+fn a_small_mark_level_with_a_heading_does_not_part_its_words() {
+    let mut v = Vec::new();
+    set(&mut v, "across", 211.0, 88.1, 14.0);
+    set(&mut v, "Headings", 149.0, 88.0, 14.0);
+    // Its middle (85.35 - 1.5) lies between the words' (83.8 and 83.9).
+    set(&mut v, "*", 560.0, 85.35, 5.0);
+    let mut expected = Vec::new();
+    prose_columns(&mut v, &mut expected, "p", 100.0, 6, NARROW, None);
+    let lines = text_lines(&layout(v));
+    assert!(lines.iter().any(|l| l.contains("Headings across")), "{lines:?}");
 }

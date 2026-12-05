@@ -333,8 +333,8 @@ struct Column {
     fill: f32,
     /// The top and bottom of its rows of running text.
     span: (f32, f32),
-    /// The middle of each of its rows of running text, top to bottom.
-    middles: Vec<f32>,
+    /// The top and bottom of each of its rows of running text, top to bottom.
+    rows: Vec<(f32, f32)>,
 }
 
 struct Cutter<'a> {
@@ -392,27 +392,28 @@ impl Cutter<'_> {
             return None;
         }
         let span = prose.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), r| (lo.min(r[1]), hi.max(r[3])));
-        let middles = prose.iter().map(|r| (r[1] + r[3]) / 2.0).collect();
+        let extents: Vec<(f32, f32)> = prose.iter().map(|r| (r[1], r[3])).collect();
         let mut widths: Vec<f32> = rows.iter().map(|(r, _)| r[2] - r[0]).collect();
         let width = widths.iter().copied().fold(0.0, f32::max);
         let fill = median(&mut widths).unwrap_or(0.0) / width.max(f32::MIN_POSITIVE);
-        Some(Column { width, fill, span, middles })
+        Some(Column { width, fill, span, rows: extents })
     }
 
     /// Whether the vertical valley `(a, b)` among the items `ids` of size `h`, top to bottom, is a gutter: two columns of
-    /// running text beside it, level, alike or both full.
-    fn is_gutter(&self, ids: &[usize], (a, b): (f32, f32), h: f32) -> bool {
-        let Some(l) = self.column(ids, a, true, h) else { return false };
-        let Some(r) = self.column(ids, b, false, h) else { return false };
-        // Level: running text on both sides along the same stretch, [`PROSE_LINES`] rows of each in it. A form's
-        // labels joined into rows above a table touch the rows of its cells beside them, but do not run on with them.
+    /// running text beside it, level, alike or both full. If it is, the top and bottom of the two columns.
+    fn is_gutter(&self, ids: &[usize], (a, b): (f32, f32), h: f32) -> Option<(f32, f32)> {
+        let l = self.column(ids, a, true, h)?;
+        let r = self.column(ids, b, false, h)?;
+        // Level: running text on both sides along the same stretch, [`PROSE_LINES`] rows of each reaching into it,
+        // however the rows of the two are staggered. A form's labels joined into rows above a table touch the rows of
+        // its cells beside them, one row of each, but do not run on with them.
         let (top, bottom) = (l.span.0.max(r.span.0), l.span.1.min(r.span.1));
-        let beside = |c: &Column| c.middles.iter().filter(|&&m| (top..=bottom).contains(&m)).count() >= PROSE_LINES;
+        let beside = |c: &Column| c.rows.iter().filter(|&&(t, b)| t < bottom && b > top).count() >= PROSE_LINES;
         let level = beside(&l) && beside(&r);
         let ratio = l.width.min(r.width) / l.width.max(r.width).max(f32::MIN_POSITIVE);
         let fill = l.fill.min(r.fill);
         let filled = if b - a >= WIDE * h { FILLED_WIDE } else { FILLED };
-        level && ((ratio >= ALIKE && fill >= filled) || (ratio >= UNEVEN && fill >= FULL))
+        (level && ((ratio >= ALIKE && fill >= filled) || (ratio >= UNEVEN && fill >= FULL))).then(|| (l.span.0.min(r.span.0), l.span.1.max(r.span.1)))
     }
 
     /// `ids` top to bottom, by the middle of their boxes.
@@ -424,8 +425,8 @@ impl Cutter<'_> {
     }
 
     /// The gutters in the text `sized` of size `h`, widest first: valleys no line runs through, at least [`GUTTER`]
-    /// heights wide.
-    fn gutters(&self, sized: &[usize], h: f32) -> Vec<(f32, f32)> {
+    /// heights wide, each with the top and bottom of the columns it parts.
+    fn gutters(&self, sized: &[usize], h: f32) -> Vec<((f32, f32), (f32, f32))> {
         if self.spent.get() > GUTTER_BUDGET {
             return Vec::new();
         }
@@ -434,7 +435,7 @@ impl Cutter<'_> {
             .into_iter()
             .filter(|v| v.1 - v.0 >= GUTTER * h)
             .take(TRIES)
-            .filter(|&v| self.is_gutter(&rows, v, h))
+            .filter_map(|v| self.is_gutter(&rows, v, h).map(|extent| (v, extent)))
             .collect()
     }
 
@@ -448,21 +449,37 @@ impl Cutter<'_> {
     /// The widest gutter in the text `sized` of size `h` of region `ink` that no item of the region spans, else the
     /// widest one. A valley of the text of one size that text of another fills ([`Cutter::occupied`]) is no gutter.
     fn gutter(&self, ink: &[usize], sized: &[usize], h: f32) -> Option<(f32, f32)> {
-        let open: Vec<(f32, f32)> = self.gutters(sized, h).into_iter().filter(|&v| !self.occupied(ink, v, h)).collect();
+        let open: Vec<(f32, f32)> =
+            self.gutters(sized, h).into_iter().filter(|&(v, extent)| !self.occupied(ink, v, extent, h)).map(|(v, _)| v).collect();
         self.pick(ink, &open)
     }
 
-    /// Whether [`PROSE_LINES`] rows or more of the items `ink` lie inside the valley `(a, b)`: a column of text of
-    /// another size stands there (a contents list in smaller print between two columns of body text), and a cut there
-    /// would part its lines by where their middles fall.
-    fn occupied(&self, ink: &[usize], (a, b): (f32, f32), h: f32) -> bool {
-        let mut inside: Vec<[f32; 4]> =
-            ink.iter().map(|&i| self.items[i].bbox).filter(|r| r[0] >= a - GUTTER * h && r[2] <= b + GUTTER * h && r[2] - r[0] > 0.0).collect();
+    /// Whether [`PROSE_LINES`] rows or more of the items `ink` lie inside the valley `(a, b)`, beside the columns it
+    /// parts (`extent`, their top and bottom): a column of text of another size stands there (a contents list in
+    /// smaller print between two columns of body text), and a cut there would part its lines by where their middles
+    /// fall. An item counts only where it reaches into the valley, not one of a column's own pieces at its edge, nor
+    /// a label above or below the columns; its rows are told apart at its own size.
+    fn occupied(&self, ink: &[usize], (a, b): (f32, f32), (top, bottom): (f32, f32), h: f32) -> bool {
+        let mut inside: Vec<([f32; 4], f32)> = ink
+            .iter()
+            .map(|&i| (self.items[i].bbox, self.items[i].h))
+            .filter(|(r, _)| r[0] >= a - GUTTER * h && r[2] <= b + GUTTER * h && r[2] > a && r[0] < b && r[2] - r[0] > 0.0)
+            .filter(|(r, _)| r[1] < bottom && r[3] > top)
+            .collect();
         if inside.len() < PROSE_LINES {
             return false;
         }
-        inside.sort_by(|p, q| (p[1] + p[3]).total_cmp(&(q[1] + q[3])));
-        row_count(inside.iter(), h) >= PROSE_LINES
+        inside.sort_by(|p, q| (p.0[1] + p.0[3]).total_cmp(&(q.0[1] + q.0[3])));
+        let mut last = f32::NEG_INFINITY;
+        let rows = inside
+            .iter()
+            .filter(|(r, size)| {
+                let starts = r[1] + r[3] - last >= size.max(0.1);
+                last = r[1] + r[3];
+                starts
+            })
+            .count();
+        rows >= PROSE_LINES
     }
 
     /// The widest gutter of region `ink`, whose body text `body` is of size `h`: in the body text, else in the text of
@@ -487,8 +504,12 @@ impl Cutter<'_> {
             let tried = sizes.into_iter().filter(|&(n, ..)| n >= 2 * PROSE_LINES).take(SIZES);
             tried.flat_map(|(_, mid, low)| [Some(mid), ((mid - low).abs() > BODY_SIZE * mid).then_some(low)]).flatten().find_map(|s| {
                 let sized: Vec<usize> = ink.iter().copied().filter(|&i| !self.quoted[i] && (self.items[i].h - s).abs() <= BODY_SIZE * s).collect();
-                let clear: Vec<(f32, f32)> =
-                    self.gutters(&sized, s).into_iter().filter(|&v| !self.straddled(body, v) && !self.occupied(ink, v, s)).collect();
+                let clear: Vec<(f32, f32)> = self
+                    .gutters(&sized, s)
+                    .into_iter()
+                    .filter(|&(v, extent)| !self.straddled(body, v) && !self.occupied(ink, v, extent, s))
+                    .map(|(v, _)| v)
+                    .collect();
                 self.pick(ink, &clear)
             })
         })

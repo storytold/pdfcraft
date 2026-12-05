@@ -85,6 +85,12 @@ impl<'a> AppText<'a> {
         }
     }
 
+    /// The text Copy gives for the pieces `pieces`: with the cells of the tables the page's layout graph knows, when
+    /// the page has one ([`SelectionLayout::text`]).
+    fn copied(&self, pieces: &Selected) -> String {
+        self.layout.map_or_else(|| pieces.text(self.text), |layout| layout.text(self.text, pieces))
+    }
+
     /// Where a drag from glyph `anchor` reaches at `at`, the flow it is in and, where they are not the reading-order
     /// range from the anchor, the glyphs it selects ([`SelectionLayout::drag`]).
     pub(crate) fn focus(&self, at: Point, anchor: usize, active: Option<usize>) -> Option<(usize, Option<usize>, Option<Selected>)> {
@@ -219,7 +225,7 @@ impl PointerSelection {
 
     fn text(&self, selection: &TextSelection, texts: &DocTexts<'_>) -> Option<String> {
         match self.pieces(selection, selection.page) {
-            Some(pieces) => Some(pieces.text(texts.app(selection.page)?.text)),
+            Some(pieces) => Some(texts.app(selection.page)?.copied(pieces)),
             None => selection.text(texts),
         }
     }
@@ -591,23 +597,26 @@ impl DocView {
         if self.organize {
             return self.select_all_pages();
         }
-        self.session.pointer_selection = PointerSelection::default();
         // Scrolling continuously, Select All takes the whole document's text (#2639); one page at
         // a time, the page shown.
         // Like the page's, true once some text is selected: the pages whose text isn't read yet are
         // read when the selection is copied.
         if self.continuous() && self.page_count > 1 {
+            self.session.pointer_selection = PointerSelection::default();
             self.session.text.selection = None;
             self.session.all_text = true;
             return self.selected_text().is_some();
         }
         self.session.all_text = false;
         let page = self.view.current;
+        // A page with no text to select keeps the selection there was, and the pieces it was drawn with.
         let Some(t) = self.session.texts.get(&page) else { return false };
         if t.glyphs.is_empty() {
             return false;
         }
-        self.session.text.selection = Some(TextSelection::new(page, FwSpan::run(0, page, t.glyphs.len() - 1)));
+        let last = t.glyphs.len() - 1;
+        self.session.pointer_selection = PointerSelection::default();
+        self.session.text.selection = Some(TextSelection::new(page, FwSpan::run(0, page, last)));
         true
     }
 

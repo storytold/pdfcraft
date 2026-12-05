@@ -21,7 +21,10 @@ struct Results {
     lost: usize,
     added: usize,
     samples: Vec<Duration>,
-    preparation: Vec<Duration>,
+    /// Building each generated layer's text layout ([`arrange`]).
+    layout: Vec<Duration>,
+    /// Building the selection index over a laid-out layer ([`index`]).
+    index: Vec<Duration>,
 }
 
 pub(super) fn run() -> Result<(), Box<dyn Error>> {
@@ -37,7 +40,7 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
             concat!(
                 "synthetic\t{}\ttraces={}\tmacro-f1={:.6}\tcontaminated={}\tduplicate-selections={}",
                 "\tsuccessors={}/{}\taccuracy={:.6}\tglyphs-lost={}\tglyphs-added={}",
-                "\tpointer-p95-ms={:.3}\tprepare-p95-ms={:.3}",
+                "\tpointer-p95-ms={:.3}\tlayout-p95-ms={:.3}\tindex-p95-ms={:.3}",
             ),
             name,
             results.traces,
@@ -50,7 +53,8 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
             results.lost,
             results.added,
             millis(p95(results.samples)),
-            millis(p95(results.preparation)),
+            millis(p95(results.layout)),
+            millis(p95(results.index)),
         );
     }
     Ok(())
@@ -98,9 +102,7 @@ fn run_columns(seed: u64, results: &mut Results) -> Result<(), Box<dyn Error>> {
     let column_path = [left_first, [head_in_gutter[0], left_first[1]], head_in_gutter];
     let backward = [left_last, [left_first[0], left_last[1]], left_first];
     let across = [left_first, left_last, right_last];
-    let start = Instant::now();
-    let bench = adapter::Selection::new(&layer);
-    results.preparation.push(start.elapsed());
+    let bench = index(&layer, results);
     compare_trace("left-gutter", seed, &layer, &bench, &column_path, &left_all, results);
     compare_trace("left-reverse", seed, &layer, &bench, &backward, &left_all, results);
     compare_trace("cross-column", seed, &layer, &bench, &across, &both, results);
@@ -133,7 +135,7 @@ fn run_table(seed: u64, results: &mut Results) -> Result<(), Box<dyn Error>> {
     let last = center(edge(&rows, 6, false)?.rect);
     let row_end = center(edge(&rows, 3, false)?.rect);
     let expected_rows = ids(rows[3..=6].iter().flatten());
-    let bench = adapter::Selection::new(&layer);
+    let bench = index(&layer, results);
     compare_trace("table-rows", seed, &layer, &bench, &[first, row_end, last], &expected_rows, results);
     Ok(())
 }
@@ -209,8 +211,16 @@ fn arrange(mut raw: Vec<TextGlyph>, random: &mut Random, results: &mut Results) 
     }
     let start = Instant::now();
     let layer = layout(raw);
-    results.preparation.push(start.elapsed());
+    results.layout.push(start.elapsed());
     layer
+}
+
+/// The selection index over `layer`, timed.
+fn index<'a>(layer: &'a PageText, results: &mut Results) -> adapter::Selection<'a> {
+    let start = Instant::now();
+    let bench = adapter::Selection::new(layer);
+    results.index.push(start.elapsed());
+    bench
 }
 
 fn typeset(text: &str, x: f32, y: f32, size: f32) -> Vec<TextGlyph> {

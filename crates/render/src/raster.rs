@@ -608,9 +608,16 @@ impl PageRenderer {
             return Err(VisionError::Raster);
         }
         let scale = effective_scale(width, height, MAX_RASTER_SIDE as f32 / width.max(height));
-        let reading_colors = std::mem::take(&mut self.config.reading_colors);
+        // These pixels are recognised: drawn with the output font policy, never an installed face, as OCR's are
+        // (`RenderConfig::on_screen`), and in the page's own colours. Each render has a cache of its own, so no face
+        // the viewer's settings resolved is reused.
+        let detector = RenderConfig { system_fonts: false, reading_colors: ReadingColors::default(), ..self.config.clone() };
+        let settings = detector.settings();
+        let config = std::mem::replace(&mut self.config, detector);
+        let settings = std::mem::replace(&mut self.settings, settings);
         let raster = self.render(RenderRequest { page, scale, ..RenderRequest::default() });
-        self.config.reading_colors = reading_colors;
+        self.config = config;
+        self.settings = settings;
         if raster.error.is_some() || !raster.warnings.is_empty() {
             return Err(VisionError::Raster);
         }
