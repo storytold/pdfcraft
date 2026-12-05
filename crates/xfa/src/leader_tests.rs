@@ -396,3 +396,72 @@ fn a_break_that_replaces_the_empty_first_page_lays_its_incoming_half() {
     let x = f.pages[0].items.iter().find_map(|i| if let Item::Widget(w) = i { w.name.starts_with("BL").then_some(w.rect.x) } else { None });
     assert!(x.is_some_and(|x| (x - 4.0 * 72.0).abs() < 0.01), "the leader is in q2: {x:?}");
 }
+
+/// Where each trailer `T` or `X` laid ends; the content area ends at 756pt.
+fn trailer_ends(f: &Form) -> Vec<f64> {
+    f.pages
+        .iter()
+        .flat_map(|p| p.items.iter())
+        .filter_map(|i| match i {
+            Item::Widget(w) if w.name.starts_with(['T', 'X']) => Some(w.rect.y + w.rect.h),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Content of an inner subform with a short trailer, laid near the foot of the area, still
+/// leaves room for its container's taller trailer: once the inner subform ends, the next overflow
+/// splits only the container and lays its trailer there.
+#[test]
+fn the_room_kept_covers_a_containers_trailer_after_an_inner_subform_ends() {
+    let proto = format!("{}{}", part("T", 60, None), part("X", 10, None));
+    let fields: String = (0..345).map(|i| format!(r#"<field name="d{i}" w="10pt" h="2pt"/>"#)).collect();
+    let body = format!(
+        r##"<subform name="o" layout="tb"><overflow trailer="#T"/><subform name="d" layout="tb"><overflow trailer="#X"/>{fields}</subform><field name="after" w="10pt" h="100pt"/></subform>"##
+    );
+    for moved in [MovedWhole::NotSplit, MovedWhole::ContainerSplits] {
+        let f = lay(&proto, &body, LayoutOptions::default().with_moved_whole(moved));
+        let ends = trailer_ends(&f);
+        assert!(!ends.is_empty() && ends.iter().all(|&b| b <= 756.01), "{moved:?}: {ends:?}");
+    }
+}
+
+/// The room kept for a moved table's trailer row is measured with the columns it is drawn with:
+/// on a later page as wide as the first, its text wraps at the moved table's narrower columns.
+#[test]
+fn the_room_kept_for_a_moved_tables_trailer_row_uses_its_new_columns() {
+    let words = "word ".repeat(20);
+    let text = |n: &str| format!(r#"<field name="{n}" minH="1pt"><ui><textEdit multiLine="1"/></ui><value><text>{words}</text></value></field>"#);
+    let cell = |n: &str| format!(r#"<field name="{n}" w="10pt" h="2pt"><ui><textEdit/></ui></field>"#);
+    let area = |name: &str, x: &str, w: &str, max: &str| {
+        format!(r#"<pageArea name="{name}">{max}<contentArea x="{x}" y="0.5in" w="{w}" h="10in"/><medium short="8.5in" long="11in"/></pageArea>"#)
+    };
+    let xml = format!(
+        r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="f" layout="tb">
+ <pageSet>{}{}{}</pageSet>
+ <proto>{}<subform id="OT" name="OT" layout="row">{}{}</subform></proto>
+ <field name="pre" w="10pt" h="700pt"><ui><textEdit/></ui></field>
+ <subform name="t" layout="table"><bookend leader="#BL"/><overflow trailer="#OT"/><subform name="r" layout="row"><occur min="1000" initial="1000" max="1000"/>{}{}</subform></subform>
+</subform></template>
+</xdp:xdp>"##,
+        area("P", "0.5in", "7.5in", r#"<occur max="1"/>"#),
+        area("Q", "4in", "3in", r#"<occur max="1"/>"#),
+        area("R", "0.5in", "7.5in", ""),
+        part("BL", 30, None),
+        text("o1"),
+        text("o2"),
+        cell("c1"),
+        cell("c2")
+    );
+    let (tpl, _) = parse(&xml).unwrap();
+    let f = layout_with_options(&tpl, None, LayoutOptions::default()).unwrap();
+    assert!(pages_with(&f, "o1").contains(&2), "the table overflows the first wide page after the move: {:?}", names(&f));
+    let bottom = f.pages.get(2).and_then(|p| {
+        p.items.iter().find_map(|i| match i {
+            Item::Widget(w) if w.name.starts_with("o1") => Some(w.rect.y + w.rect.h),
+            _ => None,
+        })
+    });
+    assert!(bottom.is_some_and(|b| b <= 36.0 + 720.0 + 0.01), "the trailer row ends inside the area: {bottom:?}");
+}
