@@ -94,6 +94,7 @@ impl crate::PdfCraftApp {
                 }),
                 "viewport": [v.viewport_rect().min.x, v.viewport_rect().min.y, v.viewport_rect().max.x, v.viewport_rect().max.y],
                 "find_open": v.find.is_some(),
+                "rulers": self.show_rulers,
                 "page_errors": v.page_errors().iter().map(|(p, e)| json!({ "page": p + 1, "error": e })).collect::<Vec<_>>(),
                 // Pages cut at the renderer's limits (#623), 1-based.
                 "cut_pages": v.cut_pages().iter().map(|p| p + 1).collect::<Vec<_>>(),
@@ -139,6 +140,7 @@ impl crate::PdfCraftApp {
             "home": self.active.is_none(),
             "mode": format!("{:?}", self.mode),
             "default_mode": self.default_mode,
+            "show_form_field_reminder": self.show_form_field_reminder,
             "hotbar": { "tools": self.hotbar.tools },
             "comment_tool_pinned": self.comment_prefs.pinned,
             // Home's pinned folders, in order, and whether each is folded down to its heading.
@@ -160,11 +162,13 @@ impl crate::PdfCraftApp {
             "theme": format!("{:?}", self.root_env(ctx).resolved(ctx).mode),
             "theme_preference": format!("{:?}", self.theme_preference),
             "show_page_edge_shadows": self.show_page_edge_shadows,
+            "rulers": self.show_rulers,
             "language": self.language,
             "notice": notice,
             "progress": progress,
             "password_prompt": self.password_prompt.is_some(),
             "close_prompt": self.close_guard.is_some(),
+            "agents": self.agents_ui_state(),
         })
     }
 

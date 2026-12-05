@@ -501,6 +501,52 @@ fn a_selection_made_first_is_marked_when_a_tool_is_picked() {
     assert!(h.state().views[0].selected_text().is_none(), "the selection is consumed");
 }
 
+/// #4824: a highlight takes the text selected on its page as the text it marks, through its
+/// context menu, as one undo step, and the item is off with nothing selected.
+#[test]
+fn a_highlights_range_is_changed_to_the_selected_text() {
+    let mut h = harness(|_| {});
+    crate::support::settle(&mut h);
+    h.state_mut().views[0].select_text(0, 4, 8);
+    assert!(h.execute("comment.highlight"));
+    h.run_steps(2);
+    let width = |h: &Harness<'static, PdfCraftApp>| {
+        let r = comments(h)[0].rect;
+        r[2] - r[0]
+    };
+    let before = width(&h);
+    assert_eq!(comments(&h).len(), 1);
+    h.set_option("quick", "select").unwrap();
+    h.state_mut().views[0].session.comments.select_only((0, 0));
+    crate::support::settle(&mut h);
+    let open_menu = |h: &mut Harness<'static, PdfCraftApp>| {
+        let p = h.state().views[0].glyph_screen_pos(0, 5).expect("text layer");
+        h.hover_at(p);
+        h.run_steps(1);
+        h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Secondary, pressed: true, modifiers: Default::default() });
+        h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Secondary, pressed: false, modifiers: Default::default() });
+        h.run_steps(3);
+    };
+    // With no text selected the item is there and off.
+    open_menu(&mut h);
+    assert!(h.get_by_label("Mark the selected text instead").accesskit_node().is_disabled());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    // Select more text on the page and use it.
+    h.state_mut().views[0].select_text(0, 4, 14);
+    h.state_mut().views[0].session.comments.select_only((0, 0));
+    h.run_steps(2);
+    open_menu(&mut h);
+    h.get_by_label("Mark the selected text instead").click();
+    h.run_steps(3);
+    assert_eq!(comments(&h).len(), 1, "the same highlight, not a new one");
+    assert!(width(&h) > before + 1.0, "{} vs {before}", width(&h));
+    assert!(h.state().views[0].selected_text().is_none(), "the selection is consumed");
+    h.undo();
+    h.run_steps(3);
+    assert!((width(&h) - before).abs() < 0.01, "one undo step puts the range back");
+}
+
 #[test]
 fn selected_text_shows_actions_and_underlines_without_changing_tools() {
     let mut h = harness(|_| {});
@@ -667,6 +713,57 @@ fn selected_text_copy_action_closes_the_bar_and_keeps_the_selection() {
     h.state_mut().views[0].select_text(0, 2, 6);
     h.run_steps(3);
     h.get_by_label("Add comment");
+}
+
+#[test]
+fn selecting_text_after_a_highlight_reopens_actions_without_losing_the_comment_draft() {
+    for draft in ["", "A note still being edited"] {
+        let (mut h, clipboard) = harness_copying(|app| {
+            app.set_option(&egui::Context::default(), "panel", "comments").unwrap();
+        });
+        support::wait_until(&mut h, "page text", |app| app.views[0].has_page_text(0));
+        h.state_mut().views[0].select_text(0, 4, 8);
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::Group, "Selection").get_by_role_and_label(Role::Button, "Highlight").click();
+        h.run_steps(3);
+        assert_eq!(comments(&h).len(), 1, "the selection action added the highlight");
+        assert!(h.state().views[0].session.comments.panel.editing.is_some(), "the highlight's note editor stays open");
+        let editor = h.get_by_role_and_label(Role::MultilineTextInput, "Edit");
+        editor.focus();
+        if !draft.is_empty() {
+            editor.type_text(draft);
+        }
+        h.run_steps(2);
+        assert!(h.ctx.text_edit_focused(), "the note editor owns keyboard input");
+
+        support::wait_until(&mut h, "page text after highlighting", |app| app.views[0].has_page_text(0));
+        let (from, to) = {
+            let view = &h.state().views[0];
+            (view.glyph_screen_pos(0, 10).unwrap(), view.glyph_screen_pos(0, 14).unwrap())
+        };
+        drag(&mut h, from, to);
+        let selected = h.state().views[0].selected_text().expect("a new drag selects page text");
+        assert!(!h.ctx.text_edit_focused(), "the page drag leaves the note editor");
+        assert_eq!(h.state().views[0].session.comments.panel.editing.as_ref().map(|(_, _, text)| text.as_str()), Some(draft));
+        let toolbar = h.get_by_role_and_label(Role::Group, "Selection");
+        toolbar.get_by_role_and_label(Role::Button, "Replace text");
+        h.get_by_role_and_label(Role::MultilineTextInput, "Edit").focus();
+        h.run_steps(3);
+        assert!(h.ctx.text_edit_focused(), "the note editor owns keyboard input again");
+        assert_eq!(h.state().views[0].selected_text(), Some(selected.clone()), "focusing the editor preserves the page selection");
+        assert!(h.query_by_label("Replace text").is_none(), "focused comment input hides actions for an active page selection");
+
+        drag(&mut h, from, to);
+        let toolbar = h.get_by_role_and_label(Role::Group, "Selection");
+        toolbar.get_by_role_and_label(Role::Button, "Copy").click();
+        h.run_steps(3);
+        support::wait_until(&mut h, "copied page selection", |_| clipboard.copied().is_some());
+        assert_eq!(clipboard.copied(), Some(selected), "Copy uses the new page selection, not the comment draft");
+
+        drag(&mut h, from, to);
+        h.get_by_role_and_label(Role::Group, "Selection").get_by_role_and_label(Role::Button, "Replace text");
+        assert_eq!(h.state().views[0].session.comments.panel.editing.as_ref().map(|(_, _, text)| text.as_str()), Some(draft));
+    }
 }
 
 #[test]
@@ -2889,6 +2986,31 @@ fn attaching_a_file_as_a_comment() {
     let doc = s.session.get(s.views[0].id).unwrap();
     assert!(doc.info.attachments.iter().any(|a| a.name == "notes.txt"), "listed in the Attachments panel");
     assert_eq!(s.quick_tool, QuickTool::Select);
+}
+
+/// #8172: All tools ▸ Add comments ▸ Attach file places the file as an icon where the page is clicked, not as a
+/// document attachment with no icon.
+#[test]
+fn add_comments_attach_file_places_an_icon_where_clicked() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-attach-tool-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("photo.webp");
+    std::fs::write(&file, b"RIFF....WEBP").unwrap();
+    let files = std::sync::Arc::new(ScriptedFiles::answering([Picked::Paths(vec![file])]));
+    let mut h = harness_on_files(files, |_| {});
+    h.set_option("tool", "comment").unwrap();
+    h.run_steps(3);
+    h.get_by(|n| n.role() == Role::ListItem && n.label().is_some_and(|l| l.starts_with("Attach file"))).click();
+    h.run_steps(3);
+    assert_eq!(h.state().quick_tool, QuickTool::Comment(pdfcraft_ui_egui::comments::CommentTool::Attach));
+    click_pt(&mut h, (120.0, 150.0));
+    h.run_steps(3);
+    std::fs::remove_dir_all(&dir).unwrap();
+    let c = comments(&h);
+    assert_eq!(c.len(), 1, "one comment on the page");
+    assert_eq!(c[0].subtype, "FileAttachment", "an icon comment, not a document attachment");
+    let r = c[0].rect.map(f64::from);
+    assert!(r[0] <= 121.0 && r[2] >= 120.0 && r[1] <= 150.0 && r[3] >= 149.0, "the icon is at the clicked spot: {r:?}");
 }
 
 /// One 300×200 page with a paperclip FileAttachment comment at (100, 100)–(120, 124) carrying
