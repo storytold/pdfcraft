@@ -7740,3 +7740,43 @@ fn the_proof_of_an_outside_mark_finds_paint_left_past_its_areas() {
         assert_eq!(!failures.is_empty(), outside, "outside mark: {outside}, {failures:?}");
     }
 }
+
+/// A form whose `/BBox` lies inside the kept box of an outside mark is still walked by the
+/// proof: what it draws past its box is clipped from view but stays in the file.
+#[test]
+fn the_proof_of_an_outside_mark_reads_a_form_boxed_inside_the_kept_box() {
+    use pdfcraft_cos::{Dict, Object, Stream};
+    let mut doc = one_page(b"100 100 7 7 re f", "", vec![]);
+    mark_outside_box(&mut doc);
+    let mut doc = reopen(&doc);
+    let mut snap = Snapshot::capture(&doc, None).unwrap();
+    let report = apply(&mut doc, None).unwrap();
+    snap.set_overlay_streams(&doc, &report.overlays).unwrap();
+    assert!(snap.prove(&doc, None, &ProofOptions::default()).failures.is_empty(), "the applied page proves clean");
+
+    let mut form = Dict::new();
+    form.set(b"Type".to_vec(), Object::Name(b"XObject".to_vec()));
+    form.set(b"Subtype".to_vec(), Object::Name(b"Form".to_vec()));
+    form.set(b"BBox".to_vec(), Object::Array([95, 95, 200, 125].into_iter().map(Object::Int).collect()));
+    let form = doc.add(Object::Stream(Stream::flate(form, b"250 100 8 8 re f")));
+    let page = pdfcraft_model::pages(&doc).swap_remove(0);
+    let mut res = page.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned()).unwrap_or_default();
+    let mut xobjects = res.get(b"XObject").and_then(|x| doc.resolve(x).as_dict().cloned()).unwrap_or_default();
+    xobjects.set(b"Fleft".to_vec(), Object::Ref(form));
+    res.set(b"XObject".to_vec(), Object::Dict(xobjects));
+    let mut contents = match page.dict.get(b"Contents") {
+        Some(c) => match &*doc.resolve(c) {
+            Object::Array(a) => a.clone(),
+            _ => vec![c.clone()],
+        },
+        None => Vec::new(),
+    };
+    contents.push(Object::Ref(doc.add(Object::Stream(Stream::flate(Dict::new(), b"/Fleft Do")))));
+    doc.update_dict(page.obj, |d| {
+        d.set(b"Resources".to_vec(), Object::Dict(res));
+        d.set(b"Contents".to_vec(), Object::Array(contents));
+    })
+    .unwrap();
+    let failures = snap.prove(&doc, None, &ProofOptions::default()).failures;
+    assert!(!failures.is_empty(), "the path the form keeps past its box is found");
+}

@@ -291,9 +291,11 @@ impl Geo<'_> {
             return;
         };
         let fctm = m.then(&gs.ctm);
+        // Under a mark that keeps a box, every form is walked, as redaction walks it: what it
+        // draws past its box is clipped from view but stays in the file.
         if let Some(bb) = bbox
+            && self.kept.is_empty()
             && self.touching(fctm.bbox(bb)).is_empty()
-            && self.beyond_kept(fctm.bbox(bb)).is_none()
         {
             return;
         }
