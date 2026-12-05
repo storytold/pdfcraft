@@ -9660,6 +9660,18 @@ evidence = ["crates/automation/tests/it/automation.rs::actions_through_tools", "
 notes = "Actions and OCR run over chosen files. CLI/MCP doc_batch adds bounded recursive folders for convert/ocr/optimize recipes, retained relative paths, collision-safe outputs and per-file reports. GUI folder selection, generic action recipes, scheduling and resume remain absent. See docs/cli-batch.md."
 
 [[feature]]
+id = "misc.hot-folder"
+title = "Hot Folder processing"
+area = "N"
+tier = "P2"
+milestone = "M13"
+status = "partial"
+commands = []
+tools = ["doc_batch"]
+evidence = ["apps/pdfcraft-cli/tests/it/batch.rs::hot_folder_pass_skips_recent_and_already_published_inputs"]
+notes = "Opt-in local polling pass via CLI, JSON scripts or MCP. It settles inputs, preserves sources and publishes one PDF per input name without overwriting. Scheduling is external. GUI, OS service and remote sources remain separate."
+
+[[feature]]
 id = "misc.action-prompt-steps"
 title = "Prompt-user and instruction steps"
 area = "N"

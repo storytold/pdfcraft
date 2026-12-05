@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use pdfcraft_engine::{Session, ocr, optimize};
 use serde_json::{Value, json};
@@ -13,6 +14,28 @@ use crate::{Args, Automation, Result, failed};
 const MAX_ENTRIES: usize = 10_000;
 const MAX_DEPTH: usize = 64;
 const MAX_INPUT: u64 = 512 * 1024 * 1024;
+const HOT_FOLDER_SETTLE: Duration = Duration::from_secs(5);
+
+fn file_stamp(path: &Path) -> Result<(SystemTime, u64)> {
+    let metadata = path.symlink_metadata().map_err(failed)?;
+    if linked(&metadata) || !metadata.is_file() {
+        return Err(failed("hot folder input must still be a regular file"));
+    }
+    Ok((metadata.modified().map_err(failed)?, metadata.len()))
+}
+
+/// The complete source filename is the job key: `scan.png` and `scan.pdf` are separate jobs.
+fn hot_folder_target(out: &Path, relative: &Path) -> Result<PathBuf> {
+    let input = relative.file_name().and_then(std::ffi::OsStr::to_str).ok_or_else(|| failed("input name is not UTF-8"))?;
+    let name = format!("{input}.pdf");
+    let dir = out.join(relative.parent().ok_or_else(|| failed("input has no parent"))?);
+    let target = crate::paths::child(&dir, &name);
+    // Replacing characters would merge distinct jobs, for example scan:1 and scan_1.
+    if target.file_name().and_then(std::ffi::OsStr::to_str) != Some(name.as_str()) {
+        return Err(failed("rename the hot folder input to remove separators, colons or control characters"));
+    }
+    Ok(target)
+}
 
 struct Recipe<'a> {
     steps: Vec<&'a str>,
@@ -189,15 +212,60 @@ impl Discovery {
     }
 }
 
+enum HotFolderCandidate {
+    Skip(&'static str),
+    Ready { target: PathBuf, stamp: (SystemTime, u64) },
+}
+
 impl Automation {
+    fn hot_folder_stamp(&self, path: &Path) -> Result<(SystemTime, u64)> {
+        let resolved = self.resolve(path.to_str().ok_or_else(|| failed("input path is not UTF-8"))?, false)?;
+        if absolute(&resolved)? != path {
+            return Err(failed("hot folder input changed after discovery"));
+        }
+        file_stamp(path)
+    }
+
+    fn resolve_hot_folder_output(&self, target: &Path) -> Result<PathBuf> {
+        let resolved = self.resolve(target.to_str().ok_or_else(|| failed("output path is not UTF-8"))?, true)?;
+        if absolute(&resolved)? != target {
+            return Err(failed("hot folder output must not follow a link"));
+        }
+        Ok(resolved)
+    }
+
+    fn hot_folder_candidate(&self, path: &Path, out: &Path, relative: &Path) -> Result<HotFolderCandidate> {
+        let target = hot_folder_target(out, relative)?;
+        let target = self.resolve_hot_folder_output(&target)?;
+        match target.symlink_metadata() {
+            Ok(meta) if !linked(&meta) && meta.is_file() => return Ok(HotFolderCandidate::Skip("output already exists")),
+            Ok(_) => return Err(failed("hot folder output is occupied by a link or non-file")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(failed(e)),
+        }
+        let stamp = self.hot_folder_stamp(path)?;
+        if stamp.0.elapsed().map_or(true, |age| age < HOT_FOLDER_SETTLE) {
+            return Ok(HotFolderCandidate::Skip("input is still settling"));
+        }
+        Ok(HotFolderCandidate::Ready { target, stamp })
+    }
+
     pub(crate) fn doc_batch(&self, args: &Args) -> Result<Value> {
-        let recipe = Recipe::parse(self, args)?;
+        let mut recipe = Recipe::parse(self, args)?;
+        let hot_folder = args.opt_bool("hot_folder")?.unwrap_or(false);
+        if hot_folder {
+            // Incoming documents are unattended. Do not execute their open-time scripts.
+            recipe.javascript = false;
+        }
         let recursive = args.opt_bool("recursive")?.unwrap_or(false);
         let stop = args.opt_bool("stop_on_error")?.unwrap_or(false);
         let dry_run = args.opt_bool("dry_run")?.unwrap_or(false);
         let paths = args.strs("paths")?;
         if paths.is_empty() || paths.len() > 1000 {
             return Err(Args::wrong("paths", "1 to 1000 files or folders"));
+        }
+        if hot_folder && paths.len() != 1 {
+            return Err(Args::wrong("paths", "one input directory in hot-folder mode"));
         }
         let out = absolute(&self.resolve(args.str("out_dir")?, true)?)?;
         let mut roots = Vec::new();
@@ -210,6 +278,9 @@ impl Automation {
             let real = absolute(&resolved)?;
             if real.is_dir() && real.starts_with(&out) {
                 return Err(failed("out_dir must not contain an input folder or equal it"));
+            }
+            if hot_folder && (!real.is_dir() || out.starts_with(&real)) {
+                return Err(failed("hot-folder mode needs one input directory with a separate, non-overlapping out_dir"));
             }
             roots.push(real);
         }
@@ -227,7 +298,29 @@ impl Automation {
                 files.push(json!({"path":path.to_string_lossy(),"status":"skipped","reason":if stopped {"stopped after error"} else {"unsupported input extension"}}));
                 continue;
             }
+            let hot_input = if hot_folder {
+                let ready = self.hot_folder_candidate(&path, &out, &relative);
+                match ready {
+                    Ok(HotFolderCandidate::Skip(reason)) => {
+                        files.push(json!({"path":path.to_string_lossy(),"status":"skipped","reason":reason}));
+                        continue;
+                    }
+                    Ok(HotFolderCandidate::Ready { target, stamp }) => Some((target, stamp)),
+                    Err(e) => {
+                        failed_count += 1;
+                        files.push(json!({"path":path.to_string_lossy(),"status":"error","error":e.to_string()}));
+                        stopped = stop;
+                        continue;
+                    }
+                }
+            } else {
+                None
+            };
             if dry_run {
+                if let Some((target, _)) = &hot_input {
+                    files.push(json!({"path":path.to_string_lossy(),"status":"planned","output":target.to_string_lossy().replace('\\', "/"),"steps":recipe.steps}));
+                    continue;
+                }
                 let planned: Result<PathBuf> = (|| {
                     let target = out.join(&relative).with_extension("pdf");
                     let target = self.resolve(target.to_str().ok_or_else(|| failed("output path is not UTF-8"))?, true)?;
@@ -262,6 +355,26 @@ impl Automation {
                 if linked(&path.symlink_metadata().map_err(failed)?) || absolute(&current)? != path {
                     return Err(failed("input path changed after discovery"));
                 }
+                if let Some((target, expected)) = &hot_input {
+                    if file_stamp(&current)? != *expected {
+                        return Err(failed("hot folder input changed before processing; retry on the next pass"));
+                    }
+                    let processed = recipe.process(&current);
+                    if self.hot_folder_stamp(&path)? != *expected {
+                        return Err(failed("hot folder input changed during processing; retry on the next pass"));
+                    }
+                    let (bytes, log) = processed?;
+                    let target = self.resolve_hot_folder_output(target)?;
+                    let dir = target.parent().ok_or_else(|| failed("output has no parent"))?;
+                    std::fs::create_dir_all(dir).map_err(failed)?;
+                    let temp = stage_output(dir, &bytes)?;
+                    let target = self.resolve_hot_folder_output(&target)?;
+                    return match temp.persist_noclobber(&target) {
+                        Ok(_) => Ok(Some((target, bytes.len(), log))),
+                        Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(None),
+                        Err(e) => Err(failed(e.error)),
+                    };
+                }
                 let (bytes, log) = recipe.process(&current)?;
                 let target = out.join(relative).with_extension("pdf");
                 let target = self.resolve(target.to_str().ok_or_else(|| failed("output path is not UTF-8"))?, true)?;
@@ -269,11 +382,12 @@ impl Automation {
                     return Err(failed("output path leaves out_dir"));
                 }
                 let output = publish(&target, &bytes)?;
-                Ok((output, bytes.len(), log))
+                Ok(Some((output, bytes.len(), log)))
             }))
             .unwrap_or_else(|_| Err(failed("batch conversion panicked; no output was published")));
             match result {
-                Ok((output, bytes, steps)) => {
+                Ok(None) => files.push(json!({"path":path.to_string_lossy(),"status":"skipped","reason":"output already exists"})),
+                Ok(Some((output, bytes, steps))) => {
                     completed += 1;
                     files.push(json!({"path":path.to_string_lossy(),"status":"ok","output":output.to_string_lossy(),"bytes":bytes,"steps":steps}));
                 }
@@ -324,13 +438,18 @@ impl Automation {
     }
 }
 
+fn stage_output(dir: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile> {
+    let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(failed)?;
+    temp.write_all(bytes).map_err(failed)?;
+    temp.as_file().sync_all().map_err(failed)?;
+    Ok(temp)
+}
+
 /// Publish atomically without replacing any existing name, even if another writer wins a race.
 pub(crate) fn publish(target: &Path, bytes: &[u8]) -> Result<PathBuf> {
     let dir = target.parent().ok_or_else(|| failed("output has no parent"))?;
     std::fs::create_dir_all(dir).map_err(failed)?;
-    let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(failed)?;
-    temp.write_all(bytes).map_err(failed)?;
-    temp.as_file().sync_all().map_err(failed)?;
+    let mut temp = stage_output(dir, bytes)?;
     let stem = target.file_stem().ok_or_else(|| failed("output has no stem"))?.to_string_lossy();
     for n in 1..=10_000 {
         let candidate = if n == 1 { target.to_path_buf() } else { dir.join(format!("{stem} ({n}).pdf")) };
