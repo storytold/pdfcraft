@@ -577,6 +577,58 @@ fn a_stencil_mask_paints_the_fill_shading_pattern() {
     assert!(!pattern_overprint_reported(&format!("/S gs /Pattern cs /P scn /M Do {inline}"), &[mask]), "not with the fill's overprint off");
 }
 
+/// Indirect shading patterns and shadings, each painted in its own form under `/OP true`:
+/// forms 6 and 7 fill with patterns `/A` and `/B` (13, 14), both on Gold shading 17, `/A`
+/// selected twice; form 8 fills with `/C` (15), on Gold shading 18, refused for its empty
+/// domain; form 9 fills with `/D` (16), on shading 19 in Silver, refused for its RGB alternate;
+/// forms 10 and 11 `sh` shadings 17 and 18; form 12 fills with the pattern its caller set.
+fn indirect_patterns_page() -> Document {
+    let res = "/ExtGState << /O << /OP true >> >> /Pattern << /A 13 0 R /B 14 0 R /C 15 0 R /D 16 0 R >> /Shading << /T 17 0 R /U 18 0 R >> /XObject << /FA 6 0 R /FB 7 0 R /FC 8 0 R /FD 9 0 R /FS 10 0 R /FU 11 0 R /FX 12 0 R >>";
+    let form = |body: &str| format!("<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] >>stream:{body}");
+    let fill = |p: &str| form(&format!("/Pattern cs /{p} scn 0 0 10 10 re f"));
+    let gold = |domain: &str| {
+        format!(
+            "<< /ShadingType 2 /Coords [0 0 10 0] /Domain {domain} /ColorSpace [/Separation /Gold /DeviceCMYK 5 0 R] /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >>"
+        )
+    };
+    let pattern = |s: u32| format!("<< /PatternType 2 /Shading {s} 0 R >>");
+    let more = [
+        form("/Pattern cs /A scn 0 0 10 10 re f /A scn 0 0 5 5 re f"),
+        fill("B"),
+        fill("C"),
+        fill("D"),
+        form("/T sh"),
+        form("/U sh"),
+        form("0 0 10 10 re f"),
+        pattern(17),
+        pattern(17),
+        pattern(18),
+        pattern(19),
+        gold("[0 1]"),
+        gold("[1 1]"),
+        "<< /ShadingType 2 /Coords [0 0 10 0] /ColorSpace [/Separation /Silver /DeviceRGB 20 0 R] /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >>".into(),
+        "<< /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [0.7 0.7 0.7] /N 1 >>".into(),
+    ];
+    let more: Vec<&str> = more.iter().map(String::as_str).collect();
+    page(res, "/O gs /FA Do /FB Do /FC Do /FD Do /FS Do /FU Do /Pattern cs /A scn /FX Do", &more)
+}
+
+#[test]
+fn indirect_patterns_on_one_shading_share_it_and_others_stay_apart() {
+    let mut doc = indirect_patterns_page();
+    let done = convert_spots_to_process(&mut doc, &[]).unwrap();
+    assert_eq!(done.shadings, 1, "only the shading both patterns name converts: {done:?}");
+    assert!(done.refused.iter().any(|f| f.ink == "Silver" && f.reason.contains("DeviceCMYK")), "Silver is refused: {done:?}");
+    let mut reported = done.overprint_changed.clone();
+    reported.sort();
+    assert_eq!(
+        reported,
+        [r(6), r(7), r(10), r(12)],
+        "the streams painting the converted shading lose overprint, by either pattern, by `sh`, or in a form \
+         filling with its caller's pattern; those painting a refused shading or a refused space keep it"
+    );
+}
+
 #[test]
 fn a_space_nothing_was_converted_out_of_is_not_counted() {
     let keyed = "<< /Type /XObject /Subtype /Image /Width 2 /Height 1 /BitsPerComponent 8 /Mask [0 0] /ColorSpace [/Separation /Gold /DeviceCMYK 5 0 R] >>hex:00FF";
