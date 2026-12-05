@@ -379,10 +379,33 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
         if !block.rows.is_empty() {
             block.editor_text.push('\n');
         }
+        // A right-to-left row of several runs is read as one line, from its drawing order: joining
+        // runs that are each already in reading order, left to right, would put the row's leftmost
+        // word first, and split a number drawn in two fonts.
+        let reordered = right_to_left_row(row, lines);
+        let in_turn: &[usize] = if reordered.is_some() { &[] } else { row };
+        if let Some(pieces) = reordered {
+            for (piece, owner) in pieces {
+                let start = block.editor_text.len();
+                block.editor_text.push_str(&piece);
+                row_text.push_str(&piece);
+                // A run's characters next to each other share one span.
+                let Some(index) = owner else { continue };
+                match block.spans.last_mut() {
+                    Some((range, last)) if *last == index && range.end == start => range.end = block.editor_text.len(),
+                    _ => block.spans.push((start..block.editor_text.len(), index)),
+                }
+            }
+            for &index in row {
+                let Some(line) = lines.get(index) else { continue };
+                block.invisible &= line.origin.state.render_mode == 3;
+                block.lines.push(index);
+            }
+        }
         // The run placed before this one in the row, tracked rather than searched for: rows
         // don't share runs, so it is the last one this loop pushed.
         let mut prev_in_row: Option<&TextLine> = None;
-        for &index in row {
+        for &index in in_turn {
             let Some(line) = lines.get(index) else { continue };
             // Some producers position separate words without encoding a space.
             if let Some(prev) = prev_in_row
@@ -427,6 +450,38 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
         }
     }
     blocks
+}
+
+/// A row of several runs that reads right to left, in reading order: each run's text drawn as it
+/// is on the page, the runs side by side from left to right (with a space where producers leave a
+/// gap but encode none), and that whole line put in reading order (UAX #9). Each piece is a
+/// character with its marks and the run it came from, `None` for a space put between runs.
+/// `None` when the row is a single run or reads left to right, which join in turn.
+fn right_to_left_row(row: &[usize], lines: &[TextLine]) -> Option<Vec<(String, Option<usize>)>> {
+    if row.len() < 2 {
+        return None;
+    }
+    let mut runs: Vec<(usize, &TextLine)> = row.iter().filter_map(|i| lines.get(*i).map(|line| (*i, line))).collect();
+    let logical: String = runs.iter().map(|(_, line)| line.text.as_str()).collect();
+    if !crate::bidi::rtl_base(&logical) {
+        return None;
+    }
+    runs.sort_by(|a, b| a.1.frame_rect()[0].total_cmp(&b.1.frame_rect()[0]));
+    let mut visual: Vec<(char, Option<usize>)> = Vec::new();
+    let mut prev: Option<&TextLine> = None;
+    for (index, line) in runs {
+        let drawn = crate::bidi::to_visual(&line.text);
+        if let Some(prev) = prev
+            && !visual.last().is_some_and(|(c, _)| c.is_whitespace())
+            && !drawn.starts_with(char::is_whitespace)
+            && line.frame_rect()[0] - prev.frame_rect()[2] > line.size * 0.12
+        {
+            visual.push((' ', None));
+        }
+        visual.extend(drawn.chars().map(|c| (c, Some(index))));
+        prev = Some(line);
+    }
+    Some(crate::bidi::to_logical_owned(&visual))
 }
 
 /// The text a width change should reflow. A `/PCSoft` line is a wrap and rejoins. A `/PCHard`
