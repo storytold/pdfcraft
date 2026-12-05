@@ -10151,6 +10151,17 @@ fn initial_view_through_tools() {
 }
 
 #[test]
+fn italian_ocr_refuses_the_built_in_engine_before_reading() {
+    let dir = workdir("ocr-italian-engine");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_create", json!({ "from": "text", "text": "Test document" }))["doc"].as_u64().unwrap();
+    for language in ["it", "it+en"] {
+        let result = a.call("ocr_recognize", &json!({ "doc": doc, "language": language, "engine": "ocrs" }));
+        assert!(matches!(result, Err(ToolError::Failed(why)) if why.contains("requires Tesseract")));
+    }
+}
+
+#[test]
 fn ocr_tools_make_a_scan_searchable() {
     let dir = workdir("ocr");
     let mut a = auto(&dir);
