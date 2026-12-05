@@ -2,6 +2,9 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+/// Bounded parsing of time-picture values.
+pub mod time_picture;
+
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 
 /// Attributes a page inherits from its ancestors (ISO 32000-2 §7.7.3.4).
