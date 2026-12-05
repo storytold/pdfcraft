@@ -520,7 +520,8 @@ fn resolve_named_with<'a>(insp: &Inspector<'a>, name: &str, by_text: &dyn Fn(&st
 }
 
 /// A document's named destinations ([`named_destinations`]), and whether the list is complete: it is not when the
-/// name tree held more key bytes than are read, and the ones past that were left out.
+/// name tree held more key bytes or levels than are read, and the ones past that were left out, or when the
+/// document's structure could not be read (no page found), as with a cross-reference table whose offsets are wrong.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NamedDestinations {
     pub destinations: Vec<NamedDestination>,
@@ -562,7 +563,10 @@ pub fn named_destinations(bytes: Arc<Vec<u8>>, password: Option<&str>) -> Option
         names.dedup();
         let by_text = |name: &str| tree_text.get(name).or_else(|| dests_text.get(name)).copied();
         let destinations = names.into_iter().map(|name| NamedDestination { target: resolve_named_with(&insp, &name, &by_text), name }).collect();
-        NamedDestinations { destinations, complete: !insp.name_keys_dropped.get() }
+        // A reader that finds no page didn't read the document's structure (a cross-reference table whose offsets
+        // are wrong, which the renderer and the editor rebuild but these readers don't): what it lists, if
+        // anything, is not the document's names.
+        NamedDestinations { destinations, complete: !insp.name_keys_dropped.get() && !insp.page_ids.is_empty() }
     };
     let lazy = catch_unwind(AssertUnwindSafe(|| {
         let doc = LazyStructure::new(bytes.clone(), password).ok()?;
@@ -721,6 +725,22 @@ mod open_dest_tests {
         let all = super::named_destinations(Arc::new(pdf(&format!("/Names << /Dests << /Names [{pairs}] >> >>"), &[])), None).expect("the PDF reads");
         assert!(!all.complete, "17 one-MiB keys pass the 16 MiB allowance");
         assert!(!all.destinations.is_empty() && all.destinations.len() < 17, "{}", all.destinations.len());
+    }
+
+    /// A file whose cross-reference offsets are all wrong (as pdf.js's hand-written test files have them): the readers
+    /// here find no page, so the empty list is not called complete.
+    #[test]
+    fn a_file_whose_structure_cannot_be_read_is_not_listed_as_complete() {
+        // Comments added after the catalog without updating the table: every later offset, and startxref, is a few
+        // bytes short, as in pdf.js's named_dest_collision_for_editor.pdf.
+        let good = pdf("/Names << /Dests 6 0 R >>", &["<< /Names [(here) [3 0 R /Fit]] >>".to_string()]);
+        let after_catalog = good.windows(6).position(|w| w == b"endobj").unwrap() + 6;
+        let mut bytes = good[..after_catalog].to_vec();
+        bytes.extend_from_slice(b"\n%%%%%%%");
+        bytes.extend_from_slice(&good[after_catalog..]);
+        let all = super::named_destinations(Arc::new(bytes), None).expect("lopdf loads the file");
+        assert_eq!(all.destinations, [], "neither reader finds the name tree");
+        assert!(!all.complete, "an unread structure lists nothing and says so");
     }
 
     /// A name tree nested past the depth that is read is listed as far as it goes, and said to be incomplete; a tree

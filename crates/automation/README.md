@@ -275,7 +275,9 @@ including its original mixture. Save/reopen preserves the resulting normalized c
 its keys are written, with the destination `doc_open` opens for it as `#nameddest=`. Each has
 `name`, a 1-based `page` and `view` in the shape `doc_open` reports a destination in; a
 destination that leads to no page of the document has `page` and `view` null. `complete` is false
-when the name tree holds more key bytes than are read (16 MiB), and the names past that are left out.
+when the list may lack names: the name tree holds more key bytes (16 MiB) or levels than are read,
+or the file's structure could not be read at all, as with a cross-reference table whose offsets are
+wrong (the viewer repairs those for showing the pages, but `dest_list` and `#nameddest=` don't yet).
 
 ## Opening local GoToR links
 
