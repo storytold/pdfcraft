@@ -6582,6 +6582,7 @@ version = "0.23.1"
 dependencies = [
  "aho-corasick",
  "craft-xml",
+ "image",
  "pdfcraft-annot",
  "pdfcraft-content",
  "pdfcraft-cos",
