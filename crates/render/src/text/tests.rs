@@ -239,7 +239,7 @@ fn redraw_dedupe_work_is_bounded_on_hostile_pages() {
     const N: usize = 100_000;
     let glyph = |text: &str| {
         let quad = [[100.0, 110.0], [110.0, 110.0], [110.0, 100.0], [100.0, 100.0]];
-        (0, [1.0, 0.0], TextGlyph { text: text.into(), rect: [100.0, 100.0, 110.0, 110.0], quad, direction: [1.0, 0.0] })
+        (0, [1.0, 0.0], TextGlyph { text: text.into(), rect: [100.0, 100.0, 110.0, 110.0], quad, direction: [1.0, 0.0] }, Default::default())
     };
     let mut dev = TextDevice::new();
     // A genuine redraw first: it is still deduplicated within the budget.
@@ -4799,4 +4799,20 @@ fn an_unattached_alphabetic_mark_reads_with_the_glyphs_at_its_place() {
     }
     let text = layout(v).plain_text();
     assert_eq!(text, "שלום\u{345}ab");
+}
+
+/// The text snapshot ties each glyph to the draw that made it: the marked-content ID it was drawn under, its paint
+/// (an invisible OCR-style layer too), and the rules drawn beside it.
+#[test]
+fn a_text_snapshot_ties_glyphs_to_their_draws() {
+    let pdf =
+        marked_pages(&["/P <</MCID 3>> BDC BT /F1 12 Tf 20 250 Td (Ab) Tj ET EMC BT /F1 12 Tf 3 Tr 20 200 Td (C) Tj ET 1 w 20 180 m 220 180 l S"]);
+    let snapshot = extract_page_snapshot(&pdf, 0, &InterpreterSettings::default()).unwrap();
+    assert_eq!(snapshot.text.plain_text(), "Ab\nC");
+    assert_eq!(snapshot.sources.len(), snapshot.text.glyphs.len());
+    let draw = |i: usize| snapshot.sources[i].draws.clone().next().and_then(|d| snapshot.draws.get(d as usize)).expect("a draw for each glyph");
+    assert_eq!((draw(0).mcid, draw(1).mcid, draw(2).mcid), (Some(3), Some(3), None));
+    assert_eq!((draw(0).paint, draw(2).paint), (GlyphPaint::Fill, GlyphPaint::Invisible));
+    assert!(draw(0).draw_ordinal < draw(1).draw_ordinal);
+    assert!(snapshot.rulings.iter().any(|r| r.stroked && r.bounds[2] - r.bounds[0] > 150.0), "the rule under the text");
 }
