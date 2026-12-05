@@ -28,7 +28,7 @@ features total).
 | Damaged PDF | R (repair) | R (repair, logged) | high | `core.repair-broken-files`, nightly fuzzing |
 | PDF/A-1, 2, 3, 4 | R W, verify | R; verify/convert 2b and 3b (partial) | basic | `optimize.pdfa-*`; veraPDF not yet used as oracle |
 | PDF/X, PDF/UA, PDF/E, PDF/VT | R W, verify | R only | none | [pdf-spec-parity.md](pdf-spec-parity.md) |
-| PDF Portfolio (collection) | R W | R: opens the document its `/D` names, and lists its files in the Attachments panel, each PDF opening in a tab; no details or tile view, folders, preview or saving edits back; no creating or extracting | basic | `organize.portfolio-view` partial; `organize.portfolio-extract`, `organize.portfolio-create` planned |
+| PDF Portfolio (collection) | R W | R: opens the document its `/D` names, and lists its files in the Attachments panel, each PDF opening in a tab; each file can be saved with Save attachment; no details or tile view, folders, preview or saving edits back; no creating, and no extracting all files at once (planned) | basic | `organize.portfolio-view` partial; `organize.portfolio-extract`, `organize.portfolio-create` planned |
 | XFA forms (in PDF) | R W (fill) | R, lay out dynamic forms, fill, save datasets (partial) | basic | `form.xfa-*` partial; `crates/xfa` tests |
 
 ## Data and interchange formats
