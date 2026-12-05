@@ -155,6 +155,78 @@ fn autotag_text_marks_running_headers_and_footers_as_pagination_artifacts() {
     assert_eq!(status(&check(&doc, &Options::default()), Rule::TaggedContent), Status::Passed);
 }
 
+#[test]
+fn autotag_keeps_running_artifacts_out_of_table_mcids() {
+    let page = |n: usize| {
+        stream(&format!(
+            "BT /F1 9 Tf 72 760 Td (Annual report) Tj ET \
+             BT /F2 12 Tf 72 600 Td (Fruit) Tj ET BT /F2 12 Tf 200 600 Td (Count) Tj ET \
+             BT /F1 12 Tf 72 586 Td (Apples) Tj ET BT /F1 12 Tf 200 586 Td (12) Tj ET \
+             BT /F1 12 Tf 72 572 Td (Pears) Tj ET BT /F1 12 Tf 200 572 Td (7) Tj ET \
+             BT /F1 9 Tf 300 30 Td (Page {n}) Tj ET"
+        ))
+    };
+    let leaf = |contents: usize| format!("<< /Type /Page /Parent 2 0 R /Contents {contents} 0 R >>");
+    let mut doc = pdf(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 612 792] /Resources << /Font << /F1 9 0 R /F2 10 0 R >> >> >>".into(),
+            leaf(6),
+            leaf(7),
+            leaf(8),
+            page(1),
+            page(2),
+            page(3),
+            FONT.into(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>".into(),
+        ],
+        "",
+    );
+    let (running, tables) = autotag_details(&doc).unwrap();
+    assert_eq!(running.len(), 6);
+    assert_eq!(tables.len(), 3);
+    for (page, table) in tables.iter().enumerate() {
+        assert_eq!((table.page, table.rows, table.columns, table.header, table.not_a_table), (page, 3, 2, true, None));
+    }
+    assert_eq!(autotag_text(&mut doc).unwrap(), AutoTagResult { pages: 3, paragraphs: 0, headings: 0, headers: 3, footers: 3 });
+    let bytes = pdfcraft_cos::write_incremental(&doc, &pdfcraft_cos::SaveOptions::default()).unwrap();
+    let doc = Document::open(Arc::new(bytes)).unwrap();
+    let catalog = doc.get(doc.root().unwrap());
+    let root = doc.get(catalog.as_dict().unwrap().reference(b"StructTreeRoot").unwrap());
+    let parent_tree = doc.get(root.as_dict().unwrap().reference(b"ParentTree").unwrap());
+    let entries = parent_tree.as_dict().unwrap().get(b"Nums").unwrap().as_array().unwrap();
+    assert_eq!(entries.len(), 6);
+    let cell_roles = [b"TH", b"TH", b"TD", b"TD", b"TD", b"TD"];
+    for (index, page) in pdfcraft_model::pages(&doc).iter().enumerate() {
+        let content = doc.resolve(page.dict.get(b"Contents").unwrap());
+        let Object::Stream(content) = &*content else { panic!("marked page content") };
+        let decoded = content.decoded_strict().unwrap();
+        let parsed = pdfcraft_content::parse(&decoded);
+        let marks: Vec<_> = parsed.ops.iter().filter(|op| op.op == b"BDC").collect();
+        assert_eq!(marks.len(), 8);
+        for (mark, subtype) in [(marks[0], &b"Header"[..]), (marks[7], &b"Footer"[..])] {
+            assert_eq!(mark.name(0), Some(&b"Artifact"[..]));
+            let properties = mark.operands[1].as_dict().unwrap();
+            assert_eq!(properties.name(b"Type"), Some(&b"Pagination"[..]));
+            assert_eq!(properties.name(b"Subtype"), Some(subtype));
+            assert!(!properties.contains(b"MCID"));
+        }
+        assert_eq!(entries[2 * index].as_int(), i64::try_from(index).ok());
+        let parents = entries[2 * index + 1].as_array().unwrap();
+        assert_eq!(parents.len(), cell_roles.len());
+        for (mcid, kind) in cell_roles.iter().enumerate() {
+            let mark = marks[mcid + 1];
+            let id = i64::try_from(mcid).ok();
+            assert_eq!(mark.name(0), Some(&kind[..]));
+            assert_eq!(mark.operands[1].as_dict().unwrap().get(b"MCID").and_then(Object::as_int), id);
+            let parent = doc.get(parents[mcid].as_ref().unwrap());
+            let parent = parent.as_dict().unwrap();
+            assert_eq!(parent.name(b"S"), Some(&kind[..]));
+            assert_eq!(parent.get(b"K").and_then(Object::as_int), id);
+        }
+    }
+}
+
 /// Roles are assigned over the tagged text only: a running header before a heading does not
 /// shift the heading's role onto the next object.
 #[test]
