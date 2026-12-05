@@ -1017,6 +1017,34 @@ fn german_preferences_and_search_keep_command_ids() {
     assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["documents"][0]["name"], "doc.pdf");
 }
 
+/// Cancel after a language pick puts back the language that was drawn before and the fonts it
+/// was drawn with, not only the saved language code.
+#[test]
+fn cancel_after_a_language_pick_restores_the_language_and_its_fonts() {
+    if crate::support::skip_without_catalogs("cancel_after_a_language_pick_restores_the_language_and_its_fonts") {
+        return;
+    }
+    let (mut h, c) = harness();
+    ok(&mut h, &c, "ui.set", json!({ "key": "language", "value": "ja" }));
+    h.run_steps(2);
+    let stack = |h: &Harness<'static, PdfCraftApp>| h.ctx.fonts(|fonts| fonts.definitions().families[&egui::FontFamily::Proportional].clone());
+    let before = stack(&h);
+    ok(&mut h, &c, "ui.command", json!({ "id": "app.preferences" }));
+    h.run_steps(2);
+    let selector = ok(&mut h, &c, "ui.inspect", json!({ "query": "日本語" }));
+    let combo = selector["widgets"].as_array().unwrap().iter().find(|w| w["role"] == "ComboBox").expect("language selector");
+    click_center(&mut h, &c, combo);
+    scroll_list_to(&mut h, "English");
+    ok(&mut h, &c, "ui.click", json!({ "label": "English" }));
+    h.run_steps(2);
+    assert_eq!(pdfcraft_ui_egui::i18n::current().code(), "en", "the pick previews English");
+    ok(&mut h, &c, "ui.click", json!({ "label": "Cancel" }));
+    h.run_steps(2);
+    assert_eq!(pdfcraft_ui_egui::i18n::current().code(), "ja", "Cancel draws the earlier language again");
+    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["language"], "ja", "the saved language never changed");
+    assert_eq!(stack(&h), before, "the earlier language's font order is back");
+}
+
 /// In a Ukrainian interface, Preferences and dialogs show Ukrainian labels, the command palette
 /// finds Split document by its Ukrainian name, its English name or its command id, and a refused
 /// edit's notice names the command in Ukrainian.
