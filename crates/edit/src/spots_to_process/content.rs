@@ -57,12 +57,40 @@ struct Rewriter<'a, 'd> {
     reach: Reach,
     /// The distinct rewrites kept so far for each stream, which units share instead of copying.
     kept: BTreeMap<ObjRef, Vec<Arc<Vec<u8>>>>,
-    /// Images and shadings painted in a converted space with overprint on, and the stream
-    /// painting each; reported once the object is converted.
-    painted: BTreeSet<(Painted, ObjRef)>,
-    /// The shadings of shading patterns selected in a converted space, and each one's index.
-    shades: Vec<Vec<u8>>,
+    marks: Marks,
+    /// Each distinct shading in a converted space, by its key, as its index in `Marks::shades`.
     shade_ids: BTreeMap<Vec<u8>, usize>,
+    /// The shading index of each indirect pattern and shading met, so a repeat is not keyed again.
+    pattern_shades: BTreeMap<ObjRef, Option<usize>>,
+    shading_refs: BTreeMap<ObjRef, Option<usize>>,
+}
+
+/// An image, or a shading by its index in [`Marks::shades`], painted with overprint on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Mark {
+    Image(ObjRef),
+    Shade(usize),
+}
+
+/// Images and shadings painted in a converted space with overprint on, and the stream painting
+/// each; reported once the object is converted.
+#[derive(Default)]
+pub(super) struct Marks {
+    /// The key of each shading a mark names.
+    shades: Vec<Vec<u8>>,
+    painted: BTreeSet<(Mark, ObjRef)>,
+}
+
+impl Marks {
+    /// The streams that painted something now in `done`, in mark order.
+    pub(super) fn converted(self, done: &BTreeSet<Painted>) -> Vec<ObjRef> {
+        let shade_done: Vec<bool> = self.shades.into_iter().map(|k| done.contains(&Painted::Shading(k))).collect();
+        let hit = |m: &Mark| match *m {
+            Mark::Image(x) => done.contains(&Painted::Image(x)),
+            Mark::Shade(i) => shade_done.get(i).copied().unwrap_or(false),
+        };
+        self.painted.iter().filter(|(m, _)| hit(m)).map(|&(_, at)| at).collect()
+    }
 }
 
 /// Distinct rewrites kept for one stream: past two the units drawing it disagree whichever is
@@ -71,7 +99,7 @@ const MAX_KEPT: usize = 2;
 
 /// Rewrite every page's content and its annotations' appearances; the images and shadings that
 /// streams paint with overprint on, for reporting once they are converted.
-pub(super) fn rewrite_pages(spaces: &mut Spaces<'_>, work: &mut Work<'_>, report: &mut SpotsConverted) -> BTreeSet<(Painted, ObjRef)> {
+pub(super) fn rewrite_pages(spaces: &mut Spaces<'_>, work: &mut Work<'_>, report: &mut SpotsConverted) -> Marks {
     let doc = spaces.doc;
     let mut r = Rewriter {
         spaces,
@@ -81,9 +109,10 @@ pub(super) fn rewrite_pages(spaces: &mut Spaces<'_>, work: &mut Work<'_>, report
         unit: Unit::default(),
         reach: Reach::default(),
         kept: BTreeMap::new(),
-        painted: BTreeSet::new(),
-        shades: Vec::new(),
+        marks: Marks::default(),
         shade_ids: BTreeMap::new(),
+        pattern_shades: BTreeMap::new(),
+        shading_refs: BTreeMap::new(),
     };
     let mut units = Vec::new();
     for page in page_list(doc) {
@@ -106,7 +135,7 @@ pub(super) fn rewrite_pages(spaces: &mut Spaces<'_>, work: &mut Work<'_>, report
         }
         work.objects.insert(at, Object::Stream(Stream::flate(dict, &bytes)));
     }
-    r.painted
+    r.marks
 }
 
 pub(super) fn dict_at(doc: &pdfcraft_cos::Document, o: Option<&Object>) -> Dict {
@@ -463,8 +492,8 @@ impl Rewriter<'_, '_> {
         }
         // A shading pattern's paint is reported as `sh`'s is, once its shading is converted.
         for (on, shade) in [(fills && state.op_fill, state.fill_shade), (strokes && state.op_stroke, state.stroke_shade)] {
-            if let Some(key) = shade.filter(|_| on).and_then(|i| self.shades.get(i)) {
-                self.painted.insert((Painted::Shading(key.clone()), at));
+            if let Some(i) = shade.filter(|_| on) {
+                self.marks.painted.insert((Mark::Shade(i), at));
             }
         }
         if text && state.type3 && (state.fill.is_some() || state.stroke.is_some()) {
@@ -476,6 +505,9 @@ impl Rewriter<'_, '_> {
     fn fill_overprinted(&mut self, at: ObjRef, state: GState) {
         if state.fill.is_some() && state.op_fill && !self.unit.overprinted.contains(&at) {
             self.unit.overprinted.push(at);
+        }
+        if let Some(i) = state.fill_shade.filter(|_| state.op_fill) {
+            self.marks.painted.insert((Mark::Shade(i), at));
         }
     }
 
@@ -498,7 +530,7 @@ impl Rewriter<'_, '_> {
                     && self.spaces.lookup(&cs, Some(x), self.report).is_some()
                     && state.op_fill
                 {
-                    self.painted.insert((Painted::Image(x), at));
+                    self.marks.painted.insert((Mark::Image(x), at));
                 }
             }
             _ => {}
@@ -507,15 +539,40 @@ impl Rewriter<'_, '_> {
 
     fn shading(&mut self, at: ObjRef, op: &Op, resources: &Dict, state: GState) {
         let doc = self.spaces.doc;
-        let Some(d) = op.name(0).and_then(|n| resource(doc, resources, b"Shading", n)).map(|s| dict_at(doc, Some(&s))) else {
+        let Some(s) = op.name(0).and_then(|n| resource(doc, resources, b"Shading", n)) else {
             return;
         };
-        if let Some(cs) = d.get(b"ColorSpace")
-            && self.spaces.lookup(cs, None, self.report).is_some()
-            && state.op_fill
-        {
-            self.painted.insert((Painted::Shading(shading_key(&d)), at));
+        if let Some(i) = self.shade_of(Some(&s)).filter(|_| state.op_fill) {
+            self.marks.painted.insert((Mark::Shade(i), at));
         }
+    }
+
+    /// [`Self::shade_index`] of shading `s`, found once per indirect shading.
+    fn shade_of(&mut self, s: Option<&Object>) -> Option<usize> {
+        let doc = self.spaces.doc;
+        let Some(r) = s.and_then(Object::as_ref) else {
+            return self.shade_index(&dict_at(doc, s));
+        };
+        if let Some(&hit) = self.shading_refs.get(&r) {
+            return hit;
+        }
+        let hit = self.shade_index(&dict_at(doc, s));
+        self.shading_refs.insert(r, hit);
+        hit
+    }
+
+    /// The index of shading `d` in `Marks::shades` when its space is converted: the one place a
+    /// shading is keyed, met once per indirect pattern or shading.
+    fn shade_index(&mut self, d: &Dict) -> Option<usize> {
+        self.spaces.lookup(d.get(b"ColorSpace")?, None, self.report)?;
+        let key = shading_key(d);
+        if let Some(&i) = self.shade_ids.get(&key) {
+            return Some(i);
+        }
+        let i = self.marks.shades.len();
+        self.marks.shades.push(key.clone());
+        self.shade_ids.insert(key, i);
+        Some(i)
     }
 
     /// `scn` naming a pattern: walk a tiling pattern's cell. A shading pattern whose shading is in
@@ -529,16 +586,15 @@ impl Rewriter<'_, '_> {
             self.form(at, resources, GState::default(), depth + 1);
             return None;
         }
-        let shading = dict_at(doc, dict_at(doc, Some(&p)).get(b"Shading"));
-        self.spaces.lookup(shading.get(b"ColorSpace")?, None, self.report)?;
-        let key = shading_key(&shading);
-        if let Some(&i) = self.shade_ids.get(&key) {
-            return Some(i);
+        if let Some(&hit) = p.as_ref().and_then(|r| self.pattern_shades.get(&r)) {
+            return hit;
         }
-        let i = self.shades.len();
-        self.shades.push(key.clone());
-        self.shade_ids.insert(key, i);
-        Some(i)
+        let shading = dict_at(doc, Some(&p)).get(b"Shading").cloned();
+        let hit = self.shade_of(shading.as_ref());
+        if let Some(r) = p.as_ref() {
+            self.pattern_shades.insert(r, hit);
+        }
+        hit
     }
 
     /// An inline image in a converted space is refused: its samples are part of the content.

@@ -368,12 +368,10 @@ pub fn convert_spots_to_process(doc: &mut Document, inks: &[String]) -> Result<S
             used: BTreeSet::new(),
         };
         let mut work = Work { doc, objects: BTreeMap::new() };
-        let painted = content::rewrite_pages(&mut spaces, &mut work, &mut report);
+        let marks = content::rewrite_pages(&mut spaces, &mut work, &mut report);
         convert_objects(&mut spaces, &mut work, &mut report);
-        for (what, at) in painted {
-            if spaces.done.contains(&what) {
-                report.overprinted(at);
-            }
+        for at in marks.converted(&spaces.done) {
+            report.overprinted(at);
         }
         report.spaces = spaces.used.len();
         for name in named.iter().filter(|n| !spaces.defined.contains(*n)) {

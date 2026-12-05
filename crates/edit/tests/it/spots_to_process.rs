@@ -528,6 +528,55 @@ fn a_painted_shading_pattern_in_the_spot_loses_its_overprint() {
     assert!(done.shadings == 1 && done.overprint_changed.is_empty(), "a selection never painted loses nothing: {done:?}");
 }
 
+/// A page whose `/P` is a shading pattern in the Gold spot, with `/O` setting `/OP true` and `/S`
+/// setting `/OP true /op false`: stroke overprinted, fill not.
+fn shading_pattern_page(content: &str, more: &[&str]) -> Document {
+    let res = "/ExtGState << /O << /OP true >> /S << /OP true /op false >> >> /XObject << /M 6 0 R >> /Pattern << /P << /PatternType 2 /Shading << /ShadingType 2 /Coords [0 0 10 0] /ColorSpace [/Separation /Gold /DeviceCMYK 5 0 R] /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >> >> >>";
+    page(res, content, more)
+}
+
+/// Whether converting `content` on a [`shading_pattern_page`] reports the page's stream.
+fn pattern_overprint_reported(content: &str, more: &[&str]) -> bool {
+    let mut doc = shading_pattern_page(content, more);
+    let done = convert_spots_to_process(&mut doc, &[]).unwrap();
+    assert_eq!(done.shadings, 1, "the pattern's shading converts either way: {done:?}");
+    done.overprint_changed.contains(&r(4))
+}
+
+#[test]
+fn a_shading_pattern_follows_the_fill_and_stroke_overprint_apart() {
+    let (stroke, fill) = ("0 0 m 9 9 l S", "0 0 10 10 re f");
+    assert!(pattern_overprint_reported(&format!("/S gs /Pattern CS /P SCN {stroke}"), &[]), "the stroke overprints, so its pattern is reported");
+    assert!(!pattern_overprint_reported(&format!("/S gs /Pattern cs /P scn {fill}"), &[]), "the fill does not, so its pattern is not");
+    assert!(!pattern_overprint_reported(&format!("/S gs /Pattern CS /P SCN {fill}"), &[]), "a stroke pattern is not the fill's");
+    assert!(!pattern_overprint_reported(&format!("/S gs /Pattern cs /P scn {stroke}"), &[]), "nor a fill pattern the stroke's");
+}
+
+#[test]
+fn a_colour_set_after_a_shading_pattern_clears_it() {
+    let fill = "0 0 10 10 re f";
+    assert!(pattern_overprint_reported(&format!("/O gs /Pattern cs /P scn {fill}"), &[]), "the pattern painted is reported");
+    assert!(!pattern_overprint_reported(&format!("/O gs /Pattern cs /P scn 0.5 g {fill}"), &[]), "g replaces the fill");
+    assert!(!pattern_overprint_reported(&format!("/O gs /Pattern cs /P scn /DeviceGray cs {fill}"), &[]), "and so does cs");
+    assert!(pattern_overprint_reported(&format!("/O gs /Pattern cs /P scn 0 G {fill}"), &[]), "a stroke colour leaves the fill's pattern");
+}
+
+#[test]
+fn invisible_text_does_not_paint_its_shading_pattern() {
+    let text = |mode: u8| format!("/O gs /Pattern cs /P scn BT {mode} Tr (a) Tj ET");
+    assert!(pattern_overprint_reported(&text(0), &[]), "filled text paints the pattern");
+    assert!(!pattern_overprint_reported(&text(7), &[]), "Tr 7 paints nothing");
+}
+
+#[test]
+fn a_stencil_mask_paints_the_fill_shading_pattern() {
+    let mask = "<< /Type /XObject /Subtype /Image /Width 8 /Height 1 /BitsPerComponent 1 /ImageMask true >>hex:AA";
+    let inline = "BI /IM true /W 8 /H 1 /BPC 1 ID U EI";
+    assert!(pattern_overprint_reported("/O gs /Pattern cs /P scn /M Do", &[mask]), "a stencil XObject paints the fill pattern");
+    assert!(pattern_overprint_reported(&format!("/O gs /Pattern cs /P scn {inline}"), &[mask]), "and so does an inline stencil");
+    assert!(!pattern_overprint_reported(&format!("/S gs /Pattern cs /P scn /M Do {inline}"), &[mask]), "not with the fill's overprint off");
+}
+
 #[test]
 fn a_space_nothing_was_converted_out_of_is_not_counted() {
     let keyed = "<< /Type /XObject /Subtype /Image /Width 2 /Height 1 /BitsPerComponent 8 /Mask [0 0] /ColorSpace [/Separation /Gold /DeviceCMYK 5 0 R] >>hex:00FF";
