@@ -81,5 +81,8 @@ fn image_edit_sets_opacity_that_renders_undoes_and_saves() {
     let saved = ok(&mut a, "doc_open", json!({ "path": "out.pdf" }))["doc"].as_u64().unwrap();
     assert!((opacity(&mut a, saved) - 0.5).abs() < 1e-6, "after save and reopen");
     assert_eq!(middle(&mut a, saved), half);
+
+    ok(&mut a, "image_edit", json!({ "doc": saved, "page": 1, "image": 1, "action": "opacity", "opacity": 0.9999 }));
+    assert!((opacity(&mut a, saved) - 0.9999).abs() < 1e-9, "an accepted opacity reads back as set, not rounded to opaque");
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -421,7 +421,7 @@ impl Automation {
                     .iter()
                     .enumerate()
                     .map(|(i, im)| {
-                        let opacity = opacities.get(i).map(|o| (o * 1000.0).round() / 1000.0);
+                        let opacity = opacities.get(i).copied();
                         let (u, v) = (info.user_to_view(im.rect[0] as f32, im.rect[1] as f32), info.user_to_view(im.rect[2] as f32, im.rect[3] as f32));
                         let visible = im.visible_rect.map(|rect| {
                             let (u, v) = (info.user_to_view(rect[0] as f32, rect[1] as f32), info.user_to_view(rect[2] as f32, rect[3] as f32));
