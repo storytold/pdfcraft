@@ -1,4 +1,5 @@
-use pdfcraft_fonts::shaped_text::{Piece, ShapedFonts, clusters, first_undrawable_in_line, is_thai, thai_message, thai_pieces};
+use pdfcraft_fonts::layout::{LayoutConfig, relayout_line};
+use pdfcraft_fonts::shaped_text::{Piece, ShapedFonts, clusters, is_thai, thai_message};
 
 use super::{Dict, Document, EditError, Object, Rgb, added};
 
@@ -22,8 +23,19 @@ impl MarkText {
         pages: &[usize],
         lines: impl IntoIterator<Item = &'a str>,
     ) -> Result<Self, EditError> {
-        let thai = |line: &str| thai_pieces(line).map_err(|e| EditError::Invalid(thai_message(e, line)));
-        let pieces = lines.into_iter().filter(|l| l.chars().any(is_thai)).map(thai).collect::<Result<Vec<_>, _>>()?;
+        let laid = |line: &str| relayout_line(line, 1.0, LayoutConfig::TEXT_BOX, |_, _| 0.0);
+        let mut pieces: Vec<Vec<Piece>> = Vec::new();
+        for text in lines {
+            let line = laid(text);
+            // Thai this build cannot draw is refused here, as before. Any other undrawable
+            // character was already refused by the caller's gate (`first_undrawable`).
+            if let Some(refusal) = line.undrawable.filter(|u| is_thai(u.c)) {
+                return Err(EditError::Invalid(thai_message(refusal.why, text)));
+            }
+            if line.pieces.iter().any(|piece| matches!(piece, Piece::Shaped(_))) {
+                pieces.push(line.pieces);
+            }
+        }
         if pieces.is_empty() {
             return Ok(Self::default());
         }
@@ -56,9 +68,8 @@ impl MarkText {
         width: impl Fn(&str) -> f64,
         current: &mut Option<usize>,
     ) {
-        let plain = || vec![Piece::Latin(line.into())];
-        // `new` shaped every line drawn, so this shapes.
-        let pieces = if self.fonts.is_empty() || !line.chars().any(is_thai) { plain() } else { thai_pieces(line).unwrap_or_else(|_| plain()) };
+        // The same pieces `new` shaped, so a mark draws exactly what the gate judged drawable.
+        let pieces = relayout_line(line, size, LayoutConfig::TEXT_BOX, |_, _| 0.0).pieces;
         self.shaped.show_line(out, &pieces, x, y, size, latin, pdfcraft_fonts::win_ansi, width, current);
     }
 
@@ -141,7 +152,12 @@ impl HeaderFooter {
     /// `expand`'s output is, covers every page (and a `\r` that would be drawn is refused too).
     /// The dialog asks this too, so its preview never offers text that applying refuses (#2013).
     pub fn first_undrawable(&self) -> Option<char> {
-        self.text.iter().flat_map(|t| t.lines()).find_map(first_undrawable_in_line)
+        let gate = |line: &str| relayout_line(line, 1.0, LayoutConfig::TEXT_BOX, |_, _| 0.0).undrawable.map(|u| u.c);
+        // Checked after the tokens expand, because that is the text applying draws: a field the
+        // token parser drops must not block the header. Tokens add digits and separators only, so
+        // the characters checked do not depend on the page. A blank slot is not drawn, so it is
+        // not checked (the paint loop skips it too).
+        self.text.iter().filter(|t| !t.trim().is_empty()).find_map(|t| expand(t, 1, 1, 1, &Context::default()).lines().find_map(gate))
     }
 
     /// The room the header and the footer take at the top and the bottom of a page, in points:
@@ -373,9 +389,10 @@ impl Watermark {
     /// the standard fonts nor (for Thai) the Thai face can draw it (#125). A picture watermark
     /// draws no text.
     pub fn first_undrawable(&self) -> Option<char> {
+        let gate = |line: &str| relayout_line(line, 1.0, LayoutConfig::TEXT_BOX, |_, _| 0.0).undrawable.map(|u| u.c);
         match self.source {
             Some(_) => None,
-            None => self.text.trim().lines().find_map(first_undrawable_in_line),
+            None => self.text.trim().lines().find_map(gate),
         }
     }
 }
@@ -549,5 +566,20 @@ mod expand_tests {
         assert_eq!(expand("<<<1>>>", 3, 9, 1, &cx), "<3>");
         assert_eq!(expand("<< <<1>>", 3, 9, 1, &cx), "<< 3");
         assert_eq!(expand("<<x>> <<1>>", 3, 9, 1, &cx), "<<x>> 3");
+    }
+
+    #[test]
+    fn a_header_is_checked_after_its_tokens_expand() {
+        let hf = |t: &str| HeaderFooter {
+            text: [t.into(), String::new(), String::new(), String::new(), String::new(), String::new()],
+            ..HeaderFooter::default()
+        };
+        // The token parser drops the invalid start field, so applying draws ASCII only: the gate
+        // must not refuse the header for a character nothing would draw.
+        assert_eq!(hf("<<Bates Number#6#中#ACME#>>").first_undrawable(), None);
+        // A field the expansion keeps is still refused: here the prefix is drawn.
+        assert_eq!(hf("<<Bates Number#6#1#中以#>>").first_undrawable(), Some('中'));
+        // Text the expansion keeps is still refused.
+        assert_eq!(hf("中以").first_undrawable(), Some('中'));
     }
 }

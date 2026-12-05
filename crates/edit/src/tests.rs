@@ -8574,6 +8574,31 @@ fn header_and_watermark_drawability_matches_what_applying_refuses() {
 /// Thai in a header, footer or text watermark is drawn from the Thai face as Add text draws it:
 /// Type 3 glyphs with a ToUnicode map, one set of fonts shared by every page the mark goes on,
 /// beside the mark's standard face. A build without a Thai face refuses it, saying what to do.
+/// A header field the token parser drops is not drawn, so neither the gate nor applying refuses
+/// the header for it; a field the expansion keeps is refused by both.
+#[test]
+fn a_header_refuses_only_what_its_expanded_lines_draw() {
+    let hf = |t: &str| HeaderFooter {
+        text: [t.into(), String::new(), String::new(), String::new(), String::new(), String::new()],
+        ..HeaderFooter::default()
+    };
+    let mut doc = fixture();
+    // The invalid start field is dropped by the parser, so the drawn line is ASCII.
+    let dropped = hf("<<Bates Number#6#中#ACME#>>");
+    assert_eq!(dropped.first_undrawable(), None);
+    add_header_footer(&mut doc, &[0], &dropped, true, &cx()).unwrap();
+    let drawn = streams(&reopen(&doc), 0).concat();
+    assert!(drawn.contains("ACME000001"), "{drawn}");
+    assert!(!drawn.contains("(?"), "{drawn}");
+    // A prefix the expansion keeps is drawn, so both refuse it.
+    let kept = hf("<<Bates Number#6#1#中以#>>");
+    assert_eq!(kept.first_undrawable(), Some('中'));
+    let before = streams(&reopen(&doc), 0);
+    let err = add_header_footer(&mut doc, &[0], &kept, true, &cx()).unwrap_err().to_string();
+    assert!(err.contains("U+4E2D"), "{err}");
+    assert_eq!(streams(&reopen(&doc), 0), before, "a refused header changes nothing");
+}
+
 #[test]
 fn thai_headers_footers_and_watermarks_are_drawn_from_the_thai_face() {
     let blank = String::new;
