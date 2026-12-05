@@ -12,7 +12,9 @@
 //! average at most [`MAX_MEAN_CELL_CHARS`] characters, and no other text lies among its rows (a
 //! wrapped line, or text whose place is unknown, drawn between its cells); otherwise it stays
 //! paragraphs and is reported for review. A column of prose lines set on the rows' baselines beside
-//! a table therefore keeps the whole block paragraphs.
+//! a table therefore keeps the whole block paragraphs. Prose lines short enough to stay within the
+//! limit, left-aligned on those baselines, are not told apart from a column of cells: where they
+//! are, they are tagged as one.
 //! The first row is a header row when it is bold and the others are not, or when it is set apart
 //! by a gap at least [`APART_RATIO`] times every other row gap. Ruling lines are not read, and
 //! cells that span rows or columns are not recognised.
