@@ -264,6 +264,8 @@ fn node_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
         "getAttribute" => node_method(ctx, idx, props::get_attribute),
         "getElement" => node_method(ctx, idx, props::get_element),
         "isPropertySpecified" => node_method(ctx, idx, props::is_property_specified),
+        // `xfa.datasets.data.form1.assignNode(…)`: on the data node standing for this object.
+        "assignNode" => node_method(ctx, idx, super::data::form_assign),
         "setAttribute" | "execEvent" | "execInitialize" | "execCalculate" | "execValidate" | "setElement" | "loadXML" | "saveXML" | "clone" => {
             function(ctx, NativeFunction::from_fn_ptr(noop)).into()
         }
@@ -288,7 +290,12 @@ fn node_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
                 None if props::NODE_PROPS.contains(&other) => props::prop_object(ctx, idx, &props::node_prop_path(other))?,
                 // Members not modelled yet take any read or write without complaint.
                 None if SINK_MEMBERS.contains(&other) => sink(ctx)?,
-                None => JsValue::undefined(),
+                // Past the form's objects, the data (`xfa.datasets.data.form1.vars`, which is
+                // the form here): a data node of the name under this object's data node.
+                None => match super::data::data_child(ctx, idx, other)? {
+                    Some(d) => super::data::data_object(ctx, d)?,
+                    None => JsValue::undefined(),
+                },
             }
         }
     })
@@ -403,6 +410,14 @@ pub(super) fn resolver(ctx: &mut Context, from: usize, many: bool) -> JsResult<J
                 (false, true) => node_object(ctx, node),
                 (false, false) => props::prop_object(ctx, node, &path),
             };
+        }
+        // An expression into the data the form has no object for
+        // (`xfa.datasets.data.form1.vars.flag`): the data nodes it names.
+        if found.is_empty() {
+            let data = super::data::resolve_data(ctx, &expr)?;
+            if !data.is_empty() {
+                return if many { super::data::list(ctx, &data) } else { super::data::data_object(ctx, data.first().copied().unwrap_or(0)) };
+            }
         }
         if many {
             return list_object(ctx, &found);
