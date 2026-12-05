@@ -2999,7 +2999,7 @@ fn a_link_events_target_is_the_document() {
     let o = go("JSON.stringify(event); JSON.stringify(this); (event.target === this) + ':' + event.type + ':' + event.name", &link);
     assert_eq!(o.error, None);
     assert_eq!(o.result.as_deref(), Some("true:Link:Mouse Up"));
-    assert_eq!(go("event.target === null", &Event::doc("Console")).result.as_deref(), Some("true"), "other document events keep none");
+    assert_eq!(go("event.target === null", &Event::doc("Console")).result.as_deref(), Some("true"), "console input keeps none");
 }
 
 /// `app.openDoc` only queues a request (the viewer asks before opening a file) and answers null;
