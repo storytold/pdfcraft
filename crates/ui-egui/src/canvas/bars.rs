@@ -15,9 +15,12 @@ pub(super) fn in_size_hint_zone(area: Rect, p: Pos2) -> bool {
 /// in that quadrant, as Acrobat does. Same formatter and unit as Document Properties. The pointer
 /// counts only when it is over the body in the body's own layer, so a dialog or popup above hides the hint.
 pub(super) fn page_size_hint(ui: &mut egui::Ui, body: &PageBody<'_>, page: &pdfcraft_render::PageInfo, units: crate::units::Unit) {
-    let probe = ui.interact(body.rect, ui.scope_id().with("page-size-hint-zone"), egui::Sense::hover());
-    let inside = probe.hover_pos().is_some_and(|p| in_size_hint_zone(body.rect, p));
-    if !inside {
+    let Some(pointer) = ui.input(|i| i.pointer.hover_pos()) else { return };
+    let layer = ui.layer_id();
+    let ctx = ui.ctx();
+    let local = ctx.layer_transform_from_global(layer).map_or(pointer, |transform| transform * pointer);
+    // Check the canvas layer without letting the badge's own text take away its hover.
+    if ctx.layer_id_at(pointer) != Some(layer) || !ui.clip_rect().contains(local) || !in_size_hint_zone(body.rect, local) {
         return;
     }
     let text = units.size(f64::from(page.width), f64::from(page.height));
