@@ -1916,6 +1916,80 @@ fn unicode_map(doc: &Document, font: &Dict, composite: bool, reads: &mut Reads<'
         }
         _ => {}
     }
+    if composite {
+        out.encoding.extend(program_texts_for_holes(doc, font, &out, reads));
+    }
+    out
+}
+
+/// Widest gap in a ToUnicode map that [`program_texts_for_holes`] fills.
+const MAX_TO_UNICODE_HOLE: u32 = 2;
+
+/// Codes a composite font's ToUnicode leaves out between codes it maps (a hole of at most
+/// [`MAX_TO_UNICODE_HOLE`]), with the text its embedded TrueType program's own Unicode cmap gives
+/// their glyphs. Some producers drop a letter from an alphabet they otherwise map (a Word file
+/// rewritten elsewhere maps every Hebrew letter but nun), so that letter vanished from the text
+/// read, and an edit wrote the line back without it. Only `Identity-H`/`-V` codes (code = CID) are
+/// read, through an identity or stream `/CIDToGIDMap`; private-use and control characters are not
+/// taken. ToUnicode still wins: these go in [`Unicode::encoding`], read only where it maps nothing.
+fn program_texts_for_holes(doc: &Document, font: &Dict, map: &Unicode, reads: &mut Reads<'_>) -> Vec<(u32, String)> {
+    use skrifa::MetadataProvider as _;
+    let identity = |n: &[u8]| matches!(n, b"Identity-H" | b"Identity-V");
+    if !matches!(font.get(b"Encoding").map(|e| doc.resolve(e)).as_deref(), Some(Object::Name(n)) if identity(n)) {
+        return Vec::new();
+    }
+    let mut mapped: Vec<u32> = map.explicit.keys().copied().filter(|c| *c < 0x1_0000).collect();
+    for r in &map.ranges {
+        mapped.extend((r.lo..=r.hi.min(0xFFFF)).take(0x1_0000));
+    }
+    mapped.sort_unstable();
+    mapped.dedup();
+    let holes: Vec<u32> = mapped
+        .windows(2)
+        .filter_map(|w| <[u32; 2]>::try_from(w).ok())
+        .filter(|[a, b]| b - a > 1 && b - a <= MAX_TO_UNICODE_HOLE + 1)
+        .flat_map(|[a, b]| a + 1..b)
+        .filter(|code| map.text(*code).is_none())
+        .collect();
+    if holes.is_empty() {
+        return Vec::new();
+    }
+    let Some(descendant) = dict(doc, font.get(b"DescendantFonts").and_then(|o| doc.resolve(o).as_array().and_then(|a| a.first()).cloned()).as_ref())
+    else {
+        return Vec::new();
+    };
+    let gid_map = match descendant.get(b"CIDToGIDMap").map(|o| doc.resolve(o)).as_deref() {
+        None | Some(Object::Name(_)) => None,
+        Some(Object::Stream(s)) => match reads.decode(s, MAX_CID_TO_GID) {
+            Some(data) => Some(data),
+            None => return Vec::new(),
+        },
+        Some(_) => return Vec::new(),
+    };
+    let gid_of = |cid: u32| -> Option<u32> {
+        match &gid_map {
+            None => Some(cid),
+            Some(data) => {
+                let at = usize::try_from(cid).ok()?.checked_mul(2)?;
+                data.get(at..at + 2).map(|b| u32::from(u16::from_be_bytes([b[0], b[1]])))
+            }
+        }
+    };
+    let Some(program) = dict(doc, descendant.get(b"FontDescriptor")).and_then(|d| d.get(b"FontFile2").cloned()) else { return Vec::new() };
+    let program = doc.resolve(&program);
+    let Object::Stream(stream) = program.as_ref() else { return Vec::new() };
+    let Some(bytes) = reads.decode(stream, MAX_SFNT) else { return Vec::new() };
+    let Ok(face) = skrifa::FontRef::from_index(&bytes, 0) else { return Vec::new() };
+    let wanted: HashMap<u32, u32> = holes.iter().filter_map(|&code| gid_of(code).filter(|gid| *gid != 0).map(|gid| (gid, code))).collect();
+    let mut found: HashMap<u32, char> = HashMap::new();
+    for (codepoint, gid) in face.charmap().mappings() {
+        let Some(&code) = wanted.get(&gid.to_u32()) else { continue };
+        let Some(ch) = char::from_u32(codepoint).filter(|c| !c.is_control() && !matches!(u32::from(*c), 0xE000..=0xF8FF)) else { continue };
+        // The lowest code point a glyph is reached by, so the result doesn't depend on table order.
+        found.entry(code).and_modify(|have| *have = (*have).min(ch)).or_insert(ch);
+    }
+    let mut out: Vec<(u32, String)> = found.into_iter().map(|(code, ch)| (code, ch.to_string())).collect();
+    out.sort_unstable();
     out
 }
 
