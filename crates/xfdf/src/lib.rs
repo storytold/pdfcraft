@@ -99,6 +99,28 @@ pub struct Report {
     /// What the import left out of a comment it did import, each as "name: why" (an appearance
     /// it could not read: the comment is drawn from its other entries instead).
     pub skipped: Vec<String>,
+    /// Files an imported comment brought into the document (a file-attachment comment of an FDF
+    /// carries its file along). Imported, not skipped: listed so the user knows the document
+    /// now holds them.
+    pub attachments: Vec<Attachment>,
+    /// Files beyond the few `attachments` lists per comment (a comment crowding its file
+    /// specification with streams): imported too, counted here so they are not silent.
+    pub attachments_unlisted: usize,
+}
+
+/// An embedded file a comment import brought into the document.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Attachment {
+    /// The comment's name (`/NM`).
+    pub comment: String,
+    /// The file's name, from its file specification.
+    pub file: String,
+    /// Its size in bytes: as the file gives it (`/Params /Size`), else decoded from its stream,
+    /// else the stored length (`stored`), which a compressed file's real size exceeds.
+    pub size: usize,
+    /// `size` is the stored length of the data (it could not be decoded within the import's
+    /// allowance), not the file's size.
+    pub stored: bool,
 }
 
 /// Form data as XML, CSV or tab-delimited text (Acrobat's Export data formats).

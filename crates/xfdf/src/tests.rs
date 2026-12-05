@@ -1933,6 +1933,132 @@ fn a_same_named_comment_import_never_replaces_a_form_widget() {
     assert_eq!(doc.get(widget), before, "the widget was overwritten by an imported comment");
 }
 
+/// An FDF comment's /A and /AA (page-open JavaScript, Launch) are not copied into the document.
+#[test]
+fn fdf_comment_actions_are_not_imported() {
+    let fdf = b"%FDF-1.2\n1 0 obj\n<< /FDF << /Annots [<< /Subtype /Text /NM (t1) /Page 0 /Rect [10 10 30 30] /Contents (hi) /A << /S /Launch /F (calc.exe) >> /AA << /PO << /S /JavaScript /JS (app.alert) >> >> >>] >> >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
+    let mut doc = blank();
+    let report = import(&mut doc, fdf).unwrap();
+    assert_eq!(report.comments, 1);
+    assert_eq!(report.skipped.len(), 2, "{:?}", report.skipped);
+    let page = pdfcraft_model::pages(&doc)[0].clone();
+    let note = doc
+        .resolve(page.dict.get(b"Annots").unwrap())
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|a| a.as_ref().and_then(|r| doc.get(r).as_dict().cloned()))
+        .find(|d| d.name(b"Subtype") == Some(b"Text".as_slice()))
+        .unwrap();
+    assert!(note.get(b"A").is_none() && note.get(b"AA").is_none(), "an action was imported: {note:?}");
+    assert!(note.get(b"Contents").is_some());
+}
+
+/// An FDF file-attachment comment brings its file along: the report lists it (comment, file name,
+/// size of the embedded data), and a comment without a file is not listed.
+#[test]
+fn fdf_import_reports_the_files_its_comments_bring_in() {
+    // att1: /F and /UF name the same stream (one file). att2: two distinct streams. t1: no file.
+    let fdf = b"%FDF-1.2\n1 0 obj\n<< /FDF << /Annots [\
+        << /Subtype /FileAttachment /NM (att1) /Page 0 /Rect [10 10 30 30] /FS << /Type /Filespec /F (a.txt) /UF (report.txt) /EF << /F 2 0 R /UF 2 0 R >> >> >> \
+        << /Subtype /FileAttachment /NM (att2) /Page 0 /Rect [10 40 30 60] /FS << /Type /Filespec /F (b.txt) /EF << /F 2 0 R /DOS 3 0 R >> >> >> \
+        << /Subtype /Text /NM (t1) /Page 0 /Rect [40 10 60 30] /Contents (hi) >>] >> >>\nendobj\n\
+        2 0 obj\n<< /Length 11 >>\nstream\nhello world\nendstream\nendobj\n\
+        3 0 obj\n<< /Length 5 /Params << /Size 40 >> >>\nstream\nhello\nendstream\nendobj\n\
+        trailer\n<< /Root 1 0 R >>\n%%EOF\n";
+    let mut doc = blank();
+    let report = import(&mut doc, fdf).unwrap();
+    assert_eq!(report.comments, 3);
+    let of = |c: &str| report.attachments.iter().filter(|a| a.comment == c).collect::<Vec<_>>();
+    assert_eq!(of("att1"), vec![&Attachment { comment: "att1".into(), file: "report.txt".into(), size: 11, stored: false }]);
+    let att2 = of("att2");
+    assert_eq!(att2.len(), 2, "{att2:?}");
+    assert!(att2.iter().any(|a| a.size == 40 && !a.stored), "a declared size is reported as declared: {att2:?}");
+    assert!(of("t1").is_empty(), "a comment without a file was listed: {:?}", report.attachments);
+    assert!(report.skipped.is_empty(), "an imported file was reported as skipped: {:?}", report.skipped);
+}
+
+/// A compressed embedded file without a declared size is reported at its decoded length, larger
+/// than the stored one; data that is not valid Flate falls back to the stored length, as stored.
+#[test]
+fn fdf_import_measures_a_compressed_embedded_file() {
+    let data = vec![b'a'; 5000];
+    let packed = pdfcraft_filters::encode_flate(&data);
+    let stream = |packed: &[u8]| {
+        let mut o = format!("3 0 obj\n<< /Filter /FlateDecode /Length {} >>\nstream\n", packed.len()).into_bytes();
+        o.extend_from_slice(packed);
+        o.extend_from_slice(b"\nendstream\nendobj\n");
+        o
+    };
+    let fdf = |packed: &[u8]| {
+        let mut f = b"%FDF-1.2\n1 0 obj\n<< /FDF << /Annots [<< /Subtype /FileAttachment /NM (att) /Page 0 /Rect [10 10 30 30] /FS << /UF (big.txt) /EF << /F 3 0 R >> >> >>] >> >>\nendobj\n".to_vec();
+        f.extend(stream(packed));
+        f.extend_from_slice(b"trailer\n<< /Root 1 0 R >>\n%%EOF\n");
+        f
+    };
+    let mut doc = blank();
+    let report = import(&mut doc, &fdf(&packed)).unwrap();
+    let [a] = report.attachments.as_slice() else { panic!("{:?}", report.attachments) };
+    assert!(a.size == data.len() && a.size > packed.len() && !a.stored, "{a:?} (stored {})", packed.len());
+    // Not Flate data: the stored length, said to be stored.
+    let junk = vec![0xff; 40];
+    let mut doc = blank();
+    let report = import(&mut doc, &fdf(&junk)).unwrap();
+    let [a] = report.attachments.as_slice() else { panic!("{:?}", report.attachments) };
+    assert!(a.stored && a.size == junk.len(), "{a:?}");
+}
+
+/// Many comments pointing at one compressed file: it is measured once, so the import's allowance
+/// for measuring is not spent again for each of them and every comment gets the decoded size.
+#[test]
+fn fdf_import_measures_a_shared_embedded_file_once() {
+    // 1 MiB decoded, a few hundred bytes encoded; 24 comments would decode 24 MiB, past the allowance.
+    let data = vec![0u8; 1 << 20];
+    let packed = pdfcraft_filters::encode_flate(&data);
+    let comments = 24;
+    let mut f = b"%FDF-1.2\n1 0 obj\n<< /FDF << /Annots [".to_vec();
+    for n in 0..comments {
+        f.extend(
+            format!("<< /Subtype /FileAttachment /NM (att{n}) /Page 0 /Rect [10 10 30 30] /FS << /UF (big.bin) /EF << /F 3 0 R >> >> >> ")
+                .into_bytes(),
+        );
+    }
+    f.extend(format!("] >> >>\nendobj\n3 0 obj\n<< /Filter /FlateDecode /Length {} >>\nstream\n", packed.len()).into_bytes());
+    f.extend_from_slice(&packed);
+    f.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    let mut doc = blank();
+    let report = import(&mut doc, &f).unwrap();
+    assert_eq!(report.attachments.len(), comments);
+    assert!(
+        report.attachments.iter().all(|a| a.size == data.len() && !a.stored),
+        "a comment was left with the stored size: {:?}",
+        report.attachments.iter().filter(|a| a.stored).count()
+    );
+}
+
+/// A comment with very many embedded streams and a very long name: the report lists a bounded
+/// number of files with bounded names, and counts the rest.
+#[test]
+fn fdf_import_report_of_a_crowded_attachment_stays_bounded() {
+    let streams = 200;
+    let mut ef = String::new();
+    let mut objs = String::new();
+    for n in 0..streams {
+        ef.push_str(&format!("/K{n} {} 0 R ", n + 2));
+        objs.push_str(&format!("{} 0 obj\n<< /Length 1 >>\nstream\nx\nendstream\nendobj\n", n + 2));
+    }
+    let long = "N".repeat(50_000);
+    let fdf = format!(
+        "%FDF-1.2\n1 0 obj\n<< /FDF << /Annots [<< /Subtype /FileAttachment /NM ({long}) /Page 0 /Rect [10 10 30 30] /FS << /UF ({long}) /EF << {ef}>> >> >>] >> >>\nendobj\n{objs}trailer\n<< /Root 1 0 R >>\n%%EOF\n"
+    );
+    let mut doc = blank();
+    let report = import(&mut doc, fdf.as_bytes()).unwrap();
+    assert_eq!(report.comments, 1);
+    assert!(!report.attachments.is_empty() && report.attachments.len() < streams, "{}", report.attachments.len());
+    assert!(report.attachments.iter().all(|a| a.comment.len() < long.len() && a.file.len() < long.len()));
+    assert_eq!(report.attachments.len() + report.attachments_unlisted, streams, "a file was left out of the report");
+}
+
 #[test]
 fn an_imported_rect_only_or_transparent_redaction_mark_is_drawn_for_review() {
     let xfdf = br#"<xfdf><annots><redact page="0" name="r1" rect="60,600,560,620" opacity="0"/></annots></xfdf>"#;
