@@ -11,7 +11,7 @@ use craft::host::queue::{JobQueue, Priority, QueueOptions, QueueOrder};
 use craft::pages::ui::{PageRangeChoices, PageRangeOptions};
 use craft::pages::{PageRange, PageScope, Subset};
 use craft::ui::contract::Show;
-use craft::ui::dialog::{DialogResult, dialog_id};
+use craft::ui::dialog::{DialogId, DialogResult, dialog_id};
 use craft::ui::display::Text;
 use craft::ui::patterns::form_dialogs::{
     DialogFields, FieldValue, HostedParamDialog, PagerStep, PagerUnit, PanePager, Param, ParamDialog, ParamKind, ParamResult, PreviewState,
@@ -1560,46 +1560,12 @@ impl PdfCraftApp {
             });
         }
         if kind == MarkKind::HeaderFooter && edited.iter().any(|k| BATES_KEYS.contains(&k.as_str())) {
-            for key in ["bates.prefix", "bates.suffix"] {
-                if let Some(raw) = fields.text(key) {
-                    let clean = sanitize_bates_affix(raw);
-                    if clean != raw {
-                        fields.set(key, FieldValue::Text(clean.clone()));
-                        if let Some(dialog) = self.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
-                            dialog.set_field(key, FieldValue::Text(clean));
-                        }
-                    }
-                }
-            }
-            let digits = fields.int("bates.digits").map_or(self.marks_draft.bates_digits, |n| n.clamp(1, 15) as usize);
-            let start = fields.int("bates.start").map_or(self.marks_draft.bates_start, |n| n.clamp(1, 999_999) as u64);
-            let prefix = fields.text("bates.prefix").map(sanitize_bates_affix).unwrap_or_else(|| self.marks_draft.bates_prefix.clone());
-            let suffix = fields.text("bates.suffix").map(sanitize_bates_affix).unwrap_or_else(|| self.marks_draft.bates_suffix.clone());
-            let focused = fields.int("hf.focused").map_or(self.marks_draft.focused_box, |k| k.clamp(0, 5) as usize);
-            let mut hf = self.marks_draft.hf.clone();
-            for (k, slot) in hf.text.iter_mut().enumerate() {
-                if let Some(text) = fields.text(&format!("hf.text.{k}")) {
-                    text.clone_into(slot);
-                }
-            }
-            update_bates_token(&mut hf, focused, digits, start, &prefix, &suffix);
-            for (k, text) in hf.text.iter().enumerate() {
-                let key = format!("hf.text.{k}");
-                if fields.text(&key) != Some(text.as_str()) {
-                    fields.set(key.clone(), FieldValue::Text(text.clone()));
-                    if let Some(dialog) = self.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
-                        dialog.set_field(key, FieldValue::Text(text.clone()));
-                    }
-                }
-            }
+            self.apply_bates_edits(id, &mut fields);
         }
         if let Some(action) = action {
             let focused = fields.int("hf.focused").map_or(0, |k| k.clamp(0, 5));
             let token = if action == "insert.bates" {
-                let digits = fields.int("bates.digits").map_or(self.marks_draft.bates_digits, |n| n.clamp(1, 15) as usize);
-                let start = fields.int("bates.start").map_or(self.marks_draft.bates_start, |n| n.clamp(1, 999_999) as u64);
-                let prefix = fields.text("bates.prefix").map(sanitize_bates_affix).unwrap_or_else(|| self.marks_draft.bates_prefix.clone());
-                let suffix = fields.text("bates.suffix").map(sanitize_bates_affix).unwrap_or_else(|| self.marks_draft.bates_suffix.clone());
+                let (digits, start, prefix, suffix) = self.bates_options(&fields);
                 Some(format_bates_token(digits, start, &prefix, &suffix))
             } else {
                 let (formats, key): (&[&str], _) =
@@ -1687,6 +1653,49 @@ impl PdfCraftApp {
             }
         }
         self.marks_preview = Some(preview);
+    }
+
+    /// The Bates options from `fields`, clamped and sanitized, falling back to the draft.
+    fn bates_options(&self, fields: &DialogFields) -> (usize, u64, String, String) {
+        let digits = fields.int("bates.digits").map_or(self.marks_draft.bates_digits, |n| n.clamp(1, 15) as usize);
+        let start = fields.int("bates.start").map_or(self.marks_draft.bates_start, |n| n.clamp(1, 999_999) as u64);
+        let prefix = fields.text("bates.prefix").map(sanitize_bates_affix).unwrap_or_else(|| self.marks_draft.bates_prefix.clone());
+        let suffix = fields.text("bates.suffix").map(sanitize_bates_affix).unwrap_or_else(|| self.marks_draft.bates_suffix.clone());
+        (digits, start, prefix, suffix)
+    }
+
+    /// Sanitizes edited Bates affixes and updates any Bates token in the header and footer text
+    /// boxes to match the current Bates options.
+    fn apply_bates_edits(&mut self, id: DialogId, fields: &mut DialogFields) {
+        for key in ["bates.prefix", "bates.suffix"] {
+            if let Some(raw) = fields.text(key) {
+                let clean = sanitize_bates_affix(raw);
+                if clean != raw {
+                    fields.set(key, FieldValue::Text(clean.clone()));
+                    if let Some(dialog) = self.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
+                        dialog.set_field(key, FieldValue::Text(clean));
+                    }
+                }
+            }
+        }
+        let (digits, start, prefix, suffix) = self.bates_options(fields);
+        let focused = fields.int("hf.focused").map_or(self.marks_draft.focused_box, |k| k.clamp(0, 5) as usize);
+        let mut hf = self.marks_draft.hf.clone();
+        for (k, slot) in hf.text.iter_mut().enumerate() {
+            if let Some(text) = fields.text(&format!("hf.text.{k}")) {
+                text.clone_into(slot);
+            }
+        }
+        update_bates_token(&mut hf, focused, digits, start, &prefix, &suffix);
+        for (k, text) in hf.text.iter().enumerate() {
+            let key = format!("hf.text.{k}");
+            if fields.text(&key) != Some(text.as_str()) {
+                fields.set(key.clone(), FieldValue::Text(text.clone()));
+                if let Some(dialog) = self.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
+                    dialog.set_field(key, FieldValue::Text(text.clone()));
+                }
+            }
+        }
     }
 
     /// OK answered: the values go into the draft and the edit is applied.
