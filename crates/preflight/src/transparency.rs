@@ -124,8 +124,8 @@ fn walk_page<'a>(doc: &'a Document, page: &Dict, shared: &'a mut Shared) -> Walk
 /// XObject's it reaches, only the entries that content names are read. Pages often share one
 /// resource dictionary holding what any of them draws, and an image or graphics state one page
 /// uses would otherwise count on every page; a print-ready sheet draws each page as a form that
-/// keeps that dictionary. When some of the page's content can't be read, every entry counts, as
-/// in [`page_painting`]; when a form's can't, every entry of that form's resources does.
+/// keeps that dictionary. When some of the page's content can't be read cleanly, every entry
+/// counts, as in [`page_painting`]; when a form's can't, every entry of that form's resources does.
 pub(crate) fn page_draws_transparently(doc: &Document, page: &Dict) -> bool {
     // Holds what each object draws, not what it holds, so it is never one `page_painting` reads.
     let mut shared = Shared::default();
@@ -150,9 +150,9 @@ pub(crate) fn page_draws_transparently(doc: &Document, page: &Dict) -> bool {
 
 /// Every name operand of `contents` (a page's `/Contents` or a form XObject), decoded within
 /// `budget` and joined with a space as readers join them; empty when `resources` has no
-/// [`CATEGORIES`] entry to pick. `None` when a stream of it can't be read or is damaged partway.
-/// A name counts whatever operator takes it, so an entry is left out only when no operand names
-/// it. Ordered, so the entries are read in the same order on every run.
+/// [`CATEGORIES`] entry to pick. `None` when a stream of it can't be read, is damaged partway
+/// or doesn't parse cleanly. A name counts whatever operator takes it, so an entry is left out
+/// only when no operand names it. Ordered, so the entries are read in the same order on every run.
 fn names_drawn(doc: &Document, resources: Option<&Object>, contents: Option<&Object>, budget: &mut DecodeBudget) -> Option<BTreeSet<Vec<u8>>> {
     let res = resources.map(|r| held(doc, r));
     let has_entries = CATEGORIES.iter().any(|category| {
@@ -175,10 +175,12 @@ fn names_drawn(doc: &Document, resources: Option<&Object>, contents: Option<&Obj
         data.push(b' ');
     }
     // Every name operand, so the cost follows the content rather than a shared dictionary's size.
-    for op in pdfcraft_content::ops(&data) {
+    let mut ops = pdfcraft_content::ops(&data);
+    for op in ops.by_ref() {
         named.extend(op.operands.iter().filter_map(Object::as_name).map(<[u8]>::to_vec));
     }
-    Some(named)
+    // Bytes the parser skipped, or an inline image whose end it guessed, may hide a name.
+    (ops.skipped() == 0 && ops.ambiguous_images() == 0).then_some(named)
 }
 
 /// The default colour space resource name and component count for a device colour space name.
@@ -773,6 +775,22 @@ endstream",
             "<< /Filter /ASCIIHexDecode /Length 95 >>
 stream
 2F4F70617175652067732030203020312031207265206620zz202F48616C6620677320302030203120312072652066>
+endstream",
+        ]);
+        let page = &pdfcraft_model::pages(&doc)[0];
+        assert!(page_draws_transparently(&doc, &page.dict));
+    }
+
+    #[test]
+    fn a_name_an_unended_inline_image_swallows_still_counts() {
+        // No `EI`: the parser reads the rest as image data and the translucent state's name with it.
+        let doc = build(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R /Resources << /ExtGState << /Half << /ca 0.5 >> >> >> /Contents 4 0 R >>",
+            "<< /Length 42 >>
+stream
+BI /W 1 /H 1 /BPC 8 /CS /G ID abc /Half gs
 endstream",
         ]);
         let page = &pdfcraft_model::pages(&doc)[0];
