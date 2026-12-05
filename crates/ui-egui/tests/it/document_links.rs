@@ -371,6 +371,35 @@ fn named_pages() -> Vec<u8> {
     out
 }
 
+/// A script navigates as a manual's buttons do (#8697): `gotoNamedDest` shows the named page as a
+/// link to it does, `app.goBack` and `app.goForward` step through the views, a name the
+/// document doesn't define is said on the JavaScript console and leaves the page as it was, and a
+/// later move in the same run isn't undone when the name's lookup finishes.
+#[test]
+fn a_script_goes_to_a_named_destination_and_back() {
+    let _gpu = gpu();
+    let mut h = bookmark_harness_with(None, named_pages());
+    let id = h.state().active_ids().unwrap().1;
+    let run = |h: &mut Harness<'static, PdfCraftApp>, script: &str| {
+        let out = h.state_mut().session.run_javascript(id, script, None).unwrap();
+        let ctx = h.ctx.clone();
+        h.state_mut().handle_js(&ctx, id, pdfcraft_engine::js::JsOutput { requests: out.requests, ..Default::default() });
+    };
+    run(&mut h, "this.gotoNamedDest('there');");
+    support::wait_until(&mut h, "the named page", |app| app.views[0].current() == 2);
+    run(&mut h, "app.goBack();");
+    support::wait_until(&mut h, "the previous view", |app| app.views[0].current() == 0);
+    run(&mut h, "app.goForward();");
+    support::wait_until(&mut h, "the next view", |app| app.views[0].current() == 2);
+    run(&mut h, "this.gotoNamedDest('elsewhere');");
+    support::wait_until(&mut h, "the console note", |app| app.js_console.log.iter().any(|l| l.contains("elsewhere")));
+    assert_eq!(h.state().views[0].current(), 2, "an unknown name leaves the page");
+    // A later move in the same run wins over the name still being looked up.
+    run(&mut h, "this.gotoNamedDest('here'); this.pageNum = 0;");
+    support::wait_until(&mut h, "the lookup to finish", |app| !app.named_destination_pending());
+    assert_eq!(h.state().views[0].current(), 0, "the later page, not the named one");
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_gotor_link_to_a_named_destination_opens_at_its_page() {

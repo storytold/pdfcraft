@@ -118,7 +118,7 @@ impl PdfCraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn apply_looked_up_destination(&mut self, name: String, found: Option<(usize, pdfcraft_render::DestView)>) {
         if let Some(index) = self.views.len().checked_sub(1) {
-            self.show_destination_at(index, found_destination(found, name));
+            self.show_destination_at(index, found_destination(found, name), false);
         }
     }
 
@@ -126,23 +126,43 @@ impl PdfCraftApp {
     /// parameters (#3425), or one already open that such a link or launch names. The latest request
     /// for a document wins over a named destination still being looked up.
     pub(super) fn apply_destination_at(&mut self, index: usize, destination: pdfcraft_render::RemoteDestination) {
+        self.go_to_destination_at(index, destination, false);
+    }
+
+    /// A script's `this.gotoNamedDest(name)` in the tab at `index`: the name is looked up as a
+    /// link's is, and a name the document doesn't define is said on the JavaScript console.
+    pub(crate) fn script_named_destination(&mut self, index: usize, name: String) {
+        self.go_to_destination_at(index, pdfcraft_render::RemoteDestination::Named(name), true);
+    }
+
+    /// [`Self::apply_destination_at`], for a script's request when `script`.
+    fn go_to_destination_at(&mut self, index: usize, destination: pdfcraft_render::RemoteDestination, script: bool) {
         let Some(id) = self.views.get(index).map(|view| view.id) else { return };
-        #[cfg(not(target_arch = "wasm32"))]
-        self.pending_destinations.retain(|pending| pending.doc != id);
+        self.drop_pending_destination(id);
         let destination = match destination {
-            pdfcraft_render::RemoteDestination::Named(name) => match self.look_up_named_destination(id, name) {
+            pdfcraft_render::RemoteDestination::Named(name) => match self.look_up_named_destination(id, name, script) {
                 Some(destination) => destination,
                 None => return,
             },
             other => other,
         };
-        self.show_destination_at(index, destination);
+        self.show_destination_at(index, destination, script);
+    }
+
+    /// Forget a named destination still being looked up in document `id`, so a later request to
+    /// move its view (a link, a script's page, scroll or view history) isn't undone when the
+    /// lookup finishes.
+    pub(crate) fn drop_pending_destination(&mut self, id: DocId) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.pending_destinations.retain(|pending| pending.doc != id);
+        #[cfg(target_arch = "wasm32")]
+        let _ = id;
     }
 
     /// Looks `name` up in document `id`. On the desktop the name tree is read off the UI thread:
     /// the lookup is a `named_destinations` job, shown by [`Self::poll_pending_destinations`], and
     /// this answers `None`. Elsewhere it is read here.
-    fn look_up_named_destination(&mut self, id: DocId, name: String) -> Option<pdfcraft_render::RemoteDestination> {
+    fn look_up_named_destination(&mut self, id: DocId, name: String, script: bool) -> Option<pdfcraft_render::RemoteDestination> {
         let doc = self.session.get(id)?;
         let (bytes, password) = (doc.bytes.clone(), doc.password.clone());
         #[cfg(not(target_arch = "wasm32"))]
@@ -152,11 +172,15 @@ impl PdfCraftApp {
             self.named_destinations.submit(id, craft::host::queue::Priority::VISIBLE, move |_| {
                 pdfcraft_render::named_destination(bytes, password.as_deref(), &looked_up)
             });
-            self.pending_destinations.push(PendingDestination { doc: id, name });
+            self.pending_destinations.push(PendingDestination { doc: id, name, script });
             None
         }
         #[cfg(target_arch = "wasm32")]
-        Some(found_destination(pdfcraft_render::named_destination(bytes, password.as_deref(), &name), name))
+        {
+            // Only a lookup that waits keeps who asked; here the caller still knows.
+            let _ = script;
+            Some(found_destination(pdfcraft_render::named_destination(bytes, password.as_deref(), &name), name))
+        }
     }
 
     /// Show each named destination whose lookup has finished, in its document's tab.
@@ -166,16 +190,23 @@ impl PdfCraftApp {
             let Some(at) = self.pending_destinations.iter().position(|pending| pending.doc == done.key) else { continue };
             let pending = self.pending_destinations.remove(at);
             if let Some(index) = self.views.iter().position(|view| view.id == pending.doc) {
-                self.show_destination_at(index, found_destination(done.result, pending.name));
+                self.show_destination_at(index, found_destination(done.result, pending.name), pending.script);
             }
         }
     }
 
-    fn show_destination_at(&mut self, index: usize, destination: pdfcraft_render::RemoteDestination) {
+    /// Show `destination` in the tab at `index`. A named destination still named was not found:
+    /// a script's (`script`) is said on the JavaScript console, a link's in a notice.
+    fn show_destination_at(&mut self, index: usize, destination: pdfcraft_render::RemoteDestination, script: bool) {
         let Some(view) = self.views.get_mut(index) else { return };
         let Some(doc) = self.session.get(view.id) else { return };
         let warning = match destination {
             pdfcraft_render::RemoteDestination::Default => None,
+            pdfcraft_render::RemoteDestination::Named(name) if script => {
+                let name = crate::dialogs::shorten_middle(&name, 80);
+                self.js_console.log.push(format!("gotoNamedDest: this document has no destination named \"{name}\""));
+                None
+            }
             pdfcraft_render::RemoteDestination::Named(_) => Some("The linked PDF opened, but its named destination was not applied."),
             pdfcraft_render::RemoteDestination::Page { page, view: dest } if page < doc.info.pages.len() => {
                 view.go_to_dest(page, dest, &doc.info);
