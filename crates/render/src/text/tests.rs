@@ -1997,6 +1997,265 @@ fn a_caption_across_narrow_gutter_columns_keeps_them_apart() {
     );
 }
 
+/// `text` set from `x` on the baseline `base` in a `size` pt face half an em wide, spaces drawn as glyphs.
+fn set(v: &mut Vec<TextGlyph>, text: &str, x: f32, base: f32, size: f32) {
+    for (i, c) in text.chars().enumerate() {
+        let x0 = x + i as f32 * size * 0.5;
+        v.push(em_box(&c.to_string(), x0, base - 0.8 * size, x0 + size * 0.5, base + 0.2 * size));
+    }
+}
+
+/// The reading order of `t` as its lines, trailing blanks trimmed.
+fn text_lines(t: &PageText) -> Vec<String> {
+    t.plain_text().lines().map(|l| l.trim_end().to_owned()).collect()
+}
+
+/// A cruise summary laid out as the one of PDFBox-1812, with made-up values: labels set flush right against values
+/// less than an em away, some values on two lines. Neither side is a column of running text, so each label reads with
+/// its value, as a table row.
+#[test]
+fn labels_flush_right_against_their_values_read_row_by_row() {
+    let rows = [
+        ("Section designation", "S07 and S08"),
+        ("Expedition designation (code)", "EXPCODE0042"),
+        ("Chief scientists and their affiliation", "A. Rossi, Ancona (leg 1)"),
+        ("", "B. Neri, Ancona (leg 2)"),
+        ("Dates", "2001-03-02 to 2001-04-11"),
+        ("Ship", "Meridiana"),
+        ("Ports of call", "Lisbon, Dakar"),
+        ("Number of stations", "242"),
+        ("Floats and drifters deployed", "none"),
+    ];
+    let mut v = Vec::new();
+    for (row, (label, value)) in rows.iter().enumerate() {
+        let base = 100.0 + row as f32 * 11.0;
+        set(&mut v, label, 300.0 - label.chars().count() as f32 * 4.5, base, 9.0);
+        set(&mut v, value, 308.0, base, 9.0);
+    }
+    let read = text_lines(&layout(v));
+    let expected: Vec<String> = rows.iter().map(|(label, value)| format!("{label} {value}").trim().to_owned()).collect();
+    assert_eq!(read, expected);
+}
+
+/// A list of names and their descriptions (PDFBox-748): a short name column beside a wide one of single-line
+/// descriptions. Each name reads right before its own description, not the whole name column first.
+#[test]
+fn names_beside_their_descriptions_read_row_by_row() {
+    let mut v = Vec::new();
+    for row in 0..6 {
+        let base = 100.0 + row as f32 * 18.0;
+        set(&mut v, &format!("Name {row} date pattern"), 113.0, base, 8.0);
+        set(&mut v, &format!("Represents the custom format string {row} defined by the current property."), 210.0, base, 8.0);
+    }
+    let read = layout(v).plain_text();
+    let at = |s: String| read.find(&s).unwrap_or_else(|| panic!("{s:?} in {read:?}"));
+    for row in 0..5 {
+        assert!(at(format!("Name {row} date")) < at(format!("string {row} ")), "{read}");
+        assert!(at(format!("string {row} ")) < at(format!("Name {} date", row + 1)), "{read}");
+    }
+}
+
+/// One line of six words with gaps a gutter could fill is no pair of columns: it is one row, not three lines of
+/// running text on each side of a gap.
+#[test]
+fn one_widely_spaced_line_stays_one_line() {
+    let mut v = Vec::new();
+    for w in 0..6 {
+        set(&mut v, &format!("word{w}{}", "m".repeat(11)), 40.0 + w as f32 * 86.0, 100.0, 10.0);
+    }
+    assert_eq!(layout(v).plain_text().lines().count(), 1);
+}
+
+/// A space drawn on its own in the gutter of two narrow-gutter columns, after them, takes no room: it does not part
+/// the gutter into two valleys too narrow to be one, so the columns still read apart.
+#[test]
+fn a_blank_drawn_alone_in_a_narrow_gutter_keeps_the_columns_apart() {
+    let mut v = Vec::new();
+    let mut expected = Vec::new();
+    prose_columns(&mut v, &mut expected, "a", 100.0, 6, (&[40.0, 212.0], 162.0), None);
+    for row in 0..6 {
+        let base = 100.0 + row as f32 * 11.0;
+        v.push(em_box(" ", 207.0, base - 7.2, 207.0, base + 1.8));
+    }
+    assert_eq!(text_lines(&layout(v)), expected);
+}
+
+/// A superscript at the end of a line that reaches past the middle of a narrow gutter belongs to that line: it reads
+/// on it, not after the whole left column.
+#[test]
+fn a_superscript_hung_into_a_narrow_gutter_stays_on_its_line() {
+    let mut v = Vec::new();
+    let mut expected = Vec::new();
+    prose_columns(&mut v, &mut expected, "a", 100.0, 6, (&[40.0, 212.0], 162.0), None);
+    // After the first line of the left column (40..202, baseline 100): a 5 pt "1" raised above it, ending 1 pt before
+    // the right column.
+    let first = expected[0].chars().count();
+    v.insert(first, em_box("1", 208.0, 91.5, 211.0, 96.5));
+    let read = text_lines(&layout(v));
+    assert!(read[0].starts_with(&expected[0]) && read[0].ends_with('1'), "{read:?}");
+    assert_eq!(read[1..], expected[1..]);
+}
+
+/// Two narrow columns of credits (5 pt role and 6 pt name on one baseline, 7.2 pt apart) 9.4 pt apart, the left one
+/// set flush right, under section heads centred across both, beside a column of 9 pt prose, all drawn row by row
+/// (#9325): each column reads down on its own, never a left entry and a right one as one line.
+#[test]
+fn credit_columns_a_narrow_gutter_apart_read_apart_under_centred_heads() {
+    let mut v = Vec::new();
+    for row in 0..50 {
+        set(&mut v, &format!("prose line {row:02} of the article beside the list"), 40.0, 100.0 + row as f32 * 11.0, 9.0);
+    }
+    let mut base = 120.0;
+    for section in 0..2 {
+        set(&mut v, &format!("SECTION {section} HEAD"), 340.0, base, 7.0);
+        base += 10.0;
+        for row in 0..10 {
+            let (role, name) = (format!("Role{row}"), format!("Left Name {section}{row}{}", "x".repeat(row % 4 * 2)));
+            let width = role.len() as f32 * 2.5 + 1.5 + name.len() as f32 * 3.0;
+            let x = 361.2 - width;
+            set(&mut v, &role, x, base, 5.0);
+            set(&mut v, &name, x + role.len() as f32 * 2.5 + 1.5, base, 6.0);
+            set(&mut v, "Role", 370.6, base, 5.0);
+            set(&mut v, &format!("Right Name {section}{row}{}", "y".repeat(row % 3 * 3)), 383.1, base, 6.0);
+            base += 7.2;
+        }
+        base += 6.0;
+    }
+    let read = text_lines(&layout(v));
+    assert!(!read.iter().any(|l| l.contains("Left") && l.contains("Right")), "{read:#?}");
+    let left = |l: &String| l.contains("Left");
+    let first_right = read.iter().position(|l| l.contains("Right")).unwrap_or(0);
+    assert!(read.iter().rposition(left).unwrap_or(0) < first_right, "the left column reads down before the right: {read:#?}");
+}
+
+/// A heading set across three narrow-gutter columns, less than two lines below the article above it, starts the
+/// article below it: that article's columns read after it, and the one above reads whole before it.
+#[test]
+fn a_heading_across_narrow_gutter_columns_starts_the_article_below_it() {
+    let mut v = Vec::new();
+    let mut expected = Vec::new();
+    prose_columns(&mut v, &mut expected, "a", 100.0, 4, NARROW, None);
+    let heading = "Heading across the next article";
+    set(&mut v, heading, 40.0, 160.0, 14.0);
+    expected.push(heading.to_owned());
+    prose_columns(&mut v, &mut expected, "b", 177.0, 6, NARROW, None);
+    assert_eq!(text_lines(&layout(v)), expected);
+}
+
+/// A body-size heading in a break narrower than two lines between two articles of narrow-gutter columns, nearer the
+/// one below: it still parts them, and reads before the first column of the one below, though that column starts
+/// lower than the next with a smaller byline. A space drawn on its own in the break moves none of that.
+#[test]
+fn a_heading_in_a_narrow_break_parts_the_articles_and_reads_before_the_first_column_below() {
+    let mut v = Vec::new();
+    let mut expected = Vec::new();
+    // Article A ends at 134.8; the heading takes 138.8..147.8; article B starts at 149.8, beside a byline at 151.4.
+    prose_columns(&mut v, &mut expected, "a", 100.0, 4, NARROW, None);
+    let heading = "Heading across the article below it, in body size";
+    set(&mut v, heading, 40.0, 146.0, 9.0);
+    expected.push(heading.to_owned());
+    v.push(em_box(" ", 40.0, 136.0, 40.0, 145.0));
+    let byline = "By a writer";
+    set(&mut v, byline, 40.0, 157.0, 7.0);
+    expected.push(byline.to_owned());
+    prose_columns(&mut v, &mut expected, "b", 168.0, 5, (&[40.0], 162.0), None);
+    prose_columns(&mut v, &mut expected, "d", 157.0, 6, (&[212.0, 384.0], 162.0), None);
+    let read: Vec<String> = text_lines(&layout(v)).into_iter().filter(|l| !l.is_empty()).collect();
+    assert_eq!(read, expected);
+}
+
+/// A title across every column, as far from the article above it as from the one below it, between two articles of
+/// columns 20 pt apart: no column runs on beside it, so it parts the two, each read whole, the title before the second.
+#[test]
+fn a_title_across_every_column_parts_the_articles_above_and_below_it() {
+    let mut v = Vec::new();
+    let mut expected = Vec::new();
+    let columns: (&[f32], f32) = (&[40.0, 222.0, 404.0], 162.0);
+    // Article A ends at 134.8, the title takes 146.8..156.8, article B starts at 166.8.
+    prose_columns(&mut v, &mut expected, "a", 100.0, 4, columns, None);
+    let title: String = "Title across the whole page ".chars().cycle().take(100).collect();
+    set(&mut v, &title, 40.0, 154.8, 10.0);
+    expected.push(title.trim_end().to_owned());
+    prose_columns(&mut v, &mut expected, "b", 174.0, 4, columns, None);
+    assert_eq!(text_lines(&layout(v)), expected);
+}
+
+/// A heading over the first two of three narrow-gutter columns starts the article below it there, while the third
+/// column runs on beside it, another story: the two columns above it read before it, the two below it after it, and the
+/// third whole.
+#[test]
+fn a_heading_over_some_columns_parts_them_while_the_column_beside_it_runs_on() {
+    let mut v = Vec::new();
+    let mut expected = Vec::new();
+    prose_columns(&mut v, &mut expected, "u", 100.0, 4, (&[40.0, 212.0], 162.0), None);
+    let heading = "A heading over the first columns";
+    set(&mut v, heading, 40.0, 155.0, 14.0);
+    expected.push(heading.to_owned());
+    prose_columns(&mut v, &mut expected, "l", 166.0, 4, (&[40.0, 212.0], 162.0), None);
+    prose_columns(&mut v, &mut expected, "s", 100.0, 10, (&[384.0], 162.0), None);
+    assert_eq!(text_lines(&layout(v)), expected);
+}
+
+/// Two narrow-gutter columns drawn row by row, each row one run, every left line ending in a hyphen hung into the
+/// gutter, which leaves less than a word gap of it empty: each row is still parted at the gutter, between the letters,
+/// and the columns read apart.
+#[test]
+fn narrow_gutter_columns_drawn_row_by_row_read_apart_past_hung_hyphens() {
+    let (h, advance, width, gutter) = (9.0, 4.5, 162.0, 10.0);
+    let mut v = Vec::new();
+    let mut columns = [Vec::new(), Vec::new()];
+    for row in 0..6 {
+        let base = 100.0 + row as f32 * 11.0;
+        for (col, lines) in columns.iter_mut().enumerate() {
+            let x = 40.0 + col as f32 * (width + gutter);
+            let mut text: String = format!("c{col}r{row}").chars().chain(std::iter::repeat('m')).take((width / advance) as usize).collect();
+            for (i, c) in text.chars().enumerate() {
+                let x0 = x + i as f32 * advance;
+                v.push(em_box(&c.to_string(), x0, base - 0.8 * h, x0 + advance, base + 0.2 * h));
+            }
+            if col == 0 {
+                v.push(em_box("-", x + width, base - 0.8 * h, x + width + 6.0, base + 0.2 * h));
+                text.push('-');
+            }
+            lines.push(text);
+        }
+    }
+    assert_eq!(text_lines(&layout(v)), columns.concat());
+}
+
+/// A note in smaller print set across two columns of prose, under both, less than two lines below them: it belongs to
+/// neither column and reads after both.
+#[test]
+fn a_note_across_the_columns_under_them_reads_after_both() {
+    let mut v = Vec::new();
+    let mut expected = Vec::new();
+    prose_columns(&mut v, &mut expected, "a", 100.0, 8, (&[40.0, 260.0], 162.0), None);
+    let note: String = "A note set across both columns ".chars().cycle().take(97).collect();
+    set(&mut v, &note, 40.0, 198.0, 7.0);
+    expected.push(note.trim_end().to_owned());
+    assert_eq!(text_lines(&layout(v)), expected);
+}
+
+/// #3658 with a column that ends early, beside a picture: the other column goes on past a paragraph gap of two lines,
+/// though nothing beside it crosses that gap, before the column that ended.
+#[test]
+fn a_column_goes_on_past_a_two_line_gap_where_the_next_ends_early() {
+    let at = [("A1", 10.0, 10.0), ("A2", 10.0, 24.0), ("B1", 10.0, 54.0), ("C1", 200.0, 10.0), ("C2", 200.0, 24.0)];
+    assert_eq!(lines(&at), "A1\nA2\nB1\nC1\nC2");
+}
+
+/// A main column twice as wide as the sidebar beside it, a narrow gutter apart on one baseline grid, both justified:
+/// they are columns of two widths, read apart.
+#[test]
+fn a_sidebar_a_narrow_gutter_beside_a_wider_main_column_reads_apart() {
+    let mut v = Vec::new();
+    let mut expected = Vec::new();
+    prose_columns(&mut v, &mut expected, "m", 100.0, 6, (&[40.0], 334.0), None);
+    // The main column's lines end at 373, the sidebar's start at 383: closer than a word gap reaches.
+    prose_columns(&mut v, &mut expected, "s", 100.0, 6, (&[383.0], 162.0), None);
+    assert_eq!(text_lines(&layout(v)), expected);
+}
+
 /// Three columns 162 pt wide, 10 pt apart: the magazine's narrow gutter, about one em of its 9 pt text.
 const NARROW: (&[f32], f32) = (&[40.0, 212.0, 384.0], 162.0);
 

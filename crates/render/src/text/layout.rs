@@ -434,11 +434,21 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
     let mut segs = placed_segments(&glyphs, &height, segs);
     // Merge same-baseline segments that nearly touch, and a padded cell with the next of its row, then attach any remaining superscript or
     // subscript segments to the closest host line segment they sit on.
+    // Segments of two regions never join (`xycut`): each is compared with those of its own region only, in the same
+    // order, which keeps a page of many regions from comparing every segment with every other.
+    let peers = |segs: &[Seg]| {
+        let mut peers: HashMap<u32, Vec<usize>> = HashMap::new();
+        for (i, s) in segs.iter().enumerate() {
+            peers.entry(s.region).or_default().push(i);
+        }
+        peers
+    };
     let mut merged = true;
     while merged {
         merged = false;
+        let same = peers(&segs);
         'outer: for a in 0..segs.len() {
-            for b in 0..segs.len() {
+            for &b in same.get(&segs[a].region).into_iter().flatten() {
                 if a == b {
                     continue;
                 }
@@ -456,10 +466,15 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
             }
         }
         if !merged {
+            let mut same = peers(&segs);
             let mut b = 0;
             while b < segs.len() {
                 let sb = &segs[b];
-                let best_host = (0..segs.len())
+                let best_host = same
+                    .get(&sb.region)
+                    .into_iter()
+                    .flatten()
+                    .copied()
                     .filter(|&a| {
                         if a == b {
                             return false;
@@ -478,6 +493,7 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
                     let a = if b < a { a - 1 } else { a };
                     segs[a].merge(sb);
                     merged = true;
+                    same = peers(&segs);
                 } else {
                     b += 1;
                 }
@@ -489,9 +505,13 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
     let mut by_top: Vec<usize> = (0..segs.len()).collect();
     by_top.sort_by(|a, b| segs[*a].bbox[1].total_cmp(&segs[*b].bbox[1]));
     let mut blocks: Vec<(Vec<usize>, [f32; 4])> = Vec::new();
+    // The blocks of each region, in the order they were made: a segment only joins one of its own region.
+    let mut region_blocks: HashMap<u32, Vec<usize>> = HashMap::new();
     for si in by_top {
         let s = &segs[si];
-        let target = blocks.iter().position(|(members, bb)| {
+        let candidates = region_blocks.get(&s.region).map_or(&[][..], Vec::as_slice);
+        let target = candidates.iter().copied().find(|&b| {
+            let (members, bb) = &blocks[b];
             let Some(&m) = members.last() else { return false };
             let last = &segs[m];
             let vgap = s.bbox[1] - last.bbox[3];
@@ -510,7 +530,10 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
                 let bb = s.bbox;
                 union(&mut blocks[b].1, &bb);
             }
-            None => blocks.push((vec![si], s.bbox)),
+            None => {
+                region_blocks.entry(s.region).or_default().push(blocks.len());
+                blocks.push((vec![si], s.bbox));
+            }
         }
     }
 
@@ -710,28 +733,52 @@ fn placed_segments(glyphs: &[&TextGlyph], height: &impl Fn(usize) -> f32, segs: 
     // (segment, first glyph) of each piece, with its box.
     let mut pieces: Vec<(usize, usize)> = Vec::new();
     let mut items: Vec<Item> = Vec::new();
+    // A piece of the ink glyphs `ink` of segment `s`. A run of blanks only (a space drawn on its own across the
+    // gutter) takes no room, and a superscript or subscript right after the piece before it (content order), smaller
+    // than it, reads with it, even hung into a gutter past its middle.
+    let piece = |items: &[Item], s: &Seg, ink: &[usize]| {
+        let Some(bbox) = piece_box(glyphs, ink) else {
+            return Item { bbox: [s.bbox[0], s.bbox[1], s.bbox[0], s.bbox[3]], h: s.h, blank: true, host: None, words: false };
+        };
+        let h = ink.iter().map(|&i| height(i)).fold(0.0, f32::max);
+        let host = items.len().checked_sub(1).filter(|&p| {
+            let p = &items[p];
+            let gap = bbox[0] - p.bbox[2];
+            !p.blank && h < p.h * 0.9 && (0.0..p.h * 1.2).contains(&gap) && is_script_on(&p.bbox, p.h, &bbox, h)
+        });
+        let (letters, chars) = ink.iter().flat_map(|&i| glyphs[i].text.chars()).fold((0, 0), |(l, n), c| (l + usize::from(c.is_alphabetic()), n + 1));
+        Item { bbox, h: s.h, blank: false, host: host.map(|p| items[p].host.unwrap_or(p)), words: 2 * letters > chars }
+    };
     for (si, s) in segs.iter().enumerate().filter(|(_, s)| !s.barcode) {
-        // Measured by ink: a space glyph may be drawn across the gutter, and stays with the piece before it.
+        // Measured by ink: a space glyph may be drawn across the gutter, and stays with the piece before it. `reach` is
+        // the right edge of the piece's ink, `core` of its ink but punctuation hung into a gutter.
         let run = s.first;
-        // A run of blanks only (a space drawn on its own across the gutter) takes no room.
-        let blank = [s.bbox[0], s.bbox[1], s.bbox[0], s.bbox[3]];
-        let (mut start, mut reach, mut ink) = (run.start, f32::NEG_INFINITY, Vec::new());
-        for i in run.start..run.end {
-            let g = glyphs[i];
+        let (mut start, mut reach, mut core, mut ink) = (run.start, f32::NEG_INFINITY, f32::NEG_INFINITY, Vec::new());
+        let mut after_hyphen = false;
+        for (i, g) in glyphs.iter().enumerate().take(run.end).skip(run.start) {
             if g.text.trim().is_empty() {
                 continue;
             }
-            if !ink.is_empty() && g.rect[0] - reach >= GUTTER * s.h {
+            let gap = g.rect[0] - reach;
+            // A gutter lies between the letters even where a hyphen ending the line before it hangs into it, leaving
+            // less of it than a gutter but more than a word gap. (A comma or a full stop before a space leaves as much
+            // between the letters, so only a hyphen counts.)
+            let hung_gutter = after_hyphen && g.rect[0] - core >= GUTTER * s.h && gap > WORD_GAP * s.h;
+            if !ink.is_empty() && (gap >= GUTTER * s.h || hung_gutter) {
                 pieces.push((si, start));
-                items.push(Item { bbox: piece_box(glyphs, &ink).unwrap_or(blank), h: s.h });
-                (start, reach) = (i, f32::NEG_INFINITY);
+                items.push(piece(&items, s, &ink));
+                (start, reach, core) = (i, f32::NEG_INFINITY, f32::NEG_INFINITY);
                 ink.clear();
             }
             reach = reach.max(g.rect[2]);
+            after_hyphen = matches!(g.text.as_str(), "-" | "\u{2010}" | "\u{2011}" | "\u{AD}");
+            if !hung(g) {
+                core = core.max(g.rect[2]);
+            }
             ink.push(i);
         }
         pieces.push((si, start));
-        items.push(Item { bbox: piece_box(glyphs, &ink).unwrap_or(blank), h: s.h });
+        items.push(piece(&items, s, &ink));
     }
     let regions = super::xycut::regions(&items);
     let mut out: Vec<Seg> = Vec::with_capacity(segs.len());
