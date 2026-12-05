@@ -98,7 +98,8 @@ be measured exponentially often in their nesting. A measurement budget backs thi
 - **Scripts** (`script`): the live form as scripts see it (`form_tree`: the instance tree with
   values, presence and access, and the `ScriptEvent`s in document order, built within
   `MAX_FORM_NODES` objects and cut short, with `truncated` set, past that; `has_scripts` says
-  whether a template has any, and the engine skips all of this for forms without), the presence
+  whether a template has any, and `has_format_tests` whether a field has a format test; the
+  engine skips all of this for forms with neither), the presence
   and access overrides scripts make, rows added and removed in the data (`DataOp`s, applied to
   the in-memory `DataNode` while an event runs and written by `write_data_ops` as one rewrite of
   the datasets packet per event), and `rerender`, which lays the form out again from template,
@@ -158,6 +159,12 @@ let form = pdfcraft_xfa::layout_xml(template_xml)?;       // pages of items, for
   writes), a node's `value` as its value element, `traversal` and `overflow`, property reads
   in FormCalc, `execEvent`, or the change event per keystroke.
   Validate failures show their message and keep the value, as Acrobat does for scripts.
+  A value its validation picture doesn't describe (`formatTest`, XFA 3.3 p. 880) shows the format message
+  when the user leaves the field, and stays; the format test runs before the script test (p. 382),
+  and a failed `error` format test is the one message said (p. 385). A field whose value the
+  template marks an override of its calculation (`value override="1"`, p. 883) is left alone
+  by the calculations. A form with format tests and no scripts runs them too. These choices
+  live in `validation_rules`.
   A hidden instance of a repeating subform hides every instance (overrides apply to the template).
   A repeating subform shows what its data holds once the data holds any instance, else its
   `initial` count, and never fewer than one (`occur min="0"` still shows one row).

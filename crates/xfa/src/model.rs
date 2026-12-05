@@ -669,6 +669,14 @@ pub struct Field {
     /// as Acrobat marks the field invalid rather than reverting it.
     pub validate: Option<Script>,
     pub validate_message: Option<String>,
+    /// The validation's format test (`<validate formatTest>`, default `warning`), its picture
+    /// clause (`<validate><picture>`) and its message (see [`crate::validation_rules`]).
+    pub format_test: crate::validation_rules::Test,
+    pub format_picture: Option<String>,
+    pub format_message: Option<String>,
+    /// The value is marked an override of its calculation (`<value override="1">`, XFA 3.3
+    /// p. 883): calculations leave it as it is.
+    pub value_override: bool,
     /// Numeric fields (numericEdit, or a decimal/integer/float value) give scripts numbers.
     pub numeric: bool,
     /// Its value is a time of day (`<value><time/>`), held in the data as `HH:MM:SS`.
