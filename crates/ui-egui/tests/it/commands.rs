@@ -451,6 +451,39 @@ fn escape_leaves_full_screen(h: &mut Harness<'static, PdfCraftApp>, _c: &Control
     assert!(!h.state().full_screen(), "Escape leaves full screen");
 }
 
+/// F11 fills the screen with the window and keeps its menu bar and panels, and toggles back
+/// (#7954). Full screen mode (Ctrl+L) entered from there gives that window back on leaving, and
+/// F11 in full screen mode leaves it.
+#[test]
+fn f11_toggles_full_screen_with_menu_bar_apart_from_full_screen_mode() {
+    use craft::ui::shell::ScreenMode;
+    let mut h = harness();
+    h.ctx.set_os(OperatingSystem::Windows);
+    h.run_steps(2);
+    h.key_press(Key::F11);
+    h.run_steps(2);
+    assert_eq!(h.state().screen_mode, ScreenMode::FullScreenWithMenuBar, "F11 fills the screen");
+    assert!(!h.state().full_screen(), "the tools stay: not full screen mode");
+    h.key_press(Key::F11);
+    h.run_steps(2);
+    assert_eq!(h.state().screen_mode, ScreenMode::Standard, "F11 again gives the window back");
+
+    h.key_press(Key::F11);
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::L);
+    h.run_steps(2);
+    assert!(h.state().full_screen());
+    h.key_press_modifiers(Modifiers::COMMAND, Key::L);
+    h.run_steps(2);
+    assert_eq!(h.state().screen_mode, ScreenMode::FullScreenWithMenuBar, "leaving full screen mode keeps the full-screen window");
+
+    h.key_press_modifiers(Modifiers::COMMAND, Key::L);
+    h.run_steps(2);
+    h.key_press(Key::F11);
+    h.run_steps(2);
+    assert_eq!(h.state().screen_mode, ScreenMode::Standard, "F11 leaves full screen mode");
+}
+
 /// Check that choosing Edit ▸ Pages ▸ Delete pages in the menu bar asks, and the confirmation
 /// deletes the page once.
 #[test]
@@ -746,7 +779,7 @@ fn undo_and_redo_buttons_in_the_mode_bar() {
 /// clear of the modes on its left and of Undo on its right, in English and in German's longer
 /// words: the mode tabs and search stay clear of each other (#1913).
 #[test]
-fn the_search_field_leaves_the_mode_tabs_clear_in_the_narrowest_window() {
+fn the_search_field_leaves_the_mode_tabs_clear_in_a_narrow_window() {
     use egui::accesskit::Role;
     for (lang, modes, search, undo) in [
         ("en", ["E-Sign", "Convert", "Edit", "All tools"], "Find tools and commands", "Undo"),
@@ -762,11 +795,11 @@ fn the_search_field_leaves_the_mode_tabs_clear_in_the_narrowest_window() {
         h.run_steps(4);
         let field = h.get_by_label(search).rect();
         let undo = h.get_by_label_contains(undo).rect();
-        // The current strip exposes tabs, not buttons. Check each tab, rather than assuming a
-        // particular tab is the rightmost after translation or layout changes.
+        // Check every visible tab. The minimum-window test exercises the overflow menu.
         for mode in modes {
-            let tab = h.get_by_role_and_label(Role::Tab, mode).rect();
-            assert!(field.left() >= tab.right(), "{lang}: the search field {field:?} runs over {mode} {tab:?}");
+            for tab in h.query_all_by_role_and_label(Role::Tab, mode).map(|node| node.rect()).filter(|tab| tab.top() < field.bottom()) {
+                assert!(field.left() >= tab.right(), "{lang}: the search field {field:?} runs over {mode} {tab:?}");
+            }
         }
         assert!(field.right() <= undo.left(), "{lang}: the search field {field:?} runs under Undo {undo:?}");
     }

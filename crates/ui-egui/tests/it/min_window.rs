@@ -4,7 +4,7 @@
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use pdfcraft_ui_egui::{MIN_WINDOW_SIZE, PdfCraftApp};
+use pdfcraft_ui_egui::{MIN_WINDOW_SIZE, Mode, PdfCraftApp};
 
 fn harness(size: egui::Vec2) -> Harness<'static, PdfCraftApp> {
     let mut h = Harness::builder().with_size(size).build_eframe(|cc| {
@@ -52,6 +52,38 @@ fn at_the_minimum_width_the_menus_the_modes_and_search_stay_reachable() {
     let bar = bar.expect("main menu reachable").rect();
     assert!(window.contains_rect(bar), "the menus are inside the window: {bar:?}");
     assert!(!bar.intersects(search), "the menus and the search do not overlap: {bar:?} {search:?}");
+}
+
+#[test]
+fn all_modes_are_reachable_from_the_overflow_at_minimum_width() {
+    let mut h = harness(egui::vec2(MIN_WINDOW_SIZE[0], MIN_WINDOW_SIZE[1]));
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "mode-overflow.pdf", None, fixture(1)).unwrap();
+    h.run_steps(4);
+    let search = h.get_by_label("Find tools and commands").rect();
+    let more = h.get_by_role_and_label(Role::Button, "More tabs").rect();
+    assert!(more.right() <= search.left(), "overflow {more:?} runs into search {search:?}");
+
+    let choices = [("Edit", Mode::Edit), ("Convert", Mode::Convert), ("E-Sign", Mode::Sign), ("All tools", Mode::AllTools)];
+    let menu_roles = [Role::MenuItem, Role::MenuItemCheckBox, Role::MenuItemRadio];
+    for (label, mode) in choices {
+        h.get_by_role_and_label(Role::Button, "More tabs").click();
+        h.run_steps(3);
+        menu_roles.iter().find_map(|&role| h.query_by_role_and_label(role, label)).expect(label).click();
+        h.run_steps(3);
+        assert_eq!(h.state().mode, mode);
+    }
+
+    h.get_all_by_role_and_label(Role::Tab, "All tools").min_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).expect("current mode tab").focus();
+    h.run_steps(2);
+    crate::support::input::one_frame(
+        &mut h,
+        [egui::Event::Key { key: egui::Key::ArrowDown, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::ALT }],
+    );
+    h.run_steps(3);
+    for (label, _) in choices {
+        assert!(menu_roles.iter().any(|&role| h.query_by_role_and_label(role, label).is_some()), "keyboard overflow omits {label}");
+    }
 }
 
 fn fixture(n: usize) -> Vec<u8> {

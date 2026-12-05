@@ -57,8 +57,9 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         // Below room for the current mode, the search icon and the three document buttons, the buttons give way
         // (their commands stay in the menus and on their shortcuts) so the search never lands on the strip.
         let document_buttons = ui.available_width() >= 200.0;
-        // The document may hide the tools (`crate::viewer_prefs`): the mode strip, the buttons and the search.
-        let shown = MODES.iter().position(|(mode, _)| *mode == app.mode);
+        // A tab shows its tools panel. With the panel closed, no tab is selected, so the
+        // framework can select the same workspace again by pointer, keyboard, or accessibility.
+        let shown = MODES.iter().position(|(mode, _)| app.left_open() && *mode == app.mode);
         Bar::new(tl!("Modes"), BarKind::Tool)
             .trailing(|ui, _| {
                 if hidden.toolbar {
@@ -80,24 +81,33 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                     IconButton::command(IconId::new("printer"), "print.dialog").show(ui);
                 }
             })
-            .show(ui, |ui, _| {
+            .show(ui, |ui, body| {
                 if hidden.toolbar {
                     return;
                 }
-                // The bar lays its parts out along an unbounded row, so the strip takes its natural length (16.3).
+                // The scrolling row is unbounded, but the measured body excludes the pinned
+                // search and document controls. Fit tabs and their overflow menu inside it.
                 let strip = TabStrip::new(tl!("Modes")).kind(TabKind::Text).natural_height(true);
                 let strip = match shown {
                     Some(at) => strip.shown(at),
                     None => strip,
                 };
-                let out = strip
-                    .show_items(ui, &ModeTabs, &mut |key, _| Tab::new(tl!(MODES[*key % MODES.len()].1)).text_role(craft::theme::TypeRole::Label));
-                for event in out.response.events {
-                    if let CollectionEvent::Selection(SelectionChange::Set(keys)) = event
-                        && let Some((mode, _)) = keys.last().and_then(|at| MODES.get(*at))
-                    {
-                        app.switch_mode(ui.ctx(), *mode, true);
-                    }
+                let out = ui
+                    .scope(|ui| {
+                        ui.set_max_width(body.rect.width().max(0.0));
+                        strip.show_items(ui, &ModeTabs, &mut |key, _| {
+                            Tab::new(tl!(MODES[*key % MODES.len()].1)).text_role(craft::theme::TypeRole::Label)
+                        })
+                    })
+                    .inner;
+                let chosen = out.picked.or_else(|| {
+                    out.response.events.into_iter().find_map(|event| match event {
+                        CollectionEvent::Selection(SelectionChange::Set(keys)) => keys.last().copied(),
+                        _ => None,
+                    })
+                });
+                if let Some((mode, _)) = chosen.and_then(|at| MODES.get(at)) {
+                    app.switch_mode(ui.ctx(), *mode, true);
                 }
             });
     });
