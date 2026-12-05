@@ -47,8 +47,8 @@ pub(super) struct Item {
     pub(super) blank: bool,
     /// The item this one is read with (a superscript after its line): it takes no part, and reads in its region.
     pub(super) host: Option<usize>,
-    /// Mostly letters: words, not figures (a table of numbers is no running text, however full its rows).
-    pub(super) words: bool,
+    /// Its letters and its characters: running text is mostly letters, a table of figures is not, however full its rows.
+    pub(super) letters: (u32, u32),
 }
 
 /// The narrowest gutter, in line heights: wider than the word gaps of loosely justified text. A line is parted into
@@ -142,9 +142,21 @@ pub(super) fn regions(items: &[Item]) -> Vec<u32> {
                 *b = Some(grown(*b, &it.bbox));
             }
         }
-        let places: Vec<taix::Region> = text.iter().zip(&loose).map(|(t, l)| taix::Region::of(t.or(*l).unwrap_or_default())).collect();
+        let boxes: Vec<Option<[f32; 4]>> = text.iter().zip(&loose).map(|(t, l)| t.or(*l)).collect();
+        let places: Vec<taix::Region> = boxes.iter().map(|b| taix::Region::of(b.unwrap_or_default())).collect();
         let mut heights: Vec<f32> = items.iter().map(|it| it.h).collect();
-        let order = taix::merge(&places, (0..leaves).collect(), (leaves..count).collect(), median(&mut heights).unwrap_or(1.0));
+        let mut order = taix::merge(&places, (0..leaves).collect(), (leaves..count).collect(), median(&mut heights).unwrap_or(1.0));
+        // Taix-layout anchors a heading to the column it scores best against, which may be a later column that starts
+        // higher: a heading goes before the first, in the order of the cut, of the columns it introduces (under it,
+        // and along it).
+        for d in leaves..count {
+            let (Some(head), Some(at)) = (boxes[d], order.iter().position(|&r| r == d)) else { continue };
+            let introduced = |r: usize| r < leaves && boxes[r].is_some_and(|b| b[1] >= head[1] && b[0] < head[2] && b[2] > head[0]);
+            if let Some(first) = order.iter().position(|&r| introduced(r)).filter(|&first| first < at) {
+                order.remove(at);
+                order.insert(first, d);
+            }
+        }
         let mut rank = vec![0; count];
         for (k, &r) in order.iter().enumerate() {
             if let Some(slot) = rank.get_mut(r) {
@@ -341,8 +353,8 @@ impl Cutter<'_> {
     /// its left with `left`, up to the next valley a gutter could fill; `None` without [`PROSE_LINES`] rows of running
     /// text.
     fn column(&self, rows: &[usize], at: f32, left: bool, h: f32) -> Option<Column> {
-        let mut side: Vec<([f32; 4], bool)> =
-            rows.iter().map(|&i| (self.items[i].bbox, self.items[i].words)).filter(|(r, _)| if left { r[2] <= at } else { r[0] >= at }).collect();
+        let mut side: Vec<([f32; 4], (u32, u32))> =
+            rows.iter().map(|&i| (self.items[i].bbox, self.items[i].letters)).filter(|(r, _)| if left { r[2] <= at } else { r[0] >= at }).collect();
         self.spent.set(self.spent.get().saturating_add(rows.len()));
         if side.len() < PROSE_LINES {
             return None;
@@ -360,18 +372,20 @@ impl Cutter<'_> {
             let (s, e) = edges.find(|v| v.0.is_finite()).unwrap_or((f32::INFINITY, f32::INFINITY));
             side.retain(|(r, _)| r[0] < s + GUTTER * h && r[2] <= e);
         }
-        // Rows: the pieces whose middles are less than half a line apart, joined; one row counts once.
-        let mut rows: Vec<([f32; 4], bool)> = Vec::new();
-        for (r, words) in side {
+        // Rows: the pieces whose middles are less than half a line apart, joined, with their letters and characters
+        // summed; one row counts once, and is running text if mostly letters all along.
+        let mut rows: Vec<([f32; 4], (u32, u32))> = Vec::new();
+        for (r, (letters, chars)) in side {
             match rows.last_mut() {
-                Some((row, w)) if (row[1] + row[3]) - (r[1] + r[3]) > -h => {
+                Some((row, (l, c))) if (row[1] + row[3]) - (r[1] + r[3]) > -h => {
                     super::layout::union(row, &r);
-                    *w |= words;
+                    (*l, *c) = (l.saturating_add(letters), c.saturating_add(chars));
                 }
-                _ => rows.push((r, words)),
+                _ => rows.push((r, (letters, chars))),
             }
         }
-        let prose: Vec<&[f32; 4]> = rows.iter().filter(|(r, words)| *words && r[2] - r[0] >= PROSE_WIDTH * h).map(|(r, _)| r).collect();
+        let prose: Vec<&[f32; 4]> =
+            rows.iter().filter(|(r, (l, c))| u64::from(*l) * 2 > u64::from(*c) && r[2] - r[0] >= PROSE_WIDTH * h).map(|(r, _)| r).collect();
         if prose.len() < PROSE_LINES {
             return None;
         }
@@ -438,17 +452,19 @@ impl Cutter<'_> {
             let mut heights: Vec<f32> =
                 ink.iter().filter(|&&i| !self.quoted[i]).map(|&i| self.items[i].h).filter(|&s| (s - h).abs() > BODY_SIZE * h).collect();
             heights.sort_by(f32::total_cmp);
-            // Sizes: runs of heights within twice the tolerance of their smallest, most used first.
-            let mut sizes: Vec<(usize, f32)> = Vec::new();
+            // Sizes: runs of heights within twice the tolerance of their smallest, most used first. Each is tried at
+            // its median height, then at its smallest, whose text the median's tolerance may leave out.
+            let mut sizes: Vec<(usize, f32, f32)> = Vec::new();
             let mut rest = heights.as_mut_slice();
             while let Some(&low) = rest.first() {
                 let end = rest.partition_point(|&s| s <= low * (1.0 + 2.0 * BODY_SIZE));
                 let (run, tail) = rest.split_at_mut(end);
-                sizes.push((run.len(), median(run).unwrap_or(low)));
+                sizes.push((run.len(), median(run).unwrap_or(low), low));
                 rest = tail;
             }
-            sizes.sort_by_key(|&(n, _)| std::cmp::Reverse(n));
-            sizes.into_iter().filter(|&(n, _)| n >= 2 * PROSE_LINES).take(SIZES).find_map(|(_, s)| {
+            sizes.sort_by_key(|&(n, ..)| std::cmp::Reverse(n));
+            let tried = sizes.into_iter().filter(|&(n, ..)| n >= 2 * PROSE_LINES).take(SIZES);
+            tried.flat_map(|(_, mid, low)| [Some(mid), ((mid - low).abs() > BODY_SIZE * mid).then_some(low)]).flatten().find_map(|s| {
                 let sized: Vec<usize> = ink.iter().copied().filter(|&i| !self.quoted[i] && (self.items[i].h - s).abs() <= BODY_SIZE * s).collect();
                 let clear: Vec<(f32, f32)> = self.gutters(&sized, s).into_iter().filter(|&v| !self.straddled(body, v)).collect();
                 self.pick(ink, &clear)

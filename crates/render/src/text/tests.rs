@@ -2123,9 +2123,51 @@ fn credit_columns_a_narrow_gutter_apart_read_apart_under_centred_heads() {
     }
     let read = text_lines(&layout(v));
     assert!(!read.iter().any(|l| l.contains("Left") && l.contains("Right")), "{read:#?}");
-    let left = |l: &String| l.contains("Left");
-    let first_right = read.iter().position(|l| l.contains("Right")).unwrap_or(0);
-    assert!(read.iter().rposition(left).unwrap_or(0) < first_right, "the left column reads down before the right: {read:#?}");
+    // Every entry, the left column down both sections, then the right one.
+    let entries: Vec<String> = read
+        .iter()
+        .filter_map(|l| ["Left Name ", "Right Name "].iter().find_map(|tag| l.find(tag).map(|at| l[at..at + tag.len() + 2].to_owned())))
+        .collect();
+    let expected: Vec<String> =
+        ["Left", "Right"].iter().flat_map(|side| (0..2).flat_map(move |s| (0..10).map(move |r| format!("{side} Name {s}{r}")))).collect();
+    assert_eq!(entries, expected, "{read:#?}");
+}
+
+/// A heading over two narrow-gutter columns whose left one starts lower than the right one (a drop below the heading,
+/// a picture's caption above its text): the heading still reads before the left column, the first it introduces.
+#[test]
+fn a_heading_reads_before_the_first_column_it_introduces_though_that_starts_lower() {
+    let mut v = Vec::new();
+    let mut expected = Vec::new();
+    prose_columns(&mut v, &mut expected, "a", 100.0, 3, (&[40.0, 212.0], 162.0), None);
+    let heading = "A heading over both columns below it";
+    set(&mut v, heading, 40.0, 154.0, 14.0);
+    expected.push(heading.to_owned());
+    // The left column starts 16 pt under the heading, the right one 2 pt under it.
+    prose_columns(&mut v, &mut expected, "l", 180.2, 5, (&[40.0], 162.0), None);
+    prose_columns(&mut v, &mut expected, "r", 166.2, 6, (&[212.0], 162.0), None);
+    assert_eq!(text_lines(&layout(v)), expected);
+}
+
+/// Rows of a short label and a long figure, in two narrow-gutter halves: the label makes no row running text, so the
+/// halves are no columns and each row reads across.
+#[test]
+fn rows_of_a_label_and_a_long_figure_read_across() {
+    let mut v = Vec::new();
+    let mut labels = Vec::new();
+    for row in 0..6 {
+        let base = 100.0 + row as f32 * 11.0;
+        // A short label of two to five letters, a gap wider than a word's, then 29 figures, on each side of the gutter.
+        for (x, first) in [(40.0, "a"), (212.0, "b")] {
+            let label = format!("{first}{}{row}", &"xyzw"[..1 + row % 4]);
+            set(&mut v, &label, x, base, 9.0);
+            set(&mut v, &format!("{row}{}", "1234567".repeat(4)), x + label.len() as f32 * 4.5 + 7.5, base, 9.0);
+            labels.push(label);
+        }
+    }
+    let read = layout(v).plain_text();
+    let at = |s: &String| read.find(s.as_str()).unwrap_or_else(|| panic!("{s:?} in {read:?}"));
+    assert!(labels.windows(2).all(|w| at(&w[0]) < at(&w[1])), "each row reads across before the next: {read}");
 }
 
 /// A heading set across three narrow-gutter columns, less than two lines below the article above it, starts the

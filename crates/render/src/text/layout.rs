@@ -738,7 +738,7 @@ fn placed_segments(glyphs: &[&TextGlyph], height: &impl Fn(usize) -> f32, segs: 
     // than it, reads with it, even hung into a gutter past its middle.
     let piece = |items: &[Item], s: &Seg, ink: &[usize]| {
         let Some(bbox) = piece_box(glyphs, ink) else {
-            return Item { bbox: [s.bbox[0], s.bbox[1], s.bbox[0], s.bbox[3]], h: s.h, blank: true, host: None, words: false };
+            return Item { bbox: [s.bbox[0], s.bbox[1], s.bbox[0], s.bbox[3]], h: s.h, blank: true, host: None, letters: (0, 0) };
         };
         let h = ink.iter().map(|&i| height(i)).fold(0.0, f32::max);
         let host = items.len().checked_sub(1).filter(|&p| {
@@ -746,8 +746,11 @@ fn placed_segments(glyphs: &[&TextGlyph], height: &impl Fn(usize) -> f32, segs: 
             let gap = bbox[0] - p.bbox[2];
             !p.blank && h < p.h * 0.9 && (0.0..p.h * 1.2).contains(&gap) && is_script_on(&p.bbox, p.h, &bbox, h)
         });
-        let (letters, chars) = ink.iter().flat_map(|&i| glyphs[i].text.chars()).fold((0, 0), |(l, n), c| (l + usize::from(c.is_alphabetic()), n + 1));
-        Item { bbox, h: s.h, blank: false, host: host.map(|p| items[p].host.unwrap_or(p)), words: 2 * letters > chars }
+        let letters = ink
+            .iter()
+            .flat_map(|&i| glyphs[i].text.chars())
+            .fold((0u32, 0u32), |(l, n), c| (l.saturating_add(u32::from(c.is_alphabetic())), n.saturating_add(1)));
+        Item { bbox, h: s.h, blank: false, host: host.map(|p| items[p].host.unwrap_or(p)), letters }
     };
     for (si, s) in segs.iter().enumerate().filter(|(_, s)| !s.barcode) {
         // Measured by ink: a space glyph may be drawn across the gutter, and stays with the piece before it. `reach` is
