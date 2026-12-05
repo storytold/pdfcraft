@@ -1,13 +1,14 @@
 //! The Select tool on the page view: the framework's text selection, and the pick of a picture under a click.
 
-use craft::behavior::{CancelReason, Cursor};
-use craft::pages::ui::{PageTexts, PlacedPage, TextSelectState, TextSelectTool, TextSelection};
+use craft::behavior::{CancelReason, Cursor, CursorIcon};
+use craft::pages::ui::{PageTextSource as _, PlacedPage, TextSelectState, TextSelectTool, TextSelection, TextSpan};
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft::ui::primitives::Draw;
 use pdfcraft_render::DocInfo;
 
 use crate::canvas::PageXform;
 use crate::canvas::image_pick::PickedImage;
+use crate::canvas::selection::{DocTexts, PointerSelection};
 
 /// What a press on the page sets or lets go: the click whose picture is still being looked for, the picture found,
 /// and the selection whose action bar Copy closed.
@@ -44,7 +45,9 @@ impl<'a> PickSlots<'a> {
 /// click keeps it and a drag, a double click and Escape drop it, with nothing carried from one pass to the next in the
 /// tool.
 pub(crate) struct PageSelectTool<'a> {
-    text: TextSelectTool<'a>,
+    pages: &'a [PlacedPage],
+    texts: &'a DocTexts<'a>,
+    text: &'a mut TextSelectState,
     info: &'a DocInfo,
     picks: PickSlots<'a>,
     xforms: &'a [(usize, PageXform)],
@@ -52,9 +55,7 @@ pub(crate) struct PageSelectTool<'a> {
     /// Cap multi-click selection at a word (double-click): markup tools mark a double-clicked word
     /// without letting further rapid clicks widen to line/page selections.
     cap_clicks: bool,
-    /// Whether `drag` ran in the active gesture: a plain single click without a drag clears the
-    /// single-glyph press anchor on release, as production's text selection did.
-    dragged: &'a mut bool,
+    selection: &'a mut PointerSelection,
     column: bool,
 }
 
@@ -66,20 +67,19 @@ impl<'a> PageSelectTool<'a> {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         pages: &'a [PlacedPage],
-        texts: &'a dyn PageTexts,
+        texts: &'a DocTexts<'a>,
         text: &'a mut TextSelectState,
         info: &'a DocInfo,
         picks: PickSlots<'a>,
         xforms: &'a [(usize, PageXform)],
         generation: u64,
-        dragged: &'a mut bool,
+        selection: &'a mut PointerSelection,
     ) -> Self {
-        Self { text: TextSelectTool::new(pages, texts, text), info, picks, xforms, generation, cap_clicks: false, dragged, column: false }
+        Self { pages, texts, text, info, picks, xforms, generation, cap_clicks: false, selection, column: false }
     }
 
     /// The Column Select tool is active.
     pub(crate) fn column(mut self, on: bool) -> Self {
-        self.text = self.text.column(on);
         self.column = on;
         self
     }
@@ -88,6 +88,35 @@ impl<'a> PageSelectTool<'a> {
     pub(crate) fn cap_clicks(mut self, on: bool) -> Self {
         self.cap_clicks = on;
         self
+    }
+
+    fn framework(&mut self) -> TextSelectTool<'_> {
+        TextSelectTool::new(self.pages, self.texts, self.text).column(self.column)
+    }
+
+    fn page_at(&self, pos: egui::Pos2) -> Option<&'a PlacedPage> {
+        self.pages.iter().find(|placed| {
+            let (top, bottom) = placed.band;
+            placed.rect.contains(pos) && (placed.rect.min.y + top..=placed.rect.min.y + bottom).contains(&pos.y)
+        })
+    }
+
+    fn move_focus(&mut self, pos: egui::Pos2) {
+        let Some((page, anchor, active)) = self.selection.active else { return };
+        let Some(placed) = self.page_at(pos) else { return };
+        let Some(app) = self.texts.app(placed.page) else { return };
+        let at = placed.to_page(pos);
+        let (glyph, flow, pieces) = if placed.page == page {
+            let Some(hit) = app.focus(at, anchor, active) else { return };
+            hit
+        } else {
+            let Some(glyph) = app.glyph_at(at) else { return };
+            (glyph, None, None)
+        };
+        self.selection.active = Some((page, anchor, flow));
+        let selection = TextSelection::new(page, TextSpan::run(anchor, placed.page, glyph));
+        self.text.selection = Some(selection);
+        self.selection.current = pieces.map(|pieces| (selection, pieces));
     }
 
     /// A press asks for the picture under it, unless it is a double click or more, which select text.
@@ -106,39 +135,70 @@ impl<'a> PageSelectTool<'a> {
 
 impl CanvasTool for PageSelectTool<'_> {
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
-        self.text.cursor(cx)
+        let Some(pointer) = cx.pointer else { return Cursor::System(CursorIcon::Default) };
+        if self.column || cx.mods.alt {
+            return Cursor::System(CursorIcon::Crosshair);
+        }
+        let over = self.page_at(pointer.pos).and_then(|placed| self.texts.app(placed.page)?.glyph_box_at(placed.to_page(pointer.pos))).is_some();
+        Cursor::System(if over { CursorIcon::Text } else { CursorIcon::Default })
     }
 
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         // A drag replaces the selection without passing through none, so a re-drag over words whose bar Copy closed
         // would keep the bar hidden.
         *self.picks.dismissed = None;
-        *self.dragged = false;
+        self.selection.dragged = false;
+        self.selection.active = None;
+        self.selection.before = self.selection.current.take();
         let capped = if self.cap_clicks && pointer.clicks > 2 { pointer.clicks(1) } else { *pointer };
-        let action = self.text.press(&capped, cx);
+        let action = self.framework().press(&capped, cx);
+        if action == ToolAction::Claimed
+            && capped.clicks < 2
+            && !capped.mods.alt
+            && !capped.mods.shift
+            && !self.column
+            && let Some(TextSelection { page, span: TextSpan::Run { anchor, .. }, .. }) = self.text.selection
+        {
+            self.selection.active = Some((page, anchor, None));
+        }
         self.pick(&capped);
         if action == ToolAction::Done && self.picks.pending.is_some() { ToolAction::Claimed } else { action }
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
-        *self.dragged = true;
+        self.selection.dragged = true;
         self.picks.let_go();
-        self.text.drag(pointer, cx);
+        if self.selection.active.is_some() {
+            self.move_focus(pointer.pos);
+        } else {
+            self.framework().drag(pointer, cx);
+        }
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let clicks = if self.cap_clicks && pointer.clicks > 2 { 1 } else { pointer.clicks };
-        self.text.release(pointer, cx);
-        if !*self.dragged && clicks < 2 && !pointer.mods.shift {
-            self.text.key(&ToolKey::Cancel, cx);
+        if self.selection.active.is_some() && self.selection.dragged {
+            self.move_focus(pointer.pos);
         }
-        *self.dragged = false;
+        let positioned = self.text.selection.filter(|_| self.selection.active.is_some() && self.selection.dragged);
+        self.framework().release(pointer, cx);
+        if positioned.is_some() {
+            self.text.selection = positioned;
+        }
+        if !self.selection.dragged && clicks < 2 && !pointer.mods.shift {
+            self.framework().key(&ToolKey::Cancel, cx);
+        }
+        self.selection.dragged = false;
+        self.selection.active = None;
+        self.selection.before = None;
     }
 
     fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
-        *self.dragged = false;
+        self.selection.dragged = false;
+        self.selection.active = None;
         self.picks.let_go();
-        self.text.cancel(reason, cx);
+        self.framework().cancel(reason, cx);
+        self.selection.current = self.selection.before.take().filter(|(key, _)| Some(*key) == self.text.selection);
     }
 
     /// Escape lets go of the picked picture, or of a click whose picture is not known yet, before it clears the text; clearing the text takes it.
@@ -149,14 +209,28 @@ impl CanvasTool for PageSelectTool<'_> {
         }
         // Esc clears a text selection (Select All too) and counts as taken, so full screen stays until the next Esc
         // (#5302, L-318): the text tool answers true only when it had a selection to clear.
-        self.text.key(key, cx)
+        let handled = self.framework().key(key, cx);
+        if handled {
+            self.selection.current = None;
+        }
+        handled
     }
 
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
-        self.text.paint(draw, cx);
+        let Some(selection) = self.text.selection else { return };
+        let Some(style) = cx.style() else { return };
+        self.selection.paint(draw, style.color(style.tokens.color.state.text_selection), self.pages, self.texts, &selection);
+        if self.selection.dragged
+            && let TextSpan::Column { from, to, .. } = selection.span
+            && let Some(placed) = self.pages.iter().find(|placed| placed.page == selection.page)
+        {
+            use craft::ui::primitives::{PaintShape, StrokeWidth};
+            let rect = egui::Rect::from_two_pos(placed.to_screen(from), placed.to_screen(to));
+            draw.stroke(&PaintShape::Rect(rect, egui::CornerRadius::ZERO), StrokeWidth::Thin, style.color(style.tokens.color.accent.solid));
+        }
     }
 
     fn command_form(&self) -> ToolPath {
-        self.text.command_form()
+        ToolPath::Command("the Select All command")
     }
 }
