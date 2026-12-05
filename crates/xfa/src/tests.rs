@@ -8440,6 +8440,82 @@ fn a_widget_border_split_over_three_pages_is_closed_round_every_piece() {
     assert!(near_all(&last, &[36.25, 107.75]), "the last piece, closed at its top: {last:?}");
 }
 
+/// A PNG with a `w` × `h` header and nothing after: enough for the layout, which reads the
+/// header alone (a picture is decoded only when the PDF is written).
+fn png_header(w: u32, h: u32) -> Vec<u8> {
+    let mut d = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    d.extend_from_slice(&13u32.to_be_bytes());
+    d.extend_from_slice(b"IHDR");
+    d.extend_from_slice(&w.to_be_bytes());
+    d.extend_from_slice(&h.to_be_bytes());
+    d.extend_from_slice(&[8, 6, 0, 0, 0]);
+    d
+}
+
+/// A flowed form with one image field `photo`, `w` wide and without a height, its template
+/// picture `png` (base64), `aspect` on the `<image>` element.
+fn image_field_form(w: &str, aspect: Option<&str>, png: &str) -> String {
+    let aspect = aspect.map(|a| format!(r#" aspect="{a}""#)).unwrap_or_default();
+    format!(
+        r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <field name="photo" w="{w}"><ui><imageEdit/></ui><value><image contentType="image/png"{aspect}>{png}</image></value></field>
+</subform>
+</template>
+</xdp:xdp>
+"##
+    )
+}
+
+/// #8742: an image field without a height is measured from its picture, the way a draw is:
+/// scaled to the field's width (72 pt here, the picture 72 × 36), not as one line of text
+/// (about 15.5 pt).
+#[test]
+fn a_flow_image_field_without_a_height_is_measured_from_its_picture() {
+    use base64::Engine;
+    let png = base64::engine::general_purpose::STANDARD.encode(png_header(72, 36));
+    let form = layout_xml(&image_field_form("1in", None, &png)).unwrap();
+    let photo = form.pages.iter().flat_map(widgets).find(|w| w.name == "photo").unwrap();
+    assert!((30.0..45.0).contains(&photo.rect.h), "scaled to 72 pt wide, the 72 × 36 picture is 36 pt tall: {:?}", photo.rect);
+}
+
+/// #8742: with `aspect="actual"`, the same field takes the picture's own height (50 pt), not
+/// the 36 pt it would take scaled to the 72 pt width.
+#[test]
+fn a_flow_image_field_without_a_height_and_aspect_actual_is_measured_at_its_own_size() {
+    use base64::Engine;
+    let png = base64::engine::general_purpose::STANDARD.encode(png_header(100, 50));
+    let form = layout_xml(&image_field_form("1in", Some("actual"), &png)).unwrap();
+    let photo = form.pages.iter().flat_map(widgets).find(|w| w.name == "photo").unwrap();
+    assert!((45.0..55.0).contains(&photo.rect.h), "own size: the 100 × 50 picture is 50 pt tall, not the 36 pt scaled: {:?}", photo.rect);
+}
+
+/// #8742: bound to a picture in the data, the field is measured from the data's picture
+/// (72 × 48, 48 pt tall), not from its template's (72 × 24, 24 pt) or one line of text.
+#[test]
+fn a_flow_image_field_without_a_height_is_measured_from_the_picture_the_data_holds() {
+    use base64::Engine;
+    let small = base64::engine::general_purpose::STANDARD.encode(png_header(72, 24));
+    let big = base64::engine::general_purpose::STANDARD.encode(png_header(72, 48));
+    let xdp = format!(
+        r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <field name="photo" w="1in"><ui><imageEdit/></ui><value><image contentType="image/png">{small}</image></value></field>
+</subform>
+</template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><photo>{big}</photo></form></xfa:data></xfa:datasets>
+</xdp:xdp>
+"##
+    );
+    let form = layout_xml(&xdp).unwrap();
+    let photo = form.pages.iter().flat_map(widgets).find(|w| w.name == "photo").unwrap();
+    assert!((45.0..55.0).contains(&photo.rect.h), "the data's 72 × 48 picture is 48 pt tall, not the template's 24 pt: {:?}", photo.rect);
+}
+
 /// #5525 review: a bordered section round an empty field split over three pages keeps its
 /// border on every page, even when what is left of the field draws nothing there (no widget
 /// border or fill): the middle page and the last still hold a part of the section. With or

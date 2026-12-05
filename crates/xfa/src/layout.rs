@@ -199,8 +199,8 @@ struct Layouter<'t> {
     template_names: HashSet<String>,
     /// Field values by `id`, for embedded fields in rich text.
     values: HashMap<String, common::EmbedSource>,
-    warnings: Vec<String>,
-    warned: HashSet<String>,
+    warnings: RefCell<Vec<String>>,
+    warned: RefCell<HashSet<String>>,
     fields: usize,
     items: usize,
     /// Picture bytes laid out so far (see [`MAX_IMAGE_BYTES`]).
@@ -302,8 +302,8 @@ fn layout_inner(tpl: &Template, data: Option<&DataNode>, overrides: Option<&crat
         taken: HashSet::new(),
         template_names,
         values,
-        warnings: Vec::new(),
-        warned: HashSet::new(),
+        warnings: RefCell::new(Vec::new()),
+        warned: RefCell::new(HashSet::new()),
         fields: 0,
         items: 0,
         image_bytes: 0,
@@ -336,7 +336,7 @@ fn layout_inner(tpl: &Template, data: Option<&DataNode>, overrides: Option<&crat
     crate::traverse::order_widgets(&root_node, tpl, data, &mut l.pages);
     #[cfg(test)]
     LAID_OUT_ITEMS.with(|c| c.set(l.items));
-    Ok(Form { pages: l.pages, fields: l.fields, warnings: l.warnings })
+    Ok(Form { pages: l.pages, fields: l.fields, warnings: l.warnings.into_inner() })
 }
 
 /// Puts the page count, known once every page is, where `items` left room for it.

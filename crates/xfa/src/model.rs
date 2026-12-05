@@ -752,6 +752,9 @@ pub enum Value {
         /// Where the template links the picture from (`href`), when it does: its data is then
         /// found in the PDF ([`crate::linked_images`]).
         href: Option<String>,
+        /// The `<image>` element's `aspect`: `actual` shows the picture at its own size, the
+        /// other values scale it to the width.
+        aspect: Option<String>,
     },
     /// A diagonal line through the box: `\` (top-left to bottom-right) or `/`.
     Line {
