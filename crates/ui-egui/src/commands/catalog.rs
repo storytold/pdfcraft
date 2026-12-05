@@ -108,11 +108,13 @@ pub(crate) fn catalog(mac: bool) -> Result<AppCatalog, CommandDefError> {
 }
 
 /// The chords a registry command takes beside its own shortcut: Alt+← / Alt+→ (⌥ on macOS) go back and forward
-/// through the view history, as in Acrobat and browsers (#3632), and ⌘Page Up / ⌘Page Down turn a page as ⌘← / ⌘→ do.
+/// through the view history, as in Acrobat and browsers (#3632), ⌘Page Up / ⌘Page Down turn a page as ⌘← / ⌘→ do,
+/// and Ctrl+F4 (⌃F4 on macOS) closes the document in front, as Acrobat does (#8319).
 fn second_chords(id: &str) -> Vec<Chord> {
     let alt = Mods { alt: true, ..Mods::default() };
     let cmd = Mods { cmd: true, ..Mods::default() };
     match id {
+        "file.close" => vec![Chord::new(Mods::CTRL, Key::F4)],
         "view.previous_view" => vec![Chord::new(alt, Key::Left)],
         "view.next_view" => vec![Chord::new(alt, Key::Right)],
         "view.previous_page" => vec![Chord::new(cmd, Key::PageUp)],

@@ -346,6 +346,7 @@ const CHORDS: &[ChordRow] = &[
     ("Ctrl+M opens the comments panel and keeps it open (Linux)", ctrl_m_opens_comments_on_linux),
     ("Cmd+M is left to the OS for minimize (macOS)", mac_cmd_m_is_left_to_the_os),
     ("Cmd+W closes the clean document tab (macOS)", mac_cmd_w_closes_the_tab),
+    ("Ctrl+F4 closes the document in front and leaves the app open", ctrl_f4_closes_the_current_document_tab),
     ("Ctrl+Tab steps the tabs in order and wraps", ctrl_tab_steps_and_wraps),
     ("Escape leaves full screen", escape_leaves_full_screen),
 ];
@@ -397,6 +398,20 @@ fn mac_cmd_w_closes_the_tab(h: &mut Harness<'static, PdfCraftApp>, _c: &ControlC
     h.key_press_modifiers(Modifiers { mac_cmd: true, command: true, ..Modifiers::NONE }, Key::W);
     h.run_steps(2);
     assert!(h.state().views.is_empty(), "⌘W closes the clean document tab");
+}
+
+/// Ctrl+F4 closes the document in front, like Ctrl+W, and leaves the app open. `Modifiers::CTRL`
+/// is physical Ctrl on every platform, matching the catalog's `Mods::CTRL`.
+fn ctrl_f4_closes_the_current_document_tab(h: &mut Harness<'static, PdfCraftApp>, _c: &ControlClient) {
+    let ctx_h = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx_h, "second.pdf", None, fixture(1)).unwrap();
+    h.run_steps(2);
+    assert_eq!(h.state().views.len(), 2, "the second document opened in a new tab");
+    h.key_press_modifiers(Modifiers::CTRL, Key::F4);
+    h.run_steps(2);
+    assert_eq!(h.state().views.len(), 1, "only the document in front closes");
+    assert_eq!(h.state().session.get(h.state().views[0].id).unwrap().name, "doc.pdf");
+    assert!(!close_requested(h), "the window stays open");
 }
 
 /// Ctrl+Tab and Ctrl+Shift+Tab step through the tabs in the strip's order, wrap around at either
