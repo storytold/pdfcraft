@@ -169,10 +169,17 @@ impl<'t> Layouter<'t> {
     }
 
     /// Give the overflow level of the innermost of [`Self::frames`], if it has one, table columns
-    /// `cols`.
+    /// `cols`. Its trailers' first heights are measured again with them, at the width they were
+    /// measured at, so [`Self::trailer_reserve`] keeps what [`Self::lay_leader`] draws.
     pub(super) fn set_level_cols(&mut self, cols: Vec<f64>) {
         let frame = self.frames.len().saturating_sub(1);
-        if let Some(level) = self.levels.last_mut().filter(|l| l.frame == frame) {
+        let Some(level) = self.levels.last().filter(|l| l.frame == frame && l.cols.as_deref() != Some(&cols[..])) else { return };
+        let heights: Vec<f64> =
+            level.trailers.iter().flatten().map(|t| self.leader_size(t.node, t.w, &level.ctx, level.depth, Some(&cols)).1).collect();
+        if let Some(level) = self.levels.last_mut() {
+            for (t, h) in level.trailers.iter_mut().flatten().zip(heights) {
+                t.h = h;
+            }
             level.cols = Some(cols);
         }
     }
@@ -237,17 +244,33 @@ impl<'t> Layouter<'t> {
     }
 
     /// The room kept at the bottom of the content area for the trailers the next overflow lays
-    /// out, so they fit (p. 320).
+    /// out, so they fit (p. 320). Which frames that overflow splits ([`Self::overflow_cut`]) is
+    /// known only when it comes, after more content or after inner subforms have ended, so the
+    /// most any cut can lay is kept: measured at the width drawn at now, and, for an enclosing
+    /// frame, at its own width once the frames inside it have ended.
     pub(super) fn trailer_reserve(&self) -> f64 {
         if !self.reserving || self.levels.is_empty() {
             return 0.0;
         }
-        // The trailers [`Self::due`] picks, summed without building its list: this runs for every
-        // placement. Each is measured at the width it is drawn at ([`Self::lay_leader`]), which
-        // differs from the one it was first measured at inside a narrower subform. Its first height
-        // is kept only at that very width: any nearer one can still wrap a row differently.
-        let cut = self.frames.len().saturating_sub(1);
+        let inner = self.frames.len().saturating_sub(1);
         let w = self.leader_span().1;
+        let mut most = 0.0_f64;
+        for cut in 0..=inner {
+            most = most.max(self.reserve_at(cut, w));
+            if cut < inner
+                && let Some(f) = self.frames.get(cut)
+            {
+                most = most.max(self.reserve_at(cut, f.inner_width().1));
+            }
+        }
+        most
+    }
+
+    /// The height of the trailers [`Self::due`] picks for an overflow splitting the frames up to
+    /// `cut`, drawn `w` wide, summed without building its list: this runs for every placement.
+    /// A trailer's first height is kept only at the width it was measured at; any other can
+    /// wrap a row differently.
+    fn reserve_at(&self, cut: usize, w: f64) -> f64 {
         let height = |l: &Level<'_>| {
             let Some(t) = l.next(false).and_then(|t| l.trailers.as_ref()?.get(t)) else { return 0.0 };
             if t.w.total_cmp(&w).is_eq() { t.h } else { self.leader_size(t.node, w, &l.ctx, l.depth, l.cols.as_deref()).1 }
