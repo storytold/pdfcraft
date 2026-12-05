@@ -72,6 +72,7 @@ pub(crate) fn scope_of(edit: &Edit) -> Scope {
         | Edit::MoveAnnotation { .. }
         | Edit::ReshapeAnnotation { .. }
         | Edit::SetAnnotationPopup { .. }
+        | Edit::SetMarkupRange { .. }
         | Edit::ResizeAnnotation { .. }
         | Edit::StyleAnnotation { .. }
         | Edit::FillAnnotation { .. }
@@ -103,6 +104,7 @@ pub(crate) fn scope_of(edit: &Edit) -> Scope {
         | Edit::PasteContent { .. }
         | Edit::PasteObjects { .. }
         | Edit::AddHeaderFooter { .. }
+        | Edit::UpdateHeaderFooter { .. }
         | Edit::AddWatermark { .. }
         | Edit::AddBackground { .. }
         | Edit::RemoveMarks { .. }

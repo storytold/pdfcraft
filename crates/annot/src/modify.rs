@@ -2,7 +2,7 @@ use super::create::{
     CALLOUT_SLACK, add_annotation, base_dict, bounds, callout_attach, callout_knee, callout_side, ending_draws, ending_pair, finite, grow,
     ink_bounds, normalize, num_array, on_side, polygon_rect, rect_for, rgb,
 };
-use super::draw::{draw_appearance, redraw_or_restore, set_appearance};
+use super::draw::{build_listed_by, draw_appearance, redraw_or_restore, set_appearance, store_built};
 use super::group::group_members;
 use super::info::{is_comment_subtype, is_group_subordinate, line_endings_of, own_popup, popup_info, text_value};
 use super::lookup::{annot_dict, annot_ref, annotation_flags, annots, change_annots, is_fill_sign, page_ref, set_annots};
@@ -307,7 +307,12 @@ pub fn set_contents(doc: &mut Document, page: usize, index: usize, text: &str, m
     // The text keeps the look it is drawn with (`/DA`, or `/DS` where it sets one).
     let style = text_style::text_style(&before, text_style::dr_face(doc, &before));
     doc.update_dict(r, |d| {
-        d.set(b"Contents".to_vec(), PdfString::text(text));
+        // Cleared text leaves no `/Contents`, as a new comment without text has none (#7434).
+        if text.is_empty() {
+            d.remove(b"Contents");
+        } else {
+            d.set(b"Contents".to_vec(), PdfString::text(text));
+        }
         // The rich-text version follows the new plain text (text boxes), or would contradict it.
         if free_text {
             rich_text_in(d, style);
@@ -877,6 +882,98 @@ pub fn set_points(doc: &mut Document, page: usize, index: usize, points: &[[f64;
     redraw_or_restore(doc, r, before)
 }
 
+const MAX_QUADS: usize = 50_000;
+
+/// Give a highlight, underline, strikethrough or squiggly underline new text area `quads` (user
+/// space, a `/QuadPoints` quadrilateral each): the range it covers is extended or reduced, as
+/// Acrobat lets one select the markup and change the text it marks. `/Rect` follows the
+/// quadrilaterals and the appearance is redrawn; the colour, opacity, contents, replies and every
+/// other entry are kept. A locked markup, another kind of comment, a redaction (its area is what
+/// is removed) or an empty or non-finite area is refused, and nothing changes.
+///
+/// Each quad's corners may come in the order Acrobat writes and the appearance draws (top left,
+/// top right, bottom left, bottom right), or around the area as ISO 32000-2 §12.5.6.10 (Table
+/// 182) describes it, the text running from the first corner to the second; the latter are stored
+/// in the former order. A quad whose first two corners are opposite each other is refused.
+pub fn set_quads(doc: &mut Document, page: usize, index: usize, quads: &[[f64; 8]], meta: &Meta) -> Result<(), AnnotError> {
+    if quads.len() > MAX_QUADS {
+        return Err(AnnotError::Invalid(format!("at most {MAX_QUADS} text areas")));
+    }
+    let bad_area = || AnnotError::Invalid("text areas need quadrilaterals with nonzero finite area".into());
+    if quads.is_empty() {
+        return Err(bad_area());
+    }
+    // Non-collinear corners span an area in either Z-order or perimeter order. Validate every
+    // quad before annot_ref can promote an inline annotation to a reference.
+    let mut stored = Vec::with_capacity(quads.len());
+    for quad in quads {
+        let [x0, y0, x1, y1, x2, y2, x3, y3] = *quad;
+        let (a, b, c) = ([x1 - x0, y1 - y0], [x2 - x0, y2 - y0], [x3 - x0, y3 - y0]);
+        let cross = |[ax, ay]: [f64; 2], [bx, by]: [f64; 2]| ax * by - ay * bx;
+        let areas = [cross(a, b), cross(a, c), cross(b, c)];
+        if !areas.iter().all(|area| area.is_finite()) || areas.iter().all(|area| *area == 0.0) {
+            return Err(bad_area());
+        }
+        stored.push(z_order(*quad).ok_or_else(|| AnnotError::Invalid("a text area's first two corners must be adjacent".into()))?);
+    }
+    let quads = stored.as_slice();
+    // Read without promotion: even valid geometry must leave an inline entry untouched when
+    // its lock or subtype refuses the edit.
+    let mut d = annots(doc, page_ref(doc, page)?)
+        .get(index)
+        .and_then(|entry| doc.resolve(entry).as_dict().cloned())
+        .ok_or(AnnotError::NoSuchAnnotation { page, index })?;
+    if annotation_flags(doc, &d) & FLAG_LOCKED != 0 {
+        return Err(AnnotError::Invalid("the comment is locked".into()));
+    }
+    let subtype = String::from_utf8_lossy(d.name(b"Subtype").unwrap_or_default()).into_owned();
+    let kind = match subtype.as_str() {
+        "Highlight" => Markup::Highlight,
+        "Underline" => Markup::Underline,
+        "StrikeOut" => Markup::StrikeOut,
+        "Squiggly" => Markup::Squiggly,
+        other => return Err(AnnotError::Invalid(format!("{other} comments have no text range to change"))),
+    };
+    // Derive the bounds from the validated quadrilaterals.
+    let rect = rect_for(&Shape::TextMarkup { kind, quads: quads.to_vec() }, &Style::default())?;
+    d.set(b"QuadPoints".to_vec(), num_array(&quads.concat()));
+    d.set(b"Rect".to_vec(), num_array(&rect));
+    touch(&mut d, meta);
+    // Build before promotion: a redraw refusal must not add an object or rewrite /Annots.
+    refuse_foreign_text(doc, &d)?;
+    let built = build_listed_by(doc, &d, page_ref(doc, page)?).ok_or(AnnotError::Unsupported(subtype))?;
+    let (_, r) = annot_ref(doc, page, index)?;
+    doc.set(r, Object::Dict(d.clone()));
+    // r is now a dictionary, and adding the stream cannot replace an existing object, so
+    // store_built's dictionary update cannot fail after promotion.
+    store_built(doc, r, &d, built)
+}
+
+/// `quad` with its corners in the order the appearance draws them (top left, top right, bottom
+/// left, bottom right): kept when already so, reordered from a perimeter order (see
+/// [`set_quads`]), `None` when its first two corners are opposite each other.
+fn z_order(quad: [f64; 8]) -> Option<[f64; 8]> {
+    let [x1, y1, x2, y2, x3, y3, x4, y4] = quad;
+    let (p1, p2, p3, p4) = ([x1, y1], [x2, y2], [x3, y3], [x4, y4]);
+    let side = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    // Compare signs, not a product, which underflows to zero for a tiny quad.
+    let opposite = |s: f64, t: f64| (s < 0.0 && t > 0.0) || (s > 0.0 && t < 0.0);
+    // Whether segments ab and cd cross at a point inside both.
+    let crosses = |a, b, c, d| opposite(side(a, b, c), side(a, b, d)) && opposite(side(c, d, a), side(c, d, b));
+    // The outline drawn from Z-order corners: 1, 2, 4, 3.
+    if !crosses(p1, p2, p4, p3) && !crosses(p2, p4, p3, p1) {
+        return Some(quad);
+    }
+    if crosses(p1, p2, p3, p4) || crosses(p2, p3, p4, p1) {
+        return None;
+    }
+    // Around the area: the text runs from corner 1 to corner 2 with the area on its left
+    // (counterclockwise, 1-2 the bottom edge) or on its right (clockwise, 1-2 the top edge).
+    let counterclockwise = side(p1, p2, p3) > 0.0;
+    let [tl, tr, bl, br] = if counterclockwise { [p4, p3, p1, p2] } else { [p1, p2, p4, p3] };
+    Some([tl[0], tl[1], tr[0], tr[1], bl[0], bl[1], br[0], br[1]])
+}
+
 /// Scale a drawing's strokes into `rect`. The margin between the strokes and the old `/Rect` (half
 /// the line width and a little more) stays the same on each side, so the line isn't clipped.
 /// Most stroke points a stored drawing may have for resizing or erasing it. Counted as each
@@ -1117,10 +1214,10 @@ fn ink_rect_for_width(d: &Dict, old_w: f64, w: f64) -> Option<[f64; 4]> {
 pub fn set_style(doc: &mut Document, page: usize, index: usize, change: StyleChange, meta: &Meta) -> Result<(), AnnotError> {
     let members = group_members(doc, page, index)?;
     group_unlocked(doc, &members, (page, index))?;
-    style_one(doc, page, index, change.clone(), meta)?;
+    style_at(doc, page, index, change.clone(), meta)?;
     for (p, i) in members.into_iter().filter(|m| *m != (page, index)) {
         let Some(c) = member_change(doc, p, i, &change)? else { continue };
-        match style_one(doc, p, i, c, meta) {
+        match style_at(doc, p, i, c, meta) {
             Err(AnnotError::Unsupported(_) | AnnotError::Invalid(_) | AnnotError::Undrawable(_)) | Ok(()) => {}
             Err(e) => return Err(e),
         }
@@ -1143,27 +1240,47 @@ fn member_change(doc: &Document, page: usize, index: usize, change: &StyleChange
     Ok((c != StyleChange::default()).then_some(c))
 }
 
-/// [`set_style`] for one annotation, its group already checked.
-fn style_one(doc: &mut Document, page: usize, index: usize, change: StyleChange, meta: &Meta) -> Result<(), AnnotError> {
-    let StyleChange { color, opacity, width, endings } = change;
+/// [`set_style`] for the annotation at `(page, index)`, its group already checked. The change is
+/// checked before [`annot_ref`] can promote an inline entry: a refused restyle must not add an
+/// object or rewrite `/Annots`.
+fn style_at(doc: &mut Document, page: usize, index: usize, change: StyleChange, meta: &Meta) -> Result<(), AnnotError> {
+    let entry = annots(doc, page_ref(doc, page)?).get(index).cloned().ok_or(AnnotError::NoSuchAnnotation { page, index })?;
+    let target = doc.resolve(&entry).as_dict().cloned().filter(crate::lookup::is_comment_dict).ok_or(AnnotError::NoSuchAnnotation { page, index })?;
+    check_style(doc, &target, &change)?;
     let (_, r) = annot_ref(doc, page, index)?;
-    let d = annot_dict(doc, r);
-    let subtype = String::from_utf8_lossy(d.name(b"Subtype").unwrap_or_default()).into_owned();
-    // Check before changing anything: a stale appearance would contradict the new style.
-    if !crate::draw::can_draw(doc, &d) {
-        return Err(AnnotError::Unsupported(subtype.clone()));
+    style_one(doc, r, change, meta)
+}
+
+/// Whether [`style_one`] would refuse `change` on the annotation `d`, without changing anything.
+fn check_style(doc: &Document, d: &Dict, change: &StyleChange) -> Result<(), AnnotError> {
+    if annotation_flags(doc, d) & FLAG_LOCKED != 0 {
+        return Err(AnnotError::Invalid("the comment is locked".into()));
     }
+    let subtype = String::from_utf8_lossy(d.name(b"Subtype").unwrap_or_default()).into_owned();
+    // A stale appearance would contradict the new style.
+    if !crate::draw::can_draw(doc, d) {
+        return Err(AnnotError::Unsupported(subtype));
+    }
+    let StyleChange { color, opacity, width, endings } = change;
     if color.is_some_and(|c| !finite(&c)) || opacity.is_some_and(|o| !o.is_finite()) || width.is_some_and(|w| !w.is_finite()) {
         return Err(AnnotError::Invalid("invalid style".into()));
     }
-    if let Some(ends) = &endings {
+    if let Some(ends) = endings {
         let callout = subtype == "FreeText" && d.contains(b"CL");
         let pair = matches!(subtype.as_str(), "Line" | "PolyLine");
         if (callout && ends.len() != 1) || (pair && ends.len() != 2) || (!callout && !pair) {
             return Err(AnnotError::Invalid("this comment has no line endings to change".into()));
         }
     }
-    refuse_foreign_text(doc, &d)?;
+    refuse_foreign_text(doc, d)
+}
+
+/// [`set_style`] on one annotation.
+fn style_one(doc: &mut Document, r: ObjRef, change: StyleChange, meta: &Meta) -> Result<(), AnnotError> {
+    let d = annot_dict(doc, r);
+    check_style(doc, &d, &change)?;
+    let StyleChange { color, opacity, width, endings } = change;
+    let subtype = String::from_utf8_lossy(d.name(b"Subtype").unwrap_or_default()).into_owned();
     let free_text = subtype == "FreeText";
     // The face and size the text is drawn in, which the new colour keeps.
     let drawn = text_style::text_style(&d, text_style::dr_face(doc, &d));
