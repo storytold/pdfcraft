@@ -151,6 +151,21 @@ pub fn wrap_with(text: &str, size: f64, width: f64, measure: impl Fn(&str, f64) 
     lines
 }
 
+/// The character code `code` stands for in the predefined simple-font encoding `encoding`
+/// (ISO 32000-2 Annex D): `WinAnsiEncoding`, `MacRomanEncoding` or `StandardEncoding`, the last
+/// being a Latin font's built-in encoding. `None` for any other encoding name, and for a code the
+/// encoding leaves undefined. WinAnsi 0xA0 and 0xAD are the space and the hyphen, as Annex D
+/// names their glyphs.
+pub fn base_encoding_char(encoding: &[u8], code: u8) -> Option<char> {
+    let table = match encoding {
+        b"WinAnsiEncoding" => &encodings::WIN_ANSI,
+        b"MacRomanEncoding" => &encodings::MAC_ROMAN,
+        b"StandardEncoding" => &encodings::STANDARD,
+        _ => return None,
+    };
+    table.get(usize::from(code)).copied().filter(|&u| u != 0).and_then(char::from_u32)
+}
+
 /// The first character of `s` the standard fonts (Helvetica and the rest of the standard 14, in
 /// WinAnsiEncoding) can't draw, so that a generated appearance would show it as `?`. Line breaks
 /// don't count: appearances lay lines out themselves. PdfCraft refuses such text with
