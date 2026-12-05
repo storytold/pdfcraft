@@ -286,3 +286,13 @@ fn a_later_instance_of_a_repeating_row_widens_the_columns_its_spanning_cell_cove
     let (a, b) = (find(&all, "a"), find(&all, "b"));
     assert!(a.w + b.w >= alone.w - 0.01, "the columns fit the second instance's value: {a:?} {b:?} vs {alone:?}");
 }
+
+#[test]
+fn a_caption_beside_a_field_without_a_width_keeps_the_room_it_was_fitted_with() {
+    let caption = r#"<caption placement="left"><value><text>Account holder's full name</text></value></caption>"#;
+    let field = |w: &str| format!(r#"<field name="f"{w} h="20pt"><ui><textEdit/></ui>{caption}<value><text>x</text></value></field>"#);
+    let fixed = find(&boxes(&form(&field(r#" w="400pt""#))), "f");
+    let grown = find(&boxes(&form(&field(""))), "f");
+    assert!(grown.w < fixed.w, "the field is fitted, not given the whole line: {grown:?}");
+    assert!(near(grown.x, fixed.x), "its caption keeps all the room it takes in a wide field: {grown:?} vs {fixed:?}");
+}

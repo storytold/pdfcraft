@@ -134,15 +134,13 @@ impl Layouter<'_> {
     /// drawn, so a value in any of them can widen its column. `ctx` is the table's own.
     /// Each row has at most [`MAX_INSTANCES`](crate::layout::MAX_INSTANCES) instances,
     /// and every cell measured over them spends the measurement budget in [`Self::size_at`].
-    fn row_instances<'s>(&self, sf: &'s Subform, ctx: &Ctx) -> Vec<(&'s Subform, Ctx)> {
+    /// Built one at a time as they are measured, so the budget bounds how many are ever made.
+    fn row_instances<'s>(&'s self, sf: &'s Subform, ctx: &'s Ctx) -> impl Iterator<Item = (&'s Subform, Ctx)> + 's {
         let sibs = SomIndices::of(&sf.children);
-        let mut out = Vec::new();
-        for (ri, node, row) in rows(sf) {
-            for n in 0..self.instances(node, &ctx.som) {
-                out.push((row, ctx.with_som(&row.common, sibs.at(ri).saturating_add(n))));
-            }
-        }
-        out
+        rows(sf).flat_map(move |(ri, node, row)| {
+            let first = sibs.at(ri);
+            (0..self.instances(node, &ctx.som)).map(move |n| (row, ctx.with_som(&row.common, first.saturating_add(n))))
+        })
     }
 
     /// The widths of table `sf`'s columns within `inner_w`; `ctx` is the table's own. There are

@@ -9,6 +9,9 @@ use super::{
 /// its place in the packed container's box.
 pub(super) type Packed = (Vec<(usize, usize)>, Rect);
 
+/// The most of a field's width a caption beside it without a `reserve` takes.
+const AUTO_CAPTION_SHARE: f64 = 0.6;
+
 impl Layouter<'_> {
     /// The width and height instance `index` of `node` under `ctx` takes in `avail_w`: its own
     /// size, else what its content needs (containers are measured once per width, depth and
@@ -261,7 +264,7 @@ impl Layouter<'_> {
                 };
                 text::measure_height(&rich, inner_w, &para, &Face::of(&font), &|id, max| self.embed(id, max))
             }
-            _ => (Face::of(&font).width(&cap.value.plain().unwrap_or_default()) + 2.0).min(inner_w * 0.6),
+            _ => (Face::of(&font).width(&cap.value.plain().unwrap_or_default()) + 2.0).min(inner_w * AUTO_CAPTION_SHARE),
         });
         Some((placement, reserve))
     }
@@ -356,7 +359,11 @@ impl Layouter<'_> {
         };
         let padding = if f.access == Access::NonInteractive { 0.0 } else { 4.0 };
         // 0.01pt over the measured line, so rounding never wraps its last character.
-        Some(line + 0.01 + padding + f.ui_margin.horizontal() + beside)
+        let fitted = line + 0.01 + padding + f.ui_margin.horizontal() + beside;
+        // An automatic caption reserve is held to a share of the width it is measured in
+        // ([`Self::caption_reserve`]): wide enough that at the fitted width it is the same again.
+        let automatic = f.caption.as_ref().is_some_and(|c| c.reserve.is_none());
+        Some(if automatic { fitted.max(beside / AUTO_CAPTION_SHARE) } else { fitted })
     }
 
     /// The height the text of a multi-line text field takes (its value in the data, else the
