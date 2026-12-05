@@ -386,7 +386,13 @@ fn calculate_now(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
 /// (currency, `%`, group separators, a comma decimal separator), anything else counting as 0.
 fn af_simple_calculate(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let op = text(&arg(args, 0), ctx)?;
-    let names = strings(&arg(args, 1), ctx)?;
+    let list = arg(args, 1);
+    let mut names = strings(&list, ctx)?;
+    // A list given as one string names its fields between commas, as PdfCraft's native reader of
+    // calculation scripts (`parse_calculate`) takes it.
+    if list.is_string() {
+        names = names.iter().flat_map(|n| n.split(',')).map(str::trim).filter(|n| !n.is_empty()).map(str::to_owned).collect();
+    }
     let fields = host(ctx)?.borrow().fields.clone();
     // Charge selector comparisons before group expansion; the iterator keeps memory independent
     // of how often selectors overlap or duplicate the same field.
@@ -419,7 +425,18 @@ fn af_simple_calculate(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
         "MAX" => values.reduce(f64::max).unwrap_or(0.0),
         _ => 0.0,
     };
-    Ok(s(&if result.is_finite() { js_number(result) } else { "0".into() }))
+    let result = if result.is_finite() { result } else { 0.0 };
+    // AFSimple_Calculate is a complete Calculate script (public Forms API, SetJavaScriptAction),
+    // so in a Calculate event its result must reach the event. Other events keep their value:
+    // it is what the field commits (Keystroke, Validate) or shows (Format).
+    // Keep the existing return value for scripts that also use it as an expression.
+    let event = ctx.global_object().get(js_string!("event"), ctx)?;
+    if let Some(event) = event.as_object()
+        && event.get(js_string!("name"), ctx)?.as_string().is_some_and(|name| name.to_std_string_escaped() == "Calculate")
+    {
+        event.set(js_string!("value"), result, true, ctx)?;
+    }
+    Ok(s(&js_number(result)))
 }
 
 /// `AFMakeNumber`'s reading of typed text, as `pdfcraft_forms::af::make_number` has it: currency
