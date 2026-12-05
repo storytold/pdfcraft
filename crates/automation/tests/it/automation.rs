@@ -11767,6 +11767,36 @@ fn custom_pages_per_sheet_prints_the_grid_as_given() {
 }
 
 #[test]
+fn radius_and_diameter_fit_picked_points_and_survive_save_and_undo() {
+    let dir = workdir("measure-circle");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    ok(&mut a, "measure_scale", json!({"doc":doc,"page":1,"points":[[10,10],[70,10]],"distance":6,"unit":"m"}));
+    // Four points on a 20-point circle (2 m at this scale), over less than half of it.
+    let on_circle: Vec<[f64; 2]> =
+        [0.0f64, 40.0, 95.0, 150.0].iter().map(|d| [40.0 + 20.0 * d.to_radians().cos(), 60.0 + 20.0 * d.to_radians().sin()]).collect();
+    ok(&mut a, "measure_radius", json!({"doc":doc,"page":1,"points":on_circle}));
+    ok(&mut a, "measure_diameter", json!({"doc":doc,"page":1,"points":on_circle}));
+    let live = ok(&mut a, "measure_info", json!({"doc":doc,"page":1,"type":"radius","points":on_circle}));
+    assert!(live["reading"]["circle"]["residual"].as_f64().unwrap() < 1e-6);
+    let listed = ok(&mut a, "measure_list", json!({"doc":doc}));
+    let kinds: Vec<&str> = listed["measurements"].as_array().unwrap().iter().map(|m| m["reading"]["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["radius", "diameter"]);
+    let value = |i: usize| listed["measurements"][i]["reading"]["value"].as_f64().unwrap();
+    assert!((value(0) - 2.0).abs() < 1e-6 && (value(1) - 2.0 * value(0)).abs() < 1e-9, "{listed}");
+    assert!(listed["measurements"][1]["reading"]["label"].as_str().unwrap().contains("4.00 m"));
+    for bad in [json!([[10, 10], [20, 20], [30, 30]]), json!([[10, 10], [20, 20]])] {
+        assert!(a.call("measure_radius", &json!({"doc":doc,"page":1,"points":bad})).is_err(), "{bad}");
+    }
+    ok(&mut a, "doc_save", json!({"doc":doc,"path":"circle.pdf"}));
+    let reopened = ok(&mut a, "doc_open", json!({"path":"circle.pdf"}))["doc"].as_u64().unwrap();
+    assert_eq!(ok(&mut a, "measure_list", json!({"doc":reopened}))["measurements"], listed["measurements"]);
+    ok(&mut a, "edit_undo", json!({"doc":doc}));
+    assert_eq!(ok(&mut a, "measure_list", json!({"doc":doc}))["count"], 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn measurements_calibrate_draw_save_reopen_and_export() {
     let dir = workdir("measurements");
     let mut a = auto(&dir);

@@ -4500,6 +4500,18 @@ evidence = ["crates/automation/tests/it/automation.rs::measurements_calibrate_dr
 notes = "Simple polygon areas, including concave boundaries and either winding. Self-intersecting boundaries are refused. Saved PolygonDimension annotations; no 3D surface measurement."
 
 [[feature]]
+id = "comment.measure-radius-diameter"
+title = "Radius and diameter from points picked on a circle"
+area = "E"
+tier = "P2"
+milestone = "M12"
+status = "partial"
+commands = []
+tools = ["measure_radius", "measure_diameter", "measure_info"]
+evidence = ["crates/automation/tests/it/automation.rs::radius_and_diameter_fit_picked_points_and_survive_save_and_undo", "crates/measure/src/circle_tests.rs::taubin_is_less_biased_than_kasa_on_a_quarter_arc", "crates/measure/src/circle_tests.rs::saved_radius_and_diameter_list_as_themselves_until_their_line_moves"]
+notes = "Three or more points on a circle or arc give its radius or diameter (best-fit circle: Taubin's algebraic fit refined on the geometric distances; measure_info also reports the centre and the RMS residual). Saved as a LineDimension along a radius (centre to rim) or a diameter (rim to rim), so a viewer reading only the line's scale shows the same value; the picked points are kept with it, and a line moved off them reads back as a plain distance. Partial: automation only (no panel tool yet); the leader always runs along the page's +x axis from the centre; the circle outline and a centre mark are not drawn; the diameter caption uses the Latin letter Ø (the standard fonts have no diameter sign); a scale whose X and Y differ is refused; untested against measurements other applications write."
+
+[[feature]]
 id = "comment.measure-scale"
 title = "Scale ratio and calibration per viewport"
 area = "E"
