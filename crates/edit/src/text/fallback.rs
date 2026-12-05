@@ -249,14 +249,20 @@ fn pdf_num(v: f64) -> String {
     if v.fract() == 0.0 { format!("{v:.0}") } else { format!("{v:.4}").trim_end_matches('0').trim_end_matches('.').to_string() }
 }
 
-fn type3_path(face: &EmbeddedFace, ch: char) -> Result<(Vec<u8>, f64), EditError> {
+/// How far above the baseline a paragraph's own fonts draw the characters its stand-in glyphs are
+/// fitted by ([`pdfcraft_fonts::FitKind::references`]), in ems. Empty where the stand-ins are
+/// drawn as their face has them.
+pub(crate) type SourceTops = HashMap<char, f64>;
+
+/// `ch` of `face` as a glyph procedure and its advance, both scaled by `fit`.
+fn type3_path(face: &EmbeddedFace, ch: char, fit: f64) -> Result<(Vec<u8>, f64), EditError> {
     let glyph = japanese_glyph_from(face, ch).map_err(|e| match e {
         GlyphError::NoFont => no_japanese_font(),
         GlyphError::Missing => EditError::Invalid(format!("the {} fallback font has no glyph for U+{:04X}", face.family, ch as u32)),
         GlyphError::TooComplex => EditError::Invalid(format!("the {} fallback glyph U+{:04X} is too complex", face.family, ch as u32)),
     })?;
     let (dx, width) = proportional(ch, &glyph);
-    let scale = 1000.0;
+    let scale = 1000.0 * fit;
     // d1 is `wx wy llx lly urx ury` (ISO 32000-2 §9.6.4) with a box enclosing the glyph;
     // Acrobat draws a bullet in place of a glyph whose d1 is malformed.
     let b = if glyph.contours.is_empty() { [0.0; 4] } else { glyph.bbox };
@@ -278,7 +284,7 @@ fn type3_path(face: &EmbeddedFace, ch: char) -> Result<(Vec<u8>, f64), EditError
         out.extend_from_slice(b"h\n");
     }
     out.extend_from_slice(b"f\n");
-    Ok((out, width))
+    Ok((out, width * fit))
 }
 
 /// Side bearing (em) given to a respaced glyph on each side.
@@ -306,9 +312,14 @@ fn unicode_hex(ch: char) -> String {
 /// The same outline for a face that may simply lack the glyph: `None` then, so the caller can try
 /// the next face (and report the character once none of them has it).
 pub(crate) fn type3_glyph(face: &EmbeddedFace, ch: char) -> Result<Option<(Vec<u8>, f64)>, EditError> {
+    type3_glyph_fitted(face, ch, 1.0)
+}
+
+/// [`type3_glyph`] scaled by `fit`, outline and advance: a stand-in as tall as the text it is in.
+fn type3_glyph_fitted(face: &EmbeddedFace, ch: char, fit: f64) -> Result<Option<(Vec<u8>, f64)>, EditError> {
     match japanese_glyph_from(face, ch) {
         Err(GlyphError::Missing) => Ok(None),
-        _ => type3_path(face, ch).map(Some),
+        _ => type3_path(face, ch, fit).map(Some),
     }
 }
 
@@ -403,8 +414,18 @@ pub(super) fn type3_font(
     family: crate::added::Family,
     bold: bool,
     max_glyphs: usize,
+    tops: &SourceTops,
 ) -> Result<Type3Fallback, EditError> {
     let (faces, hebrew) = type3_faces(text, family, bold)?;
+    // A letter or digit of a stand-in face is drawn as tall as the paragraph's own: each face's
+    // scale for each kind, worked out once.
+    let mut fits: HashMap<(*const u8, pdfcraft_fonts::FitKind), f64> = HashMap::new();
+    let mut fit = |face: &EmbeddedFace, ch: char| match pdfcraft_fonts::FitKind::of(ch).filter(|_| !tops.is_empty()) {
+        Some(kind) => {
+            *fits.entry((face.bytes.as_ptr(), kind)).or_insert_with(|| pdfcraft_fonts::stand_in_fit(kind, |c| tops.get(&c).copied(), face.bytes))
+        }
+        None => 1.0,
+    };
     // Each unique character once, in order of first appearance.
     let mut chars = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -439,12 +460,12 @@ pub(super) fn type3_font(
             // The chosen face first, then the faces after it (Hebrew text takes a character the
             // Hebrew face lacks from the next face that has it); a character no face draws is
             // reported once.
-            let mut drawn = type3_glyph(face, ch)?;
+            let mut drawn = type3_glyph_fitted(face, ch, fit(face, ch))?;
             for f in others.iter().copied() {
                 if drawn.is_some() {
                     break;
                 }
-                drawn = type3_glyph(f, ch)?;
+                drawn = type3_glyph_fitted(f, ch, fit(f, ch))?;
             }
             drawn
         };

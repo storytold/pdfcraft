@@ -1349,6 +1349,31 @@ mod tests {
     use egui::Color32;
     use pdfcraft_engine::TextAlign::{Center, Right};
 
+    /// A letter typed into a run whose subset never drew it (a name set in a subset of five letters)
+    /// is drawn in the font of a run that did, not as the subset's empty box; what the run's own
+    /// font drew, and spaces, stay in it. A letter none of the paragraph's fonts drew is in the
+    /// fallback face, not in a bold heading's face that drew it elsewhere on the page.
+    #[test]
+    fn a_letter_its_subset_never_drew_is_drawn_in_a_font_that_did() {
+        let drawn = vec![("F2", "הרב לאשר דני".chars().collect()), ("David", "אלמסי".chars().collect())];
+        let pieces = layout::drawn_pieces("אל ד", Some("David"), &drawn);
+        let shown: Vec<(&str, Option<&str>)> = pieces.iter().map(|(r, f)| (&"אל ד"[r.clone()], *f)).collect();
+        assert_eq!(shown, [("אל ", Some("David")), ("ד", Some("F2"))]);
+        // A character no font of the paragraph drew is in the fallback face, as the rewrite draws it.
+        assert_eq!(layout::drawn_pieces("ן", Some("David"), &drawn), [(0.."ן".len(), None)]);
+    }
+
+    /// Hebrew text is written back with each character in the font that drew more of the paragraph
+    /// and has it, whichever run it was typed into, and the editor draws it so: keeping a name's
+    /// own subset for the letters it has would show a mix of faces the saved page will not have.
+    #[test]
+    fn a_hebrew_draft_is_drawn_in_the_fonts_the_rewrite_takes() {
+        let drawn = vec![("F2", "הרב לאשר דני".chars().collect()), ("David", "אלמסי6".chars().collect())];
+        let pieces = layout::drawn_pieces("אל 6", None, &drawn);
+        let shown: Vec<(&str, Option<&str>)> = pieces.iter().map(|(r, f)| (&"אל 6"[r.clone()], *f)).collect();
+        assert_eq!(shown, [("אל ", Some("F2")), ("6", Some("David"))]);
+    }
+
     /// A box's text and its rows' alignments, as its history holds them.
     fn typed(text: &str, aligns: &[Option<pdfcraft_engine::TextAlign>]) -> Typed {
         Typed::of(text.into(), None, aligns.to_vec())
