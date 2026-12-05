@@ -327,6 +327,22 @@ pub(crate) fn place_at(doc: &mut Document, page: &pdfcraft_model::Page, at: usiz
     Ok(mark_ref)
 }
 
+/// Put a mark's content on a page at `at` in its `/Contents`, before the stream there (at the end
+/// when `at` is the list's length): a second stream of a mark [`place_at`] put in an earlier one's
+/// place, so the two keep that place together.
+pub(crate) fn insert_at(doc: &mut Document, page: &pdfcraft_model::Page, at: usize, kind: MarkKind, content: Vec<u8>) -> Result<ObjRef, EditError> {
+    let mut list = contents(doc, page)?;
+    if at > list.len() {
+        return Err(EditError::Invalid("the mark to replace is no longer on the page".into()));
+    }
+    let mark_ref = doc.add(Object::Stream(Stream::flate(tagged(kind.tag()), &content)));
+    list.insert(at, Object::Ref(mark_ref));
+    doc.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Array(list)))?;
+    #[cfg(test)]
+    fail_after_mark_placement(kind)?;
+    Ok(mark_ref)
+}
+
 #[cfg(test)]
 thread_local! {
     /// Force an error after N completed placements of one kind, on this test thread only.

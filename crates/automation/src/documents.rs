@@ -882,6 +882,7 @@ impl Automation {
             }
             _ => {
                 let kind = match a.str("kind")? {
+                    "bates" => return self.apply(a, Edit::RemoveBates),
                     "header_footer" => MarkKind::HeaderFooter,
                     "watermark" => MarkKind::Watermark,
                     "background" => MarkKind::Background,
