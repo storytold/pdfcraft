@@ -336,6 +336,7 @@ pub(crate) fn page_tool<'a>(
                     let annotate = CommentsTool::new(&mut view.tool, &mut view.paste, map, &mut view.tool_done, &mut view.tool_pressed)
                         .image_aspect(aspect)
                         .settings(tool, cx.comment_prefs, cx.allowed, cx.doc.comments_hidden())
+                        .shown_colors(session.shown_colors)
                         .outcome(&mut session.pending_edit, &mut view.notice);
                     let annotate = match snap {
                         Some(snap) => annotate.caret_snap(snap),
@@ -391,6 +392,7 @@ pub(crate) fn page_tool<'a>(
             let annotate = CommentsTool::new(&mut view.tool, &mut view.paste, map, &mut view.tool_done, &mut view.tool_pressed)
                 .image_aspect(aspect)
                 .settings(tool, cx.comment_prefs, cx.allowed, cx.doc.comments_hidden())
+                .shown_colors(session.shown_colors)
                 .outcome(&mut session.pending_edit, &mut view.notice)
                 .over(place);
             Arm::Area(Box::new(annotate))

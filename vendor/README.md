@@ -44,6 +44,16 @@ W14–W27 (W14 is opt-in and is not enabled by PdfCraft). `vendor/egui-wgpu` car
 E2 (`surface_fit`) and E3 (`catch_errors`); the egui-wgpu 0.37 fork retains both,
 including its `surface_fit` tests exercised by PdfCraft's behavioral tests.
 
+## hayro with dark pages
+
+`vendor/hayro` is storytold/craft-libs `vendor/hayro` at `9888a585552d872ec94734daf064f96a0a25c41e`
+(all its patches included) plus one patch, marked `PdfCraft patch (dark pages)` in `src/lib.rs` and
+`src/renderer.rs`: `ColorReplacement::{keep_hue, masked_images}` map solid paints into a dark palette with their
+hues kept and images with transparency as ink, and a darkening blend mode draws as its lightening counterpart.
+It belongs in craft-libs: once it is there, drop this copy and the path entry in the root `Cargo.toml`. Until then
+`cargo xtask ci` reports that hayro is not the pinned craft-libs copy.
+`crates/render/src/raster/tests.rs::dark_pages_*` cover it.
+
 Keep both copies while their provenance tests remain in use. Renderer and security
 vendors below retain their independent path patches and licenses.
 

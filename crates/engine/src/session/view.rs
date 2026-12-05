@@ -330,6 +330,33 @@ impl Session {
         true
     }
 
+    /// Turn dark pages on or off, drawn as `style` says. An explicit reading preset wins while it is
+    /// on. Changes neither the file nor its history. Returns whether the pages look different;
+    /// callers must drop cached rasters then.
+    pub fn set_dark_pages(&mut self, id: DocId, on: bool, style: pdfcraft_render::DarkPages) -> bool {
+        let Some(doc) = self.docs.iter_mut().find(|d| d.id == id) else { return false };
+        let before = doc.config.dark();
+        (doc.config.dark_pages, doc.config.dark_style) = (on, style);
+        if doc.config.dark() == before {
+            // The renderer keeps the choice it was built with; `set_reading_colors` rebuilds it.
+            return false;
+        }
+        doc.renderer = RenderPool::new(doc.display.clone(), render_threads(), display_config(&doc.config));
+        doc.generation += 1;
+        true
+    }
+
+    /// Whether the document's pages are dark, and how dark pages are drawn; `None` when no such
+    /// document is open.
+    pub fn dark_pages(&self, id: DocId) -> Option<(bool, pdfcraft_render::DarkPages)> {
+        self.get(id).map(|doc| (doc.config.dark_pages, doc.config.dark_style))
+    }
+
+    /// The colours the document's pages show solid paints in: its reading preset, or dark pages.
+    pub fn shown_colors(&self, id: DocId) -> ReadingColors {
+        self.get(id).map(|doc| doc.config.shown_colors()).unwrap_or_default()
+    }
+
     /// The document's reading-colours setting; `None` when no such document is open.
     pub fn reading_colors(&self, id: DocId) -> Option<ReadingColors> {
         Some(self.get(id)?.config.reading_colors)
