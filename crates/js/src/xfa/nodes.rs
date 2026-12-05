@@ -244,7 +244,10 @@ fn node_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
                 let h = host(ctx)?.borrow();
                 children.iter().copied().filter(|&c| h.nodes.get(c).is_some_and(|n| !n.gone)).collect()
             };
-            list_object(ctx, &live)?
+            let list = list_object(ctx, &live)?;
+            // Its properties come and go by it too (`this.nodes.remove(this.border)`).
+            props::list_methods(ctx, &list, idx, "")?;
+            list
         }
         "all" => {
             let live = match parent {
@@ -264,7 +267,10 @@ fn node_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
         "getAttribute" => node_method(ctx, idx, props::get_attribute),
         "getElement" => node_method(ctx, idx, props::get_element),
         "isPropertySpecified" => node_method(ctx, idx, props::is_property_specified),
-        "setAttribute" | "execEvent" | "execInitialize" | "execCalculate" | "execValidate" | "setElement" | "loadXML" | "saveXML" | "clone" => {
+        "setAttribute" => node_method(ctx, idx, props::set_attribute),
+        // `xfa.form.createNode(…)`: the form model's method.
+        "createNode" if parent.is_none() => node_method(ctx, idx, props::create_node),
+        "execEvent" | "execInitialize" | "execCalculate" | "execValidate" | "setElement" | "loadXML" | "saveXML" | "clone" => {
             function(ctx, NativeFunction::from_fn_ptr(noop)).into()
         }
         "toString" | "valueOf" | "toJSON" => function(ctx, NativeFunction::from_fn_ptr(node_to_string)).into(),
