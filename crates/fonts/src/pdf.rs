@@ -577,7 +577,8 @@ const MAX_TYPE3_EXTENT: f64 = 1e6;
 
 /// The union of the boxes a Type 3 font's glyph descriptions declare with `d1` (ISO 32000-2
 /// §9.6.4, Table 111), in glyph space, and whether every description chosen was read; `None` when
-/// no glyph declares one (`d0` glyphs don't). The descriptions the encoding's `/Differences`
+/// no glyph declares one (`d0` glyphs don't). Where [`painted_extent`] measures what a
+/// description fills, that stands in for its declared box. The descriptions the encoding's `/Differences`
 /// names are chosen, since it "shall specify the complete character encoding" (Table 110); only a
 /// font without one has its first descriptions chosen. Reads at most [`MAX_TYPE3_GLYPHS`]
 /// descriptions within [`MAX_TYPE3_FONT_BYTES`], each charged to the reading's allowance too.
@@ -612,7 +613,13 @@ fn type3_glyph_box(doc: &Document, font: &Dict, reads: &mut Reads<'_>) -> Option
     // What is left of the font's own total: the descriptions decode against the reading's
     // allowance, which charges them, and each within what is left of this.
     let mut left = MAX_TYPE3_FONT_BYTES;
+    // What the glyphs draw, and, apart, the declared boxes of glyphs that draw nothing (a space).
+    // These count only when no glyph draws anything, as before painting was measured.
     let mut union: Option<[f64; 4]> = None;
+    let mut blank: Option<[f64; 4]> = None;
+    let add = |into: &mut Option<[f64; 4]>, r: [f64; 4]| {
+        *into = Some(into.map_or(r, |u| [u[0].min(r[0]), u[1].min(r[1]), u[2].max(r[2]), u[3].max(r[3])]));
+    };
     for proc in chosen {
         let Object::Stream(s) = &*doc.resolve(proc) else { continue };
         // Once the reading's allowance is spent the rest go unread, before their parameters are
@@ -643,12 +650,18 @@ fn type3_glyph_box(doc: &Document, font: &Dict, reads: &mut Reads<'_>) -> Option
             }
             continue;
         };
+        // A `d1` box may be far larger than its glyph (Ghostscript declares ten em each way for
+        // glyphs under one em high), so what the glyph fills stands in for it where measured.
         if let Some([llx, lly, urx, ury]) = d1_box(&data) {
-            let r = [llx.min(urx), lly.min(ury), llx.max(urx), lly.max(ury)];
-            union = Some(union.map_or(r, |u| [u[0].min(r[0]), u[1].min(r[1]), u[2].max(r[2]), u[3].max(r[3])]));
+            let declared = [llx.min(urx), lly.min(ury), llx.max(urx), lly.max(ury)];
+            match painted_extent(&data) {
+                Painted::Within(r) => add(&mut union, r),
+                Painted::Nothing => add(&mut blank, declared),
+                Painted::Unmeasured => add(&mut union, declared),
+            }
         }
     }
-    union.map(|u| (u, complete))
+    union.or(blank).map(|u| (u, complete))
 }
 
 /// The glyph box `llx lly urx ury` of a glyph description that begins with `wx wy llx lly urx ury
@@ -662,6 +675,140 @@ fn d1_box(data: &[u8]) -> Option<[f64; 4]> {
     }
     lexer.skip_ws();
     (lexer.token() == b"d1").then(|| [operands[2], operands[3], operands[4], operands[5]])
+}
+
+/// What a Type 3 glyph description paints, in glyph space.
+#[derive(Debug, PartialEq)]
+enum Painted {
+    /// Everything it paints lies within this box.
+    Within([f64; 4]),
+    /// It paints nothing.
+    Nothing,
+    /// It paints something whose extent isn't measured here (a stroke, an XObject, a shading,
+    /// text, an operator not known), or can't be read.
+    Unmeasured,
+}
+
+/// Most `q` levels a glyph description is followed through before it counts as unmeasured.
+const MAX_GLYPH_SAVES: usize = 64;
+
+/// The extent of what a Type 3 glyph description fills: path points (Bézier control points
+/// included, so the box holds the curve) under the `cm`s in force when a fill paints them, and the
+/// unit square of an inline image. Clipping only shrinks what is painted, so it is ignored.
+/// Anything this doesn't measure leaves the glyph [`Painted::Unmeasured`].
+fn painted_extent(data: &[u8]) -> Painted {
+    type M = [f64; 6];
+    let concat = |m: M, t: M| -> M {
+        [
+            m[0] * t[0] + m[1] * t[2],
+            m[0] * t[1] + m[1] * t[3],
+            m[2] * t[0] + m[3] * t[2],
+            m[2] * t[1] + m[3] * t[3],
+            m[4] * t[0] + m[5] * t[2] + t[4],
+            m[4] * t[1] + m[5] * t[3] + t[5],
+        ]
+    };
+    let apply = |m: &M, x: f64, y: f64| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
+    // `min` and `max` pass over NaN, which finite operands can still reach (`inf - inf` under a
+    // huge `cm`), so a point that isn't finite makes the box infinite for good: unmeasured.
+    let grow = |b: &mut Option<[f64; 4]>, (x, y): (f64, f64)| {
+        *b = Some(if x.is_finite() && y.is_finite() {
+            b.map_or([x, y, x, y], |b| [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)])
+        } else {
+            [f64::NEG_INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::INFINITY]
+        });
+    };
+    let mut lexer = pdfcraft_cos::Lexer::new(data, 0);
+    let mut ctm: M = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let mut saved: Vec<M> = Vec::new();
+    let mut operands: Vec<Option<f64>> = Vec::new();
+    let mut path: Option<[f64; 4]> = None;
+    let mut painted: Option<[f64; 4]> = None;
+    loop {
+        lexer.skip_ws();
+        let Some(&first) = data.get(lexer.pos) else { break };
+        if matches!(first, b'/' | b'(' | b'<' | b'[') {
+            if lexer.object().is_err() {
+                return Painted::Unmeasured;
+            }
+            operands.push(None);
+            continue;
+        }
+        let token = lexer.token();
+        if token.is_empty() {
+            return Painted::Unmeasured;
+        }
+        if let Some(v) = std::str::from_utf8(token).ok().and_then(|t| t.parse::<f64>().ok()) {
+            operands.push(v.is_finite().then_some(v));
+            continue;
+        }
+        if matches!(token, b"true" | b"false" | b"null") {
+            operands.push(None);
+            continue;
+        }
+        let nums: Option<Vec<f64>> = operands.drain(..).collect();
+        let n = |count: usize| nums.as_deref().filter(|v| v.len() == count);
+        match token {
+            b"q" => {
+                if saved.len() >= MAX_GLYPH_SAVES {
+                    return Painted::Unmeasured;
+                }
+                saved.push(ctm);
+            }
+            b"Q" => ctm = saved.pop().unwrap_or(ctm),
+            b"cm" => match n(6) {
+                Some(v) => ctm = concat([v[0], v[1], v[2], v[3], v[4], v[5]], ctm),
+                None => return Painted::Unmeasured,
+            },
+            b"m" | b"l" | b"c" | b"v" | b"y" => match nums.as_deref() {
+                Some(v) if !v.is_empty() && v.len() % 2 == 0 && v.len() <= 6 => {
+                    v.chunks_exact(2).for_each(|p| grow(&mut path, apply(&ctm, p[0], p[1])));
+                }
+                _ => return Painted::Unmeasured,
+            },
+            b"re" => match n(4) {
+                Some(v) => {
+                    for (x, y) in [(v[0], v[1]), (v[0] + v[2], v[1]), (v[0], v[1] + v[3]), (v[0] + v[2], v[1] + v[3])] {
+                        grow(&mut path, apply(&ctm, x, y));
+                    }
+                }
+                None => return Painted::Unmeasured,
+            },
+            b"h" | b"W" | b"W*" => {}
+            b"f" | b"F" | b"f*" => {
+                if let Some(p) = path.take() {
+                    grow(&mut painted, (p[0], p[1]));
+                    grow(&mut painted, (p[2], p[3]));
+                }
+            }
+            b"n" => path = None,
+            b"BI" => {
+                // An inline image fills the unit square (ISO 32000-2 §8.9.7); its data runs to `EI`.
+                for (x, y) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+                    grow(&mut painted, apply(&ctm, x, y));
+                }
+                let rest = data.get(lexer.pos..).unwrap_or_default();
+                let Some(end) = rest.windows(4).position(|w| is_white(w[0]) && &w[1..3] == b"EI" && is_white(w[3])) else {
+                    return Painted::Unmeasured;
+                };
+                lexer.pos += end + 3;
+            }
+            // Glyph metrics, and state that changes colour but not where paint goes.
+            b"d0" | b"d1" | b"w" | b"J" | b"j" | b"M" | b"d" | b"ri" | b"i" | b"gs" | b"g" | b"G" | b"rg" | b"RG" | b"k" | b"K" | b"cs" | b"CS"
+            | b"sc" | b"SC" | b"scn" | b"SCN" | b"BX" | b"EX" | b"MP" | b"DP" | b"BMC" | b"BDC" | b"EMC" => {}
+            _ => return Painted::Unmeasured,
+        }
+    }
+    match painted {
+        Some(b) if b.iter().all(|v| v.is_finite()) => Painted::Within(b),
+        Some(_) => Painted::Unmeasured,
+        None => Painted::Nothing,
+    }
+}
+
+/// PDF white space, around an inline image's `EI`.
+fn is_white(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | b'\r' | b'\x0c' | b'\0')
 }
 
 /// The lowest and highest text-space y of the glyph-space box `r` under a font matrix whose
