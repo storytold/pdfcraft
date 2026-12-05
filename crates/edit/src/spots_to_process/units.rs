@@ -85,7 +85,7 @@ pub(super) fn settle(units: Vec<Unit>, used: &mut BTreeSet<usize>, report: &mut 
                 continue;
             }
             let why = if unfollowed {
-                "a stream it draws is also drawn by a page whose content could not all be followed, so none of its page was converted"
+                "a stream it draws may also be drawn through content that could not be followed, so none of its page was converted"
             } else if agree {
                 "a stream it draws is also drawn by a page that could not be converted, so none of its page was converted"
             } else {

@@ -2,43 +2,83 @@
 //! soft-mask groups (ISO 32000-1 §11.6.5.2) and Type 3 glyphs (§9.6.5). A stream with no
 //! `/Resources` uses the ones it inherits (§7.8.3), so what it reaches depends on them: it is
 //! listed once per distinct inherited resources, a stream with its own once.
+//!
+//! Work is capped per unit: each listing started and each stream queued counts, and past
+//! [`MAX_REACHED`] the unit may draw any stream, which is a doubt on it.
 
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 
+use super::content::dict_at;
 use super::units::Unit;
 
-/// Streams listed for one unit; past this the unit may draw any stream.
+/// Listings started and streams queued for one unit; past this the unit may draw any stream.
 const MAX_REACHED: usize = 4096;
 /// Inherited resources told apart by value; past this each is taken as new.
 const MAX_CONTEXTS: usize = 64;
 
+/// Resources a listed stream inherits and which of them those are.
+type Context = (Rc<Dict>, usize);
 /// A stream to list, the resources it inherits and which of them those are.
 type Item = (ObjRef, Rc<Dict>, usize);
 
 /// What one unit has listed so far.
 #[derive(Default)]
 pub(super) struct Reach {
-    /// Streams and Type 3 fonts with their own resources, listed.
+    /// Streams with their own resources, listed.
     owned: BTreeSet<ObjRef>,
+    /// Type 3 fonts with their own resources, their glyphs listed.
+    fonts: BTreeSet<ObjRef>,
     /// Streams without their own resources, listed under these inherited resources.
     seen: BTreeSet<(ObjRef, usize)>,
     contexts: Vec<(Rc<Dict>, usize)>,
     next: usize,
-    pushes: usize,
+    work: usize,
 }
 
 impl Reach {
-    /// List every stream `roots` may draw, each inheriting `outer`, as streams `unit` did not walk.
-    pub(super) fn run(&mut self, doc: &Document, unit: &mut Unit, roots: &[ObjRef], outer: &Dict) {
-        if unit.unbounded {
+    /// List every stream `at` may draw, inheriting `outer`, as streams `unit` did not walk.
+    pub(super) fn run(&mut self, doc: &Document, unit: &mut Unit, at: ObjRef, outer: &Dict) {
+        // A stream with its own resources draws the same whatever it inherits.
+        if unit.unbounded || self.owned.contains(&at) || !self.charge(unit, Some(at)) {
             return;
         }
         let ctx = self.context(outer);
+        self.list(doc, unit, [at], ctx);
+    }
+
+    /// Whether Type 3 font `at` has its own resources and its glyphs are listed already.
+    pub(super) fn listed_font(&self, at: ObjRef) -> bool {
+        self.fonts.contains(&at)
+    }
+
+    /// List the glyphs of Type 3 font `font` (object `at`, if indirect) with its own resources,
+    /// or else `outer` (§9.6.5).
+    pub(super) fn font(&mut self, doc: &Document, unit: &mut Unit, at: Option<ObjRef>, font: &Dict, outer: &Dict) {
+        if unit.unbounded || at.is_some_and(|at| self.listed_font(at)) || !self.charge(unit, at) {
+            return;
+        }
+        let ctx = match self.font_context(doc, at, font) {
+            Some(ctx) => ctx,
+            None => self.context(outer),
+        };
+        self.list(doc, unit, glyphs(doc, font), ctx);
+    }
+
+    /// A font's own resources as a new context, noting the font as listed; `None` when it has none.
+    fn font_context(&mut self, doc: &Document, at: Option<ObjRef>, font: &Dict) -> Option<Context> {
+        let own = font.get(b"Resources")?;
+        if let Some(at) = at {
+            self.fonts.insert(at);
+        }
+        Some((Rc::new(dict_at(doc, Some(own))), self.fresh()))
+    }
+
+    fn list(&mut self, doc: &Document, unit: &mut Unit, roots: impl IntoIterator<Item = ObjRef>, ctx: Context) {
         let mut todo = Vec::new();
-        for &at in roots {
+        for at in roots {
             if !self.push(unit, &mut todo, (at, Rc::clone(&ctx.0), ctx.1)) {
                 return;
             }
@@ -60,22 +100,33 @@ impl Reach {
         }
     }
 
-    /// Queue a stream not listed yet; `false` once the unit has listed too many.
+    /// Queue a stream not listed yet; `false` once the unit's work is past the cap.
     fn push(&mut self, unit: &mut Unit, todo: &mut Vec<Item>, item: Item) -> bool {
         if self.owned.contains(&item.0) || self.seen.contains(&(item.0, item.2)) {
             return true;
         }
-        self.pushes = self.pushes.saturating_add(1);
-        if self.pushes > MAX_REACHED {
-            unit.unbounded = true;
+        if !self.charge(unit, Some(item.0)) {
             return false;
         }
         todo.push(item);
         true
     }
 
+    /// Count one step of work; past the cap the unit may draw any stream, so converting it would
+    /// be unsafe.
+    fn charge(&mut self, unit: &mut Unit, at: Option<ObjRef>) -> bool {
+        self.work = self.work.saturating_add(1);
+        if self.work <= MAX_REACHED {
+            return true;
+        }
+        unit.unbounded = true;
+        let why = "it may draw more streams through forms, patterns, soft masks or Type 3 glyphs than can be listed";
+        unit.doubts.push((at, why.into()));
+        false
+    }
+
     /// The id of resources equal to `res`, or a new one.
-    fn context(&mut self, res: &Dict) -> (Rc<Dict>, usize) {
+    fn context(&mut self, res: &Dict) -> Context {
         if let Some((d, id)) = self.contexts.iter().find(|(d, _)| **d == *res) {
             return (Rc::clone(d), *id);
         }
@@ -104,25 +155,22 @@ impl Reach {
             fonts.extend(gs_font(doc, &gs));
         }
         for font in fonts {
+            let at = font.as_ref();
+            if at.is_some_and(|at| self.listed_font(at)) {
+                continue;
+            }
             let Some(d) = type3(doc, &font) else { continue };
-            let (fres, fctx) = match (d.get(b"Resources"), font.as_ref()) {
-                (None, _) => (Rc::clone(res), ctx),
-                (Some(_), Some(at)) if !self.owned.insert(at) => continue,
-                (Some(o), _) => (Rc::new(dict_at(doc, Some(o))), self.fresh()),
-            };
+            let (fres, fctx) = self.font_context(doc, at, &d).unwrap_or_else(|| (Rc::clone(res), ctx));
             out.extend(glyphs(doc, &d).into_iter().map(|g| (g, Rc::clone(&fres), fctx)));
         }
         out
     }
 }
 
-fn dict_at(doc: &Document, o: Option<&Object>) -> Dict {
-    o.map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()).unwrap_or_default()
-}
-
 /// The transparency group of an ExtGState's soft mask.
 pub(super) fn smask_group(doc: &Document, gs: &Dict) -> Option<ObjRef> {
-    dict_at(doc, gs.get(b"SMask")).get(b"G").and_then(Object::as_ref)
+    let mask = doc.resolve(gs.get(b"SMask")?);
+    mask.as_dict()?.get(b"G").and_then(Object::as_ref)
 }
 
 /// The font an ExtGState's `/Font [font size]` selects (§8.4.5, Table 57).
@@ -130,12 +178,17 @@ pub(super) fn gs_font(doc: &Document, gs: &Dict) -> Option<Object> {
     gs.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_array().and_then(|a| a.first().cloned()))
 }
 
+/// Whether a font dictionary is a Type 3 font's.
+pub(super) fn is_type3(font: &Dict) -> bool {
+    font.name(b"Subtype") == Some(b"Type3")
+}
+
 /// `font`'s dictionary when it is a Type 3 font.
-pub(super) fn type3(doc: &Document, font: &Object) -> Option<Dict> {
-    Some(dict_at(doc, Some(font))).filter(|d| d.name(b"Subtype") == Some(b"Type3"))
+fn type3(doc: &Document, font: &Object) -> Option<Dict> {
+    Some(dict_at(doc, Some(font))).filter(is_type3)
 }
 
 /// A Type 3 font's glyph streams, `/CharProcs`.
-pub(super) fn glyphs(doc: &Document, font: &Dict) -> Vec<ObjRef> {
+fn glyphs(doc: &Document, font: &Dict) -> Vec<ObjRef> {
     dict_at(doc, font.get(b"CharProcs")).iter().filter_map(|(_, v)| v.as_ref()).collect()
 }

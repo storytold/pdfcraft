@@ -14,7 +14,7 @@ use std::sync::Arc;
 use pdfcraft_content::{Op, Parsed, Pieces, parse, serialize_ops};
 use pdfcraft_cos::{Dict, ObjRef, Object, Stream};
 
-use super::reach::{Reach, glyphs, gs_font, smask_group, type3};
+use super::reach::{Reach, gs_font, is_type3, smask_group};
 use super::units::{Unit, settle};
 use super::{Painted, Spaces, SpotsConverted, Work, real, shading_key};
 use crate::page_list;
@@ -100,7 +100,7 @@ pub(super) fn rewrite_pages(spaces: &mut Spaces<'_>, work: &mut Work<'_>, report
     r.painted
 }
 
-fn dict_at(doc: &pdfcraft_cos::Document, o: Option<&Object>) -> Dict {
+pub(super) fn dict_at(doc: &pdfcraft_cos::Document, o: Option<&Object>) -> Dict {
     o.map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()).unwrap_or_default()
 }
 
@@ -124,7 +124,10 @@ fn appearances(doc: &pdfcraft_cos::Document, page: &Dict) -> Vec<ObjRef> {
 
 /// The entry `name` of resource category `kind`.
 fn resource(doc: &pdfcraft_cos::Document, resources: &Dict, kind: &[u8], name: &[u8]) -> Option<Object> {
-    dict_at(doc, resources.get(kind)).get(name).cloned()
+    match resources.get(kind)? {
+        Object::Dict(d) => d.get(name).cloned(),
+        o => doc.resolve(o).as_dict().and_then(|d| d.get(name).cloned()),
+    }
 }
 
 /// A stream's content, decoded; `None` when it is not a stream or can't be read.
@@ -222,13 +225,13 @@ impl Rewriter<'_, '_> {
         }
         if depth >= MAX_DEPTH {
             self.doubt(Some(at), format!("forms are drawn more than {MAX_DEPTH} deep"));
-            self.reach.run(self.spaces.doc, &mut self.unit, &[at], outer);
+            self.reach.run(self.spaces.doc, &mut self.unit, at, outer);
             return;
         }
         self.visits += 1;
         if self.visits > MAX_VISITS {
             self.doubt(Some(at), format!("the page draws more than {MAX_VISITS} nested streams"));
-            self.reach.run(self.spaces.doc, &mut self.unit, &[at], outer);
+            self.reach.run(self.spaces.doc, &mut self.unit, at, outer);
             return;
         }
         let doc = self.spaces.doc;
@@ -395,7 +398,8 @@ impl Rewriter<'_, '_> {
         let Some(entry) = op.name(0).and_then(|n| resource(doc, resources, b"ExtGState", n)) else {
             return;
         };
-        let d = dict_at(doc, Some(&entry));
+        let held = doc.resolve(&entry);
+        let Some(d) = held.as_dict() else { return };
         let flag = |k: &[u8]| match d.get(k).map(|o| doc.resolve(o)).as_deref() {
             Some(Object::Bool(b)) => Some(*b),
             _ => None,
@@ -407,22 +411,26 @@ impl Rewriter<'_, '_> {
         if let Some(fill) = flag(b"op") {
             state.op_fill = fill;
         }
-        if let Some(font) = gs_font(doc, &d) {
+        if let Some(font) = gs_font(doc, d) {
             state.type3 = self.select_font(&font, resources);
         }
         // The soft mask's group is drawn too, though not walked (§11.6.5.2).
-        if let Some(g) = smask_group(doc, &d) {
-            self.reach.run(doc, &mut self.unit, &[g], resources);
+        if let Some(g) = smask_group(doc, d) {
+            self.reach.run(doc, &mut self.unit, g, resources);
         }
     }
 
     /// Whether `font` is a Type 3 font. Its glyphs are drawn, though not walked: they are listed
     /// with the font's resources, or else the caller's (§9.6.5).
     fn select_font(&mut self, font: &Object, resources: &Dict) -> bool {
+        let at = font.as_ref();
+        if at.is_some_and(|at| self.reach.listed_font(at)) {
+            return true;
+        }
         let doc = self.spaces.doc;
-        let Some(d) = type3(doc, font) else { return false };
-        let own = d.get(b"Resources").map(|o| dict_at(doc, Some(o)));
-        self.reach.run(doc, &mut self.unit, &glyphs(doc, &d), own.as_ref().unwrap_or(resources));
+        let held = doc.resolve(font);
+        let Some(d) = held.as_dict().filter(|d| is_type3(d)) else { return false };
+        self.reach.font(doc, &mut self.unit, at, d, resources);
         true
     }
 

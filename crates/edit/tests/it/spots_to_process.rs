@@ -386,7 +386,7 @@ fn a_form_another_page_reaches_too_deep_to_follow_is_left() {
     let mut doc = pdf(&objs);
     let done = convert_spots_to_process(&mut doc, &["Gold".into()]).unwrap();
     assert!(operands(&doc, r(7), "k").is_empty(), "the Silver page draws the form too: {done:?}");
-    assert!(done.refused.iter().any(|f| f.reason.contains("could not all be followed")), "{done:?}");
+    assert!(done.refused.iter().any(|f| f.reason.contains("could not be followed")), "{done:?}");
 }
 
 #[test]
@@ -576,7 +576,7 @@ fn a_form_reached_through_a_wrapper_under_other_resources_is_left() {
     let mut doc = gold_and_grey_pages("/XObject << /N 10 0 R /M 41 0 R >>", "/N Do /M Do", &more);
     let done = convert_spots_to_process(&mut doc, &["Gold".into()]).unwrap();
     assert!(operands(&doc, r(7), "k").is_empty(), "the grey page draws the form too: {done:?}");
-    assert!(done.refused.iter().any(|f| f.reason.contains("could not all be followed")), "{done:?}");
+    assert!(done.refused.iter().any(|f| f.reason.contains("could not be followed")), "{done:?}");
 }
 
 #[test]
@@ -610,4 +610,44 @@ fn a_form_drawn_only_by_a_type_3_glyph_is_left() {
     let mut doc = page(&res, "/G cs /F Do /DeviceGray cs BT /T 12 Tf (a) Tj ET", &[SILVER, FORM, &glyph_draws_f(9), GLYPH]);
     let done = convert_spots_to_process(&mut doc, &["Gold".into()]).unwrap();
     assert!(operands(&doc, r(7), "k").is_empty(), "its own glyph draws the form in grey: {done:?}");
+    assert!(done.refused.iter().any(|f| f.reason.contains("may also be drawn through content that could not be followed")), "{done:?}");
+}
+
+/// A Type 3 font with its own resources, `resources`, whose glyphs are `glyphs`.
+fn type3_font(glyphs: &str, resources: &str) -> String {
+    format!(
+        "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] /CharProcs << {glyphs} >> /Encoding << /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1] /Resources << {resources} >> >>"
+    )
+}
+
+#[test]
+fn a_page_that_may_draw_more_glyphs_or_mask_streams_than_can_be_listed_is_left() {
+    // Distinct glyphs or forms, though none of them exists: listing them is what is too much.
+    let many = |name: &str| (0..5000).map(|i| format!("/{name}{i} {} 0 R ", 100 + i)).collect::<String>();
+    let font = type3_font(&many("g"), "");
+    let res = format!("{GOLD_SPACE} /XObject << /F 6 0 R >> /Font << /T 7 0 R >>");
+    let mut doc = page(&res, "/G cs /F Do /DeviceGray cs BT /T 12 Tf (a) Tj ET", &[FORM, &font]);
+    let done = convert_spots_to_process(&mut doc, &["Gold".into()]).unwrap();
+    assert!(operands(&doc, r(6), "k").is_empty(), "a glyph past the cut may draw the form in grey: {done:?}");
+    assert!(done.refused.iter().any(|f| f.reason.contains("than can be listed")), "{done:?}");
+    let group = format!(
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Group << /S /Transparency >> /Resources << /XObject << {} >> >> >>stream:0 0 1 1 re f",
+        many("X")
+    );
+    let res = format!("{GOLD_SPACE} /XObject << /F 6 0 R >> /ExtGState << /M << /SMask << /S /Luminosity /G 7 0 R >> >> >>");
+    let mut doc = page(&res, "/G cs /F Do /DeviceGray cs /M gs 0 0 10 10 re f", &[FORM, &group]);
+    let done = convert_spots_to_process(&mut doc, &["Gold".into()]).unwrap();
+    assert!(operands(&doc, r(6), "k").is_empty(), "a form past the cut in the mask's group may draw it too: {done:?}");
+}
+
+#[test]
+fn a_type_3_font_with_its_own_resources_leaves_the_page_converting() {
+    // Its glyph's resources do not list the form, however often the font is selected.
+    let font = type3_font("/a 8 0 R", "");
+    let res = format!("{GOLD_SPACE} /XObject << /F 6 0 R >> /Font << /T 7 0 R >>");
+    let content = format!("/G cs /F Do /DeviceGray cs BT {}(a) Tj ET", "/T 12 Tf ".repeat(5000));
+    let mut doc = page(&res, &content, &[FORM, &font, "<< >>stream:1 0 d0 0 0 1 1 re f"]);
+    let done = convert_spots_to_process(&mut doc, &["Gold".into()]).unwrap();
+    let form = operands(&doc, r(6), "k");
+    assert!(form.len() == 1 && close(&form[0], &gold(0.25)), "{done:?}");
 }
