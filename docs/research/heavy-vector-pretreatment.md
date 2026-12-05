@@ -1,6 +1,8 @@
 # Pre-treating heavy engineering drawings for viewing, zoom and editing
 
-> **Date:** 2026-12-05 · **Status:** investigation (prototype measurements, no shipped feature) ·
+> **Date:** 2026-12-05 · **Status:** T0 and the region pyramid are implemented in
+> `crates/render/src/pretreat` (see [Implementation](#implementation)); T1, T2, the overview raster
+> cache and Form XObject packaging remain proposals ·
 > **Code inspected:** PdfCraft `e98542a0`, craft-libs `9888a585` (vendored hayro, hayro-interpret,
 > hayro-syntax, vello_cpu).
 
@@ -200,6 +202,57 @@ the fit-width picture can be rendered once, from the original or T0 content, and
 next to the region cache. A cached raster is only ever shown at its own scale or smaller, never
 enlarged, so it loses nothing. Deeper zoom always comes from vectors.
 
+## Implementation
+
+`crates/render/src/pretreat` builds T0 and the region pyramid into the renderer as a view cache,
+with no change to hayro or vello_cpu and none to the document.
+
+- **When.** An on-screen pixel render of the original that takes a second or more
+  (`Pretreatment::auto`, the default in `RenderConfig`) queues the page on a background thread,
+  one per open document. `PDFCRAFT_PRETREAT=off` turns it off; `eager` pre-treats every page drawn.
+  Encrypted files, text extraction, printing and export always use the original.
+- **The page copy.** The page's decoded content (within the renderer's own content budget) goes
+  through `structural::rewrite`, a streaming T0 pass that holds one unit at a time. It merges
+  consecutive `q [cm] path paint Q` units with equal `cm` into one block, keeps every path and
+  paint byte for byte, and writes the state left by the block again after its `Q`. It merges
+  nothing while a dash or an `ExtGState` is in force, and gives up on content the parser can't
+  read exactly.
+- **The sidecar.** The copies are appended to the original bytes as an incremental update
+  (`pdfcraft_cos::write_incremental`) behind a new catalog `/Pages` tree. Every original object
+  keeps its number, so fonts, annotations, layers and the `RenderConfig` overrides apply as before.
+  It lives in memory and is never saved.
+- **Regions.** A tile at 1 device pixel per unit or more, drawn from the page copy, asks for its
+  region: on the finest grid (4 × 4 to 256 × 256 over the page) whose cells are as large as the
+  tile, the cell holding its centre grown by half a cell. `cull::cull` keeps everything but the
+  path paints whose box cannot reach the region. That box is hayro's `may_paint_canvas` box made
+  larger: the stroke reach is that of the widest stroke hayro can draw at that scale (its
+  one-pixel minimum width included), plus its slack, plus its 2 px antialiasing margin and 1 px
+  more. A region is cut from the smallest copy that already holds it.
+- **Checked before use.** Each copy is drawn once, on the builder thread, at the request that
+  asked for it, and it is used only if every pixel equals what that request drew from the
+  original (or from the checked copy it came from). A page copy that differs leaves the page with
+  the original; a region that differs turns regions off for that page. A copy that crashes the
+  renderer is dropped and the request is drawn from the original. `Pretreatment::stats` and
+  `last_failure` report what happened.
+- **Bounds.** At most 1 GiB of decoded content is held, 256 MB of compressed copies are kept
+  (the oldest regions go first), 16 copies wait at most, and a reference render over 64 MB is not
+  kept.
+
+Measured on the sample with `zoom_bench` (one render worker, 4-core container,
+`ROUNDS=2 PRETREAT_WAIT=1`; round 2 is what a page costs once its copies exist). All 32 answers
+are byte-identical to the same requests with `PDFCRAFT_PRETREAT=off`:
+
+| Request | Original | Round 1 (copies being built) | Round 2 (copies built) | Background build after it |
+|---|---:|---:|---:|---:|
+| Whole page, 2800 px | 11.9 s | 11.3 s | 9.7 s | 20.5 s (page copy) |
+| Tiles at 100 % (a, b, c) | 5.4–5.6 s | 1.8–3.5 s | 0.9–1.9 s | 5.1–7.1 s (grid 4) |
+| Tiles at 400 % | 5.1–5.3 s | 0.7–1.4 s | 0.08–0.25 s | 0.9–1.6 s (grid 16) |
+| Tiles at 1 600 % | 4.9–5.0 s | 0.12–0.18 s | 0.02–0.04 s | 0.17–0.45 s (grid 64) |
+| Tiles at 6 400 % and 40 000 % | 4.8–5.3 s | 0.02–0.04 s | 0.02–0.03 s | 0.13–0.16 s (grid 256) |
+
+The whole page only gains what T0 gives; the overview raster cache below is what would make it
+fast.
+
 ## Proposed integration (PdfCraft crates only)
 
 1. **`pdfcraft-optimize`: a vector-simplify pass.** It streams one content stream to its rewrite
@@ -239,8 +292,9 @@ enlarged, so it loses nothing. Deeper zoom always comes from vectors.
 - One sample, one machine (4 cores, one render worker per measurement); results on other
   exporters will vary. The structure (one stroke per `q…Q`) is common in CAD output, but T1 and T2's
   gains depend on how often colours change.
-- The prototypes are Python scripts outside the repository (minutes per pass). The proposed Rust
-  pass would be a single streaming scan, but its speed has not been measured.
+- The T1/T2 prototypes are Python scripts outside the repository (minutes per pass). T0 and the
+  region cull are implemented in Rust as single streaming scans and measured in
+  [Implementation](#implementation).
 - Region boxes for text are not computed; text is kept in every region. Pages with heavy text
   would need glyph bounds.
 - `zoom_bench` (`crates/render/examples/zoom_bench.rs`) reproduces the timings and writes the

@@ -4,13 +4,18 @@
 //!
 //! Usage: `zoom_bench FILE OUTDIR [THREADS]`. Each answer is written to `OUTDIR/NAME.rgba`: the
 //! width and height as little-endian u32, then premultiplied RGBA8 rows.
+//!
+//! `ROUNDS=n` asks for the same list n times (answers of round r > 1 are named `NAME@r`), and
+//! `PRETREAT_WAIT=1` waits after each answer until the page's pre-treatment has built what it was
+//! asked for, so a later round shows what the pre-treated copies cost. `PDFCRAFT_PRETREAT=off`
+//! draws everything from the original.
 
 use std::error::Error;
 use std::io::Write as _;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use pdfcraft_render::{RenderConfig, RenderPool, RenderRequest, RequestKind, Tile};
+use pdfcraft_render::{Pretreatment, RenderConfig, RenderPool, RenderRequest, RequestKind, Tile};
 
 const TILE: u32 = 1024;
 const TIMEOUT: Duration = Duration::from_secs(900);
@@ -32,7 +37,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         pdf.pages().first().ok_or("no pages")?.render_dimensions()
     };
     let load = Instant::now();
-    let pool = RenderPool::new(bytes, threads, RenderConfig::default());
+    let pretreatment = Pretreatment::auto();
+    let pool = RenderPool::new(bytes, threads, RenderConfig { pretreatment: pretreatment.clone(), ..RenderConfig::default() });
+    let rounds: usize = std::env::var("ROUNDS").ok().map(|s| s.parse()).transpose()?.unwrap_or(1);
+    let wait = std::env::var("PRETREAT_WAIT").is_ok();
     let mut jobs: Vec<(String, RenderRequest)> = Vec::new();
     let req = |scale: f32, tile: Option<Tile>| RenderRequest {
         page: 0,
@@ -65,6 +73,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     println!("page_pt={width}x{height} threads={threads}");
+    let jobs: Vec<(String, RenderRequest)> =
+        (1..=rounds).flat_map(|r| jobs.iter().map(move |(n, q)| (if r == 1 { n.clone() } else { format!("{n}@{r}") }, *q))).collect();
     for (name, request) in jobs {
         let start = Instant::now();
         pool.set_queue(vec![request]);
@@ -86,6 +96,16 @@ fn main() -> Result<(), Box<dyn Error>> {
         f.write_all(&page.width.to_le_bytes())?;
         f.write_all(&page.height.to_le_bytes())?;
         f.write_all(&page.rgba[..])?;
+        if wait {
+            let start = Instant::now();
+            pretreatment.wait_idle(TIMEOUT);
+            println!(
+                "           pretreat_wait_ms={} {:?} last_failure={:?}",
+                start.elapsed().as_millis(),
+                pretreatment.stats(),
+                pretreatment.last_failure()
+            );
+        }
     }
     println!("total_s={:.1}", load.elapsed().as_secs_f32());
     Ok(())
