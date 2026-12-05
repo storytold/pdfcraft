@@ -633,6 +633,34 @@ fn a_label_without_a_width_measures_its_hanging_indent_as_it_is_laid_out() {
     assert!((span.x - (36.0 + 72.0)).abs() < 0.05, "starts at its x: {}", span.x);
 }
 
+/// A row subform outside a table is as tall as its cells and its margins, once (XFA 3.3 pp.
+/// 49-50: the content region is the extent less the margins). Against the same row without
+/// margins: the cell keeps its own height, starts one top margin lower, and what follows the
+/// row starts one bottom margin below the cell.
+#[test]
+fn a_rows_margins_count_once_in_its_height() {
+    let laid_out = |margin: &str| {
+        let xml = format!(
+            r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="p"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <subform name="line" layout="row">{margin}<field name="a" w="2in" h="0.3in"><ui><textEdit/></ui></field></subform>
+ <field name="after" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+</subform></template>"#
+        );
+        let form = layout_xml(&xml).unwrap();
+        let rect = |som: &str| widgets(&form.pages[0]).into_iter().find(|w| w.som == som).map(|w| w.rect).unwrap();
+        (rect("form[0].line[0].a[0]"), rect("form[0].after[0]"))
+    };
+    let (top, bottom) = (18.0, 9.0);
+    let (a0, after0) = laid_out("");
+    let (a, after) = laid_out(r#"<margin topInset="0.25in" bottomInset="0.125in"/>"#);
+    assert!((a.h - a0.h).abs() < 0.01, "the cell keeps its own height: {a:?} vs {a0:?}");
+    assert!((a.y - (a0.y + top)).abs() < 0.01, "the cell starts one top margin lower: {a:?} vs {a0:?}");
+    assert!((after0.y - a0.bottom()).abs() < 0.01, "without margins what follows starts at the cell's end: {a0:?} {after0:?}");
+    assert!((after.y - (a.bottom() + bottom)).abs() < 0.01, "the row's bottom margin once: {a:?} {after:?}");
+}
+
 /// A long table breaks across pages between whole rows, repeats its header row at the top of
 /// each page it continues on, and keeps every row (and field name) once.
 #[test]
