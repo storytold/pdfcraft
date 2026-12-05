@@ -2,6 +2,9 @@
 //! its values from the XFA data; one whose template can't be read says that instead of silently
 //! showing a placeholder page.
 
+use std::sync::Arc;
+
+use craft::host::{Picked, ScriptedFiles};
 use craft::ui::runtime::{env::WindowKey, toast};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -499,4 +502,59 @@ fn a_form_that_turns_field_highlighting_on_gets_it() {
     h.state_mut().open_bytes(&ctx_h, "next.pdf", None, pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::template(1))).unwrap();
     h.run_steps(4);
     assert!(h.state().views[1].session.highlight_fields, "the next document opens highlighted");
+}
+
+/// A button's script may save the form's data to a file and merge a data file into the form;
+/// a submit or mail request it makes is reported, never sent.
+#[test]
+fn xfa_button_scripts_export_import_and_report_submit_and_mail() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-xfa-data-{}", std::process::id()));
+    let export_out = dir.join("form.xml");
+    let import_in = dir.join("data.xml");
+    let files = Arc::new(
+        ScriptedFiles::answering([Picked::Paths(vec![export_out.clone()]), Picked::Paths(vec![import_in.clone()])])
+            .with_file(import_in.clone(), b"<form><name>Imported</name></form>".to_vec()),
+    );
+    let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="guide" w="2in" h="0.3in"><ui><button/></ui><caption><value><text>Go</text></value></caption>
+  <event activity="click"><script contentType="application/x-javascript">xfa.host.exportData(); xfa.host.importData(); event.target.submitForm('https://example.com/form'); event.target.mailDoc();</script></event></field>
+ <field name="name" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+</subform>
+</template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data/></xfa:datasets>
+</xdp:xdp>
+"##;
+    let host_files = files.clone();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::control::app_with_files(host_files);
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "form.pdf", None, pdfcraft_xfa::fixtures::shell(&xdp)).unwrap();
+            app
+        }
+    });
+    h.run_steps(4);
+    let id = h.state().views[0].id;
+    // The button's click script runs: it saves the form's data, merges the data file, and asks
+    // to submit and mail it.
+    h.state_mut().session.apply(id, pdfcraft_engine::Edit::XfaEvent { som: "form[0].guide[0]".into(), activity: "click".into() }).unwrap();
+    let out = h.state_mut().session.take_js_output(id);
+    let ctx_h = h.ctx.clone();
+    h.state_mut().handle_js(&ctx_h, id, out);
+    // The save wrote the form's data.
+    assert!(crate::support::step_until(&mut h, |_h| files.file(&export_out).is_some()), "the export wrote a file");
+    // The merged data filled the field.
+    let s = h.state();
+    let doc = s.session.get(s.views[0].id).unwrap();
+    let name = doc.form.iter().find(|f| f.name == "name").unwrap();
+    assert_eq!(name.value, vec!["Imported".to_string()], "the import merged the data");
+    // The submit and mail requests are reported, not sent.
+    let notices = shown_notices(&h);
+    assert!(notices.iter().any(|t| t.contains("submitted")), "the submit notice: {notices:?}");
+    assert!(notices.iter().any(|t| t.contains("mailed")), "the mail notice: {notices:?}");
 }
