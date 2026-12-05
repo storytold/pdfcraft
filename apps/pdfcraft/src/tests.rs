@@ -25,8 +25,17 @@ fn the_desktop_monitor_service_installs_once_on_the_root_context() {
     use pdfcraft_ui_egui::i18n::Lang;
     let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
     let frame = decide_for(craft::window::Prefix::new("PDFCRAFT"), Backend::from_env(), Default::default());
-    super::install_runtime(&cc, frame.clone(), Lang::EN).expect("the desktop runtime installs before the first frame");
-    assert!(super::install_runtime(&cc, frame, Lang::EN).is_err(), "the same root cannot be initialized twice");
+    let install = |frame| {
+        super::install_runtime(
+            &cc,
+            #[cfg(target_os = "windows")]
+            None,
+            frame,
+            Lang::EN,
+        )
+    };
+    install(frame.clone()).expect("the desktop runtime installs before the first frame");
+    assert!(install(frame).is_err(), "the same root cannot be initialized twice");
 }
 
 #[test]
