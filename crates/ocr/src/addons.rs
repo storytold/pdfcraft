@@ -7,7 +7,18 @@
 //!
 //! Links are not followed below a root: a linked folder, manifest or model file (a symbolic link,
 //! or a junction on Windows) is skipped with a note or refused, so an add-on cannot reach outside
-//! the folder it was found in.
+//! the folder it was found in. A manifest or model file is looked at first, then opened, and the
+//! open handle is checked against the look:
+//! - On Unix the open is a plain open, so a link swapped in at the file's own name is followed;
+//!   the handle must then be the very file that was looked at (same device and inode), which
+//!   refuses the swapped link and also a folder on the way swapped for one. A FIFO swapped in
+//!   between the look and the open makes the open wait for a writer before any check runs.
+//! - On Windows a link or junction at the file's own name is opened itself, not followed, and
+//!   refused. A plain file swapped for another plain file is not detected (std has no stable file
+//!   index to compare), and a folder on the way swapped for a junction is still followed.
+//!
+//! The folders are ones the user installed; these checks stop an add-on reaching outside its
+//! folder through a link, not a local process racing the reader.
 //!
 //! A folder named after an in-process engine ([`BARE_ENGINE_FOLDERS`]) directly under a root,
 //! with no manifest, is a *bare* model of that engine, named after it.
@@ -274,9 +285,8 @@ impl OcrModel {
     ///
     /// Each file must be one `allowed` accepts, a plain file reached without a link, at most
     /// [`MAX_VERIFY_FILE_BYTES`] and within what is left of `budget`. It is opened once, and the
-    /// open handle must still be a file of the size seen before opening. A path swapped for
-    /// another plain file of the same size between that look and the open is not detected; the
-    /// folders are ones the user installed.
+    /// open handle must still be the plain file of the size seen before opening (see the module
+    /// docs for what is checked on each system).
     ///
     /// # Errors
     ///
@@ -299,9 +309,9 @@ impl OcrModel {
                 return Err(VerifyError::TooLarge { path, len, limit: budget.remaining });
             }
             budget.remaining = budget.remaining.saturating_sub(len);
-            let file = std::fs::File::open(&path).map_err(|e| unreadable(&path, &e))?;
+            let file = open_unfollowed(&path).map_err(|e| unreadable(&path, &e))?;
             let opened = file.metadata().map_err(|e| unreadable(&path, &e))?;
-            if !opened.is_file() || opened.len() != len {
+            if !same_plain_file(&seen, &opened) || opened.len() != len {
                 return Err(VerifyError::Changed { path });
             }
             let (actual, read) = hash_capped(&path, &mut file.take(len.saturating_add(1)))?;
@@ -415,6 +425,41 @@ fn plain_file(folder: &Path, rel: &str) -> Result<(PathBuf, Metadata), VerifyErr
         }
     }
     Err(VerifyError::NotAFile { path })
+}
+
+/// `FILE_FLAG_OPEN_REPARSE_POINT`: open a link or junction itself rather than what it names.
+#[cfg(windows)]
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
+/// Open `path` for reading. On Windows a link or junction at its last name is opened itself, not
+/// followed, so [`same_plain_file`] sees it; on Unix this is a plain open that follows it, and
+/// [`same_plain_file`] refuses the result by device and inode.
+fn open_unfollowed(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, FILE_FLAG_OPEN_REPARSE_POINT);
+    options.open(path)
+}
+
+/// Whether the open handle's metadata `opened` is still the plain file `seen` described: not a
+/// link (on Windows, any name-surrogate reparse point: symbolic link or junction), and on Unix the
+/// same device and inode. Other reparse points, such as cloud placeholders and deduplicated or
+/// compressed files, are plain files here.
+fn same_plain_file(seen: &Metadata, opened: &Metadata) -> bool {
+    if !opened.is_file() || opened.file_type().is_symlink() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        (seen.dev(), seen.ino()) == (opened.dev(), opened.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = seen;
+        true
+    }
 }
 
 /// Hash everything `reader` yields; returns the digest and the byte count.
@@ -600,14 +645,14 @@ struct Walk<F> {
 /// What a manifest path holds, looked at without following a link.
 enum ManifestEntry {
     Absent,
-    File,
+    File(Metadata),
     Link,
 }
 
 fn manifest_entry(folder: &Path) -> ManifestEntry {
     match std::fs::symlink_metadata(folder.join(MANIFEST_FILE)) {
         Ok(m) if m.file_type().is_symlink() => ManifestEntry::Link,
-        Ok(m) if m.is_file() => ManifestEntry::File,
+        Ok(m) if m.is_file() => ManifestEntry::File(m),
         _ => ManifestEntry::Absent,
     }
 }
@@ -635,7 +680,7 @@ impl<F: FnMut(&Path) -> bool> Walk<F> {
     /// `dir`, at `depth` below `root` (0 is the root): a model, or searched further.
     fn folder(&mut self, root: &Path, dir: &Path, depth: usize) {
         match manifest_entry(dir) {
-            ManifestEntry::File => self.manifest_folder(root, dir),
+            ManifestEntry::File(seen) => self.manifest_folder(root, dir, &seen),
             ManifestEntry::Link => self.out.notes.push(DiscoveryNote::Link(dir.join(MANIFEST_FILE))),
             ManifestEntry::Absent => {
                 if let Some(engine) = bare_engine(dir).filter(|_| depth == 1) {
@@ -695,20 +740,27 @@ impl<F: FnMut(&Path) -> bool> Walk<F> {
         }
     }
 
-    fn manifest_folder(&mut self, root: &Path, folder: &Path) {
+    /// Read and register the manifest `seen` described; a manifest that is no longer that plain
+    /// file once open is noted as a link and never read.
+    fn manifest_folder(&mut self, root: &Path, folder: &Path, seen: &Metadata) {
         let path = folder.join(MANIFEST_FILE);
-        let read = std::fs::File::open(&path).and_then(|f| {
-            let mut bytes = Vec::new();
-            let cap = u64::try_from(MAX_MANIFEST_BYTES).unwrap_or(u64::MAX).saturating_add(1);
-            f.take(cap).read_to_end(&mut bytes).map(|_| bytes)
-        });
-        let bytes = match read {
-            Ok(b) => b,
+        let file = match open_unfollowed(&path).and_then(|f| f.metadata().map(|m| (f, m))) {
+            Ok((f, opened)) if same_plain_file(seen, &opened) => f,
+            Ok(_) => {
+                self.out.notes.push(DiscoveryNote::Link(path));
+                return;
+            }
             Err(e) => {
                 self.out.notes.push(DiscoveryNote::Unreadable { path, reason: e.to_string() });
                 return;
             }
         };
+        let mut bytes = Vec::new();
+        let cap = u64::try_from(MAX_MANIFEST_BYTES).unwrap_or(u64::MAX).saturating_add(1);
+        if let Err(e) = file.take(cap).read_to_end(&mut bytes) {
+            self.out.notes.push(DiscoveryNote::Unreadable { path, reason: e.to_string() });
+            return;
+        }
         match parse_manifest_bytes(&bytes) {
             Ok(m) => {
                 if !m.unknown_keys.is_empty() {
@@ -1067,6 +1119,47 @@ sha256 = sub/f.bin {abc}
         assert_eq!(names(&found), ["near"]);
         assert!(found.notes.iter().any(|n| matches!(n, DiscoveryNote::Link(p) if p.ends_with("linked"))), "{:?}", found.notes);
         assert!(matches!(found.models[0].verify(), Err(VerifyError::NotAFile { .. })));
+    }
+
+    /// A path that was a plain file when looked at and is a link to another file when opened is
+    /// refused, both for a model file and for a manifest.
+    #[test]
+    fn a_file_swapped_for_a_link_after_the_look_is_refused_once_open() {
+        let (r, away) = (scratch(), scratch());
+        let (r, away) = (r.path().to_path_buf(), away.path().to_path_buf());
+        let file = r.join("f.bin");
+        std::fs::write(&file, b"abc").unwrap();
+        std::fs::write(away.join("g.bin"), b"abc").unwrap();
+        let seen = std::fs::symlink_metadata(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        if !link_file(&away.join("g.bin"), &file) {
+            eprintln!("symbolic links are not allowed here; skipped");
+            return;
+        }
+        let opened = open_unfollowed(&file).and_then(|f| f.metadata());
+        assert!(opened.is_err() || !same_plain_file(&seen, &opened.unwrap()));
+
+        let folder = r.join("m");
+        addon(&folder, "name = m\nengine = ocrs\n");
+        let manifest = folder.join(MANIFEST_FILE);
+        let seen = std::fs::symlink_metadata(&manifest).unwrap();
+        addon(&away.join("far"), "name = far\nengine = ocrs\n");
+        std::fs::remove_file(&manifest).unwrap();
+        assert!(link_file(&away.join("far").join(MANIFEST_FILE), &manifest));
+        let mut walk =
+            Walk { out: OcrModelDiscovery::default(), seen_dirs: HashSet::new(), visited: 0, entries: 0, stopped: false, allowed: |_: &Path| true };
+        walk.manifest_folder(&r, &folder, &seen);
+        assert!(walk.out.models.is_empty(), "{:?}", walk.out.models);
+        assert!(!walk.out.notes.iter().any(|n| matches!(n, DiscoveryNote::BadManifest { .. })), "{:?}", walk.out.notes);
+    }
+
+    fn link_file(target: &Path, link: &Path) -> bool {
+        #[cfg(unix)]
+        return std::os::unix::fs::symlink(target, link).is_ok();
+        #[cfg(windows)]
+        return std::os::windows::fs::symlink_file(target, link).is_ok();
+        #[cfg(not(any(unix, windows)))]
+        return false;
     }
 
     fn link_dir(target: &Path, link: &Path) -> bool {
