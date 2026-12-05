@@ -8490,6 +8490,7 @@ fn on_changes_notes_only_the_exits_that_ran() {
         ran_away: true,
         highlight: false,
         time_scale: 1,
+        keep_layout: false,
         answers: Default::default(),
         relaid: false,
     };
@@ -8503,6 +8504,7 @@ fn on_changes_notes_only_the_exits_that_ran() {
         ran_away: false,
         highlight: false,
         time_scale: 1,
+        keep_layout: false,
         answers: Default::default(),
         relaid: false,
     };
