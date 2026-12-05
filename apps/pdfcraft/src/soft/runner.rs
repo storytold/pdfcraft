@@ -639,7 +639,15 @@ impl<'a> Running<'a> {
         let channel = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
         let clear = egui::Color32::from_rgb(channel(r), channel(g), channel(b));
         let started = Instant::now();
-        let (painted, image) = self.painter.paint(&self.window, pixels_per_point, clear, &primitives, &mut self.textures, !screenshots.is_empty())?;
+        let (painted, image) =
+            match self.painter.paint(&self.window, pixels_per_point, clear, &primitives, &mut self.textures, !screenshots.is_empty()) {
+                Ok(painted) => painted,
+                Err(e) => {
+                    // Kept for the next frame that paints, as their callbacks are not sent again.
+                    self.actions.extend(screenshots.into_iter().map(ActionRequested::Screenshot));
+                    return Err(e);
+                }
+            };
         log::trace!("painted {} pixels of {} meshes in {:?}", painted.pixels, primitives.len(), started.elapsed());
         let image = image.map(Arc::new);
         if let Some(image) = &image {
