@@ -550,6 +550,7 @@ impl PdfCraftApp {
             startup_files: Vec::new(),
             community_card_closed: false,
             embedded: false,
+            renderer: None,
             pending_link: None,
             pending_window: None,
             pending_remote_link: None,

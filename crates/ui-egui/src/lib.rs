@@ -814,6 +814,9 @@ pub struct PdfCraftApp {
     pub community_card_closed: bool,
     /// Embedded mode (web iframe with `?embedded`): hides external community links (#2490).
     pub embedded: bool,
+    /// What draws the window, for the About window's Copy button (`GPU, name (backend, type)`); the host
+    /// sets it once the graphics are up, and a headless run leaves it unknown.
+    pub renderer: Option<String>,
     /// A document asked to open this address; the user hasn't answered yet (#90, #91).
     pub pending_link: Option<PendingLink>,
     /// A document just opened asks for its window to fit its first page or to be centred

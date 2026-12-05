@@ -107,3 +107,25 @@ fn set_option_embedded_configures_flag() {
         assert!(!app.embedded, "a refused value leaves the flag unchanged");
     }
 }
+
+/// The About window's Copy button puts the version, machine and renderer on the clipboard.
+#[test]
+fn about_copy_button_puts_the_version_info_on_the_clipboard() {
+    let clipboard = crate::support::RecordingClipboard::default();
+    let keep = clipboard.clone();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::support::app_with_clipboard(clipboard);
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.set_option(&egui::Context::default(), "dialog", "about").unwrap();
+        app.renderer = Some("GPU, Test Adapter (Metal, IntegratedGpu)".to_owned());
+        app
+    });
+    assert_eq!(keep.copied(), None);
+    settled(&mut h, "Copy version info").click();
+    h.run_steps(4);
+    let text = keep.copied().expect("Copy wrote to the clipboard");
+    assert!(text.starts_with("PdfCraft "), "{text}");
+    assert!(text.contains(&format!("\nOS: {} {}\n", std::env::consts::OS, std::env::consts::ARCH)), "{text}");
+    assert!(text.ends_with("Renderer: GPU, Test Adapter (Metal, IntegratedGpu)"), "{text}");
+}

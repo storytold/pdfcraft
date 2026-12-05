@@ -779,8 +779,16 @@ fn app_creator<'a>(
                 adapter.device_type,
                 adapter.backend
             );
+            let software = adapter.device_type == eframe::wgpu::DeviceType::Cpu;
+            app.renderer = Some(pdfcraft_engine::build_info::renderer_wgpu(
+                &adapter.name,
+                &format!("{:?}", adapter.backend),
+                &format!("{:?}", adapter.device_type),
+                software,
+            ));
             notify_software_renderer(&mut app, adapter.device_type);
         } else {
+            app.renderer = Some("OpenGL (glow)".to_owned());
             log::info!("renderer: OpenGL (glow)");
         }
         // A portable marker whose data folder can't be written (#157): say where settings went.
