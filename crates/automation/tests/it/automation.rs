@@ -7977,6 +7977,31 @@ fn bookmark_split_with_equal_titles_keeps_every_part() {
 }
 
 #[test]
+fn split_never_overwrites_a_file_already_in_the_output_folder() {
+    let dir = workdir("organize_no_overwrite");
+    // A file that already takes the name the first part would use.
+    std::fs::create_dir_all(dir.join("parts")).unwrap();
+    std::fs::write(dir.join("parts").join("a-Intro.pdf"), b"already here").unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "bookmark_add", json!({ "doc": doc, "title": "Intro", "page": 1 }));
+    ok(&mut a, "bookmark_add", json!({ "doc": doc, "title": "Body", "page": 2 }));
+    ok(&mut a, "bookmark_add", json!({ "doc": doc, "title": "End", "page": 3 }));
+    let s = ok(&mut a, "doc_split", json!({ "doc": doc, "bookmarks": true, "out_dir": "parts" }));
+    let files: Vec<String> = s["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| std::path::Path::new(f["path"].as_str().unwrap()).file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    // The first part's name was already taken, so it took the next free number; the others are written as-is.
+    assert_eq!(files, ["a-Intro-2.pdf", "a-Body.pdf", "a-End.pdf"], "{files:?}");
+    // The pre-existing file was not replaced.
+    assert_eq!(std::fs::read(dir.join("parts").join("a-Intro.pdf")).unwrap(), b"already here");
+    assert!(dir.join("parts").join("a-Intro-2.pdf").exists(), "a-Intro-2.pdf missing");
+}
+
+#[test]
 fn bookmark_split_with_long_titles_shortens_the_file_names() {
     let dir = workdir("organize_long_titles");
     let mut a = auto(&dir);

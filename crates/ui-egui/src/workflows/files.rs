@@ -628,6 +628,104 @@ impl PdfCraftApp {
         true
     }
 
+    /// Write the split parts into a chosen folder (desktop) or as downloads (web), never
+    /// overwriting a file that is already in the folder: a taken name takes the next free number
+    /// (#7997). `named` holds the parts' base names; the free number is resolved at write time,
+    /// once the folder is known.
+    pub(crate) fn write_split_files(&mut self, named: &[(String, Arc<Vec<u8>>)], title: &str) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.write_split_files_then(named.to_vec(), title);
+        #[cfg(target_arch = "wasm32")]
+        self.download_split_files(named);
+    }
+
+    /// The desktop's [`Self::write_split_files`]: each part's name is the base name, then
+    /// `base (2)`, `base (3)`, ... The next free number is the first that is neither already in
+    /// the folder (case-insensitive) nor taken by an earlier part of this run, so Split never
+    /// overwrites (#7997). The notice lists what was written.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn write_split_files_then(&mut self, named: Vec<(String, Arc<Vec<u8>>)>, title: &str) {
+        if !self.plain_file_names(&named) {
+            return;
+        }
+        let write = move |app: &mut Self, _ctx: &egui::Context, picked: Picked| {
+            let Some(dir) = picked.first_path() else { return };
+            let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
+            let mut written = Vec::new();
+            for (name, bytes) in &named {
+                // The next free name: the base name, then base (2), base (3), ... A name already
+                // in the folder, or one an earlier part of this run took, advances (compared
+                // case-insensitively), so Split never overwrites (#7997).
+                let stem = name.trim_end_matches(".pdf");
+                let mut n = 1;
+                let mut target = name.clone();
+                loop {
+                    let path = dir.join(&target);
+                    if used.contains(&target.to_lowercase()) || app.host.files().exists(&path) {
+                        n += 1;
+                        target = format!("{stem} ({n}).pdf");
+                        continue;
+                    }
+                    if let Err(e) = app.host.files().write(&path, bytes, WriteIntent::SaveAs) {
+                        // The parts written before this one are still there; say so before the
+                        // failure, so the user knows what landed and what did not (#7997).
+                        app.notify_split_written(&written, &dir);
+                        app.notify_fmt("Couldn't write {name}: {e}", &[("name", &target), ("e", &e.to_string())]);
+                        return;
+                    }
+                    used.insert(target.to_lowercase());
+                    written.push(target);
+                    break;
+                }
+            }
+            app.notify_split_written(&written, &dir);
+        };
+        self.pick_file(PickRequest::folder("export.folder").title(title), None, write);
+    }
+
+    /// The web's [`Self::write_split_files`]: there is no folder, so each part is a download;
+    /// equal titles (or ones that sanitize alike) get (2), (3), ... so no download overwrites
+    /// another (compared case-insensitively).
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn download_split_files(&mut self, named: &[(String, Arc<Vec<u8>>)]) -> bool {
+        if !self.plain_file_names(named) {
+            return false;
+        }
+        let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for (name, bytes) in named {
+            let stem = name.trim_end_matches(".pdf");
+            let mut n = 1;
+            let mut target = name.clone();
+            while used.contains(&target.to_lowercase()) {
+                n += 1;
+                target = format!("{stem} ({n}).pdf");
+            }
+            used.insert(target.to_lowercase());
+            if let Err(e) = self.host.files().write(std::path::Path::new(&target), bytes, WriteIntent::SaveAs) {
+                self.notify_fmt("Couldn't download {name}: {e}", &[("name", &target), ("e", &e.to_string())]);
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Say what Split wrote: the count and the names, so a name that advanced to the next free
+    /// number is visible (#7997).
+    fn notify_split_written(&mut self, written: &[String], dir: &std::path::Path) {
+        if written.is_empty() {
+            return;
+        }
+        let dir = dir.display().to_string();
+        if written.len() == 1 {
+            self.notify_fmt("Wrote 1 split file to {dir}: {name}", &[("dir", &dir), ("name", &written[0])]);
+        } else {
+            self.notify_fmt(
+                "Wrote {n} split files to {dir}: {names}",
+                &[("n", &written.len().to_string()), ("dir", &dir), ("names", &written.join(", "))],
+            );
+        }
+    }
+
     /// Whether every name in `named` is a plain file name ([`is_plain_file_name`]); otherwise the
     /// user is told which one is not.
     fn plain_file_names(&mut self, named: &[(String, Arc<Vec<u8>>)]) -> bool {
@@ -682,7 +780,6 @@ impl PdfCraftApp {
             }
         };
         let safe = |t: &str| t.chars().map(|c| if c.is_alphanumeric() || " -_.,()".contains(c) { c } else { '_' }).collect::<String>();
-        let mut used = std::collections::HashSet::new();
         let named: Vec<(String, Arc<Vec<u8>>)> = parts
             .into_iter()
             .map(|(a, b, bytes)| {
@@ -693,17 +790,10 @@ impl PdfCraftApp {
                     None if a == b => format!("{stem} (page {a}).pdf"),
                     None => format!("{stem} (pages {a}-{b}).pdf"),
                 };
-                // Equal titles (or titles that sanitize alike) get (2), (3), ... so no part overwrites another; compared case-insensitively.
-                let mut unique = name.clone();
-                let mut n = 1;
-                while !used.insert(unique.to_lowercase()) {
-                    n += 1;
-                    unique = format!("{} ({n}).pdf", name.trim_end_matches(".pdf"));
-                }
-                (unique, bytes)
+                (name, bytes)
             })
             .collect();
-        self.write_files(&named, "Choose a folder for the split files");
+        self.write_split_files(&named, "Choose a folder for the split files");
     }
 
     /// Summarize Comments: make the summary and open it as a new document.
@@ -957,6 +1047,45 @@ mod tests {
         app.process_picks(&egui::Context::default());
         assert_eq!(files.requests().len(), 1);
         assert_eq!(files.file(&out.join("x.pdf")).as_deref(), Some(&b"%PDF"[..]));
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn split_never_overwrites_a_file_already_in_the_folder() {
+        let out = PathBuf::from("/scripted/out");
+        let pdf = || Arc::new(b"%PDF".to_vec());
+        let files =
+            Arc::new(ScriptedFiles::answering([Picked::Paths(vec![out.clone()])]).with_file(out.join("a-Intro.pdf"), b"already here".to_vec()));
+        let mut app = app_with(files.clone(), Arc::new(ManualJobs::new()));
+        app.write_split_files_then(vec![("a-Intro.pdf".into(), pdf()), ("a-Body.pdf".into(), pdf()), ("a-End.pdf".into(), pdf())], "t");
+        app.process_picks(&egui::Context::default());
+        // The pre-existing file was not replaced; the part took the next free number.
+        assert_eq!(files.file(&out.join("a-Intro.pdf")).as_deref(), Some(&b"already here"[..]));
+        assert_eq!(files.file(&out.join("a-Intro (2).pdf")).as_deref(), Some(&b"%PDF"[..]));
+        assert_eq!(files.file(&out.join("a-Body.pdf")).as_deref(), Some(&b"%PDF"[..]));
+        // The notice lists what was written.
+        let said = crate::notices::texts(&mut app, &egui::Context::default());
+        assert!(said.iter().any(|t| t.contains("a-Intro (2).pdf")), "{said:?}");
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_failed_split_write_still_lists_the_files_already_written() {
+        let out = PathBuf::from("/scripted/out");
+        let pdf = || Arc::new(b"%PDF".to_vec());
+        // The third part's write is refused; the first two still land.
+        let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![out.clone()])]).failing_writes(out.join("c.pdf")));
+        let mut app = app_with(files.clone(), Arc::new(ManualJobs::new()));
+        app.write_split_files_then(vec![("a.pdf".into(), pdf()), ("b.pdf".into(), pdf()), ("c.pdf".into(), pdf())], "t");
+        app.process_picks(&egui::Context::default());
+        // The first two parts were written; the refused one left no file.
+        assert_eq!(files.file(&out.join("a.pdf")).as_deref(), Some(&b"%PDF"[..]));
+        assert_eq!(files.file(&out.join("b.pdf")).as_deref(), Some(&b"%PDF"[..]));
+        assert!(files.file(&out.join("c.pdf")).is_none(), "the refused write left no file");
+        // The failure notice is posted, and the parts written before it are listed.
+        let said = crate::notices::texts(&mut app, &egui::Context::default());
+        assert!(said.iter().any(|t| t.contains("Couldn't write c.pdf")), "{said:?}");
+        assert!(said.iter().any(|t| t.contains("a.pdf") && t.contains("b.pdf")), "the written files are listed: {said:?}");
     }
 
     fn font(name: &str) -> pdfcraft_engine::text_fonts::FontFile {
