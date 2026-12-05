@@ -88,9 +88,15 @@ pub use recovery::AUTOSAVE_SECS;
 pub use workflows::js_dialogs::JsDialog;
 pub use workflows::ocr_verify::{OcrVerify, Phase};
 
+pub mod agent_scope;
+#[cfg(not(target_arch = "wasm32"))]
+mod agent_settings;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod agents;
 mod app;
 pub(crate) mod brand;
 pub(crate) mod colour_picker;
+pub mod confined_files;
 pub(crate) mod credits_data;
 pub mod fonts;
 mod frame_guard;
@@ -727,6 +733,17 @@ pub struct PdfCraftApp {
     /// Changes whenever what injected input aims at changes, so the control channel withdraws
     /// input aimed at what was there before.
     pub(crate) control_epoch: u64,
+    /// Agents in the open window, while the ArtCraft Launcher's switch may let them in.
+    #[cfg(not(target_arch = "wasm32"))]
+    agents: Option<Box<agents::Agents>>,
+    /// The agent folders the agents link's requests run with (`None`: the control channel is the
+    /// launch options' and runs unconfined, as before).
+    agent_guard: Option<agent_scope::Guard>,
+    /// The agent folders `agent_guard` holds requests to (`agents.call` checks them).
+    #[cfg(not(target_arch = "wasm32"))]
+    agent_folders: Option<craft::control::agents::AgentFolders>,
+    /// The agent folders an agent's request leaves in force while the input it queued is handled.
+    agent_input: Option<app::AgentInput>,
     /// Bookmarks copied or cut in the Bookmarks panel, with their subtrees, ready to paste into
     /// any document. Destinations are page indices.
     pub bookmark_clipboard: Option<Vec<pdfcraft_engine::OutlineNode>>,
