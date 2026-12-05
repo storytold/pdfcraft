@@ -11,9 +11,13 @@ workspace = true
 [dependencies]
 log = { workspace = true }
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 # Atomic saves use explicit xattr size queries and fall back to plain fsync if F_FULLFSYNC is refused.
 rustix = { version = "1.1.6", features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+# Attach to email's private copy folder: an access list of the current user and SYSTEM only.
+craft = { workspace = true, features = ["platform"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Already in the dependency graph through the accessibility integration. The portal watcher
@@ -23,6 +27,7 @@ async-channel = "2"
 futures-lite = "2"
 
 [dev-dependencies]
+tempfile = "3.27"
 # Exercise the actual portal wire decoder and cancellable worker on every native test host.
 zbus = { version = "=5.19.0", default-features = false, features = ["async-io"] }
 async-channel = "2"
