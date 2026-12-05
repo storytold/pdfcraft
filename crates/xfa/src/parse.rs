@@ -1364,6 +1364,8 @@ fn collect_page_roles(nodes: &[Node], out: &mut Vec<(String, PageRole)>, depth: 
             }
             Node::Subform(s) => {
                 collect_page_roles(&s.children, out, depth + 1);
+                // A leader or trailer laid out from a prototype shows its page fields too.
+                collect_page_roles(&s.protos, out, depth + 1);
                 if let Some(ps) = &s.page_set {
                     for a in &ps.areas {
                         collect_page_roles(&a.items, out, depth + 1);
