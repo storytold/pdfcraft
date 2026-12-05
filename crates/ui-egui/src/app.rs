@@ -927,6 +927,8 @@ impl PdfCraftApp {
             crate::fonts::ui_fonts(lang).install(&ctx);
             self.ui_font_language = Some(lang.code());
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.show_component_menu(&ctx);
         // Another tool lets go of a click whose picture is still being found.
         if self.quick_tool != QuickTool::Select {
             for view in &mut self.views {

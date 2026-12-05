@@ -1,13 +1,14 @@
-//! Script prompts suspend the document worker, never the egui event loop. Each prompt is a hosted dialog
+//! Script prompts suspend the document worker, never the egui event loop. Most prompts use a hosted dialog
 //! (`app.dialogs`) whose answer `poll_script_dialog` takes by id and sends back to the waiting worker.
 use crate::PdfCraftApp;
-use craft::behavior::{DisplayOrder, ItemSource, Selection};
+use craft::behavior::{DisplayOrder, IconId, Intent, ItemSource, Selection};
 use craft::theme::variant::Tone;
+use craft::ui::buttons::IconButton;
 use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, Props as _, SelectMode, Show as _, ShowCollection as _};
 use craft::ui::dialog::{DialogId, DialogResult, DialogStack, Prompt, PromptChoice, StackDialog, StandardPrompt, dialog_id};
 use craft::ui::display::{Elide, Text};
 use craft::ui::list::{List, ListRow, OpenSet};
-use craft::ui::runtime::frame;
+use craft::ui::runtime::{env::Env, frame, keys::with_window_intents};
 use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::text::TextField;
 use pdfcraft_engine::{
@@ -39,6 +40,9 @@ pub(crate) struct Pending {
     started: Instant,
     zoom: f64,
     page: usize,
+    /// The originating view and click, captured before the script reaches its prompt.
+    link_anchor: Option<(u64, Option<egui::Pos2>)>,
+    component_menu: Option<Vec<MenuItem>>,
 }
 
 /// The document's name as a prompt shows it: document data, so control and direction characters go and it is capped.
@@ -54,7 +58,7 @@ fn document_line(document: &str) -> String {
     crate::i18n::fmt(tl!("Document: {name}"), &[("name", document)]).to_string()
 }
 
-/// The caption every script prompt carries, so the document's own title cannot pass for the app's.
+/// The caption each hosted script dialog carries, so the document's own title cannot pass for the app's.
 fn caption() -> String {
     tl!("This document's script is asking").to_string()
 }
@@ -122,6 +126,95 @@ struct MenuTree<'a> {
 impl MenuTree<'_> {
     fn node(&self, at: usize) -> Option<&Node> {
         self.shown.get(at).and_then(|key| self.nodes.get(*key))
+    }
+}
+
+/// CAD properties are flat key/value rows; other menus retain the interactive upstream UI.
+fn component_properties(items: &[MenuItem]) -> bool {
+    items.iter().any(|item| item.name.contains(": "))
+        && items.iter().all(|item| {
+            item.enabled && !item.marked && item.children.is_empty() && item.value == item.name && (item.name == "-" || item.name.contains(": "))
+        })
+}
+
+/// Display CAD properties beside the clicked component, within its document viewport.
+fn component_popup(ctx: &egui::Context, anchor: egui::Pos2, viewport: egui::Rect, items: &[MenuItem]) -> std::task::Poll<Option<String>> {
+    use std::task::Poll;
+    if with_window_intents(ctx, false, |keys| keys.take_exact(&Intent::Cancel)) {
+        return Poll::Ready(None);
+    }
+    let bounds = viewport.intersect(ctx.content_rect()).shrink(8.0);
+    if !bounds.is_positive() {
+        return Poll::Pending;
+    }
+    let mut open = true;
+    let mut answer = None;
+    let popup = egui::Area::new(egui::Id::unique("popup-menu"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(anchor + egui::vec2(12.0, 12.0))
+        .sense(egui::Sense::hover())
+        .constrain_to(bounds)
+        .show(ctx, |ui| {
+            let env = Env::of(ui);
+            let colors = &env.tokens.color;
+            let color = |[r, g, b, a]: [u8; 4]| egui::Color32::from_rgba_unmultiplied(r, g, b, a);
+            let ink = color(colors.text.normal.0);
+            egui::Frame::popup(ui.style())
+                .fill(color(colors.surface.raised.0))
+                .stroke(egui::Stroke::new(1.0, color(colors.line.divider.0)))
+                .corner_radius(egui::CornerRadius::same(8))
+                .inner_margin(egui::Margin::same(12))
+                .shadow(egui::Shadow { offset: [0, 2], blur: 8, spread: 0, color: egui::Color32::from_black_alpha(40) })
+                .show(ui, |ui| {
+                    ui.set_width(360.0_f32.min((bounds.width() - 24.0).max(0.0)));
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(tl!("Component Properties")).strong().color(ink));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if IconButton::new(IconId::new("close")).label(tl!("Close")).show(ui).clicks > 0 {
+                                open = false;
+                            }
+                        });
+                    });
+                    ui.separator();
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, true])
+                        .max_height((bounds.height() - 80.0).max(0.0).min(bounds.height() * 0.6))
+                        .show(ui, |ui| {
+                            for item in items {
+                                if item.name == "-" {
+                                    ui.separator();
+                                } else if let Some((key, value)) = item.name.split_once(": ") {
+                                    let mut label = egui::text::LayoutJob::default();
+                                    egui::RichText::new(key).strong().color(ink).append_to(
+                                        &mut label,
+                                        ui.style(),
+                                        egui::FontSelection::Default,
+                                        egui::Align::Center,
+                                    );
+                                    egui::RichText::new(format!(": {value}")).color(ink).append_to(
+                                        &mut label,
+                                        ui.style(),
+                                        egui::FontSelection::Default,
+                                        egui::Align::Center,
+                                    );
+                                    if ui.add_enabled(item.enabled, egui::Button::new(label).frame(false).wrap()).clicked() {
+                                        answer = Some(item.value.clone());
+                                    }
+                                }
+                            }
+                        });
+                });
+        });
+    let outside_click = ctx.input(|input| {
+        input.pointer.button_pressed(egui::PointerButton::Primary)
+            && input.pointer.interact_pos().is_some_and(|pos| viewport.contains(pos) && !popup.response.rect.contains(pos))
+    });
+    if !open || outside_click {
+        Poll::Ready(None)
+    } else if answer.is_some() {
+        Poll::Ready(answer)
+    } else {
+        Poll::Pending
     }
 }
 
@@ -312,16 +405,22 @@ fn reply_to_prompt(ctx: &egui::Context, pending: &mut Pending, answer: Option<St
 impl PdfCraftApp {
     /// Start one explicit button interaction with captured document/view state and leave egui responsive.
     pub(crate) fn start_ui_script(&mut self, id: DocId, script: &str, field: Option<&str>, identity: Option<u64>) {
-        self.start_script_with(id, |s| s.start_javascript_target(id, script, field, identity));
+        self.start_script_with(id, None, |s| s.start_javascript_target(id, script, field, identity));
     }
     /// Start link `index` on page `page`'s JavaScript action (0-based) as a button's runs: its
     /// menus and questions are asked without blocking the window (#2081).
-    pub(crate) fn start_link_script(&mut self, id: DocId, page: usize, index: usize) {
-        self.start_script_with(id, |s| s.start_link_javascript(id, page, index));
+    pub(crate) fn start_link_script(&mut self, ctx: &egui::Context, id: DocId, page: usize, index: usize) {
+        let pointer = ctx.input(|i| i.pointer.interact_pos());
+        let Some(view) = self.views.iter().filter(|v| v.id == id).min_by_key(|v| !pointer.is_some_and(|p| v.document_viewport().contains(p))) else {
+            return;
+        };
+        let anchor = Some((view.view_key(), pointer));
+        self.start_script_with(id, anchor, |s| s.start_link_javascript(id, page, index));
     }
     fn start_script_with(
         &mut self,
         id: DocId,
+        link_anchor: Option<(u64, Option<egui::Pos2>)>,
         start: impl FnOnce(&mut pdfcraft_engine::Session) -> Result<PendingScript, pdfcraft_engine::EditError>,
     ) {
         if self.script_pending.is_some() {
@@ -333,7 +432,17 @@ impl PdfCraftApp {
         self.session.set_javascript_view(id, zoom * 100.0, highlight, page);
         match start(&mut self.session) {
             Ok(run) => {
-                self.script_pending = Some(Pending { run, reply: None, dialog: None, asked: None, started: Instant::now(), zoom, page });
+                self.script_pending = Some(Pending {
+                    run,
+                    reply: None,
+                    dialog: None,
+                    asked: None,
+                    started: Instant::now(),
+                    zoom,
+                    page,
+                    link_anchor,
+                    component_menu: None,
+                });
             }
             Err(e) => self.notify(e.to_string()),
         }
@@ -375,6 +484,21 @@ impl PdfCraftApp {
         Some((crate::dialogs::host::open_over(self, dialog), Asked::Dialog))
     }
 
+    /// Draw the link popup during the visible UI pass and forward the user's selection.
+    pub(crate) fn show_component_menu(&mut self, ctx: &egui::Context) {
+        let Some(pending) = &mut self.script_pending else { return };
+        let Some(items) = &pending.component_menu else { return };
+        let placement = pending.link_anchor.and_then(|(key, anchor)| {
+            let viewport = self.views.iter().find(|v| v.view_key() == key)?.document_viewport();
+            Some((anchor.unwrap_or_else(|| viewport.center()), viewport))
+        });
+        let answer = placement.map_or(std::task::Poll::Ready(None), |(anchor, viewport)| component_popup(ctx, anchor, viewport, items));
+        if let std::task::Poll::Ready(answer) = answer {
+            pending.component_menu = None;
+            reply_to_prompt(ctx, pending, answer, false);
+        }
+    }
+
     /// Receive worker prompts/results and invalidate stale or timed-out interactions before applying their edits.
     pub(crate) fn poll_script_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut pending) = self.script_pending.take() else { return };
@@ -401,9 +525,8 @@ impl PdfCraftApp {
         // calculations' budgets, laying the form out again), which can add up past 10 s: this
         // is only a backstop.
         let limit = Duration::from_secs(if xfa { 60 } else { 10 });
-        if (pending.dialog.is_none() && pending.started.elapsed() > limit)
-            || (pending.dialog.is_some() && pending.started.elapsed() > Duration::from_secs(300))
-        {
+        let timeout = if pending.reply.is_some() { Duration::from_secs(300) } else { limit };
+        if pending.started.elapsed() > timeout {
             self.close_script_prompt(ctx, &pending);
             self.session.timeout_javascript(pending.run);
             self.notify("The form script timed out; its result was discarded");
@@ -418,8 +541,14 @@ impl PdfCraftApp {
             };
             reply_to_prompt(ctx, &mut pending, answer, cancel);
         }
-        if pending.dialog.is_none() {
+        if pending.reply.is_none() {
             match pending.run.receiver.try_recv() {
+                Ok(InteractiveEvent::Prompt(ScriptPrompt::Menu(items), reply)) if pending.link_anchor.is_some() && component_properties(&items) => {
+                    pending.component_menu = Some(items);
+                    pending.reply = Some(reply);
+                    pending.started = Instant::now();
+                    frame::request_repaint_after(ctx, 0.0);
+                }
                 Ok(InteractiveEvent::Prompt(prompt, reply)) => match self.open_script_prompt(pending.run.id, prompt) {
                     Some((dialog, asked)) => {
                         pending.reply = Some(reply);
@@ -432,12 +561,17 @@ impl PdfCraftApp {
                 },
                 Ok(InteractiveEvent::Complete(out)) => {
                     let id = pending.run.id;
+                    let before = self.session.get(id).map(|doc| doc.edit_generation());
                     match self.session.finish_javascript(pending.run, out) {
                         Ok(out) => {
-                            if let Some(i) = self.views.iter().position(|v| v.id == id)
-                                && let Some(info) = self.session.get(id).map(|d| d.info.clone())
-                            {
-                                self.views[i].document_changed(ctx, &info);
+                            if let Some(doc) = self.session.get(id) {
+                                for view in self.views.iter_mut().filter(|v| v.id == id) {
+                                    if Some(doc.edit_generation()) != before {
+                                        view.document_changed(ctx, &doc.info);
+                                    } else if !out.layers.is_empty() {
+                                        view.invalidate_content();
+                                    }
+                                }
                             }
                             self.handle_js(
                                 ctx,
@@ -464,7 +598,7 @@ impl PdfCraftApp {
             }
         }
         // Input events wake egui immediately; idle prompts only need a coarse timeout check.
-        frame::request_repaint_after(ctx, if pending.dialog.is_some() { 1.0 } else { 0.016 });
+        frame::request_repaint_after(ctx, if pending.reply.is_some() { 1.0 } else { 0.016 });
         self.script_pending = Some(pending);
     }
 }
@@ -640,6 +774,91 @@ mod review13_ui_tests {
 mod link_script_tests {
     use super::*;
 
+    #[test]
+    fn flat_component_properties_use_the_popup_and_escape_closes_it() {
+        let items = vec![
+            MenuItem { name: "Value: 10k".into(), value: "Value: 10k".into(), enabled: true, marked: false, children: Vec::new() },
+            MenuItem { name: "Part: R1".into(), value: "Part: R1".into(), enabled: true, marked: false, children: Vec::new() },
+        ];
+        assert!(component_properties(&items));
+        let mut ordinary = items.clone();
+        ordinary[0].name = "Open".into();
+        assert!(!component_properties(&ordinary));
+        let ctx = egui::Context::default();
+        PdfCraftApp::install_runtime(&ctx);
+        let viewport = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        let anchor = egui::pos2(100.0, 100.0);
+        for _ in 0..3 {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                assert!(component_popup(ui.ctx(), anchor, viewport, &items).is_pending());
+            })
+            .drop_without_applying_deltas();
+        }
+        let popup = ctx.memory(|m| m.area_rect(egui::Id::unique("popup-menu"))).unwrap();
+        assert!(popup.min.distance(anchor) < 32.0 && viewport.contains_rect(popup), "{popup:?}");
+        let input = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| {
+            assert!(matches!(component_popup(ui.ctx(), anchor, viewport, &items), std::task::Poll::Ready(None)));
+        })
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn component_popup_closes_on_a_canvas_click_outside_it() {
+        let items = vec![MenuItem { name: "Value: 10k".into(), value: "Value: 10k".into(), enabled: true, marked: false, children: Vec::new() }];
+        let ctx = egui::Context::default();
+        PdfCraftApp::install_runtime(&ctx);
+        let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let anchor = egui::pos2(100.0, 100.0);
+        for _ in 0..3 {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                assert!(component_popup(ui.ctx(), anchor, viewport, &items).is_pending());
+            })
+            .drop_without_applying_deltas();
+        }
+        let pos = egui::pos2(700.0, 500.0);
+        let input = egui::RawInput {
+            events: vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+            ],
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| {
+            assert!(matches!(component_popup(ui.ctx(), anchor, viewport, &items), std::task::Poll::Ready(None)));
+        })
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn a_script_without_document_changes_keeps_the_view_cache() {
+        let ctx = egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
+        app.open_bytes(&ctx, "synthetic.pdf", None, bytes.to_vec()).unwrap();
+        let id = app.active_ids().unwrap().1;
+        app.start_ui_script(id, "1 + 1", None, None);
+        let before = app.views[0].revisions.of(0);
+        for _ in 0..400 {
+            app.poll_script_dialog(&ctx);
+            if app.script_pending.is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.script_pending.is_none());
+        assert_eq!(app.views[0].revisions.of(0), before);
+    }
+
     /// A one-page PDF whose only annotation is a link running `script`, and a field `log`.
     fn linked(script: &str) -> Vec<u8> {
         let objs = [
@@ -663,6 +882,41 @@ mod link_script_tests {
         }
         pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
         pdf
+    }
+
+    #[test]
+    fn schematic_link_requests_flat_component_properties() {
+        use egui_kittest::{Harness, kittest::Queryable as _};
+
+        let mut h = Harness::builder().with_size(egui::vec2(900.0, 700.0)).build_eframe(|cc| {
+            PdfCraftApp::install_runtime(&cc.egui_ctx);
+            let mut app = PdfCraftApp::for_unit_tests();
+            app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+            let pdf = linked("getField\\('log'\\).value = app.popUpMenu\\('Value: 10k', 'Part: R1'\\);");
+            app.open_bytes(&cc.egui_ctx, "schematic.pdf", None, pdf).unwrap();
+            app
+        });
+        h.run_steps(4);
+        let id = h.state().active_ids().unwrap().1;
+        let ctx = h.ctx.clone();
+        h.state_mut().run_link_script(&ctx, id, 0, 0);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while h.query_by_label("Value: 10k").is_none() && Instant::now() < deadline {
+            h.run_steps(1);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let pending = h.state().script_pending.as_ref().expect("link script still active");
+        assert!(pending.dialog.is_none());
+        assert_eq!(pending.component_menu.as_ref().map(Vec::len), Some(2));
+        h.get_by_label("Value: 10k").click();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while h.state().script_pending.is_some() && Instant::now() < deadline {
+            h.run_steps(1);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(h.state().script_pending.is_none());
+        let log = &h.state().session.get(id).unwrap().form.iter().find(|f| f.name == "log").unwrap().value;
+        assert_eq!(log, &["Value: 10k"]);
     }
 
     /// Clicking a JavaScript link runs its action without blocking: its popup menu is the
