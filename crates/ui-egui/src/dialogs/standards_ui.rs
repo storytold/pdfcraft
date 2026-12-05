@@ -150,11 +150,14 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> bool
 pub struct PdfxState {
     pub level: pdfx::Level,
     pub findings: Option<Vec<pdfx::Finding>>,
+    /// The document the findings are about, and its edit generation when it was verified: they
+    /// are shown only while that document, unchanged, is the active one.
+    pub verified: Option<(pdfcraft_engine::DocId, u64)>,
 }
 
 impl Default for PdfxState {
     fn default() -> Self {
-        PdfxState { level: pdfx::Level::X4, findings: None }
+        PdfxState { level: pdfx::Level::X4, findings: None, verified: None }
     }
 }
 
@@ -162,7 +165,7 @@ impl PdfCraftApp {
     /// Standards ▸ PDF/X: open the dialog on the level the document declares, else PDF/X-4.
     pub fn open_pdfx(&mut self) {
         let declared = self.active_ids().and_then(|(_, id)| self.session.get(id)).and_then(|d| d.pdfx_declared());
-        self.pdfx = PdfxState { level: declared.unwrap_or(pdfx::Level::X4), findings: None };
+        self.pdfx = PdfxState { level: declared.unwrap_or(pdfx::Level::X4), findings: None, verified: None };
         self.dialog = Some(crate::Dialog::PdfX);
     }
 
@@ -172,6 +175,7 @@ impl PdfCraftApp {
         let Some((_, id)) = self.active_ids() else { return };
         let level = self.pdfx.level;
         self.pdfx.findings = self.session.get(id).and_then(|d| d.pdfx_verify(level));
+        self.pdfx.verified = self.pdfx.findings.as_ref().and(self.active_document_state());
         // Nothing to verify in a document PdfCraft can't read for editing (an empty list would
         // say it conforms): the dialog stays as it was, and the notice says why.
         if self.pdfx.findings.is_none() {
@@ -180,8 +184,21 @@ impl PdfCraftApp {
     }
 }
 
+impl PdfCraftApp {
+    /// The active document and its edit generation.
+    fn active_document_state(&self) -> Option<(pdfcraft_engine::DocId, u64)> {
+        self.active_ids().and_then(|(_, id)| self.session.get(id).map(|d| (id, d.edit_generation())))
+    }
+}
+
 /// Returns `true` to close.
 pub(crate) fn pdfx_body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> bool {
+    // A result about another document, or about this one before it changed, is not shown: the
+    // dialog asks for Verify again.
+    if app.pdfx.findings.is_some() && app.pdfx.verified != app.active_document_state() {
+        app.pdfx.findings = None;
+        app.pdfx.verified = None;
+    }
     ui.label(egui::RichText::new("PDF/X").font(theme::semibold(18.0)));
     ui.add_space(6.0);
     declared_line(ui, app, t, false);
@@ -316,6 +333,21 @@ mod tests {
         let id = h.state().active_ids().unwrap().1;
         assert_eq!(h.state().session.get(id).unwrap().can_undo(), None);
         assert!(!h.state().session.get(id).unwrap().dirty);
+    }
+
+    #[test]
+    fn pdfx_dialog_drops_a_result_once_another_document_is_active() {
+        let mut h = harness("en", pdfx1a());
+        assert!(h.state_mut().execute("standards.pdfx"));
+        h.run_steps(2);
+        h.get_by_label("Verify").click();
+        h.run_steps(3);
+        assert!(h.state().pdfx.findings.is_some());
+        let plain = pdfcraft_engine::Session::new().create_from_text("t", "Proof").unwrap().to_vec();
+        h.state_mut().open_bytes("other.pdf", None, plain).unwrap();
+        h.run_steps(3);
+        assert_eq!(h.state().pdfx.findings, None, "the result was about press.pdf");
+        h.get_by_label("Verify to see what the document needs.");
     }
 
     #[test]
