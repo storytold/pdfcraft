@@ -7702,3 +7702,41 @@ fn an_outside_mark_keeps_a_shading_in_a_kept_box_near_1e12() {
     assert!(shading_clip_shows(&c, (1.0e12 + 50.0, 110.0)), "{c}");
     assert!(!shading_clip_shows(&c, (100.0, 110.0)), "{c}");
 }
+
+/// Paint left in the output past the outside areas (1e100) of a mark over everything outside a
+/// box fails that mark's proof; past an ordinary mark's far edge it is not that mark's to find.
+#[test]
+fn the_proof_of_an_outside_mark_finds_paint_left_past_its_areas() {
+    use pdfcraft_cos::{Dict, Object, Stream};
+    // Seventeen 1e9 x-scales put the box at 1e153.
+    let far = format!("q {}1 100 8 8 re f Q", "1000000000 0 0 1 0 0 cm ".repeat(17));
+    let left_in = |doc: &mut Document| {
+        let page = pdfcraft_model::pages(doc).swap_remove(0);
+        let mut contents = match page.dict.get(b"Contents") {
+            Some(c) => match &*doc.resolve(c) {
+                Object::Array(a) => a.clone(),
+                _ => vec![c.clone()],
+            },
+            None => Vec::new(),
+        };
+        contents.push(Object::Ref(doc.add(Object::Stream(Stream::flate(Dict::new(), far.as_bytes())))));
+        doc.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Array(contents))).unwrap();
+    };
+    let base = b"100 100 7 7 re f";
+    for outside in [true, false] {
+        let mut doc = one_page(base, "", vec![]);
+        if outside {
+            mark_outside_box(&mut doc);
+        } else {
+            mark(&mut doc, 0, &[[0.0, 0.0, 40000.0, 300.0]], "");
+        }
+        let mut doc = reopen(&doc);
+        let mut snap = Snapshot::capture(&doc, None).unwrap();
+        let report = apply(&mut doc, None).unwrap();
+        snap.set_overlay_streams(&doc, &report.overlays).unwrap();
+        assert!(snap.prove(&doc, None, &ProofOptions::default()).failures.is_empty(), "the applied page proves clean");
+        left_in(&mut doc);
+        let failures = snap.prove(&doc, None, &ProofOptions::default()).failures;
+        assert_eq!(!failures.is_empty(), outside, "outside mark: {outside}, {failures:?}");
+    }
+}

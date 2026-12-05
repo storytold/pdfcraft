@@ -31,6 +31,8 @@ pub(super) struct PageSnap {
     pub(super) sha: Option<String>,
     pub(super) text_ops: Option<usize>,
     pub(super) undecodable_ops: usize,
+    /// The page's kept boxes and their outside areas ([`crate::outside_areas`]), for the proof.
+    pub(super) outside: Vec<(usize, [f64; 4])>,
 }
 
 /// What redaction is about to remove, recorded before it does.
@@ -95,7 +97,8 @@ impl Snapshot {
             let mut scratch = doc.clone();
             let mut sink = Report::default();
             let removed: Vec<Removed> = {
-                let mut scope = Scope::new(&rects, Mode::Apply, &mut sink, pdfcraft_cos::DecodeBudget::page(), &mut images).with_outside(outside);
+                let mut scope =
+                    Scope::new(&rects, Mode::Apply, &mut sink, pdfcraft_cos::DecodeBudget::page(), &mut images).with_outside(outside.clone());
                 scope.removed = Some(Vec::new());
                 process(&mut scratch, &mut scope, &data, &resources, Matrix::IDENTITY);
                 scope.removed.take().unwrap_or_default()
@@ -115,6 +118,7 @@ impl Snapshot {
                     sha: Some(sha256(&data)),
                     text_ops: before.as_ref().ok().map(|e| e.glyph_ops),
                     undecodable_ops: before.as_ref().map_or(0, |e| e.undecodable_ops),
+                    outside,
                 },
             );
             let mut k = 0;
@@ -341,7 +345,8 @@ impl Snapshot {
                     }
                 }
             }
-            for (k, f) in check_geometry(out, &page.dict, &rects, ctx) {
+            let kept = self.pages.get(&pi).map_or(&[][..], |p| p.outside.as_slice());
+            for (k, f) in check_geometry(out, &page.dict, &rects, kept, ctx) {
                 if let Some(&i) = idx.get(k) {
                     findings.entry(i).or_default().push(f);
                 }
