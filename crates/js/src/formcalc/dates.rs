@@ -114,6 +114,64 @@ pub(super) fn parse_date(text: &str, picture: &str) -> Option<(i64, u32, u32)> {
     ((-200_000..=200_000).contains(&y) && (1..=12).contains(&m) && (1..=days_in(y, m)).contains(&d)).then_some((y, m, d))
 }
 
+/// An ISO 8601 calendar date in one of the forms `IsoDate2Num` reads (XFA 3.3, ch. 25,
+/// IsoDate2Num): `YYYY[MM[DD]]` or `YYYY[-MM[-DD]]`, alone or as the date half of a date-time
+/// (`1997-07-16T20:20:20`). A month or day left out is the first one. Text after a `T` must be
+/// an ISO 8601 time of day, so `1996-03T` and `1996-03Tnoon` are not dates.
+pub(super) fn parse_iso_date(text: &str) -> Option<(i64, u32, u32)> {
+    let text = text.trim();
+    let date = match text.split_once('T') {
+        Some((date, time)) if is_iso_time(time) => date,
+        Some(_) => return None,
+        None => text,
+    };
+    let shape: String = date.chars().map(|c| if c.is_ascii_digit() { '9' } else { c }).collect();
+    let picture = match shape.as_str() {
+        "9999" => "YYYY",
+        "999999" => "YYYYMM",
+        "99999999" => "YYYYMMDD",
+        "9999-99" => "YYYY-MM",
+        "9999-99-99" => "YYYY-MM-DD",
+        _ => return None,
+    };
+    parse_date(date, picture)
+}
+
+/// Whether `text` is an ISO 8601 time of day: `hh`, `hhmm`, `hhmmss`, `hh:mm` or `hh:mm:ss`, then
+/// an optional fraction of a second and an optional `Z` or `±hh[[:]mm]` zone.
+fn is_iso_time(text: &str) -> bool {
+    let (time, zone) = text.find(['Z', 'z', '+', '-']).map_or((text, ""), |i| text.split_at(i));
+    let zone_ok = if zone.is_empty() {
+        true
+    } else if let Some(offset) = zone.strip_prefix(['+', '-']) {
+        time_fields(offset).is_some_and(|f| f.len() <= 2 && chrono::NaiveTime::from_hms_opt(f[0], f.get(1).copied().unwrap_or(0), 0).is_some())
+    } else {
+        zone.eq_ignore_ascii_case("z")
+    };
+    let (clock, fraction) = time.split_once(['.', ',']).map_or((time, None), |(c, f)| (c, Some(f)));
+    let fraction_ok = fraction.is_none_or(|f| !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()));
+    let clock_ok = time_fields(clock).is_some_and(|f| {
+        (fraction.is_none() || f.len() == 3)
+            && chrono::NaiveTime::from_hms_opt(f[0], f.get(1).copied().unwrap_or(0), f.get(2).copied().unwrap_or(0)).is_some()
+    });
+    zone_ok && fraction_ok && clock_ok
+}
+
+/// The one to three two-digit fields of `hh`, `hhmm`, `hhmmss`, `hh:mm` or `hh:mm:ss`.
+fn time_fields(text: &str) -> Option<Vec<u32>> {
+    let fields: Vec<&str> = if text.contains(':') {
+        text.split(':').collect()
+    } else if text.is_ascii() && text.len().is_multiple_of(2) {
+        (0..text.len()).step_by(2).map(|i| &text[i..i + 2]).collect()
+    } else {
+        return None;
+    };
+    if !(1..=3).contains(&fields.len()) || !fields.iter().all(|f| f.len() == 2 && f.bytes().all(|b| b.is_ascii_digit())) {
+        return None;
+    }
+    fields.iter().map(|f| f.parse().ok()).collect()
+}
+
 /// Number of days in month `m` (1-12) of year `y`, leap years included.
 pub(crate) fn days_in(y: i64, m: u32) -> u32 {
     // The length of the month from chrono (the first of the next month, less the first of this
