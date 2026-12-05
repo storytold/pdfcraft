@@ -165,6 +165,14 @@ pub fn has_list_items(block: &TextBlock, lines: &[TextLine]) -> bool {
     block.lines.iter().filter_map(|i| lines.get(*i)).any(|line| line.list_item.is_some())
 }
 
+/// Whether rewriting `block` as `draft` keeps one of the list items this app set: a line of the
+/// draft the rewrite writes as an item without a press ([`list_items`]). Such a paragraph is a
+/// list whatever its rows look like, so it is never taken for a centred title, and an alignment
+/// that can't hold a list is refused rather than dropping its items.
+pub(crate) fn keeps_list_items(block: &TextBlock, lines: &[TextLine], draft: &str) -> bool {
+    has_list_items(block, lines) && list_items(block, lines, draft).contains(&true)
+}
+
 /// Where a line of a draft goes in a paragraph that has list items.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct LineIndent {
@@ -251,6 +259,8 @@ pub(crate) fn list_indents(
         Some(words.get(1).map_or(f64::INFINITY, |word| word[0] - words[0][0]))
     };
     let had_items = has_list_items(block, lines);
+    // The page's rows as the editor shows them, one line each (when they are, [`rows_are_lines`]).
+    let old_lines: Vec<&str> = block.editor_text.split('\n').collect();
     let mut out: Vec<LineIndent> = Vec::with_capacity(rows.len());
     let mut grow = 0.0_f64;
     let mut above: Option<Above> = None;
@@ -295,7 +305,14 @@ pub(crate) fn list_indents(
             continue;
         };
         let glued = text.get(..marker).map_or(0, |m| m.chars().count());
-        let on_page = source.and_then(first_run).is_some_and(|line| line.list_item.is_some());
+        // An item the page has stays one, unless the draft took its marker off: the line is that
+        // row's text without its marker ("1. 3. Oktober" taken off reads "3. Oktober", which still
+        // opens like an item but is the date it was).
+        let taken_off = source.is_some_and(|row| {
+            rows_are_lines(block)
+                && old_lines.get(row).and_then(|old| list_marker(old).and_then(|(_, len)| old.get(len..))).is_some_and(|rest| rest == *text)
+        });
+        let on_page = !taken_off && source.and_then(first_run).is_some_and(|line| line.list_item.is_some());
         // The item above a line the draft added: the new line starts where it starts.
         let typed = source.is_none();
         let under = match above {

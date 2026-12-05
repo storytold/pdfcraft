@@ -1,6 +1,6 @@
 use super::super::interp::TextState;
 use super::grouping::{across, is_centred, row_rect};
-use super::lists::{LIST_REFUSED, LineIndent, list_indents};
+use super::lists::{LIST_REFUSED, LineIndent, keeps_list_items, list_indents};
 use super::{
     BlockStyle, Dict, Document, EditError, EmbeddedFace, HashMap, LineEdit, MAX_TYPE3_GLYPHS, Matrix, Metrics, Object, Op, PdfString, Pieces,
     RangeStyle, TextBlock, TextLine, Type3Glyph, builtin_thai_choice, coincident_ops, content_streams, fallback_face, item_delimiters,
@@ -1949,12 +1949,15 @@ pub(crate) fn rewrite_styled_block(
     let (mut fonts, mut metrics) = page_font_metrics(doc, &res, block, lines);
     let (dx, dy, width) = paragraph_geometry(doc, &p, block, style)?;
     let crop = p.crop(doc);
-    let centered = is_centred(block, lines, (crop[0] + crop[2]) / 2.0, first.size);
+    // A paragraph that keeps its list items is a list, however its wrapped rows happen to line up.
+    let keeps_items = keeps_list_items(block, lines, draft);
+    let centered = !keeps_items && is_centred(block, lines, (crop[0] + crop[2]) / 2.0, first.size);
     // List items wrap onto a hanging indent (see `lists.rs`), in text that starts at the left edge.
-    // Asked for where they can't be set, they are refused before anything is written.
-    let listable =
-        !centered && !crate::bidi::rtl_base(draft) && !matches!(style.align, Some(crate::added::Align::Center | crate::added::Align::Right));
-    if style.sets_list() && !listable {
+    // Asked for where they can't be set, they are refused before anything is written; so is an
+    // alignment that would drop the items a paragraph keeps.
+    let unlistable_align = matches!(style.align, Some(crate::added::Align::Center | crate::added::Align::Right));
+    let listable = !centered && !crate::bidi::rtl_base(draft) && !unlistable_align;
+    if (style.sets_list() && !listable) || (keeps_items && unlistable_align) {
         return Err(EditError::Invalid(LIST_REFUSED.into()));
     }
     let prepared = CharacterPreparation {

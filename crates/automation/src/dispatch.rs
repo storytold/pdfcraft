@@ -632,10 +632,17 @@ impl Automation {
                 let block = blocks.get(index).cloned().ok_or_else(|| ToolError::InvalidArgs(format!("paragraph {k} is out of range")))?;
                 let width = a.opt_num("width")?;
                 // Explicit row alignments keep the editor's row boundaries; a width-only
-                // reflow rejoins soft wraps while retaining typed newlines and spaces.
+                // reflow rejoins soft wraps while retaining typed newlines and spaces. A list (one
+                // asked for, or one the page has) keeps its rows too: `list` counts their lines,
+                // and its items stay apart.
+                let listed = a.get("list").is_some_and(|list| match list {
+                    Value::Bool(on) => *on,
+                    Value::Array(lines) => !lines.is_empty(),
+                    _ => false,
+                }) || pdfcraft_engine::text_list::has_list_items(&block, &self.doc(&a)?.text_lines(page));
                 let text = match a.opt_str("text")? {
                     Some(text) => text.to_owned(),
-                    None if a.get("aligns").is_some() => block.editor_text,
+                    None if a.get("aligns").is_some() || (listed && width.is_none()) => block.editor_text,
                     None if width.is_some() => block.reflow_text.clone(),
                     None => block.text,
                 };
@@ -1040,7 +1047,7 @@ impl Automation {
         })?;
         // Only the lines the paragraphs touched open with are set as list items: another line
         // that only opens like one ("3. Oktober: Tagung") stays as it is.
-        let set_lines: Vec<usize> = lines.iter().enumerate().filter(|(_, on)| **on).map(|(line, _)| line).collect();
+        let set_lines: Vec<usize> = lines.iter().enumerate().filter(|(_, on)| **on).map(|(line, _)| line + 1).collect();
         let args = json!({ "doc": a.get("doc"), "page": a.get("page"), "paragraph": k, "text": listed, "list": set_lines });
         let mut out = match self.call("text_edit", &args)?.into_iter().next() {
             Some(Content::Json(out)) => out,
@@ -1074,7 +1081,7 @@ impl Automation {
 }
 
 /// `text_edit`'s `list` for a paragraph's `text`: `true` sets every line of it as a list item
-/// where it opens with a marker, an array the lines it names (0-based, between line breaks);
+/// where it opens with a marker, an array the lines it names (1-based, between line breaks);
 /// `false` or nothing, none ([`pdfcraft_engine::BlockStyle::list`]).
 fn list_lines(a: &Args, text: &str) -> Result<Vec<bool>> {
     // The lines the rewrite reads the text as, at every row break.
@@ -1085,9 +1092,9 @@ fn list_lines(a: &Args, text: &str) -> Result<Vec<bool>> {
         Some(_) => {
             let mut lines = vec![false; count];
             for n in a.opt_ints("list")?.unwrap_or_default() {
-                let line = usize::try_from(n).ok().and_then(|n| lines.get_mut(n));
+                let line = usize::try_from(n).ok().and_then(|n| n.checked_sub(1)).and_then(|n| lines.get_mut(n));
                 let Some(line) = line else {
-                    return Err(ToolError::InvalidArgs(format!("list names line {n}, but the text has {count} lines (0-based)")));
+                    return Err(ToolError::InvalidArgs(format!("list names line {n}, but the text has lines 1 to {count}")));
                 };
                 *line = true;
             }

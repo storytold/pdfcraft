@@ -18,7 +18,7 @@ mod ocr_words;
 mod styled;
 
 pub(super) use grouping::{alignment_frame, group_blocks, group_reading_blocks, is_centred};
-pub(super) use lists::{LIST_REFUSED, list_indents};
+pub(super) use lists::{LIST_REFUSED, keeps_list_items, list_indents};
 pub use lists::{ListMarker, MAX_LIST_NUMBER, draft_line_count, draft_wraps, has_list_items, list_items, list_marker, list_text};
 pub(super) use ocr_words::rewrite_changed_words;
 pub(super) use styled::{existing_gap, rewrite_styled_block, row_sources, source_row_step};

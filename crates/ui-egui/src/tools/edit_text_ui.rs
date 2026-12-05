@@ -101,8 +101,10 @@ pub(crate) fn toggle_list(ed: &mut LineEditor, kind: pdfcraft_engine::text_list:
     // The list counts lines at `\n`: any other row break in the draft is written as one first.
     let normalised = pdfcraft_engine::text_list::list_text(&ed.text).into_owned();
     if normalised != ed.text {
+        // The selection stays on the characters it was on: each `\r\n` became one `\n`.
         let len = normalised.chars().count();
-        ed.selection = ed.selection.map(|s| TextSelection::new(s.anchor.min(len), s.caret.min(len)));
+        let at = |old: usize| normalised_at(&ed.text, old).min(len);
+        ed.selection = ed.selection.map(|s| TextSelection::new(at(s.anchor), at(s.caret)));
         ed.text = normalised;
     }
     let (wraps, items) = ed.list_lines_of(&ed.text);
@@ -121,6 +123,14 @@ pub(crate) fn toggle_list(ed: &mut LineEditor, kind: pdfcraft_engine::text_list:
         }
     }
     true
+}
+
+/// Char `at` of `text` in [`pdfcraft_engine::text_list::list_text`]'s text, where each `\r\n` is
+/// one `\n` and every other row break stays one character: each pair before `at` moves it back by
+/// one, and between the two it is on the break, at the end of its line.
+fn normalised_at(text: &str, at: usize) -> usize {
+    let chars: Vec<char> = text.chars().collect();
+    at.saturating_sub(chars.windows(2).take(at).filter(|pair| *pair == ['\r', '\n']).count())
 }
 
 /// Char `at` of `before` in `after`, which has the same lines with other starts (list markers put
@@ -1503,6 +1513,21 @@ mod tests {
     use craft::ui::primitives::textures::{Revision, TextureState};
     use egui::Color32;
     use pdfcraft_engine::TextAlign::{Center, Right};
+
+    /// A caret or selection end keeps its character when a list press writes `\r\n` as `\n`:
+    /// the end of `B` in `A\r\nB\nC` is the end of `B` in `A\nB\nC`, not the start of `C`.
+    #[test]
+    fn a_list_press_after_a_windows_line_break_keeps_the_selection_on_its_line() {
+        let text = "A\r\nB\nC";
+        let normalised = pdfcraft_engine::text_list::list_text(text);
+        assert_eq!(normalised, "A\nB\nC");
+        let end_of_b = text.chars().position(|c| c == 'B').unwrap() + 1;
+        assert_eq!(normalised_at(text, end_of_b), normalised.chars().position(|c| c == 'B').unwrap() + 1);
+        // Before the pair, between its two characters (on the break), after it, and past the end.
+        assert_eq!([0, 1, 2, 3, 6, 9].map(|at| normalised_at(text, at)), [0, 1, 1, 2, 5, 8]);
+        // Other row breaks are one character either way.
+        assert_eq!(normalised_at("A\u{2028}B", 2), 2);
+    }
 
     /// A box's text and its rows' alignments, as its history holds them.
     fn typed(text: &str, aligns: &[Option<pdfcraft_engine::TextAlign>]) -> Typed {

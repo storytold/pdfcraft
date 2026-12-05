@@ -308,11 +308,16 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 && (block.lines.first().and_then(|&i| lines.get(i)).is_some_and(|l| opens_with_marker(l.text.trim_start()))
                     || (prev.list_item.is_some() && opens_with_marker(prev.text.trim_start())));
             // The next item set here starts back at the edge its list's rows start on, left of the
-            // hanging indent the row above it sits at.
+            // hanging indent the row above it sits at: where the block's first row starts when that
+            // row is an item set here (however many rows an item wrapped onto since), or where one
+            // of its last rows starts.
+            let on_edge = |r: [f64; 4]| (r[0] - frame[0]).abs() < tol;
+            let first_item = block.rows.first().filter(|row| row.first().and_then(|i| lines.get(*i)).is_some_and(|line| line.list_item.is_some()));
             let outdented = own_item
                 && pr[0] > frame[0]
                 && pr[0] - frame[0] <= tol * 3.0
-                && block.rows.iter().rev().take(64).filter_map(|r| frame_row_rect(r, lines)).any(|r| (r[0] - frame[0]).abs() < tol);
+                && (first_item.and_then(|row| frame_row_rect(row, lines)).is_some_and(on_edge)
+                    || block.rows.iter().rev().take(64).filter_map(|r| frame_row_rect(r, lines)).any(on_edge));
             let aligned = (pr[0] - frame[0]).abs() < tol
                 || ((pr[0] + pr[2] - frame[0] - frame[2]) / 2.0).abs() < tol
                 || (pr[2] - frame[2]).abs() < tol

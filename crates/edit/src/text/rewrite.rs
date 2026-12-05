@@ -11,7 +11,8 @@ use super::lines::{
 };
 use super::{
     Dict, Document, EditError, HashMap, HashSet, LIST_REFUSED, Matrix, Metrics, Object, Op, PdfString, TextLine, TextSession, alignment_frame,
-    existing_gap, group_blocks, is_centred, list_indents, parse, rewrite_changed_words, rewrite_styled_block, row_sources, source_row_step,
+    existing_gap, group_blocks, has_list_items, is_centred, keeps_list_items, list_indents, parse, rewrite_changed_words, rewrite_styled_block,
+    row_sources, source_row_step,
 };
 
 /// What replacing a line did.
@@ -1146,7 +1147,9 @@ pub(crate) fn rewrite_block_from(
     let pieces = joined(&streams);
     let ops = pieces.parse().ops;
     dropped.extend(item_delimiters(&ops, &members));
-    let text = paragraph_text(text.unwrap_or(&b.text));
+    // With no new text the paragraph keeps its own. A list keeps its rows, so its items stay
+    // apart; any other paragraph's rows run together, as they did.
+    let text = paragraph_text(text.unwrap_or(if has_list_items(&b, &lines) { &b.editor_text } else { &b.text }));
     // The characters to show, for choosing fonts: the breaks are moves, not glyphs.
     let flat = text.replace('\n', " ");
     let o = &first.origin;
@@ -1198,14 +1201,23 @@ pub(crate) fn rewrite_block_from(
     // grows or wraps, rather than being grown to the right up to the page's margin (#2581).
     // Turned text is left alone: its centre lives along its own baseline, not in page space.
     let crop = p.crop(doc);
-    let centred = upright && !rtl && style.width.is_none() && style.align.is_none() && is_centred(&b, &lines, (crop[0] + crop[2]) / 2.0, first.size);
+    // A paragraph that keeps its list items is a list, however its wrapped rows happen to line up.
+    let keeps_items = keeps_list_items(&b, &lines, &text);
+    let centred = upright
+        && !rtl
+        && style.width.is_none()
+        && style.align.is_none()
+        && !keeps_items
+        && is_centred(&b, &lines, (crop[0] + crop[2]) / 2.0, first.size);
     let geometry = ParaGeometry { rect: b.rect, frame, crop, upright, k, size, dx, single_line: members.len() == 1, anchored_right, centred };
     let width = geometry.width(style.width)?;
     let align = if centred { Some(crate::added::Align::Center) } else { style.align.or(rtl.then_some(crate::added::Align::Right)) };
     // List items wrap onto a hanging indent (see `text_regions/lists.rs`). Asked for where they
-    // can't be set, they are refused before anything is written.
+    // can't be set, they are refused before anything is written; so is an alignment that would
+    // drop the items a paragraph keeps.
     let listable = upright && !rtl && !centred && !matches!(align, Some(crate::added::Align::Center | crate::added::Align::Right));
-    if style.sets_list() && !listable {
+    let unlistable_align = matches!(style.align, Some(crate::added::Align::Center | crate::added::Align::Right));
+    if (style.sets_list() && !listable) || (keeps_items && unlistable_align) {
         return Err(EditError::Invalid(LIST_REFUSED.into()));
     }
     // Where a right-aligned line ends, from the paragraph's left edge (user space).

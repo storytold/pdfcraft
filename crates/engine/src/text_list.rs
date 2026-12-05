@@ -216,6 +216,8 @@ pub fn set(text: &str, page: PageLines<'_>, range: Option<&Range<usize>>, kind: 
     let touched = touched(&rows, &paragraphs, text, range);
     let mut out: Vec<String> = Vec::with_capacity(rows.lines.len());
     let mut pressed = vec![false; rows.lines.len()];
+    // Items the press takes off: no items any more, so the numbering below leaves their text alone.
+    let mut removed = vec![false; rows.lines.len()];
     // The number of the numbered item right above: a numbered press counts on from it.
     let mut above: Option<u32> = None;
     // A line the press makes an item that was none: a change even where the text stays.
@@ -236,6 +238,9 @@ pub fn set(text: &str, page: PageLines<'_>, range: Option<&Range<usize>>, kind: 
             let Some(kind) = kind else {
                 // Off: an item loses its marker; text that is no item's keeps it.
                 above = None;
+                if let Some(line) = removed.get_mut(paragraph.start).filter(|_| item) {
+                    *line = true;
+                }
                 out.push(if item { remarked(first, None) } else { first.to_owned() });
                 out.extend(rest);
                 continue;
@@ -267,8 +272,9 @@ pub fn set(text: &str, page: PageLines<'_>, range: Option<&Range<usize>>, kind: 
         out.extend(rest);
     }
     let new = out.join("\n");
-    // The numbering runs over the page's items and the ones the press set.
-    let items: Vec<bool> = (0..pressed.len()).map(|line| page.item(line) || pressed.get(line).copied().unwrap_or(false)).collect();
+    // The numbering runs over the page's items the press left items and the ones it set.
+    let set_here = |slots: &[bool], line: usize| slots.get(line).copied().unwrap_or(false);
+    let items: Vec<bool> = (0..pressed.len()).map(|line| (page.item(line) && !set_here(&removed, line)) || set_here(&pressed, line)).collect();
     let new = renumber(&new, PageLines { wraps: page.wraps, items: &items }).unwrap_or(new);
     (new != text || gains).then_some((new, pressed))
 }
@@ -494,6 +500,11 @@ mod tests {
         assert_eq!(press(date, &[false], date, Some(ListKind::Numbered)), Some(("1. 3. Oktober: Tagung".into(), vec![true])));
         assert_eq!(press(date, &[false], date, Some(ListKind::Bulleted)).map(|(text, _)| text).as_deref(), Some("• 3. Oktober: Tagung"));
         assert_eq!(press(date, &[false], date, None), None);
+        // Items taken off are no items: their text stays as it reads without the marker, and a
+        // date in it keeps its number.
+        let dates = "1. 3. Oktober\n2. 5. Mai";
+        assert_eq!(super::set(dates, page(&[true, true]), None, None), Some(("3. Oktober\n5. Mai".into(), vec![false, false])));
+        assert_eq!(press(dates, &[true, true], "3. Okt", None).map(|(text, _)| text).as_deref(), Some("3. Oktober\n2. 5. Mai"));
         // A list written elsewhere that already reads as the press writes it becomes items as it is.
         let foreign = "1. A\n2. B";
         assert_eq!(super::set(foreign, page(&[false, false]), None, Some(ListKind::Numbered)), Some((foreign.into(), vec![true, true])));

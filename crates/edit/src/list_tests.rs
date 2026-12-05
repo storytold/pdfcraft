@@ -325,6 +325,107 @@ fn a_list_is_refused_where_it_cannot_be_laid_out() {
     }
 }
 
+/// A list item this app set (`/PCItem`) whose two rows happen to share a centre: [72, 195] and
+/// [83, 182] at size 10, the second at the item's hanging indent. Its rows are no centred title:
+/// an ordinary edit keeps the item and every row where it was, on both rewrite paths.
+#[test]
+fn a_wrapped_item_whose_rows_share_a_centre_stays_an_item() {
+    const ITEM: &str = "BT /F1 10 Tf 72 700 Td /PCItem BMC (1. Lorem ipsum dolor sit am) Tj EMC 11.12 -12 Td (consectetur adipiscing) Tj ET";
+    for (path, style) in [("single-style", BlockStyle::default()), ("styled", ranged())] {
+        let mut doc = page(ITEM);
+        let (blocks, lines) = (text::text_blocks(&doc, 0).unwrap(), text::text_lines(&doc, 0).unwrap());
+        assert_eq!(blocks.len(), 1, "{path}: {:?}", shown(&blocks, &lines));
+        let before = edges(&blocks[0], &lines);
+        // The rows' left edges differ and their centres agree: what a centred paragraph shows.
+        let centre = (blocks[0].rect[0] + blocks[0].rect[2]) / 2.0;
+        assert!(before[1][0] - before[0][0] > 5.0 && before.iter().all(|[l, r]| ((l + r) / 2.0 - centre).abs() < 10.0), "{path}: {before:?}");
+        let draft = blocks[0].editor_text.replace("Lorem", "Lorum");
+        text::rewrite_block(&mut doc, 0, 0, Some(&draft), &style).unwrap();
+        let (blocks, lines) = read(&doc);
+        assert_eq!(blocks.len(), 1, "{path}: {:?}", shown(&blocks, &lines));
+        assert!(text::has_list_items(&blocks[0], &lines), "{path}: the item was dropped: {:?}", shown(&blocks, &lines));
+        let lefts = |e: &[[f64; 2]]| e.iter().map(|[l, _]| *l).collect::<Vec<_>>();
+        let after = edges(&blocks[0], &lines);
+        assert!(near(&lefts(&after), &lefts(&before)), "{path}: rows start at {after:?}, started at {before:?}");
+    }
+}
+
+/// An alignment a list can't be laid out in (right or centred), asked for on a paragraph that
+/// keeps its items, is refused and the page left as it was: writing it would drop the items and
+/// their hanging indents while their markers stay. With the markers taken off, it is a plain
+/// paragraph and takes the alignment.
+#[test]
+fn an_alignment_a_list_cannot_take_is_refused_while_it_keeps_its_items() {
+    // The styled path's colour covers the bullet and its space: a range may not split the bullet.
+    let mut styled = ranged();
+    styled.ranges[0].range = 0.."• ".len();
+    for (path, style) in [("single-style", BlockStyle::default()), ("styled", styled)] {
+        for align in [crate::added::Align::Right, crate::added::Align::Center] {
+            let mut doc = page(THREE_ROWS);
+            text::rewrite_block(&mut doc, 0, 0, Some(THREE_ITEMS), &listed()).unwrap();
+            let mut doc = reopen(&doc);
+            let block = text::text_blocks(&doc, 0).unwrap()[0].clone();
+            let aligned = BlockStyle { align: Some(align), ..style.clone() };
+            let before = text::text_lines(&doc, 0).unwrap();
+            let refused = text::rewrite_block(&mut doc, 0, 0, Some(&block.editor_text), &aligned);
+            assert!(matches!(&refused, Err(crate::EditError::Invalid(why)) if why.contains("list")), "{path} {align:?}: {refused:?}");
+            assert_eq!(text::text_lines(&doc, 0).unwrap(), before, "{path} {align:?}");
+            let plain = block.editor_text.replace("• ", "");
+            text::rewrite_block(&mut doc, 0, 0, Some(&plain), &aligned).unwrap();
+            let (blocks, lines) = read(&doc);
+            assert!(!blocks.iter().any(|b| text::has_list_items(b, &lines)), "{path} {align:?}: {:?}", shown(&blocks, &lines));
+        }
+    }
+}
+
+/// Taking the marker off an item whose text opens like one ("1. 3. Oktober" to "3. Oktober")
+/// leaves no item there: the rewrite writes the date as plain text, and the item below stays one,
+/// on both rewrite paths.
+#[test]
+fn an_item_whose_marker_is_taken_off_is_no_item_though_it_opens_like_one() {
+    for (path, style) in [("single-style", BlockStyle::default()), ("styled", ranged())] {
+        let mut doc = page("BT /F1 10 Tf 72 700 Td (Erster Termin im Oktober) Tj 0 -12 Td (Zweiter Termin im Mai) Tj ET");
+        text::rewrite_block(&mut doc, 0, 0, Some("1. 3. Oktober\n2. 5. Mai"), &listed()).unwrap();
+        let mut doc = reopen(&doc);
+        text::rewrite_block(&mut doc, 0, 0, Some("3. Oktober\n2. 5. Mai"), &style).unwrap();
+        let (blocks, lines) = read(&doc);
+        let rows: Vec<(String, bool)> = blocks
+            .iter()
+            .flat_map(|block| block.editor_text.split('\n').map(str::to_owned).zip(block.rows.iter().map(|row| lines[row[0]].is_list_item())))
+            .collect();
+        assert_eq!(rows, [("3. Oktober".to_owned(), false), ("2. 5. Mai".to_owned(), true)], "{path}: {:?}", shown(&blocks, &lines));
+    }
+}
+
+/// A style-only edit that sends no text keeps the paragraph's own: a list keeps its rows, so its
+/// items stay three items rather than running together into one line.
+#[test]
+fn a_style_change_without_text_keeps_the_items_apart() {
+    let mut doc = page(THREE_ROWS);
+    text::rewrite_block(&mut doc, 0, 0, Some(THREE_ITEMS), &listed()).unwrap();
+    let mut doc = reopen(&doc);
+    text::rewrite_block(&mut doc, 0, 0, None, &BlockStyle { bold: Some(true), ..Default::default() }).unwrap();
+    let (blocks, lines) = read(&doc);
+    assert_eq!(blocks.len(), 1, "{:?}", shown(&blocks, &lines));
+    let items = blocks[0].rows.iter().filter(|row| lines[row[0]].is_list_item()).count();
+    let opening: Vec<&str> = blocks[0].editor_text.split('\n').filter(|row| row.starts_with('•')).collect();
+    assert_eq!((items, opening.len()), (3, 3), "{:?}", shown(&blocks, &lines));
+}
+
+/// An item that wraps onto more rows than the grouping looks back over (64) still has the next
+/// item join its list: the list's edge is where its first item starts, however far up that is.
+#[test]
+fn the_item_after_a_very_long_one_stays_in_its_list() {
+    let source = "BT /F1 10 Tf 72 790 Td (First) Tj 0 -11 Td (Second) Tj 0 -11 Td (Third) Tj ET";
+    let draft = format!("1. abcde\n2.{}\n3. Thirdlongword", " abcde".repeat(68));
+    let mut doc = page(source);
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &BlockStyle { width: Some(40.0), ..listed() }).unwrap();
+    let (blocks, _) = read(&doc);
+    let rows = blocks.iter().map(|b| b.rows.len()).sum::<usize>();
+    assert!(rows > 66, "the long item wraps onto {rows} rows in all");
+    assert_eq!(blocks.len(), 1, "{:?}", blocks.iter().map(|b| b.rows.len()).collect::<Vec<_>>());
+}
+
 /// The width of the page's first paragraph box.
 fn box_width(doc: &Document) -> f64 {
     let block = &text::text_blocks(doc, 0).unwrap()[0];

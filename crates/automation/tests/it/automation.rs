@@ -5100,6 +5100,44 @@ fn text_edit_with_no_list_line_is_an_edit_without_a_list() {
     assert!(bytes.windows(2).all(|pair| pair[0] == pair[1]));
 }
 
+/// text_edit's list names lines 1-based, as every position in the tools does: 0 and one past the
+/// last are refused. Without text, the lines are the paragraph's rows (its editor_text), so the
+/// second item can be named, and a style-only edit keeps the items apart.
+#[test]
+fn text_edit_list_positions_are_one_based_and_count_the_rows() {
+    let dir = workdir("text-edit-list-positions");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let rows =
+        |a: &mut Automation| ok(a, "text_paragraphs", json!({ "doc": doc, "page": 1 }))["paragraphs"][0]["editor_text"].as_str().unwrap().to_owned();
+    let items = "• Apples\n• Pears";
+    for wrong in [json!([0]), json!([3])] {
+        let refused = a.call("text_edit", &json!({ "doc": doc, "page": 1, "paragraph": 1, "text": items, "list": wrong }));
+        assert!(refused.is_err(), "{wrong}");
+    }
+    ok(&mut a, "text_edit", json!({ "doc": doc, "page": 1, "paragraph": 1, "text": items, "paragraph_spacing": 0, "list": [1, 2] }));
+    assert_eq!(rows(&mut a), items);
+    ok(&mut a, "text_edit", json!({ "doc": doc, "page": 1, "paragraph": 1, "list": [2], "bold": true }));
+    assert_eq!(rows(&mut a), items);
+    // Both lines are items: taking the list off takes both markers.
+    ok(&mut a, "text_list", json!({ "doc": doc, "page": 1, "paragraph": 1, "list": "none" }));
+    assert_eq!(rows(&mut a), "Apples\nPears");
+    // Naming no line, without text, is an edit without a list: a wrapped paragraph comes out as
+    // when list is left out.
+    let mut bytes = Vec::new();
+    for list in [None, Some(json!([]))] {
+        let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+        ok(&mut a, "text_edit", json!({ "doc": doc, "page": 1, "paragraph": 1, "text": "Apples, pears and plums from the market", "width": 80 }));
+        let mut args = json!({ "doc": doc, "page": 1, "paragraph": 1, "bold": true });
+        if let Some(list) = list {
+            args["list"] = list;
+        }
+        ok(&mut a, "text_edit", args);
+        bytes.push(a.session().get(pdfcraft_engine::DocId(doc)).unwrap().bytes.clone());
+    }
+    assert!(bytes[0] == bytes[1], "list: [] without text changed the page");
+}
+
 /// Format text ▸ Superscript and Subscript without the GUI: a range, then back again over a space
 /// (which has no superscript form), each one undo step; refusals change nothing.
 #[test]
