@@ -1860,7 +1860,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         sizes: &page_sizes[..],
         view_key,
         tools,
-        animates: !app.animation_effects.reduced(None),
+        animates: !crate::platform::remote::shown_motion(app.animation_effects).reduced(None),
         present_at,
         veiled,
         preparing,
