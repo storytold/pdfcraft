@@ -709,17 +709,22 @@ struct Alignment {
 }
 
 impl Alignment {
-    /// `visible` is the width the line is aligned on, in user space, and `align` its row's
-    /// alignment; the offset is in text space.
-    fn offset(&self, visible: f64, align: Option<crate::added::Align>) -> f64 {
+    /// `visible` is the width the line is aligned on, in user space, `hang` how much of it is the
+    /// spaces a right-to-left line draws left of its last word, and `align` its row's alignment;
+    /// the offset is in text space.
+    fn offset(&self, visible: f64, hang: f64, align: Option<crate::added::Align>) -> f64 {
         let free = (self.width - visible).max(0.0) / self.k;
+        // A line is wrapped by its words, so one that fills the paragraph is wider than it by the
+        // spaces typed after its last word. Those go left of the paragraph: started at its left
+        // edge, the line would end past the right one by their width.
+        let to_right_edge = (self.width - visible).max(-hang.max(0.0)) / self.k;
         match align {
             Some(crate::added::Align::Center) => free / 2.0,
             // A right-to-left line anchored at its right edge may start left of the old box.
             Some(crate::added::Align::Right) if self.anchored_right => (self.right_edge - visible) / self.k,
-            Some(crate::added::Align::Right) => free,
+            Some(crate::added::Align::Right) => to_right_edge,
             // A justified right-to-left paragraph ends its last line at the right edge.
-            Some(crate::added::Align::Justify) if self.rtl => free,
+            Some(crate::added::Align::Justify) if self.rtl => to_right_edge,
             _ => 0.0,
         }
     }
@@ -818,7 +823,8 @@ impl LineWriter<'_> {
         let interior = body.matches(' ').count();
         let tw = self.stretch(body, pos.last, line_align == Some(crate::added::Align::Justify));
         let (shown, visible) = self.shown(line, body, tw);
-        let dx = if tw > 0.0 { 0.0 } else { self.alignment.offset(visible, line_align) };
+        let hang = if crate::bidi::rtl_base(line) { visible - self.advance.of(line.trim_end_matches(' ')) } else { 0.0 };
+        let dx = if tw > 0.0 { 0.0 } else { self.alignment.offset(visible, hang, line_align) };
         // The line step, plus the gap before a paragraph's first line.
         let step = if index > 0 { self.lead + pos.gap } else { 0.0 };
         if index > 0 {
@@ -1159,6 +1165,18 @@ pub(crate) fn rewrite_block_from(
     let right_edge = if anchored_right { (b.rect[2] - b.rect[0]).max(0.0) } else { width };
     let movement = drawn_movement(emit.ctm, dx, dy)?;
     let tm = emit_text_matrix(o, emit)?;
+    // The lines are laid out from the paragraph's left edge. A left-to-right paragraph's first run
+    // starts there; a right-aligned one's starts wherever its first row's text does, which is
+    // further right once a shorter first row was written: from there, every row would end past
+    // the paragraph's right edge, and each edit would move the paragraph further. Slanted text is
+    // left where it starts: its box reaches past its baseline on both sides, so the box's left
+    // edge is not where a row's baseline begins.
+    let tm = match Matrix(tm).then(&Matrix(emit.ctm)).0 {
+        [a, b0, c, _, x, _] if rtl && upright && b0.abs() < 1e-9 && c.abs() < 1e-9 && a.abs() > 1e-9 && (b.rect[0] - x).abs() > 0.01 => {
+            Matrix([1.0, 0.0, 0.0, 1.0, (b.rect[0] - x) / a, 0.0]).then(&Matrix(tm)).0
+        }
+        _ => tm,
+    };
     let type3 = if !reuse && needs_type3(&flat) {
         let missing: String = flat.chars().filter(|ch| !source_chars.contains(ch)).collect();
         Some(type3_font(doc, &mut fonts_res, &missing, family, bold, max_glyphs)?)
