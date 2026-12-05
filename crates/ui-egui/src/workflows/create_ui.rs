@@ -263,6 +263,10 @@ impl PdfCraftApp {
         if let Err(e) = self.session.optimize_job(id, &settings, &[]) {
             return self.save_optimized(id, Reduce, Err(e), None);
         }
+        if self.host.files().browser_saves() {
+            self.run_optimize(ctx, id, Reduce, &settings, &[], None);
+            return;
+        }
         let Some(doc) = self.session.get(id) else { return };
         let name = optimized_name(&doc.name, Reduce);
         let folder = doc.path.as_deref().and_then(|p| Path::new(p).parent()).map(Path::to_path_buf);
@@ -360,6 +364,10 @@ impl PdfCraftApp {
         let mut request = PickRequest::save("reduce").file_name(name.clone()).filter("PDF", &["pdf"]);
         if let Some(folder) = &folder {
             request = request.default_directory(folder.clone());
+        }
+        if self.host.files().browser_saves() {
+            self.save_browser_output(request, Arc::unwrap_or_clone(bytes), Some(Box::new(saved)));
+            return;
         }
         self.pick_file(request, None, move |app, _, picked| {
             if let Some(path) = picked.paths().into_iter().next() {
