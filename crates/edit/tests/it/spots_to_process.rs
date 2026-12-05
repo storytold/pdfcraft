@@ -349,9 +349,15 @@ fn a_form_two_pages_draw_under_different_inks_is_left_on_both() {
 /// Forms 10 to 49, each drawing the next as `/N`, past the nesting limit; the last one's
 /// XObjects are `last`.
 fn deep_chain(last: &str) -> Vec<String> {
-    (0..40u32)
+    chain_from(10, 40, last)
+}
+
+/// `len` forms from object `first`, each drawing the next as `/N`; the last one's XObjects are
+/// `last`.
+fn chain_from(first: u32, len: u32, last: &str) -> Vec<String> {
+    (0..len)
         .map(|i| {
-            let xobjects = if i == 39 { last.to_string() } else { format!("/N {} 0 R", 11 + i) };
+            let xobjects = if i + 1 == len { last.to_string() } else { format!("/N {} 0 R", first + 1 + i) };
             format!("<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /XObject << {xobjects} >> >> >>stream:/N Do")
         })
         .collect()
@@ -543,4 +549,65 @@ fn a_space_only_a_refused_page_uses_is_not_counted() {
     let done = convert_spots_to_process(&mut doc, &[]).unwrap();
     assert!(operands(&doc, r(4), "k").is_empty() && done.refused.iter().any(|f| f.reason.contains("none of its page")), "{done:?}");
     assert_eq!(done.spaces, 0, "nothing came out of Gold on the refused page: {done:?}");
+}
+
+/// Page 3 converts form 7 under Gold; page 8, whose content is object 9 and whose resources are
+/// `resources`, draws in DeviceGray, where the form's `scn` is a grey. Then `more`, from object 10.
+fn gold_and_grey_pages(resources: &str, content: &str, more: &[&str]) -> Document {
+    let pages = "<< /Type /Pages /Kids [3 0 R 8 0 R] /Count 2 /MediaBox [0 0 200 200] >>";
+    let gold_page = format!("<< /Type /Page /Parent 2 0 R /Resources << {GOLD_SPACE} /XObject << /F 7 0 R >> >> /Contents 4 0 R >>");
+    let grey_page = format!("<< /Type /Page /Parent 2 0 R /Resources << {resources} >> /Contents 9 0 R >>");
+    let content = format!("<< >>stream:{content}");
+    let mut objs = vec![CATALOG, pages, &gold_page, "<< >>stream:/G cs /F Do", GOLD_TINT, SILVER, FORM, &grey_page, &content];
+    objs.extend_from_slice(more);
+    pdf(&objs)
+}
+
+#[test]
+fn a_form_reached_through_a_wrapper_under_other_resources_is_left() {
+    // Form 72 has no resources of its own, so its `/T` is its caller's: form 73 at the end of the
+    // first chain, the Gold page's form at the end of the second. Each chain draws it just past
+    // the nesting limit.
+    let mut more = chain_from(10, 31, "/N 72 0 R /T 73 0 R");
+    more.extend(chain_from(41, 31, "/N 72 0 R /T 7 0 R"));
+    more.push("<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] >>stream:/T Do".into());
+    more.push("<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] >>stream:0 0 1 1 re f".into());
+    let more: Vec<&str> = more.iter().map(String::as_str).collect();
+    let mut doc = gold_and_grey_pages("/XObject << /N 10 0 R /M 41 0 R >>", "/N Do /M Do", &more);
+    let done = convert_spots_to_process(&mut doc, &["Gold".into()]).unwrap();
+    assert!(operands(&doc, r(7), "k").is_empty(), "the grey page draws the form too: {done:?}");
+    assert!(done.refused.iter().any(|f| f.reason.contains("could not all be followed")), "{done:?}");
+}
+
+#[test]
+fn a_form_another_page_draws_only_in_a_soft_mask_is_left() {
+    let gs = "/ExtGState << /M << /SMask << /S /Luminosity /G 10 0 R >> >> >>";
+    let group =
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Group << /S /Transparency >> /Resources << /XObject << /F 7 0 R >> >> >>stream:/F Do";
+    let mut doc = gold_and_grey_pages(gs, "/M gs 0 0 10 10 re f", &[group]);
+    let done = convert_spots_to_process(&mut doc, &["Gold".into()]).unwrap();
+    assert!(operands(&doc, r(7), "k").is_empty(), "the mask's group draws the form in grey: {done:?}");
+    assert!(operands(&doc, r(4), "k").is_empty() && !done.refused.is_empty(), "and the Gold page is left whole: {done:?}");
+}
+
+/// A Type 3 font whose one glyph, object `glyph`, draws form 7 as `/F`.
+fn glyph_draws_f(glyph: u32) -> String {
+    format!(
+        "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] /CharProcs << /a {glyph} 0 R >> /Encoding << /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1] /Resources << /XObject << /F 7 0 R >> >> >>"
+    )
+}
+
+const GLYPH: &str = "<< >>stream:1 0 d0 /F Do";
+const FORM: &str = "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] >>stream:0.25 scn 0 0 10 10 re f";
+
+#[test]
+fn a_form_drawn_only_by_a_type_3_glyph_is_left() {
+    let mut doc = gold_and_grey_pages("/Font << /T 10 0 R >>", "BT /T 12 Tf (a) Tj ET", &[&glyph_draws_f(11), GLYPH]);
+    let done = convert_spots_to_process(&mut doc, &["Gold".into()]).unwrap();
+    assert!(operands(&doc, r(7), "k").is_empty(), "another page's glyph draws the form in grey: {done:?}");
+    // The same, on the page that converts the form.
+    let res = format!("{GOLD_SPACE} /XObject << /F 7 0 R >> /Font << /T 8 0 R >>");
+    let mut doc = page(&res, "/G cs /F Do /DeviceGray cs BT /T 12 Tf (a) Tj ET", &[SILVER, FORM, &glyph_draws_f(9), GLYPH]);
+    let done = convert_spots_to_process(&mut doc, &["Gold".into()]).unwrap();
+    assert!(operands(&doc, r(7), "k").is_empty(), "its own glyph draws the form in grey: {done:?}");
 }

@@ -9,12 +9,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use pdfcraft_content::{Op, Parsed, Pieces, parse, serialize_ops};
 use pdfcraft_cos::{Dict, ObjRef, Object, Stream};
 
+use super::reach::{Reach, glyphs, gs_font, smask_group, type3};
 use super::units::{Unit, settle};
 use super::{Painted, Spaces, SpotsConverted, Work, real, shading_key};
 use crate::page_list;
@@ -49,6 +49,8 @@ struct Rewriter<'a, 'd> {
     /// Streams walked in the current unit, counting a form once per time it is drawn.
     visits: usize,
     unit: Unit,
+    /// Streams listed for the current unit without being walked.
+    reach: Reach,
     /// The distinct rewrites kept so far for each stream, which units share instead of copying.
     kept: BTreeMap<ObjRef, Vec<Arc<Vec<u8>>>>,
     /// Images and shadings painted in a converted space with overprint on, and the stream
@@ -64,11 +66,21 @@ const MAX_KEPT: usize = 2;
 /// streams paint with overprint on, for reporting once they are converted.
 pub(super) fn rewrite_pages(spaces: &mut Spaces<'_>, work: &mut Work<'_>, report: &mut SpotsConverted) -> BTreeSet<(Painted, ObjRef)> {
     let doc = spaces.doc;
-    let mut r = Rewriter { spaces, report, active: Vec::new(), visits: 0, unit: Unit::default(), kept: BTreeMap::new(), painted: BTreeSet::new() };
+    let mut r = Rewriter {
+        spaces,
+        report,
+        active: Vec::new(),
+        visits: 0,
+        unit: Unit::default(),
+        reach: Reach::default(),
+        kept: BTreeMap::new(),
+        painted: BTreeSet::new(),
+    };
     let mut units = Vec::new();
     for page in page_list(doc) {
         r.unit = Unit { page: Some(page.obj), ..Unit::default() };
         r.visits = 0;
+        r.reach = Reach::default();
         let resources = dict_at(doc, page.dict.get(b"Resources"));
         r.page(&page.dict, &resources);
         for ap in appearances(doc, &page.dict) {
@@ -210,13 +222,13 @@ impl Rewriter<'_, '_> {
         }
         if depth >= MAX_DEPTH {
             self.doubt(Some(at), format!("forms are drawn more than {MAX_DEPTH} deep"));
-            self.reach(at, outer);
+            self.reach.run(self.spaces.doc, &mut self.unit, &[at], outer);
             return;
         }
         self.visits += 1;
         if self.visits > MAX_VISITS {
             self.doubt(Some(at), format!("the page draws more than {MAX_VISITS} nested streams"));
-            self.reach(at, outer);
+            self.reach.run(self.spaces.doc, &mut self.unit, &[at], outer);
             return;
         }
         let doc = self.spaces.doc;
@@ -232,34 +244,6 @@ impl Rewriter<'_, '_> {
         self.active.pop();
         let count = edits.len();
         self.record(at, (count > 0).then(|| (splice(&data, &edits), count)));
-    }
-
-    /// Every stream `at` may draw, found from resources alone since it is not walked, as streams
-    /// the unit could not walk; past [`MAX_VISITS`] of them the unit may draw any stream.
-    fn reach(&mut self, at: ObjRef, outer: &Dict) {
-        if self.unit.unbounded || self.unit.unresolved.contains(&at) {
-            return;
-        }
-        let doc = self.spaces.doc;
-        let mut todo = vec![(at, Rc::new(outer.clone()))];
-        while let Some((at, outer)) = todo.pop() {
-            if !self.unit.unresolved.insert(at) {
-                continue;
-            }
-            let Object::Stream(s) = &*doc.get(at) else { continue };
-            let res = s.dict.get(b"Resources").map_or(outer, |o| Rc::new(dict_at(doc, Some(o))));
-            for kind in [b"XObject".as_slice(), b"Pattern"] {
-                for (_, v) in dict_at(doc, res.get(kind)).iter() {
-                    if self.unit.unresolved.len().saturating_add(todo.len()) >= MAX_VISITS {
-                        self.unit.unbounded = true;
-                        return;
-                    }
-                    if let Some(r) = v.as_ref().filter(|r| !self.unit.unresolved.contains(r)) {
-                        todo.push((r, Rc::clone(&res)));
-                    }
-                }
-            }
-        }
     }
 
     /// Walk one parsed stream; the replacements of the operators that change. `owner` gives the
@@ -353,7 +337,7 @@ impl Rewriter<'_, '_> {
             b"Tf" => {
                 let doc = self.spaces.doc;
                 let font = op.name(0).and_then(|n| resource(doc, resources, b"Font", n));
-                state.type3 = dict_at(doc, font.as_ref()).name(b"Subtype") == Some(b"Type3");
+                state.type3 = font.is_some_and(|f| self.select_font(&f, resources));
                 None
             }
             b"Do" => {
@@ -406,7 +390,7 @@ impl Rewriter<'_, '_> {
         }
     }
 
-    fn ext_gstate(&self, op: &Op, resources: &Dict, state: &mut GState) {
+    fn ext_gstate(&mut self, op: &Op, resources: &Dict, state: &mut GState) {
         let doc = self.spaces.doc;
         let Some(entry) = op.name(0).and_then(|n| resource(doc, resources, b"ExtGState", n)) else {
             return;
@@ -423,10 +407,23 @@ impl Rewriter<'_, '_> {
         if let Some(fill) = flag(b"op") {
             state.op_fill = fill;
         }
-        // `/Font [font size]` selects a font as `Tf` does (§8.4.5, Table 57).
-        if let Some(font) = d.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_array().and_then(|a| a.first().cloned())) {
-            state.type3 = dict_at(doc, Some(&font)).name(b"Subtype") == Some(b"Type3");
+        if let Some(font) = gs_font(doc, &d) {
+            state.type3 = self.select_font(&font, resources);
         }
+        // The soft mask's group is drawn too, though not walked (§11.6.5.2).
+        if let Some(g) = smask_group(doc, &d) {
+            self.reach.run(doc, &mut self.unit, &[g], resources);
+        }
+    }
+
+    /// Whether `font` is a Type 3 font. Its glyphs are drawn, though not walked: they are listed
+    /// with the font's resources, or else the caller's (§9.6.5).
+    fn select_font(&mut self, font: &Object, resources: &Dict) -> bool {
+        let doc = self.spaces.doc;
+        let Some(d) = type3(doc, font) else { return false };
+        let own = d.get(b"Resources").map(|o| dict_at(doc, Some(o)));
+        self.reach.run(doc, &mut self.unit, &glyphs(doc, &d), own.as_ref().unwrap_or(resources));
+        true
     }
 
     /// Note a fill or stroke that overprints in a converted colour, and doubt Type 3 text shown

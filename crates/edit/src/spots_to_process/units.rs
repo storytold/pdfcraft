@@ -72,16 +72,18 @@ pub(super) fn settle(units: Vec<Unit>, used: &mut BTreeSet<usize>, report: &mut 
     loop {
         let mut more = false;
         for (at, list) in &users {
-            let rewrite = |i: &usize| units.get(*i).filter(|u| !u.unresolved.contains(at)).and_then(|u| u.streams.get(at));
+            let rewrite = |i: &usize| units.get(*i).and_then(|u| u.streams.get(at));
             if !list.iter().any(|i| rewrite(i).is_some_and(Option::is_some)) {
                 continue;
             }
+            // A unit that also draws the stream without walking it agrees with no rewrite, its own
+            // included.
+            let unfollowed = list.iter().any(|i| units.get(*i).is_some_and(|u| u.unresolved.contains(at)));
             let first = list.first().and_then(rewrite);
-            let agree = list.iter().all(|i| rewrite(i) == first);
+            let agree = !unfollowed && list.iter().all(|i| rewrite(i) == first);
             if agree && !list.iter().any(|i| failed.get(*i).copied().unwrap_or(true)) {
                 continue;
             }
-            let unfollowed = list.iter().any(|i| units.get(*i).is_some_and(|u| u.unresolved.contains(at)));
             let why = if unfollowed {
                 "a stream it draws is also drawn by a page whose content could not all be followed, so none of its page was converted"
             } else if agree {

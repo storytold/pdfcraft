@@ -26,6 +26,7 @@
 //! colour with overprint on is listed in [`SpotsConverted::overprint_changed`], in either mode.
 
 mod content;
+mod reach;
 mod samples;
 mod tint;
 mod units;
