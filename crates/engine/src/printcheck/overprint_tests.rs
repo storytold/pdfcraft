@@ -546,9 +546,15 @@ fn a_form_drawn_again_and_again_under_one_pattern_is_walked_once() {
     let limits = Limits { streams: 8, ..Limits::DOCUMENT };
     assert!(limits.streams < draws);
 
-    let found = overprint_use_within(&doc, &pdfcraft_model::pages(&doc), limits);
+    let within = |streams: usize| overprint_use_within(&doc, &pdfcraft_model::pages(&doc), Limits { streams, ..Limits::DOCUMENT });
+    let found = within(limits.streams);
     assert!(!found.asks() && found.proven(), "{found:?}");
     assert_eq!(found, walk(&doc));
+    // The whole walk takes as many streams as there are distinct streams, `F` and the tile, so
+    // `F` is entered once and its 39 other draws are taken as done.
+    let fewest = (1..=draws).find(|&n| within(n).proven());
+    assert_eq!(fewest, Some(2), "{fewest:?}");
+    assert!(!within(1).proven());
 }
 
 #[test]
@@ -568,6 +574,35 @@ fn a_tile_starts_with_the_font_the_stream_naming_its_pattern_started_with() {
     let (with_font, glyph) = drawn("/T3 1 Tf /F Do");
     assert!(with_font.asks() && with_font.object == Some(glyph.to_string()), "{with_font:?}");
     let (without, _) = drawn("/F Do");
+    assert!(!without.asks() && without.proven(), "{without:?}");
+}
+
+#[test]
+fn a_tile_a_form_inherits_starts_with_the_font_its_holder_started_with() {
+    // `H` names the pattern `T` and selects it, then sets a font that is not Type 3 and draws
+    // `F`, which fills with the pattern it inherits. The tile shows `a` without `Tf`, so it
+    // draws `T3`'s glyph, which turns overprint on, only when `H` was entered with `T3` in force:
+    // `F` itself starts with the other font.
+    let drawn = |page_content: &str| {
+        let mut doc = Document::new_empty();
+        let glyph = stream(&mut doc, Dict::new(), "0 0 d0 /Over gs 0 0 1 1 re f");
+        let t3 = type3(&mut doc, &[("a", glyph)], Some(dict(&[("ExtGState", over())])));
+        let plain = doc.add(Object::Dict(dict(&[("Subtype", Object::name("Type1")), ("BaseFont", Object::name("Helvetica"))])));
+        let tile = stream(&mut doc, dict(&[("PatternType", Object::Int(1)), ("Resources", Object::Dict(Dict::new()))]), "BT (a) Tj ET");
+        let f = form(&mut doc, Dict::new(), "0 0 1 1 re f");
+        let held = dict(&[("Font", xobjects(&[("P", plain)])), ("Pattern", xobjects(&[("T", tile)])), ("XObject", xobjects(&[("F", f)]))]);
+        let h = form(&mut doc, held, "/Pattern cs /T scn /P 1 Tf /F Do");
+        add_page(&mut doc, dict(&[("Font", xobjects(&[("T3", t3)])), ("XObject", xobjects(&[("H", h)]))]), page_content);
+        (walk(&doc), glyph)
+    };
+
+    let (entered_with_t3, glyph) = drawn("/T3 1 Tf /H Do");
+    assert!(entered_with_t3.asks() && entered_with_t3.object == Some(glyph.to_string()), "{entered_with_t3:?}");
+    // `F` is drawn under `T` twice, first from `H` entered with no font, then with `T3`: the
+    // second is a different walk, not one taken as done.
+    let (twice, glyph) = drawn("/H Do /T3 1 Tf /H Do");
+    assert!(twice.asks() && twice.object == Some(glyph.to_string()), "{twice:?}");
+    let (without, _) = drawn("/H Do");
     assert!(!without.asks() && without.proven(), "{without:?}");
 }
 
