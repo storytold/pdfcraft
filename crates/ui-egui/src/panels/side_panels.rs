@@ -17,7 +17,7 @@ use craft::behavior::{Axis, DockSide, IconId};
 use craft::keymap::CommandRef;
 use craft::ui::buttons::IconButton;
 use craft::ui::contract::{Bind, BodyCx, PlainData, Props as _, Show as _, SizeLimits};
-use craft::ui::docking::{DockConfig, DockPanels, DockSizes, GroupAt, HidePanels, IconicMode, PanelKey, PanelSpec, PanelSpecs};
+use craft::ui::docking::{DockConfig, DockGrid, DockPanels, DockSizes, GroupAt, HidePanels, IconicMode, PanelKey, PanelSpec, PanelSpecs};
 use craft::ui::menu::PanelRow;
 use craft::ui::patterns::dock::DockArea;
 use craft::ui::primitives::IconSpec;
@@ -224,6 +224,20 @@ fn toolbar_rect(workspace: &Workspace<PanelId>) -> Option<egui::Rect> {
 /// Moves the floating toolbar's window to `rect`. A refused move (a locked layout) leaves it where it is.
 fn move_toolbar(app: &mut PdfCraftApp, rect: egui::Rect) {
     drop(Arc::make_mut(&mut app.dock).apply(Action::move_floating(PanelId::Toolbar, rect), false, permissions));
+}
+
+/// Older workspaces stored a width in points. Fit it to whole toolbar cells, including the one-cell minimum.
+fn restore_toolbar_steps(app: &mut PdfCraftApp, ui: &Ui) {
+    let layout = app.dock.layout();
+    let Some(place) = layout.place(&PanelId::Toolbar) else { return };
+    let Some(column) = layout.column(&place).filter(|column| column.steps.is_none()) else { return };
+    let width = match place {
+        PanelPlace::Floating { window, .. } => layout.floating.get(window).map(|window| window.rect.width()),
+        _ => column.width,
+    };
+    let grid = DockGrid::rail(crate::hotbar::rail_cells(app)).resolved(&DockSizes::of_scope(ui));
+    let steps = grid.steps_within(width.unwrap_or_default());
+    drop(Arc::make_mut(&mut app.dock).apply(Action::set_column_steps(PanelId::Toolbar, steps), false, permissions));
 }
 
 /// Home fits the localized tool list. An open document also needs room for the editing controls
@@ -624,6 +638,9 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
     let anchor = rail_anchor(app);
     keep_toolbar_in_the_margin(app);
     fit_tools_to_window(app, ui);
+    if toolbar {
+        restore_toolbar_steps(app, ui);
+    }
     refresh_specs(app, ui);
     let workspace = Arc::clone(&app.dock);
     // The rail lists the Accessibility Checker once the document has a report, and Search and Compare only while
