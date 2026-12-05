@@ -233,6 +233,8 @@ pub struct Settings {
     pub remove_invalid_links: bool,
     /// Clean Up: remove named destinations nothing refers to.
     pub remove_unreferenced_dests: bool,
+    /// Drop images and forms listed in page resources but never drawn.
+    pub remove_unused_xobjects: bool,
     /// Discard User Data: take `GoToR`, `GoToE`, `Launch` and `ImportData` actions, and `Thread`
     /// actions with an `/F`, out of links and bookmarks; a link left with nothing to do is
     /// removed. Links within the document and web links stay.
@@ -240,6 +242,24 @@ pub struct Settings {
 }
 
 impl Settings {
+    /// Compress structure and non-image streams while retaining images and document data.
+    pub fn lossless() -> Self {
+        let images = ImageSettings { downsample: false, compression: Compression::Retain, ..ImageSettings::REDUCE };
+        Self {
+            merge_fragments: false,
+            color: images,
+            gray: images,
+            mono: MonoSettings { downsample: false, compression: MonoCompression::Retain, ..MonoSettings::REDUCE },
+            discard_thumbnails: false,
+            discard_alternate_images: false,
+            lzw_to_flate: false,
+            remove_invalid_links: false,
+            remove_unreferenced_dests: false,
+            remove_unused_xobjects: false,
+            ..Self::default()
+        }
+    }
+
     /// Whether `write_full` should pack non-stream objects into compressed object streams:
     /// enabled when `object_streams` is set and the target version is not PDF 1.4 (§7.5.7).
     pub fn effective_object_streams(&self) -> bool {
@@ -268,6 +288,7 @@ impl Default for Settings {
             lzw_to_flate: true,
             remove_invalid_links: true,
             remove_unreferenced_dests: true,
+            remove_unused_xobjects: true,
             discard_external_refs: false,
         }
     }
@@ -280,16 +301,19 @@ pub enum Preset {
     Standard,
     /// Smaller files for reading on a phone or screen: images to 96 ppi above 144, JPEG high.
     Mobile,
+    /// Preserve image streams, resources, links and document data.
+    Lossless,
 }
 
 impl Preset {
-    pub const ALL: [Preset; 2] = [Preset::Standard, Preset::Mobile];
+    pub const ALL: [Preset; 3] = [Preset::Standard, Preset::Mobile, Preset::Lossless];
 
     /// The name tools use.
     pub fn name(self) -> &'static str {
         match self {
             Preset::Standard => "standard",
             Preset::Mobile => "mobile",
+            Preset::Lossless => "lossless",
         }
     }
 
@@ -300,6 +324,7 @@ impl Preset {
     pub fn settings(self) -> Settings {
         match self {
             Preset::Standard => Settings::default(),
+            Preset::Lossless => Settings::lossless(),
             Preset::Mobile => Settings { color: ImageSettings::MOBILE, gray: ImageSettings::MOBILE, ..Settings::default() },
         }
     }
@@ -389,7 +414,9 @@ pub fn optimize_with_progress(doc: &mut Document, settings: &Settings, progress:
     if !progress(Stage::CleanUp) {
         return Err(OptimizeError::Cancelled);
     }
-    report.unused_xobjects = unused::remove_unused(doc, &pages, progress)?;
+    if settings.remove_unused_xobjects {
+        report.unused_xobjects = unused::remove_unused(doc, &pages, progress)?;
+    }
     if settings.discard_thumbnails {
         for p in &pages {
             if doc.get(*p).as_dict().is_some_and(|d| d.contains(b"Thumb")) {
@@ -486,10 +513,16 @@ pub fn optimize_with_progress(doc: &mut Document, settings: &Settings, progress:
         }
     }
     if settings.flate_unencoded {
+        let retain_images = [settings.color, settings.gray].iter().all(|s| !s.downsample && s.compression == Compression::Retain)
+            && !settings.mono.downsample
+            && settings.mono.compression == MonoCompression::Retain;
         for num in doc.object_numbers() {
             let r = ObjRef { num, generation: doc.generation(num) };
             let obj = doc.get(r);
             let Object::Stream(s) = &*obj else { continue };
+            if retain_images && s.dict.name(b"Subtype") == Some(b"Image") {
+                continue;
+            }
             // XMP stays readable as plain text (PDF/A requires it); tiny streams don't gain.
             if s.dict.name(b"Type") == Some(b"Metadata") || s.dict.name(b"Type") == Some(b"XRef") || s.raw.len() < 64 {
                 continue;

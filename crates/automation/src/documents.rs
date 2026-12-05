@@ -451,10 +451,17 @@ impl Automation {
         let id = self.doc(a)?.id;
         let before = self.doc(a)?.bytes.len();
         let path = self.resolve(a.str("path")?, true)?;
-        let mut settings = match a.opt_str("preset")? {
-            None => Preset::Standard.settings(),
-            Some(p) => Preset::from_name(p).ok_or_else(|| ToolError::InvalidArgs(format!("unknown preset {p:?} (standard, mobile)")))?.settings(),
+        let preset = match a.opt_str("preset")? {
+            None => Preset::Standard,
+            Some(p) => Preset::from_name(p).ok_or_else(|| ToolError::InvalidArgs(format!("unknown preset {p:?} (standard, mobile, lossless)")))?,
         };
+        if preset == Preset::Lossless && a.0.as_object().is_some_and(|args| args.keys().any(|key| !matches!(key.as_str(), "doc" | "path" | "preset")))
+        {
+            return Err(ToolError::InvalidArgs(
+                "lossless preset does not accept overrides or a target size; use Standard or Mobile to customize".into(),
+            ));
+        }
+        let mut settings = preset.settings();
         if let Some(c) = a.opt_str("compatibility")? {
             settings.compatibility = Compatibility::from_name(c)
                 .ok_or_else(|| ToolError::InvalidArgs(format!("unknown compatibility {c:?} (retain, 1.4, 1.5, 1.6, 1.7, 2.0)")))?;

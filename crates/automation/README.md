@@ -283,6 +283,10 @@ The desktop UI asks Allow/Cancel before following absolute GoToR targets and dis
 complete path. Relative links retain their existing behavior. Named destinations remain
 unapplied with a warning.
 
+For a structural rewrite that retains image streams and disables removals, call
+`doc_optimize` with `"preset": "lossless"`, alongside `doc` and `path`. This preset
+refuses overrides and target file sizes. See the [optimizer documentation](../optimize/README.md#lossless-preset).
+
 ## Folder batches
 
 `doc_batch` runs conversion, OCR and compression over files and optionally recursive

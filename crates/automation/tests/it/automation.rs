@@ -16355,3 +16355,56 @@ fn image_pages_go_on_a_chosen_paper_size_through_every_create_tool() {
     assert!(close(image_page, A4) || close(image_page, (A4.1, A4.0)), "the image page did go on the sheet: {image_page:?}");
     assert!(pages.len() > 2, "all three sources contributed pages: {}", pages.len());
 }
+
+#[test]
+fn doc_optimize_lossless_preset_preserves_image_bytes_and_appearance() {
+    use pdfcraft_cos::{Document, ObjRef, Object};
+    use std::sync::Arc;
+    let dir = workdir("lossless-optimize");
+    let pixels = (0..128 * 128).flat_map(|i| [(i % 128) as u8, (i / 128) as u8, 180]).collect::<Vec<_>>();
+    let jpeg = encode_jpeg_dpi(128, 128, craft_image_codecs::ChannelLayout::Rgb, pixels, 95, 300.0);
+    std::fs::write(dir.join("image.jpg"), &jpeg).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_create", json!({"from":"images", "paths":["image.jpg"]}))["doc"].as_u64().unwrap();
+    ok(&mut a, "doc_save", json!({"doc":doc, "path":"original.pdf"}));
+    let original = std::fs::read(dir.join("original.pdf")).unwrap();
+    let before = a.call("page_render", &json!({"doc":doc, "page":1, "dpi":72})).unwrap();
+    let report = ok(&mut a, "doc_optimize", json!({"doc":doc, "path":"lossless.pdf", "preset":"lossless"}));
+    assert_eq!(report["images_resampled"], 0);
+    assert_eq!(report["images_recompressed"], 0);
+    assert_eq!(report["discarded"], json!([]));
+    let result = std::fs::read(dir.join("lossless.pdf")).unwrap();
+    let image_streams = |bytes| {
+        let document = Document::open(Arc::new(bytes)).unwrap();
+        document
+            .object_numbers()
+            .into_iter()
+            .filter_map(|number| {
+                let object = document.get(ObjRef::new(number, document.generation(number)));
+                match &*object {
+                    Object::Stream(stream) if stream.dict.name(b"Subtype") == Some(b"Image") => {
+                        Some((stream.dict.int(b"Width"), stream.dict.int(b"Height"), stream.raw.to_vec()))
+                    }
+                    _ => None,
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(image_streams(result), image_streams(original.clone()));
+    assert_eq!(std::fs::read(dir.join("original.pdf")).unwrap(), original);
+    let reopened = ok(&mut a, "doc_open", json!({"path":"lossless.pdf"}))["doc"].as_u64().unwrap();
+    assert_eq!(a.call("page_render", &json!({"doc":reopened, "page":1, "dpi":72})).unwrap(), before);
+    for extra in [
+        json!({"preset":"unknown"}),
+        json!({"preset":"lossless", "color":{"compression":"jpeg"}}),
+        json!({"preset":"lossless", "target_bytes":1}),
+        json!({"preset":"lossless", "merge_fragments":true}),
+        json!({"preset":"lossless", "discard":["metadata"]}),
+        json!({"preset":"lossless", "discard_tags":true}),
+    ] {
+        let mut args = json!({"doc":doc, "path":"refused.pdf"});
+        args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        assert!(matches!(a.call("doc_optimize", &args), Err(ToolError::InvalidArgs(_))));
+        assert!(!dir.join("refused.pdf").exists());
+    }
+}

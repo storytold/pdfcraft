@@ -192,3 +192,11 @@ detect or convert content newer than the target: optional content, JPEG 2000 ima
 16-bit images, OpenType fonts and PDF 2.0 features can remain. A PDF 1.4 header
 therefore does not guarantee compatibility with PDF 1.4 readers or validators.
 `optimize.compatibility-level` remains partial until content compatibility is checked.
+
+### Lossless preset
+
+`doc_optimize` accepts `preset: "lossless"` for a structural rewrite that keeps
+encoded image streams, referenced resources, links and named destinations. It
+can compress non-image streams and pack PDF objects. A full rewrite still
+omits unreachable objects and applies PdfCraft's usual password-field handling.
+The preset does not accept additional optimizer options or a target file size.
