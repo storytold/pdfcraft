@@ -831,4 +831,35 @@ fn a_shading_pattern_paints_under_its_own_overprint() {
     assert!(own_gs_pattern_reported("/OP true", stroke), "and for a stroke");
     assert!(!own_gs_pattern_reported("/OP false", &format!("/O gs {fill}")), "its own turns the caller's off");
     assert!(!own_gs_pattern_reported("/OP true /op false", fill), "its /op is the fill's");
+    assert!(own_gs_pattern_reported("/op true", fill) && !own_gs_pattern_reported("/op true", stroke), "its /op alone sets the fill's only");
+}
+
+/// Whether a Gold page's fill converts when its text selects `selections` times Type 3 font 6,
+/// which has no resources and `glyphs` glyphs: `/a` is object 7, the rest name no object.
+fn bare_font_page_converts(selections: usize, glyphs: usize) -> bool {
+    let procs: String = (1..glyphs).map(|i| format!("/g{i} {} 0 R ", 100 + i)).collect();
+    let font = format!(
+        "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] /CharProcs << /a 7 0 R {procs}>> /Encoding << /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1] >>"
+    );
+    let res = format!("{GOLD_SPACE} /Font << /T 6 0 R >>");
+    let content = format!("/G cs 0.5 scn 0 0 5 5 re f /DeviceGray cs BT {}(a) Tj ET", "/T 12 Tf ".repeat(selections));
+    let mut doc = page(&res, &content, &[&font, "<< >>stream:1 0 d0 0 0 1 1 re f"]);
+    let done = convert_spots_to_process(&mut doc, &["Gold".into()]).unwrap();
+    let fill = operands(&doc, r(4), "k");
+    // `cs` sets the initial tint, 1, then `scn` sets 0.5.
+    let converted = fill.last().is_some_and(|k| close(k, &gold(0.5)));
+    assert!(converted || done.refused.iter().any(|f| f.reason.contains("than can be listed")), "{done:?}");
+    converted
+}
+
+#[test]
+fn a_page_selecting_a_type_3_font_without_resources_converts_its_own_content() {
+    assert!(bare_font_page_converts(1, 1), "its glyph draws from the page's resources, which draw no stream");
+}
+
+#[test]
+fn a_font_without_resources_selected_again_is_charged_one_step_each_time() {
+    // The glyphs are listed once; each later selection costs one step, not one per glyph.
+    assert!(bare_font_page_converts(1500, 2000), "1500 selections of 2000 glyphs fit under the bound");
+    assert!(!bare_font_page_converts(2500, 2000), "2500 do not: each repeat is still counted");
 }

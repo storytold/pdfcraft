@@ -117,6 +117,10 @@ impl Reach {
                 ctxs
             }
         };
+        // Listed already under every resources it takes: a repeat costs only its one charge.
+        if ctxs.is_empty() {
+            return true;
+        }
         let held = font.get(b"CharProcs").map(|o| doc.resolve(o));
         for g in values(held.as_deref()) {
             for c in &ctxs {
@@ -236,8 +240,9 @@ impl Reach {
         if at.is_some_and(|at| self.listed_font(at)) {
             return true;
         }
-        let Some(d) = type3(doc, font) else { return true };
-        self.glyphs(doc, unit, todo, at, &d, ctx.clone())
+        let held = doc.resolve(font);
+        let Some(d) = held.as_dict().filter(|d| is_type3(d)) else { return true };
+        self.glyphs(doc, unit, todo, at, d, ctx.clone())
     }
 }
 
@@ -260,9 +265,4 @@ pub(super) fn gs_font(doc: &Document, gs: &Dict) -> Option<Object> {
 /// Whether a font dictionary is a Type 3 font's.
 pub(super) fn is_type3(font: &Dict) -> bool {
     font.name(b"Subtype") == Some(b"Type3")
-}
-
-/// `font`'s dictionary when it is a Type 3 font.
-fn type3(doc: &Document, font: &Object) -> Option<Dict> {
-    Some(dict_at(doc, Some(font))).filter(is_type3)
 }
