@@ -88,6 +88,12 @@ fn with_list(style: BlockStyle) -> BlockStyle {
     BlockStyle { list: vec![true; 16], ..style }
 }
 
+/// A style that takes the single-style path even for a draft with line breaks: a draft with one,
+/// and no family or bold of its own, takes the styled path (`text_regions/styled.rs`).
+fn single_style() -> BlockStyle {
+    BlockStyle { bold: Some(false), ..Default::default() }
+}
+
 /// A colour for the paragraph's first two characters: a range style takes the styled path
 /// (`text_regions/styled.rs`) for text the single-style path would otherwise write.
 fn ranged() -> BlockStyle {
@@ -148,7 +154,7 @@ fn a_list_stays_one_paragraph_whose_items_wrap_under_their_text() {
 /// text, on both rewrite paths. The page's `/PCItem` marker is all that says so.
 #[test]
 fn an_item_of_one_row_wraps_under_its_text_in_a_later_edit() {
-    for (path, style) in [("single-style", BlockStyle::default()), ("styled", ranged())] {
+    for (path, style) in [("single-style", single_style()), ("styled", ranged())] {
         let mut doc = page("BT /F1 10 Tf 72 700 Td (Short entry) Tj ET");
         text::rewrite_block(&mut doc, 0, 0, Some("1. Short entry"), &listed()).unwrap();
         let mut doc = reopen(&doc);
@@ -331,7 +337,7 @@ fn a_list_is_refused_where_it_cannot_be_laid_out() {
 #[test]
 fn a_wrapped_item_whose_rows_share_a_centre_stays_an_item() {
     const ITEM: &str = "BT /F1 10 Tf 72 700 Td /PCItem BMC (1. Lorem ipsum dolor sit am) Tj EMC 11.12 -12 Td (consectetur adipiscing) Tj ET";
-    for (path, style) in [("single-style", BlockStyle::default()), ("styled", ranged())] {
+    for (path, style) in [("single-style", single_style()), ("styled", ranged())] {
         let mut doc = page(ITEM);
         let (blocks, lines) = (text::text_blocks(&doc, 0).unwrap(), text::text_lines(&doc, 0).unwrap());
         assert_eq!(blocks.len(), 1, "{path}: {:?}", shown(&blocks, &lines));
@@ -359,7 +365,7 @@ fn an_alignment_a_list_cannot_take_is_refused_while_it_keeps_its_items() {
     // The styled path's colour covers the bullet and its space: a range may not split the bullet.
     let mut styled = ranged();
     styled.ranges[0].range = 0.."• ".len();
-    for (path, style) in [("single-style", BlockStyle::default()), ("styled", styled)] {
+    for (path, style) in [("single-style", single_style()), ("styled", styled)] {
         for align in [crate::added::Align::Right, crate::added::Align::Center] {
             let mut doc = page(THREE_ROWS);
             text::rewrite_block(&mut doc, 0, 0, Some(THREE_ITEMS), &listed()).unwrap();
@@ -380,20 +386,69 @@ fn an_alignment_a_list_cannot_take_is_refused_while_it_keeps_its_items() {
 
 /// Taking the marker off an item whose text opens like one ("1. 3. Oktober" to "3. Oktober")
 /// leaves no item there: the rewrite writes the date as plain text, and the item below stays one,
-/// on both rewrite paths.
+/// on both rewrite paths, also after a Windows line break.
 #[test]
 fn an_item_whose_marker_is_taken_off_is_no_item_though_it_opens_like_one() {
-    for (path, style) in [("single-style", BlockStyle::default()), ("styled", ranged())] {
-        let mut doc = page("BT /F1 10 Tf 72 700 Td (Erster Termin im Oktober) Tj 0 -12 Td (Zweiter Termin im Mai) Tj ET");
-        text::rewrite_block(&mut doc, 0, 0, Some("1. 3. Oktober\n2. 5. Mai"), &listed()).unwrap();
+    for (path, style) in [("single-style", single_style()), ("styled", ranged())] {
+        for draft in ["3. Oktober\n2. 5. Mai", "3. Oktober\r\n2. 5. Mai"] {
+            let mut doc = page("BT /F1 10 Tf 72 700 Td (Erster Termin im Oktober) Tj 0 -12 Td (Zweiter Termin im Mai) Tj ET");
+            text::rewrite_block(&mut doc, 0, 0, Some("1. 3. Oktober\n2. 5. Mai"), &listed()).unwrap();
+            let mut doc = reopen(&doc);
+            text::rewrite_block(&mut doc, 0, 0, Some(draft), &style).unwrap();
+            let (blocks, lines) = read(&doc);
+            let rows: Vec<(String, bool)> = blocks
+                .iter()
+                .flat_map(|block| block.editor_text.split('\n').map(str::to_owned).zip(block.rows.iter().map(|row| lines[row[0]].is_list_item())))
+                .collect();
+            assert_eq!(rows, [("3. Oktober".to_owned(), false), ("2. 5. Mai".to_owned(), true)], "{path} {draft:?}: {:?}", shown(&blocks, &lines));
+        }
+    }
+}
+
+/// An item that wraps, whose marker is taken off while its text still opens like one, is a
+/// paragraph again: the rows it wrapped onto come back from the hanging indent to its edge, on
+/// both rewrite paths.
+#[test]
+fn the_rows_of_an_item_whose_marker_is_taken_off_come_back_to_its_edge() {
+    let draft = "1. 3. Oktober, mit einer Beschreibung, die auf weitere Zeilen umbricht\n2. 5. Mai";
+    for (path, style) in [("single-style", single_style()), ("styled", ranged())] {
+        let mut doc = page("BT /F1 10 Tf 72 700 Td (Erster Termin) Tj 0 -12 Td (Zweiter) Tj ET");
+        text::rewrite_block(&mut doc, 0, 0, Some(draft), &BlockStyle { width: Some(120.0), ..listed() }).unwrap();
         let mut doc = reopen(&doc);
-        text::rewrite_block(&mut doc, 0, 0, Some("3. Oktober\n2. 5. Mai"), &style).unwrap();
+        let block = text::text_blocks(&doc, 0).unwrap()[0].clone();
+        assert!(block.rows.len() > 2, "{path}: {:?}", block.editor_text);
+        let plain = block.editor_text.replacen("1. ", "", 1);
+        text::rewrite_block(&mut doc, 0, 0, Some(&plain), &style).unwrap();
         let (blocks, lines) = read(&doc);
-        let rows: Vec<(String, bool)> = blocks
-            .iter()
-            .flat_map(|block| block.editor_text.split('\n').map(str::to_owned).zip(block.rows.iter().map(|row| lines[row[0]].is_list_item())))
-            .collect();
-        assert_eq!(rows, [("3. Oktober".to_owned(), false), ("2. 5. Mai".to_owned(), true)], "{path}: {:?}", shown(&blocks, &lines));
+        let lefts: Vec<f64> = blocks.iter().flat_map(|block| edges(block, &lines)).map(|[left, _]| left).collect();
+        assert!(lefts.len() > 2 && lefts.iter().all(|left| (left - 72.0).abs() < 0.5), "{path}: {:?}", shown(&blocks, &lines));
+    }
+}
+
+/// Right-to-left text in a paragraph that keeps its items is refused and the page left as it
+/// was: a list can't be laid out in it, and writing it would drop the items while their markers
+/// stay.
+#[test]
+fn right_to_left_text_is_refused_while_the_paragraph_keeps_its_items() {
+    // The styled path's colour covers the bullet and its space: a range may not split the bullet.
+    let mut styled = ranged();
+    styled.ranges[0].range = 0.."• ".len();
+    // Hebrew takes the single-style path; Arabic, which is shaped, takes the styled one with a range.
+    let hebrew = "\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5e2}\u{5d5}\u{5dc}\u{5dd}";
+    let arabic = "\u{645}\u{631}\u{62d}\u{628}\u{627} \u{628}\u{643}\u{645}";
+    for (path, style, words) in [("single-style", single_style(), hebrew), ("styled", styled, arabic)] {
+        let mut doc = page(THREE_ROWS);
+        text::rewrite_block(&mut doc, 0, 0, Some(THREE_ITEMS), &listed()).unwrap();
+        let mut doc = reopen(&doc);
+        let block = text::text_blocks(&doc, 0).unwrap()[0].clone();
+        // Every row right to left, its marker kept.
+        let rows: Vec<String> =
+            block.editor_text.split('\n').map(|row| if row.starts_with("• ") { format!("• {words}") } else { words.to_owned() }).collect();
+        let draft = rows.join("\n");
+        let before = text::text_lines(&doc, 0).unwrap();
+        let refused = text::rewrite_block(&mut doc, 0, 0, Some(&draft), &style);
+        assert!(matches!(&refused, Err(crate::EditError::Invalid(why)) if why.contains("list")), "{path}: {refused:?}");
+        assert_eq!(text::text_lines(&doc, 0).unwrap(), before, "{path}");
     }
 }
 

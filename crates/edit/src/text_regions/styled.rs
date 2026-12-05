@@ -1954,10 +1954,11 @@ pub(crate) fn rewrite_styled_block(
     let centered = !keeps_items && is_centred(block, lines, (crop[0] + crop[2]) / 2.0, first.size);
     // List items wrap onto a hanging indent (see `lists.rs`), in text that starts at the left edge.
     // Asked for where they can't be set, they are refused before anything is written; so is an
-    // alignment that would drop the items a paragraph keeps.
+    // alignment that would drop the items a paragraph keeps, and right-to-left text.
     let unlistable_align = matches!(style.align, Some(crate::added::Align::Center | crate::added::Align::Right));
-    let listable = !centered && !crate::bidi::rtl_base(draft) && !unlistable_align;
-    if (style.sets_list() && !listable) || (keeps_items && unlistable_align) {
+    let rtl = crate::bidi::rtl_base(draft);
+    let listable = !centered && !rtl && !unlistable_align;
+    if (style.sets_list() && !listable) || (keeps_items && (unlistable_align || rtl)) {
         return Err(EditError::Invalid(LIST_REFUSED.into()));
     }
     let prepared = CharacterPreparation {

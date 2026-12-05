@@ -1214,10 +1214,11 @@ pub(crate) fn rewrite_block_from(
     let align = if centred { Some(crate::added::Align::Center) } else { style.align.or(rtl.then_some(crate::added::Align::Right)) };
     // List items wrap onto a hanging indent (see `text_regions/lists.rs`). Asked for where they
     // can't be set, they are refused before anything is written; so is an alignment that would
-    // drop the items a paragraph keeps.
+    // drop the items a paragraph keeps, and right-to-left or turned text, which a list can't take
+    // either.
     let listable = upright && !rtl && !centred && !matches!(align, Some(crate::added::Align::Center | crate::added::Align::Right));
     let unlistable_align = matches!(style.align, Some(crate::added::Align::Center | crate::added::Align::Right));
-    if (style.sets_list() && !listable) || (keeps_items && unlistable_align) {
+    if (style.sets_list() && !listable) || (keeps_items && (unlistable_align || rtl || !upright)) {
         return Err(EditError::Invalid(LIST_REFUSED.into()));
     }
     // Where a right-aligned line ends, from the paragraph's left edge (user space).

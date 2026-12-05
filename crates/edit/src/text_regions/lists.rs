@@ -307,10 +307,12 @@ pub(crate) fn list_indents(
         let glued = text.get(..marker).map_or(0, |m| m.chars().count());
         // An item the page has stays one, unless the draft took its marker off: the line is that
         // row's text without its marker ("1. 3. Oktober" taken off reads "3. Oktober", which still
-        // opens like an item but is the date it was).
+        // opens like an item but is the date it was). A Windows line break leaves its carriage
+        // return at the end of the line, which is no part of the row's text.
         let taken_off = source.is_some_and(|row| {
+            let line = text.strip_suffix('\r').unwrap_or(text);
             rows_are_lines(block)
-                && old_lines.get(row).and_then(|old| list_marker(old).and_then(|(_, len)| old.get(len..))).is_some_and(|rest| rest == *text)
+                && old_lines.get(row).and_then(|old| list_marker(old).and_then(|(_, len)| old.get(len..))).is_some_and(|rest| rest == line)
         });
         let on_page = !taken_off && source.and_then(first_run).is_some_and(|line| line.list_item.is_some());
         // The item above a line the draft added: the new line starts where it starts.
@@ -335,6 +337,10 @@ pub(crate) fn list_indents(
         } else if let Some((above_first, above_rest, _)) = under {
             // A new line under an item of a list written elsewhere hangs as that item does.
             Some(Above::Item { first, rest: first + (above_rest - above_first), marked: false })
+        } else if taken_off {
+            // An item whose marker was taken off is a paragraph again: the rows it wraps onto come
+            // back to its edge, though its text still opens like an item.
+            None
         } else {
             // What the row after it shows, when that row is not another item.
             rows.get(i + 1)
@@ -347,7 +353,7 @@ pub(crate) fn list_indents(
             Some(Above::Item { first, rest, marked }) => out.push(LineIndent { first, rest, item: marked, listed: true, glued, wrap: None }),
             _ => out.push(plain(first)),
         }
-        above = item.or(Some(Above::Plain { first, was_item: false }));
+        above = item.or(Some(Above::Plain { first, was_item: taken_off }));
     }
     // A paragraph that had items and has none now is laid out here too: its rows come back from
     // their hanging indents.
