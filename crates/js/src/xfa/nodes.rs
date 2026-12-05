@@ -1,3 +1,4 @@
+use super::dataxml::{self, DataNode};
 use super::globals::{recalculate, relayout};
 use super::host::{HNode, XHost, host};
 use super::instances::{instance_manager, list_object};
@@ -27,6 +28,41 @@ pub(super) fn node_object(ctx: &mut Context, idx: usize) -> JsResult<JsValue> {
     let target = ObjectInitializer::new(ctx).property(JsString::from(IDX), JsValue::from(idx as f64), Attribute::READONLY).build();
     let proxy = JsProxy::builder(target).get(node_get).set(node_set).has(node_has).build(ctx)?;
     Ok(proxy.into())
+}
+
+/// Marks the node object scripts reach the form's data through (`xfa.datasets.data`,
+/// `xfa.data`, `xfa.record`): it reads as the form's root, as the data binds to it, and its
+/// `saveXML` and `loadXML` work on the data itself ([`super::dataxml`]).
+const DATA: &str = "__xfaData";
+
+/// The node object for the data (`record`: the record) at the form's root.
+pub(super) fn data_root_object(ctx: &mut Context, record: bool) -> JsResult<JsValue> {
+    let target = ObjectInitializer::new(ctx)
+        .property(JsString::from(IDX), JsValue::from(0.0), Attribute::READONLY)
+        .property(JsString::from(DATA), JsValue::from(record), Attribute::READONLY)
+        .build();
+    let proxy = JsProxy::builder(target).get(node_get).set(node_set).has(node_has).build(ctx)?;
+    Ok(proxy.into())
+}
+
+/// Whether `expr` names the data (`false`) or the record (`true`) whole, as `xfa.datasets.data`
+/// and `xfa.record` do; `$record` reads as the form root as before, and now also as the record.
+fn data_root_expr(expr: &str) -> Option<bool> {
+    match expr.trim() {
+        "xfa.datasets.data" | "$data" | "xfa.data" | "datasets.data" => Some(false),
+        "xfa.record" | "$record" => Some(true),
+        _ => None,
+    }
+}
+
+/// Which data node the object `target` stands for, if it is one ([`data_root_object`]).
+fn data_node_of(target: &JsValue, ctx: &mut Context) -> JsResult<Option<DataNode>> {
+    let Some(o) = target.as_object() else { return Ok(None) };
+    let key = JsString::from(DATA);
+    if !o.has_own_property(key.clone(), ctx)? {
+        return Ok(None);
+    }
+    Ok(Some(if o.get(key, ctx)?.to_boolean() { DataNode::Record } else { DataNode::Data }))
 }
 
 /// An object that takes any property read or write without complaint (`this.border.fill…`,
@@ -264,6 +300,8 @@ fn node_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
         "getAttribute" => node_method(ctx, idx, props::get_attribute),
         "getElement" => node_method(ctx, idx, props::get_element),
         "isPropertySpecified" => node_method(ctx, idx, props::is_property_specified),
+        "saveXML" if let Some(which) = data_node_of(&arg(args, 0), ctx)? => dataxml::save_method(ctx, which),
+        "loadXML" if let Some(which) = data_node_of(&arg(args, 0), ctx)? => dataxml::load_method(ctx, which),
         "setAttribute" | "execEvent" | "execInitialize" | "execCalculate" | "execValidate" | "setElement" | "loadXML" | "saveXML" | "clone" => {
             function(ctx, NativeFunction::from_fn_ptr(noop)).into()
         }
@@ -386,6 +424,10 @@ pub(super) fn resolver(ctx: &mut Context, from: usize, many: bool) -> JsResult<J
         let from = key.get(js_string!("from"), ctx)?.to_number(ctx)? as usize;
         let many = key.get(js_string!("many"), ctx)?.to_boolean();
         let expr = text(&arg(args, 0), ctx)?;
+        // The data itself, named whole: the object whose `saveXML` and `loadXML` work on it.
+        if !many && let Some(record) = data_root_expr(&expr) {
+            return data_root_object(ctx, record);
+        }
         let found = resolve_som(&host(ctx)?.borrow(), from, &expr);
         // An expression that runs into an object's properties (`ui.#textEdit`, `border.edge[1]`),
         // for some of the objects it names at least: a child named as the property comes first

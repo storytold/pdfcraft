@@ -153,6 +153,11 @@ let form = pdfcraft_xfa::layout_xml(template_xml)?;       // pages of items, for
   script's snapshot) with the spec's defaults for what forms read, `getElement`,
   `isPropertySpecified`, `getAttribute`, and a node's `mandatory`, validation messages and
   colour shorthands; writes to them are read back in the same script but change nothing yet.
+  `saveXML` on `xfa.datasets`, `xfa.datasets.data` (`xfa.data`) and `xfa.record` writes the
+  datasets packet the engine hands the script (`datasets_text`), compact as XFA 3.3 p. 424
+  writes it or `"pretty"`; `loadXML` on the data or the record puts XML into the data
+  (replacing or appending, p. 149) and the engine makes it the form's data as `import_data`
+  does, then lays the form out again.
   Not `xfa.template`, data descriptions, `xfa.connectionSet`, the choice-list methods
   (`addItem`, `clearItems`, `boundItem`; `selectedIndex` reads give a sink that accepts
   writes), a node's `value` as its value element, `traversal` and `overflow`, property reads

@@ -8787,4 +8787,20 @@ fn xfa_line_without_width_is_vertical_and_without_height_is_horizontal() {
     );
 }
 
+/// The data a script's `loadXML` hands over (an `xfa:data` element) imports when it nests 64
+/// levels, the data element counted, and is refused at 65: the script side refuses past 64 too
+/// (`pdfcraft_js` `load_xml_refuses_data_deeper_than_the_importer_takes`).
+#[test]
+fn a_data_element_64_levels_deep_imports_and_65_is_refused() {
+    let data = |levels: usize| {
+        format!(
+            "<xfa:data xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\">{}{}</xfa:data>",
+            "<a>".repeat(levels - 1),
+            "</a>".repeat(levels - 1)
+        )
+    };
+    assert!(crate::parse_data_file(&data(64), None).is_ok());
+    assert!(crate::parse_data_file(&data(65), None).is_err());
+}
+
 mod relayout_widgets;

@@ -843,6 +843,28 @@ impl<'a, 'b> Runner<'a, 'b> {
         Ok(())
     }
 
+    /// `loadXML` on the data: `xml` (the new `xfa:data` element) becomes the form's data, kept
+    /// in the datasets packet as an imported data file is; the caller lays the form out again
+    /// from it. Returns whether the data changed; a data element the importer refuses is
+    /// reported and changes nothing.
+    fn load_data(&mut self, som: &str, xml: &str) -> Result<bool, String> {
+        self.flush()?;
+        match pdfcraft_xfa::import_data(self.doc, xml, None, self.run.datasets) {
+            Ok(r) => {
+                self.run.datasets = r.stream.or(self.run.datasets);
+                self.console(r.warnings);
+                self.data = pdfcraft_xfa::data_of(self.doc);
+                self.changes.values += 1;
+                self.invalidate();
+                Ok(true)
+            }
+            Err(e) => {
+                self.error(format!("{som}: loadXML: {e}"));
+                Ok(false)
+            }
+        }
+    }
+
     /// `xfa.host.resetData`: the fields back to their defaults, in the form and the data.
     fn reset(&mut self, names: &[String]) -> Result<(), String> {
         self.flush()?;
@@ -1034,6 +1056,13 @@ impl<'a, 'b> Runner<'a, 'b> {
                 }
                 XfaEffect::Recalculate => {}
                 XfaEffect::Relayout => relayout = true,
+                XfaEffect::LoadData { xml } => {
+                    // The form's data replaced as an imported data file replaces it, then the
+                    // form merged with it again (XFA 3.3 p. 149, append-load).
+                    if self.load_data(&ev.som, xml)? {
+                        relayout = true;
+                    }
+                }
             }
         }
         Ok(relayout)
@@ -1056,12 +1085,30 @@ impl<'a, 'b> Runner<'a, 'b> {
         #[cfg(test)]
         self.check_live();
         let used = self.run.answers.used;
+        // A script that saves or loads the data as XML gets the datasets as they stand: what
+        // earlier scripts changed is written first. Only the event's own script is looked at,
+        // as it is all that runs (script objects in `<variables>` are not run here).
+        // A script that builds the name at run time gets no data, and its call throws rather than
+        // work on empty data.
+        let datasets_read = ev.script.contains("saveXML") || ev.script.contains("loadXML");
+        let datasets = if datasets_read {
+            self.flush()?;
+            // A packet that can't be read goes over as empty text, which the script reads as such.
+            match pdfcraft_xfa::datasets_text(self.doc) {
+                Ok(text) => text.map(Arc::from),
+                Err(_) => Some(Arc::from("")),
+            }
+        } else {
+            None
+        };
         let event = XfaEvent {
             activity: ev.activity.clone(),
             target: ev.som.clone(),
             new_text: new_text.to_string(),
             prev_text: String::new(),
             answers: self.run.answers.given.get(used..).unwrap_or_default().to_vec(),
+            datasets,
+            datasets_read,
         };
         let tpl = self.tpl;
         let root = match &self.js_root {
