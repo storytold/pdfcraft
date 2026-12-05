@@ -348,6 +348,25 @@ fn command_controls_follow_the_interface_language() {
     }
 }
 
+/// A command only the catalog knows (Back to all tools) also reads in the interface language, and taking its
+/// translation leaves whether it can fire as it was.
+#[test]
+fn catalog_only_commands_follow_the_interface_language_and_keep_their_state() {
+    use craft::ui::runtime::commands::resolve;
+    if crate::support::skip_without_catalogs("catalog_only_commands_follow_the_interface_language_and_keep_their_state") {
+        return;
+    }
+    let mut h = harness(&[]);
+    let english = resolve(&h.ctx, "tools.all");
+    h.set_option("language", "de").unwrap();
+    h.run_steps(2);
+    let german = resolve(&h.ctx, "tools.all");
+    let t = pdfcraft_ui_egui::i18n::t;
+    assert_ne!(t(&english.label), &*english.label, "the German catalog translates {:?}", english.label);
+    assert_eq!(&*german.label, t(&english.label), "the command reads in German");
+    assert_eq!(german.enabled, english.enabled, "the translation leaves the command's enabled state as it was");
+}
+
 /// The real menu action removes gutters, shadows and outlines from the seam pixels.
 #[test]
 fn page_gaps_menu_joins_pages_without_a_shadow_at_the_seam() {
