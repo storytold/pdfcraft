@@ -13,6 +13,7 @@ pub mod image;
 pub mod layout;
 pub mod linked_images;
 pub mod model;
+mod numbering;
 pub mod packets;
 pub mod parse;
 pub mod pdf;
@@ -170,6 +171,7 @@ pub fn render_into(doc: &mut Document) -> Result<Report, XfaError> {
         return Err(XfaError::Malformed("the XFA packets hold no template".into()));
     }
     let (mut tpl, mut parse_warnings) = parse(&packets.xdp)?;
+    numbering::as_saved(&mut tpl, doc);
     parse_warnings.extend(linked_images::resolve(&mut tpl, doc));
     let data = parse_datasets(&packets.xdp);
     let ov = overrides(doc);
@@ -188,6 +190,9 @@ pub fn render_into(doc: &mut Document) -> Result<Report, XfaError> {
     warnings.dedup();
     Ok(Report { pages: written.pages, fields: written.fields, template_bytes: packets.xdp.len(), warnings })
 }
+
+#[cfg(test)]
+mod numbering_tests;
 
 #[cfg(test)]
 mod break_tests;
