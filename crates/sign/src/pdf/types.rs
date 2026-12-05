@@ -217,6 +217,8 @@ pub const WORDINGS: &[&str] = &[
     // Whether the signed bytes and the signature still agree.
     "The signature's signed attributes have no message digest, so the signature does not cover the document.",
     "The signature's signed attributes name a content type other than data, so it is not a signature of the document.",
+    "The signature has no signed attributes, which a detached PDF signature needs: without them its signature value could equally have been made for another document.",
+    "The signature's signed attributes hold the bytes of a PDF file, so its signature value may have been made for another document.",
     "The document has been altered or corrupted since the signature was applied.",
     "The signer's certificate is not in the signature.",
     "The signature value does not match the signer's certificate: the signature is corrupt.",
