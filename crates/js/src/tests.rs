@@ -3157,3 +3157,33 @@ fn set_items_and_set_action_change_the_field() {
         assert!(out.error.as_deref().is_some_and(|e| e.contains(expected)), "{script}: {out:?}");
     }
 }
+
+/// A dependent drop-down empties a list and fills it again one item at a time (#8702):
+/// `clearItems` takes the items and the value, `insertItemAt` puts an item at the top by
+/// default and at the end for -1, and `deleteItemAt` with no index removes the selected item.
+#[test]
+fn choice_item_methods_rebuild_a_list() {
+    let event = Event::doc("Console");
+    let out = go(
+        "var f = getField('size'); f.setItems(['old']); f.clearItems(); var empty = f.numItems + ':' + f.value; \
+         f.insertItemAt('Middle', 'm'); f.insertItemAt('Top', 't'); f.insertItemAt('End', 'e', -1); f.insertItemAt('Far', 'f', 99); \
+         var built = f.exportValues.join(',') + ':' + f.value; f.deleteItemAt(); f.deleteItemAt(0); \
+         [empty, built, f.exportValues.join(','), f.getItemAt(0, false), f.value].join('|');",
+        &event,
+    );
+    assert_eq!(out.error, None, "{out:?}");
+    assert_eq!(out.result.as_deref(), Some("0:|t,m,e,f:m|e,f|End|e"));
+    let size = out.changed.iter().find(|f| f.name == "size").unwrap();
+    assert_eq!(size.options, [("e".into(), "End".into()), ("f".into(), "Far".into())]);
+
+    for (script, expected) in [
+        ("getField('price').clearItems();", "not a combo box or list box"),
+        ("getField('price').insertItemAt('a');", "not a combo box or list box"),
+        ("getField('size').deleteItemAt(5);", "no such item"),
+        ("var f = getField('size'); f.clearItems(); f.deleteItemAt();", "no such item"),
+        ("var f = getField('size'); var a = []; a.length = 10000; f.setItems(a); f.insertItemAt('x');", "at most"),
+    ] {
+        let out = go(script, &event);
+        assert!(out.error.as_deref().is_some_and(|e| e.contains(expected)), "{script}: {out:?}");
+    }
+}
