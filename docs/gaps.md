@@ -252,7 +252,7 @@ update the numbers.
   a bounded auto-tag preview exist. Apply writes valid structure and parent-tree links for
   untagged files, tagging headings by size and weight and images as Figure (with a bounding
   box where the image's visible place is known) without alternate text, for review; it refuses
-  annotations, form fields, form XObjects and existing tags;
+  annotations, form fields, form XObjects, existing tags and documents without text;
   `a11y.keyboard-only` (P0) planned, `a11y.app-screen-reader` partial.
 - **Impact:** most untagged files still need another editor to build their structure; PdfCraft itself is
   not yet usable without a mouse.

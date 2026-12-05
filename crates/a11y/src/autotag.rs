@@ -72,6 +72,11 @@ struct Placed {
     clip: [f64; 4],
     /// False once the matrix cannot be followed, until an earlier state is restored.
     known: bool,
+    /// The text rendering mode may be one that adds the text shown to the clip (4 to 7).
+    text_clips: bool,
+    /// Text has been added to the clip. Glyph shapes are not followed, so nothing bounds what
+    /// is left of an image: it gets no box until an earlier state is restored.
+    glyph_clip: bool,
 }
 
 /// Where images outside text objects are visible, in default user space: the matrix and clip
@@ -79,7 +84,8 @@ struct Placed {
 /// followed (each case is noted where it is handled): the matrix becomes unknown, which gives
 /// no box until an earlier state is restored, or the path is left out of the clip, which makes
 /// the box larger. A box is meant never to be smaller than what shows, or displaced, by more
-/// than [`MAX_DRIFT`].
+/// than [`MAX_DRIFT`]. Text that clips (ISO 32000-2 §9.3.6) is not followed either, and has no
+/// box to stand in for it: images under it get no box.
 struct Placement {
     /// The state at the start of the page.
     start: Placed,
@@ -98,14 +104,16 @@ struct Placement {
     path_unknown: bool,
     /// `W` or `W*` was given: the path becomes part of the clip when it ends.
     clipping: bool,
+    /// The text object being read has shown text in a mode that may clip: it joins the clip at `ET`.
+    clip_text: bool,
 }
 
 impl Placement {
     /// `visible` is the page's visible region, which clips everything on it.
     fn new(visible: [f64; 4]) -> Self {
-        let start = Placed { ctm: Matrix::IDENTITY, drifts: [0.0; 6], clip: visible, known: true };
+        let start = Placed { ctm: Matrix::IDENTITY, drifts: [0.0; 6], clip: visible, known: true, text_clips: false, glyph_clip: false };
         let extent = visible.iter().fold(0.0, |far: f64, v| far.max(v.abs()));
-        Placement { start, extent, now: start, saved: Vec::new(), unsaved: 0, path: None, path_unknown: false, clipping: false }
+        Placement { start, extent, now: start, saved: Vec::new(), unsaved: 0, path: None, path_unknown: false, clipping: false, clip_text: false }
     }
 
     /// Adds a path operator's points. `begins` is whether the operator may begin a path (`m`,
@@ -163,27 +171,70 @@ impl Placement {
                 }
                 (self.path, self.path_unknown, self.clipping) = (None, false, false);
             }
+            b"Tr" => {
+                // A mode viewers may read differently (not one whole number from 0 to 7) may
+                // clip. One set inside a `q` that saved nothing is undone by its `Q`, which
+                // brings back the mode from before: that one may be in force later too.
+                let clips = !matches!(exactly::<1>(op), Some([mode]) if [0.0, 1.0, 2.0, 3.0].contains(&mode));
+                self.now.text_clips = clips || (self.unsaved > 0 && self.now.text_clips);
+            }
+            b"Tj" | b"TJ" | b"'" | b"\"" => self.clip_text |= self.now.text_clips,
+            // The text shown in a clipping mode joins the clip when its text object ends. Text
+            // that shows no glyph may clip nothing or everything, by viewer.
+            b"ET" => self.now.glyph_clip |= std::mem::take(&mut self.clip_text),
             _ => {}
         }
     }
 
     /// The box of what is visible of an image painted now, for its `/BBox`: the unit square an
-    /// image is painted into (ISO 32000-2 §8.9.4) through the matrix, inside the clip. `None`
-    /// when the matrix is unknown, a viewer may put a corner somewhere else, or no rectangle
-    /// with area is left.
+    /// image is painted into (ISO 32000-2 §8.9.4) through the matrix, cut to the clip. A turned
+    /// or skewed image is cut as the four-sided shape it is, not as the box of its corners.
+    /// `None` when the matrix is unknown, text has clipped, a viewer may put a corner somewhere
+    /// else, or nothing with area is left.
     fn image_box(&self) -> Option<[f64; 4]> {
-        if !self.now.known {
+        if !self.now.known || self.now.glyph_clip {
             return None;
         }
-        let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
-        for (x, y) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
-            let (x, y) = place(&self.now.ctm, self.now.drifts, x, y)?;
-            b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
+        let mut shape = Vec::with_capacity(4);
+        for (x, y) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+            shape.push(place(&self.now.ctm, self.now.drifts, x, y)?);
         }
-        let clip = self.now.clip;
-        let b = [b[0].max(clip[0]), b[1].max(clip[1]), b[2].min(clip[2]), b[3].min(clip[3])];
-        (b[0] < b[2] && b[1] < b[3]).then_some(b)
+        let [left, bottom, right, top] = self.now.clip;
+        for (across, edge, above) in [(true, left, true), (false, bottom, true), (true, right, false), (false, top, false)] {
+            shape = cut(&shape, across, edge, above);
+        }
+        // Twice the area, by the corners in order, measured from the first so that distance from
+        // the origin costs no precision.
+        let from = shape.first().copied().unwrap_or_default();
+        let rel: Vec<(f64, f64)> = shape.iter().map(|p| (p.0 - from.0, p.1 - from.1)).collect();
+        let area: f64 = rel.iter().zip(rel.iter().skip(1)).map(|(p, q)| p.0 * q.1 - q.0 * p.1).sum();
+        let b = shape.iter().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |b, &(x, y)| {
+            [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)]
+        });
+        // A shape flattened onto a slanted line has a box but no area of its own, up to rounding.
+        let flat = area.abs() <= FLAT * (b[2] - b[0]) * (b[3] - b[1]);
+        (!flat && b[0] < b[2] && b[1] < b[3]).then_some(b)
     }
+}
+
+/// The part of a convex shape, given by its corners in order, on one side of a line: where x
+/// (`across`) or y is at least `edge` (`above`) or at most it. A corner made by the cut has
+/// exactly `edge` for that coordinate.
+fn cut(shape: &[(f64, f64)], across: bool, edge: f64, above: bool) -> Vec<(f64, f64)> {
+    let along = |p: (f64, f64)| if across { p.0 } else { p.1 };
+    let kept = |p: (f64, f64)| if above { along(p) >= edge } else { along(p) <= edge };
+    let mut out = Vec::with_capacity(shape.len() + 1);
+    for (&p, &q) in shape.iter().zip(shape.iter().cycle().skip(1)) {
+        if kept(p) != kept(q) {
+            // One end is on each side, so the two differ in this coordinate.
+            let part = (edge - along(p)) / (along(q) - along(p));
+            out.push(if across { (edge, p.1 + part * (q.1 - p.1)) } else { (p.0 + part * (q.0 - p.0), edge) });
+        }
+        if kept(q) {
+            out.push(q);
+        }
+    }
+    out
 }
 
 /// What gets a tag: a text object, or an image with the box of its visible part when known.
@@ -301,6 +352,10 @@ const MAX_DRIFT: f64 = 0.05;
 /// overflow the integers some read numbers into, smaller ones are below what single
 /// precision holds in full.
 const HELD_ALIKE: std::ops::Range<f64> = 1.2e-38..2_147_483_648.0;
+
+/// A shape with less than this share of its box's area is a line: rounding alone gives a
+/// flattened image about 10⁻¹⁶ of it, and a visible sliver across a page has far more.
+const FLAT: f64 = 1e-9;
 
 /// How far a viewer's `x·t1 + y·t2 + t3` may be from ours through rounding of numbers this
 /// size, when its `t`s may be `d`s from ours. Infinite when a number in the sum is outside

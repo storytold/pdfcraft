@@ -227,8 +227,10 @@ fn figure_boxes_on(boxes: &str, content: &str) -> Vec<Option<[f64; 4]>> {
             let element = doc.get(t.object);
             let attributes = element.as_dict()?.get(b"A")?.as_dict()?;
             assert_eq!(attributes.name(b"O"), Some(&b"Layout"[..]), "BBox is a Layout attribute");
-            let numbers: Vec<f64> = attributes.get(b"BBox")?.as_array()?.iter().filter_map(Object::as_f64).collect();
-            Some(<[f64; 4]>::try_from(numbers).expect("four numbers"))
+            // Absent is the only way to have no box: a null, or anything but four numbers, fails.
+            let written = attributes.get(b"BBox")?;
+            let numbers: Option<Vec<f64>> = written.as_array().and_then(|a| a.iter().map(Object::as_f64).collect());
+            Some(numbers.and_then(|n| <[f64; 4]>::try_from(n).ok()).unwrap_or_else(|| panic!("/BBox is four numbers: {written:?}")))
         })
         .collect();
     assert_eq!(boxes.len(), placed.len());
@@ -335,6 +337,13 @@ fn autotag_figure_bbox_is_what_the_page_and_clips_leave_visible() {
     // A path that is not a clip, and a clip that holds the whole image, change nothing.
     assert_boxes("q 60 60 20 20 re f 40 0 0 40 50 50 cm /Im1 Do Q", &[Some([50.0, 50.0, 90.0, 90.0])]);
     assert_boxes("q 0 0 200 200 re W n 40 0 0 40 50 50 cm /Im1 Do Q", &[Some([50.0, 50.0, 90.0, 90.0])]);
+    // A clip cuts a turned or skewed image itself, not the box of its corners: what is left of
+    // this diamond below y = 56 starts at x = 54, not at the diamond's left corner.
+    assert_boxes("q 50 50 15 6 re W n 10 10 -10 10 60 50 cm /Im1 Do Q", &[Some([54.0, 50.0, 65.0, 56.0])]);
+    assert_boxes("q 0 0 60 200 re W n 20 0 10 20 50 50 cm /Im1 Do Q", &[Some([50.0, 50.0, 60.0, 70.0])]);
+    assert_boxes("q 0 0 200 60 re W n 20 0 10 20 50 50 cm /Im1 Do Q", &[Some([50.0, 50.0, 75.0, 60.0])]);
+    // A thin image set at a slant is still an image.
+    assert_boxes("q 100 100 -0.01 0.01 50 50 cm /Im1 Do Q", &[Some([49.99, 50.0, 150.0, 150.01])]);
     // The page edge cuts an image that runs past it; so does a crop box, which need not start at 0.
     assert_boxes("q 100 0 0 100 150 150 cm /Im1 Do Q", &[Some([150.0, 150.0, 200.0, 200.0])]);
     let cropped = figure_boxes_on("/MediaBox [0 0 200 200] /CropBox [60 60 180 180]", "q 100 0 0 100 0 0 cm /Im1 Do Q");
@@ -352,6 +361,15 @@ fn autotag_figure_without_a_known_visible_place_gets_no_bbox() {
     assert_boxes("q 0 0 10 10 re W n 20 0 0 20 100 100 cm /Im1 Do Q", &[None]);
     assert_boxes("q 0 0 0 0 50 50 cm /Im1 Do Q", &[None]);
     assert_boxes("q 20 0 0 0 50 50 cm /Im1 Do Q", &[None]);
+    // A matrix that flattens the image onto a slanted line gives it no area either, though the
+    // line has a box.
+    assert_boxes("q 10 10 10 10 50 50 cm /Im1 Do Q", &[None]);
+    assert_boxes("q 0.1 0.1 0.1 0.1 50.3 50.7 cm /Im1 Do Q", &[None]);
+    assert_boxes("q 0.3 0.1 0.9 0.3 50.3 50.7 cm 7 0 0 7 0.1 0.2 cm /Im1 Do Q", &[None]);
+    // A turned image can miss a clip that the box of its corners overlaps: every point of this
+    // one has x + y of 110 or more, every point of the clip 104 or less.
+    assert_boxes("q 50 50 2 2 re W n 10 10 -10 10 60 50 cm /Im1 Do Q", &[None]);
+    assert_boxes("q 10 10 -10 10 206 195 cm /Im1 Do Q", &[None]);
     // Viewers work in single precision: where large numbers cancel, what is left of them is
     // multiplied up, or rounding piles up over many matrices, the image is somewhere else.
     assert_boxes("q 1 0 0 1 1000000000 0 cm 20 0 0 20 -999999950 50 cm /Im1 Do Q", &[None]);
@@ -394,6 +412,76 @@ fn autotag_figure_without_a_known_visible_place_gets_no_bbox() {
     // A clip made that deep is not undone by its `Q` either, so it is not applied: the box may be
     // larger than what shows, never smaller.
     assert_boxes(&format!("{down} 0 0 5 5 re W n Q 20 0 0 20 10 10 cm /Im1 Do {}", "Q ".repeat(64)), &[Some([10.0, 10.0, 30.0, 30.0])]);
+}
+
+/// Apply needs one text object that shows text somewhere in the document: a document of images
+/// alone is refused unchanged, and with text on another page an image-only page is tagged.
+#[test]
+fn autotag_text_refuses_a_document_without_text_and_tags_an_image_only_page_beside_text() {
+    let image =
+        "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\n\u{0}\nendstream";
+    let document = |second: &str| {
+        pdf(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R >>".into(),
+                "<< /Type /Pages /Kids [3 0 R 7 0 R] /Count 2 >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /XObject << /Im1 6 0 R >> >> >>".into(),
+                stream("q 20 0 0 20 80 140 cm /Im1 Do Q"),
+                FONT.into(),
+                image.into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 8 0 R /Resources << /Font << /F1 5 0 R >> >> >>".into(),
+                stream(second),
+            ],
+            "",
+        )
+    };
+    // A text object that shows nothing is not text to tag.
+    let mut images = document("BT /F1 12 Tf 20 100 Td ET");
+    let before = pdfcraft_cos::write_incremental(&images, &pdfcraft_cos::SaveOptions::default()).unwrap();
+    assert_eq!(autotag_text(&mut images), Err(AutoTagError::NoText));
+    assert_eq!(pdfcraft_cos::write_incremental(&images, &pdfcraft_cos::SaveOptions::default()).unwrap(), before, "nothing is changed");
+
+    let mut mixed = document("BT /F1 12 Tf 20 100 Td (Hello) Tj ET");
+    assert_eq!(autotag_text(&mut mixed).unwrap(), AutoTagResult { pages: 2, paragraphs: 1, headings: 0, figures: 1 });
+    assert_eq!(page_operators(&mixed, 0), ["q", "cm", "BDC", "Do", "EMC", "Q"]);
+}
+
+/// Text shown in a clipping render mode (4 to 7) is added to the clip when its text object ends
+/// (ISO 32000-2 §9.3.6). Glyph shapes are not followed, so nothing bounds what is left of a later
+/// image: it gets no `/BBox` until a `Q` restores the clip from before. It is still tagged.
+#[test]
+fn autotag_figure_under_a_text_clip_gets_no_bbox() {
+    let image = "20 0 0 20 50 50 cm /Im1 Do";
+    let shown = [Some([50.0, 50.0, 70.0, 70.0])];
+    for mode in 4..=7 {
+        // The glyph here is nowhere near the image, which a viewer does not paint at all.
+        assert_boxes(&format!("q BT /F1 12 Tf 20 100 Td {mode} Tr (I) Tj ET {image} Q q {image} Q"), &[None, Some([50.0, 50.0, 70.0, 70.0])]);
+    }
+    // Text in the other modes clips nothing, whether painted or invisible.
+    for mode in 0..=3 {
+        assert_boxes(&format!("BT /F1 12 Tf 20 100 Td {mode} Tr (I) Tj ET {image}"), &shown);
+    }
+    // The mode outlives its text object, and clips with whatever the next one shows, by any of
+    // the showing operators; one glyph shown before the mode is changed back is enough.
+    for show in ["(I) Tj", "[(I)] TJ", "(I) '", "0 0 (I) \""] {
+        assert_boxes(&format!("BT 7 Tr ET BT /F1 12 Tf 20 100 Td {show} ET {image}"), &[None]);
+    }
+    assert_boxes(&format!("BT /F1 12 Tf 20 100 Td 5 Tr (I) Tj 0 Tr (I) Tj ET {image}"), &[None]);
+    // A clipping mode that shows nothing clips nothing, and `Q` brings back the mode `q` saved.
+    assert_boxes(&format!("BT /F1 12 Tf 7 Tr 20 100 Td ET {image}"), &shown);
+    assert_boxes(&format!("q BT 7 Tr ET Q BT /F1 12 Tf 20 100 Td (I) Tj ET {image}"), &shown);
+    // A mode that cannot be read, or that viewers read differently, may clip.
+    assert_boxes(&format!("BT /F1 12 Tf 20 100 Td /M Tr (I) Tj ET {image}"), &[None]);
+    assert_boxes(&format!("BT /F1 12 Tf 20 100 Td 0 7 Tr (I) Tj ET {image}"), &[None]);
+    assert_boxes(&format!("BT /F1 12 Tf 20 100 Td 3.5 Tr (I) Tj ET {image}"), &[None]);
+    assert_boxes(&format!("BT /F1 12 Tf 20 100 Td -1 Tr (I) Tj ET {image}"), &[None]);
+    // A mode set inside more `q` than are followed is undone by a `Q` that restores nothing
+    // here, so the clipping mode from before is back.
+    let down = "q ".repeat(65);
+    assert_boxes(&format!("BT 7 Tr ET {down} BT 0 Tr ET Q BT /F1 12 Tf 20 100 Td (I) Tj ET {image} {}", "Q ".repeat(64)), &[None]);
+    // A `Q` with nothing saved leaves a viewer that ignores it in the clipping mode.
+    assert_boxes(&format!("BT 7 Tr ET Q BT /F1 12 Tf 20 100 Td (I) Tj ET {image}"), &[None]);
+    assert_boxes(&format!("BT 3 Tr ET Q BT /F1 12 Tf 20 100 Td (I) Tj ET {image}"), &shown);
 }
 
 #[test]
