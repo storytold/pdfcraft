@@ -51,6 +51,7 @@ impl PdfCraftApp {
         match self.updater.run_with_save(&mut self.dialogs, dirty.is_empty(), can_save) {
             Action::OpenUrl(url) => self.open_url(&url),
             Action::Close => {
+                self.update_restart_pending = true;
                 self.request_quit(ctx);
             }
             // `None`, and any later action this app doesn't know: nothing to do this frame.
@@ -124,6 +125,9 @@ impl PdfCraftApp {
             CheckChoice::Download => self.open_url(RELEASES_PAGE),
             CheckChoice::RestartToUpdate if clean => self.updater.restart_to_update(),
             CheckChoice::RestartToUpdate => {
+                // The quit asks about unsaved work: whichever answer closes the tabs, this exit is
+                // an update restart and the exit save keeps the handoff.
+                self.update_restart_pending = true;
                 self.updater.dismiss_status();
                 self.request_quit(ctx);
             }
