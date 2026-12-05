@@ -15218,6 +15218,26 @@ fn stamp_lines_fill_in_the_name_date_and_time() {
     assert_eq!(s.stamp_line(&"{date}".repeat(100), "Ada").chars().count(), MAX_STAMP_LINE);
 }
 
+/// A custom stamp's line takes a date pattern of Fill & Sign's letters (#8765), so a line can show
+/// `2023/11/14` instead of the US `Nov 14, 2023`; a pattern that is not usable stays as written.
+#[test]
+fn stamp_lines_write_the_date_in_a_pattern() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    assert_eq!(s.stamp_line("Received {date:yyyy/mm/dd}", "Ada"), "Received 2023/11/14");
+    assert_eq!(s.stamp_line("{date:yyyy-mm-dd} {time} {name}", "Ada"), "2023-11-14 10:13 pm Ada");
+    assert_eq!(s.stamp_line("{date}", "Ada"), "Nov 14, 2023", "the plain placeholder keeps its format");
+    // Not a date pattern (time letters, no date letters, unclosed): left as written.
+    for kept in ["{date:HH:MM}", "{date:x}", "{date:yyyy/mm/dd"] {
+        assert_eq!(s.stamp_line(kept, "Ada"), kept);
+    }
+    // A pattern inside the author's name is kept as written, as the other placeholders are.
+    assert_eq!(s.stamp_line("{name}", "Ada {date:yyyy}"), "Ada {date:yyyy}");
+    // Month names follow the session's date language, as Fill & Sign's dates do.
+    let english = s.stamp_line("{date:mmmm}", "Ada");
+    s.set_date_language(Some("fr")).unwrap();
+    assert_ne!(s.stamp_line("{date:mmmm}", "Ada"), english);
+}
+
 /// A custom stamp's line keeps Western European letters (#1741): the appearance holds them as
 /// WinAnsi bytes. A lossy UTF-8 round trip once turned them into replacement characters.
 #[test]
