@@ -519,3 +519,28 @@ fn a_space_nothing_was_converted_out_of_is_not_counted() {
     assert!(done.images == 0 && !done.refused.is_empty(), "{done:?}");
     assert_eq!(done.spaces, 0, "the image was refused, so nothing came out of its space: {done:?}");
 }
+
+#[test]
+fn an_overprinted_inline_stencil_in_a_converted_fill_is_reported() {
+    let stencil = "BI /IM true /W 8 /H 1 /BPC 1 ID U EI";
+    let res = format!("{GOLD_SPACE} /ExtGState << /O << /OP true >> >>");
+    let mut doc = page(&res, &format!("/O gs /G cs 0.5 scn {stencil}"), &[]);
+    let done = convert_spots_to_process(&mut doc, &[]).unwrap();
+    assert!(done.paints > 0 && done.overprint_changed.contains(&r(4)), "the stencil paints the fill colour, now CMYK: {done:?}");
+    let mut off = page(GOLD_SPACE, &format!("/G cs 0.5 scn {stencil}"), &[]);
+    let done = convert_spots_to_process(&mut off, &[]).unwrap();
+    assert!(done.paints > 0 && done.overprint_changed.is_empty(), "with overprint off nothing loses it: {done:?}");
+    let mut gray = page(&res, &format!("/O gs /G CS 1 SCN /DeviceGray cs 0.5 sc {stencil}"), &[]);
+    let done = convert_spots_to_process(&mut gray, &[]).unwrap();
+    assert!(done.paints > 0 && done.overprint_changed.is_empty(), "a stencil in a fill not converted keeps its overprint: {done:?}");
+}
+
+#[test]
+fn a_space_only_a_refused_page_uses_is_not_counted() {
+    let page = format!("<< /Type /Page /Parent 2 0 R /Resources << {GOLD_SPACE} >> /Contents [4 0 R 6 0 R] >>");
+    // Object 6 is not a stream, so the page is refused although its first stream converts.
+    let mut doc = pdf(&[CATALOG, PAGES, &page, "<< >>stream:/G cs 0.5 scn 0 0 5 5 re f", GOLD_TINT, "<< /Kind /NotAStream >>"]);
+    let done = convert_spots_to_process(&mut doc, &[]).unwrap();
+    assert!(operands(&doc, r(4), "k").is_empty() && done.refused.iter().any(|f| f.reason.contains("none of its page")), "{done:?}");
+    assert_eq!(done.spaces, 0, "nothing came out of Gold on the refused page: {done:?}");
+}
