@@ -6,6 +6,9 @@
 //! under nodes named after its named ancestor subforms, repeated instances as repeated sibling
 //! elements. Areas are named in SOM expressions but are not data scopes, so their contents bind
 //! under the area's parent ([`data_path`]). Explicit `bind ref` expressions are not followed.
+//! A field the names leave unbound may bind to a same-named attribute of a data value beside
+//! its data node (XFA 3.3 p. 202, "Match Attributes"), unless the root subform binds in
+//! `matchTemplate` mode, where every field has a node of its own (p. 185).
 
 use std::collections::HashMap;
 
@@ -42,8 +45,8 @@ pub use values::{FieldData, FieldDatum, is_on, name_text, radio_dataset_value, r
 #[cfg(test)]
 pub(crate) use write::ENSURED;
 pub use write::{
-    DatasetsWrite, add_data_instances, remove_data_instance, write_data_ops, write_data_value, write_datasets, write_datasets_reusing,
-    write_datasets_with,
+    DatasetsWrite, add_data_instances, remove_data_instance, write_data_ops, write_data_ops_with, write_data_ops_with_options, write_data_value,
+    write_datasets, write_datasets_reusing, write_datasets_with,
 };
 
 const XFA_DATA_NS: &str = "http://www.xfa.org/schema/xfa-data/1.0/";
@@ -61,6 +64,11 @@ pub struct DataNode {
     /// `xfa:dataNode="dataGroup"` (XFA 3.3 p. 150), or a multi-select list's group emptied of its
     /// picks here, which the packet writer marks so.
     pub group: bool,
+    /// The element's non-namespaced attributes, in document order. Those of a data value (no
+    /// element children, not a group) are values a field can bind to (XFA 3.3 p. 202); a group's
+    /// bind only once it becomes a value (its last child removed), as binding ignores a group's
+    /// (p. 181). Empty when the template binds in `matchTemplate` mode.
+    pub attributes: Vec<(String, String)>,
 }
 
 /// A path into the data: `(name, index among same-named siblings)` per level.
@@ -106,14 +114,52 @@ impl DataNode {
         self.get(parent).map_or(0, |n| n.children.iter().filter(|c| c.name == name).count())
     }
 
+    /// The text at `path`: the node's, or the attribute the field there binds to.
     pub fn text_at(&self, path: &[(String, usize)]) -> Option<&str> {
-        self.get(path).map(|n| n.text.as_str())
+        match self.get(path) {
+            Some(n) => Some(n.text.as_str()),
+            None => self.attribute_at(path),
+        }
+    }
+
+    /// The attribute a field at `path` binds to when no element there has its name: the
+    /// `index`-th attribute named so among the data values beside it (XFA 3.3 p. 202).
+    pub fn attribute_at(&self, path: &[(String, usize)]) -> Option<&str> {
+        let ((name, index), parent) = path.split_last()?;
+        let parent = self.get(parent)?;
+        if parent.children.iter().any(|c| &c.name == name) {
+            return None;
+        }
+        parent.children.iter().filter(|c| c.is_value()).flat_map(|c| &c.attributes).filter(|(k, _)| k == name).nth(*index).map(|(_, v)| v.as_str())
+    }
+
+    /// Whether this is a data value: no element children and not a group.
+    fn is_value(&self) -> bool {
+        self.children.is_empty() && !self.group
+    }
+
+    /// [`Self::attribute_at`], to change.
+    fn attribute_at_mut(&mut self, path: &[(String, usize)]) -> Option<&mut String> {
+        let ((name, index), parent) = path.split_last()?;
+        let parent = self.get_mut(parent)?;
+        if parent.children.iter().any(|c| &c.name == name) {
+            return None;
+        }
+        parent.children.iter_mut().filter(|c| c.is_value()).flat_map(|c| &mut c.attributes).filter(|(k, _)| k == name).nth(*index).map(|(_, v)| v)
+    }
+
+    fn get_mut(&mut self, path: &[(String, usize)]) -> Option<&mut DataNode> {
+        let mut node = self;
+        for (name, idx) in path {
+            node = node.children.iter_mut().filter(|c| &c.name == name).nth(*idx)?;
+        }
+        Some(node)
     }
 
     /// The value at `path`: its text, or, for a container whose children are all `value`
     /// elements (one way a multi-select list's picks are stored), those on separate lines.
     pub fn value_at(&self, path: &[(String, usize)]) -> Option<String> {
-        let n = self.get(path)?;
+        let Some(n) = self.get(path) else { return self.attribute_at(path).map(str::to_string) };
         if !n.holds_picks() {
             return Some(n.text.clone());
         }
@@ -147,7 +193,98 @@ pub enum DataOp {
     Remove(DataPath),
 }
 
+/// What a write does with the attributes of a data value it gives element children. As a data
+/// group the value no longer binds its attributes (XFA 3.3 p. 181), while p. 202 has fields bind
+/// the attributes of data values; neither says how a writer keeps a value bound such an
+/// attribute held, so this is a choice.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GroupedAttributes {
+    /// Each attribute is moved to an element of its name beside the value (with every
+    /// same-named attribute there), so a field bound to it reads the same value after saving.
+    #[default]
+    Promote,
+    /// The attributes stay as they are, and no field binds them once the value is a group. A
+    /// batch that sets one after giving its value children differs: [`DataNode::apply_with`]
+    /// adds an element for it, which a field reads, while the packet keeps it in the
+    /// attribute, which no field reads after reopening.
+    Keep,
+}
+
+/// How [`write_data_ops_with_options`] and [`DataNode::apply_with`] write the data.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DataWriteOptions {
+    /// See [`GroupedAttributes`].
+    pub grouped_attributes: GroupedAttributes,
+}
+
+impl DataWriteOptions {
+    /// The defaults.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { grouped_attributes: GroupedAttributes::Promote }
+    }
+
+    /// With `grouped_attributes` (see [`GroupedAttributes`]).
+    #[must_use]
+    pub const fn with_grouped_attributes(mut self, grouped_attributes: GroupedAttributes) -> Self {
+        self.grouped_attributes = grouped_attributes;
+        self
+    }
+}
+
 impl DataNode {
+    /// Before the last step of `path` adds an element where none of its name is: every
+    /// attribute so named on the data values beside it, as an element of that value, in order,
+    /// since the element hides them (XFA 3.3 p. 202). Each attribute moved is removed, as in
+    /// the packet, so no stale copy binds again once the element goes.
+    fn promote_hidden(&mut self, path: &[(String, usize)], budget: &mut usize) {
+        let Some(((name, _), parent)) = path.split_last() else { return };
+        let Some(parent) = self.get_mut(parent) else { return };
+        if parent.children.iter().any(|c| &c.name == name) {
+            return;
+        }
+        let mut moved = Vec::new();
+        for child in parent.children.iter_mut().filter(|c| c.is_value()) {
+            while let Some(at) = child.attributes.iter().position(|(k, _)| k == name) {
+                if name.len() > *budget {
+                    break;
+                }
+                *budget -= name.len();
+                moved.push(child.attributes.remove(at).1);
+            }
+        }
+        parent.children.extend(moved.into_iter().map(|text| DataNode { name: name.clone(), text, ..Default::default() }));
+    }
+
+    /// Before `path` adds children to a data value carrying attributes: each of them promoted
+    /// beside it ([`GroupedAttributes::Promote`]), as [`Self::promote_hidden`] does.
+    fn promote_grouped(&mut self, path: &[(String, usize)], budget: &mut usize) {
+        // The deepest node of `path` that exists, and how many steps down it is.
+        let mut depth = 0;
+        let mut node: &DataNode = self;
+        for (name, idx) in path {
+            match node.children.iter().filter(|c| &c.name == name).nth(*idx) {
+                Some(next) => {
+                    node = next;
+                    depth += 1;
+                }
+                None => break,
+            }
+        }
+        if depth == 0 || depth >= path.len() || !node.is_value() {
+            return;
+        }
+        let names: Vec<String> = node.attributes.iter().map(|(k, _)| k.clone()).collect();
+        let Some(parent) = depth.checked_sub(1).and_then(|d| path.get(..d)) else { return };
+        for name in names {
+            let mut at = parent.to_vec();
+            at.push((name, 0));
+            self.promote_hidden(&at, budget);
+        }
+    }
+
     /// The node at `path`, made (with empty siblings before it) where missing; `None` past
     /// the index cap.
     fn ensure(&mut self, path: &[(String, usize)], budget: &mut usize) -> Option<&mut DataNode> {
@@ -176,10 +313,46 @@ impl DataNode {
     /// Apply `op` to this tree (the root is the `xfa:data` element), as [`write_data_ops`]
     /// will to the packet, so scripts that run before it is written see the change.
     pub fn apply(&mut self, op: &DataOp) {
+        self.apply_with(op, DataWriteOptions::new());
+    }
+
+    /// [`Self::apply`] as [`write_data_ops_with_options`] writes the packet with `opts`, for a
+    /// template that binds in the default mode.
+    pub fn apply_with(&mut self, op: &DataOp, opts: DataWriteOptions) {
+        self.apply_in(op, opts, false);
+    }
+
+    /// [`Self::apply_with`] for `tpl`, as [`write_data_ops_with_options`] writes the packet for
+    /// it: in `matchTemplate` mode (XFA 3.3 p. 185) every value has a node of its own, even an
+    /// empty one.
+    pub fn apply_for(&mut self, op: &DataOp, tpl: &Template, opts: DataWriteOptions) {
+        self.apply_in(op, opts, tpl.match_template);
+    }
+
+    /// `own_node`: as the packet writer does in `matchTemplate` mode, a value is never written
+    /// to an attribute, no attribute is promoted, and an empty value at a missing node adds it.
+    fn apply_in(&mut self, op: &DataOp, opts: DataWriteOptions, own_node: bool) {
         // One budget for the op's whole path, as `Build::at` bounds a write.
         let mut budget = build::MAX_NEW_NAME_BYTES;
+        let grouped = opts.grouped_attributes == GroupedAttributes::Promote;
         match op {
             DataOp::Value { path, text } => {
+                // In `matchTemplate` mode a value is never an attribute, as in the packet.
+                if !own_node && let Some(v) = self.attribute_at_mut(path) {
+                    v.clone_from(text);
+                    return;
+                }
+                // An empty value adds no node unless each value has its own, as in the packet.
+                if text.is_empty() && !own_node && self.get(path).is_none() {
+                    return;
+                }
+                // The packet writer promotes no attribute in `matchTemplate` mode.
+                if !own_node {
+                    if grouped {
+                        self.promote_grouped(path, &mut budget);
+                    }
+                    self.promote_hidden(path, &mut budget);
+                }
                 if let Some(n) = self.ensure(path, &mut budget) {
                     // A multi-select list's picks, one `value` each (see `value_at`), told apart
                     // as the packet writer does: `value` leaves only, or a group holding none.
@@ -201,6 +374,12 @@ impl DataNode {
                 if let Some(&last) = count.checked_sub(1).as_ref() {
                     let mut path = parent.clone();
                     path.push((name.clone(), last.min(MAX_INDEX.saturating_sub(1))));
+                    if !own_node {
+                        if grouped {
+                            self.promote_grouped(&path, &mut budget);
+                        }
+                        self.promote_hidden(&path, &mut budget);
+                    }
                     let _ = self.ensure(&path, &mut budget);
                 }
             }
