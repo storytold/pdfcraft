@@ -69,9 +69,20 @@ pub struct FormView {
     /// the value, the editor reopens with it rather than losing the typing. A value the field's
     /// validate action rejects is dropped, and the field keeps its value.
     pub(crate) committed: Option<Focus>,
+    /// The typing of a field whose page scrolled out of view, committed in a slot of its own: the edit with the
+    /// draft it came from. Nothing else writes it, so no other edit of the pass replaces it; the app applies it
+    /// before the pass's `pending_edit`, as its own undo step.
+    pub(crate) scroll_commit: Option<(Edit, Focus)>,
+    /// The draft (field name, object, widget, text) whose commit was refused after its page scrolled out of view. It
+    /// stays open and is not committed again (each try would say the refusal again) until its text changes or the
+    /// focus moves elsewhere: showing its page does not end the hold, or the user could not scroll away.
+    pub(crate) refused_off_screen: Option<(String, Option<ObjRef>, usize, String)>,
     /// The editor handed the keys on (Tab, Shift+Tab): the field the session moved to takes the key focus in the
     /// next pass, from its page part, as Tab onto the part would give it.
     pub(crate) refocus: bool,
+    /// The user chose a field tool: the typing queued on this tab is applied in this frame's edit path, but a refusal
+    /// is only said, not reopened. Read and cleared by the next apply.
+    pub(crate) settle_quietly: bool,
     /// Fields modified by the user whose appearance stream has not been rasterized by the render worker yet.
     /// Tracked as (field_name, page_index) so committed edits stay immediately visible without flicker.
     pub unbaked: HashSet<(String, usize)>,
@@ -94,6 +105,16 @@ pub struct FormView {
     /// trigger): `PdfCraftApp::run_field_triggers` runs them after the frame's edit, so a check
     /// box's Mouse Up sees the value its click just stored (#247).
     pub(crate) triggers: Vec<(WidgetRef, pdfcraft_engine::FieldTrigger)>,
+}
+
+impl FormView {
+    /// Throw the typing away on purpose (Form ▸ Clear, a reset button, a new field tool): the open draft, and the
+    /// scroll-out commit and refusal hold that belong to it, so nothing queued is written back over the reset.
+    pub(crate) fn discard_typing(&mut self) {
+        self.focus = None;
+        self.scroll_commit = None;
+        self.refused_off_screen = None;
+    }
 }
 
 /// A form message for the app to show, with document data kept separate so the visible
@@ -716,6 +737,15 @@ pub(crate) fn commit(session: &mut PageSession, form: &[FormField]) {
     }
 }
 
+/// [`commit`] for a field whose page scrolled out of view: the edit goes in `forms.scroll_commit`, not over
+/// whatever edit the pass queued. Nothing is queued when the draft is the field's value already.
+pub(crate) fn commit_off_screen(session: &mut PageSession, form: &[FormField]) {
+    let Some(focus) = session.forms.focus.take() else { return };
+    if let Some(edit) = draft_edit(&focus, form) {
+        session.forms.scroll_commit = Some((edit, focus));
+    }
+}
+
 /// Paint the hover frame round the widget a press under the pointer would take (`hover`, the page parts' hovered
 /// owner), the unbaked widgets and the drop-down arrows. Focus is the framework's ring on the part. `painter` lays
 /// out and paints the field's own document text, whose auto size `Draw` cannot measure.
@@ -962,10 +992,17 @@ fn tab_to_next_field(
                 .map(|xf| widget_rect(&xf, info, page, widget.rect))
                 .is_some_and(|rect| geo.viewport.contains(rect.min) && geo.viewport.contains(rect.max))
         {
-            session.pending_page = Some((page, Some(widget.rect.map(|coord| coord as f32))));
+            session.pending_page = Some(reveal_target(page, widget.rect));
         }
     }
     pending
+}
+
+/// What to show of a widget on `page`: its rectangle, or just the page when the rectangle is hostile (a coordinate that
+/// is not finite once narrowed to f32), which a file may carry. A point (no area) is kept: `reveal_rect` handles it.
+pub(crate) fn reveal_target(page: usize, rect: [f64; 4]) -> (usize, Option<[f32; 4]>) {
+    let narrowed = rect.map(|coord| coord as f32);
+    (page, narrowed.iter().all(|c| c.is_finite()).then_some(narrowed))
 }
 
 /// The arrows move to the group's next or previous button and select it, wrapping.
@@ -998,6 +1035,7 @@ pub fn field_screen_rect(view: &DocView, info: &DocInfo, f: &FormField, widget: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use egui::pos2;
     use std::cell::Cell;
 
