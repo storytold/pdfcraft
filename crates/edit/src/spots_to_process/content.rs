@@ -7,7 +7,7 @@
 //! stream they are (§7.8.2). Only the operators that change are replaced: the rest of each stream
 //! keeps its bytes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -16,7 +16,7 @@ use pdfcraft_content::{Op, Parsed, Pieces, parse, serialize_ops};
 use pdfcraft_cos::{Dict, ObjRef, Object, Stream};
 
 use super::units::{Unit, settle};
-use super::{Spaces, SpotsConverted, Work, real};
+use super::{Painted, Spaces, SpotsConverted, Work, real, shading_key};
 use crate::page_list;
 
 /// Forms, patterns and appearances nest at most this deep.
@@ -51,16 +51,20 @@ struct Rewriter<'a, 'd> {
     unit: Unit,
     /// The distinct rewrites kept so far for each stream, which units share instead of copying.
     kept: BTreeMap<ObjRef, Vec<Arc<Vec<u8>>>>,
+    /// Images and shadings painted in a converted space with overprint on, and the stream
+    /// painting each; reported once the object is converted.
+    painted: BTreeSet<(Painted, ObjRef)>,
 }
 
 /// Distinct rewrites kept for one stream: past two the units drawing it disagree whichever is
 /// kept, so the bytes of later ones need not be.
 const MAX_KEPT: usize = 2;
 
-/// Rewrite every page's content and its annotations' appearances.
-pub(super) fn rewrite_pages(spaces: &mut Spaces<'_>, work: &mut Work<'_>, report: &mut SpotsConverted) {
+/// Rewrite every page's content and its annotations' appearances; the images and shadings that
+/// streams paint with overprint on, for reporting once they are converted.
+pub(super) fn rewrite_pages(spaces: &mut Spaces<'_>, work: &mut Work<'_>, report: &mut SpotsConverted) -> BTreeSet<(Painted, ObjRef)> {
     let doc = spaces.doc;
-    let mut r = Rewriter { spaces, report, active: Vec::new(), visits: 0, unit: Unit::default(), kept: BTreeMap::new() };
+    let mut r = Rewriter { spaces, report, active: Vec::new(), visits: 0, unit: Unit::default(), kept: BTreeMap::new(), painted: BTreeSet::new() };
     let mut units = Vec::new();
     for page in page_list(doc) {
         r.unit = Unit { page: Some(page.obj), ..Unit::default() };
@@ -72,7 +76,7 @@ pub(super) fn rewrite_pages(spaces: &mut Spaces<'_>, work: &mut Work<'_>, report
         }
         units.push(std::mem::take(&mut r.unit));
     }
-    for (at, (bytes, paints)) in settle(units, r.report) {
+    for (at, (bytes, paints)) in settle(units, &mut r.spaces.used, r.report) {
         r.report.paints += paints;
         let Object::Stream(s) = work.current(at) else { continue };
         let mut dict = s.dict;
@@ -81,6 +85,7 @@ pub(super) fn rewrite_pages(spaces: &mut Spaces<'_>, work: &mut Work<'_>, report
         }
         work.objects.insert(at, Object::Stream(Stream::flate(dict, &bytes)));
     }
+    r.painted
 }
 
 fn dict_at(doc: &pdfcraft_cos::Document, o: Option<&Object>) -> Dict {
@@ -264,7 +269,7 @@ impl Rewriter<'_, '_> {
         for op in &parsed.ops {
             let at = owner(op);
             if let Some((params, _)) = &op.inline {
-                self.inline_image(at, params, resources);
+                self.inline_image(at, params, resources, stack.last().copied().unwrap_or_default());
                 continue;
             }
             match op.op.as_slice() {
@@ -308,13 +313,21 @@ impl Rewriter<'_, '_> {
                 let stroke = op.is("CS");
                 let hit = self.set_space(at, op, resources);
                 *if stroke { &mut state.stroke } else { &mut state.fill } = hit;
-                let cmyk = self.spaces.conversions.get(hit?)?.initial()?;
+                let c = hit?;
+                let cmyk = self.spaces.conversions.get(c)?.initial()?;
+                self.unit.uses.insert(c);
                 Some(cmyk_op(cmyk, stroke))
             }
             b"sc" | b"scn" | b"SC" | b"SCN" => {
                 let stroke = op.op.first() == Some(&b'S');
                 match if stroke { state.stroke } else { state.fill } {
-                    Some(c) => self.set_colour(at, op, c, stroke),
+                    Some(c) => {
+                        let replaced = self.set_colour(at, op, c, stroke);
+                        if replaced.is_some() {
+                            self.unit.uses.insert(c);
+                        }
+                        replaced
+                    }
                     None => {
                         self.pattern(op, resources, depth);
                         None
@@ -435,23 +448,33 @@ impl Rewriter<'_, '_> {
         }
     }
 
+    /// A stencil mask in `at` paints the current fill colour (§8.9.6.2): note it as `paint` does a fill.
+    fn fill_overprinted(&mut self, at: ObjRef, state: GState) {
+        if state.fill.is_some() && state.op_fill && !self.unit.overprinted.contains(&at) {
+            self.unit.overprinted.push(at);
+        }
+    }
+
     fn xobject(&mut self, at: ObjRef, op: &Op, resources: &Dict, state: GState, depth: usize) {
         let doc = self.spaces.doc;
         let Some(x) = op.name(0).and_then(|n| resource(doc, resources, b"XObject", n)).and_then(|o| o.as_ref()) else {
             return;
         };
-        let (subtype, cs) = match &*doc.get(x) {
-            Object::Stream(s) => (s.dict.name(b"Subtype").map(<[u8]>::to_vec), s.dict.get(b"ColorSpace").cloned()),
+        let (subtype, cs, mask) = match &*doc.get(x) {
+            Object::Stream(s) => {
+                (s.dict.name(b"Subtype").map(<[u8]>::to_vec), s.dict.get(b"ColorSpace").cloned(), stencil(doc, &s.dict, b"ImageMask"))
+            }
             _ => return,
         };
         match subtype.as_deref() {
             Some(b"Form") => self.form(x, resources, state, depth + 1),
+            Some(b"Image") if mask => self.fill_overprinted(at, state),
             Some(b"Image") => {
                 if let Some(cs) = cs
                     && self.spaces.lookup(&cs, Some(x), self.report).is_some()
                     && state.op_fill
                 {
-                    self.report.overprinted(at);
+                    self.painted.insert((Painted::Image(x), at));
                 }
             }
             _ => {}
@@ -460,12 +483,14 @@ impl Rewriter<'_, '_> {
 
     fn shading(&mut self, at: ObjRef, op: &Op, resources: &Dict, state: GState) {
         let doc = self.spaces.doc;
-        let cs = op.name(0).and_then(|n| resource(doc, resources, b"Shading", n)).and_then(|s| dict_at(doc, Some(&s)).get(b"ColorSpace").cloned());
-        if let Some(cs) = cs
-            && self.spaces.lookup(&cs, None, self.report).is_some()
+        let Some(d) = op.name(0).and_then(|n| resource(doc, resources, b"Shading", n)).map(|s| dict_at(doc, Some(&s))) else {
+            return;
+        };
+        if let Some(cs) = d.get(b"ColorSpace")
+            && self.spaces.lookup(cs, None, self.report).is_some()
             && state.op_fill
         {
-            self.report.overprinted(at);
+            self.painted.insert((Painted::Shading(shading_key(&d)), at));
         }
     }
 
@@ -481,8 +506,12 @@ impl Rewriter<'_, '_> {
     }
 
     /// An inline image in a converted space is refused: its samples are part of the content.
-    fn inline_image(&mut self, at: ObjRef, params: &Dict, resources: &Dict) {
+    fn inline_image(&mut self, at: ObjRef, params: &Dict, resources: &Dict, state: GState) {
         let doc = self.spaces.doc;
+        if stencil(doc, params, b"IM") || stencil(doc, params, b"ImageMask") {
+            self.fill_overprinted(at, state);
+            return;
+        }
         let Some(cs) = params.get(b"CS").or(params.get(b"ColorSpace")) else {
             return;
         };
@@ -495,6 +524,11 @@ impl Rewriter<'_, '_> {
             self.report.refuse(Some(at), &ink, "an inline image paints in it; its samples were not converted".into());
         }
     }
+}
+
+/// Whether `key` of an image dictionary is `true`: the image is a stencil mask.
+fn stencil(doc: &pdfcraft_cos::Document, d: &Dict, key: &[u8]) -> bool {
+    matches!(d.get(key).map(|o| doc.resolve(o)).as_deref(), Some(Object::Bool(true)))
 }
 
 /// `c m y k k`, or `K` for a stroke.

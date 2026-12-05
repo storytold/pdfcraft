@@ -73,6 +73,7 @@ pub(super) fn image(spaces: &mut Spaces<'_>, at: ObjRef, s: &Stream, report: &mu
     }
     dict.set(b"ColorSpace".to_vec(), device_cmyk());
     dict.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+    spaces.used.insert(c);
     Some(Stream::flate(dict, &out))
 }
 
@@ -156,6 +157,7 @@ pub(super) fn indexed(spaces: &mut Spaces<'_>, items: &[Object], at: Option<ObjR
         out.extend(cmyk.map(to_byte));
     }
     let hival = items.get(2)?.clone();
+    spaces.used.insert(c);
     Some(Object::Array(vec![Object::Name(b"Indexed".to_vec()), device_cmyk(), hival, Object::String(PdfString { bytes: out, hex: true })]))
 }
 
@@ -207,6 +209,7 @@ pub(super) fn shading(spaces: &mut Spaces<'_>, d: &mut Dict, at: Option<ObjRef>,
     }
     d.set(b"ColorSpace".to_vec(), device_cmyk());
     d.set(b"Function".to_vec(), stitched);
+    spaces.used.insert(c);
     true
 }
 

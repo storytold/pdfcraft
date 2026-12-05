@@ -122,11 +122,11 @@ fn a_spot_whose_alternate_is_not_cmyk_is_refused() {
 
 #[test]
 fn a_form_is_converted_under_the_colour_its_caller_set() {
-    let more = ["<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] >>stream:0.25 sc 0 0 10 10 re f"];
+    let more = ["<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] >>stream:0.25 scn 0 0 10 10 re f"];
     let mut doc = page(&format!("{GOLD_SPACE} /XObject << /F 6 0 R >>"), "/G cs /F Do", &more);
     convert_spots_to_process(&mut doc, &["Gold".into()]).unwrap();
     let form = operands(&doc, r(6), "k");
-    assert!(form.len() == 1 && close(&form[0], &gold(0.25)), "the form's sc is read in the caller's space: {form:?}");
+    assert!(form.len() == 1 && close(&form[0], &gold(0.25)), "the form's scn is read in the caller's space: {form:?}");
 }
 
 #[test]
@@ -164,7 +164,7 @@ fn overprint_on_a_converted_ink_is_reported_in_either_mode() {
 
 #[test]
 fn a_form_drawn_twice_counts_its_paints_once() {
-    let more = ["<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] >>stream:0.25 sc 0 0 10 10 re f"];
+    let more = ["<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] >>stream:0.25 scn 0 0 10 10 re f"];
     let mut once = page(&format!("{GOLD_SPACE} /XObject << /F 6 0 R >>"), "/G cs /F Do", &more);
     let one = convert_spots_to_process(&mut once, &["Gold".into()]).unwrap();
     let mut twice = page(&format!("{GOLD_SPACE} /XObject << /F 6 0 R >>"), "/G cs /F Do /F Do", &more);
@@ -302,7 +302,7 @@ fn a_colour_whose_operands_end_one_content_stream_keeps_them() {
 
 #[test]
 fn a_page_with_unreadable_content_converts_none_of_its_forms() {
-    let more = ["<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] >>stream:0.25 sc 0 0 10 10 re f"];
+    let more = ["<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] >>stream:0.25 scn 0 0 10 10 re f"];
     let page = format!("<< /Type /Page /Parent 2 0 R /Resources << {GOLD_SPACE} /XObject << /F 7 0 R >> >> /Contents [4 0 R 6 0 R] >>");
     // Object 6 is not a stream.
     let mut doc = pdf(&[CATALOG, PAGES, &page, "<< >>stream:/G cs /F Do", GOLD_TINT, "<< /Kind /NotAStream >>", more[0]]);
@@ -315,7 +315,7 @@ const SILVER: &str = "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 0 
 
 #[test]
 fn a_form_drawn_under_two_colour_states_is_left_whole() {
-    let more = [SILVER, "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] >>stream:0.25 sc 0 0 10 10 re f"];
+    let more = [SILVER, "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] >>stream:0.25 scn 0 0 10 10 re f"];
     let res = "/ColorSpace << /G [/Separation /Gold /DeviceCMYK 5 0 R] /S [/Separation /Silver /DeviceCMYK 6 0 R] >> /XObject << /F 7 0 R >>";
     let mut doc = page(res, "/G cs /F Do /S cs /F Do", &more);
     let done = convert_spots_to_process(&mut doc, &["Gold".into()]).unwrap();
@@ -338,7 +338,7 @@ fn a_form_two_pages_draw_under_different_inks_is_left_on_both() {
         "<< >>stream:/C cs /F Do",
         GOLD_TINT,
         SILVER,
-        "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] >>stream:0.25 sc 0 0 10 10 re f",
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] >>stream:0.25 scn 0 0 10 10 re f",
         &silver_page,
     ]);
     let done = convert_spots_to_process(&mut doc, &["Gold".into()]).unwrap();
@@ -372,7 +372,7 @@ fn a_form_another_page_reaches_too_deep_to_follow_is_left() {
         "<< >>stream:/C cs /F Do",
         GOLD_TINT,
         SILVER,
-        "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] >>stream:0.25 sc 0 0 10 10 re f",
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] >>stream:0.25 scn 0 0 10 10 re f",
         silver_page,
         "<< >>stream:/C cs /N Do",
     ];
@@ -400,7 +400,7 @@ fn a_page_drawing_more_forms_than_can_be_listed_leaves_every_page() {
         "<< >>stream:/C cs /F Do",
         GOLD_TINT,
         SILVER,
-        "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] >>stream:0.25 sc 0 0 10 10 re f",
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] >>stream:0.25 scn 0 0 10 10 re f",
         silver_page,
         "<< >>stream:/N Do",
     ];
@@ -450,14 +450,15 @@ fn type_3_text_shown_in_a_converted_colour_leaves_the_page() {
 
 #[test]
 fn text_overprint_follows_the_rendering_mode() {
-    let res = format!("{GOLD_SPACE} /ExtGState << /O << /OP true >> >>");
-    let mut stroked = page(&res, "/O gs /G CS 1 SCN BT 1 Tr (a) Tj ET", &[]);
+    // Text needs a font set before it is shown (§9.3.1).
+    let res = format!("{GOLD_SPACE} /ExtGState << /O << /OP true >> >> /Font << /F << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>");
+    let mut stroked = page(&res, "/O gs /G CS 1 SCN BT /F 12 Tf 1 Tr (a) Tj ET", &[]);
     let done = convert_spots_to_process(&mut stroked, &[]).unwrap();
     assert_eq!(done.overprint_changed, vec![r(4)], "stroked text overprints in the converted stroke: {done:?}");
-    let mut hidden = page(&res, "/O gs /G cs 1 scn BT 3 Tr (a) Tj ET", &[]);
+    let mut hidden = page(&res, "/O gs /G cs 1 scn BT /F 12 Tf 3 Tr (a) Tj ET", &[]);
     let done = convert_spots_to_process(&mut hidden, &[]).unwrap();
     assert!(done.overprint_changed.is_empty() && done.paints > 0, "invisible text paints nothing: {done:?}");
-    let mut restored = page(&res, "/O gs /G cs 1 scn q 3 Tr Q BT (a) Tj ET", &[]);
+    let mut restored = page(&res, "/O gs /G cs 1 scn q 3 Tr Q BT /F 12 Tf (a) Tj ET", &[]);
     let done = convert_spots_to_process(&mut restored, &[]).unwrap();
     assert_eq!(done.overprint_changed, vec![r(4)], "Q restores filled text: {done:?}");
 }
@@ -471,4 +472,50 @@ fn a_page_whose_saves_are_too_deep_to_follow_is_left() {
     let done = convert_spots_to_process(&mut doc, &[]).unwrap();
     assert!(operands(&doc, r(6), "k").is_empty() && operands(&doc, r(4), "k").is_empty(), "{done:?}");
     assert!(done.refused.iter().any(|f| f.reason.contains("deep")), "{done:?}");
+}
+
+#[test]
+fn an_overprinted_stencil_mask_in_a_converted_fill_is_reported() {
+    let res = format!("{GOLD_SPACE} /ExtGState << /O << /OP true >> >> /XObject << /M 6 0 R >>");
+    let mask = "<< /Type /XObject /Subtype /Image /Width 8 /Height 1 /BitsPerComponent 1 /ImageMask true >>hex:AA";
+    let mut doc = page(&res, "/O gs /G cs 0.5 scn /M Do", &[mask]);
+    let done = convert_spots_to_process(&mut doc, &[]).unwrap();
+    assert!(done.paints > 0 && done.overprint_changed.contains(&r(4)), "the stencil paints the fill colour, now CMYK: {done:?}");
+}
+
+#[test]
+fn overprint_is_reported_only_for_an_image_or_shading_that_converts() {
+    let res = "/ExtGState << /O << /OP true >> >> /XObject << /I 6 0 R >>";
+    let image = |mask: &str| {
+        format!(
+            "<< /Type /XObject /Subtype /Image /Width 2 /Height 1 /BitsPerComponent 8 {mask} /ColorSpace [/Separation /Gold /DeviceCMYK 5 0 R] >>hex:00FF"
+        )
+    };
+    let (keyed, plain) = (image("/Mask [0 0]"), image(""));
+    let mut refused = page(res, "/O gs /I Do", &[&keyed]);
+    let done = convert_spots_to_process(&mut refused, &[]).unwrap();
+    assert!(done.images == 0 && done.overprint_changed.is_empty(), "a refused image keeps its overprint: {done:?}");
+    let mut converted = page(res, "/O gs /I Do", &[&plain]);
+    let done = convert_spots_to_process(&mut converted, &[]).unwrap();
+    assert!(done.images == 1 && done.overprint_changed.contains(&r(4)), "a converted one does not: {done:?}");
+    let sh = |domain: &str| {
+        format!(
+            "/ExtGState << /O << /OP true >> >> /Shading << /S << /ShadingType 2 /Coords [0 0 10 0] /Domain {domain} /ColorSpace [/Separation /Gold /DeviceCMYK 5 0 R] /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >> >>"
+        )
+    };
+    let mut refused = page(&sh("[1 1]"), "/O gs /S sh", &[]);
+    let done = convert_spots_to_process(&mut refused, &[]).unwrap();
+    assert!(done.shadings == 0 && done.overprint_changed.is_empty(), "a refused shading keeps its overprint: {done:?}");
+    let mut converted = page(&sh("[0 1]"), "/O gs /S sh", &[]);
+    let done = convert_spots_to_process(&mut converted, &[]).unwrap();
+    assert!(done.shadings == 1 && done.overprint_changed.contains(&r(4)), "a converted one does not: {done:?}");
+}
+
+#[test]
+fn a_space_nothing_was_converted_out_of_is_not_counted() {
+    let keyed = "<< /Type /XObject /Subtype /Image /Width 2 /Height 1 /BitsPerComponent 8 /Mask [0 0] /ColorSpace [/Separation /Gold /DeviceCMYK 5 0 R] >>hex:00FF";
+    let mut doc = page("/XObject << /I 6 0 R >>", "/I Do", &[keyed]);
+    let done = convert_spots_to_process(&mut doc, &[]).unwrap();
+    assert!(done.images == 0 && !done.refused.is_empty(), "{done:?}");
+    assert_eq!(done.spaces, 0, "the image was refused, so nothing came out of its space: {done:?}");
 }

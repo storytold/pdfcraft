@@ -65,7 +65,7 @@ pub struct SpotRefusal {
 /// What [`convert_spots_to_process`] changed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SpotsConverted {
-    /// Distinct colour spaces converted.
+    /// Distinct colour spaces something was converted out of.
     pub spaces: usize,
     /// Colour operators rewritten.
     pub paints: usize,
@@ -253,6 +253,25 @@ struct Spaces<'d> {
     conversions: Vec<Conversion>,
     /// Every ink some space names, for telling the caller about names none defines.
     defined: BTreeSet<Vec<u8>>,
+    /// The images and shadings converted.
+    done: BTreeSet<Painted>,
+    /// The conversions something was converted with: what [`SpotsConverted::spaces`] counts.
+    used: BTreeSet<usize>,
+}
+
+/// An image or shading a stream paints with overprint on: its overprint changes only once it is
+/// converted. A shading is known by its dictionary's bytes, since it may be a direct object.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Painted {
+    Image(ObjRef),
+    Shading(Vec<u8>),
+}
+
+/// How a shading dictionary is known in [`Painted::Shading`].
+fn shading_key(d: &Dict) -> Vec<u8> {
+    let mut key = Vec::new();
+    pdfcraft_cos::serialize(&Object::Dict(d.clone()), &mut key);
+    key
 }
 
 impl<'d> Spaces<'d> {
@@ -271,7 +290,6 @@ impl<'d> Spaces<'d> {
         }
         let hit = self.decide(items, cs.as_ref().or(at), report).map(|c| {
             self.conversions.push(c);
-            report.spaces += 1;
             self.conversions.len() - 1
         });
         self.memo.insert(key, hit);
@@ -339,10 +357,24 @@ pub fn convert_spots_to_process(doc: &mut Document, inks: &[String]) -> Result<S
     let mut report = SpotsConverted::default();
     let writes = {
         let doc: &Document = doc;
-        let mut spaces = Spaces { doc, selection, memo: HashMap::new(), conversions: Vec::new(), defined: BTreeSet::new() };
+        let mut spaces = Spaces {
+            doc,
+            selection,
+            memo: HashMap::new(),
+            conversions: Vec::new(),
+            defined: BTreeSet::new(),
+            done: BTreeSet::new(),
+            used: BTreeSet::new(),
+        };
         let mut work = Work { doc, objects: BTreeMap::new() };
-        content::rewrite_pages(&mut spaces, &mut work, &mut report);
+        let painted = content::rewrite_pages(&mut spaces, &mut work, &mut report);
         convert_objects(&mut spaces, &mut work, &mut report);
+        for (what, at) in painted {
+            if spaces.done.contains(&what) {
+                report.overprinted(at);
+            }
+        }
+        report.spaces = spaces.used.len();
         for name in named.iter().filter(|n| !spaces.defined.contains(*n)) {
             report.disclose(format!("No colour space names the ink {}.", ink_text(name)));
         }
@@ -372,6 +404,7 @@ fn convert_objects(spaces: &mut Spaces<'_>, work: &mut Work<'_>, report: &mut Sp
             && let Some(converted) = samples::image(spaces, at, s, report)
         {
             work.objects.insert(at, Object::Stream(converted));
+            spaces.done.insert(Painted::Image(at));
             report.images += 1;
             continue;
         }
@@ -409,9 +442,13 @@ fn objects(spaces: &mut Spaces<'_>, obj: &mut Object, at: Option<ObjRef>, depth:
 }
 
 fn entries(spaces: &mut Spaces<'_>, d: &mut Dict, at: Option<ObjRef>, depth: usize, report: &mut SpotsConverted) -> bool {
-    if d.contains(b"ShadingType") && samples::shading(spaces, d, at, report) {
-        report.shadings += 1;
-        return true;
+    if d.contains(b"ShadingType") {
+        let key = shading_key(d);
+        if samples::shading(spaces, d, at, report) {
+            spaces.done.insert(Painted::Shading(key));
+            report.shadings += 1;
+            return true;
+        }
     }
     let keys: Vec<Vec<u8>> = d.iter().map(|(k, _)| k.clone()).collect();
     let mut changed = false;

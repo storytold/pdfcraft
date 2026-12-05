@@ -32,6 +32,8 @@ pub(super) struct Unit {
     pub(super) unresolved: BTreeSet<ObjRef>,
     /// The unit may draw more streams than could be listed, so it may draw any of them.
     pub(super) unbounded: bool,
+    /// The conversions its rewrites use.
+    pub(super) uses: BTreeSet<usize>,
 }
 
 impl Unit {
@@ -40,8 +42,9 @@ impl Unit {
     }
 }
 
-/// The rewrites of every unit that converts, and the refusals of the rest.
-pub(super) fn settle(units: Vec<Unit>, report: &mut SpotsConverted) -> BTreeMap<ObjRef, Rewrite> {
+/// The rewrites of every unit that converts, and the refusals of the rest; the conversions the
+/// kept rewrites use are added to `used`.
+pub(super) fn settle(units: Vec<Unit>, used: &mut BTreeSet<usize>, report: &mut SpotsConverted) -> BTreeMap<ObjRef, Rewrite> {
     let mut failed: Vec<bool> = units.iter().map(|u| u.changes() && !u.doubts.is_empty()).collect();
     for u in units.iter().filter(|u| u.changes()) {
         for (at, why) in &u.doubts {
@@ -105,6 +108,7 @@ pub(super) fn settle(units: Vec<Unit>, report: &mut SpotsConverted) -> BTreeMap<
         for at in u.overprinted {
             report.overprinted(at);
         }
+        used.extend(u.uses);
         out.extend(u.streams.into_iter().filter_map(|(at, r)| r.map(|r| (at, r))));
     }
     out

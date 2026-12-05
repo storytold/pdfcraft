@@ -4,7 +4,7 @@ use pdfcraft_engine::{Edit, SpotsConverted};
 use serde_json::{Value, json};
 
 use crate::json::summary;
-use crate::{Args, Automation, Result, ToolError};
+use crate::{Args, Automation, Result, ToolError, failed};
 
 /// The counts and disclosures of a conversion, as the tool returns them.
 fn report(done: &SpotsConverted) -> Value {
@@ -37,8 +37,12 @@ impl Automation {
                 arr.iter().map(|x| x.as_str().map(str::to_owned).ok_or_else(wrong)).collect::<Result<_>>()?
             }
         };
+        if let Some(why) = pdfcraft_engine::spot_selection_refusal(&inks) {
+            return Err(ToolError::InvalidArgs(why));
+        }
         let id = self.doc(a)?.id;
-        let found = self.session.count_spots_to_process(id, &inks).map_err(ToolError::InvalidArgs)?;
+        // The names are valid, so a failure here is the document's: not editable, or the preview failed.
+        let found = self.session.count_spots_to_process(id, &inks).map_err(failed)?;
         let mut out = if found.converted() > 0 { self.apply(a, Edit::ConvertSpotsToProcess { inks })? } else { summary(self.doc(a)?) };
         if let (Some(fields), Value::Object(counts)) = (out.as_object_mut(), report(&found)) {
             fields.extend(counts);
