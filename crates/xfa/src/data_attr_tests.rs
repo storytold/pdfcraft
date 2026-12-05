@@ -270,6 +270,8 @@ fn a_data_value_given_children_keeps_its_attributes_readable_as_elements() {
         let (live, saved, xdp) = apt_after(&ops, promote);
         assert_eq!((live.as_deref(), saved.as_deref()), (Some("3"), Some("3")), "{xdp}");
         assert!(xdp.contains("<apt>3</apt>") && xdp.contains("<note>kept</note>") && xdp.contains("<line>Flat 2</line>"), "{xdp}");
+        // Moved, not copied: no attribute is left to bind again later.
+        assert!(!xdp.contains("apt=") && !xdp.contains("note="), "{xdp}");
     }
     // Not written in the batch, the attribute's own value is the one kept.
     let (live, saved, xdp) = apt_after(std::slice::from_ref(&line), promote);
@@ -388,28 +390,40 @@ fn match_template_rows_added_under_a_data_value_promote_none_of_its_attributes()
         assert!(xdp.contains("<line") && xdp.contains(r#"apt="2""#), "{how}: {xdp}");
         assert!(!xdp.contains("<apt>") && !xdp.contains("<note>"), "{how}: {xdp}");
     }
-    // Live, the row is added and nothing is copied out either.
-    let mut live = parse_datasets(&xdp).unwrap();
+    // Live, the row is added and nothing is copied out either, as in the saved form. The tree
+    // is parsed without the template, so it still holds `street`'s attributes.
+    let mut live = parse_datasets(&registration("")).unwrap();
     live.apply_for(&ops[0], &tpl, crate::data::DataWriteOptions::new());
     let street = live.get(&som_to_path("registration[0].street[0]")).unwrap();
     assert_eq!(street.children.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["line"], "{street:?}");
+    let mut doc = Document::open(Arc::new(shell(&xdp))).unwrap();
+    assert!(with_tpl(&mut doc).written);
+    // The packet keeps `street`'s text beside the row as mixed content, which reads back as
+    // no text; compare the nodes.
+    let shape = |d: &crate::data::DataNode| {
+        let r = d.get(&som_to_path("registration[0]")).unwrap();
+        let s = r.children.iter().find(|c| c.name == "street").unwrap();
+        let names = |n: &crate::data::DataNode| n.children.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+        (names(r), names(s))
+    };
+    assert!(street.attributes.iter().any(|(k, v)| k == "apt" && v == "2"), "{street:?}");
+    assert_eq!(shape(&live), shape(&parse_datasets(&saved(&doc)).unwrap()), "{}", saved(&doc));
 }
 
 #[test]
-fn an_attribute_kept_beside_its_promoted_element_is_not_updated_live() {
-    // Pins a known difference: in one batch, `street` gains a child and `apt` is set. The packet
-    // judges the batch against the data before it, so `apt` still binds `street`'s attribute
-    // there and both the attribute and the promoted element take `3`. Live, `apt` is already
-    // an element when it is set, so the attribute keeps `2`. Removing the element and the child
-    // in the same batch rebinds the attribute: live reads `2`, the packet `3`.
-    let ops = [
-        DataOp::Value { path: som_to_path("registration[0].street[0].line[0]"), text: "Flat 2".into() },
-        DataOp::Value { path: som_to_path("registration[0].apt[0]"), text: "3".into() },
-        DataOp::Remove(som_to_path("registration[0].apt[0]")),
-        DataOp::Remove(som_to_path("registration[0].street[0].line[0]")),
-    ];
-    let (live, saved, xdp) = apt_after(&ops, crate::data::DataWriteOptions::new());
-    assert_eq!((live.as_deref(), saved.as_deref()), (Some("2"), Some("3")), "{xdp}");
+fn a_promoted_attribute_is_moved_so_removing_its_element_rebinds_nothing_live_as_in_the_packet() {
+    // In one batch `street` gains a child and `apt` is set, then the element and the child go.
+    // The attribute was moved to the element, so neither the live tree nor the packet has a
+    // stale `apt` to bind once `street` is a data value again.
+    let line = DataOp::Value { path: som_to_path("registration[0].street[0].line[0]"), text: "Flat 2".into() };
+    let apt = DataOp::Value { path: som_to_path("registration[0].apt[0]"), text: "3".into() };
+    let gone = [DataOp::Remove(som_to_path("registration[0].apt[0]")), DataOp::Remove(som_to_path("registration[0].street[0].line[0]"))];
+    for first in [[line.clone(), apt.clone()], [apt.clone(), line.clone()]] {
+        let ops: Vec<DataOp> = first.into_iter().chain(gone.iter().cloned()).collect();
+        let (live, saved, xdp) = apt_after(&ops, crate::data::DataWriteOptions::new());
+        assert_eq!((live, saved), (None, None), "{xdp}");
+        assert!(!xdp.contains("apt=") && !xdp.contains("<apt"), "{xdp}");
+    }
 }
 
 #[test]

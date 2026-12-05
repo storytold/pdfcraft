@@ -200,7 +200,7 @@ pub enum DataOp {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum GroupedAttributes {
-    /// Each attribute is written as an element of its name beside the value too (with every
+    /// Each attribute is moved to an element of its name beside the value (with every
     /// same-named attribute there), so a field bound to it reads the same value after saving.
     #[default]
     Promote,
@@ -237,22 +237,25 @@ impl DataWriteOptions {
 impl DataNode {
     /// Before the last step of `path` adds an element where none of its name is: every
     /// attribute so named on the data values beside it, as an element of that value, in order,
-    /// since the element hides them (XFA 3.3 p. 202). The attributes stay, as in the packet.
+    /// since the element hides them (XFA 3.3 p. 202). Each attribute moved is removed, as in
+    /// the packet, so no stale copy binds again once the element goes.
     fn promote_hidden(&mut self, path: &[(String, usize)], budget: &mut usize) {
         let Some(((name, _), parent)) = path.split_last() else { return };
         let Some(parent) = self.get_mut(parent) else { return };
         if parent.children.iter().any(|c| &c.name == name) {
             return;
         }
-        let values: Vec<String> =
-            parent.children.iter().filter(|c| c.is_value()).flat_map(|c| &c.attributes).filter(|(k, _)| k == name).map(|(_, v)| v.clone()).collect();
-        for text in values {
-            if name.len() > *budget {
-                return;
+        let mut moved = Vec::new();
+        for child in parent.children.iter_mut().filter(|c| c.is_value()) {
+            while let Some(at) = child.attributes.iter().position(|(k, _)| k == name) {
+                if name.len() > *budget {
+                    break;
+                }
+                *budget -= name.len();
+                moved.push(child.attributes.remove(at).1);
             }
-            *budget -= name.len();
-            parent.children.push(DataNode { name: name.clone(), text, ..Default::default() });
         }
+        parent.children.extend(moved.into_iter().map(|text| DataNode { name: name.clone(), text, ..Default::default() }));
     }
 
     /// Before `path` adds children to a data value carrying attributes: each of them promoted

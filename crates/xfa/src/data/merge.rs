@@ -357,11 +357,18 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], opts: DataWri
         let written = if depth == w.path.len() {
             fill_node(src, node, w, &escaped, edits, warnings)
         } else if promote {
-            // The attribute keeps step with the element that takes its place.
-            if let Some((owner, current)) = bound_attribute(node, w, depth, have) {
-                fill_attribute(src, owner, current, w, edits, warnings);
+            // The element takes the attribute's place, an empty value too, and the attribute goes.
+            match bound_attribute(node, w, depth, have) {
+                Some((owner, _)) => {
+                    let element = Want { som: w.som.clone(), path: w.path.clone(), text: w.text.clone(), ensure: true, own_node: false };
+                    let added_it = add_missing(node, &element, (depth, have), &mut added, &mut budget, warnings);
+                    if added_it {
+                        remove_attribute(src, owner, w, edits, warnings);
+                    }
+                    added_it
+                }
+                None => add_missing(node, w, (depth, have), &mut added, &mut budget, warnings),
             }
-            add_missing(node, w, (depth, have), &mut added, &mut budget, warnings)
         } else if let Some((owner, current)) = bound_attribute(node, w, depth, have) {
             fill_attribute(src, owner, current, w, edits, warnings)
         } else {
@@ -373,8 +380,10 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], opts: DataWri
     }
     for p in &promoted {
         let Some(node) = tree.get_node(p.node) else { continue };
-        for w in p.unwritten(node, wants) {
-            add_missing(node, &w, (p.parent.len(), 0), &mut added, &mut budget, warnings);
+        for (owner, w) in p.unwritten(node, wants) {
+            if add_missing(node, &w, (p.parent.len(), 0), &mut added, &mut budget, warnings) {
+                remove_attribute(src, owner, &w, edits, warnings);
+            }
         }
     }
     for (id, build) in added {
@@ -514,16 +523,17 @@ impl Promoted {
         node.id() == self.node && depth == self.parent.len() && w.path.len() == depth + 1 && w.path.last().is_some_and(|(n, _)| *n == self.name)
     }
 
-    /// The attributes so named in `node` no field of `wants` writes, as wants of their own value.
-    fn unwritten(&self, node: crate::xml::Node, wants: &[Want]) -> Vec<Want> {
+    /// The attributes so named in `node` no field of `wants` writes, each with the data value
+    /// carrying it, as wants of their own value. An empty one is still moved to an element.
+    fn unwritten<'a>(&self, node: crate::xml::Node<'a>, wants: &[Want]) -> Vec<(crate::xml::Node<'a>, Want)> {
         bindable(node, &self.name)
             .enumerate()
-            .map(|(i, (_, v))| {
+            .map(|(i, (owner, v))| {
                 let mut path = self.parent.clone();
                 path.push((self.name.clone(), i));
-                Want { som: self.som.clone(), path, text: v.to_string(), ensure: false, own_node: false }
+                (owner, Want { som: self.som.clone(), path, text: v.to_string(), ensure: true, own_node: false })
             })
-            .filter(|u| !wants.iter().any(|w| w.path == u.path))
+            .filter(|(_, u)| !wants.iter().any(|w| w.path == u.path))
             .collect()
     }
 }
@@ -599,6 +609,22 @@ fn bound_attribute<'a>(node: crate::xml::Node<'a>, w: &Want, depth: usize, have:
 /// The edit that makes `w`'s text the value of the unprefixed attribute named after its field
 /// on `owner`'s start tag.
 fn attribute_edit(src: &str, owner: crate::xml::Node, w: &Want) -> Option<Edit> {
+    let (_, value_start, value_end) = attribute_span(src, owner, w)?;
+    Some(Edit { start: value_start, end: value_end, text: attribute_escape(&w.text) })
+}
+
+/// The edit that takes the unprefixed attribute named after `w`'s field off `owner`'s start
+/// tag, with the space before it: its value has moved to an element.
+fn remove_attribute(src: &str, owner: crate::xml::Node, w: &Want, edits: &mut Vec<Edit>, warnings: &mut Vec<String>) {
+    match attribute_span(src, owner, w) {
+        Some((start, _, value_end)) => edits.push(Edit { start, end: value_end.saturating_add(1), text: String::new() }),
+        None => skipped(warnings, STRUCTURED, &w.som),
+    }
+}
+
+/// Where the unprefixed attribute named after `w`'s field sits in `owner`'s start tag: the
+/// space before it, and its value between the quotes.
+fn attribute_span(src: &str, owner: crate::xml::Node, w: &Want) -> Option<(usize, usize, usize)> {
     let (name, _) = w.path.last()?;
     let range = owner.range();
     let tag_end = start_tag_end(src, &range)?;
@@ -620,7 +646,7 @@ fn attribute_edit(src: &str, owner: crate::xml::Node, w: &Want) -> Option<Edit> 
         let value_len = tag.get(value_start..)?.find(quote)?;
         let value_end = value_start.checked_add(value_len)?;
         if key == name {
-            return Some(Edit { start: value_start, end: value_end, text: attribute_escape(&w.text) });
+            return Some((i, value_start, value_end));
         }
         i = value_end.checked_add(1)?;
     }
