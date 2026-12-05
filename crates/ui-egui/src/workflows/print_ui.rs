@@ -856,8 +856,8 @@ mod tests {
     /// intent and black point compensation; a profile that can't be printed into says why.
     #[test]
     fn color_handling_prints_the_pictures_into_the_chosen_profile() {
-        let dir = std::env::temp_dir().join(format!("pdfcraft-print-colour-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
         let wide = dir.join("wide.icc");
         std::fs::write(&wide, craft_cms::Builtin::AdobeRgbCompat.profile().to_bytes().as_slice()).unwrap();
         let press = dir.join("press.icc");
@@ -887,15 +887,14 @@ mod tests {
         own.choose_colour_profile(None);
         assert!(own.as_image);
         assert!(own.settings(1, &[]).unwrap().raster.is_some_and(|r| r.colour.is_none()), "still prints as image, without the profile");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// #6852: the dialog's Color handling, Rendering intent and Black point compensation rows
     /// reach the draft, and a profile shows Print as image ticked without changing the user's own box.
     #[test]
     fn color_handling_rows_choose_the_profile_and_its_intent() {
-        let dir = std::env::temp_dir().join(format!("pdfcraft-print-colour-rows-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
         let wide = dir.join("wide.icc");
         std::fs::write(&wide, craft_cms::Builtin::AdobeRgbCompat.profile().to_bytes().as_slice()).unwrap();
         let listed = print::colour::installed_profiles_in(std::slice::from_ref(&dir));
@@ -924,7 +923,6 @@ mod tests {
         fields.set("colour", "printer");
         body::draft_from_fields(&mut draft, &fields, &["colour".to_owned()]);
         assert!(draft.colour.is_none() && !draft.as_image, "the printer manages colour, and Print as image is the user's own again");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

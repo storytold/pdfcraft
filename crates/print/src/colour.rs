@@ -288,13 +288,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_fifo_swapped_in_after_the_check_is_refused_without_blocking() {
-        let dir = std::env::temp_dir().join(format!("pdfcraft-print-swap-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
         let path = dir.join("printer.icc");
         std::fs::write(&path, b"a regular file at the check").unwrap();
         let probe = dir.join("probe");
         if !std::process::Command::new("mkfifo").arg(&probe).status().is_ok_and(|s| s.success()) {
-            let _ = std::fs::remove_dir_all(&dir);
             eprintln!("mkfifo is unavailable; skipped");
             return;
         }
@@ -309,7 +308,7 @@ mod tests {
             let _ = tx.send(read.err());
         });
         let outcome = rx.recv_timeout(std::time::Duration::from_secs(10));
-        let _ = std::fs::remove_dir_all(&dir);
+        drop(tmp);
         let refused = outcome.expect("opening the swapped-in FIFO blocked");
         assert!(refused.as_deref().is_some_and(|e| e.contains("not a regular file")), "{refused:?}");
     }
