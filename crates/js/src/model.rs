@@ -135,6 +135,8 @@ pub struct Event {
     pub target_id: Option<u64>,
     pub value: String,
     pub change: String,
+    /// `event.changeEx`: a picked choice item's export value; `None` is the same as `change`.
+    pub change_ex: Option<String>,
     pub will_commit: bool,
 }
 
@@ -148,6 +150,7 @@ impl Event {
             target_id: None,
             value: value.into(),
             change: String::new(),
+            change_ex: None,
             will_commit: true,
         }
     }
@@ -161,6 +164,7 @@ impl Event {
             target_id: None,
             value: String::new(),
             change: String::new(),
+            change_ex: None,
             will_commit: false,
         }
     }
