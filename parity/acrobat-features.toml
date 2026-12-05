@@ -2045,11 +2045,31 @@ title = "Bulleted and numbered lists"
 area = "C"
 tier = "P1"
 milestone = "M7"
-status = "planned"
-commands = []
-tools = []
-evidence = []
-notes = ""
+status = "partial"
+commands = ["edit.edit_text"]
+tools = ["text_list"]
+evidence = [
+  "crates/edit/src/list_tests.rs::a_list_stays_one_paragraph_whose_items_wrap_under_their_text",
+  "crates/edit/src/list_tests.rs::an_item_of_one_row_wraps_under_its_text_in_a_later_edit",
+  "crates/edit/src/list_tests.rs::a_list_taken_off_brings_its_wrapped_rows_back_to_the_left_edge",
+  "crates/edit/src/list_tests.rs::a_marker_the_font_lacks_is_substituted_and_the_words_keep_their_font",
+  "crates/edit/src/list_tests.rs::a_numbered_paragraph_written_elsewhere_keeps_wrapping_flush",
+  "crates/engine/src/text_list.rs::enter_starts_the_next_item_and_ends_the_list_in_an_empty_one",
+  "crates/engine/src/text_list.rs::backspace_after_the_marker_takes_it_off_and_renumbers_nothing",
+  "crates/engine/src/text_list.rs::a_run_of_items_numbers_one_after_another_and_nothing_else",
+  "crates/engine/src/text_list.rs::a_line_that_is_no_item_keeps_its_text",
+  "crates/engine/tests/it/paragraph_lists.rs::a_list_changes_only_the_lines_pressed_on_and_its_own_items",
+  "crates/engine/tests/it/paragraph_lists.rs::lines_typed_under_a_list_keep_their_text_when_the_press_does_not_touch_them",
+  "crates/engine/tests/it/paragraph_lists.rs::a_press_keeps_marker_text_that_was_no_item",
+  "crates/engine/tests/it/paragraph_lists.rs::lines_that_cannot_be_anchored_to_rows_are_no_items",
+  "crates/engine/tests/it/paragraph_lists.rs::editing_a_numbered_list_numbers_it_one_after_another_and_nothing_else",
+  "crates/edit/src/list_tests.rs::setting_and_taking_off_a_list_again_and_again_keeps_the_box_and_its_rows",
+  "crates/automation/tests/it/automation.rs::a_list_through_tools_numbers_paragraphs_not_their_wrapped_rows",
+  "crates/ui-egui/tests/it/editing.rs::a_list_set_in_format_text_goes_on_with_enter_and_stops_with_backspace",
+  "crates/ui-egui/tests/it/editing.rs::the_editor_follows_a_list_set_under_the_first_row",
+  "crates/automation/tests/it/automation.rs::a_list_set_under_a_first_row_is_followed_by_the_result",
+]
+notes = "Format text's Bulleted list and Numbered list buttons on the paragraph being edited, and text_list without the GUI: the paragraphs the caret or selection touches get a bullet or a number (1. 2. 3., counting on from a numbered item right above and renumbering the items right below), or lose their markers; only those lines, the items the page has and lines typed into them are list items and get renumbered, and every other line keeps its text, also when it opens like an item (a date such as 3. Oktober); a list set on rows under a first row is read back as a box of its own, and the editor and text_list follow it; each press is one undo step. The rows an item wraps onto start under its text, right of the marker (a hanging indent), and stay wraps of it across list changes, also when they open like an item; the row an item opens with is written in a private /PCItem marked-content sequence, so the items, their indent and the list as one paragraph survive saving, reopening and later edits. Enter in an item starts the next one, Enter in an empty item ends the list, Backspace right after a marker takes it off, and our lists number consecutively after every edit (a press, Enter, Backspace, Delete, cut, paste, joined rows), each run from its first item; text that only looks like a list is content and never changes, and a press puts its marker in front of such text instead of in place of its number. A marker the paragraph's font lacks is drawn through the fallback-font path. Not yet: nested levels; other markers (letters, roman numerals, other bullets); list structure (L, LI, Lbl, LBody) for tagged PDF; lists in added text (the buttons stay disabled as Planned there); centred, right-aligned, right-to-left and turned text (refused); a pressed state on the list buttons (the shared Format text panel has no value for it); Enter, Backspace and renumbering in text that only looks like a list in a file written elsewhere (left as ordinary keys on purpose)."
 
 [[feature]]
 id = "edit.add-text"
@@ -2677,7 +2697,7 @@ status = "shipped"
 commands = ["edit.edit_text"]
 tools = ["text_edit"]
 evidence = ["crates/edit/src/tests.rs::paragraphs_take_new_formatting", "crates/ui-egui/tests/it/editing.rs::the_format_panel_restyles_the_paragraph_being_edited", "crates/automation/tests/it/automation.rs::editing_existing_text_through_tools", "crates/ui-egui/tests/it/content.rs::format_text_panel_sets_alignment_and_bold_for_the_armed_style"]
-notes = "Edit a PDF ▸ Format text, laid out as Acrobat's panel, for the paragraph being edited and for added text: font (the source font kept, the document's fonts, families, installed or loaded font files), size, colour, alignment, bold and italic, line spacing, horizontal scale and character spacing; each change applies at once as one undo step, keeping the paragraph open. Shown disabled with a Planned tooltip until they exist: bulleted and numbered lists (edit.lists), superscript and subscript (edit.text-super-subscript), paragraph spacing, and underline, line spacing and horizontal scale on added text. UI tests lost in the craft framework port (#8160), still to replace: `format_text_rows_line_up_and_fit_the_panel`."
+notes = "Edit a PDF ▸ Format text, laid out as Acrobat's panel, for the paragraph being edited and for added text: font (the source font kept, the document's fonts, families, installed or loaded font files), size, colour, alignment, bold and italic, line spacing, horizontal scale and character spacing; each change applies at once as one undo step, keeping the paragraph open. Shown disabled with a Planned tooltip until they exist: bulleted and numbered lists on added text (edit.lists), superscript and subscript (edit.text-super-subscript), paragraph spacing, and underline, line spacing and horizontal scale on added text. UI tests lost in the craft framework port (#8160), still to replace: `format_text_rows_line_up_and_fit_the_panel`."
 
 [[feature]]
 id = "edit.adobe-express-edits"

@@ -493,6 +493,8 @@ pub(super) struct Shown {
     /// matching the single space a rejoin always used before #2529.
     pub(super) soft_gap: usize,
     pub(super) edited: Option<usize>,
+    /// The `/PCItem` sequence it is shown in: the row a list item opens with (see [`TextLine::list_item`]).
+    pub(super) list_item: Option<usize>,
 }
 
 impl Shown {
@@ -696,6 +698,8 @@ struct MarkedContent {
     layers: Vec<Option<Vec<u8>>>,
     // The `/PCEdLine` sequences around the text (a replacement mixing fonts), innermost last.
     edited: Vec<Option<usize>>,
+    // The `/PCItem` sequences around the text (the row a list item opens with), innermost last.
+    item: Vec<Option<usize>>,
     actual_text: Vec<Option<(usize, usize, String)>>,
 }
 
@@ -710,6 +714,7 @@ impl MarkedContent {
         self.layers
             .push(layer.then(|| op.operands.get(1).and_then(Object::as_name).map_or_else(|| format!("@{index}").into_bytes(), <[u8]>::to_vec)));
         self.edited.push(if op.name(0) == Some(b"PCEdLine") { Some(index) } else { self.edited.last().copied().flatten() });
+        self.item.push(if op.name(0) == Some(b"PCItem") { Some(index) } else { self.item.last().copied().flatten() });
         // The property list is inline or named in the resources' /Properties (§14.6.2).
         let list = logical_text.and_then(|properties| match op.operands.get(1) {
             Some(Object::Name(name)) => properties.get(name).and_then(|object| doc.dict(object)),
@@ -726,6 +731,7 @@ impl MarkedContent {
         self.regions.pop();
         self.layers.pop();
         self.edited.pop();
+        self.item.pop();
         if let Some(Some((start, open, logical))) = self.actual_text.pop() {
             let tail = shown.split_off(start.min(shown.len()));
             if tail.iter().any(|s| s.glyph_count > 0) {
@@ -991,6 +997,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
         hard_break: state.hard_break,
         soft_gap: state.soft_gap,
         edited: marked.edited.last().copied().flatten(),
+        list_item: marked.item.last().copied().flatten(),
     });
     carry.gap_space = gap_space;
     Ok(())
@@ -1117,6 +1124,10 @@ pub(super) fn interpret(
                     ts.ctm = Matrix(m).then(&ts.ctm);
                 }
             }
+            // A `/PCSoft` or `/PCHard` marker left at the end of a text object, after its last row,
+            // names no break: the next text object's first row is no wrap of it. (A rewrite's
+            // marker between two text objects, after the first one's `ET`, still counts.)
+            b"ET" => (soft_break, hard_break, soft_gap) = (false, false, 1),
             b"BT" => {
                 tm = Matrix::IDENTITY;
                 tlm = Matrix::IDENTITY;

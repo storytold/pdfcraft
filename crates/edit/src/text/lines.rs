@@ -590,6 +590,7 @@ fn text_lines_in(
                 hard_break: s.hard_break,
                 soft_gap: s.soft_gap,
                 edited: s.edited,
+                list_item: s.list_item,
                 ops: std::iter::once(s.op).chain(s.extra_ops.iter().copied()).collect(),
                 origin: Origin {
                     tm: s.tm.0,
@@ -710,6 +711,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
             hard_break: s.hard_break,
             soft_gap: s.soft_gap,
             edited: s.edited,
+            list_item: s.list_item,
             ops: std::iter::once(s.op).chain(s.extra_ops.iter().copied()).collect(),
             origin: Origin {
                 tm: s.tm.0,

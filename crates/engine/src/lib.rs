@@ -69,6 +69,7 @@ pub mod suggest_outline;
 mod test_hooks;
 pub mod text_fonts;
 pub mod text_links;
+pub mod text_list;
 mod text_preview;
 pub mod text_script;
 pub mod text_style_bookmarks;
