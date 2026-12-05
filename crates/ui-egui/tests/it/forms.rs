@@ -1081,6 +1081,24 @@ fn saving_while_still_typing_in_a_field_saves_the_text() {
 }
 
 #[test]
+fn a_timestamp_request_made_while_typing_in_a_field_covers_the_text() {
+    // As saving and signing do (#166): the request is for the document the user sees.
+    let dir = scratch("timestamp-focused");
+    let out = dir.join("form.tsq");
+    let (mut h, _files) = scripted_harness("form.pdf", include_bytes!("../data/form.pdf").to_vec(), "150", &out);
+    click_field(&mut h, "name", 0);
+    h.event(egui::Event::Text("Browser Form 123".into()));
+    h.run_steps(2);
+    assert!(h.state().views[0].session.forms.focus.is_some(), "still typing");
+    assert!(h.execute("sign.timestamp"));
+    h.run_steps(4);
+    assert_eq!(value(&h, "name"), ["Browser Form 123"], "the typed text is in the document");
+    let over_typed = h.state().session.timestamp_request(h.state().views[0].id).unwrap();
+    assert_eq!(std::fs::read(&out).expect("the request is saved"), over_typed, "and the saved request covers it");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn tabbing_back_to_the_same_field_then_saving_keeps_the_committed_value() {
     // A form with one text field wraps Tab back to that field. Multiple widgets of one
     // field share its value too: opening the next widget must see the accepted edit.
