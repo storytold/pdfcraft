@@ -852,6 +852,79 @@ mod tests {
         assert!(!PrintDraft::default().job("a.pdf").grayscale);
     }
 
+    /// #6852: Color Handling converts the printed pictures into the profile chosen, with the
+    /// intent and black point compensation; a profile that can't be printed into says why.
+    #[test]
+    fn color_handling_prints_the_pictures_into_the_chosen_profile() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
+        let wide = dir.join("wide.icc");
+        std::fs::write(&wide, craft_cms::Builtin::AdobeRgbCompat.profile().to_bytes().as_slice()).unwrap();
+        let press = dir.join("press.icc");
+        std::fs::write(&press, craft_cms::Builtin::CoatedCmyk.profile().to_bytes().as_slice()).unwrap();
+
+        let mut draft = PrintDraft::default();
+        draft.choose_colour_profile(Some(&wide));
+        assert_eq!(draft.colour_error, None);
+        assert!(!draft.as_image, "the profile prints as image without changing the user's own choice");
+        if let Some(c) = &mut draft.colour {
+            c.intent = print::colour::Intent::Perceptual;
+            c.black_point = false;
+        }
+        let raster = draft.settings(1, &[]).unwrap().raster.expect("a profile prints as image");
+        let colour = raster.colour.expect("the pictures go into the profile");
+        assert_eq!((colour.intent, colour.black_point), (print::colour::Intent::Perceptual, false));
+
+        draft.choose_colour_profile(Some(&press));
+        assert!(draft.colour_error.as_deref().is_some_and(|e| e.contains("RGB or grey")), "{:?}", draft.colour_error);
+        assert_eq!(draft.colour_path.as_deref(), Some(wide.as_path()), "the choice stays as it was");
+
+        draft.choose_colour_profile(None);
+        assert!(draft.settings(1, &[]).unwrap().raster.is_none(), "the printer manages colour, and Print as image is the user's own again");
+
+        let mut own = PrintDraft { as_image: true, ..PrintDraft::default() };
+        own.choose_colour_profile(Some(&wide));
+        own.choose_colour_profile(None);
+        assert!(own.as_image);
+        assert!(own.settings(1, &[]).unwrap().raster.is_some_and(|r| r.colour.is_none()), "still prints as image, without the profile");
+    }
+
+    /// #6852: the dialog's Color handling, Rendering intent and Black point compensation rows
+    /// reach the draft, and a profile shows Print as image ticked without changing the user's own box.
+    #[test]
+    fn color_handling_rows_choose_the_profile_and_its_intent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
+        let wide = dir.join("wide.icc");
+        std::fs::write(&wide, craft_cms::Builtin::AdobeRgbCompat.profile().to_bytes().as_slice()).unwrap();
+        let listed = print::colour::installed_profiles_in(std::slice::from_ref(&dir));
+        let mut draft = PrintDraft { colour_profiles: Some(listed), ..PrintDraft::default() };
+        let rows = |d: &PrintDraft| body::build(d, &[(612.0, 792.0)], crate::units::Unit::Inches, false, false);
+        let keys = |d: &PrintDraft| rows(d).into_iter().flat_map(|s| s.params).filter(|p| p.shown).map(|p| p.key).collect::<Vec<_>>();
+        assert!(keys(&draft).iter().any(|k| k == "colour"), "Color handling is offered");
+
+        let mut fields = body::fields_from_draft(&draft);
+        assert_eq!(fields.text("colour"), Some("printer"));
+        fields.set("colour", wide.to_string_lossy().into_owned());
+        body::draft_from_fields(&mut draft, &fields, &["colour".to_owned()]);
+        assert_eq!(draft.colour_path.as_deref(), Some(wide.as_path()));
+        assert!(!draft.as_image);
+        assert_eq!(body::fields_from_draft(&draft).bool("as_image"), Some(true), "the profile prints as image");
+
+        let mut fields = body::fields_from_draft(&draft);
+        fields.set("intent", "saturation");
+        fields.set("black_point", false);
+        fields.set("as_image", false);
+        body::draft_from_fields(&mut draft, &fields, &["intent".to_owned(), "black_point".to_owned(), "as_image".to_owned()]);
+        let colour = draft.colour.as_ref().expect("still the profile");
+        assert_eq!((colour.intent, colour.black_point), (print::colour::Intent::Saturation, false));
+
+        let mut fields = body::fields_from_draft(&draft);
+        fields.set("colour", "printer");
+        body::draft_from_fields(&mut draft, &fields, &["colour".to_owned()]);
+        assert!(draft.colour.is_none() && !draft.as_image, "the printer manages colour, and Print as image is the user's own again");
+    }
+
     #[test]
     fn composed_sheets_keep_exact_scaling_and_the_dialogs_duplex_choice() {
         let draft = PrintDraft { duplex: Some(spool::Duplex::LongEdge), ..PrintDraft::default() };
