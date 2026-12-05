@@ -996,10 +996,7 @@ impl PdfCraftApp {
         // A DeleteWidget goes first (the commit's scripts can change the widgets, so its index is only right against
         // the document as it stood). The commit is addressed by field name, so it survives the delete of the draft's
         // own widget: once the delete has landed (below), the queued draft is moved to the widget it is on now.
-        let deleted = self.views.get(i).and_then(|v| match v.session.pending_edit.as_ref() {
-            Some(Edit::DeleteWidget { name, widget }) => Some((name.clone(), *widget)),
-            _ => None,
-        });
+        let deleted = self.deleted_widgets(i);
         let scroll_first = self.views.get(i).and_then(|v| v.session.pending_edit.as_ref()).is_none_or(|e| {
             // Edits addressed purely by field name (nothing the commit's scripts could shift), and the two that take
             // the whole form with them, so the typed value is flattened. DuplicateField (pages), DeleteWidget (a widget index, adjusted after it lands) and SetFieldImageTarget (an object reference) hold positions of the
@@ -1026,8 +1023,10 @@ impl PdfCraftApp {
         let typed_key = self.views.get(i).and_then(|v| v.session.forms.committed.as_ref().map(|d| (d.name.clone(), d.widget)));
         let applied = self.apply_pass_edit(ctx, i, reopen);
         let landed = generation(self) != before;
-        if landed && let Some((name, gone)) = deleted {
-            self.follow_deleted_widget(i, &name, gone);
+        if landed {
+            for (name, gone, hit) in deleted {
+                self.follow_deleted_widget(i, &name, gone, hit);
+            }
         }
         if !scroll_first {
             refused = self.apply_scroll_commit(ctx, i, reopen);
@@ -1064,20 +1063,43 @@ impl PdfCraftApp {
         }
     }
 
-    /// A widget of `name` was deleted on tab `i`: the queued scroll commit for that field (addressed by field name)
-    /// keeps its value and its draft follows its widget. A later widget moves down one; the deleted widget's draft
-    /// moves to a surviving one (so a refusal reopens and reveals a widget that exists). When the field went with its
-    /// last widget, the commit is dropped without a word, as for DeleteField.
-    fn follow_deleted_widget(&mut self, i: usize, name: &str, gone: usize) {
-        let left = self
-            .views
-            .get(i)
-            .and_then(|v| self.session.get(v.id))
-            .map_or(0, |d| d.form.iter().find(|f| f.name == name).map_or(0, |f| f.widgets.len()));
-        let Some(forms) = self.views.get_mut(i).map(|v| &mut v.session.forms) else { return };
-        if !forms.scroll_commit.as_ref().is_some_and(|(_, f)| f.name == name) {
+    /// The widgets the tab's queued pass edit deletes (a DeleteWidget, or each of a top-level Batch's, in batch order),
+    /// each with the field it hits: the first field with that name, as `delete_widget` picks it, read before the pass.
+    fn deleted_widgets(&self, i: usize) -> Vec<(String, usize, Option<pdfcraft_cos::ObjRef>)> {
+        let Some(view) = self.views.get(i) else { return Vec::new() };
+        let form = self.session.get(view.id).map(|d| d.form.as_slice()).unwrap_or(&[]);
+        let one = |e: &Edit| match e {
+            Edit::DeleteWidget { name, widget } => Some((name.clone(), *widget, form.iter().find(|f| f.name == *name).map(|f| f.obj))),
+            _ => None,
+        };
+        match view.session.pending_edit.as_ref() {
+            Some(Edit::Batch { edits, .. }) => edits.iter().filter_map(one).collect(),
+            Some(e) => one(e).into_iter().collect(),
+            None => Vec::new(),
+        }
+    }
+
+    /// A widget of the field `hit` (named `name`) was deleted on tab `i`: the queued scroll commit for that field
+    /// (addressed by field name) keeps its value and its draft follows its widget, when the draft is on that field
+    /// and not on a twin that shares the name. A later widget moves down one. The deleted widget's draft moves to the
+    /// widget that slid into its slot (the one before when the last was deleted), so a refusal reopens and reveals a
+    /// widget that exists. When the field went with its last widget, the commit is dropped without a word, as for
+    /// DeleteField.
+    fn follow_deleted_widget(&mut self, i: usize, name: &str, gone: usize, hit: Option<pdfcraft_cos::ObjRef>) {
+        let Some(view) = self.views.get(i) else { return };
+        let form = self.session.get(view.id).map(|d| d.form.as_slice()).unwrap_or(&[]);
+        let left = hit.and_then(|o| form.iter().find(|f| f.obj == o && f.name == name)).map_or(0, |f| f.widgets.len());
+        // The draft's own field (by object) must be the one the delete hit.
+        let on_hit = view
+            .session
+            .forms
+            .scroll_commit
+            .as_ref()
+            .is_some_and(|(_, f)| f.name == name && f.obj.or_else(|| form.iter().find(|x| x.name == name).map(|x| x.obj)) == hit);
+        if !on_hit {
             return;
         }
+        let Some(forms) = self.views.get_mut(i).map(|v| &mut v.session.forms) else { return };
         if left == 0 {
             forms.scroll_commit = None;
         } else if let Some((_, f)) = forms.scroll_commit.as_mut() {
@@ -2153,8 +2175,8 @@ mod revert_draft_tests {
         let mut app = app();
         let ctx = egui::Context::default();
         two_widgets_with_commit(&mut app, &ctx, "Typed", 0);
-        crate::notices::texts(&mut app, &ctx);
         assert_eq!(app.apply_queued_edit(&ctx, 0), (true, true, false));
+        assert!(crate::notices::texts(&mut app, &ctx).is_empty(), "nothing is reported");
         assert_eq!(value_of(&app, "name"), ["Typed"]);
         let forms = &app.views[0].session.forms;
         assert!(forms.focus.is_none() && forms.scroll_commit.is_none() && forms.refused_off_screen.is_none());
@@ -2208,6 +2230,100 @@ mod revert_draft_tests {
         assert!(crate::notices::texts(&mut app, &ctx).is_empty(), "nothing is reported");
     }
 
+    /// Twins: two fields named "dup" (A with two widgets, B with three), a date format on both, and a refused value
+    /// queued for widget 2 of B.
+    fn twins_pdf() -> Vec<u8> {
+        let widget = |parent: usize, y: usize| {
+            format!("<< /Type /Annot /Subtype /Widget /FT /Tx /Parent {parent} 0 R /Rect [20 {y} 120 {}] /P 3 0 R /F 4 >>", y + 14)
+        };
+        let ids = |a: &[usize]| a.iter().map(|n| format!("{n} 0 R")).collect::<Vec<_>>().join(" ");
+        let fmt = "/AA << /F << /S /JavaScript /JS (AFDate_FormatEx\\(\"mm/dd/yyyy\"\\);) >> >>";
+        let mut objs = vec![
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] /DA (/Helv 10 Tf 0 g) /DR << /Font << /Helv 14 0 R >> >> >> >>"
+                .to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 400 400] >>".to_string(),
+            format!("<< /Type /Page /Parent 2 0 R /Annots [{}] >>", ids(&[6, 7, 8, 9, 10])),
+            format!("<< /FT /Tx /T (dup) {fmt} /Kids [{}] >>", ids(&[6, 7])),
+            format!("<< /FT /Tx /T (dup) {fmt} /Kids [{}] >>", ids(&[8, 9, 10])),
+        ];
+        for (k, parent) in [4, 4, 5, 5, 5].into_iter().enumerate() {
+            objs.push(widget(parent, 20 + 30 * k));
+        }
+        while objs.len() < 13 {
+            objs.push("null".into());
+        }
+        objs.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into());
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+        for o in offsets {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+        out
+    }
+
+    fn twins_with_refused_draft_on_b(pending: Edit) -> (PdfCraftApp, egui::Context) {
+        let mut app = PdfCraftApp::for_unit_tests();
+        let ctx = egui::Context::default();
+        app.open_bytes(&ctx, "twins.pdf", None, twins_pdf()).unwrap();
+        let form = app.session.get(app.views[0].id).unwrap().form.clone();
+        assert_eq!(form.iter().map(|f| f.widgets.len()).collect::<Vec<_>>(), [2, 3], "two twins");
+        let mut draft = focus("12/");
+        draft.name = "dup".into();
+        draft.obj = Some(form[1].obj);
+        draft.widget = 2;
+        app.views[0].session.forms.focus = Some(draft);
+        crate::forms_ui::commit_off_screen(&mut app.views[0].session, &form);
+        assert!(app.views[0].session.forms.scroll_commit.is_some());
+        app.views[0].session.pending_edit = Some(pending);
+        (app, ctx)
+    }
+
+    /// A DeleteWidget hits the first field with the name: a draft on a same-name twin keeps its widget.
+    #[test]
+    fn deleting_a_widget_of_one_twin_leaves_the_draft_on_the_other_twin_alone() {
+        let (mut app, ctx) = twins_with_refused_draft_on_b(Edit::DeleteWidget { name: "dup".into(), widget: 0 });
+        assert_eq!(app.apply_queued_edit(&ctx, 0), (true, true, true));
+        let form = &app.session.get(app.views[0].id).unwrap().form;
+        assert_eq!(form.iter().map(|f| f.widgets.len()).collect::<Vec<_>>(), [1, 3], "twin A lost a widget");
+        let forms = &app.views[0].session.forms;
+        assert_eq!(forms.focus.as_ref().map(|f| f.widget), Some(2));
+        assert_eq!(forms.refused_off_screen.as_ref().map(|h| h.2), Some(2));
+    }
+
+    /// Prepare's multi-select delete is a Batch of DeleteWidget, latest widget first: the draft follows each.
+    #[test]
+    fn a_batch_of_widget_deletes_moves_the_draft_down_for_each() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        date_format_on_name(&mut app, &ctx);
+        app.try_apply_edit(&ctx, Edit::InsertBlankPage { at: 1, width: 612.0, height: 792.0 }).unwrap();
+        app.try_apply_edit(&ctx, Edit::InsertBlankPage { at: 2, width: 612.0, height: 792.0 }).unwrap();
+        app.try_apply_edit(&ctx, Edit::DuplicateField { name: "name".into(), pages: vec![1] }).unwrap();
+        app.try_apply_edit(&ctx, Edit::DuplicateField { name: "name".into(), pages: vec![2] }).unwrap();
+        let mut draft = focus("12/");
+        draft.widget = 2;
+        app.views[0].session.forms.focus = Some(draft);
+        let form = app.session.get(app.views[0].id).unwrap().form.clone();
+        assert_eq!(form.iter().find(|f| f.name == "name").map(|f| f.widgets.len()), Some(3));
+        crate::forms_ui::commit_off_screen(&mut app.views[0].session, &form);
+        app.views[0].session.pending_edit = Some(Edit::Batch {
+            label: "Delete 2 fields".into(),
+            edits: vec![Edit::DeleteWidget { name: "name".into(), widget: 1 }, Edit::DeleteWidget { name: "name".into(), widget: 0 }],
+        });
+        assert_eq!(app.apply_queued_edit(&ctx, 0), (true, true, true));
+        let forms = &app.views[0].session.forms;
+        assert_eq!(forms.focus.as_ref().map(|f| f.widget), Some(0));
+        assert_eq!(forms.refused_off_screen.as_ref().map(|h| h.2), Some(0));
+        assert!(app.views[0].session.pending_page.is_some());
+    }
+
     /// A DeleteWidget the document refuses (it allows filling but not changing) leaves the commit as it was: the
     /// typed value still lands.
     #[test]
@@ -2233,6 +2349,42 @@ mod revert_draft_tests {
         // (applied, the pass landed, refused): the delete is refused, so the pass did not land; the commit did.
         assert_eq!(app.apply_queued_edit(&ctx, 0), (true, false, false));
         assert_eq!(value_of(&app, "name"), ["Typed"]);
+    }
+
+    /// The document refuses the delete of a widget of a two-widget field: the draft on widget 1 with a refused value
+    /// stays on widget 1 (it must not follow a delete that did not happen) and the editor reopens there.
+    #[test]
+    fn a_refused_delete_widget_does_not_move_the_draft_of_a_two_widget_field() {
+        let mut doc = pdfcraft_cos::Document::open(std::sync::Arc::new(twins_pdf())).unwrap();
+        doc.set_encryption(&pdfcraft_cos::NewEncryption {
+            algorithm: pdfcraft_cos::Algorithm::Aes256,
+            user_password: "",
+            owner_password: "owner",
+            permissions: -1 ^ 8,
+            encrypt_metadata: true,
+            seed: [5; 32],
+        })
+        .unwrap();
+        let bytes = pdfcraft_cos::write_full(&doc, &Default::default()).unwrap();
+        let mut app = PdfCraftApp::for_unit_tests();
+        let ctx = egui::Context::default();
+        app.open_bytes(&ctx, "restricted.pdf", None, bytes).unwrap();
+        let form = app.session.get(app.views[0].id).unwrap().form.clone();
+        assert_eq!(form.first().map(|f| f.widgets.len()), Some(2));
+        let mut draft = focus("12/");
+        draft.name = "dup".into();
+        draft.obj = Some(form[0].obj);
+        draft.widget = 1;
+        app.views[0].session.forms.focus = Some(draft);
+        crate::forms_ui::commit_off_screen(&mut app.views[0].session, &form);
+        app.views[0].session.pending_edit = Some(Edit::DeleteWidget { name: "dup".into(), widget: 0 });
+        // The delete is refused (the pass did not land); the typed value is refused by the format.
+        assert_eq!(app.apply_queued_edit(&ctx, 0), (true, false, true));
+        let form = &app.session.get(app.views[0].id).unwrap().form;
+        assert_eq!(form.first().map(|f| f.widgets.len()), Some(2), "nothing was deleted");
+        let forms = &app.views[0].session.forms;
+        assert_eq!(forms.focus.as_ref().map(|f| f.widget), Some(1));
+        assert_eq!(forms.refused_off_screen.as_ref().map(|h| h.2), Some(1));
     }
 
     /// A typed value refused by the format (queued as the pass's own edit) with a field tool chosen leaves an editor
