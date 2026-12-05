@@ -157,6 +157,12 @@ impl<'a> PageLinks<'a> {
         let placed = self.pages.iter().find(|placed| placed.page == press.page)?;
         self.on_page(placed).read(press)
     }
+
+    /// What Enter on the focused link part `owner` of `page` does: what a click on it does.
+    pub(crate) fn activate(&self, owner: Owner, page: usize) -> Option<LinkEvent> {
+        let placed = self.pages.iter().find(|placed| placed.page == page)?;
+        self.on_page(placed).follow(owner)
+    }
 }
 
 impl LinksOnPage<'_> {
@@ -167,11 +173,12 @@ impl LinksOnPage<'_> {
         }
     }
 
+    /// The links a click follows, each a Tab stop so Enter follows it from the keyboard too.
     fn follow_parts(&self, out: &mut Vec<PagePart>) {
         for link in self.info.links.iter().filter(|l| l.page == self.page) {
             let tip = self.unobstructed.then(|| target_label(self.info, &link.target));
             for shape in self.link_shapes(link) {
-                out.push(link_part(Owner::Link { index: link.index }, self.page, shape, tip.clone()));
+                out.push(link_part(Owner::Link { index: link.index }, self.page, shape, tip.clone()).focusable());
             }
         }
         if !self.text_links {
@@ -190,7 +197,7 @@ impl LinksOnPage<'_> {
                     self.xf.norm_to_screen(r[2] / self.xf.pw, r[3] / self.xf.ph),
                 );
                 if rect.is_finite() {
-                    out.push(link_part(Owner::TextLink { index }, self.page, HitShape::Rect(rect), tip.clone()));
+                    out.push(link_part(Owner::TextLink { index }, self.page, HitShape::Rect(rect), tip.clone()).focusable());
                 }
             }
         }
@@ -249,21 +256,31 @@ impl LinksOnPage<'_> {
         }
         let primary = start.button == PointerButton::Primary;
         match (self.mode, press.owner) {
-            (LinkMode::Follow, Owner::Link { index }) if primary && self.follows() => {
+            (LinkMode::Follow, Owner::Link { .. } | Owner::TextLink { .. }) if primary => self.follow(press.owner),
+            (LinkMode::Edit, Owner::Link { index }) if primary => Some(LinkEvent::Select { page: self.page, index, clicks: start.clicks }),
+            (LinkMode::Follow | LinkMode::Edit, Owner::Link { index }) if start.button == PointerButton::Secondary => {
+                Some(LinkEvent::Context { page: self.page, index })
+            }
+            _ => None,
+        }
+    }
+
+    /// Following `owner`, a link or a web or email address written as page text (#4207), on this page: what a
+    /// click on it and Enter on its Tab stop both do, with the same check and confirmation on opening.
+    fn follow(&self, owner: Owner) -> Option<LinkEvent> {
+        if !self.follows() {
+            return None;
+        }
+        match owner {
+            Owner::Link { index } => {
                 let link = self.info.links.iter().find(|l| l.page == self.page && l.index == index)?;
                 let javascript = matches!(link.target, LinkTarget::JavaScript(_)).then_some((link.page, link.index));
                 Some(LinkEvent::Follow { target: link.target.clone(), javascript })
             }
-            // A web or email address written as page text (#4207): the same click, the same check and
-            // confirmation on opening.
-            (LinkMode::Follow, Owner::TextLink { index }) if primary && self.follows() => {
+            Owner::TextLink { index } => {
                 let (_, found) = self.session.text_links.get(&self.page)?;
                 let uri = found.get(index)?.uri.clone();
                 Some(LinkEvent::Follow { target: LinkTarget::Uri(uri), javascript: None })
-            }
-            (LinkMode::Edit, Owner::Link { index }) if primary => Some(LinkEvent::Select { page: self.page, index, clicks: start.clicks }),
-            (LinkMode::Follow | LinkMode::Edit, Owner::Link { index }) if start.button == PointerButton::Secondary => {
-                Some(LinkEvent::Context { page: self.page, index })
             }
             _ => None,
         }
