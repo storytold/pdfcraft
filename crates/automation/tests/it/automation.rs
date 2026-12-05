@@ -8297,7 +8297,7 @@ fn dest_list_lists_every_named_destination_with_its_page_and_view() {
     let mut a = auto(&root);
     let doc = ok(&mut a, "doc_open", json!({ "path": "manual.pdf" }))["doc"].clone();
     let listed = ok(&mut a, "dest_list", json!({ "doc": doc }));
-    assert_eq!(listed["count"], 3, "{listed}");
+    assert_eq!((&listed["count"], &listed["complete"]), (&json!(3), &json!(true)), "{listed}");
     assert_eq!(
         listed["destinations"],
         json!([
@@ -8313,7 +8313,7 @@ fn dest_list_lists_every_named_destination_with_its_page_and_view() {
     assert_eq!(opened["destination"]["view"], listed["destinations"][0]["view"], "{opened}");
     // A document without names lists none.
     let plain = ok(&mut a, "doc_open", json!({ "path": "plain.pdf" }))["doc"].clone();
-    assert_eq!(ok(&mut a, "dest_list", json!({ "doc": plain })), json!({ "count": 0, "destinations": [] }));
+    assert_eq!(ok(&mut a, "dest_list", json!({ "doc": plain })), json!({ "count": 0, "destinations": [], "complete": true }));
 }
 
 #[test]

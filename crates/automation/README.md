@@ -271,10 +271,11 @@ including its original mixture. Save/reopen preserves the resulting normalized c
 ## Named destinations
 
 `dest_list {doc}` lists every named destination of a document, sorted by name: the keys of its
-`/Names /Dests` tree and of the older catalog `/Dests` dictionary (a name in both is listed once,
-from the tree). Each has `name`, a 1-based `page` and `view` in the shape `doc_open` reports a
-destination in; a destination that leads to no page of the document has `page` and `view` null.
-Every listed name is one `doc_open` takes as `#nameddest=`.
+`/Names /Dests` tree and of the older catalog `/Dests` dictionary. A name is listed once however
+its keys are written, with the destination `doc_open` opens for it as `#nameddest=`. Each has
+`name`, a 1-based `page` and `view` in the shape `doc_open` reports a destination in; a
+destination that leads to no page of the document has `page` and `view` null. `complete` is false
+when the name tree holds more key bytes than are read (16 MiB), and the names past that are left out.
 
 ## Opening local GoToR links
 

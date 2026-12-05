@@ -106,7 +106,10 @@ impl<'a> Inspector<'a> {
                     // Every key is hashed, so its bytes are spent from one allowance for the whole
                     // tree (a key repeated by reference is charged each time); one past it is
                     // not indexed. Only a first occurrence is copied.
-                    let Some(left) = key_budget.checked_sub(key.len()) else { continue };
+                    let Some(left) = key_budget.checked_sub(key.len()) else {
+                        self.name_keys_dropped.set(true);
+                        continue;
+                    };
                     *key_budget = left;
                     if !out.contains_key(key.as_slice()) {
                         out.insert(key.clone(), v);
@@ -479,15 +482,9 @@ fn label_work(left: &mut usize, count: usize) -> Result<(), &'static str> {
 /// destination is read.
 /// Read like [`inspect`]: the lazy reader first, lopdf's tolerant one when the lazy reader fails.
 pub fn named_destination(bytes: Arc<Vec<u8>>, password: Option<&str>, name: &str) -> Option<(usize, DestView)> {
-    // PDFDocEncoding bytes that are also UTF-8 read as UTF-8, so only this finds "Ã©" written C3 A9.
-    let pdfdoc: Option<Vec<u8>> = name.chars().map(pdfcraft_cos::pdfdoc_byte).collect();
     let find = |doc: &dyn Structure| {
         let insp = Inspector::new(doc);
-        let dest = insp
-            .named_dest(name.as_bytes())
-            .or_else(|| pdfdoc.as_deref().and_then(|key| insp.named_dest(key)))
-            .or_else(|| insp.named_dest_by_text(name))?;
-        insp.dest(dest, 1).filter(|(page, _)| *page < insp.page_ids.len())
+        resolve_named(&insp, name)
     };
     let lazy = catch_unwind(AssertUnwindSafe(|| {
         let doc = LazyStructure::new(bytes.clone(), password).ok()?;
@@ -502,6 +499,26 @@ pub fn named_destination(bytes: Arc<Vec<u8>>, password: Option<&str>, name: &str
     catch_unwind(AssertUnwindSafe(|| find(&Document::load_mem_with_options(&bytes, load_options(password)).ok()?))).ok().flatten()
 }
 
+/// The (0-based page, view) the named destination `name` leads to, looked up as [`named_destination`] describes:
+/// its UTF-8 bytes, then its PDFDocEncoding bytes, then a key that reads as it, each in the name tree first.
+fn resolve_named(insp: &Inspector<'_>, name: &str) -> Option<(usize, DestView)> {
+    // PDFDocEncoding bytes that are also UTF-8 read as UTF-8, so only this finds "Ã©" written C3 A9.
+    let pdfdoc: Option<Vec<u8>> = name.chars().map(pdfcraft_cos::pdfdoc_byte).collect();
+    let dest = insp
+        .named_dest(name.as_bytes())
+        .or_else(|| pdfdoc.as_deref().and_then(|key| insp.named_dest(key)))
+        .or_else(|| insp.named_dest_by_text(name))?;
+    insp.dest(dest, 1).filter(|(page, _)| *page < insp.page_ids.len())
+}
+
+/// A document's named destinations ([`named_destinations`]), and whether the list is complete: it is not when the
+/// name tree held more key bytes than are read, and the ones past that were left out.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NamedDestinations {
+    pub destinations: Vec<NamedDestination>,
+    pub complete: bool,
+}
+
 /// One named destination of a document ([`named_destinations`]): its name as text, and the (0-based page, view) it
 /// leads to, `None` when it leads to no page of the document.
 #[derive(Clone, Debug, PartialEq)]
@@ -510,31 +527,24 @@ pub struct NamedDestination {
     pub target: Option<(usize, DestView)>,
 }
 
-/// Every named destination of the document (ISO 32000-2 §12.3.2.4): the keys of the `/Names /Dests` name tree, then
-/// those of the PDF 1.1 catalog `/Dests` dictionary the tree does not already have, each resolved as
-/// [`named_destination`] resolves one. A tree key reads as a text string (UTF-16 or PDFDocEncoding), a `/Dests` name
-/// as UTF-8 when it is UTF-8, else PDFDocEncoding; the list is sorted by name, and a name that appears twice keeps
-/// the tree's entry. `None` when the document can't be read.
+/// Every named destination of the document (ISO 32000-2 §12.3.2.4): the keys of the `/Names /Dests` name tree and of
+/// the PDF 1.1 catalog `/Dests` dictionary. A tree key reads as a text string (UTF-16 or PDFDocEncoding), a `/Dests`
+/// name as UTF-8 when it is UTF-8, else PDFDocEncoding; the list is sorted by name, a name is listed once however many
+/// keys read as it, and its target is the one [`named_destination`] finds for that name, so the list and an open by
+/// name agree. `None` when the document can't be read.
 /// Read like [`inspect`]: the lazy reader first, lopdf's tolerant one when the lazy reader fails.
-pub fn named_destinations(bytes: Arc<Vec<u8>>, password: Option<&str>) -> Option<Vec<NamedDestination>> {
+pub fn named_destinations(bytes: Arc<Vec<u8>>, password: Option<&str>) -> Option<NamedDestinations> {
     let list = |doc: &dyn Structure| {
         let insp = Inspector::new(doc);
-        let pages = insp.page_ids.len();
-        let resolve = |dest: &Object| insp.dest(dest, 1).filter(|(page, _)| *page < pages);
-        let mut out: Vec<NamedDestination> =
-            insp.named.iter().map(|(key, dest)| NamedDestination { name: text_string(key), target: resolve(dest) }).collect();
+        let mut names: Vec<String> = insp.named.keys().map(|key| text_string(key)).collect();
         if let Some(dests) = doc.catalog().ok().and_then(|c| c.get(b"Dests").ok()).and_then(|o| insp.dict(o)) {
-            for (key, dest) in dests.iter() {
-                if !insp.named.contains_key(key.as_slice()) {
-                    // A name object: UTF-8 when it reads as UTF-8, PDFDocEncoding in older files.
-                    let name = std::str::from_utf8(key).map_or_else(|_| text_string(key), str::to_owned);
-                    out.push(NamedDestination { name, target: resolve(dest) });
-                }
-            }
+            // A name object: UTF-8 when it reads as UTF-8, PDFDocEncoding in older files.
+            names.extend(dests.iter().map(|(key, _)| std::str::from_utf8(key).map_or_else(|_| text_string(key), str::to_owned)));
         }
-        out.sort_by(|a, b| a.name.cmp(&b.name));
-        out.dedup_by(|later, first| later.name == first.name);
-        out
+        names.sort();
+        names.dedup();
+        let destinations = names.into_iter().map(|name| NamedDestination { target: resolve_named(&insp, &name), name }).collect();
+        NamedDestinations { destinations, complete: !insp.name_keys_dropped.get() }
     };
     let lazy = catch_unwind(AssertUnwindSafe(|| {
         let doc = LazyStructure::new(bytes.clone(), password).ok()?;
@@ -645,7 +655,9 @@ mod open_dest_tests {
     }
 
     fn listed(catalog: &str, extra: &[String]) -> Vec<(String, Option<(usize, DestView)>)> {
-        super::named_destinations(Arc::new(pdf(catalog, extra)), None).expect("the PDF reads").into_iter().map(|d| (d.name, d.target)).collect()
+        let all = super::named_destinations(Arc::new(pdf(catalog, extra)), None).expect("the PDF reads");
+        assert!(all.complete);
+        all.destinations.into_iter().map(|d| (d.name, d.target)).collect()
     }
 
     /// #9155: every named destination, from the name tree and the PDF 1.1 catalog /Dests, sorted by name, each with
@@ -669,10 +681,28 @@ mod open_dest_tests {
             ],
             "the tree's \"here\" wins over the catalog's; a UTF-8 /Dests name reads as UTF-8"
         );
+        // Each listed target is the one an open by that name finds (named_destination), also when a UTF-16 tree key
+        // and a UTF-8 catalog name read as the same text: the catalog's UTF-8 bytes match the name first there.
+        let both = "/Names << /Dests << /Names [<FEFF0074006800E9> [4 0 R /Fit]] >> >> /Dests << /th#C3#A9 [5 0 R /Fit] >>";
+        assert_eq!(listed(both, &[]), [("thé".to_string(), Some((2, DestView::Fit)))]);
+        assert_eq!(named(both, &[], "thé"), Some((2, DestView::Fit)));
+        for (name, target) in listed(tree, &nodes) {
+            assert_eq!(named(tree, &nodes, &name), target, "{name}");
+        }
         // A PDF 1.1 name in PDFDocEncoding, a document with no names, and bytes that aren't a PDF.
         assert_eq!(listed("/Dests << /th#E9 [4 0 R /Fit] >>", &[]), [("thé".to_string(), Some((1, DestView::Fit)))]);
         assert_eq!(listed("", &[]), []);
         assert_eq!(super::named_destinations(Arc::new(b"not a pdf".to_vec()), None), None);
+    }
+
+    /// A name tree whose keys pass the key allowance is listed as far as it was read, and said to be incomplete.
+    #[test]
+    fn a_name_tree_past_the_key_allowance_is_listed_as_incomplete() {
+        let key = "k".repeat(1 << 20);
+        let pairs: String = (0..17).map(|i| format!("({key}{i}) [3 0 R /Fit] ")).collect();
+        let all = super::named_destinations(Arc::new(pdf(&format!("/Names << /Dests << /Names [{pairs}] >> >>"), &[])), None).expect("the PDF reads");
+        assert!(!all.complete, "17 one-MiB keys pass the 16 MiB allowance");
+        assert!(!all.destinations.is_empty() && all.destinations.len() < 17, "{}", all.destinations.len());
     }
 
     #[test]
