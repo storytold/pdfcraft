@@ -263,11 +263,13 @@ fn a_shift_click_on_an_xfa_button_reaches_its_script() {
     h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: shift });
     h.run_steps(1);
     h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: false, modifiers: shift });
-    h.run_steps(4);
-    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
     h.run_steps(1);
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    // The click runs on a worker: wait for its rows rather than a fixed number of frames.
+    until(&mut h, "the Shift-click adds three rows", |h| rows(h) != 1);
     assert_eq!(rows(&h), 4, "script console: {:?}", h.state().js_console.log);
     click_field(&mut h, "addRow");
+    until(&mut h, "the plain click adds a row", |h| rows(h) != 4);
     assert_eq!(rows(&h), 5, "a plain click adds one row");
 }
 

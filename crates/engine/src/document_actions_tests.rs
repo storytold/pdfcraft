@@ -210,7 +210,7 @@ fn a_mouse_up_script_reads_the_keys_held() {
         "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 6 0 R] >>".into(),
         "<< /Type /Annot /Subtype /Widget /FT /Tx /T (log) /V () /Rect [20 250 180 270] /P 3 0 R /F 4 >>".into(),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
-        "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (go) /Rect [20 200 180 220] /P 3 0 R /F 4 /AA << /U << /S /JavaScript /JS (getField\\('log'\\).value = event.shift + ',' + event.modifier;) >> >> >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (go) /Rect [20 200 180 220] /P 3 0 R /F 4 /AA << /U << /S /JavaScript /JS (getField\\('log'\\).value = event.shift + ',' + event.modifier;) >> /Fo << /S /JavaScript /JS (getField\\('log'\\).value = 'focus ' + event.shift + ',' + event.modifier;) >> >> >>".into(),
     ];
     let mut s = Session::new();
     let id = s.open("keys.pdf", None, Arc::new(pdf_of(&objs)), None).unwrap();
@@ -219,6 +219,10 @@ fn a_mouse_up_script_reads_the_keys_held() {
     assert_eq!(log(&s, id), "true,false");
     s.field_trigger(id, "go", 0, Trigger::MouseUp).unwrap();
     assert_eq!(log(&s, id), "false,false");
+    // Only a press or release carries keys: focus comes unasked, with none held.
+    let both = crate::js::Keys { shift: true, modifier: true };
+    s.field_trigger_target(id, "go", None, 0, Trigger::OnFocus, both).unwrap();
+    assert_eq!(log(&s, id), "focus false,false");
 }
 
 /// A click's Mouse Down may ask to print; losing the focus, which happens unasked, may not.

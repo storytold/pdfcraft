@@ -1020,6 +1020,8 @@ impl Session {
             Trigger::OnBlur => "Blur",
             other => other.label(),
         };
+        // Only a press or release is made with keys; focus and hover come unasked.
+        let keys = if matches!(trigger, Trigger::MouseUp | Trigger::MouseDown) { keys } else { Keys::default() };
         let before = doc.generation;
         let mut out = JsOutput::default();
         // Each action of a /Next chain runs on its own, as Acrobat runs them: one that fails
