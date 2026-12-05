@@ -169,6 +169,7 @@ impl crate::PdfCraftApp {
             "progress": progress,
             "password_prompt": self.password_prompt.is_some(),
             "close_prompt": self.close_guard.is_some(),
+            "agents": self.agents_ui_state(),
         })
     }
 
