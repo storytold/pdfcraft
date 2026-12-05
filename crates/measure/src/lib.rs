@@ -3,6 +3,7 @@
 //! annotations use the measurement intents of line, polygon and polyline annotations (§12.5.6).
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+pub mod centre;
 pub mod number_format;
 pub mod snap;
 use number_format::{Formats, NumberFormat};
@@ -20,6 +21,8 @@ pub enum MeasureError {
     Invalid(String),
     #[error(transparent)]
     Annotation(#[from] pdfcraft_annot::AnnotError),
+    #[error(transparent)]
+    Centre(#[from] centre::Refusal),
 }
 type Result<T> = std::result::Result<T, MeasureError>;
 fn invalid(s: &str) -> MeasureError {

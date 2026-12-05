@@ -229,6 +229,10 @@ impl Edit {
                 pdfcraft_measure::Kind::Perimeter => "Measure perimeter",
                 pdfcraft_measure::Kind::Area => "Measure area",
             }),
+            Edit::AddCentreGeometry(c) => Label::of(match c.geometry {
+                pdfcraft_measure::centre::Geometry::Line { .. } => "Add centre line",
+                pdfcraft_measure::centre::Geometry::Mark(_) => "Add centre mark",
+            }),
             Edit::SetMeasurementScale { .. } => Label::of("Set measurement scale"),
             Edit::AddAnnotation(a) => Label::of(add_annotation(&a.shape)),
             Edit::AddCustomStamp { .. } => Label::of("Add stamp"),
