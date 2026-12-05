@@ -261,6 +261,12 @@ pub(crate) fn chord(s: Shortcut) -> Option<Chord> {
     Some(Chord::new(Mods { cmd: s.command, ctrl: s.mac_ctrl, alt: false, shift: s.shift }, key))
 }
 
+/// The shortcut a menu-only item shows and binds on macOS (`mac`) or elsewhere. Quit has ⌘Q on macOS, where the
+/// layout puts it too; Exit on Windows has no shortcut (#9227).
+pub(crate) fn extra_shortcut(id: &str, shortcut: Option<Shortcut>, mac: bool) -> Option<Shortcut> {
+    if id == QUIT && !mac { None } else { shortcut }
+}
+
 fn extra(id: &str) -> Option<&'static (&'static str, &'static str, Option<Shortcut>)> {
     EXTRA.iter().find(|(e, ..)| *e == id)
 }
@@ -440,7 +446,7 @@ impl PdfCraftApp {
                 (crate::i18n::menu_label(id, &current), spec.shortcut_for(mac).or((id == "edit.copy").then_some(crate::commands::COPY)))
             }
             None => match extra(id) {
-                Some((_, label, shortcut)) => (tl!(label).to_owned(), *shortcut),
+                Some((_, label, shortcut)) => (tl!(label).to_owned(), extra_shortcut(id, *shortcut, mac)),
                 None => (id.to_owned(), None),
             },
         };
@@ -667,5 +673,17 @@ mod tests {
         let bar = linux(&app, &ctx);
         assert!(bar.find(&CommandRef::new(NO_RECENT)).is_some(), "an empty list shows a placeholder");
         assert!(bar.find(&CommandRef::new("file.clear_recent")).is_none());
+    }
+    /// #9227: File > Exit on Windows shows no shortcut and binds none; macOS keeps ⌘Q.
+    #[test]
+    fn exit_has_a_shortcut_on_macos_only() {
+        let (app, ctx) = app(&["a.pdf"]);
+        let quit = CommandRef::new(QUIT);
+        ctx.set_os(egui::os::OperatingSystem::Windows);
+        let windows = craft::menu::layout(&app.menu_bar(&ctx), Target::Windows, &layout_options()).bar;
+        assert_eq!(item(&windows, &quit).shortcut, None, "Exit shows no shortcut on Windows");
+        ctx.set_os(egui::os::OperatingSystem::Mac);
+        let mac = craft::menu::mac_layout(&app.menu_bar(&ctx), &layout_options()).bar;
+        assert!(item(&mac, &quit).shortcut.is_some(), "Quit keeps its macOS shortcut");
     }
 }

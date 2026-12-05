@@ -176,6 +176,12 @@ fn build_strip_entries(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place) -> (V
     (entries, seen_groups, has_combine)
 }
 
+/// The tab strip's Open button reads "Open" with no ellipsis, as the strip always has; the menu item, which does
+/// open a dialog, keeps "Open…" (#9220). It goes through `tl!`, so the interface language applies.
+pub(crate) fn open_button_label() -> String {
+    tl!("Open").to_string()
+}
+
 fn show_strip_row<'a>(
     ui: &mut egui::Ui,
     place: Place,
@@ -220,7 +226,7 @@ fn show_strip_row<'a>(
         let builder = egui::UiBuilder::new().max_rect(room).layout(layout);
         let shown_open = ui.scope_builder(builder, |ui| {
             Button::command("file.open")
-                .label(crate::commands::control_label("file.open"))
+                .label(open_button_label())
                 .variant(craft::theme::Variant::GHOST)
                 .icon(IconId::new("plus"))
                 .show(ui)

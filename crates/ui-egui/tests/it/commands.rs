@@ -709,8 +709,10 @@ fn quit_shortcut_requires_exact_modifiers_and_preserves_unsaved_work() {
             h.step();
             // Catalog commands run in the next frame's input hook.
             h.step();
+            // Windows' Exit has no keyboard shortcut (#9227): Ctrl+Q does nothing there.
+            let should_close = should_close && os == OperatingSystem::Mac;
             assert_eq!(close_requested(&h), should_close, "{os:?}, extra={extra:?}, dirty={dirty}");
-            if dirty {
+            if dirty && os == OperatingSystem::Mac {
                 // The save prompt is a modal laid out after the key pass; let that pass settle
                 // before looking it up.
                 h.run_steps(2);

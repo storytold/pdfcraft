@@ -93,7 +93,10 @@ pub(crate) fn catalog(mac: bool) -> Result<AppCatalog, CommandDefError> {
         push(def, chords);
     }
     for (id, label, shortcut) in EXTRA.iter().filter(|(id, ..)| !FRAMEWORK_EDIT.contains(id)) {
-        push(CommandDef::new(CommandRef::new(*id), *label, Scope::app()), shortcut.and_then(menus::chord).into_iter().collect());
+        push(
+            CommandDef::new(CommandRef::new(*id), *label, Scope::app()),
+            menus::extra_shortcut(id, *shortcut, mac).and_then(menus::chord).into_iter().collect(),
+        );
     }
     for (id, label, icon) in CATALOG_ONLY {
         let mut def = CommandDef::new(CommandRef::new(*id), *label, Scope::app()).with_icon(*icon);
