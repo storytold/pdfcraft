@@ -8855,15 +8855,17 @@ fn dragging_the_rotate_knob_past_the_page_edge_turns_the_picture() {
     assert_eq!(h.state().session.get(id).unwrap().can_undo(), Some("Rotate image"));
 }
 
-/// Organize pages has Acrobat's panel whenever the grid shows, however it was opened, and the
-/// panel's Close ends Organize: the grid closes and All tools comes back.
+/// Organize pages has Acrobat's panel whenever the grid shows, however it was opened. Its header
+/// keeps only the dock close control, and the grid's Close ends Organize and restores All tools.
 #[test]
 fn organize_panel_comes_with_the_grid_and_closes_it() {
     let mut h = organize(3);
     h.get_by_label("Insert");
     h.get_by_label("Bates numbering");
     h.get_by_label("Page properties");
-    h.get_by_label("Close panel").click();
+    assert!(h.query_by_label("Close panel").is_none(), "the panel header has no duplicate close control");
+    h.get_by_label("Close All tools");
+    h.get_all_by_label("Close").last().expect("the grid Close button").click();
     h.run_steps(3);
     assert!(!h.state().views[0].organize, "Close ends Organize");
     assert_eq!(h.state().left, pdfcraft_ui_egui::LeftPanel::AllTools);

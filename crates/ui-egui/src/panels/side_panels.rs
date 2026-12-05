@@ -523,7 +523,6 @@ impl DockPanels<PanelId> for Panels<'_> {
                     IconButton::command(IconSpec::svg(IconId::new("chevron_left")), CommandRef::new("tools.all"))
                         .label(crate::commands::control_label("tools.all"))
                         .show(ui);
-                    IconButton::command(IconSpec::svg(IconId::new("close")), CommandRef::new("page.organize")).label(tl!("Close panel")).show(ui);
                 } else if (self.app.left == LeftPanel::Tool("edit") && self.app.mode != Mode::Edit)
                     || (self.app.mode == Mode::AllTools && matches!(self.app.left, LeftPanel::Tool(_)))
                 {
