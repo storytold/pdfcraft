@@ -92,7 +92,12 @@ impl<'a> Inspector<'a> {
         out: &mut HashMap<Vec<u8>, &'a Object>,
         key_budget: &mut usize,
     ) {
-        if depth > 32 || !seen.insert(node as *const _) {
+        if depth > 32 {
+            // A tree deeper than this is read only this far: a listing of its names is incomplete.
+            self.name_keys_dropped.set(true);
+            return;
+        }
+        if !seen.insert(node as *const _) {
             return;
         }
         if let Ok(Object::Array(pairs)) = node.get(b"Names").map(|o| self.resolve(o)) {
@@ -502,12 +507,15 @@ pub fn named_destination(bytes: Arc<Vec<u8>>, password: Option<&str>, name: &str
 /// The (0-based page, view) the named destination `name` leads to, looked up as [`named_destination`] describes:
 /// its UTF-8 bytes, then its PDFDocEncoding bytes, then a key that reads as it, each in the name tree first.
 fn resolve_named(insp: &Inspector<'_>, name: &str) -> Option<(usize, DestView)> {
+    resolve_named_with(insp, name, &|name| insp.named_dest_by_text(name))
+}
+
+/// [`resolve_named`] with `by_text` for its last step, the key that reads as `name`: [`named_destinations`] passes an
+/// index built once, where [`Inspector::named_dest_by_text`] scans every key for each name.
+fn resolve_named_with<'a>(insp: &Inspector<'a>, name: &str, by_text: &dyn Fn(&str) -> Option<&'a Object>) -> Option<(usize, DestView)> {
     // PDFDocEncoding bytes that are also UTF-8 read as UTF-8, so only this finds "Ã©" written C3 A9.
     let pdfdoc: Option<Vec<u8>> = name.chars().map(pdfcraft_cos::pdfdoc_byte).collect();
-    let dest = insp
-        .named_dest(name.as_bytes())
-        .or_else(|| pdfdoc.as_deref().and_then(|key| insp.named_dest(key)))
-        .or_else(|| insp.named_dest_by_text(name))?;
+    let dest = insp.named_dest(name.as_bytes()).or_else(|| pdfdoc.as_deref().and_then(|key| insp.named_dest(key))).or_else(|| by_text(name))?;
     insp.dest(dest, 1).filter(|(page, _)| *page < insp.page_ids.len())
 }
 
@@ -536,14 +544,24 @@ pub struct NamedDestination {
 pub fn named_destinations(bytes: Arc<Vec<u8>>, password: Option<&str>) -> Option<NamedDestinations> {
     let list = |doc: &dyn Structure| {
         let insp = Inspector::new(doc);
-        let mut names: Vec<String> = insp.named.keys().map(|key| text_string(key)).collect();
-        if let Some(dests) = doc.catalog().ok().and_then(|c| c.get(b"Dests").ok()).and_then(|o| insp.dict(o)) {
+        let dests = doc.catalog().ok().and_then(|c| c.get(b"Dests").ok()).and_then(|o| insp.dict(o));
+        // What `named_dest_by_text` finds, indexed once: the first tree key (in the order it searches) that reads as a
+        // text, then the first catalog key. Scanning every key for each name was O(names²).
+        let mut tree_text: HashMap<String, &Object> = HashMap::new();
+        for (key, dest) in &insp.named {
+            tree_text.entry(text_string(key)).or_insert(*dest);
+        }
+        let mut dests_text: HashMap<String, &Object> = HashMap::new();
+        let mut names: Vec<String> = tree_text.keys().cloned().collect();
+        for (key, dest) in dests.iter().flat_map(|d| d.iter()) {
+            dests_text.entry(text_string(key)).or_insert(dest);
             // A name object: UTF-8 when it reads as UTF-8, PDFDocEncoding in older files.
-            names.extend(dests.iter().map(|(key, _)| std::str::from_utf8(key).map_or_else(|_| text_string(key), str::to_owned)));
+            names.push(std::str::from_utf8(key).map_or_else(|_| text_string(key), str::to_owned));
         }
         names.sort();
         names.dedup();
-        let destinations = names.into_iter().map(|name| NamedDestination { target: resolve_named(&insp, &name), name }).collect();
+        let by_text = |name: &str| tree_text.get(name).or_else(|| dests_text.get(name)).copied();
+        let destinations = names.into_iter().map(|name| NamedDestination { target: resolve_named_with(&insp, &name, &by_text), name }).collect();
         NamedDestinations { destinations, complete: !insp.name_keys_dropped.get() }
     };
     let lazy = catch_unwind(AssertUnwindSafe(|| {
@@ -703,6 +721,24 @@ mod open_dest_tests {
         let all = super::named_destinations(Arc::new(pdf(&format!("/Names << /Dests << /Names [{pairs}] >> >>"), &[])), None).expect("the PDF reads");
         assert!(!all.complete, "17 one-MiB keys pass the 16 MiB allowance");
         assert!(!all.destinations.is_empty() && all.destinations.len() < 17, "{}", all.destinations.len());
+    }
+
+    /// A name tree nested past the depth that is read is listed as far as it goes, and said to be incomplete; a tree
+    /// within that depth is complete.
+    #[test]
+    fn a_name_tree_past_the_depth_that_is_read_is_listed_as_incomplete() {
+        let tree = |levels: usize| {
+            // Object 6 is the root; each node's only kid is the next object, and the last holds the names.
+            let mut nodes: Vec<String> = (0..levels).map(|i| format!("<< /Kids [{} 0 R] >>", 7 + i)).collect();
+            nodes.push("<< /Names [(deep) [3 0 R /Fit]] >>".to_string());
+            super::named_destinations(Arc::new(pdf("/Names << /Dests 6 0 R >> /Dests << /top [4 0 R /Fit] >>", &nodes)), None).expect("the PDF reads")
+        };
+        let shallow = tree(5);
+        assert!(shallow.complete);
+        assert_eq!(shallow.destinations.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["deep", "top"]);
+        let deep = tree(40);
+        assert!(!deep.complete, "a tree past depth 32 is not read to its leaves");
+        assert_eq!(deep.destinations.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["top"]);
     }
 
     #[test]
