@@ -1938,19 +1938,22 @@ fn program_texts_for_holes(doc: &Document, font: &Dict, map: &Unicode, reads: &m
     if !matches!(font.get(b"Encoding").map(|e| doc.resolve(e)).as_deref(), Some(Object::Name(n)) if identity(n)) {
         return Vec::new();
     }
-    let mut mapped: Vec<u32> = map.explicit.keys().copied().filter(|c| *c < 0x1_0000).collect();
-    for r in &map.ranges {
-        mapped.extend((r.lo..=r.hi.min(0xFFFF)).take(0x1_0000));
+    if map.explicit.is_empty() && map.ranges.is_empty() {
+        return Vec::new();
     }
-    mapped.sort_unstable();
-    mapped.dedup();
-    let holes: Vec<u32> = mapped
-        .windows(2)
-        .filter_map(|w| <[u32; 2]>::try_from(w).ok())
-        .filter(|[a, b]| b - a > 1 && b - a <= MAX_TO_UNICODE_HOLE + 1)
-        .flat_map(|[a, b]| a + 1..b)
-        .filter(|code| map.text(*code).is_none())
-        .collect();
+    // One pass over the two-byte codes through the map's own indexes, so a map of many
+    // overlapping ranges costs no more than a plain one.
+    let mapped = |code: u32| map.covering(code).is_some() || (map.may_be_explicit(code) && map.explicit.contains_key(&code));
+    let mut holes: Vec<u32> = Vec::new();
+    let mut last: Option<u32> = None;
+    for code in (0..0x1_0000u32).filter(|code| mapped(*code)) {
+        if let Some(before) = last
+            && (2..=MAX_TO_UNICODE_HOLE + 1).contains(&(code - before))
+        {
+            holes.extend(before + 1..code);
+        }
+        last = Some(code);
+    }
     if holes.is_empty() {
         return Vec::new();
     }
@@ -1980,17 +1983,17 @@ fn program_texts_for_holes(doc: &Document, font: &Dict, map: &Unicode, reads: &m
     let Object::Stream(stream) = program.as_ref() else { return Vec::new() };
     let Some(bytes) = reads.decode(stream, MAX_SFNT) else { return Vec::new() };
     let Ok(face) = skrifa::FontRef::from_index(&bytes, 0) else { return Vec::new() };
-    let wanted: HashMap<u32, u32> = holes.iter().filter_map(|&code| gid_of(code).filter(|gid| *gid != 0).map(|gid| (gid, code))).collect();
-    let mut found: HashMap<u32, char> = HashMap::new();
+    // Two codes may select one glyph, so the text is found per glyph and given to each of its codes.
+    let glyphs: Vec<(u32, u32)> = holes.iter().filter_map(|&code| gid_of(code).filter(|gid| *gid != 0).map(|gid| (code, gid))).collect();
+    let mut found: HashMap<u32, Option<char>> = glyphs.iter().map(|&(_, gid)| (gid, None)).collect();
+    let private_use = |c: char| matches!(u32::from(c), 0xE000..=0xF8FF | 0xF_0000..=0xF_FFFD | 0x10_0000..=0x10_FFFD);
     for (codepoint, gid) in face.charmap().mappings() {
-        let Some(&code) = wanted.get(&gid.to_u32()) else { continue };
-        let Some(ch) = char::from_u32(codepoint).filter(|c| !c.is_control() && !matches!(u32::from(*c), 0xE000..=0xF8FF)) else { continue };
+        let Some(have) = found.get_mut(&gid.to_u32()) else { continue };
+        let Some(ch) = char::from_u32(codepoint).filter(|c| !c.is_control() && !private_use(*c)) else { continue };
         // The lowest code point a glyph is reached by, so the result doesn't depend on table order.
-        found.entry(code).and_modify(|have| *have = (*have).min(ch)).or_insert(ch);
+        *have = Some(have.map_or(ch, |lowest| lowest.min(ch)));
     }
-    let mut out: Vec<(u32, String)> = found.into_iter().map(|(code, ch)| (code, ch.to_string())).collect();
-    out.sort_unstable();
-    out
+    glyphs.into_iter().filter_map(|(code, gid)| Some((code, found.get(&gid).copied().flatten()?.to_string()))).collect()
 }
 
 /// A ToUnicode CMap mapping each two-byte code to the same UTF-16 code unit, leaving out the
