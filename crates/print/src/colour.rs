@@ -261,10 +261,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_fifo_named_like_a_profile_is_skipped() {
-        let dir = std::env::temp_dir().join(format!("pdfcraft-print-fifo-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
         let fifo = dir.join("printer.icc");
-        let _ = std::fs::remove_file(&fifo);
         let made = std::process::Command::new("mkfifo").arg(&fifo).status().is_ok_and(|s| s.success());
         if !made {
             eprintln!("mkfifo is unavailable; skipped");
@@ -277,7 +276,6 @@ mod tests {
             let _ = tx.send((installed_profiles_in(&folders).len(), PrinterProfile::read(&path).err()));
         });
         let outcome = rx.recv_timeout(std::time::Duration::from_secs(10));
-        let _ = std::fs::remove_dir_all(&dir);
         let (listed, refused) = outcome.expect("reading the FIFO blocked");
         assert_eq!(listed, 0, "the listing skipped the FIFO");
         assert!(refused.is_some_and(|e| e.contains("not a regular file")), "the FIFO was refused before it was opened");
@@ -368,8 +366,8 @@ mod tests {
     /// profiles, other files and broken ones; a name finds one by description or file name.
     #[test]
     fn installed_profiles_are_rgb_and_grey_ones() {
-        let dir = std::env::temp_dir().join(format!("pdfcraft-print-profiles-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
         std::fs::create_dir_all(dir.join("vendor").join("deeper")).unwrap();
         std::fs::write(dir.join("office.ICC"), Builtin::Srgb.profile().to_bytes().as_slice()).unwrap();
         std::fs::write(dir.join("vendor").join("matte.icm"), lifted_black_grey()).unwrap();
@@ -386,6 +384,5 @@ mod tests {
         assert!(find_installed(&found, "matte").is_some_and(|p| p.gray), "by file stem");
         assert!(find_installed(&found, "office.icc").is_some_and(|p| !p.gray), "by file name");
         assert!(find_installed(&found, "press").is_none());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
