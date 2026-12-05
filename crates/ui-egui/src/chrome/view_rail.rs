@@ -98,8 +98,8 @@ fn controls(app: &mut PdfCraftApp, ui: &mut Ui) {
 
     // The rows' marks come from the commands' checked state (the catalog), not from here.
     let display_icon = if view.view.display == PageDisplay::Single { "file-text" } else { "columns-2" };
-    let display = IconButton::new(IconId::new(display_icon)).label("Page display").popup(PopupKind::Menu).show(ui);
-    Menu::new("Page display").opened_by(&display.response, Trigger::Press).show(ui, |ui, _| {
+    let display = IconButton::new(IconId::new(display_icon)).label(tl!("Page display")).popup(PopupKind::Menu).show(ui);
+    Menu::new(tl!("Page display")).opened_by(&display.response, Trigger::Press).show(ui, |ui, _| {
         for command in [
             "view.layout.single",
             "view.layout.two_up",

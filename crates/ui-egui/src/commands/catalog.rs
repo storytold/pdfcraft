@@ -175,6 +175,16 @@ fn state_of(app: &PdfCraftApp, ctx: &egui::Context, command: &CommandRef, gated:
     if menus::panel(command).is_some_and(|panel| has_content(app, panel)) {
         state = state.marked(true);
     }
+    // The catalog keeps the English labels (the palette also matches them); a control bound to the command reads
+    // in the interface language, as the menu bar does (#9285). Commands with parameters name themselves.
+    if command.params.is_null()
+        && let Some(english) = super::english_label(&command.id)
+    {
+        let shown = crate::i18n::menu_label(&command.id, english);
+        if shown != english {
+            state = state.title(shown);
+        }
+    }
     state
 }
 
