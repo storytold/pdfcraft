@@ -10685,6 +10685,37 @@ fn xfa_scripts_can_remove_rows_twice_and_reset_fields_by_name() {
     assert_eq!(value(&s, "price"), vec!["9".to_string()]);
 }
 
+/// A click script that lowers a repeating subform's minimum through its instance manager's
+/// `occur` (XFA 3.3 p. 354) and removes a row below the template's minimum: the row goes from
+/// the page, the next layout keeps the lower minimum rather than filling the rows up again, and
+/// saving and reopening keeps both.
+#[test]
+fn an_occur_minimum_a_script_lowers_is_laid_out_and_kept() {
+    let tpl = pdfcraft_xfa::fixtures::scripted_template().replace(r#"<occur min="1" max="-1"/>"#, r#"<occur min="3" max="-1"/>"#).replace(
+        r#"if (table._row.count > 1) { table._row.removeInstance(table._row.count - 1); }"#,
+        r#"table._row.occur.min = "0"; table._row.removeInstance(table._row.count - 1);"#,
+    );
+    let bytes = Arc::new(pdfcraft_xfa::fixtures::shell(&tpl));
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("occur.pdf", None, bytes, None).expect("opens");
+    let rows = |s: &Session, id| s.get(id).unwrap().form.iter().filter(|f| f.name.starts_with("amount")).count();
+    assert_eq!(rows(&s, id), 3, "the template's minimum");
+    let o = s.run_javascript(id, "", Some("removeRow")).unwrap();
+    assert_eq!(o.error, None);
+    assert_eq!(rows(&s, id), 2);
+    s.run_javascript(id, "", Some("removeRow")).unwrap();
+    assert_eq!(rows(&s, id), 1, "never below one");
+    let saved = s.save_bytes(id).unwrap();
+    let cos = pdfcraft_cos::Document::open(saved.clone()).unwrap();
+    let kept = pdfcraft_xfa::overrides(&cos).occur;
+    assert_eq!(kept.get("form[0].page1[0].table[0].row[0]").and_then(|c| c.min), Some(0), "{kept:?}");
+    let again = s.open("again.pdf", None, saved, None).unwrap();
+    assert_eq!(rows(&s, again), 1);
+    // Adding rows still works, from the one left.
+    s.run_javascript(again, "", Some("addRow")).unwrap();
+    assert_eq!(rows(&s, again), 2);
+}
+
 /// Streams in `bytes` (every revision) that hold an XFA datasets packet.
 fn datasets_streams(bytes: &Arc<Vec<u8>>) -> usize {
     let cos = pdfcraft_cos::Document::open(bytes.clone()).unwrap();
