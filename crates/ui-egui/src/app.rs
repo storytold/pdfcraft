@@ -389,6 +389,8 @@ impl PdfCraftApp {
             save_window_placement: None,
             #[cfg(target_os = "windows")]
             window_frame: None,
+            #[cfg(target_os = "windows")]
+            root_window: None,
             startup_time: None,
             #[cfg(target_os = "macos")]
             metal_fullscreen: MetalFullscreen::default(),
@@ -814,7 +816,12 @@ impl eframe::App for PdfCraftApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(target_os = "windows")]
+        match &self.root_window {
+            Some(root) => embed::before_ui(ui.ctx(), root),
+            None => embed::before_ui(ui.ctx(), frame),
+        }
+        #[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
         embed::before_ui(ui.ctx(), frame);
         #[cfg(target_os = "macos")]
         self.metal_fullscreen.apply(ui.ctx(), frame);
@@ -824,6 +831,12 @@ impl eframe::App for PdfCraftApp {
         // The native file panels the host's file service asked for, over this window.
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(panels) = self.file_panels.as_mut() {
+            #[cfg(target_os = "windows")]
+            match &self.root_window {
+                Some(root) => panels.pump_with(&mut self.dialogs, Some(root)),
+                None => panels.pump_with(&mut self.dialogs, Some(&*frame)),
+            }
+            #[cfg(not(target_os = "windows"))]
             panels.pump_with(&mut self.dialogs, Some(&*frame));
         }
         let ctx = ui.ctx().clone();

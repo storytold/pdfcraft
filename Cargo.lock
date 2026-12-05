@@ -6741,6 +6741,7 @@ dependencies = [
  "pdfcraft-xfa",
  "plist",
  "proptest",
+ "raw-window-handle",
  "rfd",
  "rustix 1.1.6",
  "serde",

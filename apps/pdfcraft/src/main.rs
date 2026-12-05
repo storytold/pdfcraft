@@ -741,6 +741,7 @@ fn startup_lang(saved: Option<&str>, options: &[(String, String)]) -> pdfcraft_u
 /// interface fonts of `lang`. Once per context, before the app is built.
 fn install_runtime(
     cc: &eframe::CreationContext<'_>,
+    #[cfg(target_os = "windows")] window: Option<&std::sync::Arc<winit::window::Window>>,
     frame: craft::window::policy::Decision,
     lang: pdfcraft_ui_egui::i18n::Lang,
 ) -> Result<(), String> {
@@ -749,7 +750,7 @@ fn install_runtime(
     let ctx = cc.egui_ctx.clone();
     let system = craft::ui::runtime::env::SystemReader::start(move || ctx.request_repaint());
     #[cfg(target_os = "windows")]
-    let windows = std::sync::Arc::new(desktop_monitors::DesktopWindows::new(cc.winit_window()));
+    let windows = std::sync::Arc::new(desktop_monitors::DesktopWindows::new(window));
     #[cfg(not(target_os = "windows"))]
     let windows = std::sync::Arc::new(craft::window::system::SystemWindows);
     let spec = InstallSpec::new(ShellInfo::default().backend(Backend::from_env()), windows).system(system).app_id(app_id()).frame(frame);
@@ -813,8 +814,20 @@ fn app_creator<'a>(
     let integrated = !matches!(frame.frame, craft::window::policy::Frame::Native);
     Box::new(move |cc| {
         started.set(true);
+        // eframe's window, or the one the software renderer handed over: the same window for the
+        // runtime's monitors, the placement, the frame guard, the icons and the file panels.
+        #[cfg(target_os = "windows")]
+        let handed = handed.and_then(|slot| slot.borrow_mut().take());
+        #[cfg(target_os = "windows")]
+        let window = cc.winit_window().cloned().or_else(|| handed.clone());
         startup_stage(startup_time, "renderer ready, installing fonts and runtime");
-        install_runtime(cc, frame, lang)?;
+        install_runtime(
+            cc,
+            #[cfg(target_os = "windows")]
+            window.as_ref(),
+            frame,
+            lang,
+        )?;
         let ctx = cc.egui_ctx.clone();
         let wake = craft::host::Wake::new(move || ctx.request_repaint());
         // Files a second launch hands over arrive through the single-instance server.
@@ -851,7 +864,11 @@ fn app_creator<'a>(
         app.apply_settings(settings.get());
         app.attach_settings(settings);
         #[cfg(target_os = "windows")]
-        if let Some(window) = &cc.winit_window().cloned().or_else(|| handed.and_then(|slot| slot.borrow_mut().take())) {
+        if let Some(window) = &window {
+            // The software renderer's frame carries no window handle; eframe's does.
+            if let Some(handed) = handed {
+                app.root_window = Some(pdfcraft_ui_egui::RootWindow(Box::new(handed)));
+            }
             window_placement::restore(window, cc.storage, cc.egui_ctx.zoom_factor());
             let root = std::sync::Arc::downgrade(window);
             app.save_window_placement = Some(Box::new(move |storage| {
