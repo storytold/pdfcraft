@@ -425,6 +425,7 @@ impl PdfCraftApp {
             progress_requests: Vec::new(),
             progress_cards: Default::default(),
             password_prompt: None,
+            print_requests: Vec::new(),
             unlock_prompt: None,
             screen_mode: Default::default(),
             screen_mode_before_full_screen: Default::default(),
@@ -947,6 +948,7 @@ impl PdfCraftApp {
                 view.session.pending_pick = None;
             }
         }
+        self.open_queued_print();
         // Forms' scripts read Highlight fields as `app.runtimeHighlight`.
         let highlight = self.active.and_then(|i| self.views.get(i)).map_or(self.highlight_fields, |v| v.session.highlight_fields);
         self.session.set_field_highlight(highlight);
