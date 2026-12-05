@@ -331,6 +331,21 @@ fn a_link_asks_first_and_opens_when_allowed() {
     assert_eq!(h.state().pending_link, None);
 }
 
+/// A link is a Tab stop on the page, and Enter on it asks to open its address as a click does.
+#[test]
+fn tab_reaches_a_link_and_enter_follows_it() {
+    let _gpu = gpu();
+    let mut h = harness();
+    // Put the keyboard on the page, above the link, where nothing else takes the click.
+    click_link_at(&mut h, 390.0);
+    assert_eq!(h.state().pending_link, None, "the click missed the link");
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().pending_link, pending(LINK_URL, LinkOrigin::Link));
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_local_gotor_link_opens_in_a_tab_and_applies_its_destination() {
