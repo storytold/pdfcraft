@@ -4915,3 +4915,77 @@ fn a_text_snapshot_ties_glyphs_to_their_draws() {
     assert!(draw(0).draw_ordinal < draw(1).draw_ordinal);
     assert!(snapshot.rulings.iter().any(|r| r.stroked && r.bounds[2] - r.bounds[0] > 150.0), "the rule under the text");
 }
+
+/// Logical text maps back to glyphs through grapheme clusters, many to many: a ligature glyph holds two clusters, a
+/// letter and the combining mark drawn after it are one cluster of two glyphs, and the space a word gap puts between
+/// glyphs belongs to none.
+#[test]
+fn text_clusters_map_ligatures_and_combining_marks_to_their_glyphs() {
+    let mut v = vec![em_box("ﬁ", 0.0, 0.0, 6.0, 10.0), em_box("e", 6.0, 0.0, 12.0, 10.0), em_box("\u{301}", 6.5, 0.0, 6.5, 10.0)];
+    v.push(em_box("x", 30.0, 0.0, 36.0, 10.0));
+    let t = layout(v);
+    let text = t.plain_text();
+    let clusters = t.text_clusters();
+    let of = |s: &str| clusters.iter().find(|c| &text[c.bytes.clone()] == s).map(|c| c.glyphs.clone());
+    assert_eq!(of("ﬁ").map(|g| g.len()), Some(1));
+    assert_eq!(of("e\u{301}").map(|g| g.len()), Some(2));
+    assert!(clusters.iter().all(|c| !text[c.bytes.clone()].trim().is_empty()), "no cluster for a word gap: {clusters:?}");
+}
+
+/// A two-column table of long cells: the native layout takes its columns for two columns of running text.
+fn long_cell_table() -> PageText {
+    let mut v = Vec::new();
+    for row in 0..4u8 {
+        let base = 100.0 + f32::from(row) * 24.0;
+        set(&mut v, &format!("Term number {row} in words"), 40.0, base, 10.0);
+        set(&mut v, &format!("Description {row} that runs on in words"), 200.0, base, 10.0);
+    }
+    layout(v)
+}
+
+/// A table the layout model sees reads by rows: a drag from a cell across into the next column takes that row, not
+/// the rest of the first column, which is what the native graph alone does with cells of running text.
+#[test]
+fn a_table_the_model_sees_selects_by_rows() {
+    use crate::vision::{LayoutClass, VisionRegion};
+    let t = long_cell_table();
+    let first = t.find("Term number 0").first().map(|r| r.start).expect("first cell");
+    let end = t.find("Description 0").first().map(|r| r.end - 1).expect("its row's second cell");
+    let at = [(t.glyphs[end].rect[0] + t.glyphs[end].rect[2]) / 2.0, (t.glyphs[end].rect[1] + t.glyphs[end].rect[3]) / 2.0];
+    let row_of = |text: String| (text.contains("Term number 1"), text.contains("Description 0"));
+    let native = selection::SelectionLayout::new(&t);
+    let (_, selected) = native.drag(&t, first, at, None).expect("a selection");
+    assert_eq!(row_of(selected.text(&t)), (true, true), "native reading order runs down the first column");
+    let table = VisionRegion { class: LayoutClass::Table, confidence: 0.95, quad: [[30.0, 85.0], [420.0, 85.0], [420.0, 190.0], [30.0, 190.0]] };
+    let fused = selection::SelectionLayout::from_graph(&t, t.layout_graph_with_vision(&[table]));
+    assert!(fused.is_table_at(first));
+    let (_, selected) = fused.drag(&t, first, at, None).expect("a selection");
+    assert_eq!(row_of(selected.text(&t)), (false, true), "{:?}", selected.text(&t));
+}
+
+/// Model output is untrusted: degenerate, self-crossing, non-finite, low-confidence, conflicting or too many regions
+/// leave every native line and glyph where it was, and a page is never read twice or partly.
+#[test]
+fn hostile_layout_evidence_keeps_every_native_line() {
+    use crate::vision::{LayoutClass, VisionRegion};
+    let t = long_cell_table();
+    let native = t.layout_graph();
+    let region = |class, confidence, quad| VisionRegion { class, confidence, quad };
+    let whole = [[0.0, 0.0], [500.0, 0.0], [500.0, 300.0], [0.0, 300.0]];
+    let crossed = [[0.0, 0.0], [500.0, 300.0], [500.0, 0.0], [0.0, 300.0]];
+    let sets = [
+        vec![region(LayoutClass::Table, f32::NAN, whole)],
+        vec![region(LayoutClass::Table, 0.9, [[f32::INFINITY, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])],
+        vec![region(LayoutClass::Table, 0.9, crossed)],
+        vec![region(LayoutClass::Table, 0.9, [[5.0, 5.0]; 4])],
+        vec![region(LayoutClass::Table, 0.6, whole)],
+        vec![region(LayoutClass::Table, 0.9, whole), region(LayoutClass::FigureTitle, 0.9, whole)],
+        vec![region(LayoutClass::Footnote, 0.9, whole); 301],
+    ];
+    for evidence in sets {
+        let fused = t.layout_graph_with_vision(&evidence);
+        let lines = |g: &PageLayout| g.lines().iter().map(|l| l.glyphs.clone()).collect::<Vec<_>>();
+        assert_eq!(lines(&fused), lines(&native), "{evidence:?}");
+        assert!(fused.regions().iter().all(|r| r.kind == RegionKind::Text), "{evidence:?}");
+    }
+}
