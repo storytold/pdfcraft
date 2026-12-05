@@ -78,7 +78,7 @@ fn overflow_leaders_and_trailers_repeat_until_their_occurrences_run_out() {
 #[test]
 fn the_room_kept_for_a_trailer_can_force_a_split() {
     let body = r##"<subform name="d" layout="tb"><overflow trailer="#T"/><field name="d1" w="10pt" h="300pt"/><field name="d2" w="10pt" h="300pt"/><field name="d3" w="10pt" h="100pt"/></subform>"##;
-    let f = lay_default(&part("T", 30, Some(9)), body);
+    let f = lay_default(&part("T", 30, None), body);
     assert_eq!(names(&f), [vec!["d1", "d2", "T"], vec!["d3"]]);
     let without = lay_default(&part("T", 30, None), &body.replace(r##"<overflow trailer="#T"/>"##, ""));
     assert_eq!(names(&without), [vec!["d1", "d2", "d3"]], "the same content fits with no trailer");
@@ -171,8 +171,8 @@ fn a_break_takes_its_leader_from_the_element_it_moves_by() {
     assert_eq!(names(&lay_default(&proto, &body)), [vec!["fa", "BT"], vec!["BL", "fb"]]);
 }
 
-/// A break that does not move, as the page has nothing on it yet, still lays its trailer and
-/// leader, where the flow is; a trailer with no room left in the area being left goes to the top
+/// A break that does not move, as the page has nothing on it yet or the flow is on its target
+/// already, still lays its trailer and leader, where the flow is; a trailer with no room left in the area being left goes to the top
 /// of the new one, before the leader.
 #[test]
 fn break_leaders_and_trailers_are_laid_without_a_move_and_where_they_fit() {
@@ -183,6 +183,12 @@ fn break_leaders_and_trailers_are_laid_without_a_move_and_where_they_fit() {
     assert_eq!(names(&lay_default(&proto, &b)), [vec!["BT", "BL", "fb"]]);
     let full = format!(r#"<subform name="a" layout="tb">{}</subform>{b}"#, field("fa", 700));
     assert_eq!(names(&lay_default(&proto, &full)), [vec!["fa"], vec!["BT", "BL", "fb"]]);
+    let after = format!(
+        r##"<subform name="a" layout="tb"><breakAfter targetType="pageArea" target="P" leader="#BL" trailer="#BT"/>{}</subform><subform name="b" layout="tb">{}</subform>"##,
+        field("fa", 20),
+        field("fb", 20)
+    );
+    assert_eq!(names(&lay_default(&proto, &after)), [vec!["fa", "BT", "BL", "fb"]], "a breakAfter to the page area it is on");
 }
 
 /// A part's top margin after an overflow is cut so that what comes next ends above the room kept

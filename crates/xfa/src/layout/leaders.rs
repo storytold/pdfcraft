@@ -365,7 +365,8 @@ impl<'t> Layouter<'t> {
     }
 
     /// Lay out both halves of `extras` where the flow is, for a break that did not move: its
-    /// leader and trailer are laid all the same (pp. 316, 363-364).
+    /// leader and trailer are laid all the same (pp. 316, 363-364). With no move there is no next
+    /// area for a trailer that does not fit, so it is laid as it is, as an overflow leader is.
     pub(super) fn lay_break_unmoved(&mut self, extras: &BreakExtras<'_>) -> Result<(), XfaError> {
         let before = self.break_half(extras, true);
         self.lay_break_after(extras, before)
