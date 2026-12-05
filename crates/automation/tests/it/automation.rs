@@ -11851,6 +11851,44 @@ fn measurements_calibrate_draw_save_reopen_and_export() {
 }
 
 #[test]
+fn measure_angle_draws_saves_reopens_and_ignores_the_scale() {
+    let dir = workdir("measure-angle");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    ok(&mut a, "measure_scale", json!({"doc":doc,"page":1,"page_distance":1,"page_unit":"mm","distance":50,"unit":"mm"}));
+    let right = json!([[200, 100], [100, 100], [100, 200]]);
+    let info = ok(&mut a, "measure_info", json!({"doc":doc,"page":1,"type":"angle","points":right}));
+    assert!((info["reading"]["value"].as_f64().unwrap() - 90.0).abs() < 1e-6, "{info}");
+    ok(&mut a, "measure_angle", json!({"doc":doc,"page":1,"points":right,"label":"Corner"}));
+    // A fourth point places the arc; a narrower wedge reads smaller.
+    ok(&mut a, "measure_angle", json!({"doc":doc,"page":1,"points":[[200,300],[100,300],[200,250],[160,280]]}));
+    let all = ok(&mut a, "measure_list", json!({"doc":doc}));
+    let [first, second] = all["measurements"].as_array().unwrap().as_slice() else { panic!("{all}") };
+    assert_eq!((&first["reading"]["kind"], &first["label"]), (&json!("angle"), &json!("Corner")));
+    assert_eq!(first["points"], json!([[200.0, 100.0], [100.0, 100.0], [100.0, 200.0]]));
+    assert!(first["reading"]["label"].as_str().unwrap().ends_with('\u{b0}'));
+    assert!(second["reading"]["value"].as_f64().unwrap() < first["reading"]["value"].as_f64().unwrap());
+    // The saved polyline draws more than the three measured points: the arc.
+    let comments = ok(&mut a, "comment_list", json!({"doc":doc}));
+    let drawn = comments["comments"][0]["points"].as_array().map_or(0, Vec::len);
+    assert!(drawn > 3, "{comments}");
+    ok(&mut a, "edit_undo", json!({"doc":doc}));
+    assert_eq!(ok(&mut a, "measure_list", json!({"doc":doc}))["count"], 1);
+    ok(&mut a, "edit_redo", json!({"doc":doc}));
+    ok(&mut a, "doc_save", json!({"doc":doc,"path":"angle.pdf"}));
+    let reopened = ok(&mut a, "doc_open", json!({"path":"angle.pdf"}))["doc"].as_u64().unwrap();
+    assert_eq!(ok(&mut a, "measure_list", json!({"doc":reopened}))["measurements"], all["measurements"]);
+    let before = ok(&mut a, "doc_list", json!({}));
+    for points in
+        [json!([[200, 100], [100, 100]]), json!([[200, 100], [100, 100], [300, 100]]), json!([[200, 100], [100, 100], [100, 200], [100, 100]])]
+    {
+        assert!(a.call("measure_angle", &json!({"doc":doc,"page":1,"points":points})).is_err(), "{points}");
+        assert_eq!(ok(&mut a, "doc_list", json!({})), before);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn measurement_scale_reads_a_length_typed_as_a_drawing_writes_it() {
     // Calibrating against a dimension printed as 4'-7 1/2" reads it as 4.625 ft, without the
     // caller converting it or naming the unit.

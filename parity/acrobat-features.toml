@@ -4500,6 +4500,18 @@ evidence = ["crates/automation/tests/it/automation.rs::measurements_calibrate_dr
 notes = "Simple polygon areas, including concave boundaries and either winding. Self-intersecting boundaries are refused. Saved PolygonDimension annotations; no 3D surface measurement."
 
 [[feature]]
+id = "comment.measure-angle"
+title = "Angle measuring tool"
+area = "E"
+tier = "P3"
+milestone = "M12"
+status = "partial"
+commands = []
+tools = ["measure_angle"]
+evidence = ["crates/automation/tests/it/automation.rs::measure_angle_draws_saves_reopens_and_ignores_the_scale", "crates/measure/src/tests.rs::an_angle_is_read_the_short_way_in_either_order_and_ignores_the_scale", "crates/measure/src/tests.rs::an_angle_path_draws_both_arms_and_an_arc_inside_the_wedge", "crates/measure/src/tests.rs::an_angle_saves_reopens_and_lists_with_its_three_points", "crates/measure/src/tests.rs::an_angle_too_small_to_label_is_refused_by_name", "crates/measure/src/tests.rs::an_angle_is_saved_without_a_scale", "crates/measure/src/tests.rs::an_angle_saved_without_a_scale_reads_back_in_degrees", "crates/measure/src/tests.rs::an_angle_saved_without_a_scale_keeps_its_points", "crates/measure/src/tests.rs::an_angle_saved_without_a_scale_takes_the_decimal_mark_of_the_viewport_at_its_first_point"]
+notes = "The angle at an apex between two arms, in degrees with one decimal and the scale's decimal mark; the scale's units and factors are not applied. Saved as a PolyLine with the measured points first, then the arc (3-degree steps, always in the smaller wedge; an optional fourth point sets its radius by its distance from the apex, else half the shorter arm and at least 20 user units); no /Measure is saved, so read back an angle takes its decimal mark from the scale at its first point; an angle under 0.05 degrees, which would be labelled 0.0, is refused; measure_list and measure_info read it. Partial: automation only (no panel tool yet), no arrowheads on the arc, no angular precision or degree-minute-second option. The PDF standard names no angle intent, so the annotation has no /IT and is marked /PCMeasureKind /Angle: other readers show the drawing and caption but not a measurement."
+
+[[feature]]
 id = "comment.measure-radius-diameter"
 title = "Radius and diameter from points picked on a circle"
 area = "E"

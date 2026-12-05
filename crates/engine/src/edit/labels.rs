@@ -230,6 +230,7 @@ impl Edit {
                 pdfcraft_measure::Kind::Distance => "Measure distance",
                 pdfcraft_measure::Kind::Perimeter => "Measure perimeter",
                 pdfcraft_measure::Kind::Area => "Measure area",
+                pdfcraft_measure::Kind::Angle => "Measure angle",
                 pdfcraft_measure::Kind::Radius => "Measure radius",
                 pdfcraft_measure::Kind::Diameter => "Measure diameter",
             }),
