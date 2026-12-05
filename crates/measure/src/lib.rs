@@ -3,6 +3,7 @@
 //! annotations use the measurement intents of line, polygon and polyline annotations (§12.5.6).
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+pub mod angle;
 pub mod number_format;
 pub mod snap;
 use number_format::{Formats, NumberFormat};
@@ -20,6 +21,9 @@ pub enum MeasureError {
     Invalid(String),
     #[error(transparent)]
     Annotation(#[from] pdfcraft_annot::AnnotError),
+    /// An angle smaller than [`angle::MIN_DEGREES`], which its label would show as 0.0°.
+    #[error("an angle of {degrees:.3}° is under {min}° and would be labelled 0.0°")]
+    AngleTooSmall { degrees: f64, min: f64 },
 }
 type Result<T> = std::result::Result<T, MeasureError>;
 fn invalid(s: &str) -> MeasureError {
@@ -32,6 +36,7 @@ pub enum Kind {
     Distance,
     Perimeter,
     Area,
+    Angle,
 }
 impl Kind {
     pub fn name(self) -> &'static str {
@@ -39,6 +44,7 @@ impl Kind {
             Self::Distance => "distance",
             Self::Perimeter => "perimeter",
             Self::Area => "area",
+            Self::Angle => "angle",
         }
     }
     pub fn from_name(s: &str) -> Option<Self> {
@@ -46,14 +52,17 @@ impl Kind {
             "distance" => Some(Self::Distance),
             "perimeter" => Some(Self::Perimeter),
             "area" => Some(Self::Area),
+            "angle" => Some(Self::Angle),
             _ => None,
         }
     }
-    fn intent(self) -> &'static str {
+    /// The standard `/IT`; ISO 32000-2 names none for an angle.
+    fn intent(self) -> Option<&'static str> {
         match self {
-            Self::Distance => "LineDimension",
-            Self::Perimeter => "PolyLineDimension",
-            Self::Area => "PolygonDimension",
+            Self::Distance => Some("LineDimension"),
+            Self::Perimeter => Some("PolyLineDimension"),
+            Self::Area => Some("PolygonDimension"),
+            Self::Angle => None,
         }
     }
 }
@@ -77,7 +86,7 @@ pub struct Scale {
     /// or whose values show as fractions or cut off to whole units (ISO 32000-2 §12.9.2):
     /// readings are labelled with them, and a measurement added with this scale writes them
     /// back. `unit`, `area_unit` and the factors are their first units'. `None` for single-unit
-    /// decimal scales, which `unit`, `area_unit` and `precision` describe.
+    /// decimal scales with a decimal point, which `unit`, `area_unit` and `precision` describe.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub formats: Option<Formats>,
 }
@@ -251,7 +260,11 @@ impl Scale {
         }
         let areas = format(b"A")?;
         let (area_unit, area_factor) = first(&areas)?;
-        let plain = [&xs, &distances, &areas].into_iter().chain(ys.as_ref()).all(|a| number_format::plain_precision(a).is_some());
+        // A decimal mark other than the point is kept with the formats, so readings and angles show it.
+        let plain = [&xs, &distances, &areas]
+            .into_iter()
+            .chain(ys.as_ref())
+            .all(|a| number_format::plain_precision(a).is_some() && a.iter().all(|f| f.decimal == "."));
         // The decimals a distance shows: of its only unit, or of its last one when compound.
         let precision = number_format::plain_precision(&distances)
             .or_else(|| {
@@ -331,6 +344,9 @@ pub struct Reading {
 pub fn reading(kind: Kind, points: &[Point], scale: &Scale) -> Result<Reading> {
     check_points(points)?;
     scale.validate()?;
+    if kind == Kind::Angle {
+        return angle::reading(points, scale);
+    }
     let points = if kind == Kind::Area { open_polygon(points) } else { points };
     let mut length = 0.0;
     for w in points.windows(2) {
@@ -394,6 +410,9 @@ pub fn open_polygon(points: &[Point]) -> &[Point] {
     }
 }
 fn validate_geometry(kind: Kind, points: &[Point]) -> Result<()> {
+    if kind == Kind::Angle {
+        return angle::validate(points);
+    }
     check_points(points)?;
     let points = if kind == Kind::Area { open_polygon(points) } else { points };
     match kind {
@@ -428,6 +447,8 @@ fn nums(v: impl IntoIterator<Item = f64>) -> Object {
     Object::Array(v.into_iter().map(Object::Real).collect())
 }
 fn page(doc: &Document, index: usize) -> Result<pdfcraft_model::Page> {
+    #[cfg(test)]
+    PAGE_LOOKUPS.with(|n| n.set(n.get() + 1));
     pdfcraft_model::pages(doc).get(index).cloned().ok_or_else(|| invalid("measurement page does not exist"))
 }
 fn annot(doc: &Document, page_index: usize, index: usize) -> Result<(ObjRef, Dict)> {
@@ -441,6 +462,9 @@ fn annot(doc: &Document, page_index: usize, index: usize) -> Result<(ObjRef, Dic
 pub fn add(doc: &mut Document, new: &NewMeasurement, meta: &Meta) -> Result<usize> {
     validate_geometry(new.kind, &new.points)?;
     let info = reading(new.kind, &new.points, &new.scale)?;
+    if new.kind == Kind::Angle && info.value < angle::MIN_DEGREES {
+        return Err(MeasureError::AngleTooSmall { degrees: info.value, min: angle::MIN_DEGREES });
+    }
     if info.value <= 0.0 {
         return Err(invalid("measurement must have a positive length or area"));
     }
@@ -458,6 +482,9 @@ pub fn add(doc: &mut Document, new: &NewMeasurement, meta: &Meta) -> Result<usiz
             Shape::PolyLine { vertices: new.points.clone(), start: pdfcraft_annot::LineEnding::None, end: pdfcraft_annot::LineEnding::None }
         }
         Kind::Area => Shape::Polygon { vertices: new.points.clone(), cloud: false },
+        Kind::Angle => {
+            Shape::PolyLine { vertices: angle::path(&new.points)?, start: pdfcraft_annot::LineEnding::None, end: pdfcraft_annot::LineEnding::None }
+        }
     };
     let index = pdfcraft_annot::add_annotation(
         doc,
@@ -465,8 +492,15 @@ pub fn add(doc: &mut Document, new: &NewMeasurement, meta: &Meta) -> Result<usiz
         meta,
     )?;
     let (r, mut d) = annot(doc, new.page, index)?;
-    d.set(b"IT".to_vec(), Object::name(new.kind.intent()));
-    d.set(b"Measure".to_vec(), Object::Dict(new.scale.dictionary()?));
+    match new.kind.intent() {
+        Some(it) => d.set(b"IT".to_vec(), Object::name(it)),
+        None => d.set(angle::KIND_KEY.to_vec(), Object::name(angle::KIND_VALUE)),
+    }
+    // An angle has no length, so it carries no scale: a reader applying one to its vertices would
+    // show a length.
+    if new.kind != Kind::Angle {
+        d.set(b"Measure".to_vec(), Object::Dict(new.scale.dictionary()?));
+    }
     d.set(b"Subj".to_vec(), PdfString::text(new.kind.name()));
     d.set(b"PCMeasureLabel".to_vec(), PdfString::text(&new.label));
     d.set(b"PCMeasureValue".to_vec(), PdfString::text(&info.label));
@@ -543,8 +577,17 @@ fn scale_of(doc: &Document, d: &Dict, scales: &mut Scales) -> Result<Scale> {
     }
 }
 
-fn read_measurement(doc: &Document, d: &Dict, kind: Kind, page: usize, index: usize, scales: &mut Scales) -> Result<Measurement> {
-    let scale = scale_of(doc, d, scales)?;
+fn read_measurement(
+    doc: &Document,
+    d: &Dict,
+    kind: Kind,
+    (page, p): (usize, &pdfcraft_model::Page),
+    index: usize,
+    scales: &mut Scales,
+) -> Result<Measurement> {
+    // An angle saved without `/Measure` takes its decimal mark from the scale in force at its first
+    // point when it is read, which a viewport added since can change.
+    let saved = if kind == Kind::Angle && !d.contains(b"Measure") { None } else { Some(scale_of(doc, d, scales)?) };
     let key = if kind == Kind::Distance { &b"L"[..] } else { b"Vertices" };
     let o = doc.resolve(d.get(key).ok_or_else(|| invalid("measurement has no vertices"))?);
     let a = o.as_array().ok_or_else(|| invalid("invalid measurement vertices"))?;
@@ -552,8 +595,16 @@ fn read_measurement(doc: &Document, d: &Dict, kind: Kind, page: usize, index: us
         return Err(invalid("invalid measurement vertex count"));
     }
     let v: Vec<f64> = a.iter().map(|n| doc.resolve(n).as_f64().ok_or_else(|| invalid("invalid vertex"))).collect::<Result<_>>()?;
-    let points: Vec<Point> = v.as_chunks::<2>().0.to_vec();
+    let mut points: Vec<Point> = v.as_chunks::<2>().0.to_vec();
+    // A saved angle's first three vertices are the measured points; the rest draw its arc.
+    if kind == Kind::Angle {
+        points.truncate(3);
+    }
     validate_geometry(kind, &points)?;
+    let scale = match saved {
+        Some(scale) => scale,
+        None => points.first().and_then(|at| scale_on(doc, p, *at, 1.0 / 72.0, "in").ok()).unwrap_or_default(),
+    };
     let reading = reading(kind, &points, &scale)?;
     Ok(Measurement {
         page,
@@ -598,6 +649,9 @@ pub fn list(doc: &Document) -> Listing {
                 Some(b"LineDimension") => Kind::Distance,
                 Some(b"PolyLineDimension") => Kind::Perimeter,
                 Some(b"PolygonDimension") => Kind::Area,
+                _ if d.get(angle::KIND_KEY).map(|o| doc.resolve(o)).as_deref().and_then(Object::as_name) == Some(angle::KIND_VALUE.as_bytes()) => {
+                    Kind::Angle
+                }
                 _ => continue,
             };
             // An area's boundary check compares every pair of edges: charge it before reading the
@@ -615,6 +669,9 @@ pub fn list(doc: &Document) -> Listing {
                     continue;
                 }
                 work = work.saturating_add(n.saturating_mul(n));
+            } else if kind == Kind::Angle && !d.contains(b"Measure") {
+                // Its scale is looked up among the page's viewports.
+                work = work.saturating_add(n.max(1)).saturating_add(MAX_VIEWPORTS);
             } else {
                 work = work.saturating_add(n.max(1));
             }
@@ -622,7 +679,7 @@ pub fn list(doc: &Document) -> Listing {
                 out.truncated = true;
                 return out;
             }
-            match read_measurement(doc, d, kind, page, index, &mut scales) {
+            match read_measurement(doc, d, kind, (page, p), index, &mut scales) {
                 Ok(m) => {
                     kept = kept.saturating_add(retained(&m));
                     if kept > MAX_LISTED_BYTES {
@@ -644,6 +701,8 @@ const MAX_VIEWPORTS: usize = 1024;
 thread_local! {
     /// Numbers read from viewport `/BBox` arrays.
     pub(crate) static VIEWPORT_NUMBERS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Page trees walked to find one page.
+    pub(crate) static PAGE_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Last containing viewport wins, using the first point of the measurement (ISO 32000-2 §12.9).
@@ -655,7 +714,10 @@ pub fn scale_at(doc: &Document, page_index: usize, at: Point) -> Result<Scale> {
 /// are `per_point` in a PDF point (25.4 / 72 for millimetres).
 pub fn scale_at_or(doc: &Document, page_index: usize, at: Point, per_point: f64, unit: &str) -> Result<Scale> {
     check_points(&[at])?;
-    let p = page(doc, page_index)?;
+    scale_on(doc, &page(doc, page_index)?, at, per_point, unit)
+}
+/// [`scale_at_or`] on a page already found, so a listing walks the page tree once.
+fn scale_on(doc: &Document, p: &pdfcraft_model::Page, at: Point, per_point: f64, unit: &str) -> Result<Scale> {
     if let Some(o) = p.dict.get(b"VP") {
         let o = doc.resolve(o);
         let arr = o.as_array().ok_or_else(|| invalid("invalid page viewports"))?;
