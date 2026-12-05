@@ -26,7 +26,10 @@ that warning and keeps the existing layout and accepted widget values.
   rich text (`exData` XHTML: paragraphs, `br`, bold/italic/underline/size spans, embedded fields),
   text-field limits (`text/maxChars` and `exData/maxLength`, carried into AcroForm `/MaxLen`),
   required fields and exclusion groups (`<validate nullTest="error">`), inline JPEG, PNG and GIF images, lines, rectangles, occurrences, `breakBefore`/`breakAfter`, overflow
-  leaders, `columnWidths` and `colSpan`.
+  leaders, `columnWidths` and `colSpan`. A font's `lineThrough` strikes draw text and, through
+  `/PCXfaLineThrough` on the widget, a field's value; only the font's is drawn, not a rich-text
+  span's `text-decoration`. A paragraph's `tabDefault` sets the default tab stops, for laying
+  text out and for sizing a box that grows to fit it.
 - **Prototypes** (`proto`, XFA 3.3 chapter 6, "Prototypes"): before parsing, every `use` and
   `usehref` reference into the same template is resolved and the template is written again
   with it merged in, so Designer style sheets (`usehref=".#som($template.#subform.styles.X)"`)
@@ -120,6 +123,7 @@ be measured exponentially often in their nesting. A measurement budget backs thi
   | `/PCSom` | generated fields | the field's SOM path, so values go back to the data |
   | `/PCXfaLayout` | AcroForm | what laying out produced, so a saved form is not laid out again |
   | `/PCXfaOverrides` | AcroForm | `<< /Presence << /som (hidden) … >> /Access << /som (readOnly) … >> >>`: presence and access scripts set, by SOM path (instance 0 of a repeating subform stands for all); applied to the template before every layout, so undo, save and reopen keep them. Adobe's viewers draw from the XFA packets and don't read it; at most 10 000 entries are read or written |
+  | `/PCXfaLineThrough` | generated text widgets | `1` or `2`: the field's font draws that many lines through its text (`lineThrough`, XFA 3.3 p. 742); the forms layer strikes the value it draws |
   | `/PCXfaDate` | generated date and time fields | `true`: text the field's date or time pattern doesn't read is kept, and shown, as typed rather than refused, as an XFA form keeps it; the forms layer reads it |
   | `/PCXfaNode` | generated fields above a signature field | `true`: the field names a step of the signature field's SOM path; a new layout replaces it with the fields it holds |
   | `/PCXfaClick` | generated push buttons | `true`: the template has a click script for this button. Such buttons carry no `/A`: XFA JavaScript is not Acrobat JavaScript, so it is never written as a `/S /JavaScript` action other viewers would run. PdfCraft finds the script by the field's `/PCSom` |

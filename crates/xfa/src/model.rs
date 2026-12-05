@@ -174,6 +174,8 @@ pub struct FontSpec {
     pub bold: Option<bool>,
     pub italic: Option<bool>,
     pub underline: Option<bool>,
+    /// Lines through the text: 0, 1 or 2 (`lineThrough`, XFA 3.3 p. 742).
+    pub line_through: Option<u8>,
     pub color: Option<Color>,
     /// `fontHorizontalScale`, as a fraction (0.9 for `90%`).
     pub h_scale: Option<f64>,
@@ -187,6 +189,7 @@ pub struct Font {
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
+    pub line_through: u8,
     pub color: Color,
     /// Horizontal scale of the glyphs, as a fraction (1.0: as designed).
     pub h_scale: f64,
@@ -195,7 +198,16 @@ pub struct Font {
 impl Default for Font {
     /// XFA's default font: Courier 10 pt.
     fn default() -> Self {
-        Font { typeface: "Courier".into(), size: 10.0, bold: false, italic: false, underline: false, color: Color::BLACK, h_scale: 1.0 }
+        Font {
+            typeface: "Courier".into(),
+            size: 10.0,
+            bold: false,
+            italic: false,
+            underline: false,
+            line_through: 0,
+            color: Color::BLACK,
+            h_scale: 1.0,
+        }
     }
 }
 
@@ -209,6 +221,7 @@ impl Font {
             bold: spec.bold.unwrap_or(self.bold),
             italic: spec.italic.unwrap_or(self.italic),
             underline: spec.underline.unwrap_or(self.underline),
+            line_through: spec.line_through.unwrap_or(self.line_through),
             color: spec.color.unwrap_or(self.color),
             h_scale: spec.h_scale.unwrap_or(self.h_scale),
         }
@@ -296,6 +309,9 @@ pub struct ParaSpec {
     pub space_above: Option<f64>,
     pub space_below: Option<f64>,
     pub text_indent: Option<f64>,
+    /// The distance between default tab stops (`tabDefault`, XFA 3.3 p. 802); none set, a tab
+    /// is a space.
+    pub tab_default: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -309,6 +325,7 @@ pub struct Para {
     pub space_above: f64,
     pub space_below: f64,
     pub text_indent: f64,
+    pub tab_default: Option<f64>,
 }
 
 impl Para {
@@ -322,6 +339,7 @@ impl Para {
             space_above: spec.space_above.unwrap_or(self.space_above),
             space_below: spec.space_below.unwrap_or(self.space_below),
             text_indent: spec.text_indent.unwrap_or(self.text_indent),
+            tab_default: spec.tab_default.or(self.tab_default),
         }
     }
 }
