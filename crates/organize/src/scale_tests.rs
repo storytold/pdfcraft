@@ -322,7 +322,9 @@ fn a_tiny_scale_is_written_in_full() {
 fn bad_requests_change_nothing() {
     let mut doc = letter("");
     let before = page(&doc, 0);
-    for (w, h) in [(0.0, 100.0), (f64::NAN, 100.0), (100.0, f64::INFINITY), (0.5, 100.0)] {
+    // The last: a size past the range of a PDF real (Annex C), at a scale that is within it.
+    let huge = 2f64.powi(130);
+    for (w, h) in [(0.0, 100.0), (f64::NAN, 100.0), (100.0, f64::INFINITY), (0.5, 100.0), (huge, huge)] {
         assert!(matches!(scale_pages(&mut doc, &[0], request(w, h)), Err(OrganizeError::InvalidBox(_))), "{w}×{h}");
     }
     assert_eq!(scale_pages(&mut doc, &[0, 3], request(100.0, 100.0)), Err(OrganizeError::NoSuchPage(3)));
@@ -369,4 +371,35 @@ fn patterns_move_with_the_content_and_a_page_sharing_them_keeps_its_own() {
     // The unscaled page still sees the patterns as they were.
     assert_eq!(pattern(1, b"Shade").unwrap(), vec![2.0, 0.0, 0.0, 2.0, 10.0, 20.0]);
     assert_eq!(pattern(1, b"Tile"), None);
+}
+
+#[test]
+fn a_text_note_whose_subtype_is_given_by_reference_keeps_its_size() {
+    let mut doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Annots [<< /Subtype 5 0 R /Rect [500 500 524 524] >>] >>",
+        CONTENT,
+        "/Text",
+    ]);
+    scale_pages(&mut doc, &[0], request(306.0, 396.0)).unwrap();
+    let list = doc.resolve(page(&doc, 0).get(b"Annots").unwrap()).as_array().unwrap().clone();
+    assert_eq!(size(rect_at(&doc, list[0].as_dict().unwrap(), b"Rect")), (24.0, 24.0));
+}
+
+#[test]
+fn a_no_zoom_measurement_keeps_its_scale_and_its_origin_moves_with_it() {
+    let annots = "/Annots [<< /Subtype /Line /F 8 /Rect [0 0 100 100] /L [0 100 100 100]                   /Measure << /Type /Measure /Subtype /RL /X [<< /U (ft) /C 0.1 >>] /D [<< /U (in) /C 12 >>] /O [10 90] >> >>]";
+    let mut doc = letter(annots);
+    scale_pages(&mut doc, &[0], request(306.0, 396.0)).unwrap();
+    let list = doc.resolve(page(&doc, 0).get(b"Annots").unwrap()).as_array().unwrap().clone();
+    let line = list[0].as_dict().unwrap();
+    let l: Vec<f64> = line.get(b"L").unwrap().as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    assert!(close(l[2] - l[0], 100.0), "the line keeps its length: {l:?}");
+    let m = line.get(b"Measure").unwrap().as_dict().unwrap();
+    let x = m.get(b"X").unwrap().as_array().unwrap()[0].as_dict().unwrap().get(b"C").unwrap().as_f64().unwrap();
+    assert!(close(x, 0.1), "so it measures as before: {x}");
+    // The origin keeps its place against the line's start.
+    let o: Vec<f64> = m.get(b"O").unwrap().as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    assert!(close(o[0] - l[0], 10.0) && close(o[1] - l[1], -10.0), "{o:?} against {l:?}");
 }

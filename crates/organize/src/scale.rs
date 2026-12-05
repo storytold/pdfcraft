@@ -125,7 +125,7 @@ fn plan(source: [f64; 4], rotate: i64, width: f64, height: f64, req: &ScaleReque
     };
     let p = Placement { scale, dx: (uw - scale * sw) / 2.0 - scale * source[0], dy: (uh - scale * sh) / 2.0 - scale * source[1], size: [uw, uh] };
     let real = |v: f64| v.is_finite() && v.abs() <= f64::from(f32::MAX);
-    [p.scale, p.dx, p.dy].into_iter().all(real).then_some(p).filter(|p| p.scale > 0.0)
+    [p.scale, p.dx, p.dy, p.size[0], p.size[1]].into_iter().all(real).then_some(p).filter(|p| p.scale > 0.0)
 }
 
 /// A content-stream number, in plain decimal with every digit needed to read back the same value.
@@ -244,7 +244,20 @@ fn pairs(doc: &Document, o: &Object, p: &Placement) -> Option<Object> {
 /// `/F` bit 4, NoZoom (§12.5.3): the annotation keeps its size, its upper-left corner fixed. A text
 /// annotation always behaves as NoZoom (§12.5.6.4).
 fn no_zoom(doc: &Document, annot: &Dict) -> bool {
-    annot.name(b"Subtype") == Some(b"Text") || annot.get(b"F").and_then(|f| doc.resolve(f).as_int()).is_some_and(|f| f & 8 != 0)
+    annot.get(b"Subtype").is_some_and(|t| doc.resolve(t).as_name() == Some(b"Text"))
+        || annot.get(b"F").and_then(|f| doc.resolve(f).as_int()).is_some_and(|f| f & 8 != 0)
+}
+
+/// The transform an annotation's points move by: the page's, or for a NoZoom annotation the
+/// shift that keeps its upper-left corner where the page puts it, at its own size. `None` for a
+/// NoZoom annotation without a readable `/Rect` or whose corner leaves the real range.
+fn annotation_placement(doc: &Document, annot: &Dict, p: &Placement) -> Option<Placement> {
+    if !no_zoom(doc, annot) {
+        return Some(*p);
+    }
+    let r = annot.get(b"Rect").and_then(|o| rect(doc, o))?;
+    let (x, y) = (p.x(r[0])?, p.y(r[3])?);
+    Some(Placement { scale: 1.0, dx: x - r[0], dy: y - r[3], size: p.size }).filter(|q| q.dx.is_finite() && q.dy.is_finite())
 }
 
 /// Move one annotation's geometry; `None` when it has none recognised. `/Rect`, the point arrays
@@ -256,21 +269,13 @@ fn move_annotation(doc: &Document, annot: &Dict, p: &Placement) -> Option<Dict> 
     let mut out = annot.clone();
     let mut changed = false;
     let fixed = no_zoom(doc, annot);
-    let mut points = *p;
+    let points = annotation_placement(doc, annot, p)?;
     if let Some(r) = annot.get(b"Rect").and_then(|o| rect(doc, o)) {
-        let moved = if fixed {
-            let (x, y) = (p.x(r[0])?, p.y(r[3])?);
-            points = Placement { scale: 1.0, dx: x - r[0], dy: y - r[3], size: p.size };
-            Some([x, y - (r[3] - r[1]), x + (r[2] - r[0]), y])
-        } else {
-            p.rect(r)
-        };
+        let moved = if fixed { points.rect(r) } else { p.rect(r) };
         if let Some(m) = moved.filter(|m| m.iter().all(|v| v.is_finite())) {
             out.set(b"Rect".to_vec(), reals(m));
             changed = true;
         }
-    } else if fixed {
-        return None;
     }
     let p = &points;
     for key in [&b"QuadPoints"[..], b"Vertices", b"L", b"CL"] {
@@ -324,7 +329,9 @@ fn rescale_measure(doc: &Document, measure: &Dict, p: &Placement) -> Measured {
         out.set(b"O".to_vec(), o);
         changed = true;
     }
-    for key in [&b"X"[..], b"Y"] {
+    // At its own size (a NoZoom annotation) the conversion factors stay.
+    let keys: &[&[u8]] = if p.scale == 1.0 { &[] } else { &[b"X", b"Y"] };
+    for &key in keys {
         let factor = p.scale;
         let Some(arr) = measure.get(key).map(|o| doc.resolve(o)) else { continue };
         let Some(items) = arr.as_array() else { continue };
@@ -427,7 +434,11 @@ impl Scaling {
                 moved += 1;
             }
             let mut holder = out.take().unwrap_or_else(|| d.clone());
-            self.measure(doc, &mut holder, p);
+            // A measure follows the transform its annotation's points moved by.
+            let moved_by = if key == b"Annots" { annotation_placement(doc, d, p) } else { Some(*p) };
+            if let Some(q) = moved_by {
+                self.measure(doc, &mut holder, &q);
+            }
             if holder == *d {
                 continue;
             }
