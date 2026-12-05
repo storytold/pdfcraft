@@ -254,13 +254,18 @@ pub(crate) fn context_rows(ui: &mut egui::Ui, cx: CommentMenuCx<'_>) -> Option<C
     action
 }
 
-/// What the quick bar's controls reported this pass.
+/// What the quick bar's controls reported this pass, for the selected comments this tool made too. The colour's and
+/// the fill's are kept apart, so that a fill, from a swatch or from the picker, never becomes a colour.
 #[derive(Default)]
 pub(crate) struct QuickBarPick {
-    /// The colour picked from a swatch, for the selected comments this tool made.
+    /// The colour picked from a swatch.
     pub(crate) colour: Option<Rgb>,
-    /// The Other… cell of the colour or fill palette was activated: the caller opens the picker for it.
-    pub(crate) request: Option<ColorRequest>,
+    /// The Other… cell of the colour palette was activated: the caller opens the picker for it.
+    pub(crate) colour_request: Option<ColorRequest>,
+    /// The fill picked (`Some(None)`: No fill).
+    pub(crate) fill: Option<Option<Rgb>>,
+    /// The Other… cell of the fill palette was activated: the caller opens the picker for it.
+    pub(crate) fill_request: Option<ColorRequest>,
 }
 
 /// A control that opens a popover under it: `opener` draws the control, a click on it opens and closes the
@@ -308,7 +313,7 @@ pub(crate) fn quick_bar_controls(ui: &mut egui::Ui, tool: CommentTool, prefs: &m
                 out.colour = Some(c);
             }
             if pick.request.is_some() {
-                out.request = pick.request;
+                out.colour_request = pick.request;
             }
             false
         },
@@ -325,9 +330,10 @@ pub(crate) fn quick_bar_controls(ui: &mut egui::Ui, tool: CommentTool, prefs: &m
                 let pick = fill_choice(ui, style.fill, "comment.tool.fill", recent);
                 if let Some(f) = pick.choice {
                     prefs.set_fill(tool, f);
+                    out.fill = Some(f);
                 }
                 if pick.request.is_some() {
-                    out.request = pick.request;
+                    out.fill_request = pick.request;
                 }
                 false
             },
