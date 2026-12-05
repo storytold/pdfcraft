@@ -191,6 +191,9 @@ pub fn render_into(doc: &mut Document) -> Result<Report, XfaError> {
 }
 
 #[cfg(test)]
+mod break_tests;
+
+#[cfg(test)]
 mod data_attr_tests;
 
 #[cfg(test)]
