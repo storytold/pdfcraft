@@ -9381,7 +9381,9 @@ fn content_streams_are_compacted_through_tools() {
     let r = ok(&mut a, "doc_optimize", json!({ "doc": doc, "path": "compact.pdf", "optimize_content": true }));
     assert_eq!(r["content_streams"].as_u64(), Some(1), "{r}");
     assert!(r["content_ops_removed"].as_u64() > Some(0), "{r}");
-    assert!(r["content_bytes_after"].as_u64() < r["content_bytes_before"].as_u64(), "{r}");
+    let (after, before) =
+        (r["content_bytes_after"].as_u64().expect("content_bytes_after"), r["content_bytes_before"].as_u64().expect("content_bytes_before"));
+    assert!(after < before, "{r}");
     assert_eq!(drawn("compact.pdf"), drawn("kept.pdf"), "the page draws the same");
 }
 
