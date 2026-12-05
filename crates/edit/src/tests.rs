@@ -8211,6 +8211,51 @@ fn a_hebrew_paragraph_in_two_fonts_is_rewritten_in_both() {
     assert_eq!(text::text_blocks(&doc, 0).unwrap()[0].text, "שלום 21 בדיוק");
 }
 
+/// A subset may keep a letter's code while it has emptied the glyph. A Hebrew paragraph shared out
+/// among its fonts takes that letter from the subset that draws it, not from the one that would
+/// show nothing for it.
+#[test]
+fn a_hebrew_paragraph_takes_a_letter_from_the_subset_that_draws_it() {
+    // In Inter, glyphs 36 to 38 (A, B, C) stand for א, ב and 1. F1 lists ב but has emptied it.
+    let mut empty_bet = legacy_thai_program();
+    drop_sfnt_glyph(&mut empty_bet, 37);
+    let mut doc = text_page("BT /F1 16 Tf 300 650 Td <002400240024> Tj ET BT /F2 16 Tf 324 650 Td <00250026> Tj ET");
+    let first = legacy_thai_font(&mut doc, "ABCDEF+FakeHebrew", &empty_bet, b"2 beginbfchar <0024> <05D0> <0025> <05D1> endbfchar");
+    doc.set(pdfcraft_cos::ObjRef::new(5, 0), Object::Dict(first));
+    let second = legacy_thai_font(&mut doc, "GHIJKL+FakeHebrew", &legacy_thai_program(), b"2 beginbfchar <0025> <05D1> <0026> <0031> endbfchar");
+    doc.set(pdfcraft_cos::ObjRef::new(6, 0), Object::Dict(second));
+    let before = text::text_blocks(&doc, 0).unwrap()[0].text.clone();
+    assert!(before.contains('ב') && before.contains('1'), "{before}");
+    text::rewrite_block(&mut doc, 0, 0, Some(&format!("{before} אב")), &text::BlockStyle::default()).unwrap();
+    let shown = shown_codes(&reopen(&doc));
+    assert!(shown.contains(&("F2".into(), vec![0x00, 0x25])), "ב from the subset that has its outline: {shown:?}");
+    assert!(!shown.contains(&("F1".into(), vec![0x00, 0x25])), "not from the one that emptied it: {shown:?}");
+}
+
+/// What a Hebrew paragraph's fonts lack is drawn as it is where the whole paragraph is: a sign
+/// that is no Hebrew letter in the Hebrew stand-in face all the same, not in the face other text
+/// takes; and a selector alone, which no face draws, does not stop the edit.
+#[test]
+fn a_hebrew_paragraphs_stand_in_follows_the_paragraph() {
+    let Some(hebrew) = pdfcraft_fonts::document_hebrew_font(false) else {
+        eprintln!("built without a craft-fonts Hebrew face: the stand-in is checked with CRAFT_FONTS_DIR");
+        return;
+    };
+    let page = || {
+        hebrew_page_with(
+            "BT /F1 12 Tf 300 700 Td (EDCBA) Tj ET BT /F2 12 Tf 334 700 Td (12) Tj ET BT /F1 12 Tf 351 700 Td (HDGF) Tj ET",
+            "/F2 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        )
+    };
+    // Neither font of the paragraph has a sheqel sign.
+    let mut doc = page();
+    let edit = text::rewrite_block(&mut doc, 0, 0, Some("שלום 21₪ בדיוק"), &text::BlockStyle::default()).unwrap();
+    assert_eq!(edit.substituted, Some(format!("{} Type3", hebrew.family)));
+    let mut doc = page();
+    text::rewrite_block(&mut doc, 0, 0, Some("שלום 21\u{FE0F} בדיוק"), &text::BlockStyle::default())
+        .expect("a selector alone does not stop the edit");
+}
+
 /// A digit typed into a Hebrew paragraph that neither of its fonts has is shown in another subset
 /// of the same face on the page (the one that drew the date), not in the fallback face, whose
 /// digits are of another design and height. A font of another face that has the digit (a

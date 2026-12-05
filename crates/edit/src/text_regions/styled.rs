@@ -3,8 +3,8 @@ use super::grouping::{across, is_centred, row_rect};
 use super::{
     BlockStyle, Dict, Document, EditError, EmbeddedFace, HashMap, LineEdit, MAX_TYPE3_GLYPHS, Matrix, Metrics, Object, Op, PdfString, Pieces,
     RangeStyle, TextBlock, TextLine, Type3Glyph, builtin_thai_choice, coincident_ops, content_streams, fallback_face, japanese_glyph_from,
-    needs_type3, no_fallback_font, no_glyph_for, page_dict, reveal_ops, rewritten_contents, row_break, source_encodes, source_family, source_program,
-    source_show, source_space, source_width, splice, type3_faces, type3_glyph, write_type3_glyphs,
+    needs_type3, no_fallback_font, no_glyph_for, page_dict, reveal_ops, rewritten_contents, row_break, source_draws, source_encodes, source_family,
+    source_program, source_show, source_space, source_width, splice, type3_faces, type3_glyph, write_type3_glyphs,
 };
 
 // The draft is capped at 4 MiB; also bound the outline data prepared across all fallback faces.
@@ -45,7 +45,7 @@ impl FontResolver<'_> {
     /// reports it as it does any substituted font.
     fn sibling(&self, text: &str) -> Option<(String, String)> {
         self.siblings.iter().find_map(|name| {
-            let metrics = self.metrics.get(name).filter(|m| m.encode(text).is_some())?;
+            let metrics = self.metrics.get(name).filter(|m| source_draws(m, text))?;
             Some((name.clone(), super::strip_subset_tag(&metrics.base_font).to_owned()))
         })
     }
@@ -362,7 +362,7 @@ impl FallbackBuilder {
             let (path, width) = type3_glyph(group.face, ch)?.ok_or_else(|| no_glyph_for(group.face, ch))?;
             let code = u8::try_from((group.glyphs.len() % self.per_font).saturating_add(1))
                 .map_err(|_| EditError::Invalid("replacement text has too many unique characters".into()))?;
-            group.glyphs.push(Type3Glyph { code, ch, path, width });
+            group.glyphs.push(Type3Glyph { code, ch, path, width, fit: 1.0 });
             self.glyphs = self.glyphs.saturating_add(1);
         }
         group.positions.push(position);

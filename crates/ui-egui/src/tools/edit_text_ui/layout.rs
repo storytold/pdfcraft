@@ -117,22 +117,27 @@ pub(crate) fn source_faces(cx: &impl FacesCx, ctx: &egui::Context, doc: &pdfcraf
             faces.insert(program.resource.clone(), face);
         }
     }
-    if let Some(face) = pdfcraft_fonts::document_hebrew_font(false) {
+    // The rewrite takes the Hebrew face of the paragraph's weight, so both are kept.
+    for bold in [false, true] {
+        let Some(face) = pdfcraft_fonts::document_hebrew_font(bold) else { continue };
         let key = format!("pdf-fallback-{}-{}", face.family, face.style);
         let state = cx.document_face(&key, || {
             let bytes = FaceBytes::new(Arc::from(face.bytes), face.index);
             move || Some(bytes)
         });
         if let FaceState::Ready(face) = state {
-            faces.insert(HEBREW_FALLBACK.to_owned(), face);
+            faces.insert(hebrew_fallback(bold).to_owned(), face);
         }
     }
     faces
 }
 
-/// The key, among [`source_faces`], of the face a rewrite draws Hebrew text with where none of the
-/// paragraph's fonts has a character. No PDF font resource is named so: a name holds no NUL.
-pub(super) const HEBREW_FALLBACK: &str = "\u{0}hebrew";
+/// The key, among [`source_faces`], of the face a rewrite draws Hebrew text of that weight with
+/// where none of the paragraph's fonts has a character. No PDF font resource is named so: a name
+/// holds no NUL.
+pub(super) fn hebrew_fallback(bold: bool) -> &'static str {
+    if bold { "\u{0}hebrew-bold" } else { "\u{0}hebrew" }
+}
 
 /// How many of a program's character-map entries are checked for ink.
 const MAX_INKED_CHARS: usize = 20_000;
@@ -341,7 +346,7 @@ pub(super) fn editor_job(
                 vec![(0..piece.len(), Some(line.font.as_str()))]
             };
             // A stretch of stand-in glyphs is split where their scale changes (a letter, then a digit).
-            let stand_in = faces.get(HEBREW_FALLBACK).filter(|_| one_style);
+            let stand_in = faces.get(hebrew_fallback(block.bold)).filter(|_| one_style);
             let fitted = stand_in.is_some() && !none_drawn;
             let mut parts: Vec<(std::ops::Range<usize>, Option<&str>, f32)> = Vec::new();
             for (part, resource) in pieces {

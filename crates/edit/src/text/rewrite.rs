@@ -1,8 +1,8 @@
 use super::blocks::{BlockStyle, TextBlock, paragraph_separator, row_break, wrap};
 use super::fallback::{
-    Encoder, MAX_TYPE3_GLYPHS, SourceTops, Type3Fallback, Type3Run, drop_unused_fallback_fonts, is_variation_selector, needs_type3, no_japanese_font,
-    source_character_advance, source_encodes, source_fallback_runs, source_family, source_program_completes, source_runs, source_show, source_space,
-    source_width, type3_encode, type3_font,
+    Beside, Encoder, MAX_TYPE3_GLYPHS, SourceTops, Type3Fallback, Type3Run, drop_unused_fallback_fonts, is_variation_selector, needs_type3,
+    no_japanese_font, source_character_advance, source_draws, source_encodes, source_fallback_runs, source_family, source_program_completes,
+    source_runs, source_show, source_space, source_width, type3_encode, type3_font,
 };
 use super::interp::{Carry, Origin, TextState, interpret};
 use super::lines::{
@@ -86,7 +86,7 @@ pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usi
         None => {
             let fallback_shown = crate::bidi::to_visual(&text);
             if needs_type3(&text) {
-                let fallback = type3_font(doc, &mut fonts_res, &text, source_family(&target.base_font), target.bold, max_glyphs, &SourceTops::new())?;
+                let fallback = type3_font(doc, &mut fonts_res, &text, source_family(&target.base_font), target.bold, max_glyphs, &Beside::default())?;
                 let runs = type3_encode(&fallback, &fallback_shown)
                     .ok_or_else(|| EditError::Invalid(format!("\"{text}\" can't be shown by the {} fallback", fallback.family)))?;
                 let size = font_size_before(&ops, first).unwrap_or(target.size);
@@ -623,7 +623,13 @@ fn source_mix(doc: &Document, fonts_res: &Dict, members: &[&TextLine], flat: &st
         if advances.contains_key(&ch) {
             continue;
         }
-        let found = fonts.iter().enumerate().find_map(|(i, (_, m))| source_character_advance(m, ch, size, char_spacing).map(|w| (i, w)));
+        let mut utf8 = [0; 4];
+        let shown: &str = ch.encode_utf8(&mut utf8);
+        let found = fonts
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, m))| source_draws(m, shown))
+            .find_map(|(i, (_, m))| source_character_advance(m, ch, size, char_spacing).map(|w| (i, w)));
         if let Some((i, _)) = found {
             of.insert(ch, i);
         }
@@ -1240,7 +1246,13 @@ pub(crate) fn rewrite_block_from(
     let hebrew = TextBlock::rewrites_in_one_style(&flat);
     let mix = (!reuse && upright && hebrew && !visual_indic && style.family.is_none() && style.bold.is_none())
         .then(|| source_mix(doc, &fonts_res, &members, &flat, size, o_state.char_spacing))
-        .flatten();
+        .flatten()
+        // A stand-in face is chosen by a visible glyph. Where the paragraph's fonts lack only
+        // selectors, the whole paragraph goes to the stand-in, as it did.
+        .filter(|mix| {
+            let mut lacking = flat.chars().filter(|ch| !mix.of.contains_key(ch)).peekable();
+            lacking.peek().is_none() || !lacking.all(is_variation_selector)
+        });
     let mut source_advances: HashMap<char, Option<f64>> = match &mix {
         Some(mix) => mix.advances.clone(),
         None => source
@@ -1299,8 +1311,8 @@ pub(crate) fn rewrite_block_from(
     let missing: String = flat.chars().filter(|ch| !source_chars.contains(ch)).collect();
     let type3 = if !reuse && needs_type3(&flat) && (mix.is_none() || !missing.is_empty()) {
         // Beside the paragraph's own glyphs, the stand-ins are drawn as tall as those.
-        let tops = mix.as_ref().map(|mix| source_tops(doc, &fonts_res, &mix.fonts)).unwrap_or_default();
-        Some(type3_font(doc, &mut fonts_res, &missing, family, bold, max_glyphs, &tops)?)
+        let beside = mix.as_ref().map(|mix| Beside { tops: source_tops(doc, &fonts_res, &mix.fonts), hebrew: true }).unwrap_or_default();
+        Some(type3_font(doc, &mut fonts_res, &missing, family, bold, max_glyphs, &beside)?)
     } else {
         None
     };
