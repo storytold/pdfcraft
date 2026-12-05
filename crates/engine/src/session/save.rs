@@ -65,7 +65,16 @@ impl Session {
     /// so the next save appends only newer edits. Undo history is kept.
     pub fn mark_saved(&mut self, id: DocId, bytes: Arc<Vec<u8>>, path: Option<String>) -> Result<(), EditError> {
         let doc = self.doc_mut(id)?;
-        let mut renumbered = false;
+        let mut rebase = if let Some(rebase) = &doc.attachment_rebase {
+            // A retry can record another write of the same graph even if inspection still fails.
+            rebase.clone()
+        } else {
+            let mut identities = std::collections::HashMap::new();
+            for (source, identity) in doc.attachment_identities() {
+                identities.entry(source.clone()).or_insert(identity);
+            }
+            crate::document::AttachmentRebase { identities, renumbered: false }
+        };
         if let Some(editor) = doc.editor.as_mut() {
             // An encrypted file needs the password it is protected with now (the owner
             // password when known, so saving never downgrades this session's rights).
@@ -75,14 +84,14 @@ impl Session {
             // An incremental save keeps the old byte prefix and its object identities. A
             // rewrite can reuse the same numbers for unrelated fields and icons.
             let preserves_objects = bytes.starts_with(editor.saved.as_slice()) || bytes.starts_with(editor.cos.bytes().as_slice());
-            let reopened =
+            let mut reopened =
                 pdfcraft_cos::Document::open_with_password(bytes.clone(), keys.reopen.as_deref()).map_err(|e| EditError::Reopen(e.to_string()))?;
+            pdfcraft_forms::restore_password_values(&mut reopened, &typed).map_err(|e| EditError::Reopen(e.to_string()))?;
             if !preserves_objects {
-                renumbered = true;
+                rebase.renumbered = true;
                 crate::js::replace_runtime(&mut doc.js_runtime);
             }
             editor.cos = reopened;
-            pdfcraft_forms::restore_password_values(&mut editor.cos, &typed).map_err(|e| EditError::Reopen(e.to_string()))?;
             if !typed.is_empty() && doc.info.xfa.is_some() {
                 let mut datasets = None;
                 let _ = xfa_sync_datasets(&mut editor.cos, doc.xfa_template.as_deref(), &mut datasets);
@@ -92,6 +101,7 @@ impl Session {
             editor.unsaved_file = false;
             // The saved file holds what opening appended: from now on it is the file.
             editor.as_opened = None;
+            doc.attachment_rebase = Some(rebase);
         }
         if let Some(p) = path {
             doc.name = std::path::Path::new(&p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.clone());
@@ -99,8 +109,20 @@ impl Session {
         }
         doc.dirty = false;
         doc.generation += 1;
-        let refreshed = if renumbered { Self::refresh_renumbered(doc) } else { Self::refresh(doc) };
-        refreshed.inspect_err(|_| Self::show_released(doc))
+        Self::refresh_pending_save(doc)
+    }
+
+    /// The file is already written. Retain the source identities until we can inspect its
+    /// saved graph, and never match them against metadata left over from the previous base.
+    pub(super) fn refresh_pending_save(doc: &mut Document) -> Result<(), EditError> {
+        if doc.attachment_rebase.is_none() || !doc.editor.as_ref().is_some_and(|editor| Arc::ptr_eq(editor.cos.bytes(), &editor.saved)) {
+            return Ok(());
+        }
+        guard(|| Self::refresh(doc)).unwrap_or_else(|reason| Err(EditError::Reopen(reason))).inspect_err(|_| {
+            doc.info.attachments.clear();
+            doc.info.portfolio = None;
+            Self::show_released(doc);
+        })
     }
 
     /// Enter the permissions (owner) password of a document opened with its user password,

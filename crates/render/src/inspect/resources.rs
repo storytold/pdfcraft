@@ -379,6 +379,7 @@ impl<'a> Inspector<'a> {
             size,
             declared_size,
             source,
+            object: self.resolved_id(spec),
         }
     }
 

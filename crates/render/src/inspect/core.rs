@@ -60,33 +60,10 @@ pub fn inspect(bytes: Arc<Vec<u8>>, password: Option<&str>) -> Result<DocInfo, O
     // Never silent: the pages of a file whose last update has no `/Prev` were found by rebuilding
     // its cross-reference data (`pdfcraft-cos` rebuilds it under the same conditions and logs it).
     let unlinked = pdf.rebuilt_unlinked_update();
-    let options = load_options(password);
     // Geometry no longer needs the renderer parser. Do not overlap its allocations with
     // structural inspection, including the compatibility fallback for damaged files.
     drop(pdf);
-    inspect_structure(&mut info, |tmp| {
-        // The lazy reader first; lopdf's repair/tolerance path when it can't expose the same
-        // page tree or an object a panel needs. No partial result is published.
-        let lazy = catch_unwind(AssertUnwindSafe(|| {
-            let doc = LazyStructure::new(bytes.clone(), password).ok()?;
-            let mut t = DocInfo { pages: tmp.pages.clone(), ..Default::default() };
-            let inspector = Inspector::new(&doc);
-            if inspector.page_index.len() != t.pages.len() {
-                return None;
-            }
-            inspector.fill(&mut t);
-            (!doc.failed()).then_some(t)
-        }))
-        .ok()
-        .flatten();
-        if let Some(t) = lazy {
-            *tmp = t;
-            return Ok(());
-        }
-        let doc = Document::load_mem_with_options(&bytes, options).map_err(|e| e.to_string())?;
-        Inspector::new(&doc).fill(tmp);
-        Ok(())
-    });
+    inspect_structure(&mut info, |tmp| read_structure(&bytes, password, tmp, |inspector, info| inspector.fill(info)));
     if info.pages.is_empty() {
         return Err(OpenError::Invalid("the document has no pages".into()));
     }
@@ -94,6 +71,51 @@ pub fn inspect(bytes: Arc<Vec<u8>>, password: Option<&str>) -> Result<DocInfo, O
         info.warnings.push(UNLINKED_UPDATE.into());
     }
     Ok(info)
+}
+
+/// Refresh attachments and portfolio indexes after an annotation edit, without re-reading
+/// page geometry, forms, layers, fonts or the rest of the document inspection.
+pub fn inspect_attachments(bytes: &Arc<Vec<u8>>, password: Option<&str>, pages: &[PageInfo]) -> Result<(Vec<Attachment>, Option<Portfolio>), String> {
+    let mut info = DocInfo { pages: pages.to_vec(), ..Default::default() };
+    read_structure(bytes, password, &mut info, |inspector, info| {
+        let Ok(catalog) = inspector.doc.catalog() else { return };
+        let mut budget = MAX_LINK_ATTACHMENT_TEXT_BYTES;
+        if let Some(first) = catalog.get(b"Outlines").ok().and_then(|o| inspector.dict(o)).and_then(|d| d.get(b"First").ok()) {
+            inspector.outline_window(first, &mut budget);
+        }
+        inspector.annotations(info, &mut budget, false);
+        inspector.document_attachments(catalog, info, &mut budget);
+    })?;
+    Ok((info.attachments, info.portfolio))
+}
+
+fn read_structure(
+    bytes: &Arc<Vec<u8>>,
+    password: Option<&str>,
+    tmp: &mut DocInfo,
+    fill: impl Fn(&Inspector<'_>, &mut DocInfo),
+) -> Result<(), String> {
+    // The lazy reader first; lopdf's repair/tolerance path when it can't expose the same
+    // page tree or an object a panel needs. No partial result is published.
+    let lazy = catch_unwind(AssertUnwindSafe(|| {
+        let doc = LazyStructure::new(bytes.clone(), password).ok()?;
+        let mut t = DocInfo { pages: tmp.pages.clone(), ..Default::default() };
+        let inspector = Inspector::new(&doc);
+        if inspector.page_index.len() != t.pages.len() {
+            return None;
+        }
+        fill(&inspector, &mut t);
+        (!doc.failed()).then_some(t)
+    }))
+    .ok()
+    .flatten();
+    if let Some(t) = lazy {
+        *tmp = t;
+        return Ok(());
+    }
+    let doc = Document::load_mem_with_options(bytes, load_options(password)).map_err(|e| e.to_string())?;
+    fill(&Inspector::new(&doc), tmp);
+    Ok(())
 }
 
 /// The warning for a file whose pages were found by rebuilding its cross-reference data because its
@@ -238,7 +260,7 @@ impl<'a> Inspector<'a> {
         if let Some(first) = catalog.get(b"Outlines").ok().and_then(|o| self.dict(o)).and_then(|d| d.get(b"First").ok()) {
             (info.outline, info.outline_more) = self.outline_window(first, &mut text_budget);
         }
-        self.annotations(info, &mut text_budget);
+        self.annotations(info, &mut text_budget, true);
         self.transitions(info);
         let mut walk = FieldWalk::default();
         if let Some(form) = catalog.get(b"AcroForm").ok().and_then(|o| self.dict(o))
@@ -297,18 +319,7 @@ impl<'a> Inspector<'a> {
         info.layer_groups = self.layer_groups(catalog);
         info.layer_order = self.layer_order(catalog, &info.layers);
         self.fonts(&mut info.fonts);
-        if let Some(names) = catalog.get(b"Names").ok().and_then(|o| self.dict(o)) {
-            if let Some(ef) = names.get(b"EmbeddedFiles").ok().and_then(|o| self.dict(o)) {
-                let mut seen = HashSet::new();
-                for (name, spec) in self.name_tree(ef, &mut seen, 0, &mut text_budget) {
-                    // The key is kept a second time when it is also the name.
-                    let fallback = |budget: &mut usize| spend(name.as_bytes(), budget, |_| name.clone());
-                    info.attachments.push(self.attachment(spec, AttachmentSource::Document { key: name.clone() }, &mut text_budget, fallback));
-                }
-            }
-            info.has_javascript |= names.get(b"JavaScript").is_ok();
-        }
-        info.portfolio = catalog.get(b"Collection").ok().and_then(|o| self.dict(o)).map(|c| self.portfolio(c, &info.attachments));
+        self.document_attachments(catalog, info, &mut text_budget);
         if let Ok(action) = catalog.get(b"OpenAction")
             && let Some(dict) = self.dict(action)
             && dict.get(b"S").ok().and_then(|o| self.resolve(o).as_name().ok()) == Some(&b"JavaScript"[..])
@@ -350,6 +361,21 @@ impl<'a> Inspector<'a> {
             }
         }
         false
+    }
+
+    fn document_attachments(&self, catalog: &'a Dictionary, info: &mut DocInfo, text_budget: &mut usize) {
+        if let Some(names) = catalog.get(b"Names").ok().and_then(|o| self.dict(o)) {
+            if let Some(ef) = names.get(b"EmbeddedFiles").ok().and_then(|o| self.dict(o)) {
+                let mut seen = HashSet::new();
+                for (name, spec) in self.name_tree(ef, &mut seen, 0, text_budget) {
+                    // The key is kept a second time when it is also the name.
+                    let fallback = |budget: &mut usize| spend(name.as_bytes(), budget, |_| name.clone());
+                    info.attachments.push(self.attachment(spec, AttachmentSource::Document { key: name.clone() }, text_budget, fallback));
+                }
+            }
+            info.has_javascript |= names.get(b"JavaScript").is_ok();
+        }
+        info.portfolio = catalog.get(b"Collection").ok().and_then(|o| self.dict(o)).map(|c| self.portfolio(c, &info.attachments));
     }
 
     /// A portfolio's collection dictionary (Table 153). `/D` names the initial document's key in
