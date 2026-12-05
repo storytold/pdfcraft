@@ -393,18 +393,29 @@ impl Layouter<'_> {
     fn break_frames_as(&mut self, need: f64, dest: Dest, overflow: bool) -> Result<(), XfaError> {
         let reserving = std::mem::replace(&mut self.reserving, false);
         let extras = self.break_extras.take();
-        let broke = self.break_frames_round(need, dest, overflow, extras.as_ref());
+        let broke = self.break_frames_round(need, dest, overflow, extras.as_ref(), reserving);
         self.reserving = reserving;
         broke
     }
 
     /// [`Self::break_frames_as`] with the trailers laid out before the move and the leaders after.
-    fn break_frames_round(&mut self, need: f64, dest: Dest, overflow: bool, extras: Option<&BreakExtras<'_>>) -> Result<(), XfaError> {
+    /// `reserving`: room is kept for the next overflow's trailers once the round is over.
+    fn break_frames_round(
+        &mut self,
+        need: f64,
+        dest: Dest,
+        overflow: bool,
+        extras: Option<&BreakExtras<'_>>,
+        reserving: bool,
+    ) -> Result<(), XfaError> {
         let cut = if overflow { self.overflow_cut() } else { None };
-        match extras {
-            Some(e) => self.lay_break_extras(e, true)?,
-            None => self.lay_overflow(false, cut)?,
-        }
+        let late = match extras {
+            Some(e) => self.lay_break_before(e)?,
+            None => {
+                self.lay_overflow(false, cut)?;
+                None
+            }
+        };
         let (rect, mut y, _) = self.cursor();
         let page = self.pages.len().saturating_sub(1);
         let here: Vec<bool> = self.frames.iter().map(|f| self.on_area(&f.part)).collect();
@@ -419,7 +430,10 @@ impl Layouter<'_> {
         }
         self.move_to(dest)?;
         let (rect, y, _) = self.cursor();
-        let mut room = (rect.bottom() - y - need).max(0.0);
+        // What comes next must fit above the room [`Self::cursor`] will keep for trailers.
+        let reserve = if reserving { self.trailer_room() } else { 0.0 };
+        let bottom = if reserve > 0.0 && reserve < rect.h { rect.bottom() - reserve } else { rect.bottom() };
+        let mut room = (bottom - y - need).max(0.0);
         for i in 0..self.frames.len() {
             let Some(mark) = self.flow_mark() else { break };
             let Some(f) = self.frames.get_mut(i) else { break };
@@ -431,7 +445,7 @@ impl Layouter<'_> {
             self.advance(top);
         }
         match extras {
-            Some(e) => self.lay_break_extras(e, false),
+            Some(e) => self.lay_break_after(e, late),
             None => self.lay_overflow(true, cut),
         }
     }

@@ -17,8 +17,7 @@ impl Layouter<'_> {
         let mode = BreakMode { start_new: sf.break_before_mode.start_new && depth > 0, ..sf.break_before_mode.clone() };
         self.ready_break_extras(&mode, ctx, depth);
         let broke = self.apply_break(sf.break_before_target.as_deref(), &mode, false);
-        self.break_extras = None;
-        broke
+        self.finish_break(broke)
     }
 
     /// Move on as the `breakAfter` of an instance of `sf` says, once it is laid out.
@@ -28,8 +27,18 @@ impl Layouter<'_> {
         }
         self.ready_break_extras(&sf.break_after_mode, ctx, depth);
         let broke = self.apply_break(sf.break_after_target.as_deref(), &sf.break_after_mode, true);
-        self.break_extras = None;
-        broke
+        self.finish_break(broke)
+    }
+
+    /// End a break that went as `broke` says: a leader and trailer it did not lay out, as it did
+    /// not move, go where the flow is ([`Self::lay_break_unmoved`]).
+    fn finish_break(&mut self, broke: Result<(), XfaError>) -> Result<(), XfaError> {
+        let left = self.break_extras.take();
+        broke?;
+        match left {
+            Some(e) => self.lay_break_unmoved(&e),
+            None => Ok(()),
+        }
     }
 
     /// One break. A page or content area the flow has placed nothing in yet is the new one
