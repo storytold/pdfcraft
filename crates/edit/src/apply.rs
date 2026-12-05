@@ -388,7 +388,7 @@ fn mark_header_footer(d: &mut super::Dict, settings: &Object, bates: bool) {
     }
 }
 
-fn is_bates(doc: &Document, o: &Object) -> bool {
+pub(crate) fn is_bates(doc: &Document, o: &Object) -> bool {
     doc.resolve(o).as_dict().is_some_and(|d| matches!(d.get(BATES_KEY), Some(Object::Bool(true))))
 }
 
@@ -561,14 +561,16 @@ pub fn remove_bates(doc: &mut Document, pages: &[usize]) -> Result<usize, EditEr
     let removed = remove_matching(doc, pages, MarkKind::HeaderFooter, is_bates, |_, _, _| None)?;
     // Read again: removal rewrote the pages' /Contents.
     let all = page_list(doc);
-    // A stream a page outside `pages` also draws keeps its settings there; the pages here share
-    // one copy of it instead.
-    let chosen: std::collections::HashSet<usize> = pages.iter().copied().collect();
-    let elsewhere: std::collections::HashSet<ObjRef> =
-        all.iter().enumerate().filter(|(k, _)| !chosen.contains(k)).flat_map(|(_, p)| content_list(doc, p)).filter_map(|o| o.as_ref()).collect();
+    // A stream also drawn by a page whose Bates stream of the same header wasn't removed (outside
+    // `pages`, or without one) keeps its settings there; the pages rewritten share one copy of it
+    // instead.
+    let drawn: Vec<Vec<ObjRef>> = all.iter().map(|p| content_list(doc, p).iter().filter_map(Object::as_ref).collect()).collect();
+    let mut groups = by_header(&had);
     // Pages sharing a stream record the same settings in it, so a copy made for one fits all.
     let mut copies: std::collections::HashMap<ObjRef, ObjRef> = std::collections::HashMap::new();
     for (i, old) in had {
+        let Some((_, rewritten, elsewhere)) = groups.iter_mut().find(|(h, _, _)| *h == old) else { continue };
+        let elsewhere = elsewhere.get_or_insert_with(|| drawn_elsewhere(&drawn, rewritten));
         let mut rest = old.clone();
         for t in rest.text.iter_mut().filter(|t| bates_start(t).is_some()) {
             t.clear();
@@ -601,6 +603,28 @@ pub fn remove_bates(doc: &mut Document, pages: &[usize]) -> Result<usize, EditEr
         }
     }
     Ok(removed)
+}
+
+/// The pages each distinct header in `had` is removed from, with room for the streams drawn
+/// elsewhere, built once per header when first needed.
+type HeaderPages = (HeaderFooter, std::collections::HashSet<usize>, Option<std::collections::HashSet<ObjRef>>);
+
+fn by_header(had: &[(usize, HeaderFooter)]) -> Vec<HeaderPages> {
+    let mut groups: Vec<HeaderPages> = Vec::new();
+    for (i, old) in had {
+        match groups.iter_mut().find(|(h, _, _)| h == old) {
+            Some((_, pages, _)) => {
+                pages.insert(*i);
+            }
+            None => groups.push((old.clone(), std::iter::once(*i).collect(), None)),
+        }
+    }
+    groups
+}
+
+/// Every stream drawn by a page (by index into `drawn`) outside `rewritten`.
+fn drawn_elsewhere(drawn: &[Vec<ObjRef>], rewritten: &std::collections::HashSet<usize>) -> std::collections::HashSet<ObjRef> {
+    drawn.iter().enumerate().filter(|(k, _)| !rewritten.contains(k)).flat_map(|(_, refs)| refs.iter().copied()).collect()
 }
 
 /// Remove the header and footer recorded with `old` from every page it is on, and no other

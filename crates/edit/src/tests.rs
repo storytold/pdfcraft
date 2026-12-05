@@ -364,6 +364,26 @@ fn removing_bates_from_one_page_leaves_a_stream_it_shares_with_another_alone() {
     assert_eq!((left.text[1].as_str(), left.text[5].as_str(), left.shrink), ("CONFIDENTIAL", "", false));
 }
 
+/// Both pages are chosen, but only the first draws the Bates stream: the plain stream they share
+/// keeps its settings on the second, whose Bates numbers weren't removed.
+#[test]
+fn a_chosen_page_without_the_bates_stream_keeps_the_settings_it_shares() {
+    let mut doc = fixture();
+    add_header_footer(&mut doc, &[0], &shrinking("CONFIDENTIAL", "<<Bates Number#6#1#X-#>>"), false, &cx()).unwrap();
+    let pages = page_list(&doc);
+    let list: Vec<Object> = crate::place::content_list(&doc, &pages[0]).into_iter().filter(|o| !crate::apply::is_bates(&doc, o)).collect();
+    doc.update_dict(pages[1].obj, |d| d.set(b"Contents".to_vec(), Object::Array(list))).unwrap();
+    let mut doc = reopen(&doc);
+    let on =
+        |doc: &Document, page: usize| header_footers(doc).into_iter().filter(|m| m.pages.contains(&page)).map(|m| m.settings).collect::<Vec<_>>();
+    let before = on(&doc, 1);
+    assert_eq!(before.len(), 1, "page 2 draws the plain stream: {before:?}");
+    assert_eq!(remove_bates(&mut doc, &[0, 1]).unwrap(), 2, "page 1's two Bates streams");
+    assert_eq!(on(&doc, 1), before, "page 2 had no Bates stream removed and records its header unchanged");
+    let left = newest_header_footer(&doc, 0).flatten().expect("page 1 keeps its plain header");
+    assert_eq!((left.text[1].as_str(), left.text[5].as_str(), left.shrink), ("CONFIDENTIAL", "", false));
+}
+
 #[test]
 fn headers_without_the_bates_key_survive_remove_bates() {
     let mut doc = fixture();
