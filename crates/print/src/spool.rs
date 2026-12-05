@@ -325,17 +325,36 @@ fn time_left(deadline: std::time::Instant) -> std::io::Result<std::time::Duratio
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::TimedOut, "cupsd did not answer in time"))
 }
 
+/// `work` on a thread of its own, waited for until `deadline`: connecting to a socket and looking
+/// up a host have no timeout of their own, and a stalled cupsd or resolver must not hold the
+/// dialog past it. A thread still waiting then is left to finish on its own.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+fn by_deadline<T: Send + 'static>(deadline: std::time::Instant, work: impl FnOnce() -> std::io::Result<T> + Send + 'static) -> std::io::Result<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new().name("cupsd connection".into()).spawn(move || {
+        let _ = tx.send(work());
+    })?;
+    match rx.recv_timeout(time_left(deadline)?) {
+        Ok(result) => result,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "cupsd did not answer in time")),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(std::io::Error::other("the connection to cupsd was lost")),
+    }
+}
+
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 fn ppd_from_server(server: &CupsServer, queue: &str, deadline: std::time::Instant) -> std::io::Result<Option<Vec<u8>>> {
     match server {
         CupsServer::Socket(path) => {
-            let mut stream = std::os::unix::net::UnixStream::connect(path)?;
+            let path = path.clone();
+            let mut stream = by_deadline(deadline, move || std::os::unix::net::UnixStream::connect(path))?;
             ppd_over(&mut stream, "localhost", queue, deadline)
         }
         CupsServer::Tcp(address) => {
             use std::net::ToSocketAddrs as _;
+            let lookup = address.clone();
+            let sockets: Vec<std::net::SocketAddr> = by_deadline(deadline, move || Ok(lookup.to_socket_addrs()?.collect()))?;
             let mut last = std::io::Error::new(std::io::ErrorKind::NotFound, "no address for the CUPS server");
-            for socket in address.to_socket_addrs()? {
+            for socket in sockets {
                 match std::net::TcpStream::connect_timeout(&socket, time_left(deadline)?) {
                     Ok(mut stream) => return ppd_over(&mut stream, address, queue, deadline),
                     Err(e) => last = e,

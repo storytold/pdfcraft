@@ -991,13 +991,17 @@ mod cups_options {
     }
 
     fn folder() -> std::path::PathBuf {
+        folder_in(&std::env::temp_dir())
+    }
+
+    fn folder_in(base: &std::path::Path) -> std::path::PathBuf {
         use std::io::Read as _;
         use std::os::unix::fs::DirBuilderExt as _;
         let mut random = std::fs::File::open("/dev/urandom").unwrap();
         for _ in 0..32 {
             let mut nonce = [0; 16];
             random.read_exact(&mut nonce).unwrap();
-            let path = std::env::temp_dir().join(format!("pdfcraft-cups-options-{:032x}", u128::from_be_bytes(nonce)));
+            let path = base.join(format!("pdfcraft-cups-options-{:032x}", u128::from_be_bytes(nonce)));
             // Atomic creation, private permissions from the outset; never reuse an existing
             // path (including a symlink) in the shared temporary directory.
             match std::fs::DirBuilder::new().mode(0o700).create(&path) {
@@ -1289,7 +1293,9 @@ mod cups_options {
     /// cupsd's local socket is asked the same way, with the queue name percent-encoded in the path.
     #[test]
     fn cupsd_is_asked_over_its_local_socket() {
-        let dir = folder();
+        // Under /tmp, not the temporary folder: macOS's is deep enough that a socket path in it can
+        // pass the 103 bytes a socket address holds.
+        let dir = folder_in(std::path::Path::new("/tmp"));
         let socket = dir.join("cups.sock");
         let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
         let request = serve_once(move || listener.accept().unwrap().0, Some(http_answer(SERVED_PPD)));
