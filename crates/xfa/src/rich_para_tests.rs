@@ -471,10 +471,24 @@ fn an_em_is_of_the_texts_font_size() {
 /// `br` too; the `body`'s own style counts.
 #[test]
 fn text_outside_a_paragraph_takes_the_style_it_is_in() {
-    let div = lines(r#"<div style="text-align:right">A<br/>B</div>"#, "");
     let left = lines("A<br/>B", "");
-    assert_eq!(div.len(), 2, "{div:?}");
-    assert!(div.iter().zip(&left).all(|(r, l)| r.0 > l.0 + 100.0), "both lines are set right: {div:?}");
+    for (before, after) in [
+        ("", ""),
+        (
+            "
+ ", "",
+        ),
+        (
+            "<p>P</p>
+",
+            "",
+        ),
+    ] {
+        let div = lines(&format!(r#"{before}<div style="text-align:right">A<br/>B</div>{after}"#), "");
+        let div = &div[div.len().saturating_sub(2)..];
+        assert_eq!(div.len(), 2, "{div:?}");
+        assert!(div.iter().zip(&left).all(|(r, l)| r.0 > l.0 + 100.0), "both lines are set right after {before:?}: {div:?}");
+    }
     let body = xdp("<p>A</p>", "", r#"h="5in""#).replacen(
         r#"<body xmlns="http://www.w3.org/1999/xhtml">"#,
         r#"<body xmlns="http://www.w3.org/1999/xhtml" style="text-align:right">"#,

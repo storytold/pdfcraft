@@ -753,12 +753,22 @@ fn run(style: &Style, text: String, embed: Option<String>) -> Run {
 fn paragraph(style: &Style, line_break: bool) -> Paragraph {
     Paragraph { runs: Vec::new(), para: style.para.clone(), line_break }
 }
-// Paragraph boundaries from `p` are implicit (dropped when empty); `br` makes an explicit
-// line break that stays even when the line is blank.
+/// What started a paragraph of rich text being read.
+#[derive(Clone, Copy, PartialEq)]
+enum Start {
+    /// Text outside any `p`: styled by the first text in it, so whitespace before that doesn't
+    /// fix its style.
+    Open,
+    /// A `p`, whose style it keeps; dropped when it ends up empty.
+    P,
+    /// A `br`: a line break that stays even when the line is blank.
+    Break,
+}
+
 /// Add the text under `n` to `out` as runs in `style`, as the elements it meets restyle it;
-/// `p` and `br` start paragraphs (`explicit` marks the `br` ones) and `embed` spans add
+/// `p` and `br` start paragraphs (`starts` says what started each) and `embed` spans add
 /// embedded fields. Nothing deeper than `MAX_DEPTH` is read.
-fn walk(n: XmlNode, style: &Style, out: &mut RichText, explicit: &mut Vec<bool>, depth: usize) {
+fn walk(n: XmlNode, style: &Style, out: &mut RichText, starts: &mut Vec<Start>, depth: usize) {
     if depth > MAX_DEPTH {
         return;
     }
@@ -767,7 +777,7 @@ fn walk(n: XmlNode, style: &Style, out: &mut RichText, explicit: &mut Vec<bool>,
             if let Some(t) = c.text()
                 && !t.is_empty()
             {
-                push_run(out, explicit, style, run(style, t.to_string(), None));
+                push_run(out, starts, style, run(style, t.to_string(), None));
             }
             continue;
         }
@@ -778,15 +788,15 @@ fn walk(n: XmlNode, style: &Style, out: &mut RichText, explicit: &mut Vec<bool>,
             "p" => {
                 let st = p_style(style, c.attribute("style"));
                 out.paragraphs.push(paragraph(&st, false));
-                explicit.push(false);
-                walk(c, &st, out, explicit, depth + 1);
+                starts.push(Start::P);
+                walk(c, &st, out, starts, depth + 1);
                 // The next text starts a new paragraph.
                 out.paragraphs.push(paragraph(style, false));
-                explicit.push(false);
+                starts.push(Start::Open);
             }
             "br" => {
                 out.paragraphs.push(paragraph(style, true));
-                explicit.push(true);
+                starts.push(Start::Break);
             }
             "span" | "b" | "i" | "u" | "a" | "div" | "font" => {
                 let mut st = styled(style, c.attribute("style"));
@@ -805,42 +815,52 @@ fn walk(n: XmlNode, style: &Style, out: &mut RichText, explicit: &mut Vec<bool>,
                 }
                 let embed = c.attributes().find(|a| a.name() == "embed").map(|a| a.value().trim_start_matches('#').to_string());
                 if let Some(e) = embed {
-                    push_run(out, explicit, &st, run(&st, String::new(), Some(e)));
+                    push_run(out, starts, &st, run(&st, String::new(), Some(e)));
                 }
-                walk(c, &st, out, explicit, depth + 1);
+                walk(c, &st, out, starts, depth + 1);
             }
-            _ => walk(c, style, out, explicit, depth + 1),
+            _ => walk(c, style, out, starts, depth + 1),
         }
     }
 }
-/// Add `run` to the last paragraph, starting one in `style` if there is none.
-fn push_run(out: &mut RichText, explicit: &mut Vec<bool>, style: &Style, run: Run) {
+/// Add `run` to the last paragraph, starting one in `style` if there is none. A paragraph
+/// outside any `p` with only whitespace so far takes `style`'s paragraph settings from the first
+/// run that shows something.
+fn push_run(out: &mut RichText, starts: &mut Vec<Start>, style: &Style, run: Run) {
     if out.paragraphs.is_empty() {
         out.paragraphs.push(paragraph(style, false));
-        explicit.push(false);
+        starts.push(Start::Open);
     }
+    let open = starts.last() == Some(&Start::Open);
     if let Some(p) = out.paragraphs.last_mut() {
+        if open && !blank(&run) && p.runs.iter().all(blank) {
+            p.para = style.para.clone();
+        }
         p.runs.push(run);
     }
+}
+
+/// Whether `run` shows nothing: whitespace and no embedded field.
+fn blank(run: &Run) -> bool {
+    run.text.trim().is_empty() && run.embed.is_none()
 }
 
 /// Rich text: XHTML `body > p > span…`. `br` starts a new paragraph; `xfa:embed` spans become
 /// embedded fields; the text of an `<a href>` keeps where it links to.
 fn parse_rich(body: XmlNode) -> RichText {
     let mut out = RichText::default();
-    let mut explicit = Vec::new();
+    let mut starts = Vec::new();
     let style = styled(&Style::default(), body.attribute("style"));
-    walk(body, &style, &mut out, &mut explicit, 0);
+    walk(body, &style, &mut out, &mut starts, 0);
     // Drop the empty paragraphs `p` boundaries leave behind; blank lines from `br` stay.
     let mut cleaned: Vec<Paragraph> = Vec::new();
     for (i, p) in out.paragraphs.into_iter().enumerate() {
-        let blank = p.runs.iter().all(|r| r.text.trim().is_empty() && r.embed.is_none());
-        if blank && !explicit.get(i).copied().unwrap_or(false) {
+        if p.runs.iter().all(blank) && starts.get(i) != Some(&Start::Break) {
             continue;
         }
         cleaned.push(p);
     }
-    while cleaned.last().is_some_and(|p| p.runs.iter().all(|r| r.text.trim().is_empty() && r.embed.is_none())) {
+    while cleaned.last().is_some_and(|p| p.runs.iter().all(blank)) {
         cleaned.pop();
     }
     RichText { paragraphs: cleaned }
