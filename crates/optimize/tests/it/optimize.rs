@@ -194,6 +194,47 @@ fn images_are_measured_where_drawn_and_downsampled() {
 }
 
 #[test]
+fn a_soft_mask_inverted_by_its_decode_array_is_resampled_with_its_image_and_stays_inverted() {
+    // LibreOffice writes its soft masks with /Decode [1 0]: sample 0 is opaque (#9366).
+    let mask = |doc: &mut Document, decode: [Object; 2]| {
+        let mut d = Dict::new();
+        d.set(b"Type".to_vec(), Object::name("XObject"));
+        d.set(b"Subtype".to_vec(), Object::name("Image"));
+        d.set(b"Width".to_vec(), Object::Int(900));
+        d.set(b"Height".to_vec(), Object::Int(900));
+        d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        d.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+        d.set(b"Decode".to_vec(), Object::Array(decode.to_vec()));
+        doc.add(Object::Stream(Stream::flate(d, &vec![0; 900 * 900])))
+    };
+    let mut doc = Document::new_empty();
+    // 900 px drawn 216 pt (3 in) wide → 300 ppi.
+    let inverted = mask(&mut doc, [Object::Int(1), Object::Real(0.0)]);
+    let picture = image(&mut doc, 900, 900, 3, false, Some(inverted));
+    // Another decode array would change what the averaged samples mean: left alone.
+    let halved = mask(&mut doc, [Object::Real(0.5), Object::Int(1)]);
+    let other = image(&mut doc, 900, 900, 3, false, Some(halved));
+    page(&mut doc, &[("P", picture), ("O", other)], "q 216 0 0 216 36 540 cm /P Do Q q 216 0 0 216 300 36 cm /O Do Q");
+
+    let report = optimize(&mut doc, &Settings::default()).unwrap();
+    assert_eq!(report.images_resampled, 1, "{report:?}");
+    let (p, m) = (stream(&doc, picture), stream(&doc, inverted));
+    assert!(p.dict.int(b"Width") < Some(900), "the picture is downsampled");
+    assert_eq!(m.dict.int(b"Width"), p.dict.int(b"Width"), "its soft mask follows it");
+    assert_eq!(stream(&doc, other).dict.int(b"Width"), Some(900));
+    assert_eq!(stream(&doc, halved).dict.int(b"Width"), Some(900));
+
+    // The picture still shows: its mask is opaque, as before.
+    let bytes = write_full(&doc, &SaveOptions::default()).unwrap();
+    let mut r = pdfcraft_render::PageRenderer::new(Arc::new(bytes), pdfcraft_render::RenderConfig::default());
+    let out = r.render(pdfcraft_render::RenderRequest { page: 0, scale: 1.0, ..Default::default() });
+    assert!(out.error.is_none(), "{:?}", out.error);
+    // The middle of the picture (36..252 x 540..756 user → 144, 144 from the top left).
+    let i = ((144 * out.width + 144) * 4) as usize;
+    assert_ne!(&out.rgba[i..i + 3], &[255, 255, 255], "the inverted mask still lets the picture through");
+}
+
+#[test]
 fn an_identity_decode_array_does_not_stop_reduce() {
     // Office scanners write /Decode [0 1 0 1 0 1] (no change) on their page images (#490).
     let with_decode = |doc: &mut Document, r: ObjRef, decode: Vec<Object>| {
