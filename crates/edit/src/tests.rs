@@ -8374,6 +8374,16 @@ fn images_after_a_content_stream_damaged_partway_are_not_moved() {
 /// One page whose font draws a few Hebrew letters (ToUnicode): A ב, B ד, C י, D ו, E ק, F ש,
 /// G ל, H ם. Content streams draw Hebrew in visual order, so "בדיוק" is `(EDCBA)`.
 fn hebrew_page(content: &str) -> Document {
+    hebrew_page_with(content, "")
+}
+
+/// [`hebrew_page`] with more entries in the page's font dictionary (`/F2 << … >>`).
+fn hebrew_page_with(content: &str, more_fonts: &str) -> Document {
+    hebrew_page_with_objects(content, more_fonts, &[])
+}
+
+/// [`hebrew_page_with`] and more objects, numbered from 7, for those fonts to refer to.
+fn hebrew_page_with_objects(content: &str, more_fonts: &str, more_objects: &[String]) -> Document {
     let cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapType 2 def \
                 1 begincodespacerange <00> <FF> endcodespacerange 9 beginbfchar \
                 <20> <0020> <41> <05D1> <42> <05D3> <43> <05D9> <44> <05D5> <45> <05E7> <46> <05E9> <47> <05DC> <48> <05DD> \
@@ -8390,10 +8400,10 @@ fn hebrew_page(content: &str) -> Document {
             }
         })
         .collect();
-    let objs: Vec<String> = vec![
+    let mut objs: Vec<String> = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".into(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R {more_fonts} >> >> >>"),
         format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
         format!(
             "<< /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+FakeHebrew /FirstChar 32 /LastChar 72 /Widths [{}] /ToUnicode 6 0 R >>",
@@ -8401,6 +8411,7 @@ fn hebrew_page(content: &str) -> Document {
         ),
         format!("<< /Length {} >>\nstream\n{cmap}\nendstream", cmap.len()),
     ];
+    objs.extend(more_objects.iter().cloned());
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offs = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -8425,6 +8436,154 @@ fn hebrew_lines_read_in_typing_order() {
     assert_eq!(lines, ["בדיוק", "שלום בדיוק"]);
     let blocks: Vec<String> = text::text_blocks(&doc, 0).unwrap().into_iter().map(|b| b.text).collect();
     assert_eq!(blocks, ["בדיוק", "שלום בדיוק"]);
+}
+
+/// A right-to-left row drawn as several runs (a Word file rewritten elsewhere draws a word or a
+/// number in another font) reads as one line: joining runs that are each in reading order from
+/// left to right put the row's leftmost word first, and an edit wrote the paragraph back so.
+#[test]
+fn a_hebrew_row_drawn_in_several_fonts_reads_right_to_left() {
+    // Left to right on the page: בדיוק, 12, שלום.
+    let doc = hebrew_page_with(
+        "BT /F1 12 Tf 300 700 Td (EDCBA) Tj ET BT /F2 12 Tf 334 700 Td (12) Tj ET BT /F1 12 Tf 351 700 Td (HDGF) Tj ET",
+        "/F2 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    );
+    let lines = text::text_lines(&doc, 0).unwrap();
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    let [block] = &blocks[..] else { panic!("one paragraph: {blocks:?}") };
+    assert_eq!(block.text, "שלום 12 בדיוק");
+    assert_eq!(block.editor_text, "שלום 12 בדיוק");
+    // Each run keeps the characters it draws.
+    for (range, index) in &block.spans {
+        let piece = block.editor_text[range.clone()].trim();
+        assert_eq!(piece, lines[*index].text.trim(), "{:?}", block.spans);
+    }
+}
+
+/// A Hebrew paragraph whose letters are in one font and its digits in another, as a printer driver
+/// writes them, is rewritten in those two fonts: not wholly in the fallback face, which would
+/// change every glyph and widen the lines until they wrap.
+#[test]
+fn a_hebrew_paragraph_in_two_fonts_is_rewritten_in_both() {
+    let mut doc = hebrew_page_with(
+        "BT /F1 12 Tf 300 700 Td (EDCBA) Tj ET BT /F2 12 Tf 334 700 Td (12) Tj ET BT /F1 12 Tf 351 700 Td (HDGF) Tj ET",
+        "/F2 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    );
+    let edit = text::rewrite_block(&mut doc, 0, 0, Some("שלום 21 בדיוק"), &text::BlockStyle::default()).unwrap();
+    assert_eq!(edit.substituted, None);
+    let doc = reopen(&doc);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert!(lines.iter().all(|l| l.font == "F1" || l.font == "F2"), "only the paragraph's own fonts: {lines:?}");
+    assert_eq!(text::text_blocks(&doc, 0).unwrap()[0].text, "שלום 21 בדיוק");
+}
+
+/// A subset may keep a letter's code while it has emptied the glyph. A Hebrew paragraph shared out
+/// among its fonts takes that letter from the subset that draws it, not from the one that would
+/// show nothing for it.
+#[test]
+fn a_hebrew_paragraph_takes_a_letter_from_the_subset_that_draws_it() {
+    // In Inter, glyphs 36 to 38 (A, B, C) stand for א, ב and 1. F1 lists ב but has emptied it.
+    let mut empty_bet = legacy_thai_program();
+    drop_sfnt_glyph(&mut empty_bet, 37);
+    let mut doc = text_page("BT /F1 16 Tf 300 650 Td <002400240024> Tj ET BT /F2 16 Tf 324 650 Td <00250026> Tj ET");
+    let first = legacy_thai_font(&mut doc, "ABCDEF+FakeHebrew", &empty_bet, b"2 beginbfchar <0024> <05D0> <0025> <05D1> endbfchar");
+    doc.set(pdfcraft_cos::ObjRef::new(5, 0), Object::Dict(first));
+    let second = legacy_thai_font(&mut doc, "GHIJKL+FakeHebrew", &legacy_thai_program(), b"2 beginbfchar <0025> <05D1> <0026> <0031> endbfchar");
+    doc.set(pdfcraft_cos::ObjRef::new(6, 0), Object::Dict(second));
+    let before = text::text_blocks(&doc, 0).unwrap()[0].text.clone();
+    assert!(before.contains('ב') && before.contains('1'), "{before}");
+    text::rewrite_block(&mut doc, 0, 0, Some(&format!("{before} אב")), &text::BlockStyle::default()).unwrap();
+    let shown = shown_codes(&reopen(&doc));
+    assert!(shown.contains(&("F2".into(), vec![0x00, 0x25])), "ב from the subset that has its outline: {shown:?}");
+    assert!(!shown.contains(&("F1".into(), vec![0x00, 0x25])), "not from the one that emptied it: {shown:?}");
+}
+
+/// What a Hebrew paragraph's fonts lack is drawn as it is where the whole paragraph is: a sign
+/// that is no Hebrew letter in the Hebrew stand-in face all the same, not in the face other text
+/// takes; and a selector alone, which no face draws, does not stop the edit.
+#[test]
+fn a_hebrew_paragraphs_stand_in_follows_the_paragraph() {
+    let Some(hebrew) = pdfcraft_fonts::document_hebrew_font(false) else {
+        eprintln!("built without a craft-fonts Hebrew face: the stand-in is checked with CRAFT_FONTS_DIR");
+        return;
+    };
+    let page = || {
+        hebrew_page_with(
+            "BT /F1 12 Tf 300 700 Td (EDCBA) Tj ET BT /F2 12 Tf 334 700 Td (12) Tj ET BT /F1 12 Tf 351 700 Td (HDGF) Tj ET",
+            "/F2 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        )
+    };
+    // Neither font of the paragraph has a sheqel sign.
+    let mut doc = page();
+    let edit = text::rewrite_block(&mut doc, 0, 0, Some("שלום 21₪ בדיוק"), &text::BlockStyle::default()).unwrap();
+    assert_eq!(edit.substituted, Some(format!("{} Type3", hebrew.family)));
+    let mut doc = page();
+    text::rewrite_block(&mut doc, 0, 0, Some("שלום 21\u{FE0F} בדיוק"), &text::BlockStyle::default())
+        .expect("a selector alone does not stop the edit");
+}
+
+/// A digit typed into a Hebrew paragraph that neither of its fonts has is shown in another subset
+/// of the same face on the page (the one that drew the date), not in the fallback face, whose
+/// digits are of another design and height. A font of another face that has the digit (a
+/// heading's) is not taken.
+#[test]
+fn a_digit_the_paragraph_lacks_comes_from_another_subset_of_its_face() {
+    let digits = |code: &str, digit: &str| {
+        let cmap = format!(
+            "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapType 2 def \
+             1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <{code}> <{digit}> endbfchar \
+             endcmap CMapName currentdict /CMap defineresource pop end end"
+        );
+        format!("<< /Length {} >>\nstream\n{cmap}\nendstream", cmap.len())
+    };
+    // Each subset has the one digit, at `code`: as in a subset, its other codes have no width.
+    let font = |name: &str, code: u8, cmap: usize| {
+        let widths: Vec<&str> = (32..=72u8).map(|c| if c == code { "500" } else { "0" }).collect();
+        format!("<< /Type /Font /Subtype /Type1 /BaseFont /{name} /FirstChar 32 /LastChar 72 /Widths [{}] /ToUnicode {cmap} 0 R >>", widths.join(" "))
+    };
+    let page = || {
+        hebrew_page_with_objects(
+            "BT /F1 12 Tf 300 700 Td (EDCBA) Tj ET BT /F2 12 Tf 334 700 Td (1) Tj ET BT /F1 12 Tf 351 700 Td (HDGF) Tj ET \
+             BT /F3 12 Tf 100 300 Td (6) Tj ET BT /F4 12 Tf 100 200 Td (7) Tj ET",
+            &format!(
+                "/F2 {} /F3 {} /F4 {}",
+                font("GHIJKL+FakeDigits", b'1', 7),
+                font("MNOPQR+FakeDigits", b'6', 8),
+                font("STUVWX+OtherDigits", b'7', 9)
+            ),
+            &[digits("31", "0031"), digits("36", "0036"), digits("37", "0037")],
+        )
+    };
+    // Runs read back join the subsets of one face into one run, so the fonts are counted where they are set.
+    let set_in = |doc: &Document, font: &str| page_content(doc).matches(&format!("/{font} ")).count();
+    let mut doc = page();
+    let block = text::text_blocks(&doc, 0).unwrap().iter().position(|b| b.text.contains("שלום")).unwrap();
+    let edit = text::rewrite_block(&mut doc, 0, block, Some("שלום 16 בדיוק"), &text::BlockStyle::default()).unwrap();
+    assert_eq!(edit.substituted, None);
+    let saved = reopen(&doc);
+    assert!(set_in(&saved, "F3") > set_in(&page(), "F3"), "{}", page_content(&saved));
+    assert!(text::text_blocks(&saved, 0).unwrap().iter().any(|b| b.text == "שלום 16 בדיוק"));
+
+    // Without a fallback font in the build the edit is refused; either way the other face is not taken.
+    let mut doc = page();
+    if text::rewrite_block(&mut doc, 0, block, Some("שלום 17 בדיוק"), &text::BlockStyle::default()).is_ok() {
+        assert_eq!(set_in(&reopen(&doc), "F4"), set_in(&page(), "F4"));
+    }
+}
+
+/// A whole word retyped takes the font of its first character, and a character that font lacks
+/// goes to another font the paragraph is set in that has it (a date whose last digit the page
+/// drew in a second font), not to a stand-in face. That font is still another face than the
+/// word's own, so the edit says which, as it does for a stand-in.
+#[test]
+fn a_character_its_run_lacks_is_shown_in_another_font_of_the_paragraph() {
+    let mut doc = text_page("BT /F2 10 Tf 72 600 Td (ab) Tj /F1 10 Tf (c) Tj ET");
+    let edit = text::rewrite_block(&mut doc, 0, 0, Some("bax"), &text::BlockStyle::default()).unwrap();
+    assert!(edit.substituted.is_some(), "the x is in another face than the word's");
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    let font_of = |ch: char| lines.iter().find(|l| l.text.contains(ch)).map(|l| l.font.clone());
+    assert_eq!(font_of('b').as_deref(), Some("F2"), "{lines:?}");
+    assert_eq!(font_of('x').as_deref(), Some("F1"), "{lines:?}");
 }
 
 /// Text the page's own font can show is written back in drawing order, right-aligned to where

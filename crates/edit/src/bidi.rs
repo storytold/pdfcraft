@@ -90,6 +90,11 @@ fn class(c: char) -> Class {
 struct Cluster {
     text: String,
     class: Class,
+    /// Who drew it, carried through reordering (see [`to_logical_owned`]).
+    owner: Option<usize>,
+    /// Marks someone else drew than the character before them: where in `text` (in characters)
+    /// each starts, and who drew it. A mark moves with its base, but keeps its own owner.
+    marks: Vec<(usize, Option<usize>)>,
 }
 
 impl Cluster {
@@ -98,19 +103,53 @@ impl Cluster {
         let mut chars = self.text.chars();
         let mut text: String = chars.next().map(mirrored).into_iter().collect();
         text.extend(chars);
-        Cluster { text, class: self.class }
+        Cluster { text, class: self.class, owner: self.owner, marks: self.marks.clone() }
     }
 }
 
 fn clusters(s: &str) -> Vec<Cluster> {
+    clusters_owned(s.chars().map(|c| (c, None)))
+}
+
+/// A mark joins the cluster of the character before it, with its own owner noted where that differs.
+fn clusters_owned(chars: impl IntoIterator<Item = (char, Option<usize>)>) -> Vec<Cluster> {
     let mut out: Vec<Cluster> = Vec::new();
-    for c in s.chars() {
+    for (c, owner) in chars {
         match out.last_mut() {
-            Some(last) if is_mark(c) => last.text.push(c),
-            _ => out.push(Cluster { text: c.to_string(), class: class(c) }),
+            Some(last) if is_mark(c) => {
+                if last.marks.last().map_or(last.owner, |(_, by)| *by) != owner {
+                    last.marks.push((last.text.chars().count(), owner));
+                }
+                last.text.push(c);
+            }
+            _ => out.push(Cluster { text: c.to_string(), class: class(c), owner, marks: Vec::new() }),
         }
     }
     out
+}
+
+impl Cluster {
+    /// The cluster's text in pieces, each with who drew it: one, unless a mark has another owner.
+    fn owned(self) -> Vec<(String, Option<usize>)> {
+        if self.marks.is_empty() {
+            return vec![(self.text, self.owner)];
+        }
+        let mut out: Vec<(String, Option<usize>)> = vec![(String::new(), self.owner)];
+        let mut marks = self.marks.iter().peekable();
+        for (index, c) in self.text.chars().enumerate() {
+            if let Some((_, by)) = marks.next_if(|(at, _)| *at == index) {
+                out.push((String::new(), *by));
+            }
+            if let Some((piece, _)) = out.last_mut() {
+                piece.push(c);
+            }
+        }
+        out
+    }
+}
+
+fn text_of(cl: &[Cluster]) -> String {
+    cl.iter().map(|c| c.text.as_str()).collect()
 }
 
 /// Whether the line reads right to left as a whole: more right-to-left letters than
@@ -168,7 +207,7 @@ fn reverse_mirrored(cl: &mut [Cluster]) {
 
 /// One reading of `visual` in logical order. `wide` lets runs of the other direction swallow the
 /// spaces and numbers between their words; narrow keeps numbers and words apart.
-fn reading(visual: &[Cluster], rtl: bool, wide: bool) -> String {
+fn reading(visual: &[Cluster], rtl: bool, wide: bool) -> Vec<Cluster> {
     let mut cl = visual.to_vec();
     let number = |c: &Cluster| c.class == Class::Number;
     if rtl {
@@ -197,7 +236,7 @@ fn reading(visual: &[Cluster], rtl: bool, wide: bool) -> String {
             }
         }
     }
-    cl.iter().map(|c| c.text.as_str()).collect()
+    cl
 }
 
 /// Whether the neutral at `j` sits between a left-to-right word on one side and a number on the
@@ -220,17 +259,41 @@ pub fn to_logical(visual: &str) -> String {
     if !visual.chars().any(is_rtl) {
         return visual.to_owned();
     }
-    let cl = clusters(visual);
+    text_of(&logical_clusters(&clusters(visual), visual))
+}
+
+/// [`to_logical`] over characters tagged with who drew them (the runs of a row, say): the
+/// logical order as clusters (a character with its marks), each with its tag; a mark tagged
+/// otherwise than the character before it is a piece of its own, right after that character.
+pub(crate) fn to_logical_owned(visual: &[(char, Option<usize>)]) -> Vec<(String, Option<usize>)> {
+    let cl = clusters_owned(visual.iter().copied());
+    let text = text_of(&cl);
+    let out = if text.chars().any(is_rtl) { logical_clusters(&cl, &text) } else { cl };
+    out.into_iter().flat_map(Cluster::owned).collect()
+}
+
+fn logical_clusters(cl: &[Cluster], visual: &str) -> Vec<Cluster> {
     let rtl = rtl_base(visual);
-    let readings = [reading(&cl, rtl, true), reading(&cl, rtl, false)];
+    let [wide, narrow] = [reading(cl, rtl, true), reading(cl, rtl, false)];
+    let (wide_text, narrow_text) = (text_of(&wide), text_of(&narrow));
     // Readings that draw back exactly as the page did; of those, one whose brackets pair up
     // (`12 (PDF)`, not `PDF) 12)`), else the first.
-    let exact: Vec<&String> = readings.iter().filter(|r| to_visual(r) == visual).collect();
-    let chosen = exact.iter().find(|r| balanced(r)).or(exact.first()).map_or_else(|| readings[0].clone(), |r| (*r).clone());
+    let exact = [(to_visual(&wide_text) == visual, balanced(&wide_text)), (to_visual(&narrow_text) == visual, balanced(&narrow_text))];
+    let pick_narrow = match exact {
+        [(true, true), _] => false,
+        [_, (true, true)] => true,
+        [(true, _), _] => false,
+        [_, (true, _)] => true,
+        _ => false,
+    };
+    let (chosen, chosen_text) = if pick_narrow { (narrow, narrow_text) } else { (wide, wide_text) };
     // Some producers (LibreOffice) map a bracket drawn in a right-to-left run to the character it
     // stands for, not the shape drawn, so mirroring it again turns it inside out: `)טיוטה(`.
-    let swapped: String = chosen.chars().map(mirrored).collect();
-    if !balanced(&chosen) && balanced(&swapped) { swapped } else { chosen }
+    let swapped: Vec<Cluster> = chosen
+        .iter()
+        .map(|c| Cluster { text: c.text.chars().map(mirrored).collect(), class: c.class, owner: c.owner, marks: c.marks.clone() })
+        .collect();
+    if !balanced(&chosen_text) && balanced(&text_of(&swapped)) { swapped } else { chosen }
 }
 
 /// Whether every closing bracket closes an open one.
@@ -350,6 +413,16 @@ mod tests {
         assert_eq!(first, Some('ם'));
         assert!(visual.contains("לוֹ") || visual.contains("וֹל"), "{visual:?}");
         assert_eq!(to_logical(&visual), "שָׁלוֹם");
+    }
+
+    #[test]
+    fn a_point_another_run_draws_moves_with_its_letter_and_stays_that_runs() {
+        // Drawn left to right: ב with a point from another run, then א.
+        let visual = [('ב', Some(0)), ('\u{05B0}', Some(1)), ('א', Some(0))];
+        let logical = to_logical_owned(&visual);
+        let text: String = logical.iter().map(|(piece, _)| piece.as_str()).collect();
+        assert_eq!(text, "אב\u{05B0}");
+        assert_eq!(logical.last(), Some(&("\u{05B0}".to_owned(), Some(1))), "{logical:?}");
     }
 
     #[test]

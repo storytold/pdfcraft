@@ -1,8 +1,8 @@
 use super::blocks::{BlockStyle, TextBlock, paragraph_separator, row_break, wrap};
 use super::fallback::{
-    Encoder, MAX_TYPE3_GLYPHS, Type3Fallback, Type3Run, drop_unused_fallback_fonts, is_variation_selector, needs_type3, no_japanese_font,
-    source_character_advance, source_encodes, source_fallback_runs, source_family, source_program_completes, source_runs, source_show, source_space,
-    source_width, type3_encode, type3_font,
+    Beside, Encoder, MAX_TYPE3_GLYPHS, SourceTops, Type3Fallback, Type3Run, drop_unused_fallback_fonts, is_variation_selector, needs_type3,
+    no_japanese_font, source_character_advance, source_draws, source_encodes, source_fallback_runs, source_family, source_program_completes,
+    source_runs, source_show, source_space, source_width, type3_encode, type3_font,
 };
 use super::interp::{Carry, Origin, TextState, interpret};
 use super::lines::{
@@ -10,8 +10,8 @@ use super::lines::{
     text_lines,
 };
 use super::{
-    Dict, Document, EditError, HashMap, HashSet, Matrix, Metrics, Object, Op, PdfString, TextLine, TextSession, alignment_frame, existing_gap,
-    group_blocks, is_centred, parse, rewrite_changed_words, rewrite_styled_block, row_sources, source_row_step,
+    DecodeBudget, Dict, Document, EditError, HashMap, HashSet, Matrix, Metrics, Object, Op, PdfString, TextLine, TextSession, alignment_frame,
+    existing_gap, group_blocks, is_centred, parse, rewrite_changed_words, rewrite_styled_block, row_sources, source_row_step,
 };
 
 /// What replacing a line did.
@@ -86,7 +86,7 @@ pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usi
         None => {
             let fallback_shown = crate::bidi::to_visual(&text);
             if needs_type3(&text) {
-                let fallback = type3_font(doc, &mut fonts_res, &text, source_family(&target.base_font), target.bold, max_glyphs)?;
+                let fallback = type3_font(doc, &mut fonts_res, &text, source_family(&target.base_font), target.bold, max_glyphs, &Beside::default())?;
                 let runs = type3_encode(&fallback, &fallback_shown)
                     .ok_or_else(|| EditError::Invalid(format!("\"{text}\" can't be shown by the {} fallback", fallback.family)))?;
                 let size = font_size_before(&ops, first).unwrap_or(target.size);
@@ -540,7 +540,7 @@ impl Advance<'_> {
                 let visual_s = if m.visual_order { crate::indic::to_visual(s) } else { s.to_owned() };
                 source_width(m, &visual_s, self.size, self.space, self.char_spacing, self.word_spacing)
             }
-            (None, Some(fallback)) => {
+            (None, fallback) if fallback.is_some() || !self.partial_advances.is_empty() => {
                 // Each character's count in `s`, from one pass over `s`.
                 let mut counts: HashMap<char, usize> = HashMap::new();
                 let mut source_advance = 0.0;
@@ -559,10 +559,13 @@ impl Advance<'_> {
                     }
                 }
                 source_advance
-                    + fallback.widths.iter().map(|(ch, width)| counts.get(ch).copied().unwrap_or(0) as f64 * width * self.size).sum::<f64>()
+                    + fallback.map_or(0.0, |fallback| {
+                        fallback.widths.iter().map(|(ch, width)| counts.get(ch).copied().unwrap_or(0) as f64 * width * self.size).sum::<f64>()
+                    })
                     + fallback_count as f64 * self.char_spacing
             }
-            (None, None) => self.family.std14(self.bold, self.italic).text_width(s, self.size) + extra,
+            // No fallback and nothing shown in the paragraph's own fonts: the standard face.
+            (None, _) => self.family.std14(self.bold, self.italic).text_width(s, self.size) + extra,
         };
         t * self.scale * self.k
     }
@@ -588,6 +591,136 @@ struct FontInputs<'a> {
     bold: bool,
     italic: bool,
     family_requested: bool,
+}
+
+/// A right-to-left paragraph's own fonts, when none of them shows all of it: a page often sets its
+/// letters in one subset and its digits or a name in another, and rewriting the whole paragraph in
+/// the fallback face would change every glyph, and widen the lines until they wrap. Each character
+/// is shown in the first of them that has it, the font that drew more of the paragraph first;
+/// only what none of them has goes to the fallback.
+struct SourceMix {
+    /// Resource name and metrics, the font that drew the most characters first.
+    fonts: Vec<(String, Metrics)>,
+    /// Each character one of `fonts` shows: its index there.
+    of: HashMap<char, usize>,
+    /// Each character's advance in the font it is shown in; `None` for the fallback's.
+    advances: HashMap<char, Option<f64>>,
+}
+
+fn source_mix(doc: &Document, fonts_res: &Dict, members: &[&TextLine], flat: &str, size: f64, char_spacing: f64) -> Option<SourceMix> {
+    let fonts: Vec<(String, Metrics)> = TextBlock::fonts_by_use(members.iter().copied())
+        .into_iter()
+        .filter_map(|name| {
+            let dict = fonts_res.get(name.as_bytes()).and_then(|f| doc.resolve(f).as_dict().cloned())?;
+            Some((name.to_owned(), Metrics::from_dict(doc, &dict)))
+        })
+        .filter(|(_, m)| !m.visual_order)
+        .collect();
+    let fonts = with_same_face_subsets(doc, fonts_res, fonts);
+    let mut of = HashMap::new();
+    let mut advances = HashMap::new();
+    for ch in flat.chars() {
+        if advances.contains_key(&ch) {
+            continue;
+        }
+        let mut utf8 = [0; 4];
+        let shown: &str = ch.encode_utf8(&mut utf8);
+        let found = fonts
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, m))| source_draws(m, shown))
+            .find_map(|(i, (_, m))| source_character_advance(m, ch, size, char_spacing).map(|w| (i, w)));
+        if let Some((i, _)) = found {
+            of.insert(ch, i);
+        }
+        advances.insert(ch, found.map(|(_, w)| w));
+    }
+    // Only worth it when the paragraph's fonts show its letters, not a stray digit or two.
+    of.keys().any(|c| crate::bidi::is_hebrew(*c)).then_some(SourceMix { fonts, of, advances })
+}
+
+/// How many of a page's other fonts are read when looking for more subsets of the paragraph's faces.
+const MAX_SAME_FACE_SUBSETS: usize = 64;
+
+/// `fonts`, a paragraph's own, followed by the page's other subsets of the same faces, by resource
+/// name. A writer splits one face into several subsets, each holding what one stretch of the page
+/// drew: the digit typed into an amount may be in the subset that drew the date, and it belongs
+/// there rather than in a fallback face of another design and size. Another face on the page (a
+/// heading's bold) is not the paragraph's and is left out.
+fn with_same_face_subsets(doc: &Document, fonts_res: &Dict, mut fonts: Vec<(String, Metrics)>) -> Vec<(String, Metrics)> {
+    let face = |m: &Metrics| pdfcraft_fonts::embedding::face_key(&m.base_font);
+    let faces: Vec<String> = fonts.iter().map(|(_, m)| face(m)).filter(|key| !key.is_empty()).collect();
+    if faces.is_empty() {
+        return fonts;
+    }
+    let mut others: Vec<String> = fonts_res
+        .iter()
+        .take(MAX_SAME_FACE_SUBSETS)
+        .map(|(name, _)| String::from_utf8_lossy(name).into_owned())
+        .filter(|name| !fonts.iter().any(|(own, _)| own == name))
+        .collect();
+    others.sort_unstable();
+    for name in others {
+        let Some(dict) = fonts_res.get(name.as_bytes()).and_then(|f| doc.resolve(f).as_dict().cloned()) else { continue };
+        let metrics = Metrics::from_dict(doc, &dict);
+        if !metrics.visual_order && faces.contains(&face(&metrics)) {
+            fonts.push((name, metrics));
+        }
+    }
+    fonts
+}
+
+/// The most font program data read to fit one paragraph's stand-in glyphs.
+const MAX_FIT_PROGRAMS: usize = 64 << 20;
+
+/// How tall `fonts`, a paragraph's own, draw the letters and digits its stand-in glyphs are fitted
+/// by: each from the first font that shows it and whose embedded program has an outline for it.
+fn source_tops(doc: &Document, fonts_res: &Dict, fonts: &[(String, Metrics)]) -> SourceTops {
+    use pdfcraft_fonts::FitKind;
+    let mut budget = DecodeBudget::new(MAX_FIT_PROGRAMS, 0);
+    let mut tops = SourceTops::new();
+    for (name, metrics) in fonts {
+        let wanted: Vec<char> = [FitKind::Hebrew, FitKind::Digit]
+            .into_iter()
+            .flat_map(FitKind::references)
+            .filter(|c| !tops.contains_key(c) && metrics.encode(c.encode_utf8(&mut [0; 4])).is_some())
+            .collect();
+        if wanted.is_empty() {
+            continue;
+        }
+        let Some(dict) = fonts_res.get(name.as_bytes()).and_then(|f| doc.resolve(f).as_dict().cloned()) else { continue };
+        let Some(bytes) = pdfcraft_fonts::pdf::embedded_sfnt_within(doc, &dict, &mut budget) else { continue };
+        tops.extend(wanted.into_iter().filter_map(|c| Some((c, pdfcraft_fonts::glyph_top(&bytes, c)?))));
+    }
+    tops
+}
+
+impl SourceMix {
+    /// Shows each run of characters in its font, and the rest in `fallback`.
+    fn choice(self, fallback: Option<Type3Fallback>) -> FontChoice {
+        let substituted = fallback.as_ref().map(|f| format!("{} Type3", f.family));
+        let show_font = self.fonts.first().map(|(name, _)| name.clone()).unwrap_or_default();
+        let Self { fonts, of, .. } = self;
+        let encode: Encoder = Box::new(move |s: &str| {
+            let mut runs = Vec::new();
+            let mut rest = s;
+            while let Some(first) = rest.chars().next() {
+                let which = of.get(&first).copied();
+                let end = rest.char_indices().find(|(_, c)| of.get(c).copied() != which).map_or(rest.len(), |(at, _)| at);
+                let (run, tail) = rest.split_at(end);
+                match which {
+                    Some(i) => {
+                        let (name, metrics) = fonts.get(i)?;
+                        runs.push(Type3Run { name: name.clone(), bytes: metrics.encode(run)?, spacing: None });
+                    }
+                    None => runs.extend(type3_encode(fallback.as_ref()?, run)?),
+                }
+                rest = tail;
+            }
+            Some(runs)
+        });
+        FontChoice { show_font, encode, substituted }
+    }
 }
 
 fn choose_font(inputs: &FontInputs<'_>, fonts_res: &mut Dict) -> Result<FontChoice, EditError> {
@@ -1110,26 +1243,42 @@ pub(crate) fn rewrite_block_from(
     let reuse = source.reuse;
     // Preserve every drawable source glyph; cache missing-glyph lookups as well.
     let visual_indic = source.metrics.as_ref().is_some_and(|m| m.visual_order) || first.visual_order;
-    let hebrew = flat.chars().any(crate::bidi::is_hebrew);
-    let mut source_advances: HashMap<char, Option<f64>> = source
-        .metrics
-        .as_ref()
-        .filter(|_| !reuse && upright && !hebrew && !visual_indic && style.family.is_none() && style.bold.is_none() && needs_type3(&flat))
-        .map(|m| {
-            let mut advances = HashMap::new();
-            for ch in flat.chars() {
-                advances.entry(ch).or_insert_with(|| source_character_advance(m, ch, size, o_state.char_spacing));
-            }
-            advances
-        })
-        .unwrap_or_default();
+    let hebrew = TextBlock::rewrites_in_one_style(&flat);
+    let mix = (!reuse && upright && hebrew && !visual_indic && style.family.is_none() && style.bold.is_none())
+        .then(|| source_mix(doc, &fonts_res, &members, &flat, size, o_state.char_spacing))
+        .flatten()
+        // A stand-in face is chosen by a visible glyph. Where the paragraph's fonts lack only
+        // selectors, the whole paragraph goes to the stand-in, as it did.
+        .filter(|mix| {
+            let mut lacking = flat.chars().filter(|ch| !mix.of.contains_key(ch)).peekable();
+            lacking.peek().is_none() || !lacking.all(is_variation_selector)
+        });
+    let mut source_advances: HashMap<char, Option<f64>> = match &mix {
+        Some(mix) => mix.advances.clone(),
+        None => source
+            .metrics
+            .as_ref()
+            .filter(|_| !reuse && upright && !hebrew && !visual_indic && style.family.is_none() && style.bold.is_none() && needs_type3(&flat))
+            .map(|m| {
+                let mut advances = HashMap::new();
+                for ch in flat.chars() {
+                    advances.entry(ch).or_insert_with(|| source_character_advance(m, ch, size, o_state.char_spacing));
+                }
+                advances
+            })
+            .unwrap_or_default(),
+    };
     // A fallback face needs a visible glyph. If only selectors are missing, use the whole
     // paragraph as before; clear the advances too so measuring and drawing use the same font.
-    if !source_advances.is_empty() && flat.chars().filter(|ch| source_advances.get(ch).copied().flatten().is_none()).all(is_variation_selector) {
+    if mix.is_none()
+        && !source_advances.is_empty()
+        && flat.chars().filter(|ch| source_advances.get(ch).copied().flatten().is_none()).all(is_variation_selector)
+    {
         source_advances.clear();
     }
     let source_chars: HashSet<char> = source_advances.iter().filter_map(|(&ch, width)| width.map(|_| ch)).collect();
-    let partial_reuse = !source_chars.is_empty();
+    // The paragraph's fonts share it out among themselves (`mix`), or its first font shows what it can.
+    let partial_reuse = mix.is_none() && !source_chars.is_empty();
     // The chosen style also determines the real Japanese fallback outlines and advances.
     let (family, bold, italic) = style.family.unwrap_or((source_family(&b.base_font), b.bold, b.italic));
     let bold = style.bold.unwrap_or(bold);
@@ -1159,9 +1308,11 @@ pub(crate) fn rewrite_block_from(
     let right_edge = if anchored_right { (b.rect[2] - b.rect[0]).max(0.0) } else { width };
     let movement = drawn_movement(emit.ctm, dx, dy)?;
     let tm = emit_text_matrix(o, emit)?;
-    let type3 = if !reuse && needs_type3(&flat) {
-        let missing: String = flat.chars().filter(|ch| !source_chars.contains(ch)).collect();
-        Some(type3_font(doc, &mut fonts_res, &missing, family, bold, max_glyphs)?)
+    let missing: String = flat.chars().filter(|ch| !source_chars.contains(ch)).collect();
+    let type3 = if !reuse && needs_type3(&flat) && (mix.is_none() || !missing.is_empty()) {
+        // Beside the paragraph's own glyphs, the stand-ins are drawn as tall as those.
+        let beside = mix.as_ref().map(|mix| Beside { tops: source_tops(doc, &fonts_res, &mix.fonts), hebrew: true }).unwrap_or_default();
+        Some(type3_font(doc, &mut fonts_res, &missing, family, bold, max_glyphs, &beside)?)
     } else {
         None
     };
@@ -1188,20 +1339,23 @@ pub(crate) fn rewrite_block_from(
     let right_edge = if anchored_right { right_edge } else { width };
     // Every paragraph wrapped on its own; `starts` marks a paragraph's first line (but the first's).
     let (wrapped, starts) = wrap_paragraphs(&text, width + 0.5, |s| advance.of(s));
-    let font = choose_font(
-        &FontInputs {
-            source: source_metrics,
-            type3: type3.as_ref(),
-            font_name: &font_name,
-            flat: &flat,
-            source_base_font: &b.base_font,
-            family,
-            bold,
-            italic,
-            family_requested: style.family.is_some(),
-        },
-        &mut fonts_res,
-    )?;
+    let font = match mix {
+        Some(mix) => mix.choice(type3.clone()),
+        None => choose_font(
+            &FontInputs {
+                source: source_metrics,
+                type3: type3.as_ref(),
+                font_name: &font_name,
+                flat: &flat,
+                source_base_font: &b.base_font,
+                family,
+                bold,
+                italic,
+                family_requested: style.family.is_some(),
+            },
+            &mut fonts_res,
+        )?,
+    };
     let lead = line_lead(&b, &lines, style, &LeadScale { k, size, old_size, leading: o_state.leading });
     let gaps = paragraph_gaps((&b, &lines), &text, &starts, style, (k, size))?;
     let start = last.ops.first().copied().unwrap_or(emit.bt_op);
@@ -1212,7 +1366,8 @@ pub(crate) fn rewrite_block_from(
     // Word spacing reaches only single-byte code 32 (ISO 32000-1 §9.3.3); see `write_line`.
     let word_spacing_reaches_spaces = match source_metrics {
         Some(m) => m.encode(" ").is_some_and(|b| m.codes(&b).iter().all(|(c, len)| m.is_space(*c, *len))),
-        None => type3.is_none(),
+        // Shared among the paragraph's fonts, a space may be shown in any of them.
+        None => type3.is_none() && source_chars.is_empty(),
     };
     let writer = LineWriter {
         source_name: &font_name,

@@ -3,8 +3,8 @@ use super::grouping::{across, is_centred, row_rect};
 use super::{
     BlockStyle, Dict, Document, EditError, EmbeddedFace, HashMap, LineEdit, MAX_TYPE3_GLYPHS, Matrix, Metrics, Object, Op, PdfString, Pieces,
     RangeStyle, TextBlock, TextLine, Type3Glyph, builtin_thai_choice, coincident_ops, content_streams, fallback_face, japanese_glyph_from,
-    needs_type3, no_fallback_font, no_glyph_for, page_dict, reveal_ops, rewritten_contents, row_break, source_encodes, source_family, source_program,
-    source_show, source_space, source_width, splice, type3_faces, type3_glyph, write_type3_glyphs,
+    needs_type3, no_fallback_font, no_glyph_for, page_dict, reveal_ops, rewritten_contents, row_break, source_draws, source_encodes, source_family,
+    source_program, source_show, source_space, source_width, splice, type3_faces, type3_glyph, write_type3_glyphs,
 };
 
 // The draft is capped at 4 MiB; also bound the outline data prepared across all fallback faces.
@@ -33,9 +33,23 @@ struct FontResolver<'a> {
     metrics: &'a mut std::collections::BTreeMap<String, Metrics>,
     full_faces: HashMap<String, String>,
     programs: HashMap<String, Option<std::sync::Arc<Vec<u8>>>>,
+    /// The fonts the paragraph's runs are set in, the one that shows more of it first.
+    siblings: Vec<String>,
 }
 
 impl FontResolver<'_> {
+    /// Another font the paragraph is set in that shows `text`, and that font's name: a page may
+    /// draw a date's digits in two fonts, and a digit typed where the one font has no glyph for
+    /// it is in the other, rather than in a stand-in face that looks like neither. It is still
+    /// another face than the run's own (every font of that face was asked first), so the caller
+    /// reports it as it does any substituted font.
+    fn sibling(&self, text: &str) -> Option<(String, String)> {
+        self.siblings.iter().find_map(|name| {
+            let metrics = self.metrics.get(name).filter(|m| source_draws(m, text))?;
+            Some((name.clone(), super::strip_subset_tag(&metrics.base_font).to_owned()))
+        })
+    }
+
     fn encodable_font(&mut self, source: &TextLine, text: &str, requested: Option<&str>) -> Result<Option<String>, EditError> {
         if let Some(resource) = requested {
             if !self.metrics.get(resource).is_some_and(|metrics| source_encodes(metrics, text)) {
@@ -153,6 +167,8 @@ struct CharacterPreparation<'a> {
     doc: &'a mut Document,
     first: &'a TextLine,
     lines: &'a [TextLine],
+    /// The paragraph's runs, as indices into `lines`.
+    paragraph: &'a [usize],
     draft: &'a str,
     spans: Vec<(std::ops::Range<usize>, usize)>,
     style: &'a BlockStyle,
@@ -164,14 +180,16 @@ struct CharacterPreparation<'a> {
 
 impl CharacterPreparation<'_> {
     fn prepare(self) -> Result<PreparedCharacters, EditError> {
-        let Self { doc, first, lines, draft, spans, style, overrides, fonts, metrics, max_glyphs } = self;
+        let Self { doc, first, lines, paragraph, draft, spans, style, overrides, fonts, metrics, max_glyphs } = self;
+        // The paragraph's own fonts as the page drew it, the one that drew more of it first.
+        let siblings = TextBlock::fonts_by_use(paragraph.iter().filter_map(|i| lines.get(*i))).into_iter().map(str::to_owned).collect();
         let thai_choice = builtin_thai_choice(fonts);
         let mut thai = ThaiShaping::default();
         let mut thai_programs = pdfcraft_cos::DecodeBudget::new(MAX_THAI_PROGRAMS, 0);
         let mut chars = Vec::new();
         let mut substituted = None;
         let mut fallback = FallbackBuilder::new(max_glyphs);
-        let mut resolver = FontResolver { doc, fonts, metrics, full_faces: HashMap::new(), programs: HashMap::new() };
+        let mut resolver = FontResolver { doc, fonts, metrics, full_faces: HashMap::new(), programs: HashMap::new(), siblings };
         for (range, index) in spans {
             let source = lines.get(index).unwrap_or(first);
             let span = draft.get(range.clone()).unwrap_or_default();
@@ -272,6 +290,9 @@ impl CharacterPreparation<'_> {
                     name.clone()
                 } else if let Some(name) = resolver.encodable_font(source, &text, requested)? {
                     name
+                } else if let Some((name, shown_in)) = resolver.sibling(&text) {
+                    substituted = Some(shown_in);
+                    name
                 } else if needs_type3(&text) {
                     fallback.prepare(source, ch, &text, chars.len())?
                 } else {
@@ -341,7 +362,7 @@ impl FallbackBuilder {
             let (path, width) = type3_glyph(group.face, ch)?.ok_or_else(|| no_glyph_for(group.face, ch))?;
             let code = u8::try_from((group.glyphs.len() % self.per_font).saturating_add(1))
                 .map_err(|_| EditError::Invalid("replacement text has too many unique characters".into()))?;
-            group.glyphs.push(Type3Glyph { code, ch, path, width });
+            group.glyphs.push(Type3Glyph { code, ch, path, width, fit: 1.0 });
             self.glyphs = self.glyphs.saturating_add(1);
         }
         group.positions.push(position);
@@ -1921,6 +1942,7 @@ pub(crate) fn rewrite_styled_block(
         doc,
         first,
         lines,
+        paragraph: &block.lines,
         draft,
         spans: styled_spans,
         style,

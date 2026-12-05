@@ -1,6 +1,10 @@
 use craft::ui::fonts::{FaceBytes, FaceState, FontRef};
 use craft::ui::primitives::FacesCx;
 
+use std::collections::{HashMap, HashSet};
+
+use pdfcraft_fonts::FitKind;
+
 use egui::{Color32, FontFamily, FontId};
 
 use super::{Arc, BTreeMap, LineEditor, Rect};
@@ -81,7 +85,7 @@ pub(crate) fn editor_fill(text: Color32) -> Color32 {
 /// Word-created PDFs often split one face into several subsets: each face chains the page's other
 /// subsets of the same face, so a character one subset lacks takes a sibling's glyph before the
 /// interface family's.
-pub(crate) fn source_faces(cx: &impl FacesCx, doc: &pdfcraft_engine::Document, page: usize) -> BTreeMap<String, FontRef> {
+pub(crate) fn source_faces(cx: &impl FacesCx, ctx: &egui::Context, doc: &pdfcraft_engine::Document, page: usize) -> BTreeMap<String, FontRef> {
     let programs: Vec<_> = doc.text_editor_fonts(page).into_iter().filter(|font| !font.choice_only).collect();
     // Each program's face key, its resource and its document-face key.
     let keys: Vec<(String, &str, String)> = programs
@@ -97,10 +101,163 @@ pub(crate) fn source_faces(cx: &impl FacesCx, doc: &pdfcraft_engine::Document, p
             move || Some(face)
         });
         if let FaceState::Ready(face) = state {
+            let id = facts_id(&face);
+            if ctx.data(|d| d.get_temp::<FaceFacts>(id)).is_none() {
+                let inked = pdfcraft_fonts::face_inked_chars(&program.bytes, MAX_INKED_CHARS);
+                let tops = [FitKind::Hebrew, FitKind::Digit]
+                    .into_iter()
+                    .flat_map(FitKind::references)
+                    .filter(|c| inked.contains(c))
+                    .filter_map(|c| Some((c, pdfcraft_fonts::glyph_top(&program.bytes, c)?)))
+                    .collect();
+                let facts =
+                    FaceFacts { inked: Arc::new(inked), tops: Arc::new(tops), face: Arc::from(pdfcraft_fonts::embedding::face_key(&program.face)) };
+                ctx.data_mut(|d| d.insert_temp(id, facts));
+            }
             faces.insert(program.resource.clone(), face);
         }
     }
+    // The rewrite takes the Hebrew face of the paragraph's weight, so both are kept.
+    for bold in [false, true] {
+        let Some(face) = pdfcraft_fonts::document_hebrew_font(bold) else { continue };
+        let key = format!("pdf-fallback-{}-{}", face.family, face.style);
+        let state = cx.document_face(&key, || {
+            let bytes = FaceBytes::new(Arc::from(face.bytes), face.index);
+            move || Some(bytes)
+        });
+        if let FaceState::Ready(face) = state {
+            faces.insert(hebrew_fallback(bold).to_owned(), face);
+        }
+    }
     faces
+}
+
+/// The key, among [`source_faces`], of the face a rewrite draws Hebrew text of that weight with
+/// where none of the paragraph's fonts has a character. No PDF font resource is named so: a name
+/// holds no NUL.
+pub(super) fn hebrew_fallback(bold: bool) -> &'static str {
+    if bold { "\u{0}hebrew-bold" } else { "\u{0}hebrew" }
+}
+
+/// How many of a program's character-map entries are checked for ink.
+const MAX_INKED_CHARS: usize = 20_000;
+
+/// What the editor keeps about a source face, once worked out.
+#[derive(Clone)]
+struct FaceFacts {
+    /// The characters its program draws ink for.
+    inked: Arc<HashSet<char>>,
+    /// How far above the baseline it draws the characters stand-in glyphs are fitted by
+    /// ([`FitKind::references`]), in ems.
+    tops: Arc<HashMap<char, f64>>,
+    /// Its face, the same for every subset of one face ([`pdfcraft_fonts::embedding::face_key`]).
+    face: Arc<str>,
+}
+
+/// Where `face`'s [`FaceFacts`] are kept.
+fn facts_id(face: &FontRef) -> egui::Id {
+    egui::Id::unique(("pdf-source-facts", face.family()))
+}
+
+/// The characters each of the paragraph's embedded fonts drew, the font that drew more of it
+/// first, as the rewrite takes them. A subset holds the glyphs of what its page drew, while its
+/// character map may still list others, which it draws as an empty box. Only the paragraph's own
+/// fonts count, as in the rewrite: a heading's bold face that drew a letter elsewhere on the page
+/// is not the paragraph's. Each font also counts what its program has an outline for (a fuller
+/// font draws letters the paragraph never used).
+///
+/// The page's other subsets of the paragraph's faces follow, with what they have an outline for: a
+/// writer splits one face into subsets, and the digit typed into an amount may be in the subset
+/// that drew the date. The rewrite looks there too, before its fallback face.
+fn drawn_by_font<'a>(
+    ctx: &egui::Context,
+    block: &pdfcraft_engine::TextBlock,
+    lines: &'a [pdfcraft_engine::TextLine],
+    faces: &'a BTreeMap<String, FontRef>,
+) -> Vec<(&'a str, HashSet<char>)> {
+    let facts = |face: &FontRef| ctx.data(|d| d.get_temp::<FaceFacts>(facts_id(face)));
+    let runs = || block.lines.iter().filter_map(|i| lines.get(*i));
+    let mut drawn: Vec<(&str, HashSet<char>)> = Vec::new();
+    let mut own: Vec<Arc<str>> = Vec::new();
+    for font in pdfcraft_engine::TextBlock::fonts_by_use(runs()) {
+        let Some(face) = faces.get(font) else { continue };
+        let mut chars: HashSet<char> = runs().filter(|line| line.font == font).flat_map(|line| line.text.chars()).collect();
+        if let Some(facts) = facts(face) {
+            chars.extend(facts.inked.iter().copied());
+            own.push(facts.face);
+        }
+        drawn.push((font, chars));
+    }
+    for (resource, face) in faces {
+        if drawn.iter().any(|(font, _)| *font == resource.as_str()) {
+            continue;
+        }
+        if let Some(facts) = facts(face).filter(|facts| !facts.face.is_empty() && own.contains(&facts.face)) {
+            drawn.push((resource.as_str(), facts.inked.iter().copied().collect()));
+        }
+    }
+    drawn
+}
+
+/// The scale at which the rewrite draws `c`, a character none of the paragraph's fonts (`drawn`)
+/// has, in its stand-in face: as tall as the paragraph's own letters or digits, not as the
+/// stand-in's design has them at that size. Kept once worked out: it reads glyph outlines.
+fn stand_in_scale(
+    ctx: &egui::Context,
+    block: &pdfcraft_engine::TextBlock,
+    drawn: &[(&str, HashSet<char>)],
+    faces: &BTreeMap<String, FontRef>,
+    c: char,
+) -> f32 {
+    let Some(kind) = FitKind::of(c) else { return 1.0 };
+    let fonts: Vec<FontFamily> = drawn.iter().filter_map(|(font, _)| faces.get(*font).map(FontRef::family)).collect();
+    let id = egui::Id::unique(("pdf-stand-in-scale", fonts, block.bold, c));
+    if let Some(scale) = ctx.data(|d| d.get_temp::<f32>(id)) {
+        return scale;
+    }
+    let top = |reference: char| {
+        drawn.iter().filter(|(_, chars)| chars.contains(&reference)).find_map(|(font, _)| {
+            let facts = ctx.data(|d| d.get_temp::<FaceFacts>(facts_id(faces.get(*font)?)))?;
+            facts.tops.get(&reference).copied()
+        })
+    };
+    let stand_ins = block.hebrew_stand_ins();
+    let scale = stand_ins
+        .iter()
+        .find(|face| pdfcraft_fonts::glyph_top(face.bytes, c).is_some())
+        .map_or(1.0, |face| pdfcraft_fonts::stand_in_fit(kind, top, face.bytes) as f32);
+    ctx.data_mut(|d| d.insert_temp(id, scale));
+    scale
+}
+
+/// `piece`, a stretch of the draft, in the fonts it is drawn in. Each character is drawn in
+/// `prefer` where that font drew it, else in the first font of `drawn` that did, rather than as
+/// the empty box a subset has for it. A character no font drew is `None`: the rewrite draws it in
+/// its fallback face, and so does the editor. Spaces stay in `prefer`; without one, a space no
+/// font drew is in the first font.
+pub(super) fn drawn_pieces<'a>(
+    piece: &str,
+    prefer: Option<&'a str>,
+    drawn: &[(&'a str, HashSet<char>)],
+) -> Vec<(std::ops::Range<usize>, Option<&'a str>)> {
+    let has = |resource: &str, c: char| drawn.iter().any(|(f, chars)| *f == resource && chars.contains(&c));
+    let mut out: Vec<(std::ops::Range<usize>, Option<&'a str>)> = Vec::new();
+    for (at, c) in piece.char_indices() {
+        let chosen = if c.is_whitespace() && prefer.is_some() {
+            prefer
+        } else {
+            prefer
+                .filter(|font| has(font, c))
+                .or_else(|| drawn.iter().find(|(_, chars)| chars.contains(&c)).map(|(f, _)| *f))
+                .or_else(|| drawn.first().map(|(f, _)| *f).filter(|_| c.is_whitespace()))
+        };
+        let end = at + c.len_utf8();
+        match out.last_mut() {
+            Some((range, last)) if *last == chosen => range.end = end,
+            _ => out.push((at..end, chosen)),
+        }
+    }
+    out
 }
 
 pub(super) fn editor_job(
@@ -134,10 +291,24 @@ pub(super) fn editor_job(
         // An OCR phrase is set in one size, as the engine redraws it: each word's own is a guess
         // from its box. Its words still keep their widths.
         let phrase = block.phrase_size();
+        let drawn = drawn_by_font(ctx, block, lines, faces);
+        let drew = |font: &str, c: char| drawn.iter().any(|(f, chars)| *f == font && chars.contains(&c));
+        // Hebrew text is written back in one size and colour, its first run's, and each character
+        // in the font that drew more of the paragraph and has it: the editor shows that, not each
+        // run's own look, which the rewrite will not keep.
+        let one_style = pdfcraft_engine::TextBlock::rewrites_in_one_style(text);
+        let first = block.lines.first().and_then(|i| lines.get(*i)).filter(|_| one_style);
+        // Where the first run's font has all of the text, the rewrite sets all of it in that font.
+        let reused = first.map(|line| line.font.as_str()).filter(|font| text.chars().all(|c| c.is_whitespace() || drew(font, c)));
+        // With no Hebrew letter in the paragraph's fonts, the rewrite sets all of it in its fallback.
+        let hebrew = |c: char| matches!(c, '\u{0590}'..='\u{05FF}' | '\u{FB1D}'..='\u{FB4F}');
+        let none_drawn = !text.chars().any(|c| hebrew(c) && drawn.iter().any(|(_, chars)| chars.contains(&c)));
         for (range, index) in block.edited_spans(text) {
             let Some(line) = lines.get(index) else { continue };
-            let base = phrase.unwrap_or(line.size);
-            let mut look = source_look(&line.base_font, base, line.color, line.bold, line.italic);
+            let own = phrase.unwrap_or(line.size);
+            let styled = first.unwrap_or(line);
+            let base = phrase.unwrap_or(styled.size);
+            let mut look = source_look(&line.base_font, base, styled.color, line.bold, line.italic);
             look.size = base;
             if ed.look.family != ed.look0.family || ed.family_chosen {
                 look.family = ed.look.family;
@@ -159,23 +330,67 @@ pub(super) fn editor_job(
                 ed.look.family == ed.look0.family && !ed.family_chosen && ed.look.bold == ed.look0.bold && ed.look.italic == ed.look0.italic;
             let source_face = faces.get(&line.font).filter(|_| original_face);
             let embedded = source_face.is_some();
+            let fallback = font.family.clone();
             if let Some(face) = source_face {
                 font.family = face.family();
             }
             let native_width = ctx.fonts_mut(|f| f.layout_no_wrap(line.text.clone(), font.clone(), Color32::BLACK).size().x);
-            let target_width = ((line.rect[2] - line.rect[0]) * look.size / base.max(0.01)) as f32 * scale;
+            let target_width = ((line.rect[2] - line.rect[0]) * look.size / own.max(0.01)) as f32 * scale;
             let spacing = if original_face { (target_width - native_width) / line.text.chars().count().saturating_sub(1).max(1) as f32 } else { 0.0 };
-            job.append(
-                text.get(range).unwrap_or_default(),
-                0.0,
-                egui::TextFormat {
-                    font_id: font,
-                    extra_letter_spacing: spacing + ed.extras.char_spacing as f32 * scale,
-                    color: color32(look.color),
-                    italics: look.italic && !embedded,
-                    ..Default::default()
-                },
-            );
+            let piece = text.get(range).unwrap_or_default();
+            let pieces = if one_style && original_face && !drawn.is_empty() {
+                if none_drawn { vec![(0..piece.len(), None)] } else { drawn_pieces(piece, reused, &drawn) }
+            } else if source_face.is_some() {
+                drawn_pieces(piece, Some(line.font.as_str()), &drawn)
+            } else {
+                vec![(0..piece.len(), Some(line.font.as_str()))]
+            };
+            // A stretch of stand-in glyphs is split where their scale changes (a letter, then a digit).
+            let stand_in = faces.get(hebrew_fallback(block.bold)).filter(|_| one_style);
+            let fitted = stand_in.is_some() && !none_drawn;
+            let mut parts: Vec<(std::ops::Range<usize>, Option<&str>, f32)> = Vec::new();
+            for (part, resource) in pieces {
+                if resource.is_some() || !fitted {
+                    parts.push((part, resource, 1.0));
+                    continue;
+                }
+                for (at, c) in piece.get(part.clone()).unwrap_or_default().char_indices() {
+                    let (at, fit) = (part.start + at, stand_in_scale(ctx, block, &drawn, faces, c));
+                    match parts.last_mut() {
+                        Some((range, None, last)) if *last == fit && range.end == at => range.end = at + c.len_utf8(),
+                        _ => parts.push((at..at + c.len_utf8(), None, fit)),
+                    }
+                }
+            }
+            for (part, resource, fit) in parts {
+                let mut font = font.clone();
+                let mut embedded = embedded;
+                match resource {
+                    Some(resource) if resource != line.font => {
+                        if let Some(face) = faces.get(resource) {
+                            font.family = face.family();
+                            embedded = true;
+                        }
+                    }
+                    Some(_) => {}
+                    // The rewrite draws it in its Hebrew face when the text has Hebrew, digits too.
+                    None => {
+                        font.family = stand_in.map_or_else(|| fallback.clone(), FontRef::family);
+                        font.size *= fit;
+                    }
+                }
+                job.append(
+                    piece.get(part).unwrap_or_default(),
+                    0.0,
+                    egui::TextFormat {
+                        font_id: font,
+                        extra_letter_spacing: spacing + ed.extras.char_spacing as f32 * scale,
+                        color: color32(look.color),
+                        italics: look.italic && !embedded,
+                        ..Default::default()
+                    },
+                );
+            }
         }
     } else {
         job.append(
