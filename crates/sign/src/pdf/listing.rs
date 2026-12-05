@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use super::types::{Detail, Modification, Status, TrustStore};
+use super::types::{Detail, Fill, Modification, Status, TrustStore};
 use super::validate::{SignatureValidation, is_doc_timestamp, validate_doc_timestamp, validate_into};
 use super::{Arc, Dict, DigestAlg, Document, HashMap, HashSet, ObjRef, Object, SignatureInfo};
 
@@ -188,6 +188,8 @@ pub(crate) struct Field {
     pub(super) dict: Dict,
     /// A widget several fields list is listed under each of them, as one shared copy.
     pub(crate) widgets: Vec<(Option<ObjRef>, Rc<Dict>)>,
+    /// [`Field::unreadable_value`], read once by the walk for every field that shares the value.
+    pub(super) unreadable: Option<Rc<str>>,
 }
 
 impl Field {
@@ -195,6 +197,15 @@ impl Field {
     /// null or not a dictionary.
     pub(super) fn signature(&self, doc: &Document) -> Option<Dict> {
         self.dict.get(b"V").map(|v| doc.resolve(v)).and_then(|v| v.as_dict().cloned())
+    }
+
+    /// Why /V can't be read, when it names an object that is there but fails to parse. A
+    /// signature dictionary whose /Contents is not a hexadecimal string (ISO 32000-2 §7.3.4.3,
+    /// §12.8.1 Table 255), or whose string never ends, fails to load as a whole and would
+    /// otherwise read as null, which makes the field look unsigned. A reference to a free or
+    /// unknown object is null (§7.3.10) and stays unsigned.
+    pub(super) fn unreadable_value(&self) -> Option<&str> {
+        self.unreadable.as_deref()
     }
 
     /// True when /V holds something that is neither null nor a signature dictionary: signing the
@@ -249,6 +260,9 @@ pub(crate) fn walk_sig_fields(doc: &Document) -> (Vec<Field>, bool) {
     let mut seen = HashSet::new();
     let mut copies: HashMap<(ObjRef, Option<usize>), Rc<Dict>> = HashMap::new();
     let unnamed: Rc<str> = Rc::from("");
+    // Why each value that can't be read fails, by reference: one malformed signature dictionary
+    // that many fields and widgets name is parsed again once, not once for each of them.
+    let mut unreadable = Unreadable::new();
     let mut stack: Vec<(Object, Rc<str>, bool)> = Vec::new();
     let fields = doc.resolve(top);
     if !matches!(*fields, Object::Null | Object::Array(_)) {
@@ -306,7 +320,7 @@ pub(crate) fn walk_sig_fields(doc: &Document) -> (Vec<Field>, bool) {
         }
         let listed = sig && part.is_some();
         // Signed, but with no name to be listed under: the signature is there all the same.
-        if sig && part.is_none() && holds_signature(doc, &d) {
+        if sig && part.is_none() && holds_signature(doc, &d, &mut unreadable) {
             whole = false;
         }
         let mut ws: Vec<(Option<ObjRef>, Rc<Dict>)> = Vec::new();
@@ -344,7 +358,7 @@ pub(crate) fn walk_sig_fields(doc: &Document) -> (Vec<Field>, bool) {
                 sub.push(k.clone());
             } else if listed {
                 // A widget signed apart from its field holds a signature nothing lists.
-                if holds_signature(doc, kd) && kd.get(b"V") != d.get(b"V") {
+                if holds_signature(doc, kd, &mut unreadable) && kd.get(b"V") != d.get(b"V") {
                     whole = false;
                 }
                 let w = match k.as_ref().map(|r| (r, None)).or(at) {
@@ -352,7 +366,7 @@ pub(crate) fn walk_sig_fields(doc: &Document) -> (Vec<Field>, bool) {
                     None => Rc::new(kd.clone()),
                 };
                 ws.push((k.as_ref(), w));
-            } else if kd.name(b"FT") == Some(b"Sig") || holds_signature(doc, kd) {
+            } else if kd.name(b"FT") == Some(b"Sig") || holds_signature(doc, kd, &mut unreadable) {
                 // A signature field and its widget in one, with no name, under a field that isn't
                 // a signature field: nothing lists it, yet it may be signed.
                 whole = false;
@@ -367,7 +381,8 @@ pub(crate) fn walk_sig_fields(doc: &Document) -> (Vec<Field>, bool) {
                 break;
             };
             names_left = left;
-            out.push(Field { name: name.to_string(), r: o.as_ref(), dict: d, widgets: ws });
+            let why = unreadable_value(doc, &d, &mut unreadable);
+            out.push(Field { name: name.to_string(), r: o.as_ref(), dict: d, widgets: ws, unreadable: why });
         }
     }
     (out, whole)
@@ -379,9 +394,52 @@ fn slot(entry: &Object, array: Option<ObjRef>, i: usize) -> Option<(ObjRef, Opti
     array.filter(|_| entry.as_ref().is_none()).map(|a| (a, Some(i)))
 }
 
-/// Whether `d`'s own /V is a signature dictionary.
-fn holds_signature(doc: &Document, d: &Dict) -> bool {
-    d.get(b"V").is_some_and(|v| doc.resolve(v).as_dict().is_some())
+/// [`unreadable_value`]'s answers by the reference /V names. The walk's caps bound its size: one
+/// answer at most for each field and `/Kids` entry it reads ([`MAX_FIELDS`], [`MAX_ENTRIES`]).
+type Unreadable = HashMap<ObjRef, Option<Rc<str>>>;
+
+/// Whether `d`'s own /V is a signature dictionary, or names one that can't be read
+/// ([`Field::unreadable_value`]).
+fn holds_signature(doc: &Document, d: &Dict, seen: &mut Unreadable) -> bool {
+    d.get(b"V").is_some_and(|v| doc.resolve(v).as_dict().is_some()) || unreadable_value(doc, d, seen).is_some()
+}
+
+/// [`Field::unreadable_value`] of the field or widget dictionary `d`, worked out once for each
+/// reference in `seen`.
+fn unreadable_value(doc: &Document, d: &Dict, seen: &mut Unreadable) -> Option<Rc<str>> {
+    let r = d.get(b"V").and_then(Object::as_ref)?;
+    seen.entry(r).or_insert_with(|| why_unreadable(doc, r)).clone()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times [`why_unreadable`] parsed a value again, on this thread.
+    static REPARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// [`REPARSES`] so far on this thread.
+#[cfg(test)]
+pub(crate) fn unreadable_reparses() -> usize {
+    REPARSES.with(std::cell::Cell::get)
+}
+
+/// Why the value `r` names can't be read, if it is there and fails to parse.
+fn why_unreadable(doc: &Document, r: ObjRef) -> Option<Rc<str>> {
+    if !doc.accepted_generations(r.num).contains(&r.generation) {
+        return None;
+    }
+    let failed = doc.try_get(r.num).err()?;
+    #[cfg(test)]
+    REPARSES.with(|n| n.set(n.get().saturating_add(1)));
+    // A body the reader gave up on after searching reads as missing. Parsed again where its
+    // entry puts it, it says what is wrong with it: an invalid hex digit, an unterminated string.
+    let why = match doc.xref_entry(r.num) {
+        Some(pdfcraft_cos::XrefEntry::InFile { offset, .. }) => {
+            usize::try_from(offset).ok().and_then(|at| pdfcraft_cos::parse_indirect(doc.bytes(), at, &|_| None).err()).unwrap_or(failed)
+        }
+        _ => failed,
+    };
+    Some(Rc::from(why.to_string()))
 }
 
 /// Take one from a budget; false once it is spent.
@@ -457,9 +515,12 @@ pub fn list_cached(doc: &Document, bytes: &[u8], trust: &TrustStore, cache: &Dig
             continue;
         }
         let v = f.signature(doc);
+        // A value that names a signature dictionary this reader can't parse is a signature all
+        // the same: listed as one that can't be checked, never as an empty field.
+        let unreadable = if v.is_none() { f.unreadable_value().map(str::to_owned) } else { None };
         let mut info = SignatureInfo {
             field: f.name.clone(),
-            signed: v.is_some(),
+            signed: v.is_some() || unreadable.is_some(),
             page,
             rect,
             visible,
@@ -487,6 +548,9 @@ pub fn list_cached(doc: &Document, bytes: &[u8], trust: &TrustStore, cache: &Dig
         };
         if let Some(v) = v {
             validate_into(SignatureValidation { doc, bytes, trust, field: Some(&f), stamp_ref: None, info: &mut info, cache }, &v);
+        } else if let Some(why) = unreadable {
+            info.status = Status::Invalid;
+            info.details.push(Detail::of("The signature dictionary could not be read ({}), so the signature cannot be checked.", Fill::Reason(why)));
         }
         if let Some(r) = shared {
             judged.insert(r, out.len());
