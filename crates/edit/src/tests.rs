@@ -8161,6 +8161,21 @@ fn hebrew_lines_read_in_typing_order() {
     assert_eq!(blocks, ["בדיוק", "שלום בדיוק"]);
 }
 
+/// A right-to-left row a producer wrote from its far end in one `TJ`, each piece after an
+/// adjustment that takes the pen back past the piece before it (Acrobat does, for text it has
+/// edited), reads and measures as the same row drawn in one go: its box ran from where the pen
+/// started to where it stopped, a sliver, and its words read in the order they were drawn.
+#[test]
+fn a_row_one_operator_draws_from_its_far_end_reads_and_measures_as_drawn_in_one_go() {
+    let plain = text::text_lines(&hebrew_page("BT /F1 12 Tf 294 700 Td (EDCBA HDGF) Tj ET"), 0).unwrap();
+    // "שלום", then back for the space before it, then back again for "בדיוק".
+    let pieces = text::text_lines(&hebrew_page("BT /F1 12 Tf 327 700 Td [(HDGF) 2250 ( ) 2750 (EDCBA)] TJ ET"), 0).unwrap();
+    let texts = |lines: &[text::TextLine]| lines.iter().map(|l| l.text.clone()).collect::<Vec<_>>();
+    assert_eq!(texts(&pieces), texts(&plain));
+    assert_eq!(pieces.len(), 1, "{pieces:?}");
+    assert!(pieces[0].rect.iter().zip(plain[0].rect).all(|(a, b)| (a - b).abs() < 0.01), "{:?} is not {:?}", pieces[0].rect, plain[0].rect);
+}
+
 /// Text the page's own font can show is written back in drawing order, right-aligned to where
 /// the line ended, and reads back as typed.
 #[test]
