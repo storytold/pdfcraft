@@ -8161,6 +8161,36 @@ fn hebrew_lines_read_in_typing_order() {
     assert_eq!(blocks, ["בדיוק", "שלום בדיוק"]);
 }
 
+/// A Hebrew paragraph whose first row became shorter is edited again in place: its rows still end
+/// at its right edge, rather than past it by the width the first row lost.
+#[test]
+fn a_hebrew_paragraph_edited_twice_keeps_its_right_edge() {
+    let mut doc = hebrew_page("BT /F1 12 Tf 300 700 Td (EDCBA HDGF) Tj ET BT /F1 12 Tf 300 685 Td (EDCBA HDGF) Tj ET");
+    let right = |doc: &Document| {
+        let lines = text::text_lines(&reopen(doc), 0).unwrap();
+        lines.iter().map(|l| l.rect[2]).collect::<Vec<_>>()
+    };
+    let edge = right(&doc).into_iter().fold(f64::MIN, f64::max);
+    text::rewrite_block(&mut doc, 0, 0, Some("שלום\nשלום בדיוק"), &text::BlockStyle::default()).unwrap();
+    text::rewrite_block(&mut doc, 0, 0, Some("שלום\nבדיוק שלום"), &text::BlockStyle::default()).unwrap();
+    let edges = right(&doc);
+    assert_eq!(edges.len(), 2, "{edges:?}");
+    assert!(edges.iter().all(|e| (e - edge).abs() < 0.5), "every row ends at {edge}: {edges:?}");
+}
+
+/// A right-to-left row whose words fill the paragraph, with a space typed after the last one, still
+/// ends at the right edge: the space is drawn on the row's left, and the row started at the left
+/// edge ended past the right one by the space's width.
+#[test]
+fn a_full_hebrew_row_with_a_space_after_it_ends_at_the_right_edge() {
+    let mut doc = hebrew_page("BT /F1 12 Tf 300 700 Td (EDCBA HDGF) Tj ET BT /F1 12 Tf 300 685 Td (EDCBA HDGF) Tj ET");
+    let right = |doc: &Document| text::text_lines(&reopen(doc), 0).unwrap().iter().map(|l| l.rect[2]).collect::<Vec<_>>();
+    let edge = right(&doc).into_iter().fold(f64::MIN, f64::max);
+    text::rewrite_block(&mut doc, 0, 0, Some("שלום בדיוק \nשלום בדיוק"), &text::BlockStyle::default()).unwrap();
+    let edges = right(&doc);
+    assert!(edges.len() == 2 && edges.iter().all(|e| (e - edge).abs() < 0.5), "every row ends at {edge}: {edges:?}");
+}
+
 /// Text the page's own font can show is written back in drawing order, right-aligned to where
 /// the line ended, and reads back as typed.
 #[test]

@@ -231,6 +231,9 @@ pub(super) fn editor_galley(
         };
         sources.windows(2).map(|r| (r[0].0 - r[1].0).abs()).rfind(|v| *v > 0.0).unwrap_or(fallback)
     };
+    // A right-to-left paragraph's rows end at its right edge, where the rewrite puts them.
+    let rtl = pdfcraft_engine::TextBlock::reads_right_to_left(text);
+    let right_edge = (block.rect[2] - block.rect[0]) as f32 * scale;
     let g = Arc::make_mut(&mut galley);
     // Which line of the text (between `\n`s) each row is on: rows aligned on their own go where
     // the rewrite will put them, in the paragraph's width.
@@ -257,6 +260,12 @@ pub(super) fn editor_galley(
             Some(pdfcraft_engine::TextAlign::Center) => free / 2.0,
             Some(pdfcraft_engine::TextAlign::Right) => free,
             Some(pdfcraft_engine::TextAlign::Left | pdfcraft_engine::TextAlign::Justify) => 0.0,
+            // As the rewrite sets it: the spaces typed after the row's last word are drawn on its
+            // left, and a row that fills the paragraph hangs them out there.
+            None if rtl => {
+                let hang: f32 = row.glyphs.iter().rev().take_while(|glyph| glyph.chr.is_whitespace()).map(|glyph| glyph.advance_width).sum();
+                (right_edge - row.size.x).max(-hang)
+            }
             None if centered => (width - row.size.x) / 2.0,
             None => (source_rect[0] - block.rect[0]) as f32 * scale,
         };

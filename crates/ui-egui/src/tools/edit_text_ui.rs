@@ -1680,6 +1680,76 @@ mod tests {
         assert!(sizes.iter().all(|size| (size - 11.0).abs() < 0.05), "every word at the phrase's 11 pt: {sizes:?}");
     }
 
+    /// A right-to-left paragraph's rows end at its right edge, where the rewrite sets them, also
+    /// once a word in a row got shorter: the editor started each row at its old left edge.
+    #[test]
+    fn a_shortened_right_to_left_row_still_ends_at_the_right_edge() {
+        // Codes A..H are בדיוקשלם; each row is drawn in visual order, ending at x = 363.
+        let cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapType 2 def \
+                    1 begincodespacerange <00> <FF> endcodespacerange 9 beginbfchar \
+                    <20> <0020> <41> <05D1> <42> <05D3> <43> <05D9> <44> <05D5> <45> <05E7> <46> <05E9> <47> <05DC> <48> <05DD> \
+                    endbfchar endcmap CMapName currentdict /CMap defineresource pop end end";
+        let widths: Vec<&str> = (32..=72)
+            .map(|c| {
+                if c == 32 {
+                    "250"
+                } else if c >= 65 {
+                    "500"
+                } else {
+                    "0"
+                }
+            })
+            .collect();
+        let body = "BT /F1 12 Tf 300 700 Td (EDCBA HDGF) Tj ET BT /F1 12 Tf 339 685 Td (HDGF) Tj ET";
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_string(),
+            format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()),
+            format!(
+                "<< /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+FakeHebrew /FirstChar 32 /LastChar 72 /Widths [{}] /ToUnicode 6 0 R >>",
+                widths.join(" ")
+            ),
+            format!("<< /Length {} >>\nstream\n{cmap}\nendstream", cmap.len()),
+        ];
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+        for o in offsets {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        app.open_bytes(&egui::Context::default(), "hebrew.pdf", None, out).unwrap();
+        let doc = app.session.get(app.views[0].id).unwrap();
+        let block = doc.text_blocks(0).remove(0);
+        assert_eq!(block.rows.len(), 2, "one paragraph of two rows: {block:?}");
+        let (_, mut ed) = preview_app();
+        ed.text = block.editor_text.replacen("בדיוק", "ד", 1);
+        assert_ne!(ed.text, block.editor_text, "{block:?}");
+        ed.original = block.editor_text.clone();
+        ed.look = look_of(&block);
+        ed.look0 = look_of(&block);
+        let width = (block.rect[2] - block.rect[0]) as f32;
+        ed.source = Some((block, doc.text_lines(0)));
+
+        let ctx = egui::Context::default();
+        let mut rows = Vec::new();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let galley = editor_galley(ui.ctx(), &ed, &BTreeMap::new(), &ed.text, 1.0, width);
+            rows = galley.rows.iter().map(|placed| (placed.pos.x, placed.pos.x + placed.row.size.x)).collect();
+        })
+        .textures_delta
+        .clear();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(rows.iter().all(|(_, right)| (width - right).abs() < 1.0), "every row ends at the right edge, {width}: {rows:?}");
+    }
+
     #[test]
     fn a_refused_paragraph_stays_open_with_its_text() {
         let (mut app, mut ed) = preview_app();
