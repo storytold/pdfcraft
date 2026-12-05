@@ -962,10 +962,14 @@ impl PdfCraftApp {
                 self.quick_tool = crate::QuickTool::Field(tool);
                 self.left = crate::LeftPanel::Tool("form");
                 self.reveal_tools();
-                // Choosing a tool drops the typing: the open draft and a queued scroll commit with its refusal hold. A commit
-                // left queued could be refused, reopen the old editor and move the view while the user places a field.
+                // Choosing a tool drops the open draft (not yet queued, so not finished) and applies a queued scroll commit:
+                // the user finished that typing. A refusal is said once and dropped, so the old editor does not reopen
+                // and the view does not move while the user places a field.
                 if let Some(i) = active {
-                    self.views[i].session.forms.discard_typing();
+                    let forms = &mut self.views[i].session.forms;
+                    forms.focus = None;
+                    forms.refused_off_screen = None;
+                    self.apply_scroll_commit(ctx, i, false);
                 }
                 self.notify_fmt(
                     "Click on the page to add a {tool}, or drag to set its size",

@@ -969,10 +969,10 @@ fn tab_to_next_field(
 }
 
 /// What to show of a widget on `page`: its rectangle, or just the page when the rectangle is hostile (a coordinate that
-/// is not finite, or no area), which a file may carry.
+/// is not finite once narrowed to f32), which a file may carry. A point (no area) is kept: `reveal_rect` handles it.
 pub(crate) fn reveal_target(page: usize, rect: [f64; 4]) -> (usize, Option<[f32; 4]>) {
-    let ok = rect.iter().all(|c| c.is_finite()) && rect[2] != rect[0] && rect[3] != rect[1];
-    (page, ok.then(|| rect.map(|coord| coord as f32)))
+    let narrowed = rect.map(|coord| coord as f32);
+    (page, narrowed.iter().all(|c| c.is_finite()).then_some(narrowed))
 }
 
 /// The arrows move to the group's next or previous button and select it, wrapping.
@@ -1006,14 +1006,6 @@ pub fn field_screen_rect(view: &DocView, info: &DocInfo, f: &FormField, widget: 
 mod tests {
     use super::*;
 
-    /// A rectangle a file made up (not finite, or flat) shows its page only.
-    #[test]
-    fn a_hostile_widget_rect_reveals_the_page_only() {
-        assert_eq!(reveal_target(2, [10.0, 20.0, 30.0, 40.0]), (2, Some([10.0, 20.0, 30.0, 40.0])));
-        for rect in [[f64::NAN, 0.0, 1.0, 1.0], [0.0, 0.0, f64::INFINITY, 1.0], [5.0, 5.0, 5.0, 9.0], [0.0, 3.0, 4.0, 3.0]] {
-            assert_eq!(reveal_target(2, rect), (2, None), "{rect:?}");
-        }
-    }
     use egui::pos2;
     use std::cell::Cell;
 

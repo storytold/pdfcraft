@@ -975,18 +975,30 @@ impl PdfCraftApp {
         // (a deleted comment, a page edit) was built against the document as it stood: it goes first and the scroll
         // commit after it (undo is then not chronological for that pass). An edit addressed by field name is safe either
         // way, and then the steps are in the order the user typed.
-        let scroll_first = self
-            .views
-            .get(i)
-            .and_then(|v| v.session.pending_edit.as_ref())
-            .is_none_or(|e| matches!(e, Edit::SetFieldValue { .. } | Edit::ResetForm { .. } | Edit::SetFieldProps { .. }));
-        let mut refused = if scroll_first { self.apply_scroll_commit(ctx, i) } else { None };
+        let scroll_first = self.views.get(i).and_then(|v| v.session.pending_edit.as_ref()).is_none_or(|e| {
+            // Every edit that names a field. AddField, SetTabOrder and Flatten are not addressed by a field name.
+            matches!(
+                e,
+                Edit::SetFieldValue { .. }
+                    | Edit::ResetForm { .. }
+                    | Edit::SetFieldProps { .. }
+                    | Edit::SetFieldImage { .. }
+                    | Edit::SetFieldImageTarget { .. }
+                    | Edit::DuplicateField { .. }
+                    | Edit::DeleteField { .. }
+                    | Edit::DeleteWidget { .. }
+                    | Edit::SetFieldScript { .. }
+                    | Edit::MoveInTabOrder { .. }
+                    | Edit::SetCalculationOrder { .. }
+            )
+        });
+        let mut refused = if scroll_first { self.apply_scroll_commit(ctx, i, true) } else { None };
         let generation = |app: &Self| app.views.get(i).and_then(|v| app.session.get(v.id)).map(|d| d.edit_generation());
         let before = generation(self);
         let applied = self.apply_pass_edit(ctx, i);
         let landed = generation(self) != before;
         if !scroll_first {
-            refused = self.apply_scroll_commit(ctx, i);
+            refused = self.apply_scroll_commit(ctx, i, true);
         }
         // The older, refused draft wins over one the pass opened or refused itself.
         if let Some(draft) = &refused
@@ -1057,8 +1069,19 @@ impl PdfCraftApp {
     /// focus again, held there by `refused_off_screen`: the refusal was said already) and the field's widget is
     /// shown once, so the notice and the draft are on screen together. A value the field's validate action
     /// rejects is dropped, as for any commit.
-    fn apply_scroll_commit(&mut self, ctx: &egui::Context, i: usize) -> Option<crate::forms_ui::Focus> {
+    ///
+    /// A commit whose field no longer exists (a page edit of the pass took it) is dropped without a word. With
+    /// `reopen` false (the user chose another tool) a refusal is said once and dropped: no draft, hold or scrolling.
+    pub(crate) fn apply_scroll_commit(&mut self, ctx: &egui::Context, i: usize, reopen: bool) -> Option<crate::forms_ui::Focus> {
         let (edit, draft) = self.views.get_mut(i).and_then(|v| v.session.forms.scroll_commit.take())?;
+        let exists = self
+            .views
+            .get(i)
+            .and_then(|v| self.session.get(v.id))
+            .is_some_and(|d| d.form.iter().any(|f| f.name == draft.name && draft.obj.is_none_or(|o| o == f.obj)));
+        if !exists {
+            return None;
+        }
         // Set the pass's one-shot state aside: the scroll commit's own follow-ups must not consume it.
         let aside = self.views.get_mut(i).map(|v| {
             (
@@ -1076,7 +1099,7 @@ impl PdfCraftApp {
             v.session.picked_image = image;
         }
         let e = result.err()?;
-        if e.is_rejected_value() {
+        if e.is_rejected_value() || !reopen {
             return None;
         }
         let widget = self.views.get(i).and_then(|v| self.session.get(v.id)).and_then(|d| {
@@ -1764,13 +1787,44 @@ mod revert_draft_tests {
         assert!(value_of(&app, "name").is_empty(), "the commit came last, after the page edit");
     }
 
-    /// Choosing a form-field tool drops the typing, a queued scroll commit included: nothing is refused, reopened or
-    /// scrolled to while the user places a new field.
+    /// A commit whose field the pass took away is dropped quietly: no reopened draft, no hold, no notice.
     #[test]
-    fn choosing_a_field_tool_drops_a_queued_scroll_commit() {
+    fn a_scroll_commit_for_a_field_the_pass_deleted_is_dropped_quietly() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        scroll_commit_and_edit(&mut app, "Typed");
+        app.try_apply_edit(&ctx, Edit::DeleteField { name: "name".into() }).unwrap();
+        crate::notices::texts(&mut app, &ctx);
+        app.views[0].session.pending_edit = Some(Edit::RotatePages { pages: vec![0], degrees: 90 });
+        assert_eq!(app.apply_queued_edit(&ctx, 0), (true, true, false));
+        let forms = &app.views[0].session.forms;
+        assert!(forms.focus.is_none() && forms.scroll_commit.is_none() && forms.refused_off_screen.is_none());
+        assert!(app.views[0].session.pending_page.is_none());
+        assert!(crate::notices::texts(&mut app, &ctx).is_empty(), "nothing is reported");
+    }
+
+    /// Choosing a form-field tool applies a queued scroll commit: the user finished that typing.
+    #[test]
+    fn choosing_a_field_tool_saves_a_queued_scroll_commit() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.views[0].session.forms.focus = Some(focus("Typed"));
+        let form = app.session.get(app.views[0].id).unwrap().form.clone();
+        crate::forms_ui::commit_off_screen(&mut app.views[0].session, &form);
+        assert!(app.views[0].session.forms.scroll_commit.is_some());
+        assert_eq!(app.run_form_command(&ctx, "form.add.text", Some(0)), Some(true));
+        assert_eq!(value_of(&app, "name"), ["Typed"]);
+        let forms = &app.views[0].session.forms;
+        assert!(forms.focus.is_none() && forms.scroll_commit.is_none() && forms.refused_off_screen.is_none());
+    }
+
+    /// A refused commit is said once and dropped: nothing reopens, holds or scrolls while the user places a field.
+    #[test]
+    fn choosing_a_field_tool_reports_a_refused_scroll_commit_once_and_drops_it() {
         let mut app = app();
         let ctx = egui::Context::default();
         date_format_on_name(&mut app, &ctx);
+        crate::notices::texts(&mut app, &ctx);
         app.views[0].session.forms.focus = Some(focus("12/"));
         let form = app.session.get(app.views[0].id).unwrap().form.clone();
         crate::forms_ui::commit_off_screen(&mut app.views[0].session, &form);
@@ -1781,6 +1835,8 @@ mod revert_draft_tests {
         assert!(forms.focus.is_none() && forms.scroll_commit.is_none() && forms.refused_off_screen.is_none());
         assert!(app.views[0].session.pending_page.is_none());
         assert!(value_of(&app, "name").is_empty());
+        let said = crate::notices::texts(&mut app, &ctx);
+        assert_eq!(said.iter().filter(|t| t.contains("failed")).count(), 1, "{said:?}");
     }
 
     #[test]
