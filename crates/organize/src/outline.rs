@@ -109,6 +109,21 @@ fn children_of(doc: &Document, parent: ObjRef, seen: &mut HashSet<ObjRef>) -> Ve
     out
 }
 
+/// The outline as one walk: the root first, then every item, each with its children. One `seen`
+/// set is shared by the whole walk, so an item is listed under one parent only, the first in
+/// listing order, and the total size is linear in the outline even where several items' `/First`
+/// lead into the same chain.
+pub(crate) fn tree(doc: &Document) -> Vec<(ObjRef, Vec<ObjRef>)> {
+    let Some(root) = outline_root(doc) else { return Vec::new() };
+    let (mut seen, mut out, mut stack) = (HashSet::from([root]), Vec::new(), vec![root]);
+    while let Some(parent) = stack.pop() {
+        let kids = children_of(doc, parent, &mut seen);
+        stack.extend(kids.iter().rev().copied());
+        out.push((parent, kids));
+    }
+    out
+}
+
 /// Every bookmark item, parents before their children. Cycle-safe.
 pub(crate) fn items(doc: &Document) -> Vec<ObjRef> {
     let Some(root) = outline_root(doc) else { return Vec::new() };
@@ -439,6 +454,25 @@ fn put(doc: &mut Document, r: ObjRef, key: &[u8], value: Option<Object>) -> Resu
 /// The children of `parent` (an item or the outline root), in order. Cycle-safe.
 pub(crate) fn children(doc: &Document, parent: ObjRef) -> Vec<ObjRef> {
     children_of(doc, parent, &mut HashSet::from([parent]))
+}
+
+/// Take the `gone` items out of the outline: each parent's remaining children (as [`tree`] lists
+/// them) are relinked around them, then every `/Count` is recomputed. A parent whose `/First` or
+/// `/Last` leads to a gone item it does not own in the walk is relinked too, so no other link
+/// still reaches it. Items not in the outline are ignored.
+pub(crate) fn unlink_items(doc: &mut Document, gone: &[ObjRef]) -> Result<()> {
+    if gone.is_empty() {
+        return Ok(());
+    }
+    let gone: HashSet<ObjRef> = gone.iter().copied().collect();
+    for (p, kids) in tree(doc) {
+        let ends = doc.get(p).as_dict().map(|d| [d.reference(b"First"), d.reference(b"Last")]).unwrap_or_default();
+        if kids.iter().chain(ends.iter().flatten()).any(|k| gone.contains(k)) {
+            let kept: Vec<ObjRef> = kids.into_iter().filter(|k| !gone.contains(k)).collect();
+            relink(doc, p, &kept)?;
+        }
+    }
+    recount(doc)
 }
 
 /// [`relink`] `kids` under `parent`, then recompute every `/Count`.

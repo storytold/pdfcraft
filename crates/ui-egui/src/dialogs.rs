@@ -5,6 +5,7 @@ use crate::PdfCraftApp;
 
 mod about;
 pub(crate) mod attachment_description;
+pub(super) mod bates_files_ui;
 pub mod bookmark_styles_ui;
 pub(super) mod certificate_ui;
 pub(super) mod comment_props;
@@ -12,6 +13,7 @@ pub(super) mod convert_colours_ui;
 pub(crate) mod duplicate_field;
 pub(super) mod hairlines_ui;
 pub(crate) mod host;
+pub(super) mod marks_picture;
 pub(super) mod marks_ui;
 pub(crate) mod page_dialogs;
 pub(crate) mod page_props;
