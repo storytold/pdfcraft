@@ -153,18 +153,19 @@ pub(crate) fn accept(doc: &mut Document, f: &Field, value: &str, scripts: &mut d
 /// Run a choice field's Keystroke script for a pick before it is committed (`event.willCommit`
 /// false), as Acrobat does when an item is chosen: `change` is the item's text and `change_ex`
 /// its export value (#8688). Applies what the script changed in other fields; `rc = false`
-/// refuses the pick.
-pub(crate) fn pick(doc: &mut Document, f: &Field, change: &str, change_ex: &str, scripts: &mut dyn Scripts) -> Result<(), FormError> {
-    let Some(js) = &f.actions.scripts.keystroke else { return Ok(()) };
+/// refuses the pick. Returns whether the script changed `f` itself, which is then read again.
+pub(crate) fn pick(doc: &mut Document, f: &Field, change: &str, change_ex: &str, scripts: &mut dyn Scripts) -> Result<bool, FormError> {
+    let Some(js) = &f.actions.scripts.keystroke else { return Ok(false) };
     let all = fields(doc);
     let before = f.value.first().map_or("", String::as_str);
     let r = scripts.run_change(js, f, before, (change, change_ex), &all, doc);
+    let changed_self = r.changes.iter().any(|change| change.name == f.name && change.object.is_none_or(|id| id == f.obj));
     apply_changes(doc, &r.changes, &f.name, Some(f.obj), scripts)?;
     if !r.rc {
         let message = r.message.unwrap_or_else(|| format!("The value entered does not match the format of the field [ {} ]", f.name));
         return Err(FormError::Invalid(message));
     }
-    Ok(())
+    Ok(changed_self)
 }
 
 /// The text a custom Format script shows for `value`, if the field has one.

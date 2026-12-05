@@ -446,22 +446,28 @@ fn write_value_impl(doc: &mut Document, f: &Field, value: &FieldValue, scripts: 
                 FieldValue::Text(t) => Some(named(t)),
                 _ => None,
             };
-            let (accepted, reread);
+            let (accepted, reread, after_pick);
             let (f, value) = match picked {
                 Some((current, picked_at)) if !resetting => {
+                    let before = f;
                     // Picking an item first runs Keystroke uncommitted, with the item's text and
                     // export value, as Acrobat does; dependent drop-downs refill there (#8688).
-                    if let Some((export, text)) = picked_at.and_then(|i| f.options.get(i)) {
-                        scripting::pick(doc, f, text, export, scripts)?;
+                    // A script that changed this field there is read again before the commit
+                    // scripts run, so they and the remap below see its new items.
+                    let mut f = f;
+                    if let Some((export, text)) = picked_at.and_then(|i| before.options.get(i))
+                        && scripting::pick(doc, before, text, export, scripts)?
+                    {
+                        after_pick = fields(doc).into_iter().find(|now| now.obj == before.obj);
+                        f = after_pick.as_ref().unwrap_or(before);
                     }
                     let (v, refresh_field) = scripting::accept(doc, f, &current, scripts)?;
-                    let before = f;
                     // A script that changed this field is read again, for what it changed.
                     let f = if refresh_field {
                         reread = fields(doc).into_iter().find(|now| now.obj == before.obj);
                         reread.as_ref().unwrap_or(before)
                     } else {
-                        before
+                        f
                     };
                     if v != current {
                         accepted = FieldValue::Text(v);

@@ -4022,6 +4022,44 @@ fn a_pick_whose_validate_script_replaces_the_fields_items_selects_in_the_new_ite
     assert_eq!(doc.get(f.obj).as_dict().and_then(|d| d.get(b"I").cloned()), Some(Object::Array(vec![Object::Int(0)])));
 }
 
+/// A Keystroke script that replaces the picked field's own items as the item is picked (before the
+/// commit): the pick is matched against the new items, so `/V` and `/I` name the same option.
+#[test]
+fn a_pick_whose_uncommitted_keystroke_replaces_the_fields_items_selects_in_the_new_items() {
+    struct Refill;
+    impl Scripts for Refill {
+        fn run(&mut self, _event: FieldEvent, _script: &str, _target: &Field, value: &str, _fields: &[Field], _doc: &Document) -> ScriptResult {
+            ScriptResult { rc: true, value: value.into(), value_set: false, changes: Vec::new(), message: None }
+        }
+        fn run_change(
+            &mut self,
+            _script: &str,
+            target: &Field,
+            value: &str,
+            _change: (&str, &str),
+            _fields: &[Field],
+            _doc: &Document,
+        ) -> ScriptResult {
+            let options = vec![("fr".to_string(), "fr".to_string()), ("zz".to_string(), "zz".to_string())];
+            let changes = vec![FieldChange { name: target.name.clone(), options: Some(options), ..Default::default() }];
+            ScriptResult { rc: true, value: value.into(), value_set: false, changes, message: None }
+        }
+    }
+    let mut doc = one_page();
+    let kind = NewField::Combo { options: vec!["ca".into(), "fr".into()], editable: false };
+    add_field(&mut doc, 0, [10.0, 10.0, 100.0, 30.0], &kind, Some("country")).unwrap();
+    set_field_script(&mut doc, "country", "keystroke", Some("if (!event.willCommit) this.setItems(['fr', 'zz']);")).unwrap();
+    set_value_with(&mut doc, "country", &FieldValue::ChoiceIndices(vec![1]), &mut Refill).unwrap();
+    let f = field(&fields(&doc), "country").clone();
+    assert_eq!(f.options.iter().map(|(e, _)| e.as_str()).collect::<Vec<_>>(), ["fr", "zz"]);
+    assert_eq!(f.value, ["fr"]);
+    assert_eq!(
+        doc.get(f.obj).as_dict().and_then(|d| d.get(b"I").cloned()),
+        Some(Object::Array(vec![Object::Int(0)])),
+        "fr is first in the new items"
+    );
+}
+
 /// A Validate script that changes the picked field but keeps its value keeps the option picked:
 /// the second of two options that share an export value when only a colour changes, and an option
 /// whose export value is empty when the items are reordered (not a cleared field).
