@@ -561,6 +561,11 @@ pub fn remove_bates(doc: &mut Document, pages: &[usize]) -> Result<usize, EditEr
     let removed = remove_matching(doc, pages, MarkKind::HeaderFooter, is_bates, |_, _, _| None)?;
     // Read again: removal rewrote the pages' /Contents.
     let all = page_list(doc);
+    // A stream a page outside `pages` also draws keeps its settings there; the pages here share
+    // one copy of it instead.
+    let elsewhere: std::collections::HashSet<ObjRef> =
+        all.iter().enumerate().filter(|(k, _)| !pages.contains(k)).flat_map(|(_, p)| content_list(doc, p)).filter_map(|o| o.as_ref()).collect();
+    let mut copies: std::collections::HashMap<ObjRef, ObjRef> = std::collections::HashMap::new();
     for (i, old) in had {
         let mut rest = old.clone();
         for t in rest.text.iter_mut().filter(|t| bates_start(t).is_some()) {
@@ -569,12 +574,28 @@ pub fn remove_bates(doc: &mut Document, pages: &[usize]) -> Result<usize, EditEr
         rest.shrink = false;
         let settings = rest.to_object();
         let Some(page) = all.get(i) else { continue };
-        for o in content_list(doc, page) {
-            if let Some(r) = o.as_ref()
-                && recorded_settings(doc, &o).as_ref() == Some(&old)
-            {
-                doc.update_dict(r, |d| d.set(SETTINGS_KEY.to_vec(), settings.clone()))?;
+        let mut list = content_list(doc, page);
+        let mut relinked = false;
+        for o in list.iter_mut() {
+            let Some(r) = o.as_ref() else { continue };
+            if let Some(&copy) = copies.get(&r) {
+                *o = Object::Ref(copy);
+                relinked = true;
+            } else if recorded_settings(doc, o).as_ref() == Some(&old) {
+                let target = if elsewhere.contains(&r) {
+                    let copy = doc.add((*doc.get(r)).clone());
+                    copies.insert(r, copy);
+                    *o = Object::Ref(copy);
+                    relinked = true;
+                    copy
+                } else {
+                    r
+                };
+                doc.update_dict(target, |d| d.set(SETTINGS_KEY.to_vec(), settings.clone()))?;
             }
+        }
+        if relinked {
+            doc.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Array(list)))?;
         }
     }
     Ok(removed)

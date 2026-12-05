@@ -347,6 +347,24 @@ fn one_call_mixing_bates_and_other_text_loses_only_the_bates_numbers() {
 }
 
 #[test]
+fn removing_bates_from_one_page_leaves_a_stream_it_shares_with_another_alone() {
+    let mut doc = fixture();
+    add_header_footer(&mut doc, &[0], &shrinking("CONFIDENTIAL", "<<Bates Number#6#1#X-#>>"), false, &cx()).unwrap();
+    let pages = page_list(&doc);
+    let list = crate::place::content_list(&doc, &pages[0]);
+    doc.update_dict(pages[1].obj, |d| d.set(b"Contents".to_vec(), Object::Array(list))).unwrap();
+    let mut doc = reopen(&doc);
+    let on =
+        |doc: &Document, page: usize| header_footers(doc).into_iter().filter(|m| m.pages.contains(&page)).map(|m| m.settings).collect::<Vec<_>>();
+    let before = on(&doc, 1);
+    assert_eq!(before.len(), 1, "page 2 draws the same header: {before:?}");
+    assert_eq!(remove_bates(&mut doc, &[0]).unwrap(), 2);
+    assert_eq!(on(&doc, 1), before, "the page not chosen still records one header, unchanged");
+    let left = newest_header_footer(&doc, 0).flatten().expect("page 1 keeps its plain header");
+    assert_eq!((left.text[1].as_str(), left.text[5].as_str(), left.shrink), ("CONFIDENTIAL", "", false));
+}
+
+#[test]
 fn headers_without_the_bates_key_survive_remove_bates() {
     let mut doc = fixture();
     let page = pdfcraft_model::pages(&doc)[0].clone();
