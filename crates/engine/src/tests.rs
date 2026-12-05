@@ -8457,7 +8457,10 @@ fn a_form_script_event_in_a_batch_is_refused() {
     };
     let batch = |name: &str, som: String| Edit::Batch {
         label: "Fill and leave".into(),
-        edits: vec![Edit::SetFieldValue { name: name.into(), value: FieldValue::Text("z".into()) }, Edit::XfaEvent { som, activity: "exit".into() }],
+        edits: vec![
+            Edit::SetFieldValue { name: name.into(), value: FieldValue::Text("z".into()) },
+            Edit::XfaEvent { som, activity: "exit".into(), keys: Default::default() },
+        ],
     };
     // An exit that counts: it would run once for the event and once for the change.
     let probe = som_of(&s, "probe");
@@ -10635,6 +10638,32 @@ fn hostile_xfa_scripts_cannot_hang_or_bloat_the_document() {
     let o = s.run_javascript(id, "", Some("addRow")).unwrap();
     assert!(o.error.is_some() || rows(&s) <= 50, "{o:?}");
     assert!(started.elapsed() < std::time::Duration::from_secs(60), "{:?}", started.elapsed());
+}
+
+/// #6159: an XFA button's click script reads the modifier keys the click was made with
+/// (`xfa.event.shift`): a Shift-click on this form's Add row adds three rows and a plain click
+/// one, as the issue's form does with a hundred. The calculations that run after the click see
+/// no key held. Through `js_run`'s path (`run_javascript_answers_target`), as the app's click is.
+#[test]
+fn an_xfa_click_script_reads_the_shift_key_and_the_calculations_after_it_dont() {
+    let tpl = pdfcraft_xfa::fixtures::scripted_template().replace(
+        r#"table._row.addInstance(1);</script></event></field>"#,
+        r#"if (xfa.event.shift) { for (var i = 0; i != 3; i++) table._row.addInstance(1); } else { table._row.addInstance(1); }</script></event></field>
+  <field name="keys" w="1in" h="0.3in" access="readOnly"><ui><textEdit/></ui><calculate><script contentType="application/x-javascript">xfa.event.shift ? "shift" : "none"</script></calculate></field>"#,
+    );
+    assert!(tpl.contains("xfa.event.shift ? "), "the fixture's Add row script was found");
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("rows.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&tpl)), None).expect("opens");
+    let rows = |s: &Session| s.get(id).unwrap().form.iter().filter(|f| f.name.starts_with("amount")).count();
+    let keys = |s: &Session| s.get(id).unwrap().form.iter().find(|f| f.name == "keys").map(|f| f.value.clone()).unwrap_or_default();
+    assert_eq!(rows(&s), 1);
+    let shift = crate::js::Keys { shift: true, modifier: false };
+    let o = s.run_javascript_answers_target(id, "", Some("addRow"), None, &[], shift).unwrap();
+    assert_eq!(o.error, None, "{o:?}");
+    assert_eq!(rows(&s), 4, "a Shift-click adds three rows");
+    assert_eq!(keys(&s), ["none"], "the calculations after the click see no key held");
+    s.run_javascript(id, "", Some("addRow")).unwrap();
+    assert_eq!(rows(&s), 5, "a plain click adds one");
 }
 
 #[test]
@@ -13401,7 +13430,7 @@ fn an_xfa_button_may_open_an_attached_file_and_other_events_may_not() {
     let mut s = Session::new();
     let id = s.open("guide.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).expect("opens");
     s.take_js_output(id);
-    s.apply(id, Edit::XfaEvent { som: "form[0].guide[0]".into(), activity: "click".into() }).unwrap();
+    s.apply(id, Edit::XfaEvent { som: "form[0].guide[0]".into(), activity: "click".into(), keys: Default::default() }).unwrap();
     let out = s.take_js_output(id);
     assert_eq!(out.requests, [pdfcraft_js::Request::OpenAttachment { name: "Guide.pdf".into(), open: true }], "{out:?}");
     s.apply(id, Edit::SetFieldValue { name: "note".into(), value: FieldValue::Text("x".into()) }).unwrap();
@@ -13464,7 +13493,7 @@ fn ready_events_run_in_order_and_layout_ready_runs_again_after_a_new_layout() {
     let opened = "title initialize|root initialize|root form:ready|title form:ready|root layout:ready pages=1|title layout:ready|root docReady";
     assert_eq!(log(&s), opened);
     assert_eq!(s.get(id).unwrap().info.pages.len(), 1);
-    s.apply(id, Edit::XfaEvent { som: "form[0].grow[0]".into(), activity: "click".into() }).expect("clicks");
+    s.apply(id, Edit::XfaEvent { som: "form[0].grow[0]".into(), activity: "click".into(), keys: Default::default() }).expect("clicks");
     assert_eq!(s.get(id).unwrap().info.pages.len(), 2, "the tall section takes a second page");
     assert_eq!(log(&s), format!("{opened}|root layout:ready pages=2|title layout:ready"));
 }
@@ -13868,7 +13897,7 @@ fn xfa_focus_targets_the_widget_after_relayout() {
     let note = |s: &Session| s.get(id).unwrap().form.iter().find(|f| f.name == "note").unwrap().obj;
     let before = note(&s);
     s.take_js_output(id);
-    s.apply(id, Edit::XfaEvent { som: "form[0].go[0]".into(), activity: "click".into() }).unwrap();
+    s.apply(id, Edit::XfaEvent { som: "form[0].go[0]".into(), activity: "click".into(), keys: Default::default() }).unwrap();
     let after = note(&s);
     assert_ne!(before, after);
     let out = s.take_js_output(id);
@@ -13893,7 +13922,7 @@ fn an_xfa_button_may_show_a_side_panel_and_other_events_may_not() {
     let mut s = Session::new();
     let id = s.open("files.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).expect("opens");
     s.take_js_output(id);
-    s.apply(id, Edit::XfaEvent { som: "form[0].files[0]".into(), activity: "click".into() }).unwrap();
+    s.apply(id, Edit::XfaEvent { som: "form[0].files[0]".into(), activity: "click".into(), keys: Default::default() }).unwrap();
     let out = s.take_js_output(id);
     assert_eq!(out.requests, [pdfcraft_js::Request::ShowPanel(pdfcraft_js::Panel::Attachments)], "{out:?}");
     s.apply(id, Edit::SetFieldValue { name: "note".into(), value: FieldValue::Text("x".into()) }).unwrap();
@@ -16561,6 +16590,7 @@ fn exact_button_target_ids_are_validated_before_script_execution() {
                 Some("go"),
                 Some(identity),
                 &[Some("answered".into())],
+                Default::default(),
             )
             .unwrap();
         assert_eq!(out.error, None);

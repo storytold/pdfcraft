@@ -122,6 +122,16 @@ impl FieldState {
     }
 }
 
+/// The modifier keys held when the user made an event happen (a button clicked with Shift, say):
+/// what `event.shift` and `event.modifier` report. None for an event the user didn't make.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Keys {
+    /// Shift.
+    pub shift: bool,
+    /// Control, or Command on macOS.
+    pub modifier: bool,
+}
+
 /// The event a script runs for.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Event {
@@ -136,6 +146,8 @@ pub struct Event {
     pub value: String,
     pub change: String,
     pub will_commit: bool,
+    /// The modifier keys held (`event.shift`, `event.modifier`).
+    pub keys: Keys,
 }
 
 impl Event {
@@ -149,6 +161,7 @@ impl Event {
             value: value.into(),
             change: String::new(),
             will_commit: true,
+            keys: Keys::default(),
         }
     }
 
@@ -162,6 +175,7 @@ impl Event {
             value: String::new(),
             change: String::new(),
             will_commit: false,
+            keys: Keys::default(),
         }
     }
 }
