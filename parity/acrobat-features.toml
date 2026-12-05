@@ -3037,11 +3037,11 @@ title = "Split multiple files in one run"
 area = "D"
 tier = "P2"
 milestone = "M13"
-status = "planned"
+status = "partial"
 commands = []
-tools = []
-evidence = []
-notes = ""
+tools = ["doc_split_files"]
+evidence = ["crates/automation/tests/it/automation.rs::split_files_splits_each_file_and_reports_the_ones_that_fail"]
+notes = "automation only: doc_split_files splits each listed file by page count, top-level bookmarks or size into one folder, with parts named after their own file, and reports per file the ones it could not split (a second file of the same name is refused so it cannot overwrite the first one's parts). Missing: a dialog in the app"
 
 [[feature]]
 id = "organize.combine-files"

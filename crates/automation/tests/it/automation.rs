@@ -1590,6 +1590,88 @@ fn combine_extract_and_split() {
     }
 }
 
+/// Splitting several files at once splits every file it can, names each part after its own
+/// file, and reports the files it could not split without stopping or echoing a password.
+#[test]
+fn split_files_splits_each_file_and_reports_the_ones_that_fail() {
+    let dir = workdir("split-files");
+    std::fs::write(dir.join("locked.pdf"), protected_fixture("hunter22")).unwrap();
+    std::fs::create_dir_all(dir.join("other")).unwrap();
+    std::fs::write(dir.join("other").join("A.pdf"), fixture(1)).unwrap();
+    let mut a = auto(&dir);
+
+    let r = ok(
+        &mut a,
+        "doc_split_files",
+        json!({
+            "paths": ["a.pdf", "missing.pdf", "locked.pdf", "b.pdf", "other/A.pdf"],
+            "passwords": [null, null, "hunter22", null, null],
+            "every": 1,
+            "out_dir": "parts",
+        }),
+    );
+    let text = r.to_string();
+    assert!(!text.contains("hunter22"), "{text}");
+    let results = r["results"].as_array().unwrap();
+    assert_eq!(results.len(), 5);
+    let parts = |i: usize| results[i]["files"].as_array().map(Vec::len);
+    assert_eq!(parts(0), Some(3));
+    assert!(results[1]["error"].is_string() && results[1].get("files").is_none());
+    assert!(parts(2).is_some_and(|n| n > 0));
+    assert_eq!(parts(3), Some(2));
+    // A second file with the same name would overwrite the first one's parts, so it is refused.
+    assert!(results[4]["error"].as_str().unwrap().contains("already in this split"), "{text}");
+    assert_eq!((r["split"].as_u64(), r["failed"].as_u64()), (Some(3), Some(2)));
+
+    let written: std::collections::HashSet<_> = std::fs::read_dir(dir.join("parts")).unwrap().map(|e| e.unwrap().file_name()).collect();
+    let listed: Vec<_> = results.iter().filter_map(|r| r["files"].as_array()).flatten().collect();
+    assert_eq!(written.len(), listed.len());
+    let first = ok(&mut a, "doc_open", json!({ "path": results[3]["files"][1]["path"] }))["doc"].as_u64().unwrap();
+    assert_eq!(page_text(&mut a, first), ["Page 2"]);
+
+    for bad in [
+        json!({ "paths": [], "every": 1, "out_dir": "x" }),
+        json!({ "paths": ["a.pdf"], "passwords": [], "every": 1, "out_dir": "x" }),
+        json!({ "paths": ["a.pdf"], "out_dir": "x" }),
+        json!({ "paths": ["a.pdf"], "before": [], "out_dir": "x" }),
+    ] {
+        assert!(matches!(a.call("doc_split_files", &bad), Err(ToolError::InvalidArgs(_))), "{bad}");
+    }
+    assert!(!dir.join("x").exists());
+
+    // A part never replaces an input of the same run that sits in out_dir, read yet or not.
+    std::fs::create_dir_all(dir.join("same")).unwrap();
+    std::fs::write(dir.join("same").join("e.pdf"), fixture(2)).unwrap();
+    let later = fixture(3);
+    std::fs::write(dir.join("same").join("e-part1.pdf"), &later).unwrap();
+    let r = ok(&mut a, "doc_split_files", json!({ "paths": ["same/e.pdf", "same/e-part1.pdf"], "every": 1, "out_dir": "same" }));
+    assert_eq!(r["split"].as_u64(), Some(2), "{r}");
+    assert_eq!(r["results"][1]["files"].as_array().map(Vec::len), Some(3), "{r}");
+    assert_eq!(std::fs::read(dir.join("same").join("e-part1.pdf")).unwrap(), later);
+
+    // The same holds when that input is a link: the link itself is the name a part would replace.
+    #[cfg(unix)]
+    {
+        std::fs::create_dir_all(dir.join("linked")).unwrap();
+        std::fs::write(dir.join("linked").join("f.pdf"), fixture(2)).unwrap();
+        std::fs::write(dir.join("linked").join("target.pdf"), &later).unwrap();
+        std::os::unix::fs::symlink("target.pdf", dir.join("linked").join("f-part1.pdf")).unwrap();
+        let r = ok(&mut a, "doc_split_files", json!({ "paths": ["linked/f.pdf", "linked/f-part1.pdf"], "every": 1, "out_dir": "linked" }));
+        assert_eq!(r["results"][1]["files"].as_array().map(Vec::len), Some(3), "{r}");
+        assert!(std::fs::symlink_metadata(dir.join("linked").join("f-part1.pdf")).unwrap().file_type().is_symlink());
+    }
+
+    // Names that differ only before sanitizing (`:` is written as `_`) land on the same part files, so the second is refused too.
+    #[cfg(unix)]
+    {
+        std::fs::write(dir.join("c:d.pdf"), fixture(2)).unwrap();
+        std::fs::write(dir.join("c_d.pdf"), fixture(2)).unwrap();
+        let r = ok(&mut a, "doc_split_files", json!({ "paths": ["c:d.pdf", "c_d.pdf"], "every": 1, "out_dir": "clash" }));
+        assert!(r["results"][1]["error"].as_str().is_some_and(|e| e.contains("already in this split")), "{r}");
+        assert_eq!(std::fs::read_dir(dir.join("clash")).unwrap().count(), r["results"][0]["files"].as_array().unwrap().len());
+    }
+}
+
 #[test]
 fn errors_are_specific_and_safe() {
     let dir = workdir("errors");
