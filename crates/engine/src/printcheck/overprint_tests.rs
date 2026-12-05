@@ -409,13 +409,19 @@ fn painted(content: &str) -> Overprint {
 
 #[test]
 fn a_pattern_is_read_when_it_paints_not_when_it_is_selected() {
-    for content in
-        ["/Pattern cs /T scn", "q /Pattern cs /T scn Q 0 0 9 9 re f", "/Pattern cs /T scn 0 g 0 0 9 9 re f", "/Pattern cs /T scn 0 0 9 9 re S"]
-    {
+    for content in [
+        "/Pattern cs /T scn",
+        "q /Pattern cs /T scn Q 0 0 9 9 re f",
+        "/Pattern cs /T scn 0 g 0 0 9 9 re f",
+        "/Pattern cs /T scn 0 0 9 9 re S",
+        "/Pattern cs /T scn BT () Tj [] TJ ET",
+    ] {
         let found = painted(content);
         assert!(!found.asks() && found.proven(), "{content}: {found:?}");
     }
-    for content in ["q /Pattern cs /T scn 0 0 9 9 re f Q", "/Pattern CS /T SCN 0 0 9 9 re S", "/Pattern cs /T scn /F Do"] {
+    for content in
+        ["q /Pattern cs /T scn 0 0 9 9 re f Q", "/Pattern CS /T SCN 0 0 9 9 re S", "/Pattern cs /T scn /F Do", "/Pattern cs /T scn BT (x) Tj ET"]
+    {
         assert!(painted(content).asks(), "{content}");
     }
 }
@@ -485,4 +491,46 @@ fn a_glyph_without_resources_uses_those_of_the_page_it_is_on() {
 
     let found = walk(&doc);
     assert!(found.asks() && found.page == Some(2), "{found:?}");
+}
+
+#[test]
+fn a_long_differences_array_is_read_only_as_far_as_the_allowance_goes() {
+    let doc = Document::new_empty();
+    let mut list = vec![Object::Int(0)];
+    list.extend((0..200).map(|_| Object::name("g")));
+    let encoding = dict(&[("Differences", Object::Array(list.clone()))]);
+    let font = dict(&[("Subtype", Object::name("Type3")), ("Encoding", Object::Dict(encoding))]);
+    let read = |allowance: usize| {
+        let mut calls = 0usize;
+        let glyphs = Glyphs::read(&doc, &font, &mut || {
+            calls += 1;
+            calls <= allowance
+        });
+        (glyphs.is_some(), calls)
+    };
+
+    let (whole, calls) = read(usize::MAX);
+    assert!(whole && calls > list.len(), "{calls}");
+    let (cut, calls) = read(3);
+    assert!(!cut && calls < list.len(), "{calls}");
+}
+
+#[test]
+fn a_form_paints_with_the_pattern_it_inherits_and_the_font_it_starts_with() {
+    // `T` shows `a`, which `T3`'s glyph draws with overprint, in the font in force.
+    let inherits = |form_content: &str| {
+        let mut doc = Document::new_empty();
+        let glyph = stream(&mut doc, Dict::new(), "0 0 d0 /Over gs 0 0 1 1 re f");
+        let t3 = type3(&mut doc, &[("a", glyph)], Some(dict(&[("ExtGState", over())])));
+        let tile = stream(&mut doc, dict(&[("PatternType", Object::Int(1)), ("Resources", Object::Dict(Dict::new()))]), "BT (a) Tj ET");
+        let f = form(&mut doc, Dict::new(), form_content);
+        let resources = dict(&[("Font", xobjects(&[("T3", t3)])), ("Pattern", xobjects(&[("T", tile)])), ("XObject", xobjects(&[("F", f)]))]);
+        add_page(&mut doc, resources, "/T3 1 Tf /Pattern cs /T scn /F Do");
+        walk(&doc)
+    };
+
+    let fills = inherits("0 0 1 1 re f");
+    assert!(fills.asks(), "{fills:?}");
+    let solid = inherits("0 g 0 0 1 1 re f");
+    assert!(!solid.asks() && solid.proven(), "{solid:?}");
 }

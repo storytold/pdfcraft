@@ -190,7 +190,7 @@ impl Walk<'_> {
             }
         }
         let resources = Arc::clone(&self.page_resources);
-        self.content(Pieces::join(&pieces).data(), &resources, Some(page.obj), None);
+        self.content(Pieces::join(&pieces).data(), &resources, Some(page.obj), Painting::with_font(None));
     }
 
     /// Every appearance stream of the page's annotations: normal, rollover and down, each a
@@ -218,18 +218,20 @@ impl Walk<'_> {
                 }
                 // An appearance stream draws with its own resources only, from the default state.
                 let own = own_resources(self.doc, &resolved_dict(self.doc, Some(&Object::Ref(r))));
-                self.drawing(r, own.as_ref().map(|d| (d, Some(r))), &Dict::default(), Some(r), &None);
+                self.drawing(r, own.as_ref().map(|d| (d, Some(r))), &Dict::default(), Some(r), Painting::with_font(None));
             }
         }
     }
 
     /// Reads the operators of `data` against `resources`, which come from `holder`, starting with
-    /// the font `inherited` from the content that draws it.
-    fn content(&mut self, data: &[u8], resources: &Dict, holder: Option<ObjRef>, inherited: Option<Font>) {
+    /// the font and patterns `entered` with from the content that draws it.
+    fn content(&mut self, data: &[u8], resources: &Dict, holder: Option<ObjRef>, entered: Painting) {
         let mut reader = pdfcraft_content::ops(data);
-        let at = Here { resources, holder, start: inherited.clone() };
-        let mut state = Painting { font: inherited, fill: None, stroke: None };
+        let at = Here { resources, holder, start: entered.font.clone() };
+        let mut state = entered;
         let mut saved: Vec<Painting> = Vec::new();
+        // `resources`, shared with the forms that inherit a pattern named in them.
+        let mut shared: Option<Arc<Dict>> = None;
         for op in reader.by_ref() {
             if !self.tick() {
                 return;
@@ -242,24 +244,26 @@ impl Walk<'_> {
                 b"q" => saved.push(state.clone()),
                 b"Q" => state = saved.pop().unwrap_or(state),
                 b"Tf" => state.font = op.name(0).and_then(|n| entry(self.doc, resources, b"Font", n)),
-                b"scn" => state.fill = op.last_name().map(<[u8]>::to_vec),
-                b"SCN" => state.stroke = op.last_name().map(<[u8]>::to_vec),
+                b"scn" => state.fill = op.last_name().map(|n| Selected::Named(n.to_vec())),
+                b"SCN" => state.stroke = op.last_name().map(|n| Selected::Named(n.to_vec())),
                 b"cs" | b"sc" | b"g" | b"rg" | b"k" => state.fill = None,
                 b"CS" | b"SC" | b"G" | b"RG" | b"K" => state.stroke = None,
                 b"f" | b"F" | b"f*" | b"BI" => self.paint(&state, true, false, &at),
                 b"S" | b"s" => self.paint(&state, false, true, &at),
                 b"B" | b"B*" | b"b" | b"b*" => self.paint(&state, true, true, &at),
                 b"Tj" | b"TJ" | b"'" | b"\"" => {
-                    self.paint(&state, true, true, &at);
-                    if let (Some(f), Some(shown)) = (&state.font, op.back(0)) {
-                        self.type3(f, shown, resources, holder);
+                    // Text that shows no codes paints nothing.
+                    let codes = op.back(0).map(shown_codes).unwrap_or_default();
+                    if !codes.is_empty() {
+                        self.paint(&state, true, true, &at);
+                        if let Some(f) = &state.font {
+                            self.type3(f, &codes, resources, holder);
+                        }
                     }
                 }
                 b"Do" => {
-                    // What is drawn starts with this colour, so it may paint with these patterns.
-                    self.paint(&state, true, true, &at);
                     if let Some(n) = op.name(0) {
-                        self.xobject(n, resources, holder, &state.font);
+                        self.xobject(n, &state, &at, &mut shared);
                     }
                 }
                 b"gs" => {
@@ -275,15 +279,16 @@ impl Walk<'_> {
         }
     }
 
-    /// The stream `r` with `font` in force, against its own resources `own` (with the object
-    /// holding them) or, lacking them, `fallback` from `holder`. A holder of `None` can't be
-    /// named, so the walk is never taken as done before.
-    fn drawing(&mut self, r: ObjRef, own: Option<(&Dict, Option<ObjRef>)>, fallback: &Dict, holder: Option<ObjRef>, font: &Option<Font>) {
+    /// The stream `r`, `entered` with a font and patterns, against its own resources `own` (with
+    /// the object holding them) or, lacking them, `fallback` from `holder`. A holder of `None`
+    /// can't be named, and an inherited pattern isn't, so such a walk is never taken as done before.
+    fn drawing(&mut self, r: ObjRef, own: Option<(&Dict, Option<ObjRef>)>, fallback: &Dict, holder: Option<ObjRef>, entered: Painting) {
         let (resources, holder) = own.unwrap_or((fallback, holder));
         if self.done() || self.path.contains(&r) {
             return;
         }
-        let key = visit_key(r, holder, font);
+        let inherits = entered.fill.is_some() || entered.stroke.is_some();
+        let key = if inherits { None } else { visit_key(r, holder, &entered.font) };
         if let Some(key) = key {
             if self.seen.contains(&(key, Some(self.page))) {
                 self.page_uses = self.page_uses.saturating_add(1);
@@ -329,7 +334,7 @@ impl Walk<'_> {
         };
         let uses = self.page_uses;
         self.path.push(r);
-        self.content(&data, resources, holder, font.clone());
+        self.content(&data, resources, holder, entered);
         self.path.pop();
         if let Some(key) = key
             && self.page_uses != uses
@@ -339,33 +344,49 @@ impl Walk<'_> {
         }
     }
 
-    /// Painting with the patterns `state` selects for fill and, when `stroke`, for stroke.
+    /// Painting with the patterns `state` selects for fill and, when `stroke`, for stroke. An
+    /// inherited pattern is read against the resources it was named in.
     fn paint(&mut self, state: &Painting, fill: bool, stroke: bool, at: &Here) {
-        for (used, name) in [(fill, &state.fill), (stroke, &state.stroke)] {
-            if let (true, Some(name)) = (used, name) {
-                self.pattern(name, at);
+        for (used, selected) in [(fill, &state.fill), (stroke, &state.stroke)] {
+            match selected {
+                Some(Selected::Named(name)) if used => self.pattern(name, at, None),
+                Some(Selected::Inherited(from)) if used => {
+                    let there = Here { resources: &from.resources, holder: from.holder, start: from.start.clone() };
+                    self.pattern(&from.name, &there, Some(&at.start));
+                }
+                _ => {}
             }
         }
     }
 
-    fn xobject(&mut self, name: &[u8], resources: &Dict, holder: Option<ObjRef>, font: &Option<Font>) {
-        let Some((Some(r), x)) = entry(self.doc, resources, b"XObject", name) else { return };
-        let Some(d) = x.as_dict() else { return };
-        if d.name(b"Subtype") == Some(b"Form") {
-            let own = own_resources(self.doc, d);
-            self.drawing(r, own.as_ref().map(|d| (d, Some(r))), resources, holder, font);
-        }
+    /// A `Do`: a form starts with the font and the patterns in force; anything else, such as an
+    /// image mask, paints with them here.
+    fn xobject(&mut self, name: &[u8], state: &Painting, at: &Here, shared: &mut Option<Arc<Dict>>) {
+        let Some((r, x)) = entry(self.doc, at.resources, b"XObject", name) else { return };
+        let form = x.as_dict().filter(|d| d.name(b"Subtype") == Some(b"Form"));
+        let (Some(r), Some(d)) = (r, form) else {
+            self.paint(state, true, true, at);
+            return;
+        };
+        let entered = Painting { font: state.font.clone(), fill: hand_on(&state.fill, at, shared), stroke: hand_on(&state.stroke, at, shared) };
+        let own = own_resources(self.doc, d);
+        self.drawing(r, own.as_ref().map(|d| (d, Some(r))), at.resources, at.holder, entered);
     }
 
-    fn pattern(&mut self, name: &[u8], at: &Here) {
+    /// The pattern `name` in `at`. A tiling cell starts with the graphics state, font included, in
+    /// force at the start of the stream whose resources hold it (§8.7.3.1); for one a form
+    /// inherited, it is also read with the font `also` that the form started with, as some
+    /// readers do: either can only add requests to find.
+    fn pattern(&mut self, name: &[u8], at: &Here, also: Option<&Option<Font>>) {
         let Some((r, p)) = entry(self.doc, at.resources, b"Pattern", name) else { return };
         match &*p {
             Object::Stream(tiling) => {
-                // The cell starts with the graphics state, font included, in force at the start
-                // of the stream that paints with it (§8.7.3.1).
                 if let Some(r) = r {
                     let own = own_resources(self.doc, &tiling.dict);
-                    self.drawing(r, own.as_ref().map(|d| (d, Some(r))), at.resources, at.holder, &at.start);
+                    let own = own.as_ref().map(|d| (d, Some(r)));
+                    for font in std::iter::once(&at.start).chain(also) {
+                        self.drawing(r, own, at.resources, at.holder, Painting::with_font(font.clone()));
+                    }
                 }
             }
             // A shading pattern's own graphics state (§8.7.4.1).
@@ -394,7 +415,7 @@ impl Walk<'_> {
         if let Some(group) = mask.get(b"G").and_then(Object::as_ref) {
             self.paint(state, true, true, at);
             let own = own_resources(doc, &resolved_dict(doc, Some(&Object::Ref(group))));
-            self.drawing(group, own.as_ref().map(|d| (d, Some(group))), resources, holder, font);
+            self.drawing(group, own.as_ref().map(|d| (d, Some(group))), resources, holder, Painting::with_font(font.clone()));
         }
         let set = gs.get(b"Font").map(|f| doc.resolve(f))?;
         let selected = set.as_array().and_then(|a| a.first()).map(|f| (f.as_ref(), doc.resolve(f)));
@@ -404,28 +425,23 @@ impl Walk<'_> {
         selected
     }
 
-    /// The glyph procedures of `font`, when it is a Type 3 font, that the codes in `shown` (a
-    /// string, or a `TJ` array) select through its `/Encoding`. They draw against the font's
+    /// The glyph procedures of `font`, when it is a Type 3 font, that the shown `codes` select
+    /// through its `/Encoding`. They draw against the font's
     /// resources or, lacking them, the page's (§9.6.5) and, as some readers do, those the text is
     /// shown with: either can only add requests to find. A code the encoding gives no name, with
     /// no `/BaseEncoding`, or a name with no procedure, draws nothing.
-    fn type3(&mut self, font: &Font, shown: &Object, resources: &Dict, holder: Option<ObjRef>) {
+    fn type3(&mut self, font: &Font, codes: &[u8], resources: &Dict, holder: Option<ObjRef>) {
         let (r, f) = font;
         let Some(dict) = f.as_dict() else { return };
-        let codes = shown_codes(shown);
-        if dict.name(b"Subtype") != Some(b"Type3") || codes.is_empty() {
+        if dict.name(b"Subtype") != Some(b"Type3") {
             return;
         }
         let glyphs = match r.and_then(|r| self.type3.get(&r)) {
             Some(g) => Arc::clone(g),
             None => {
-                let g = Arc::new(Glyphs::read(self.doc, dict));
-                // Reading is charged by the entries read, so a font read again and again is bounded.
-                for _ in 0..g.cost {
-                    if !self.tick() {
-                        return;
-                    }
-                }
+                // Each entry read is charged as it is read; a reading cut short is not kept.
+                let doc = self.doc;
+                let Some(g) = Glyphs::read(doc, dict, &mut || self.tick()).map(Arc::new) else { return };
                 if let Some(r) = r {
                     self.type3.insert(*r, Arc::clone(&g));
                 }
@@ -449,7 +465,7 @@ impl Walk<'_> {
             readings.push((resources, holder));
         }
         let mut unmapped = false;
-        for code in codes {
+        for &code in codes {
             if !self.tick() {
                 return;
             }
@@ -463,7 +479,7 @@ impl Walk<'_> {
                         self.page_uses = self.page_uses.saturating_add(1);
                     }
                     for (res, from) in &readings {
-                        self.drawing(*g, Some((*res, *from)), res, *from, &in_force);
+                        self.drawing(*g, Some((*res, *from)), res, *from, Painting::with_font(in_force.clone()));
                     }
                 }
                 None | Some(Object::Null) => {}
@@ -482,39 +498,75 @@ struct Glyphs {
     based: bool,
     procs: Arc<Object>,
     own: Option<Arc<Object>>,
-    /// The entries read to build this, charged to the walk.
-    cost: usize,
 }
 
 impl Glyphs {
-    fn read(doc: &Document, font: &Dict) -> Glyphs {
+    /// `None` when `tick`, called once and then per `/Differences` entry, says to stop.
+    fn read(doc: &Document, font: &Dict, tick: &mut impl FnMut() -> bool) -> Option<Glyphs> {
+        if !tick() {
+            return None;
+        }
         let encoding = font.get(b"Encoding").map(|e| doc.resolve(e));
-        let (names, based, cost) = match encoding.as_deref() {
+        let (names, based) = match encoding.as_deref() {
             Some(Object::Dict(e)) => {
                 let list = e.get(b"Differences").map(|d| doc.resolve(d));
-                let cost = list.as_deref().and_then(Object::as_array).map_or(0usize, Vec::len);
-                let names = differences(doc, list.as_deref()).ok_or("has a /Differences array that can't be read");
-                (names, e.get(b"BaseEncoding").is_some(), cost)
+                let names = differences(doc, list.as_deref(), tick)?.ok_or("has a /Differences array that can't be read");
+                (names, e.get(b"BaseEncoding").is_some())
             }
-            Some(Object::Name(_)) => (Err("names its encoding instead of giving its glyph names"), false, 0),
-            _ => (Err("has no encoding dictionary"), false, 0),
+            Some(Object::Name(_)) => (Err("names its encoding instead of giving its glyph names"), false),
+            _ => (Err("has no encoding dictionary"), false),
         };
         let procs = font.get(b"CharProcs").map_or_else(|| Arc::new(Object::Null), |p| doc.resolve(p));
         let own = font.get(b"Resources").map(|r| doc.resolve(r));
-        Glyphs { names, based, procs, own, cost: cost.saturating_add(1) }
+        Some(Glyphs { names, based, procs, own })
     }
 }
 
 /// A font resource: the reference it was named by, when indirect, and the font dictionary.
 type Font = (Option<ObjRef>, Arc<Object>);
 
-/// What `q` saves and `Q` restores that the walk follows: the font, and the names of the fill
-/// and stroke patterns `scn` and `SCN` select, which are read when something paints with them.
+/// What `q` saves and `Q` restores that the walk follows: the font, and the fill and stroke
+/// patterns `scn` and `SCN` select, which are read when something paints with them.
 #[derive(Clone)]
 struct Painting {
     font: Option<Font>,
-    fill: Option<Vec<u8>>,
-    stroke: Option<Vec<u8>>,
+    fill: Option<Selected>,
+    stroke: Option<Selected>,
+}
+
+impl Painting {
+    fn with_font(font: Option<Font>) -> Painting {
+        Painting { font, fill: None, stroke: None }
+    }
+}
+
+/// A pattern selected for painting: by name in the stream's resources, or inherited by a form
+/// from the stream that drew it.
+#[derive(Clone)]
+enum Selected {
+    Named(Vec<u8>),
+    Inherited(Arc<Inherited>),
+}
+
+/// A pattern a form inherited: its name, the resources it is named in, the object holding them,
+/// and the font the stream they belong to started with.
+struct Inherited {
+    name: Vec<u8>,
+    resources: Arc<Dict>,
+    holder: Option<ObjRef>,
+    start: Option<Font>,
+}
+
+/// `selected` as a form drawn from `at` inherits it. `shared` keeps one copy of `at`'s resources.
+fn hand_on(selected: &Option<Selected>, at: &Here, shared: &mut Option<Arc<Dict>>) -> Option<Selected> {
+    match selected.as_ref()? {
+        Selected::Named(name) => {
+            let resources = Arc::clone(shared.get_or_insert_with(|| Arc::new(at.resources.clone())));
+            let from = Inherited { name: name.clone(), resources, holder: at.holder, start: at.start.clone() };
+            Some(Selected::Inherited(Arc::new(from)))
+        }
+        inherited => Some(inherited.clone()),
+    }
 }
 
 /// The stream being read: its resources, the object they come from, and its starting font.
@@ -537,25 +589,33 @@ fn visit_key(r: ObjRef, holder: Option<ObjRef>, font: &Option<Font>) -> Option<V
     Some((r, holder?, font))
 }
 
-/// The glyph names a `/Differences` array gives to single-byte codes (§9.6.5.1). `None` when
-/// it isn't an array, or an element isn't an integer code in range or a name with a code before
-/// it, so some names can't be placed.
-fn differences(doc: &Document, list: Option<&Object>) -> Option<BTreeMap<u8, Vec<u8>>> {
+/// The glyph names a `/Differences` array gives to single-byte codes (§9.6.5.1), calling `tick`
+/// before each element. `None` when `tick` says to stop; `Some(None)` when it isn't an array, or
+/// an element isn't an integer code in range or a name with a code before it, so some names
+/// can't be placed.
+fn differences(doc: &Document, list: Option<&Object>, tick: &mut impl FnMut() -> bool) -> Option<Option<BTreeMap<u8, Vec<u8>>>> {
     let mut names = BTreeMap::new();
-    let Some(list) = list else { return Some(names) };
+    let Some(list) = list else { return Some(Some(names)) };
+    let Some(items) = list.as_array() else { return Some(None) };
     let mut code: Option<u8> = None;
-    for item in list.as_array()? {
+    for item in items {
+        if !tick() {
+            return None;
+        }
         match &*doc.resolve(item) {
-            Object::Int(n) => code = Some(u8::try_from(*n).ok()?),
+            Object::Int(n) => match u8::try_from(*n) {
+                Ok(n) => code = Some(n),
+                Err(_) => return Some(None),
+            },
             Object::Name(name) => {
-                let c = code?;
+                let Some(c) = code else { return Some(None) };
                 names.insert(c, name.clone());
                 code = c.checked_add(1);
             }
-            _ => return None,
+            _ => return Some(None),
         }
     }
-    Some(names)
+    Some(Some(names))
 }
 
 /// The codes a text-showing operator's last operand shows: a string's bytes, or those of every
