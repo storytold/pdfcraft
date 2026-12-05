@@ -3,6 +3,8 @@
 //! annotations use the measurement intents of line, polygon and polyline annotations (§12.5.6).
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+pub mod group_scale;
+pub mod groups;
 pub mod number_format;
 pub mod snap;
 use number_format::{Formats, NumberFormat};
@@ -545,15 +547,7 @@ fn scale_of(doc: &Document, d: &Dict, scales: &mut Scales) -> Result<Scale> {
 
 fn read_measurement(doc: &Document, d: &Dict, kind: Kind, page: usize, index: usize, scales: &mut Scales) -> Result<Measurement> {
     let scale = scale_of(doc, d, scales)?;
-    let key = if kind == Kind::Distance { &b"L"[..] } else { b"Vertices" };
-    let o = doc.resolve(d.get(key).ok_or_else(|| invalid("measurement has no vertices"))?);
-    let a = o.as_array().ok_or_else(|| invalid("invalid measurement vertices"))?;
-    if a.len() % 2 != 0 || a.len() > MAX_POINTS * 2 {
-        return Err(invalid("invalid measurement vertex count"));
-    }
-    let v: Vec<f64> = a.iter().map(|n| doc.resolve(n).as_f64().ok_or_else(|| invalid("invalid vertex"))).collect::<Result<_>>()?;
-    let points: Vec<Point> = v.as_chunks::<2>().0.to_vec();
-    validate_geometry(kind, &points)?;
+    let points = vertices(doc, d, kind)?;
     let reading = reading(kind, &points, &scale)?;
     Ok(Measurement {
         page,
@@ -565,6 +559,26 @@ fn read_measurement(doc: &Document, d: &Dict, kind: Kind, page: usize, index: us
         scale,
         reading,
     })
+}
+/// A measurement annotation's points: a line's `/L` ends, a path's `/Vertices`, checked.
+fn vertices(doc: &Document, d: &Dict, kind: Kind) -> Result<Vec<Point>> {
+    let key = if kind == Kind::Distance { &b"L"[..] } else { b"Vertices" };
+    let o = doc.resolve(d.get(key).ok_or_else(|| invalid("measurement has no vertices"))?);
+    let a = o.as_array().ok_or_else(|| invalid("invalid measurement vertices"))?;
+    if a.len() % 2 != 0 || a.len() > MAX_POINTS * 2 {
+        return Err(invalid("invalid measurement vertex count"));
+    }
+    let v: Vec<f64> = a.iter().map(|n| doc.resolve(n).as_f64().ok_or_else(|| invalid("invalid vertex"))).collect::<Result<_>>()?;
+    let points: Vec<Point> = v.as_chunks::<2>().0.to_vec();
+    validate_geometry(kind, &points)?;
+    Ok(points)
+}
+/// The work [`vertices`] does on `d`, charged before it runs: an area's boundary check compares
+/// every pair of edges; other kinds read their vertices once.
+pub(crate) fn geometry_work(doc: &Document, d: &Dict, kind: Kind) -> usize {
+    let vertices = d.get(if kind == Kind::Distance { b"L".as_slice() } else { b"Vertices" }).map(|v| doc.resolve(v));
+    let n = vertices.as_deref().and_then(Object::as_array).map_or(0, |a| a.len() / 2).min(MAX_POINTS);
+    if kind == Kind::Area { n.saturating_mul(n) } else { n.max(1) }
 }
 /// Every measurement annotation. One that can't be read is reported in `unsupported`
 /// rather than failing the whole list.
@@ -601,23 +615,16 @@ pub fn list(doc: &Document) -> Listing {
                 _ => continue,
             };
             // An area's boundary check compares every pair of edges: charge it before reading the
-            // vertices, so a listing stops at its work bound rather than at a stall. Other kinds
-            // read their vertices once.
-            let vertices = d.get(if kind == Kind::Distance { b"L".as_slice() } else { b"Vertices" }).map(|v| doc.resolve(v));
-            let n = vertices.as_deref().and_then(Object::as_array).map_or(0, |a| a.len() / 2).min(MAX_POINTS);
-            // An area's boundary check compares every pair of edges: charge it before reading the
             // vertices, so a listing stops at its work bound rather than at a stall. The scale is
             // resolved first, as `read_measurement` reads it: one that is rejected reads nothing at
             // all, so it must not spend the work that later, valid measurements need.
-            if kind == Kind::Area {
-                if let Err(e) = scale_of(doc, d, &mut scales) {
-                    out.unsupported.push(Unsupported { page, index, reason: e.to_string() });
-                    continue;
-                }
-                work = work.saturating_add(n.saturating_mul(n));
-            } else {
-                work = work.saturating_add(n.max(1));
+            if kind == Kind::Area
+                && let Err(e) = scale_of(doc, d, &mut scales)
+            {
+                out.unsupported.push(Unsupported { page, index, reason: e.to_string() });
+                continue;
             }
+            work = work.saturating_add(geometry_work(doc, d, kind));
             if work > MAX_LISTED_WORK {
                 out.truncated = true;
                 return out;
