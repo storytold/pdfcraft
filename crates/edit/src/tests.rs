@@ -8427,6 +8427,42 @@ fn hebrew_lines_read_in_typing_order() {
     assert_eq!(blocks, ["בדיוק", "שלום בדיוק"]);
 }
 
+/// A right-to-left row a producer wrote from its far end in one `TJ`, each piece after an
+/// adjustment that takes the pen back past the piece before it (Acrobat does, for text it has
+/// edited), reads and measures as the same row drawn in one go: its box ran from where the pen
+/// started to where it stopped, a sliver, and its words read in the order they were drawn.
+#[test]
+fn a_row_one_operator_draws_from_its_far_end_reads_and_measures_as_drawn_in_one_go() {
+    let plain = text::text_lines(&hebrew_page("BT /F1 12 Tf 294 700 Td (EDCBA HDGF) Tj ET"), 0).unwrap();
+    // "שלום", then back for the space before it, then back again for "בדיוק".
+    let pieces = text::text_lines(&hebrew_page("BT /F1 12 Tf 327 700 Td [(HDGF) 2250 ( ) 2750 (EDCBA)] TJ ET"), 0).unwrap();
+    let texts = |lines: &[text::TextLine]| lines.iter().map(|l| l.text.clone()).collect::<Vec<_>>();
+    assert_eq!(texts(&pieces), texts(&plain));
+    assert_eq!(pieces.len(), 1, "{pieces:?}");
+    assert!(pieces[0].rect.iter().zip(plain[0].rect).all(|(a, b)| (a - b).abs() < 0.01), "{:?} is not {:?}", pieces[0].rect, plain[0].rect);
+    // A gap the pen crosses before it jumps back separates nothing: the two glyphs drawn first touch.
+    let plain = text::text_lines(&hebrew_page("BT /F1 12 Tf 309 700 Td (A BC) Tj ET"), 0).unwrap();
+    let pieces = text::text_lines(&hebrew_page("BT /F1 12 Tf 327 700 Td [(C) 1000 (B) -500 2000 (A)] TJ ET"), 0).unwrap();
+    assert_eq!(texts(&pieces), texts(&plain));
+    // The same row mirrored by a negative `Tz`: the adjustments that go back are the positive ones still.
+    let plain = text::text_lines(&hebrew_page("BT /F1 12 Tf -100 Tz 360 700 Td (EDCBA HDGF) Tj ET"), 0).unwrap();
+    let pieces = text::text_lines(&hebrew_page("BT /F1 12 Tf -100 Tz 327 700 Td [(HDGF) 2250 ( ) 2750 (EDCBA)] TJ ET"), 0).unwrap();
+    assert_eq!(texts(&pieces), texts(&plain));
+    assert!(pieces[0].rect.iter().zip(plain[0].rect).all(|(a, b)| (a - b).abs() < 0.01), "{:?} is not {:?}", pieces[0].rect, plain[0].rect);
+}
+
+/// A run whose pen never jumps back is measured as before, from where the pen starts to where it
+/// stops: character spacing that pulls the glyphs together makes its box narrower.
+#[test]
+fn a_run_without_a_jump_back_is_measured_from_pen_to_pen() {
+    let width = |content: &str| {
+        let rect = text::text_lines(&hebrew_page(content), 0).unwrap()[0].rect;
+        rect[2] - rect[0]
+    };
+    let (loose, tight) = (width("BT /F1 12 Tf 300 700 Td (AB) Tj ET"), width("BT /F1 12 Tf -3 Tc 300 700 Td (AB) Tj ET"));
+    assert!(tight < loose - 5.0, "{tight} is not narrower than {loose}");
+}
+
 /// Text the page's own font can show is written back in drawing order, right-aligned to where
 /// the line ended, and reads back as typed.
 #[test]
