@@ -563,8 +563,10 @@ pub fn remove_bates(doc: &mut Document, pages: &[usize]) -> Result<usize, EditEr
     let all = page_list(doc);
     // A stream a page outside `pages` also draws keeps its settings there; the pages here share
     // one copy of it instead.
+    let chosen: std::collections::HashSet<usize> = pages.iter().copied().collect();
     let elsewhere: std::collections::HashSet<ObjRef> =
-        all.iter().enumerate().filter(|(k, _)| !pages.contains(k)).flat_map(|(_, p)| content_list(doc, p)).filter_map(|o| o.as_ref()).collect();
+        all.iter().enumerate().filter(|(k, _)| !chosen.contains(k)).flat_map(|(_, p)| content_list(doc, p)).filter_map(|o| o.as_ref()).collect();
+    // Pages sharing a stream record the same settings in it, so a copy made for one fits all.
     let mut copies: std::collections::HashMap<ObjRef, ObjRef> = std::collections::HashMap::new();
     for (i, old) in had {
         let mut rest = old.clone();
