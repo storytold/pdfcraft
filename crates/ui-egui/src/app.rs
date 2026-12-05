@@ -182,6 +182,10 @@ impl PdfCraftApp {
         let host = Host::builder(APP_INFO).files(Arc::new(files)).i18n(i18n::host_catalogs()).build();
         let mut app = Self::with_host(Arc::new(host), services);
         app.file_panels = Some(panels);
+        #[cfg(target_os = "macos")]
+        {
+            app.save_sheet = Some(craft::dialogs::Dialogs::new(app.wake.clone()));
+        }
         app
     }
 
@@ -277,6 +281,8 @@ impl PdfCraftApp {
             intake,
             #[cfg(not(target_arch = "wasm32"))]
             file_panels: None,
+            #[cfg(target_os = "macos")]
+            save_sheet: None,
             settings: None,
             dialogs: craft::ui::dialog::DialogHost::new(),
             prompts: Default::default(),
@@ -807,6 +813,10 @@ impl eframe::App for PdfCraftApp {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(panels) = self.file_panels.as_mut() {
             panels.pump_with(&mut self.dialogs, Some(&*frame));
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(sheet) = self.save_sheet.as_mut() {
+            sheet.show_pending(Some(&*frame));
         }
         let ctx = ui.ctx().clone();
         self.guarded_frame(&ctx, |app| app.ui_unguarded(ui));
