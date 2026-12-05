@@ -780,6 +780,8 @@ fn app_creator<'a>(
                 adapter.backend
             );
             let software = adapter.device_type == eframe::wgpu::DeviceType::Cpu;
+            app.build_commit = option_env!("PDFCRAFT_BUILD_SHA").map(str::to_owned);
+            app.build_date = option_env!("PDFCRAFT_BUILD_DATE").map(str::to_owned);
             app.renderer = Some(pdfcraft_engine::build_info::renderer_wgpu(
                 &adapter.name,
                 &format!("{:?}", adapter.backend),
@@ -788,6 +790,8 @@ fn app_creator<'a>(
             ));
             notify_software_renderer(&mut app, adapter.device_type);
         } else {
+            app.build_commit = option_env!("PDFCRAFT_BUILD_SHA").map(str::to_owned);
+            app.build_date = option_env!("PDFCRAFT_BUILD_DATE").map(str::to_owned);
             app.renderer = Some("OpenGL (glow)".to_owned());
             log::info!("renderer: OpenGL (glow)");
         }

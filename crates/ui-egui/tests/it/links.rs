@@ -118,6 +118,8 @@ fn about_copy_button_puts_the_version_info_on_the_clipboard() {
         let mut app = crate::support::app_with_clipboard(clipboard);
         app.set_option(&egui::Context::default(), "language", "en").unwrap();
         app.set_option(&egui::Context::default(), "dialog", "about").unwrap();
+        app.build_commit = Some("c8cf30aa1b2c3d4e5f60".to_owned());
+        app.build_date = Some("2026-12-02".to_owned());
         app.renderer = Some("GPU, Test Adapter (Metal, IntegratedGpu)".to_owned());
         app
     });
@@ -125,7 +127,12 @@ fn about_copy_button_puts_the_version_info_on_the_clipboard() {
     settled(&mut h, "Copy version info").click();
     h.run_steps(4);
     let text = keep.copied().expect("Copy wrote to the clipboard");
-    assert!(text.starts_with("PdfCraft "), "{text}");
-    assert!(text.contains(&format!("\nOS: {} {}\n", std::env::consts::OS, std::env::consts::ARCH)), "{text}");
-    assert!(text.ends_with("Renderer: GPU, Test Adapter (Metal, IntegratedGpu)"), "{text}");
+    let machine = format!("OS: {} {}", std::env::consts::OS, std::env::consts::ARCH);
+    let mut from = 0;
+    for part in ["PdfCraft ", env!("CARGO_PKG_VERSION"), "c8cf30aa", "built 2026-12-02", machine.as_str(), "GPU, Test Adapter (Metal, IntegratedGpu)"]
+    {
+        let at = text[from..].find(part).unwrap_or_else(|| panic!("{part:?} missing or out of order in {text}"));
+        from += at + part.len();
+    }
+    assert!(!text.contains("c8cf30aa1"), "only 8 characters of the commit: {text}");
 }

@@ -551,6 +551,8 @@ impl PdfCraftApp {
             community_card_closed: false,
             embedded: false,
             renderer: None,
+            build_commit: None,
+            build_date: None,
             pending_link: None,
             pending_window: None,
             pending_remote_link: None,

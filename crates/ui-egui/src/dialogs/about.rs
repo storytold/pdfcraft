@@ -59,7 +59,7 @@ impl PdfCraftApp {
 
     /// Puts the version, build, machine and renderer on the clipboard and says so.
     fn copy_about_text(&mut self) {
-        let text = pdfcraft_engine::build_info::about_text_here(self.renderer.as_deref());
+        let text = pdfcraft_engine::build_info::about_text_here(self.build_commit.as_deref(), self.build_date.as_deref(), self.renderer.as_deref());
         if self.put_text(&text) {
             self.notify_tr("Copied the version info");
         }
