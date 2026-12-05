@@ -833,18 +833,21 @@ impl PdfCraftApp {
             let Some(path) = picked.first_path() else { return };
             match app.host.files().write(&path, &bytes, WriteIntent::SaveAs) {
                 Ok(_) if truncated_pages.is_empty() => app.notify_fmt("Exported to {path}", &[("path", &path.display().to_string())]),
-                Ok(_) => app.notify_office_export_truncation(&truncated_pages),
+                Ok(_) => app.notify_office_export_truncation(&path, &truncated_pages),
                 Err(e) => app.notify_fmt("Couldn't write {name}: {e}", &[("name", &path.display().to_string()), ("e", &e.to_string())]),
             }
         });
     }
 
-    fn notify_office_export_truncation(&mut self, pages: &[usize]) {
+    fn notify_office_export_truncation(&mut self, path: &std::path::Path, pages: &[usize]) {
         if pages.is_empty() {
             return;
         }
         let pages = pages.iter().map(|page| page.saturating_add(1).to_string()).collect::<Vec<_>>().join(", ");
-        self.notify_fmt("The export left out content on pages {pages}.", &[("pages", &pages)]);
+        self.notify_fmt(
+            "Exported to {path}, but the export left out content on pages {pages}.",
+            &[("path", &path.display().to_string()), ("pages", &pages)],
+        );
     }
 
     /// Forms ▸ Merge data files into spreadsheet: choose data files (FDF, XFDF or filled-in PDF
@@ -949,17 +952,17 @@ mod tests {
     }
 
     #[test]
-    fn office_export_warning_names_omitted_pages_as_one_based_numbers() {
+    fn office_export_warning_names_the_file_and_omitted_pages_as_one_based_numbers() {
         let mut app = app_with(Arc::new(ScriptedFiles::answering([])), Arc::new(ManualJobs::new()));
-        app.notify_office_export_truncation(&[0, 2]);
+        app.notify_office_export_truncation(std::path::Path::new("out.docx"), &[0, 2]);
         let said = crate::notices::texts(&mut app, &egui::Context::default());
-        assert!(said.iter().any(|t| t == "The export left out content on pages 1, 3."), "{said:?}");
+        assert!(said.iter().any(|t| t == "Exported to out.docx, but the export left out content on pages 1, 3."), "{said:?}");
     }
 
     #[test]
     fn office_export_without_omissions_does_not_show_a_warning() {
         let mut app = app_with(Arc::new(ScriptedFiles::answering([])), Arc::new(ManualJobs::new()));
-        app.notify_office_export_truncation(&[]);
+        app.notify_office_export_truncation(std::path::Path::new("out.docx"), &[]);
         assert!(crate::notices::texts(&mut app, &egui::Context::default()).is_empty());
     }
 
