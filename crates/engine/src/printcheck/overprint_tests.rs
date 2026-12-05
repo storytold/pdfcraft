@@ -516,8 +516,10 @@ fn a_long_differences_array_is_read_only_as_far_as_the_allowance_goes() {
 }
 
 #[test]
-fn a_form_paints_with_the_pattern_it_inherits_and_the_font_it_starts_with() {
-    // `T` shows `a`, which `T3`'s glyph draws with overprint, in the font in force.
+fn a_form_paints_with_the_pattern_it_inherits_and_a_request_only_its_font_makes_is_a_doubt() {
+    // `T` shows `a`, which `T3`'s glyph draws with overprint, in the font in force. The cell starts
+    // with the page's starting state, which has no font (§8.7.3.1), so only a reading in the
+    // font `F` starts with draws the glyph: that is a doubt, not a request.
     let inherits = |form_content: &str| {
         let mut doc = Document::new_empty();
         let glyph = stream(&mut doc, Dict::new(), "0 0 d0 /Over gs 0 0 1 1 re f");
@@ -530,7 +532,7 @@ fn a_form_paints_with_the_pattern_it_inherits_and_the_font_it_starts_with() {
     };
 
     let fills = inherits("0 0 1 1 re f");
-    assert!(fills.asks(), "{fills:?}");
+    assert!(!fills.asks() && !fills.proven() && fills.unwalked.iter().any(|w| w.contains("form's font")), "{fills:?}");
     let solid = inherits("0 g 0 0 1 1 re f");
     assert!(!solid.asks() && solid.proven(), "{solid:?}");
 }
@@ -620,4 +622,172 @@ fn a_long_differences_array_counts_against_the_walk_s_operators() {
     assert!(!whole.asks() && whole.proven(), "{whole:?}");
     let short = overprint_use_within(&doc, &pdfcraft_model::pages(&doc), Limits { operators, ..Limits::DOCUMENT });
     assert!(!short.proven(), "{short:?}");
+}
+
+#[test]
+fn ordinary_text_paints_with_the_patterns_its_rendering_mode_uses() {
+    // `T` asks for overprint; the font is not Type 3, so only the mode decides (§9.3.6).
+    for content in [
+        "/Pattern CS /T SCN BT (x) Tj ET",
+        "/Pattern cs /T scn BT 1 Tr (x) Tj ET",
+        "/Pattern cs /T scn /Pattern CS /T SCN BT 3 Tr (x) Tj ET",
+        "/Pattern cs /T scn /Pattern CS /T SCN BT 7 Tr (x) Tj ET",
+        "/Pattern CS /T SCN q 1 Tr Q BT (x) Tj ET",
+    ] {
+        let found = painted(content);
+        assert!(!found.asks() && found.proven(), "{content}: {found:?}");
+    }
+    for content in [
+        "/Pattern cs /T scn BT (x) Tj ET",
+        "/Pattern CS /T SCN BT 1 Tr (x) Tj ET",
+        "/Pattern CS /T SCN BT 2 Tr (x) Tj ET",
+        "/Pattern cs /T scn BT 6 Tr (x) Tj ET",
+    ] {
+        assert!(painted(content).asks(), "{content}");
+    }
+    let unread = painted("/Pattern cs /T scn BT 9 Tr (x) Tj ET");
+    assert!(!unread.asks() && !unread.proven(), "{unread:?}");
+}
+
+#[test]
+fn a_type3_font_s_glyphs_run_in_every_rendering_mode_but_invisible() {
+    let shown = |mode: &str| {
+        let mut doc = Document::new_empty();
+        let glyph = stream(&mut doc, Dict::new(), "0 0 d0 /Over gs 0 0 1 1 re f");
+        let t3 = type3(&mut doc, &[("a", glyph)], Some(dict(&[("ExtGState", over())])));
+        add_page(&mut doc, dict(&[("Font", xobjects(&[("T3", t3)]))]), &format!("BT /T3 1 Tf {mode} Tr (a) Tj ET"));
+        walk(&doc)
+    };
+    assert!(shown("7").asks() && shown("1").asks());
+    let invisible = shown("3");
+    assert!(!invisible.asks() && invisible.proven(), "{invisible:?}");
+}
+
+/// A content stream starting with an inline image whose parameters can't be read, so where it
+/// ends is a guess.
+const AMBIGUOUS_IMAGE: &str = "BI /W 1 /H ] ID x EI ";
+
+#[test]
+fn a_request_after_an_inline_image_that_ends_by_guess_is_not_proven() {
+    assert!(pdfcraft_content::parse(AMBIGUOUS_IMAGE.as_bytes()).ambiguous_images > 0);
+    let mut doc = Document::new_empty();
+    let f = form(&mut doc, dict(&[("ExtGState", over())]), "/Over gs");
+    let resources = || dict(&[("ExtGState", over()), ("XObject", xobjects(&[("F", f)]))]);
+    let mut after = Document::new_empty();
+    add_page(&mut after, dict(&[("ExtGState", over())]), &format!("{AMBIGUOUS_IMAGE}/Over gs"));
+    let found = walk(&after);
+    assert!(!found.asks() && !found.proven() && found.unwalked.iter().any(|w| w.contains("inline image")), "{found:?}");
+
+    add_page(&mut doc, resources(), &format!("{AMBIGUOUS_IMAGE}/F Do"));
+    let drawn = walk(&doc);
+    assert!(!drawn.asks() && !drawn.proven(), "{drawn:?}");
+
+    let mut before = Document::new_empty();
+    add_page(&mut before, dict(&[("ExtGState", over())]), &format!("/Over gs {AMBIGUOUS_IMAGE}"));
+    assert!(walk(&before).asks());
+}
+
+#[test]
+fn a_form_whose_tile_was_cut_off_by_depth_is_walked_again_where_it_is_shallower() {
+    let mut doc = Document::new_empty();
+    let bare = || dict(&[("Subtype", Object::name("Form"))]);
+    let tile = stream(&mut doc, dict(&[("PatternType", Object::Int(1)), ("Resources", Object::Dict(dict(&[("ExtGState", over())])))]), "/Over gs");
+    let f = stream(&mut doc, bare(), "0 0 1 1 re f");
+    let outer = stream(&mut doc, bare(), "/F Do");
+    add_page(
+        &mut doc,
+        dict(&[("Pattern", xobjects(&[("P", tile)])), ("XObject", xobjects(&[("Outer", outer), ("F", f)]))]),
+        "/Pattern cs /P scn /Outer Do /F Do",
+    );
+
+    let found = overprint_use_within(&doc, &pdfcraft_model::pages(&doc), Limits { depth: 2, ..Limits::DOCUMENT });
+    assert!(found.asks() && found.object == Some(tile.to_string()), "{found:?}");
+}
+
+#[test]
+fn only_a_stencil_mask_paints_with_the_fill_pattern() {
+    let drawn = |image: Dict, content: &str| {
+        let mut doc = Document::new_empty();
+        let tile =
+            stream(&mut doc, dict(&[("PatternType", Object::Int(1)), ("Resources", Object::Dict(dict(&[("ExtGState", over())])))]), "/Over gs");
+        let mut d = dict(&[("Subtype", Object::name("Image")), ("Width", Object::Int(1)), ("Height", Object::Int(1))]);
+        for (k, v) in image.iter() {
+            d.set(k.to_vec(), v.clone());
+        }
+        let x = stream(&mut doc, d, "\0");
+        add_page(&mut doc, dict(&[("Pattern", xobjects(&[("T", tile)])), ("XObject", xobjects(&[("X", x)]))]), content);
+        walk(&doc)
+    };
+    let sampled = || dict(&[("BitsPerComponent", Object::Int(8)), ("ColorSpace", Object::name("DeviceGray"))]);
+    let stencil = || dict(&[("BitsPerComponent", Object::Int(1)), ("ImageMask", Object::Bool(true))]);
+    let both = "/Pattern cs /T scn /Pattern CS /T SCN /X Do";
+    let quiet = drawn(sampled(), both);
+    assert!(!quiet.asks() && quiet.proven(), "{quiet:?}");
+    let stroke_only = drawn(stencil(), "/Pattern CS /T SCN /X Do");
+    assert!(!stroke_only.asks() && stroke_only.proven(), "{stroke_only:?}");
+    assert!(drawn(stencil(), both).asks());
+
+    let inline = |content: &str| painted(&format!("/Pattern cs /T scn {content}"));
+    let sampled = inline("BI /W 1 /H 1 /BPC 8 /CS /G ID \u{1} EI");
+    assert!(!sampled.asks() && sampled.proven(), "{sampled:?}");
+    assert!(inline("BI /W 1 /H 1 /BPC 1 /IM true ID \u{1} EI").asks());
+}
+
+#[test]
+fn a_hit_only_the_painting_form_s_font_finds_is_not_proven() {
+    // `H` names and selects `T`, sets the Type 3 font and draws `F`, which fills with `T`. The
+    // tile shows `a` without `Tf`, so it runs `T3`'s glyph only when `H` starts in `T3`.
+    let drawn = |page_content: &str| {
+        let mut doc = Document::new_empty();
+        let glyph = stream(&mut doc, Dict::new(), "0 0 d0 /Over gs 0 0 1 1 re f");
+        let t3 = type3(&mut doc, &[("a", glyph)], Some(dict(&[("ExtGState", over())])));
+        let plain = doc.add(Object::Dict(dict(&[("Subtype", Object::name("Type1")), ("BaseFont", Object::name("Helvetica"))])));
+        let tile = stream(&mut doc, dict(&[("PatternType", Object::Int(1)), ("Resources", Object::Dict(Dict::new()))]), "BT (a) Tj ET");
+        let f = form(&mut doc, Dict::new(), "0 0 1 1 re f");
+        let held = dict(&[("Font", xobjects(&[("T3", t3)])), ("Pattern", xobjects(&[("T", tile)])), ("XObject", xobjects(&[("F", f)]))]);
+        let h = form(&mut doc, held, "/Pattern cs /T scn /T3 1 Tf /F Do");
+        add_page(&mut doc, dict(&[("Font", xobjects(&[("P", plain), ("T3", t3)])), ("XObject", xobjects(&[("H", h)]))]), page_content);
+        walk(&doc)
+    };
+
+    let plain = drawn("/P 1 Tf /H Do");
+    assert!(!plain.asks() && !plain.proven(), "{plain:?}");
+    let entered_with_t3 = drawn("/T3 1 Tf /H Do");
+    assert!(entered_with_t3.asks() && entered_with_t3.proven(), "{entered_with_t3:?}");
+}
+
+#[test]
+fn a_tile_named_in_a_form_paints_with_the_pattern_the_form_inherits() {
+    // The page fills with `P`, which asks for overprint, and draws `F`; `F` strokes with its own
+    // tile `U`, whose cell fills without setting a colour, so with the fill `F` started with.
+    let drawn = |cell: &str| {
+        let mut doc = Document::new_empty();
+        let p = stream(&mut doc, dict(&[("PatternType", Object::Int(1)), ("Resources", Object::Dict(dict(&[("ExtGState", over())])))]), "/Over gs");
+        let u = stream(&mut doc, dict(&[("PatternType", Object::Int(1)), ("Resources", Object::Dict(Dict::new()))]), cell);
+        let f = form(&mut doc, dict(&[("Pattern", xobjects(&[("U", u)]))]), "/Pattern CS /U SCN 0 0 1 1 re S");
+        add_page(&mut doc, dict(&[("Pattern", xobjects(&[("P", p)])), ("XObject", xobjects(&[("F", f)]))]), "/Pattern cs /P scn /F Do");
+        (walk(&doc), p)
+    };
+
+    let (inherited, p) = drawn("0 0 1 1 re f");
+    assert!(inherited.asks() && inherited.object == Some(p.to_string()), "{inherited:?}");
+    let (solid, _) = drawn("0 g 0 0 1 1 re f");
+    assert!(!solid.asks() && solid.proven(), "{solid:?}");
+}
+
+#[test]
+fn a_glyph_name_without_a_readable_char_procs_dictionary_is_not_proven() {
+    for procs in [Some(Object::Int(17)), None] {
+        let mut doc = Document::new_empty();
+        let encoding = dict(&[("Differences", Object::Array(vec![Object::Int(97), Object::name("a")]))]);
+        let mut font = dict(&[("Subtype", Object::name("Type3")), ("Encoding", Object::Dict(encoding))]);
+        if let Some(procs) = procs.clone() {
+            font.set(b"CharProcs".to_vec(), procs);
+        }
+        let t3 = doc.add(Object::Dict(font));
+        add_page(&mut doc, dict(&[("Font", xobjects(&[("T3", t3)]))]), "BT /T3 1 Tf (a) Tj ET");
+
+        let found = walk(&doc);
+        assert!(!found.asks() && !found.proven(), "{procs:?}: {found:?}");
+    }
 }
