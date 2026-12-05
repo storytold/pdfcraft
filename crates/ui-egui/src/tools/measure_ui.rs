@@ -31,6 +31,8 @@ pub enum Tool {
     Perimeter,
     Area,
     Calibrate,
+    /// Geospatial location: the latitude and longitude under the pointer on a map page.
+    Geo,
 }
 impl Tool {
     pub fn name(self) -> &'static str {
@@ -39,6 +41,7 @@ impl Tool {
             Self::Perimeter => "perimeter",
             Self::Area => "area",
             Self::Calibrate => "calibrate",
+            Self::Geo => "geo",
         }
     }
     pub fn from_name(s: &str) -> Option<Self> {
@@ -47,6 +50,7 @@ impl Tool {
             "perimeter" => Some(Self::Perimeter),
             "area" => Some(Self::Area),
             "calibrate" => Some(Self::Calibrate),
+            "geo" => Some(Self::Geo),
             _ => None,
         }
     }
@@ -60,6 +64,10 @@ impl Tool {
 }
 /// The snapping geometry of one page read by a queued job: (page, edit generation, geometry or why not).
 type PathsRead = (usize, u64, Result<measure::snap::Geometry, String>);
+/// Most pages whose geospatial registration is kept at once.
+const GEO_PAGES: usize = 4;
+/// A page's geospatial registration (or why it couldn't be read) as of an edit generation.
+type GeoCache = (usize, u64, Result<measure::geo::GeoPage, String>);
 
 pub struct MeasureView {
     pub points: Vec<Point>,
@@ -97,6 +105,17 @@ pub struct MeasureView {
     pending_read: Option<(usize, u64)>,
     /// Saved measurements per edit generation, for the panel.
     listing: Option<(u64, Result<measure::Listing, String>)>,
+    /// The geospatial registration of the last few pages pointed at or shown.
+    geo: Vec<GeoCache>,
+    /// The location under the pointer with the Geospatial location tool (none off a map).
+    pub location: Option<measure::geo::Location>,
+    /// The location last clicked with the Geospatial location tool.
+    pub pinned: Option<measure::geo::Location>,
+    /// On a map page, the measurement on the Earth (or why the points can't be measured there).
+    pub geodesic: Option<Result<measure::geo::GeoMeasure, String>>,
+    /// The pointer's page, point (user space) and snap kind of the last hover or press. The tool
+    /// is rebuilt every pass but hovered only when the pointer moves, so it lives here.
+    hover: Option<(usize, Point, Option<measure::snap::SnapKind>)>,
 }
 impl Default for MeasureView {
     fn default() -> Self {
@@ -126,6 +145,11 @@ impl Default for MeasureView {
             reads: None,
             pending_read: None,
             listing: None,
+            geo: Vec::new(),
+            location: None,
+            pinned: None,
+            geodesic: None,
+            hover: None,
         }
     }
 }
@@ -193,6 +217,7 @@ impl MeasureView {
         self.page = None;
         self.reading = None;
         self.scale = None;
+        self.geodesic = None;
     }
 }
 /// Snaps `point` to the page's drawn geometry (endpoints, midpoints, intersections, paths),
@@ -294,6 +319,28 @@ fn start_read(state: &mut MeasureView, doc: &Document, page: usize, generation: 
     false
 }
 
+/// The geospatial registration of `page` as it is now, read once per edit.
+fn geo_of<'a>(geo: &'a mut Vec<GeoCache>, doc: &Document, page: usize) -> &'a Result<measure::geo::GeoPage, String> {
+    let generation = doc.edit_generation();
+    geo.retain(|(_, g, _)| *g == generation);
+    let index = match geo.iter().position(|(p, _, _)| *p == page) {
+        Some(i) => i,
+        None => {
+            if geo.len() >= GEO_PAGES {
+                drop(geo.remove(0));
+            }
+            geo.push((page, generation, doc.geo_page(page)));
+            geo.len() - 1
+        }
+    };
+    // `index` is in range: found above, or the entry just pushed.
+    match geo.get(index) {
+        Some((_, _, read)) => read,
+        None => &NO_GEO,
+    }
+}
+static NO_GEO: Result<measure::geo::GeoPage, String> = Ok(measure::geo::GeoPage { viewports: Vec::new() });
+
 /// Whether a click may place a point: with snapping on, not while the drawing is being read, as
 /// the point would land unsnapped.
 fn takes_clicks(state: &MeasureView) -> bool {
@@ -309,8 +356,6 @@ pub(crate) struct MeasureTool<'a> {
     tool: Tool,
     units: crate::units::Unit,
     author: String,
-    /// The pointer's page, point (user space) and snap kind of the last hover or press.
-    hover: Option<(usize, Point, Option<measure::snap::SnapKind>)>,
     edit: Option<Edit>,
 }
 
@@ -334,7 +379,7 @@ impl<'a> MeasureTool<'a> {
         }
         view.reads
             .get_or_insert_with(|| JobQueue::new(host.jobs_shared().clone(), wake, QueueOptions { name: "measure-snap", ..QueueOptions::default() }));
-        Self { view, doc, pages, tool, units, author: author.into(), hover: None, edit: None }
+        Self { view, doc, pages, tool, units, author: author.into(), edit: None }
     }
 
     /// The measurement the tool finished this pass, for the page body to apply.
@@ -351,6 +396,10 @@ impl<'a> MeasureTool<'a> {
         let displayed = self.pages.to_page(page, screen)?;
         let mut point = self.pages.to_user(page, displayed);
         let mut snap = None;
+        // The Geospatial location tool reads the point as it is: no snapping, no 45-degree turn.
+        if self.tool == Tool::Geo {
+            return Some((page, point, None));
+        }
         if self.view.snap_enabled {
             let [vx, vy] = self.doc.measurement_to_view(page, point).ok()?;
             if let Some((snapped, kind)) =
@@ -374,7 +423,7 @@ impl<'a> MeasureTool<'a> {
     fn vertices(&self, with_hover: bool) -> Vec<Point> {
         let mut points = self.view.points.clone();
         if with_hover
-            && let Some((page, p, _)) = self.hover
+            && let Some((page, p, _)) = self.view.hover
             && self.view.page == Some(page)
             && points.last().is_none_or(|last| measure::distance(*last, p) > 1e-6)
         {
@@ -395,20 +444,81 @@ impl<'a> MeasureTool<'a> {
                 Err(e) => self.view.error = Some(e.to_string()),
             }
         }
+        if let Some(page) = self.view.page {
+            let kind = self.tool.kind();
+            self.view.geodesic = match geo_of(&mut self.view.geo, self.doc, page) {
+                Ok(geo) => geo.measure(kind, &points),
+                Err(_) => None,
+            };
+        }
+    }
+
+    /// Whether `point` of `page` is on a usable map.
+    fn on_map(&mut self, page: usize, point: Point) -> bool {
+        geo_of(&mut self.view.geo, self.doc, page).as_ref().is_ok_and(|geo| geo.locate(point).is_some())
     }
 
     fn finish(&mut self, page: usize) {
         finish(self.view, &mut self.edit, self.doc, page, self.tool, &self.author, self.units);
     }
+
+    /// Where the page point under the pointer is on the Earth, if it is on a map.
+    fn geo_location(&mut self) -> Option<measure::geo::Location> {
+        let (page, point, _) = self.view.hover?;
+        match geo_of(&mut self.view.geo, self.doc, page) {
+            Ok(geo) => geo.locate(point),
+            Err(_) => None,
+        }
+    }
+
+    /// The latitude and longitude beside the pointer, on a panel so they read over map imagery.
+    fn paint_location(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
+        let (Some(style), Some(location), Some((page, point, _))) = (cx.style(), &self.view.location, self.view.hover) else { return };
+        if cx.pointer.is_none() {
+            return;
+        }
+        let Some(at) = self.pages.to_screen(page, self.pages.to_doc(page, point)) else { return };
+        let ink = style.color(style.tokens.color.text.normal);
+        let lines = [&location.dms, &location.decimal].map(|text| TextRun::new(text.clone()).color(ink));
+        plate(draw, cx, at + egui::vec2(cx.slop * 2.0, cx.slop * 2.0), &lines);
+    }
+}
+
+/// `lines` one under another from `at`, on a popup-coloured plate sized to them, so they read
+/// over map imagery and drawings alike.
+fn plate(draw: &Draw<'_>, cx: &ToolContext<'_>, at: egui::Pos2, lines: &[TextRun<'_>]) {
+    let Some(style) = cx.style() else { return };
+    let pad = cx.slop * 0.5;
+    let room = (cx.rect.right() - at.x - pad * 2.0).max(0.0);
+    let sizes: Vec<egui::Vec2> = lines.iter().map(|run| draw.layout(run, room).size()).collect();
+    let width = sizes.iter().map(|s| s.x).fold(0.0, f32::max).min(room);
+    let height: f32 = sizes.iter().map(|s| s.y).sum();
+    let rect = egui::Rect::from_min_size(at, egui::vec2(width + pad * 2.0, height + pad * 2.0));
+    let corners = egui::CornerRadius::same(3);
+    draw.fill(&PaintShape::Rect(rect, corners), style.color(style.tokens.color.surface.raised));
+    draw.stroke(&PaintShape::Rect(rect, corners), StrokeWidth::Thin, style.color(style.tokens.color.line.border));
+    let mut top = rect.min + egui::vec2(pad, pad);
+    for (run, size) in lines.iter().zip(&sizes) {
+        draw.text(egui::Rect::from_min_size(top, egui::vec2(width, size.y)), run);
+        top.y += size.y;
+    }
 }
 
 impl CanvasTool for MeasureTool<'_> {
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
+        // The Geospatial location tool only reads the page, so it needs no permission: a click
+        // keeps the location under the pointer.
+        if self.tool == Tool::Geo {
+            self.view.hover = self.locate(pointer.pos, cx);
+            self.view.location = self.geo_location();
+            self.view.pinned = self.view.location.clone();
+            return ToolAction::Done;
+        }
         if !self.doc.allows_annotation() {
             return ToolAction::Ignored;
         }
         let Some((page, point, snap)) = self.locate(pointer.pos, cx) else { return ToolAction::Done };
-        self.hover = Some((page, point, snap));
+        self.view.hover = Some((page, point, snap));
         if !takes_clicks(self.view) {
             return ToolAction::Done;
         }
@@ -417,9 +527,16 @@ impl CanvasTool for MeasureTool<'_> {
             self.view.page = Some(page);
         }
         if self.view.points.is_empty() {
+            self.view.geodesic = None;
             match self.doc.measurement_scale_or(page, point, self.units.per_point(), self.units.label()) {
                 Ok(scale) => {
                     self.view.scale = Some(scale);
+                    self.view.error = None;
+                }
+                // A map's geospatial measure dictionary is no drawing scale: there the
+                // measurement is read on the Earth instead.
+                Err(_) if self.on_map(page, point) => {
+                    self.view.scale = None;
                     self.view.error = None;
                 }
                 Err(e) => {
@@ -454,13 +571,18 @@ impl CanvasTool for MeasureTool<'_> {
     fn release(&mut self, _pointer: &ToolPointer, _cx: &mut ToolContext<'_>) {}
 
     fn hover(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
-        self.hover = self.locate(pointer.pos, cx);
+        self.view.hover = self.locate(pointer.pos, cx);
+        if self.tool == Tool::Geo {
+            self.view.location = self.geo_location();
+            return;
+        }
         self.refresh_reading();
     }
 
     fn cancel(&mut self, _reason: CancelReason, _cx: &mut ToolContext<'_>) {
         self.view.cancel();
-        self.hover = None;
+        self.view.location = None;
+        self.view.hover = None;
     }
 
     fn claims(&self) -> ToolClaims {
@@ -484,7 +606,7 @@ impl CanvasTool for MeasureTool<'_> {
             }
             ToolKey::Cancel => {
                 self.view.cancel();
-                self.hover = None;
+                self.view.hover = None;
                 true
             }
             _ => false,
@@ -492,6 +614,10 @@ impl CanvasTool for MeasureTool<'_> {
     }
 
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
+        if self.tool == Tool::Geo {
+            self.paint_location(draw, cx);
+            return;
+        }
         let (Some(style), Some(page)) = (cx.style(), self.view.page) else { return };
         if self.view.points.is_empty() {
             return;
@@ -510,13 +636,10 @@ impl CanvasTool for MeasureTool<'_> {
         for &p in &positions {
             draw.fill(&glyph::dot(p, side), accent);
         }
-        let Some((hover_page, hover_point, snap)) = self.hover.filter(|(p, ..)| *p == page) else { return };
+        let Some((hover_page, hover_point, snap)) = self.view.hover.filter(|(p, ..)| *p == page) else { return };
         let _ = hover_page;
         let Some(at) = screen(hover_point) else { return };
-        let label = |text: String, at: egui::Pos2, color| {
-            let rect = egui::Rect::from_min_size(at, egui::vec2((cx.rect.right() - at.x).max(0.0), cx.slop * 2.0));
-            draw.text(rect, &TextRun::new(text).color(color));
-        };
+        let label = |text: String, at: egui::Pos2, color| plate(draw, cx, at, &[TextRun::new(text).color(color)]);
         if let Some(kind) = snap {
             draw.stroke(&PaintShape::Circle(at, cx.slop), StrokeWidth::Thin, good);
             let name = tl!(match kind {
@@ -527,8 +650,13 @@ impl CanvasTool for MeasureTool<'_> {
             });
             label(name.to_string(), at + egui::vec2(cx.slop, -cx.slop * 3.0), good);
         }
-        if let Some(reading) = &self.view.reading {
-            label(reading.label.clone(), at + egui::vec2(cx.slop, cx.slop), accent);
+        let text = match (&self.view.geodesic, &self.view.reading) {
+            (Some(Ok(m)), _) => Some(m.label.clone()),
+            (_, Some(reading)) => Some(reading.label.clone()),
+            _ => None,
+        };
+        if let Some(text) = text {
+            label(text, at + egui::vec2(cx.slop, cx.slop), accent);
         }
     }
 
@@ -537,6 +665,9 @@ impl CanvasTool for MeasureTool<'_> {
     }
 
     fn command_form(&self) -> ToolPath {
+        if self.tool == Tool::Geo {
+            return ToolPath::Command("the measure_geo automation tool");
+        }
         ToolPath::Command("the Measure panel's Apply scale and Export commands")
     }
 }
@@ -556,6 +687,15 @@ fn finish(state: &mut MeasureView, pending: &mut Option<Edit>, doc: &Document, p
     let minimum = if tool == Tool::Area { 3 } else { 2 };
     if state.points.len() < minimum {
         state.error = Some(crate::i18n::fmt(tl!("This measurement needs at least {n} points."), &[("n", &minimum.to_string())]));
+        return;
+    }
+    // On a map there is no drawing scale to save with: the reading on the Earth stays in the panel,
+    // and saying so beats saving nothing silently.
+    if state.scale.is_none() && state.geodesic.is_some() {
+        state.error = Some(tl!("Measurements on a map can't be saved yet. The reading stays in the panel.").into());
+        state.points.clear();
+        state.page = None;
+        state.reading = None;
         return;
     }
     if let Some(scale) = state.scale.clone() {
@@ -632,18 +772,13 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     Notice::new(Tone::Neutral, tl!("Click vertices. Enter or double-click finishes a perimeter or area. Click the first point to close an area."))
         .lines([tl!("Shift constrains to 45 degrees. Backspace removes a vertex. Escape cancels.")])
         .show(ui);
-    if let Some(reading) = &state.reading {
-        let mut lines = vec![format!("X: {:.3}   Y: {:.3}", reading.delta_x, reading.delta_y), format!("{}: {:.2}°", tl!("Angle"), reading.angle)];
-        if let Some(scale) = &state.scale {
-            lines.push(scale.ratio.clone());
-        }
-        Notice::new(Tone::Neutral, reading.label.clone()).lines(lines).show(ui);
-    } else {
-        Notice::new(Tone::Neutral, tl!("Click the first point to begin.")).show(ui);
-    }
+    reading_section(ui, state);
     Field::new(tl!("Label")).id_salt("measure-label").show(ui, |ui, _| {
         TextField::new(tl!("Label"), Bind::bound(&mut state.label)).show(ui);
     });
+    if geo_section(ui, state, doc, page, current == Some(Tool::Geo)) {
+        tool = Some(Tool::Geo);
+    }
     Checkbox::new(Bind::bound(&mut state.snap_enabled)).label(tl!("Snap to drawing")).show(ui);
     if state.snap_enabled {
         Checkbox::new(Bind::bound(&mut state.snaps.endpoints)).label(tl!("Endpoints")).show(ui);
@@ -821,6 +956,92 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         export_csv(app);
     }
 }
+/// The current reading: on the Earth on a map page, and by the drawing scale where one applies.
+fn reading_section(ui: &mut egui::Ui, state: &MeasureView) {
+    match &state.geodesic {
+        Some(Ok(m)) => {
+            let mut lines = vec![crate::i18n::fmt(tl!("Coordinate system: {name}"), &[("name", &m.crs.name)])];
+            if m.method == measure::geo::Method::Approximate {
+                lines.push(tl!("Approximate: the map's projection isn't supported yet.").to_string());
+            }
+            Notice::new(Tone::Neutral, crate::i18n::fmt(tl!("On the ground: {reading}"), &[("reading", &m.label)])).lines(lines).show(ui);
+        }
+        Some(Err(why)) => {
+            Notice::new(Tone::Warn, tl!("This can't be measured on the map.")).lines([why.clone()]).show(ui);
+        }
+        None => {}
+    }
+    if let Some(reading) = &state.reading {
+        let mut lines = vec![format!("X: {:.3}   Y: {:.3}", reading.delta_x, reading.delta_y), format!("{}: {:.2}°", tl!("Angle"), reading.angle)];
+        if let Some(scale) = &state.scale {
+            lines.push(scale.ratio.clone());
+        }
+        Notice::new(Tone::Neutral, reading.label.clone()).lines(lines).show(ui);
+    } else if state.geodesic.is_none() {
+        Notice::new(Tone::Neutral, tl!("Click the first point to begin.")).show(ui);
+    }
+}
+
+/// The Geospatial location part of the panel: the page's coordinate system, the location under
+/// the pointer and the one clicked. Shown while the tool is on, on a map page, or while a location
+/// is kept (it stays to copy). Whether the tool was picked.
+fn geo_section(ui: &mut egui::Ui, state: &mut MeasureView, doc: &Document, page: usize, on: bool) -> bool {
+    let mut systems: Vec<String> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
+    let mut unusable: Vec<String> = Vec::new();
+    let (georeferenced, error) = match geo_of(&mut state.geo, doc, page) {
+        Ok(geo) => {
+            for v in &geo.viewports {
+                match &v.kind {
+                    measure::geo::ViewportKind::Geo(r) => {
+                        if !systems.contains(&r.crs.name) {
+                            systems.push(r.crs.name.clone());
+                        }
+                        if let Some(note) = r.note.as_ref().filter(|n| !notes.contains(n)) {
+                            notes.push(note.clone());
+                        }
+                    }
+                    measure::geo::ViewportKind::Unsupported(why) => unusable.push(why.clone()),
+                    measure::geo::ViewportKind::Other => {}
+                }
+            }
+            (geo.georeferenced(), None)
+        }
+        Err(e) => (false, Some(e.clone())),
+    };
+    if !on && !georeferenced && unusable.is_empty() && state.pinned.is_none() {
+        return false;
+    }
+    let picked = Button::new(tl!("Geospatial location")).show(ui).clicked() && !on;
+    if let Some(e) = error {
+        Notice::new(Tone::Bad, e).show(ui);
+    } else if !georeferenced {
+        Notice::new(Tone::Neutral, tl!("This page has no geospatial information.")).show(ui);
+    } else {
+        let mut lines = Vec::new();
+        if on {
+            lines.push(tl!("Point at the map to read its latitude and longitude. Click to keep a location.").to_string());
+        }
+        Notice::new(Tone::Neutral, crate::i18n::fmt(tl!("Coordinate system: {name}"), &[("name", &systems.join(", "))])).lines(lines).show(ui);
+        if !notes.is_empty() {
+            Notice::new(Tone::Warn, tl!("Approximate: the map's projection isn't supported yet.")).lines(notes).show(ui);
+        }
+    }
+    if !unusable.is_empty() {
+        Notice::new(Tone::Warn, crate::i18n::fmt(tl!("Unusable map areas: {n}"), &[("n", &unusable.len().to_string())])).lines(unusable).show(ui);
+    }
+    if let Some(l) = state.location.as_ref().filter(|_| on) {
+        Notice::new(Tone::Neutral, tl!("Under the pointer")).lines([l.dms.clone(), l.decimal.clone()]).show(ui);
+    }
+    if let Some(l) = &state.pinned {
+        Notice::new(Tone::Neutral, tl!("Kept location")).lines([l.dms.clone(), l.decimal.clone()]).show(ui);
+        if Button::new(tl!("Copy")).show(ui).clicked() {
+            ui.ctx().copy_text(l.decimal.clone());
+        }
+    }
+    picked
+}
+
 /// The saved measurements as the list's item source, keyed by position.
 struct MeasurementRows(usize);
 

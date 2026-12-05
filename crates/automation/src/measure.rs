@@ -44,9 +44,28 @@ impl Automation {
         let (page, points) = self.measurement_points(a)?;
         let kind = Kind::from_name(a.opt_str("type")?.unwrap_or("distance")).ok_or_else(|| failed("type must be distance, perimeter or area"))?;
         let at = points.first().copied().ok_or_else(|| failed("measurement needs points"))?;
-        let scale = self.doc(a)?.measurement_scale(page, at).map_err(failed)?;
-        let reading = measure::reading(kind, &points, &scale).map_err(failed)?;
-        Ok(json!({"reading":reading,"scale":scale}))
+        let doc = self.doc(a)?;
+        let drawing = doc
+            .measurement_scale(page, at)
+            .and_then(|scale| measure::reading(kind, &points, &scale).map(|reading| (reading, scale)).map_err(|e| e.to_string()));
+        // On a map page, also the length or area on the Earth. A page whose viewports can't be
+        // read has no map to measure on.
+        let geodesic = match doc.geo_page(page).ok().and_then(|geo| geo.measure(kind, &points)) {
+            Some(Ok(m)) => Some(json!(m)),
+            Some(Err(why)) => Some(json!({"error":why})),
+            None => None,
+        };
+        // A map's own geospatial measure dictionary is no drawing scale: there the geodesic
+        // reading stands alone.
+        let mut out = match (drawing, &geodesic) {
+            (Ok((reading, scale)), _) => json!({"reading":reading,"scale":scale}),
+            (Err(_), Some(_)) => json!({}),
+            (Err(e), None) => return Err(failed(e)),
+        };
+        if let Some(g) = geodesic {
+            out["geodesic"] = g;
+        }
+        Ok(out)
     }
     pub(crate) fn measurement_list(&self, a: &Args) -> Result<Value> {
         let doc = self.doc(a)?;
@@ -163,6 +182,61 @@ impl Automation {
             })
             .transpose()?;
         Ok(json!({"snap":snap,"truncated":geometry.truncated,"intersection_limited":intersection_limited,"segments":geometry.segment_count()}))
+    }
+    pub(crate) fn measurement_geo(&self, a: &Args) -> Result<Value> {
+        let page = self.page(a)?;
+        let doc = self.doc(a)?;
+        let geo = doc.geo_page(page).map_err(failed)?;
+        let location = match a.nums::<2>("at")? {
+            Some(at) => {
+                let user = doc.measurement_to_user(page, at).map_err(failed)?;
+                Some(geo.locate(user))
+            }
+            None => None,
+        };
+        let point = match (a.opt_num("lat")?, a.opt_num("lon")?) {
+            (Some(lat), Some(lon)) => {
+                if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
+                    return Err(failed("lat must be between -90 and 90 and lon between -180 and 180"));
+                }
+                Some(geo.find(lat, lon).map(|p| doc.measurement_to_view(page, p)).transpose().map_err(failed)?)
+            }
+            (None, None) => None,
+            _ => return Err(failed("pass both lat and lon")),
+        };
+        let viewports = geo
+            .viewports
+            .iter()
+            .map(|v| -> Result<Value> {
+                let [x0, y0, x1, y1] = v.bbox;
+                let corners = [[x0, y0], [x1, y1], [x0, y1], [x1, y0]].map(|c| doc.measurement_to_view(page, c));
+                let corners = corners.into_iter().collect::<std::result::Result<Vec<_>, _>>().map_err(failed)?;
+                let (lo, hi) = corners.iter().fold(([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]), |(lo, hi), c| {
+                    ([lo[0].min(c[0]), lo[1].min(c[1])], [hi[0].max(c[0]), hi[1].max(c[1])])
+                });
+                let mut out = json!({"name":v.name,"rect":[lo[0],lo[1],hi[0],hi[1]]});
+                match &v.kind {
+                    measure::geo::ViewportKind::Geo(r) => {
+                        out["crs"] = json!(r.crs);
+                        out["method"] = json!(r.method);
+                        if let Some(note) = &r.note {
+                            out["note"] = json!(note);
+                        }
+                    }
+                    measure::geo::ViewportKind::Unsupported(why) => out["unsupported"] = json!(why),
+                    measure::geo::ViewportKind::Other => out["scale"] = json!(true),
+                }
+                Ok(out)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut out = json!({"georeferenced":geo.georeferenced(),"viewports":viewports});
+        if let Some(location) = location {
+            out["location"] = json!(location);
+        }
+        if let Some(point) = point {
+            out["point"] = json!(point);
+        }
+        Ok(out)
     }
     pub(crate) fn measurement_export(&self, a: &Args) -> Result<Value> {
         let all = self.doc(a)?.measurements().map_err(failed)?;

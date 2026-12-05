@@ -52,6 +52,7 @@ mod folders;
 mod fonts;
 mod form_reminder;
 mod forms;
+mod geo_location;
 mod identity;
 mod javascript;
 mod layer_actions;
