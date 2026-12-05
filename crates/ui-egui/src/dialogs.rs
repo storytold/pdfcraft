@@ -7,6 +7,7 @@ mod about;
 pub(crate) mod attachment_description;
 pub(super) mod bates_files_ui;
 pub mod bookmark_styles_ui;
+pub(super) mod certificate_ui;
 pub(super) mod comment_props;
 pub(super) mod convert_colours_ui;
 pub(crate) mod duplicate_field;
