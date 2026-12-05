@@ -1,5 +1,5 @@
 use super::BTreeSet;
-use super::files::{CombineKey, Preview, RowAction};
+use super::files::{CombineKey, Preview, RowAction, SortBy};
 use super::parts::{moved_pages, removed_pages};
 use super::view::expandable;
 use crate::PdfCraftApp;
@@ -28,6 +28,8 @@ impl PdfCraftApp {
             | RowAction::RemoveFile(_)
             | RowAction::DropAt { .. }
             | RowAction::Sort(_)
+            | RowAction::SortBy(..)
+            | RowAction::Reverse
             | RowAction::Unlock(_) => {
                 self.combine_order_action(action);
             }
@@ -151,9 +153,30 @@ impl PdfCraftApp {
                 self.combine_move_to_gap(moving, gap);
             }
             RowAction::Sort(key) => {
-                let ascending = !matches!(self.combine_tab.sort, Some((k, true)) if k == key);
+                let by = SortBy::Column(key);
+                let ascending = !matches!(self.combine_tab.sort, Some((b, true)) if b == by);
                 self.combine_edit(key.label(), |app| {
-                    app.combine_sort(key, ascending);
+                    app.combine_sort(by, ascending);
+                    app.combine_join_parts();
+                });
+            }
+            // (The order the list is already in changes nothing, so it is no undo step.)
+            RowAction::SortBy(by, ascending) => {
+                self.combine_edit(by.label(), |app| {
+                    app.combine_sort(by, ascending);
+                    app.combine_join_parts();
+                });
+            }
+            RowAction::Reverse => {
+                if ids.len() < 2 {
+                    return;
+                }
+                self.combine_edit(tl!("Reverse order"), |app| {
+                    match app.combine_tab.sort {
+                        Some((by, ascending)) => app.combine_sort(by, !ascending),
+                        // Each entry keeps its own pages in their order; only the entries turn round.
+                        None => app.combine_draft.reverse(),
+                    }
                     app.combine_join_parts();
                 });
             }

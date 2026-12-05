@@ -7,7 +7,7 @@ use craft::behavior::IconId;
 use craft::behavior::kurbo::Size;
 use craft::pages::ui::{PagePreview, PageSource};
 use craft::theme::variant::Tone;
-use craft::ui::contract::CommandSet;
+use craft::ui::contract::{CommandSet, Props as _};
 use craft::ui::list::ThumbAspect;
 use craft::ui::primitives::textures::{Priority, Revision, ThumbPaint, ThumbRender, ThumbRequest, ThumbSource, Thumbnails};
 use craft::ui::style::DataColor;
@@ -200,6 +200,10 @@ pub(super) fn file_tile<'a>(f: &'a CombineFile, check: &Result<usize, String>, t
     }
     if let Some(detail) = detail {
         tile = tile.detail(detail);
+    }
+    // The folder tells apart files called alike; it shows on hover, so the name stays what the tile is found by.
+    if let Some(folder) = &f.folder {
+        tile = tile.tooltip(crate::combine_ui::folder_shown(folder));
     }
     // The whole name alone for a file with nothing to say: the tile is found and read by it.
     let accessible = if says.is_empty() { f.name.clone() } else { format!("{}. {}", f.name, says.join(". ")) };

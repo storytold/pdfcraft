@@ -7,15 +7,15 @@ use craft::ui::buttons::{Button, IconButton, SplitButton};
 use craft::ui::choice::Segmented;
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft::ui::dialog::Prompt;
-use craft::ui::display::Text;
-use craft::ui::menu::Menu;
+use craft::ui::display::{Divider, Text};
+use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::notices::{Notice, NoticeAction};
 use craft::ui::patterns::form_dialogs::{PasswordDialog, PasswordPurpose};
 use craft::ui::popover::DropVeil;
 use craft::ui::sections::{DialogRole, FooterButton, Panel};
 use craft::ui::tile_grid::{ThumbnailSlider, TileZoom};
 
-use super::files::{CombineFile, CombineKey, CombineView, Lock, RowAction};
+use super::files::{CombineFile, CombineKey, CombineView, Lock, RowAction, SortBy, SortKey};
 use super::table::table;
 use crate::PdfCraftApp;
 
@@ -119,6 +119,9 @@ pub(crate) fn page(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             if Button::new(tl!("Unlock…")).icon(IconId::new("lock_open")).enabled(locked).show(ui).clicked() {
                 action = Some(RowAction::Unlock(None));
             }
+            if let Some(sorted) = sort_menu(app, ui, n) {
+                action = Some(sorted);
+            }
             IconButton::command(IconId::new("undo"), "edit.undo").enabled(app.combine_can_undo(true)).show(ui);
             IconButton::command(IconId::new("redo"), "edit.redo").enabled(app.combine_can_undo(false)).show(ui);
             let views = [
@@ -151,7 +154,7 @@ pub(crate) fn page(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             if n == 0 {
                 // Choose the files, or on the desktop a folder of them.
                 let mut empty = Notice::new(Tone::Info, tl!("Add the files to combine"))
-                    .lines([tl!("Drop PDFs, images, text files or folders here, or choose them.")])
+                    .lines([drop_hint(cfg!(target_arch = "wasm32"))])
                     .action(NoticeAction::new(tl!("Add files…")).default_action());
                 if cfg!(not(target_arch = "wasm32")) {
                     empty = empty.action(NoticeAction::new(tl!("Add folder…")));
@@ -217,6 +220,53 @@ pub(crate) fn page(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         }
     }
     skip_prompt(app, ui);
+}
+
+/// The toolbar's Sort menu, the same in the grid and the list: sorted by a column or the folder,
+/// either way, or the order turned round.
+fn sort_menu(app: &PdfCraftApp, ui: &mut egui::Ui, n: usize) -> Option<RowAction> {
+    let mut button = Button::new(tl!("Sort")).icon(IconId::new("swap_vertical")).enabled(n > 1);
+    if n < 2 {
+        button = button.tooltip(tl!("Add at least two files first"));
+    }
+    let opener = button.show(ui);
+    let (current, ascending) = match app.combine_tab.sort {
+        Some((by, ascending)) => (Some(by), ascending),
+        None => (None, true),
+    };
+    let mut action = None;
+    Menu::new(tl!("Sort")).opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+        for by in SortBy::offered(cfg!(target_arch = "wasm32")) {
+            let mut item = MenuItem::new(by.label()).radio_mark(current == Some(by));
+            if by == SortBy::Folder {
+                item = item.tooltip(tl!("The folder each file was added from, then its name"));
+            }
+            if item.show(ui).ran {
+                action = Some(RowAction::SortBy(by, ascending));
+            }
+        }
+        Divider::horizontal().show(ui);
+        // A direction picked while unsorted sorts by name.
+        for (way, label) in [(true, tl!("Ascending")), (false, tl!("Descending"))] {
+            if MenuItem::new(label).radio_mark(current.is_some() && ascending == way).show(ui).ran {
+                action = Some(RowAction::SortBy(current.unwrap_or(SortBy::Column(SortKey::Name)), way));
+            }
+        }
+        Divider::horizontal().show(ui);
+        if MenuItem::new(tl!("Reverse order")).show(ui).ran {
+            action = Some(RowAction::Reverse);
+        }
+    });
+    action
+}
+
+/// What the empty list invites the user to drop. A browser's drop brings files, never a folder.
+pub(super) fn drop_hint(web: bool) -> &'static str {
+    if web {
+        tl!("Drop PDFs, images or text files here, or choose them.")
+    } else {
+        tl!("Drop PDFs, images, text files or folders here, or choose them.")
+    }
 }
 
 /// "Add files…" with a menu of the other ways to add: folders (desktop).
