@@ -11821,6 +11821,47 @@ fn measurements_calibrate_draw_save_reopen_and_export() {
 }
 
 #[test]
+fn measurement_scale_reads_a_length_typed_as_a_drawing_writes_it() {
+    // Calibrating against a dimension printed as 4'-7 1/2" reads it as 4.625 ft, without the
+    // caller converting it or naming the unit.
+    let dir = workdir("measurement-typed-length");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    let line = json!([[10, 10], [47, 10]]);
+    let read = |a: &mut Automation| ok(a, "measure_info", json!({"doc":doc,"page":1,"points":line}))["reading"]["value"].as_f64().unwrap();
+    let set = ok(&mut a, "measure_scale", json!({"doc":doc,"page":1,"points":line,"distance":"4\u{2032}-7 1/2\u{2033}"}));
+    assert_eq!(set["scale"]["unit"], "ft");
+    assert!((read(&mut a) - 4.625).abs() < 1e-9);
+    // A bare number in text stays in the given unit; a ratio takes typed text too.
+    ok(&mut a, "measure_scale", json!({"doc":doc,"page":1,"points":line,"distance":"55 5/8","unit":"in"}));
+    assert!((read(&mut a) - 55.625).abs() < 1e-9);
+    // The unit a caller passes matches the typed one in any case.
+    let set = ok(&mut a, "measure_scale", json!({"doc":doc,"page":1,"points":line,"distance":"12ft","unit":"FT"}));
+    assert_eq!(set["scale"]["unit"], "ft");
+    assert!((read(&mut a) - 12.0).abs() < 1e-9);
+    ok(&mut a, "measure_scale", json!({"doc":doc,"page":1,"page_distance":1,"page_unit":"mm","distance":"50mm"}));
+    assert_eq!(ok(&mut a, "measure_scale", json!({"doc":doc,"page":1,"at":[20,20]}))["scale"]["ratio"], "1 mm = 50 mm");
+    let before = ok(&mut a, "doc_list", json!({}));
+    let scale = ok(&mut a, "measure_scale", json!({"doc":doc,"page":1,"at":[20,20]}));
+    for (distance, unit) in [
+        ("4'-15\"", None),
+        ("5/0\"", None),
+        ("0 mm", None),
+        ("abc", None),
+        ("inf", None),
+        ("-0'-6\"", None),
+        ("1e300 ft", None),
+        ("1200mm", Some("in")),
+    ] {
+        let args = json!({"doc":doc,"page":1,"points":line,"distance":distance,"unit":unit});
+        assert!(a.call("measure_scale", &args).is_err(), "{args}");
+    }
+    assert_eq!(ok(&mut a, "doc_list", json!({})), before, "a refused length changes nothing");
+    assert_eq!(ok(&mut a, "measure_scale", json!({"doc":doc,"page":1,"at":[20,20]})), scale);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn measurement_scale_ratio_takes_the_page_side_in_a_unit() {
     // #2752: a plan drawn at 1:50 is "1 mm = 50 mm", so a line 10 mm long on the page is 500 mm.
     let dir = workdir("measurement-ratio");
