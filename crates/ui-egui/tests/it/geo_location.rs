@@ -54,6 +54,10 @@ fn pointing_at_a_map_reads_and_keeps_its_latitude_and_longitude() {
     assert!((location.lat - 34.75).abs() < 0.01 && (location.lon + 117.25).abs() < 0.01, "{location:?}");
     assert!(h.query_by_label_contains(&location.dms).is_some(), "the panel shows {}", location.dms);
     assert!(h.state().views[0].session.measure.pinned.is_none());
+    // Beside the pointer, both forms, one under the other.
+    let (dms, decimal) = (on_page_plates(&h, &location.dms), on_page_plates(&h, &location.decimal));
+    assert!(!dms.is_empty() && !decimal.is_empty(), "{:?}", painted_text(&h));
+    assert!(dms.iter().all(|a| decimal.iter().all(|b| !a.intersects(*b))), "{dms:?} overlaps {decimal:?}");
 
     // A click keeps it.
     h.input_mut().events.push(egui::Event::PointerButton {
@@ -123,21 +127,39 @@ fn a_kept_location_stays_to_copy_on_a_page_without_a_map() {
     assert!(h.query_by_label("Copy").is_some());
 }
 
-/// Press and release the primary button at `at`.
-/// The text painted in the last frame.
-fn painted_text(h: &Harness<'static, PdfCraftApp>) -> Vec<String> {
-    fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+/// The text painted in the last frame, with where, and the filled rectangles.
+fn painted(h: &Harness<'static, PdfCraftApp>) -> (Vec<(String, egui::Rect)>, Vec<egui::Rect>) {
+    fn walk(shape: &egui::Shape, texts: &mut Vec<(String, egui::Rect)>, rects: &mut Vec<egui::Rect>) {
         match shape {
-            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
-            egui::Shape::Text(text) => out.push(text.galley.text().to_string()),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, texts, rects)),
+            egui::Shape::Text(text) => texts.push((text.galley.text().to_string(), text.visual_bounding_rect())),
+            egui::Shape::Rect(rect) if rect.fill.a() > 0 => rects.push(rect.rect),
             _ => {}
         }
     }
-    let mut out = Vec::new();
-    h.output().shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut out));
-    out
+    let (mut texts, mut rects) = (Vec::new(), Vec::new());
+    h.output().shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut texts, &mut rects));
+    (texts, rects)
 }
 
+fn painted_text(h: &Harness<'static, PdfCraftApp>) -> Vec<String> {
+    painted(h).0.into_iter().map(|(text, _)| text).collect()
+}
+
+/// Where `text` is painted from a point on the page (not in the panel), each on a small plate it
+/// fits inside.
+fn on_page_plates(h: &Harness<'static, PdfCraftApp>, text: &str) -> Vec<egui::Rect> {
+    let page = h.state().views[0].page_screen_rect(0).unwrap();
+    let (texts, rects) = painted(h);
+    let found: Vec<egui::Rect> = texts.into_iter().filter(|(t, at)| t == text && page.contains(at.left_top())).map(|(_, at)| at).collect();
+    for at in &found {
+        let small = |r: &&egui::Rect| r.area() < page.area() / 4.0;
+        assert!(rects.iter().filter(small).any(|r| r.expand(0.5).contains_rect(*at)), "{text:?} at {at:?} spills off its plate");
+    }
+    found
+}
+
+/// Press and release the primary button at `at`.
 fn click(h: &mut Harness<'static, PdfCraftApp>, at: egui::Pos2) {
     h.hover_at(at);
     h.run_steps(2);
@@ -171,7 +193,7 @@ fn a_distance_on_a_map_is_read_on_the_ground_and_not_saved() {
     // The label beside the pointer stays while the pointer rests: the tool is hovered only when
     // the pointer moves.
     h.run_steps(3);
-    assert!(painted_text(&h).contains(&live.label), "{:?} not in {:?}", live.label, painted_text(&h));
+    assert!(!on_page_plates(&h, &live.label).is_empty(), "{:?} not in {:?}", live.label, painted_text(&h));
 
     // The second click finishes the distance: the reading stays, and nothing is saved, which the
     // panel says.

@@ -479,16 +479,28 @@ impl<'a> MeasureTool<'a> {
         }
         let Some(at) = self.pages.to_screen(page, self.pages.to_doc(page, point)) else { return };
         let ink = style.color(style.tokens.color.text.normal);
-        let back = style.color(style.tokens.color.surface.canvas);
-        let line = cx.slop * 2.0;
-        let width = (cx.rect.right() - at.x - cx.slop * 2.0).clamp(0.0, 260.0);
-        let panel = egui::Rect::from_min_size(at + egui::vec2(cx.slop * 2.0, cx.slop * 2.0), egui::vec2(width, line * 2.0 + cx.slop));
-        draw.fill(&PaintShape::Rect(panel, egui::CornerRadius::same(3)), back);
-        let text_at = panel.min + egui::vec2(cx.slop * 0.5, cx.slop * 0.5);
-        for (i, text) in [&location.dms, &location.decimal].into_iter().enumerate() {
-            let top = text_at + egui::vec2(0.0, line * i as f32);
-            draw.text(egui::Rect::from_min_size(top, egui::vec2(width, line)), &TextRun::new(text.clone()).color(ink));
-        }
+        let lines = [&location.dms, &location.decimal].map(|text| TextRun::new(text.clone()).color(ink));
+        plate(draw, cx, at + egui::vec2(cx.slop * 2.0, cx.slop * 2.0), &lines);
+    }
+}
+
+/// `lines` one under another from `at`, on a popup-coloured plate sized to them, so they read
+/// over map imagery and drawings alike.
+fn plate(draw: &Draw<'_>, cx: &ToolContext<'_>, at: egui::Pos2, lines: &[TextRun<'_>]) {
+    let Some(style) = cx.style() else { return };
+    let pad = cx.slop * 0.5;
+    let room = (cx.rect.right() - at.x - pad * 2.0).max(0.0);
+    let sizes: Vec<egui::Vec2> = lines.iter().map(|run| draw.layout(run, room).size()).collect();
+    let width = sizes.iter().map(|s| s.x).fold(0.0, f32::max).min(room);
+    let height: f32 = sizes.iter().map(|s| s.y).sum();
+    let rect = egui::Rect::from_min_size(at, egui::vec2(width + pad * 2.0, height + pad * 2.0));
+    let corners = egui::CornerRadius::same(3);
+    draw.fill(&PaintShape::Rect(rect, corners), style.color(style.tokens.color.surface.raised));
+    draw.stroke(&PaintShape::Rect(rect, corners), StrokeWidth::Thin, style.color(style.tokens.color.line.border));
+    let mut top = rect.min + egui::vec2(pad, pad);
+    for (run, size) in lines.iter().zip(&sizes) {
+        draw.text(egui::Rect::from_min_size(top, egui::vec2(width, size.y)), run);
+        top.y += size.y;
     }
 }
 
@@ -627,16 +639,7 @@ impl CanvasTool for MeasureTool<'_> {
         let Some((hover_page, hover_point, snap)) = self.view.hover.filter(|(p, ..)| *p == page) else { return };
         let _ = hover_page;
         let Some(at) = screen(hover_point) else { return };
-        let back = style.color(style.tokens.color.surface.canvas);
-        // On a plate, so the text reads over map imagery and drawings alike.
-        let label = |text: String, at: egui::Pos2, color| {
-            let run = TextRun::new(text).color(color);
-            let room = (cx.rect.right() - at.x).max(0.0);
-            let width = (draw.layout(&run, room).size().x + cx.slop).min(room);
-            let rect = egui::Rect::from_min_size(at, egui::vec2(width, cx.slop * 2.0));
-            draw.fill(&PaintShape::Rect(rect, egui::CornerRadius::same(3)), back);
-            draw.text(rect.shrink2(egui::vec2(cx.slop * 0.5, 0.0)), &run);
-        };
+        let label = |text: String, at: egui::Pos2, color| plate(draw, cx, at, &[TextRun::new(text).color(color)]);
         if let Some(kind) = snap {
             draw.stroke(&PaintShape::Circle(at, cx.slop), StrokeWidth::Thin, good);
             let name = tl!(match kind {
