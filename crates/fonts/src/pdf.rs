@@ -1772,7 +1772,8 @@ fn unicode_map(doc: &Document, font: &Dict, composite: bool, reads: &mut Reads<'
             && let Some(diffs) = d.get(b"Differences").map(|x| doc.resolve(x)).and_then(|x| x.as_array().cloned())
         {
             let mut code = 0u32;
-            let mut unread = Vec::new();
+            // Keyed by code: a later entry for a code replaces an earlier one.
+            let mut unread = std::collections::BTreeMap::new();
             for item in diffs {
                 match &item {
                     // Out-of-range codes map nothing a simple font can show.
@@ -1782,9 +1783,12 @@ fn unicode_map(doc: &Document, font: &Dict, composite: bool, reads: &mut Reads<'
                         // rather than leaving the base encoding's letter standing in for it.
                         let name = String::from_utf8_lossy(n);
                         match glyph_text(&name) {
-                            Some(t) => out.encoding.insert(code, t),
+                            Some(t) => {
+                                unread.remove(&code);
+                                out.encoding.insert(code, t)
+                            }
                             None => {
-                                unread.push((code, name.into_owned()));
+                                unread.insert(code, name.into_owned());
                                 out.encoding.remove(&code)
                             }
                         };
@@ -1796,6 +1800,7 @@ fn unicode_map(doc: &Document, font: &Dict, composite: bool, reads: &mut Reads<'
             // Symbol and ZapfDingbats with no Latin base named stay unread, as above.
             let latin = named.is_some() || !symbolic_builtin;
             if latin && matches!(font.name(b"Subtype"), Some(b"Type1" | b"MMType1" | b"Type3")) {
+                let unread: Vec<(u32, String)> = unread.into_iter().collect();
                 out.encoding.extend(numbered_name_texts(&unread, named));
             }
         }
@@ -2039,6 +2044,11 @@ mod encoding_tests {
         assert_eq!((m.text_of(0x41), m.text_of(0x42)), (None, None));
         // So does one at a control code, as a glyph counter from 1 has.
         let m = names(Some("WinAnsiEncoding"), &[(0x01, "C1"), (0x41, "G41")]);
+        assert_eq!(m.text_of(0x41), None);
+        // A later entry for a code replaces an earlier numbered name there, whether it reads or not.
+        let m = names(None, &[(0x41, "G41"), (0x41, "uni0042")]);
+        assert_eq!(m.text_of(0x41).as_deref(), Some("B"));
+        let m = names(Some("WinAnsiEncoding"), &[(0x41, "G41"), (0x41, "g7")]);
         assert_eq!(m.text_of(0x41), None);
         // A TrueType font's names are its `post` names, which the renderer doesn't read this way.
         let mut enc = Dict::new();
