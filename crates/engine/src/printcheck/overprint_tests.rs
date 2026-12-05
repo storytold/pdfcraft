@@ -52,6 +52,19 @@ fn add_page(doc: &mut Document, resources: Dict, content: &str) -> ObjRef {
     r
 }
 
+/// A Type 3 font whose glyphs `glyphs` are codes `a`, `b`, ... in order.
+fn type3(doc: &mut Document, glyphs: &[(&str, ObjRef)], resources: Option<Dict>) -> ObjRef {
+    let mut names = vec![Object::Int(97)];
+    names.extend(glyphs.iter().map(|(n, _)| Object::name(n)));
+    let encoding = dict(&[("Type", Object::name("Encoding")), ("Differences", Object::Array(names))]);
+    let procs = glyphs.iter().map(|(n, g)| (*n, Object::Ref(*g))).collect::<Vec<_>>();
+    let mut font = dict(&[("Subtype", Object::name("Type3")), ("CharProcs", Object::Dict(dict(&procs))), ("Encoding", Object::Dict(encoding))]);
+    if let Some(r) = resources {
+        font.set(b"Resources".to_vec(), Object::Dict(r));
+    }
+    doc.add(Object::Dict(font))
+}
+
 fn walk(doc: &Document) -> Overprint {
     overprint_use(doc, &pdfcraft_model::pages(doc))
 }
@@ -123,11 +136,7 @@ fn requests_in_patterns_glyphs_masks_and_appearances_are_found() {
 
     let mut doc = Document::new_empty();
     let glyph = stream(&mut doc, Dict::new(), "0 0 d0 /Over gs 0 0 1 1 re f");
-    let font = doc.add(Object::Dict(dict(&[
-        ("Subtype", Object::name("Type3")),
-        ("CharProcs", Object::Dict(dict(&[("a", Object::Ref(glyph))]))),
-        ("Resources", Object::Dict(dict(&[("ExtGState", over())]))),
-    ])));
+    let font = type3(&mut doc, &[("a", glyph)], Some(dict(&[("ExtGState", over())])));
     add_page(&mut doc, dict(&[("Font", Object::Dict(dict(&[("T3", Object::Ref(font))])))]), "BT /T3 1 Tf (a) Tj ET");
     cases.push(("Type 3 glyph", doc));
 
@@ -188,11 +197,7 @@ fn the_font_restored_by_q_and_q_decides_whether_glyphs_are_walked() {
     let page = |content: &str| {
         let mut doc = Document::new_empty();
         let glyph = stream(&mut doc, Dict::new(), "0 0 d0 /Over gs 0 0 1 1 re f");
-        let t3 = doc.add(Object::Dict(dict(&[
-            ("Subtype", Object::name("Type3")),
-            ("CharProcs", Object::Dict(dict(&[("a", Object::Ref(glyph))]))),
-            ("Resources", Object::Dict(dict(&[("ExtGState", over())]))),
-        ])));
+        let t3 = type3(&mut doc, &[("a", glyph)], Some(dict(&[("ExtGState", over())])));
         let plain = doc.add(Object::Dict(dict(&[("Subtype", Object::name("Type1")), ("BaseFont", Object::name("Helvetica"))])));
         add_page(&mut doc, dict(&[("Font", xobjects(&[("T3", t3), ("P", plain)]))]), content);
         walk(&doc)
@@ -239,4 +244,155 @@ fn every_cap_and_undecodable_stream_leaves_the_answer_unproven() {
     let nested = walk(&doc);
     assert!(!nested.proven(), "{nested:?}");
     assert!(nested.unwalked.iter().any(|r| r.contains(&format!("nest deeper than {MAX_SAVES}"))), "{nested:?}");
+}
+
+#[test]
+fn a_page_after_one_left_unread_is_not_called_the_first() {
+    let mut doc = Document::new_empty();
+    let first = add_page(&mut doc, Dict::new(), "0 0 9 9 re f");
+    let broken = stream(&mut doc, dict(&[("Filter", Object::name("NoSuchDecode"))]), "/Over gs");
+    doc.update_dict(first, |d| d.set(b"Contents".to_vec(), Object::Ref(broken))).unwrap();
+    add_page(&mut doc, dict(&[("ExtGState", over())]), "/Over gs");
+
+    let found = walk(&doc);
+    assert!(found.page == Some(2) && !found.unwalked.is_empty(), "{found:?}");
+    let line = overprint_line(&found);
+    assert!(!line.contains("first") && line.contains("wasn't read before it"), "{line}");
+    assert!(overprint_finding(&found).is_some_and(|x| x.message.contains("wasn't read before it")));
+}
+
+/// A page with a Type 3 font `T3` whose glyph `a` asks for overprint, a plain font `P`, and
+/// a form `F`, without fonts of its own, that shows `a`.
+fn text_in_a_form(content: &str) -> Overprint {
+    let mut doc = Document::new_empty();
+    let glyph = stream(&mut doc, Dict::new(), "0 0 d0 /Over gs 0 0 1 1 re f");
+    let t3 = type3(&mut doc, &[("a", glyph)], Some(dict(&[("ExtGState", over())])));
+    let plain = doc.add(Object::Dict(dict(&[("Subtype", Object::name("Type1")), ("BaseFont", Object::name("Helvetica"))])));
+    let f = form(&mut doc, Dict::new(), "BT (a) Tj ET");
+    let on_page = dict(&[("Font", xobjects(&[("T3", t3), ("P", plain)])), ("XObject", xobjects(&[("F", f)]))]);
+    add_page(&mut doc, on_page, content);
+    walk(&doc)
+}
+
+#[test]
+fn a_form_shows_its_text_in_the_font_in_force_where_it_is_drawn() {
+    let inherited = text_in_a_form("/T3 1 Tf /F Do");
+    assert!(inherited.asks(), "{inherited:?}");
+    let after_another = text_in_a_form("/P 1 Tf /F Do /T3 1 Tf /F Do");
+    assert!(after_another.asks(), "{after_another:?}");
+    let plain = text_in_a_form("/P 1 Tf /F Do");
+    assert!(!plain.asks() && plain.proven(), "{plain:?}");
+}
+
+#[test]
+fn a_font_set_by_a_graphics_state_shows_its_glyphs() {
+    let mut doc = Document::new_empty();
+    let glyph = stream(&mut doc, Dict::new(), "0 0 d0 /Over gs 0 0 1 1 re f");
+    let t3 = type3(&mut doc, &[("a", glyph)], Some(dict(&[("ExtGState", over())])));
+    let g = Object::Dict(dict(&[("Font", Object::Array(vec![Object::Ref(t3), 1.into()]))]));
+    add_page(&mut doc, dict(&[("ExtGState", Object::Dict(dict(&[("G", g)])))]), "/G gs BT (a) Tj ET");
+
+    let found = walk(&doc);
+    assert!(found.asks(), "{found:?}");
+}
+
+#[test]
+fn a_glyph_shared_by_two_fonts_is_read_with_each_fonts_resources() {
+    let mut doc = Document::new_empty();
+    let glyph = stream(&mut doc, Dict::new(), "0 0 d0 /Over gs 0 0 1 1 re f");
+    let off = Object::Dict(dict(&[("Over", gstate(false))]));
+    let a = type3(&mut doc, &[("a", glyph)], Some(dict(&[("ExtGState", off)])));
+    let b = type3(&mut doc, &[("a", glyph)], Some(dict(&[("ExtGState", over())])));
+    add_page(&mut doc, dict(&[("Font", xobjects(&[("A", a), ("B", b)]))]), "BT /A 1 Tf (a) Tj /B 1 Tf (a) Tj ET");
+
+    let found = walk(&doc);
+    assert!(found.asks(), "{found:?}");
+}
+
+#[test]
+fn only_the_glyphs_text_shows_are_read() {
+    let shown = |content: &str| {
+        let mut doc = Document::new_empty();
+        let quiet = stream(&mut doc, Dict::new(), "0 0 d0 0 0 1 1 re f");
+        let loud = stream(&mut doc, Dict::new(), "0 0 d0 /Over gs 0 0 1 1 re f");
+        let t3 = type3(&mut doc, &[("a", quiet), ("b", loud)], Some(dict(&[("ExtGState", over())])));
+        add_page(&mut doc, dict(&[("Font", xobjects(&[("T3", t3)]))]), content);
+        walk(&doc)
+    };
+
+    let quiet = shown("BT /T3 1 Tf (aaa) Tj ET");
+    assert!(!quiet.asks() && quiet.proven(), "{quiet:?}");
+    for content in ["BT /T3 1 Tf (ab) Tj ET", "BT /T3 1 Tf [(a) -20 (b)] TJ ET"] {
+        assert!(shown(content).asks(), "{content}");
+    }
+}
+
+#[test]
+fn glyphs_whose_names_cant_be_told_leave_the_walk_unproven() {
+    let unproven = |encoding: Object| {
+        let mut doc = Document::new_empty();
+        let glyph = stream(&mut doc, Dict::new(), "0 0 d0 0 0 1 1 re f");
+        let font =
+            dict(&[("Subtype", Object::name("Type3")), ("CharProcs", Object::Dict(dict(&[("a", Object::Ref(glyph))]))), ("Encoding", encoding)]);
+        let font = doc.add(Object::Dict(font));
+        add_page(&mut doc, dict(&[("Font", xobjects(&[("T3", font)]))]), "BT /T3 1 Tf (a) ' ET");
+        walk(&doc)
+    };
+    let based = |differences: Vec<Object>| {
+        Object::Dict(dict(&[("BaseEncoding", Object::name("StandardEncoding")), ("Differences", Object::Array(differences))]))
+    };
+
+    assert!(unproven(based(vec![97.into(), Object::name("a")])).proven(), "every shown code is named");
+    for encoding in [
+        Object::name("StandardEncoding"),
+        based(vec![98.into(), Object::name("b")]),
+        Object::Dict(dict(&[("Differences", Object::Array(vec![300.into(), Object::name("a")]))])),
+        Object::Dict(dict(&[("Differences", Object::Array(vec![96.into(), Object::name("x"), Object::Real(1.5), Object::name("a")]))])),
+    ] {
+        let found = unproven(encoding.clone());
+        assert!(!found.proven() && !found.asks(), "{encoding:?}: {found:?}");
+    }
+}
+
+#[test]
+fn a_font_a_graphics_state_sets_inside_a_save_ends_with_it() {
+    let shown = |content: &str| {
+        let mut doc = Document::new_empty();
+        let glyph = stream(&mut doc, Dict::new(), "0 0 d0 /Over gs 0 0 1 1 re f");
+        let t3 = type3(&mut doc, &[("a", glyph)], Some(dict(&[("ExtGState", over())])));
+        let g = Object::Dict(dict(&[("Font", Object::Array(vec![Object::Ref(t3), 1.into()]))]));
+        add_page(&mut doc, dict(&[("ExtGState", Object::Dict(dict(&[("G", g)])))]), content);
+        walk(&doc)
+    };
+    assert!(!shown("q /G gs Q BT (a) Tj ET").asks());
+    assert!(shown("q /G gs BT (a) Tj ET Q").asks());
+}
+
+#[test]
+fn a_glyph_named_indirectly_in_differences_is_read() {
+    let mut doc = Document::new_empty();
+    let glyph = stream(&mut doc, Dict::new(), "0 0 d0 /Over gs 0 0 1 1 re f");
+    let a = doc.add(Object::name("a"));
+    let encoding = dict(&[("Differences", Object::Array(vec![97.into(), Object::Ref(a)]))]);
+    let font = dict(&[
+        ("Subtype", Object::name("Type3")),
+        ("CharProcs", Object::Dict(dict(&[("a", Object::Ref(glyph))]))),
+        ("Encoding", Object::Dict(encoding)),
+        ("Resources", Object::Dict(dict(&[("ExtGState", over())]))),
+    ]);
+    let font = doc.add(Object::Dict(font));
+    add_page(&mut doc, dict(&[("Font", xobjects(&[("T3", font)]))]), "BT /T3 1 Tf (a) Tj ET");
+
+    let found = walk(&doc);
+    assert!(found.asks(), "{found:?}");
+}
+
+#[test]
+fn a_graphics_state_font_that_cant_be_read_leaves_the_walk_unproven() {
+    let mut doc = Document::new_empty();
+    let g = Object::Dict(dict(&[("Font", 5.into())]));
+    add_page(&mut doc, dict(&[("ExtGState", Object::Dict(dict(&[("G", g)])))]), "/G gs BT (a) Tj ET");
+
+    let found = walk(&doc);
+    assert!(!found.asks() && !found.proven(), "{found:?}");
 }

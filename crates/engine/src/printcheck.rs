@@ -268,13 +268,27 @@ fn inspect(doc: &Document) -> PrintReadiness {
     }
 }
 
-/// The report line for [`Overprint`].
+/// The report line for [`Overprint`]. The page is called the first only when nothing before it
+/// went unread.
 fn overprint_line(overprint: &Overprint) -> String {
-    match (overprint.page, &overprint.object) {
-        (Some(page), Some(object)) => format!("Overprint: turned on first on page {page}, in {object}\n"),
-        (Some(page), None) => format!("Overprint: turned on first on page {page}\n"),
-        _ if overprint.proven() => "Overprint: nothing drawn turns it on\n".to_string(),
-        _ => format!("Overprint: not proven ({})\n", overprint.unwalked.join("; ")),
+    let Some(page) = overprint.page else {
+        return match overprint.proven() {
+            true => "Overprint: nothing drawn turns it on\n".to_string(),
+            false => format!("Overprint: not proven ({})\n", overprint.unwalked.join("; ")),
+        };
+    };
+    let place = overprint.object.as_ref().map(|o| format!(", in {o}")).unwrap_or_default();
+    match overprint.unwalked.is_empty() {
+        true => format!("Overprint: turned on first on page {page}{place}\n"),
+        false => format!("Overprint: found on page {page}{place}{}\n", earlier_unread(overprint)),
+    }
+}
+
+/// What a found page's report adds when content before it went unread.
+fn earlier_unread(overprint: &Overprint) -> String {
+    match overprint.unwalked.is_empty() {
+        true => String::new(),
+        false => format!("; what wasn't read before it may turn it on too ({})", overprint.unwalked.join("; ")),
     }
 }
 
@@ -286,7 +300,8 @@ fn overprint_finding(overprint: &Overprint) -> Option<Finding> {
             id: "overprint",
             severity: "info",
             message: format!(
-                "Page {page} turns overprint on{place}: where it applies, ink prints over what is beneath instead of knocking it out. Check that it is meant."
+                "Page {page} turns overprint on{place}: where it applies, ink prints over what is beneath instead of knocking it out. Check that it is meant{}.",
+                earlier_unread(overprint)
             ),
             page: Some(page),
         });
