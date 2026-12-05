@@ -766,6 +766,14 @@ fn tesseract_checking() -> String {
     "still checking whether the tesseract program can run; try again in a moment".into()
 }
 
+/// Whether `reason` (from [`job_unavailable_reason`] and the reasons it joins) waits on the
+/// Tesseract probe, which has not answered yet: Automatic without the built-in models names the
+/// models and the probe. That answer comes by itself, unlike missing models alone, so a page
+/// waiting on it is judged again once the probe lands rather than set aside.
+pub fn is_still_checking(reason: &str) -> bool {
+    reason.contains(&tesseract_checking())
+}
+
 /// What a started job expects of the document when its result is applied: the same open
 /// document, unchanged. [`Session::stale_reason`] names any difference it finds.
 #[derive(Clone)]

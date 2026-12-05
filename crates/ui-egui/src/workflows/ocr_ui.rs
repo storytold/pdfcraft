@@ -587,8 +587,15 @@ impl PdfCraftApp {
         let Some(scan) = self.scan_to_read() else { return };
         // the engine this run will use, not always the built-in one
         let mut settings = self.ocr_draft.settings();
-        if pdfcraft_engine::ocr::job_unavailable_reason(&settings).is_some() {
-            self.await_ocr_models(&scan);
+        if let Some(reason) = pdfcraft_engine::ocr::job_unavailable_reason(&settings) {
+            // Tesseract's first probe has not answered yet: the page is not set aside for want of
+            // an engine that may be there, and the next look comes soon even when the probe ends
+            // before anything else asks for a frame.
+            if pdfcraft_engine::ocr::is_still_checking(&reason) {
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            } else {
+                self.await_ocr_models(&scan);
+            }
             return;
         }
         self.views[scan.view].auto_ocr_tried.insert(scan.page);
