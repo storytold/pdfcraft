@@ -9746,6 +9746,103 @@ fn filling_growable_xfa_text_reflows_and_undo_restores_the_layout() {
     }
 }
 
+/// A growable text field filled past a page splits between its lines (XFA 3.3 pp. 290–291) and
+/// stays a field: the form keeps it after the relayout, and it can be filled again.
+#[test]
+fn growable_xfa_text_that_overflows_onto_a_new_page_keeps_the_form_fillable() {
+    let text: String = (0..150).map(|i| format!("Row{i:03} {}sample\n", "sample ".repeat(8))).collect();
+    for scripted in [false, true] {
+        let template = pdfcraft_xfa::fixtures::growable_text_template(scripted);
+        let mut s = Session::new();
+        let id = s.open("growing.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+        s.apply(id, Edit::SetFieldValue { name: "ACTIVIDADES".into(), value: FieldValue::Text(text.clone()) }).unwrap();
+        let doc = s.get(id).unwrap();
+        assert_eq!(doc.info.pages.len(), 3, "scripted={scripted}");
+        let names: Vec<_> = doc.form.iter().map(|f| f.name.clone()).collect();
+        assert!(names.iter().any(|n| n == "ACTIVIDADES"), "scripted={scripted}: {names:?} {:?}", doc.xfa_warnings);
+        // The pages draw the text; the widget over its first piece draws none on top of it.
+        let field = doc.form.iter().find(|f| f.name == "ACTIVIDADES").unwrap();
+        assert_eq!(field.value, vec![text.trim_end()]);
+        let ap = normal_appearance(&doc.editor.as_ref().unwrap().cos, field.widgets[0].obj.num);
+        assert!(!ap.contains("Row") && ap.contains("() Tj"), "{ap}");
+        s.apply(id, Edit::SetFieldValue { name: "ACTIVIDADES".into(), value: FieldValue::Text("Again".into()) }).unwrap();
+        assert_eq!(s.get(id).unwrap().info.pages.len(), 2, "scripted={scripted}");
+    }
+}
+
+/// The same when the form opens with data longer than a page.
+#[test]
+fn growable_xfa_text_opened_with_long_data_keeps_the_form_fillable() {
+    let text: String = (0..150).map(|i| format!("Row{i:03} {}sample\n", "sample ".repeat(8))).collect();
+    for scripted in [false, true] {
+        let template = pdfcraft_xfa::fixtures::growable_text_template(scripted)
+            .replace("<ACTIVIDADES>Short</ACTIVIDADES>", &format!("<ACTIVIDADES>{text}</ACTIVIDADES>"));
+        let mut s = Session::new();
+        let id = s.open("long.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+        let doc = s.get(id).unwrap();
+        assert_eq!(doc.info.pages.len(), 3, "scripted={scripted}");
+        let names: Vec<_> = doc.form.iter().map(|f| f.name.clone()).collect();
+        assert!(names.iter().any(|n| n == "ACTIVIDADES"), "scripted={scripted}: {names:?} {:?}", doc.xfa_warnings);
+        s.apply(id, Edit::SetFieldValue { name: "ACTIVIDADES".into(), value: FieldValue::Text("Short".into()) }).unwrap();
+        assert_eq!(s.get(id).unwrap().info.pages.len(), 2, "scripted={scripted}");
+    }
+}
+
+/// Convert to a static form bakes a text field whose text runs onto the next page into the page
+/// with its widget: nothing lays its text out again once the XFA is gone, and its widget, cut at
+/// the break and drawing no text over the page's lines, would take a value without showing it.
+/// The other fields stay fields, the report says so, and undo brings the field back.
+#[test]
+fn converting_to_a_static_form_bakes_a_field_whose_text_runs_across_pages_into_the_page() {
+    let text: String = (0..150)
+        .map(|i| {
+            format!(
+                "Row{i:03} {}sample
+",
+                "sample ".repeat(8)
+            )
+        })
+        .collect();
+    let template = pdfcraft_xfa::fixtures::growable_text_template(false)
+        .replace("<ACTIVIDADES>Short</ACTIVIDADES>", &format!("<ACTIVIDADES>{text}</ACTIVIDADES>"))
+        .replacen(
+            "<subform name=\"following\"",
+            "<field name=\"after\" w=\"2in\" h=\"0.3in\"><ui><textEdit/></ui></field><subform name=\"following\"",
+            1,
+        );
+    let mut s = Session::new();
+    let id = s.open("long.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    let names = |s: &Session| s.get(id).unwrap().form.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
+    assert!(names(&s).iter().any(|n| n == "ACTIVIDADES"), "{:?}", names(&s));
+    let widget = s.get(id).unwrap().form.iter().find(|f| f.name == "ACTIVIDADES").unwrap().widgets[0].obj;
+    let listed = |s: &Session| {
+        let cos = &s.get(id).unwrap().editor.as_ref().unwrap().cos;
+        pdfcraft_model::pages(cos)
+            .iter()
+            .filter_map(|p| p.dict.get(b"Annots").map(|a| cos.resolve(a)).and_then(|a| a.as_array().cloned()))
+            .flatten()
+            .any(|a| a.as_ref() == Some(widget))
+    };
+    assert!(listed(&s));
+    s.apply(id, Edit::XfaToStatic).unwrap();
+    let doc = s.get(id).unwrap();
+    assert!(doc.xfa.is_none());
+    assert!(!names(&s).iter().any(|n| n == "ACTIVIDADES"), "{:?}", names(&s));
+    assert!(names(&s).iter().any(|n| n == "after"), "{:?}", names(&s));
+    assert!(!listed(&s), "the widget is no longer on a page");
+    assert!(
+        doc.info.warnings.iter().any(|w| w.contains("1 text field(s) whose text ran onto the next page are now part of the page")),
+        "{:?}",
+        doc.info.warnings
+    );
+    // The saved file keeps it baked: reopened, there is no such field to fill.
+    let saved = s.save_bytes(id).unwrap();
+    let again = s.open("static.pdf", None, saved, None).unwrap();
+    assert!(!s.get(again).unwrap().form.iter().any(|f| f.name == "ACTIVIDADES"));
+    s.undo(id).unwrap();
+    assert!(names(&s).iter().any(|n| n == "ACTIVIDADES") && listed(&s));
+}
+
 /// Typing text that makes a growable field take another page lays the form out again, and its
 /// layout:ready scripts run again, reading the new page count.
 #[test]
