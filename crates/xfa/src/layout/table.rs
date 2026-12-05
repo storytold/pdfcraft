@@ -1,6 +1,6 @@
 //! Table columns and the columns each cell of a row covers (XFA 3.3, "Tables", pp. 327-331).
 
-use super::{ColSpan, Ctx, Layout, Layouter, Node, SomIndices, Subform};
+use super::{ColSpan, Ctx, Layout, Layouter, MAX_MEASURES, Node, SomIndices, Subform};
 
 /// Choices XFA 3.3 leaves open in table layout and growable fields, each defaulting to the
 /// reading this crate takes as the best guess.
@@ -134,13 +134,20 @@ impl Layouter<'_> {
     /// drawn, so a value in any of them can widen its column. `ctx` is the table's own.
     /// Each row has at most [`MAX_INSTANCES`](crate::layout::MAX_INSTANCES) instances,
     /// and every cell measured over them spends the measurement budget in [`Self::size_at`].
-    /// Built one at a time as they are measured, so the budget bounds how many are ever made.
+    /// Built one at a time, each one spending the budget too, so the walk stops once the budget
+    /// is spent, however few of its cells are measured.
     fn row_instances<'s>(&'s self, sf: &'s Subform, ctx: &'s Ctx) -> impl Iterator<Item = (&'s Subform, Ctx)> + 's {
         let sibs = SomIndices::of(&sf.children);
-        rows(sf).flat_map(move |(ri, node, row)| {
-            let first = sibs.at(ri);
-            (0..self.instances(node, &ctx.som)).map(move |n| (row, ctx.with_som(&row.common, first.saturating_add(n))))
-        })
+        rows(sf)
+            .flat_map(move |(ri, node, row)| {
+                let first = sibs.at(ri);
+                (0..self.instances(node, &ctx.som)).map(move |n| (row, first.saturating_add(n)))
+            })
+            .take_while(move |_| {
+                self.measures.set(self.measures.get().saturating_add(1));
+                self.measures.get() <= MAX_MEASURES
+            })
+            .map(move |(row, n)| (row, ctx.with_som(&row.common, n)))
     }
 
     /// The widths of table `sf`'s columns within `inner_w`; `ctx` is the table's own. There are
