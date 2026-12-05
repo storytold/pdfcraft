@@ -49,12 +49,13 @@ pub fn inspect(bytes: Arc<Vec<u8>>, password: Option<&str>) -> Result<DocInfo, O
             let crop = [c.x0 as f32, c.y0 as f32, c.x1 as f32, c.y1 as f32];
             // Degenerate boxes still get a usable placeholder size so layout never divides by zero.
             let (w, h) = if w.is_finite() && h.is_finite() && w >= 1.0 && h >= 1.0 { (w, h) } else { (612.0, 792.0) };
-            out.push(PageInfo { width: w, height: h, label: (i + 1).to_string(), crop, rotation });
+            let object = page.raw().obj_id().map(|id| (id.obj_number, id.gen_number));
+            out.push((PageInfo { width: w, height: h, label: (i + 1).to_string(), crop, rotation }, object));
         }
         out
     }));
     match pages {
-        Ok(p) => info.pages = p,
+        Ok(pages) => (info.pages, info.page_objects) = pages.into_iter().unzip(),
         Err(p) => return Err(OpenError::Invalid(format!("the page tree could not be read: {}", crate::raster::panic_message(&p)))),
     }
     // Never silent: the pages of a file whose last update has no `/Prev` were found by rebuilding

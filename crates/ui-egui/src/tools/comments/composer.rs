@@ -10,7 +10,7 @@ pub(crate) fn composer(ui: &mut egui::Ui, view: &mut DocView, info: &DocInfo, pr
     let page = c.page;
     // Scrolled away: keep the draft until the page is back.
     let xf = view.page_xform(page)?;
-    let cx = PageCx { page, xf: &xf, info, prefs, allowed: true, hidden: false };
+    let cx = PageCx { page, xf: &xf, info, prefs, allowed: true, hidden: false, hidden_types: &[] };
     let mut anchor = Some(cx.to_screen(c.at));
     let viewport = view.viewport_rect();
     let typewriter_edit = matches!(c.kind, ComposerKind::Edit(index) if info.annotations.iter().any(|a|
@@ -25,6 +25,7 @@ pub(crate) fn composer(ui: &mut egui::Ui, view: &mut DocView, info: &DocInfo, pr
         ComposerKind::Caret { .. } => "Inserted text",
         ComposerKind::Replace => "Replacement text",
         ComposerKind::Edit(_) => "Edit comment",
+        ComposerKind::Reply(_) => "Reply",
     };
     // Its comment scrolled out of the document: keep the draft until it is back, rather than
     // pushing the card into the window over the mode bar and toolbar (#4021). An edited comment
@@ -32,7 +33,7 @@ pub(crate) fn composer(ui: &mut egui::Ui, view: &mut DocView, info: &DocInfo, pr
     if let Some(at) = anchor
         && !viewport.contains(at)
     {
-        let part_visible = matches!(c.kind, ComposerKind::Edit(index) if edited_in_view(&cx, index, viewport));
+        let part_visible = matches!(c.kind, ComposerKind::Edit(index) | ComposerKind::Reply(index) if edited_in_view(&cx, index, viewport));
         if part_visible {
             anchor = Some(at.clamp(viewport.min, viewport.max));
         } else {
@@ -43,6 +44,7 @@ pub(crate) fn composer(ui: &mut egui::Ui, view: &mut DocView, info: &DocInfo, pr
         ComposerKind::TextBox { .. } | ComposerKind::Callout { .. } => tl!("Type text"),
         ComposerKind::Caret { .. } => tl!("Text to insert"),
         ComposerKind::Replace => tl!("Replacement text"),
+        ComposerKind::Reply(_) => tl!("Add a reply"),
         _ => tl!("Add a comment"),
     };
     let draft = match c.kind {
@@ -68,6 +70,12 @@ pub(crate) fn composer(ui: &mut egui::Ui, view: &mut DocView, info: &DocInfo, pr
         ComposerKind::Edit(index) => {
             info.annotations.iter().any(|a| a.page == page && a.index == index).then_some(Edit::SetAnnotationContents { page, index, text })
         }
+        ComposerKind::Reply(index) => info.annotations.iter().any(|a| a.page == page && a.index == index).then(|| Edit::ReplyToAnnotation {
+            page,
+            index,
+            text,
+            author: prefs.author.clone(),
+        }),
         ComposerKind::Note => {
             view.session.comments.tool_done = true;
             Some(new_comment(page, prefs, CommentTool::Note, Shape::Note { at: c.at, icon: NoteIcon::Comment }, text))

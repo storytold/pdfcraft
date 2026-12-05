@@ -51,6 +51,7 @@ pub(crate) struct PageMap<'a> {
     pub pages: &'a [PlacedPage],
     /// The document's page geometry.
     pub info: &'a DocInfo,
+    hidden_types: &'a [String],
     /// The view's quarter turn in degrees, which the placed pages show but `PageInfo`'s own transform does not.
     pub rotation: u16,
     /// The canvas view the pages are shown in this pass.
@@ -60,7 +61,16 @@ pub(crate) struct PageMap<'a> {
 impl<'a> PageMap<'a> {
     /// A map over `pages` of the document `info`, shown turned by `rotation` degrees in the canvas `view`.
     pub(crate) fn new(info: &'a DocInfo, pages: &'a [PlacedPage], rotation: u16, view: CanvasView) -> Self {
-        Self { pages, info, rotation, view }
+        Self { pages, info, rotation, view, hidden_types: &[] }
+    }
+
+    pub(crate) fn with_hidden_types(mut self, hidden_types: &'a [String]) -> Self {
+        self.hidden_types = hidden_types;
+        self
+    }
+
+    pub(crate) fn type_visible(&self, annotation: &Annotation) -> bool {
+        crate::comments_panel::type_visible(annotation, self.hidden_types)
     }
 
     fn placed(&self, page: usize) -> Option<&PlacedPage> {
@@ -323,19 +333,29 @@ fn reach(tool: QuickTool) -> Option<fn(&Annotation) -> bool> {
 }
 
 /// Every comment on the placed pages that `tool` reaches, except pop-ups. A group (`/RT /Group`, or a Replace Text
-/// pair) is one annotation under its primary's id with its members' shapes joined to it.
+/// pair) is one annotation under its visible primary's id. Visible members of a hidden primary
+/// use their own ids so they can still be selected on the page.
 pub(crate) fn annotations(info: &DocInfo, map: &PageMap<'_>, tool: QuickTool, allowed: bool) -> Vec<Marked> {
     let Some(pick) = reach(tool) else { return Vec::new() };
     let all = &info.annotations;
     let primaries = pdfcraft_render::group_primaries(all);
     let mut members: HashMap<usize, Vec<&Annotation>> = HashMap::new();
-    for (m, primary) in all.iter().zip(&primaries) {
-        if let (true, Some(p)) = (m.is_group_member(), primary) {
-            members.entry(*p).or_default().push(m);
+    let mut shown = Vec::new();
+    for (index, (annotation, primary)) in all.iter().zip(primaries).enumerate() {
+        if annotation.subtype == "Popup" || !map.type_visible(annotation) {
+            continue;
+        }
+        let primary = primary.and_then(|position| all.get(position).filter(|a| a.is_comment()).map(|a| (position, a)));
+        if let Some((position, primary)) = primary
+            && map.type_visible(primary)
+        {
+            members.entry(position).or_default().push(annotation);
+            continue;
+        }
+        if (annotation.is_comment() || primary.is_some()) && map.shows(annotation.page) && pick(annotation) {
+            shown.push((index, annotation));
         }
     }
-    let mut shown: Vec<(usize, &Annotation)> =
-        all.iter().enumerate().filter(|(_, a)| a.is_comment() && a.subtype != "Popup" && map.shows(a.page) && pick(a)).collect();
     // In paint order (`/Annots`), not the inspection's: the framework takes the last listed as the topmost.
     shown.sort_by_key(|(_, a)| (a.page, a.index));
     shown.into_iter().filter_map(|(i, a)| marked(map, a, members.get(&i).map_or(&[][..], Vec::as_slice), allowed)).collect()

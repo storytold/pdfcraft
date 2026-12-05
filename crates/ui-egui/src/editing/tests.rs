@@ -164,6 +164,52 @@ fn save_commits_the_open_text_box() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn reversing_pages_closes_reply_drafts_on_the_reversed_pages() {
+    use crate::comments::{Composer, ComposerKind};
+    use pdfcraft_engine::{DocId, Edit};
+
+    let info = pdfcraft_render::DocInfo::default();
+    let mut view = crate::DocView::new(DocId(1), &info, crate::canvas::ViewDefaults::default(), false);
+    let edit = Edit::ReversePages { pages: vec![0, 2] };
+    for (page, keep_draft) in [(0, false), (1, true), (2, false)] {
+        let draft = Composer { page, at: [10.0, 10.0], kind: ComposerKind::Reply(0), text: "Unfinished reply".into(), focus: false };
+        view.session.comments.composer = Some(draft.clone());
+
+        super::select_after_edit(&mut view, &edit, &info, &[], crate::QuickTool::Select, None);
+
+        assert_eq!(view.session.comments.composer, keep_draft.then_some(draft));
+    }
+}
+
+#[test]
+fn inserting_pages_drops_shifted_comment_targets_and_keeps_earlier_ones() {
+    use crate::comments::{Composer, ComposerKind};
+    use pdfcraft_engine::{DocId, Edit};
+
+    let info = pdfcraft_render::DocInfo::default();
+    let edit = Edit::InsertPagesFrom {
+        name: "source.pdf".into(),
+        bytes: Arc::new(one_page_pdf()),
+        pages: None,
+        at: 1,
+        field_conflicts: pdfcraft_engine::FieldConflicts::Rename,
+    };
+    for (page, keep_draft) in [(0, true), (1, false)] {
+        for kind in [ComposerKind::Edit(0), ComposerKind::Reply(0)] {
+            let mut view = crate::DocView::new(DocId(1), &info, crate::canvas::ViewDefaults::default(), false);
+            let draft = Composer { page, at: [10.0, 10.0], kind, text: "Unfinished comment".into(), focus: false };
+            view.session.comments.select_keys(&[(0, 0), (1, 0)]);
+            view.session.comments.composer = Some(draft.clone());
+
+            super::select_after_edit(&mut view, &edit, &info, &[], crate::QuickTool::Select, None);
+
+            assert_eq!(view.session.comments.selection(), [(0, 0)]);
+            assert_eq!(view.session.comments.composer, keep_draft.then_some(draft));
+        }
+    }
+}
+
 /// Moving pages cancels a drawing whose page index would now name another page; rotating the
 /// page keeps it.
 #[test]
