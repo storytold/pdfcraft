@@ -3435,6 +3435,106 @@ fn stacked_vertical_columns_do_not_join_rows_or_each_other() {
     }
 }
 
+/// One 12 pt horizontal line of `text`, starting at `(x, y)`.
+fn push_line(glyphs: &mut Vec<TextGlyph>, text: &str, x: f32, y: f32) {
+    for (j, ch) in text.chars().enumerate() {
+        let x0 = x + 12.0 * j as f32;
+        glyphs.push(em_box(&ch.to_string(), x0, y, x0 + 12.0, y + 12.0));
+    }
+}
+
+/// One 12 pt column of upright glyphs, one per baseline, down from `(x, y)`.
+fn push_column(glyphs: &mut Vec<TextGlyph>, text: &str, x: f32, y: f32) {
+    for (j, ch) in text.chars().enumerate() {
+        let y0 = y + 12.0 * j as f32;
+        glyphs.push(em_box(&ch.to_string(), x, y0, x + 12.0, y0 + 12.0));
+    }
+}
+
+/// PDFBOX-1348 p. 1: `关注。` ends just above where `目前不少农民工` starts, so its last glyph
+/// and the next line's first glyph are one above the other at the same x. Each has a neighbour
+/// on its own baseline: they are two lines, not a vertical column (#3892 review).
+#[test]
+fn a_short_line_ending_above_the_next_line_is_not_a_column() {
+    let mut glyphs = Vec::new();
+    push_line(&mut glyphs, "关注。", 72.0, 100.0);
+    // The next line starts under the final `。`, a 1 pt line gap down.
+    push_line(&mut glyphs, "目前不少农民工", 96.0, 113.0);
+    let text = layout(glyphs);
+    assert_eq!(text.plain_text(), "关注。\n目前不少农民工");
+    assert_eq!(text.line_of, [0, 0, 0, 1, 1, 1, 1, 1, 1, 1]);
+}
+
+/// PDFBOX-1340 p. 13: the same wrap one line down: `灭亡。` ends above `寻求新的发展`.
+#[test]
+fn a_final_period_above_the_next_lines_start_is_not_a_column() {
+    let mut glyphs = Vec::new();
+    push_line(&mut glyphs, "灭亡。", 72.0, 200.0);
+    push_line(&mut glyphs, "寻求新的发展", 96.0, 213.0);
+    let text = layout(glyphs);
+    assert_eq!(text.plain_text(), "灭亡。\n寻求新的发展");
+}
+
+/// PDFBOX-2941 p. 1: `天天向上！` ends above `编者`, the `！` over the `编`.
+#[test]
+fn a_final_exclamation_above_the_next_lines_start_is_not_a_column() {
+    let mut glyphs = Vec::new();
+    push_line(&mut glyphs, "天天向上！", 72.0, 300.0);
+    push_line(&mut glyphs, "编者", 120.0, 313.0);
+    let text = layout(glyphs);
+    assert_eq!(text.plain_text(), "天天向上！\n编者");
+}
+
+/// PDFBOX-1598 p. 18: a line holding only U+3000 (an indent) sits above the real line, its
+/// space directly over `四`. A blank joins no stack, so `四半期連結財務諸表` stays one line.
+#[test]
+fn a_line_of_one_ideographic_space_above_text_is_not_a_column() {
+    let mut glyphs = Vec::new();
+    push_line(&mut glyphs, "\u{3000}", 96.0, 400.0);
+    push_line(&mut glyphs, "四半期連結財務諸表", 96.0, 413.0);
+    let text = layout(glyphs);
+    assert_eq!(text.plain_text(), "\u{3000}\n四半期連結財務諸表");
+    assert_eq!(text.line_of, [0, 1, 1, 1, 1, 1, 1, 1, 1, 1]);
+}
+
+/// PDFBOX-6251 p. 3: the same space-only line above `違反上述任何條件`.
+#[test]
+fn a_line_of_one_space_above_text_is_not_a_column() {
+    let mut glyphs = Vec::new();
+    push_line(&mut glyphs, "\u{3000}", 72.0, 500.0);
+    push_line(&mut glyphs, "違反上述任何條件", 72.0, 513.0);
+    let text = layout(glyphs);
+    assert_eq!(text.plain_text(), "\u{3000}\n違反上述任何條件");
+    assert_eq!(text.line_of, [0, 1, 1, 1, 1, 1, 1, 1, 1]);
+}
+
+/// The vertical columns the stack rule exists for: `付款人` alone on its column, the labels
+/// `寄件專用`/`物流專用`/`取件專用`, and the headings `制定议程`/`执行计划`. Each character is
+/// alone on its baseline -- the glyph before and after it in content order are above and below
+/// -- so the neighbour rule keeps them as columns (#3892 review).
+#[test]
+fn the_vertical_columns_the_stack_rule_is_for_still_read_as_columns() {
+    let mut glyphs = Vec::new();
+    push_column(&mut glyphs, "付款人", 200.0, 100.0);
+    let text = layout(glyphs);
+    assert_eq!(text.plain_text(), "付款人");
+    assert!(text.line_of.iter().all(|l| *l == 0), "one column, one line");
+
+    let labels = ["寄件專用", "物流專用", "取件專用"];
+    let mut glyphs = Vec::new();
+    for (i, label) in labels.iter().enumerate() {
+        push_column(&mut glyphs, label, 300.0 - 18.0 * i as f32, 100.0);
+    }
+    assert_eq!(layout(glyphs).plain_text(), labels.join("\n"));
+
+    let headings = ["制定议程", "执行计划"];
+    let mut glyphs = Vec::new();
+    for (i, heading) in headings.iter().enumerate() {
+        push_column(&mut glyphs, heading, 200.0 - 18.0 * i as f32, 100.0);
+    }
+    assert_eq!(layout(glyphs).plain_text(), headings.join("\n"));
+}
+
 #[test]
 fn a_vertical_column_keeps_its_glyph_order_whatever_the_x_offsets() {
     // A converter's text layer can put the glyphs of one column a point or two off each

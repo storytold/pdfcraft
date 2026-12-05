@@ -182,15 +182,41 @@ const VERTICAL_COLUMN_OVERLAP: f32 = 0.6;
 const VERTICAL_COLUMN_DROP: f32 = 0.6;
 /// How much taller or shorter a glyph may be than the one above it in a vertical column.
 const VERTICAL_COLUMN_HEIGHT: f32 = 0.35;
+/// How near two glyphs' centres must sit to read as one baseline, as a fraction of the taller
+/// glyph's height. Two glyphs of a vertical column, one per baseline, are at least half a glyph
+/// height apart even when their boxes nearly touch.
+const SAME_BASELINE_CENTRE: f32 = 0.35;
+
+/// Whether `g` is blank: its text is only whitespace (U+3000 and other spaces). A blank has no
+/// shape to stack, so it starts no column and joins none.
+fn is_blank(g: &TextGlyph) -> bool {
+    g.text.trim().is_empty()
+}
+
+/// Whether `a` and `b` sit on one baseline, their centres within [`SAME_BASELINE_CENTRE`] of the
+/// taller glyph's height.
+fn on_one_baseline(a: &TextGlyph, b: &TextGlyph) -> bool {
+    let h = (a.rect[3] - a.rect[1]).max(b.rect[3] - b.rect[1]).max(0.1);
+    let cy = |g: &TextGlyph| (g.rect[1] + g.rect[3]) / 2.0;
+    (cy(a) - cy(b)).abs() < h * SAME_BASELINE_CENTRE
+}
+
+/// Whether glyph `i` has a neighbour beside it on its own baseline, either the glyph before it or
+/// the one after it in content order. A horizontal line's glyphs have one; a column's glyphs, one
+/// per baseline, have the glyphs before and after them above or below, not beside.
+fn has_beside(glyphs: &[&TextGlyph], i: usize) -> bool {
+    let g = glyphs[i];
+    [i.checked_sub(1), i.checked_add(1)].into_iter().flatten().filter_map(|k| glyphs.get(k)).any(|o| on_one_baseline(g, o))
+}
 
 /// Whether `lower` continues the vertical column `upper` starts: both upright CJK glyphs (kana,
 /// kanji and their punctuation) of similar height, `lower`'s box overlapping `upper`'s horizontally
 /// and touching it, or nearly touching, from below. A horizontal font placing one character per
 /// baseline (OCR text layers and some converters write vertical text this way) makes such stacks,
-/// and nothing else does (#3712).
+/// and nothing else does (#3712). A blank joins no column (#3892 review).
 pub(super) fn stacks_vertically(upper: &TextGlyph, lower: &TextGlyph) -> bool {
     let cjk = |g: &TextGlyph| g.text.chars().any(is_cjk);
-    if !cjk(upper) || !cjk(lower) {
+    if is_blank(upper) || is_blank(lower) || !cjk(upper) || !cjk(lower) {
         return false;
     }
     let (hu, hl) = ((upper.rect[3] - upper.rect[1]).max(0.1), (lower.rect[3] - lower.rect[1]).max(0.1));
@@ -390,7 +416,11 @@ fn vertical_stacks(glyphs: &[&TextGlyph]) -> Vec<Option<usize>> {
     let mut stacks: Vec<Option<usize>> = vec![None; n];
     let mut start: Option<usize> = None;
     for i in 1..n {
-        if stacks_vertically(glyphs[i - 1], glyphs[i]) {
+        // A column glyph is alone on its baseline. If either glyph of the pair has a neighbour
+        // beside it, the pair is a horizontal line's last glyph followed by the next line's first
+        // glyph, which content order puts one after the other (#3892 review).
+        let alone = !has_beside(glyphs, i - 1) && !has_beside(glyphs, i);
+        if alone && stacks_vertically(glyphs[i - 1], glyphs[i]) {
             start.get_or_insert(i - 1);
         } else if let Some(s) = start.take()
             && i - s >= 2
