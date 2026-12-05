@@ -40,13 +40,19 @@ pub(crate) fn page_content(doc: &Document, index: usize) -> Option<(Dict, Vec<u8
         one => vec![one.clone()],
     };
     let mut streams = Vec::with_capacity(refs.len());
+    // The renderer counts each stream's stored size once however often the page names it.
+    let mut stored = 0usize;
+    let mut seen = Vec::with_capacity(refs.len());
     for r in &refs {
-        match &*doc.resolve(r) {
-            Object::Stream(stream) => streams.push(stream.clone()),
-            _ => return None,
+        // A stream that isn't named by reference can't be matched to the renderer's count.
+        let Object::Ref(id) = r else { return None };
+        let Object::Stream(stream) = &*doc.resolve(r) else { return None };
+        if !seen.contains(id) {
+            seen.push(*id);
+            stored = stored.saturating_add(stream.raw.len());
         }
+        streams.push(stream.clone());
     }
-    let stored: usize = streams.iter().map(|s| s.raw.len()).sum();
     // Strictly below the renderer's budget: content that reaches it is cut short there.
     let budget = CONTENT_FLOOR.max(CONTENT_EXPANSION.saturating_mul(stored)).min(MAX_CONTENT);
     let mut content = Vec::new();
@@ -63,9 +69,12 @@ pub(crate) fn page_content(doc: &Document, index: usize) -> Option<(Dict, Vec<u8
     Some((page.dict, content))
 }
 
-/// A content stream holding `content`, compressed.
-pub(crate) fn content_stream(content: &[u8]) -> Stream {
-    Stream::flate(Dict::new(), content)
+/// A content stream holding `content`, compressed. `None` when the renderer would cut the
+/// stream short: its content reaches the budget the renderer gives it from its stored size.
+pub(crate) fn content_stream(content: &[u8]) -> Option<Stream> {
+    let stream = Stream::flate(Dict::new(), content);
+    let budget = CONTENT_FLOOR.max(CONTENT_EXPANSION.saturating_mul(stream.raw.len()));
+    (content.len() < budget).then_some(stream)
 }
 
 /// The original file with `entries` appended as the pages of a new page tree.

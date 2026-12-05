@@ -38,7 +38,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     let load = Instant::now();
     let pretreatment = Pretreatment::auto();
-    let pool = RenderPool::new(bytes, threads, RenderConfig { pretreatment: pretreatment.clone(), ..RenderConfig::default() });
+    let mut pool = RenderPool::new(bytes, threads, RenderConfig { pretreatment: pretreatment.clone(), ..RenderConfig::default() });
+    // A deep tile of a heavy page can take longer than the pool's usual watchdog.
+    pool.set_stuck_after(TIMEOUT);
     let rounds: usize = std::env::var("ROUNDS").ok().map(|s| s.parse()).transpose()?.unwrap_or(1);
     let wait = std::env::var("PRETREAT_WAIT").is_ok();
     let mut jobs: Vec<(String, RenderRequest)> = Vec::new();
@@ -92,13 +94,18 @@ fn main() -> Result<(), Box<dyn Error>> {
             "{name:10} scale={:8.3} {}x{} wall_ms={wall} render_ms={} warnings={:?} error={:?}",
             request.scale, page.width, page.height, page.millis, page.warnings, page.error
         );
+        if let Some(e) = &page.error {
+            return Err(format!("{name}: {e}").into());
+        }
         let mut f = std::fs::File::create(format!("{out}/{name}.rgba"))?;
         f.write_all(&page.width.to_le_bytes())?;
         f.write_all(&page.height.to_le_bytes())?;
         f.write_all(&page.rgba[..])?;
         if wait {
             let start = Instant::now();
-            pretreatment.wait_idle(TIMEOUT);
+            if !pretreatment.wait_idle(TIMEOUT) {
+                return Err(format!("{name}: the pre-treatment did not finish within {TIMEOUT:?}").into());
+            }
             println!(
                 "           pretreat_wait_ms={} {:?} last_failure={:?}",
                 start.elapsed().as_millis(),

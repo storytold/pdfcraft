@@ -208,15 +208,19 @@ enlarged, so it loses nothing. Deeper zoom always comes from vectors.
 with no change to hayro or vello_cpu and none to the document.
 
 - **When.** An on-screen pixel render of the original that takes a second or more
-  (`Pretreatment::auto`, the default in `RenderConfig`) queues the page on a background thread,
-  one per open document. `PDFCRAFT_PRETREAT=off` turns it off; `eager` pre-treats every page drawn.
-  Encrypted files, text extraction, printing and export always use the original.
+  (`Pretreatment::auto`, which `RenderConfig::on_screen` chooses; a `RenderConfig` is otherwise
+  without it) queues the page on a background thread, one per open document.
+  `PDFCRAFT_PRETREAT=off` turns it off; `eager` pre-treats every page drawn on screen. Encrypted
+  files, text extraction, printing, export, OCR and automation always use the original.
 - **The page copy.** The page's decoded content (within the renderer's own content budget) goes
   through `structural::rewrite`, a streaming T0 pass that holds one unit at a time. It merges
   consecutive `q [cm] path paint Q` units with equal `cm` into one block, keeps every path and
-  paint byte for byte, and writes the state left by the block again after its `Q`. It merges
-  nothing while a dash or an `ExtGState` is in force, and gives up on content the parser can't
-  read exactly.
+  paint byte for byte, and writes the state left by the block again after its `Q`: the colour
+  operators still in force, followed as hayro reads them (a `CS` resets the colour but may keep
+  the pattern selected before it), and the last of each other kind. A pattern selection
+  (`SCN` with a name) captures the transform and clip where it is, so it ends the block. It
+  merges nothing while a dash or an `ExtGState` is in force, and gives up on content the parser
+  can't read exactly.
 - **The sidecar.** The copies are appended to the original bytes as an incremental update
   (`pdfcraft_cos::write_incremental`) behind a new catalog `/Pages` tree. Every original object
   keeps its number, so fonts, annotations, layers and the `RenderConfig` overrides apply as before.
@@ -231,12 +235,14 @@ with no change to hayro or vello_cpu and none to the document.
 - **Checked before use.** Each copy is drawn once, on the builder thread, at the request that
   asked for it, and it is used only if every pixel equals what that request drew from the
   original (or from the checked copy it came from). A page copy that differs leaves the page with
-  the original; a region that differs turns regions off for that page. A copy that crashes the
+  the original; a region that differs turns regions off for that page, and drops the regions it
+  already has. A copy that crashes the
   renderer is dropped and the request is drawn from the original. `Pretreatment::stats` and
   `last_failure` report what happened.
 - **Bounds.** At most 1 GiB of decoded content is held, 256 MB of compressed copies are kept
-  (the oldest regions go first), 16 copies wait at most, and a reference render over 64 MB is not
-  kept.
+  (the oldest regions go first; a page copy that still doesn't fit is not made), 16 copies wait
+  at most, and a reference render over 64 MB is not kept. The sidecar also holds the original
+  file, and while a new one is published a render may still hold the one before.
 
 Measured on the sample with `zoom_bench` (one render worker, 4-core container,
 `ROUNDS=2 PRETREAT_WAIT=1`; round 2 is what a page costs once its copies exist). All 32 answers

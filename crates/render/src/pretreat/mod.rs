@@ -19,6 +19,8 @@
 //! document itself never changes: saving, editing, text and printing read the original.
 
 #[cfg(not(target_arch = "wasm32"))]
+mod colour;
+#[cfg(not(target_arch = "wasm32"))]
 mod cull;
 #[cfg(not(target_arch = "wasm32"))]
 mod sidecar;
@@ -37,8 +39,10 @@ use std::sync::{Mutex, Weak};
 /// When pages are pre-treated.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Mode {
-    /// After one of a page's renders took [`store::SLOW_RENDER`] or more.
+    /// Not chosen: off, but [`Pretreatment::on_screen`] turns it to `Auto`.
     #[default]
+    Unchosen,
+    /// After one of a page's renders took [`store::SLOW_RENDER`] or more.
     Auto,
     Off,
     /// After any render of a page, however quick (tests and measurements).
@@ -47,7 +51,10 @@ enum Mode {
 
 /// The pre-treatment of heavy vector pages a renderer uses (see the module documentation).
 ///
-/// Part of [`crate::RenderConfig`]. A render pool or page renderer attaches the document's
+/// Part of [`crate::RenderConfig`], where it is off unless chosen: [`crate::RenderConfig::on_screen`]
+/// chooses [`Pretreatment::auto`] for rasters only shown on screen, and exports, OCR, printing
+/// and automation, which don't use it, always draw from the original. A render pool or page
+/// renderer attaches the document's
 /// pre-treatment when it starts (native targets; the web build renders on one thread and never
 /// pre-treats), shared by every pool and renderer of the same document bytes. The environment
 /// variable `PDFCRAFT_PRETREAT` overrides [`Pretreatment::auto`]: `off` turns it off and `eager`
@@ -87,9 +94,19 @@ pub struct PretreatStats {
 }
 
 impl Pretreatment {
-    /// Pages are pre-treated after one of their renders took long (the default).
+    /// Pages are pre-treated after one of their renders took long (on screen, the default).
     pub fn auto() -> Self {
-        Self::default()
+        Self { mode: Mode::Auto, ..Self::default() }
+    }
+
+    /// This value for a raster only shown on screen: [`Pretreatment::auto`] unless a mode was
+    /// chosen.
+    #[must_use]
+    pub(crate) fn on_screen(self) -> Self {
+        match self.mode {
+            Mode::Unchosen => Self { mode: Mode::Auto, ..self },
+            _ => self,
+        }
     }
 
     /// Nothing is pre-treated.
@@ -122,7 +139,7 @@ impl Pretreatment {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn attached(&self, bytes: &Arc<Vec<u8>>, password: Option<&str>) -> Self {
         let mode = self.effective_mode();
-        if mode == Mode::Off || password.is_some() {
+        if matches!(mode, Mode::Off | Mode::Unchosen) || password.is_some() {
             return Self { store: None, ..self.clone() };
         }
         let store = store::Store::for_bytes(bytes, mode == Mode::Eager);
@@ -168,5 +185,22 @@ impl Pretreatment {
         }
         let _ = timeout;
         true
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_raster_for_the_screen_is_pretreated_unless_chosen() {
+        let bytes = Arc::new(b"%PDF-1.7".to_vec());
+        let config = crate::RenderConfig::default();
+        // Exports, OCR and automation take the configuration as it is: they draw the original.
+        assert!(config.pretreatment.attached(&bytes, None).store().is_none());
+        assert_eq!(config.clone().on_screen().pretreatment.mode, Mode::Auto);
+        // A mode chosen before stays.
+        let off = crate::RenderConfig { pretreatment: Pretreatment::off(), ..config };
+        assert_eq!(off.on_screen().pretreatment.mode, Mode::Off);
     }
 }

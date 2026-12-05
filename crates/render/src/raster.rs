@@ -106,18 +106,20 @@ pub struct RenderConfig {
     /// 32000-2 §8.11.4.4): the preview shows the page as it prints. `None`: previews use `layers`.
     pub print_layers: Option<Arc<Vec<(i32, i32, bool)>>>,
     /// Pre-treatment of heavy vector pages ([`crate::Pretreatment`]): on screen, a page that
-    /// took long to draw is drawn from a checked, faster copy once one is ready. On by default.
+    /// took long to draw is drawn from a checked, faster copy once one is ready. Off unless
+    /// chosen; [`RenderConfig::on_screen`] turns it on.
     pub pretreatment: crate::Pretreatment,
 }
 
 impl RenderConfig {
     /// This configuration for a raster that is only shown on screen (the viewer, Combine
-    /// thumbnails, figure previews): installed CJK faces may draw fonts the PDF doesn't embed.
+    /// thumbnails, figure previews): installed CJK faces may draw fonts the PDF doesn't embed,
+    /// and slow pages are pre-treated ([`crate::Pretreatment::auto`], unless another was chosen).
     /// Never use it for anything that can be saved, printed, recognised or returned to an agent
     /// (licences.md; docs/development.md "Fonts and attribution").
     #[must_use]
     pub fn on_screen(self) -> Self {
-        Self { system_fonts: true, ..self }
+        Self { system_fonts: true, pretreatment: self.pretreatment.clone().on_screen(), ..self }
     }
 
     /// Build interpreter settings with layer and comment preferences and a font resolver that

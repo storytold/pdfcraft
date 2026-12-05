@@ -11,7 +11,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-use craft_pdf::interpret::{InterpreterSettings, TransformExt};
+use craft_pdf::interpret::{ExtendedWarning, InterpreterSettings, InterpreterWarning, TransformExt};
 use craft_pdf::raster::RenderCache;
 use craft_pdf::syntax::Pdf;
 use kurbo::{Affine, Rect};
@@ -30,7 +30,10 @@ const MIN_REGION_SCALE: f64 = 1.0;
 /// `MAX_GRID` × `MAX_GRID`. A region is its cell grown by half a cell on every side.
 const MIN_GRID: u32 = 4;
 const MAX_GRID: u32 = 256;
-/// Compressed copies kept in the sidecar, past which the oldest regions are dropped.
+/// Compressed copies (whole pages and regions) kept in the sidecar, past which the oldest regions
+/// are dropped, and a new copy that still doesn't fit is not kept. The sidecar also holds the
+/// original file, and a render may still hold the snapshot before the last while the builder
+/// publishes a new one: at most two sidecars of this size plus the file's are alive at once.
 const MAX_SIDECAR_EXTRA: usize = 256 << 20;
 /// A render whose pixels take more than this is not kept to check a copy against.
 const MAX_REFERENCE: usize = 64 << 20;
@@ -77,10 +80,48 @@ enum Status {
 
 struct PageState {
     status: Status,
-    /// A region copy differed: the page asks for no more.
+    /// A region copy differed: the page drops the regions it has and asks for no more.
     regions_off: bool,
-    /// Regions built or queued.
+    /// Regions in the snapshot or queued (an evicted region can be asked for again).
     wanted: HashSet<Cell>,
+}
+
+impl State {
+    /// Whether a copy of `page` (a region copy if `region`) must not be drawn: the page's copy
+    /// failed, or its regions are off.
+    fn dropped(&self, page: usize, region: bool) -> bool {
+        self.pages.get(&page).is_some_and(|p| p.status == Status::Failed || (region && p.regions_off))
+    }
+
+    /// Takes out of the snapshot, and out of the queue, the copies [`State::dropped`] refuses.
+    fn prune(&mut self) {
+        if let Some(snapshot) = self.snapshot.take() {
+            let pages = snapshot.pages.iter().filter(|(p, _)| !self.dropped(**p, false)).map(|(p, i)| (*p, *i)).collect();
+            let regions = snapshot.regions.iter().filter(|r| !self.dropped(r.page, true)).map(RegionView::clone_view).collect();
+            self.snapshot = Some(Arc::new(Snapshot { pdf: snapshot.pdf.clone(), pages, regions }));
+        }
+        let jobs = std::mem::take(&mut self.jobs);
+        self.jobs = jobs.into_iter().filter(|j| !self.dropped(j.page, matches!(j.kind, Kind::Region(..)))).collect();
+        self.reconcile();
+    }
+
+    /// Each page's wanted regions: those in the snapshot and those queued.
+    fn reconcile(&mut self) {
+        for p in self.pages.values_mut() {
+            p.wanted.clear();
+        }
+        let regions = self.snapshot.iter().flat_map(|s| s.regions.iter().map(|r| (r.page, r.cell)));
+        let queued = self.jobs.iter().filter_map(|j| match j.kind {
+            Kind::Region(cell, _) => Some((j.page, cell)),
+            Kind::Page => None,
+        });
+        let cells: Vec<(usize, Cell)> = regions.chain(queued).collect();
+        for (page, cell) in cells {
+            if let Some(p) = self.pages.get_mut(&page) {
+                p.wanted.insert(cell);
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -230,7 +271,8 @@ impl Store {
             return;
         }
         let mut st = lock(&self.state);
-        if st.pages.contains_key(&req.page) {
+        // A page not taken now is taken after a later slow render.
+        if st.pages.contains_key(&req.page) || st.jobs.len() >= MAX_JOBS {
             return;
         }
         st.pages.insert(req.page, PageState { status: Status::Building, regions_off: false, wanted: HashSet::new() });
@@ -247,11 +289,7 @@ impl Store {
         if let Some(p) = st.pages.get_mut(&page) {
             p.status = Status::Failed;
         }
-        if let Some(snapshot) = st.snapshot.take() {
-            let pages = snapshot.pages.iter().filter(|(p, _)| **p != page).map(|(p, i)| (*p, *i)).collect();
-            let regions = snapshot.regions.iter().filter(|r| r.page != page).map(RegionView::clone_view).collect();
-            st.snapshot = Some(Arc::new(Snapshot { pdf: snapshot.pdf.clone(), pages, regions }));
-        }
+        st.prune();
     }
 
     /// Builds and checks `job`'s copy, and publishes it if it draws what the original drew.
@@ -261,8 +299,10 @@ impl Store {
             b.doc = Some(Document::open(self.bytes.clone()).map_err(|e| format!("the file can't be read for pre-treatment: {e}"))?);
         }
         let Some(doc) = b.doc.clone() else { return Err("no document".into()) };
-        let failed: HashSet<usize> = lock(&self.state).pages.iter().filter(|(_, s)| s.status == Status::Failed).map(|(p, _)| *p).collect();
-        b.built.retain(|c| !failed.contains(&c.page));
+        {
+            let st = lock(&self.state);
+            b.built.retain(|c| !st.dropped(c.page, c.region.is_some()));
+        }
         let built = match job.kind {
             Kind::Page => {
                 let (dict, content) = sidecar::page_content(&doc, job.page).ok_or("its content can't be read whole")?;
@@ -273,7 +313,8 @@ impl Store {
                     None if content.len() >= MIN_PLAIN_CONTENT => content,
                     None => return Err("nothing in its content to pre-treat".into()),
                 };
-                Built { page: job.page, region: None, entry: Entry { dict, content: sidecar::content_stream(&content) } }
+                let content = sidecar::content_stream(&content).ok_or("its copy would be cut short by the renderer")?;
+                Built { page: job.page, region: None, entry: Entry { dict, content } }
             }
             Kind::Region(cell, bbox) => {
                 // The smallest copy that holds the region: a region's copy holds all that paints
@@ -286,24 +327,29 @@ impl Store {
                     .ok_or("the page has no copy")?;
                 let content = source.entry.content.decoded_strict_within(MAX_CONTENT).map_err(|e| e.to_string())?;
                 let culled = cull::cull(&content, bbox, MIN_REGION_SCALE).ok_or("its content can't be read exactly")?;
-                Built {
-                    page: job.page,
-                    region: Some((cell, bbox)),
-                    entry: Entry { dict: source.entry.dict.clone(), content: sidecar::content_stream(&culled.content) },
-                }
+                let content = sidecar::content_stream(&culled.content).ok_or("its copy would be cut short by the renderer")?;
+                Built { page: job.page, region: Some((cell, bbox)), entry: Entry { dict: source.entry.dict.clone(), content } }
             }
         };
         b.built.push(built);
-        evict(&mut b.built);
+        if !evict(&mut b.built) {
+            b.built.pop();
+            return Err("its copy would take more memory than the pre-treatment keeps".into());
+        }
         let result = publishable(&doc, &b.built).and_then(|snapshot| check(&snapshot, job).map(|()| snapshot));
         match result {
-            Ok(mut snapshot) => {
-                // A page whose copy crashed the renderer meanwhile stays with the original.
+            Ok(snapshot) => {
+                // The page is ready from the moment its copy is published, unless its copy
+                // crashed the renderer meanwhile: then it stays with the original, and so do
+                // the regions of a page whose regions are off.
                 let mut st = lock(&self.state);
-                let failed = |p: &usize| st.pages.get(p).is_some_and(|s| s.status == Status::Failed);
-                snapshot.pages.retain(|p, _| !failed(p));
-                snapshot.regions.retain(|r| !failed(&r.page));
                 st.snapshot = Some(Arc::new(snapshot));
+                if let (Kind::Page, Some(p)) = (&job.kind, st.pages.get_mut(&job.page))
+                    && p.status == Status::Building
+                {
+                    p.status = Status::Ready;
+                }
+                st.prune();
                 Ok(())
             }
             Err(e) => {
@@ -323,12 +369,13 @@ impl Store {
                 Some(format!("page {} has no regions (region {}/{},{}: {e})", job.page.saturating_add(1), cell.n, cell.ix, cell.iy))
             }
         };
-        if let Some(page) = st.pages.get_mut(&job.page) {
-            match (&job.kind, result.is_ok()) {
-                (Kind::Page, true) => page.status = Status::Ready,
-                (Kind::Page, false) => page.status = Status::Failed,
-                (Kind::Region(..), ok) => page.regions_off |= !ok,
+        // A page's success was recorded when its copy was published.
+        if let (Err(_), Some(page)) = (&result, st.pages.get_mut(&job.page)) {
+            match job.kind {
+                Kind::Page => page.status = Status::Failed,
+                Kind::Region(..) => page.regions_off = true,
             }
+            st.prune();
         }
         if let Some(message) = message {
             log::info!("pre-treatment: {message}");
@@ -377,8 +424,8 @@ fn run(store: &Weak<Store>) {
 }
 
 /// Drops the oldest regions while the copies take more than [`MAX_SIDECAR_EXTRA`]; the newest
-/// copy and the whole pages stay.
-fn evict(built: &mut Vec<Built>) {
+/// copy and the whole pages stay. Returns whether the copies fit then.
+fn evict(built: &mut Vec<Built>) -> bool {
     let size = |b: &[Built]| b.iter().map(|c| c.entry.content.raw.len()).sum::<usize>();
     while size(built) > MAX_SIDECAR_EXTRA {
         let last = built.len().saturating_sub(1);
@@ -386,9 +433,10 @@ fn evict(built: &mut Vec<Built>) {
             Some(i) => {
                 built.remove(i);
             }
-            None => return,
+            None => return false,
         }
     }
+    true
 }
 
 /// The sidecar holding `built`, parsed, with where each copy is.
@@ -512,6 +560,33 @@ fn min_singular(m: Affine) -> f64 {
     if max > 0.0 { det / max } else { 0.0 }
 }
 
+/// Warnings a render reported, each kind once.
+#[derive(Default)]
+struct Warnings {
+    plain: Vec<InterpreterWarning>,
+    extended: Vec<ExtendedWarning>,
+}
+
+/// `settings` with its warnings kept in `into` instead of reported.
+fn buffered(settings: &InterpreterSettings, into: &Arc<Mutex<Warnings>>) -> InterpreterSettings {
+    let (plain, extended) = (into.clone(), into.clone());
+    InterpreterSettings {
+        warning_sink: Arc::new(move |w| {
+            let mut ws = lock(&plain);
+            if !ws.plain.iter().any(|k| std::mem::discriminant(k) == std::mem::discriminant(&w)) {
+                ws.plain.push(w);
+            }
+        }),
+        extended_warning_sink: Arc::new(move |w| {
+            let mut ws = lock(&extended);
+            if !ws.extended.contains(&w) {
+                ws.extended.push(w);
+            }
+        }),
+        ..settings.clone()
+    }
+}
+
 fn cancelled(settings: &InterpreterSettings) -> bool {
     settings.cancelled.as_ref().is_some_and(|c| c.load(Ordering::Acquire))
 }
@@ -529,8 +604,18 @@ pub(crate) fn render<'a>(
     if let Some(routed) = store.route(pdf, &req) {
         let sidecar_cache = RenderCache::new();
         let copy = RenderRequest { page: routed.index, ..req };
-        match render_page_inner(&routed.snapshot.pdf, &sidecar_cache, settings, config, copy) {
+        // The copy's warnings are reported only if the copy answers.
+        let warnings = Arc::new(Mutex::new(Warnings::default()));
+        let copy_settings = buffered(settings, &warnings);
+        match render_page_inner(&routed.snapshot.pdf, &sidecar_cache, &copy_settings, config, copy) {
             Ok(out) => {
+                let Warnings { plain, extended } = std::mem::take(&mut *lock(&warnings));
+                for w in plain {
+                    (settings.warning_sink)(w);
+                }
+                for w in extended {
+                    (settings.extended_warning_sink)(w);
+                }
                 if !cancelled(settings) {
                     store.served(&routed, req, config, &out);
                 }

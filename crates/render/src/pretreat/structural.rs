@@ -18,12 +18,19 @@
 use pdfcraft_content::{Op, ops};
 use pdfcraft_cos::Object;
 
+use super::colour::{self, Run, Side};
+
 /// Path construction operators a unit may hold.
 pub(super) const PATH: [&[u8]; 7] = [b"m", b"l", b"c", b"v", b"y", b"re", b"h"];
 /// Painting operators that end a unit's path.
 pub(super) const PAINT: [&[u8]; 9] = [b"S", b"s", b"f", b"F", b"f*", b"B", b"B*", b"b", b"b*"];
 /// A unit holds a few operators; a candidate longer than this is written as it stands.
 const MAX_UNIT_OPS: usize = 4096;
+/// State operators held after a block's last unit at most: past it, the block is closed.
+const MAX_HELD: usize = 256;
+/// State operators written again after a block at most: a unit that would take it past this
+/// starts a block of its own.
+const MAX_REPLAY: usize = 256;
 
 /// What the rewrite produced.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -36,16 +43,12 @@ pub(crate) struct Structural {
     pub blocks: u64,
 }
 
-/// The state operators that may sit between the units of a block, by what they set: an operator
-/// replaces what earlier operators of its kind set (a colour space also resets the colour).
+/// The state operators other than colour that may sit between the units of a block, by what
+/// they set: an operator replaces what earlier operators of its kind set. Colour operators may
+/// sit there too, followed by [`colour::Run`]; a pattern selection may not (it captures the
+/// transform it is written under).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
-    /// `CS`, `G`, `RG`, `K`: the stroking colour space (and, but for `CS`, its colour).
-    StrokeSpace,
-    /// `SC`, `SCN`: the stroking colour.
-    StrokeColour,
-    FillSpace,
-    FillColour,
     Width,
     Cap,
     Join,
@@ -56,10 +59,6 @@ enum Kind {
 
 fn kind(op: &[u8]) -> Option<Kind> {
     Some(match op {
-        b"CS" | b"G" | b"RG" | b"K" => Kind::StrokeSpace,
-        b"SC" | b"SCN" => Kind::StrokeColour,
-        b"cs" | b"g" | b"rg" | b"k" => Kind::FillSpace,
-        b"sc" | b"scn" => Kind::FillColour,
         b"w" => Kind::Width,
         b"J" => Kind::Cap,
         b"j" => Kind::Join,
@@ -70,19 +69,13 @@ fn kind(op: &[u8]) -> Option<Kind> {
     })
 }
 
-/// The order the state is written again after a block: spaces before their colours.
-const REPLAY: [Kind; 10] = [
-    Kind::StrokeSpace,
-    Kind::StrokeColour,
-    Kind::FillSpace,
-    Kind::FillColour,
-    Kind::Width,
-    Kind::Cap,
-    Kind::Join,
-    Kind::Miter,
-    Kind::Intent,
-    Kind::Flatness,
-];
+/// Whether `op` may sit between the units of a block.
+fn holdable(op: &Op) -> bool {
+    kind(&op.op).is_some() || colour::side(op).is_some()
+}
+
+/// The order the state other than colour is written again after a block.
+const REPLAY: [Kind; 6] = [Kind::Width, Kind::Cap, Kind::Join, Kind::Miter, Kind::Intent, Kind::Flatness];
 
 /// Whether `ops` (from `q` to `Q`, both included) is a unit: `q [cm] path… paint Q`.
 fn is_unit(ops: &[Op]) -> bool {
@@ -108,10 +101,19 @@ fn continues_unit(op: &Op) -> bool {
     op.is("cm") || PATH.contains(&op.op.as_slice()) || PAINT.contains(&op.op.as_slice())
 }
 
-/// The open block: its `cm` operands, and the last state operator of each kind written in it.
+/// The open block: its `cm` operands, and the state operators written in it that are still in
+/// force: the colour operators of each side, and the last operator of each other kind.
 struct Block {
     cm: Option<Vec<Object>>,
+    stroke: Run<Vec<u8>>,
+    fill: Run<Vec<u8>>,
     last: Vec<(Kind, Vec<u8>)>,
+}
+
+impl Block {
+    fn replay_len(&self) -> usize {
+        self.stroke.len() + self.fill.len() + self.last.len()
+    }
 }
 
 struct Writer<'a> {
@@ -169,19 +171,24 @@ impl Writer<'_> {
         }
     }
 
-    /// Writes a state operator inside the open block and records it for the replay.
+    /// Writes a state operator ([`holdable`]) inside the open block and records it for the
+    /// replay.
     fn in_block(&mut self, op: &Op) -> Option<()> {
-        let k = kind(&op.op)?;
         self.put(op)?;
         let bytes = self.data.get(op.span.clone())?.to_vec();
-        if let Some(block) = self.block.as_mut() {
-            match k {
-                // A space resets the colour: the colour written before it is no longer in force.
-                Kind::StrokeSpace => block.last.retain(|(old, _)| !matches!(old, Kind::StrokeSpace | Kind::StrokeColour)),
-                Kind::FillSpace => block.last.retain(|(old, _)| !matches!(old, Kind::FillSpace | Kind::FillColour)),
-                _ => block.last.retain(|(old, _)| *old != k),
+        let block = self.block.as_mut()?;
+        match (colour::side(op), kind(&op.op)) {
+            (Some(Side::Stroke), _) => {
+                block.stroke.push(&op.op, bytes, drop);
             }
-            block.last.push((k, bytes));
+            (Some(Side::Fill), _) => {
+                block.fill.push(&op.op, bytes, drop);
+            }
+            (None, Some(k)) => {
+                block.last.retain(|(old, _)| *old != k);
+                block.last.push((k, bytes));
+            }
+            (None, None) => return None,
         }
         Some(())
     }
@@ -191,6 +198,10 @@ impl Writer<'_> {
     fn close(&mut self) -> Option<()> {
         if let Some(block) = self.block.take() {
             self.out.extend_from_slice(b"Q\n");
+            for bytes in block.stroke.items().chain(block.fill.items()) {
+                self.out.extend_from_slice(bytes);
+                self.out.push(b'\n');
+            }
             for want in REPLAY {
                 if let Some((_, bytes)) = block.last.iter().find(|(k, _)| *k == want) {
                     self.out.extend_from_slice(bytes);
@@ -208,7 +219,8 @@ impl Writer<'_> {
     fn add(&mut self, ops: &[Op]) -> Option<()> {
         let cm_op = ops.get(1).filter(|o| o.is("cm"));
         let cm = cm_op.map(|o| o.operands.clone());
-        if self.block.as_ref().is_some_and(|b| b.cm == cm) {
+        let held = self.held.len();
+        if self.block.as_ref().is_some_and(|b| b.cm == cm && b.replay_len() + held <= MAX_REPLAY) {
             for op in std::mem::take(&mut self.held) {
                 self.in_block(&op)?;
             }
@@ -218,7 +230,7 @@ impl Writer<'_> {
             if let Some(op) = cm_op {
                 self.put(op)?;
             }
-            self.block = Some(Block { cm, last: Vec::new() });
+            self.block = Some(Block { cm, stroke: Run::default(), fill: Run::default(), last: Vec::new() });
             self.blocks += 1;
         }
         let body = ops.get(1 + usize::from(cm_op.is_some())..ops.len().saturating_sub(1))?;
@@ -231,7 +243,7 @@ impl Writer<'_> {
 
     /// Takes one operator that is not part of a unit.
     fn other(&mut self, op: Op) -> Option<()> {
-        if self.block.is_some() && kind(&op.op).is_some() {
+        if self.block.is_some() && holdable(&op) && self.held.len() < MAX_HELD {
             self.held.push(op);
             return Some(());
         }
@@ -323,12 +335,44 @@ mod tests {
         assert_eq!(out, strip(ops_of(src)));
     }
 
+    /// The operators written again after the last block of `src`.
+    fn replay(src: &[u8]) -> Vec<String> {
+        let s = rewrite(src).unwrap_or_default();
+        let after = s.content.iter().rposition(|&b| b == b'Q').map_or(&[][..], |at| &s.content[at + 1..]);
+        ops_of(after).into_iter().filter(|o| o != "BT" && o != "ET").collect()
+    }
+
     #[test]
-    fn a_colour_space_drops_the_colour_before_it_from_the_replay() {
-        let src = b"q 0 0 m 1 1 l S Q 1 0 0 SC /Cs1 CS q 0 0 m 1 1 l S Q BT ET";
-        let t = text(&rewrite(src).unwrap_or_default());
-        let after = &t[t.rfind("Q\n").unwrap_or(0)..];
-        assert!(after.contains("/Cs1 CS") && !after.contains("SC\n"), "{t}");
+    fn the_replay_leaves_the_state_the_operators_left() {
+        let unit = "q 0 0 m 1 1 l S Q";
+        let with = |state: &str| format!("{unit} {state} {unit} BT ET").into_bytes();
+        // A device colour replaces all the colour state before it.
+        assert_eq!(replay(&with("1 0 0 SC /Cs1 CS 0 G")), ["0 G"]);
+        // A space resets the colour but may keep the pattern state the colour before it left.
+        assert_eq!(replay(&with("1 0 0 SC /Pattern CS")), ["1 0 0 SC", "/Pattern CS"]);
+        assert_eq!(replay(&with("/Cs1 CS 0.1 SC /Cs1 CS 0.2 SC 2 w")), ["/Cs1 CS", "0.2 SC", "2 w"]);
+    }
+
+    #[test]
+    fn a_pattern_selection_is_never_moved_into_or_out_of_a_block() {
+        // It captures the transform it is written under: the block ends before it.
+        let src = b"q 2 0 0 2 0 0 cm 0 0 m 1 1 l S Q /P1 SCN q 2 0 0 2 0 0 cm 0 0 m 1 1 l S Q";
+        let s = rewrite(src).unwrap_or_default();
+        assert_eq!(s.blocks, 2, "{}", text(&s));
+        let out = ops_of(&s.content);
+        let at = out.iter().position(|o| o == "/P1 SCN");
+        assert!(at.is_some_and(|at| out[..at].iter().filter(|o| *o == "q").count() == out[..at].iter().filter(|o| *o == "Q").count()), "{out:?}");
+    }
+
+    #[test]
+    fn long_runs_of_state_end_the_block() {
+        let unit = "q 0 0 m 1 1 l S Q\n";
+        let widths: String = (0..MAX_HELD + 10).map(|i| format!("{i} w /Cs{i} CS ")).collect();
+        let src = format!("{unit}{widths}{unit}");
+        let s = rewrite(src.as_bytes()).unwrap_or_default();
+        assert_eq!((s.units, s.blocks), (2, 2));
+        // Every operator is written once: nothing held was lost or doubled.
+        assert_eq!(ops_of(&s.content).iter().filter(|o| o.ends_with(" CS")).count(), MAX_HELD + 10);
     }
 
     #[test]

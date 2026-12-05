@@ -22,6 +22,7 @@ use std::ops::Range;
 
 use pdfcraft_content::{Matrix, Op, ops};
 
+use super::colour::{self, Run, Side};
 use super::structural::{PAINT, PATH};
 
 /// How far beyond a path the renderer's stroke and fill tolerance can reach, in its user space
@@ -43,13 +44,13 @@ pub(crate) struct Culled {
     pub dropped: u64,
 }
 
-/// State operators a later operator can make dead (`Slot` indexes [`Frame::pending`]).
+/// The colour operators a side's run follows at most; older ones are kept as if in use.
+const MAX_RUN: usize = 64;
+
+/// State operators other than colour that a later one of their kind makes dead (`Slot` indexes
+/// [`Pending::slots`]).
 #[derive(Clone, Copy)]
 enum Slot {
-    StrokeSpace,
-    StrokeColour,
-    FillSpace,
-    FillColour,
     Width,
     Cap,
     Join,
@@ -59,35 +60,38 @@ enum Slot {
     Flatness,
 }
 
-const SLOTS: usize = 11;
+const SLOTS: usize = 7;
 
-/// The slot `op` writes and the slots it makes dead.
-fn slot(op: &[u8]) -> Option<(Slot, &'static [Slot])> {
+/// The slot `op` writes.
+fn slot(op: &[u8]) -> Option<Slot> {
     Some(match op {
-        b"CS" | b"G" | b"RG" | b"K" => (Slot::StrokeSpace, &[Slot::StrokeSpace, Slot::StrokeColour]),
-        b"SC" | b"SCN" => (Slot::StrokeColour, &[Slot::StrokeColour]),
-        b"cs" | b"g" | b"rg" | b"k" => (Slot::FillSpace, &[Slot::FillSpace, Slot::FillColour]),
-        b"sc" | b"scn" => (Slot::FillColour, &[Slot::FillColour]),
-        b"w" => (Slot::Width, &[Slot::Width]),
-        b"J" => (Slot::Cap, &[Slot::Cap]),
-        b"j" => (Slot::Join, &[Slot::Join]),
-        b"M" => (Slot::Miter, &[Slot::Miter]),
-        b"d" => (Slot::Dash, &[Slot::Dash]),
-        b"ri" => (Slot::Intent, &[Slot::Intent]),
-        b"i" => (Slot::Flatness, &[Slot::Flatness]),
+        b"w" => Slot::Width,
+        b"J" => Slot::Cap,
+        b"j" => Slot::Join,
+        b"M" => Slot::Miter,
+        b"d" => Slot::Dash,
+        b"ri" => Slot::Intent,
+        b"i" => Slot::Flatness,
         _ => return None,
     })
 }
 
-type Pending = [Option<Range<usize>>; SLOTS];
+/// State operators written since the state was last used by something that may paint.
+#[derive(Default)]
+struct Pending {
+    slots: [Option<Range<usize>>; SLOTS],
+    stroke: Run<Range<usize>>,
+    fill: Run<Range<usize>>,
+}
 
 /// A `q` level of the output.
 struct Frame {
     /// Where its `q` was written, and how many dead ranges there were then.
     start: usize,
     dead: usize,
+    /// Something inside it (at any depth) may paint.
     painted: bool,
-    /// The enclosing level's state operators not yet used by a paint.
+    /// The enclosing level's state operators not yet used, while nothing inside paints.
     pending: Pending,
 }
 
@@ -161,12 +165,11 @@ impl Culler<'_> {
         Some(at..self.out.len())
     }
 
-    /// Something that may paint was written: every state set before it is in use.
+    /// Something that may paint was written: every state set before it is in use. The enclosing
+    /// levels' pending state is in use too: their frames are marked painted (here, and by `pop`
+    /// as each closes), and a painted frame's pending state is never restored.
     fn painted(&mut self) {
-        self.pending = Default::default();
-        for f in &mut self.frames {
-            f.pending = Default::default();
-        }
+        self.pending = Pending::default();
         if let Some(f) = self.frames.last_mut() {
             f.painted = true;
         }
@@ -180,12 +183,13 @@ impl Culler<'_> {
         Some(())
     }
 
-    /// Writes a path left without a painting operator as it stands.
+    /// Writes a path interrupted by another operator as it stands. The renderer may still go on
+    /// with the same path after the interruption, so the rest of it, and its paint, are kept.
     fn flush_path(&mut self) -> Option<()> {
-        let path = std::mem::take(&mut self.path);
-        if path.spans.is_empty() {
+        if self.path.spans.is_empty() {
             return Some(());
         }
+        let path = std::mem::replace(&mut self.path, Path { keep: true, ..Path::default() });
         for span in path.spans {
             self.write(span)?;
         }
@@ -239,19 +243,32 @@ impl Culler<'_> {
         Some(())
     }
 
-    fn state(&mut self, op: &Op, (own, kills): (Slot, &[Slot])) -> Option<()> {
+    fn state(&mut self, op: &Op, own: Slot) -> Option<()> {
         self.flush_path()?;
-        for k in kills {
-            if let Some(r) = self.pending[*k as usize].take() {
-                self.dead.push(r);
-            }
+        if let Some(r) = self.pending.slots[own as usize].take() {
+            self.dead.push(r);
         }
         let r = self.write(op.span.clone())?;
-        self.pending[own as usize] = Some(r);
+        self.pending.slots[own as usize] = Some(r);
         match op.op.as_slice() {
             b"w" => self.gs.width = op.num_back(0).unwrap_or(f64::NAN),
             b"M" => self.gs.miter = op.num_back(0).unwrap_or(f64::NAN),
             _ => {}
+        }
+        Some(())
+    }
+
+    fn colour(&mut self, op: &Op, side: Side) -> Option<()> {
+        self.flush_path()?;
+        let r = self.write(op.span.clone())?;
+        let run = match side {
+            Side::Stroke => &mut self.pending.stroke,
+            Side::Fill => &mut self.pending.fill,
+        };
+        let dead = &mut self.dead;
+        run.push(&op.op, r, |r| dead.push(r));
+        if run.len() > MAX_RUN {
+            run.forget_oldest();
         }
         Some(())
     }
@@ -278,9 +295,9 @@ impl Culler<'_> {
                 self.dead.truncate(f.dead);
                 self.pending = f.pending;
             }
-            Some(f) => {
+            Some(_) => {
                 self.write(op.span.clone())?;
-                self.pending = f.pending;
+                self.pending = Pending::default();
                 if let Some(parent) = self.frames.last_mut() {
                     parent.painted = true;
                 }
@@ -329,9 +346,11 @@ impl Culler<'_> {
                 self.gs.unknown_stroke = true;
                 self.keep(op)
             }
-            _ => match slot(name) {
-                Some(s) => self.state(op, s),
-                None => self.keep(op),
+            _ => match (slot(name), colour::side(op)) {
+                (Some(s), _) => self.state(op, s),
+                (None, Some(side)) => self.colour(op, side),
+                // Everything else, a pattern selection included, is kept as it stands.
+                (None, None) => self.keep(op),
             },
         }
     }
@@ -351,7 +370,7 @@ pub(crate) fn cull(data: &[u8], region: [f64; 4], min_scale: f64) -> Option<Cull
         out: Vec::with_capacity(data.len() / 4),
         dead: Vec::new(),
         frames: Vec::new(),
-        pending: Default::default(),
+        pending: Pending::default(),
         gs: Gs { ctm: Matrix::IDENTITY, width: 1.0, miter: 10.0, unknown_stroke: false },
         saved: Vec::new(),
         path: Path::default(),
@@ -436,6 +455,28 @@ mod tests {
         let src = b"1 0 0 RG 0 0 m 1 1 l S 0 1 0 RG 900 900 m 901 901 l S 0 0 1 RG 2 2 m 3 3 l S";
         let t = text(&cull(src, [0.0, 0.0, 10.0, 10.0], 1.0).unwrap_or_default());
         assert!(t.contains("1 0 0 RG") && !t.contains("0 1 0 RG") && t.contains("0 0 1 RG"), "{t}");
+    }
+
+    #[test]
+    fn colour_state_goes_only_when_a_later_operator_replaced_all_of_it() {
+        let near = "0 0 m 1 1 l S";
+        let culled = |state: &str| text(&cull(format!("{state} {near}").as_bytes(), [0.0, 0.0, 10.0, 10.0], 1.0).unwrap_or_default());
+        let t = culled("/Cs1 CS 0.1 SC /Cs1 CS 0.2 SC");
+        assert!(!t.contains("0.1 SC") && t.matches("/Cs1 CS").count() == 1 && t.contains("0.2 SC"), "{t}");
+        // A space resets the colour but may keep the pattern state the colour before it left,
+        // and a pattern selection captures the state where it is: both stay.
+        for state in ["0.5 SC /Pattern CS", "0.5 SC /P1 SCN /Pattern CS", "/Cs1 CS /Pattern CS"] {
+            let t = culled(state);
+            assert!(ops(state.as_bytes()).all(|op| t.contains(&state[op.span])), "{state}: {t}");
+        }
+    }
+
+    #[test]
+    fn a_path_interrupted_by_state_is_kept_to_its_paint() {
+        // The renderer may draw the near segment with the far one's paint.
+        let src = b"0 0 m 1 1 l 2 w 900 900 m 901 901 l S";
+        let t = text(&cull(src, [0.0, 0.0, 10.0, 10.0], 1.0).unwrap_or_default());
+        assert!(t.contains("1 1 l") && t.contains("901 901 l") && t.ends_with("S\n"), "{t}");
     }
 
     #[test]
