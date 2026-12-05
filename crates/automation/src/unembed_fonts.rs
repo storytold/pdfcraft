@@ -58,7 +58,11 @@ impl Automation {
         });
         if !dry_run {
             let r = self.apply(a, Edit::UnembedFonts { fonts: names, keep_subset_tag })?;
-            out["undo"] = r["undo"].clone();
+            if let (Some(o), Some(summary)) = (out.as_object_mut(), r.as_object()) {
+                for (k, v) in summary {
+                    o.entry(k.clone()).or_insert_with(|| v.clone());
+                }
+            }
         }
         Ok(out)
     }

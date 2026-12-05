@@ -96,6 +96,7 @@ fn unembedding_shrinks_the_saved_file_and_keeps_the_text() {
 
     let done = call(&mut a, "doc_unembed_fonts", json!({ "doc": doc, "fonts": ["Bookish"] }));
     assert_eq!(done["unembedded"], 1, "{done}");
+    assert_eq!(done["dirty"], true, "the document summary is missing: {done}");
     assert_eq!(text(&mut a, doc), words, "unembedding changed the page's text");
     let left = call(&mut a, "doc_unembed_fonts", json!({ "doc": doc, "dry_run": true }));
     assert_eq!(left["fonts"][0]["outcome"], "not-embedded", "{left}");

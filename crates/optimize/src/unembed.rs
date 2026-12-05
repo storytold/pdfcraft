@@ -24,7 +24,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use pdfcraft_cos::{Dict, Document, ObjRef, Object};
+use pdfcraft_cos::{Dict, Document, MAX_DECODED, ObjRef, Object};
 
 use crate::OptimizeError;
 
@@ -53,6 +53,7 @@ pub enum Refusal {
     Type3,
     Composite,
     SymbolicEncoding,
+    ImplicitBaseEncoding,
     NonstandardGlyphNames,
     NoWidths,
     ProgramUnreadable,
@@ -69,6 +70,7 @@ impl Refusal {
             Self::Type3 => "type3",
             Self::Composite => "composite",
             Self::SymbolicEncoding => "symbolic-encoding",
+            Self::ImplicitBaseEncoding => "implicit-base-encoding",
             Self::NonstandardGlyphNames => "nonstandard-glyph-names",
             Self::NoWidths => "no-widths",
             Self::ProgramUnreadable => "program-unreadable",
@@ -85,6 +87,9 @@ impl Refusal {
             Self::Type3 => "a Type 3 font draws its glyphs with content in the file",
             Self::Composite => "a composite font reaches its glyphs by CID, which a substitute need not share",
             Self::SymbolicEncoding => "a symbolic font without a standard encoding uses the program's own encoding",
+            Self::ImplicitBaseEncoding => {
+                "its /Encoding names no standard encoding, directly or as /BaseEncoding, so its codes start from the program's own"
+            }
             Self::NonstandardGlyphNames => "its /Differences names glyphs outside the standard Latin set, which only its program can resolve",
             Self::NoWidths => "without /Widths the text would take the substitute's widths",
             Self::ProgramUnreadable => "its font program or descriptor can't be read",
@@ -288,8 +293,9 @@ fn classify(doc: &Document, font: &Dict) -> Result<Candidate, Outcome> {
     let Some(fd) = fd.as_dict() else { return refused(Refusal::ProgramUnreadable) };
     let Some(value) = PROGRAM_KEYS.iter().find_map(|k| fd.get(k)) else { return Err(Outcome::NotEmbedded) };
     let Some(program) = value.as_ref() else { return refused(Refusal::ProgramUnreadable) };
+    // A program that doesn't decode can't be shown to be one a substitute replaces.
     let bytes = match &*doc.get(program) {
-        Object::Stream(s) => s.raw.len() as u64,
+        Object::Stream(s) if s.decoded_within(MAX_DECODED).is_ok() => s.raw.len() as u64,
         _ => return refused(Refusal::ProgramUnreadable),
     };
     if doc.resolve(font.get(b"Widths").unwrap_or(&Object::Null)).as_array().is_none() {
@@ -299,8 +305,16 @@ fn classify(doc: &Document, font: &Dict) -> Result<Candidate, Outcome> {
         return refused(Refusal::NonstandardGlyphNames);
     }
     let symbolic = fd.get(b"Flags").map(|f| doc.resolve(f)).and_then(|f| f.as_int()).is_some_and(|f| f & SYMBOLIC != 0);
-    if symbolic && !standard_encoding(doc, font.get(b"Encoding")) {
-        return refused(Refusal::SymbolicEncoding);
+    // Without a standard base, an /Encoding dictionary's codes start from the program's own
+    // encoding while it is embedded and from the standard one once it is gone (§9.6.5.1).
+    let encoding = font.get(b"Encoding");
+    if !standard_encoding(doc, encoding) {
+        if symbolic {
+            return refused(Refusal::SymbolicEncoding);
+        }
+        if encoding.is_some() {
+            return refused(Refusal::ImplicitBaseEncoding);
+        }
     }
     Ok(Candidate { descriptor, program, bytes })
 }

@@ -235,7 +235,8 @@ fn differences_naming_glyphs_outside_the_latin_set_keep_the_program() {
             Outcome::Refused(Refusal::NonstandardGlyphNames),
         ),
         ("F2", differenced(&mut doc, "Latin", 32, Some("WinAnsiEncoding"), &["space", "Euro", "Aring"]), Outcome::Unembed),
-        ("F3", differenced(&mut doc, "LatinNoBase", 32, None, &["bullet", "fi", "Lslash"]), Outcome::Unembed),
+        // Without a /BaseEncoding the codes start from the program's own encoding.
+        ("F3", differenced(&mut doc, "LatinNoBase", 32, None, &["bullet", "fi", "Lslash"]), Outcome::Refused(Refusal::ImplicitBaseEncoding)),
     ];
     let named: Vec<(&str, ObjRef)> = made.iter().map(|(n, (f, _), _)| (*n, *f)).collect();
     text_page(&mut doc, &named);
@@ -246,4 +247,20 @@ fn differences_naming_glyphs_outside_the_latin_set_keep_the_program() {
         assert_eq!(dict(&doc, *fd).contains(b"FontFile"), *want != Outcome::Unembed, "{name}");
     }
     assert!(!Refusal::NonstandardGlyphNames.reason().is_empty());
+}
+
+/// A program that doesn't decode stays: nothing shows a substitute could replace it.
+#[test]
+fn a_program_that_does_not_decode_keeps_its_place() {
+    let mut doc = Document::new_empty();
+    let mut sd = Dict::new();
+    sd.set(b"Filter".to_vec(), Object::name("NoSuchDecode"));
+    let p = doc.add(Object::Stream(Stream::from_raw(sd, b"program bytes behind a filter nothing reads".to_vec())));
+    let fd = descriptor(&mut doc, "Broken", 32, "FontFile2", p);
+    let f = font(&mut doc, "TrueType", "Broken", Some("WinAnsiEncoding"), true, fd);
+    text_page(&mut doc, &[("F0", f)]);
+    let report = unembed(&mut doc, &Request::default()).unwrap();
+    let got = report.fonts.iter().find(|r| r.font == Some(f)).map(|r| r.outcome);
+    assert_eq!(got, Some(Outcome::Refused(Refusal::ProgramUnreadable)));
+    assert!(dict(&doc, fd).contains(b"FontFile2"));
 }
