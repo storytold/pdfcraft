@@ -970,7 +970,8 @@ impl PdfCraftApp {
                         forms.focus = None;
                         forms.refused_off_screen = None;
                     }
-                    self.settle_typing_for_tool(ctx, i);
+                    // The frame's normal edit path applies the queued commit (and keeps its follow-ups), quietly.
+                    self.settle_typing_quietly(i);
                 }
                 self.notify_fmt(
                     "Click on the page to add a {tool}, or drag to set its size",

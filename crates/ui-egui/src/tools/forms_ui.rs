@@ -80,6 +80,9 @@ pub struct FormView {
     /// The editor handed the keys on (Tab, Shift+Tab): the field the session moved to takes the key focus in the
     /// next pass, from its page part, as Tab onto the part would give it.
     pub(crate) refocus: bool,
+    /// The user chose a field tool: the typing queued on this tab is applied in this frame's edit path, but a refusal
+    /// is only said, not reopened. Read and cleared by the next apply.
+    pub(crate) settle_quietly: bool,
     /// Fields modified by the user whose appearance stream has not been rasterized by the render worker yet.
     /// Tracked as (field_name, page_index) so committed edits stay immediately visible without flicker.
     pub unbaked: HashSet<(String, usize)>,
