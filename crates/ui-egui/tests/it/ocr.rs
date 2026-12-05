@@ -27,8 +27,7 @@ fn set_field(h: &mut Harness<'_, PdfCraftApp>, field: &str, value: serde_json::V
 
 /// Presses OK of the open Recognize Text dialog.
 fn confirm_recognize(h: &mut Harness<'_, PdfCraftApp>) {
-    let ctx = h.ctx.clone();
-    assert!(h.state_mut().dialogs.confirm::<craft::ui::patterns::form_dialogs::HostedParamDialog>(&ctx), "OK was enabled");
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Recognize text").click();
     h.run_steps(3);
 }
 
@@ -45,6 +44,45 @@ fn scan() -> Vec<u8> {
     let id = s.open("text.pdf", None, text, None).unwrap();
     let png = export::Exporter::new(s.get(id).unwrap()).png(0, 150.0).unwrap();
     s.create_from_images(&[("scan.png".into(), png)]).unwrap().to_vec()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn manage_languages_keeps_search_open_and_returns_to_the_pending_recognition() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = app_on(Arc::new(ScriptedFiles::new()));
+        app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+        app.open_bytes(&cc.egui_ctx, "scan.pdf", None, scan()).unwrap();
+        app
+    });
+    h.run_steps(4);
+    assert!(h.execute("ocr.recognize"));
+    h.run_steps(2);
+    set_field(&mut h, "skip_text_pages", serde_json::json!(false));
+    h.get_by_role_and_label(Role::Button, "Manage Languages…").click();
+    h.run_steps(3);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while h.get_by_role_and_label(Role::ComboBox, "Language").accesskit_node().is_disabled() {
+        assert!(std::time::Instant::now() < deadline, "Tesseract discovery did not finish");
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        h.run_steps(2);
+    }
+    h.get_by_role_and_label(Role::ComboBox, "Language").click();
+    h.run_steps(3);
+    for letter in ["G", "e", "r", "m", "a", "n"] {
+        h.get_by_label("Language Search").type_text(letter);
+        h.run_steps(2);
+    }
+    h.get_by_label("German").click();
+    h.run_steps(2);
+    h.get_by_label("Done").click();
+    h.run_steps(3);
+    let parent =
+        h.state().dialogs.get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(craft::ui::dialog::dialog_id("ocr.recognize")).unwrap();
+    assert_eq!(parent.fields().bool("skip_text_pages"), Some(false));
 }
 
 #[test]

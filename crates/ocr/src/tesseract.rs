@@ -38,6 +38,8 @@ pub const LANGUAGE_CODES: &[(&str, &str)] = &[
     ("pt", "por"),
     ("ru", "rus"),
     ("zh", "chi_sim"),
+    ("zh-hant", "chi_tra"),
+    ("zh-hant+en", "chi_tra+eng"),
     ("ja", "jpn"),
     ("ko", "kor"),
     ("ar", "ara"),
@@ -75,6 +77,16 @@ pub fn configured_path() -> Option<PathBuf> {
     let value = std::env::var_os("PDFCRAFT_TESSERACT")?;
     let program = PathBuf::from(value);
     program_is_executable(&program).then_some(program)
+}
+
+fn reported_data_directory(out: &str, err: &str) -> Result<PathBuf, String> {
+    out.lines()
+        .chain(err.lines())
+        .filter_map(|line| line.strip_prefix("List of available languages in \""))
+        .filter_map(|rest| rest.rsplit_once("\" ("))
+        .map(|(dir, _)| PathBuf::from(dir))
+        .find(|p| p.is_absolute() && p.is_dir())
+        .ok_or_else(|| "Tesseract did not report an accessible tessdata directory.".into())
 }
 
 /// The program [`TesseractCli::find`] would run: a set `configured` location (the value of
@@ -193,6 +205,33 @@ pub fn parse_tsv(tsv: &str) -> Vec<Line> {
     parse_tsv_bounded(tsv).0
 }
 
+/// Tesseract can return one word box per Han character. PDF readers infer
+/// spaces between separately positioned words, breaking phrase searches.
+fn join_adjacent_han(lines: &mut [Line]) {
+    let han = |c: char| matches!(c, '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{2fa1f}');
+    for line in lines {
+        line.words.dedup_by(|next, prev| {
+            let [x, y, right, bottom] = next.rect;
+            let [left, top, end, base] = prev.rect;
+            let height = (base - top).min(bottom - y);
+            if !prev.text.ends_with(han)
+                || !next.text.starts_with(han)
+                || height <= 0.0
+                || x < left
+                || right <= end
+                || x - end > height * 0.5
+                || base.min(bottom) - top.max(y) < height * 0.5
+            {
+                return false;
+            }
+            prev.text.push_str(&next.text);
+            prev.rect = [left, top.min(y), right, base.max(bottom)];
+            prev.confidence = prev.confidence.zip(next.confidence).map(|(a, b)| a.min(b));
+            true
+        });
+    }
+}
+
 /// The parser utility keeps its bounded-prefix API; recognition also checks completeness.
 fn parse_tsv_bounded(tsv: &str) -> (Vec<Line>, bool) {
     let mut lines: Vec<Line> = Vec::new();
@@ -269,6 +308,12 @@ impl TesseractCli {
         &self.program
     }
 
+    /// The active data directory reported by the same executable used for recognition.
+    pub fn data_directory(&self) -> Result<PathBuf, String> {
+        let (out, err) = self.run_capture(&["--list-langs"], self.timeout, self.max_output).map_err(|e| e.to_string())?;
+        reported_data_directory(&out, &err)
+    }
+
     /// The program at a user-configured `path`, if it is usable there: only an absolute path
     /// to an existing, executable file is accepted (a directory, a missing file or a relative
     /// path is unavailable, never a panic), and it must answer `--list-langs`.
@@ -300,6 +345,13 @@ impl TesseractCli {
     /// the PATH search.
     pub fn find() -> Option<TesseractCli> {
         TesseractCli::at(locate(std::env::var_os("PDFCRAFT_TESSERACT"), path_search)?)
+    }
+
+    /// Locate the pack directory even when no installed language can be used for recognition.
+    pub fn find_data_directory() -> Result<PathBuf, String> {
+        let program = locate(std::env::var_os("PDFCRAFT_TESSERACT"), path_search)
+            .ok_or("Install Tesseract or configure PDFCRAFT_TESSERACT to manage OCR packs.")?;
+        Self::new(program).data_directory()
     }
 
     /// Run `tesseract --list-langs` and parse it; also decides [`TesseractCli::available`].
@@ -475,7 +527,8 @@ impl Recognizer for TesseractCli {
 
     /// Write the page as a PNG and read it back as TSV.
     fn recognize(&self, image: &OcrImage, options: &RecognizeOptions) -> Result<Vec<Line>, OcrError> {
-        let lang = language_code(&options.language);
+        let language = crate::language_packs::argument(&options.language);
+        let lang = language.as_deref().unwrap_or_else(|| language_code(&options.language));
         let png = encode_png(image)?;
         let dir = TempDir::create()?;
         let png_path = dir.path.join("page.png");
@@ -486,9 +539,12 @@ impl Recognizer for TesseractCli {
         }
         // Fixed argv, no shell: tesseract <png> stdout -l <lang> tsv.
         let tsv = self.run(&[&png_path.to_string_lossy(), "stdout", "-l", lang, "tsv"], self.timeout, self.max_output)?;
-        let (lines, truncated) = parse_tsv_bounded(&tsv);
+        let (mut lines, truncated) = parse_tsv_bounded(&tsv);
         if truncated {
             return Err(OcrError::Recognize(format!("the {MAX_WORDS}-word limit was exceeded; the incomplete reading was rejected")));
+        }
+        if lang.split('+').any(|code| code == "chi_tra") {
+            join_adjacent_han(&mut lines);
         }
         Ok(lines)
     }
@@ -677,11 +733,25 @@ mod tests {
     }
 
     #[test]
+    fn chinese_phrase_keeps_english_and_other_table_cells_separate() {
+        let mut lines = [Line {
+            words: [("CPU", 0.), ("處", 20.), ("理", 31.), ("器", 42.), ("日期", 100.)]
+                .map(|(s, x)| Word::new(s, [x, 0., x + 10., 10.], "tesseract"))
+                .to_vec(),
+        }];
+        join_adjacent_han(&mut lines);
+        assert_eq!(lines[0].words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["CPU", "處理器", "日期"]);
+        assert_eq!(lines[0].words[1].rect, [20., 0., 52., 10.]);
+    }
+
+    #[test]
     fn language_table_maps_and_falls_back() {
         assert_eq!(language_code("en"), "eng");
         assert_eq!(language_code(" EN "), "eng", "trimmed, case-insensitive");
         assert_eq!(language_code("de"), "deu");
         assert_eq!(language_code("ZH"), "chi_sim");
+        assert_eq!(language_code("zh-Hant"), "chi_tra");
+        assert_eq!(language_code("zh-Hant+en"), "chi_tra+eng");
         assert_eq!(language_code("ja"), "jpn");
         assert_eq!(language_code("ko"), "kor");
         assert_eq!(language_code("nl"), "nld");
@@ -747,6 +817,36 @@ mod tests {
         assert_eq!(version_line("tesseract 5.4.0\n leptonica-1.84\n", ""), Some("tesseract 5.4.0".into()));
         assert_eq!(version_line("", "\ntesseract 4.0.0\n"), Some("tesseract 4.0.0".into()), "older versions print it on stderr");
         assert_eq!(version_line("  \n", ""), None);
+    }
+
+    #[test]
+    fn empty_pack_directory_remains_discoverable() {
+        let dir = TempDir::create().unwrap();
+        let header = format!("List of available languages in \"{}\" (0):", dir.path.display());
+        assert!(list_langs_from(&header, "").is_empty());
+        assert_eq!(reported_data_directory(&header, "").unwrap(), dir.path);
+        assert_eq!(reported_data_directory("", &header).unwrap(), dir.path);
+    }
+
+    /// Isolate TESSDATA_PREFIX in a child test process so concurrent OCR tests keep their packs.
+    #[test]
+    fn manage_packs_with_an_empty_tessdata_directory() {
+        const FIXTURE: &str = "PDFCRAFT_TEST_EMPTY_TESSDATA";
+        if let Some(dir) = std::env::var_os(FIXTURE) {
+            assert_eq!(TesseractCli::find_data_directory().unwrap().canonicalize().unwrap(), PathBuf::from(dir).canonicalize().unwrap());
+            assert!(TesseractCli::find().is_none(), "recognition still requires an installed language");
+            return;
+        }
+        let Some(program) = locate(std::env::var_os("PDFCRAFT_TESSERACT"), path_search) else { return };
+        let dir = TempDir::create().unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tesseract::tests::manage_packs_with_an_empty_tessdata_directory"])
+            .env("PDFCRAFT_TESSERACT", program)
+            .env("TESSDATA_PREFIX", &dir.path)
+            .env(FIXTURE, &dir.path)
+            .output()
+            .unwrap();
+        assert!(child.status.success(), "{}", String::from_utf8_lossy(&child.stdout));
     }
 
     #[test]
