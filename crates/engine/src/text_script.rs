@@ -317,9 +317,15 @@ impl<'a> Runs<'a> {
     /// bytes; all of it when `None`) in `script` — smaller, on a raised or lowered baseline, its
     /// characters and font unchanged — or, when it is all in `script` already
     /// ([`Runs::script`]), back on the baseline at the size around it. Empty when the range has
-    /// no text. Neighbouring parts of one size and rise, apart by spaces at most, are one range.
+    /// no text, and when putting it in `script` would move it less than [`MIN_SCRIPT_SHIFT`] (it
+    /// would then read as on the baseline, so a second call would shrink it again). Neighbouring
+    /// parts of one size and rise, apart by spaces at most, are one range.
     pub fn rise_ranges(self, range: Option<&Range<usize>>, script: Script) -> Vec<RangeStyle> {
         let off = self.script(range) == Some(script);
+        let shift = self.ratios.rise(script).abs();
+        if !off && (shift.is_nan() || shift < MIN_SCRIPT_SHIFT) {
+            return Vec::new();
+        }
         let mut merged: Vec<RangeStyle> = Vec::new();
         for next in self.styled_parts(range, script, off) {
             if let Some(last) = merged.last_mut().filter(|last| self.joins(last, &next)) {
@@ -525,6 +531,12 @@ mod tests {
             Runs::of(&block, &lines).with_ratios(ratios).rise_ranges(Some(&range), Script::Super)[0].size.unwrap()
         };
         assert!((alone("BT /F1 6 Tf 4 Ts 72 700 Td (2) Tj ET") - 12.0).abs() < 1e-9, "its own size undone by 0.5");
+        // A distance too small to read back as raised or lowered changes nothing; the other script still works.
+        for (ratios, refused, kept) in [((0.6, 0.0, 0.2), Script::Super, Script::Sub), ((0.6, 0.3, 0.001), Script::Sub, Script::Super)] {
+            let runs = Runs::of(&block, &lines).with_ratios(ScriptRatios::new(ratios.0, ratios.1, ratios.2).unwrap());
+            assert!(runs.rise_ranges(Some(&two), refused).is_empty(), "{ratios:?}");
+            assert_eq!(runs.rise_ranges(Some(&two), kept).len(), 1, "{ratios:?}");
+        }
         for bad in [(0.0, 0.3, 0.2), (1.5, 0.3, 0.2), (0.6, -0.1, 0.2), (0.6, 0.3, f64::NAN), (f64::INFINITY, 0.3, 0.2)] {
             assert_eq!(ScriptRatios::new(bad.0, bad.1, bad.2), None, "{bad:?}");
         }
