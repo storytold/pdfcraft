@@ -68,11 +68,12 @@ const FORM_DATA: &str =
 struct ExportFiles {
     picks: ScriptedFiles,
     downloads: Mutex<Vec<(String, Vec<u8>)>>,
+    hold_saves: bool,
 }
 
 impl Default for ExportFiles {
     fn default() -> Self {
-        Self { picks: ScriptedFiles::held().in_browser(), downloads: Mutex::default() }
+        Self { picks: ScriptedFiles::held().in_browser(), downloads: Mutex::default(), hold_saves: false }
     }
 }
 
@@ -119,7 +120,9 @@ impl Files for ExportFiles {
         let name = request.file_name.clone().expect("export has a file name");
         self.downloads.lock().unwrap().push((name.clone(), bytes));
         let id = self.picks.pick(request);
-        assert!(self.picks.answer_to(id, Picked::Downloaded(name)));
+        if !self.hold_saves {
+            assert!(self.picks.answer_to(id, Picked::Downloaded(name)));
+        }
         id
     }
 
@@ -227,8 +230,7 @@ fn comment_xfdf_downloads_through_the_browser_save_service() {
     assert!(xfdf.contains("<xfdf") && xfdf.contains("Meet by the east gate"), "the download contains the exported note");
 }
 
-fn reduce_in_browser(name: &'static str, input: Vec<u8>) -> (Harness<'static, PdfCraftApp>, Arc<ExportFiles>) {
-    let files = Arc::new(ExportFiles::default());
+fn reduce_in_browser(files: Arc<ExportFiles>, name: &'static str, input: Vec<u8>) -> Harness<'static, PdfCraftApp> {
     let jobs = Arc::new(ManualJobs::new());
     let mut h = output_harness(files.clone(), jobs.clone(), move |app, ctx| {
         app.session = std::mem::take(&mut app.session).with_clock(|| 1_700_000_000);
@@ -243,17 +245,42 @@ fn reduce_in_browser(name: &'static str, input: Vec<u8>) -> (Harness<'static, Pd
         h.step();
     }
     assert!(h.state().optimize_run.is_none());
-    (h, files)
+    h
 }
 
 #[test]
 fn a_reduced_pdf_downloads_through_the_browser_save_service() {
-    let (h, files) = reduce_in_browser("photo.png", super::create::reducible_photo());
+    let files = Arc::new(ExportFiles::default());
+    let h = reduce_in_browser(files.clone(), "photo.png", super::create::reducible_photo());
     let bytes = downloaded(&h, &files, "photo (reduced).pdf");
     assert!(bytes.starts_with(b"%PDF-"));
     assert!(bytes.len() < h.state().session.docs()[0].bytes.len());
     let notice = crate::support::shown_notice(&h).expect("Reduce announces the save");
     assert!(notice.contains("smaller") && notice.contains("photo (reduced).pdf"), "{notice}");
+}
+
+#[test]
+fn a_reduced_pdf_retries_the_same_bytes_after_a_browser_save_fails() {
+    let files = Arc::new(ExportFiles { hold_saves: true, ..Default::default() });
+    let mut h = reduce_in_browser(files.clone(), "photo.png", super::create::reducible_photo());
+    let name = "photo (reduced).pdf";
+    let error = "the file could not be closed";
+    assert!(files.picks.answer(Picked::Failed(error.into())).is_some());
+    h.run_steps(3);
+    let notice = crate::support::shown_notice(&h).expect("Reduce announces the failed save");
+    assert!(notice.contains(name) && notice.contains(error), "{notice}");
+    {
+        let saves = files.downloads.lock().unwrap();
+        assert_eq!(saves.len(), 2, "a failed save retries the existing copy");
+        assert_eq!(saves[0].0, name);
+        assert_eq!(saves[1].0, name);
+        assert!(saves[0].1.starts_with(b"%PDF-"));
+        assert!(saves[0].1 == saves[1].1, "retry sends the same PDF bytes");
+    }
+    assert!(files.picks.answer(Picked::Downloaded(name.into())).is_some());
+    h.run_steps(3);
+    let notice = crate::support::shown_notice(&h).expect("Reduce announces the successful save");
+    assert!(notice.contains(name) && notice.contains("smaller"), "{notice}");
 }
 
 #[test]
@@ -278,7 +305,8 @@ fn an_optimized_pdf_download_announces_what_was_optimized() {
 
 #[test]
 fn a_pdf_already_too_small_to_reduce_saves_no_browser_copy() {
-    let (h, files) = reduce_in_browser("notes.txt", "lorem ipsum ".repeat(500).into_bytes());
+    let files = Arc::new(ExportFiles::default());
+    let h = reduce_in_browser(files.clone(), "notes.txt", "lorem ipsum ".repeat(500).into_bytes());
     assert!(files.downloads.lock().unwrap().is_empty(), "the small-file result produced no save");
     h.get_by_label_contains("No copy was saved");
 }
@@ -337,7 +365,7 @@ fn measurement_csv_downloads_through_the_browser_save_service() {
 #[test]
 fn native_office_export_writes_to_the_path_from_the_picker() {
     let path = PathBuf::from("/exports/chosen.html");
-    let files = Arc::new(ExportFiles { picks: ScriptedFiles::answering([Picked::Paths(vec![path.clone()])]), downloads: Mutex::default() });
+    let files = Arc::new(ExportFiles { picks: ScriptedFiles::answering([Picked::Paths(vec![path.clone()])]), ..ExportFiles::default() });
     let mut h = output_harness(files.clone(), Arc::new(ManualJobs::new()), open_fixture);
     assert!(h.execute("export.html"));
     h.run_steps(4);

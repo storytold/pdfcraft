@@ -223,7 +223,7 @@ impl PdfCraftApp {
         let name = format!("{stem} area.png");
         let request = PickRequest::save("snapshot").file_name(name).filter("PNG", &["png"]);
         if self.host.files().browser_saves() {
-            self.save_browser_output(request, png, None);
+            self.save_browser_output(request, png, None, None);
             return;
         }
         self.pick_first(request, None, move |app, _, path| match craft::atomic::atomic_write(&path, &png) {

@@ -20,6 +20,9 @@ type Then = Box<dyn FnOnce(&mut PdfCraftApp, &egui::Context, Picked)>;
 /// A save's custom success notice, with the downloaded name or chosen path.
 type BrowserSaved = Box<dyn FnOnce(&mut PdfCraftApp, String)>;
 
+/// Recovery after reporting a failed save, with the original success callback.
+type BrowserSaveFailed = Box<dyn FnOnce(&mut PdfCraftApp, BrowserSaved)>;
+
 /// The picks asked for and not answered yet, each with the document it acts on and its
 /// continuation. Keyed by ticket, in the order they were asked (tickets grow).
 #[derive(Default)]
@@ -53,7 +56,13 @@ impl PdfCraftApp {
     }
 
     /// Give a browser output to the file service and report its completed save on a later pass.
-    pub(crate) fn save_browser_output(&mut self, request: PickRequest, bytes: Vec<u8>, saved: Option<BrowserSaved>) {
+    pub(crate) fn save_browser_output(
+        &mut self,
+        request: PickRequest,
+        bytes: Vec<u8>,
+        saved: Option<BrowserSaved>,
+        failed: Option<BrowserSaveFailed>,
+    ) {
         let name = request.file_name.clone().unwrap_or_default();
         let id = self.host.files().save(request, bytes);
         self.picks.waiting.insert(
@@ -74,7 +83,12 @@ impl PdfCraftApp {
                             }
                         }
                     }
-                    Picked::Failed(e) => app.notify_fmt("Couldn't save {name}: {e}", &[("name", &name), ("e", &e)]),
+                    Picked::Failed(e) => {
+                        app.notify_fmt("Couldn't save {name}: {e}", &[("name", &name), ("e", &e)]);
+                        if let (Some(failed), Some(saved)) = (failed, saved) {
+                            failed(app, saved);
+                        }
+                    }
                     // process_picks reports Unavailable.
                     Picked::Cancelled | Picked::Unavailable(_) | Picked::Contents(_) => {}
                 }),
