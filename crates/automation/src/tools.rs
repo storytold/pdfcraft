@@ -1563,6 +1563,10 @@ pub fn tools() -> Vec<ToolDef> {
             )),
         t("js_enabled", "JavaScript on or off", "Preferences ▸ JavaScript ▸ Enable Acrobat JavaScript: set it with `enabled`, or read it. With JavaScript off, field scripts other than Acrobat's AF calls don't run.")
             .with(schema(json!({ "enabled": { "type": "boolean" } }), &[])),
+        #[cfg(target_os = "macos")]
+        t("ocr_install_tesseract", "Set up external OCR engine", "Install the Tesseract OCR program on macOS through Homebrew. This changes Homebrew packages and downloads software; set confirm to true only when you want to proceed. Refused when automation file roots are configured because the installation writes outside those roots. The result reports whether the executable runs and whether language data is available.")
+            .cmd("ocr.install_tesseract")
+            .with(schema(json!({ "confirm": { "type": "boolean", "description": "Must be true to install Tesseract with Homebrew." } }), &["confirm"])),
         t("ocr_recognize", "Recognize text (OCR)", "Scan & OCR ▸ Recognize text: render pages, read the words in them and add them as invisible text over the page image, so scanned pages become searchable and selectable (a searchable image; the image is not changed). Pages that already have text are skipped unless skip_text_pages or force_ocr say otherwise; words overlapping existing text are omitted and counted as already_on_page. With output_mode \"editable\" nothing is applied: a NEW document of visible text at the recognised boxes is written to out (which must not be the source; empty pages stay blank). engine and strategy choose the readers (an engine that cannot run is an error named up front); the four preprocessing flags clean the raster first. region reads just that part of one page ([x0, y0, x1, y1] in points from the top-left of the displayed page). Returns each page's recognised text, word count or why it was skipped. Needs the engines (ocr_status). Searchable output is undoable as one step.")
             .cmd("ocr.recognize")
             .with(schema(
