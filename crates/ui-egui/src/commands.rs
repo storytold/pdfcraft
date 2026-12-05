@@ -966,10 +966,11 @@ impl PdfCraftApp {
                 // the user finished that typing. A refusal is said once and dropped, so the old editor does not reopen
                 // and the view does not move while the user places a field.
                 if let Some(i) = active {
-                    let forms = &mut self.views[i].session.forms;
-                    forms.focus = None;
-                    forms.refused_off_screen = None;
-                    self.apply_scroll_commit(ctx, i, false);
+                    if let Some(forms) = self.views.get_mut(i).map(|v| &mut v.session.forms) {
+                        forms.focus = None;
+                        forms.refused_off_screen = None;
+                    }
+                    self.settle_typing_for_tool(ctx, i);
                 }
                 self.notify_fmt(
                     "Click on the page to add a {tool}, or drag to set its size",
