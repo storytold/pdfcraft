@@ -534,3 +534,55 @@ fn a_form_paints_with_the_pattern_it_inherits_and_the_font_it_starts_with() {
     let solid = inherits("0 g 0 0 1 1 re f");
     assert!(!solid.asks() && solid.proven(), "{solid:?}");
 }
+
+#[test]
+fn a_form_drawn_again_and_again_under_one_pattern_is_walked_once() {
+    let mut doc = Document::new_empty();
+    let tile = stream(&mut doc, dict(&[("PatternType", Object::Int(1)), ("Resources", Object::Dict(Dict::new()))]), "0 0 1 1 re f");
+    let f = form(&mut doc, Dict::new(), "0 0 1 1 re f");
+    let resources = dict(&[("Pattern", xobjects(&[("T", tile)])), ("XObject", xobjects(&[("F", f)]))]);
+    let draws = 40;
+    add_page(&mut doc, resources, &format!("/Pattern cs /T scn {}", "/F Do ".repeat(draws)));
+    let limits = Limits { streams: 8, ..Limits::DOCUMENT };
+    assert!(limits.streams < draws);
+
+    let found = overprint_use_within(&doc, &pdfcraft_model::pages(&doc), limits);
+    assert!(!found.asks() && found.proven(), "{found:?}");
+    assert_eq!(found, walk(&doc));
+}
+
+#[test]
+fn a_tile_starts_with_the_font_the_stream_naming_its_pattern_started_with() {
+    // Form `F` names the pattern `T` and sets no font; the tile shows `a` without `Tf`, so it
+    // draws `T3`'s glyph, which turns overprint on, only when `F` is drawn with `T3` in force.
+    let drawn = |page_content: &str| {
+        let mut doc = Document::new_empty();
+        let glyph = stream(&mut doc, Dict::new(), "0 0 d0 /Over gs 0 0 1 1 re f");
+        let t3 = type3(&mut doc, &[("a", glyph)], Some(dict(&[("ExtGState", over())])));
+        let tile = stream(&mut doc, dict(&[("PatternType", Object::Int(1)), ("Resources", Object::Dict(Dict::new()))]), "BT (a) Tj ET");
+        let f = form(&mut doc, dict(&[("Pattern", xobjects(&[("T", tile)]))]), "/Pattern cs /T scn 0 0 1 1 re f");
+        add_page(&mut doc, dict(&[("Font", xobjects(&[("T3", t3)])), ("XObject", xobjects(&[("F", f)]))]), page_content);
+        (walk(&doc), glyph)
+    };
+
+    let (with_font, glyph) = drawn("/T3 1 Tf /F Do");
+    assert!(with_font.asks() && with_font.object == Some(glyph.to_string()), "{with_font:?}");
+    let (without, _) = drawn("/F Do");
+    assert!(!without.asks() && without.proven(), "{without:?}");
+}
+
+#[test]
+fn a_long_differences_array_counts_against_the_walk_s_operators() {
+    let mut doc = Document::new_empty();
+    let glyph = stream(&mut doc, Dict::new(), "0 0 d0 0 0 1 1 re f");
+    let entries = 150;
+    let t3 = type3(&mut doc, &vec![("a", glyph); entries], None);
+    add_page(&mut doc, dict(&[("Font", xobjects(&[("T3", t3)]))]), "BT /T3 1 Tf (a) Tj ET");
+    let operators = 40;
+    assert!(operators < entries as u64);
+
+    let whole = walk(&doc);
+    assert!(!whole.asks() && whole.proven(), "{whole:?}");
+    let short = overprint_use_within(&doc, &pdfcraft_model::pages(&doc), Limits { operators, ..Limits::DOCUMENT });
+    assert!(!short.proven(), "{short:?}");
+}
