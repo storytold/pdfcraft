@@ -150,7 +150,8 @@ fn the_open_button_on_the_tab_strip_is_in_the_interface_language() {
 fn the_open_button_on_the_tab_strip_has_no_ellipsis() {
     let h = harness(|_| {});
     let button = h.get_by_role_and_label(Role::Button, "Open");
-    assert!(button.rect().bottom() < 120.0, "the button is on the tab strip, at the top");
+    let strip = h.get_by_label("Documents").rect();
+    assert!(strip.contains_rect(button.rect()), "the button is on the Documents tab strip");
     assert!(h.query_by_label("Open…").is_none(), "no ellipsis on the strip's button");
 }
 

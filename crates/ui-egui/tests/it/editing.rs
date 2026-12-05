@@ -762,10 +762,7 @@ fn quitting_with_unsaved_changes_asks_for_each_document() {
         let ctx_h = h.ctx.clone();
         h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
     }
-    // Quit has a shortcut on macOS only (#9227): Exit on Windows and Linux has none.
-    h.ctx.set_os(egui::os::OperatingSystem::Mac);
-    h.run_steps(2);
-    h.key_press_modifiers(Modifiers { mac_cmd: true, command: true, ..Modifiers::NONE }, Key::Q);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Q);
     h.run_steps(3);
     assert!(h.query_all_by_label_contains("Save changes to “doc.pdf”").next().is_some());
     h.get_by_label(dont_save()).click();
@@ -884,10 +881,7 @@ fn quitting_with_unsaved_changes_still_remembers_every_file() {
         h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
     }
     h.state_mut().active = Some(1);
-    // Quit has a shortcut on macOS only (#9227): Exit on Windows and Linux has none.
-    h.ctx.set_os(egui::os::OperatingSystem::Mac);
-    h.run_steps(2);
-    h.key_press_modifiers(Modifiers { mac_cmd: true, command: true, ..Modifiers::NONE }, Key::Q);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Q);
     h.run_steps(3);
     // Each unsaved tab closes as it is answered, before PdfCraft quits.
     for _ in 0..2 {
@@ -1905,11 +1899,11 @@ fn password_field<'h>(h: &'h Harness<'static, PdfCraftApp>) -> egui_kittest::Nod
 /// The password dialog is open and asks for the permissions password (its OK is Unlock), or for the one that opens
 /// the file (Open).
 fn password_dialog_asks(h: &Harness<'static, PdfCraftApp>, permissions: bool) {
-    h.get_by_role(Role::Dialog);
+    let dialog = h.get_by_role(Role::Dialog).rect();
     let _ = password_field(h);
-    // The tab strip's own Open button is not the dialog's.
+    // The tab strip's own Open button is not the dialog's: the dialog's lies inside the dialog.
     let label = if permissions { "Unlock" } else { "Open" };
-    assert!(h.get_all_by_role_and_label(Role::Button, label).any(|n| n.rect().top() > 120.0), "the dialog has {label}");
+    assert!(h.get_all_by_role_and_label(Role::Button, label).any(|n| dialog.contains_rect(n.rect())), "the dialog has {label}");
 }
 
 fn type_password(h: &mut Harness<'static, PdfCraftApp>, password: &str) {

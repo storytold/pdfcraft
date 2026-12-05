@@ -40,6 +40,11 @@ pub(crate) fn mac_shortcuts(ctx: &egui::Context) -> bool {
     ctx.os() == egui::os::OperatingSystem::Mac
 }
 
+/// Whether this is Windows, where File > Exit has no shortcut (#9227). Linux keeps Ctrl+Q and macOS ⌘Q.
+pub(crate) fn windows_shortcuts(ctx: &egui::Context) -> bool {
+    ctx.os() == egui::os::OperatingSystem::Windows
+}
+
 /// How a shortcut is written in the current interface language: `⇧⌘S` on macOS, and elsewhere the key names
 /// of the catalog's `key` context (`Strg+Umschalt+S`), which fall back to the English names.
 pub(crate) fn shortcut_text(shortcut: Shortcut, mac: bool) -> String {
