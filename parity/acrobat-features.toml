@@ -6887,11 +6887,16 @@ title = "Deskew"
 area = "I"
 tier = "P1"
 milestone = "M10"
-status = "partial"
-commands = ["ocr.recognize"]
-tools = ["ocr_recognize"]
-evidence = ["crates/ocr/src/preprocess.rs::skew_is_estimated_and_straight_pages_are_left_alone", "crates/ocr/src/preprocess.rs::deskew_inverse_maps_off_centre_points_back_onto_the_source_line"]
-notes = "Opt-in: skew estimated over +/-5 degrees by a shear-scored projection profile; conservative no-ops (under 64 px, blank, below 0.1 degrees, no clear winner); boxes map back off-centre-exact through the composed inverse. Correction is proven at the preprocessing layer; a cited end-to-end test of a skewed page through the workflow is still owed."
+status = "shipped"
+commands = ["ocr.deskew", "ocr.deskew_all", "ocr.recognize"]
+tools = ["page_deskew", "ocr_recognize"]
+evidence = [
+    "crates/engine/src/tests.rs::deskew_page_straightens_a_skewed_scan_and_keeps_the_page",
+    "crates/automation/tests/it/automation.rs::deskew_pages_through_tools",
+    "crates/ui-egui/tests/it/deskew.rs::the_deskew_commands_are_wired_and_leave_a_blank_page_alone",
+    "crates/ocr/src/preprocess.rs::skew_is_estimated_and_straight_pages_are_left_alone",
+]
+notes = "Scan & OCR ▸ Straighten page and Straighten all pages: the page's skew is measured (text lines first, then the page's long rules on pages with little text) and the page's picture is rotated about its centre, so the page keeps its size; pages already straight, pages whose skew cannot be judged, and pages that carry searchable text or did not render completely are reported rather than changed. The same estimator runs, opt-in, before recognition (skew over +/-5 degrees by a shear-scored projection profile; conservative no-ops under 64 px, blank, below 0.1 degrees, no clear winner), and boxes map back off-centre-exact through the composed inverse."
 
 [[feature]]
 id = "ocr.despeckle"
