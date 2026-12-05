@@ -156,6 +156,12 @@ pub struct OcrSettings {
     /// file; an invalid configuration makes the engine unavailable rather than silently
     /// searching the PATH. `None` means the PATH search decides.
     pub tesseract_path: Option<String>,
+    /// The add-on roots this job looks for OCR packs in, when it names its own (an automation
+    /// call's `launcher_packs` and `pack_folder`, through `addons::roots_for`): `None` for the
+    /// app's choice (`set_pack_sources`). It decides the Tesseract language pack each page is read with and,
+    /// when the built-in engine isn't loaded yet, where its models are looked for. Known limit:
+    /// the built-in engine stays loaded once found, wherever it was found.
+    pub pack_roots: Option<Vec<std::path::PathBuf>>,
 }
 
 /// A recognised word whose box is at least this much covered by the page's own text is that
@@ -212,6 +218,7 @@ impl Default for OcrSettings {
             region: None,
             low_confidence_threshold: 60.0,
             tesseract_path: None,
+            pack_roots: None,
         }
     }
 }
@@ -565,7 +572,7 @@ pub fn recognizers(settings: &OcrSettings) -> Result<Recognizers, String> {
     let cache = slot.get_or_insert_with(|| EngineCache { ocrs: None });
     if cache.ocrs.is_none() {
         // Cheap to re-attempt while the models are missing; expensive work is cached forever.
-        cache.ocrs = pdfcraft_ocr::OcrsRecognizer::find().ok().map(|r| Arc::new(r) as Arc<dyn Recognizer>);
+        cache.ocrs = pdfcraft_ocr::OcrsRecognizer::find_among(settings.pack_roots.as_deref()).ok().map(|r| Arc::new(r) as Arc<dyn Recognizer>);
     }
     let ocrs = cache.ocrs.clone();
     match settings.engine {
@@ -858,7 +865,7 @@ impl OcrSteps {
             info,
             existing,
             strategy: settings.strategy,
-            options: pdfcraft_ocr::RecognizeOptions { language: settings.language.clone() },
+            options: pdfcraft_ocr::RecognizeOptions { language: settings.language.clone(), pack_roots: settings.pack_roots.clone() },
             output_mode: settings.output_mode,
         })
     }

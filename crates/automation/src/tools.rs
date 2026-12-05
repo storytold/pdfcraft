@@ -1575,6 +1575,8 @@ pub fn tools() -> Vec<ToolDef> {
                     "deskew": { "type": "boolean", "description": "Straighten skewed text lines before reading (default false)." },
                     "denoise": { "type": "boolean", "description": "A 3×3 median filter against scan speckle (default false)." },
                     "binarize": { "type": "boolean", "description": "Sauvola binarization: ink to black, paper to white (default false)." },
+                    "launcher_packs": { "type": "boolean", "description": "For this call only: read OCR packs from the shared folder ArtCraft Launcher installs into (default: the app's choice, on unless turned off in Recognize Text)." },
+                    "pack_folder": { "type": "string", "description": "For this call only: a folder of OCR packs inside the automation read root, read before the app's own pack folders. It supplies Tesseract language packs and, while the built-in engine has no models loaded, its models." },
                 }),
                 &["doc"],
             )),
@@ -1596,6 +1598,8 @@ pub fn tools() -> Vec<ToolDef> {
                     "binarize": { "type": "boolean" },
                     "skip_text_pages": { "type": "boolean", "description": "Leave pages that already contain text alone (default true)." },
                     "force_ocr": { "type": "boolean", "description": "Read pages even when the skip options would leave them alone (default false)." },
+                    "launcher_packs": { "type": "boolean", "description": "For this call only: read OCR packs from ArtCraft Launcher's shared folder (default: the app's choice)." },
+                    "pack_folder": { "type": "string", "description": "For this call only: a folder of OCR packs inside the automation read root, read before the app's own." },
                 }),
                 &["doc"],
             )),
@@ -1624,6 +1628,8 @@ pub fn tools() -> Vec<ToolDef> {
                     "deskew": { "type": "boolean" },
                     "denoise": { "type": "boolean" },
                     "binarize": { "type": "boolean" },
+                    "launcher_packs": { "type": "boolean", "description": "For this call only: read OCR packs from ArtCraft Launcher's shared folder (default: the app's choice)." },
+                    "pack_folder": { "type": "string", "description": "For this call only: a folder of OCR packs inside the automation read root, read before the app's own." },
                 }),
                 &["paths", "folder"],
             )),
@@ -1632,10 +1638,10 @@ pub fn tools() -> Vec<ToolDef> {
             .cmd("ocr.recognize")
             .with(schema(json!({}), &[])),
         #[cfg(not(target_arch = "wasm32"))]
-        t("ocr_models", "OCR model add-ons", "List the OCR model add-ons found in folder, or in the ocr-addons folder of each model search directory (ocr_status) when folder is omitted. An add-on is a folder holding a pdfcraft-ocr-model.txt manifest (name, engine, label, languages, version, licence, SHA-256 per file); a folder named ocrs directly under a root is a bare ocrs model. Up to 3 folder levels are searched; links are not followed. Returns each model's name, engine, label, languages, version, licence and folder, and whether every listed file matches its SHA-256 (verified; unverified says why: a mismatch names the file and both digests; files over 1 GiB, or past 4 GiB in one call, are not checked). On a repeated name the first found wins; the others are listed under shadowed with shadowed_by. Folders skipped for a bad manifest, a link, unknown manifest keys or a limit are listed under notes. Roots and folders outside the automation read root are counted under outside, not read. verify false skips the hashing. Lists only: nothing is installed, downloaded or run, and recognition does not use add-ons yet.")
+        t("ocr_models", "OCR model add-ons", "List the OCR model add-ons found in folder, or in the ocr-addons folder of each model search directory (ocr_status) when folder is omitted. An add-on is a folder holding a pdfcraft-ocr-model.txt manifest (name, engine, label, languages, version, licence, SHA-256 per file); a folder named ocrs directly under a root is a bare ocrs model. Up to 3 folder levels are searched; links are not followed. Returns each model's name, engine, label, languages, version, licence and folder, and whether every listed file matches its SHA-256 (verified; unverified says why: a mismatch names the file and both digests; files over 1 GiB, or past 4 GiB in one call, are not checked). On a repeated name the first found wins; the others are listed under shadowed with shadowed_by. Folders skipped for a bad manifest, a link, unknown manifest keys or a limit are listed under notes. Roots and folders outside the automation read root are counted under outside, not read. verify false skips the hashing. Without folder the roots are the ones recognition reads, in order: the ocr-addons folders, the app's pack folders, then the shared folder ArtCraft Launcher installs into (CRAFT_OCR_MODELS names another); launcher_packs and pack_folder change them for this call. Lists only: nothing is installed, downloaded or run.")
             .ro()
             .cmd("ocr.recognize")
-            .with(schema(json!({ "folder": { "type": "string" }, "verify": { "type": "boolean", "description": "Check each listed file's SHA-256 (default true)." } }), &[])),
+            .with(schema(json!({ "folder": { "type": "string" }, "verify": { "type": "boolean", "description": "Check each listed file's SHA-256 (default true)." }, "launcher_packs": { "type": "boolean", "description": "Without folder: include ArtCraft Launcher's shared folder (default: the app's choice)." }, "pack_folder": { "type": "string", "description": "Without folder: a folder of OCR packs inside the automation read root, listed before the app's own." } }), &[])),
         t("doc_export_all_images", "Export all images", "Write the images that pages use into a folder (`<name>_Page_<n>_Image_<k>.jpg|png`, n zero-padded to the page count's digits), each once: JPEG images unchanged, others as PNG with their soft mask as alpha. min_size skips images with fewer pixels on their shorter side. Images that can't be decoded yet (JPEG 2000, separations), or past what one export may decode or hold, are listed under skipped, with the reason. Includes unsaved edits.")
             .cmd("export.all_images")
             .with(schema(

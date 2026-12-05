@@ -65,6 +65,15 @@ impl Automation {
                 *flag = on;
             }
         }
+        // Where this call looks for OCR packs, for this call only (the app's choice otherwise).
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            settings.pack_roots = self.ocr_pack_sources(a)?.map(|s| pdfcraft_engine::ocr::addons::roots_for(&s));
+        }
+        #[cfg(target_arch = "wasm32")]
+        if a.opt_bool("launcher_packs")?.is_some() || a.opt_str("pack_folder")?.is_some() {
+            return Err(ToolError::InvalidArgs("OCR packs can't be read in the web build".into()));
+        }
         Ok(settings)
     }
 

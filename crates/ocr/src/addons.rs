@@ -149,49 +149,127 @@ fn roots_with(search_dirs: Vec<PathBuf>, sources: PackSources, shared: Option<Pa
     roots
 }
 
-/// Folders that verified, with the manifest's modified time and length when they did: a pack is
-/// hashed once per change, not for every page.
-static VERIFIED: std::sync::Mutex<Vec<(PathBuf, Option<std::time::SystemTime>, u64)>> = std::sync::Mutex::new(Vec::new());
-
-fn manifest_stamp(folder: &Path) -> Option<(Option<std::time::SystemTime>, u64)> {
-    let meta = std::fs::symlink_metadata(folder.join(MANIFEST_FILE)).ok().filter(Metadata::is_file)?;
-    Some((meta.modified().ok(), meta.len()))
+/// The search roots for `sources`: [`default_roots`] as they would be with `sources` set. Lets a
+/// caller (an automation call) look in other folders without changing the process-wide choice.
+#[must_use]
+pub fn roots_for(sources: &PackSources) -> Vec<PathBuf> {
+    roots_with(crate::Models::search_dirs(), sources.clone(), shared_root())
 }
 
-/// Whether `model` verifies, remembering a pass until its manifest changes.
+/// A file's modified time and length, which a verified pack is remembered against.
+type Stamp = (Option<std::time::SystemTime>, u64);
+
+/// The stamps of a pack's manifest and of every file it lists, in manifest order; `None` when one
+/// of them is missing, a link or not a plain file.
+fn pack_stamp(model: &OcrModel) -> Option<Vec<Stamp>> {
+    std::iter::once(MANIFEST_FILE)
+        .chain(model.listed_files())
+        .map(|rel| plain_file(&model.folder, rel).ok().map(|(_, meta)| (meta.modified().ok(), meta.len())))
+        .collect()
+}
+
+/// Folders that verified, with the stamps of their manifest and listed files when they did: a
+/// pack is hashed once per change, not for every page.
+static VERIFIED: std::sync::Mutex<Vec<(PathBuf, Vec<Stamp>)>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether `model` verifies. A pass is remembered until the manifest or any file it lists changes
+/// its modified time or length; then every listed file is hashed again. Known limit: a file
+/// rewritten in place with the same length and modified time is not noticed until something else
+/// about the pack changes.
 fn verified_once(model: &OcrModel) -> bool {
-    let Some((modified, len)) = manifest_stamp(&model.folder) else { return false };
-    let known =
-        VERIFIED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|(f, m, l)| *f == model.folder && *m == modified && *l == len);
+    let Some(before) = pack_stamp(model) else { return false };
+    let known = VERIFIED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|(f, s)| *f == model.folder && *s == before);
     if known {
         return true;
     }
     if model.verify().is_err() {
         return false;
     }
+    // A pack that changed while it was hashed is not used this time, and not remembered.
+    if pack_stamp(model).as_ref() != Some(&before) {
+        return false;
+    }
     let mut cache = VERIFIED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    cache.retain(|(f, ..)| *f != model.folder);
+    cache.retain(|(f, _)| *f != model.folder);
     if cache.len() < MAX_MODELS {
-        cache.push((model.folder.clone(), modified, len));
+        cache.push((model.folder.clone(), before));
     }
     true
 }
 
 /// The first add-on of `engine` under `roots` whose manifest lists every file in `required` and
-/// whose listed files all verify. A folder that fails is passed over, never used.
+/// whose listed files all verify (see [`verified_once`] for when they are hashed again). A folder
+/// that fails is passed over, never used.
 #[must_use]
 pub fn verified_for_engine_in(roots: &[PathBuf], engine: &str, required: &[&str]) -> Option<OcrModel> {
-    discover_ocr_models(roots)
-        .models
-        .into_iter()
-        .filter(|m| m.engine == engine && m.manifest.is_some() && required.iter().all(|r| m.listed_files().any(|f| f == *r)) && m.has_files(required))
-        .find(verified_once)
+    discover_ocr_models(roots).models.into_iter().filter(|m| m.engine == engine && m.lists_all(required)).find(verified_once)
 }
 
-/// [`verified_for_engine_in`] over [`default_roots`].
+/// Every add-on of `engine` under `roots` whose listed files all verify, in root order.
+fn verified_of_engine_in(roots: &[PathBuf], engine: &str) -> Vec<OcrModel> {
+    discover_ocr_models(roots).models.into_iter().filter(|m| m.engine == engine && m.manifest.is_some() && verified_once(m)).collect()
+}
+
+/// How long [`verified_among`] reuses a lookup before it searches the roots again: a recognition
+/// run asks once per page, and a pack installed meanwhile is found within this time.
+const LOOKUP_TTL: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// One remembered lookup: what was asked, when, and the answer.
+struct Lookup {
+    roots: Vec<PathBuf>,
+    engine: String,
+    required: Vec<String>,
+    at: std::time::Instant,
+    found: Option<OcrModel>,
+}
+
+static LOOKUPS: std::sync::Mutex<Vec<Lookup>> = std::sync::Mutex::new(Vec::new());
+
+/// [`verified_for_engine_in`], remembered for [`LOOKUP_TTL`] so the roots are not searched for
+/// every page. A remembered pack is still checked each time ([`verified_once`]: its stamps, and a
+/// new hash once they change); one that fails is dropped and the roots are searched again.
+fn verified_among(roots: &[PathBuf], engine: &str, required: &[&str], now: std::time::Instant) -> Option<OcrModel> {
+    let same = |l: &Lookup| l.roots == roots && l.engine == engine && l.required.iter().map(String::as_str).eq(required.iter().copied());
+    let remembered = LOOKUPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .find(|l| same(l) && now.checked_duration_since(l.at).is_some_and(|age| age < LOOKUP_TTL))
+        .map(|l| l.found.clone());
+    match remembered {
+        Some(None) => return None,
+        Some(Some(model)) if model.has_files(required) && verified_once(&model) => return Some(model),
+        _ => {}
+    }
+    let found = verified_for_engine_in(roots, engine, required);
+    let mut lookups = LOOKUPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    lookups.retain(|l| !same(l));
+    if lookups.len() >= 16 {
+        lookups.remove(0);
+    }
+    lookups.push(Lookup {
+        roots: roots.to_vec(),
+        engine: engine.to_string(),
+        required: required.iter().map(|r| (*r).to_string()).collect(),
+        at: now,
+        found: found.clone(),
+    });
+    found
+}
+
+/// [`verified_for_engine_in`] over [`default_roots`], remembered briefly (see `verified_among`).
 #[must_use]
 pub fn verified_for_engine(engine: &str, required: &[&str]) -> Option<OcrModel> {
-    verified_for_engine_in(&default_roots(), engine, required)
+    verified_among(&default_roots(), engine, required, std::time::Instant::now())
+}
+
+/// The `<code>.traineddata` file names for `languages` (`eng`, or `eng+fra`); `None` when a code
+/// is empty or holds anything but ASCII letters, digits and `_`.
+fn traineddata_files(languages: &str) -> Option<Vec<String>> {
+    languages
+        .split('+')
+        .map(|c| (!c.is_empty() && c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')).then(|| format!("{c}.traineddata")))
+        .collect()
 }
 
 /// The folder of a verified Tesseract add-on under `roots` that holds `<code>.traineddata` for
@@ -199,18 +277,38 @@ pub fn verified_for_engine(engine: &str, required: &[&str]) -> Option<OcrModel> 
 /// add-on holds them all: Tesseract then reads its own language data.
 #[must_use]
 pub fn verified_tessdata_dir_in(roots: &[PathBuf], languages: &str) -> Option<PathBuf> {
-    let files: Vec<String> = languages.split('+').map(|c| format!("{c}.traineddata")).collect();
-    if languages.split('+').any(|c| c.is_empty() || !c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')) {
-        return None;
-    }
+    let files = traineddata_files(languages)?;
     let required: Vec<&str> = files.iter().map(String::as_str).collect();
     verified_for_engine_in(roots, "tesseract", &required).map(|m| m.folder)
 }
 
-/// [`verified_tessdata_dir_in`] over [`default_roots`].
+/// [`verified_tessdata_dir_in`] over `roots` (or [`default_roots`] when `None`), remembered
+/// briefly like [`verified_for_engine`].
 #[must_use]
-pub fn verified_tessdata_dir(languages: &str) -> Option<PathBuf> {
-    verified_tessdata_dir_in(&default_roots(), languages)
+pub fn verified_tessdata_dir(roots: Option<&[PathBuf]>, languages: &str) -> Option<PathBuf> {
+    let files = traineddata_files(languages)?;
+    let required: Vec<&str> = files.iter().map(String::as_str).collect();
+    let roots = roots.map_or_else(default_roots, <[PathBuf]>::to_vec);
+    verified_among(&roots, "tesseract", &required, std::time::Instant::now()).map(|m| m.folder)
+}
+
+/// The Tesseract languages verified packs under `roots` (or [`default_roots`]) hold, each with
+/// the first pack folder that holds it: every listed `<code>.traineddata` at the top of a pack.
+/// Tesseract's own `--list-langs` does not see these, since they are only read with
+/// `--tessdata-dir`.
+#[must_use]
+pub fn verified_tesseract_languages(roots: Option<&[PathBuf]>) -> Vec<(String, PathBuf)> {
+    let roots = roots.map_or_else(default_roots, <[PathBuf]>::to_vec);
+    let mut out: Vec<(String, PathBuf)> = Vec::new();
+    for model in verified_of_engine_in(&roots, "tesseract") {
+        for file in model.listed_files() {
+            let Some(code) = file.strip_suffix(".traineddata") else { continue };
+            if !code.contains('+') && traineddata_files(code).is_some() && !out.iter().any(|(c, _)| c == code) {
+                out.push((code.to_string(), model.folder.clone()));
+            }
+        }
+    }
+    out
 }
 
 /// One discovered model folder.
@@ -262,6 +360,13 @@ impl OcrModel {
     #[must_use]
     pub fn file_path(&self, rel: &str) -> PathBuf {
         rel.split('/').fold(self.folder.clone(), |p, c| p.join(c))
+    }
+
+    /// Whether the manifest lists every file in `required` and each is a plain file reached
+    /// without a link (before any is hashed).
+    #[must_use]
+    pub fn lists_all(&self, required: &[&str]) -> bool {
+        self.manifest.is_some() && required.iter().all(|r| self.listed_files().any(|f| f == *r)) && self.has_files(required)
     }
 
     /// Whether every file in `required` (relative to the folder) is a plain file reached without
@@ -321,6 +426,37 @@ impl OcrModel {
             compare(&path, actual, &digest.sha256)?;
         }
         Ok(manifest.files.len())
+    }
+
+    /// The bytes of the listed file `rel`, read once and checked as [`verify_within`](Self::verify_within)
+    /// checks it (a plain file reached without a link, at most [`MAX_VERIFY_FILE_BYTES`], the
+    /// same file when opened as when looked at), with their SHA-256 compared to the manifest's.
+    /// What a caller loads from here is what matched, even if the file changes afterwards.
+    ///
+    /// # Errors
+    ///
+    /// [`VerifyError::NotAFile`] when the manifest does not list `rel`; otherwise as
+    /// [`verify_within`](Self::verify_within).
+    pub fn read_verified(&self, rel: &str) -> Result<Vec<u8>, VerifyError> {
+        let expected = self.manifest.as_ref().and_then(|m| m.files.iter().find(|f| f.file == rel)).map(|f| f.sha256);
+        let Some(expected) = expected else { return Err(VerifyError::NotAFile { path: self.file_path(rel) }) };
+        let (path, seen) = plain_file(&self.folder, rel)?;
+        let len = seen.len();
+        if len > MAX_VERIFY_FILE_BYTES {
+            return Err(VerifyError::TooLarge { path, len, limit: MAX_VERIFY_FILE_BYTES });
+        }
+        let file = open_unfollowed(&path).map_err(|e| unreadable(&path, &e))?;
+        let opened = file.metadata().map_err(|e| unreadable(&path, &e))?;
+        if !same_plain_file(&seen, &opened) || opened.len() != len {
+            return Err(VerifyError::Changed { path });
+        }
+        let mut data = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
+        file.take(len.saturating_add(1)).read_to_end(&mut data).map_err(|e| unreadable(&path, &e))?;
+        if u64::try_from(data.len()).ok() != Some(len) {
+            return Err(VerifyError::Changed { path });
+        }
+        compare(&path, sha2::Sha256::digest(&data).into(), &expected)?;
+        Ok(data)
     }
 }
 
@@ -874,13 +1010,89 @@ mod tests {
             assert_eq!(verified_tessdata_dir_in(&roots, hostile), None, "{hostile:?}");
         }
         assert!(verified_for_engine_in(&roots, "ocrs", &["eng.traineddata"]).is_none(), "the engine must match");
-        // Tampering after a pass is caught once the manifest changes; the remembered pass is per manifest.
+        // A changed manifest is read and checked again.
         std::fs::write(
             root.join("c-good").join(MANIFEST_FILE),
             format!("name = c-good\nengine = tesseract\nsha256 = eng.traineddata {}\n", "0".repeat(64)),
         )
         .unwrap();
         assert_eq!(verified_tessdata_dir_in(&roots, "eng"), None);
+    }
+
+    /// Moves `file`'s modified time `secs` seconds on, so a change is seen however coarse the
+    /// file system's clock is.
+    fn touch_later(file: &Path, secs: u64) {
+        let at = std::fs::metadata(file).unwrap().modified().unwrap() + std::time::Duration::from_secs(secs);
+        std::fs::File::options().write(true).open(file).unwrap().set_modified(at).unwrap();
+    }
+
+    /// A pass is remembered against the listed files too, not only the manifest: a listed file
+    /// swapped for other bytes of the same length is hashed again and refused.
+    #[test]
+    fn a_listed_file_swapped_after_a_pass_is_checked_again() {
+        let r = scratch();
+        let root = r.path().to_path_buf();
+        pack(&root.join("p"), "p", "tesseract", &[("eng.traineddata", b"good")]);
+        let roots = [root.clone()];
+        assert_eq!(verified_tessdata_dir_in(&roots, "eng"), Some(root.join("p")));
+        let data = root.join("p").join("eng.traineddata");
+        std::fs::write(&data, b"evil").unwrap();
+        touch_later(&data, 5);
+        assert_eq!(verified_tessdata_dir_in(&roots, "eng"), None, "the manifest is unchanged, but its file is not");
+    }
+
+    /// A remembered lookup is reused for a while, so the roots aren't searched for every page,
+    /// but the pack it names is still checked each time; after the time is up the roots are
+    /// searched again and a pack installed meanwhile is found.
+    #[test]
+    fn a_remembered_lookup_is_rechecked_and_expires() {
+        let r = scratch();
+        let (first, second) = (r.path().join("first"), r.path().join("second"));
+        std::fs::create_dir_all(&first).unwrap();
+        pack(&second.join("p"), "p", "tesseract", &[("eng.traineddata", b"good")]);
+        let roots = [first.clone(), second.clone()];
+        let need = ["eng.traineddata"];
+        let t0 = std::time::Instant::now();
+        assert_eq!(verified_among(&roots, "tesseract", &need, t0).map(|m| m.folder), Some(second.join("p")));
+        pack(&first.join("q"), "q", "tesseract", &[("eng.traineddata", b"good")]);
+        assert_eq!(verified_among(&roots, "tesseract", &need, t0).map(|m| m.folder), Some(second.join("p")), "reused within the time");
+        let later = t0 + LOOKUP_TTL;
+        assert_eq!(verified_among(&roots, "tesseract", &need, later).map(|m| m.folder), Some(first.join("q")), "searched again after it");
+        let data = first.join("q").join("eng.traineddata");
+        std::fs::write(&data, b"evil").unwrap();
+        touch_later(&data, 5);
+        assert_eq!(
+            verified_among(&roots, "tesseract", &need, later).map(|m| m.folder),
+            Some(second.join("p")),
+            "a remembered pack that no longer verifies is dropped at once"
+        );
+    }
+
+    /// The languages verified Tesseract packs hold, first pack first; a tampered pack adds none.
+    #[test]
+    fn pack_languages_come_from_verified_packs() {
+        let r = scratch();
+        let root = r.path().to_path_buf();
+        pack(&root.join("a"), "a", "tesseract", &[("fra.traineddata", b"bon"), ("readme.txt", b"hi")]);
+        pack(&root.join("b"), "b", "tesseract", &[("fra.traineddata", b"bon"), ("deu.traineddata", b"gut")]);
+        pack(&root.join("c"), "c", "tesseract", &[("ita.traineddata", b"buono")]);
+        std::fs::write(root.join("c").join("ita.traineddata"), b"cattivo").unwrap();
+        let langs = verified_tesseract_languages(Some(std::slice::from_ref(&root)));
+        assert_eq!(langs, [("fra".to_string(), root.join("a")), ("deu".to_string(), root.join("b"))]);
+    }
+
+    /// `read_verified` hands back only bytes that match the manifest, and only for listed files.
+    #[test]
+    fn read_verified_returns_only_matching_listed_bytes() {
+        let r = scratch();
+        let dir = r.path().join("p");
+        pack(&dir, "p", "ocrs", &[("text-detection.onnx", b"det")]);
+        std::fs::write(dir.join("extra.bin"), b"x").unwrap();
+        let model = verified_for_engine_in(&[r.path().to_path_buf()], "ocrs", &["text-detection.onnx"]).unwrap();
+        assert_eq!(model.read_verified("text-detection.onnx").unwrap(), b"det");
+        assert!(matches!(model.read_verified("extra.bin"), Err(VerifyError::NotAFile { .. })), "not listed");
+        std::fs::write(dir.join("text-detection.onnx"), b"bad").unwrap();
+        assert!(matches!(model.read_verified("text-detection.onnx"), Err(VerifyError::Mismatch { .. })));
     }
 
     #[test]

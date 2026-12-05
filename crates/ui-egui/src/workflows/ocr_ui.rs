@@ -157,7 +157,6 @@ impl OcrDraft {
         if let Some(f) = v["pack_folder"].as_str().filter(|f| std::path::Path::new(f).is_absolute()) {
             self.pack_folder = Some(f.to_string());
         }
-        self.apply_pack_sources();
     }
 
     /// Where OCR packs are looked for, from these choices: a portable copy's own `ocr-addons`
@@ -168,10 +167,12 @@ impl OcrDraft {
         pack_sources_from(self.launcher_packs, self.pack_folder.as_deref())
     }
 
-    /// Makes these choices the ones recognition reads packs from.
+    /// Makes these choices the ones recognition reads packs from (nothing is done when they
+    /// already are). Reading or saving the choices never does this: the app applies the saved
+    /// choice while the dialog is closed, and the dialog's rows while it is open.
     pub fn apply_pack_sources(&self) {
         #[cfg(not(target_arch = "wasm32"))]
-        pdfcraft_engine::ocr::set_pack_sources(self.pack_sources());
+        apply_pack_choice(self.launcher_packs, self.pack_folder.as_deref());
     }
 
     /// The preferences JSON for `persist`.
@@ -202,6 +203,21 @@ fn pack_sources_from(launcher: bool, folder: Option<&str>) -> pdfcraft_engine::o
     let mut folders: Vec<std::path::PathBuf> = crate::settings::portable_dir().map(|d| d.join(ADDONS_FOLDER)).into_iter().collect();
     folders.extend(folder.filter(|f| !f.is_empty()).map(std::path::PathBuf::from).filter(|p| p.is_absolute()));
     PackSources { launcher, folders }
+}
+
+/// Applies a pack choice ([`pdfcraft_engine::ocr::set_pack_sources`]) only when it differs from
+/// the last one applied. The app and the open dialog call this every frame, so an unchanged choice
+/// costs a comparison, not a folder lookup.
+#[cfg(not(target_arch = "wasm32"))]
+fn apply_pack_choice(launcher: bool, folder: Option<&str>) {
+    static APPLIED: std::sync::Mutex<Option<(bool, Option<String>)>> = std::sync::Mutex::new(None);
+    let folder = folder.filter(|f| !f.is_empty());
+    let mut applied = APPLIED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if applied.as_ref().is_some_and(|(l, f)| *l == launcher && f.as_deref() == folder) {
+        return;
+    }
+    pdfcraft_engine::ocr::set_pack_sources(pack_sources_from(launcher, folder));
+    *applied = Some((launcher, folder.map(str::to_string)));
 }
 
 /// The action the OCR pack folder row's Choose… button files.
@@ -402,7 +418,6 @@ fn draft_from(d: &mut OcrDraft, fields: &DialogFields, count: usize) {
     if let Some(folder) = fields.text("pack_folder") {
         d.pack_folder = (!folder.is_empty()).then(|| folder.to_string());
     }
-    d.apply_pack_sources();
 }
 
 /// The Recognize Text dialog over `fields`, in a document of `count` pages whose current page is
@@ -413,7 +428,7 @@ fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> 
     // a copy without models of its own can read text as soon as it is shown a pack folder.
     // Closing the dialog without OK puts the saved choice back.
     #[cfg(not(target_arch = "wasm32"))]
-    pdfcraft_engine::ocr::set_pack_sources(pack_sources_from(fields.bool("launcher_packs").unwrap_or(true), fields.text("pack_folder")));
+    apply_pack_choice(fields.bool("launcher_packs").unwrap_or(true), fields.text("pack_folder"));
     let engine = EngineChoice::parse(fields.text("engine").unwrap_or_default());
     let reason = engine_unavailable_text(engine);
 
@@ -525,7 +540,9 @@ fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> 
         flag(
             "launcher_packs",
             tl!("Use OCR packs installed by ArtCraft Launcher"),
-            Some(tl!("Engines and language packs from the launcher's OCR page, shared by every Craft app")),
+            Some(tl!(
+                "Engines and language packs from the launcher's OCR page, shared by every Craft app. A portable copy reads them too while this is on."
+            )),
         ),
         Param::custom("pack_folder", tl!("OCR pack folder"), |ui, fields, cx| {
             let folder = fields.text("pack_folder").unwrap_or_default().to_string();
@@ -636,6 +653,7 @@ impl PdfCraftApp {
         let Some(confirmed) = self.dialogs.get_mut_by_id::<HostedParamDialog>(dialog_id).and_then(|d| d.take_ok()) else { return };
         let count = self.active_ids().and_then(|(_, id)| self.session.get(id)).map_or(1, |d| d.info.pages.len().max(1));
         draft_from(&mut self.ocr_draft, &confirmed.fields, count);
+        self.ocr_draft.apply_pack_sources();
         let answer = self.start_ocr(ctx);
         if let Some(dialog) = self.dialogs.get_mut_by_id::<HostedParamDialog>(dialog_id) {
             dialog.answer_ok(answer.map_err(Into::into));
@@ -1640,7 +1658,22 @@ mod tests {
         let mut e = OcrDraft::default();
         e.apply_pref(&serde_json::json!({ "pack_folder": "relative/packs" }));
         assert_eq!(e.pack_folder, None, "a relative folder is not a pack folder");
-        OcrDraft::default().apply_pack_sources();
+    }
+
+    /// Reading saved choices and confirming the dialog's fields only fill the draft: neither
+    /// changes where the whole process reads packs, so this test leaves nothing behind for the
+    /// other OCR tests to read.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn reading_pack_choices_does_not_change_the_process_wide_sources() {
+        let before = pdfcraft_engine::ocr::addons::pack_sources();
+        let mut saved = OcrDraft::default();
+        saved.apply_pref(&serde_json::json!({ "launcher_packs": false, "pack_folder": if cfg!(windows) { r"D:\elsewhere" } else { "/elsewhere" } }));
+        assert!(!saved.launcher_packs);
+        let mut confirmed = OcrDraft::default();
+        draft_from(&mut confirmed, &fields_from(&saved, 1), 1);
+        assert_eq!(confirmed.pack_folder, saved.pack_folder);
+        assert_eq!(pdfcraft_engine::ocr::addons::pack_sources(), before);
     }
 
     /// "Automatic" saved without a strategy reads the way Automatic reads by default (the
