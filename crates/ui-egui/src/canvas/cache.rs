@@ -112,12 +112,8 @@ impl DocView {
         self.session.texts.contains_key(&page)
     }
 
-    /// The text-layer step of a pass: takes the layers the jobs have finished (every result is for the current
-    /// content: a change drops the jobs it outdates, so their results are never delivered), then asks for the ones the
-    /// pass needs: the `visible` pages first, then `rest` in the order given (the selection's pages, and while a search
-    /// runs every page from the current one on). Pages whose layer is held, failed or already on its way are not asked
-    /// again, so calling it every pass submits nothing new. The queue's own wake asks for the pass a result needs.
-    pub(crate) fn want_text(&mut self, session: &pdfcraft_engine::Session, visible: &[usize], rest: &[usize]) {
+    /// Install completed layers and update their Find matches.
+    fn drain_text_results(&mut self) {
         while let Some(done) = self.session.text_queue.as_ref().and_then(|queue| queue.try_recv()) {
             let page = done.key;
             let outcome = done.result;
@@ -139,6 +135,15 @@ impl DocView {
                 }
             }
         }
+    }
+
+    /// The text-layer step of a pass: takes the layers the jobs have finished (every result is for the current
+    /// content: a change drops the jobs it outdates, so their results are never delivered), then asks for the ones the
+    /// pass needs: the `visible` pages first, then `rest` in the order given (the selection's pages, and while a search
+    /// runs every page from the current one on). Pages whose layer is held, failed or already on its way are not asked
+    /// again, so calling it every pass submits nothing new. The queue's own wake asks for the pass a result needs.
+    pub(super) fn want_text(&mut self, session: &pdfcraft_engine::Session, visible: &[usize], rest: &[usize], run_inline: bool) {
+        self.drain_text_results();
         self.retain_text_layers(visible);
         let Some(doc) = session.get(self.id) else { return };
         let Some(queue) = self.session.text_queue.as_ref() else { return };
@@ -158,6 +163,15 @@ impl DocView {
                 let out = renderer.render(RenderRequest { page, kind: RequestKind::Text, scale: 1.0, ..Default::default() });
                 TextOutcome { cut: out.warnings.contains(&pdfcraft_render::RenderWarning::ContentTruncated), text: out.text, error: out.error }
             });
+            // No lane will pick up a second web request. Let fresh visible demand lead next pass.
+            if run_inline {
+                break;
+            }
+        }
+        // The inline result wakes the next pass. Install it now so a later edit can invalidate it.
+        if run_inline {
+            queue.run_inline(1);
+            self.drain_text_results();
         }
     }
 
