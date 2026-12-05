@@ -5158,8 +5158,9 @@ fn editing_existing_text_through_tools() {
     assert_eq!(p["lines"].as_array().map(Vec::len), Some(2), "{p}");
 }
 
-/// Format text ▸ Superscript and Subscript without the GUI: a range, then back again over a space
-/// (which has no superscript form), each one undo step; refusals change nothing.
+/// Format text ▸ Superscript and Subscript without the GUI: the run is raised or lowered with a
+/// text rise and a smaller size of the paragraph's font, so the original characters stay in the
+/// text; Undo and Redo take the rise with them; refusals change nothing.
 #[test]
 fn superscript_and_subscript_through_tools() {
     let dir = workdir("text-script");
@@ -5170,25 +5171,39 @@ fn superscript_and_subscript_through_tools() {
     let script = |script: &str, range: Value| json!({ "doc": doc, "page": 2, "paragraph": 1, "script": script, "range": range });
     // "Page 2": the 2 is byte 5.
     let r = ok(&mut a, "text_script", script("superscript", json!([5, 6])));
-    assert_eq!((r["script"].as_str(), r["paragraph"]["text"].as_str()), (Some("superscript"), Some("Page ²")), "{r}");
-    assert_eq!(page_text(&mut a, doc)[1], "Page ²");
-    // " ²": the space has no superscript form, and the range still toggles back.
-    ok(&mut a, "text_script", script("superscript", json!([4, 7])));
+    assert_eq!((r["script"].as_str(), r["paragraph"]["text"].as_str()), (Some("superscript"), Some("Page 2")), "{r}");
+    assert_eq!(page_text(&mut a, doc)[1], "Page 2", "extraction still sees the original word");
+    // The raised run is its own line, set in a smaller size of the paragraph's font.
+    let lines = a.session().get(pdfcraft_engine::DocId(doc)).unwrap().text_lines(1);
+    let raised = lines.iter().find(|l| l.text == "2").expect("the raised run is its own line");
+    assert!(raised.size < 24.0, "the raised run is smaller than the paragraph's 24pt: {lines:?}");
+    assert_eq!(raised.base_font, "Helvetica", "the run keeps the paragraph's font");
+    // A second call applies the same rise: the text is still the original.
+    ok(&mut a, "text_script", script("superscript", json!([5, 6])));
     assert_eq!(paragraph(&mut a), "Page 2");
+    // Undo the second call: the first call's rise remains.
     assert_eq!(ok(&mut a, "edit_undo", json!({ "doc": doc }))["undone"], "Edit text");
-    assert_eq!(paragraph(&mut a), "Page ²");
-    // Refused, changing nothing: a range that splits ², one past the end, an empty one, a range
-    // with nothing that has a subscript form, an unknown script.
-    for (name, range) in [
-        ("superscript", json!([5, 6])),
-        ("superscript", json!([0, 99])),
-        ("superscript", json!([3, 3])),
-        ("subscript", json!([4, 5])),
-        ("italic", json!([0, 1])),
-    ] {
+    assert_eq!(paragraph(&mut a), "Page 2");
+    assert!(
+        a.session().get(pdfcraft_engine::DocId(doc)).unwrap().text_lines(1).iter().any(|l| l.text == "2" && l.size < 24.0),
+        "the first call's rise remains"
+    );
+    // Undo the first call: the smaller size and the rise are gone.
+    assert_eq!(ok(&mut a, "edit_undo", json!({ "doc": doc }))["undone"], "Edit text");
+    let lines = a.session().get(pdfcraft_engine::DocId(doc)).unwrap().text_lines(1);
+    assert!(!lines.iter().any(|l| l.text == "2" && l.size < 24.0), "Undo drops the smaller size: {lines:?}");
+    ok(&mut a, "edit_redo", json!({ "doc": doc }));
+    let lines = a.session().get(pdfcraft_engine::DocId(doc)).unwrap().text_lines(1);
+    assert!(lines.iter().any(|l| l.text == "2" && l.size < 24.0), "Redo reapplies it: {lines:?}");
+    // Subscript: the same original text, lowered and smaller.
+    ok(&mut a, "text_script", script("subscript", json!([5, 6])));
+    assert_eq!(paragraph(&mut a), "Page 2");
+    assert_eq!(page_text(&mut a, doc)[1], "Page 2");
+    // Refused, changing nothing: a range past the end, an empty one, an unknown script.
+    for (name, range) in [("superscript", json!([0, 99])), ("superscript", json!([3, 3])), ("italic", json!([0, 1]))] {
         assert!(matches!(a.call("text_script", &script(name, range.clone())), Err(ToolError::InvalidArgs(_))), "{name} {range}");
     }
-    assert_eq!(paragraph(&mut a), "Page ²");
+    assert_eq!(paragraph(&mut a), "Page 2");
 }
 
 #[test]
@@ -15687,40 +15702,32 @@ fn image_flip_tools_follow_displayed_axes_on_every_page_rotation() {
 }
 
 #[test]
-fn mixed_script_tools_normalize_but_undo_restores_the_exact_mixture() {
-    let dir = workdir("mixed-script-policy");
+fn scripted_text_keeps_the_original_and_undo_restores_the_exact_prior_bytes() {
+    let dir = workdir("script-policy");
     let mut a = auto(&dir);
-    for (script, mixed, uniform, plain) in [("superscript", "Q²2", "Q²²", "Q22"), ("subscript", "H₂2", "H₂₂", "H22")] {
+    for (script, text) in [("superscript", "Q22"), ("subscript", "H22")] {
         let doc = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
-        ok(&mut a, "text_edit", json!({"doc":doc,"page":1,"paragraph":1,"text":mixed,"size":14,"width":160}));
+        // A plain word: the tool raises or lowers it without changing a character.
+        ok(&mut a, "text_edit", json!({"doc":doc,"page":1,"paragraph":1,"text":text,"size":14,"width":160}));
         let paragraph =
             |a: &mut Automation| ok(a, "text_paragraphs", json!({"doc":doc,"page":1}))["paragraphs"][0]["editor_text"].as_str().unwrap().to_owned();
-        assert_eq!(paragraph(&mut a), mixed);
+        assert_eq!(paragraph(&mut a), text);
         let before = a.session().get(pdfcraft_engine::DocId(doc)).unwrap().bytes.clone();
-        let args = json!({"doc":doc,"page":1,"paragraph":1,"script":script});
-        let once = ok(&mut a, "text_script", args.clone());
-        assert_eq!(once["paragraph"]["text"], uniform);
-        assert_eq!(paragraph(&mut a), uniform);
-        ok(&mut a, "text_script", args);
-        assert_eq!(paragraph(&mut a), plain);
-        assert_ne!(plain, mixed, "normalization does not promise to recreate the original mixture");
+        ok(&mut a, "text_script", json!({"doc":doc,"page":1,"paragraph":1,"script":script}));
+        assert_eq!(paragraph(&mut a), text, "the script changes the rise and size, not the characters");
+        assert_eq!(page_text(&mut a, doc)[0], text, "extraction still sees the original word");
         ok(&mut a, "edit_undo", json!({"doc":doc}));
-        assert_eq!(paragraph(&mut a), uniform, "one Undo restores the preceding scripted text");
-        ok(&mut a, "edit_undo", json!({"doc":doc}));
-        assert_eq!(paragraph(&mut a), mixed, "Undo restores the exact initial Unicode mixture");
         assert_eq!(
             a.session().get(pdfcraft_engine::DocId(doc)).unwrap().bytes.as_ref(),
             before.as_ref(),
-            "Undo also restores the exact prior document bytes"
+            "Undo restores the exact prior document bytes"
         );
         ok(&mut a, "edit_redo", json!({"doc":doc}));
-        assert_eq!(paragraph(&mut a), uniform);
-        ok(&mut a, "edit_redo", json!({"doc":doc}));
-        assert_eq!(paragraph(&mut a), plain);
-        let path = format!("mixed-{script}.pdf");
+        assert_eq!(paragraph(&mut a), text);
+        let path = format!("script-{script}.pdf");
         ok(&mut a, "doc_save", json!({"doc":doc,"path":path}));
         let reopened = ok(&mut a, "doc_open", json!({"path":path}))["doc"].as_u64().unwrap();
-        assert_eq!(page_text(&mut a, reopened)[0], plain);
+        assert_eq!(page_text(&mut a, reopened)[0], text, "the saved file still extracts the original word");
     }
 }
 

@@ -970,9 +970,10 @@ impl Automation {
     }
 
     /// `text_script`: Format text ▸ Superscript or Subscript on a paragraph, or on a byte range
-    /// of its editor text, written as `text_edit` writes the paragraph.
+    /// of its editor text. The characters stay in the page's text; the run is raised or lowered
+    /// with `Ts` and set in a smaller size of the paragraph's own font.
     fn text_script(&mut self, a: &Args) -> Result<Value> {
-        use pdfcraft_engine::text_script::{Script, toggle};
+        use pdfcraft_engine::text_script::Script;
         let name = a.str("script")?;
         let script = match name {
             "superscript" => Script::Super,
@@ -981,14 +982,15 @@ impl Automation {
         };
         let page = self.page(a)?;
         let k = a.int("paragraph")?;
-        let text = {
+        let (text, base) = {
             let doc = self.doc(a)?;
             let blocks = doc.text_blocks(page);
             let index = self.paragraph_index(doc.id, page, k, &blocks)?;
-            blocks.get(index).map(|b| b.editor_text.clone()).ok_or_else(|| ToolError::InvalidArgs(format!("paragraph {k} is out of range")))?
+            let block = blocks.get(index).ok_or_else(|| ToolError::InvalidArgs(format!("paragraph {k} is out of range")))?;
+            (block.editor_text.clone(), block.size)
         };
         let range = match a.opt_ints("range")? {
-            None => None,
+            None => 0..text.len(),
             Some(r) => {
                 let bounds = match r.as_slice() {
                     [start, end] => usize::try_from(*start).ok().zip(usize::try_from(*end).ok()),
@@ -1003,12 +1005,19 @@ impl Automation {
                         text.len()
                     )));
                 };
-                Some(range)
+                range
             }
         };
-        let (toggled, _) = toggle(&text, range.as_ref(), script)
-            .ok_or_else(|| ToolError::InvalidArgs(format!("nothing to change: no character of the text has a {name} form")))?;
-        let args = json!({ "doc": a.get("doc"), "page": a.get("page"), "paragraph": k, "text": toggled });
+        if range.is_empty() {
+            return Err(ToolError::InvalidArgs("range must not be empty".into()));
+        }
+        let args = json!({
+            "doc": a.get("doc"),
+            "page": a.get("page"),
+            "paragraph": k,
+            "text": text,
+            "ranges": [{ "range": [range.start, range.end], "rise": script.rise(), "size": base * script.size_factor() }],
+        });
         let mut out = match self.call("text_edit", &args)?.into_iter().next() {
             Some(Content::Json(out)) => out,
             _ => json!({}),
