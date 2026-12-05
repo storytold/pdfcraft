@@ -268,6 +268,14 @@ changes `Q²2` to `Q²²`, then to `Q22`. A second toggle does not reconstruct t
 mixture. Each call is one undoable text edit: `edit_undo` restores the exact prior text,
 including its original mixture. Save/reopen preserves the resulting normalized characters.
 
+## Named destinations
+
+`dest_list {doc}` lists every named destination of a document, sorted by name: the keys of its
+`/Names /Dests` tree and of the older catalog `/Dests` dictionary (a name in both is listed once,
+from the tree). Each has `name`, a 1-based `page` and `view` in the shape `doc_open` reports a
+destination in; a destination that leads to no page of the document has `page` and `view` null.
+Every listed name is one `doc_open` takes as `#nameddest=`.
+
 ## Opening local GoToR links
 
 `link_open {doc, page, index, password?}` follows a local PDF link using `link_list`
