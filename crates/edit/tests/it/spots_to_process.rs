@@ -346,6 +346,71 @@ fn a_form_two_pages_draw_under_different_inks_is_left_on_both() {
     assert!(done.refused.iter().any(|f| f.reason.contains("different colour states")), "{done:?}");
 }
 
+/// Forms 10 to 49, each drawing the next as `/N`, past the nesting limit; the last one's
+/// XObjects are `last`.
+fn deep_chain(last: &str) -> Vec<String> {
+    (0..40u32)
+        .map(|i| {
+            let xobjects = if i == 39 { last.to_string() } else { format!("/N {} 0 R", 11 + i) };
+            format!("<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /XObject << {xobjects} >> >> >>stream:/N Do")
+        })
+        .collect()
+}
+
+#[test]
+fn a_form_another_page_reaches_too_deep_to_follow_is_left() {
+    // The Silver page reaches the form only past the nesting limit, so it never sees the form's
+    // colours; the Gold page's rewrite of it would change what the Silver page draws.
+    let pages = "<< /Type /Pages /Kids [3 0 R 8 0 R] /Count 2 /MediaBox [0 0 200 200] >>";
+    let gold_page = "<< /Type /Page /Parent 2 0 R /Resources << /ColorSpace << /C [/Separation /Gold /DeviceCMYK 5 0 R] >> /XObject << /F 7 0 R >> >> /Contents 4 0 R >>";
+    let silver_page = "<< /Type /Page /Parent 2 0 R /Resources << /ColorSpace << /C [/Separation /Silver /DeviceCMYK 6 0 R] >> /XObject << /N 10 0 R >> >> /Contents 9 0 R >>";
+    let chain = deep_chain("/N 7 0 R");
+    let mut objs = vec![
+        CATALOG,
+        pages,
+        gold_page,
+        "<< >>stream:/C cs /F Do",
+        GOLD_TINT,
+        SILVER,
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] >>stream:0.25 sc 0 0 10 10 re f",
+        silver_page,
+        "<< >>stream:/C cs /N Do",
+    ];
+    objs.extend(chain.iter().map(String::as_str));
+    let mut doc = pdf(&objs);
+    let done = convert_spots_to_process(&mut doc, &["Gold".into()]).unwrap();
+    assert!(operands(&doc, r(7), "k").is_empty(), "the Silver page draws the form too: {done:?}");
+    assert!(done.refused.iter().any(|f| f.reason.contains("could not all be followed")), "{done:?}");
+}
+
+#[test]
+fn a_page_drawing_more_forms_than_can_be_listed_leaves_every_page() {
+    // Past the nesting limit the Silver page names more forms than can be listed, so it may
+    // draw any form, the Gold page's among them.
+    let pages = "<< /Type /Pages /Kids [3 0 R 8 0 R] /Count 2 /MediaBox [0 0 200 200] >>";
+    let gold_page = "<< /Type /Page /Parent 2 0 R /Resources << /ColorSpace << /C [/Separation /Gold /DeviceCMYK 5 0 R] >> /XObject << /F 7 0 R >> >> /Contents 4 0 R >>";
+    let silver_page = "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /N 10 0 R >> >> /Contents 9 0 R >>";
+    // Distinct forms, though none of them exists: listing them is what is too much.
+    let many: String = (0..5000).map(|i| format!("/M{i} {} 0 R ", 100 + i)).collect();
+    let chain = deep_chain(&many);
+    let mut objs = vec![
+        CATALOG,
+        pages,
+        gold_page,
+        "<< >>stream:/C cs /F Do",
+        GOLD_TINT,
+        SILVER,
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] >>stream:0.25 sc 0 0 10 10 re f",
+        silver_page,
+        "<< >>stream:/N Do",
+    ];
+    objs.extend(chain.iter().map(String::as_str));
+    let mut doc = pdf(&objs);
+    let done = convert_spots_to_process(&mut doc, &["Gold".into()]).unwrap();
+    assert!(operands(&doc, r(7), "k").is_empty(), "{done:?}");
+    assert!(done.refused.iter().any(|f| f.reason.contains("can be followed")), "{done:?}");
+}
+
 #[test]
 fn a_form_shared_with_a_page_that_is_refused_is_left_on_both() {
     // Both pages draw the form under Gold, so its rewrite agrees; the second page also has a

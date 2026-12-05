@@ -6,7 +6,7 @@
 //! than one unit is converted only when every unit drawing it gives it the same rewrite and none
 //! of them is refused; otherwise all of them are refused, until no more are.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use pdfcraft_cos::ObjRef;
@@ -27,6 +27,11 @@ pub(super) struct Unit {
     pub(super) doubts: Vec<(Option<ObjRef>, String)>,
     /// Streams whose content paints lose their overprint if the unit is converted.
     pub(super) overprinted: Vec<ObjRef>,
+    /// Streams the unit may draw but did not walk (too deep, too many, unreadable): no rewrite of
+    /// them agrees with it.
+    pub(super) unresolved: BTreeSet<ObjRef>,
+    /// The unit may draw more streams than could be listed, so it may draw any of them.
+    pub(super) unbounded: bool,
 }
 
 impl Unit {
@@ -43,9 +48,20 @@ pub(super) fn settle(units: Vec<Unit>, report: &mut SpotsConverted) -> BTreeMap<
             report.refuse(*at, b"", format!("{why}, so none of its page was converted"));
         }
     }
+    if units.iter().any(|u| u.unbounded) {
+        for (u, f) in units.iter().zip(failed.iter_mut()).filter(|(u, f)| u.changes() && !**f && !u.unbounded) {
+            *f = true;
+            report.refuse(
+                u.page,
+                b"",
+                "a page draws more forms or patterns than can be followed, so it may draw one this page converts; none of its page was converted"
+                    .into(),
+            );
+        }
+    }
     let mut users: BTreeMap<ObjRef, Vec<usize>> = BTreeMap::new();
     for (i, u) in units.iter().enumerate() {
-        for at in u.streams.keys() {
+        for at in u.streams.keys().chain(u.unresolved.iter().filter(|at| !u.streams.contains_key(at))) {
             users.entry(*at).or_default().push(i);
         }
     }
@@ -53,7 +69,7 @@ pub(super) fn settle(units: Vec<Unit>, report: &mut SpotsConverted) -> BTreeMap<
     loop {
         let mut more = false;
         for (at, list) in &users {
-            let rewrite = |i: &usize| units.get(*i).and_then(|u| u.streams.get(at));
+            let rewrite = |i: &usize| units.get(*i).filter(|u| !u.unresolved.contains(at)).and_then(|u| u.streams.get(at));
             if !list.iter().any(|i| rewrite(i).is_some_and(Option::is_some)) {
                 continue;
             }
@@ -62,7 +78,10 @@ pub(super) fn settle(units: Vec<Unit>, report: &mut SpotsConverted) -> BTreeMap<
             if agree && !list.iter().any(|i| failed.get(*i).copied().unwrap_or(true)) {
                 continue;
             }
-            let why = if agree {
+            let unfollowed = list.iter().any(|i| units.get(*i).is_some_and(|u| u.unresolved.contains(at)));
+            let why = if unfollowed {
+                "a stream it draws is also drawn by a page whose content could not all be followed, so none of its page was converted"
+            } else if agree {
                 "a stream it draws is also drawn by a page that could not be converted, so none of its page was converted"
             } else {
                 "a stream it draws is drawn elsewhere under different colour states, so none of its page was converted"

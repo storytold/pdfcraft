@@ -9,6 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use pdfcraft_content::{Op, Parsed, Pieces, parse, serialize_ops};
@@ -204,16 +205,19 @@ impl Rewriter<'_, '_> {
         }
         if depth >= MAX_DEPTH {
             self.doubt(Some(at), format!("forms are drawn more than {MAX_DEPTH} deep"));
+            self.reach(at, outer);
             return;
         }
         self.visits += 1;
         if self.visits > MAX_VISITS {
             self.doubt(Some(at), format!("the page draws more than {MAX_VISITS} nested streams"));
+            self.reach(at, outer);
             return;
         }
         let doc = self.spaces.doc;
         let Some((dict, data)) = decoded(doc, at) else {
             self.doubt(Some(at), "its content cannot be read".into());
+            self.unit.unresolved.insert(at);
             return;
         };
         let own = dict.get(b"Resources").map(|o| dict_at(doc, Some(o)));
@@ -223,6 +227,34 @@ impl Rewriter<'_, '_> {
         self.active.pop();
         let count = edits.len();
         self.record(at, (count > 0).then(|| (splice(&data, &edits), count)));
+    }
+
+    /// Every stream `at` may draw, found from resources alone since it is not walked, as streams
+    /// the unit could not walk; past [`MAX_VISITS`] of them the unit may draw any stream.
+    fn reach(&mut self, at: ObjRef, outer: &Dict) {
+        if self.unit.unbounded || self.unit.unresolved.contains(&at) {
+            return;
+        }
+        let doc = self.spaces.doc;
+        let mut todo = vec![(at, Rc::new(outer.clone()))];
+        while let Some((at, outer)) = todo.pop() {
+            if !self.unit.unresolved.insert(at) {
+                continue;
+            }
+            let Object::Stream(s) = &*doc.get(at) else { continue };
+            let res = s.dict.get(b"Resources").map_or(outer, |o| Rc::new(dict_at(doc, Some(o))));
+            for kind in [b"XObject".as_slice(), b"Pattern"] {
+                for (_, v) in dict_at(doc, res.get(kind)).iter() {
+                    if self.unit.unresolved.len().saturating_add(todo.len()) >= MAX_VISITS {
+                        self.unit.unbounded = true;
+                        return;
+                    }
+                    if let Some(r) = v.as_ref().filter(|r| !self.unit.unresolved.contains(r)) {
+                        todo.push((r, Rc::clone(&res)));
+                    }
+                }
+            }
+        }
     }
 
     /// Walk one parsed stream; the replacements of the operators that change. `owner` gives the
