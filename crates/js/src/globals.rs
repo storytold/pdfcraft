@@ -329,36 +329,104 @@ fn calculate_now(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
             event.target_id = field.object_id;
             let (object, value_store) = event_object(ctx, &event)?;
             ctx.global_object().set(js_string!("event"), object.clone(), true, ctx)?;
-            let (fields_before, changed_before, formatted_before) = {
+            let timers_before = crate::timers::save(ctx);
+            let (fields_before, changed_before, formatted_before, requests_before, doc_before, layers_before, retained_before, outer_stores) = {
                 let shared = host(ctx)?;
                 let h = shared.borrow();
-                (Arc::clone(&h.fields), h.changed.clone(), h.formatted.clone())
+                (
+                    Arc::clone(&h.fields),
+                    h.changed.clone(),
+                    h.formatted.clone(),
+                    h.requests.clone(),
+                    h.doc.clone(),
+                    h.layers_changed.clone(),
+                    h.retained,
+                    h.event_stores.clone(),
+                )
             };
-            if let Err(err) = ctx.eval(Source::from_bytes(&script)) {
-                let shared = host(ctx)?;
-                let mut h = shared.borrow_mut();
-                if err.as_engine().is_some() || h.calculation_limit_exceeded || h.reset_limit_exceeded {
-                    return Err(err);
+            let stores_before = super::host::snapshot_event_stores(ctx, &outer_stores)?;
+            host(ctx)?.borrow_mut().event_stores.push((object.clone(), value_store.clone()));
+            let step = super::jobs::with_scope(ctx, |ctx| -> JsResult<Option<String>> {
+                let step = (|| -> JsResult<Option<String>> {
+                    ctx.eval(Source::from_bytes(&script))?;
+                    super::jobs::run_pending_jobs(ctx)?;
+                    let mut rc_slot = super::host::prop_slot(&object, &js_string!("rc"));
+                    let mut rc = object.get(js_string!("rc"), ctx)?.to_boolean();
+                    // Drain any microtasks queued by an `event.rc` getter before inspecting `value`,
+                    // while leaving unhandled rejection checks until after `value` conversion so
+                    // `value.toString()` may still attach a handler.
+                    super::jobs::run_pending_jobs(ctx)?;
+                    super::jobs::sync_rc_slot(ctx, &object, &mut rc_slot, &mut rc, true, true)?;
+                    if !rc || !value_store.get(js_string!("set"), ctx)?.to_boolean() {
+                        super::jobs::drain_jobs(ctx)?;
+                        return Ok(None);
+                    }
+                    let mut value_cache = super::jobs::SettledProp::default();
+                    let mut value = value_cache.settle(ctx, &object, js_string!("value"), Some(&value_store))?;
+                    for refresh in 0..=super::jobs::MAX_VALUE_REFRESHES {
+                        super::jobs::sync_rc_slot(ctx, &object, &mut rc_slot, &mut rc, true, true)?;
+                        if !rc || !value_store.get(js_string!("set"), ctx)?.to_boolean() {
+                            super::jobs::drain_jobs(ctx)?;
+                            return Ok(None);
+                        }
+                        if value_cache.is_current(ctx, &object, &js_string!("value"), Some(&value_store))? {
+                            break;
+                        }
+                        if refresh == super::jobs::MAX_VALUE_REFRESHES {
+                            return Err(super::JsNativeError::range().with_message("event value conversion did not settle").into());
+                        }
+                        value = value_cache.settle(ctx, &object, js_string!("value"), Some(&value_store))?;
+                    }
+                    super::jobs::drain_jobs(ctx)?;
+                    Ok(Some(value))
+                })();
+                host(ctx)?.borrow_mut().event_stores.pop();
+                match step {
+                    Ok(value) => Ok(value),
+                    Err(err) => {
+                        let job_limit = super::jobs::limit_exceeded(ctx);
+                        let shared = host(ctx)?;
+                        let mut h = shared.borrow_mut();
+                        if err.as_engine().is_some()
+                            || h.calculation_limit_exceeded
+                            || h.reset_limit_exceeded
+                            || h.rollback_failed.is_some()
+                            || job_limit
+                        {
+                            drop(h);
+                            if let Some(saved) = timers_before {
+                                crate::timers::restore(ctx, saved);
+                            }
+                            return Err(err);
+                        }
+                        h.fields = fields_before;
+                        h.changed = changed_before;
+                        h.formatted = formatted_before;
+                        h.refund_requests(&requests_before);
+                        h.requests = requests_before;
+                        h.doc = doc_before;
+                        h.layers_changed = layers_before;
+                        h.retained = retained_before;
+                        drop(h);
+                        if let Some(saved) = timers_before {
+                            crate::timers::restore(ctx, saved);
+                        }
+                        let restore_res = super::host::restore_event_stores(ctx, &stores_before);
+                        host(ctx)?.borrow_mut().print(format!("Calculate {}: {err}", field.name));
+                        if let Err(restore_err) = restore_res {
+                            host(ctx)?.borrow_mut().rollback_failed.get_or_insert_with(|| restore_err.to_string());
+                            return Err(restore_err);
+                        }
+                        Ok(None)
+                    }
                 }
-                h.fields = fields_before;
-                h.changed = changed_before;
-                h.formatted = formatted_before;
-                h.print(format!("Calculate {}: {err}", field.name));
-                continue;
-            }
-            drop(fields_before);
+            })?;
             if host(ctx)?.borrow().calculation_limit_exceeded {
                 return Err(error("script calculation work limit exceeded"));
             }
-            let rc = object.get(js_string!("rc"), ctx)?;
-            if !rc.to_boolean() {
+            let Some(value) = step else {
                 continue;
-            }
-            if !value_store.get(js_string!("set"), ctx)?.to_boolean() {
-                continue;
-            }
-            let value = object.get(js_string!("value"), ctx)?;
-            let value = text(&value, ctx)?;
+            };
             let shared = host(ctx)?;
             let mut h = shared.borrow_mut();
             if index < h.fields.len() {
@@ -650,11 +718,14 @@ pub(crate) fn event_object(ctx: &mut Context, e: &Event) -> JsResult<(JsObject, 
     fn set(_: &JsValue, args: &[JsValue], store: &JsObject, c: &mut Context) -> JsResult<JsValue> {
         store.set(js_string!("value"), arg(args, 0), false, c)?;
         store.set(js_string!("set"), true, false, c)?;
+        let writes = store.get(js_string!("writes"), c)?.to_i32(c)?.wrapping_add(1);
+        store.set(js_string!("writes"), writes, false, c)?;
         Ok(JsValue::undefined())
     }
     let store = ObjectInitializer::new(ctx)
         .property(js_string!("value"), s(&e.value), Attribute::all())
         .property(js_string!("set"), false, Attribute::all())
+        .property(js_string!("writes"), 0_i32, Attribute::all())
         .build();
     let value_get = function(ctx, NativeFunction::from_copy_closure_with_captures(get, store.clone()));
     let value_set = function(ctx, NativeFunction::from_copy_closure_with_captures(set, store.clone()));
