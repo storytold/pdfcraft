@@ -15,6 +15,151 @@ fn png() -> Vec<u8> {
     craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn network_scanner_opens_one_unsaved_pdf_in_transfer_order() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::time::Duration;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let session = pdfcraft_engine::Session::default();
+    let front = session.create_blank(300.0, 450.0, 1).unwrap();
+    let back = session.create_blank(450.0, 300.0, 1).unwrap();
+    let caps = r#"<s:ScannerCapabilities xmlns:s="http://schemas.hp.com/imaging/escl/2011/05/03" xmlns:p="http://www.pwg.org/schemas/2010/12/sm"><p:Version>2.62</p:Version><p:MakeAndModel>Test feeder</p:MakeAndModel><s:AdfDuplexInputCaps><s:MaxWidth>2550</s:MaxWidth><s:MaxHeight>4200</s:MaxHeight><s:SettingProfile><s:ColorMode>RGB24</s:ColorMode><p:DocumentFormat>application/pdf</p:DocumentFormat><s:DiscreteResolution><s:XResolution>300</s:XResolution><s:YResolution>300</s:YResolution></s:DiscreteResolution></s:SettingProfile></s:AdfDuplexInputCaps></s:ScannerCapabilities>"#;
+    let server = std::thread::spawn(move || {
+        let steps: [(&str, u16, &str, &[u8]); 6] = [
+            ("GET /eSCL/ScannerCapabilities ", 200, "", caps.as_bytes()),
+            ("POST /eSCL/ScanJobs ", 201, "Location: /eSCL/ScanJobs/42\r\n", b""),
+            ("GET /eSCL/ScanJobs/42/NextDocument ", 200, "", &front),
+            ("GET /eSCL/ScanJobs/42/NextDocument ", 200, "", &back),
+            ("GET /eSCL/ScanJobs/42/NextDocument ", 410, "", b""),
+            (
+                "GET /eSCL/ScannerStatus ",
+                200,
+                "",
+                b"<ScannerStatus><JobInfo><JobUri>/ScanJobs/42</JobUri><JobState>Completed</JobState></JobInfo></ScannerStatus>",
+            ),
+        ];
+        let mut steps = steps.into_iter().peekable();
+        let mut held: Option<(std::net::TcpStream, Vec<u8>)> = None;
+        while let Some((prefix, ..)) = steps.peek() {
+            let deadline = std::time::Instant::now() + Duration::from_secs(15);
+            let stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && std::time::Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(5))
+                    }
+                    Err(e) => panic!("waiting for {prefix}: {e}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut first = String::new();
+            reader.read_line(&mut first).unwrap();
+
+            let mut length = 0;
+            for line in (&mut reader).lines() {
+                let line = line.unwrap();
+                if line.is_empty() {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':')
+                    && k.eq_ignore_ascii_case("content-length")
+                {
+                    length = v.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            if first.starts_with("GET /eSCL/ScannerStatus ") && (!prefix.contains("ScannerStatus") || held.is_some()) {
+                reader.into_inner().write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\n<ScannerStatus/>").unwrap();
+                if let Some((mut stream, response)) = held.take() {
+                    stream.write_all(&response).unwrap();
+                }
+                continue;
+            }
+            assert!(first.starts_with(prefix), "{first}");
+            let (prefix, status, fields, data) = steps.next().unwrap();
+            if prefix.starts_with("POST") {
+                assert!(String::from_utf8(body).unwrap().contains("<scan:Duplex>true</scan:Duplex>"));
+            }
+            let mut stream = reader.into_inner();
+            let mut response = format!("HTTP/1.1 {status} Reply\r\n{fields}Content-Length: {}\r\nConnection: close\r\n\r\n", data.len()).into_bytes();
+            response.extend_from_slice(data);
+            if data == front.as_slice() {
+                held = Some((stream, response));
+            } else {
+                stream.write_all(&response).unwrap();
+            }
+        }
+    });
+    let jobs = Arc::new(ManualJobs::new());
+    let mut h = scripted(Arc::new(ScriptedFiles::new()), jobs.clone(), egui::vec2(1000.0, 800.0), |app| {
+        app.printer_source = Some(Arc::new(|| {
+            vec![pdfcraft_engine::print::spool::Printer {
+                name: "Test print queue".into(),
+                description: String::new(),
+                default: false,
+                two_sided: None,
+            }]
+        }));
+    });
+    let ctx = h.ctx.clone();
+    h.state_mut().run_command(&ctx, "create.scanner");
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::TextInput, "Scanner address").is_none());
+    let printer = "Test print queue, No scan service available";
+    let deadline = std::time::Instant::now() + Duration::from_secs(4);
+    while h.query_by_role_and_label(Role::ListItem, printer).is_none() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+        h.run_steps(1);
+    }
+    assert!(h.get_by_role_and_label(Role::ListItem, printer).accesskit_node().is_disabled());
+    h.get_by_role_and_label(Role::Button, "Enter an IP address or hostname").click();
+    h.run_steps(2);
+    let field = h.get_by_role_and_label(Role::TextInput, "Scanner address");
+    field.click();
+    field.type_text(&address);
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Connect").click();
+    h.run_steps(2);
+    jobs.run_all();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Scan").click();
+    h.run_steps(2);
+    jobs.run_all();
+    h.run_steps(3);
+    let docs = h.state().session.docs();
+    assert_eq!(docs.len(), 1);
+    let doc = &docs[0];
+    assert!(doc.path.is_none() && doc.dirty);
+    let sizes: Vec<_> = doc.info.pages.iter().map(|p| (p.width, p.height)).collect();
+    assert_eq!(sizes, [(300.0, 450.0), (450.0, 300.0)]);
+    server.join().unwrap();
+    if let Some(path) = std::env::var_os("PDFCRAFT_SCANNER_PICKER_SHOT").map(PathBuf::from) {
+        let mut preview = scripted(Arc::new(ScriptedFiles::new()), Arc::new(ManualJobs::new()), egui::vec2(1080.0, 720.0), |_| {});
+        let ctx = preview.ctx.clone();
+        preview.state_mut().run_command(&ctx, "create.scanner");
+        preview.run_steps(3);
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while preview.get_by_role_and_label(Role::Button, "Refresh").accesskit_node().is_disabled() {
+            assert!(std::time::Instant::now() < deadline, "device discovery timed out");
+            std::thread::sleep(Duration::from_millis(30));
+            preview.run_steps(1);
+        }
+        let _gpu = crate::gpu();
+        preview.render().unwrap().save(&path).unwrap();
+        preview.get_by_role_and_label(Role::Button, "Enter an IP address or hostname").click();
+        preview.run_steps(3);
+        preview.render().unwrap().save(path.with_file_name("manual-fallback.png")).unwrap();
+    }
+}
+
 /// A harness whose app asks `files` for its picks and runs its background work when the test steps `jobs`.
 fn scripted(
     files: Arc<ScriptedFiles>,
@@ -28,6 +173,11 @@ fn scripted(
         {
             let mut app = crate::support::test_app(host);
             app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                app.scanner_devices = Some(Vec::new());
+                app.printer_source = Some(Arc::new(Vec::new));
+            }
             setup(&mut app);
             app
         }

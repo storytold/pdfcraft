@@ -57,6 +57,7 @@ unicode-bidi = "0.3"
 skrifa = "0.44"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+pdfcraft-network-scan = { path = "../network-scan" }
 # Help ▸ Check for updates: the facade's update crate builds only natively. The file service and the save flow
 # (`dialogs`) sit on rfd's blocking panels and threads, so they are native too; the web saves through the
 # platform's BrowserFiles (`editing/save.rs`).
@@ -122,5 +123,4 @@ xattr = "1.6"
 # Restart to Update screen tests.
 craft-update = { workspace = true, features = ["screen-testing"] }
 
-[target.'cfg(target_os = "linux")'.dev-dependencies]
 tempfile = "3.27"

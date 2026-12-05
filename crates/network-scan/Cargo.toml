@@ -1,0 +1,28 @@
+[package]
+name = "pdfcraft-network-scan"
+description = "Acquire documents from local scanner drivers and eSCL network scanners"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+roxmltree = "0.21"
+ureq = { version = "3.5", default-features = false, features = ["rustls"] }
+url = "2.5"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = ["Devices_Enumeration", "Devices_Scanners", "Storage_Search", "Storage_Streams"] }
+windows-future = "0.3.2"
+
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+tempfile = "3.27"
+
+[target.'cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple", target_os = "netbsd", target_os = "freebsd", target_os = "openbsd", target_os = "dragonfly"))'.dependencies]
+nix = { version = "0.31.3", features = ["net", "uio"] }
+rustix = { version = "1.1.6", features = ["net"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1.6", features = ["process"] }

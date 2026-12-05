@@ -60,3 +60,45 @@ fn an_app_ron_from_the_last_release_imports_every_family_once() {
     assert_eq!(again.get().view.author.as_deref(), Some("Printer"));
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn scanner_address_survives_import_apply_and_reload() {
+    use pdfcraft_ui_egui::settings::import_json;
+    let mut app = crate::control::new_app();
+    let dir = tempfile::tempdir().unwrap();
+    let options = || OpenOptions::<PdfCraftSettings>::new(Location::Dir(dir.path().into()));
+    for value in ["http://scanner.local:8080/custom", "wia:usb-id", "sane:airscan:e0:Office \"A\""] {
+        let input = serde_json::json!({"scanner_address":value}).to_string();
+        let (mut imported, errors) = import_json(&input);
+        assert!(errors.is_empty());
+        assert_eq!(imported.layout.scanner_address.as_deref(), Some(value));
+        for setting in [value.to_owned(), serde_json::to_string(value).unwrap()] {
+            imported.layout.scanner_address = Some(setting);
+            app.apply_settings(&imported);
+            let saved = app.settings_snapshot();
+            assert_eq!(saved.layout.scanner_address.as_deref(), Some(value));
+            let (mut store, _) = SettingsStore::open_with(options());
+            store.set(saved);
+            store.flush().unwrap();
+            drop(store);
+            let (again, _) = SettingsStore::open_with(options());
+            app.apply_settings(again.get());
+            assert_eq!(app.settings_snapshot().layout.scanner_address.as_deref(), Some(value));
+        }
+    }
+    let saved_address = app.settings_snapshot().layout.scanner_address;
+    assert!(saved_address.is_some());
+    for (input, bad_type) in [(r#"{}"#, false), (r#"{"scanner_address":null}"#, false), (r#"{"scanner_address":25}"#, true)] {
+        let (settings, errors) = import_json(input);
+        assert_eq!(!errors.is_empty(), bad_type);
+        app.apply_settings(&settings);
+        assert_eq!(app.settings_snapshot().layout.scanner_address, saved_address);
+    }
+    let (mut settings, _) = import_json("{}");
+    for invalid in ["invalid destination with spaces", "sane:", "wia:"] {
+        settings.layout.scanner_address = Some(serde_json::to_string(invalid).unwrap());
+        app.apply_settings(&settings);
+        assert_eq!(app.settings_snapshot().layout.scanner_address, saved_address);
+    }
+}

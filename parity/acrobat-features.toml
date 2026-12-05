@@ -7019,11 +7019,11 @@ title = "Scan from TWAIN/WIA/ICA/SANE scanners"
 area = "I"
 tier = "P2"
 milestone = "M14"
-status = "planned"
-commands = []
+status = "partial"
+commands = ["create.scanner"]
 tools = []
-evidence = []
-notes = ""
+evidence = ["crates/network-scan/src/discovery/tests.rs::registered_scanners_include_usb_and_merge_only_unique_network_names", "crates/network-scan/src/tests.rs::reports_partial_bytes_for_fixed_and_chunked_transfers_without_guessing_a_job_total", "crates/network-scan/src/tests.rs::both_sides_arrive_in_device_order_once", "crates/network-scan/src/tests.rs::jam_keeps_previously_delivered_documents"]
+notes = "File > Create > Create PDF from scanner offers Windows WIA drivers, Linux SANE drivers through scanimage, and direct eSCL network scanners. Each driver supplies its available settings. Linux reports progress per page and combines completed images in transfer order. Direct eSCL supports manual addresses and settings a local driver may omit. Unknown totals show activity. TWAIN, ICA and browser acquisition remain outside this implementation."
 
 [[feature]]
 id = "ocr.scan-presets"

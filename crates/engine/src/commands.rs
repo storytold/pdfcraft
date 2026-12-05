@@ -196,6 +196,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("create.multiple", "Create PDF from multiple files…", FILE, None, Nothing, "files"),
     c("create.multiple_separate", "Create separate PDFs…", FILE, None, Nothing, "files"),
     c("create.images", "Create PDF from images…", FILE, None, Nothing, "image"),
+    #[cfg(not(target_arch = "wasm32"))]
+    c("create.scanner", "Create PDF from scanner…", FILE, None, Nothing, "scan-text"),
     c("create.clipboard", "Create PDF from clipboard", FILE, None, Nothing, "copy-plus"),
     c("page.combine", "Combine files…", FILE, None, Nothing, "files"),
     c("file.save", "Save", FILE, Some(Shortcut::cmd("S")), Document, "save"),
