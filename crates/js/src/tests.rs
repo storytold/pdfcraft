@@ -3157,3 +3157,120 @@ fn set_items_and_set_action_change_the_field() {
         assert!(out.error.as_deref().is_some_and(|e| e.contains(expected)), "{script}: {out:?}");
     }
 }
+
+fn check_sandbox_hardening_cases() {
+    let xfa_go = |script: &str| {
+        xfa::run_xfa(
+            script,
+            &xfa::XfaEvent { activity: "initialize".into(), target: "form1[0]".into(), ..Default::default() },
+            &xfa::XfaDoc::default(),
+            &xfa_model::form(),
+            Limits::default(),
+        )
+    };
+
+    // Buffer, string-growth and sparse-array join/toString limits throw instead of aborting on OOM.
+    for script in [
+        "new ArrayBuffer(64 * 1024 * 1024)",
+        "new Uint8Array(64 * 1024 * 1024)",
+        "'x'.repeat(100000000)",
+        "'x'.padStart(100000000, 'y')",
+        "'x'.padEnd(100000000, 'y')",
+        "new Array(4294967295).join(',')",
+        "String(new Array(4294967295))",
+        "new Array(4294967295).toLocaleString()",
+        "new Array(65536).fill('x'.repeat(1025)).join(',')",
+    ] {
+        let o = go(script, &Event::doc("Open"));
+        assert!(o.error.is_some(), "AcroForm should reject {script}: {o:?}");
+        let x = xfa_go(script);
+        assert!(x.error.is_some(), "XFA should reject {script}: {x:?}");
+    }
+
+    // String.prototype.repeat truncates finite negative fractions to 0 before checking < 0.
+    let o = go("'[' + 'x'.repeat(-0.5) + ']'", &Event::doc("Open"));
+    assert_eq!((o.error.as_deref(), o.result.as_deref()), (None, Some("[]")));
+    for bad in ["'x'.repeat(-1)", "'x'.repeat(Infinity)"] {
+        let o = go(bad, &Event::doc("Open"));
+        assert!(o.error.is_some(), "should reject {bad}: {o:?}");
+    }
+
+    // Array.prototype.toLocaleString keeps invoking element toLocaleString().
+    let o = go("[{ toLocaleString: function () { return 'custom'; } }].toLocaleString()", &Event::doc("Open"));
+    assert_eq!((o.error.as_deref(), o.result.as_deref()), (None, Some("custom")));
+
+    // console.clear() releases Host::kept budget for subsequent console output.
+    let o = go(
+        "var a = 'a'.repeat(4000); var u = 'u'.repeat(4000); \
+         for (var i = 0; i < 20; i++) console.println(a); \
+         for (var i = 0; i < 8368; i++) app.launchURL(u); \
+         console.println('b'.repeat(3000)); \
+         console.clear(); \
+         console.println('after');",
+        &Event::doc("Open"),
+    );
+    assert_eq!(o.error, None);
+    assert_eq!(o.console.first().map(String::as_str), Some("after"));
+    assert!(o.console.iter().all(|l| !l.starts_with("bbb")), "dropped line should stay dropped: {:?}", o.console);
+
+    // XFA resetData truncates name lists past MAX_EFFECTS and records dropped count in notes.
+    let reset_count = xfa::MAX_EFFECTS + 5;
+    let names = (0..reset_count).map(|i| format!("f{i}")).collect::<Vec<_>>().join(",");
+    let x = xfa_go(&format!("xfa.host.resetData('{names}');"));
+    assert_eq!(x.error, None);
+    assert!(
+        matches!(x.effects.as_slice(), [xfa::XfaEffect::ResetData(kept)] if kept.len() == xfa::MAX_EFFECTS),
+        "expected truncated ResetData effect: {:?}",
+        x.effects
+    );
+    assert!(x.notes.iter().any(|n| n.contains("5 more were left out")), "expected resetData drop note: {:?}", x.notes);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn retained_session_preserves_original_to_locale_string_across_calls() {
+    let job = |script: &str| crate::session::Job {
+        script: script.into(),
+        event: Event::doc("Open"),
+        doc: doc(),
+        fields: Arc::new(Vec::new()),
+        doc_scripts: Vec::new(),
+        calculations: Vec::new(),
+        timer: None,
+    };
+    let mut s = crate::session::ScriptSession::default();
+    let script = "[{ toLocaleString: function () { return 'custom'; } }].toLocaleString()";
+    for _ in 0..2 {
+        let o = s.run(job(script), &[]);
+        assert_eq!((o.error.as_deref(), o.result.as_deref()), (None, Some("custom")));
+    }
+}
+
+#[test]
+fn runtime_compiled_source_and_host_copies_are_bounded() {
+    check_sandbox_hardening_cases();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn sandbox_memory_and_eval_limits_hold_in_child_process() {
+    if std::env::var_os("PDFCRAFT_JS_SANDBOX_CHILD").is_some() {
+        check_sandbox_hardening_cases();
+        return;
+    }
+    let exe = std::env::current_exe().unwrap();
+    let output = std::process::Command::new(exe)
+        .env("PDFCRAFT_JS_SANDBOX_CHILD", "1")
+        .arg("--exact")
+        .arg("tests::sandbox_memory_and_eval_limits_hold_in_child_process")
+        .arg("--nocapture")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "child process failed ({:?}):\nstdout:\n{}\nstderr:\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+}
