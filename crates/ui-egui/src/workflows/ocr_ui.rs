@@ -205,6 +205,7 @@ fn pack_sources_from(launcher: bool, folder: Option<&str>) -> pdfcraft_engine::o
 }
 
 /// The action the OCR pack folder row's Choose… button files.
+#[cfg(not(target_arch = "wasm32"))]
 const CHOOSE_PACK_FOLDER: &str = "pack_folder.choose";
 
 /// The folder pick for the OCR pack folder.
@@ -617,18 +618,20 @@ impl PdfCraftApp {
         }
         // The Output folder and OCR pack folder rows' Choose… ask for a folder; the answer fills the row.
         #[cfg(not(target_arch = "wasm32"))]
-        let pick =
-            self.dialogs.get_mut_by_id::<HostedParamDialog>(dialog_id).and_then(|d| d.take_action()).and_then(|action| match action.as_str() {
-                CHOOSE_FOLDER => Some((output_folder_request(), "output_folder")),
-                CHOOSE_PACK_FOLDER => Some((pack_folder_request(), "pack_folder")),
-                _ => None,
-            });
-        if let Some((request, key)) = pick {
-            self.pick_first(request, None, move |app, _, dir| {
-                if let Some(dialog) = app.dialogs.get_mut_by_id::<HostedParamDialog>(craft::ui::dialog::dialog_id("ocr.recognize")) {
-                    dialog.answer_path(key, dir);
-                }
-            });
+        {
+            let pick =
+                self.dialogs.get_mut_by_id::<HostedParamDialog>(dialog_id).and_then(|d| d.take_action()).and_then(|action| match action.as_str() {
+                    CHOOSE_FOLDER => Some((output_folder_request(), "output_folder")),
+                    CHOOSE_PACK_FOLDER => Some((pack_folder_request(), "pack_folder")),
+                    _ => None,
+                });
+            if let Some((request, key)) = pick {
+                self.pick_first(request, None, move |app, _, dir| {
+                    if let Some(dialog) = app.dialogs.get_mut_by_id::<HostedParamDialog>(craft::ui::dialog::dialog_id("ocr.recognize")) {
+                        dialog.answer_path(key, dir);
+                    }
+                });
+            }
         }
         let Some(confirmed) = self.dialogs.get_mut_by_id::<HostedParamDialog>(dialog_id).and_then(|d| d.take_ok()) else { return };
         let count = self.active_ids().and_then(|(_, id)| self.session.get(id)).map_or(1, |d| d.info.pages.len().max(1));
