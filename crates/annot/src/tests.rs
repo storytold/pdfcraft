@@ -6072,3 +6072,33 @@ endstream",
     assert!(list(&doc, 0)[0].contains(b"AAPL:AKExtras"));
     assert!(doc.repair_log().is_empty(), "{:?}", doc.repair_log());
 }
+
+/// The area a set of axis-aligned quads (in [`rect_quad`]'s order) covers, summed.
+fn quads_area(quads: &[[f64; 8]]) -> f64 {
+    quads.iter().map(|q| (q[2] - q[0]) * (q[1] - q[5])).sum()
+}
+
+#[test]
+fn a_kept_box_in_the_middle_leaves_four_strips_that_cover_the_rest() {
+    let quads = outside_quads([10.0, 20.0, 30.0, 40.0], [0.0, 0.0, 100.0, 100.0]);
+    assert_eq!(quads.len(), 4);
+    assert!((quads_area(&quads) - (10_000.0 - 400.0)).abs() < 1e-9, "{}", quads_area(&quads));
+    // No strip reaches into the kept box.
+    for q in &quads {
+        let (x0, y0, x1, y1) = (q[0], q[5], q[2], q[1]);
+        assert!(x1 <= 10.0 || x0 >= 30.0 || y1 <= 20.0 || y0 >= 40.0, "{q:?} overlaps the kept box");
+    }
+}
+
+#[test]
+fn a_kept_box_on_an_edge_drops_that_strip() {
+    let quads = outside_quads([0.0, 0.0, 50.0, 100.0], [0.0, 0.0, 100.0, 100.0]);
+    assert_eq!(quads, vec![rect_quad([50.0, 0.0, 100.0, 100.0])]);
+}
+
+#[test]
+fn a_kept_box_over_everything_leaves_nothing() {
+    assert!(outside_quads([-5.0, -5.0, 200.0, 200.0], [0.0, 0.0, 100.0, 100.0]).is_empty());
+    // Corners given the other way round are the same box.
+    assert_eq!(outside_quads([30.0, 40.0, 10.0, 20.0], [0.0, 0.0, 100.0, 100.0]).len(), 4);
+}

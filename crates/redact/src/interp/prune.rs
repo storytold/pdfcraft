@@ -483,7 +483,10 @@ pub(super) fn clip_out(rects: &[[f64; 4]], ctm: &Matrix, around: [f64; 4]) -> Op
     let big = [around[0] - 10.0, around[1] - 10.0, around[2] + 10.0, around[3] + 10.0];
     for r in rects.iter().filter(|r| overlaps(**r, around, 0.0)) {
         let outer = [(big[0], big[1]), (big[2], big[1]), (big[2], big[3]), (big[0], big[3])];
-        let inner = [(r[0], r[1]), (r[0], r[3]), (r[2], r[3]), (r[2], r[1])];
+        // A region running past the outer box is cut out only as far as the box reaches.
+        let [x0, y0] = [r[0].max(big[0]), r[1].max(big[1])];
+        let [x1, y1] = [r[2].min(big[2]), r[3].min(big[3])];
+        let inner = [(x0, y0), (x0, y1), (x1, y1), (x1, y0)];
         for poly in [outer, inner] {
             for (k, (x, y)) in poly.iter().enumerate() {
                 let (u, v) = inv.apply(*x, *y);
