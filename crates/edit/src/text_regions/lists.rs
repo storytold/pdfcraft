@@ -242,8 +242,14 @@ pub(crate) fn list_indents(
     mut marker_width: impl FnMut(Range<usize>) -> Result<f64, EditError>,
 ) -> Result<Option<ListLayout>, EditError> {
     let rows = draft_lines(draft);
-    let sources = line_sources(block, draft, &rows);
-    let typed_here = typed_lines(block, &rows, &sources);
+    // The styled path's prepared characters keep the carriage return of a Windows line break, so
+    // its markers are measured where they are. The page's rows are matched to the lines without
+    // it: an `\r\n` draft has the lines and sources an `\n` draft has.
+    let plain = list_text(draft);
+    let plain_rows = draft_lines(&plain);
+    debug_assert_eq!(rows.len(), plain_rows.len(), "the draft's only row breaks are `\\n` and `\\r\\n`");
+    let sources = line_sources(block, &plain, &plain_rows);
+    let typed_here = typed_lines(block, &plain_rows, &sources);
     let first_run = |row: usize| block.rows.get(row).and_then(|r| r.first()).and_then(|i| lines.get(*i));
     let left = |row: usize| block.rows.get(row).and_then(|r| row_rect(r, lines)).map(|r| r[0] - block.rect[0]);
     let source_left = |line: usize| sources.get(line).copied().flatten().and_then(left);
@@ -265,6 +271,9 @@ pub(crate) fn list_indents(
     let mut grow = 0.0_f64;
     let mut above: Option<Above> = None;
     for (i, (range, text)) in rows.iter().enumerate() {
+        // The line's text without a Windows line break's carriage return, which is no part of it;
+        // `range` stays in the draft's characters, where the marker is measured.
+        let text = plain_rows.get(i).map_or(*text, |(_, line)| *line);
         let source = sources.get(i).copied().flatten();
         let plain = |first: f64| LineIndent { first, rest: first, item: false, listed: false, glued: 0, wrap: None };
         // A row this app wrote as a wrap of the row above (`/PCSoft`) continues the paragraph
@@ -307,12 +316,10 @@ pub(crate) fn list_indents(
         let glued = text.get(..marker).map_or(0, |m| m.chars().count());
         // An item the page has stays one, unless the draft took its marker off: the line is that
         // row's text without its marker ("1. 3. Oktober" taken off reads "3. Oktober", which still
-        // opens like an item but is the date it was). A Windows line break leaves its carriage
-        // return at the end of the line, which is no part of the row's text.
+        // opens like an item but is the date it was).
         let taken_off = source.is_some_and(|row| {
-            let line = text.strip_suffix('\r').unwrap_or(text);
             rows_are_lines(block)
-                && old_lines.get(row).and_then(|old| list_marker(old).and_then(|(_, len)| old.get(len..))).is_some_and(|rest| rest == line)
+                && old_lines.get(row).and_then(|old| list_marker(old).and_then(|(_, len)| old.get(len..))).is_some_and(|rest| rest == text)
         });
         let on_page = !taken_off && source.and_then(first_run).is_some_and(|line| line.list_item.is_some());
         // The item above a line the draft added: the new line starts where it starts.
@@ -343,7 +350,8 @@ pub(crate) fn list_indents(
             None
         } else {
             // What the row after it shows, when that row is not another item.
-            rows.get(i + 1)
+            plain_rows
+                .get(i + 1)
                 .filter(|(_, next)| list_marker(next).is_none() && sources.get(i + 1).copied().flatten().is_some_and(|row| row > 0))
                 .and_then(|_| source_left(i + 1))
                 .filter(|l| l - first > 0.5)

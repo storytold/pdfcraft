@@ -2082,13 +2082,16 @@ pub(crate) fn rewrite_styled_block(
     } else {
         vec![false; rows.len()]
     };
-    // A row of a list stays only where the list puts it, as the kind of row it was.
+    // A row this app wrote as an item is written again: kept, it keeps the `/PCItem` that opens
+    // its sequence but not the `EMC` that closes it, and the rows written after it would read as
+    // that item. Any other row of a list stays only where the list puts it, as the kind of row it
+    // was.
     for (r, keep) in kept.iter_mut().enumerate().filter(|(_, keep)| **keep) {
-        if let Some((x, item)) = listed_row(r) {
-            let source = block.rows.get(r);
-            let was_item = source.and_then(|row| row.first()).and_then(|i| lines.get(*i)).is_some_and(|line| line.list_item.is_some());
-            *keep = item == was_item && source.and_then(|row| row_rect(row, lines)).is_some_and(|rect| (rect[0] - x).abs() < 0.05);
-        }
+        let source = block.rows.get(r);
+        let was_item = source.and_then(|row| row.first()).and_then(|i| lines.get(*i)).is_some_and(|line| line.list_item.is_some());
+        *keep = !was_item
+            && listed_row(r)
+                .is_none_or(|(x, item)| !item && source.and_then(|row| row_rect(row, lines)).is_some_and(|rect| (rect[0] - x).abs() < 0.05));
     }
     let kept_lines: std::collections::HashSet<usize> =
         kept.iter().enumerate().filter(|(_, k)| **k).filter_map(|(r, _)| block.rows.get(r)).flatten().copied().collect();

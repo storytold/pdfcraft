@@ -405,6 +405,31 @@ fn an_item_whose_marker_is_taken_off_is_no_item_though_it_opens_like_one() {
     }
 }
 
+/// An item whose marker is taken off in the same edit that adds an item below it stays plain, on
+/// both rewrite paths and after a Windows line break: the added line doesn't keep the rows above
+/// it from being matched to the page's.
+#[test]
+fn an_item_whose_marker_is_taken_off_stays_plain_when_an_item_is_added_below_it() {
+    for (path, style) in [("single-style", single_style()), ("styled", BlockStyle::default())] {
+        for newline in ["\n", "\r\n"] {
+            let mut doc = page("BT /F1 10 Tf 72 700 Td (Anfang der Liste) Tj 0 -12 Td (Erster Termin im Herbst) Tj 0 -12 Td (Ende der Liste) Tj ET");
+            text::rewrite_block(&mut doc, 0, 0, Some("• Anfang\n• 3. Oktober\n• Ende"), &listed()).unwrap();
+            let mut doc = reopen(&doc);
+            let draft = ["• Anfang", "3. Oktober", "• Neu", "• Ende"].join(newline);
+            text::rewrite_block(&mut doc, 0, 0, Some(&draft), &style).unwrap();
+            let (blocks, lines) = read(&doc);
+            // One row for each line, so each line is paired with its own row's item state.
+            assert!(blocks.iter().all(|block| block.editor_text.split('\n').count() == block.rows.len()), "{path}: {:?}", shown(&blocks, &lines));
+            let rows: Vec<(String, bool)> = blocks
+                .iter()
+                .flat_map(|block| block.editor_text.split('\n').map(str::to_owned).zip(block.rows.iter().map(|row| lines[row[0]].is_list_item())))
+                .collect();
+            let expected = [("• Anfang", true), ("3. Oktober", false), ("• Neu", true), ("• Ende", true)].map(|(text, item)| (text.to_owned(), item));
+            assert_eq!(rows, expected, "{path} {draft:?}: {:?}", shown(&blocks, &lines));
+        }
+    }
+}
+
 /// An item that wraps, whose marker is taken off while its text still opens like one, is a
 /// paragraph again: the rows it wrapped onto come back from the hanging indent to its edge, on
 /// both rewrite paths.
