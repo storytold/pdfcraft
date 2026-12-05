@@ -1270,6 +1270,33 @@ fn paper_matching_accepts_rounded_metric_sizes_but_not_custom_or_invalid_sizes()
     }
 }
 
+/// #8620: Windows' default paper read from the driver in millimetres (102 × 152 mm, 1.1 pt from
+/// the 4 × 6 in label) is named by the paper nearest its size within craft-print's five points a
+/// side where the 1.0 pt driver match and the exact standard match both fail: the driver's own
+/// name when it has that stock, else the standard sheet's. The driver's papers and the standard
+/// sheets are searched together, so the nearer wins whichever list holds it; a size near none
+/// stays unnamed; and no standard sheet lies within the tolerance of another, so none is
+/// mistaken for another.
+#[test]
+fn a_size_a_few_points_off_a_sheet_is_that_sheet_by_the_nearest_match() {
+    let millimetres = (102.0 * 72.0 / 25.4, 152.0 * 72.0 / 25.4);
+    assert_eq!(matching_paper(millimetres), None, "no exact match");
+    let a4 = ("A4".to_string(), (595.28, 841.89));
+    let driver = [("4 x 6".to_string(), (288.0, 432.0)), a4.clone()];
+    assert_eq!(crate::spool::resolve_paper_name(&driver, millimetres).0, "4 x 6", "the driver's own name");
+    assert_eq!(crate::spool::resolve_paper_name(&driver[1..], millimetres).0, PAPERS[LABEL_PAPER].0, "else the standard sheet's");
+    // A driver stock nearer the size than the standard label wins, and the other way round.
+    let stock = ("Phomemo 4x6".to_string(), (283.5, 425.2));
+    let driver = [a4.clone(), stock];
+    assert_eq!(crate::spool::resolve_paper_name(&driver, (285.0, 428.0)).0, "Phomemo 4x6");
+    assert_eq!(crate::spool::resolve_paper_name(&driver, (427.7, 286.9)).0, PAPERS[LABEL_PAPER].0);
+    assert_eq!(crate::spool::resolve_paper_name(&driver, (300.0, 450.0)).0, "", "near nothing stays unnamed");
+    for (i, (name, size)) in PAPERS.iter().enumerate() {
+        let others = PAPERS.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, (_, s))| *s);
+        assert_eq!(nearest_paper_size(others, *size), None, "{name} lies within the tolerance of another sheet");
+    }
+}
+
 /// #3752: 13 of the 21 sizes had no media name, so their jobs went out on the queue's default
 /// paper (A4 on the report's queue) whatever the sheets were laid out on.
 #[test]
