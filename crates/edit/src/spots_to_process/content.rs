@@ -40,6 +40,10 @@ struct GState {
     text_mode: u8,
     /// The `Tf` font is a Type 3 font, whose glyphs may set colours in the caller's space.
     type3: bool,
+    /// The fill's shading pattern, when its shading is in a converted space, by index into
+    /// `Rewriter::shades`.
+    fill_shade: Option<usize>,
+    stroke_shade: Option<usize>,
 }
 
 struct Rewriter<'a, 'd> {
@@ -56,6 +60,9 @@ struct Rewriter<'a, 'd> {
     /// Images and shadings painted in a converted space with overprint on, and the stream
     /// painting each; reported once the object is converted.
     painted: BTreeSet<(Painted, ObjRef)>,
+    /// The shadings of shading patterns selected in a converted space, and each one's index.
+    shades: Vec<Vec<u8>>,
+    shade_ids: BTreeMap<Vec<u8>, usize>,
 }
 
 /// Distinct rewrites kept for one stream: past two the units drawing it disagree whichever is
@@ -75,6 +82,8 @@ pub(super) fn rewrite_pages(spaces: &mut Spaces<'_>, work: &mut Work<'_>, report
         reach: Reach::default(),
         kept: BTreeMap::new(),
         painted: BTreeSet::new(),
+        shades: Vec::new(),
+        shade_ids: BTreeMap::new(),
     };
     let mut units = Vec::new();
     for page in page_list(doc) {
@@ -300,6 +309,7 @@ impl Rewriter<'_, '_> {
                 let stroke = op.is("CS");
                 let hit = self.set_space(at, op, resources);
                 *if stroke { &mut state.stroke } else { &mut state.fill } = hit;
+                *if stroke { &mut state.stroke_shade } else { &mut state.fill_shade } = None;
                 let c = hit?;
                 let cmyk = self.spaces.conversions.get(c)?.initial()?;
                 self.unit.uses.insert(c);
@@ -316,17 +326,20 @@ impl Rewriter<'_, '_> {
                         replaced
                     }
                     None => {
-                        self.pattern(op, resources, depth);
+                        let shade = self.pattern(op, resources, depth);
+                        *if stroke { &mut state.stroke_shade } else { &mut state.fill_shade } = shade;
                         None
                     }
                 }
             }
             b"g" | b"rg" | b"k" => {
                 state.fill = None;
+                state.fill_shade = None;
                 None
             }
             b"G" | b"RG" | b"K" => {
                 state.stroke = None;
+                state.stroke_shade = None;
                 None
             }
             b"gs" => {
@@ -448,6 +461,12 @@ impl Rewriter<'_, '_> {
         if lost && !self.unit.overprinted.contains(&at) {
             self.unit.overprinted.push(at);
         }
+        // A shading pattern's paint is reported as `sh`'s is, once its shading is converted.
+        for (on, shade) in [(fills && state.op_fill, state.fill_shade), (strokes && state.op_stroke, state.stroke_shade)] {
+            if let Some(key) = shade.filter(|_| on).and_then(|i| self.shades.get(i)) {
+                self.painted.insert((Painted::Shading(key.clone()), at));
+            }
+        }
         if text && state.type3 && (state.fill.is_some() || state.stroke.is_some()) {
             self.doubt(Some(at), "text in a Type 3 font is shown in a converted colour, and its glyphs may set colours in that space".into());
         }
@@ -499,15 +518,27 @@ impl Rewriter<'_, '_> {
         }
     }
 
-    /// `scn` naming a tiling pattern: walk its cell.
-    fn pattern(&mut self, op: &Op, resources: &Dict, depth: usize) {
+    /// `scn` naming a pattern: walk a tiling pattern's cell. A shading pattern whose shading is in
+    /// a converted space gives that shading's index in `shades` (§8.7.4).
+    fn pattern(&mut self, op: &Op, resources: &Dict, depth: usize) -> Option<usize> {
         let doc = self.spaces.doc;
-        let Some(p) = op.last_name().and_then(|n| resource(doc, resources, b"Pattern", n)).and_then(|o| o.as_ref()) else {
-            return;
-        };
-        if matches!(&*doc.get(p), Object::Stream(_)) {
-            self.form(p, resources, GState::default(), depth + 1);
+        let p = op.last_name().and_then(|n| resource(doc, resources, b"Pattern", n))?;
+        if let Some(at) = p.as_ref()
+            && matches!(&*doc.get(at), Object::Stream(_))
+        {
+            self.form(at, resources, GState::default(), depth + 1);
+            return None;
         }
+        let shading = dict_at(doc, dict_at(doc, Some(&p)).get(b"Shading"));
+        self.spaces.lookup(shading.get(b"ColorSpace")?, None, self.report)?;
+        let key = shading_key(&shading);
+        if let Some(&i) = self.shade_ids.get(&key) {
+            return Some(i);
+        }
+        let i = self.shades.len();
+        self.shades.push(key.clone());
+        self.shade_ids.insert(key, i);
+        Some(i)
     }
 
     /// An inline image in a converted space is refused: its samples are part of the content.

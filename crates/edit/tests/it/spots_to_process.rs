@@ -518,6 +518,17 @@ fn overprint_is_reported_only_for_an_image_or_shading_that_converts() {
 }
 
 #[test]
+fn a_painted_shading_pattern_in_the_spot_loses_its_overprint() {
+    let res = "/ExtGState << /O << /OP true >> >> /Pattern << /P << /PatternType 2 /Shading << /ShadingType 2 /Coords [0 0 10 0] /ColorSpace [/Separation /Gold /DeviceCMYK 5 0 R] /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >> >> >>";
+    let mut filled = page(res, "/O gs /Pattern cs /P scn 0 0 10 10 re f", &[]);
+    let done = convert_spots_to_process(&mut filled, &[]).unwrap();
+    assert!(done.shadings == 1 && done.overprint_changed.contains(&r(4)), "a filled shading pattern now overprints in CMYK: {done:?}");
+    let mut unpainted = page(res, "/O gs /Pattern cs /P scn 0 0 10 10 re n", &[]);
+    let done = convert_spots_to_process(&mut unpainted, &[]).unwrap();
+    assert!(done.shadings == 1 && done.overprint_changed.is_empty(), "a selection never painted loses nothing: {done:?}");
+}
+
+#[test]
 fn a_space_nothing_was_converted_out_of_is_not_counted() {
     let keyed = "<< /Type /XObject /Subtype /Image /Width 2 /Height 1 /BitsPerComponent 8 /Mask [0 0] /ColorSpace [/Separation /Gold /DeviceCMYK 5 0 R] >>hex:00FF";
     let mut doc = page("/XObject << /I 6 0 R >>", "/I Do", &[keyed]);
