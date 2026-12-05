@@ -763,3 +763,72 @@ fn a_type_3_font_with_its_own_resources_leaves_the_page_converting() {
     let form = operands(&doc, r(6), "k");
     assert!(form.len() == 1 && close(&form[0], &gold(0.25)), "{done:?}");
 }
+
+#[test]
+fn a_type_3_font_without_resources_also_draws_from_the_page() {
+    // The wrapper maps `/F` to form 13, but the glyph of a font without resources may take the
+    // page's, where `/F` is the form the Gold page converts (§9.6.5).
+    let font = "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] /CharProcs << /a 12 0 R >> /Encoding << /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1] >>";
+    let other = "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] >>stream:0 0 1 1 re f";
+    let own = "/Resources << /XObject << /F 13 0 R >> /Font << /T 11 0 R >> >>";
+    let wrapper = format!("<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] {own} >>stream:BT /T 12 Tf (a) Tj ET");
+    let mut doc = gold_and_grey_pages("/XObject << /F 7 0 R /W 10 0 R >>", "/W Do", &[&wrapper, font, GLYPH, other]);
+    let done = convert_spots_to_process(&mut doc, &["Gold".into()]).unwrap();
+    assert!(operands(&doc, r(7), "k").is_empty(), "the glyph may draw the page's form in grey: {done:?}");
+    assert!(done.refused.iter().any(|f| f.reason.contains("could not be followed")), "{done:?}");
+    // The same font in a soft mask's group, listed without being walked.
+    let group = format!("<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Group << /S /Transparency >> {own} >>stream:0 0 1 1 re f");
+    let gs = "/XObject << /F 7 0 R >> /ExtGState << /M << /SMask << /S /Luminosity /G 10 0 R >> >> >>";
+    let mut doc = gold_and_grey_pages(gs, "/M gs 0 0 10 10 re f", &[&group, font, GLYPH, other]);
+    let done = convert_spots_to_process(&mut doc, &["Gold".into()]).unwrap();
+    assert!(operands(&doc, r(7), "k").is_empty(), "a listed glyph may draw it too: {done:?}");
+}
+
+/// A Gold page that selects Type 3 font 6, whose 100 glyphs (objects 9 to 108, each with its own
+/// resources) are in CharProcs 7, then sets a soft mask whose group, 8, names `fonts` more fonts
+/// sharing those glyphs; whether its fill converted.
+fn shared_glyphs_page_converts(fonts: usize) -> bool {
+    let font = "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] /CharProcs 7 0 R /Encoding << /Differences [97 /g0] >> /FirstChar 97 /LastChar 97 /Widths [1] /Resources << >> >>";
+    let procs = format!("<< {} >>", (0..100).map(|i| format!("/g{i} {} 0 R ", 9 + i)).collect::<String>());
+    let named: String = (0..fonts).map(|i| format!("/T{i} {font} ")).collect();
+    let group = format!(
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Group << /S /Transparency >> /Resources << /Font << {named} >> >> >>stream:0 0 1 1 re f"
+    );
+    let res = format!("{GOLD_SPACE} /Font << /T 6 0 R >> /ExtGState << /M << /SMask << /S /Luminosity /G 8 0 R >> >> >>");
+    let mut more = vec![font.to_string(), procs, group];
+    more.extend((0..100).map(|_| "<< /Resources << >> >>stream:1 0 d0".to_string()));
+    let more: Vec<&str> = more.iter().map(String::as_str).collect();
+    let mut doc = page(&res, "/G cs 0.5 scn 0 0 5 5 re f BT /T 12 Tf ET /M gs 0 0 1 1 re f", &more);
+    let done = convert_spots_to_process(&mut doc, &["Gold".into()]).unwrap();
+    let converted = !operands(&doc, r(4), "k").is_empty();
+    assert!(converted || done.refused.iter().any(|f| f.reason.contains("than can be listed")), "{done:?}");
+    converted
+}
+
+#[test]
+fn fonts_sharing_many_glyphs_are_counted_each_time_they_are_met() {
+    assert!(shared_glyphs_page_converts(1), "one more font sharing the glyphs is listed");
+    assert!(!shared_glyphs_page_converts(100), "a hundred, each meeting every glyph, are more than can be listed");
+}
+
+/// Whether converting `content` reports the page's stream, where `/P` is a Gold shading pattern
+/// whose own ExtGState is `<< gs >>` and `/O` sets `/OP true`.
+fn own_gs_pattern_reported(gs: &str, content: &str) -> bool {
+    let res = format!(
+        "/ExtGState << /O << /OP true >> >> /Pattern << /P << /PatternType 2 /ExtGState << {gs} >> /Shading << /ShadingType 2 /Coords [0 0 10 0] /ColorSpace [/Separation /Gold /DeviceCMYK 5 0 R] /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >> >> >>"
+    );
+    let mut doc = page(&res, content, &[]);
+    let done = convert_spots_to_process(&mut doc, &[]).unwrap();
+    assert_eq!(done.shadings, 1, "the pattern's shading converts either way: {done:?}");
+    done.overprint_changed.contains(&r(4))
+}
+
+#[test]
+fn a_shading_pattern_paints_under_its_own_overprint() {
+    let (fill, stroke) = ("/Pattern cs /P scn 0 0 10 10 re f", "/Pattern CS /P SCN 0 0 m 9 9 l S");
+    assert!(!own_gs_pattern_reported("", fill) && own_gs_pattern_reported("", &format!("/O gs {fill}")), "with none of its own, the caller's");
+    assert!(own_gs_pattern_reported("/OP true", fill), "its own turns overprint on for a fill, /op taking /OP");
+    assert!(own_gs_pattern_reported("/OP true", stroke), "and for a stroke");
+    assert!(!own_gs_pattern_reported("/OP false", &format!("/O gs {fill}")), "its own turns the caller's off");
+    assert!(!own_gs_pattern_reported("/OP true /op false", fill), "its /op is the fill's");
+}

@@ -40,10 +40,36 @@ struct GState {
     text_mode: u8,
     /// The `Tf` font is a Type 3 font, whose glyphs may set colours in the caller's space.
     type3: bool,
-    /// The fill's shading pattern, when its shading is in a converted space, by index into
-    /// `Rewriter::shades`.
-    fill_shade: Option<usize>,
-    stroke_shade: Option<usize>,
+    /// The fill's shading pattern, when its shading is in a converted space.
+    fill_shade: Option<Shade>,
+    stroke_shade: Option<Shade>,
+}
+
+/// A shading pattern whose shading is in a converted space: the shading's index in
+/// `Marks::shades`, and the overprint its own ExtGState sets (§8.7.4.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Shade {
+    index: usize,
+    over: Overprint,
+}
+
+/// The `/OP` and `/op` an ExtGState sets, `/op` taking `/OP` when absent (§8.6.7); `None` leaves
+/// the current one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Overprint {
+    stroke: Option<bool>,
+    fill: Option<bool>,
+}
+
+impl Overprint {
+    fn read(doc: &pdfcraft_cos::Document, d: &Dict) -> Self {
+        let flag = |k: &[u8]| match d.get(k).map(|o| doc.resolve(o)).as_deref() {
+            Some(Object::Bool(b)) => Some(*b),
+            _ => None,
+        };
+        let stroke = flag(b"OP");
+        Overprint { stroke, fill: flag(b"op").or(stroke) }
+    }
 }
 
 struct Rewriter<'a, 'd> {
@@ -60,8 +86,9 @@ struct Rewriter<'a, 'd> {
     marks: Marks,
     /// Each distinct shading in a converted space, by its key, as its index in `Marks::shades`.
     shade_ids: BTreeMap<Vec<u8>, usize>,
-    /// The shading index of each indirect pattern and shading met, so a repeat is not keyed again.
-    pattern_shades: BTreeMap<ObjRef, Option<usize>>,
+    /// What each indirect pattern paints, and the shading index of each indirect shading, met,
+    /// so a repeat is not read again.
+    pattern_shades: BTreeMap<ObjRef, Option<Shade>>,
     shading_refs: BTreeMap<ObjRef, Option<usize>>,
 }
 
@@ -107,7 +134,7 @@ pub(super) fn rewrite_pages(spaces: &mut Spaces<'_>, work: &mut Work<'_>, report
         active: Vec::new(),
         visits: 0,
         unit: Unit::default(),
-        reach: Reach::default(),
+        reach: Reach::new(&Dict::new()),
         kept: BTreeMap::new(),
         marks: Marks::default(),
         shade_ids: BTreeMap::new(),
@@ -118,8 +145,8 @@ pub(super) fn rewrite_pages(spaces: &mut Spaces<'_>, work: &mut Work<'_>, report
     for page in page_list(doc) {
         r.unit = Unit { page: Some(page.obj), ..Unit::default() };
         r.visits = 0;
-        r.reach = Reach::default();
         let resources = dict_at(doc, page.dict.get(b"Resources"));
+        r.reach = Reach::new(&resources);
         r.page(&page.dict, &resources);
         for ap in appearances(doc, &page.dict) {
             r.form(ap, &Dict::new(), GState::default(), 0);
@@ -442,17 +469,9 @@ impl Rewriter<'_, '_> {
         };
         let held = doc.resolve(&entry);
         let Some(d) = held.as_dict() else { return };
-        let flag = |k: &[u8]| match d.get(k).map(|o| doc.resolve(o)).as_deref() {
-            Some(Object::Bool(b)) => Some(*b),
-            _ => None,
-        };
-        if let Some(on) = flag(b"OP") {
-            state.op_stroke = on;
-            state.op_fill = on;
-        }
-        if let Some(fill) = flag(b"op") {
-            state.op_fill = fill;
-        }
+        let over = Overprint::read(doc, d);
+        state.op_stroke = over.stroke.unwrap_or(state.op_stroke);
+        state.op_fill = over.fill.unwrap_or(state.op_fill);
         if let Some(font) = gs_font(doc, d) {
             state.type3 = self.select_font(&font, resources);
         }
@@ -463,7 +482,7 @@ impl Rewriter<'_, '_> {
     }
 
     /// Whether `font` is a Type 3 font. Its glyphs are drawn, though not walked: they are listed
-    /// with the font's resources, or else the caller's (§9.6.5).
+    /// with the font's resources, or else the page's and the caller's (§9.6.5).
     fn select_font(&mut self, font: &Object, resources: &Dict) -> bool {
         let at = font.as_ref();
         if at.is_some_and(|at| self.reach.listed_font(at)) {
@@ -490,11 +509,12 @@ impl Rewriter<'_, '_> {
         if lost && !self.unit.overprinted.contains(&at) {
             self.unit.overprinted.push(at);
         }
-        // A shading pattern's paint is reported as `sh`'s is, once its shading is converted.
-        for (on, shade) in [(fills && state.op_fill, state.fill_shade), (strokes && state.op_stroke, state.stroke_shade)] {
-            if let Some(i) = shade.filter(|_| on) {
-                self.marks.painted.insert((Mark::Shade(i), at));
-            }
+        // A shading pattern's paint is reported as `sh`'s is, once its shading is converted, under
+        // the overprint its own ExtGState sets, or else the caller's.
+        let fill = state.fill_shade.filter(|s| fills && s.over.fill.unwrap_or(state.op_fill));
+        let stroke = state.stroke_shade.filter(|s| strokes && s.over.stroke.unwrap_or(state.op_stroke));
+        for s in [fill, stroke].into_iter().flatten() {
+            self.marks.painted.insert((Mark::Shade(s.index), at));
         }
         if text && state.type3 && (state.fill.is_some() || state.stroke.is_some()) {
             self.doubt(Some(at), "text in a Type 3 font is shown in a converted colour, and its glyphs may set colours in that space".into());
@@ -506,8 +526,8 @@ impl Rewriter<'_, '_> {
         if state.fill.is_some() && state.op_fill && !self.unit.overprinted.contains(&at) {
             self.unit.overprinted.push(at);
         }
-        if let Some(i) = state.fill_shade.filter(|_| state.op_fill) {
-            self.marks.painted.insert((Mark::Shade(i), at));
+        if let Some(s) = state.fill_shade.filter(|s| s.over.fill.unwrap_or(state.op_fill)) {
+            self.marks.painted.insert((Mark::Shade(s.index), at));
         }
     }
 
@@ -576,8 +596,8 @@ impl Rewriter<'_, '_> {
     }
 
     /// `scn` naming a pattern: walk a tiling pattern's cell. A shading pattern whose shading is in
-    /// a converted space gives that shading's index in `shades` (§8.7.4).
-    fn pattern(&mut self, op: &Op, resources: &Dict, depth: usize) -> Option<usize> {
+    /// a converted space gives that shading and the overprint the pattern sets (§8.7.4.3).
+    fn pattern(&mut self, op: &Op, resources: &Dict, depth: usize) -> Option<Shade> {
         let doc = self.spaces.doc;
         let p = op.last_name().and_then(|n| resource(doc, resources, b"Pattern", n))?;
         if let Some(at) = p.as_ref()
@@ -589,8 +609,9 @@ impl Rewriter<'_, '_> {
         if let Some(&hit) = p.as_ref().and_then(|r| self.pattern_shades.get(&r)) {
             return hit;
         }
-        let shading = dict_at(doc, Some(&p)).get(b"Shading").cloned();
-        let hit = self.shade_of(shading.as_ref());
+        let d = dict_at(doc, Some(&p));
+        let over = Overprint::read(doc, &dict_at(doc, d.get(b"ExtGState")));
+        let hit = self.shade_of(d.get(b"Shading")).map(|index| Shade { index, over });
         if let Some(r) = p.as_ref() {
             self.pattern_shades.insert(r, hit);
         }
