@@ -3,7 +3,7 @@
 
 use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use pdfcraft_ui_egui::{MIN_WINDOW_SIZE, Mode, PdfCraftApp};
 
 fn harness(size: egui::Vec2) -> Harness<'static, PdfCraftApp> {
@@ -84,6 +84,20 @@ fn all_modes_are_reachable_from_the_overflow_at_minimum_width() {
     for (label, _) in choices {
         assert!(menu_roles.iter().any(|&role| h.query_by_role_and_label(role, label).is_some()), "keyboard overflow omits {label}");
     }
+    let edit_is_focused = |h: &Harness<'static, PdfCraftApp>| {
+        menu_roles.iter().find_map(|&role| h.query_by_role_and_label(role, "Edit")).is_some_and(|node| node.is_focused())
+    };
+    for _ in 0..choices.len() {
+        if edit_is_focused(&h) {
+            break;
+        }
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(2);
+    }
+    assert!(edit_is_focused(&h), "the menu's arrow keys reach Edit");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().mode, Mode::Edit);
 }
 
 fn fixture(n: usize) -> Vec<u8> {
