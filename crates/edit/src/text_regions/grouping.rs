@@ -44,8 +44,11 @@ fn commonest_edge(lefts: impl Iterator<Item = f64>, own: f64) -> Option<f64> {
     for left in lefts {
         *edges.entry((left * 4.0).round() as i64).or_insert(0) += 1;
     }
-    let own = (own * 4.0).round() as i64;
-    let (best, _) = edges.into_iter().max_by_key(|&(edge, count)| (count, std::cmp::Reverse(edge.abs_diff(own)), std::cmp::Reverse(edge)))?;
+    // The distance is from the paragraph's own edge as it is, not its bucket: an edge a tenth of a point nearer is nearer.
+    let distance = |edge: i64| (edge as f64 / 4.0 - own).abs();
+    let (best, _) = edges
+        .into_iter()
+        .max_by(|&(a, a_count), &(b, b_count)| a_count.cmp(&b_count).then_with(|| distance(b).total_cmp(&distance(a))).then_with(|| b.cmp(&a)))?;
     Some(best as f64 / 4.0)
 }
 
@@ -518,6 +521,8 @@ mod commonest_edge_tests {
             assert_eq!(commonest_edge([150.0, 120.0, 180.0].into_iter(), 175.0), Some(180.0));
             assert_eq!(commonest_edge([150.0, 120.0, 180.0].into_iter(), 135.0), Some(120.0), "equally near: the leftmost");
             assert_eq!(commonest_edge([150.0, 120.0, 180.0, 120.0].into_iter(), 180.0), Some(120.0), "a commoner edge still wins");
+            // The paragraph's own edge counts unrounded: 135.1 is nearer 150 than 120.
+            assert_eq!(commonest_edge([150.0, 120.0, 180.0].into_iter(), 135.1), Some(150.0), "a fraction nearer is nearer");
         }
     }
 }
