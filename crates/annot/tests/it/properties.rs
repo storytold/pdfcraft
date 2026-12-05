@@ -190,9 +190,7 @@ proptest! {
         }
     }
 
-    /// Text, author and id survive exactly — including the empty string. `/Contents` is stored even
-    /// when empty (an empty PDF string), while `/T` and `/NM` follow the crate's emptiness rule:
-    /// no author or id means the key is not written at all.
+    /// Nonempty text, author and id survive exactly; empty values omit their corresponding keys.
     #[test]
     fn text_author_and_id_survive_exactly(contents in text_of(40), author in text_of(16), id in id_of(12)) {
         for path in [Save::Incremental, Save::FullTable] {
@@ -204,14 +202,20 @@ proptest! {
             prop_assert_eq!(entries.len(), 1, "{}: exactly the one comment", tag(path));
             let d = dict_of(&reopened, &entries[0]).expect("one annotation");
             let storedcontents = str_of(&reopened, &d, b"Contents");
-            prop_assert_eq!(storedcontents.as_deref(), Some(contents.as_str()), "{}: /Contents round trip for {:?}", tag(path), contents);
+            if contents.is_empty() {
+                prop_assert!(storedcontents.is_none(), "{}: empty text writes no /Contents", tag(path));
+                prop_assert!(d.get(b"Contents").is_none(), "{}: /Contents key is absent", tag(path));
+                prop_assert!(bytes::texts_of(&file, "Contents").is_empty(), "{}: no /Contents in the file", tag(path));
+            } else {
+                prop_assert_eq!(storedcontents.as_deref(), Some(contents.as_str()), "{}: /Contents round trip for {:?}", tag(path), contents);
+                prop_assert!(bytes::texts_of(&file, "Contents").contains(&contents), "{:?} must appear in the file as a PDF string", contents);
+            }
             let storedid = str_of(&reopened, &d, b"NM");
             if id.is_empty() {
                 prop_assert!(storedid.is_none(), "{}: an empty id writes no /NM, got {storedid:?}", tag(path));
             } else {
                 prop_assert_eq!(storedid.as_deref(), Some(id.as_str()), "{}: /NM round trip", tag(path));
             }
-            prop_assert!(bytes::texts_of(&file, "Contents").contains(&contents), "{:?} must appear in the file as a PDF string", contents);
             if id.is_empty() {
                 prop_assert!(bytes::texts_of(&file, "NM").is_empty(), "{}: no /NM in the file for an empty id", tag(path));
             } else {
