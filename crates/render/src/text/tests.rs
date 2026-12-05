@@ -4801,6 +4801,105 @@ fn an_unattached_alphabetic_mark_reads_with_the_glyphs_at_its_place() {
     assert_eq!(text, "שלום\u{345}ab");
 }
 
+/// A table of three columns whose rows are set closer than a paragraph gap reads row by row, each row one line: its
+/// columns, stacked into blocks of their own, read one after the other otherwise.
+#[test]
+fn a_tight_table_of_three_columns_reads_row_by_row() {
+    let mut v = Vec::new();
+    for row in 0..4 {
+        for (x, cell) in [(40.0, "A"), (140.0, "B"), (240.0, "C")] {
+            set(&mut v, &format!("{cell}{row}"), x, 100.0 + row as f32 * 14.0, 10.0);
+        }
+    }
+    assert_eq!(text_lines(&layout(v)), ["A0 B0 C0", "A1 B1 C1", "A2 B2 C2", "A3 B3 C3"]);
+}
+
+/// A small table set beside some lines of a column of running text makes no grid with them: the column reads on
+/// through those lines, and the table is read apart from it.
+#[test]
+fn a_table_beside_running_text_does_not_take_its_lines() {
+    let mut v = Vec::new();
+    let lines: Vec<String> = (0..8).map(|r| format!("line {r} of running text set in one column")).collect();
+    for (r, line) in lines.iter().enumerate() {
+        set(&mut v, line, 40.0, 100.0 + r as f32 * 12.0, 10.0);
+    }
+    for k in 0..3u8 {
+        let base = 100.0 + f32::from(3 + k) * 12.0;
+        set(&mut v, &format!("k{k}"), 300.0, base, 10.0);
+        set(&mut v, &format!("{k}0"), 340.0, base, 10.0);
+    }
+    let got = text_lines(&layout(v));
+    for line in &lines {
+        assert!(got.contains(line), "{line:?} reads whole: {got:?}");
+    }
+}
+
+/// A heading over two columns a narrow gutter apart, drawn word by word out of order, reads as one line before the
+/// columns: the cut takes the line's words as one piece across the gutter, whatever order they were drawn in, not a
+/// word for each column (a gap between its words is narrower than the gutter, which they lie on either side of).
+#[test]
+fn a_heading_drawn_out_of_order_reads_whole_before_the_columns() {
+    let mut v = Vec::new();
+    // 14 pt, half an em a glyph: "Headings" ends in the first gutter (202 to 212), "across" starts in it.
+    set(&mut v, "across", 211.0, 88.0, 14.0);
+    set(&mut v, "Headings", 149.0, 88.0, 14.0);
+    let mut expected = vec!["Headings across".to_owned()];
+    prose_columns(&mut v, &mut expected, "p", 100.0, 6, NARROW, None);
+    assert_eq!(text_lines(&layout(v)), expected);
+}
+
+/// A contents list in smaller print between two columns of body text reads line after line: the white the body text
+/// leaves between its columns is no gutter where the list's lines fill it, and a cut there parted the list's short
+/// and long lines by where their middles fell (PDFBOX-1049's contents page).
+#[test]
+fn a_column_of_smaller_print_between_two_body_columns_keeps_its_lines_together() {
+    let mut v = Vec::new();
+    for row in 0..8u8 {
+        let base = 100.0 + f32::from(row) * 12.0;
+        set(&mut v, &format!("left body line {row} of running text"), 40.0, base, 10.0);
+        set(&mut v, &format!("right body line {row} of running text"), 340.0, base, 10.0);
+    }
+    // The list fills most of the white between the body columns (200 to 340): its entries' middles fall left of the
+    // white's middle (270), their indented second lines' right of it.
+    let middle: Vec<String> = (0..8u8)
+        .map(|row| if row % 2 == 0 { format!("{row}. An entry of the contents list") } else { format!("continued on its second line {row}") })
+        .collect();
+    for (row, line) in middle.iter().enumerate() {
+        let x = if row % 2 == 0 { 204.0 } else { 216.0 };
+        set(&mut v, line, x, 106.0 + row as f32 * 12.0, 8.0);
+    }
+    let got = text_lines(&layout(v));
+    let at: Vec<usize> = middle.iter().map(|line| got.iter().position(|g| g == line).unwrap_or(usize::MAX)).collect();
+    assert!(at.windows(2).all(|w| w[1] == w[0].wrapping_add(1)), "the list reads in order: {got:?}");
+}
+
+/// A form's labels over the rows of a table, joined into rows of text of their own, are no column of running text
+/// running beside the table's rows: they touch the first of them only. The gap between two of the table's cells is no
+/// gutter then, and each row stays one line (PDFBOX-2043's commission rows).
+#[test]
+fn labels_over_a_table_make_no_gutter_between_its_cells() {
+    let mut v = Vec::new();
+    set(&mut v, "Agent: AG90920 - Venkatesan R  Contact:", 16.0, 130.0, 8.0);
+    set(&mut v, "Carrier", 58.0, 142.0, 8.0);
+    set(&mut v, "Policy", 168.0, 142.0, 8.0);
+    for (x, label) in [(16.0, "ID"), (95.0, "Date"), (130.0, "ID"), (198.0, "Date"), (233.0, "Insured Name and Plan Category")] {
+        set(&mut v, label, x, 154.0, 8.0);
+    }
+    // Each name runs on into its plan's name a space away, as one piece of running text.
+    let names =
+        ["VENKAT, RAJEND R APVPChoooePro", "RAAMESH, ANIRUG IovPresSURPlan", "WARGEEZ, MELSSA APVPClocKT25-L", "SAMPLE, TESTING T APVPChoooePr"];
+    for (row, name) in names.iter().enumerate() {
+        let base = 166.0 + row as f32 * 20.0;
+        for (x, cell) in [(16.0, "PVPC"), (58.0, "01/27/2014"), (130.0, "222222222"), (185.0, "11/20/2013"), (233.0, name)] {
+            set(&mut v, cell, x, base, 8.0);
+        }
+    }
+    let lines = text_lines(&layout(v));
+    for name in names {
+        assert!(lines.iter().any(|l| l.contains("11/20/2013") && l.contains(name)), "{name:?} stays on its row: {lines:?}");
+    }
+}
+
 /// The text snapshot ties each glyph to the draw that made it: the marked-content ID it was drawn under, its paint
 /// (an invisible OCR-style layer too), and the rules drawn beside it.
 #[test]

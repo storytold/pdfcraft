@@ -1,4 +1,5 @@
 use super::device::{DIRECTION_TOLERANCE, Drawn, WORD_GAP};
+use super::fragments::{group_blocks, join_fragments, join_grid_rows, order_blocks};
 use super::order::{
     NONE, REDRAW_CANDIDATES, Run, SAME_LINE_GAP, Scratch, Seg, fingerprint, ink_of, is_script_on, mark_barcode_rows, measure_cluster_gaps,
     place_glyphs, redraws, restarts_run, reverse_rtl, same_line,
@@ -431,188 +432,9 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
     };
     segs.truncate(retained);
     mark_barcode_rows(&mut segs);
-    let mut segs = placed_segments(&glyphs, &height, segs);
-    // Merge same-baseline segments that nearly touch, and a padded cell with the next of its row, then attach any remaining superscript or
-    // subscript segments to the closest host line segment they sit on.
-    // Segments of two regions never join (`xycut`): each is compared with those of its own region only, in the same
-    // order, which keeps a page of many regions from comparing every segment with every other.
-    let peers = |segs: &[Seg]| {
-        let mut peers: HashMap<u32, Vec<usize>> = HashMap::new();
-        for (i, s) in segs.iter().enumerate() {
-            peers.entry(s.region).or_default().push(i);
-        }
-        peers
-    };
-    let mut merged = true;
-    while merged {
-        merged = false;
-        let same = peers(&segs);
-        'outer: for a in 0..segs.len() {
-            for &b in same.get(&segs[a].region).into_iter().flatten() {
-                if a == b {
-                    continue;
-                }
-                let (sa, sb) = (&segs[a], &segs[b]);
-                let h = sa.h.min(sb.h);
-                let gap = (sb.bbox[0] - sa.bbox[2]).max(sa.bbox[0] - sb.bbox[2]);
-                let joined = (gap < h * 1.2 || sa.padded_towards(sb, h)) && sa.barcode == sb.barcode && sa.region == sb.region;
-                if (sa.cy() - sb.cy()).abs() < h * 0.3 && (sa.h / sb.h - 1.0).abs() < 0.35 && joined {
-                    let sb = segs.remove(b);
-                    let a = if b < a { a - 1 } else { a };
-                    segs[a].merge(sb);
-                    merged = true;
-                    break 'outer;
-                }
-            }
-        }
-        if !merged {
-            let mut same = peers(&segs);
-            let mut b = 0;
-            while b < segs.len() {
-                let sb = &segs[b];
-                let best_host = same
-                    .get(&sb.region)
-                    .into_iter()
-                    .flatten()
-                    .copied()
-                    .filter(|&a| {
-                        if a == b {
-                            return false;
-                        }
-                        let sa = &segs[a];
-                        let gap = (sb.bbox[0] - sa.bbox[2]).max(sa.bbox[0] - sb.bbox[2]);
-                        sa.bbox[2] - sa.bbox[0] > sb.bbox[2] - sb.bbox[0]
-                            && gap < sa.h * 1.2
-                            && sa.barcode == sb.barcode
-                            && sa.region == sb.region
-                            && is_script_on(&sa.bbox, sa.h, &sb.bbox, sb.h)
-                    })
-                    .min_by(|&a1, &a2| (segs[a1].cy() - sb.cy()).abs().total_cmp(&(segs[a2].cy() - sb.cy()).abs()));
-                if let Some(a) = best_host {
-                    let sb = segs.remove(b);
-                    let a = if b < a { a - 1 } else { a };
-                    segs[a].merge(sb);
-                    merged = true;
-                    same = peers(&segs);
-                } else {
-                    b += 1;
-                }
-            }
-        }
-    }
-
-    // 2. Blocks.
-    let mut by_top: Vec<usize> = (0..segs.len()).collect();
-    by_top.sort_by(|a, b| segs[*a].bbox[1].total_cmp(&segs[*b].bbox[1]));
-    let mut blocks: Vec<(Vec<usize>, [f32; 4])> = Vec::new();
-    // The blocks of each region, in the order they were made: a segment only joins one of its own region.
-    let mut region_blocks: HashMap<u32, Vec<usize>> = HashMap::new();
-    for si in by_top {
-        let s = &segs[si];
-        let candidates = region_blocks.get(&s.region).map_or(&[][..], Vec::as_slice);
-        let target = candidates.iter().copied().find(|&b| {
-            let (members, bb) = &blocks[b];
-            let Some(&m) = members.last() else { return false };
-            let last = &segs[m];
-            let vgap = s.bbox[1] - last.bbox[3];
-            let overlap = s.bbox[2].min(bb[2]) - s.bbox[0].max(bb[0]);
-            let minw = (s.bbox[2] - s.bbox[0]).min(bb[2] - bb[0]).max(1.0);
-            vgap > -last.h * 0.5
-                && vgap < last.h.max(s.h) * 1.1
-                && overlap > minw * 0.3
-                && (last.h / s.h - 1.0).abs() < 0.6
-                && last.barcode == s.barcode
-                && last.region == s.region
-        });
-        match target {
-            Some(b) => {
-                blocks[b].0.push(si);
-                let bb = s.bbox;
-                union(&mut blocks[b].1, &bb);
-            }
-            None => {
-                region_blocks.entry(s.region).or_default().push(blocks.len());
-                blocks.push((vec![si], s.bbox));
-            }
-        }
-    }
-
-    // 3. Block order.
-    // A barcode drawn with a font is a picture, not text to read: it comes after the page's text
-    // and does not hold up the column beside it.
-    let (mut text_blocks, barcodes): (Vec<usize>, Vec<usize>) =
-        (0..blocks.len()).partition(|&b| blocks[b].0.first().and_then(|&s| segs.get(s)).is_none_or(|s| !s.barcode));
-    // Regions are read one after another (`xycut`), each block by block as below.
-    let region_of = |b: usize| blocks[b].0.first().and_then(|&s| segs.get(s)).map_or(0, |s| s.region);
-    text_blocks.sort_by_key(|&b| region_of(b));
-    let mut block_order: Vec<usize> = Vec::with_capacity(blocks.len());
-    // A block to the left of `cb` that shares at least half the height of the shorter one: it reads first.
-    let beside_left = |cb: &[f32; 4], lb: &[f32; 4]| {
-        let v = lb[3].min(cb[3]) - lb[1].max(cb[1]);
-        lb[2] <= cb[0] + 1.0 && v > 0.5 * (lb[3] - lb[1]).min(cb[3] - cb[1])
-    };
-    // The box of a block's first line. Every block is created with one segment, so the block's own box is a fallback
-    // that is never used.
-    let first_line = |b: usize| blocks[b].0.first().and_then(|&s| segs.get(s)).map_or(blocks[b].1, |s| s.bbox);
-    for region in text_blocks.chunk_by(|&a, &b| region_of(a) == region_of(b)) {
-        let mut remaining = region.to_vec();
-        // A region starts at its own top: no column of an earlier region goes on in it.
-        let region_start = block_order.len();
-        while let Some(&top) = remaining.iter().min_by(|a, b| blocks[**a].1[1].total_cmp(&blocks[**b].1[1])) {
-            // A column goes on past a paragraph gap (#3658): the nearest block below the one just read that overlaps it
-            // horizontally comes next, if the gap above it is at most two and a half heights of the last line read (a
-            // footer, a footnote or a caption under a figure is further) and no other unread block
-            // - sits above it in its own horizontal span (the rest of a column above a full-width heading or footnote),
-            // - is beside it on its left, or
-            // - shares its first line: their first lines overlap by at least 30% of the taller one (a table or form row,
-            //   which reads across, even with labels and values in different sizes or on shifted baselines; a line that
-            //   only touches it, or a small superscript or footnote marker, is not a row).
-            let next_in_column = block_order.get(region_start..).and_then(<[usize]>::last).and_then(|&prev| {
-                let pb = blocks[prev].1;
-                // The gap is measured in the height of the block's last line, which borders it.
-                let pl = blocks[prev].0.last().and_then(|&s| segs.get(s)).map_or(pb, |s| s.bbox);
-                let tol = (pl[3] - pl[1]).max(0.1) * 0.5;
-                let c = remaining
-                    .iter()
-                    .copied()
-                    .filter(|&c| {
-                        let cb = blocks[c].1;
-                        let overlap = cb[2].min(pb[2]) - cb[0].max(pb[0]);
-                        let minw = (cb[2] - cb[0]).min(pb[2] - pb[0]).max(1.0);
-                        cb[1] >= pb[3] - tol && overlap > minw * 0.3
-                    })
-                    .min_by(|a, b| blocks[*a].1[1].total_cmp(&blocks[*b].1[1]))?;
-                let cb = blocks[c].1;
-                if cb[1] - pb[3] >= tol * 5.0 {
-                    return None;
-                }
-                let cl = first_line(c);
-                let blocked = remaining.iter().any(|&r| {
-                    if r == c {
-                        return false;
-                    }
-                    let rb = blocks[r].1;
-                    let rl = first_line(r);
-                    let shared = rl[3].min(cl[3]) - rl[1].max(cl[1]);
-                    let row = shared > 0.3 * (rl[3] - rl[1]).max(cl[3] - cl[1]);
-                    (rb[1] < cb[1] && rb[2].min(cb[2]) > rb[0].max(cb[0])) || beside_left(&cb, &rb) || row
-                });
-                (!blocked).then_some(c)
-            });
-            let pick = next_in_column.unwrap_or_else(|| {
-                let tb = blocks[top].1;
-                remaining
-                    .iter()
-                    .copied()
-                    .filter(|c| beside_left(&tb, &blocks[*c].1))
-                    .min_by(|a, b| blocks[*a].1[0].total_cmp(&blocks[*b].1[0]))
-                    .unwrap_or(top)
-            });
-            remaining.retain(|r| *r != pick);
-            block_order.push(pick);
-        }
-    }
-    block_order.extend(barcodes);
+    let segs = join_grid_rows(join_fragments(placed_segments(&glyphs, &height, segs)));
+    let blocks = group_blocks(&segs);
+    let block_order = order_blocks(&segs, &blocks);
 
     // 4. Emit each segment in block order. Its glyphs are placed here, into scratch that every segment reuses, and
     // appended straight to the output. Blocks and their order use only segment boxes, so placement can wait until now.
@@ -627,7 +449,7 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
     // The segment emitted last, whether it had right-to-left text, and whether its block is that one line.
     let mut last: Option<(usize, bool, bool)> = None;
     for b in block_order {
-        for (k, &si) in blocks[b].0.iter().enumerate() {
+        for (k, &si) in blocks[b].lines.iter().enumerate() {
             place_glyphs(&glyphs, &height, &segs[si], &mut sc);
             let h = segs[si].h;
             measure_cluster_gaps(&glyphs, &mut sc);
@@ -712,14 +534,14 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
                 reverse_rtl(&glyphs, &sc.anchor, &mut sc.logical, &mut spaces);
             }
             let idx: &[usize] = if has_rtl { &sc.logical } else { &sc.placed };
-            let joined = joins_line(&segs, last, si, k == 0, blocks[b].0.len() > 1, has_rtl);
+            let joined = joins_line(&segs, last, si, k == 0, blocks[b].lines.len() > 1, has_rtl);
             let start = order.len();
             order.extend_from_slice(idx);
             // `spaces[0]` stays false: the first glyph of a segment never takes a space, unless it joins a line.
             space_before.extend(spaces.iter().take(idx.len()));
             space_before.resize(order.len(), false);
             line = put_on_line(&mut line_of, &mut space_before, start..order.len(), line, &segs[si], joined);
-            last = Some((si, has_rtl, blocks[b].0.len() == 1));
+            last = Some((si, has_rtl, blocks[b].lines.len() == 1));
         }
     }
     (order.into_iter().map(|i| kept[i]).collect(), line_of, space_before)
@@ -783,7 +605,9 @@ fn placed_segments(glyphs: &[&TextGlyph], height: &impl Fn(usize) -> f32, segs: 
         pieces.push((si, start));
         items.push(piece(&items, s, &ink));
     }
-    let regions = super::xycut::regions(&items);
+    let (clusters, cluster_of) = clustered(&items);
+    let cluster_regions = super::xycut::regions(&clusters);
+    let regions: Vec<u32> = cluster_of.iter().map(|&c| cluster_regions.get(c).copied().unwrap_or_default()).collect();
     let mut out: Vec<Seg> = Vec::with_capacity(segs.len());
     let mut k = 0;
     for (si, mut s) in segs.into_iter().enumerate() {
@@ -820,6 +644,61 @@ fn placed_segments(glyphs: &[&TextGlyph], height: &impl Fn(usize) -> f32, segs: 
         }
     }
     out
+}
+
+/// The pieces `items` as the cut sees them, with the one each piece is in: ink pieces on one baseline that less than
+/// a gutter ([`super::xycut::GUTTER`]) parts are one, whatever order the content stream drew them in. A run is
+/// parted into pieces only where a gutter could lie, so text drawn in order keeps its pieces; a heading drawn word
+/// by word or glyph by glyph out of order is still one line across the gutter under it, not a word for each
+/// column. Blanks and pieces read with a host stay as they are.
+fn clustered(items: &[super::xycut::Item]) -> (Vec<super::xycut::Item>, Vec<usize>) {
+    use super::xycut::{GUTTER, Item};
+    let mid = |i: usize| (items[i].bbox[1] + items[i].bbox[3]) / 2.0;
+    let mut ink: Vec<usize> = (0..items.len()).filter(|&i| !items[i].blank && items[i].host.is_none()).collect();
+    ink.sort_by(|&a, &b| mid(a).total_cmp(&mid(b)).then(items[a].bbox[0].total_cmp(&items[b].bbox[0])));
+    let mut cluster_of = vec![usize::MAX; items.len()];
+    let mut out: Vec<Item> = Vec::with_capacity(items.len());
+    let mut start = 0;
+    while let Some(&first) = ink.get(start) {
+        // A row: the pieces whose middles lie within a third of a line of the first one's, of about its size.
+        let h0 = items[first].h.max(0.1);
+        let same_row = |&&i: &&usize| (mid(i) - mid(first)).abs() < 0.3 * h0.min(items[i].h) && (items[i].h / h0 - 1.0).abs() < 0.35;
+        let end = start + ink[start..].iter().take_while(same_row).count().max(1);
+        let mut row = ink[start..end].to_vec();
+        row.sort_by(|&a, &b| items[a].bbox[0].total_cmp(&items[b].bbox[0]));
+        let mut open: Option<usize> = None;
+        for i in row {
+            let it = &items[i];
+            match open.and_then(|c| out.get_mut(c)) {
+                Some(c) if it.bbox[0] - c.bbox[2] < GUTTER * c.h.min(it.h) => {
+                    union(&mut c.bbox, &it.bbox);
+                    c.h = c.h.max(it.h);
+                    c.letters = (c.letters.0.saturating_add(it.letters.0), c.letters.1.saturating_add(it.letters.1));
+                }
+                _ => {
+                    open = Some(out.len());
+                    out.push(Item { bbox: it.bbox, h: it.h, blank: false, host: None, letters: it.letters });
+                }
+            }
+            cluster_of[i] = out.len() - 1;
+        }
+        start = end;
+    }
+    for (i, it) in items.iter().enumerate() {
+        if cluster_of[i] == usize::MAX {
+            cluster_of[i] = out.len();
+            out.push(Item { bbox: it.bbox, h: it.h, blank: it.blank, host: None, letters: it.letters });
+        }
+    }
+    // A piece read with its host is read with its host's cluster.
+    for (i, it) in items.iter().enumerate() {
+        if let (Some(h), Some(&c)) = (it.host, cluster_of.get(i))
+            && let (Some(&hc), Some(slot)) = (cluster_of.get(h), out.get_mut(c))
+        {
+            slot.host = Some(hc);
+        }
+    }
+    (out, cluster_of)
 }
 
 /// Whether `g` is punctuation a justified column may hang into its margins (a hyphen at the end of a line, a

@@ -333,6 +333,8 @@ struct Column {
     fill: f32,
     /// The top and bottom of its rows of running text.
     span: (f32, f32),
+    /// The middle of each of its rows of running text, top to bottom.
+    middles: Vec<f32>,
 }
 
 struct Cutter<'a> {
@@ -390,10 +392,11 @@ impl Cutter<'_> {
             return None;
         }
         let span = prose.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), r| (lo.min(r[1]), hi.max(r[3])));
+        let middles = prose.iter().map(|r| (r[1] + r[3]) / 2.0).collect();
         let mut widths: Vec<f32> = rows.iter().map(|(r, _)| r[2] - r[0]).collect();
         let width = widths.iter().copied().fold(0.0, f32::max);
         let fill = median(&mut widths).unwrap_or(0.0) / width.max(f32::MIN_POSITIVE);
-        Some(Column { width, fill, span })
+        Some(Column { width, fill, span, middles })
     }
 
     /// Whether the vertical valley `(a, b)` among the items `ids` of size `h`, top to bottom, is a gutter: two columns of
@@ -401,7 +404,11 @@ impl Cutter<'_> {
     fn is_gutter(&self, ids: &[usize], (a, b): (f32, f32), h: f32) -> bool {
         let Some(l) = self.column(ids, a, true, h) else { return false };
         let Some(r) = self.column(ids, b, false, h) else { return false };
-        let level = l.span.1.min(r.span.1) > l.span.0.max(r.span.0);
+        // Level: running text on both sides along the same stretch, [`PROSE_LINES`] rows of each in it. A form's
+        // labels joined into rows above a table touch the rows of its cells beside them, but do not run on with them.
+        let (top, bottom) = (l.span.0.max(r.span.0), l.span.1.min(r.span.1));
+        let beside = |c: &Column| c.middles.iter().filter(|&&m| (top..=bottom).contains(&m)).count() >= PROSE_LINES;
+        let level = beside(&l) && beside(&r);
         let ratio = l.width.min(r.width) / l.width.max(r.width).max(f32::MIN_POSITIVE);
         let fill = l.fill.min(r.fill);
         let filled = if b - a >= WIDE * h { FILLED_WIDE } else { FILLED };
@@ -439,9 +446,23 @@ impl Cutter<'_> {
     }
 
     /// The widest gutter in the text `sized` of size `h` of region `ink` that no item of the region spans, else the
-    /// widest one.
+    /// widest one. A valley of the text of one size that text of another fills ([`Cutter::occupied`]) is no gutter.
     fn gutter(&self, ink: &[usize], sized: &[usize], h: f32) -> Option<(f32, f32)> {
-        self.pick(ink, &self.gutters(sized, h))
+        let open: Vec<(f32, f32)> = self.gutters(sized, h).into_iter().filter(|&v| !self.occupied(ink, v, h)).collect();
+        self.pick(ink, &open)
+    }
+
+    /// Whether [`PROSE_LINES`] rows or more of the items `ink` lie inside the valley `(a, b)`: a column of text of
+    /// another size stands there (a contents list in smaller print between two columns of body text), and a cut there
+    /// would part its lines by where their middles fall.
+    fn occupied(&self, ink: &[usize], (a, b): (f32, f32), h: f32) -> bool {
+        let mut inside: Vec<[f32; 4]> =
+            ink.iter().map(|&i| self.items[i].bbox).filter(|r| r[0] >= a - GUTTER * h && r[2] <= b + GUTTER * h && r[2] - r[0] > 0.0).collect();
+        if inside.len() < PROSE_LINES {
+            return false;
+        }
+        inside.sort_by(|p, q| (p[1] + p[3]).total_cmp(&(q[1] + q[3])));
+        row_count(inside.iter(), h) >= PROSE_LINES
     }
 
     /// The widest gutter of region `ink`, whose body text `body` is of size `h`: in the body text, else in the text of
@@ -466,7 +487,8 @@ impl Cutter<'_> {
             let tried = sizes.into_iter().filter(|&(n, ..)| n >= 2 * PROSE_LINES).take(SIZES);
             tried.flat_map(|(_, mid, low)| [Some(mid), ((mid - low).abs() > BODY_SIZE * mid).then_some(low)]).flatten().find_map(|s| {
                 let sized: Vec<usize> = ink.iter().copied().filter(|&i| !self.quoted[i] && (self.items[i].h - s).abs() <= BODY_SIZE * s).collect();
-                let clear: Vec<(f32, f32)> = self.gutters(&sized, s).into_iter().filter(|&v| !self.straddled(body, v)).collect();
+                let clear: Vec<(f32, f32)> =
+                    self.gutters(&sized, s).into_iter().filter(|&v| !self.straddled(body, v) && !self.occupied(ink, v, s)).collect();
                 self.pick(ink, &clear)
             })
         })

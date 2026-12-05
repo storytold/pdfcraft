@@ -769,6 +769,7 @@ const SIDE_BY_SIDE_LINES: usize = 256;
 use craft_pdf::interpret::TransformExt;
 
 mod device;
+mod fragments;
 mod layout;
 mod order;
 mod provenance;
