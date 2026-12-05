@@ -20,7 +20,7 @@ use craft::platform::autosave::Autosave;
 use craft::platform::autosave::RecoveryStore;
 use craft::platform::clipboard::Clipboard;
 use craft::platform::open::FileIntake;
-use craft::ui::runtime::env::{RootEnv, Scale};
+use craft::ui::runtime::env::{RootEnv, Scale, WheelSpeed};
 #[cfg(not(target_arch = "wasm32"))]
 use craft::ui::shell::embed;
 
@@ -32,6 +32,8 @@ mod frame;
 mod input;
 mod keys;
 mod links;
+#[cfg(any(target_os = "macos", test))]
+mod metal_fullscreen;
 pub(crate) mod picks;
 mod prefs;
 // Reloading a document whose file changed on disk; the web watches no files.
@@ -39,6 +41,8 @@ mod prefs;
 pub(crate) mod reload;
 pub mod settings;
 mod window;
+#[cfg(target_os = "macos")]
+pub(crate) use metal_fullscreen::MetalFullscreen;
 
 pub(crate) use clipboard::{ObjectClipMark, copy_refused, print_refused};
 pub(crate) use files::same_file;
@@ -268,6 +272,7 @@ impl PdfCraftApp {
             print_tasks: print_ui::PrintTasks::new(host.jobs_shared().clone(), wake.clone()),
             host,
             host_date_language: None,
+            ui_font_language: None,
             wake,
             intake,
             #[cfg(not(target_arch = "wasm32"))]
@@ -295,18 +300,21 @@ impl PdfCraftApp {
             rename_returned: rename_ui::Returned::default(),
             active: None,
             last_frame_active: None,
+            typing_refused: false,
             mode: Mode::AllTools,
             default_mode: Mode::AllTools,
             view_defaults: Default::default(),
+            show_form_field_reminder: true,
             highlight_fields: true,
             units: Default::default(),
+            show_page_boxes: false,
             blank_paper: crate::paper::Paper::system(),
             mode_override: None,
             left: LeftPanel::AllTools,
             last_right: RightPanel::Comments,
             notice_inset: 0.0,
             toolbar_tools_open: true,
-            window_narrow: false,
+            default_tools_width: crate::panels::side_panels::TOOLS_WIDTH,
             right_before_read: None,
             comments_panel_closed: false,
             right_panel_closed: false,
@@ -314,6 +322,7 @@ impl PdfCraftApp {
             portfolio_seen: None,
             portfolio_panel: None,
             quick_tool: QuickTool::Select,
+            text_tool_up: None,
             full_screen_tool: None,
             comment_prefs: Default::default(),
             recent_colours: Default::default(),
@@ -326,6 +335,7 @@ impl PdfCraftApp {
             suite: craft::theme_store::SuiteClient::memory(),
             reading_colors: Default::default(),
             show_page_edge_shadows: true,
+            show_rulers: false,
             scroll_speed: scroll_speed::ScrollSpeed::default(),
             invert_middle_drag: false,
             animation_effects: craft::theme::MotionChoice::System,
@@ -334,6 +344,7 @@ impl PdfCraftApp {
             language: i18n::AUTO.to_string(),
             ui_scale: None,
             title_bar_choice: Default::default(),
+            applied_title_bar: None,
             flatten_fill_sign_on_save: false,
             ask_to_lock_signatures: true,
             placed_signatures: Default::default(),
@@ -372,7 +383,13 @@ impl PdfCraftApp {
             reload_changed_files: true,
             update_check_at_start: true,
             at_exit: None,
+            #[cfg(target_os = "windows")]
+            save_window_placement: None,
+            #[cfg(target_os = "windows")]
+            window_frame: None,
             startup_time: None,
+            #[cfg(target_os = "macos")]
+            metal_fullscreen: MetalFullscreen::default(),
             show_secured_notice: true,
             text_links: true,
             always_default_view: false,
@@ -382,6 +399,8 @@ impl PdfCraftApp {
             reload_request: None,
             #[cfg(not(target_arch = "wasm32"))]
             pending_opens: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            opening_notice: None,
             #[cfg(not(target_arch = "wasm32"))]
             password_retry: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -407,6 +426,8 @@ impl PdfCraftApp {
             password_prompt: None,
             unlock_prompt: None,
             screen_mode: Default::default(),
+            screen_mode_before_full_screen: Default::default(),
+            host_save: None,
             host_dirty: None,
             os_events: None,
             close_guard: None,
@@ -449,6 +470,7 @@ impl PdfCraftApp {
             cert_viewer: None,
             space_audit: Default::default(),
             space_audit_of: None,
+            space_audit_pending: Default::default(),
             combine_draft: Vec::new(),
             combine_conflicts: Default::default(),
             combine_tab: Default::default(),
@@ -520,6 +542,7 @@ impl PdfCraftApp {
             startup_superseded: false,
             startup_files: Vec::new(),
             community_card_closed: false,
+            embedded: false,
             pending_link: None,
             pending_window: None,
             pending_remote_link: None,
@@ -559,8 +582,21 @@ impl PdfCraftApp {
         static SIZES: std::sync::OnceLock<Arc<craft::theme::AppSizes>> = std::sync::OnceLock::new();
         let sizes = SIZES.get_or_init(|| {
             let mut sizes = craft::theme::AppSizes::default();
-            sizes.all.insert("typography.display.size".into(), craft::theme::SizeValue::Number(24.0));
-            sizes.all.insert("typography.display.line_height".into(), craft::theme::SizeValue::Number(29.0));
+            // PdfCraft's shapes and sizes from before the framework port (v0.22.0's `theme.rs`), over the
+            // framework's Comfortable set: buttons with 6-point corners rather than pills, windows with 10-point
+            // corners, 13-point button labels, 11-point small text and 8 points between neighbouring controls.
+            // They go in the Comfortable section only, so Compact keeps the framework's own tighter set.
+            for (path, value) in [
+                ("typography.display.size", 24.0),
+                ("typography.display.line_height", 29.0),
+                ("radius.button", 6.0),
+                ("radius.window", 10.0),
+                ("typography.label.size", 13.0),
+                ("typography.caption.size", 11.0),
+                ("space.gap.item", 8.0),
+            ] {
+                sizes.comfortable.insert(path.into(), craft::theme::SizeValue::Number(value));
+            }
             Arc::new(sizes)
         });
         let lang = i18n::Lang::from_pref(&self.language);
@@ -582,6 +618,9 @@ impl PdfCraftApp {
             root.set_theme(theme);
         }
         root.sizes = Arc::clone(sizes);
+        // Windows caption buttons and the free title band keep the normal arrow while remaining draggable.
+        #[cfg(windows)]
+        root.values.set(craft::ui::contract::MoveBandCursor::Arrow);
         // Every parameter dialog lays out as a document dialog: inline captions, shaded groups, buttons across the foot.
         root.values.set(craft::ui::patterns::form_dialogs::DialogLayout(craft::ui::patterns::form_dialogs::ParamLayout::Document));
         // PdfCraft's looks, opt-in over the framework's defaults: the filled dropdown triangle, shrinking document
@@ -667,6 +706,21 @@ impl PdfCraftApp {
         self.views.iter().any(|v| v.render_pending())
     }
 
+    /// `true` until the installed fonts have been found and catalogued, which the Format text
+    /// font field starts when it first shows. The field is shut ("Loading fonts…") while the
+    /// catalogue is built, and a list opened before that closes when it arrives, so a headless
+    /// test waits for this to be `false` before it opens the field.
+    pub fn installed_fonts_pending(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.document_fonts.as_ref().is_none_or(|fonts| !fonts.catalog.is_ready())
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
+    }
+
     /// Check whether a tool group is pinned to Home.
     pub fn is_tool_pinned(&self, id: &str) -> bool {
         self.pinned_tools.iter().any(|t| t == id)
@@ -716,6 +770,10 @@ impl eframe::App for PdfCraftApp {
 
     /// The preferences go to the settings store, which writes them when they changed.
     fn save(&mut self, _storage: &mut dyn eframe::Storage) {
+        #[cfg(target_os = "windows")]
+        if let Some(save) = &self.save_window_placement {
+            save(_storage);
+        }
         self.save_settings();
     }
 
@@ -746,6 +804,8 @@ impl eframe::App for PdfCraftApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         #[cfg(not(target_arch = "wasm32"))]
         embed::before_ui(ui.ctx(), frame);
+        #[cfg(target_os = "macos")]
+        self.metal_fullscreen.apply(ui.ctx(), frame);
         #[cfg(target_arch = "wasm32")]
         let _ = frame;
         self.begin_ui();
@@ -838,6 +898,7 @@ impl PdfCraftApp {
                 view.cancel_pointer_gestures(ctx);
             }
         }
+        self.apply_text_of_put_down_tool(ctx);
         self.process_pending_edits(ctx);
         self.poll_export();
         self.auto_ocr_scanned_page(ctx);
@@ -864,12 +925,13 @@ impl PdfCraftApp {
         #[cfg(test)]
         self.injected_panic(crate::frame_guard::FramePart::Ui);
         let ctx = ui.ctx().clone();
-        // The chosen language becomes the current one; when it changes, its fonts are installed with it (the
-        // runtime installed the starting language's fonts at creation, L-227).
+        // The preference can change the translation language immediately. Track font installation
+        // separately so that the next frame also uses the new language's font order.
         let lang = i18n::Lang::from_pref(&self.language);
-        if i18n::current().code() != lang.code() {
-            i18n::set_current(lang);
+        i18n::set_current(lang);
+        if self.ui_font_language != Some(lang.code()) {
             crate::fonts::ui_fonts(lang).install(&ctx);
+            self.ui_font_language = Some(lang.code());
         }
         // Another tool lets go of a click whose picture is still being found.
         if self.quick_tool != QuickTool::Select {
