@@ -1973,6 +1973,94 @@ fn static_forms_read_their_values_from_the_datasets() {
     assert_eq!(build_data(&doc, &fields), "<xfa:data><form1><page1><name></name><agree></agree></page1></form1></xfa:data>");
 }
 
+/// A static form's field names are SOM expressions (XFA 3.3 pp. 72-74): a leading `form`,
+/// `xfa.form` or `$form` names the Form DOM, not a subform; a step without an index is `[0]`;
+/// and `\.` is a period inside a name. Such a field reads and writes the same data node as the
+/// field Designer would name `form1[0].page1[0].…[0]`.
+#[test]
+fn static_field_names_written_as_the_spec_writes_them_bind_to_the_same_data() {
+    let data = "<form1><page1><name>Ada</name><a.b>dotted</a.b></page1></form1>";
+    let doc = Document::open(Arc::new(static_shell(data))).unwrap();
+    let text = |name: &str| FieldDatum { obj: pdfcraft_cos::ObjRef::new(8, 0), name: name.into(), data: FieldData::Text(String::new()) };
+    for name in ["form.form1.page1.name", "xfa.form.form1.page1.name", "$form.form1.page1.name", r"form1.page1.a\.b"] {
+        let values = read_values(&doc, &[text(name)]);
+        let want = if name.ends_with(r"a\.b") { "dotted" } else { "Ada" };
+        assert_eq!(values, vec![(name.to_string(), FieldData::Text(want.into()))], "{name}");
+    }
+    // Writing goes to the bound node too: no `form` element, no `a` holding a `b`.
+    let mut doc = doc;
+    let fields = [
+        FieldDatum { data: FieldData::Text("Grace".into()), ..text("form.form1.page1.name") },
+        FieldDatum { obj: pdfcraft_cos::ObjRef::new(9, 0), data: FieldData::Text("changed".into()), ..text(r"form1.page1.a\.b") },
+    ];
+    assert!(write_datasets(&mut doc, &fields).unwrap().written);
+    let xdp = String::from_utf8(xfa_bytes(&doc)).unwrap();
+    let d = parse_datasets(&xdp).unwrap();
+    assert_eq!(d.text_at(&som_to_path("form1[0].page1[0].name[0]")), Some("Grace"), "{xdp}");
+    assert_eq!(d.text_at(&[("form1".into(), 0), ("page1".into(), 0), ("a.b".into(), 0)]), Some("changed"), "{xdp}");
+    assert!(d.children.iter().all(|c| c.name == "form1"), "{xdp}");
+}
+
+/// A leading `form` (or `xfa.form`) is the Form DOM when the root subform follows it, so the
+/// template field (and its pictures) is found from a spec-style name; under a root subform
+/// itself named `form` (or `xfa`) the steps are kept when that reading reaches the object, as
+/// Designer names its objects, and left out when only the Form DOM reading does.
+#[test]
+fn a_leading_form_step_names_the_form_dom_unless_it_is_the_root_subform() {
+    let xml = |body: &str| {
+        format!(
+            r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">{body}</template></xdp:xdp>"#
+        )
+    };
+    let picture = |tpl: &Template, som: &str| crate::data::template_field(tpl, som).and_then(|f| f.data_picture.clone());
+    let (po, _) = parse(&xml(
+        r#"<subform name="PurchaseOrder"><subform name="CustomerID"><field name="FirstName"><bind><picture>first</picture></bind></field></subform></subform>"#,
+    ))
+    .unwrap();
+    for som in ["form.PurchaseOrder.CustomerID.FirstName", "xfa.form.PurchaseOrder.CustomerID.FirstName"] {
+        assert_eq!(picture(&po, som).as_deref(), Some("first"), "{som}");
+        assert_eq!(crate::data::data_path(&po, som), som_to_path("PurchaseOrder[0].CustomerID[0].FirstName[0]"), "{som}");
+    }
+    let (nested, _) = parse(&xml(
+        r#"<subform name="form"><subform name="form"><field name="x"><bind><picture>inner</picture></bind></field></subform><field name="x"><bind><picture>outer</picture></bind></field><field name="Customer"><bind><picture>root</picture></bind></field></subform>"#,
+    ))
+    .unwrap();
+    assert_eq!(picture(&nested, "form[0].form[0].x[0]").as_deref(), Some("inner"));
+    assert_eq!(crate::data::data_path(&nested, "form[0].form[0].x[0]"), som_to_path("form[0].form[0].x[0]"));
+    assert_eq!(picture(&nested, "form[0].x[0]").as_deref(), Some("outer"));
+    // When both readings reach a field, the root-subform one is kept.
+    assert_eq!(picture(&nested, "form.form.x").as_deref(), Some("inner"));
+    // `Customer` is only on the root: `form.form.Customer` is the Form DOM, the root and its field.
+    assert_eq!(picture(&nested, "form.form.Customer").as_deref(), Some("root"));
+    assert_eq!(crate::data::data_path(&nested, "form.form.Customer"), som_to_path("form[0].Customer[0]"));
+    // An explicit `$form` is the Form DOM already: `$form.form.form.Customer` names the child
+    // `form`'s field, which isn't there, and never the root's.
+    assert_eq!(picture(&nested, "$form.form.form.Customer"), None);
+    assert_eq!(crate::data::data_path(&nested, "$form.form.form.Customer"), som_to_path("form[0].form[0].Customer[0]"));
+    assert_eq!(crate::data::data_path(&nested, "$form.form.Customer"), som_to_path("form[0].Customer[0]"));
+    assert_eq!(picture(&nested, "$form.form.form.x").as_deref(), Some("inner"));
+    // Reading and writing it don't touch the root's `Customer` either.
+    let tpl_xml = xml(
+        r#"<subform name="form"><subform name="form"><field name="x"/></subform><field name="Customer"/></subform>"#,
+    )
+    .replace(
+        "</xdp:xdp>",
+        r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><form><x/></form><Customer>root</Customer></form></xfa:data></xfa:datasets></xdp:xdp>"#,
+    );
+    let mut doc = Document::open(Arc::new(crate::fixtures::shell(&tpl_xml))).unwrap();
+    let explicit = FieldDatum { obj: pdfcraft_cos::ObjRef::new(8, 0), name: "$form.form.form.Customer".into(), data: FieldData::Text(String::new()) };
+    assert_eq!(read_values(&doc, std::slice::from_ref(&explicit)), vec![], "the root's value is not this field's");
+    assert!(write_datasets(&mut doc, &[FieldDatum { data: FieldData::Text("Grace".into()), ..explicit }]).unwrap().written);
+    let d = parse_datasets(&String::from_utf8(xfa_bytes(&doc)).unwrap()).unwrap();
+    assert_eq!(d.text_at(&som_to_path("form[0].Customer[0]")), Some("root"));
+    assert_eq!(d.text_at(&som_to_path("form[0].form[0].Customer[0]")), Some("Grace"));
+    // Likewise `xfa.form`: a root subform named `xfa` holding a subform `form` keeps both steps.
+    let (xfa_root, _) =
+        parse(&xml(r#"<subform name="xfa"><subform name="form"><field name="x"><bind><picture>kept</picture></bind></field></subform></subform>"#))
+            .unwrap();
+    assert_eq!(picture(&xfa_root, "xfa[0].form[0].x[0]").as_deref(), Some("kept"));
+}
+
 #[test]
 fn nested_width_less_subforms_lay_out_in_polynomial_time() {
     // Regression: a container without a width measured its content once for its width and
