@@ -2360,3 +2360,58 @@ fn widths_the_font_declares_are_told_from_fallbacks() {
     assert!(!implied.width_declared(2), "a CID /W leaves out, with no /DW, takes the implied 1000");
     assert!(cid(&mut doc, Some(500)).width_declared(2));
 }
+
+/// A Word file rewritten elsewhere had a ToUnicode mapping every Hebrew letter but nun, so nun
+/// vanished from the text Edit text read and an edit wrote the line back without it. A code
+/// missing between codes the map gives reads from the embedded program's own cmap; a code the
+/// map gives keeps its text, and a wide gap is left alone.
+#[test]
+fn a_letter_missing_from_to_unicode_between_mapped_ones_reads_from_the_program() {
+    use skrifa::MetadataProvider as _;
+    let bytes = include_bytes!("../../../../assets/fonts/Inter-Regular.ttf");
+    let gid = |c: char| skrifa::FontRef::new(bytes).unwrap().charmap().map(c).unwrap().to_u32();
+    let (b, far) = (gid('b'), gid('x'));
+    let metrics_with = |entries: &[(u32, &str)], gid_map: Option<Vec<u8>>| {
+        let mut doc = Document::new_empty();
+        let chars: String = entries.iter().map(|(code, text)| format!("<{code:04X}> <{:04X}> ", u32::from(text.chars().next().unwrap()))).collect();
+        let cmap = format!(
+            "/CIDInit /ProcSet findresource begin 1 begincodespacerange <0000> <FFFF> endcodespacerange \
+             {} beginbfchar {chars}endbfchar end",
+            entries.len()
+        );
+        let tu = doc.add(Object::Stream(Stream::from_raw(Dict::new(), cmap.into_bytes())));
+        let program = doc.add(Object::Stream(Stream::flate(Dict::new(), bytes)));
+        let mut descriptor = Dict::new();
+        descriptor.set(b"FontFile2".to_vec(), Object::Ref(program));
+        let mut desc = Dict::new();
+        desc.set(b"Subtype".to_vec(), Object::name("CIDFontType2"));
+        let gid_map = match gid_map {
+            Some(map) => Object::Ref(doc.add(Object::Stream(Stream::from_raw(Dict::new(), map)))),
+            None => Object::name("Identity"),
+        };
+        desc.set(b"CIDToGIDMap".to_vec(), gid_map);
+        desc.set(b"FontDescriptor".to_vec(), Object::Dict(descriptor));
+        let f = font(
+            &mut doc,
+            vec![
+                ("Subtype", Object::name("Type0")),
+                ("BaseFont", Object::name("CIDFont+F2")),
+                ("Encoding", Object::name("Identity-H")),
+                ("DescendantFonts", Object::Array(vec![Object::Dict(desc)])),
+                ("ToUnicode", Object::Ref(tu)),
+            ],
+        );
+        Metrics::from_dict(&doc, &f)
+    };
+    let metrics = |entries: &[(u32, &str)]| metrics_with(entries, None);
+    let m = metrics(&[(b - 1, "q"), (b + 1, "r")]);
+    assert_eq!(m.text_of(b).as_deref(), Some("b"));
+    let m = metrics(&[(b - 1, "q"), (b, "z"), (b + 1, "r")]);
+    assert_eq!(m.text_of(b).as_deref(), Some("z"), "the ToUnicode text wins");
+    let m = metrics(&[(far - 4, "q"), (far + 4, "r")]);
+    assert_eq!(m.text_of(far), None, "a wide gap is glyphs the producer left out");
+    // Two codes left out side by side that select one glyph both read as it.
+    let both: Vec<u8> = (0..14u16).flat_map(|cid| if cid == 11 || cid == 12 { b as u16 } else { 0 }.to_be_bytes()).collect();
+    let m = metrics_with(&[(10, "q"), (13, "r")], Some(both));
+    assert_eq!((m.text_of(11).as_deref(), m.text_of(12).as_deref()), (Some("b"), Some("b")));
+}
