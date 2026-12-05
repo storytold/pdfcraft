@@ -187,9 +187,10 @@ pub(crate) fn panel_spec(title: &str, cells: usize) -> PanelSpec {
         .command(CommandRef::with_params("view.panel", serde_json::json!({ "panel": "toolbar" })))
 }
 
-/// The number of cells the toolbar's rail shows.
+/// The number of cells the toolbar's rail shows, and so the most columns its docked column widens to: its slots and the
+/// Edit Toolbar button after them, which `ToolRail` lays out as one more cell.
 pub(crate) fn rail_cells(app: &PdfCraftApp) -> usize {
-    slots(app).len()
+    slots(app).len() + 1
 }
 
 /// The rail's slots and last-used tools as `app` stands, taken out of the app while the rail's footer borrows it
