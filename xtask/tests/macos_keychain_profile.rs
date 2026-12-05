@@ -45,7 +45,9 @@ fn bash_is_resolved_from_the_supplied_executable_path() {
     assert_eq!(String::from_utf8(out.stdout).unwrap(), "synthetic-bash-from-path\n");
 }
 
-fn run(identity: &str, profile: bool, legacy: bool, accepted: bool, call: bool) -> Output {
+const PROFILE: &str = "Synthetic profile";
+
+fn run(identity: &str, profile: Option<&str>, legacy: bool, accepted: bool, call: bool) -> Output {
     let setup = r#"
 export PATH=/usr/bin:/bin
 warn() { printf '%s\n' "$*" >&2; }
@@ -90,10 +92,10 @@ plutil() {
     let tail = if call { "[[ $NOTARIZE = 1 ]]; notarize 'Synthetic app.zip'" } else { "[[ $NOTARIZE = 0 ]]" };
     let path = std::env::var_os("PATH").unwrap_or_default();
     let mut cmd = bash(&path);
-    cmd.env("IDENTITY", identity).env("PROFILE", if profile { "1" } else { "0" });
+    cmd.env("IDENTITY", identity).env("PROFILE", if profile == Some(PROFILE) { "1" } else { "0" });
     cmd.env("RESULT", if accepted { "Accepted" } else { "Invalid" });
-    if profile {
-        cmd.env("APPLE_KEYCHAIN_PROFILE", "Synthetic profile");
+    if let Some(value) = profile {
+        cmd.env("APPLE_KEYCHAIN_PROFILE", value);
     }
     if legacy {
         for key in ["APPLE_ID", "APPLE_PASSWORD", "APPLE_TEAM_ID"] {
@@ -105,28 +107,28 @@ plutil() {
 
 #[test]
 fn keychain_profile_enables_notarization_without_other_apple_variables() {
-    let out = run("Developer ID Application: Example", true, false, true, true);
+    let out = run("Developer ID Application: Example", Some(PROFILE), false, true, true);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(String::from_utf8_lossy(&out.stderr).contains("submit-auth-ok"));
 }
 
 #[test]
 fn keychain_profile_takes_precedence_over_legacy_variables() {
-    let out = run("Developer ID Application: Example", true, true, true, true);
+    let out = run("Developer ID Application: Example", Some(PROFILE), true, true, true);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(String::from_utf8_lossy(&out.stderr).contains("submit-auth-ok"));
 }
 
 #[test]
 fn legacy_authentication_remains_supported() {
-    let out = run("Developer ID Application: Example", false, true, true, true);
+    let out = run("Developer ID Application: Example", None, true, true, true);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 }
 
 #[test]
 fn rejected_submissions_fetch_logs_with_the_same_authentication() {
-    for profile in [false, true] {
-        let out = run("Developer ID Application: Example", profile, !profile, false, true);
+    for profile in [None, Some(PROFILE)] {
+        let out = run("Developer ID Application: Example", profile, profile.is_none(), false, true);
         assert!(!out.status.success());
         assert!(String::from_utf8_lossy(&out.stderr).contains("log-auth-ok"));
         assert!(String::from_utf8_lossy(&out.stdout).contains("synthetic rejection log"));
@@ -135,10 +137,24 @@ fn rejected_submissions_fetch_logs_with_the_same_authentication() {
 
 #[test]
 fn profile_does_not_enable_notarization_for_ad_hoc_signing() {
-    assert!(run("-", true, false, true, false).status.success());
+    assert!(run("-", Some(PROFILE), false, true, false).status.success());
 }
 
 #[test]
 fn incomplete_authentication_keeps_notarization_disabled() {
-    assert!(run("Developer ID Application: Example", false, false, true, false).status.success());
+    assert!(run("Developer ID Application: Example", None, false, true, false).status.success());
+}
+
+#[test]
+fn whitespace_only_profile_uses_legacy_for_submission_and_rejection_log() {
+    let out = run("Developer ID Application: Example", Some(" \t\n"), true, false, true);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(stderr.contains("submit-auth-ok"), "{stderr}");
+    assert!(stderr.contains("log-auth-ok"), "{stderr}");
+}
+
+#[test]
+fn whitespace_only_profile_without_legacy_credentials_disables_notarization() {
+    assert!(run("Developer ID Application: Example", Some(" \t\n"), false, true, false).status.success());
 }

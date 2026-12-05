@@ -47,12 +47,14 @@ CLI_ZIP="$DIST/pdfcraft-cli-$VERSION-macos-$ARCH.zip"
 NOTARIZE=0
 if [[ "$IDENTITY" = "-" ]]; then
   warn "macOS: ad-hoc signing (no MACOS_SIGN_IDENTITY); artifacts are not notarized"
-elif [[ -n "${APPLE_KEYCHAIN_PROFILE:-}" ]]; then
+elif [[ ${APPLE_KEYCHAIN_PROFILE:-} = *[![:space:]]* ]]; then
+  notary_auth=(--keychain-profile "$APPLE_KEYCHAIN_PROFILE")
   NOTARIZE=1
 elif [[ -n "${APPLE_ID:-}" ]] && [[ -n "${APPLE_PASSWORD:-}" ]] && [[ -n "${APPLE_TEAM_ID:-}" ]]; then
+  notary_auth=(--apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID")
   NOTARIZE=1
 else
-  warn "macOS: APPLE_KEYCHAIN_PROFILE unset and APPLE_ID / APPLE_PASSWORD / APPLE_TEAM_ID incomplete; signed but not notarized"
+  warn "macOS: no nonblank APPLE_KEYCHAIN_PROFILE and APPLE_ID / APPLE_PASSWORD / APPLE_TEAM_ID incomplete; signed but not notarized"
 fi
 
 echo "==> PdfCraft $VERSION for macOS ($ARCH), identity: $IDENTITY, notarize: $NOTARIZE"
@@ -100,20 +102,14 @@ stapler_retry() {
 
 notarize() {
   local file="$1" out id status
-  local auth=()
-  if [[ -n "${APPLE_KEYCHAIN_PROFILE:-}" ]]; then
-    auth=(--keychain-profile "$APPLE_KEYCHAIN_PROFILE")
-  else
-    auth=(--apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID")
-  fi
   echo "==> notarizing $(basename "$file") (this can take a few minutes)"
-  out="$(xcrun notarytool submit "$file" "${auth[@]}" --wait --timeout 1h --output-format json)" || true
+  out="$(xcrun notarytool submit "$file" "${notary_auth[@]}" --wait --timeout 1h --output-format json)" || true
   echo "$out"
   id="$(printf '%s' "$out" | plutil -extract id raw -o - - 2>/dev/null || true)"
   status="$(printf '%s' "$out" | plutil -extract status raw -o - - 2>/dev/null || true)"
   if [[ "$status" != "Accepted" ]]; then
     if [[ -n "$id" ]]; then
-      xcrun notarytool log "$id" "${auth[@]}" || true
+      xcrun notarytool log "$id" "${notary_auth[@]}" || true
     fi
     echo "error: notarization of $(basename "$file") failed (status: ${status:-unknown})" >&2
     exit 1
