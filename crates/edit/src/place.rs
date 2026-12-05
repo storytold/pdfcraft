@@ -614,5 +614,9 @@ pub(crate) fn undrawable(c: char) -> EditError {
 
 /// The wording of the refusal for text with `c`, which the standard fonts can't draw.
 pub fn undrawable_message(c: char) -> String {
-    format!("the standard fonts can't draw \"{c}\" (U+{:04X}); only Western European characters can be added as text for now", u32::from(c))
+    if c == '\u{2300}' {
+        "the standard fonts can't draw the diameter sign (U+2300); use Ø (U+00D8) instead".into()
+    } else {
+        format!("the standard fonts can't draw \"{c}\" (U+{:04X}); only Western European characters can be added as text for now", u32::from(c))
+    }
 }

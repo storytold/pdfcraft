@@ -1168,6 +1168,59 @@ fn text_box_text_and_colour_changes_are_drawn() {
     assert!(rc.starts_with("<?xml") && rc.contains("<p dir=\"ltr\">Caf\u{e9} (draft) \u{2014} 100%</p>") && rc.contains("color:#FF0000"), "{rc}");
 }
 
+/// #7812: a new text box takes `Ø` (drawn as WinAnsi 0xD8, so no undrawn mark) and refuses the
+/// mathematical diameter sign (U+2300) with advice that names the supported character, before
+/// anything is added. Fill & Sign's typewriter text is FreeText too and draws and refuses it the
+/// same way, as does a callout.
+#[test]
+fn a_new_text_box_refuses_the_math_diameter_sign_and_draws_the_supported_one() {
+    let mut doc = fixture();
+    // `ap_content` is lossy UTF-8, so compare the raw appearance bytes as `text_box_text_and_colour_changes_are_drawn` does.
+    let ap_raw = |doc: &Document, d: &Dict| {
+        let n = d.get(b"AP").unwrap().as_dict().unwrap().reference(b"N").unwrap();
+        let Object::Stream(s) = &*doc.get(n) else { panic!("AP is not a stream") };
+        s.decoded().unwrap()
+    };
+    let mut ann = new(0, Shape::TextBox { rect: [50.0, 700.0, 300.0, 740.0], font_size: 12.0 });
+    ann.contents = "Ø6.01".into();
+    add_annotation(&mut doc, &ann, &meta("diameter")).unwrap();
+    let d = list(&doc, 0).pop().expect("the text box is added");
+    let needle = b"(\xD86.01";
+    let raw = ap_raw(&doc, &d);
+    assert!(raw.windows(needle.len()).any(|w| w == needle), "Ø is drawn as WinAnsi 0xD8: {}", String::from_utf8_lossy(&raw));
+    assert!(!raw.contains(&b'?'), "no question mark");
+    assert_eq!(pdfcraft_fonts::undrawn_mark(&d), None, "Ø is drawn, so nothing is marked undrawn");
+
+    ann.shape = Shape::Typewriter { rect: [50.0, 640.0, 300.0, 680.0], font_size: 12.0 };
+    add_annotation(&mut doc, &ann, &meta("typewriter-diameter")).unwrap();
+    let tw = list(&doc, 0).pop().expect("the typewriter box is added");
+    let raw = ap_raw(&doc, &tw);
+    assert!(raw.windows(needle.len()).any(|w| w == needle), "the typewriter draws Ø as WinAnsi 0xD8: {}", String::from_utf8_lossy(&raw));
+    assert!(!raw.contains(&b'?'), "no question mark");
+    assert_eq!(pdfcraft_fonts::undrawn_mark(&tw), None, "Ø is drawn, so nothing is marked undrawn");
+
+    let before = list(&doc, 0).len();
+    let refuses = |doc: &mut Document, shape: Shape| {
+        let mut ann = new(0, shape);
+        ann.contents = "⌀6.01".into();
+        let err = add_annotation(doc, &ann, &meta("math-diameter")).unwrap_err();
+        let m = match err {
+            AnnotError::Undrawable(m) => m,
+            other => panic!("expected a refusal, got {other:?}"),
+        };
+        assert!(m.contains("U+2300") && m.contains("Ø"), "{m}");
+        assert!(!m.contains('\u{2300}'), "the refusal names the code point, not the sign it can't draw: {m:?}");
+    };
+    for shape in [
+        Shape::TextBox { rect: [50.0, 700.0, 300.0, 740.0], font_size: 12.0 },
+        Shape::Typewriter { rect: [50.0, 640.0, 300.0, 680.0], font_size: 12.0 },
+        Shape::Callout { rect: [50.0, 580.0, 300.0, 620.0], knee: [40.0, 570.0], point: [30.0, 560.0], font_size: 12.0, ending: LineEnding::None },
+    ] {
+        refuses(&mut doc, shape);
+        assert_eq!(list(&doc, 0).len(), before, "nothing was added");
+    }
+}
+
 /// The rectangle a text box needs for `text` (the appearance's padding plus the 2 pt slack):
 /// the wrap width and top edge stay, the height fits the wrapped lines.
 fn expected_box(top: f64, w: f64, text: &str, size: f64, border: f64) -> [f64; 4] {

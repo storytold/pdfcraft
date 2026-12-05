@@ -8620,6 +8620,25 @@ fn thai_headers_footers_and_watermarks_are_drawn_from_the_thai_face() {
     assert_eq!(shared[0], shared[1], "every page draws with the same fonts");
 }
 
+/// The Add-text writer supports the diameter sign `Ø` (WinAnsi 0xD8) and refuses the mathematical
+/// diameter sign `⌀` (U+2300), naming the supported character.
+#[test]
+fn added_text_writes_the_diameter_sign_and_refuses_the_math_sign() {
+    let mut doc = fixture();
+    let text = AddedText { rect: [72.0, 600.0, 300.0, 700.0], text: "Ø6.01".into(), ..AddedText::default() };
+    add_content(&mut doc, 0, &Content::Text(text.clone())).unwrap();
+    let drawn = page_content_bytes(&doc, 0);
+    assert!(drawn.windows(7).any(|w| w == [b'(', 0xD8, b'6', b'.', b'0', b'1', b')']), "the WinAnsi byte 0xD8 is written: {drawn:?}");
+    assert!(!drawn.contains(&b'?'), "no question mark is written");
+
+    let before = drawn;
+    let text = AddedText { text: "⌀6.01".into(), ..text };
+    let err = add_content(&mut doc, 0, &Content::Text(text)).unwrap_err().to_string();
+    assert!(err.contains("U+2300") && err.contains("Ø"), "{err}");
+    assert!(!err.contains('\u{2300}'), "the refusal names the code point, not the sign it can't draw: {err:?}");
+    assert_eq!(page_content_bytes(&doc, 0), before, "a refused edit changes nothing");
+}
+
 /// #125: page-content tools refuse text the standard fonts can't draw instead of writing `?`,
 /// and leave the document untouched.
 #[test]

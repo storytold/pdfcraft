@@ -75,8 +75,11 @@ pub enum AnnotError {
     #[error("{0} comments can't be restyled yet (their appearance can't be regenerated)")]
     Unsupported(String),
     /// Text the standard fonts can't draw where `?` would be permanent or replace a good drawing:
-    /// a redaction's overlay text, or an edit that would redraw a comment another program drew
-    /// with a font that has those characters. The message names the character.
+    /// the mathematical diameter sign (U+2300) in a new text box, callout or Fill & Sign text, a
+    /// redaction's overlay text, or an edit that would redraw a comment another program drew with a
+    /// font that has those characters. The message names the character, or for U+2300 the
+    /// supported `Ø` (U+00D8, WinAnsi 0xD8) to use instead. Other undrawable comment text is kept
+    /// as typed, drawn as `?` and marked (`pdfcraft_fonts::UNDRAWN_MARK`) instead.
     #[error("{0}")]
     Undrawable(String),
     /// A 3D model file that is neither U3D (starts with `U3D` and a zero byte) nor PRC (starts `PRC`).
