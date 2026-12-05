@@ -153,6 +153,16 @@ pub(crate) fn command_input(app: &mut PdfCraftApp, ctx: &egui::Context) -> Comma
         let state = state_of(app, ctx, &command, gated);
         states.set(command, state);
     }
+    // The catalog-only commands have no state of the app's; a row with only their translated title keeps the flags a
+    // command with no row has.
+    for (id, ..) in CATALOG_ONLY.iter().filter(|(id, ..)| ![PANEL, DOCUMENT].contains(id)) {
+        let command = CommandRef::new(*id);
+        if states.get(&command).is_none()
+            && let Some(title) = translated_title(&command)
+        {
+            states.set(command, CommandState::new().title(title));
+        }
+    }
     if *app.command_states != states {
         *app.command_states = states;
     }
@@ -175,7 +185,22 @@ fn state_of(app: &PdfCraftApp, ctx: &egui::Context, command: &CommandRef, gated:
     if menus::panel(command).is_some_and(|panel| has_content(app, panel)) {
         state = state.marked(true);
     }
+    if let Some(title) = translated_title(command) {
+        state = state.title(title);
+    }
     state
+}
+
+/// The label a control bound to `command` shows in the interface language, when it differs from the English one.
+/// The catalog keeps the English labels (the palette also matches them); a control reads the translation, as the menu
+/// bar does (#9285). Commands with parameters name themselves.
+fn translated_title(command: &CommandRef) -> Option<String> {
+    if !command.params.is_null() {
+        return None;
+    }
+    let english = super::english_label(&command.id)?;
+    let shown = crate::i18n::menu_label(&command.id, english);
+    (shown != english).then_some(shown)
 }
 
 /// Whether a side panel has something to show in the active document.
