@@ -44,8 +44,12 @@ impl DocView {
         {
             // The selection's bounds in view space, which View ▸ Rotate View leaves unturned: the
             // corner at the screen's top-left is a different one for each quarter turn.
-            let [x0, y0, x1, y1] =
-                sel.rects_on(first, source).iter().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |b, r| {
+            let [x0, y0, x1, y1] = self
+                .session
+                .pointer_selection
+                .rects_on(&sel, first, source)
+                .iter()
+                .fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |b, r| {
                     [b[0].min(r.x0), b[1].min(r.y0), b[2].max(r.x1), b[3].max(r.y1)]
                 });
             let (x, y) = match self.view.rotation {

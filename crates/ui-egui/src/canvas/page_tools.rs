@@ -7,7 +7,7 @@ use craft::behavior::press::PressState;
 use craft::behavior::{CancelReason, Cursor, PointerButton};
 use craft::host::{Host, Wake};
 use craft::keymap::Mods;
-use craft::pages::ui::{PageTextSource as _, PageTexts, PlacedPage, TextSelectState};
+use craft::pages::ui::{PageTextSource as _, PlacedPage, TextSelectState};
 use craft::review::SavedSignature;
 use craft::ui::canvas::{
     CanvasTool, HandTool, NavigationOptions, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer, ToolRegion, ZoomTool,
@@ -20,7 +20,7 @@ use pdfcraft_render::DocInfo;
 use super::crop::{CropResult, CropTool};
 use super::page_parts::{Owner, PagePress};
 use super::page_select::{PageSelectTool, PickSlots};
-use super::selection::DocTexts;
+use super::selection::{DocTexts, PointerSelection};
 use super::zoom_snap::SnapshotTool;
 use super::{PageGeometry, PageSession, PageXform, presenter};
 use crate::QuickTool;
@@ -245,12 +245,12 @@ pub(crate) fn tool_selects_text(tool: QuickTool, preparing: bool) -> bool {
 fn select_tool<'a>(
     cx: &PageToolCx<'a>,
     text: &'a mut TextSelectState,
-    texts: &'a dyn PageTexts,
+    texts: &'a DocTexts<'a>,
     picks: PickSlots<'a>,
     xforms: &'a [(usize, PageXform)],
-    dragged: &'a mut bool,
+    selection: &'a mut PointerSelection,
 ) -> PageSelectTool<'a> {
-    PageSelectTool::new(cx.pages, texts, text, cx.info, picks, xforms, cx.doc.edit_generation(), dragged)
+    PageSelectTool::new(cx.pages, texts, text, cx.info, picks, xforms, cx.doc.edit_generation(), selection)
 }
 
 /// The Insert text tool's snap on `page`, the page the comments tool works on: the caret's tip and side in the page's
@@ -305,9 +305,11 @@ pub(crate) fn page_tool<'a>(
             Arm::Area(Box::new(PrepareTool::new(None, cx.can_modify, cx.form, &mut session.prepare, &session.placed, cx.info, xforms)))
         }
         QuickTool::Select | QuickTool::ColumnSelect | QuickTool::Comment(_) | QuickTool::Redact => {
-            let texts: &'a DocTexts<'a> = texts_slot.insert(DocTexts::new(&session.texts, &session.text_failed, cx.rotation, cx.sizes));
+            let texts: &'a DocTexts<'a> = texts_slot
+                .insert(DocTexts::new(&session.texts, &session.text_failed, cx.rotation, cx.sizes).with_layouts(&session.selection_layouts));
             let picks = PickSlots::new(&mut session.pending_pick, &mut session.picked_image, &mut session.actions_dismissed);
-            let select = select_tool(&cx, &mut session.text, texts, picks, xforms, &mut session.select_dragged).cap_clicks(tool != QuickTool::Select);
+            let select =
+                select_tool(&cx, &mut session.text, texts, picks, xforms, &mut session.pointer_selection).cap_clicks(tool != QuickTool::Select);
             let over_text = {
                 let pages = cx.pages;
                 move |at: Pos2| {

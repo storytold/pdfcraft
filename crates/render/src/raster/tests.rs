@@ -11919,3 +11919,52 @@ fn a_to_unicode_cmap_reads_its_mappings_past_a_token_it_cannot_parse() {
     let unclosed = format!("{body}{}{}", "(".repeat(4096), "x".repeat(1 << 16));
     assert!(CMap::parse(unclosed.as_bytes(), |_| None).is_some_and(|c| c.lookup_bf_string(0x48).is_some()));
 }
+
+/// The layout detector's raster is recognised, so it is drawn with the output font policy, like OCR's: an on-screen
+/// renderer's installed CJK face does not draw a font the PDF does not embed into it.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_layout_detector_raster_uses_no_installed_font() {
+    use crate::vision::{LayoutProvider, VisionError, VisionImage, VisionRegion};
+    use hayro::hayro_interpret::font::FallbackFontQuery;
+    use hayro::hayro_interpret::hayro_cmap::CharacterCollection;
+    let query = FontQuery::Fallback(FallbackFontQuery {
+        post_script_name: Some("SimSun".into()),
+        character_collection: Some(CharacterCollection { family: CidFamily::AdobeGB1, supplement: 2 }),
+        ..Default::default()
+    });
+    if super::system_fallback(&query).is_none() {
+        eprintln!("no installed GB1 face (or PDFCRAFT_SYSTEM_FONTS=0): skipped");
+        return;
+    }
+    /// Counts the dark pixels of the raster it is given.
+    struct Ink(std::sync::Mutex<usize>);
+    impl LayoutProvider for Ink {
+        fn revision(&self) -> &'static str {
+            "ink"
+        }
+        fn detect(&self, image: VisionImage<'_>) -> Result<Vec<VisionRegion>, VisionError> {
+            *self.0.lock().map_err(|_| VisionError::Busy)? = image.rgb.as_chunks::<3>().0.iter().filter(|c| c[0] < 128).count();
+            Ok(Vec::new())
+        }
+    }
+    let content = "BT /F1 40 Tf 5 15 Td <D6D0CEC4> Tj ET";
+    let bytes = Arc::new(format!(
+        "%PDF-1.7\n\
+         1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 120 60] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n\
+         4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n\
+         5 0 obj << /Type /Font /Subtype /Type0 /BaseFont /SimSun /Encoding /GBK-EUC-H /DescendantFonts [6 0 R] >> endobj\n\
+         6 0 obj << /Type /Font /Subtype /CIDFontType2 /BaseFont /SimSun /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 2 >> /FontDescriptor 7 0 R /DW 1000 >> endobj\n\
+         7 0 obj << /Type /FontDescriptor /FontName /SimSun /Flags 6 /FontBBox [0 -141 1000 859] /ItalicAngle 0 /Ascent 859 /Descent -141 /CapHeight 700 /StemV 80 >> endobj\n\
+         trailer << /Root 1 0 R >>\n%%EOF", content.len()
+    ).into_bytes());
+    let ink = |config: RenderConfig| {
+        let provider = Ink(std::sync::Mutex::new(0));
+        PageRenderer::new(bytes.clone(), config).detect_layout(0, &provider).expect("a detector raster");
+        provider.0.into_inner().unwrap_or_default()
+    };
+    let (screen, output) = (ink(RenderConfig::default().on_screen()), ink(RenderConfig::default()));
+    assert_eq!(screen, output, "the detector sees what output draws");
+}

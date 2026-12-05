@@ -8,6 +8,9 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+layout-model = ["dep:rten", "dep:sha2"]
+
 [dependencies]
 pdfcraft-cos = { workspace = true }
 pdfcraft-fonts = { workspace = true }
@@ -30,6 +33,13 @@ url = "2.5"
 # Tells combining marks (bidi class NSM: general categories Mn and Me) in extracted text; the
 # version pdfcraft-fonts already uses.
 unicode-bidi = "0.3"
+# Maps logical grapheme boundaries to native glyph clusters.
+unicode-segmentation = "1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Reuse the OCR runtime and checksum dependency for an explicitly installed layout model.
+rten = { version = "0.26.0", default-features = false, features = ["onnx_format"], optional = true }
+sha2 = { version = "0.11", optional = true }
 
 # lopdf (bootstrap) draws random bytes for encryption; on the web they come from the browser.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
