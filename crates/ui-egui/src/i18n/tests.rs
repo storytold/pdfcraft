@@ -108,6 +108,11 @@ fn tags_map_to_languages() {
     assert_eq!(lang_from_tag("lo_LA.UTF-8"), Lang::from_code("lo"));
     assert_eq!(lang_from_tag("lo-LA"), Lang::from_code("lo"));
     assert_eq!(lang_from_tag("lo"), Lang::from_code("lo"));
+    assert_eq!(lang_from_tag("he_IL.UTF-8"), Lang::from_code("he"));
+    assert_eq!(lang_from_tag("he-IL"), Lang::from_code("he"));
+    assert_eq!(lang_from_tag("iw_IL.UTF-8"), Lang::from_code("he"));
+    assert_eq!(lang_from_tag("iw-IL"), Lang::from_code("he"));
+    assert_eq!(lang_from_tag("iw"), Lang::from_code("he"));
 }
 
 #[test]
@@ -122,6 +127,9 @@ fn candidates_walk_from_specific_to_general() {
     assert_eq!(candidates("nb_NO.UTF-8"), ["nb-no", "nb"]);
     assert_eq!(candidates("no_NO.UTF-8"), ["no-no", "no", "nb"]);
     assert_eq!(candidates("nn-NO"), ["nn-no", "nn", "nb"]);
+    assert_eq!(candidates("he_IL.UTF-8"), ["he-il", "he"]);
+    assert_eq!(candidates("iw_IL.UTF-8"), ["iw-il", "iw", "he"]);
+    assert_eq!(candidates("iw"), ["iw", "he"]);
 }
 
 /// The locale variables, the first detection step: `LC_ALL` over `LC_MESSAGES` over `LANG`, an
@@ -531,6 +539,28 @@ fn arabic_catalog_stays_logical() {
     assert!(command.contains("a.pdf") && command.contains("إدراج صفحات"), "logical command label: {command:?}");
     assert_eq!(menu_label("file.saveAs", "Save as…"), "حفظ باسم…");
     set_current(Lang::EN);
+}
+
+/// Hebrew CLDR 3-form plurals (one, two, other), RTL flag, and logical catalog lookup order.
+#[test]
+fn hebrew_plurals_rtl_and_catalog_stay_logical() {
+    // CLDR `he`: 1 is one, 2 is two, 0 and 3+ are other.
+    let he_fixture = fixture_lang("he", "@plural\t{n} x|{n} xs\tF0 {n}|F1 {n}|F2 {n}\n");
+    assert_eq!(trn(he_fixture, 0, "{n} x", "{n} xs"), "F2 0");
+    assert_eq!(trn(he_fixture, 1, "{n} x", "{n} xs"), "F0 1");
+    assert_eq!(trn(he_fixture, 2, "{n} x", "{n} xs"), "F1 2");
+    assert_eq!(trn(he_fixture, 3, "{n} x", "{n} xs"), "F2 3");
+    assert_eq!(trn(he_fixture, 10, "{n} x", "{n} xs"), "F2 10");
+    needs_catalogs!();
+    let he = Lang::from_code("he").expect("he registered");
+    assert_eq!(he.name(), "עברית");
+    assert!(he.rtl());
+    assert_eq!(normalize_pref("HE"), Some("he"));
+    // Lookups return Hebrew in logical order; epaint handles visual ordering.
+    assert_eq!(tr(he, "Save"), "שמירה");
+    assert_eq!(tr(he, "Cancel"), "ביטול");
+    assert_eq!(tr(he, "File"), "קובץ");
+    assert_eq!(tr(he, "דוח סופי {n}.pdf"), "דוח סופי {n}.pdf");
 }
 
 /// The language list is well-formed. Problems in the embedded catalogs are not failed: craft-i18n
