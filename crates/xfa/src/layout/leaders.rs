@@ -247,9 +247,10 @@ impl<'t> Layouter<'t> {
     /// out, so they fit (p. 320). Which frames that overflow splits ([`Self::overflow_cut`]) is
     /// known only when it comes, after more content or after inner subforms have ended, so the
     /// most any cut can lay is kept: measured at the width drawn at now, and, for an enclosing
-    /// frame, at its own width once the frames inside it have ended.
+    /// frame, at its own width once the frames inside it have ended. Counted whether or not room
+    /// is being kept now; [`Self::kept_rect`] applies it.
     pub(super) fn trailer_reserve(&self) -> f64 {
-        if !self.reserving || self.levels.is_empty() {
+        if self.levels.is_empty() {
             return 0.0;
         }
         let inner = self.frames.len().saturating_sub(1);
@@ -332,15 +333,42 @@ impl<'t> Layouter<'t> {
         self.break_extras = (leader.is_some() || trailer.is_some()).then(|| BreakExtras { leader, trailer, ctx: ctx.clone(), depth });
     }
 
-    /// Lay out the half of `extras` that goes in the area being left (`before`) or in the new
-    /// one, as [`super::options::BreakLeaders`] says.
-    pub(super) fn lay_break_extras(&mut self, extras: &BreakExtras<'_>, before: bool) -> Result<(), XfaError> {
+    /// The half of `extras` that goes in the area being left (`before`) or in the new one, as
+    /// [`super::options::BreakLeaders`] says.
+    fn break_half<'e>(&self, extras: &BreakExtras<'e>, before: bool) -> Option<&'e Node> {
         let trailer_first = self.options.break_leaders == BreakLeaders::TrailerThenLeader;
-        let node = if before == trailer_first { extras.trailer } else { extras.leader };
-        match node {
-            Some(n) => self.lay_leader(n, &extras.ctx, extras.depth, None),
-            None => Ok(()),
+        if before == trailer_first { extras.trailer } else { extras.leader }
+    }
+
+    /// Lay out the half of `extras` that goes in the area being left, when it fits in what is
+    /// left of it; one that does not goes to the next area instead (p. 364) and is returned, for
+    /// [`Self::lay_break_after`].
+    pub(super) fn lay_break_before<'e>(&mut self, extras: &BreakExtras<'e>) -> Result<Option<&'e Node>, XfaError> {
+        let Some(node) = self.break_half(extras, true) else { return Ok(None) };
+        let (rect, y, _) = self.cursor();
+        let w = self.frames.last().map_or(rect.w, |f| f.inner_width().1);
+        let (_, h) = self.leader_size(node, w, &extras.ctx, extras.depth, None);
+        if y + h > rect.bottom() + 0.01 {
+            return Ok(Some(node));
         }
+        self.lay_leader(node, &extras.ctx, extras.depth, None)?;
+        Ok(None)
+    }
+
+    /// Lay out what [`Self::lay_break_before`] left for the new area, then the half of `extras`
+    /// that goes there.
+    pub(super) fn lay_break_after(&mut self, extras: &BreakExtras<'_>, late: Option<&Node>) -> Result<(), XfaError> {
+        for node in [late, self.break_half(extras, false)].into_iter().flatten() {
+            self.lay_leader(node, &extras.ctx, extras.depth, None)?;
+        }
+        Ok(())
+    }
+
+    /// Lay out both halves of `extras` where the flow is, for a break that did not move: its
+    /// leader and trailer are laid all the same (pp. 316, 363-364).
+    pub(super) fn lay_break_unmoved(&mut self, extras: &BreakExtras<'_>) -> Result<(), XfaError> {
+        let before = self.break_half(extras, true);
+        self.lay_break_after(extras, before)
     }
 
     /// Lay out the bookend leader (or trailer) `spec` names as content of a flowed subform whose

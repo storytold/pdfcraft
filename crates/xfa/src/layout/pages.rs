@@ -330,19 +330,21 @@ impl Layouter<'_> {
         }
     }
 
+    /// `rect` less the room kept at its bottom for the next overflow's trailers
+    /// ([`Self::trailer_reserve`]) when `reserving`, unless they would take it all.
+    fn kept_rect(&self, mut rect: Rect, reserving: bool) -> Rect {
+        let reserve = if reserving { self.trailer_reserve() } else { 0.0 };
+        if reserve > 0.0 && reserve < rect.h {
+            rect.h -= reserve;
+        }
+        rect
+    }
+
     /// The current content area, how far down it the flow is, and whether anything has been
     /// placed in it; before the first page, an empty letter-size page from its top.
     pub(super) fn cursor(&self) -> (Rect, f64, bool) {
         match &self.cur {
-            Some(c) => {
-                // Room kept for the next overflow's trailers, unless they would take it all.
-                let mut rect = c.rect;
-                let reserve = self.trailer_reserve();
-                if reserve > 0.0 && reserve < rect.h {
-                    rect.h -= reserve;
-                }
-                (rect, c.y, c.placed)
-            }
+            Some(c) => (self.kept_rect(c.rect, self.reserving), c.y, c.placed),
             None => (super::no_page_rect(), 0.0, false),
         }
     }
@@ -399,18 +401,29 @@ impl Layouter<'_> {
     fn break_frames_as(&mut self, need: f64, dest: Dest, overflow: bool) -> Result<(), XfaError> {
         let reserving = std::mem::replace(&mut self.reserving, false);
         let extras = self.break_extras.take();
-        let broke = self.break_frames_round(need, dest, overflow, extras.as_ref());
+        let broke = self.break_frames_round(need, dest, overflow, extras.as_ref(), reserving);
         self.reserving = reserving;
         broke
     }
 
     /// [`Self::break_frames_as`] with the trailers laid out before the move and the leaders after.
-    fn break_frames_round(&mut self, need: f64, dest: Dest, overflow: bool, extras: Option<&BreakExtras<'_>>) -> Result<(), XfaError> {
+    /// `reserving`: room is kept for the next overflow's trailers once the round is over.
+    fn break_frames_round(
+        &mut self,
+        need: f64,
+        dest: Dest,
+        overflow: bool,
+        extras: Option<&BreakExtras<'_>>,
+        reserving: bool,
+    ) -> Result<(), XfaError> {
         let cut = if overflow { self.overflow_cut() } else { None };
-        match extras {
-            Some(e) => self.lay_break_extras(e, true)?,
-            None => self.lay_overflow(false, cut)?,
-        }
+        let late = match extras {
+            Some(e) => self.lay_break_before(e)?,
+            None => {
+                self.lay_overflow(false, cut)?;
+                None
+            }
+        };
         let (rect, mut y, _) = self.cursor();
         let page = self.pages.len().saturating_sub(1);
         let here: Vec<bool> = self.frames.iter().map(|f| self.on_area(&f.part)).collect();
@@ -425,7 +438,8 @@ impl Layouter<'_> {
         }
         self.move_to(dest)?;
         let (rect, y, _) = self.cursor();
-        let mut room = (rect.bottom() - y - need).max(0.0);
+        // What comes next must fit above the room [`Self::cursor`] will keep for trailers.
+        let mut room = (self.kept_rect(rect, reserving).bottom() - y - need).max(0.0);
         for i in 0..self.frames.len() {
             let Some(mark) = self.flow_mark() else { break };
             let Some(f) = self.frames.get_mut(i) else { break };
@@ -437,7 +451,7 @@ impl Layouter<'_> {
             self.advance(top);
         }
         match extras {
-            Some(e) => self.lay_break_extras(e, false),
+            Some(e) => self.lay_break_after(e, late),
             None => self.lay_overflow(true, cut),
         }
     }
