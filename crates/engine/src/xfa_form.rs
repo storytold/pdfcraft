@@ -129,6 +129,87 @@ fn radio_button(doc: &pdfcraft_cos::Document, f: &pdfcraft_forms::Field, datum: 
         .unwrap_or_else(|| item.to_owned())
 }
 
+/// The document's XFA shape, with the fields a viewer finds counted as its fields: a static form
+/// whose `/Fields` list leaves its widgets out (or is empty) still has fields, which every viewer
+/// fills from the page annotations ([`pdfcraft_forms::fields`] adopts them, and the reader calls
+/// such a form static). Only `/Fields` itself would make it a dynamic form never laid out, so
+/// flattening it would keep the XFA over pages that no longer hold a field. `reader_dynamic` is
+/// the document reader's own call ([`pdfcraft_render::Xfa::Dynamic`]): when it reads the form as
+/// dynamic, the fields found on the pages don't count, as the reader would lay it out again from
+/// its template (it reads field trees less deep than [`pdfcraft_forms::fields`] does).
+///
+/// A signed signature field among the fields found only on the pages keeps the XFA: the
+/// signature walk reads `/Fields`, so the form opens as unsigned and the full rewrite taking the
+/// XFA out needs would break that signature without a word. The form is then left as `main`
+/// leaves it (`has_fields` stays false), and [`FormShape::signed_unlisted`] says why.
+pub(crate) fn xfa_shape(doc: &pdfcraft_cos::Document, reader_dynamic: bool) -> Option<FormShape> {
+    let mut shape = pdfcraft_xfa::xfa_shape(doc)?;
+    let mut signed_unlisted = false;
+    if !shape.has_fields && !reader_dynamic {
+        let fields = pdfcraft_forms::fields(doc);
+        signed_unlisted = fields.iter().any(|f| f.kind == pdfcraft_forms::FieldKind::Signature && has_value(doc, f.obj));
+        shape.has_fields = !signed_unlisted && !fields.is_empty();
+    }
+    Some(FormShape { xfa: shape, signed_unlisted })
+}
+
+/// Flatten, once the fields are baked: take the XFA out of a form whose shape (read before the
+/// fields were baked) says it can go, or note why it stays.
+pub(crate) fn after_flatten(doc: &mut pdfcraft_cos::Document, cx: &mut EditCtx, shape: Option<FormShape>) -> Result<(), EditError> {
+    match shape {
+        Some(shape) if shape.xfa.strippable() => strip_xfa(doc, cx)?,
+        Some(shape) if shape.signed_unlisted => cx.xfa_removed.push(
+            "The XFA was kept: a signed signature field on the pages, which the form's /Fields doesn't list, would lose its signature to the rewrite that taking the XFA out needs".into(),
+        ),
+        Some(_) => cx.xfa_removed.push("The XFA was kept: this dynamic form was not laid out, so its fields were not baked in".into()),
+        None => {}
+    }
+    Ok(())
+}
+
+/// Convert to a static form: the XFA goes, the laid-out pages and fields stay. Refused for a
+/// document without XFA, for a dynamic form never laid out, and for a form whose signed
+/// signature field only a page lists ([`FormShape::signed_unlisted`]).
+pub(crate) fn xfa_to_static(doc: &mut pdfcraft_cos::Document, cx: &mut EditCtx) -> Result<(), EditError> {
+    let Some(shape) = xfa_shape(doc, cx.xfa_dynamic) else {
+        return Err(EditError::Invalid("this document is not an XFA form".into()));
+    };
+    if shape.signed_unlisted && !shape.xfa.strippable() {
+        return Err(EditError::Invalid(
+            "this form has a signed signature field that its /Fields doesn't list: taking the XFA out rewrites the file and would break the signature".into(),
+        ));
+    }
+    if !shape.xfa.strippable() {
+        return Err(EditError::Invalid("this dynamic XFA form was not laid out, so there is no static form to keep".into()));
+    }
+    strip_xfa(doc, cx)
+}
+
+/// [`xfa_shape`]'s answer: the XFA entry's shape, with the fields found on the pages counted.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FormShape {
+    pub(crate) xfa: pdfcraft_xfa::XfaShape,
+    /// The form's fields are found only on its pages, and one of them is a signed signature field
+    /// (a `/V`): the XFA stays, so nothing rewrites the file under the signature.
+    pub(crate) signed_unlisted: bool,
+}
+
+/// Whether the field at `r` has a value (`/V`, not null), its own or the nearest one up its
+/// `/Parent` chain (`/V` is inherited). The walk stops after 64 parents, so a cycle ends.
+fn has_value(doc: &pdfcraft_cos::Document, r: pdfcraft_cos::ObjRef) -> bool {
+    let mut node = r;
+    for _ in 0..=64 {
+        let obj = doc.get(node);
+        let Some(d) = obj.as_dict() else { return false };
+        if let Some(v) = d.get(b"V") {
+            return !matches!(&*doc.resolve(v), pdfcraft_cos::Object::Null);
+        }
+        let Some(parent) = d.get(b"Parent").and_then(pdfcraft_cos::Object::as_ref) else { return false };
+        node = parent;
+    }
+    false
+}
+
 /// Take the XFA out of `doc` and note what went with it: the packets, data no field showed,
 /// buttons that did nothing but run scripts, and fields whose value differs from the form's
 /// data (data PdfCraft could not read into them, now lost).
