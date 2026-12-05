@@ -1,6 +1,6 @@
 # Hardware and platform parity
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-10-12 · **Change:** minor (web OCR shipped: Web Workers with SIMD, checked in a browser; earlier: web printing through the browser's print dialog; earlier: shared craft-print spooler with passing Windows CI; Windows printers row and 1:1 touchpad scrolling, #756, #759) · **Target:** Adobe Acrobat Pro (Acrobat DC, continuous track 26.002.21931, macOS)
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-11-29 · **Change:** minor (native Wayland pinch checked on GNOME hardware with winit `934cb6a6`, #7039); previously minor (web OCR shipped: Web Workers with SIMD, checked in a browser; earlier: web printing through the browser's print dialog; earlier: shared craft-print spooler with passing Windows CI; Windows printers row and 1:1 touchpad scrolling, #756, #759) · **Target:** Adobe Acrobat Pro (Acrobat DC, continuous track 26.002.21931, macOS)
 
 Each hardware feature Acrobat Pro uses, per platform, ours against Acrobat's. Acrobat runs on macOS
 and Windows (plus a limited web viewer/editor in Document Cloud); PdfCraft runs on macOS, Windows,
@@ -40,6 +40,7 @@ printing are counted in their feature areas). **Platforms ≈ 70% ready, 15–30
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-11-29 | minor | Native Wayland touchpad pinch checked on physical hardware (NixOS, GNOME Shell 51.1) with PdfCraft `676ef5a2` and winit `934cb6a6`, before the current `0dfcec0e` pin: zoom both ways, anchored under the pointer, page-only, scrolling unaffected (#7039). KDE and Sway untested. |
 | 2026-10-12 | minor | Web OCR (`ocr.ocr-web`) shipped after a browser check |
 | 2026-10-12 | minor | Web platform row: OCR downloads its models on first use and reads in Web Workers with SIMD (`ocr.ocr-web`, partial); what's left is speed |
 | 2026-10-11 | minor | Web printers row: printing through the browser's print dialog (gap 4 closed); Web platform row no longer lists printing |
