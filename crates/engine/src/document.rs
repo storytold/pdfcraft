@@ -484,9 +484,11 @@ impl Document {
         self.editor.as_ref().map(|e| a11y::tag_content(&e.cos, object)).unwrap_or_else(|| Ok(Vec::new()))
     }
 
-    /// What `Edit::MarkUntaggedArtifact` would do to `pages` (0-based; empty is every page).
-    pub fn untagged_artifacts(&self, pages: &[usize]) -> Result<a11y::UntaggedArtifacts, a11y::UntaggedError> {
-        self.editor.as_ref().map(|e| a11y::plan_untagged_artifacts(&e.cos, pages)).unwrap_or_else(|| Ok(a11y::UntaggedArtifacts::default()))
+    /// What `Edit::MarkUntaggedArtifact` would do to `pages` (0-based; empty is every page),
+    /// refused the same way the edit is: `ReadOnly` when the document can't be edited.
+    pub fn untagged_artifacts(&self, pages: &[usize]) -> Result<a11y::UntaggedArtifacts, EditError> {
+        let editor = self.editor.as_ref().ok_or_else(|| EditError::ReadOnly(self.read_only_reason.clone().unwrap_or_default()))?;
+        a11y::plan_untagged_artifacts(&editor.cos, pages).map_err(|e| EditError::Accessibility(e.to_string()))
     }
 
     /// The edit that fixes `rule`, for the rules with an automatic fix: the document language
