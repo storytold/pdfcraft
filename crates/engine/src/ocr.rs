@@ -255,7 +255,7 @@ pub struct Recognizers {
 }
 
 struct EngineCache {
-    ocrs: Option<Arc<dyn Recognizer>>,
+    ocrs: Option<Arc<pdfcraft_ocr::OcrsRecognizer>>,
 }
 
 /// The engines built so far (see [`recognizers`] and [`install`]).
@@ -265,14 +265,15 @@ static ENGINES: Mutex<Option<EngineCache>> = Mutex::new(None);
 /// looks for: the web build downloads the models and loads them with [`Ocr::from_bytes`]. From
 /// then on [`recognizers`] hands it out and the engine counts as available.
 pub fn install(ocr: Ocr) -> Arc<dyn Recognizer> {
-    let ocrs: Arc<dyn Recognizer> = Arc::new(pdfcraft_ocr::OcrsRecognizer::from_ocr(ocr));
+    let ocrs = Arc::new(pdfcraft_ocr::OcrsRecognizer::from_ocr(ocr));
     ENGINES.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(|| EngineCache { ocrs: None }).ocrs = Some(ocrs.clone());
     ocrs
 }
 
-/// Whether an ocrs recogniser has been loaded (from the model files, or by [`install`]).
+/// Whether an ocrs recogniser that reads English has been loaded (from the model files, or by
+/// [`install`]).
 fn ocrs_loaded() -> bool {
-    ENGINES.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|c| c.ocrs.is_some())
+    ENGINES.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|c| c.ocrs.as_ref().is_some_and(|r| r.reads("en")))
 }
 
 /// How long a negative engine probe (no program there) is remembered. A short TTL, not
@@ -410,8 +411,10 @@ fn cache_lookup(slot: Option<&CachedTesseract>, configured: Option<&str>, now: I
     }
 }
 
-/// Whether the ocrs models are installed, remembered like the Tesseract probe (found: for the
-/// session; missing: for [`NEGATIVE_TTL`]), so per-frame UI checks do not search the disk.
+/// Whether the built-in engine can read some document language: the English pair, or a detector
+/// beside a PP-OCR model (the rule [`available_for`] and recognition use). Remembered like the
+/// Tesseract probe (found: for the session; missing: for [`NEGATIVE_TTL`]), so per-frame UI checks
+/// do not search the disk. Which languages it reads, [`language_unavailable_reason`] says.
 #[cfg(not(target_arch = "wasm32"))]
 fn models_installed_cached() -> bool {
     static MODELS: Mutex<Option<(bool, Instant)>> = Mutex::new(None);
@@ -421,9 +424,14 @@ fn models_installed_cached() -> bool {
     {
         return found;
     }
-    let found = Models::find().is_some();
+    let found = built_in_reads_some_language();
     *slot = Some((found, Instant::now()));
     found
+}
+
+/// Whether any offered document language has its models installed.
+fn built_in_reads_some_language() -> bool {
+    offered_languages().any(|(code, _)| pdfcraft_ocr::models_installed(code))
 }
 
 /// The web build has no model files: the models count as installed once [`install`] has
@@ -492,7 +500,7 @@ pub fn engines_status() -> Vec<EngineStatus> {
 /// takes a location, because an agent must not choose which program runs; the tools report the
 /// default settings.)
 pub fn engines_status_for(settings: &OcrSettings) -> Vec<EngineStatus> {
-    let ocrs = ocrs_loaded() || Models::find().is_some();
+    let ocrs = ocrs_loaded() || built_in_reads_some_language();
     let mut out = vec![EngineStatus { id: "ocrs", available: ocrs, why_not: (!ocrs).then(models_missing), program: None, version: None }];
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -541,15 +549,29 @@ pub fn recognizers(settings: &OcrSettings) -> Result<Recognizers, String> {
     // names its engines never starts it: only Tesseract and Automatic read anything from it,
     // so an ocrs-only job pays no process and no wait.
     let configured = configured_tesseract(settings);
-    let tesseract =
-        if matches!(settings.engine, EngineChoice::Tesseract | EngineChoice::Auto) { tesseract_engine(configured.as_deref()) } else { None };
+    // Tesseract reads a language only from its own table; any other code would reach it as
+    // English, and its words would be merged with the document language's reading.
+    let tesseract_reads = tesseract_reads(&settings.language);
+    if settings.engine == EngineChoice::Tesseract && !tesseract_reads {
+        return Err(tesseract_no_language());
+    }
+    let tesseract = if matches!(settings.engine, EngineChoice::Tesseract | EngineChoice::Auto) && tesseract_reads {
+        tesseract_engine(configured.as_deref())
+    } else {
+        None
+    };
     let mut slot = ENGINES.lock().unwrap_or_else(|e| e.into_inner());
     let cache = slot.get_or_insert_with(|| EngineCache { ocrs: None });
-    if cache.ocrs.is_none() {
+    // Loaded again only when this language's files are there: without them a load would read the
+    // English pair from disk for every job and still not read the language.
+    if !cache.ocrs.as_ref().is_some_and(|r| r.reads(&settings.language)) && pdfcraft_ocr::models_installed(&settings.language) {
         // Cheap to re-attempt while the models are missing; expensive work is cached forever.
-        cache.ocrs = pdfcraft_ocr::OcrsRecognizer::find().ok().map(|r| Arc::new(r) as Arc<dyn Recognizer>);
+        // A recogniser that cannot read this language stays for the languages it can.
+        if let Ok(found) = pdfcraft_ocr::OcrsRecognizer::find_for(&settings.language) {
+            cache.ocrs = Some(Arc::new(found));
+        }
     }
-    let ocrs = cache.ocrs.clone();
+    let ocrs = cache.ocrs.clone().filter(|r| r.reads(&settings.language)).map(|r| r as Arc<dyn Recognizer>);
     match settings.engine {
         EngineChoice::Ocrs => Ok(Recognizers { primary: ocrs.ok_or_else(models_missing)?, secondary: None }),
         EngineChoice::Tesseract => Ok(Recognizers { primary: tesseract.ok_or_else(tesseract_unavailable)?, secondary: None }),
@@ -573,6 +595,23 @@ fn tesseract_unavailable() -> String {
     "the tesseract engine is not available in the web build".into()
 }
 
+/// Why Tesseract cannot read the document language: its table has no code for it.
+fn tesseract_no_language() -> String {
+    "Tesseract has no language of its own for this document language".into()
+}
+
+/// Whether Tesseract has a language of its own for `language` (off the web build).
+#[cfg(not(target_arch = "wasm32"))]
+fn tesseract_reads(language: &str) -> bool {
+    pdfcraft_ocr::tesseract::has_language(language)
+}
+
+/// The web build has no Tesseract.
+#[cfg(target_arch = "wasm32")]
+fn tesseract_reads(_language: &str) -> bool {
+    false
+}
+
 /// Why the ocrs engine cannot run, in the end-user wording the UI catalogs translate (the
 /// same text as [`pdfcraft_ocr::OcrError::NoModels`]: no developer commands in front of users).
 fn models_missing() -> String {
@@ -586,6 +625,107 @@ fn models_missing() -> String {
 pub fn available() -> bool {
     let configured = std::env::var_os("PDFCRAFT_TESSERACT").map(|v| v.to_string_lossy().into_owned());
     ocrs_loaded() || Models::find().is_some() || tesseract_engine(configured.as_deref()).is_some()
+}
+
+/// Whether the models for `language` are installed. English is the ocrs pair. Chinese and the
+/// accented Latin languages need that detector plus their PP-OCR recognition model and dictionary.
+pub fn available_for(language: &str) -> bool {
+    if pdfcraft_ocr::reads_with_ppocr(language) {
+        pdfcraft_ocr::models_installed(language)
+    } else {
+        ocrs_loaded() || pdfcraft_ocr::models_installed(language)
+    }
+}
+
+/// The document languages this build offers: all of [`LANGUAGES`] on the desktop; on the web,
+/// which downloads only the English models, English alone.
+pub fn offered_languages() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
+    LANGUAGES.iter().filter(|(code, _)| cfg!(not(target_arch = "wasm32")) || !pdfcraft_ocr::reads_with_ppocr(code))
+}
+
+/// Why `engine` cannot read `language` right now, for the language dropdowns (a catalog key,
+/// like the Tesseract reasons); `None` when it can. The built-in engine needs that language's
+/// models, Tesseract a language of its own; Automatic needs one of the two that can also run: the
+/// English models alone don't let it read German when Tesseract is missing. Whether the engine
+/// itself can run is [`engine_unavailable_reason`]. Called every frame: model lookups are
+/// remembered like the ocrs check in [`engine_unavailable_reason`], and the Tesseract check never
+/// waits.
+pub fn language_unavailable_reason(engine: EngineChoice, language: &str) -> Option<String> {
+    language_reason(engine, || language_installed_cached(language), tesseract_runs_now, tesseract_reads(language))
+}
+
+/// [`language_unavailable_reason`] from what is known: whether the built-in engine has the
+/// language's models, whether Tesseract runs (`None` while its probe is still running; both asked
+/// only when needed), and whether Tesseract has a language of its own for it.
+fn language_reason(
+    engine: EngineChoice,
+    built_in: impl Fn() -> bool,
+    tesseract_runs: impl Fn() -> Option<bool>,
+    tesseract_reads: bool,
+) -> Option<String> {
+    match engine {
+        EngineChoice::Ocrs => (!built_in()).then(language_models_missing),
+        EngineChoice::Tesseract => (!tesseract_reads).then(tesseract_no_language),
+        EngineChoice::Auto if built_in() => None,
+        EngineChoice::Auto if !tesseract_reads => Some(language_models_missing()),
+        EngineChoice::Auto => match tesseract_runs() {
+            Some(true) => None,
+            Some(false) => Some(language_models_missing()),
+            None => Some(tesseract_checking()),
+        },
+    }
+}
+
+/// Whether Tesseract runs, as [`engine_unavailable_reason`] judges it: the cached probe, so it
+/// never waits; `None` while the first probe is still running.
+#[cfg(not(target_arch = "wasm32"))]
+fn tesseract_runs_now() -> Option<bool> {
+    let configured = std::env::var_os("PDFCRAFT_TESSERACT").map(|v| v.to_string_lossy().into_owned());
+    match tesseract_engine_now(configured.as_deref()) {
+        Probe::Known(found) => Some(found.is_some()),
+        Probe::Pending => None,
+    }
+}
+
+/// The web build has no Tesseract.
+#[cfg(target_arch = "wasm32")]
+fn tesseract_runs_now() -> Option<bool> {
+    Some(false)
+}
+
+/// Why a job with `settings` cannot start: its engine cannot run ([`engine_unavailable_reason`]),
+/// or it runs but cannot read the document language ([`language_unavailable_reason`]).
+pub fn job_unavailable_reason(settings: &OcrSettings) -> Option<String> {
+    engine_unavailable_reason(settings.engine).or_else(|| language_unavailable_reason(settings.engine, &settings.language))
+}
+
+/// Why the built-in engine cannot read a document language: its models are not installed.
+fn language_models_missing() -> String {
+    "The text recognition models for this language are not installed".into()
+}
+
+/// [`available_for`], remembered per language (found: for the session; missing: for
+/// [`NEGATIVE_TTL`]), so the dropdowns do not search the disk every frame.
+#[cfg(not(target_arch = "wasm32"))]
+fn language_installed_cached(language: &str) -> bool {
+    static FOUND: Mutex<Vec<(String, bool, Instant)>> = Mutex::new(Vec::new());
+    let mut slot = FOUND.lock().unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    if let Some((_, found, at)) = slot.iter().find(|(code, ..)| code == language)
+        && probe_fresh(*found, *at, now)
+    {
+        return *found;
+    }
+    let found = available_for(language);
+    slot.retain(|(code, ..)| code != language);
+    slot.push((language.to_string(), found, now));
+    found
+}
+
+/// The web build reads only what it has downloaded.
+#[cfg(target_arch = "wasm32")]
+fn language_installed_cached(language: &str) -> bool {
+    available_for(language)
 }
 
 /// Why `engine` cannot run right now, named for the UI's tooltips (the Engine dropdown
@@ -622,9 +762,16 @@ pub fn engine_unavailable_reason(engine: EngineChoice) -> Option<String> {
 }
 
 /// Why Tesseract cannot be chosen yet: its probe is still running in the background.
-#[cfg(not(target_arch = "wasm32"))]
 fn tesseract_checking() -> String {
     "still checking whether the tesseract program can run; try again in a moment".into()
+}
+
+/// Whether `reason` (from [`job_unavailable_reason`] and the reasons it joins) waits on the
+/// Tesseract probe, which has not answered yet: Automatic without the built-in models names the
+/// models and the probe. That answer comes by itself, unlike missing models alone, so a page
+/// waiting on it is judged again once the probe lands rather than set aside.
+pub fn is_still_checking(reason: &str) -> bool {
+    reason.contains(&tesseract_checking())
 }
 
 /// What a started job expects of the document when its result is applied: the same open
@@ -1397,6 +1544,37 @@ mod tests {
         assert_eq!(OutputMode::parse("searchable"), OutputMode::Searchable);
         assert_eq!(OutputMode::parse("nonsense"), OutputMode::Searchable, "unknown strings mean Searchable");
         assert_eq!(OutputMode::parse(""), OutputMode::Searchable);
+    }
+
+    /// Tesseract is never handed a document language it has no code of its own for: it would
+    /// read the page as English, and Automatic would merge that reading into the right one.
+    #[test]
+    fn tesseract_is_not_asked_to_read_a_language_it_lacks() {
+        let settings = |engine, language: &str| OcrSettings { engine, language: language.into(), ..Default::default() };
+        let refused = recognizers(&settings(EngineChoice::Tesseract, "is")).err();
+        assert_eq!(refused.as_deref(), Some(tesseract_no_language().as_str()));
+        if let Ok(both) = recognizers(&settings(EngineChoice::Auto, "is")) {
+            assert!(both.secondary.is_none(), "Automatic reads Icelandic without Tesseract");
+        }
+        assert!(language_unavailable_reason(EngineChoice::Tesseract, "is").is_some());
+        assert!(language_unavailable_reason(EngineChoice::Tesseract, "de").is_none(), "German has a Tesseract code");
+    }
+
+    /// Automatic offers a language only when one engine that runs can read it: with the English
+    /// models and no Tesseract, German is unavailable, though Tesseract has a code for it.
+    #[test]
+    fn automatic_needs_an_engine_that_runs_and_reads_the_language() {
+        let auto = |built_in: bool, runs: Option<bool>, reads: bool| language_reason(EngineChoice::Auto, || built_in, || runs, reads);
+        assert_eq!(auto(false, Some(false), true), Some(language_models_missing()), "German models missing, Tesseract missing");
+        assert_eq!(auto(false, Some(true), true), None, "Tesseract runs and reads German");
+        assert_eq!(auto(true, Some(false), true), None, "the German models are installed");
+        assert_eq!(auto(false, Some(true), false), Some(language_models_missing()), "Tesseract runs but has no code for Icelandic");
+        assert_eq!(auto(true, Some(false), false), None, "the built-in models read it alone");
+        // While the Tesseract probe runs, the language is still being checked, not missing.
+        assert_eq!(auto(false, None, true), Some(tesseract_checking()));
+        // A named engine is judged on its own.
+        assert!(language_reason(EngineChoice::Tesseract, || false, || Some(false), true).is_none());
+        assert!(language_reason(EngineChoice::Ocrs, || false, || Some(true), true).is_some());
     }
 
     #[test]

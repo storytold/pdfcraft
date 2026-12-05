@@ -978,7 +978,7 @@ impl OcrVerify {
         if engine_unavailable_reason(EngineChoice::Ocrs).is_none() {
             // The models are in. An engine the browser can never run (Tesseract) says why
             // rather than waiting for ever.
-            let outcome = engine_unavailable_reason(app.ocr_draft.engine).map_or(Ok(()), Err);
+            let outcome = pdfcraft_engine::ocr::job_unavailable_reason(&app.ocr_draft.settings()).map_or(Ok(()), Err);
             self.models_landed(app, outcome);
         } else if let crate::ocr_web::State::Failed(e) = crate::ocr_web::state() {
             self.models_landed(app, Err(e));
