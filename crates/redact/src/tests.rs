@@ -4939,6 +4939,26 @@ fn hidden_fixture() -> Document {
     doc
 }
 
+/// A field whose `/Kids` is an indirect array loses its children's actions too: the walk edits
+/// the array the file holds, not a copy, so a full save cannot carry the script forward.
+#[test]
+fn actions_are_removed_from_an_indirect_kids_array() {
+    use crate::sanitize::{Hidden, remove_hidden};
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] >>".to_vec(),
+        b"<< /Fields [5 0 R] >>".to_vec(),
+        b"<< /T (parent) /Kids 6 0 R >>".to_vec(),
+        b"[<< /T (inner) /FT /Sig /Rect [0 0 10 10] /A << /S /JavaScript /JS (app.alert(1)) >> >>]".to_vec(),
+    ]);
+    remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap();
+    let kids = (*doc.get(pdfcraft_cos::ObjRef::new(6, 0))).clone();
+    let items = kids.as_array().expect("the indirect array").clone();
+    let inner = doc.resolve(&items[0]).as_dict().expect("the child field").clone();
+    assert!(!inner.contains(b"A"), "the action survived: {inner:?}");
+}
+
 #[test]
 fn hidden_information_is_counted_and_removed() {
     use crate::sanitize::{Hidden, remove_hidden, sanitize, scan};
@@ -7298,6 +7318,154 @@ fn a_redacted_form_xobject_drops_the_source_text_of_added_content() {
     apply(&mut doc, None).unwrap();
     let bytes = write_full(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
     assert!(!bytes.windows(4).any(|w| w == b"1234"), "redacted text left in the saved file");
+}
+
+/// A Screen annotation's `/A` and a push button field's own `/A` (its widget has none) are actions
+/// too: the scan counts them and removing actions takes them out, so the script leaves the file.
+#[test]
+fn screen_and_field_primary_actions_are_removed() {
+    use crate::sanitize::{Hidden, remove_hidden, scan};
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [7 0 R] >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Annots [6 0 R 8 0 R] >>".to_vec(),
+        stream("", b""),
+        b"<< /S /JavaScript /JS (SCRIPT_PAYLOAD) >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Screen /Rect [0 0 10 10] /A 5 0 R >>".to_vec(),
+        b"<< /FT /Btn /Ff 65536 /T (b) /A 5 0 R /Kids [8 0 R] >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Widget /Rect [20 20 40 40] /Parent 7 0 R >>".to_vec(),
+    ]);
+    let counts: HashMap<Hidden, usize> = scan(&doc).into_iter().collect();
+    assert_eq!(counts[&Hidden::LinksActionsScripts], 2, "the Screen's and the field's actions");
+    remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap();
+    for r in [6, 7] {
+        assert!(!doc.get(ObjRef::new(r, 0)).as_dict().unwrap().contains(b"A"), "object {r} keeps its action");
+    }
+    let saved = write_full(&doc, &SaveOptions::default()).unwrap();
+    assert!(!saved.windows(14).any(|w| w == b"SCRIPT_PAYLOAD"), "the script is still in the file");
+}
+
+/// A field written in place in `/Fields` has no object to update: its `/A` is cleared where it
+/// sits, so the script leaves the file, and it counts like an indirect field.
+#[test]
+fn removing_actions_clears_a_direct_field_action() {
+    use crate::sanitize::{Hidden, remove_hidden, scan};
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [<< /FT /Tx /T (a) /A 5 0 R >>] >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+        stream("", b""),
+        b"<< /S /JavaScript /JS (SCRIPT_PAYLOAD) >>".to_vec(),
+    ]);
+    let counts: HashMap<Hidden, usize> = scan(&doc).into_iter().collect();
+    assert_eq!(counts[&Hidden::LinksActionsScripts], 1, "the direct field's action");
+    remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap();
+    let cat = doc.get(ObjRef::new(1, 0)).as_dict().unwrap().clone();
+    let fields = doc.resolve(cat.get(b"AcroForm").unwrap()).as_dict().unwrap().get(b"Fields").unwrap().clone();
+    let field = doc.resolve(doc.resolve(&fields).as_array().unwrap().first().unwrap()).as_dict().unwrap().clone();
+    assert!(!field.contains(b"A"), "the direct field keeps its action: {field:?}");
+    let saved = write_full(&doc, &SaveOptions::default()).unwrap();
+    assert!(!saved.windows(14).any(|w| w == b"SCRIPT_PAYLOAD"), "the script is still in the file");
+}
+
+/// Field graphs a file can draw in few objects: a field written in place under a `/Kids` array that
+/// holds it again, and a shared `/Kids` array. The walks end, and each action is counted once.
+#[test]
+fn field_walks_end_on_cyclic_and_shared_kids_arrays() {
+    use crate::sanitize::{Hidden, remove_hidden, scan};
+    let page = |fields: &str| {
+        vec![
+            format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields {fields} >> >>").into_bytes(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+            stream("", b""),
+        ]
+    };
+    let mut objs = page("[<< /T (a) /Kids 5 0 R >>]");
+    objs.push(b"[<< /T (b) /Kids 5 0 R /A 6 0 R >>]".to_vec());
+    objs.push(b"<< /S /JavaScript /JS (SCRIPT_PAYLOAD) >>".to_vec());
+    let mut doc = pdf(objs);
+    let counts: HashMap<Hidden, usize> = scan(&doc).into_iter().collect();
+    assert_eq!(counts[&Hidden::LinksActionsScripts], 1, "the cycle's one action");
+    remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap();
+    let saved = write_full(&doc, &SaveOptions::default()).unwrap();
+    assert!(!saved.windows(14).any(|w| w == b"SCRIPT_PAYLOAD"), "the script is still in the file");
+
+    let mut objs = page("[5 0 R 6 0 R]");
+    objs.push(b"<< /T (p) /Kids 7 0 R >>".to_vec());
+    objs.push(b"<< /T (q) /Kids 7 0 R >>".to_vec());
+    objs.push(b"[<< /T (c) /A 8 0 R >>]".to_vec());
+    objs.push(b"<< /S /JavaScript /JS (SCRIPT_PAYLOAD) >>".to_vec());
+    let mut doc = pdf(objs);
+    let counts: HashMap<Hidden, usize> = scan(&doc).into_iter().collect();
+    assert_eq!(counts[&Hidden::LinksActionsScripts], 1, "one field in a shared array, one action");
+    let removed: HashMap<Hidden, usize> = remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap().into_iter().collect();
+    assert_eq!(removed[&Hidden::LinksActionsScripts], 1);
+}
+
+/// A field dictionary with `/Subtype /Link` loses its `/A` in removal, so the scan counts it; a
+/// field that is a stream stays a stream with its data.
+#[test]
+fn field_actions_count_a_link_subtype_and_keep_a_stream_field() {
+    use crate::sanitize::{Hidden, remove_hidden, scan};
+    let base = |field: Vec<u8>| {
+        pdf(vec![
+            b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+            stream("", b""),
+            field,
+            b"<< /S /JavaScript /JS (SCRIPT_PAYLOAD) >>".to_vec(),
+        ])
+    };
+    let mut doc = base(b"<< /Subtype /Link /T (a) /A 6 0 R >>".to_vec());
+    let counts: HashMap<Hidden, usize> = scan(&doc).into_iter().collect();
+    assert_eq!(counts[&Hidden::LinksActionsScripts], 1, "{counts:?}");
+    remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap();
+    assert!(!doc.get(ObjRef::new(5, 0)).as_dict().unwrap().contains(b"A"));
+
+    let mut doc = base(stream("/T (a) /A 6 0 R", b"FIELD_STREAM_DATA"));
+    remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap();
+    let field = doc.get(ObjRef::new(5, 0));
+    assert!(matches!(&*field, Object::Stream(_)), "the field stream became {field:?}");
+    assert!(!field.as_dict().unwrap().contains(b"A"));
+}
+
+/// A direct annotation dictionary in `/Annots` holds its own action: removal clears it there, not
+/// only from annotations that are indirect objects.
+#[test]
+fn removing_actions_clears_a_direct_annotation_action() {
+    use crate::sanitize::{Hidden, remove_hidden, scan};
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Annots [<< /Type /Annot /Subtype /Screen /Rect [10 10 50 50] /A << /S /JavaScript /JS (app.alert\\(1\\)) >> >>] >>"
+            .to_vec(),
+        stream("", b"BT ET"),
+    ];
+    let mut doc = pdf(objs);
+    let counts: HashMap<Hidden, usize> = scan(&doc).into_iter().collect();
+    assert!(counts[&Hidden::LinksActionsScripts] > 0, "{counts:?}");
+    remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap();
+    let bytes = write_full(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
+    assert!(!bytes.windows(10).any(|w| w == b"JavaScript"), "the direct annotation's action survived the save");
+}
+
+/// A widget field no page lists, with `/Subtype`, still counts for the actions scan when it holds
+/// an action, as removal clears it.
+#[test]
+fn an_unlisted_widget_field_action_is_counted() {
+    use crate::sanitize::{Hidden, scan};
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+        stream("", b"BT ET"),
+        b"<< /Type /Annot /Subtype /Widget /FT /Btn /T (b) /Rect [0 0 10 10] /A << /S /JavaScript /JS (x) >> >>".to_vec(),
+    ];
+    let doc = pdf(objs);
+    let counts: HashMap<Hidden, usize> = scan(&doc).into_iter().collect();
+    assert!(counts[&Hidden::LinksActionsScripts] > 0, "{counts:?}");
 }
 
 #[test]
