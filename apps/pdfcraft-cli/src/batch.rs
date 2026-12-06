@@ -11,6 +11,7 @@ const OPTIONS: &[OptionSpec] = &[
     OptionSpec { name: "--out-dir", takes_value: true },
     OptionSpec { name: "--steps", takes_value: true },
     OptionSpec { name: "--recursive", takes_value: false },
+    OptionSpec { name: "--hot-folder", takes_value: false },
     OptionSpec { name: "--stop-on-error", takes_value: false },
     OptionSpec { name: "--ppi", takes_value: true },
     OptionSpec { name: "--quality", takes_value: true },
@@ -45,6 +46,9 @@ pub(super) fn run(args: &[String]) -> Result<(), CliError> {
     let steps: Vec<_> = flag(args, "--steps").ok_or("batch: missing --steps (convert, ocr, optimize)")?.split(',').collect();
     let out = flag(args, "--out-dir").ok_or("batch: missing --out-dir")?;
     let mut params = json!({"paths":paths,"steps":steps,"out_dir":out,"recursive":seen.contains("--recursive"),"stop_on_error":seen.contains("--stop-on-error"),"dry_run":seen.contains("--dry-run")});
+    if seen.contains("--hot-folder") {
+        params["hot_folder"] = json!(true);
+    }
     for (option, key) in [("--ppi", "ppi"), ("--quality", "quality"), ("--dpi", "dpi")] {
         if let Some(v) = flag(args, option) {
             params[key] = serde_json::from_str(v).map_err(|_| format!("batch: {option} needs a number"))?;
@@ -65,8 +69,8 @@ pub(super) fn run(args: &[String]) -> Result<(), CliError> {
             pdfcraft_automation::Content::Json(v) => v["log"].as_str().map(str::to_owned),
             _ => None,
         });
-        // Never let the log replace a file the batch read or published: collect every
-        // discovered input and every output this batch wrote, then refuse a match.
+        // Never let the log replace a file the batch read, planned, published, or skipped:
+        // collect every discovered input and every output destination, then refuse a match.
         let protected: Vec<PathBuf> = content
             .iter()
             .filter_map(|c| match c {
@@ -76,7 +80,7 @@ pub(super) fn run(args: &[String]) -> Result<(), CliError> {
                         if let Some(p) = f.get("path").and_then(|v| v.as_str()) {
                             names.push(PathBuf::from(p));
                         }
-                        if matches!(f.get("status").and_then(|v| v.as_str()), Some("ok") | Some("planned"))
+                        if matches!(f.get("status").and_then(|v| v.as_str()), Some("ok") | Some("planned") | Some("skipped"))
                             && let Some(p) = f.get("output").and_then(|v| v.as_str())
                         {
                             names.push(PathBuf::from(p));

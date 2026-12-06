@@ -55,6 +55,32 @@ Each file records its status, output and step results, or the error/skip reason.
 The `batch` command exits nonzero on any file failure while still printing the
 report. Redirect stdout to retain it; keep the report outside the input folders.
 
+## Hot Folder
+
+Add `--hot-folder` to process one local input directory in a repeatable pass.
+Use a separate, non-overlapping output directory. Schedule the command at your
+preferred interval with your operating system's task scheduler.
+
+```sh
+pdfcraft-cli batch inbox --root . --hot-folder --steps convert,ocr --out-dir searchable
+```
+
+A pass skips files modified fewer than five seconds ago and checks their size
+and modification time again after processing. Deliver files by renaming a
+finished file into the inbox, because an interrupted copy can pause for longer
+than five seconds. Source files stay in the inbox.
+
+The full input name is the job key. For example, `scan.png` produces
+`scan.png.pdf`. Rename inputs whose names contain colons, backslashes or
+control characters. Use a new input name for each job and keep the output in place
+as long as you want subsequent passes to skip that job. Existing outputs are
+never overwritten. Document JavaScript is disabled for this mode. OCR uses the
+installed models if requested.
+
+With MCP or `pdfcraft-cli run`, set `"hot_folder": true` in `doc_batch` and
+supply one directory in `paths`. `dry_run` lists only eligible, unoccupied
+outputs. No service is installed by this mode.
+
 ## MCP and JSON scripts
 
 The same implementation is available as `doc_batch`:
