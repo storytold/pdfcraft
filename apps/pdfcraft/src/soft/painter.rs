@@ -187,8 +187,12 @@ impl Painter {
         });
         let exposed = self.exposed.take().map(|rect| rect.intersect(window_rect));
         let damaged: Vec<softbuffer::Rect> = presented(&rects, exposed).into_iter().filter_map(present_rect).collect();
-        if !damaged.is_empty() {
-            buffer.present_with_damage(&damaged).map_err(|e| format!("the window couldn't be updated: {e}"))?;
+        if !damaged.is_empty()
+            && let Err(e) = buffer.present_with_damage(&damaged)
+        {
+            // The damage was already taken in: the next frame shows the whole window again.
+            self.damage.invalidate();
+            return Err(format!("the window couldn't be updated: {e}"));
         }
         Ok((Painted { pixels }, image))
     }
