@@ -3138,6 +3138,10 @@ fn notdef_in_identity_type0_fonts() {
     let truetype = |map: &str| format!("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Mincho {map} >>");
     assert_eq!(notdef_page("BT /F1 10 Tf <0000> Tj ET", type0, &[&truetype("/CIDToGIDMap /Identity")]), notdef());
     assert_eq!(notdef_page("BT /F1 10 Tf <0000> Tj ET", type0, &[&truetype("")]), notdef());
+    // A null map, direct or through a reference to no object, is none (ISO 32000-2 7.3.9).
+    for null in ["/CIDToGIDMap null", "/CIDToGIDMap 99 0 R"] {
+        assert_eq!(notdef_page("BT /F1 10 Tf <0000> Tj ET", type0, &[&truetype(null)]), notdef(), "{null}");
+    }
     // A map stream takes CIDs to glyphs: CID 1 to glyph 0, CID 0 to glyph 5.
     let mapped = truetype("/CIDToGIDMap 7 0 R");
     let map = "<< /Length 4 >>\nstream\n\0\x05\0\0\nendstream";

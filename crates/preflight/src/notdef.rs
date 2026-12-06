@@ -188,7 +188,9 @@ fn composite(doc: &Document, font: &Dict, budget: &mut DecodeBudget) -> Glyphs {
     match cid_font.name(b"Subtype") {
         Some(b"CIDFontType0") => Glyphs::Identity { map: None },
         Some(b"CIDFontType2") => match cid_font.get(b"CIDToGIDMap").map(|m| doc.resolve(m)).as_deref() {
-            None => Glyphs::Identity { map: None },
+            // A null map, direct or through a reference, is none: the default, Identity (ISO
+            // 32000-2 7.3.9, Table 117).
+            None | Some(Object::Null) => Glyphs::Identity { map: None },
             Some(Object::Name(n)) if n.as_slice() == b"Identity" => Glyphs::Identity { map: None },
             // Its `/DecodeParms` may be given by reference: a predictor changes every byte of the
             // map (ISO 32000-2 7.4.4.4).
