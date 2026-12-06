@@ -15,6 +15,10 @@
 //! (other schemas, padding, unknown properties) stays byte for byte. A file without XMP gets
 //! none, and a packet this can't edit safely (not UTF-8, no `rdf:RDF`, too large to decode) is
 //! left as it was.
+//!
+//! An XFA form carries another copy in its XDP, the `xmpmeta` packet, which tools that read the
+//! XDP take as the form's metadata. It gets the same edit (#8328): see
+//! [`pdfcraft_xfa::edit_xmp_packet`] for which packet that is and when it is left as it was.
 
 use std::cell::RefCell;
 use std::sync::{Arc, Weak};
@@ -151,9 +155,17 @@ fn remove_all(xmp: &str, names: &[impl AsRef<str>]) -> Option<String> {
     out
 }
 
-/// Rewrite the catalog's XMP packet with `edit` (`None`: unchanged); whether it changed. Files
-/// without XMP and packets that can't be edited safely are left alone.
-fn edit_packet(doc: &mut Document, edit: impl FnOnce(&str) -> Option<String>) -> Result<bool, OrganizeError> {
+/// Rewrite the document's XMP packets with `edit` (`None`: unchanged), the catalog's and an XFA
+/// form's own, so the two keep agreeing; whether either changed. Files without XMP and packets
+/// that can't be edited safely are left alone.
+fn edit_packet(doc: &mut Document, edit: impl Fn(&str) -> Option<String>) -> Result<bool, OrganizeError> {
+    let catalog = edit_catalog_packet(doc, &edit)?;
+    let form = pdfcraft_xfa::edit_xmp_packet(doc, &edit);
+    Ok(catalog || form)
+}
+
+/// Rewrite the catalog's XMP packet with `edit` (`None`: unchanged); whether it changed.
+fn edit_catalog_packet(doc: &mut Document, edit: impl FnOnce(&str) -> Option<String>) -> Result<bool, OrganizeError> {
     let Some(root) = doc.root() else { return Ok(false) };
     // A metadata stream is always indirect (§7.3.8); anything else is left alone.
     let Some(r) = doc.get(root).as_dict().and_then(|c| c.reference(b"Metadata")) else { return Ok(false) };
@@ -367,7 +379,7 @@ fn set_property(xmp: &str, name: &str, ns: &str, shape: Shape, value: &str) -> O
 /// description of the packet.
 fn insert_description(xmp: &str, name: &str, ns: &str, element: &str) -> Option<String> {
     let prefix = name.split(':').next()?;
-    let at = xmp.rfind("</rdf:RDF>")?;
+    let at = last_end_tag(xmp, "rdf:RDF")?;
     // Every description of a packet describes the same resource (XMP: one `rdf:about` value).
     let about = attribute_span(xmp, "rdf:about").and_then(|(_, s, e, _)| xmp.get(s..e)).unwrap_or_default().replace('"', "&quot;");
     let mut out = String::with_capacity(xmp.len() + element.len() + 128);
@@ -394,9 +406,38 @@ fn element_span(xmp: &str, name: &str) -> Option<(usize, usize)> {
         if xmp.get(..tag_end)?.ends_with('/') {
             return Some((i, tag_end + 1));
         }
-        let close = format!("</{name}>");
-        let end = tag_end + xmp.get(tag_end..)?.find(&close)? + close.len();
-        return Some((i, end));
+        let (close, close_len) = end_tag(xmp.get(tag_end..)?, name)?;
+        return Some((i, tag_end + close + close_len));
+    }
+    None
+}
+
+/// The first end tag of `name` in `s`: where it starts and how long it is. XML allows whitespace
+/// before its `>` (`</dc:title` and a line break, then `>`), which some Designer forms write.
+fn end_tag(s: &str, name: &str) -> Option<(usize, usize)> {
+    let close = format!("</{name}");
+    let mut from = 0;
+    while let Some(i) = s.get(from..).and_then(|r| r.find(&close)).map(|i| i + from) {
+        let after = i + close.len();
+        from = after;
+        let rest = s.get(after..)?;
+        let gap = rest.len() - rest.trim_start().len();
+        if rest.get(gap..)?.starts_with('>') {
+            return Some((i, after + gap + 1 - i));
+        }
+    }
+    None
+}
+
+/// Where the last end tag of `name` in `xmp` starts, whitespace before its `>` allowed.
+fn last_end_tag(xmp: &str, name: &str) -> Option<usize> {
+    let close = format!("</{name}");
+    let mut to = xmp.len();
+    while let Some(i) = xmp.get(..to).and_then(|s| s.rfind(&close)) {
+        if end_tag(xmp.get(i..)?, name).is_some_and(|(at, _)| at == 0) {
+            return Some(i);
+        }
+        to = i;
     }
     None
 }
@@ -577,6 +618,27 @@ mod tests {
         let packet = "<rdf:Description>don't</rdf:Description><rdf:Description dc:title='real'/>";
         let found = attribute_span(packet, "dc:title").and_then(|(_, start, end, quote)| packet.get(start..end).map(|value| (value, quote)));
         assert_eq!(found, Some(("real", '\'')));
+    }
+
+    #[test]
+    fn end_tags_with_whitespace_before_their_close_are_found() {
+        // The layout some Designer forms write: every tag closes on the next line.
+        let packet = concat!(
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"\n><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"\n>",
+            "<rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\"\n>",
+            "<dc:title\n><rdf:Alt\n><rdf:li xml:lang=\"x-default\"\n>Old</rdf:li\n></rdf:Alt\n></dc:title\n>",
+            "</rdf:Description\n></rdf:RDF\n></x:xmpmeta\n>",
+        );
+        let out = set_property(packet, "dc:title", DC, Shape::LangAlt, "New").unwrap();
+        assert!(out.contains(">New</rdf:li>") && !out.contains("Old"), "{out}");
+        assert!(out.ends_with("</rdf:Description\n></rdf:RDF\n></x:xmpmeta\n>"), "{out}");
+        // A property the packet lacks goes in a description of its own, inside rdf:RDF.
+        let out = set_property(packet, "pdf:Keywords", PDF, Shape::Text, "k").unwrap();
+        let added = out.find("<pdf:Keywords>k</pdf:Keywords>").unwrap();
+        assert!(added < out.find("</rdf:RDF\n>").unwrap(), "{out}");
+        // A name that only starts the same is not its end tag.
+        assert_eq!(end_tag("</dc:titles></dc:title >", "dc:title"), Some((12, 12)));
+        assert_eq!(last_end_tag("</rdf:RDF\t></rdf:RDFx>", "rdf:RDF"), Some(0));
     }
 
     #[test]
