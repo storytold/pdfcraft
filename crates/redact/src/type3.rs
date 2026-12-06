@@ -66,10 +66,10 @@ pub(crate) fn type3_code_to_glyph(doc: &Document, font_dict: &Dict) -> Result<[O
     }
 
     let base_table: Option<&'static [Option<&'static [u8]>; 256]> = match base_name.as_deref() {
-        Some(b"StandardEncoding") => Some(&crate::type3_tables::STANDARD),
-        Some(b"WinAnsiEncoding") => Some(&crate::type3_tables::WIN_ANSI),
-        Some(b"MacRomanEncoding") => Some(&crate::type3_tables::MAC_ROMAN),
-        Some(b"MacExpertEncoding") => Some(&crate::type3_tables::MAC_EXPERT),
+        Some(b"StandardEncoding") => Some(&pdfcraft_model::encodings::STANDARD),
+        Some(b"WinAnsiEncoding") => Some(&pdfcraft_model::encodings::WIN_ANSI),
+        Some(b"MacRomanEncoding") => Some(&pdfcraft_model::encodings::MAC_ROMAN),
+        Some(b"MacExpertEncoding") => Some(&pdfcraft_model::encodings::MAC_EXPERT),
         Some(other) => {
             return Err(RedactError::Refused(format!(
                 "a Type 3 font's base encoding /{} isn't one whose glyph names are known",
