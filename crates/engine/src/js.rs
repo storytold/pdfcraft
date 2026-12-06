@@ -9,6 +9,7 @@
 use pdfcraft_forms::{Field, FieldChange, FieldEvent, FieldKind, FieldProps, ScriptResult, Scripts};
 pub use pdfcraft_js::{Limits, Message, MessageButtons, MessageIcon, Outcome, Panel, Request};
 
+use crate::signature_locks::SignatureLocks;
 use crate::{DocId, Edit, EditError, Session};
 
 /// At most this many pages a script adds or shows from templates in one run: each one copies
@@ -429,25 +430,28 @@ fn changes(
                 options: (a.options != b.options).then(|| a.options.clone()),
                 actions: a.actions.clone(),
             };
-            (c.value.is_some()
-                || c.read_only.is_some()
-                || c.required.is_some()
-                || c.display.is_some()
-                || c.caption.is_some()
-                || c.text_color.is_some()
-                || c.fill_color.is_some()
-                || c.rect.is_some()
-                || c.stroke_color.is_some()
-                || c.text_size.is_some()
-                || c.line_width.is_some()
-                || c.border_style.is_some()
-                || c.user_name.is_some()
-                || c.icon.is_some()
-                || c.options.is_some()
-                || !c.actions.is_empty())
-            .then_some(c)
+            (c.value.is_some() || changes_field_properties(&c)).then_some(c)
         })
         .collect()
+}
+
+/// Writes other than a field value and its calculated formatting.
+fn changes_field_properties(change: &FieldChange) -> bool {
+    change.read_only.is_some()
+        || change.required.is_some()
+        || change.display.is_some()
+        || change.caption.is_some()
+        || change.text_color.is_some()
+        || change.fill_color.is_some()
+        || change.rect.is_some()
+        || change.stroke_color.is_some()
+        || change.text_size.is_some()
+        || change.line_width.is_some()
+        || change.border_style.is_some()
+        || change.user_name.is_some()
+        || change.icon.is_some()
+        || change.options.is_some()
+        || !change.actions.is_empty()
 }
 
 /// Runs field scripts with the document's object model and keeps what they print or ask for.
@@ -466,6 +470,7 @@ pub struct JsRunner {
     pub doc: pdfcraft_js::DocInfo,
     pub doc_scripts: Vec<String>,
     pub output: JsOutput,
+    pub(crate) signature_locks: Option<std::sync::Arc<SignatureLocks>>,
     pub(crate) refused: Option<String>,
     pub(crate) callbacks_touched_realm: bool,
     #[cfg(not(target_arch = "wasm32"))]
@@ -598,6 +603,7 @@ impl JsRunner {
             doc,
             doc_scripts,
             output: JsOutput::default(),
+            signature_locks: None,
             refused: None,
             callbacks_touched_realm: false,
             #[cfg(not(target_arch = "wasm32"))]
@@ -727,9 +733,16 @@ impl Scripts for JsRunner {
             let baseline = self.callback_fields(doc, fields);
             changes(&baseline, &o.changed, &o.formatted)
         };
-        if changes.iter().any(|change| {
-            *change != FieldChange { name: change.name.clone(), object: change.object, value: change.value.clone(), ..Default::default() }
-        }) {
+        // Format callbacks return display text only. Other callbacks can write properties
+        // directly, while the session's final lock check covers their resulting values.
+        if event != FieldEvent::Format
+            && let Some(locks) = &self.signature_locks
+            && let Some(change) = changes.iter().find(|change| locks.is_locked(&change.name) && changes_field_properties(change))
+        {
+            self.refused.get_or_insert_with(|| SignatureLocks::edit_refusal(&change.name));
+            return unchanged();
+        }
+        if changes.iter().any(|change| change.formatted || changes_field_properties(change)) {
             self.invalidate_field_snapshots();
         }
         ScriptResult {
@@ -1949,7 +1962,7 @@ impl Session {
             .name("pdfcraft-xfa-click".into())
             .stack_size(XFA_CLICK_STACK)
             .spawn(move || {
-                let checked = crate::session::run_checked_edit(&mut begun.next, &begun.edit, &mut begun.cx);
+                let checked = crate::session::run_checked_edit(&mut begun.next, &begun.edit, &mut begun.cx, &begun.signature_locks);
                 if begun.cx.xfa_ran_away {
                     ran_away.store(true, std::sync::atomic::Ordering::Relaxed);
                 }

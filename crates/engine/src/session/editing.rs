@@ -6,6 +6,7 @@ use super::{
     guard, info_fields, inspect, js, keys_after, note_warnings, render_threads, run_edit, scan_colours, scope_of, shown_under_redactions,
     sync_xfa_state, undrawn_notices, uses_scripts, write_incremental, xfa, xfa_sync_datasets,
 };
+use crate::signature_locks::SignatureLocks;
 use crate::{EditNotice, MarkKind, print_preview_layers};
 
 /// Add scan cover and ink to edits of invisible OCR text, returning no edit for an unchanged draft.
@@ -46,8 +47,8 @@ fn deletes_pages(edit: &Edit) -> bool {
 }
 
 /// Keep edits to the working copy until both the operation and its script callbacks succeed.
-pub(crate) fn run_checked_edit(next: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut EditCtx) -> Result<(), EditError> {
-    let result = guard(|| run_edit(next, edit, cx))
+pub(crate) fn run_checked_edit(next: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut EditCtx, locks: &SignatureLocks) -> Result<(), EditError> {
+    let result = guard(|| run_edit(next, edit, cx, Some(locks)))
         .unwrap_or_else(|m| Err(EditError::Invalid(format!("{} failed unexpectedly ({m}); the document was not changed", edit.label()))));
     let refusal = cx.js.as_mut().and_then(|runner| runner.refused.take());
     if refusal.is_some() || result.is_err() {
@@ -129,6 +130,7 @@ pub(crate) struct BegunEdit {
     pub(crate) edit: Edit,
     pub(crate) next: pdfcraft_cos::Document,
     pub(crate) cx: EditCtx,
+    pub(crate) signature_locks: Arc<SignatureLocks>,
     scope: Scope,
     is_xfa: bool,
     signed: bool,
@@ -154,7 +156,7 @@ impl Session {
     fn apply_reporting(&mut self, id: DocId, edit: Edit) -> Result<Option<pdfcraft_edit::text::forms::Preparation>, EditError> {
         let Some(mut begun) = self.begin_edit(id, edit)? else { return Ok(None) };
         // `next` is a copy: if the edit fails or crashes, the document is unchanged.
-        let checked = run_checked_edit(&mut begun.next, &begun.edit, &mut begun.cx);
+        let checked = run_checked_edit(&mut begun.next, &begun.edit, &mut begun.cx, &begun.signature_locks);
         self.finish_edit(id, begun, checked)
     }
 
@@ -201,6 +203,9 @@ impl Session {
         let Some(edit) = prepare_ocr_text_edit(editor, &doc.info, edit) else {
             return Ok(None);
         };
+        if let Some(name) = doc.signature_locks.targeted(&edit) {
+            return Err(EditError::Invalid(SignatureLocks::edit_refusal(name)));
+        }
         // Nothing to bake: leave undo history and the dirty flag alone.
         if matches!(&edit, Edit::FlattenFillSign) && !pdfcraft_annot::has_visible_fill_sign(&editor.cos) {
             return Ok(None);
@@ -209,6 +214,7 @@ impl Session {
         if !js_off && uses_scripts(&edit) {
             let mut runner = js::JsRunner::new(&next, &name, highlight);
             runner.runtime = doc.js_runtime.clone();
+            runner.signature_locks = Some(doc.signature_locks.clone());
             runner.doc.zoom = doc.js_zoom;
             runner.doc.page = doc.js_page;
             runner.doc.layers = crate::live_scripts::js_layers(&doc.info);
@@ -217,7 +223,7 @@ impl Session {
         cx.renamed_fields.clear();
         cx.redaction_overlays.clear();
         cx.redaction_marks.clear();
-        Ok(Some(BegunEdit { edit, next, cx, scope, is_xfa, signed, generation: doc.generation }))
+        Ok(Some(BegunEdit { edit, next, cx, signature_locks: doc.signature_locks.clone(), scope, is_xfa, signed, generation: doc.generation }))
     }
 
     /// The last part of [`Session::apply`]: keep the edit [`Session::begin_edit`] prepared once
@@ -229,7 +235,7 @@ impl Session {
         begun: BegunEdit,
         checked: Result<(), EditError>,
     ) -> Result<Option<pdfcraft_edit::text::forms::Preparation>, EditError> {
-        let BegunEdit { edit, mut next, mut cx, mut scope, is_xfa, signed, generation } = begun;
+        let BegunEdit { edit, mut next, mut cx, mut scope, is_xfa, signed, generation, .. } = begun;
         let doc = self.doc_mut(id)?;
         if doc.generation != generation {
             discard_edit_callbacks(&cx);
@@ -334,8 +340,22 @@ impl Session {
                 // only those). The values before the edit tell a click from a value set again.
                 let before: std::collections::HashMap<String, Vec<String>> =
                     doc.form.iter().filter(|f| changed.contains(&f.name)).map(|f| (f.name.clone(), f.value.clone())).collect();
-                let ran = guard(|| xfa::on_changes(&mut next, &tpl, &changed, &before, &mut run, &mut exited))
-                    .unwrap_or_else(|m| Err(format!("the form's scripts failed unexpectedly ({m})")));
+                let ran = guard(|| {
+                    xfa::on_changes(
+                        &mut next,
+                        &tpl,
+                        &changed,
+                        &before,
+                        &mut run,
+                        &mut exited,
+                        Some(xfa::SignedCalculation {
+                            before: &editor.cos,
+                            locks: &doc.signature_locks,
+                            suppressed: &mut cx.xfa_suppressed_calculations,
+                        }),
+                    )
+                })
+                .unwrap_or_else(|m| Err(format!("the form's scripts failed unexpectedly ({m})")));
                 cx.xfa_datasets = run.datasets;
                 cx.xfa_ran_away |= run.ran_away;
                 cx.xfa_relaid |= run.relaid;
@@ -392,7 +412,14 @@ impl Session {
             discard_edit_callbacks(&cx);
             return Err(EditError::SignedRewrite(edit.label().to_string()));
         }
+        if let Some(name) = doc.signature_locks.changed(&editor.cos, &next) {
+            discard_edit_callbacks(&cx);
+            return Err(EditError::Invalid(SignatureLocks::edit_refusal(&name)));
+        }
         let mut notices = edit_notices(&edit, &editor.cos, &next);
+        if !cx.xfa_suppressed_calculations.is_empty() {
+            notices.insert(0, EditNotice::SignedCalculationSkipped { fields: std::mem::take(&mut cx.xfa_suppressed_calculations) });
+        }
         // Places applied redactions left that still hold the removed text, and what became of
         // the PDF/A or PDF/UA identification in the XMP they removed: said, not silent.
         notices.extend(cx.redaction_elsewhere.filter(|e| e.total() > 0 || e.unsearched).map(EditNotice::RedactionElsewhere));
@@ -603,6 +630,7 @@ impl Session {
         }
         let mut form = pdfcraft_forms::fields(&editor.cos);
         xfa::mark_script_buttons(&editor.cos, &mut form);
+        doc.signature_locks.apply(&mut form);
         let form = Arc::new(form);
         match scope {
             Scope::Metadata => return Ok(()),
@@ -806,6 +834,13 @@ impl Session {
         doc.fonts_stale = false;
         let mut form = pdfcraft_forms::fields(&editor.cos);
         xfa::mark_script_buttons(&editor.cos, &mut form);
+        let mut signatures = editor_signatures(editor, &bytes, &doc.trust, &doc.sig_cache);
+        doc.signature_locks = Arc::new(SignatureLocks::read(&editor.cos, &bytes, &form, &signatures, doc.xfa_template.as_deref()));
+        if let Some(warning) = doc.signature_locks.warning() {
+            note_warnings(&mut doc.xfa_warnings, &[warning.to_string()]);
+            note_warnings(&mut doc.info.warnings, &[warning.to_string()]);
+        }
+        doc.signature_locks.apply(&mut form);
         doc.form = Arc::new(form);
         if invalidate_markers {
             doc.marker_scan = OnceLock::new();
@@ -813,7 +848,6 @@ impl Session {
         if invalidate_links {
             doc.links = OnceLock::new();
         }
-        let mut signatures = editor_signatures(editor, &bytes, &doc.trust, &doc.sig_cache);
         doc.display = display_bytes(Some(editor), &bytes, &mut signatures, &doc.captions);
         doc.signatures = Arc::new(signatures);
         doc.renderer = RenderPool::new(doc.display.clone(), render_threads(), display_config(&doc.config));
