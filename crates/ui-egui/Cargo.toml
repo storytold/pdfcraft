@@ -98,6 +98,7 @@ toml = "1"
 pdfcraft-testkit = { workspace = true }
 # The fixture and suite runner the component trials drive the app's components with.
 craft = { workspace = true, features = ["ui-testing", "zip"] }
+pdfcraft-testkit = { workspace = true }
 pdfcraft-xfa = { workspace = true }
 # A content stream that inflates past the renderer's limits, for the cut-content notice test.
 flate2 = { workspace = true }
