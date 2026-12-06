@@ -7369,8 +7369,8 @@ milestone = "M10"
 status = "shipped"
 commands = ["export.image"]
 tools = ["doc_export_images", "page_render"]
-evidence = ["crates/ui-egui/tests/it/export.rs::export_dialogs_write_images_and_text", "crates/engine/src/tests.rs::export_images_and_text_follow_the_working_file", "crates/automation/tests/it/automation.rs::exporting_images_and_text_through_tools"]
-notes = "PNG at 72–600 dpi, page ranges; includes unsaved edits; background thread with progress"
+evidence = ["crates/ui-egui/tests/it/export.rs::export_dialogs_write_images_and_text", "crates/ui-egui/tests/it/export.rs::export_image_resolution_prefs_round_trip", "crates/ui-egui/tests/it/export.rs::export_image_remembers_resolution_across_restarts", "crates/engine/src/tests.rs::export_images_and_text_follow_the_working_file", "crates/automation/tests/it/automation.rs::exporting_images_and_text_through_tools"]
+notes = "PNG at 72–600 dpi (last exported resolution remembered across sessions, #9215), page ranges; includes unsaved edits; background thread with progress"
 
 [[feature]]
 id = "create.export-jpeg-tiff"
