@@ -974,9 +974,11 @@ impl<'a, 'b> Runner<'a, 'b> {
                     }
                     let next_is_reset = effects.get(at.saturating_add(1)).is_some_and(|e| matches!(e, XfaEffect::ResetData(_)));
                     if !next_is_reset && let Some(run) = pending_reset.take() {
-                        // The deadline may have passed while the names were gathered: the batch is
-                        // then skipped, and its accepted calls counted as timed out (calls skipped
-                        // before are not counted again).
+                        // The deadline may have passed while the names were gathered or the pending
+                        // changes were written (flushed first, as `reset` would): the batch is then
+                        // skipped, and its accepted calls counted as timed out (calls skipped before
+                        // are not counted again).
+                        self.flush()?;
                         if self.clock.spent() {
                             self.resets_skipped += run.calls;
                             self.resets_timed_out += run.calls;
