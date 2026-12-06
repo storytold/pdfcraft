@@ -184,8 +184,18 @@ fn item_row(g: &'static ToolGroup, item: &'static ToolItem) -> ListRow<'static> 
 }
 
 /// The detail view for one tool group, dispatching its commands and tool-specific panels. Its Back and Close belong
-/// to the dock's group header.
+/// to the dock's group header. Fill & Sign's body scrolls, as the stamp palette's does: its saved signatures and
+/// initials, a card each, can be taller than the panel.
 fn tool_detail(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static ToolGroup) {
+    if g.id == "fill_sign" {
+        Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| tool_body(app, ui, g));
+    } else {
+        tool_body(app, ui, g);
+    }
+}
+
+/// [`tool_detail`]'s content.
+fn tool_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static ToolGroup) {
     if g.id == "edit" {
         edit_panel(app, ui, g);
         return;
