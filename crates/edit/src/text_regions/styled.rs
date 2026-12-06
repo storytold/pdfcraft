@@ -829,7 +829,12 @@ fn wrap_styled_rows(
         let word_width = measure(word)?;
         let listed = indents.and_then(|lines| lines.get(draft_line));
         let indent = listed.map_or(0.0, |line| line.of(next_soft));
-        let marker_alone = !next_soft && listed.is_some_and(|line| at <= line_start.saturating_add(line.glued));
+        // The marker, its space and any further spaces stay with the first word after them, as `wrap_hanging` keeps
+        // them: the word is the first if only white space stands between the marker's space and it.
+        let marker_alone = !next_soft
+            && listed.is_some_and(|line| {
+                chars.get(line_start.saturating_add(line.glued).min(at)..at).is_some_and(|gap| gap.iter().all(|c| c.0.is_whitespace()))
+            });
         if !row.is_empty() && !item.0.is_whitespace() && !marker_alone && row_width + word_width > (width - indent).max(1.0) + 0.5 {
             let mut trimmed = 0usize;
             while row.last().is_some_and(|c: &StyledChar| c.0.is_whitespace()) {

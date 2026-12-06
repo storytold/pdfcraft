@@ -169,6 +169,20 @@ fn an_item_of_one_row_wraps_under_its_text_in_a_later_edit() {
     }
 }
 
+/// An item whose marker has more than one space after it, with a first word wider than the paragraph's box, keeps the
+/// marker on that word's row on both rewrite paths, as it does with one space.
+#[test]
+fn a_marker_with_more_than_one_space_after_it_stays_with_its_first_word() {
+    let item = format!("1.  {}", "W".repeat(30));
+    for (path, style) in [("single-style", with_list(single_style())), ("styled", with_list(ranged()))] {
+        let mut doc = page(THREE_ROWS);
+        text::rewrite_block(&mut doc, 0, 0, Some(&item), &style).unwrap();
+        let (blocks, _) = read(&doc);
+        let rows: Vec<&str> = blocks[0].editor_text.split('\n').collect();
+        assert!(rows[0].contains('W'), "{path}: the marker is alone on its row: {rows:?}");
+    }
+}
+
 /// A numbered paragraph in a file written elsewhere, its second row flush with its first.
 /// Correcting a word moves no row, and a row it grows starts flush too: text that opens with
 /// `1.` is not laid out as a list item unless its own rows hang or this app set it as one.
