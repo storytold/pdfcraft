@@ -43,12 +43,25 @@ fn view_transform_to_user(info: &pdfcraft_render::PageInfo, m: [f64; 6]) -> Resu
 
 impl Automation {
     /// Run the tool `name` with JSON `args` (an object; `null` means no arguments).
+    ///
+    /// When the call changes, opens or saves a document that declares PDF/A, the result says
+    /// what the document's changes break of that part (see `pdfa_gate`).
     pub fn call(&mut self, name: &str, args: &Value) -> Result<Vec<Content>> {
-        let out = self.call_tool(name, args);
-        // Whatever the call did, failed or not: the id of a header and footer it removed must not
-        // pass to one a later call adds with the same settings (#5785).
+        if self.calling {
+            let out = self.call_tool(name, args);
+            // Whatever the call did, failed or not: the id of a header and footer it removed must
+            // not pass to one a later call adds with the same settings (#5785).
+            self.forget_removed_header_footers();
+            return out;
+        }
+        let before = self.before_call();
+        self.calling = true;
+        let result = self.call_tool(name, args);
+        self.calling = false;
         self.forget_removed_header_footers();
-        out
+        let mut content = result?;
+        self.report_pdfa(&before, &mut content);
+        Ok(content)
     }
 
     fn call_tool(&mut self, name: &str, args: &Value) -> Result<Vec<Content>> {
@@ -362,7 +375,11 @@ impl Automation {
                 if written {
                     write_atomic(&path, &bytes)?;
                 }
-                json!({ "path": path.to_string_lossy(), "written": written, "bytes_before": before, "bytes_after": bytes.len(), "merged_objects": merged, "images_refused": images_refused })
+                let mut out = json!({ "path": path.to_string_lossy(), "written": written, "bytes_before": before, "bytes_after": bytes.len(), "merged_objects": merged, "images_refused": images_refused });
+                if written {
+                    self.report_pdfa_copy(id, &bytes, &path.to_string_lossy(), &mut out);
+                }
+                out
             }
             "doc_optimize" => self.doc_optimize(&a)?,
             "doc_initial_view" => self.doc_initial_view(&a)?,

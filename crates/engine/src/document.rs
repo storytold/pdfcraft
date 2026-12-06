@@ -80,6 +80,8 @@ pub struct Document {
     /// applied redactions left that still hold the removed text. The interface shows it; tools
     /// return it.
     pub edit_notices: Vec<EditNotice>,
+    /// Whether it declares PDF/A, and what its changes break ([`Session::pdfa_check`](crate::Session::pdfa_check)).
+    pub(crate) pdfa_gate: crate::pdfa_gate::Gate,
     /// Which parts of pictures with transparency show, for picking them ([`Document::image_shows_at`]).
     pub(crate) alpha: crate::image_alpha::AlphaCache,
 }
