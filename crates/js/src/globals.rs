@@ -1,6 +1,6 @@
 use super::document::{
-    get_field, get_nth_field_name, get_template, noop, num_fields, page_num_get, page_num_set, print, reset_form, spawn_page_from_template,
-    submit_form, template_object,
+    get_field, get_nth_field_name, get_template, goto_named_dest, noop, num_fields, page_num_get, page_num_set, print, reset_form, scroll,
+    spawn_page_from_template, submit_form, template_object,
 };
 use super::format::{printd, printf, printx, scand};
 use super::host::{arg, error, function, host, s, strings, text, text_line};
@@ -95,6 +95,18 @@ fn alert(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
 /// `app.beep()`: queues a request to beep.
 fn beep(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     host(ctx)?.borrow_mut().request(Request::Beep);
+    Ok(JsValue::undefined())
+}
+
+/// `app.goBack()`: ask the viewer for the previous view.
+fn go_back(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    host(ctx)?.borrow_mut().request(Request::ViewHistory { forward: false });
+    Ok(JsValue::undefined())
+}
+
+/// `app.goForward()`: ask the viewer for the next view.
+fn go_forward(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    host(ctx)?.borrow_mut().request(Request::ViewHistory { forward: true });
     Ok(JsValue::undefined())
 }
 
@@ -515,7 +527,7 @@ fn document_info_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<
 
 /// Install the host API once; live document properties continue reading each job's snapshot.
 pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
-    let globals: [(&str, usize, NativeFunction); 15] = [
+    let globals: [(&str, usize, NativeFunction); 17] = [
         ("getField", 1, NativeFunction::from_fn_ptr(get_field)),
         ("getNthFieldName", 1, NativeFunction::from_fn_ptr(get_nth_field_name)),
         ("resetForm", 1, NativeFunction::from_fn_ptr(reset_form)),
@@ -531,6 +543,8 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         ("spawnPageFromTemplate", 5, NativeFunction::from_fn_ptr(spawn_page_from_template)),
         ("exportDataObject", 4, NativeFunction::from_fn_ptr(export_data_object)),
         ("getOCGs", 1, NativeFunction::from_fn_ptr(crate::ocg::get_ocgs)),
+        ("gotoNamedDest", 1, NativeFunction::from_fn_ptr(goto_named_dest)),
+        ("scroll", 2, NativeFunction::from_fn_ptr(scroll)),
     ];
     for (name, len, f) in globals {
         ctx.register_global_callable(JsString::from(name), len, f)?;
@@ -586,6 +600,8 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         .accessor(js_string!("runtimeHighlight"), Some(highlight_get), Some(highlight_set), rw)
         .function(NativeFunction::from_fn_ptr(alert), js_string!("alert"), 1)
         .function(NativeFunction::from_fn_ptr(beep), js_string!("beep"), 0)
+        .function(NativeFunction::from_fn_ptr(go_back), js_string!("goBack"), 0)
+        .function(NativeFunction::from_fn_ptr(go_forward), js_string!("goForward"), 0)
         .function(NativeFunction::from_fn_ptr(crate::interaction::response), js_string!("response"), 1)
         .function(NativeFunction::from_fn_ptr(launch_url), js_string!("launchURL"), 2)
         .function(NativeFunction::from_fn_ptr(crate::interaction::popup_menu), js_string!("popUpMenuEx"), 0)

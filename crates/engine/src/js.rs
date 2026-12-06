@@ -868,11 +868,22 @@ impl DocumentScriptEvent {
 }
 
 /// Keep only what a script that ran unasked (on opening, before saving or printing) may ask
-/// the viewer for: highlighting, zoom, focus and the page shown. Opening a URL, a file, mail or
-/// a dialog needs a click.
+/// the viewer for: highlighting, zoom, focus and the page shown (a page, a named destination, a
+/// point, the previous or next view). Opening a URL, a file, mail or a dialog needs a click.
 fn unasked_requests(requests: &mut Vec<Request>) {
-    requests
-        .retain(|r| matches!(r, Request::Highlight(_) | Request::Zoom(_) | Request::Focus(_) | Request::FocusField { .. } | Request::GoToPage(_)));
+    requests.retain(|r| {
+        matches!(
+            r,
+            Request::Highlight(_)
+                | Request::Zoom(_)
+                | Request::Focus(_)
+                | Request::FocusField { .. }
+                | Request::GoToPage(_)
+                | Request::GoToNamedDest(_)
+                | Request::Scroll { .. }
+                | Request::ViewHistory { .. }
+        )
+    });
 }
 
 impl Session {

@@ -709,6 +709,19 @@ impl PdfCraftApp {
         self.views.iter().any(|v| v.render_pending())
     }
 
+    /// `true` while a named destination is still being looked up off the UI thread or its answer
+    /// waits to be shown, so a headless test can wait for it before checking where the view is.
+    pub fn named_destination_pending(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.named_destinations.counts() != craft::host::queue::QueueCounts::default()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
+    }
+
     /// `true` until the installed fonts have been found and catalogued, which the Format text
     /// font field starts when it first shows. The field is shut ("Loading fonts…") while the
     /// catalogue is built, and a list opened before that closes when it arrives, so a headless
