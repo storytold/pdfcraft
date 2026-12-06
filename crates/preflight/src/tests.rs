@@ -151,6 +151,97 @@ fn embedded_files_differ_between_parts() {
     assert!(r.remaining.is_empty(), "{:#?}", r.remaining);
 }
 
+/// A null value, written so or through a reference to no object, is no entry (ISO 32000-2 7.3.9):
+/// a null `/AA` is no additional actions in PDF/A-2b and 3b, a null `/AFRelationship` is none in
+/// PDF/A-3b and Save as PDF/A writes one, and a null `/FontFile` embeds no font.
+#[test]
+fn null_entries_are_no_entries_in_pdfa2_and_pdfa3() {
+    for null in ["null", "99 0 R"] {
+        let doc = |catalog: &str, page: &str, more: &[&str]| {
+            let catalog = format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>");
+            let page = format!("<< /Type /Page /Parent 2 0 R {page} >>");
+            let mut objs = vec![catalog.as_str(), "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>", page.as_str()];
+            objs.extend_from_slice(more);
+            build(&objs, "")
+        };
+        let actions = |d: &Document| -> Vec<String> {
+            verify(d, Level::A2b).into_iter().filter(|i| i.message.contains("additional actions")).map(|i| i.message).collect()
+        };
+        assert!(actions(&doc(&format!("/AA {null}"), "", &[])).is_empty(), "{null}");
+        assert!(actions(&doc("", &format!("/AA {null}"), &[])).is_empty(), "{null}");
+        let square = format!("<< /Type /Annot /Subtype /Square /Rect [0 0 0 0] /F 4 /AA {null} >>");
+        assert!(actions(&doc("", "/Annots [4 0 R]", &[&square])).is_empty(), "{null}");
+        let field = format!("<< /FT /Tx /T (a) /AA {null} >>");
+        assert!(actions(&doc("/AcroForm << /Fields [4 0 R] >>", "", &[&field])).is_empty(), "{null}");
+        // A null AFRelationship is reported in PDF/A-3b, and Save as PDF/A writes one.
+        let spec = format!("<< /Type /Filespec /F (a.txt) /AFRelationship {null} /EF << /F 5 0 R >> >>");
+        let mut d3 = doc(
+            "/Names << /EmbeddedFiles << /Names [(a.txt) 4 0 R] >> >>",
+            "",
+            &[
+                &spec,
+                "<< /Type /EmbeddedFile /Length 2 >>
+stream
+hi
+endstream",
+            ],
+        );
+        assert!(verify(&d3, Level::A3b).iter().any(|i| i.message.contains("AFRelationship")), "{null}");
+        let r = convert(&mut d3, Level::A3b).unwrap();
+        assert!(!r.remaining.iter().any(|i| i.message.contains("AFRelationship")), "{null}: {:#?}", r.remaining);
+        // A descriptor whose font file is null embeds nothing.
+        let content = "BT /F1 10 Tf (x) Tj ET";
+        let fonts = doc(
+            "",
+            "/Contents 6 0 R /Resources << /Font << /F1 4 0 R >> >>",
+            &[
+                "<< /Type /Font /Subtype /TrueType /BaseFont /Arial /FontDescriptor 5 0 R >>",
+                &format!("<< /Type /FontDescriptor /FontName /Arial /Flags 32 /FontFile2 {null} >>"),
+                &format!(
+                    "<< /Length {} >>
+stream
+{content}
+endstream",
+                    content.len() + 1
+                ),
+            ],
+        );
+        assert!(verify(&fonts, Level::A2b).iter().any(|i| i.message == "The font Arial isn't embedded"), "{null}");
+    }
+}
+
+/// An isolated group with a colour space of its own that no page draws, alone or in a cycle of
+/// forms nothing else draws, still blends what it paints in that space (ISO 32000-2 11.4.7).
+#[test]
+fn an_undrawn_isolated_group_keeps_its_own_blending_space() {
+    let form = |more: &str| {
+        format!("<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Group << /S /Transparency /I true /CS [/CalRGB << /WhitePoint [0.9505 1 1.089] >>] >> {more} /Length 0 >>
+stream
+
+endstream")
+    };
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R >>".to_owned(),
+        form(""),
+        form("/Resources << /XObject << /X 6 0 R >> >>"),
+        form("/Resources << /XObject << /X 5 0 R >> >>"),
+    ];
+    let objects: Vec<&str> = objects.iter().map(String::as_str).collect();
+    let doc = build(&objects, "");
+    let pages = pdfcraft_model::pages(&doc);
+    let mut profiles = part4::Profiles::default();
+    let elsewhere = part4::Place { intent: Some(Some(4)), blend: None };
+    let places = [elsewhere];
+    let groups = part4::colour_places(&doc, &super::objects(&doc), &pages, &places, elsewhere, &mut profiles);
+    let own = part4::Place { blend: Some(3), ..elsewhere };
+    for num in [4, 5, 6] {
+        let (at, _) = groups.iter().find(|(_, objs)| objs.iter().any(|(r, _)| r.num == num)).unwrap();
+        assert_eq!(at, &vec![own], "object {num}");
+    }
+}
+
 /// A page that paints a DeviceCMYK image (as `doc_create` makes from a CMYK JPEG), with
 /// `intent` as the catalog's extra entries and `extra` as more objects (from object 6 on).
 fn cmyk_page(intent: &str, content: &str, extra: &[&str]) -> Document {
@@ -1943,6 +2034,66 @@ endstream",
     );
 }
 
+/// What content draws with is read as the file gives it: a form drawn through an object that only
+/// refers to it (ISO 32000-2 7.3.10) is drawn, in the state it is drawn in; a form whose
+/// `/Resources` is null has none (7.3.9) and takes the drawer's (7.8.3); a content stream's
+/// `/Filter` given by reference decodes (7.3.8.2); and a `gs` in content without resources of its
+/// own counts the font it may set only when text after it shows.
+#[test]
+fn fonts_are_read_through_aliases_null_resources_indirect_filters_and_unknown_states() {
+    let fonts = |page: &str, content: &str, content_dict: &str, form_dict: &str, form: &str| -> Vec<String> {
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".to_owned(),
+            format!("<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Resources << {page} >> >>"),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+            "<< /Type /ExtGState /Font [4 0 R 10] >>".to_owned(),
+            format!(
+                "<< {content_dict} /Length {} >>
+stream
+{content}
+endstream",
+                content.len() + 1
+            ),
+            format!(
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] {form_dict} /Length {} >>
+stream
+{form}
+endstream",
+                form.len() + 1
+            ),
+            "7 0 R".to_owned(),
+            "/ASCIIHexDecode".to_owned(),
+        ];
+        let objects: Vec<&str> = objects.iter().map(String::as_str).collect();
+        let doc = build(&objects, "");
+        verify(&doc, Level::A2b).into_iter().filter(|i| i.clause == "6.2.11.4").map(|i| i.message).collect()
+    };
+    let helvetica = || vec!["The font Helvetica isn't embedded".to_string()];
+    let text = "BT /F1 10 Tf (x) Tj ET";
+    // Drawn through alias 8 in mode 3, the form shows nothing; visibly, it shows.
+    let alias = "/Font << /F1 4 0 R >> /XObject << /X0 8 0 R >>";
+    assert!(fonts(alias, "3 Tr /X0 Do", "", "", text).is_empty());
+    assert_eq!(fonts(alias, "/X0 Do", "", "", text), helvetica());
+    // A null `/Resources`, direct or through a reference to nothing, is the drawer's.
+    let direct = "/Font << /F1 4 0 R >> /XObject << /X0 7 0 R >>";
+    for null in ["/Resources null", "/Resources 99 0 R"] {
+        assert_eq!(fonts(direct, "/X0 Do", "", null, text), helvetica(), "{null}");
+        assert!(fonts(direct, "3 Tr /X0 Do", "", null, text).is_empty(), "{null}");
+    }
+    // Page content whose filter is given by reference is read: text in mode 3 shows nothing.
+    let hex = |s: &str| s.bytes().map(|b| format!("{b:02X}")).collect::<String>() + ">";
+    assert!(fonts("/Font << /F1 4 0 R >>", &hex(&format!("3 Tr {text}")), "/Filter 9 0 R", "", "").is_empty());
+    assert_eq!(fonts("/Font << /F1 4 0 R >>", &hex(text), "/Filter 9 0 R", "", ""), helvetica());
+    // Form 7, which nothing draws, has no resources: the font graphics state GS1 may set counts
+    // when text after it shows, not before.
+    let states = "/ExtGState << /GS1 5 0 R >>";
+    assert!(fonts(states, "", "", "", "/GS1 gs").is_empty());
+    assert!(fonts(states, "", "", "", "/GS1 gs BT 3 Tr (x) Tj ET").is_empty());
+    assert_eq!(fonts(states, "", "", "", "/GS1 gs BT (x) Tj ET"), helvetica());
+    assert_eq!(fonts(states, "", "", "", "BT /F9 1 Tf ET /GS1 gs BT (x) Tj ET"), helvetica());
+}
+
 /// Past the saved states [`Fonts::read`] keeps, a `Q` restores a state that wasn't kept, so the
 /// mode and font it brings back aren't known (ISO 32000-2 8.4.2): the text after it counts as
 /// visible, and every font that could be current then draws.
@@ -2234,7 +2385,11 @@ fn a_profile_many_output_intents_name_is_decoded_once() {
 }
 
 /// However many output intents of different components the pages have, an object they all draw is
-/// drawn in a bounded number of places: the work of placing it doesn't grow with the pages.
+/// drawn in a bounded number of places: the work of placing it doesn't grow with the pages. A
+/// profile's components come from its ICC header, or from `/N` only for a profile too large to
+/// read the header of (see [`part4::intent_components`]), and 200 such profiles would take
+/// gigabytes of decoding here: the pages' intents are given as those numbers, as
+/// [`part4::page_place`] collapses them.
 #[test]
 fn pages_with_intents_of_many_component_counts_make_few_places() {
     const PAGES: usize = 200;
@@ -2242,33 +2397,26 @@ fn pages_with_intents_of_many_component_counts_make_few_places() {
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
         format!(
             "<< /Type /Pages /Kids [{}] /Count {PAGES} /MediaBox [0 0 200 200] >>",
-            (0..PAGES).map(|i| format!("{} 0 R ", i + 5)).collect::<String>()
+            (0..PAGES).map(|i| format!("{} 0 R ", i + 4)).collect::<String>()
         ),
-        "<< /Length 21 >>\nstream\n1 0 0 rg 0 0 1 1 re f\nendstream".to_owned(),
-        "<< /N 1 /Length 1 >>\nstream\nx\nendstream".to_owned(),
-    ];
-    // Page `i` is object 5 + i, and its profile, of 5 + i components, object 5 + PAGES + i.
-    for i in 0..PAGES {
-        objects.push(format!(
-            "<< /Type /Page /Parent 2 0 R /Contents 3 0 R /OutputIntents [<< /S /GTS_PDFA1 /DestOutputProfile {} 0 R >>] >>",
-            i + 5 + PAGES
-        ));
-    }
-    for i in 0..PAGES {
-        objects.push(format!(
-            "<< /N {} /Length 1 >>
+        "<< /Length 21 >>
 stream
-x
-endstream",
-            i + 5
-        ));
+1 0 0 rg 0 0 1 1 re f
+endstream"
+            .to_owned(),
+    ];
+    for _ in 0..PAGES {
+        objects.push("<< /Type /Page /Parent 2 0 R /Contents 3 0 R >>".to_owned());
     }
     let objects: Vec<&str> = objects.iter().map(String::as_str).collect();
     let doc = build(&objects, "");
     let pages = pdfcraft_model::pages(&doc);
-    let mut profiles = part4::Profiles::default();
-    let places: Vec<part4::Place> = pages.iter().map(|p| part4::page_place(&doc, &p.dict, None, &mut profiles)).collect();
+    // Page `i`'s intent has 5 + i components: 200 different counts.
+    let counts: Vec<Option<Option<i64>>> = (0..pages.len()).map(|i| Some(i64::try_from(i + 5).ok())).collect();
+    assert_eq!(counts.iter().collect::<std::collections::HashSet<_>>().len(), PAGES);
+    let places: Vec<part4::Place> = counts.iter().map(|&n| part4::Place { intent: part4::plain_intent(n), blend: None }).collect();
     let elsewhere = part4::Place { intent: None, blend: None };
+    let mut profiles = part4::Profiles::default();
     let groups = part4::colour_places(&doc, &super::objects(&doc), &pages, &places, elsewhere, &mut profiles);
     assert!(groups.iter().all(|(places, _)| places.len() <= 12), "{:?}", groups.iter().map(|(p, _)| p.len()).collect::<Vec<_>>());
 }
