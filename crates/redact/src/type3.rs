@@ -743,11 +743,43 @@ pub(crate) fn unlink_type3(doc: &mut Document) -> Result<(), RedactError> {
     let mut type3_fonts: HashMap<FontKey, Dict> = HashMap::new();
     for (node, _) in &holders {
         if let Some(res) = doc.get(*node).as_dict().and_then(|d| d.get(b"Resources")).and_then(|r| doc.resolve(r).as_dict().cloned()) {
-            collect_type3_fonts(doc, &res, &mut type3_fonts, false)?;
+            collect_type3_fonts(doc, &res, &mut type3_fonts, false, &mut Vec::new())?;
         }
     }
+    // The direct fonts that appearances' own resources hold, each with its appearance.
+    let mut own_fonts: Vec<(ObjRef, Dict)> = Vec::new();
     for (form, form_res) in &form_holders {
-        collect_type3_fonts(doc, form_res, &mut type3_fonts, inline.contains(form))?;
+        let mut own = Vec::new();
+        collect_type3_fonts(doc, form_res, &mut type3_fonts, inline.contains(form), &mut own)?;
+        own_fonts.extend(own.into_iter().map(|font| (*form, font)));
+    }
+    // A glyph program can select a Type 3 font that only its own font's `/Resources` list (ISO
+    // 32000-2 §9.6.4), and such a font keeps every glyph program in it unless it is cleaned too.
+    // Those `/Resources` belong to a font object that every user of the font shares, so a direct
+    // font in them is refused like a page's. Each font is read once, so a font that lists itself,
+    // or a cycle of them, ends, and a `/Resources` object that many fonts share is read once.
+    let mut nested_only: HashSet<FontKey> = HashSet::new();
+    let mut read_resources: HashSet<ObjRef> = HashSet::new();
+    let mut pending: Vec<Dict> = type3_fonts.values().chain(own_fonts.iter().map(|(_, font)| font)).cloned().collect();
+    while let Some(font) = pending.pop() {
+        let Some(res_obj) = font.get(b"Resources") else { continue };
+        if res_obj.as_ref().is_some_and(|r| !read_resources.insert(r)) {
+            continue;
+        }
+        let Some(res) = doc.resolve(res_obj).as_dict().cloned() else { continue };
+        let mut found = HashMap::new();
+        collect_type3_fonts(doc, &res, &mut found, false, &mut Vec::new())?;
+        for (key, dict) in found {
+            if type3_fonts.contains_key(&key) {
+                continue;
+            }
+            if type3_fonts.len() >= MAX_HOLDERS {
+                return Err(RedactError::Refused("the Type 3 fonts that other Type 3 fonts list are more than can be followed".into()));
+            }
+            nested_only.insert(key);
+            pending.push(dict.clone());
+            type3_fonts.insert(key, dict);
+        }
     }
 
     if type3_fonts.is_empty() {
@@ -794,6 +826,26 @@ pub(crate) fn unlink_type3(doc: &mut Document) -> Result<(), RedactError> {
         }
     }
 
+    // What can't be read in a glyph's program is refused as such.
+    let glyph_error = |e: RedactError| match e {
+        RedactError::Refused(why) if why == CONTENT_UNREADABLE => RedactError::Refused(GLYPH_UNREADABLE.into()),
+        e => e,
+    };
+
+    // A direct font in a kept appearance's own resources is not cleaned, so every glyph program in
+    // it stays, and what those show through the font's `/Resources` is in use. Those resources
+    // are written in the font, so each program is read for that font alone.
+    for (appearance, font) in &own_fonts {
+        let Some(procs) = font.get(b"CharProcs").and_then(|cp| ctx.doc.resolve(cp).as_dict().cloned()) else { continue };
+        let font_res = font.get(b"Resources").and_then(|r| ctx.doc.resolve(r).as_dict().cloned()).unwrap_or_default();
+        for (_, proc_obj) in procs.iter() {
+            let resolved = ctx.doc.resolve(proc_obj);
+            let Object::Stream(s) = &*resolved else { continue };
+            let data = ctx.doc.with_direct_parms(s).decoded().map_err(|e| glyph_error(e.into()))?;
+            scan_content_stream(&mut ctx, std::slice::from_ref(&data), *appearance, &font_res, None, 0).map_err(glyph_error)?;
+        }
+    }
+
     // A surviving glyph's program can show glyphs of another Type 3 font through its font's
     // `/Resources` (ISO 32000-2 §9.6.4: a glyph description is a content stream), and those glyphs
     // are in use too. Follow each surviving glyph once, until no new glyph is found; the set of
@@ -827,11 +879,7 @@ pub(crate) fn unlink_type3(doc: &mut Document) -> Result<(), RedactError> {
                 Some(Object::Ref(shared)) => *shared,
                 Some(_) => font_ref,
             };
-            // What can't be read here is the glyph's program, and is refused as such.
-            scan_stream_object(&mut ctx, &font_res, through, proc_ref, None, 0).map_err(|e| match e {
-                RedactError::Refused(why) if why == CONTENT_UNREADABLE => RedactError::Refused(GLYPH_UNREADABLE.into()),
-                e => e,
-            })?;
+            scan_stream_object(&mut ctx, &font_res, through, proc_ref, None, 0).map_err(glyph_error)?;
         }
     }
 
@@ -839,7 +887,8 @@ pub(crate) fn unlink_type3(doc: &mut Document) -> Result<(), RedactError> {
     let mut reads = GlyphReads { used: HashMap::new(), budget: DecodeBudget::page() };
     for (font_key, font_dict) in &type3_fonts {
         let surviving = used_glyphs.get(font_key).cloned().unwrap_or_default();
-        clean_type3_font(doc, &holders, &form_holders, font_key, font_dict, &surviving, &mut reads)?;
+        let listing = (!nested_only.contains(font_key)).then_some((holders.as_slice(), form_holders.as_slice()));
+        clean_type3_font(doc, listing, font_key, font_dict, &surviving, &mut reads)?;
     }
 
     Ok(())
@@ -915,15 +964,26 @@ fn reachable_form_holders(
 /// `inline` says `res` are an annotation appearance's own, written in its stream: a direct font
 /// reached from them without following a reference belongs to that appearance alone (PdfCraft
 /// writes the Type 3 fonts of the Thai it draws in an appearance so), so no annotation removed can
-/// leave glyphs in it that only it showed, and it is passed over rather than refused.
-fn collect_type3_fonts(doc: &Document, res: &Dict, t3_fonts: &mut HashMap<FontKey, Dict>, inline: bool) -> Result<(), RedactError> {
+/// leave glyphs in it that only it showed, and it is passed over rather than refused. Such fonts
+/// go into `own_fonts`: their glyph programs can still show glyphs of fonts that are cleaned.
+fn collect_type3_fonts(
+    doc: &Document,
+    res: &Dict,
+    t3_fonts: &mut HashMap<FontKey, Dict>,
+    inline: bool,
+    own_fonts: &mut Vec<Dict>,
+) -> Result<(), RedactError> {
     let direct = || RedactError::Refused("a Type 3 font is written inside a resource dictionary, not as an object of its own".into());
     let mut consider = |font_obj: &Object, own: bool| -> Result<(), RedactError> {
         if let Some(dict) = doc.resolve(font_obj).as_dict().cloned()
             && dict.name(b"Subtype") == Some(b"Type3")
         {
             let Some(font_ref) = font_obj.as_ref() else {
-                return if own { Ok(()) } else { Err(direct()) };
+                if !own {
+                    return Err(direct());
+                }
+                own_fonts.push(dict);
+                return Ok(());
             };
             t3_fonts.entry(FontKey::Ref(font_ref)).or_insert(dict);
         }
@@ -945,12 +1005,18 @@ fn collect_type3_fonts(doc: &Document, res: &Dict, t3_fonts: &mut HashMap<FontKe
     Ok(())
 }
 
+/// The page-tree nodes with resources of their own (each with the pages drawing through them),
+/// and the forms and appearances with resources of their own: every place a font can be listed
+/// other than a Type 3 font's resources.
+type Listing<'a> = (&'a [(ObjRef, Vec<ObjRef>)], &'a [(ObjRef, Dict)]);
+
 /// Unlink the glyph programs of one Type 3 font that no longer draw, then either remove the font
-/// (when no glyph survives) or prune the resources only its surviving glyphs used.
+/// (when no glyph survives) or prune the resources only its surviving glyphs used. `listing` are
+/// the page-tree holders and the forms whose resources can list the font, or `None` when only
+/// other Type 3 fonts' resources list it.
 fn clean_type3_font(
     doc: &mut Document,
-    holders: &[(ObjRef, Vec<ObjRef>)],
-    form_holders: &[(ObjRef, Dict)],
+    listing: Option<Listing<'_>>,
     font_key: &FontKey,
     font_dict: &Dict,
     surviving: &HashSet<Vec<u8>>,
@@ -972,7 +1038,9 @@ fn clean_type3_font(
     }
 
     let FontKey::Ref(fr) = font_key;
-    if char_procs.is_empty() {
+    if char_procs.is_empty()
+        && let Some((holders, form_holders)) = listing
+    {
         // The font has no surviving glyphs: clear its own glyph programs and resources, then
         // remove font from /Font across all holders.
         doc.update_dict(*fr, |d| {
@@ -980,6 +1048,17 @@ fn clean_type3_font(
             d.remove(b"Resources");
         })?;
         return remove_font_from_holders(doc, holders, form_holders, font_key);
+    }
+    if char_procs.is_empty() {
+        // Only other Type 3 fonts list this one, and a surviving glyph of theirs may still select
+        // it, so it is not taken out of their resources: it keeps an empty `/CharProcs`, which a
+        // Type 3 font requires (ISO 32000-2 Table 110). Where no surviving glyph selects it, its
+        // listing font's own cleanup drops it.
+        doc.update_dict(*fr, |d| {
+            d.set(b"CharProcs".to_vec(), Object::Dict(Dict::new()));
+            d.remove(b"Resources");
+        })?;
+        return Ok(());
     }
 
     // A CharProcs object can be shared with another Type 3 font, so never rewrite it in place:

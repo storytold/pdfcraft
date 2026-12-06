@@ -208,3 +208,77 @@ fn a_glyph_program_fonts_share_is_followed_once() {
     assert!(full_save_holds(&doc, b"NESTED_GLYPH_C"), "the glyph the shared program shows was unlinked");
     assert!(!full_save_holds(&doc, b"UNUSED_NESTED_GLYPH_A"), "a glyph nothing shows survived");
 }
+
+/// The page's Type 3 font `/T3` (object 5): glyph A (object 6) and glyph B (object 7) draw
+/// `a_draws` and `b_draws` with the font `/T4` (object 8, whose programs are objects 9 to 11),
+/// which only `/T3`'s `/Resources` list. The page shows A and B, and A goes under the mark.
+fn nested_type3(a_draws: &str, b_draws: &str) -> Document {
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /Font << /T3 5 0 R >> >> >>".to_vec(),
+        stream("", b"BT /T3 10 Tf 10 100 Td (AB) Tj ET"),
+        b"<< /Type /Font /Subtype /Type3 /FontBBox [0 -200 1000 800] /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 65 /LastChar 66 /Widths [500 500] /Encoding << /Differences [65 /A /B] >> /CharProcs << /A 6 0 R /B 7 0 R >> /Resources << /Font << /T4 8 0 R >> >> >>".to_vec(),
+        stream("", format!("{a_draws} % REDACTED_GLYPH_A").as_bytes()),
+        stream("", format!("{b_draws} % KEPT_GLYPH_B").as_bytes()),
+        type3_abc(9),
+        stream("", b"% NESTED_GLYPH_A"),
+        stream("", b"% NESTED_GLYPH_B"),
+        stream("", b"% NESTED_GLYPH_C"),
+    ]);
+    mark(&mut doc, 0, &[[9.0, 95.0, 14.9, 110.0]], "");
+    doc
+}
+
+/// A Type 3 font that only another Type 3 font's `/Resources` list is cleaned too: the glyph
+/// only the redacted glyph showed leaves the file, and the one a kept glyph shows stays.
+#[test]
+fn a_type3_font_only_a_type3_font_lists_is_cleaned() {
+    let mut doc = nested_type3("BT /T4 1000 Tf (A) Tj ET", "BT /T4 1000 Tf (B) Tj ET");
+    assert_eq!(apply(&mut doc, None).unwrap().glyphs, 1);
+    assert!(!full_save_holds(&doc, b"REDACTED_GLYPH_A"), "the redacted glyph program survived");
+    assert!(!full_save_holds(&doc, b"NESTED_GLYPH_A"), "the glyph only the redacted glyph showed survived");
+    assert!(!full_save_holds(&doc, b"NESTED_GLYPH_C"), "a glyph nothing shows survived");
+    assert!(full_save_holds(&doc, b"KEPT_GLYPH_B"), "the kept glyph was unlinked");
+    assert!(full_save_holds(&doc, b"NESTED_GLYPH_B"), "the glyph a kept glyph shows was unlinked");
+}
+
+/// When a kept glyph still selects such a font but shows none of its glyphs, the font keeps an
+/// empty `/CharProcs`, which a Type 3 font requires, and none of its glyph programs.
+#[test]
+fn a_type3_font_only_a_type3_font_lists_keeps_an_empty_charprocs() {
+    let mut doc = nested_type3("BT /T4 1000 Tf (A) Tj ET", "BT /T4 1000 Tf ET");
+    apply(&mut doc, None).unwrap();
+    assert!(!full_save_holds(&doc, b"NESTED_GLYPH_A"), "the glyph only the redacted glyph showed survived");
+    let font = doc.get(ObjRef::new(8, 0));
+    let procs = font.as_dict().and_then(|f| f.get(b"CharProcs")).and_then(Object::as_dict).cloned();
+    assert_eq!(procs.map(|p| p.iter().count()), Some(0), "the font lost its /CharProcs");
+}
+
+/// A kept appearance writes a Type 3 font in its own resources, whose glyph draws glyph B of the
+/// page's Type 3 font `/T4` through that font's `/Resources`. The page's A goes under the mark;
+/// B, which the appearance still draws, stays.
+#[test]
+fn a_type3_glyph_a_font_written_in_an_appearance_shows_is_kept() {
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /Font << /T4 8 0 R >> >> /Annots [5 0 R] >>".to_vec(),
+        stream("", b"BT /T4 10 Tf 10 100 Td (A) Tj ET"),
+        b"<< /Type /Annot /Subtype /FreeText /Rect [150 200 250 220] /DA (/T4 10 Tf 0 g) /AP << /N 6 0 R >> >>".to_vec(),
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 100 20] /Resources << /Font << /PCTh1 << /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 65 /LastChar 65 /Widths [500] /Encoding << /Differences [65 /A] >> /CharProcs << /A 7 0 R >> /Resources << /Font << /T4 8 0 R >> >> >> >> >>",
+            b"BT /PCTh1 10 Tf 2 5 Td (A) Tj ET",
+        ),
+        stream("", b"BT /T4 1000 Tf (B) Tj ET % APPEARANCE_GLYPH_A"),
+        type3_abc(9),
+        stream("", b"% REDACTED_GLYPH_A"),
+        stream("", b"% DRAWN_GLYPH_B"),
+        stream("", b"% UNUSED_GLYPH_C"),
+    ]);
+    mark(&mut doc, 0, &[[9.0, 95.0, 14.9, 110.0]], "");
+    assert_eq!(apply(&mut doc, None).unwrap().glyphs, 1);
+    assert!(!full_save_holds(&doc, b"REDACTED_GLYPH_A"), "the redacted glyph program survived");
+    assert!(full_save_holds(&doc, b"APPEARANCE_GLYPH_A"), "the appearance's own glyph was unlinked");
+    assert!(full_save_holds(&doc, b"DRAWN_GLYPH_B"), "the glyph the appearance's font draws was unlinked");
+}
