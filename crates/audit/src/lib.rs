@@ -11,8 +11,10 @@
 //! dark text hides it just as well, the way forms are "whited out"; that is reported as its
 //! own kind, [`FindingKind::HiddenUnderWhite`], so callers can decide (#2385).
 //!
-//! Covers come from the page content — `re` rectangles and single closed `m`/`l` subpaths whose
-//! four corners form an axis-aligned rectangle in user space (#1510), filled opaquely, and a
+//! Covers come from the page content — `re` rectangles and closed `m`/`l` subpaths whose
+//! four corners form an axis-aligned rectangle in user space (#1510), every such subpath of a
+//! filled path counting, with the holes the even-odd rule or opposite windings cut out of
+//! overlapping ones, filled opaquely, and a
 //! thick opaque stroke along one axis (a "marker" line, its round or square caps included) — and
 //! from the annotations: an opaque `/Highlight` dark enough to hide the text under it (#2385), and
 //! an opaque filled `/Square` likewise, or white (#2854). A `/Redact` mark is reported whatever its
@@ -90,6 +92,8 @@ pub enum AuditError {
     Text(usize, String),
     #[error("content walk exceeded the operator bound")]
     TooManyOps,
+    #[error("filled paths overlap in more ways than the audit works out")]
+    TooMuchPathWork,
     #[error("form XObjects nest deeper than the audit follows")]
     TooDeep,
     #[error("content walk entered more form XObjects than the audit follows")]

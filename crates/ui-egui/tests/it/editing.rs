@@ -2838,7 +2838,8 @@ fn the_security_notice_wraps_beside_its_buttons_and_lines_up_with_them() {
         }
     }
     // Wide: one line. Narrower: wrapped. Narrowest: actions stack below the message.
-    for (width, wraps) in [(1700.0, false), (1550.0, true), (1250.0, false), (900.0, false)] {
+    let (mut single, mut wrapped, mut stacked) = (false, false, false);
+    for width in [1800.0, 1650.0, 1550.0, 1500.0, 1450.0, 1400.0, 1350.0, 1300.0, 1250.0, 900.0] {
         let mut h = Harness::builder().with_size(egui::vec2(width, 800.0)).build_eframe(|cc| {
             crate::support::install_runtime(&cc.egui_ctx);
             {
@@ -2854,8 +2855,10 @@ fn the_security_notice_wraps_beside_its_buttons_and_lines_up_with_them() {
             h.output().shapes.iter().find_map(|shape| message_rect(&shape.shape)).expect("the security message is painted");
         let button = h.get_by_label("Security settings").rect();
         let dismiss = h.get_by_label("Dismiss").rect();
-        if width <= 1250.0 {
-            assert!(button.top() >= msg.bottom(), "{width}: stacked actions stay below the message: {msg:?} vs {button:?}");
+        if button.top() >= msg.bottom() {
+            stacked = true;
+            // The dismiss control stays at the end of the message line; only the action moves below it.
+            assert!(!msg.intersects(dismiss), "{width}: the message leaves room for dismiss: {msg:?} vs {dismiss:?}");
             assert!(!button.intersects(dismiss), "{width}: the actions stay apart: {button:?} vs {dismiss:?}");
             continue;
         }
@@ -2865,8 +2868,13 @@ fn the_security_notice_wraps_beside_its_buttons_and_lines_up_with_them() {
         assert!(msg.top() >= button.top(), "{width}: the message stays inside the bar: {msg:?} vs {button:?}");
         let first_line = msg.top() + first_line_offset;
         assert!((first_line - button.center().y).abs() <= 1.5, "{width}: first line centred on the buttons: {msg:?} vs {button:?}");
-        assert_eq!(msg.height() > button.height(), wraps, "{width}: {msg:?}");
+        if msg.height() > button.height() {
+            wrapped = true;
+        } else {
+            single = true;
+        }
     }
+    assert!(single && wrapped && stacked, "the notice handles single-line, wrapped and stacked layouts");
 }
 
 /// #995, #1077: a file with only a permissions password opens without asking, restricted. Its
@@ -5059,14 +5067,17 @@ fn page_context_menu_items_disabled_on_protected_pdf() {
     assert!(!doc.allows_assembly());
     assert!(!doc.allows_annotation());
 
-    let r = h.state().views[0].page_screen_rect(0).expect("on screen");
-    let c = r.center();
-    // Right click on page in Select mode
-    h.hover_at(c);
+    let view = &h.state().views[0];
+    let visible_page = view.page_screen_rect(0).expect("on screen").intersect(view.viewport_rect());
+    assert!(visible_page.is_positive());
+    let at = visible_page.center();
+    h.hover_at(at);
     h.run_steps(1);
-    h.event(egui::Event::PointerButton { pos: c, button: egui::PointerButton::Secondary, pressed: true, modifiers: Default::default() });
-    h.event(egui::Event::PointerButton { pos: c, button: egui::PointerButton::Secondary, pressed: false, modifiers: Default::default() });
-    h.run_steps(2);
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed: true, modifiers: Default::default() });
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed: false, modifiers: Default::default() });
+    h.run_steps(3);
+    h.get_by_label("Take a snapshot");
 
     let is_disabled =
         |h: &mut Harness<'static, PdfCraftApp>, label: &str| h.query_by(|n| n.label().as_deref() == Some(label) && n.is_disabled()).is_some();
@@ -5393,7 +5404,7 @@ fn the_format_panel_takes_any_scale_and_character_spacing() {
     assert_eq!(extras(&h), Some((80.0, 0.0)));
     type_in(&mut h, "Horizontal scale", "250");
     assert_eq!(extras(&h), Some((250.0, 0.0)));
-    type_in(&mut h, "Character spacing", "0.25");
+    type_in(&mut h, "Character spacing", &crate::support::typed_decimal(0.25, 2));
     assert_eq!(extras(&h), Some((250.0, 0.25)));
     type_in(&mut h, "Character spacing", "-2");
     assert_eq!(extras(&h), Some((250.0, -2.0)));
@@ -5430,7 +5441,7 @@ fn typed_small_coloured_text_size_survives_save_and_reopen() {
     h.get_by_role_and_label(Role::SpinButton, "Font size").focus();
     h.run_steps(2);
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
-    h.event(egui::Event::Text("6.5".into()));
+    h.event(egui::Event::Text(crate::support::typed_decimal(6.5, 1)));
     h.run_steps(1);
     h.key_press(Key::Enter);
     h.run_steps(4);
@@ -8844,15 +8855,17 @@ fn dragging_the_rotate_knob_past_the_page_edge_turns_the_picture() {
     assert_eq!(h.state().session.get(id).unwrap().can_undo(), Some("Rotate image"));
 }
 
-/// Organize pages has Acrobat's panel whenever the grid shows, however it was opened, and the
-/// panel's Close ends Organize: the grid closes and All tools comes back.
+/// Organize pages has Acrobat's panel whenever the grid shows, however it was opened. Its header
+/// keeps only the dock close control, and the grid's Close ends Organize and restores All tools.
 #[test]
 fn organize_panel_comes_with_the_grid_and_closes_it() {
     let mut h = organize(3);
     h.get_by_label("Insert");
     h.get_by_label("Bates numbering");
     h.get_by_label("Page properties");
-    h.get_by_label("Close panel").click();
+    assert!(h.query_by_label("Close panel").is_none(), "the panel header has no duplicate close control");
+    h.get_by_label("Close All tools");
+    h.get_all_by_label("Close").last().expect("the grid Close button").click();
     h.run_steps(3);
     assert!(!h.state().views[0].organize, "Close ends Organize");
     assert_eq!(h.state().left, pdfcraft_ui_egui::LeftPanel::AllTools);

@@ -877,8 +877,11 @@ fn finish_sign_requests(
         app.start_signing(ctx, page, Some(rect), None, certify.then_some(2));
     }
     if let Some(field) = app.views[index].session.sign.field.take() {
-        let signed = app.session.get(app.views[index].id).is_some_and(|d| d.signatures.iter().any(|s| s.field == field && s.signed));
-        if signed {
+        // A signed field, or a read-only one the signer would refuse, opens its entry in the
+        // Signatures panel instead of asking for a Digital ID first.
+        let show_entry =
+            app.session.get(app.views[index].id).is_some_and(|d| d.signatures.iter().any(|s| s.field == field && (s.signed || s.read_only)));
+        if show_entry {
             app.sig_open.set(&field, true);
             crate::side_panels::set_panel_visible(app, RightPanel::Signatures.into(), true);
         } else {
@@ -1888,11 +1891,12 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let out = ui
         .push_id(view_key, |ui| {
             PageView::new(tl!("Pages"), &source, state, DataColor::new(paper))
-                .floating_scrollbars()
                 .navigation(navigation)
                 .border(border)
                 .pasteboard(surround)
                 .keep(&keep)
+                .pixel_aligned_pages()
+                .turn_per_line_event(cfg!(target_os = "windows"))
                 // Production's Go To: the page gap above the page's top.
                 .go_to_place(GoToPlace::GapAbove)
                 .fill_screen(fill_screen)

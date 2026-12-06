@@ -44,6 +44,8 @@ mod apple_events;
 mod build_channel;
 mod build_flavor;
 mod compositor_gpu;
+#[cfg(target_os = "windows")]
+mod desktop_monitors;
 mod launch_profile;
 mod nightly_session;
 mod process_identity;
@@ -189,6 +191,45 @@ fn print_and_exit(text: &str) -> eframe::Result {
 /// `PdfCraftData` beside the executable in portable mode (#157), else the platform's folder.
 fn settings_dir() -> Option<std::path::PathBuf> {
     pdfcraft_ui_egui::settings::resolution().dir.clone()
+}
+
+/// Agents in the open window (`pdfcraft_ui_egui::agents`): while the ArtCraft Launcher's switch
+/// names PdfCraft, the window serves agents on loopback and publishes the connection in its
+/// settings folder `dir`, where `pdfcraft-cli mcp` finds it. A connection file a crashed run left
+/// is removed first. With `--control` (`launched`: the port it listens on) that channel serves the
+/// whole run and the link stays off.
+fn agents_link(ctx: &egui::Context, dir: std::path::PathBuf, launched: Option<Option<u16>>) -> pdfcraft_ui_egui::agents::Agents {
+    use craft::automation::agents::{AgentSwitch, remove_stale_connection};
+    use pdfcraft_automation::file_access::{Access, AutomationRoots};
+    use pdfcraft_ui_egui::agent_scope::{self, FileUse, Guard};
+    use pdfcraft_ui_egui::agents::{Agents, GuardFn, LAUNCHER_APP_ID, SaveFn, read_settings, write_settings};
+    remove_stale_connection(&dir);
+    let switch = AgentSwitch::watch(LAUNCHER_APP_ID, {
+        let ctx = ctx.clone();
+        move || ctx.request_repaint()
+    });
+    let save_dir = dir.clone();
+    let save: SaveFn = Box::new(move |settings| {
+        write_settings(&save_dir, settings).map_err(|e| format!("couldn't save the agent settings in {}: {e}", save_dir.display()))
+    });
+    // The same folder rules as `pdfcraft-cli mcp --automation-read-root/--automation-write-root`.
+    let guard_for: GuardFn = Box::new(|folders| {
+        let Some(roots) = AutomationRoots::new(folders.read.as_deref(), folders.write.as_deref())? else { return Ok(agent_scope::deny_all()) };
+        let guard: Guard = std::sync::Arc::new(move |path: &std::path::Path, use_| {
+            let access = match use_ {
+                FileUse::Read => Access::Read,
+                FileUse::Write => Access::Write,
+            };
+            roots.check_path(&path.to_string_lossy(), path, access)
+        });
+        Ok(guard)
+    });
+    let version = format!("PdfCraft {}", env!("CARGO_PKG_VERSION"));
+    let agents = Agents::new(dir.clone(), version, switch, read_settings(&dir), save, guard_for);
+    match launched {
+        Some(port) => agents.launched_with_control(port),
+        None => agents,
+    }
 }
 
 /// Whether settings, logs and recovery live beside the executable (#157).
@@ -581,13 +622,13 @@ fn install_runtime(
 ) -> Result<(), String> {
     use craft::host::target::{Backend, ShellInfo};
     use craft::ui::InstallSpec;
-    use craft::window::system::SystemWindows;
     let ctx = cc.egui_ctx.clone();
     let system = craft::ui::runtime::env::SystemReader::start(move || ctx.request_repaint());
-    let spec = InstallSpec::new(ShellInfo::default().backend(Backend::from_env()), std::sync::Arc::new(SystemWindows))
-        .system(system)
-        .app_id(app_id())
-        .frame(frame);
+    #[cfg(target_os = "windows")]
+    let windows = std::sync::Arc::new(desktop_monitors::DesktopWindows::new(cc.winit_window()));
+    #[cfg(not(target_os = "windows"))]
+    let windows = std::sync::Arc::new(craft::window::system::SystemWindows);
+    let spec = InstallSpec::new(ShellInfo::default().backend(Backend::from_env()), windows).system(system).app_id(app_id()).frame(frame);
     craft::ui::shell::embed::install(&cc.egui_ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(lang))
         .map(drop)
         .map_err(|error| format!("the runtime could not be installed: {error}"))
@@ -713,11 +754,19 @@ fn app_creator<'a>(
         }
         // `--control` was asked for: carrying on without the server would leave a script driving
         // nothing, so a port that can't be listened on stops the launch before any document opens.
+        let mut launched_control = None;
         if let Some((port, token)) = &control {
             let host = craft::ui::runtime::windows::WindowHost::of(&cc.egui_ctx);
             let (requests, listening) =
                 craft::automation::server::listen(*port, token.clone(), host).map_err(|e| format!("--control {port}: {e}"))?;
+            launched_control = Some(listening.addr.port());
             app.attach_control(craft::automation::ControlChannel::new(requests), Some(listening));
+        }
+        // A nightly lets no agents into the window, nor does a run without a settings folder.
+        if !is_nightly()
+            && let Some(dir) = settings_dir()
+        {
+            app.with_agents(agents_link(&cc.egui_ctx, dir, control.is_some().then_some(launched_control)));
         }
         // The OCR Verify screen stores its per-language dictionary in the data folder.
         app.ocr_verify.dictionary_dir = pdfcraft_ui_egui::settings::dictionary_dir();

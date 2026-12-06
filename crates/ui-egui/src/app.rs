@@ -32,6 +32,8 @@ mod frame;
 mod input;
 mod keys;
 mod links;
+#[cfg(any(target_os = "macos", test))]
+mod metal_fullscreen;
 pub(crate) mod picks;
 mod prefs;
 // Reloading a document whose file changed on disk; the web watches no files.
@@ -39,8 +41,11 @@ mod prefs;
 pub(crate) mod reload;
 pub mod settings;
 mod window;
+#[cfg(target_os = "macos")]
+pub(crate) use metal_fullscreen::MetalFullscreen;
 
 pub(crate) use clipboard::{ObjectClipMark, copy_refused, print_refused};
+pub(crate) use control::AgentInput;
 pub(crate) use files::same_file;
 pub(crate) use prefs::{MAX_AUTHOR_CHARS, date_text_for_pdf};
 
@@ -175,6 +180,8 @@ impl PdfCraftApp {
     pub fn with_intake(ctx: &egui::Context, intake: FileIntake) -> Self {
         let services = AppServices::system(ctx, intake);
         let (files, panels) = craft::dialogs::service::FileService::new(services.wake.clone());
+        // An agent's request in the open window reaches only the agent folders, also through the window's own saves.
+        let files = crate::confined_files::ConfinedFiles::new(Arc::new(files));
         let host = Host::builder(APP_INFO).files(Arc::new(files)).i18n(i18n::host_catalogs()).build();
         let mut app = Self::with_host(Arc::new(host), services);
         app.file_panels = Some(panels);
@@ -268,6 +275,7 @@ impl PdfCraftApp {
             print_tasks: print_ui::PrintTasks::new(host.jobs_shared().clone(), wake.clone()),
             host,
             host_date_language: None,
+            ui_font_language: None,
             wake,
             intake,
             #[cfg(not(target_arch = "wasm32"))]
@@ -283,6 +291,7 @@ impl PdfCraftApp {
             dock_shown: Default::default(),
             command_states: Default::default(),
             rail_side: craft::behavior::DockSide::End,
+            rail_controls_top: false,
             session: Session::new(),
             status_captions_lang: None,
             views: Vec::new(),
@@ -309,7 +318,7 @@ impl PdfCraftApp {
             last_right: RightPanel::Comments,
             notice_inset: 0.0,
             toolbar_tools_open: true,
-            window_narrow: false,
+            default_tools_width: crate::panels::side_panels::TOOLS_WIDTH,
             right_before_read: None,
             comments_panel_closed: false,
             right_panel_closed: false,
@@ -381,6 +390,8 @@ impl PdfCraftApp {
             #[cfg(target_os = "windows")]
             window_frame: None,
             startup_time: None,
+            #[cfg(target_os = "macos")]
+            metal_fullscreen: MetalFullscreen::default(),
             show_secured_notice: true,
             text_links: true,
             always_default_view: false,
@@ -417,6 +428,7 @@ impl PdfCraftApp {
             password_prompt: None,
             unlock_prompt: None,
             screen_mode: Default::default(),
+            screen_mode_before_full_screen: Default::default(),
             host_save: None,
             host_dirty: None,
             os_events: None,
@@ -499,6 +511,12 @@ impl PdfCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             control_server: None,
             control_epoch: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            agents: None,
+            agent_guard: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            agent_folders: None,
+            agent_input: None,
             bookmark_clipboard: None,
             word_count_options: Default::default(),
             printer_marks_draft: Default::default(),
@@ -604,6 +622,9 @@ impl PdfCraftApp {
             root.set_theme(theme);
         }
         root.sizes = Arc::clone(sizes);
+        // Windows caption buttons and the free title band keep the normal arrow while remaining draggable.
+        #[cfg(windows)]
+        root.values.set(craft::ui::contract::MoveBandCursor::Arrow);
         // Every parameter dialog lays out as a document dialog: inline captions, shaded groups, buttons across the foot.
         root.values.set(craft::ui::patterns::form_dialogs::DialogLayout(craft::ui::patterns::form_dialogs::ParamLayout::Document));
         // PdfCraft's looks, opt-in over the framework's defaults: the filled dropdown triangle, shrinking document
@@ -748,7 +769,9 @@ impl PdfCraftApp {
 impl eframe::App for PdfCraftApp {
     /// The runtime's fired commands and this frame's root values, before egui reads the input.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-        self.prepare_raw_input(ctx, raw);
+        // The commands the keys and clicks an agent queued fire here, held to its folders.
+        let scope = self.agent_scope();
+        crate::agent_scope::confine(scope.as_ref(), || self.prepare_raw_input(ctx, raw));
     }
 
     /// The preferences go to the settings store, which writes them when they changed.
@@ -780,13 +803,16 @@ impl eframe::App for PdfCraftApp {
         self.begin_logic();
         #[cfg(not(target_arch = "wasm32"))]
         self.update_logic(ctx);
-        self.guarded_frame(ctx, |app| app.logic_unguarded(ctx));
+        let scope = self.agent_scope();
+        crate::agent_scope::confine(scope.as_ref(), || self.guarded_frame(ctx, |app| app.logic_unguarded(ctx)));
         self.run_close_path(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         #[cfg(not(target_arch = "wasm32"))]
         embed::before_ui(ui.ctx(), frame);
+        #[cfg(target_os = "macos")]
+        self.metal_fullscreen.apply(ui.ctx(), frame);
         #[cfg(target_arch = "wasm32")]
         let _ = frame;
         self.begin_ui();
@@ -796,7 +822,9 @@ impl eframe::App for PdfCraftApp {
             panels.pump_with(&mut self.dialogs, Some(&*frame));
         }
         let ctx = ui.ctx().clone();
-        self.guarded_frame(&ctx, |app| app.ui_unguarded(ui));
+        let scope = self.agent_scope();
+        crate::agent_scope::confine(scope.as_ref(), || self.guarded_frame(&ctx, |app| app.ui_unguarded(ui)));
+        self.settle_agent_input(&ctx);
         self.end_ui();
         if !self.frame_panicked
             && let Some(start) = self.startup_time.take()
@@ -906,12 +934,13 @@ impl PdfCraftApp {
         #[cfg(test)]
         self.injected_panic(crate::frame_guard::FramePart::Ui);
         let ctx = ui.ctx().clone();
-        // The chosen language becomes the current one; when it changes, its fonts are installed with it (the
-        // runtime installed the starting language's fonts at creation, L-227).
+        // The preference can change the translation language immediately. Track font installation
+        // separately so that the next frame also uses the new language's font order.
         let lang = i18n::Lang::from_pref(&self.language);
-        if i18n::current().code() != lang.code() {
-            i18n::set_current(lang);
+        i18n::set_current(lang);
+        if self.ui_font_language != Some(lang.code()) {
             crate::fonts::ui_fonts(lang).install(&ctx);
+            self.ui_font_language = Some(lang.code());
         }
         // Another tool lets go of a click whose picture is still being found.
         if self.quick_tool != QuickTool::Select {

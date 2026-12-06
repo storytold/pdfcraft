@@ -134,7 +134,7 @@ impl PdfCraftApp {
             crate::menus::PASTE => Some("page.paste"),
             _ => None,
         };
-        if !organize && !self.is_preparing() && id == crate::menus::PASTE && fired.pasted.is_some() {
+        if !organize && id == crate::menus::PASTE && fired.pasted.is_some() {
             if let Some(i) = self.active.filter(|&i| i < self.views.len()) {
                 self.paste_from_clipboard_at(ctx, i, fired.pasted.as_ref(), fired.paste_at);
             }
@@ -154,6 +154,19 @@ impl PdfCraftApp {
         if let Some(spec) = commands::command(id) {
             let why = self.disabled_reason(spec);
             self.notify(why);
+        }
+    }
+
+    fn move_rail_controls(&mut self, ctx: &egui::Context, active: Option<usize>, top: bool) {
+        if top != self.rail_controls_top {
+            self.set_live_rail_controls_top(top);
+            if let Some(view) = active.and_then(|i| self.views.get(i)) {
+                ctx.data_mut(|data| data.insert_temp(view.page_input_id().with("rail-placement-focus"), true));
+            }
+            let message = if top { tl!("Page navigation controls moved to the top bar") } else { tl!("Page navigation controls moved to the rail") };
+            use craft::ui::runtime::access::{Politeness, announce};
+            announce(ctx, message.to_string(), Politeness::Polite);
+            ctx.request_repaint();
         }
     }
 
@@ -214,6 +227,7 @@ impl PdfCraftApp {
                     self.notify(e);
                 }
             }
+            "view.rail.top" | "view.rail.in_rail" => self.move_rail_controls(ctx, active, id == "view.rail.top"),
             "home.unpin_tool" => {
                 // PLAN: assumed params `{ "tool": <group id> }` and `PdfCraftApp::unpin_tool(&mut self, &str)` (pdf-chrome-w9).
                 if let Some(tool) = fired.command.params.get("tool").and_then(|t| t.as_str()) {
@@ -316,7 +330,8 @@ impl PdfCraftApp {
                 || self.active.and_then(|i| self.views.get(i)).is_some_and(|v| {
                     // Selected text, or a picked picture, which Copy takes in its original format.
                     !v.organize
-                        && (v.session.all_text
+                        && (self.is_preparing() && v.session.prepare.selected.is_some()
+                            || v.session.all_text
                             || v.selection_waits_for_text().is_some()
                             || v.selected_text().is_some_and(|t| !t.is_empty())
                             || v.session.picked_image.is_some()
@@ -613,6 +628,7 @@ impl PdfCraftApp {
                 let on = !self.full_screen();
                 self.set_full_screen(on);
             }
+            "view.full_screen_with_menu_bar" => self.toggle_full_screen_with_menu_bar(),
             "view.read_mode" => self.switch_mode(ctx, if self.mode == Mode::Read { Mode::AllTools } else { Mode::Read }, false),
             "view.rulers" => self.show_rulers = !self.show_rulers,
             "view.split" => self.toggle_split(ctx),
