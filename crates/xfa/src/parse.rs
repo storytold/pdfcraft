@@ -223,6 +223,7 @@ fn parse_para(n: Option<XmlNode>) -> ParaSpec {
         space_above: attr_measure(n, "spaceAbove"),
         space_below: attr_measure(n, "spaceBelow"),
         text_indent: attr_measure(n, "textIndent"),
+        hyphenate: n.attribute("hyphenate").map(|h| h == "1"),
     }
 }
 
@@ -346,6 +347,9 @@ const MAX_PROP_ATTRS: usize = 64;
 const MAX_VALIDATE_SCRIPT_BYTES: usize = 256 * 1024;
 /// The warning when an object's properties passed a limit.
 pub const PROPS_CUT_WARNING: &str = "an object has more property elements, attributes or text than scripts are given; the rest are left out";
+/// The warning when a template `<exObject>` is dropped (PdfCraft does not run XFA external
+/// objects: they can reach outside the form, so they are not run and are not drawn).
+pub const EXOBJECT_WARNING: &str = "the template declares an external object (exObject) that PdfCraft does not run; it is not drawn";
 
 /// What is left of one object's property budget.
 struct PropBudget {
@@ -1094,6 +1098,14 @@ fn parse_node(c: XmlNode, warnings: &mut Vec<String>, depth: usize, parent: Layo
             scripts: parse_events(c),
             required: must_be_filled(child(c, "validate")),
         })),
+        // An external object (a web service, a database, an XSLT processor) is not run: it can
+        // reach outside the form, so it is dropped and the user is told.
+        "exObject" => {
+            if !warnings.iter().any(|w| w == EXOBJECT_WARNING) {
+                warnings.push(EXOBJECT_WARNING.into());
+            }
+            return None;
+        }
         _ => return None,
     })
 }
@@ -1388,14 +1400,69 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     collect_page_roles(&root_node, &mut page_roles, 0);
     let mut embedded = std::collections::BTreeSet::new();
     collect_embedded(&root_node, &mut embedded, 0);
-    let mut tpl = Template { root: root_sf, page_roles, embedded, embedded_paths: Default::default(), cache: Default::default() };
+    let mut tpl = Template {
+        root: root_sf,
+        page_roles,
+        embedded,
+        embedded_paths: Default::default(),
+        cache: Default::default(),
+        connections: Vec::new(),
+        sources: Vec::new(),
+    };
     let paths = crate::data::fields_with_ids(&tpl)
         .into_iter()
         .filter(|(id, _, _)| tpl.embedded.contains(*id))
         .map(|(_, som, _)| crate::data::data_path(&tpl, &som).into_iter().map(|(name, _)| name).collect())
         .collect();
     tpl.embedded_paths = paths;
+    // Web services and databases are not run: their connections and sources are given to the
+    // scripts (which refuse to connect) and the user is told.
+    let (connections, sources) = detect_web(template, &mut warnings);
+    tpl.connections = connections;
+    tpl.sources = sources;
     Ok((tpl, warnings))
+}
+
+/// The named connections (`<connectionSet>`) and sources (`<sourceSet>`) the template declares,
+/// each with its address: what `xfa.connectionSet.<name>` and `xfa.sourceSet.<name>` are given
+/// to the scripts. PdfCraft does not connect, so each is named in a warning.
+type WebDetections = (Vec<(String, String)>, Vec<(String, String)>);
+fn detect_web(template: XmlNode, warnings: &mut Vec<String>) -> WebDetections {
+    let mut connections = Vec::new();
+    if let Some(set) = child(template, "connectionSet") {
+        for c in children(set, "connection") {
+            let name = c.attribute("name").unwrap_or_default();
+            let address = child(c, "connectionType").and_then(|t| t.attribute("href").or_else(|| t.attribute("url"))).unwrap_or_default();
+            if name.is_empty() && address.is_empty() {
+                continue;
+            }
+            if !warnings.iter().any(|w| w.contains("web service")) {
+                warnings.push(format!(
+                    "the form declares the web service or database connection “{name}”{addr}; PdfCraft does not connect to web services or databases",
+                    addr = if address.is_empty() { String::new() } else { format!(" at {address}") }
+                ));
+            }
+            connections.push((name.to_string(), address.to_string()));
+        }
+    }
+    let mut sources = Vec::new();
+    if let Some(set) = child(template, "sourceSet") {
+        for s in children(set, "source") {
+            let name = s.attribute("name").unwrap_or_default();
+            let address = s.attribute("href").unwrap_or_default();
+            if name.is_empty() && address.is_empty() {
+                continue;
+            }
+            if !warnings.iter().any(|w| w.contains("data source")) {
+                warnings.push(format!(
+                    "the form declares the data source “{name}”{addr}; PdfCraft does not connect to web services or databases",
+                    addr = if address.is_empty() { String::new() } else { format!(" at {address}") }
+                ));
+            }
+            sources.push((name.to_string(), address.to_string()));
+        }
+    }
+    (connections, sources)
 }
 
 fn parse_access(a: Option<&str>) -> Option<Access> {

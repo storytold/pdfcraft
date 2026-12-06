@@ -3157,3 +3157,27 @@ fn set_items_and_set_action_change_the_field() {
         assert!(out.error.as_deref().is_some_and(|e| e.contains(expected)), "{script}: {out:?}");
     }
 }
+
+/// A script that calls `xfa.connectionSet.X.execute()` returns false and raises a notice
+/// naming the connection and its address. PdfCraft never connects.
+#[test]
+fn a_connection_set_execute_returns_false_and_notices() {
+    use crate::xfa::{XfaDoc, XfaEffect, XfaEvent, XfaNode};
+    use crate::xfa_session::{Script, XfaSession};
+    let doc = XfaDoc { connections: vec![("db".to_string(), "https://example.com/db".to_string())], sources: vec![], ..Default::default() };
+    let mut s = XfaSession::new(doc);
+    let script = Script {
+        source: "xfa.connectionSet.db.execute()".into(),
+        formcalc: false,
+        event: XfaEvent { activity: "click".into(), target: "form1[0]".into(), ..Default::default() },
+        root: std::sync::Arc::new(XfaNode::default()),
+        limits: crate::Limits::default(),
+        timeout: std::time::Duration::from_secs(3),
+    };
+    let outcome = s.run(script);
+    assert_eq!(outcome.result.as_deref(), Some("false"), "execute() should return false: {outcome:?}");
+    assert!(
+        outcome.effects.iter().any(|e| matches!(e, XfaEffect::MessageBox(m) if m.text.contains("https://example.com/db"))),
+        "expected a notice naming the address: {outcome:?}"
+    );
+}
