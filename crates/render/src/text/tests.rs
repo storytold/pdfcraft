@@ -5093,28 +5093,33 @@ fn a_model_table_over_some_rows_of_a_native_table_keeps_the_whole_table() {
 }
 
 /// A long schedule of two columns, figures in its first rows and text in the rest, is too few figures to be a table
-/// from any of its rows: it is found so once, not by a scan from each row of figures to its end.
+/// from any of its rows: it is found so once, not by a scan from each row of figures to its end. So too when every
+/// other row is set a little to the right, and when a row after it, set apart, ends it.
 #[test]
 fn a_long_two_column_schedule_of_too_few_figures_is_scanned_once() {
-    let lines = (0..6000)
-        .map(|row| {
-            let base = 100.0 + row as f32 * 14.0;
-            let mut line = Vec::new();
-            if row < 2000 {
-                set(&mut line, &format!("{row:06}"), 40.0, base, 10.0);
-                set(&mut line, &format!("{:06}", row * 7), 160.0, base, 10.0);
-            } else {
-                set(&mut line, &format!("item{row:06}"), 40.0, base, 10.0);
-                set(&mut line, &format!("text{row:06}"), 160.0, base, 10.0);
-            }
-            line
-        })
-        .collect();
-    let t = page_of(lines);
-    let start = std::time::Instant::now();
-    let graph = t.layout_graph();
-    assert!(start.elapsed() < std::time::Duration::from_secs(2), "{:?}", start.elapsed());
-    assert!(graph.tables().is_empty());
+    for (drift, set_apart) in [(0.0, false), (4.0, false), (0.0, true)] {
+        let lines = (0..6000)
+            .map(|row| {
+                let base = 100.0 + row as f32 * 14.0;
+                let x = if row == 5999 && set_apart { 60.0 } else { 40.0 + if row % 2 == 1 { drift } else { 0.0 } };
+                let mut line = Vec::new();
+                if row < 2000 {
+                    set(&mut line, &format!("{row:06}"), x, base, 10.0);
+                    set(&mut line, &format!("{:06}", row * 7), x + 120.0, base, 10.0);
+                } else {
+                    set(&mut line, &format!("item{row:06}"), x, base, 10.0);
+                    set(&mut line, &format!("text{row:06}"), x + 120.0, base, 10.0);
+                }
+                line
+            })
+            .collect();
+        let t = page_of(lines);
+        super::graph::TABLE_ROWS_SCANNED.with(|c| c.set(0));
+        let graph = t.layout_graph();
+        let scanned = super::graph::TABLE_ROWS_SCANNED.with(std::cell::Cell::get);
+        assert!(scanned < 3 * 6000, "drift {drift}, set apart {set_apart}: {scanned} rows scanned for 6000 lines");
+        assert!(graph.tables().is_empty());
+    }
 }
 
 /// Lines of a column of running text with a margin note read between two of them are one flow: a drag down the
