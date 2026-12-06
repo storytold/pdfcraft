@@ -23,9 +23,10 @@ holds no word, so a redaction box over it alone does not count.
 
 Limits, by design and documented rather than hidden:
 
-- only filled rectangles count as covers, drawn with `re` or as a single `m`/`l` subpath whose
+- only filled rectangles count as covers, drawn with `re` or as an `m`/`l` subpath whose
   corners form an axis-aligned rectangle (not other paths, shadings or patterns), and a
-  translucent one (`/ca` below 1) is not flagged;
+  translucent one (`/ca` below 1) is not flagged; every rectangular subpath of a filled path
+  counts, and under the even-odd rule or with opposite windings an overlap cuts a hole;
 - covers inside form XObjects are found, but only text drawn directly in the page content is
   checked under them;
 - annotation rectangles are compared in unrotated user space, so `/Rotate` pages may misalign;
@@ -33,9 +34,11 @@ Limits, by design and documented rather than hidden:
   less than 40% of its words (a sliver of a long value) is not flagged.
 
 It fails closed: an undecodable content stream, malformed `/Annots`, form XObjects nested deeper
-than 32 or in a cycle, a walk past the operator bound, more than 50 million cover-against-word
-comparisons on a page, or more than 64 MiB of covered text in the report is an error, never "no
-findings".
+than 32 or in a cycle, a walk past the operator bound, more than 65,536 rectangular subpaths in
+one filled path or more than about a million filled rectangles on a page, overlapping subpaths
+whose holes take more grid work than the audit's per-page bound, more than 50 million
+cover-against-word comparisons on a page, or more than 64 MiB of covered text in the report is
+an error, never "no findings".
 
 A document whose permissions withhold copying (Table 22, bit 5) still gets every finding, with
 an empty `covered_text`: the audit hands out no text that copying would refuse.
