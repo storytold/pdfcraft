@@ -4500,6 +4500,30 @@ evidence = ["crates/automation/tests/it/automation.rs::measurements_calibrate_dr
 notes = "Simple polygon areas, including concave boundaries and either winding. Self-intersecting boundaries are refused. Saved PolygonDimension annotations; no 3D surface measurement."
 
 [[feature]]
+id = "comment.measure-angle"
+title = "Angle measuring tool"
+area = "E"
+tier = "P3"
+milestone = "M12"
+status = "partial"
+commands = []
+tools = ["measure_angle"]
+evidence = ["crates/automation/tests/it/automation.rs::measure_angle_draws_saves_reopens_and_ignores_the_scale", "crates/measure/src/tests.rs::an_angle_is_read_the_short_way_in_either_order_and_ignores_the_scale", "crates/measure/src/tests.rs::an_angle_path_draws_both_arms_and_an_arc_inside_the_wedge", "crates/measure/src/tests.rs::an_angle_saves_reopens_and_lists_with_its_three_points", "crates/measure/src/tests.rs::an_angle_too_small_to_label_is_refused_by_name", "crates/measure/src/tests.rs::an_angle_is_saved_without_a_scale", "crates/measure/src/tests.rs::an_angle_saved_without_a_scale_reads_back_in_degrees", "crates/measure/src/tests.rs::an_angle_saved_without_a_scale_keeps_its_points", "crates/measure/src/tests.rs::an_angle_saved_without_a_scale_takes_the_decimal_mark_of_the_viewport_at_its_first_point"]
+notes = "The angle at an apex between two arms, in degrees with one decimal and the scale's decimal mark; the scale's units and factors are not applied. Saved as a PolyLine with the measured points first, then the arc (3-degree steps, always in the smaller wedge; an optional fourth point sets its radius by its distance from the apex, else half the shorter arm and at least 20 user units); no /Measure is saved, so read back an angle takes its decimal mark from the scale at its first point; an angle under 0.05 degrees, which would be labelled 0.0, is refused; measure_list and measure_info read it. Partial: automation only (no panel tool yet), no arrowheads on the arc, no angular precision or degree-minute-second option. The PDF standard names no angle intent, so the annotation has no /IT and is marked /PCMeasureKind /Angle: other readers show the drawing and caption but not a measurement."
+
+[[feature]]
+id = "comment.measure-radius-diameter"
+title = "Radius and diameter from points picked on a circle"
+area = "E"
+tier = "P2"
+milestone = "M12"
+status = "partial"
+commands = []
+tools = ["measure_radius", "measure_diameter", "measure_info"]
+evidence = ["crates/automation/tests/it/automation.rs::radius_and_diameter_fit_picked_points_and_survive_save_and_undo", "crates/measure/src/circle_tests.rs::taubin_is_less_biased_than_kasa_on_a_quarter_arc", "crates/measure/src/circle_tests.rs::saved_radius_and_diameter_list_as_themselves_until_their_line_moves"]
+notes = "Three or more points on a circle or arc give its radius or diameter (best-fit circle: Taubin's algebraic fit refined on the geometric distances; measure_info also reports the centre and the RMS residual). Saved as a LineDimension along a radius (centre to rim) or a diameter (rim to rim), so a viewer reading only the line's scale shows the same value; the picked points are kept with it, and a line moved off them reads back as a plain distance. Partial: automation only (no panel tool yet); the leader always runs along the page's +x axis from the centre; the circle outline and a centre mark are not drawn; the diameter caption uses the Latin letter Ø (the standard fonts have no diameter sign); a scale whose X and Y differ is refused; untested against measurements other applications write."
+
+[[feature]]
 id = "comment.measure-scale"
 title = "Scale ratio and calibration per viewport"
 area = "E"
@@ -4508,8 +4532,8 @@ milestone = "M12"
 status = "partial"
 commands = ["measure.scale"]
 tools = ["measure_scale"]
-evidence = ["crates/measure/src/tests.rs::viewport_precedence_first_point_user_unit_and_roundtrip", "crates/measure/src/tests.rs::coordinates_roundtrip_for_crop_rotation_and_user_unit", "crates/automation/tests/it/automation.rs::measurements_calibrate_draw_save_reopen_and_export", "crates/ui-egui/tests/it/control.rs::measurement_tools_draw_live_calibrate_save_and_export"]
-notes = "Persistent rectangular viewports with last-containing-viewport precedence, numeric scale and two-point calibration. First vertex selects the scale; prior annotations retain theirs. Partial: single-unit decimal rectilinear scales only; compound (ft-in), fractional and differing distance units can't be authored or imported, no viewport editing/removal UI, and interop with Acrobat's scale ratio dialog and its saved viewports is untested."
+evidence = ["crates/measure/src/tests.rs::viewport_precedence_first_point_user_unit_and_roundtrip", "crates/measure/src/tests.rs::coordinates_roundtrip_for_crop_rotation_and_user_unit", "crates/automation/tests/it/automation.rs::measurements_calibrate_draw_save_reopen_and_export", "crates/ui-egui/tests/it/control.rs::measurement_tools_draw_live_calibrate_save_and_export", "crates/automation/tests/it/automation.rs::measurement_scale_reads_a_length_typed_as_a_drawing_writes_it", "crates/measure/src/length.rs::feet_and_inches_with_hyphen_space_or_nothing_between"]
+notes = "Persistent rectangular viewports with last-containing-viewport precedence, numeric scale and two-point calibration. The real distance can be typed as a drawing writes it (measure_scale distance as text: 55 5/8\", 4'-7 1/2\", 12', 1200mm), its unit becoming the scale's; feet and inches calibrate a decimal-feet scale. The panel's real-distance field still takes a number. First vertex selects the scale; prior annotations retain theirs. Partial: single-unit decimal rectilinear scales only; compound (ft-in), fractional and differing distance units can't be authored or imported as a compound scale, no viewport editing/removal UI, and interop with Acrobat's scale ratio dialog and its saved viewports is untested."
 
 [[feature]]
 id = "comment.measure-snap"
