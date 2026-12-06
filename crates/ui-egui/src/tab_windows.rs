@@ -1,4 +1,4 @@
-//! Windows and Linux document tear-off, using the framework's tab gesture and native document windows.
+//! Document tear-off, using the framework's tab gesture and native document windows.
 //!
 //! All windows use one engine, file watch and autosave timer. A window borrows those services
 //! for its pass; moving a tab never serializes or reopens the PDF, including unsaved documents.
@@ -2459,8 +2459,13 @@ mod native {
             let count = host.windows.len();
             host.root.active = Some(0);
             assert!(!host.root.request_detach_tab(key, None));
-            assert!(host.root.command(&ctx, "file.detach_tab").unwrap_err().contains("Close a window"));
-            assert!(!host.root.execute(&ctx, "file.detach_tab"));
+            #[cfg(target_os = "linux")]
+            {
+                assert!(host.root.command(&ctx, "file.detach_tab").unwrap_err().contains("Close a window"));
+                assert!(!host.root.execute(&ctx, "file.detach_tab"));
+            }
+            #[cfg(not(target_os = "linux"))]
+            assert!(!host.root.execute_detach_tab(key));
             assert!(
                 host.root.posted_notices.contains(&craft::ui::notices::PostedNotice::new("Close a window before opening another document window"))
             );
