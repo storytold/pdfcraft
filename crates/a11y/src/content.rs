@@ -22,6 +22,8 @@ pub(crate) struct Scan {
     pub fonts: BTreeMap<usize, BTreeSet<ObjRef>>,
     /// Pages read only in part: content or forms past the page's decode budget are missing.
     pub incomplete: BTreeSet<usize>,
+    /// (`/StructParent` key, XObject) → whether the two are linked, see `Walk::linked`.
+    linked: BTreeMap<(i64, ObjRef), bool>,
 }
 
 const MAX_FORM_DEPTH: usize = 12;
@@ -63,6 +65,31 @@ fn bdc_marks(doc: &Document, op: &pdfcraft_content::Op, props: &Dict) -> bool {
 }
 
 impl Walk<'_> {
+    /// Whether XObject `r` (dictionary `x`) is a content item itself (ISO 32000-1 §14.7.4.3,
+    /// §14.7.4.4): its `/StructParent` key resolves through the parent tree to a structure
+    /// element whose `/K` holds an object reference (`/Type /OBJR`, §14.7.4.3) back to `r`.
+    fn linked(&mut self, r: ObjRef, x: &Dict) -> bool {
+        let Some(key) = x.get(b"StructParent").and_then(|o| self.doc.resolve(o).as_int()) else { return false };
+        let doc = self.doc;
+        *self.scan.linked.entry((key, r)).or_insert_with(|| {
+            let Some(e) = crate::alt::parent_tree_value(doc, key).and_then(|v| doc.resolve(&v).as_dict().cloned()) else { return false };
+            if !e.contains(b"S") {
+                return false;
+            }
+            let kids = match e.get(b"K").map(|k| (*doc.resolve(k)).clone()) {
+                Some(Object::Array(a)) => a,
+                Some(k) => vec![k],
+                None => Vec::new(),
+            };
+            kids.iter().any(|k| {
+                doc.resolve(k).as_dict().is_some_and(|d| {
+                    d.get(b"Type").map(|t| doc.resolve(t)).and_then(|t| t.as_name().map(|n| n == b"OBJR")).unwrap_or(false)
+                        && d.get(b"Obj").and_then(Object::as_ref) == Some(r)
+                })
+            })
+        })
+    }
+
     fn sub(&self, res: &Dict, key: &[u8]) -> Dict {
         res.get(key).map(|x| self.doc.resolve(x)).and_then(|x| x.as_dict().cloned()).unwrap_or_default()
     }
@@ -100,10 +127,11 @@ impl Walk<'_> {
                     let Some(r) = op.name(0).and_then(|n| xobjects.get(n)).and_then(Object::as_ref) else { continue };
                     let obj = self.doc.get(r);
                     let Object::Stream(x) = &*obj else { continue };
+                    let item = inside || self.linked(r, &x.dict);
                     match x.dict.name(b"Subtype") {
                         Some(b"Image") => {
                             self.scan.has_images = true;
-                            untagged += usize::from(!inside);
+                            untagged += usize::from(!item);
                         }
                         Some(b"Form") if depth < MAX_FORM_DEPTH && !self.forms.contains(&r) => {
                             if !self.budget.enter_form() {
@@ -126,7 +154,7 @@ impl Walk<'_> {
                                 .map(|o| self.doc.resolve(o))
                                 .and_then(|o| o.as_dict().cloned())
                                 .unwrap_or_else(|| res.clone());
-                            self.content(&data, &inner, inside, depth + 1);
+                            self.content(&data, &inner, item, depth + 1);
                             self.forms.remove(&r);
                         }
                         _ => {}
