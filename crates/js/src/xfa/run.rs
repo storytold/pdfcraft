@@ -145,6 +145,7 @@ pub(crate) fn run_here(
     ctx.runtime_limits_mut().set_recursion_limit(limits.recursion);
     let mut host_state = XHost::new(root, reuse, &event.target, doc);
     host_state.answers = event.answers.clone();
+    host_state.data_xml = super::dataxml::DataXml::new(event.datasets_read.then(|| event.datasets.clone()));
     let current = host_state.current;
     ctx.insert_data(RefCell::new(host_state));
     let mut out = XfaOutcome::default();

@@ -114,6 +114,8 @@ pub(crate) struct XHost {
     pub(crate) answers: Vec<Option<String>>,
     /// Message boxes shown so far ([`super::XfaOutcome::messages`]).
     pub(crate) messages: usize,
+    /// The form's datasets as the script's `saveXML` and `loadXML` see them.
+    pub(crate) data_xml: super::dataxml::DataXml,
 }
 
 impl XHost {
@@ -159,6 +161,7 @@ impl XHost {
             copied: 0,
             answers: Vec::new(),
             messages: 0,
+            data_xml: Default::default(),
         }
     }
 
@@ -290,7 +293,7 @@ impl XHost {
             self.dropped_effects += 1;
             return;
         }
-        if matches!(e, XfaEffect::AddInstance { .. } | XfaEffect::RemoveInstance { .. } | XfaEffect::ResetData(_)) {
+        if matches!(e, XfaEffect::AddInstance { .. } | XfaEffect::RemoveInstance { .. } | XfaEffect::ResetData(_) | XfaEffect::LoadData { .. }) {
             self.barrier = self.effects.len() + 1;
         }
         self.effects.push(e);
