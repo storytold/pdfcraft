@@ -30,12 +30,18 @@ thread_local! {
     static CURRENT: RefCell<Option<Guard>> = const { RefCell::new(None) };
 }
 
+struct RestoreScope(Option<Guard>);
+
+impl Drop for RestoreScope {
+    fn drop(&mut self) {
+        CURRENT.with(|current| *current.borrow_mut() = self.0.take());
+    }
+}
+
 /// Runs `f` with `guard` in force on this thread (none: as before), then puts back what was.
 pub fn confine<R>(guard: Option<&Guard>, f: impl FnOnce() -> R) -> R {
-    let before = CURRENT.with(|current| current.replace(guard.cloned()));
-    let result = f();
-    CURRENT.with(|current| *current.borrow_mut() = before);
-    result
+    let _restore = RestoreScope(CURRENT.with(|current| current.replace(guard.cloned())));
+    f()
 }
 
 /// Whether an agent's folders are in force on this thread.
