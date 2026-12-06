@@ -60,6 +60,7 @@ impl PdfCraftApp {
     /// Puts the version, build, machine and renderer on the clipboard and says so.
     fn copy_about_text(&mut self) {
         let text = pdfcraft_engine::build_info::about_text_here(self.build_commit.as_deref(), self.build_date.as_deref(), self.renderer.as_deref());
+        self.cancel_text_copies();
         if self.put_text(&text) {
             self.notify_tr("Copied the version info");
         }
@@ -68,6 +69,14 @@ impl PdfCraftApp {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use craft::host::queue::{JobQueue, Priority, QueueOptions};
+    use craft::host::{ManualJobs, Wake};
+    use craft::platform::clipboard::{Clipboard, EventClipboard};
+
+    use super::PdfCraftApp;
+
     #[test]
     fn about_community_links_keep_their_icons_and_destinations() {
         let info = super::info();
@@ -75,6 +84,35 @@ mod tests {
         for (shown, expected) in info.links.iter().zip(pdfcraft_engine::links::LINKS) {
             assert_eq!(shown.url, expected.url);
             assert_eq!(shown.icon, Some(craft::behavior::IconId::new(expected.icon)));
+        }
+    }
+
+    #[test]
+    fn about_copy_keeps_the_report_when_an_older_document_copy_finishes() {
+        for finished in [false, true] {
+            let recorded = Arc::new(Mutex::new(Vec::new()));
+            let writes = recorded.clone();
+            let mut app = PdfCraftApp::for_unit_tests();
+            app.clipboard = Clipboard::new(EventClipboard::new(
+                || 0,
+                move |flavors| {
+                    writes.lock().unwrap().push(flavors[0].data.clone());
+                    Ok(0)
+                },
+            ));
+            app.create_blank();
+            app.text_copies = JobQueue::new(Arc::new(ManualJobs::new()), Wake::none(), QueueOptions::default());
+            let id = app.views[0].id;
+            app.text_copies.submit(id, Priority::BACKGROUND, |_| "Older document text".into());
+            if finished {
+                assert!(app.text_copies.finish(std::time::Duration::from_secs(1)));
+            }
+            app.copy_about_text();
+            assert!(app.text_copies.finish(std::time::Duration::from_secs(1)));
+            app.drain_text_copies(&egui::Context::default());
+            let writes = recorded.lock().unwrap();
+            assert_eq!(writes.len(), 1);
+            assert!(std::str::from_utf8(&writes[0]).unwrap().starts_with("PdfCraft "));
         }
     }
 }

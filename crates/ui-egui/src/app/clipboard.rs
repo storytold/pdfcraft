@@ -114,10 +114,10 @@ impl PdfCraftApp {
         }
     }
 
-    /// A newer copy wins over a whole-document copy still reading its pages: drops the waiting
-    /// job and cancels the running one.
+    /// A newer copy supersedes older whole-document copies, including results waiting for the clipboard.
     pub(crate) fn cancel_text_copies(&self) {
         self.text_copies.reprioritize(|_, _| None);
+        while self.text_copies.try_recv().is_some() {}
     }
 
     /// Takes the whole-document copies whose pages are read and puts their text on the clipboard.
