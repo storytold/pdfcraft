@@ -58,8 +58,10 @@ pub(crate) fn strip(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place) {
     let source = keyed(&entries, |entry: &StripEntry| entry.key.clone()).with_text(|entry: &StripEntry| Cow::Borrowed(entry.label.as_str()));
     let item_count = entries.len();
     let entries_ref = &entries;
+    let wheel_viewport = ui.scope_id().with(("document tab wheel viewport", place));
     let make_strip = || {
         let mut strip = TabStrip::new(strip_label.clone())
+            .wheel_browse(wheel_viewport)
             .takes_drop(DropKind::new(DropPlace::Between, |_: &ListDrag<StripTab>, _| true))
             .can_close(move |key: &StripTab| entries_ref.iter().any(|entry| &entry.key == key && entry.closable))
             .reorder(ReorderRule::new())
@@ -190,6 +192,8 @@ fn show_strip_row<'a>(
         let memory = ui.scope_id().with("document-tabs-trailing-width");
         let held = ui.ctx().data_mut(|d| d.get_temp::<f32>(memory).unwrap_or(0.0));
         let slot = ui.allocate_exact_size(egui::vec2(held, strip.response.response.rect.height()), egui::Sense::hover()).0;
+        // The strip stands on the row's line; a plain allocation starts at the row's top.
+        let slot = egui::Rect::from_x_y_ranges(slot.x_range(), strip.response.response.rect.y_range());
         let all_show = strip.tab_rects.len() == item_count;
         let after = match strip.tab_rects.last() {
             Some((_, rect)) if all_show => Some(rect.right() + ui.spacing().item_spacing.x),
