@@ -497,7 +497,8 @@ pub(crate) fn parse_bates_token(text: &str) -> Option<(usize, u64, String, Strin
         if token_body == "Bates Number" || token_body.starts_with("Bates Number#") {
             let parts: Vec<&str> = token_body.split('#').collect();
             let digits = parts.get(1).and_then(|d| d.parse::<usize>().ok()).unwrap_or(6).clamp(1, 15);
-            let start = parts.get(2).and_then(|s| s.parse::<u64>().ok()).unwrap_or(1).max(1);
+            // Same range as the dialog field, so a no-op OK reads back what was parsed.
+            let start = parts.get(2).and_then(|s| s.parse::<u64>().ok()).unwrap_or(1).clamp(1, 999_999);
             let prefix = parts.get(3).copied().unwrap_or("").to_string();
             let suffix = parts.get(4).copied().unwrap_or("").to_string();
             return Some((digits, start, prefix, suffix));
@@ -1778,6 +1779,13 @@ type SharedUnmarked = Arc<Mutex<pdfcraft_engine::UnmarkedPages>>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bates_token_start_is_clamped_like_the_dialog_field() {
+        assert_eq!(parse_bates_token("<<Bates Number#6#5000000#A#>>").map(|t| t.1), Some(999_999));
+        assert_eq!(parse_bates_token("<<Bates Number#6#0#A#>>").map(|t| t.1), Some(1));
+        assert_eq!(parse_bates_token("<<Bates Number#6#42#A#>>").map(|t| t.1), Some(42));
+    }
 
     fn mark(pages: Vec<usize>, text: &str) -> pdfcraft_engine::HeaderFooterMark {
         let mut settings = HeaderFooter::default();
