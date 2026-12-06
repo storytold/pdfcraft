@@ -1647,7 +1647,7 @@ dependencies = [
 [[package]]
 name = "craft-flags"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=9888a585552d872ec94734daf064f96a0a25c41e#9888a585552d872ec94734daf064f96a0a25c41e"
+source = "git+https://github.com/storytold/craft-libs?rev=09fe583c2b154b1777402426bb77e77f5bdd9bdb#09fe583c2b154b1777402426bb77e77f5bdd9bdb"
 dependencies = [
  "craft-atomic",
  "dirs",
