@@ -169,13 +169,7 @@ pub(crate) fn set_mirror(doc: &mut Document, key: &str, value: &str) -> Result<O
         let has_stream = doc.root().is_some_and(|root| doc.get(root).as_dict().is_some_and(|c| c.get(b"Metadata").is_some()));
         return Ok(Some(value.is_empty() && !has_stream));
     };
-    // The prefixes under which the packet names the property, as an element or an attribute.
-    let held = |xmp: &str| -> Vec<String> {
-        let tags = names(xmp);
-        let ours = prefixes_for(&tags, ns);
-        let found = tags.iter().filter_map(|(n, _)| n.split_once(':').filter(|(p, l)| *l == local && (*p == prefix || ours.contains(p))));
-        found.map(|(p, _)| p.to_string()).collect()
-    };
+    let held = |xmp: &str| held_prefixes(xmp, prefix, local, ns);
     let before = held(&xmp);
     let elsewhere = before.iter().any(|p| p != prefix);
     // The packet's own `</rdf:RDF>`, not one written in a comment: a property is added before it.
@@ -200,6 +194,49 @@ pub(crate) fn set_mirror(doc: &mut Document, key: &str, value: &str) -> Result<O
     Ok(Some(changed || (value.is_empty() && before.is_empty())))
 }
 
+/// The prefixes under which `xmp` names the property `local` of the namespace `ns`, as an element
+/// or an attribute: `prefix`, any other prefix the packet declares for `ns`, and `""` for an
+/// element named `local` alone where the packet declares `ns` as a default namespace
+/// (`xmlns="…"`, Namespaces in XML 1.0 §6.2), which then may name it. An attribute without a
+/// prefix takes no default namespace (§6.2), so it never counts.
+fn held_prefixes(xmp: &str, prefix: &str, local: &str, ns: &str) -> Vec<String> {
+    let tags = names(xmp);
+    let ours = prefixes_for(&tags, ns);
+    let default = tags.iter().any(|(n, v)| *n == "xmlns" && *v == Some(ns));
+    let mut found: Vec<String> = tags
+        .iter()
+        .filter_map(|(n, _)| n.split_once(':').filter(|(p, l)| *l == local && (*p == prefix || ours.contains(p))))
+        .map(|(p, _)| p.to_string())
+        .collect();
+    if default && tags.iter().any(|(n, v)| *n == local && v.is_none()) {
+        found.push(String::new());
+    }
+    found
+}
+
+/// The XMP property that copies an information key the packet may hold but PdfCraft doesn't write
+/// in a PDF/A-4 file (`crate::metadata`): the dates and `Trapped` (XMP Specification Part 2,
+/// §3.3.2 and the Adobe PDF schema).
+fn unwritten_property(key: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    Some(match key {
+        "CreationDate" => ("xmp", "CreateDate", XMP),
+        "ModDate" => ("xmp", "ModifyDate", XMP),
+        "Trapped" => ("pdf", "Trapped", PDF),
+        _ => return None,
+    })
+}
+
+/// Whether the catalog's XMP packet holds, or may hold, a copy of the information key `key` whose
+/// property [`unwritten_property`] names: one under any prefix for its namespace, or a metadata
+/// stream that can't be read, which may. `false` for any other key and for a file without XMP.
+pub(crate) fn holds_unwritten_copy(doc: &Document, key: &str) -> bool {
+    let Some((prefix, local, ns)) = unwritten_property(key) else { return false };
+    match packet(doc) {
+        Some((_, _, xmp)) => !held_prefixes(&xmp, prefix, local, ns).is_empty(),
+        None => doc.root().is_some_and(|root| doc.get(root).as_dict().is_some_and(|c| c.get(b"Metadata").is_some())),
+    }
+}
+
 /// Record in the catalog's XMP packet that the document was changed at `date` (an XMP date):
 /// `xmp:ModifyDate`, and `xmp:MetadataDate`, which is never older than it (XMP Specification
 /// Part 1, §8.4, the `xmp:` namespace), each added when missing. Whether the packet changed;
@@ -221,7 +258,9 @@ pub(crate) fn set_modified(doc: &mut Document, date: &str) -> Result<bool, Organ
 /// (`<xap:ModifyDate>`, `xap:ModifyDate="..."`). Text and attribute values that merely mention
 /// such a name don't count.
 fn other_prefix(xmp: &str, local: &str) -> bool {
-    names(xmp).iter().any(|(n, _)| n.split_once(':').is_some_and(|(p, l)| l == local && p != "xmp" && p != "xmlns"))
+    let tags = names(xmp);
+    tags.iter().any(|(n, _)| n.split_once(':').is_some_and(|(p, l)| l == local && p != "xmp" && p != "xmlns"))
+        || held_prefixes(xmp, "xmp", local, XMP).iter().any(String::is_empty)
 }
 
 /// The prefixes the attributes `names` (from [`names`]) declare for the namespace `ns`.
@@ -485,8 +524,7 @@ fn set_property(xmp: &str, name: &str, ns: &str, shape: Shape, value: &str) -> O
             .filter(|(n, _)| *n == "xmlns" || n.starts_with("xmlns:"))
             .filter_map(|(n, v)| Some(format!(" {n}=\"{}\"", if *n == "xmlns:rdf" { RDF } else { (*v)? }.replace('"', "&quot;"))))
             .collect();
-        let rdf_in_scope = || !binds_prefix_elsewhere(xmp, "rdf", RDF) && names(xmp).iter().any(|(n, v)| *n == "xmlns:rdf" && *v == Some(RDF));
-        if shape != Shape::Text && !value.is_empty() && !own.iter().any(|(n, _)| *n == "xmlns:rdf") && !rdf_in_scope() {
+        if shape != Shape::Text && !value.is_empty() && !own.iter().any(|(n, _)| *n == "xmlns:rdf") && !rdf_bound_at(xmp, start) {
             decls.push_str(&format!(" xmlns:rdf=\"{RDF}\""));
         }
         let mut out = String::with_capacity(xmp.len());
@@ -515,6 +553,34 @@ fn set_property(xmp: &str, name: &str, ns: &str, shape: Shape, value: &str) -> O
         };
     }
     insert_description(xmp, name, ns, element.as_deref()?)
+}
+
+/// Whether an element enclosing offset `at` of `xmp` binds `rdf` to RDF, the nearest declaration
+/// deciding (Namespaces in XML 1.0 §6.1: a declaration scopes the element it is on and what that
+/// holds, not its siblings). Comments, CDATA sections and processing instructions are read past.
+/// Linear in the packet; a tag that never ends ends the walk.
+fn rdf_bound_at(xmp: &str, at: usize) -> bool {
+    let text = markup_only(xmp);
+    let Some(head) = text.get(..at) else { return false };
+    // Each open element's own `xmlns:rdf`, if it has one: whether it is RDF's.
+    let mut open: Vec<Option<bool>> = Vec::new();
+    let mut pos = 0;
+    while let Some(i) = head.get(pos..).and_then(|r| r.find('<')) {
+        let start = pos.saturating_add(i);
+        let Some(tag) = head.get(start..) else { break };
+        let Some(end) = tag_end(tag) else { break };
+        let Some(tag) = tag.get(..=end) else { break };
+        pos = start.saturating_add(end).saturating_add(1);
+        if tag.starts_with("</") {
+            open.pop();
+        } else if !tag.starts_with("<!") && !tag.starts_with("<?") {
+            let declared = names(tag).iter().find(|(n, _)| *n == "xmlns:rdf").map(|(_, v)| *v == Some(RDF));
+            if !tag.ends_with("/>") {
+                open.push(declared);
+            }
+        }
+    }
+    open.iter().rev().find_map(|d| *d).unwrap_or(false)
 }
 
 /// `xmp` with a new `rdf:Description` holding `element` (and declaring its namespace) as the last
@@ -935,6 +1001,33 @@ mod tests {
         assert!(out.contains("<pdf:Keywords>b</pdf:Keywords>"), "{out}");
         let out = set_property(PACKET, "dc:title", DC, Shape::LangAlt, "New").unwrap();
         assert_eq!(out.replace(">New<", ">Untitled 1<"), PACKET);
+    }
+
+    /// An `xmlns:rdf` on a sibling of the property's ancestors doesn't scope the property
+    /// (Namespaces in XML 1.0 §6.1): under an `r:RDF` root whose `rdf` is bound only on another
+    /// description, the replaced value binds `rdf` itself. One an ancestor binds is written as
+    /// before.
+    #[test]
+    fn a_replaced_value_binds_rdf_where_only_a_sibling_does() {
+        let packet = format!(
+            "<r:RDF xmlns:r=\"{RDF}\"><r:Description r:about=\"\" xmlns:rdf=\"{RDF}\"/>             <r:Description r:about=\"\" xmlns:dc=\"{DC}\"><dc:title><r:Alt><r:li xml:lang=\"x-default\">Old</r:li></r:Alt></dc:title></r:Description></r:RDF>"
+        );
+        let out = set_property(&packet, "dc:title", DC, Shape::LangAlt, "New").unwrap();
+        assert!(out.contains(&format!("<dc:title xmlns:rdf=\"{RDF}\"><rdf:Alt>")), "{out}");
+        let nested = packet.replacen(" xmlns:rdf=", " xmlns:other=", 1).replacen("<r:RDF ", &format!("<r:RDF xmlns:rdf=\"{RDF}\" "), 1);
+        let out = set_property(&nested, "dc:title", DC, Shape::LangAlt, "New").unwrap();
+        assert!(out.contains("<dc:title><rdf:Alt>"), "{out}");
+    }
+
+    /// A property written as an element of a default namespace (`<title xmlns="…dc…">`) is held:
+    /// set_mirror can't rewrite it in place, so a change and a clear are refused, and a save
+    /// doesn't add a second `ModifyDate` beside one written so.
+    #[test]
+    fn a_property_in_a_default_namespace_is_held() {
+        assert_eq!(held_prefixes(&format!("<a><title xmlns=\"{DC}\">x</title></a>"), "dc", "title", DC), vec![String::new()]);
+        assert!(held_prefixes(&format!("<a xmlns=\"urn:other\"><title>x</title></a>"), "dc", "title", DC).is_empty());
+        assert!(held_prefixes(&format!("<a xmlns=\"{DC}\" title=\"x\"/>"), "dc", "title", DC).is_empty());
+        assert!(other_prefix(&format!("<ModifyDate xmlns=\"{XMP}\">1</ModifyDate>"), "ModifyDate"));
     }
 
     /// A `>` inside a quoted attribute value doesn't end a start tag (XML 1.0 §2.3 `AttValue`): a
