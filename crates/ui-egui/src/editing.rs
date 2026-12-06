@@ -1124,8 +1124,9 @@ impl PdfCraftApp {
 
     /// Whether tab `index` has work that isn't saved: edits, or form typing not committed yet.
     pub(crate) fn has_unsaved_work(&self, index: usize) -> bool {
-        let Some(v) = self.views.get(index) else { return false };
-        let Some(doc) = self.session.get(v.id) else { return false };
+        let Some(v) = self.views.get(index) else { return self.has_unsaved_typing(index) };
+        // Typing not yet committed is unsaved work even without the document.
+        let Some(doc) = self.session.get(v.id) else { return self.has_unsaved_typing(index) };
         // An image imported as a new PDF is unsaved only once it differs from what was imported (#4942).
         let dirty = if let Some(baseline) = &v.imported_image_baseline {
             let generation = doc.edit_generation();
