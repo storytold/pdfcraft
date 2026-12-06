@@ -166,20 +166,20 @@ enum Line {
     Item(&'static ToolItem),
 }
 
-/// One item row: its icon, label and the availability chip.
+/// One item row: its icon, label and — for a tool that is not available yet — a "Coming Soon" chip.
+/// Available tools carry no chip, so the list reads as a menu rather than a status board.
 fn item_row(g: &'static ToolGroup, item: &'static ToolItem) -> ListRow<'static> {
     let ready = item.availability == Availability::Ready;
-    let chip = match item.availability {
-        Availability::Ready => tl!("Ready"),
-        Availability::Planned(m) => m,
-        Availability::Provider => "AI",
-    };
-    let badge = Badge::new(tl!(chip).to_owned()).variant(Variant::look(Emphasis::Soft, if ready { Tone::Good } else { Tone::Neutral }));
-    let row = ListRow::new(tl!(item.label).to_owned()).icon(IconSpec::svg(IconId::new(item.icon))).trailing_field(badge, |_| {});
+    let row = ListRow::new(tl!(item.label).to_owned()).icon(IconSpec::svg(IconId::new(item.icon)));
     if ready {
         row.hue(data_hue(g), HueTarget::Icon).tooltip(format!("{} — {}", tl!(item.label), item.command))
     } else {
-        row.ink(RowInk::Dimmed).tooltip(tl!("Planned").to_owned())
+        let tip = match item.availability {
+            Availability::Planned(m) => format!("{} {m}", tl!("Coming in milestone")),
+            _ => tl!("Optional: needs an AI provider you configure").to_string(),
+        };
+        let badge = Badge::new(tl!("Coming Soon").to_owned()).variant(Variant::look(Emphasis::Soft, Tone::Neutral));
+        row.trailing_field(badge, |_| {}).ink(RowInk::Dimmed).tooltip(tip)
     }
 }
 
@@ -191,7 +191,7 @@ fn tool_detail(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static ToolGroup) 
         return;
     }
     if let Availability::Planned(m) = g.availability {
-        caption_row(ui, &format!("{} {m}. {}", tl!("Coming in milestone"), tl!("Items marked Ready work today.")), false);
+        caption_row(ui, &format!("{} {m}. {}", tl!("Coming in milestone"), tl!("Items without a badge work today.")), false);
     }
     if g.id == "measure" {
         crate::measure_ui::panel(app, ui);
