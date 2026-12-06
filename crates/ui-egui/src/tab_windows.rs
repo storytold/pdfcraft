@@ -2376,7 +2376,8 @@ mod native {
             }));
             host.route_opens(&ctx);
             assert_eq!(host.root.pending_opens.len(), 1);
-            assert_eq!(host.root.pending_opens[0].then, ["view.rotate.cw"]);
+            let commands: Vec<_> = host.root.pending_opens[0].then.iter().map(|command| command.name).collect();
+            assert_eq!(commands, ["view.rotate.cw"]);
             assert_eq!(host.root.pending_opens[0].target_group, Some((destination, crate::panes::Place::Main)));
             assert!(host.windows[0].app.pending_opens.is_empty());
             jobs.run_all();
@@ -2596,7 +2597,12 @@ mod native {
             let mut input = egui::RawInput::default();
             input.viewports.entry(viewport).or_default().focused = Some(true);
             host.windows[0].viewport = Some(viewport);
-            host.windows[0].app.recent.push(host.root.recent[0].clone());
+            host.windows[0].app.recent.push(crate::RecentFile {
+                name: "recent.pdf".into(),
+                path: path.to_string_lossy().into_owned(),
+                pages: 1,
+                size: bytes.len(),
+            });
             host.root.active = Some(0);
             host.raw_input_hook(&ctx, &mut input);
             let command = craft::keymap::CommandRef::with_params("file.open_recent", serde_json::json!({"index": 0}));
