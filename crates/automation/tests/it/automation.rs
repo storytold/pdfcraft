@@ -1899,6 +1899,7 @@ fn command_list_reports_enablement_and_tools() {
     assert_eq!(find("page.rotate")["tool"], "page_rotate");
     assert_eq!(find("page.rotate")["enabled"], true);
     assert_eq!(find("edit.undo")["enabled"], false);
+    assert_eq!(find("file.detach_tab")["enabled"], false, "an open document does not give the headless session a native window host");
     ok(&mut a, "page_rotate", json!({ "doc": doc, "pages": [1], "degrees": 90 }));
     let list = ok(&mut a, "command_list", json!({ "doc": doc }));
     let undo = list["commands"].as_array().unwrap().iter().find(|c| c["id"] == "edit.undo").unwrap().clone();
