@@ -695,11 +695,9 @@ fn reset_side_panels_puts_the_toolbar_past_the_tools_pane_with_the_rail_on_the_l
     }
 }
 
-/// A document that hides the window controls hides the Tools pane and the rail: a reset there places the floating
-/// toolbar once F8 brings them back, past the pane, not over it.
-#[test]
-fn a_reset_while_the_window_controls_are_hidden_places_the_toolbar_once_they_return() {
-    use egui::accesskit::Role;
+/// The tiny PDF with the viewer preference that hides the window controls (`/HideWindowUI`), the rail on the left, and
+/// the side panels reset while the controls are hidden.
+fn reset_with_the_window_controls_hidden() -> Harness<'static, PdfCraftApp> {
     let hidden = String::from_utf8(FIXTURE.to_vec())
         .expect("the fixture is text")
         .replace("/Outlines 6 0 R", "/Outlines 6 0 R /ViewerPreferences << /HideWindowUI true >>");
@@ -710,11 +708,48 @@ fn a_reset_while_the_window_controls_are_hidden_places_the_toolbar_once_they_ret
     h.run_steps(3);
     run_command(&mut h, "ui.dock.reset");
     h.run_steps(4);
+    h
+}
+
+/// A document that hides the window controls hides the Tools pane and the rail: a reset there places the floating
+/// toolbar once F8 brings them back, past the pane, not over it.
+#[test]
+fn a_reset_while_the_window_controls_are_hidden_places_the_toolbar_once_they_return() {
+    use egui::accesskit::Role;
+    let mut h = reset_with_the_window_controls_hidden();
     run_command(&mut h, "view.toggle_interface");
     h.run_steps(4);
     let (tools, bar) = (tools_dock_rect(&h), h.get_by_role_and_label(Role::Toolbar, "Toolbar").rect());
     assert!(tools.right() <= bar.left(), "the toolbar at {bar:?} covers the Tools pane at {tools:?}");
     assert!(bar.left() - tools.right() < bar.width(), "the toolbar at {bar:?} is not beside the Tools pane at {tools:?}");
+}
+
+/// A toolbar the user drags while a reset's placement waits for the window controls stays where they put it once F8
+/// brings the controls back.
+#[test]
+fn a_toolbar_dragged_while_the_window_controls_are_hidden_stays_where_it_was_put() {
+    use egui::accesskit::Role;
+    let mut h = reset_with_the_window_controls_hidden();
+    let toolbar = |h: &Harness<'static, PdfCraftApp>| h.get_by_role_and_label(Role::Toolbar, "Toolbar").rect();
+    let before = toolbar(&h);
+    let grip = h.get_by_label("Move panel window").rect().center();
+    let to = grip + egui::vec2(300.0, 150.0);
+    h.hover_at(grip);
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: grip, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.run_steps(1);
+    for step in 1..=6 {
+        h.hover_at(grip.lerp(to, step as f32 / 6.0));
+        h.run_steps(1);
+    }
+    h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(4);
+    let dragged = toolbar(&h);
+    assert!(dragged.left() > before.right(), "the drag left the toolbar at {dragged:?}, from {before:?}");
+    run_command(&mut h, "view.toggle_interface");
+    h.run_steps(4);
+    let after = toolbar(&h);
+    assert!((after.left() - dragged.left()).abs() < 1.0, "the toolbar dragged to {dragged:?} moved to {after:?} once the controls came back");
 }
 
 /// Read mode hides the tools, not the navigation panes: the rail's Bookmarks button opens the

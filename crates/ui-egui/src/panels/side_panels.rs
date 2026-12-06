@@ -240,6 +240,15 @@ fn place_toolbar_by_the_page(app: &mut PdfCraftApp, columns: &[(PanelId, egui::R
     true
 }
 
+/// Drops a reset's pending toolbar placement once the user's dock gestures or an automation dock method moved the
+/// toolbar from `before`, its rect when they began: a toolbar put somewhere while the placement waits (for the window
+/// controls to come back, say) stays where it was put.
+fn keep_a_placed_toolbar(app: &mut PdfCraftApp, before: Option<egui::Rect>) {
+    if app.place_toolbar && toolbar_rect(&app.dock) != before {
+        app.place_toolbar = false;
+    }
+}
+
 /// The floating toolbar's window rect, `None` when the toolbar is docked or closed.
 fn toolbar_rect(workspace: &Workspace<PanelId>) -> Option<egui::Rect> {
     workspace.layout().floating.iter().find(|window| window.contains(&PanelId::Toolbar)).map(|window| window.rect)
@@ -706,6 +715,7 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
         ui.ctx().request_repaint();
     }
     let before = right_of(&app.dock);
+    let toolbar_before = toolbar_rect(&app.dock);
     let actions: Vec<_> = output.actions.into_iter().chain(output.requested).filter_map(keep_rail_icons).collect();
     if !actions.is_empty() {
         let dock = Arc::make_mut(&mut app.dock);
@@ -714,6 +724,7 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
             drop(dock.apply(action, false, permissions));
         }
     }
+    keep_a_placed_toolbar(app, toolbar_before);
     let after = right_of(&app.dock);
     if after != before {
         app.right_panel_chosen(before, after);
@@ -898,7 +909,10 @@ pub fn command(app: &mut PdfCraftApp, reset: bool, params: &Value) -> Result<Val
 /// `ui.dock.apply {action}`: one dock action applied to the workspace under the panels' permissions.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn dock_method(app: &mut PdfCraftApp, method: &str, params: &Value) -> Option<Result<Value, String>> {
-    dock_rpc::dock_method(Arc::make_mut(&mut app.dock), &*app.dock_specs, false, method, params)
+    let toolbar_before = toolbar_rect(&app.dock);
+    let result = dock_rpc::dock_method(Arc::make_mut(&mut app.dock), &*app.dock_specs, false, method, params);
+    keep_a_placed_toolbar(app, toolbar_before);
+    result
 }
 
 /// The framework's dock table is the desktop's (`craft::automation::dock`): the web answers no dock method.
