@@ -31,15 +31,24 @@ fn frame_row_rect(row: &[usize], lines: &[TextLine]) -> Option<[f64; 4]> {
 /// that does not share it is not merely an indented or full-width left-aligned line, so its own
 /// centre is the only remaining explanation for where it sits.
 fn neighbour_left(lines: &[TextLine], block: &TextBlock) -> Option<f64> {
+    let others = lines.iter().enumerate().filter(|(i, _)| !block.lines.contains(i)).map(|(_, line)| line.rect[0]);
+    commonest_edge(others, block.rect[0])
+}
+
+/// The left edge most of `lefts` share, in quarter-point buckets (equal edges found through different runs still
+/// agree). Edges as common as each other are told apart by their distance from `own` (the paragraph's own left
+/// edge), then by the leftmost, so the same page gives the same edge on every run (#9327): a hash map's order
+/// decided it before, and with it whether a one-row paragraph counted as centred.
+fn commonest_edge(lefts: impl Iterator<Item = f64>, own: f64) -> Option<f64> {
     let mut edges: HashMap<i64, usize> = HashMap::new();
-    for (i, line) in lines.iter().enumerate() {
-        if block.lines.contains(&i) {
-            continue;
-        }
-        // Quarter-point buckets: equal edges found through different runs still agree.
-        *edges.entry((line.rect[0] * 4.0).round() as i64).or_insert(0) += 1;
+    for left in lefts {
+        *edges.entry((left * 4.0).round() as i64).or_insert(0) += 1;
     }
-    let (best, _) = edges.into_iter().max_by_key(|(_, count)| *count)?;
+    // The distance is from the paragraph's own edge as it is, not its bucket: an edge a tenth of a point nearer is nearer.
+    let distance = |edge: i64| (edge as f64 / 4.0 - own).abs();
+    let (best, _) = edges
+        .into_iter()
+        .max_by(|&(a, a_count), &(b, b_count)| a_count.cmp(&b_count).then_with(|| distance(b).total_cmp(&distance(a))).then_with(|| b.cmp(&a)))?;
     Some(best as f64 / 4.0)
 }
 
@@ -490,4 +499,30 @@ fn median_size(sizes: impl Iterator<Item = f64>) -> Option<f64> {
     let middle = sizes.len() / 2;
     let upper = sizes.get(middle).copied()?;
     if sizes.len().is_multiple_of(2) { sizes.get(middle.saturating_sub(1)).map(|lower| (lower + upper) / 2.0) } else { Some(upper) }
+}
+
+#[cfg(test)]
+mod commonest_edge_tests {
+    use super::commonest_edge;
+
+    #[test]
+    fn the_commonest_left_edge_wins() {
+        assert_eq!(commonest_edge([72.0, 72.0, 100.0].into_iter(), 300.0), Some(72.0));
+        assert_eq!(commonest_edge(std::iter::empty(), 72.0), None);
+        // Quarter-point buckets: 72.1 and 72.0 are one edge.
+        assert_eq!(commonest_edge([72.1, 72.0, 100.0].into_iter(), 300.0), Some(72.0));
+    }
+
+    /// #9327: three centred rows of different widths give three edges seen once each. Every run picks the same one,
+    /// the one nearest the paragraph's own left edge, then the leftmost; a fresh map each time had its own order.
+    #[test]
+    fn a_tie_between_edges_is_broken_the_same_way_every_time() {
+        for _ in 0..64 {
+            assert_eq!(commonest_edge([150.0, 120.0, 180.0].into_iter(), 175.0), Some(180.0));
+            assert_eq!(commonest_edge([150.0, 120.0, 180.0].into_iter(), 135.0), Some(120.0), "equally near: the leftmost");
+            assert_eq!(commonest_edge([150.0, 120.0, 180.0, 120.0].into_iter(), 180.0), Some(120.0), "a commoner edge still wins");
+            // The paragraph's own edge counts unrounded: 135.1 is nearer 150 than 120.
+            assert_eq!(commonest_edge([150.0, 120.0, 180.0].into_iter(), 135.1), Some(150.0), "a fraction nearer is nearer");
+        }
+    }
 }
