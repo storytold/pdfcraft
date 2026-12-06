@@ -913,8 +913,15 @@ impl PdfCraftApp {
                 }
             }
             "form.clear" => {
-                if let Some(i) = active {
-                    self.views[i].session.forms.discard_typing();
+                if let Some(doc) = active.and_then(|i| self.views.get(i)).map(|view| view.id) {
+                    for view in self.views.iter_mut().filter(|view| view.id == doc) {
+                        view.session.forms.discard_typing();
+                        if let Some(draft) = view.session.forms.committed.take()
+                            && matches!(&view.session.pending_edit, Some(Edit::SetFieldValue { name, .. }) if *name == draft.name)
+                        {
+                            view.session.pending_edit = None;
+                        }
+                    }
                 }
                 self.apply_edit(ctx, Edit::ResetForm { names: None });
             }
