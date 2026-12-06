@@ -315,12 +315,15 @@ impl PdfCraftApp {
                         }
                         Err(e) => {
                             self.twain_scan_draft.devices.clear();
+                            self.twain_scan_draft.selected = None;
                             self.twain_scan_draft.discovery_error = Some(e.to_string());
                         }
                     }
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.twain_discovery_run = None;
+                    self.twain_scan_draft.devices.clear();
+                    self.twain_scan_draft.selected = None;
                     self.twain_scan_draft.discovery_error = Some("scanner discovery stopped unexpectedly".into());
                 }
                 Err(mpsc::TryRecvError::Empty) => {
