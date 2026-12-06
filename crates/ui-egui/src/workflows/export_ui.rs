@@ -325,8 +325,14 @@ impl PdfCraftApp {
         if old == new {
             return;
         }
-        if let Some(dir) = self.export_folders.remove(old) {
-            self.export_folders.insert(new, dir);
+        // The file saved over at `new` no longer exists as itself, so its remembered folder goes too.
+        match self.export_folders.remove(old) {
+            Some(dir) => {
+                self.export_folders.insert(new, dir);
+            }
+            None => {
+                self.export_folders.remove(&new);
+            }
         }
     }
 
@@ -362,7 +368,9 @@ impl PdfCraftApp {
                 request = request.directory(dir);
             }
             self.pick_first(request, None, move |app, _, dir| {
-                if let Some(path) = doc_path {
+                // The panel can be modeless (macOS): a rename meanwhile moved the document, so ask for its path now.
+                let path = app.session.get(id).and_then(|d| d.path.as_deref().map(PathBuf::from)).or(doc_path);
+                if let Some(path) = path {
                     app.remember_export_folder(path, dir.clone());
                 }
                 task(app, dir)
@@ -556,5 +564,10 @@ mod tests {
         // Same path -> kept in place.
         app.move_export_folder(&new, new.clone());
         assert_eq!(app.export_folders.get(&new), Some(&picked));
+
+        // Saving a document with no entry over a file that had one drops the replaced file's entry.
+        let other = PathBuf::from("/docs/c.pdf");
+        app.move_export_folder(&other, new.clone());
+        assert_eq!(app.export_folders.get(&new), None);
     }
 }
