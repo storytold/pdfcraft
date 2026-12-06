@@ -182,7 +182,10 @@ pub(super) fn union(a: &mut [f32; 4], b: &[f32; 4]) {
 ///    A smaller glyph right next to the previous one (a sub- or superscript) stays in the segment.
 ///    Segments on the same baseline that nearly touch are merged (text drawn out of order), and so
 ///    is a table cell padded with spaces with the next cell of its row (`PADDED_FIELD`).
-/// 2. *Blocks:* segments stacked with line-sized gaps and overlapping horizontally.
+/// 2. *Blocks:* segments stacked with line-sized gaps and overlapping horizontally. A line under a label
+///    that stands alone in its block, narrower than [`SAME_LINE_GAP`] heights with a value on its
+///    baseline to its right, does not join it (#9144): the two are a row, and the line is the row's
+///    continuation or a new paragraph.
 /// 3. *Block order:* repeatedly take the top-most remaining block, preferring a block to its left
 ///    that overlaps it vertically (so columns read left, then right). A column goes on first (#3658):
 ///    the nearest block below the last one, overlapping it horizontally and at most 2.5 heights of
@@ -483,12 +486,32 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
     // 2. Blocks.
     let mut by_top: Vec<usize> = (0..segs.len()).collect();
     by_top.sort_by(|a, b| segs[*a].bbox[1].total_cmp(&segs[*b].bbox[1]));
+    // Whether a segment is the label of a row: narrower than [`SAME_LINE_GAP`] heights, with a value continuing
+    // its baseline to its right ([`same_line`]), as [`joins_line`] takes a label. A lone clause number with its
+    // sentence after a tab gap is one (#9144). Segments on one baseline are next to each other by baseline, so
+    // each is compared only with those less than a fifth of its height away.
+    let baseline = |s: &Seg| s.bbox[3] - 0.2 * s.h;
+    let mut by_baseline: Vec<usize> = (0..segs.len()).collect();
+    by_baseline.sort_by(|a, b| baseline(&segs[*a]).total_cmp(&baseline(&segs[*b])));
+    let mut labels_row = vec![false; segs.len()];
+    for (k, &si) in by_baseline.iter().enumerate() {
+        let s = &segs[si];
+        let near = |j: usize| by_baseline.get(j).is_some_and(|&sj| (baseline(&segs[sj]) - baseline(s)).abs() < 0.2 * s.h);
+        labels_row[si] = s.bbox[2] - s.bbox[0] < SAME_LINE_GAP * s.h
+            && (k + 1..).take_while(|&j| near(j)).chain((0..k).rev().take_while(|&j| near(j))).any(|j| same_line(s, &segs[by_baseline[j]]));
+    }
     let mut blocks: Vec<(Vec<usize>, [f32; 4])> = Vec::new();
     for si in by_top {
         let s = &segs[si];
         let target = blocks.iter().position(|(members, bb)| {
             let Some(&m) = members.last() else { return false };
             let last = &segs[m];
+            // The line under a label that stands alone in its block, at the label's left edge, is not the label's
+            // next line but the row's continuation or a new paragraph: read in the label's block, it comes between
+            // the label and its value.
+            if members.len() == 1 && labels_row[m] {
+                return false;
+            }
             let vgap = s.bbox[1] - last.bbox[3];
             let overlap = s.bbox[2].min(bb[2]) - s.bbox[0].max(bb[0]);
             let minw = (s.bbox[2] - s.bbox[0]).min(bb[2] - bb[0]).max(1.0);
@@ -522,6 +545,18 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
     // The box of a block's first line. Every block is created with one segment, so the block's own box is a fallback
     // that is never used.
     let first_line = |b: usize| blocks[b].0.first().and_then(|&s| segs.get(s)).map_or(blocks[b].1, |s| s.bbox);
+    // A value's continuation can extend underneath its label, so the whole block no longer
+    // appears to the label's right. Prefer that lone label only when the existing LTR line-join
+    // rule pairs it with the multiline block's first line; other column precedence is unchanged.
+    let rtl_segments: Vec<bool> = segs.iter().map(|segment| segment.has_rtl(&glyphs)).collect();
+    let labels_first_line = |label: usize, value: usize| {
+        let Some((&label_line, rest)) = blocks[label].0.split_first() else { return false };
+        let Some(&value_line) = blocks[value].0.first() else { return false };
+        rest.is_empty()
+            && labels_row[label_line]
+            && blocks[value].0.len() > 1
+            && joins_line(&segs, Some((label_line, rtl_segments[label_line], true)), value_line, true, true, rtl_segments[value_line]).is_some()
+    };
     while let Some(&top) = remaining.iter().min_by(|a, b| blocks[**a].1[1].total_cmp(&blocks[**b].1[1])) {
         // A column goes on past a paragraph gap (#3658): the nearest block below the one just read that overlaps it
         // horizontally comes next, if the gap above it is at most two and a half heights of the last line read (a
@@ -568,7 +603,7 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
             remaining
                 .iter()
                 .copied()
-                .filter(|c| beside_left(&tb, &blocks[*c].1))
+                .filter(|&c| beside_left(&tb, &blocks[c].1) || labels_first_line(c, top))
                 .min_by(|a, b| blocks[*a].1[0].total_cmp(&blocks[*b].1[0]))
                 .unwrap_or(top)
         });
