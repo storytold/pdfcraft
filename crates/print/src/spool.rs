@@ -325,16 +325,52 @@ fn time_left(deadline: std::time::Instant) -> std::io::Result<std::time::Duratio
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::TimedOut, "cupsd did not answer in time"))
 }
 
+/// The most connection threads left waiting on a stalled cupsd or resolver at once.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+const MAX_WAITING_CONNECTIONS: usize = 4;
+
+/// Connection threads started and not yet finished.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+static CONNECTIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// `work` on a thread of its own, waited for until `deadline`: connecting to a socket and looking
 /// up a host have no timeout of their own, and a stalled cupsd or resolver must not hold the
 /// dialog past it. A thread still waiting then is left to finish on its own.
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 fn by_deadline<T: Send + 'static>(deadline: std::time::Instant, work: impl FnOnce() -> std::io::Result<T> + Send + 'static) -> std::io::Result<T> {
+    by_deadline_among(&CONNECTIONS, MAX_WAITING_CONNECTIONS, deadline, work)
+}
+
+/// [`by_deadline`] counting its threads in `running`: with `most` of them still running (each
+/// stuck on a cupsd that does not answer), no other is started and the call fails at once, so
+/// opening the dialog again and again cannot pile threads up.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+pub(crate) fn by_deadline_among<T: Send + 'static>(
+    running: &'static std::sync::atomic::AtomicUsize,
+    most: usize,
+    deadline: std::time::Instant,
+    work: impl FnOnce() -> std::io::Result<T> + Send + 'static,
+) -> std::io::Result<T> {
+    use std::sync::atomic::Ordering;
+    let left = time_left(deadline)?;
+    if running.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < most).then_some(n + 1)).is_err() {
+        return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "earlier connections to cupsd are still waiting"));
+    }
+    /// Counts the thread out however it ends, a panic included.
+    struct Finished(&'static std::sync::atomic::AtomicUsize);
+    impl Drop for Finished {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+        }
+    }
+    let finished = Finished(running);
     let (tx, rx) = std::sync::mpsc::channel();
+    // A thread that cannot be started drops `finished` with the closure and so is counted out.
     std::thread::Builder::new().name("cupsd connection".into()).spawn(move || {
+        let _finished = finished;
         let _ = tx.send(work());
     })?;
-    match rx.recv_timeout(time_left(deadline)?) {
+    match rx.recv_timeout(left) {
         Ok(result) => result,
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "cupsd did not answer in time")),
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(std::io::Error::other("the connection to cupsd was lost")),

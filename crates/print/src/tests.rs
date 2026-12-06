@@ -1354,6 +1354,42 @@ mod cups_options {
         assert_eq!(spool::ppd_from_response(denied.as_bytes()), None);
     }
 
+    /// Threads stuck on a cupsd that never answers are capped: past the cap the request fails at
+    /// once, without starting another, and a thread that finishes makes room again.
+    #[test]
+    fn waiting_connections_are_capped() {
+        static RUNNING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let soon = || std::time::Instant::now() + std::time::Duration::from_millis(50);
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let held = std::sync::Arc::new(std::sync::Mutex::new(held));
+        for _ in 0..2 {
+            let held = held.clone();
+            let stuck = spool::by_deadline_among(&RUNNING, 2, soon(), move || {
+                let _ = held.lock().unwrap().recv();
+                Ok(())
+            });
+            assert_eq!(stuck.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+        }
+        let started = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let marker = started.clone();
+        let refused = spool::by_deadline_among(&RUNNING, 2, soon(), move || {
+            marker.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        });
+        assert_eq!(refused.unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        assert!(!started.load(std::sync::atomic::Ordering::SeqCst), "no thread past the cap");
+
+        // One stuck thread finishes: there is room again.
+        release.send(()).unwrap();
+        let wait = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while RUNNING.load(std::sync::atomic::Ordering::SeqCst) > 1 && std::time::Instant::now() < wait {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let later = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        assert_eq!(spool::by_deadline_among(&RUNNING, 2, later, || Ok(7)).unwrap(), 7);
+        release.send(()).unwrap();
+    }
+
     #[test]
     fn cups_server_names_the_servers_asked() {
         use spool::CupsServer;
