@@ -464,6 +464,7 @@ pub(crate) fn revealed_under_paint(doc: &Document, page: usize, invisible: bool,
 /// none otherwise. The page was checked to take them ([`check_on_top`]) before the edit began.
 pub(crate) fn lift_on_top(over: bool, paragraph: &mut Vec<pdfcraft_content::Op>) -> Vec<pdfcraft_content::Op> {
     if over { std::mem::take(paragraph) } else { Vec::new() }
+}
 
 fn too_large_on_top() -> EditError {
     EditError::Invalid("the page's content is too large to check for open marked content before adding anything on top of it".into())
