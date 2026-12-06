@@ -112,23 +112,35 @@ fn ordinary_widths_are_unchanged() {
 }
 
 /// Matrices that collapse, shrink past what `f32` can invert or aren't finite, with widths of
-/// 0, below 0 and huge: each page renders, and a zero width under an ordinary matrix after them
-/// is still a pixel.
+/// 0, below 0 and huge: each page renders, with the ink each case should leave, and a zero
+/// width under an ordinary matrix after them is still a pixel.
 #[test]
 fn degenerate_matrices_and_widths_render() {
     // PDF numbers have no exponents: Rust prints these in full.
     let (tiny, tinier, huge) = (1e-30_f32, 1e-45_f32, 1e38_f32);
-    for content in [
-        "q 0 0 0 0 0 0 cm 0 w 0 0 m 1 1 l S Q".to_string(),
-        "q 0 0 0 1 0 0 cm 0 w 0 0 m 1 1 l S Q".to_string(),
-        format!("q {tiny} 0 0 {tiny} 0 0 cm 0 w 0 0 m {huge} {huge} l S Q"),
-        format!("q {tinier} 0 0 {tinier} 0 0 cm 0 w 0 0 m 1 1 l S Q"),
-        format!("q {huge} 0 0 {huge} 0 0 cm 0 w 0 0 m 1 1 l S Q"),
-        "q 400 0 0 400 0 0 cm -1 w 0.01 0.05 m 0.09 0.05 l S Q".to_string(),
-        format!("q 400 0 0 400 0 0 cm {huge} w 0.01 0.05 m 0.09 0.05 l S Q"),
+    // The total ink each page may leave, in device pixels (a black pixel is 1). `None` checks
+    // only that the page renders: under a 1e38 matrix the path's device coordinates are past
+    // what `f32` holds exactly, so the shape drawn is the rasterizer's, not the line width's.
+    for (content, ink_range) in [
+        // A collapsed matrix draws nothing: the stroke has no area on the device.
+        ("q 0 0 0 0 0 0 cm 0 w 0 0 m 1 1 l S Q".to_string(), Some((0.0, 0.0))),
+        ("q 0 0 0 1 0 0 cm 0 w 0 0 m 1 1 l S Q".to_string(), Some((0.0, 0.0))),
+        // One pixel is 1e30 user units: a 1-pixel diagonal, never more than the page's
+        // diagonal (57 pixels) of ink.
+        (format!("q {tiny} 0 0 {tiny} 0 0 cm 0 w 0 0 m {huge} {huge} l S Q"), Some((1.0, 60.0))),
+        // One pixel is no finite number of user units: the 0.01 floor applies, far below a pixel.
+        (format!("q {tinier} 0 0 {tinier} 0 0 cm 0 w 0 0 m 1 1 l S Q"), Some((0.0, 0.0))),
+        (format!("q {huge} 0 0 {huge} 0 0 cm 0 w 0 0 m 1 1 l S Q"), None),
+        // Drawn as width 0: one pixel thick along the 32-pixel line.
+        ("q 400 0 0 400 0 0 cm -1 w 0.01 0.05 m 0.09 0.05 l S Q".to_string(), Some((31.0, 33.0))),
+        // Clamped, not NaN or 0: every row of the line's 32 columns, 40 × 32 = 1280.
+        (format!("q 400 0 0 400 0 0 cm {huge} w 0.01 0.05 m 0.09 0.05 l S Q"), Some((1280.0, 1280.0))),
     ] {
         let (_, ink) = ink_page(&content);
-        assert!(ink.iter().all(|v| v.is_finite()), "{content}");
+        let total: f32 = ink.iter().sum();
+        if let Some((low, high)) = ink_range {
+            assert!((low..=high).contains(&total), "{content}: {total} px of ink, want {low} to {high}");
+        }
     }
     let got = thickness_across(&format!("q {tiny} 0 0 {tiny} 0 0 cm Q 0 w 4 20 m 36 20 l S"), 20);
     assert!(near(got, 1.0), "after them a zero-width line is {got} px thick");
