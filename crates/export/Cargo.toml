@@ -1,6 +1,6 @@
 [package]
 name = "pdfcraft-export"
-description = "Export a PDF to HTML, Word (.docx) and RTF from its paragraphs and images"
+description = "Export a PDF to HTML, Word (.docx), RTF and DXF from its paragraphs, images and vector paths"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -21,6 +21,13 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 craft-pptx.workspace = true
 craft-xml.workspace = true
 craft-zip.workspace = true
+craft-dxf.workspace = true
+pdfcraft-cos.workspace = true
+pdfcraft-content.workspace = true
+pdfcraft-model.workspace = true
+pdfcraft-fonts.workspace = true
+serde.workspace = true
 
 [dev-dependencies]
 flate2.workspace = true
+pdfcraft-testkit.workspace = true

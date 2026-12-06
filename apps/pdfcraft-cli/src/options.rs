@@ -126,6 +126,29 @@ pub(crate) const RENDER_OPTIONS: &[OptionSpec] = &[
     OptionSpec { name: "--password", takes_value: true },
 ];
 
+pub(crate) const EXPORT_DXF_OPTIONS: &[OptionSpec] = &[
+    OptionSpec { name: "--out", takes_value: true },
+    OptionSpec { name: "--pages", takes_value: true },
+    OptionSpec { name: "--units", takes_value: true },
+    OptionSpec { name: "--scale", takes_value: true },
+    OptionSpec { name: "--version", takes_value: true },
+    OptionSpec { name: "--tolerance", takes_value: true },
+    OptionSpec { name: "--no-layers", takes_value: false },
+    OptionSpec { name: "--include-text", takes_value: false },
+    OptionSpec { name: "--no-arc-fitting", takes_value: false },
+    OptionSpec { name: "--password", takes_value: true },
+];
+
+pub(crate) const VECTORS_OPTIONS: &[OptionSpec] = &[
+    OptionSpec { name: "--page", takes_value: true },
+    OptionSpec { name: "--max-primitives", takes_value: true },
+    OptionSpec { name: "--tolerance", takes_value: true },
+    OptionSpec { name: "--summary-only", takes_value: false },
+    OptionSpec { name: "--no-text", takes_value: false },
+    OptionSpec { name: "--no-arc-fitting", takes_value: false },
+    OptionSpec { name: "--password", takes_value: true },
+];
+
 pub(crate) const CHECK_ONE_OPTIONS: &[OptionSpec] =
     &[OptionSpec { name: "--dpi", takes_value: true }, OptionSpec { name: "--edit", takes_value: false }];
 
