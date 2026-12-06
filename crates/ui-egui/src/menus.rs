@@ -685,9 +685,11 @@ mod tests {
         assert_eq!(item(&windows, &quit).shortcut, None, "Exit shows no shortcut on Windows");
         ctx.set_os(egui::os::OperatingSystem::Nix);
         let linux = craft::menu::layout(&app.menu_bar(&ctx), Target::Linux, &layout_options()).bar;
-        assert_eq!(item(&linux, &quit).shortcut, chord(Shortcut::cmd("Q")), "Quit keeps Ctrl+Q on Linux");
+        let expected = extra(QUIT).and_then(|(_, _, s)| s.and_then(chord));
+        assert!(expected.is_some(), "the registry gives Quit a shortcut");
+        assert_eq!(item(&linux, &quit).shortcut, expected, "Quit keeps the registry's shortcut on Linux");
         ctx.set_os(egui::os::OperatingSystem::Mac);
         let mac = craft::menu::mac_layout(&app.menu_bar(&ctx), &layout_options()).bar;
-        assert_eq!(item(&mac, &quit).shortcut, chord(Shortcut::cmd("Q")), "Quit keeps its macOS shortcut");
+        assert_eq!(item(&mac, &quit).shortcut, expected, "Quit keeps the registry's shortcut on macOS");
     }
 }
