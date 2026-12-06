@@ -1484,6 +1484,33 @@ fn split_files_splits_each_file_and_reports_the_ones_that_fail() {
     }
 }
 
+/// A file that fails before writing leaves its name free for a later file of the same name, and a
+/// file whose writes stop partway lists the parts it did write, so the result matches the folder.
+#[test]
+fn split_files_frees_a_failed_name_and_lists_parts_written_before_a_failure() {
+    let dir = workdir("split-files-failures");
+    std::fs::create_dir_all(dir.join("broken")).unwrap();
+    std::fs::write(dir.join("broken").join("g.pdf"), b"not a pdf").unwrap();
+    std::fs::write(dir.join("g.pdf"), fixture(2)).unwrap();
+    let mut a = auto(&dir);
+    let r = ok(&mut a, "doc_split_files", json!({ "paths": ["broken/g.pdf", "g.pdf"], "every": 1, "out_dir": "freed" }));
+    assert!(r["results"][0]["error"].is_string(), "{r}");
+    assert!(r["results"][1]["files"].as_array().is_some_and(|f| !f.is_empty()), "{r}");
+
+    // A folder where the second part would go stops the writes after the first part.
+    std::fs::write(dir.join("h.pdf"), fixture(3)).unwrap();
+    std::fs::create_dir_all(dir.join("partial").join("h-part2.pdf").join("inside")).unwrap();
+    let r = ok(&mut a, "doc_split_files", json!({ "paths": ["h.pdf"], "every": 1, "out_dir": "partial" }));
+    let result = &r["results"][0];
+    assert!(result["error"].is_string(), "{r}");
+    assert_eq!(r["split"].as_u64(), Some(0), "{r}");
+    let listed: Vec<_> = result["files"].as_array().unwrap().iter().map(|f| PathBuf::from(f["path"].as_str().unwrap())).collect();
+    let written: Vec<_> = std::fs::read_dir(dir.join("partial")).unwrap().map(|e| e.unwrap().path()).filter(|p| p.is_file()).collect();
+    assert!(!written.is_empty());
+    assert_eq!(listed.len(), written.len(), "{r}");
+    assert!(listed.iter().all(|p| p.is_file()), "{r}");
+}
+
 #[test]
 fn errors_are_specific_and_safe() {
     let dir = workdir("errors");

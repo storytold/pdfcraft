@@ -402,7 +402,10 @@ impl Automation {
         let (parts, titles) = self.split_parts(id, &choice)?;
         let dir = self.resolve(a.str("out_dir")?, true)?;
         std::fs::create_dir_all(&dir).map_err(|e| failed(format!("{}: {e}", dir.display())))?;
-        let files = write_parts(&dir, &stem, &parts, &titles, &mut std::collections::HashSet::new())?;
+        let (files, stopped) = write_parts(&dir, &stem, &parts, &titles, &mut std::collections::HashSet::new());
+        if let Some(e) = stopped {
+            return Err(e);
+        }
         Ok(json!({ "files": files }))
     }
 
@@ -444,10 +447,12 @@ impl Automation {
         for (path, password) in paths.iter().zip(&passwords) {
             let outcome = self.split_one_file(path, password.as_deref(), &choice, &dir, &mut stems, &mut used);
             results.push(match outcome {
-                Ok(files) => {
+                Ok((files, None)) => {
                     split += 1;
                     json!({ "path": path, "files": files })
                 }
+                // A write failed partway: the parts written before it are on disk, so they are listed with the error.
+                Ok((files, Some(e))) => json!({ "path": path, "files": files, "error": e.to_string() }),
                 Err(e) => json!({ "path": path, "error": e.to_string() }),
             });
         }
@@ -462,11 +467,14 @@ impl Automation {
         dir: &Path,
         stems: &mut std::collections::HashSet<String>,
         used: &mut std::collections::HashSet<String>,
-    ) -> Result<Vec<Value>> {
+    ) -> Result<(Vec<Value>, Option<ToolError>)> {
         let path = self.resolve(requested, false)?;
         let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "part".into());
         // Parts are named after the file, so a second file of the same name would write over the first one's parts.
-        if !stems.insert(disk_key(dir, &stem)) {
+        // The name is taken only once this file's parts are about to be written: a file that fails earlier wrote
+        // nothing, so a later file of the same name still splits.
+        let key = disk_key(dir, &stem);
+        if stems.contains(&key) {
             return Err(failed(format!("another file named {stem:?} is already in this split")));
         }
         let bytes = read_input(&path)?;
@@ -475,7 +483,8 @@ impl Automation {
         let parts = self.split_parts(id, choice);
         self.session.close(id);
         let (parts, titles) = parts?;
-        write_parts(dir, &stem, &parts, &titles, used)
+        stems.insert(key);
+        Ok(write_parts(dir, &stem, &parts, &titles, used))
     }
 
     /// The parts of the open document `id` as (first page, last page, bytes), and the bookmark titles they start at.
@@ -529,13 +538,14 @@ fn split_choice(a: &Args) -> Result<SplitChoice> {
 
 /// Writes the parts into `dir` as `<stem>-partK.pdf` (or `<stem>-<bookmark title>.pdf`); `used` holds the names
 /// already written in this run, compared case-insensitively, so a repeated name gets -2, -3, ...
+/// Returns the parts written and, if a write failed, the error that stopped it; the parts before it stay on disk.
 fn write_parts(
     dir: &Path,
     stem: &str,
     parts: &[pdfcraft_engine::SplitPart],
     titles: &[(usize, String)],
     used: &mut std::collections::HashSet<String>,
-) -> Result<Vec<Value>> {
+) -> (Vec<Value>, Option<ToolError>) {
     let mut files = Vec::new();
     for (i, (first, last, bytes)) in parts.iter().enumerate() {
         let safe = |t: &str| t.chars().map(|c| if c.is_alphanumeric() || " -_.,()".contains(c) { c } else { '_' }).collect::<String>();
@@ -557,10 +567,12 @@ fn write_parts(
             unique = format!("{base}-{n}.pdf");
         }
         let path = child(dir, &unique);
-        write_atomic(&path, bytes)?;
+        if let Err(e) = write_atomic(&path, bytes) {
+            return (files, Some(e));
+        }
         files.push(json!({ "path": path.to_string_lossy(), "first_page": first, "last_page": last }));
     }
-    Ok(files)
+    (files, None)
 }
 
 /// The name `child` writes `name` as inside `dir`, lowercased, so names that land on the same file compare equal.
