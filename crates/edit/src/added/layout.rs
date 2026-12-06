@@ -189,11 +189,37 @@ pub(super) fn is_hebrew(c: char) -> bool {
     matches!(u32::from(c), 0x0591..=0x05F4 | 0xFB1D..=0xFB4F)
 }
 
-/// The first character of `t` that would be drawn as `?`: outside WinAnsiEncoding and the extra
-/// Latin letters of the standard fonts (`pdfcraft_fonts::latin_drawable`, #2098), and not drawn
-/// with the craft-fonts Arabic (#125) or Hebrew (#128) face, or Arabic or Hebrew that the face can't
-/// draw (or that has no face to draw it). Page-content tools refuse such text; the Add-text editor
-/// keeps it open.
+/// Whether `c` is drawn by neither the standard font (WinAnsi) nor the bundled Inter face:
+/// the character the Add-text path can't show. `\n` splits lines; other control characters
+/// (a lone `\r`, `\t`'s non-tab siblings) are drawn as `?` and don't count as face coverage.
+fn undrawable_char(c: char) -> bool {
+    if !pdfcraft_fonts::win_ansi_encodable(c) && (0..=0x1f).contains(&u32::from(c)) && c != '\n' {
+        return true;
+    }
+    !pdfcraft_fonts::win_ansi_encodable(c)
+        && !pdfcraft_fonts::document_latin_fonts(false).into_iter().next().is_some_and(|f| pdfcraft_fonts::embedding::covers(f.bytes, &c.to_string()))
+}
+
+/// The encoding `t` is drawn with in its own standard font when it has Central European letters
+/// (č ć đ ł ő …) the font carries but WinAnsi has no code for (#2098): WinAnsiEncoding with those
+/// letters at codes of their own in `/Differences`. `None` when the text is all WinAnsi, has a
+/// character the standard fonts lack (Greek, Cyrillic, comma-below letters ș ț, or Arabic, Hebrew
+/// and Thai), has more of the letters than codes to spare, or is in Courier, whose stand-in in a
+/// widely used viewer has no glyphs for them (review on #3076). Text with a letter outside WinAnsi
+/// and no such encoding is drawn whole in the bundled Inter face (#9016), or, with Arabic, Hebrew
+/// or Thai, laid out by `draw_shaped`.
+pub(super) fn latin_encoding(t: &AddedText) -> Option<pdfcraft_fonts::LatinEncoding> {
+    if t.family == Family::Courier || t.font_resource.is_some() {
+        return None;
+    }
+    pdfcraft_fonts::LatinEncoding::for_text(&t.text)
+}
+
+/// The first character of `t` that would be drawn as `?`: outside WinAnsiEncoding, the Central
+/// European letters its standard font carries ([`latin_encoding`], #2098) and the bundled Inter
+/// face (Greek, Cyrillic), or not drawn with the craft-fonts Arabic (#125) or Hebrew (#128) face,
+/// or Arabic or Hebrew that the face can't draw (or that has no face to draw it). Page-content
+/// tools refuse such text; the Add-text editor keeps it open.
 pub fn first_undrawable(t: &AddedText) -> Option<char> {
     if t.font_resource.is_some() {
         return None;
@@ -203,11 +229,6 @@ pub fn first_undrawable(t: &AddedText) -> Option<char> {
             return Some(c);
         }
         let rest = AddedText { text: t.text.chars().filter(|c| !is_thai(*c)).collect(), ..t.clone() };
-        // Text with Thai is laid out by `draw_shaped`, which writes its Latin runs in WinAnsi:
-        // the extra letters (#2098) get no codes of their own there and would come out as `?`.
-        if let Some(c) = rest.text.chars().find(|c| pdfcraft_fonts::extra_letter(*c).is_some()) {
-            return Some(c);
-        }
         return first_undrawable(&rest);
     }
     // Arabic or Hebrew that nothing can draw: there's no face, or the face lacks it.
@@ -217,24 +238,21 @@ pub fn first_undrawable(t: &AddedText) -> Option<char> {
         return Some(c);
     }
     if !shaped_by_a_face(t) {
-        // A widely used viewer's stand-in for Courier has no glyphs for the extra letters (it
-        // draws boxes, review on #3076), so Courier keeps refusing them.
-        if t.family == Family::Courier
-            && let Some(c) = t.text.chars().find(|c| pdfcraft_fonts::extra_letter(*c).is_some())
-        {
-            return Some(c);
+        // Drawn line by line in the item's standard font, with codes of their own for the
+        // Central European letters it carries (#2098), or else whole in the bundled Inter face
+        // (`\n` splits lines). Without the face that is also how `draw` redraws an existing
+        // item, so it's checked that way.
+        if latin_encoding(t).is_some() {
+            return None;
         }
-        // Drawn line by line in the item's standard font (`\n` splits lines). Without the face
-        // that is also how `draw` redraws an existing item, so it's checked that way.
-        // The extra letters need codes of their own in one encoding for the whole item; a text
-        // that leaves too few would have the last of them written as `?` (review on #3076).
-        return t.text.split('\n').find_map(pdfcraft_fonts::first_non_latin).or_else(|| pdfcraft_fonts::LatinEncoding::first_without_code(&t.text));
+        return t.text.split('\n').find_map(|line| line.chars().find(|c| undrawable_char(*c)));
     }
-    // What `shaped_layout` leaves to the standard font, exactly as `draw_shaped` splits it.
+    // What `shaped_layout` leaves to the standard font or the bundled Inter face, exactly as
+    // `draw_shaped` splits it.
     wrapped(t).into_iter().find_map(|(line, rtl, _)| {
         let (pieces, _) = shaped_layout(t, &line, rtl).ok()?;
         pieces.iter().find_map(|p| match p {
-            Piece::Latin(s) => pdfcraft_fonts::first_non_win_ansi(s),
+            Piece::Latin(s) => s.chars().find(|c| undrawable_char(*c)),
             Piece::Shaped(_) => None,
         })
     })

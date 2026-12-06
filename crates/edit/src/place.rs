@@ -616,9 +616,3 @@ pub(crate) fn undrawable(c: char) -> EditError {
 pub fn undrawable_message(c: char) -> String {
     format!("the standard fonts can't draw \"{c}\" (U+{:04X})", u32::from(c))
 }
-
-/// The wording of the refusal for Courier text with `c`, a letter Helvetica and Times draw but
-/// a widely used viewer's stand-in for Courier doesn't (review on #3076).
-pub fn courier_undrawable_message(c: char) -> String {
-    format!("Courier can't draw \"{c}\" (U+{:04X}) in other PDF viewers; Helvetica and Times can", u32::from(c))
-}

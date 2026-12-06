@@ -458,9 +458,7 @@ impl PdfCraftApp {
         let Some(view) = self.views.get_mut(i) else { return true };
         if let Some(c) = view.session.content.blocked() {
             view.session.content.hold_blocked();
-            // The draft stays, so its own warning applies (Courier names the letters it refuses).
-            let message = view.session.content.blocked_message(c);
-            self.notify(message);
+            self.notify(crate::content_ui::undrawable_message(c));
             return false;
         }
         if let Some(ed) = view.session.line_editor.take()
@@ -1057,8 +1055,7 @@ impl PdfCraftApp {
         });
         if let Some(c) = blocked {
             self.active = Some(i);
-            let message = self.views.get(i).map_or_else(|| crate::content_ui::undrawable_message(c), |v| v.session.content.blocked_message(c));
-            self.notify(message);
+            self.notify(crate::content_ui::undrawable_message(c));
             return false;
         }
         let typing = self.views.get(i).is_some_and(|v| {
@@ -1287,6 +1284,7 @@ fn comment_page(edit: &Edit) -> Option<usize> {
         | Edit::MoveAnnotation { page, .. }
         | Edit::ReshapeAnnotation { page, .. }
         | Edit::SetAnnotationPopup { page, .. }
+        | Edit::SetMarkupRange { page, .. }
         | Edit::ResizeAnnotation { page, .. }
         | Edit::StyleAnnotation { page, .. }
         | Edit::FillAnnotation { page, .. }
@@ -1323,6 +1321,8 @@ fn is_form_edit(edit: &Edit) -> bool {
             | Edit::DeleteField { .. }
             | Edit::DeleteWidget { .. }
             | Edit::DuplicateField { .. }
+            | Edit::CopyField { .. }
+            | Edit::PasteField { .. }
             | Edit::SetFieldProps { .. }
             | Edit::SetFieldImage { .. }
             | Edit::SetFieldImageTarget { .. }
