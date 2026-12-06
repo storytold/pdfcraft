@@ -84,7 +84,7 @@ fn clause_conforms(clause: &str, value: &str, work: &mut usize) -> Option<bool> 
         }
         None => ("text", clause),
     };
-    let symbols = tokens(pattern);
+    let symbols = tokens(pattern)?;
     match category {
         // A text picture counts every character as entered (`X` takes a space); numbers and
         // dates are read without the spaces around them.
@@ -102,7 +102,10 @@ enum Sym {
     Literal(String),
 }
 
-fn tokens(pattern: &str) -> Vec<Sym> {
+/// `pattern`'s symbols; `None` when a quoted literal is never closed: a pattern this can't read
+/// (as a clause without its closing brace is), so it passes rather than asking for its tail as a
+/// literal.
+fn tokens(pattern: &str) -> Option<Vec<Sym>> {
     let mut out = Vec::new();
     let mut chars = pattern.chars().peekable();
     while let Some(c) = chars.next() {
@@ -111,6 +114,7 @@ fn tokens(pattern: &str) -> Vec<Sym> {
             continue;
         }
         let mut lit = String::new();
+        let mut closed = false;
         while let Some(d) = chars.next() {
             if d == '\'' {
                 if chars.peek() == Some(&'\'') {
@@ -118,13 +122,17 @@ fn tokens(pattern: &str) -> Vec<Sym> {
                     lit.push('\'');
                     continue;
                 }
+                closed = true;
                 break;
             }
             lit.push(d);
         }
+        if !closed {
+            return None;
+        }
         out.push(Sym::Literal(if lit.is_empty() { "'".into() } else { lit }));
     }
-    out
+    Some(out)
 }
 
 /// A text pattern: `9` a digit, `A` a letter, `O` and `0` a letter or digit, `X` any
@@ -405,6 +413,14 @@ mod tests {
             ("date{YYY-MM-DD}", "abc", None),
             ("date{DD/MM/YYYY J}", "x", None),
             ("date{DD/MM/YYYY}", "x", Some(false)),
+            // A quoted literal never closed: the pattern is not read, as one without its closing
+            // brace is not, so no failure is said; `''` is a quote.
+            ("text{'abc9}", "1234", None),
+            ("text{9'}", "1", None),
+            ("num{9'.}", "1", None),
+            ("date{YYYY'-}", "2026", None),
+            ("text{9''}", "1'", Some(true)),
+            ("text{9''}", "1", Some(false)),
         ];
         for (picture, value, want) in cases {
             assert_eq!(conforms(picture, value), *want, "{picture} {value}");
