@@ -131,7 +131,6 @@ impl PdfCraftApp {
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use super::PdfCraftApp;
-    use crate::agent_scope;
     use craft::ui::contract::{Props as _, ShowContainer as _};
     use craft::ui::runtime::windows::WindowHost;
     use craft::ui::shell::DocumentWindow;
@@ -173,6 +172,7 @@ mod native {
     fn with_shared(root: &mut PdfCraftApp, child: &mut PdfCraftApp, run: impl FnOnce(&mut PdfCraftApp)) -> bool {
         fn swap(root: &mut PdfCraftApp, child: &mut PdfCraftApp) {
             std::mem::swap(&mut root.session, &mut child.session);
+            std::mem::swap(&mut root.agent_input, &mut child.agent_input);
             std::mem::swap(&mut root.watch, &mut child.watch);
             std::mem::swap(&mut root.watch_changes, &mut child.watch_changes);
             std::mem::swap(&mut root.autosave, &mut child.autosave);
@@ -316,14 +316,13 @@ mod native {
         /// Deliver queued commands before changing the app that owns their viewport.
         fn drain_frame_output(&mut self, ctx: &egui::Context) {
             let output = craft::ui::runtime::frame::take_output(ctx);
-            let scope = self.root.agent_scope();
             if let Some(key) = self.command_window {
                 if let Some(window) = self.windows.iter_mut().find(|window| window.key == key) {
                     let viewport = window.viewport.unwrap_or(ViewportId::ROOT);
-                    with_shared(&mut self.root, &mut window.app, |app| app.handle_window_output(ctx, output, viewport, scope.as_ref()));
+                    with_shared(&mut self.root, &mut window.app, |app| app.handle_frame_output(ctx, output, viewport));
                 }
             } else {
-                self.root.handle_window_output(ctx, output, ViewportId::ROOT, scope.as_ref());
+                self.root.handle_frame_output(ctx, output, ViewportId::ROOT);
             }
         }
 
@@ -698,30 +697,14 @@ mod native {
     }
 
     impl PdfCraftApp {
-        /// Managed windows deliver output outside `PdfCraftApp`'s normal scoped hooks.
-        fn handle_window_output(
-            &mut self,
-            ctx: &egui::Context,
-            output: craft::ui::runtime::frame::FrameOutput,
-            viewport: ViewportId,
-            scope: Option<&agent_scope::Guard>,
-        ) {
-            agent_scope::confine(scope, || self.handle_frame_output(ctx, output, viewport));
-        }
-
         /// Deliver this window's UI commands before another window can produce output.
-        fn finish_window_output(
-            &mut self,
-            ctx: &egui::Context,
-            earlier: Option<craft::ui::runtime::frame::FrameOutput>,
-            scope: Option<&agent_scope::Guard>,
-        ) {
+        fn finish_window_output(&mut self, ctx: &egui::Context, earlier: Option<craft::ui::runtime::frame::FrameOutput>) {
             let mut output = earlier.unwrap_or_default();
             let mut current = craft::ui::runtime::frame::take_output(ctx);
             output.fired.append(&mut current.fired);
             output.declined.append(&mut current.declined);
             // One delivery keeps the rejected-field-input guard across both command lists.
-            self.handle_window_output(ctx, output, ctx.viewport_id(), scope);
+            self.handle_frame_output(ctx, output, ctx.viewport_id());
         }
 
         fn take_window(&mut self, ctx: &egui::Context, key: u64) -> Option<Self> {
@@ -861,13 +844,10 @@ mod native {
             // them until its UI has had a chance to refuse field typing for a key command.
             let input_owner = self.command_window;
             let mut input_output = Some(craft::ui::runtime::frame::take_output(&ctx));
-            // The root may settle the injected input during its UI pass; its queued
-            // commands still belong to that input until the host delivers them below.
-            let scope = self.root.agent_scope();
             if !self.root_hidden {
                 self.root.ui(ui, frame);
                 let earlier = if input_owner.is_none() { input_output.take() } else { None };
-                self.root.finish_window_output(&ctx, earlier, scope.as_ref());
+                self.root.finish_window_output(&ctx, earlier);
             }
             for window in &mut self.windows {
                 // Until the compositor confirms the restored root, do not let the
@@ -919,7 +899,7 @@ mod native {
                         app.logic(&ctx, frame);
                         app.ui(ui, frame);
                         let earlier = if input_owner == Some(window.key) { input_output.take() } else { None };
-                        app.finish_window_output(&ctx, earlier, scope.as_ref());
+                        app.finish_window_output(&ctx, earlier);
                     });
                     if shown.output.close_requested.is_some() {
                         app.window_close_requested = true;
@@ -946,13 +926,16 @@ mod native {
                 if let Some(key) = input_owner {
                     if let Some(window) = self.windows.iter_mut().find(|window| window.key == key) {
                         let viewport = window.viewport.unwrap_or(ViewportId::ROOT);
-                        with_shared(&mut self.root, &mut window.app, |app| app.handle_window_output(&ctx, output, viewport, scope.as_ref()));
+                        with_shared(&mut self.root, &mut window.app, |app| app.handle_frame_output(&ctx, output, viewport));
                     }
                 } else {
-                    self.root.handle_window_output(&ctx, output, ViewportId::ROOT, scope.as_ref());
+                    self.root.handle_frame_output(&ctx, output, ViewportId::ROOT);
                 }
             }
             self.route_opens(&ctx);
+            // The input guard belongs to the host and stays in force until the window that
+            // received the input has delivered its frame commands.
+            self.root.settle_agent_input(&ctx);
             self.forward_hidden_notices(&ctx);
             self.reveal_root(&ctx);
             self.collect(&ctx);
@@ -2079,7 +2062,7 @@ mod native {
             let remembered = directory.path().join("closed-in-child.pdf").to_string_lossy().into_owned();
             let (intake, sender) = craft::platform::open::FileIntake::new(craft::host::Wake::none());
             host.root.intake = intake;
-            let scope = agent_scope::deny_all();
+            let scope = crate::agent_scope::deny_all();
             host.root.agent_guard = Some(scope.clone());
             host.root.hold_agent_input(scope.clone());
             let (id, key) = (host.root.views[0].id, host.root.views[0].view_key());
@@ -2835,6 +2818,47 @@ mod native {
             host.raw_input_hook(&ctx, &mut input);
             assert!(!host.root.session.get(id).unwrap().dirty);
             assert!(host.root.session.get(root_id).unwrap().dirty);
+        }
+
+        #[test]
+        fn a_detached_frame_command_keeps_the_agent_read_scope_when_routing_an_open() {
+            use eframe::App as _;
+            let ctx = egui::Context::default();
+            PdfCraftApp::install_runtime(&ctx);
+            let mut host = NativeWindows::new(app());
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("recent.pdf");
+            let bytes = host.root.session.create_blank(300.0, 400.0, 1).unwrap();
+            std::fs::write(&path, bytes.as_slice()).unwrap();
+            host.root.open_bytes(&ctx, "recent.pdf", Some(path.to_string_lossy().into_owned()), bytes.as_ref().clone()).unwrap();
+            let target = host.root.active_ids().unwrap().1;
+
+            let key = host.root.views[0].view_key();
+            assert!(host.root.request_detach_tab(key, None));
+            host.collect(&ctx);
+            let checked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            host.root.hold_agent_input(std::sync::Arc::new({
+                let checked = checked.clone();
+                move |candidate, use_| {
+                    checked.lock().unwrap().push((candidate.to_path_buf(), use_));
+                    Ok(())
+                }
+            }));
+
+            let viewport = ViewportId::from_hash_of("detached-agent-command");
+            let mut input = egui::RawInput::default();
+            input.viewports.entry(viewport).or_default().focused = Some(true);
+            host.windows[0].viewport = Some(viewport);
+            host.windows[0].app.recent.push(host.root.recent[0].clone());
+            host.root.active = Some(0);
+            host.raw_input_hook(&ctx, &mut input);
+            let command = craft::keymap::CommandRef::with_params("file.open_recent", serde_json::json!({"index": 0}));
+            assert!(craft::ui::runtime::commands::fire(&ctx, command, craft::ui::runtime::commands::FireSource::Automation));
+            host.raw_input_hook(&ctx, &mut input);
+            host.route_opens(&ctx);
+
+            assert!(checked.lock().unwrap().contains(&(path, crate::agent_scope::FileUse::Read)));
+            assert_eq!(host.root.active_ids().unwrap().1, target);
         }
 
         #[test]

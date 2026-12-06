@@ -31,18 +31,21 @@ impl PdfCraftApp {
     }
 
     pub(crate) fn handle_frame_output(&mut self, ctx: &egui::Context, output: FrameOutput, viewport: egui::ViewportId) {
-        let typing_refused = std::mem::take(&mut self.typing_refused);
-        for fired in &output.fired {
-            // Rejected field input also rejects a following key command in its
-            // owning window; menu and automation requests keep their own checks.
-            if typing_refused && fired.source == craft::ui::runtime::commands::FireSource::Key {
-                continue;
+        let scope = self.agent_scope();
+        crate::agent_scope::confine(scope.as_ref(), || {
+            let typing_refused = std::mem::take(&mut self.typing_refused);
+            for fired in &output.fired {
+                // Rejected field input also rejects a following key command in its
+                // owning window; menu and automation requests keep their own checks.
+                if typing_refused && fired.source == craft::ui::runtime::commands::FireSource::Key {
+                    continue;
+                }
+                self.run_fired(ctx, fired, viewport);
             }
-            self.run_fired(ctx, fired, viewport);
-        }
-        for declined in &output.declined {
-            self.run_declined(declined);
-        }
+            for declined in &output.declined {
+                self.run_declined(declined);
+            }
+        });
     }
 
     fn sync_host_locale(&mut self) {
