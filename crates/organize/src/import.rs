@@ -17,7 +17,8 @@
 //!   source structure tree is not copied;
 //! - named destinations are resolved against the source's name tree and become explicit ones;
 //! - layers (optional content groups) used by the pages are registered in the destination's
-//!   `/OCProperties`, keeping their default on/off state.
+//!   `/OCProperties`, keeping their default on/off state; the source configuration's name
+//!   and order fill in for ones the destination lacks.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -502,6 +503,9 @@ pub(crate) fn register_layers(dst: &mut Document, src: &Document, ocgs: &[(ObjRe
     let mut all = list(&props, b"OCGs", dst);
     let mut config = props.get(b"D").map(|d| dst.resolve(d)).and_then(|d| d.as_dict().cloned()).unwrap_or_default();
     let (mut on, mut off, mut order) = (list(&config, b"ON", dst), list(&config, b"OFF", dst), list(&config, b"Order", dst));
+    // A destination that already lists its layers keeps that order. One that doesn't gets the
+    // source's `/Order` (group labels included), not the order the pages happened to refer to them.
+    let dest_had_order = !order.is_empty();
     for (from, to) in ocgs {
         let r = Object::Ref(*to);
         if all.contains(&r) {
@@ -511,6 +515,25 @@ pub(crate) fn register_layers(dst: &mut Document, src: &Document, ocgs: &[(ObjRe
         order.push(r.clone());
         if hidden(&Object::Ref(*from)) { off.push(r) } else { on.push(r) }
     }
+    if !dest_had_order && let Some(source_order) = src_config.get(b"Order") {
+        let copied: HashMap<ObjRef, ObjRef> = ocgs.iter().copied().collect();
+        if let Some(Object::Array(mut mapped)) = remap_order(src, source_order, &copied, &mut HashSet::new(), 0) {
+            let mut seen = HashSet::new();
+            order_refs(&Object::Array(mapped.clone()), &mut seen);
+            for (_, to) in ocgs {
+                if seen.insert(*to) {
+                    mapped.push(Object::Ref(*to));
+                }
+            }
+            order = mapped;
+        }
+    }
+    if config_name(dst, &config).is_none() {
+        let name = config_name(src, &src_config).unwrap_or_else(|| Object::String(pdfcraft_cos::PdfString::text("Default")));
+        config.set(b"Name".to_vec(), name);
+    }
+    // The source's `/BaseState` is not copied: each copied layer is in `/ON` or `/OFF` already, and
+    // `/OFF` here would hide every destination layer that `/ON` doesn't list.
     props.set(b"OCGs".to_vec(), Object::Array(all));
     config.set(b"ON".to_vec(), Object::Array(on));
     config.set(b"OFF".to_vec(), Object::Array(off));
@@ -521,6 +544,51 @@ pub(crate) fn register_layers(dst: &mut Document, src: &Document, ocgs: &[(ObjRe
         None => dst.update_dict(root, |c| c.set(b"OCProperties".to_vec(), Object::Dict(props)))?,
     }
     Ok(())
+}
+
+/// A non-empty `/Name` on an optional-content configuration, as its own string.
+fn config_name(doc: &Document, config: &Dict) -> Option<Object> {
+    let text = config.get(b"Name").map(|n| doc.resolve(n)).and_then(|n| n.as_string().filter(|s| !s.bytes.is_empty()).cloned())?;
+    Some(Object::String(text))
+}
+
+/// How deeply the arrays of a copied `/Order` may nest. Deeper ones are dropped, and the caller
+/// lists their groups at the top level. Well below the depth at which the parser stops reading.
+const MAX_ORDER_DEPTH: usize = 32;
+
+/// One `/Order` entry with copied groups rewritten through `copied`. A label stays. A group that
+/// was not copied is dropped, and so is an array that then holds nothing. `followed` holds the
+/// references already followed: each is followed once, so neither a cycle nor arrays shared many
+/// times over can make this run away.
+fn remap_order(src: &Document, value: &Object, copied: &HashMap<ObjRef, ObjRef>, followed: &mut HashSet<ObjRef>, depth: usize) -> Option<Object> {
+    let reference = value.as_ref();
+    if let Some(to) = reference.and_then(|r| copied.get(&r)) {
+        return Some(Object::Ref(*to));
+    }
+    let resolved = src.resolve(value);
+    if let Some(text) = resolved.as_string().filter(|s| !s.bytes.is_empty()) {
+        return Some(Object::String(text.clone()));
+    }
+    let items = resolved.as_array()?;
+    if depth >= MAX_ORDER_DEPTH || reference.is_some_and(|r| !followed.insert(r)) {
+        return None;
+    }
+    let mapped: Vec<Object> = items.iter().filter_map(|item| remap_order(src, item, copied, followed, depth + 1)).collect();
+    (!mapped.is_empty()).then_some(Object::Array(mapped))
+}
+
+fn order_refs(value: &Object, out: &mut HashSet<ObjRef>) {
+    match value {
+        Object::Ref(r) => {
+            out.insert(*r);
+        }
+        Object::Array(items) => {
+            for item in items {
+                order_refs(item, out);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// The objects `value` (of `src`) refers to, directly or through others, each once whatever the
