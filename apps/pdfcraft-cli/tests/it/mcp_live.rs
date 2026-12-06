@@ -85,7 +85,7 @@ fn when_closed_needs_a_value() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("--when-closed"), "{}", String::from_utf8_lossy(&out.stderr));
 }
 
-// Without the AI-MCP flag, PdfCraft's own consent (Connect Agents in Preferences › AI
+// Without the AI-MCP flag, PdfCraft's own consent (Let AI agents use this window in Preferences › AI
 // Integrations) lets plain `mcp` look for the open window, as the launcher's switch does with the
 // flag; without that consent `mcp` stays a session without a window.
 #[test]
@@ -99,8 +99,8 @@ fn own_consent_without_the_flag_offers_the_open_window() {
     let after = tool_names(&session_with(&base, "-AI-MCP", &closed, &list)[0]);
     assert!(window_tools(&after) > window_tools(&before), "consent adds the window tools: {before:?} -> {after:?}");
     assert!(after.len() > before.len() && before.iter().all(|n| after.contains(n)), "the document tools stay: {before:?} -> {after:?}");
-    std::fs::write(base.join("settings").join("agents.json"), r#"{"connectAgents": false, "controlPort": 7878}"#).unwrap();
+    std::fs::write(base.join("settings").join("agents.json"), r#"{"controlPort": 7878}"#).unwrap();
     let refused = tool_names(&session_with(&base, "-AI-MCP", &closed, &list)[0]);
-    assert!(window_tools(&refused) < window_tools(&after), "Connect Agents off keeps agents out, port or not: {refused:?}");
+    assert!(window_tools(&refused) < window_tools(&after), "a saved Control Port without the consent keeps agents out: {refused:?}");
     let _ = std::fs::remove_dir_all(base);
 }

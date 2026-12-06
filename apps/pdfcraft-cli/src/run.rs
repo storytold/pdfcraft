@@ -183,7 +183,7 @@ pub(crate) fn mcp(args: &[String]) -> Result<(), CliError> {
     };
     let mut auto = automation(args)?;
     // Plain `mcp` follows the open window while the suite's AI-MCP flag is on, or without it while
-    // PdfCraft's own consent is saved (Connect Agents in Preferences › AI Integrations),
+    // PdfCraft's own consent is saved (Let AI agents use this window in Preferences › AI Integrations),
     // unless `--headless` says otherwise or there is no settings folder to find the window by.
     let live_dir = if args.iter().any(|a| a == "--headless") {
         None
@@ -240,7 +240,7 @@ fn mcp_live(
     let mut server = pdfcraft_automation::mcp::McpServer::routed(LiveSessions::new(cfg, make)).with_compact(compact);
     let _ = writeln!(
         std::io::stderr().lock(),
-        "pdfcraft-cli: MCP server on stdio (protocol {}{}); the open PdfCraft window while agents may use it (Preferences › AI Integrations), otherwise a session without a window; close stdin to stop",
+        "pdfcraft-cli: MCP server on stdio (protocol {}{}); the open PdfCraft window while agents may use it (Preferences › AI Integrations › Let AI agents use this window; with the suite's AI-MCP flag, ArtCraft Launcher › Settings › AI agents), otherwise a session without a window; close stdin to stop",
         pdfcraft_automation::mcp::PROTOCOL_VERSIONS[0],
         if compact { ", compact tool list" } else { "" }
     );

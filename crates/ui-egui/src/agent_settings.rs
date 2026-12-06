@@ -26,8 +26,9 @@ pub struct AgentPrefs {
     pub settings: AgentSettings,
     /// Without the suite's `AI-MCP` flag, agents may use the open window: it serves its control
     /// channel on loopback and `pdfcraft-cli mcp` finds it (off by default; Allow Agent Control off
-    /// still refuses them). With the flag the ArtCraft Launcher's switch decides instead. As in
-    /// PhotoCraft, a saved usable Control Port with no `connectAgents` reads as on; a saved value wins.
+    /// still refuses them). With the flag the ArtCraft Launcher's switch decides instead. Only a
+    /// saved `connectAgents` of `true` turns it on: a file without it reads as off, whatever
+    /// Control Port it saved.
     pub connect_agents: bool,
 }
 
@@ -51,10 +52,7 @@ impl AgentPrefs {
                 }
             }
         }
-        let connect_agents = match saved.get(CONNECT_AGENTS) {
-            Some(value) => value.as_bool().unwrap_or(false),
-            None => saved.get("controlPort").and_then(Value::as_u64).is_some_and(|port| (1..=65535).contains(&port)),
-        };
+        let connect_agents = saved.get(CONNECT_AGENTS).and_then(Value::as_bool).unwrap_or(false);
         Self { settings, connect_agents }
     }
 }
@@ -104,17 +102,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // PdfCraft's own consent is off by default; a saved usable port without the key reads as on,
-    // as in PhotoCraft, and a saved value wins.
+    // PdfCraft's own consent is off unless `connectAgents: true` is saved: a saved Control Port is
+    // no consent.
     #[test]
-    fn connect_agents_is_off_unless_saved_or_a_port_was() {
-        let read = |text: &str| match serde_json::from_str::<Value>(text).unwrap() {
-            Value::Object(saved) => AgentPrefs::from_json(&saved).connect_agents,
-            _ => unreachable!(),
+    fn connect_agents_is_on_only_when_saved_on() {
+        let read = |text: &str| {
+            let saved = serde_json::from_str::<serde_json::Map<String, Value>>(text).unwrap();
+            AgentPrefs::from_json(&saved).connect_agents
         };
         assert!(!read("{}"), "off by default");
-        assert!(read(r#"{"controlPort": 7878}"#), "a saved port keeps its connection");
-        assert!(!read(r#"{"controlPort": 0}"#) && !read(r#"{"controlPort": 70000}"#), "no usable port");
-        assert!(!read(r#"{"controlPort": 7878, "connectAgents": false}"#), "a saved choice wins");
+        assert!(!read(r#"{"controlPort": 7878}"#), "a saved port grants nothing");
+        assert!(!read(r#"{"connectAgents": "yes"}"#), "a value of the wrong type is off");
+        assert!(read(r#"{"controlPort": 7878, "connectAgents": true}"#), "the saved choice turns it on");
     }
 }
