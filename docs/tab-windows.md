@@ -1,4 +1,4 @@
-# Moving a PDF tab to a window on Windows
+# Document window behavior
 
 Drag a document tab out of the window and release it to move the document into a native
 PdfCraft window. Horizontal drags still reorder tabs; Escape cancels a drag. A small vertical
@@ -33,10 +33,9 @@ and automation receives a refusal explaining the window limit.
 Close detached windows before checking for or installing an application update, so a restart
 cannot bypass another window's save guard.
 
-This host enables native document windows on Windows. The
-[macOS extension](macos-tab-windows.md) also enables it with native-menu and application-quit
-routing. Linux and the browser keep their current lifecycle. Moving tabs between existing
-windows is not part of this change.
+Only the [macOS desktop app](macos-tab-windows.md) enables the host, with native-menu and
+application-quit routing. Windows, Linux and the browser keep their current window lifecycle.
+Moving tabs between existing windows is not part of this change.
 
 ## Implementation and accessibility
 
@@ -49,8 +48,8 @@ histories stay in memory. Watch notifications wait for the window that owns the 
 The menu alternative provides the action without dragging. Standard menu items expose their
 names, roles and enabled state through AccessKit. Each native window exposes its document
 title. Automated tests cover the keyboard menu, drag cancellation, reordering, document
-ownership, split views and close guards. Native Windows pointer capture, multi-monitor DPI
-placement and screen-reader output still require a test on Windows.
+ownership, split views and close guards. Native pointer capture, multi-monitor DPI placement
+and screen-reader output still require testing on macOS.
 
 ## Sources and scope
 
