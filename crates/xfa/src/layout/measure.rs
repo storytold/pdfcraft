@@ -1,8 +1,10 @@
+use std::borrow::Cow;
+
 use super::common::clamp_opt;
 use super::field::auto_check_reserve;
 use super::{
-    Access, Area, Ctx, ExclGroup, Face, Field, Font, Layout, Layouter, MAX_DEPTH, MAX_MEASURES, Measured, Node, Para, Placement, Rect, SomIndices,
-    Subform, Ui, Value, data_path, text,
+    Access, Area, Ctx, Engine, ExclGroup, Face, Field, Font, Layout, Layouter, MAX_DATA_IMAGE, MAX_DEPTH, MAX_MEASURES, Measured, Node, Para,
+    Placement, Rect, SomIndices, Subform, Ui, Value, data_path, text,
 };
 
 /// Where [`Layouter::pack_instances`] puts one object: the (child index, instance) steps to it, and
@@ -263,6 +265,67 @@ impl Layouter<'_> {
         Some((placement, reserve))
     }
 
+    /// The picture an image field shows: the one the data holds (base64, as Designer saves it),
+    /// else the template's; `None` when it shows none. `som` is the field's SOM path, which the
+    /// data's picture is looked up at; a nameless field binds to no data (XFA 3.3 p. 194). The
+    /// content type is the template's, `""` for the data's, as the draw tags the picture.
+    pub(super) fn image_field_picture<'f>(&self, f: &'f Field, som: &str) -> Option<(Cow<'f, [u8]>, &'f str)> {
+        let field_name = f.common.name.clone().unwrap_or_else(|| "an image field".into());
+        let text: Option<Vec<u8>> = self
+            .data
+            .filter(|_| f.common.name.is_some())
+            .and_then(|d| d.text_at(&data_path(self.tpl, som)))
+            .map(|t| t.bytes().filter(|b| !b.is_ascii_whitespace()).collect::<Vec<u8>>())
+            .filter(|t| !t.is_empty());
+        let from_data = match &text {
+            Some(t) if t.len() > MAX_DATA_IMAGE / 3 * 4 + 4 => {
+                self.warn_once(format!("{field_name}: the picture in the data is larger than 32 MB and is left out"));
+                None
+            }
+            Some(t) => match base64::engine::general_purpose::STANDARD.decode(t) {
+                Ok(d) if crate::image::kind(&d).is_some() => Some(d),
+                Ok(_) => {
+                    self.warn_once(format!("{field_name}: the picture in the data is not a JPEG, PNG, GIF, BMP or TIFF and is left out"));
+                    None
+                }
+                Err(_) => {
+                    self.warn_once(format!("{field_name}: the data holds no readable picture (not base64) and is left out"));
+                    None
+                }
+            },
+            None => None,
+        };
+        match from_data {
+            Some(d) => Some((Cow::Owned(d), "")),
+            None => match &f.value {
+                Value::Image { data, content_type, .. } => Some((Cow::Borrowed(data), content_type.as_str())),
+                _ => None,
+            },
+        }
+    }
+
+    /// The height a flowed image field without a height takes: its picture's, the way a draw
+    /// measures it — at its own size with `aspect="actual"`, else scaled to the width — else
+    /// the field's text height, as its other kinds take. `ctx` is the field's own.
+    fn image_field_height(&self, f: &Field, inner_w: f64, ctx: &Ctx, outer_para: &Para) -> f64 {
+        let font = ctx.font.apply(&f.common.font);
+        if let Some((pic, _)) = self.image_field_picture(f, &ctx.som) {
+            let aspect = match &f.value {
+                Value::Image { aspect, .. } => aspect.as_deref(),
+                _ => None,
+            };
+            let scaled = crate::image::size(&pic).map_or(inner_w, |(iw, ih)| if iw > 0 { inner_w * ih as f64 / iw as f64 } else { inner_w });
+            let h = match aspect {
+                Some("actual") => crate::image::actual_size(&pic).map(|(_, h)| h).unwrap_or(scaled),
+                _ => scaled,
+            };
+            return h + f.ui_margin.vertical();
+        }
+        // No picture: the text height, one line or three when multi-line.
+        let lines = if f.multiline && f.common.min_h.is_none() { 3.0 } else { 1.0 };
+        (text::line_height(font.size) * lines).max(self.grown_text_height(f, inner_w, ctx, outer_para)) + 4.0 + f.ui_margin.vertical()
+    }
+
     /// The height of field `f`'s content within `inner_w` (inside its margins): its widget (a check
     /// box, a button's caption, or one line of text or three when multi-line, more for a text field
     /// that grows) plus a caption above or below it, or the taller of the two for one beside it.
@@ -287,6 +350,8 @@ impl Layouter<'_> {
                 });
                 cap + f.ui_margin.vertical()
             }
+            // An image field without a height is as tall as its picture, the way a draw is.
+            Ui::ImageEdit => self.image_field_height(f, inner_w, ctx, outer_para),
             _ => (text::line_height(font.size) * lines).max(self.grown_text_height(f, inner_w, ctx, outer_para)) + 4.0 + f.ui_margin.vertical(),
         };
         match self.caption_reserve(f, inner_w, ctx, outer_para) {

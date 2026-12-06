@@ -103,6 +103,12 @@ pub fn size(data: &[u8]) -> Option<(u32, u32)> {
     header_size(data).filter(|&(w, h)| fits(w, h))
 }
 
+/// The size a picture shows at with `aspect="actual"`: its own pixel size, a pixel a point
+/// (XFA 3.3, "Image Edit Control"). `None` when [`size`] can't read it.
+pub fn actual_size(data: &[u8]) -> Option<(f64, f64)> {
+    size(data).map(|(w, h)| (f64::from(w), f64::from(h)))
+}
+
 fn fits(w: u32, h: u32) -> bool {
     w <= MAX_SIDE && h <= MAX_SIDE && u64::from(w) * u64::from(h) <= MAX_PIXELS
 }
