@@ -9,6 +9,7 @@
 // The settings object in `persist` is one `json!` literal past the default limit of 128.
 #![recursion_limit = "256"]
 
+craft_wingman::host! {
 /// PdfCraft as craft-update knows it, with its 128 px icon and accent colour: the update
 /// prompt shows both, and an AppImage's menu entry gets the icon.
 #[cfg(not(target_arch = "wasm32"))]
@@ -42,8 +43,6 @@ mod commands;
 pub mod control;
 mod menus;
 mod properties_session;
-#[cfg(not(target_arch = "wasm32"))]
-craft_wingman::bind!(pdfcraft);
 /// Header & footer / watermark / background dialog types (tests and automation).
 pub mod marks {
     pub use crate::marks_ui::MarksDraft;
@@ -233,14 +232,6 @@ struct OpeningNotice {
 }
 
 pub struct PdfCraftApp {
-    #[cfg(not(target_arch = "wasm32"))]
-    wingman: craft_wingman::Wingman,
-    #[cfg(not(target_arch = "wasm32"))]
-    wingman_open: bool,
-    #[cfg(not(target_arch = "wasm32"))]
-    wingman_launcher: Option<egui::Id>,
-    #[cfg(not(target_arch = "wasm32"))]
-    wingman_files: wingman::Attachments,
     /// The app's services: jobs, files, settings sections, commands. Every queue is built from it.
     pub(crate) host: std::sync::Arc<craft::host::Host>,
     host_date_language: Option<String>,
@@ -492,7 +483,6 @@ pub struct PdfCraftApp {
     metal_fullscreen: app::MetalFullscreen,
     /// Preferences: tell the user, above the pages, that a document is secured (its security
     /// settings restrict changes). Off only hides that notice (#4035); kept in the settings.
-    pub show_wingman: bool,
     pub show_secured_notice: bool,
     /// Preferences: web and email addresses written as plain page text open on a click, like
     /// links (#4207).
@@ -837,3 +827,4 @@ pub struct PdfCraftApp {
 /// Host hook invoked immediately after eframe writes its native window settings.
 #[cfg(target_os = "windows")]
 pub type WindowPlacementSaver = dyn Fn(&mut dyn eframe::Storage);
+} // wingman:host
