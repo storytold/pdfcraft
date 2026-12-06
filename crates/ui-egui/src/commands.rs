@@ -894,7 +894,7 @@ impl PdfCraftApp {
         Some(true)
     }
 
-    fn run_form_command(&mut self, ctx: &egui::Context, id: &str, active: Option<usize>) -> Option<bool> {
+    pub(crate) fn run_form_command(&mut self, ctx: &egui::Context, id: &str, active: Option<usize>) -> Option<bool> {
         match id {
             "form.fields" => self.choose_right_panel(Some(RightPanel::Fields)),
             "form.calculation_order" => {
@@ -914,7 +914,7 @@ impl PdfCraftApp {
             }
             "form.clear" => {
                 if let Some(i) = active {
-                    self.views[i].session.forms.focus = None;
+                    self.views[i].session.forms.discard_typing();
                 }
                 self.apply_edit(ctx, Edit::ResetForm { names: None });
             }
@@ -966,8 +966,16 @@ impl PdfCraftApp {
                 self.quick_tool = crate::QuickTool::Field(tool);
                 self.left = crate::LeftPanel::Tool("form");
                 self.reveal_tools();
+                // Choosing a tool drops the open draft (not yet queued, so not finished) and applies a queued scroll commit:
+                // the user finished that typing. A refusal is said once and dropped, so the old editor does not reopen
+                // and the view does not move while the user places a field.
                 if let Some(i) = active {
-                    self.views[i].session.forms.focus = None;
+                    if let Some(forms) = self.views.get_mut(i).map(|v| &mut v.session.forms) {
+                        forms.focus = None;
+                        forms.refused_off_screen = None;
+                    }
+                    // The frame's normal edit path applies the queued commit (and keeps its follow-ups), quietly.
+                    self.settle_typing_quietly(i);
                 }
                 self.notify_fmt(
                     "Click on the page to add a {tool}, or drag to set its size",
