@@ -6,6 +6,11 @@ use super::{
     PageRole, Para, Rc, Rect, SomIndices, Views, XfaError, data_path, text,
 };
 
+/// The entries of `map` whose keys start with `prefix`.
+fn under<'a, V>(map: &'a std::collections::BTreeMap<String, V>, prefix: &'a str) -> impl Iterator<Item = (&'a String, &'a V)> {
+    map.range::<str, _>((std::ops::Bound::Included(prefix), std::ops::Bound::Unbounded)).take_while(move |(k, _)| k.starts_with(prefix))
+}
+
 /// What a break `target` names: an `#id`, or a name or a SOM path whose last segment is one.
 #[derive(Clone, Copy)]
 pub(super) struct TargetKeys<'a> {
@@ -270,8 +275,10 @@ impl Layouter<'_> {
         // What scripts set on this page's master content (a button hidden on this page only) goes
         // on a copy of it for this page; other pages keep the template's.
         let prefix = format!("{}.", ctx.som);
-        let copy =
-            self.overrides.filter(|ov| !ctx.som.is_empty() && ov.presence.keys().chain(ov.access.keys()).any(|k| k.starts_with(&prefix))).map(|ov| {
+        let copy = self
+            .overrides
+            .filter(|ov| !ctx.som.is_empty() && (under(&ov.presence, &prefix).next().is_some() || under(&ov.access, &prefix).next().is_some()))
+            .map(|ov| {
                 let mut copy = area.items.clone();
                 crate::script::apply_overrides_to(&mut copy, &ctx.som, ov, 1);
                 let copy = Rc::new(copy);
