@@ -393,9 +393,12 @@ impl XHost {
         self.record(effect);
     }
 
-    /// The SOM path of subform `node` as the template has it: each step at the first instance
-    /// of a repeating subform (the one its instance manager reads), under the same for every
-    /// subform around it. Its own path when a step can't be followed.
+    /// The SOM path of subform `node` as the template has it: each step of a repeating subform
+    /// at its first instance (the one its instance manager reads), whatever instance of it the
+    /// path runs through. The first instance is read under the node's own ancestors, since every
+    /// parent numbers its instances from the same place: a subform that has no instance under
+    /// the first instance of a subform around it still gets the template's path. Its own path when
+    /// the node has no ancestry to follow.
     fn template_som(&self, node: usize) -> String {
         let own = || self.nodes.get(node).map(|n| n.som.to_string()).unwrap_or_default();
         let mut path = Vec::new();
@@ -409,22 +412,16 @@ impl XHost {
         }
         path.reverse();
         let mut steps = path.into_iter();
-        let Some(mut rep) = steps.next() else { return own() };
+        let Some(mut parent) = steps.next() else { return own() };
+        let Some(mut som) = self.nodes.get(parent).map(|n| n.som.to_string()) else { return own() };
         for i in steps {
             let Some(n) = self.nodes.get(i) else { return own() };
-            let next = if n.repeatable {
-                managed(self, rep, &n.name)
-            } else {
-                self.nodes.get(rep).and_then(|p| {
-                    p.children.iter().copied().find(|&c| self.nodes.get(c).is_some_and(|c| !c.gone && c.name == n.name && c.index == n.index))
-                })
-            };
-            match next {
-                Some(r) => rep = r,
-                None => return own(),
-            }
+            let index =
+                if n.repeatable { managed(self, parent, &n.name).and_then(|f| self.nodes.get(f)).map_or(n.index, |f| f.index) } else { n.index };
+            som = child_som(som, &n.name, index);
+            parent = i;
         }
-        self.nodes.get(rep).map(|n| n.som.to_string()).unwrap_or_else(own)
+        som
     }
 }
 

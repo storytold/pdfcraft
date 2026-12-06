@@ -227,3 +227,28 @@ fn a_change_reaches_the_subform_under_every_instance_around_it() {
     assert_eq!(got, "3,3,3,3");
     assert_eq!(occur_effects(&o).len(), 1);
 }
+
+/// A change made under a later instance of a subform around the managed one, when the first
+/// instance holds none of it, is still the template's: it is reported for the template's path
+/// and every instance under that later one reads it.
+#[test]
+fn a_change_under_a_later_instance_is_keyed_by_the_template_path() {
+    let sects = (0..2).map(|k| {
+        let som = format!("form1[0].sect[{k}]");
+        let kids = if k == 0 { Vec::new() } else { rows(&som, 2) };
+        XfaNode { repeatable: true, occur_min: 0, occur_max: None, occur_initial: 0, ..subform("sect", &som, k, kids) }
+    });
+    let root = subform("form1", "form1[0]", 0, sects.collect());
+    let target = "form1[0].sect[1].row[0]";
+    let ev = XfaEvent { activity: "click".into(), target: target.into(), ..Default::default() };
+    let o = run_xfa(
+        "this.occur.max = 4; [this.occur.max, this.parent.resolveNode('row[1]').occur.max, _row.max].join(',')",
+        &ev,
+        &XfaDoc::default(),
+        &root,
+        Limits::default(),
+    );
+    assert_eq!(o.error, None, "{o:?}");
+    assert_eq!(o.result.as_deref(), Some("4,4,4"));
+    assert_eq!(occur_effects(&o), vec![("form1[0].sect[0].row[0]".to_string(), 2, 4, 3)]);
+}
