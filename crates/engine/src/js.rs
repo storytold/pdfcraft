@@ -773,9 +773,16 @@ fn run_on_open(work: &mut pdfcraft_cos::Document, runner: &mut JsRunner, out: &m
     }
     // A value the scripts set reruns the calculations, which can change other fields too: name
     // every field that differs from before opening, and the ones the scripts changed in a way the
-    // field states don't compare (a button caption).
+    // field states don't compare (a button caption). A value alone is named only when it is
+    // there after: a value the field refused (longer than its `/MaxLen`) left it as it was.
     let after: Vec<_> = pdfcraft_forms::fields(work).iter().map(|f| field_state(work, f, &runner.doc)).collect();
-    let mut names: Vec<String> = changes.into_iter().map(|c| c.name).collect();
+    let mut names: Vec<String> = changes
+        .into_iter()
+        .filter(|c| {
+            *c != FieldChange { name: c.name.clone(), object: c.object, value: c.value.clone(), formatted: c.formatted, ..FieldChange::default() }
+        })
+        .map(|c| c.name)
+        .collect();
     for c in self::changes(&states, &after, &std::collections::BTreeSet::new()) {
         if !names.contains(&c.name) {
             names.push(c.name);

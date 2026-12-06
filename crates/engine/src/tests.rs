@@ -7669,7 +7669,8 @@ fn a_failing_calculation_keeps_what_it_wrote_before_failing() {
 /// A value a script sets that is longer than the text field's `/MaxLen` (ISO 32000-2 §12.7.5.3,
 /// Table 232) is not stored, as typing it is refused: the field keeps its value and the console
 /// says why. The script's other changes still apply, from a document script on opening and from
-/// a calculation that fails after writing it, and the opening still commits them.
+/// a calculation that fails after writing it, and the opening still commits them; its warning
+/// names only the fields that changed.
 #[test]
 fn a_script_value_over_max_len_is_refused_and_the_other_changes_apply() {
     let objs = [
@@ -7695,6 +7696,12 @@ fn a_script_value_over_max_len_is_refused_and_the_other_changes_apply() {
     assert_eq!(value("code"), Some(vec!["abc".to_string()]), "the over-long value is not stored");
     assert_eq!(value("note"), Some(vec!["no".to_string()]), "nor the failing calculation's");
     assert_eq!(value("total"), Some(vec!["2".to_string()]), "the failing calculation leaves its own value");
+    // The opening warning names the fields that changed, not the ones that refused the value.
+    assert!(
+        doc.info.warnings.iter().any(|w| w == "This document's scripts changed 2 form fields on opening (price, flag); saving keeps those changes"),
+        "{:?}",
+        doc.info.warnings
+    );
     let out = s.take_js_output(id);
     for name in ["code", "note"] {
         assert!(out.errors.iter().any(|e| e.contains(&format!("{name:?} takes at most 3 characters"))), "{name}: {out:?}");
