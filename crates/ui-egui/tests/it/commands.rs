@@ -344,6 +344,7 @@ type ChordRow = (&'static str, fn(&mut Harness<'static, PdfCraftApp>, &ControlCl
 const CHORDS: &[ChordRow] = &[
     ("Ctrl+M opens the comments panel and keeps it open (Windows)", ctrl_m_opens_comments_on_windows),
     ("Ctrl+M opens the comments panel and keeps it open (Linux)", ctrl_m_opens_comments_on_linux),
+    ("Ctrl+M on Home with a document open says to switch to its tab", ctrl_m_on_home_names_the_document_tab),
     ("Cmd+M is left to the OS for minimize (macOS)", mac_cmd_m_is_left_to_the_os),
     ("Cmd+W closes the clean document tab (macOS)", mac_cmd_w_closes_the_tab),
     ("Ctrl+Tab steps the tabs in order and wraps", ctrl_tab_steps_and_wraps),
@@ -377,6 +378,24 @@ fn ctrl_m_opens_comments(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClien
         h.run_steps(2);
         assert!(comments_panel_open(h, c), "{os:?}: opens rather than toggles");
     }
+}
+
+/// With a document open but Home in front there is no active document, so Ctrl+M can't open
+/// Comments. The notice names what to do: the document is open, in its tab (#8918). Back on that
+/// tab, Ctrl+M opens Comments.
+fn ctrl_m_on_home_names_the_document_tab(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient) {
+    h.ctx.set_os(OperatingSystem::Windows);
+    h.state_mut().active = None;
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::CTRL | Modifiers::COMMAND, Key::M);
+    h.run_steps(2);
+    assert_eq!(support::shown_notice(h).as_deref(), Some("Switch to a document tab first"));
+    assert!(!comments_panel_open(h, c), "no document is in front to show comments for");
+    h.state_mut().active = Some(0);
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::CTRL | Modifiers::COMMAND, Key::M);
+    h.run_steps(2);
+    assert!(comments_panel_open(h, c), "on the document's tab Ctrl+M opens Comments");
 }
 
 fn mac_cmd_m_is_left_to_the_os(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient) {
