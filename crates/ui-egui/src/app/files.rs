@@ -3,6 +3,7 @@ use super::{DocId, DocView, LeftPanel, Mode, PasswordPrompt, PdfCraftApp, Recent
 use super::{OpenOutcome, OpenRequest, PendingOpen, open_worker};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::OpeningNotice;
+use crate::state::OpenCommand;
 use craft::docpath::names::safe_file_name;
 #[cfg(not(target_arch = "wasm32"))]
 use craft::host::queue::Priority;
@@ -565,6 +566,7 @@ impl PdfCraftApp {
                 return;
             };
             self.window_open_requests.push(crate::tab_windows::WindowOpenRequest {
+                scope: crate::agent_scope::current(),
                 order: self.window_open_paths.next_request(),
                 target: crate::tab_windows::WindowOpenTarget::Attachment { doc, identity },
                 destination: None,
@@ -924,7 +926,7 @@ impl PdfCraftApp {
             && self.window_open_requests.len() == routed_before
             && let Some((_, doc)) = self.active_ids()
         {
-            self.run_open_commands(ctx, doc, vec![command]);
+            self.run_open_commands(ctx, doc, vec![OpenCommand::new(command)]);
         }
         outcome
     }
@@ -937,7 +939,7 @@ impl PdfCraftApp {
         display_override: Option<(canvas::PageDisplay, bool)>,
         target_group: Option<(crate::tab_group::TabGroupId, crate::panes::Place)>,
     ) -> OpenOutcome {
-        let then: Vec<_> = then.into_iter().collect();
+        let then: Vec<_> = then.into_iter().map(OpenCommand::new).collect();
         // `manual.pdf#nameddest=Intro`, as a help system starts a PDF reader (#3425): the file,
         // shown at that destination once open. A path that names a file is never split.
         match pdfcraft_engine::open_parameters::split(path, |p| std::path::Path::new(p).is_file()) {
@@ -955,7 +957,7 @@ impl PdfCraftApp {
         &mut self,
         path: &str,
         after_open: Option<pdfcraft_render::RemoteDestination>,
-        then: Vec<&'static str>,
+        then: Vec<OpenCommand>,
         display_override: Option<(canvas::PageDisplay, bool)>,
         target_group: Option<(crate::tab_group::TabGroupId, crate::panes::Place)>,
         policy: OpenPolicy,
@@ -978,6 +980,7 @@ impl PdfCraftApp {
                 );
                 self.startup_superseded = true;
                 self.window_open_requests.push(crate::tab_windows::WindowOpenRequest {
+                    scope: crate::agent_scope::current(),
                     order: self.window_open_paths.next_request(),
                     target,
                     destination: after_open,
@@ -1043,6 +1046,7 @@ impl PdfCraftApp {
         if self.managed_windows && policy.route && !self.window_open_paths.reserve(path) {
             self.startup_superseded = true;
             self.window_open_requests.push(crate::tab_windows::WindowOpenRequest {
+                scope: crate::agent_scope::current(),
                 order: self.window_open_paths.next_request(),
                 target: crate::tab_windows::WindowOpenTarget::Pending { path: path.to_owned() },
                 destination: after_open,
@@ -1079,6 +1083,12 @@ impl PdfCraftApp {
     /// Complete a same-file open in the window that already owns its live views.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn accept_window_open(&mut self, ctx: &egui::Context, request: crate::tab_windows::WindowOpenRequest) {
+        let scope = request.scope.clone();
+        crate::agent_scope::confine(scope.as_ref(), || self.accept_scoped_window_open(ctx, request));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn accept_scoped_window_open(&mut self, ctx: &egui::Context, request: crate::tab_windows::WindowOpenRequest) {
         let doc = match request.target {
             crate::tab_windows::WindowOpenTarget::Document(doc) => doc,
             crate::tab_windows::WindowOpenTarget::Attachment { doc, identity } => {
@@ -1127,7 +1137,7 @@ impl PdfCraftApp {
     }
 
     /// Keep a sequence of open-then commands on its PDF even across dialogs and pickers.
-    fn run_open_commands(&mut self, ctx: &egui::Context, doc: DocId, commands: Vec<&'static str>) {
+    fn run_open_commands(&mut self, ctx: &egui::Context, doc: DocId, commands: Vec<OpenCommand>) {
         self.open_commands.extend(commands.into_iter().map(|command| (doc, command)));
         self.resume_open_commands(ctx);
     }
@@ -1187,7 +1197,7 @@ impl PdfCraftApp {
                 continue;
             };
             app.active = Some(index);
-            app.execute(ctx, command);
+            crate::agent_scope::confine(command.scope.as_ref(), || app.execute(ctx, command.name));
         }
     }
 
