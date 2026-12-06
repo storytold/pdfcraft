@@ -695,6 +695,28 @@ fn reset_side_panels_puts_the_toolbar_past_the_tools_pane_with_the_rail_on_the_l
     }
 }
 
+/// A document that hides the window controls hides the Tools pane and the rail: a reset there places the floating
+/// toolbar once F8 brings them back, past the pane, not over it.
+#[test]
+fn a_reset_while_the_window_controls_are_hidden_places_the_toolbar_once_they_return() {
+    use egui::accesskit::Role;
+    let hidden = String::from_utf8(FIXTURE.to_vec())
+        .expect("the fixture is text")
+        .replace("/Outlines 6 0 R", "/Outlines 6 0 R /ViewerPreferences << /HideWindowUI true >>");
+    let mut h = harness(move |app| {
+        app.open_bytes(&egui::Context::default(), "hidden.pdf", None, hidden.into_bytes()).expect("fixture opens");
+    });
+    pdfcraft_ui_egui::side_panels::command(h.state_mut(), false, &serde_json::json!({ "rail_side": "left" })).expect("the rail moves");
+    h.run_steps(3);
+    run_command(&mut h, "ui.dock.reset");
+    h.run_steps(4);
+    run_command(&mut h, "view.toggle_interface");
+    h.run_steps(4);
+    let (tools, bar) = (tools_dock_rect(&h), h.get_by_role_and_label(Role::Toolbar, "Toolbar").rect());
+    assert!(tools.right() <= bar.left(), "the toolbar at {bar:?} covers the Tools pane at {tools:?}");
+    assert!(bar.left() - tools.right() < bar.width(), "the toolbar at {bar:?} is not beside the Tools pane at {tools:?}");
+}
+
 /// Read mode hides the tools, not the navigation panes: the rail's Bookmarks button opens the
 /// bookmarks when Read is the default workspace (#932), and the left tool pane stays hidden.
 #[test]

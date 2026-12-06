@@ -21,6 +21,7 @@ use craft::ui::docking::{DockConfig, DockPanels, DockSizes, GroupAt, HidePanels,
 use craft::ui::menu::PanelRow;
 use craft::ui::patterns::dock::DockArea;
 use craft::ui::primitives::IconSpec;
+use craft::ui::runtime::env::Env;
 use egui::Ui;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -219,11 +220,13 @@ fn keep_toolbar_in_the_margin(app: &mut PdfCraftApp) {
 /// Puts the floating toolbar `TOOLBAR_INSET` past the page area's left edge as the dock placed it this pass, once the
 /// dock is reset. `default_workspace` places it by the Tools pane's width alone, and the rail on the start side moves the
 /// pane, and the page area's edge, one rail width further (#9386). `columns` are where the pass placed the dock's
-/// columns, and `area` the dock's rect, `None` on a pass the dock reported nothing. Returns whether the toolbar moved.
-fn place_toolbar_by_the_page(app: &mut PdfCraftApp, columns: &[(PanelId, egui::Rect)], area: Option<egui::Rect>) -> bool {
+/// columns, and `area` the dock's rect, `None` on a pass the dock reported nothing. A right-to-left language mirrors the
+/// dock (`rtl`), which puts the start edge on the right: the toolbar then stays where `default_workspace` put it, as
+/// `keep_toolbar_in_the_margin` and `fit_tools_to_window` also assume left to right. Returns whether the toolbar moved.
+fn place_toolbar_by_the_page(app: &mut PdfCraftApp, columns: &[(PanelId, egui::Rect)], area: Option<egui::Rect>, rtl: bool) -> bool {
     let Some(area) = area else { return false };
     app.place_toolbar = false;
-    let Some(rect) = toolbar_rect(&app.dock) else { return false };
+    let Some(rect) = toolbar_rect(&app.dock).filter(|_| !rtl) else { return false };
     let edge = columns
         .iter()
         .filter(|(panel, _)| edge_of(&app.dock, *panel) == Some(DockEdge::Start))
@@ -668,6 +671,10 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
         PanelId::Tools => !read && !expanded,
         _ => active && !expanded && listed(panel),
     };
+    // A reset places the toolbar by the page's edge on a pass that shows the toolbar and the Tools pane: a document that
+    // hides the window controls hides the pane and the rail, and the toolbar would be placed over the pane once F8
+    // brings them back.
+    let place = app.place_toolbar && toolbar && shown(&PanelId::Tools);
     // The panels shown, as the set the dock keeps; its revision moves only when the set changes.
     let keep: BTreeSet<PanelKey> =
         [PanelId::Tools, PanelId::Toolbar, PanelId::Document].iter().chain(SIDE.iter()).filter(|panel| shown(panel)).map(PanelKey::of).collect();
@@ -694,7 +701,8 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
     app.dock_specs = specs;
     app.dock_shown = shown;
     // The rail shows only beside a document, so a reset waits for a pass that shows the toolbar.
-    if app.place_toolbar && toolbar && place_toolbar_by_the_page(app, &output.columns, output.float_space.as_ref().map(|space| space.area)) {
+    let rtl = Env::of(ui).direction.is_rtl();
+    if place && place_toolbar_by_the_page(app, &output.columns, output.float_space.as_ref().map(|space| space.area), rtl) {
         ui.ctx().request_repaint();
     }
     let before = right_of(&app.dock);
@@ -1271,6 +1279,19 @@ mod tests {
 
     fn toolbar_x(h: &Harness<'static, PdfCraftApp>) -> f32 {
         h.state().dock.layout().floating.iter().find(|window| window.contains(&PanelId::Toolbar)).map_or(f32::NAN, |window| window.rect.min.x)
+    }
+
+    /// A reset in a mirrored dock, whose start edge is on the right, leaves the toolbar where the default arrangement
+    /// put it, instead of past the window's right edge.
+    #[test]
+    fn a_reset_in_a_mirrored_dock_leaves_the_toolbar_where_it_is() {
+        let mut h = harness(|_| {});
+        let area = egui::Rect::from_min_max(egui::pos2(0.0, 80.0), egui::pos2(1400.0, 900.0));
+        let start = toolbar_x(&h);
+        let tools = [(PanelId::Tools, egui::Rect::from_min_max(egui::pos2(area.right() - TOOLS_WIDTH, 80.0), egui::pos2(area.right(), 900.0)))];
+        h.state_mut().place_toolbar = true;
+        place_toolbar_by_the_page(h.state_mut(), &tools, Some(area), true);
+        assert_eq!(toolbar_x(&h), start, "the mirrored dock moved the toolbar");
     }
 
     /// L-310: the floating quick toolbar stays in the page area's left margin: closing the Tools pane carries it to the
