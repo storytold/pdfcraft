@@ -351,7 +351,9 @@ impl PdfCraftApp {
 /// `file` as a row of a pinned folder: its name, with its age and size under it.
 fn pinned_file(file: &FolderFile, env: &Env) -> PinnedFile {
     let size = crate::panels::human_size(usize::try_from(file.size).unwrap_or(usize::MAX));
-    let modified = file.modified.and_then(|m| m.duration_since(SystemTime::UNIX_EPOCH).ok()).map(|d| d.as_secs());
+    // `relative_age` words the seconds the file was last modified ago, not its timestamp: a
+    // timestamp is about 56 years of seconds, so it would read "56 years ago" (#9035).
+    let modified = file.modified.and_then(|m| SystemTime::now().duration_since(m).ok()).map(|d| d.as_secs());
     let note = match modified {
         Some(seconds) => format!("{} · {size}", env.relative_age(seconds, AgeStyle::Short)),
         None => size,
