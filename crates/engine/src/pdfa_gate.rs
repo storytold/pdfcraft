@@ -190,7 +190,7 @@ impl Gate {
 /// The issues of `now` that `before` doesn't account for, each list with the page objects of its
 /// state in page order ([`PdfaCheck::pages`]).
 ///
-/// Each issue of `before` accounts for one issue of `now` with the same clause and message.
+/// Each issue of `before` accounts for one issue of `now` with the same clause, message and page.
 /// When the pages are no longer the same objects in the same order (pages were added, deleted or
 /// moved, or a full save numbered them anew), an issue on a page may name another page number
 /// than before: then, among those left, an issue on a page also accounts for one with the same
@@ -200,13 +200,15 @@ impl Gate {
 /// matched by its message alone. What is left over is new.
 pub(crate) fn breaks(before: (&[Issue], &[ObjRef]), now: (&[Issue], &[ObjRef])) -> Vec<Issue> {
     let ((before, before_pages), (now, now_pages)) = (before, now);
-    let mut exact: HashMap<(&str, &str), usize> = HashMap::new();
+    // An issue's page is part of what it says, though not always of its message (an annotation's,
+    // a blend mode's): while the pages stay as they were, it names the same page.
+    let mut exact: HashMap<(&str, &str, Option<usize>), usize> = HashMap::new();
     for i in before {
-        *exact.entry((i.clause, i.message.as_str())).or_default() += 1;
+        *exact.entry((i.clause, i.message.as_str(), i.page)).or_default() += 1;
     }
     let mut unmatched = Vec::new();
     for i in now {
-        match exact.get_mut(&(i.clause, i.message.as_str())) {
+        match exact.get_mut(&(i.clause, i.message.as_str(), i.page)) {
             Some(n) if *n > 0 => *n -= 1,
             _ => unmatched.push(i),
         }
@@ -217,7 +219,7 @@ pub(crate) fn breaks(before: (&[Issue], &[ObjRef]), now: (&[Issue], &[ObjRef])) 
     // What `before` has left over on pages, by clause and wording.
     let mut loose: HashMap<(&str, &str), usize> = HashMap::new();
     for i in before {
-        if let Some(n) = exact.get_mut(&(i.clause, i.message.as_str()))
+        if let Some(n) = exact.get_mut(&(i.clause, i.message.as_str(), i.page))
             && *n > 0
         {
             *n -= 1;
@@ -314,6 +316,12 @@ mod tests {
         // While no page has moved, a page number names the same page: an issue fixed on page 3
         // doesn't hide the same issue made on page 2.
         assert_eq!(clauses(&same(&[actions("3")], &[actions("2")])), ["Page 2 has additional actions"]);
+        // So too for an issue whose message doesn't name its page (an annotation's): fixed on page
+        // 1, it doesn't hide the same message on page 2. Renumbered pages still match it.
+        let hidden = |page| Issue { page: Some(page), ..issue("6.3.2", "A {} annotation isn't set to print, or is hidden", "Square") };
+        assert_eq!(same(&[hidden(0)], &[hidden(1)]).iter().map(|i| i.page).collect::<Vec<_>>(), [Some(1)]);
+        assert!(same(&[hidden(1)], &[hidden(1)]).is_empty());
+        assert!(moved(&[hidden(2)], &[hidden(1)]).is_empty(), "renumbered");
         // An issue on no page is matched by its message alone: one font fixed doesn't hide another,
         // and an issue on a page that went away doesn't hide one of the same wording on no page.
         let mut elsewhere = actions("x");
