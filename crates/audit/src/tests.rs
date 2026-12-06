@@ -851,6 +851,54 @@ fn a_path_of_a_million_rectangles_is_refused_before_it_is_kept() {
     assert!(matches!(crate::cover::filled_rects(&doc, &page), Err(crate::AuditError::TooManyComparisons)));
 }
 
+/// The path bound holds for closed `m`/`l` rectangles too, but only a fill that would keep them
+/// is refused: a clip or an unfilled path of as many rectangles costs the page nothing.
+#[test]
+fn the_path_bound_counts_closed_quads_and_only_when_filled() {
+    let quads = "1 1 m 3 1 l 3 2 l 1 2 l h\n".repeat(70_000);
+    let page_of = |content: String| {
+        let doc = open(one_page(content.as_bytes(), ""));
+        let page = pdfcraft_model::pages(&doc).remove(0).dict;
+        (doc, page)
+    };
+    let (doc, page) = page_of(format!("0 g\n{quads}f\n"));
+    assert!(matches!(crate::cover::filled_rects(&doc, &page), Err(crate::AuditError::TooManyComparisons)));
+    for tail in ["W n", "n", "S"] {
+        let (doc, page) = page_of(format!("0 g\n{}{tail}\n", "1 1 2 2 re\n".repeat(70_000)));
+        assert!(crate::cover::filled_rects(&doc, &page).expect("nothing is filled").is_empty(), "{tail}");
+    }
+}
+
+/// A closed rectangle stays a cover when a segment or curve starts the next subpath, as the
+/// renderer fills it.
+#[test]
+fn a_closed_quad_is_a_cover_when_a_line_or_curve_follows_it() {
+    let quad = "100 688 m 320 688 l 320 720 l 100 720 l h";
+    for next in ["100 688 100 688 100 688 c", "0 0 l", "100 688 100 688 v", "100 688 100 688 y"] {
+        let content = format!("BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\n0 g\n{quad} {next} f\n");
+        let findings = audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run");
+        assert_eq!(findings.len(), 1, "{next}: {findings:?}");
+    }
+}
+
+/// `cm` takes its matrix from the last six operands, as the renderer does.
+#[test]
+fn cm_with_surplus_operands_is_read_from_the_end() {
+    let content = "BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\n0 g\n9 1 0 0 1 0 600 cm 100 88 220 32 re f\n";
+    let findings = audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+}
+
+/// A fill whose overlaps take more grid work than the page's bound fails the audit, naming that
+/// bound.
+#[test]
+fn grid_work_past_the_page_bound_is_refused() {
+    let mut work = usize::MAX;
+    let rects = vec![([0.0, 0.0, 2.0, 2.0], 1), ([1.0, 1.0, 3.0, 3.0], -1)];
+    let result = crate::cover::painted(rects, true, &mut work);
+    assert!(matches!(result, Err(crate::AuditError::TooMuchPathWork)), "{result:?}");
+}
+
 /// The renderer takes an operator's operands from the end and ignores surplus ones before them:
 /// `0 1 g` paints white, `1 0 g` black. The audit reads the same operand, so surplus operands do
 /// not turn a black cover white, or a white one black.

@@ -102,6 +102,9 @@ struct Path {
     /// The `m`/`l` subpath being built, corners already mapped to user space; `true` once closed
     /// by `h`. `None` when there is none, or when it can no longer be a rectangle.
     lines: Option<(Vec<[f64; 2]>, bool)>,
+    /// More rectangular subpaths than [`MAX_PATH_RECTS`]: the rest are not kept, and a fill that
+    /// would paint them fails the audit ([`Path::finish`]).
+    too_many: bool,
     /// A CTM change mid-path, or a clip: the path is not read at all.
     unreadable: bool,
     /// A `re` drawn under a CTM that is not axis-aligned: it is kept as its bounding box, so a
@@ -119,14 +122,40 @@ impl Path {
         if let Some((pts, _)) = self.lines.take()
             && let Some(r) = lines_rect(pts)
         {
+            self.keep(r);
+        }
+    }
+
+    /// Adds a rectangular subpath, unless the path already holds [`MAX_PATH_RECTS`] of them.
+    fn keep(&mut self, r: ([f64; 4], i8)) {
+        if self.rects.len() >= MAX_PATH_RECTS {
+            self.too_many = true;
+        } else {
             self.rects.push(r);
         }
     }
 
-    /// The rectangular subpaths a fill of this path paints, in user space.
-    fn finish(mut self) -> Vec<([f64; 4], i8)> {
+    /// A segment or curve after `h` starts a new subpath, so the closed one is complete: keep it
+    /// when it is a rectangle. Either way the subpath now being built is no rectangle.
+    fn leave_subpath(&mut self) {
+        if matches!(self.lines, Some((_, true))) {
+            self.close_lines();
+        }
+        self.lines = None;
+    }
+
+    /// The rectangular subpaths a fill of this path paints, in user space. A path with more of
+    /// them than the audit keeps fails it, as a fill would paint covers it never compared; a path
+    /// that is clipped (not read) or never filled costs nothing.
+    fn finish(mut self) -> Result<Vec<([f64; 4], i8)>, AuditError> {
         self.close_lines();
-        if self.unreadable { Vec::new() } else { self.rects }
+        if self.unreadable {
+            Ok(Vec::new())
+        } else if self.too_many {
+            Err(AuditError::TooManyComparisons)
+        } else {
+            Ok(self.rects)
+        }
     }
 }
 
@@ -193,7 +222,7 @@ pub(crate) fn painted(rects: Vec<([f64; 4], i8)>, even_odd: bool, work: &mut usi
     let cells = xs.len().saturating_sub(1).saturating_mul(ys.len().saturating_sub(1));
     *work = work.saturating_add(cells.saturating_mul(rects.len()));
     if *work > MAX_PATH_WORK {
-        return Err(AuditError::TooManyOps);
+        return Err(AuditError::TooMuchPathWork);
     }
     let filled = |cx: f64, cy: f64| {
         let inside = rects.iter().filter(|(r, _)| r[0] < cx && cx < r[2] && r[1] < cy && cy < r[3]);
@@ -300,7 +329,7 @@ impl<'a> Walker<'a> {
                 }
                 b"cm" => {
                     let before = gs.ctm;
-                    if let Some(m) = Matrix::from_operands(&op.operands)
+                    if let Some(m) = op.nums::<6>().map(Matrix)
                         && m.0.iter().all(|v| v.is_finite())
                     {
                         gs.ctm = m.then(&gs.ctm);
@@ -358,10 +387,7 @@ impl<'a> Walker<'a> {
                         }
                     });
                     if let Some(r) = rect {
-                        if path.rects.len() >= MAX_PATH_RECTS {
-                            return Err(AuditError::TooManyComparisons);
-                        }
-                        path.rects.push(r);
+                        path.keep(r);
                     }
                 }
                 b"m" => {
@@ -369,6 +395,10 @@ impl<'a> Walker<'a> {
                     path.lines = user_point(gs, op).map(|p| (vec![p], false));
                 }
                 b"l" => {
+                    // A segment after `h` starts a new subpath; the closed one stands.
+                    if matches!(path.lines, Some((_, true))) {
+                        path.close_lines();
+                    }
                     path.lines = match (path.lines.take(), user_point(gs, op)) {
                         // Past a repeated start point it can no longer be a rectangle.
                         (Some((mut pts, false)), Some(p)) if pts.len() < 5 => {
@@ -389,8 +419,8 @@ impl<'a> Walker<'a> {
                     let even_odd = op.op.ends_with(b"*");
                     let filled = std::mem::take(&mut path);
                     let skewed = filled.skewed;
-                    let rects = filled.finish();
                     if gs.alpha >= 1.0 {
+                        let rects = filled.finish()?;
                         // A skewed rectangle's box overstates any hole it cuts: count every
                         // rectangle as painted, as past `MAX_EXACT_SUBPATHS`.
                         let painted =
@@ -405,8 +435,9 @@ impl<'a> Walker<'a> {
                     }
                 }
                 b"S" | b"s" | b"n" => path = Path::default(),
-                // A curve leaves the subpath being built no rectangle; other subpaths stand.
-                b"c" | b"v" | b"y" => path.lines = None,
+                // A curve leaves the subpath being built no rectangle; other subpaths stand,
+                // a closed one included.
+                b"c" | b"v" | b"y" => path.leave_subpath(),
                 // A clipping path is not read: what it lets through is out of scope.
                 b"W" | b"W*" => path.unreadable = true,
                 b"Do" => {

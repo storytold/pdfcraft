@@ -9,10 +9,11 @@
 //! unreadable (WCAG contrast below 3.0). Page backgrounds, table shading and highlight
 //! marks are therefore not flagged.
 //!
-//! Detection limits (documented, not hidden): `re` rectangles and single closed `m`/`l`
-//! subpaths whose four corners form an axis-aligned rectangle in user space (#1510) are
-//! considered when closed by a fill operator — other filled paths, shadings and patterns are
-//! not; a rectangle drawn with a translucent ExtGState (`/ca < 1`) is not flagged; opaque
+//! Detection limits (documented, not hidden): `re` rectangles and closed `m`/`l` subpaths
+//! whose four corners form an axis-aligned rectangle in user space (#1510) are considered when
+//! closed by a fill operator, every such subpath of a filled path counting, with the holes the
+//! even-odd rule or opposite windings cut out of overlapping ones — other filled paths,
+//! shadings and patterns are not; a rectangle drawn with a translucent ExtGState (`/ca < 1`) is not flagged; opaque
 //! filled `/Square` annotations count as covers, but annotation rectangles are compared in
 //! unrotated user space, so pages with `/Rotate` may misalign;
 //! covers inside form XObjects are found, but only text drawn directly in the page content
@@ -75,6 +76,8 @@ pub enum AuditError {
     Text(usize, String),
     #[error("content walk exceeded the operator bound")]
     TooManyOps,
+    #[error("filled paths overlap in more ways than the audit works out")]
+    TooMuchPathWork,
     #[error("form XObjects nest deeper than the audit follows")]
     TooDeep,
     #[error("content walk entered more form XObjects than the audit follows")]
