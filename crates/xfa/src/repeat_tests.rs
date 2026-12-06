@@ -131,3 +131,21 @@ fn widget_text_repeated_in_many_instances_spends_the_widget_budget() {
     let few = format!(r#"<template><subform layout="tb"><subform layout="tb"><occur initial="5" max="-1"/>{field}</subform></subform></template>"#);
     assert!(layout_xml(&few).is_ok(), "a few copies lay out");
 }
+
+/// A button holds its caption and click script in each widget, though neither is drawn: both are
+/// counted with the rest of the widget text, so many copies of a large one are refused.
+#[test]
+fn button_caption_and_script_repeated_in_many_instances_spend_the_widget_budget() {
+    let big = "x = 1;\n".repeat(3000); // 21,000 bytes; 100 instances are past the test budget of 1 MiB
+    let caption = "go ".repeat(7000);
+    for (cap, script) in [(caption.as_str(), "xfa.host.print(1);"), ("Go", big.as_str())] {
+        let field = format!(
+            r#"<field name="b" w="1in" h="0.3in"><ui><button/></ui><caption><value><text>{cap}</text></value></caption><event activity="click"><script contentType="application/x-javascript">{script}</script></event></field>"#
+        );
+        let form = |n: usize| {
+            format!(r#"<template><subform layout="tb"><subform layout="tb"><occur initial="{n}" max="-1"/>{field}</subform></subform></template>"#)
+        };
+        assert!(matches!(layout_xml(&form(100)), Err(XfaError::TooLarge(m)) if m.contains("field text")), "repeated buttons must be refused");
+        assert!(layout_xml(&form(5)).is_ok(), "a few copies lay out");
+    }
+}

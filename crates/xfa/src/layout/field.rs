@@ -1,5 +1,5 @@
 use super::common::{button_action, date_pattern};
-use super::items::{BorderShape, Item, Widget, WidgetBorder, WidgetKind};
+use super::items::{Action, BorderShape, Item, Widget, WidgetBorder, WidgetKind};
 use super::{
     Access, Border, Ctx, Engine, Face, Field, HAlign, Layouter, MAX_DATA_IMAGE, MAX_WIDGET_BYTES, Margin, Para, Placement, Presence, Rect, Ui,
     VAlign, Value, Views, XfaError, data_date_letters, data_path, data_to_iso, is_on, iso_to_pattern, text,
@@ -256,6 +256,15 @@ impl Layouter<'_> {
             + items.iter().map(String::len).sum::<usize>()
             + match &kind {
                 WidgetKind::Choice { options, .. } => options.iter().map(|(a, b)| a.len() + b.len()).sum(),
+                WidgetKind::Date(pattern) => pattern.len(),
+                WidgetKind::CheckBox { on, .. } => on.len(),
+                WidgetKind::Radio { group, on, .. } => group.len() + on.len(),
+                WidgetKind::Button { caption } => caption.len(),
+                WidgetKind::Text | WidgetKind::Password | WidgetKind::Signature | WidgetKind::Image => 0,
+            }
+            // A click script (up to the parser's text limit) is held by every widget too.
+            + match &action {
+                Some(Action::Url(s) | Action::Script(s)) => s.len(),
                 _ => 0,
             };
         self.widget_bytes = self.widget_bytes.saturating_add(held);
