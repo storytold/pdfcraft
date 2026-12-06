@@ -11,7 +11,7 @@
 
 use pdfcraft_cos::{Dict, Document, Object};
 
-use crate::{Level, xmp};
+use crate::{Level, present, xmp};
 
 /// The PDF/A-4 clause for a rule `lib.rs` cites by its ISO 19005-2 number.
 ///
@@ -99,7 +99,8 @@ pub(crate) fn forbids_annotation(level: Level, subtype: &[u8]) -> bool {
 pub(crate) fn annotation(doc: &Document, dict: &Dict, subtype: Option<&[u8]>, name: &str, page: Option<usize>, issue: &mut Report<'_>) {
     let appearance = dict.get(b"AP").map(|ap| doc.resolve(ap));
     let appearance = appearance.as_deref().and_then(Object::as_dict);
-    if appearance.is_some_and(|ap| ap.iter().any(|(k, _)| k.as_slice() != b"N")) {
+    // A null entry is none (ISO 32000-2 7.3.9).
+    if appearance.is_some_and(|ap| ap.iter().any(|(k, _)| k.as_slice() != b"N" && present(doc, ap, k))) {
         issue("6.3.3", "A {} annotation's appearance dictionary holds more than N", Some(name.to_owned()), page, false);
     }
     if let Some(normal) = appearance.and_then(|ap| ap.get(b"N")).map(|n| doc.resolve(n)) {
@@ -179,10 +180,10 @@ pub(crate) fn stream(doc: &Document, dict: &Dict, subtype: Option<&[u8]>, filter
     if subtype != Some(b"Form") {
         return;
     }
-    if dict.get(b"OPI").is_some() {
+    if present(doc, dict, b"OPI") {
         issue("6.2.8.1", "A form XObject has OPI information", None, None, false);
     }
-    if dict.get(b"Ref").is_some() {
+    if present(doc, dict, b"Ref") {
         issue("6.2.8.2", "A form XObject refers to another file (Ref)", None, None, false);
     }
 }
@@ -196,7 +197,8 @@ const TRIGGERS: &[&[u8]] = &[b"E", b"X", b"D", b"U", b"Fo", b"Bl"];
 pub(crate) fn forbidden_trigger(doc: &Document, aa: &Object) -> Option<String> {
     let aa = doc.resolve(aa);
     let aa = aa.as_dict()?;
-    aa.iter().map(|(k, _)| k).find(|k| !TRIGGERS.contains(&k.as_slice())).map(|k| String::from_utf8_lossy(k).into_owned())
+    // A trigger whose action is null has none (ISO 32000-2 7.3.9).
+    aa.iter().map(|(k, _)| k).find(|k| !TRIGGERS.contains(&k.as_slice()) && present(doc, aa, k)).map(|k| String::from_utf8_lossy(k).into_owned())
 }
 
 /// The issue-reporting callback `lib.rs` hands every check.
@@ -274,11 +276,11 @@ pub(crate) fn document(doc: &Document, catalog: &Dict, profiles: &mut Profiles, 
 /// the rest; 14.5 needs the dictionary for page-piece dictionaries).
 fn information(doc: &Document, catalog: &Dict, issue: &mut Report<'_>) {
     let Some(info) = doc.trailer().get(b"Info").map(|i| doc.resolve(i)).filter(|i| !matches!(**i, Object::Null)) else { return };
-    if catalog.get(b"PieceInfo").is_none() {
+    if !present(doc, catalog, b"PieceInfo") {
         issue("6.1.3", "The trailer names a document information dictionary (Info), but the catalog has no PieceInfo", None, None, false);
     }
     if let Some(info) = info.as_dict() {
-        let others = keys_other_than(info, &[b"ModDate"]);
+        let others = keys_other_than(doc, info, &[b"ModDate"]);
         if !others.is_empty() {
             issue("6.1.3", "The document information dictionary holds {}: only ModDate is allowed", Some(others), None, false);
         }
@@ -287,9 +289,15 @@ fn information(doc: &Document, catalog: &Dict, issue: &mut Report<'_>) {
 
 /// The keys of `dict` not in `allowed`, the first few of them, for a message: a dictionary of
 /// thousands is not listed whole.
-fn keys_other_than(dict: &Dict, allowed: &[&[u8]]) -> String {
-    let others: Vec<String> =
-        dict.iter().map(|(k, _)| k).filter(|k| !allowed.contains(&k.as_slice())).take(8).map(|k| String::from_utf8_lossy(k).into_owned()).collect();
+fn keys_other_than(doc: &Document, dict: &Dict, allowed: &[&[u8]]) -> String {
+    // A key whose value is null isn't held (ISO 32000-2 7.3.9).
+    let others: Vec<String> = dict
+        .iter()
+        .map(|(k, _)| k)
+        .filter(|k| !allowed.contains(&k.as_slice()) && present(doc, dict, k))
+        .take(8)
+        .map(|k| String::from_utf8_lossy(k).into_owned())
+        .collect();
     others.join(", ")
 }
 
@@ -314,21 +322,23 @@ fn catalog_version(doc: &Document, catalog: &Dict, issue: &mut Report<'_>) {
 fn catalog_entries(doc: &Document, catalog: &Dict, issue: &mut Report<'_>) {
     let dict_of = |key: &[u8]| catalog.get(key).map(|v| doc.resolve(v)).and_then(|v| v.as_dict().cloned());
     if let Some(perms) = dict_of(b"Perms") {
-        let others = keys_other_than(&perms, &[b"UR3", b"DocMDP"]);
+        let others = keys_other_than(doc, &perms, &[b"UR3", b"DocMDP"]);
         if !others.is_empty() {
             issue("6.1.11", "The permissions dictionary holds {}: only UR3 and DocMDP are allowed", Some(others), None, false);
         }
     }
-    if dict_of(b"AcroForm").is_some_and(|form| form.get(b"XFA").is_some()) {
+    // A null entry is none (ISO 32000-2 7.3.9).
+    if dict_of(b"AcroForm").is_some_and(|form| present(doc, &form, b"XFA")) {
         issue("6.4.2", "The form has an XFA form (XFA)", None, None, false);
     }
-    if catalog.get(b"NeedsRendering").is_some() {
+    // `/NeedsRendering false` asks for nothing: it is the default (ISO 32000-2 Table 29).
+    if crate::entry(doc, catalog, b"NeedsRendering").is_some_and(|v| !matches!(*doc.resolve(v), Object::Bool(false))) {
         issue("6.4.2", "The catalog asks for its XFA form to be rendered (NeedsRendering)", None, None, false);
     }
-    if dict_of(b"Names").is_some_and(|names| names.get(b"AlternatePresentations").is_some()) {
+    if dict_of(b"Names").is_some_and(|names| present(doc, &names, b"AlternatePresentations")) {
         issue("6.11", "The document has alternate presentations (AlternatePresentations)", None, None, false);
     }
-    if catalog.get(b"Requirements").is_some() {
+    if present(doc, catalog, b"Requirements") {
         issue("6.12", "The catalog has requirements (Requirements)", None, None, false);
     }
     if let Some(properties) = dict_of(b"OCProperties") {
@@ -339,7 +349,7 @@ fn catalog_entries(doc: &Document, catalog: &Dict, issue: &mut Report<'_>) {
 /// 6.11 and 6.2.3: a page has no presentation steps (`/PresSteps`), and its own output intents
 /// follow the rules of the catalog's.
 pub(crate) fn page(doc: &Document, page: &Dict, index: usize, profiles: &mut Profiles, issue: &mut Report<'_>) {
-    if page.get(b"PresSteps").is_some() {
+    if present(doc, page, b"PresSteps") {
         issue("6.11", "A page has presentation steps (PresSteps)", None, Some(index), false);
     }
     output_intents(doc, page, Some(index), profiles, issue);
@@ -373,7 +383,11 @@ fn optional_content_names(doc: &Document, properties: &Dict, issue: &mut Report<
     let (mut unnamed, mut repeated) = (false, false);
     for configuration in &configurations {
         let configuration = doc.resolve(configuration);
-        let Some(configuration) = configuration.as_dict() else { continue };
+        // A configuration that is no dictionary has no Name either.
+        let Some(configuration) = configuration.as_dict() else {
+            unnamed = true;
+            continue;
+        };
         match configuration.get(b"Name").map(|n| doc.resolve(n)).and_then(|n| n.as_string().map(pdfcraft_cos::PdfString::to_text)) {
             Some(name) => repeated |= !names.insert(name),
             None => unnamed = true,
@@ -494,7 +508,8 @@ const MAX_COMPONENT_METADATA: usize = 64 << 20;
 /// [`MAX_COMPONENT_METADATA`]; one too large to decode within [`xmp::MAX_XMP_BYTES`] or what is
 /// left of that is left alone, as the catalog's is: its size is no fault of its data.
 pub(crate) fn component_metadata(doc: &Document, catalog: &Dict, objs: &[(pdfcraft_cos::ObjRef, std::sync::Arc<Object>)], issue: &mut Report<'_>) {
-    let mut seen: std::collections::HashSet<pdfcraft_cos::ObjRef> = catalog.get(b"Metadata").and_then(Object::as_ref).into_iter().collect();
+    let mut seen: std::collections::HashSet<pdfcraft_cos::ObjRef> =
+        catalog.get(b"Metadata").and_then(Object::as_ref).map(|r| crate::terminal_ref(doc, r)).into_iter().collect();
     let mut budget = pdfcraft_cos::DecodeBudget::new(MAX_COMPONENT_METADATA, 0);
     for (_, o) in objs {
         let dict = match &**o {
@@ -502,7 +517,8 @@ pub(crate) fn component_metadata(doc: &Document, catalog: &Dict, objs: &[(pdfcra
             Object::Stream(s) => &s.dict,
             _ => continue,
         };
-        let Some(r) = dict.get(b"Metadata").and_then(Object::as_ref) else { continue };
+        // The stream as the object its reference ends at (ISO 32000-2 7.3.10).
+        let Some(r) = dict.get(b"Metadata").and_then(Object::as_ref).map(|r| crate::terminal_ref(doc, r)) else { continue };
         if !seen.insert(r) {
             continue;
         }
@@ -566,7 +582,8 @@ impl Profiles {
         let Object::Stream(s) = &*resolved else { return None };
         #[cfg(test)]
         PROFILE_DECODES.with(|n| n.set(n.get().saturating_add(1)));
-        let header = match s.decoded_within(MAX_ICC_HEADER_READ) {
+        // Its `/Filter` and `/DecodeParms` given by reference read through `doc` (7.3.8.2).
+        let header = match crate::decodable(doc, s).decoded_within(MAX_ICC_HEADER_READ) {
             Ok(data) if icc_extent_fits(&data) => ProfileHeader::Read(data.get(..20).unwrap_or(&data).to_vec()),
             Ok(_) => ProfileHeader::Broken,
             Err(e) if over_limit(&e) => ProfileHeader::TooLarge,
@@ -621,7 +638,7 @@ fn output_intents(doc: &Document, holder: &Dict, page: Option<usize>, headers: &
     for intent in list.iter().take(MAX_INTENTS) {
         let intent = doc.resolve(intent);
         let Some(intent) = intent.as_dict() else { continue };
-        external |= intent.get(b"DestOutputProfileRef").is_some();
+        external |= present(doc, intent, b"DestOutputProfileRef");
         let header = match intent.get(b"DestOutputProfile") {
             Some(profile) if intent.name(b"S") == Some(b"GTS_PDFA1") => headers.header(doc, profile),
             _ => None,
@@ -631,8 +648,13 @@ fn output_intents(doc: &Document, holder: &Dict, page: Option<usize>, headers: &
             issue("6.2.3", "The PDF/A output intent's profile isn't an output or monitor profile of gray, RGB or CMYK", None, page, false);
         }
         match intent.get(b"DestOutputProfile") {
+            // One profile object however many aliases name it (ISO 32000-2 7.3.10); a reference
+            // that ends at null names none (7.3.9).
             Some(Object::Ref(r)) => {
-                profiles.insert(*r);
+                let r = crate::terminal_ref(doc, *r);
+                if !matches!(*doc.get(r), Object::Null) {
+                    profiles.insert(r);
+                }
             }
             // A profile written directly is an object of its own, never the same as another.
             Some(Object::Null) | None => {}
@@ -685,7 +707,7 @@ fn end_of_file(doc: &Document, issue: &mut Report<'_>) {
 /// ISO 32000-2 7.7.4, Table 32).
 pub(crate) fn embedded_files_named(doc: &Document, catalog: &Dict, issue: &mut Report<'_>) {
     let names = catalog.get(b"Names").map(|n| doc.resolve(n));
-    if !names.as_deref().and_then(Object::as_dict).is_some_and(|n| n.get(b"EmbeddedFiles").is_some()) {
+    if !names.as_deref().and_then(Object::as_dict).is_some_and(|n| present(doc, n, b"EmbeddedFiles")) {
         issue("6.9", "A PDF/A-4f file needs embedded files listed in the catalog's name dictionary (EmbeddedFiles)", None, None, false);
     }
 }
@@ -1078,7 +1100,8 @@ type Indirect = (pdfcraft_cos::ObjRef, std::sync::Arc<Object>);
 /// it inherits from the page tree included (ISO 32000-2 7.7.3.4). What a page leads to is drawn only
 /// where pages draw it, even when the catalog, its form fields or its structure tree lead to it too;
 /// what no page leads to (an object nothing refers to, and what only such objects lead to) is drawn
-/// at `elsewhere`. A reference back up (`/Parent`, `/P`) leads nowhere: it draws nothing.
+/// at `elsewhere`, an isolated group with a space of its own in that space there too. A reference
+/// back up (`/Parent`, `/P`) leads nowhere: it draws nothing.
 pub(crate) fn colour_places(
     doc: &Document,
     objs: &[Indirect],
@@ -1098,7 +1121,7 @@ pub(crate) fn colour_places(
         let Some(group) = s.dict.get(b"Group").map(|g| doc.resolve(g)) else { continue };
         let Some(group) = group.as_dict().filter(|g| g.name(b"S") == Some(b"Transparency")) else { continue };
         if matches!(group.get(b"I").map(|i| doc.resolve(i)).as_deref(), Some(Object::Bool(true)))
-            && let Some(cs) = group.get(b"CS")
+            && let Some(cs) = crate::entry(doc, group, b"CS")
         {
             own.insert(r.num, cie_components(doc, cs, profiles));
         }
@@ -1153,7 +1176,9 @@ pub(crate) fn colour_places(
         }
         for (i, list) in places.iter_mut().enumerate() {
             if list.is_empty() && (round == 1 || !referred.get(i).copied().unwrap_or(true)) {
-                list.push(elsewhere);
+                // An isolated group with a space of its own blends in it wherever it is drawn.
+                let blend = objs.get(i).and_then(|(r, _)| own.get(&r.num)).copied();
+                list.push(Place { blend: blend.unwrap_or(elsewhere.blend), ..elsewhere });
                 work.push(i);
             }
         }

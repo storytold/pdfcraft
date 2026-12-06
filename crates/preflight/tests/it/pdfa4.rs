@@ -1330,3 +1330,74 @@ fn page_content_past_the_alias_limit_is_reported_as_not_read() {
         }
     }
 }
+
+/// A null value, written so or through a reference to no object, is no entry (ISO 32000-2 7.3.9),
+/// in every dictionary PDF/A-4 looks into: it neither breaks a rule against the entry nor meets a
+/// rule asking for it.
+#[test]
+fn a_null_entry_is_no_entry_in_pdfa4s_rules() {
+    for null in ["null", "99 0 R"] {
+        // Entries PDF/A-4 leaves out.
+        let form = |key: &str| File {
+            resources: "/XObject << /X0 6 0 R >>",
+            content: "/X0 Do",
+            more: vec![stream(&format!("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /{key} {null}"), b"")],
+            ..File::default()
+        };
+        passes(&form("OPI"), Level::A4);
+        passes(&form("Ref"), Level::A4);
+        passes(&with_catalog(&format!("/AcroForm << /Fields [] /XFA {null} >>")), Level::A4);
+        passes(&with_catalog(&format!("/NeedsRendering {null}")), Level::A4);
+        passes(&with_catalog(&format!("/Names << /AlternatePresentations {null} >>")), Level::A4);
+        passes(&with_catalog(&format!("/Requirements {null}")), Level::A4);
+        passes(&with_page(&format!("/PresSteps {null}")), Level::A4);
+        passes(&with_catalog(&format!("/Perms << /DocMDP << >> /Foo {null} >>")), Level::A4);
+        let go = "<< /S /GoTo /D [4 0 R /Fit] >>";
+        passes(&with_catalog(&format!("/AA << /WC {null} /E {go} >>")), Level::A4);
+        passes(&with_page(&format!("/AA << /O {null} >>")), Level::A4);
+        let appearance = stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10]", b"");
+        let square = File {
+            more: vec![o(&format!("<< /Type /Annot /Subtype /Square /Rect [0 0 10 10] /F 4 /AP << /N 7 0 R /D {null} >> >>")), appearance],
+            ..with_page("/Annots [6 0 R]")
+        };
+        passes(&square, Level::A4);
+        let intent = format!("/OutputIntents [<< /Type /OutputIntent /S /GTS_PDFX /OutputConditionIdentifier (x) /DestOutputProfileRef {null} >>]");
+        passes(&with_catalog(&intent), Level::A4);
+        // Entries PDF/A-4 asks for: a null one is missing.
+        let info = File {
+            more: vec![o(&format!("<< /ModDate (D:20240101000000Z) /Title {null} >>"))],
+            trailer: "/Info 6 0 R",
+            ..with_catalog(&format!("/PieceInfo {null}"))
+        };
+        reports(&info, Level::A4, "6.1.3", "but the catalog has no PieceInfo");
+        assert!(!issues(&info, Level::A4).iter().any(|i| i.message.contains("Title")), "{null}");
+        let named = File { packet: packet("4", Some("2020"), Some("F")), ..with_catalog(&format!("/Names << /EmbeddedFiles {null} >>")) };
+        reports(&named, Level::A4f, "6.9", "EmbeddedFiles");
+    }
+    // `/NeedsRendering false` is the default: it asks for nothing.
+    passes(&with_catalog("/NeedsRendering false"), Level::A4);
+}
+
+/// An object that is only a reference to another stands for it (ISO 32000-2 7.3.10): a component
+/// metadata stream reached so is checked, and two output intents naming one profile, one through
+/// such an object, name one profile. A configuration of optional content that is no dictionary has
+/// no Name. A profile whose `/Filter` is given by reference decodes with it (7.3.8.2).
+#[test]
+fn objects_reached_through_aliases_and_indirect_filters_are_read() {
+    let good = packet("4", Some("2020"), None);
+    let with = |data: &[u8]| File { more: vec![o("7 0 R"), stream("/Type /Metadata /Subtype /XML", data)], ..with_page("/Metadata 6 0 R") };
+    passes(&with(&good), Level::A4);
+    reports(&with(b"<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">"), Level::A4, "6.7.2.1", "metadata stream 7 0 R isn't well-formed XML");
+    let intent = |n: u8| format!("<< /Type /OutputIntent /S /GTS_PDFA1 /OutputConditionIdentifier (sRGB) /DestOutputProfile {n} 0 R >>");
+    let aliased = File { more: vec![srgb_profile(), o("6 0 R")], ..with_catalog(&format!("/OutputIntents [{} {}]", intent(6), intent(7))) };
+    passes(&aliased, Level::A4);
+    let layers =
+        File { more: vec![o("<< /Type /OCG /Name (L) >>")], ..with_catalog("/OCProperties << /OCGs [6 0 R] /D << /Name (D) >> /Configs [5] >>") };
+    reports(&layers, Level::A4, "6.10", "has no Name");
+    let hex: String = icc::srgb().iter().map(|b| format!("{b:02X}")).collect::<String>() + ">";
+    let filtered = File {
+        more: vec![stream("/N 3 /Filter 7 0 R", hex.as_bytes()), o("/ASCIIHexDecode")],
+        ..with_catalog(&format!("/OutputIntents [{}]", intent(6)))
+    };
+    passes(&filtered, Level::A4);
+}
