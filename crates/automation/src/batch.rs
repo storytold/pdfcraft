@@ -16,7 +16,9 @@ const MAX_DEPTH: usize = 64;
 const MAX_INPUT: u64 = 512 * 1024 * 1024;
 const HOT_FOLDER_SETTLE: Duration = Duration::from_secs(5);
 
-fn file_stamp(path: &Path) -> Result<(SystemTime, u64)> {
+type FileStamp = (SystemTime, u64);
+
+fn file_stamp(path: &Path) -> Result<FileStamp> {
     let metadata = path.symlink_metadata().map_err(failed)?;
     if linked(&metadata) || !metadata.is_file() {
         return Err(failed("hot folder input must still be a regular file"));
@@ -213,12 +215,12 @@ impl Discovery {
 }
 
 enum HotFolderCandidate {
-    Skip(&'static str),
-    Ready { target: PathBuf, stamp: (SystemTime, u64) },
+    Skip { reason: &'static str, output: PathBuf },
+    Ready { target: PathBuf, stamp: FileStamp },
 }
 
 impl Automation {
-    fn hot_folder_stamp(&self, path: &Path) -> Result<(SystemTime, u64)> {
+    fn hot_folder_stamp(&self, path: &Path) -> Result<FileStamp> {
         let resolved = self.resolve(path.to_str().ok_or_else(|| failed("input path is not UTF-8"))?, false)?;
         if absolute(&resolved)? != path {
             return Err(failed("hot folder input changed after discovery"));
@@ -234,18 +236,37 @@ impl Automation {
         Ok(resolved)
     }
 
+    fn publish_hot_folder(&self, path: &Path, target: &Path, stamp: FileStamp, bytes: &[u8], on_stage: impl FnOnce()) -> Result<Option<PathBuf>> {
+        let target = self.resolve_hot_folder_output(target)?;
+        let dir = target.parent().ok_or_else(|| failed("output has no parent"))?;
+        std::fs::create_dir_all(dir).map_err(failed)?;
+        let temp = stage_output(dir, bytes)?;
+        on_stage();
+        let target = self.resolve_hot_folder_output(&target)?;
+        if self.hot_folder_stamp(path)? != stamp {
+            return Err(failed("hot folder input changed during staging; retry on the next pass"));
+        }
+        match temp.persist_noclobber(&target) {
+            Ok(_) => Ok(Some(target)),
+            Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(None),
+            Err(e) => Err(failed(e.error)),
+        }
+    }
+
     fn hot_folder_candidate(&self, path: &Path, out: &Path, relative: &Path) -> Result<HotFolderCandidate> {
         let target = hot_folder_target(out, relative)?;
         let target = self.resolve_hot_folder_output(&target)?;
         match target.symlink_metadata() {
-            Ok(meta) if !linked(&meta) && meta.is_file() => return Ok(HotFolderCandidate::Skip("output already exists")),
+            Ok(meta) if !linked(&meta) && meta.is_file() => {
+                return Ok(HotFolderCandidate::Skip { reason: "output already exists", output: target });
+            }
             Ok(_) => return Err(failed("hot folder output is occupied by a link or non-file")),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(failed(e)),
         }
         let stamp = self.hot_folder_stamp(path)?;
         if stamp.0.elapsed().map_or(true, |age| age < HOT_FOLDER_SETTLE) {
-            return Ok(HotFolderCandidate::Skip("input is still settling"));
+            return Ok(HotFolderCandidate::Skip { reason: "input is still settling", output: target });
         }
         Ok(HotFolderCandidate::Ready { target, stamp })
     }
@@ -301,8 +322,8 @@ impl Automation {
             let hot_input = if hot_folder {
                 let ready = self.hot_folder_candidate(&path, &out, &relative);
                 match ready {
-                    Ok(HotFolderCandidate::Skip(reason)) => {
-                        files.push(json!({"path":path.to_string_lossy(),"status":"skipped","reason":reason}));
+                    Ok(HotFolderCandidate::Skip { reason, output }) => {
+                        files.push(json!({"path":path.to_string_lossy(),"status":"skipped","reason":reason,"output":output.to_string_lossy()}));
                         continue;
                     }
                     Ok(HotFolderCandidate::Ready { target, stamp }) => Some((target, stamp)),
@@ -364,15 +385,9 @@ impl Automation {
                         return Err(failed("hot folder input changed during processing; retry on the next pass"));
                     }
                     let (bytes, log) = processed?;
-                    let target = self.resolve_hot_folder_output(target)?;
-                    let dir = target.parent().ok_or_else(|| failed("output has no parent"))?;
-                    std::fs::create_dir_all(dir).map_err(failed)?;
-                    let temp = stage_output(dir, &bytes)?;
-                    let target = self.resolve_hot_folder_output(&target)?;
-                    return match temp.persist_noclobber(&target) {
-                        Ok(_) => Ok(Some((target, bytes.len(), log))),
-                        Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(None),
-                        Err(e) => Err(failed(e.error)),
+                    return match self.publish_hot_folder(&path, target, *expected, &bytes, || {})? {
+                        Some(target) => Ok(Some((target, bytes.len(), log))),
+                        None => Ok(None),
                     };
                 }
                 let (bytes, log) = recipe.process(&current)?;
@@ -386,7 +401,13 @@ impl Automation {
             }))
             .unwrap_or_else(|_| Err(failed("batch conversion panicked; no output was published")));
             match result {
-                Ok(None) => files.push(json!({"path":path.to_string_lossy(),"status":"skipped","reason":"output already exists"})),
+                Ok(None) => {
+                    let mut record = json!({"path":path.to_string_lossy(),"status":"skipped","reason":"output already exists"});
+                    if let Some((target, _)) = &hot_input {
+                        record["output"] = json!(target.to_string_lossy());
+                    }
+                    files.push(record);
+                }
                 Ok(Some((output, bytes, steps))) => {
                     completed += 1;
                     files.push(json!({"path":path.to_string_lossy(),"status":"ok","output":output.to_string_lossy(),"bytes":bytes,"steps":steps}));
@@ -582,5 +603,32 @@ mod tests {
             assert!(log.contains(r"a\\nb.pdf: error"), "log should escape a literal backslash: {log}");
             assert!(!log.contains("a\nb.pdf"), "log should not contain a raw newline in a path: {log}");
         }
+    }
+
+    #[test]
+    fn hot_folder_rejects_publication_when_input_changes_during_staging() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("in")).unwrap();
+        let input = dir.path().join("in/scan.txt");
+        std::fs::write(&input, "v1").unwrap();
+        let auto = Automation::new().with_root(dir.path()).unwrap();
+        let path = absolute(&input).unwrap();
+        let out = absolute(&dir.path().join("out")).unwrap();
+        let target = out.join("scan.txt.pdf");
+        let stamp = auto.hot_folder_stamp(&path).unwrap();
+
+        let err = auto
+            .publish_hot_folder(&path, &target, stamp, b"stale pdf", || {
+                std::fs::write(&path, "updated v2 content").unwrap();
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("changed during staging"), "unexpected error: {err}");
+        assert!(!target.exists(), "stale output must not be published");
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0, "staging file must be removed on error");
+
+        let updated_stamp = auto.hot_folder_stamp(&path).unwrap();
+        let published = auto.publish_hot_folder(&path, &target, updated_stamp, b"fresh pdf", || {}).unwrap();
+        assert_eq!(published, Some(target.clone()));
+        assert_eq!(std::fs::read(&target).unwrap(), b"fresh pdf");
     }
 }
