@@ -208,6 +208,8 @@ fn review_html(record: &Value) -> Result<String> {
 
 /// Running headers and footers listed by `accessibility_autotag_apply`, at most.
 const MAX_RUNNING_LISTED: usize = 200;
+/// Table candidates listed by `accessibility_autotag_apply`, at most.
+const MAX_TABLES_LISTED: usize = 200;
 
 /// Tags in one page of `accessibility_tags`, by default and at most.
 const TAG_PAGE: usize = 200;
@@ -218,19 +220,46 @@ impl Automation {
         let doc = self.doc(a)?;
         let id = doc.id;
         // Read before applying: once tagged, the document is refused. A refusal here is Apply's too.
-        let running = doc.autotag_running_text().unwrap_or_default();
+        let (running, candidates) = doc.autotag_details().unwrap_or_default();
         let warnings = self.apply_with_warnings(id, pdfcraft_engine::Edit::AutoTagText)?;
         let tags = self.accessibility_tags(a)?;
-        let listed: Vec<Value> =
+        let (tables, review): (Vec<_>, Vec<_>) = candidates.iter().partition(|c| c.not_a_table.is_none());
+        let listed = |list: &[&pdfcraft_engine::a11y::TableCandidate]| -> Vec<Value> {
+            list.iter()
+                .take(MAX_TABLES_LISTED)
+                .map(|c| {
+                    json!({
+                        "page": c.page + 1, "bbox_user_space": c.rect, "rows": c.rows, "columns": c.columns,
+                        "header_row": c.header, "reason": c.not_a_table,
+                    })
+                })
+                .collect()
+        };
+        let running_text: Vec<Value> =
             running.iter().take(MAX_RUNNING_LISTED).map(|r| json!({ "page": r.page + 1, "subtype": r.subtype, "text": r.text })).collect();
+        let running_cut = if running.len() > MAX_RUNNING_LISTED { format!(", first {MAX_RUNNING_LISTED}") } else { String::new() };
         let note = format!(
-            "Text objects were tagged as headings (H1-H6, by size and weight against the body text) or paragraphs. \
-             {} text objects repeating at the top or bottom of the pages were marked as running header or footer artifacts \
-             instead (listed in running_text{}). Review heading roles, the running text, reading order and remaining accessibility findings manually.",
-            running.len(),
-            if running.len() > MAX_RUNNING_LISTED { format!(", first {MAX_RUNNING_LISTED}") } else { String::new() },
+            "Text objects were tagged as headings (H1-H6, by size and weight against the body text) or paragraphs. {} {} {}",
+            format_args!(
+                "{} blocks of rows lining up in columns were tagged as tables (Table, TR, TH or TD; listed in tables{}), the first row as column headers when it is bold or set apart.",
+                tables.len(),
+                if tables.len() > MAX_TABLES_LISTED { format!(", first {MAX_TABLES_LISTED}") } else { String::new() },
+            ),
+            format_args!(
+                "{} more were left as paragraphs (listed in tables_to_review with the reason{}).",
+                review.len(),
+                if review.len() > MAX_TABLES_LISTED { format!(", first {MAX_TABLES_LISTED}") } else { String::new() },
+            ),
+            format_args!(
+                "{} text objects were marked as pagination artifacts (running_text{running_cut}). Review headings, tables, running text, and reading order manually.",
+                running.len()
+            ),
         );
-        let out = json!({ "tags": tags["tags"], "count": tags["count"], "running_text": listed, "running_count": running.len(), "note": note });
+        let out = json!({
+            "tags": tags["tags"], "count": tags["count"],
+            "tables": listed(&tables), "tables_to_review": listed(&review),
+            "running_text": running_text, "running_count": running.len(), "note": note,
+        });
         Ok(with_warnings(out, warnings))
     }
 
