@@ -36,6 +36,9 @@ const HALO: usize = 1;
 /// The thickest a rule may be, as a fraction of the area's other side: thicker, the "rule" is a
 /// filled cell, or lettering on a dark ground, and the cover must paint it.
 const RULE_THICKNESS: f32 = 0.3;
+/// The most rounds of anchoring the rules across and down by each other before the strips are
+/// taken as they stand; two settle them.
+const ANCHOR_ROUNDS: usize = 4;
 
 /// What the scan shows around an invisible paragraph.
 pub(crate) struct Sampled {
@@ -169,20 +172,36 @@ fn rule_strips(dark: &[bool], w: usize, h: usize) -> Vec<[usize; 4]> {
     };
     let row_owned = |x: usize, y: usize, run: [usize; 2]| at(x, y) && piece_bounds(x, y).is_some_and(|b| spans(b, true, run));
     let column_owned = |x: usize, y: usize, run: [usize; 2]| at(x, y) && piece_bounds(x, y).is_some_and(|b| spans(b, false, run));
-    // Rules across first, from edge to edge; then rules down, from an edge or a rule across to
-    // the other; then across again, now reaching a rule down too.
-    let across = |anchors: &[[usize; 4]]| lines(h, w, lean_y, |y, x| row_inked(x, y), |y, x, run| row_owned(x, y, run), anchors);
-    let down = lines(w, h, lean_x, column_inked, column_owned, &across(&[]));
-    let across = across(&down);
+    // A rule runs from an edge or a rule it meets to the other, so the rules across and the rules
+    // down anchor each other. Borders meeting at a corner inside the grid (a table's first cell)
+    // anchor nothing else, so the seed is loose: stretches down anchored at one end only, by an
+    // edge or a stretch across that reaches an edge at one end (review on #8461). The passes then
+    // run across and down with the rules found, each anchored by the other, until nothing
+    // changes: a stretch no rule comes to anchor is dropped, and every strip returned is anchored
+    // at both ends by an edge or another strip returned.
+    let across = |anchors: &[[usize; 4]], loose: bool| lines(h, w, lean_y, |y, x| row_inked(x, y), |y, x, run| row_owned(x, y, run), anchors, loose);
+    let down = |anchors: &[[usize; 4]], loose: bool| lines(w, h, lean_x, column_inked, column_owned, anchors, loose);
+    let mut down_rules = down(&across(&[], true), true);
+    let mut across_rules = Vec::new();
+    for _ in 0..ANCHOR_ROUNDS {
+        let a = across(&down_rules, false);
+        let d = down(&a, false);
+        let settled = a == across_rules && d == down_rules;
+        (across_rules, down_rules) = (a, d);
+        if settled {
+            break;
+        }
+    }
     // `lines` gives [position0, along0, position1, along1]: rows run along x, columns along y.
-    across.iter().map(|[y0, x0, y1, x1]| [*x0, *y0, *x1, *y1]).chain(down.iter().copied()).collect()
+    across_rules.iter().map(|[y0, x0, y1, x1]| [*x0, *y0, *x1, *y1]).chain(down_rules.iter().copied()).collect()
 }
 
 /// The strips of ruled line among `count` positions (rows, say), each `len` long, as
 /// `[position0, along0, position1, along1)`. `inked(i, j)` is ink at position `i`, `j` along,
 /// read with its `lean`; `own(i, j, own_run)` ink of the position's own there, the rule's and not
 /// lettering's, for a rule whose own ink runs `own_run` along. `anchors` are the strips found the
-/// other way, which lie across `[a[0], a[2])` of this one.
+/// other way, which lie across `[a[0], a[2])` of this one; `loose` takes a rule anchored at one
+/// end only.
 fn lines(
     count: usize,
     len: usize,
@@ -190,10 +209,11 @@ fn lines(
     inked: impl Fn(usize, usize) -> bool,
     own: impl Fn(usize, usize, [usize; 2]) -> bool,
     anchors: &[[usize; 4]],
+    loose: bool,
 ) -> Vec<[usize; 4]> {
     let own = &own;
     let anchors: Vec<[usize; 2]> = anchors.iter().map(|a| [a[0], a[2]]).collect();
-    let lines: Vec<Option<Line>> = (0..count).map(|i| line(len, |j| inked(i, j), |j, own_run| own(i, j, own_run), &anchors)).collect();
+    let lines: Vec<Option<Line>> = (0..count).map(|i| line(len, |j| inked(i, j), |j, own_run| own(i, j, own_run), &anchors, loose)).collect();
     // Where a position the rule runs through has no ink of its own, the rule has leaned off it:
     // the strip takes in the positions its ink is on there, so a rule leaning the most that is
     // allowed reaches both its ends.
@@ -238,9 +258,9 @@ impl Line {
 
 /// Where a rule runs at one position: the longest stretch of ink (the rules it crosses counting
 /// as ink) that starts at the edge or at a rule it meets, within [`JUNCTION_GAP`], and ends at
-/// the other, with [`MIN_RUN`] of ink of its own and [`ROW_INK`] of it on this very row. `None`
-/// when there is no such stretch.
-fn line(len: usize, inked: impl Fn(usize) -> bool, own: impl Fn(usize, [usize; 2]) -> bool, anchors: &[[usize; 2]]) -> Option<Line> {
+/// the other (at one of them, when `loose`), with [`MIN_RUN`] of ink of its own and [`ROW_INK`]
+/// of it on this very row. `None` when there is no such stretch.
+fn line(len: usize, inked: impl Fn(usize) -> bool, own: impl Fn(usize, [usize; 2]) -> bool, anchors: &[[usize; 2]], loose: bool) -> Option<Line> {
     let in_anchor = |j: usize| anchors.iter().any(|[a0, a1]| (*a0..*a1).contains(&j));
     let starts_anchored = |s: usize| s <= JUNCTION_GAP || in_anchor(s) || anchors.iter().any(|[_, a1]| *a1 <= s && s - a1 <= JUNCTION_GAP);
     let ends_anchored = |e: usize| e + JUNCTION_GAP >= len || in_anchor(e - 1) || anchors.iter().any(|[a0, _]| *a0 >= e && a0 - e <= JUNCTION_GAP);
@@ -252,7 +272,7 @@ fn line(len: usize, inked: impl Fn(usize) -> bool, own: impl Fn(usize, [usize; 2
     };
     runs(len, |j| inked(j) || in_anchor(j))
         .into_iter()
-        .filter(|[s, e]| starts_anchored(*s) && ends_anchored(*e))
+        .filter(|[s, e]| if loose { starts_anchored(*s) || ends_anchored(*e) } else { starts_anchored(*s) && ends_anchored(*e) })
         .filter(|[s, e]| (*s..*e).filter(|&j| inked(j) && !in_anchor(j)).count() >= own_run)
         .map(|[s, e]| Line { run: [s, e], own: own_stretches(s, e) })
         .filter(|l| {
@@ -566,6 +586,43 @@ mod tests {
         g.rect(6, 0, 9, 84);
         g.rect(12, 12, 192, 72);
         assert_eq!(g.strips(), [[0, 5, 204, 10], [5, 0, 10, 84]]);
+    }
+
+    #[test]
+    fn two_borders_meeting_at_a_corner_inside_the_area_are_both_rules() {
+        // A table's top border runs from its left border to the right edge of the area, and the
+        // left border from the top border to the bottom edge: a word in the table's first cell,
+        // close to both (review on #8461). Neither reaches two edges, and each meets the other.
+        // Each runs through the other's halo at the corner, as a divider does at a junction.
+        let mut g = Grid::new(200, 80);
+        g.rect(20, 10, 200, 13);
+        g.rect(20, 10, 23, 80);
+        g.letters(40, 30, 180, 60);
+        assert_eq!(g.strips(), [[18, 9, 200, 14], [19, 8, 24, 80]]);
+
+        // A cell's top border between its two side borders reaches no edge at all, and the side
+        // borders reach one each: the three anchor each other.
+        let mut g = Grid::new(200, 80);
+        g.rect(20, 10, 183, 13);
+        g.rect(20, 10, 23, 80);
+        g.rect(180, 10, 183, 80);
+        g.letters(40, 30, 170, 60);
+        assert_eq!(g.strips(), [[18, 9, 185, 14], [19, 8, 24, 80], [179, 8, 184, 80]]);
+
+        // And the other way round: two rules across from the right edge, joined by one down.
+        let mut g = Grid::new(200, 80);
+        g.rect(20, 10, 200, 13);
+        g.rect(20, 60, 200, 63);
+        g.rect(20, 10, 23, 63);
+        g.letters(40, 25, 180, 50);
+        assert_eq!(g.strips(), [[18, 9, 200, 14], [18, 59, 200, 64], [19, 8, 24, 65]]);
+
+        // A stroke that reaches one edge and meets lettering, not a rule, is still no rule, and
+        // nor is the lettering.
+        let mut g = Grid::new(200, 80);
+        g.rect(0, 40, 60, 43);
+        g.letters(60, 10, 180, 70);
+        assert!(g.strips().is_empty(), "{:?}", g.strips());
     }
 
     #[test]
