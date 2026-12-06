@@ -201,6 +201,7 @@ impl Layouter<'_> {
             self.items = self.items.saturating_sub(old.items.len());
         }
         self.fields = self.page_fields;
+        self.widget_bytes = self.page_widget_bytes;
         for name in self.page_taken.drain(..) {
             self.taken.remove(&name);
         }
@@ -258,6 +259,7 @@ impl Layouter<'_> {
         self.cur = Some(Cursor { area: idx, content: 0, rect: content, y: content.y, placed: false });
         self.refresh_frame_widths(old_area);
         self.page_fields = self.fields;
+        self.page_widget_bytes = self.widget_bytes;
         self.page_names.clear();
         self.page_taken.clear();
         // Master page content: positioned draws and fields. The page area's own SOM index counts
