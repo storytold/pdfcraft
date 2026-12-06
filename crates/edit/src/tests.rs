@@ -8620,6 +8620,53 @@ fn thai_headers_footers_and_watermarks_are_drawn_from_the_thai_face() {
     assert_eq!(shared[0], shared[1], "every page draws with the same fonts");
 }
 
+/// Chinese in a text watermark is drawn from the Chinese face as its Thai is from the Thai face:
+/// Type 3 glyphs with a ToUnicode map, shared by every page, beside the standard face that draws
+/// the rest. A build without a Chinese face refuses it as before, and so do headers and footers.
+#[test]
+fn chinese_text_watermarks_are_drawn_from_the_chinese_face() {
+    let wm = Watermark { text: "机密，测试\nDRAFT 草稿".into(), ..Watermark::default() };
+    let header = HeaderFooter {
+        text: ["机密".into(), String::new(), String::new(), String::new(), String::new(), String::new()],
+        ..HeaderFooter::default()
+    };
+    assert_eq!(header.first_undrawable(), Some('机'), "only watermarks draw Chinese");
+    if pdfcraft_fonts::document_chinese_font().is_none() {
+        let mut doc = fixture();
+        assert_eq!(wm.first_undrawable(), Some('机'));
+        assert_eq!(add_watermark(&mut doc, &[0], &wm, false).unwrap_err().to_string(), undrawable_message('机'));
+        assert!(!doc.is_modified(), "nothing is written when the font is missing");
+        return;
+    }
+    assert_eq!(wm.first_undrawable(), None);
+    // A character neither the standard fonts nor the Chinese face has is still refused.
+    let snowman = Watermark { text: "机密 ☃".into(), ..Watermark::default() };
+    assert_eq!(snowman.first_undrawable(), Some('☃'));
+    assert_eq!(add_watermark(&mut fixture(), &[0], &snowman, false).unwrap_err().to_string(), undrawable_message('☃'));
+    let mut doc = fixture();
+    add_watermark(&mut doc, &[0, 1], &wm, false).unwrap();
+    let doc = reopen(&doc);
+    let mut shared = Vec::new();
+    for page in 0..2 {
+        let drawn = streams(&doc, page).concat();
+        assert!(drawn.contains("/PCZh") && drawn.contains("(DRAFT ) Tj") && !drawn.contains("(?"), "{drawn}");
+        let p = &pdfcraft_model::pages(&doc)[page];
+        let res = doc.resolve(p.dict.get(b"Resources").unwrap());
+        let fonts = doc.resolve(res.as_dict().unwrap().get(b"Font").unwrap()).as_dict().unwrap().clone();
+        let chinese: Vec<_> = fonts.iter().filter(|(k, _)| k.starts_with(b"PCZh")).map(|(k, v)| (k.clone(), v.clone())).collect();
+        assert_eq!(chinese.len(), 1);
+        let font = doc.resolve(&chinese[0].1).as_dict().unwrap().clone();
+        assert_eq!(font.name(b"Subtype"), Some(&b"Type3"[..]));
+        let mapped = String::from_utf8_lossy(&stream_bytes(&doc, font.get(b"ToUnicode").unwrap()).unwrap()).into_owned();
+        // 机, the full-width comma and 稿 copy as typed.
+        for text in ["<673A>", "<FF0C>", "<7A3F>"] {
+            assert!(mapped.contains(text), "{text} in {mapped}");
+        }
+        shared.push(chinese);
+    }
+    assert_eq!(shared[0], shared[1], "every page draws with the same font");
+}
+
 /// #125: page-content tools refuse text the standard fonts can't draw instead of writing `?`,
 /// and leave the document untouched.
 #[test]
@@ -8634,8 +8681,8 @@ fn page_text_the_standard_fonts_cant_draw_is_refused() {
         ..HeaderFooter::default()
     };
     assert!(add_header_footer(&mut doc, &[0, 1], &hf, true, &cx()).unwrap_err().to_string().contains("U+0395"));
-    let wm = Watermark { text: "机密".into(), ..Watermark::default() };
-    assert!(add_watermark(&mut doc, &[0], &wm, true).unwrap_err().to_string().contains("U+673A"));
+    let wm = Watermark { text: "Секрет".into(), ..Watermark::default() };
+    assert!(add_watermark(&mut doc, &[0], &wm, true).unwrap_err().to_string().contains("U+0421"));
     let after: Vec<Vec<String>> = (0..3).map(|p| streams(&reopen(&doc), p)).collect();
     assert_eq!(before, after, "a refused edit changes nothing");
     // Western European text, including what only WinAnsi (not Latin-1) has, still works.
