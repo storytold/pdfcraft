@@ -152,6 +152,25 @@ fn touching_rectangles_join_in_rows_and_then_columns() {
     // Ten rows of ten unit squares: rows first, then the rows of equal width into one block.
     let block: Vec<_> = (0..10).flat_map(|y| row(f64::from(y), 10)).collect();
     assert_eq!(crate::cover::join_touching(block), [[0.0, 0.0, 10.0, 10.0]]);
+    // Thirteen pieces of a 6 x 6 square join into it pair by pair; sweeping rows and columns
+    // alone would leave six pieces here, so a fill this small is joined pair by pair as before.
+    let pieces = [
+        [3, 5, 4, 6],
+        [0, 0, 2, 4],
+        [2, 0, 3, 6],
+        [0, 4, 1, 6],
+        [4, 4, 5, 5],
+        [5, 1, 6, 6],
+        [5, 0, 6, 1],
+        [4, 0, 5, 1],
+        [1, 4, 2, 6],
+        [4, 1, 5, 3],
+        [3, 0, 4, 5],
+        [4, 3, 5, 4],
+        [4, 5, 5, 6],
+    ];
+    let pieces = pieces.iter().map(|r| r.map(f64::from)).collect();
+    assert_eq!(crate::cover::join_touching(pieces), [[0.0, 0.0, 6.0, 6.0]]);
     // Overlapping and touching join; a gap, or a different height, does not.
     let mut kept = crate::cover::join_touching(vec![[0.0, 0.0, 2.0, 1.0], [1.0, 0.0, 3.0, 1.0], [3.5, 0.0, 4.0, 1.0], [4.0, 0.0, 5.0, 2.0]]);
     kept.sort_by(|a, b| a.partial_cmp(b).expect("finite"));
