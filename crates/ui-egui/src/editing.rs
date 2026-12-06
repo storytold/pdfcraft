@@ -75,8 +75,12 @@ fn select_after_edit(
             view.clear_page_selection(None);
         }
         Edit::ReversePages { pages } => {
-            // Only the reversed pages move; the others keep their drafts.
-            clear_moved_page_comment_state(view, |page| pages.contains(&page));
+            // Only the reversed pages move; the others, and the middle one of an odd count, keep their drafts.
+            let mut slots = pages.clone();
+            slots.sort_unstable();
+            slots.dedup();
+            let middle = (slots.len() % 2 == 1).then(|| slots[slots.len() / 2]);
+            clear_moved_page_comment_state(view, |page| slots.contains(&page) && Some(page) != middle);
             view.select_pages(pages);
         }
         // A stroke drawn with the pen stays unselected, so the selection box and

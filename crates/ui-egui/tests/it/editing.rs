@@ -490,6 +490,29 @@ fn reversing_selected_pages_keeps_a_draft_note_on_a_page_that_stays() {
 }
 
 #[test]
+fn reversing_three_pages_keeps_a_draft_note_on_the_middle_page() {
+    let mut h = organize(3);
+    h.get_by_label("Page 1").click();
+    h.run_steps(1);
+    h.get_by_label("Page 2").click_modifiers(Modifiers::COMMAND);
+    h.run_steps(2);
+    h.get_by_label("Page 3").click_modifiers(Modifiers::COMMAND);
+    h.run_steps(2);
+    // Page 2 stays second when pages 1 to 3 reverse, so its draft stays open.
+    h.state_mut().views[0].session.comments.composer = Some(pdfcraft_ui_egui::comments::Composer {
+        page: 1,
+        at: [100.0, 100.0],
+        kind: pdfcraft_ui_egui::comments::ComposerKind::Note,
+        text: "Draft".into(),
+        focus: false,
+    });
+    assert!(h.execute("page.reverse"));
+    h.run_steps(3);
+    assert_eq!(page_texts(h.state()), ["Page 3", "Page 2", "Page 1"]);
+    assert_eq!(h.state().views[0].session.comments.composer.as_ref().map(|c| c.page), Some(1));
+}
+
+#[test]
 fn deleting_a_page_cancels_a_draft_note_on_a_later_page_that_moves_up() {
     let mut h = organize(4);
     let ctx = h.ctx.clone();
