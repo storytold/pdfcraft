@@ -260,3 +260,36 @@ fn data_and_field_value_writes_keep_their_order() {
         .collect();
     assert_eq!(order, ["data:1", "field:2", "data:4"]);
 }
+
+/// `assignNode` makes no data node whose name is not an XML element name (the engine writes it
+/// as an element of the datasets packet): a digit first, markup characters, a control
+/// character or a colon is a catchable GeneralError and changes nothing; letters past ASCII,
+/// `_`, `-` and digits after the first character are names.
+#[test]
+fn assign_node_makes_no_node_whose_name_xml_does_not_allow() {
+    let o = run(
+        &form(true),
+        r#"var d = xfa.datasets.data.form1, r = [];
+           ["1st", "a<b", "a>b", "Q&A", "a/b", "a=b", "a\u0001b", "a:b", "-a"].forEach(function (n) {
+               try { d.assignNode("vars." + n, "x"); r.push("made " + n); } catch (e) { r.push(e.name); }
+           });
+           r.push(d.assignNode("vars.Größe_2-b", "y").value);
+           r.join("|")"#,
+    );
+    assert_eq!(o.error, None, "{o:?}");
+    assert_eq!(o.result.as_deref(), Some(&*format!("{}y", "GeneralError|".repeat(9))));
+    assert_eq!(assigned(&o), vec![(path(&[("form1", 0), ("vars", 0), ("Größe_2-b", 0)]), "y".to_string())]);
+}
+
+/// `name in node` on a data node is true for its properties, methods and children and false
+/// for a missing child, so a script can test for an optional child before reading it.
+#[test]
+fn in_on_a_data_node_is_false_for_a_missing_child() {
+    let o = run(
+        &form(true),
+        r#"var d = xfa.resolveNode("$data.form1");
+           [d.className, "vars" in d, "qty" in d, "value" in d, "assignNode" in d, "missing" in d, "flag" in d, "flag" in d.vars].join("|")"#,
+    );
+    assert_eq!(o.error, None, "{o:?}");
+    assert_eq!(o.result.as_deref(), Some("dataGroup|true|true|true|true|false|false|true"));
+}

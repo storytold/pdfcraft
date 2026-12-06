@@ -290,8 +290,9 @@ fn to_js_data(d: &pdfcraft_xfa::DataNode) -> pdfcraft_js::xfa::XfaData {
     fn leaf(d: &pdfcraft_xfa::DataNode) -> XfaData {
         XfaData { name: d.name.clone(), value: d.text.clone(), children: Vec::new(), group: d.group }
     }
-    // Built bottom-up: each node's children are converted before the node is closed.
-    let mut budget = pdfcraft_xfa::MAX_FORM_NODES;
+    // Built bottom-up: each node's children are converted before the node is closed. The
+    // root is one of the nodes, so its descendants may take one fewer.
+    let mut budget = pdfcraft_xfa::MAX_FORM_NODES.saturating_sub(1);
     let mut stack: Vec<(&pdfcraft_xfa::DataNode, XfaData, usize)> = vec![(d, leaf(d), 0)];
     let mut next_child: Vec<usize> = vec![0];
     while let Some((node, _, depth)) = stack.last() {
@@ -1774,6 +1775,18 @@ pub(crate) fn mark_script_buttons(doc: &pdfcraft_cos::Document, fields: &mut [pd
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The data snapshot holds at most `MAX_FORM_NODES` nodes, the root among them.
+    #[test]
+    fn data_snapshot_holds_at_most_the_node_cap_root_included() {
+        fn count(d: &pdfcraft_js::xfa::XfaData) -> usize {
+            1 + d.children.iter().map(count).sum::<usize>()
+        }
+        let leaf = pdfcraft_xfa::DataNode { name: "v".into(), ..Default::default() };
+        let root =
+            pdfcraft_xfa::DataNode { name: "data".into(), children: vec![leaf; pdfcraft_xfa::MAX_FORM_NODES], group: true, ..Default::default() };
+        assert_eq!(count(&to_js_data(&root)), pdfcraft_xfa::MAX_FORM_NODES);
+    }
 
     /// A run of resets keeps each name once, in the order first given, and a reset of the whole
     /// form takes in the rest, before or after it.

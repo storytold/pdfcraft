@@ -232,6 +232,10 @@ fn assign(h: &mut XHost, base: usize, levels: &[Level], value: String, mode: Mod
         let index = if is_last && mode == Mode::Add { have.len() } else { index };
         let found = have.get(index).copied();
         if found.is_none() {
+            // The engine writes a node made here as an element of the datasets packet.
+            if !is_xml_name(name) {
+                return Err(format!("\"{}\" is not an XML element name, so no data node of that name can be made", super::clip(name.clone())));
+            }
             let missing = (index + 1).saturating_sub(have.len());
             need = need.saturating_add(missing);
             name_bytes = name_bytes.saturating_add(missing.saturating_mul(name.len()));
@@ -287,6 +291,21 @@ fn assign(h: &mut XHost, base: usize, levels: &[Level], value: String, mode: Mod
     }
     h.record(e);
     Ok(cur)
+}
+
+/// Whether `name` can name an element of the datasets packet: an XML name without a colon
+/// (XML 1.0 fifth edition §2.3 `NameStartChar` then `NameChar`s; Namespaces in XML `NCName`),
+/// so `1st`, `a<b`, `Q&A` and `a:b` are not.
+fn is_xml_name(name: &str) -> bool {
+    let start = |c: char| {
+        matches!(c,
+            'A'..='Z' | '_' | 'a'..='z' | '\u{C0}'..='\u{D6}' | '\u{D8}'..='\u{F6}' | '\u{F8}'..='\u{2FF}' | '\u{370}'..='\u{37D}'
+            | '\u{37F}'..='\u{1FFF}' | '\u{200C}'..='\u{200D}' | '\u{2070}'..='\u{218F}' | '\u{2C00}'..='\u{2FEF}'
+            | '\u{3001}'..='\u{D7FF}' | '\u{F900}'..='\u{FDCF}' | '\u{FDF0}'..='\u{FFFD}' | '\u{10000}'..='\u{EFFFF}')
+    };
+    let rest = |c: char| start(c) || matches!(c, '-' | '.' | '0'..='9' | '\u{B7}' | '\u{300}'..='\u{36F}' | '\u{203F}'..='\u{2040}');
+    let mut chars = name.chars();
+    chars.next().is_some_and(start) && chars.all(rest)
 }
 
 /// Give data node `d` the value `value`, recorded for the engine; unchanged when it holds it.
@@ -399,8 +418,36 @@ fn data_index(target: &JsValue, ctx: &mut Context) -> JsResult<usize> {
     Ok(n as usize)
 }
 
-fn data_has(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    Ok(JsValue::from(true))
+/// `name in node`: true for the names a read answers (see [`data_get`]), the node's own
+/// properties and methods and the names of its children, so `"vars" in node` tests for an
+/// optional child.
+fn data_has(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let d = data_index(&arg(args, 0), ctx)?;
+    let key = arg(args, 1);
+    if key.as_symbol().is_some() {
+        return Ok(JsValue::from(false));
+    }
+    let key = text(&key, ctx)?;
+    if matches!(
+        key.as_str(),
+        DIDX | "name"
+            | "value"
+            | "isNull"
+            | "className"
+            | "somExpression"
+            | "parent"
+            | "nodes"
+            | "assignNode"
+            | "resolveNode"
+            | "resolveNodes"
+            | "toString"
+            | "valueOf"
+    ) {
+        return Ok(JsValue::from(true));
+    }
+    let h = host(ctx)?.borrow();
+    let child = h.data.get(d).is_some_and(|n| n.children.iter().any(|&c| h.data.get(c).is_some_and(|k| *k.name == *key)));
+    Ok(JsValue::from(child))
 }
 
 /// A method of data node `d`.
