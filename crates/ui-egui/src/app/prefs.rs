@@ -257,7 +257,15 @@ impl PdfCraftApp {
         };
         let hotbar = settings::Hotbar { tools: Some(self.hotbar.tools.clone()) };
         // Kept only while the preference is on.
-        let session = settings::Session { last_session: self.reopen_last_session.then(|| json_text(&self.session_to_save())).flatten() };
+        let last_session = self.reopen_last_session.then(|| json_text(&self.session_to_save())).flatten();
+        #[cfg(not(target_arch = "wasm32"))]
+        let update_session = self
+            .update_session_for_restart()
+            .or_else(|| (!self.restart_session.documents.is_empty()).then(|| self.restart_session.clone()))
+            .and_then(|s| json_text(&s));
+        #[cfg(target_arch = "wasm32")]
+        let update_session = None;
+        let session = settings::Session { last_session, update_session };
         PdfCraftSettings { layout, print, behavior, view, comment, signature, dock, recent, hotbar, session }
     }
 
@@ -388,10 +396,17 @@ impl PdfCraftApp {
         }
     }
 
-    /// The windows to reopen. Absent clears them, as the choice is saved only while reopening is on.
+    /// The windows to reopen: `last_session` is kept only while reopening is on, so absent clears
+    /// it. The update handoff in `update_session` is saved regardless of that preference, and is
+    /// consumed once by the next launch.
     fn apply_session(&mut self, s: &settings::Session) {
         let value = parsed(&s.last_session).unwrap_or(serde_json::Value::Null);
         self.last_session = craft::platform::session::Session::from_json(&value);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let value = parsed(&s.update_session).unwrap_or(serde_json::Value::Null);
+            self.restart_session = craft::platform::session::Session::from_json(&value);
+        }
     }
 
     /// The Print dialog's papers, each printer's setup and the choices it keeps (#2001).

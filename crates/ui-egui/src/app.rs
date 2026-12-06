@@ -360,6 +360,8 @@ impl PdfCraftApp {
             fill_text_default: fill_sign::TextBorder::NONE,
             #[cfg(not(target_arch = "wasm32"))]
             updater,
+            #[cfg(not(target_arch = "wasm32"))]
+            update_restart_pending: false,
             startup_check: false,
             printer_source: None,
             options_source: None,
@@ -380,6 +382,8 @@ impl PdfCraftApp {
             restore_last_view: true,
             last_views: Vec::new(),
             last_session: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            restart_session: Default::default(),
             session_keeper: Default::default(),
             reload_changed_files: true,
             update_check_at_start: true,
@@ -786,6 +790,19 @@ impl eframe::App for PdfCraftApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         #[cfg(not(target_arch = "wasm32"))]
         if !crate::settings::is_nightly() {
+            // An update can be ready without ever asking this app to close: the user chose Later,
+            // or unsaved work withheld the close and the app is quit afterwards. The updater has
+            // no ready-state query, so at the exit ask to restart and take the answer; the helper
+            // starts either way, and this only tells the handoff to describe the files.
+            if !self.update_restart_pending && !self.updater.is_installing() {
+                self.updater.restart_to_update();
+                self.update_restart_pending = self.updater.take_close(true);
+            }
+            // eframe saves before `on_exit`; this makes the update handoff explicit for the exit
+            // eframe reports. A Drop-only exit starts the helper without this save.
+            if self.update_restart_pending || self.updater.is_installing() {
+                self.save_settings();
+            }
             self.updater.start_pending_update();
         }
         if let Some(at_exit) = self.at_exit.take() {
