@@ -5599,6 +5599,19 @@ fn an_inherited_namespace_does_not_multiply_an_import() {
     }
 }
 
+/// Mixed content keeps its order through an import, as the data loader keeps it (XFA 3.3
+/// p. 137, Example 4.11): the text after a child stays after it, and a group's layout
+/// whitespace is still dropped.
+#[test]
+fn imported_mixed_content_keeps_its_order() {
+    let file = "<form><desc>Basic primer on <keyword>XML</keyword> technology.</desc>\n  <title>Intro</title>\n</form>";
+    let mut doc = Document::open(Arc::new(shell(&fields_template("")))).unwrap();
+    render_into(&mut doc).unwrap();
+    import_data(&mut doc, file, Some("form"), None).unwrap();
+    let ds = crate::datasets_text(&doc).unwrap().unwrap();
+    assert!(ds.contains("<desc>Basic primer on <keyword>XML</keyword> technology.</desc><title>Intro</title></form>"), "{ds}");
+}
+
 #[test]
 fn data_import_keeps_malformed_xml_distinct_from_namespace_limits() {
     use crate::data::parse_data_file;
