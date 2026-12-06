@@ -247,9 +247,17 @@ pub(super) fn child_object(ctx: &mut Context, idx: usize, name: &str) -> JsResul
     k.map_or(Ok(JsValue::undefined()), |k| object_at(ctx, k))
 }
 
-/// The reachable script object named `name`, wherever it is declared: what `resolveNode("calcs")` finds.
-pub(super) fn named_object(ctx: &mut Context, name: &str) -> JsResult<JsValue> {
-    let k = host(ctx)?.borrow().objects.iter().position(|o| o.name == name && o.bare);
+/// What `node.resolveNode("calcs")` finds: the object of that name the nearest subform from node `from` up declares, else a
+/// reachable one the form doesn't place.
+pub(super) fn scoped_object(ctx: &mut Context, from: usize, name: &str) -> JsResult<JsValue> {
+    let k = {
+        let h = host(ctx)?.borrow();
+        let declared = |som: &str| h.objects.iter().position(|o| o.name == name && o.som.as_deref() == Some(som));
+        std::iter::successors(Some(from), |&i| h.nodes.get(i).and_then(|n| n.parent))
+            .take(h.nodes.len())
+            .find_map(|i| h.nodes.get(i).and_then(|n| declared(&n.som)))
+            .or_else(|| h.objects.iter().position(|o| o.name == name && o.som.is_none() && o.bare))
+    };
     k.map_or(Ok(JsValue::undefined()), |k| object_at(ctx, k))
 }
 
