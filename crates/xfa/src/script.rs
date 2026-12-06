@@ -493,22 +493,32 @@ pub fn has_scripts(tpl: &Template) -> bool {
 /// Does any field of the template (in the body, an exclusion group or a master page) have an
 /// `enter` or `exit` script? Forms without one have nothing to run when the focus moves.
 pub fn has_focus_scripts(tpl: &Template) -> bool {
-    /// Has field `f` a non-blank enter or exit script?
-    fn field(f: &Field) -> bool {
-        f.scripts.iter().any(|s| matches!(s.activity.as_str(), "enter" | "exit") && !s.text.trim().is_empty())
-    }
-    /// Has any field among `nodes` (and their containers, `depth` levels down) one?
-    fn walk(nodes: &[Node], depth: usize) -> bool {
+    any_field(tpl, &|f| f.scripts.iter().any(|s| matches!(s.activity.as_str(), "enter" | "exit") && !s.text.trim().is_empty()))
+}
+
+/// Does any field of the template (in the body, an exclusion group or a master page) have a
+/// format test to run when the user leaves it: a validation picture (`<validate><picture>`)
+/// whose `formatTest` is not `disabled` (XFA 3.3 p. 880)? A form with one needs its template
+/// when values change, even if nothing in it is scripted.
+pub fn has_format_tests(tpl: &Template) -> bool {
+    any_field(tpl, &|f| f.format_test != crate::validation_rules::Test::Disabled && f.format_picture.is_some())
+}
+
+/// Is `pred` true of any field of the template: in the body, an exclusion group or a master
+/// page, down to [`MAX_DEPTH`] containers?
+fn any_field(tpl: &Template, pred: &dyn Fn(&Field) -> bool) -> bool {
+    /// Is it true of any field among `nodes` (and their containers, `depth` levels down)?
+    fn walk(nodes: &[Node], depth: usize, pred: &dyn Fn(&Field) -> bool) -> bool {
         depth <= MAX_DEPTH
             && nodes.iter().any(|n| match n {
-                Node::Subform(sf) => walk(&sf.children, depth + 1),
-                Node::Area(a) => walk(&a.children, depth + 1),
-                Node::Field(f) => field(f),
-                Node::ExclGroup(g) => g.fields.iter().any(field),
+                Node::Subform(sf) => walk(&sf.children, depth + 1, pred),
+                Node::Area(a) => walk(&a.children, depth + 1, pred),
+                Node::Field(f) => pred(f),
+                Node::ExclGroup(g) => g.fields.iter().any(pred),
                 Node::Draw(_) => false,
             })
     }
-    walk(&tpl.root.children, 1) || tpl.root.page_set.as_ref().is_some_and(|ps| ps.areas.iter().any(|a| walk(&a.items, 1)))
+    walk(&tpl.root.children, 1, pred) || tpl.root.page_set.as_ref().is_some_and(|ps| ps.areas.iter().any(|a| walk(&a.items, 1, pred)))
 }
 
 /// Set the presence `ov` gives each of `nodes` (children of `parent_som`) and their descendants,
@@ -787,6 +797,19 @@ pub fn rerender(doc: &mut Document, tpl: &Template) -> Result<Report, XfaError> 
     }
     warnings.dedup();
     Ok(Report { pages: written.pages, fields: written.fields, template_bytes: packets.xdp.len(), warnings })
+}
+
+/// The template field at SOM path `som` (`form1[0].total[0]`), for the checks made when the
+/// user changes its value (its validation's format test, its value's override mark); `None`
+/// when no template field is there.
+pub fn template_field<'a>(tpl: &'a Template, som: &str) -> Option<&'a Field> {
+    crate::data::template_field(tpl, som)
+}
+
+/// Whether the template marks the value of the field at `som` an override of its calculation
+/// (`<value override="1">`, XFA 3.3 p. 883), so that calculations leave it as it is.
+pub fn value_overridden(tpl: &Template, som: &str) -> bool {
+    template_field(tpl, som).is_some_and(|f| f.value_override)
 }
 
 /// The parsed template of a document's XFA packets.
