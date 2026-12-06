@@ -18,11 +18,13 @@ mod autotag_fields;
 mod autotag_roles;
 mod autotag_running;
 mod content;
+mod glyphs;
 mod heading_levels;
 mod headings;
 mod layout_table;
 mod report;
 mod structure;
+mod tag_boxes;
 mod tags;
 
 #[cfg(test)]
@@ -48,6 +50,7 @@ pub use heading_levels::{TextBlock, heading_levels};
 pub use headings::{Heading, MAX_HEADINGS, headings, headings_with_truncation};
 pub use layout_table::{LayoutTableError, layout_table_to_blocks};
 pub use report::{REPORT_WORDS, report_html};
+pub use tag_boxes::{TagBox, tag_boxes, tag_page_bounds};
 pub use tags::{TagContentItem, TagError, TagInfo, TagPlacement, TagProperty, move_tag, set_tag_property, tag_content, tags};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
