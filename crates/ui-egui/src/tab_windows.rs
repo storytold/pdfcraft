@@ -157,6 +157,7 @@ mod native {
     fn with_shared(root: &mut PdfCraftApp, child: &mut PdfCraftApp, run: impl FnOnce(&mut PdfCraftApp)) -> bool {
         fn swap(root: &mut PdfCraftApp, child: &mut PdfCraftApp) {
             std::mem::swap(&mut root.session, &mut child.session);
+            std::mem::swap(&mut root.agent_input, &mut child.agent_input);
             std::mem::swap(&mut root.watch, &mut child.watch);
             std::mem::swap(&mut root.watch_changes, &mut child.watch_changes);
             std::mem::swap(&mut root.autosave, &mut child.autosave);
@@ -835,6 +836,9 @@ mod native {
                 }
             }
             self.route_opens(&ctx);
+            // The input guard belongs to the host and stays in force until the window that
+            // received the input has delivered its frame commands.
+            self.root.settle_agent_input(&ctx);
             self.forward_hidden_notices(&ctx);
             self.reveal_root(&ctx);
             self.collect(&ctx);
@@ -2560,6 +2564,47 @@ mod native {
             host.raw_input_hook(&ctx, &mut input);
             assert!(!host.root.session.get(id).unwrap().dirty);
             assert!(host.root.session.get(root_id).unwrap().dirty);
+        }
+
+        #[test]
+        fn a_detached_frame_command_keeps_the_agent_read_scope_when_routing_an_open() {
+            use eframe::App as _;
+            let ctx = egui::Context::default();
+            PdfCraftApp::install_runtime(&ctx);
+            let mut host = NativeWindows::new(app());
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("recent.pdf");
+            let bytes = host.root.session.create_blank(300.0, 400.0, 1).unwrap();
+            std::fs::write(&path, bytes.as_slice()).unwrap();
+            host.root.open_bytes(&ctx, "recent.pdf", Some(path.to_string_lossy().into_owned()), bytes.as_ref().clone()).unwrap();
+            let target = host.root.active_ids().unwrap().1;
+
+            let key = host.root.views[0].view_key();
+            assert!(host.root.request_detach_tab(key, None));
+            host.collect(&ctx);
+            let checked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            host.root.hold_agent_input(std::sync::Arc::new({
+                let checked = checked.clone();
+                move |candidate, use_| {
+                    checked.lock().unwrap().push((candidate.to_path_buf(), use_));
+                    Ok(())
+                }
+            }));
+
+            let viewport = ViewportId::from_hash_of("detached-agent-command");
+            let mut input = egui::RawInput::default();
+            input.viewports.entry(viewport).or_default().focused = Some(true);
+            host.windows[0].viewport = Some(viewport);
+            host.windows[0].app.recent.push(host.root.recent[0].clone());
+            host.root.active = Some(0);
+            host.raw_input_hook(&ctx, &mut input);
+            let command = craft::keymap::CommandRef::with_params("file.open_recent", serde_json::json!({"index": 0}));
+            assert!(craft::ui::runtime::commands::fire(&ctx, command, craft::ui::runtime::commands::FireSource::Automation));
+            host.raw_input_hook(&ctx, &mut input);
+            host.route_opens(&ctx);
+
+            assert!(checked.lock().unwrap().contains(&(path, crate::agent_scope::FileUse::Read)));
+            assert_eq!(host.root.active_ids().unwrap().1, target);
         }
 
         #[test]

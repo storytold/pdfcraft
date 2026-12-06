@@ -845,7 +845,9 @@ impl eframe::App for PdfCraftApp {
         let ctx = ui.ctx().clone();
         let scope = self.agent_scope();
         crate::agent_scope::confine(scope.as_ref(), || self.guarded_frame(&ctx, |app| app.ui_unguarded(ui)));
-        self.settle_agent_input(&ctx);
+        if !self.managed_windows {
+            self.settle_agent_input(&ctx);
+        }
         self.end_ui();
         if !self.frame_panicked
             && let Some(start) = self.startup_time.take()
