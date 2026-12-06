@@ -413,6 +413,41 @@ fn autotag_text_tags_typed_lists_and_leaves_lone_or_interrupted_markers_as_parag
 }
 
 #[test]
+fn autotag_text_tags_spaced_wrapped_items() {
+    // Contributor-original synthetic page: a blank line between two wrapped items.
+    let content = [
+        (260, "1. Print voucher and bring it to a merchant listed on"),
+        (248, "this voucher."),
+        (218, "2. Print voucher and bring it to a merchant listed on"),
+        (206, "this voucher."),
+        (194, "A paragraph after the list."),
+    ]
+    .iter()
+    .map(|(y, text)| format!("BT /F1 12 Tf 20 {y} Td ({text}) Tj ET "))
+    .collect::<String>();
+    let mut doc = pdf(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".into(),
+            stream(&content),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        ],
+        "",
+    );
+    let result = autotag_text(&mut doc).unwrap();
+    let tags = crate::tags(&doc);
+    let tree: Vec<_> = tags.iter().map(|t| t.kind.as_str()).collect();
+    assert_eq!((result.lists, result.paragraphs), (1, 1), "{result:?}; {tree:?}");
+    assert_eq!(tree, ["Document", "L", "LI", "LBody", "LI", "LBody", "P"]);
+    for tag in tags.iter().filter(|t| t.kind == "LBody") {
+        let text = crate::tag_content(&doc, tag.object).unwrap().into_iter().map(|c| c.text).collect::<String>();
+        assert!(text.contains("merchant listed on") && text.ends_with("this voucher."), "{text}");
+    }
+    assert!(failed(&checked(&doc, &[Rule::ListItems, Rule::LblLBody, Rule::TaggedContent])).is_empty());
+}
+
+#[test]
 fn autotag_text_finds_a_list_around_running_text_drawn_between_its_items() {
     // On each page the header is drawn first and the footer between the two items: the list is
     // found among the tagged text alone, and each label and body keeps its own text object.

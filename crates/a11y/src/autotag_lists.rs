@@ -11,6 +11,9 @@
 //! first word would not have fitted at the end of that line. A line that stops short of its column
 //! ends the item, so a paragraph after it stays a paragraph, and a list whose column no two lines
 //! fill keeps its items to their own objects.
+//! Column evidence crosses blank lines between matching markers when this recovers an
+//! unrecognised list or finds more items. On equal item counts, recognised lists keep their
+//! tighter wrapping, so a new edge alone cannot absorb a paragraph after a single-line list.
 //! Anything else ends the list, and a run of one item stays a paragraph.
 //!
 //! A marker shown by its own operator, before the item's text in the same text object, is tagged
@@ -197,7 +200,8 @@ fn roman_numbering(token: &str) -> Numbering {
 }
 
 /// The value of a roman numeral written the usual way (`iv`, not `iiii`), up to [`MAX_ROMAN`]
-/// letters.
+/// letters, with values below 400. Larger numerals are deliberately excluded to keep words
+/// such as `mix`, and abbreviations such as `cm` and `mm`, from becoming markers.
 fn roman(token: &str) -> Option<u32> {
     if token.len() > MAX_ROMAN {
         return None;
@@ -213,7 +217,7 @@ fn roman(token: &str) -> Option<u32> {
     let digits: Vec<i64> = token.bytes().map(digit).collect::<Option<_>>()?;
     // A digit before a larger one is subtracted (`iv`); at most six digits of 100 or less.
     let value: i64 = digits.iter().enumerate().map(|(i, d)| if digits.get(i + 1).is_some_and(|next| next > d) { -d } else { *d }).sum();
-    let value = u32::try_from(value).ok().filter(|v| *v > 0)?;
+    let value = u32::try_from(value).ok().filter(|v| *v > 0 && *v < 400)?;
     // Only the canonical spelling: `iiii` and `vx` are not numerals.
     to_roman(value).eq_ignore_ascii_case(token).then_some(value)
 }
@@ -330,24 +334,36 @@ fn wraps_after(evidence: &[Evidence], roles: &[&str], item: &Item, x: f64, edge:
 /// The right edge of the column the list at text object `i` starts in, if the first lines of two
 /// of its items reach it: the furthest any line of the block reaches, where the block is the objects from `i` on
 /// that start flush with the marker at `x` or at a hanging indent, each within [`MAX_LINE_STEP`]
-/// lines below the one before, with what is beside them on their line. Text elsewhere on the page,
+/// lines below the one before, or, when `bridge_items` is set, [`MAX_ITEM_STEP`] for a
+/// matching next item, with what is beside them on their line. Text elsewhere on the page,
 /// such as a full-width footer at the same indent, does not count. A block in which only one object
 /// comes near its widest line, such as a short list with one long item, has no edge to wrap at.
 /// Lines without a marker may be wrapped lines or the paragraph after the list, so they widen the
 /// edge but do not vouch for it.
-fn column_edge(evidence: &[Evidence], i: usize, x: f64) -> Option<f64> {
+fn column_edge(evidence: &[Evidence], roles: &[&str], i: usize, x: f64, bridge_items: bool) -> Option<f64> {
     let mut block = Vec::new();
     let mut above: Option<&Evidence> = None;
-    for e in evidence.iter().skip(i) {
+    let mut previous_marker: Option<Marker> = None;
+    for (index, e) in evidence.iter().enumerate().skip(i) {
         let size = e.size.max(1.0);
         let beside = above.is_some_and(|prev| (prev.last_y - e.y).abs() <= prev.size.max(1.0) * SAME_LINE && e.x > prev.x);
         let indented = e.x >= x - INDENT_TOLERANCE && e.x <= x + MAX_HANG * size;
+        // In the recovery scan, a paragraph item at the marker indent can bridge a blank
+        // line when it follows the most recently scanned marker in either numbering reading.
+        // This is column evidence, not a claim that run() will include that item.
+        let next_item = bridge_items
+            && (e.x - x).abs() <= INDENT_TOLERANCE
+            && item_at(evidence, roles, index).is_some_and(|(_, marker, _)| previous_marker.is_some_and(|previous| previous.followed_by(&marker)));
         let below = above.is_none_or(|prev| {
             let step = prev.last_y - e.y;
-            step > 0.0 && step <= MAX_LINE_STEP * prev.size.max(1.0)
+            let limit = if next_item { MAX_ITEM_STEP } else { MAX_LINE_STEP };
+            step > 0.0 && step <= limit * prev.size.max(1.0)
         });
         if !beside && !(indented && below) {
             break;
+        }
+        if let Some(marker) = e.marker {
+            previous_marker = Some(marker);
         }
         block.push((e.right, e.marker.is_some() || beside));
         above = Some(e);
@@ -361,9 +377,17 @@ fn column_edge(evidence: &[Evidence], i: usize, x: f64) -> Option<f64> {
 /// The items of the list that starts at text object `i` with `numbering` and `value`, and how many
 /// objects they take.
 fn run(evidence: &[Evidence], roles: &[&str], i: usize, numbering: Numbering, value: u32) -> (Vec<Item>, usize) {
+    let tight = run_with_column(evidence, roles, i, numbering, value, false);
+    let wide = run_with_column(evidence, roles, i, numbering, value, true);
+    // Wider column evidence must recover a list or reach more items, not merely absorb
+    // another paragraph into the final item of an already recognised list.
+    if tight.0.len() < 2 || wide.0.len() > tight.0.len() { wide } else { tight }
+}
+
+fn run_with_column(evidence: &[Evidence], roles: &[&str], i: usize, numbering: Numbering, value: u32, bridge_items: bool) -> (Vec<Item>, usize) {
     let Some((mut first, marker, mut used)) = item_at(evidence, roles, i) else { return (Vec::new(), 1) };
     let x = evidence.get(i).map_or(0.0, |e| e.x);
-    let edge = column_edge(evidence, i, x);
+    let edge = column_edge(evidence, roles, i, x, bridge_items);
     first.wrapped = wraps_after(evidence, roles, &first, x, edge, i + used);
     used += first.wrapped.len();
     let (mut items, mut previous) = (vec![first], value);
@@ -573,6 +597,174 @@ mod tests {
             line("• Y", 20.0, 292.0),
         ];
         assert!(matches!(grouped(&two).as_slice(), [Block::List { .. }, Block::Text(3), Block::List { .. }]), "{:?}", grouped(&two));
+    }
+
+    #[test]
+    fn spaced_wrapped_items_use_item_spacing_only_for_matching_markers() {
+        let long = "1. Print voucher and bring it to a merchant listed on";
+        let page = |gap: f64, wrap: f64, next: &str| {
+            vec![
+                line(long, 20.0, 400.0),
+                line("this voucher.", 20.0, 400.0 - wrap),
+                line(next, 20.0, 400.0 - wrap - gap),
+                line("this voucher.", 20.0, 400.0 - wrap - gap - wrap),
+            ]
+        };
+        let next = "2. Print voucher and bring it to a merchant listed on";
+        for gap in [19.1, 19.3, 35.9, 36.0] {
+            for wrap in [12.0, 19.1, 19.2] {
+                let found = grouped(&page(gap, wrap, next));
+                assert!(
+                    matches!(found.as_slice(), [Block::List { items, .. }]
+                    if items.len() == 2 && items[0].wrapped == [1] && items[1].wrapped == [3]),
+                    "gap={gap} wrap={wrap}: {found:?}"
+                );
+            }
+        }
+        for (gap, wrap, next) in [
+            (36.1, 12.0, next),
+            (30.0, 19.3, next),
+            (30.0, 12.0, "3. Print voucher and bring it to a merchant listed on"),
+            (30.0, 12.0, "2) Print voucher and bring it to a merchant listed on"),
+            (30.0, 12.0, "An unrelated paragraph that fills the column here."),
+        ] {
+            let found = grouped(&page(gap, wrap, next));
+            assert!(found.iter().all(|b| matches!(b, Block::Text(_))), "{found:?}");
+        }
+        // Two recognised lists remain separate across a paragraph, a reset, or too much space.
+        for separator in ["paragraph", "reset", "gap"] {
+            let mut lines = page(30.0, 12.0, next);
+            let second_y = if separator == "gap" { 309.9 } else { 316.0 };
+            if separator == "paragraph" {
+                lines.push(line("An unrelated paragraph.", 20.0, 334.0));
+            }
+            let first = if separator == "reset" { long } else { "3. Print voucher and bring it to a merchant listed on" };
+            let second = if separator == "reset" { next } else { "4. Print voucher and bring it to a merchant listed on" };
+            lines.extend([
+                line(first, 20.0, second_y),
+                line("this voucher.", 20.0, second_y - 12.0),
+                line(second, 20.0, second_y - 42.0),
+                line("this voucher.", 20.0, second_y - 54.0),
+            ]);
+            let found = grouped(&lines);
+            assert_eq!(found.iter().filter(|b| matches!(b, Block::List { .. })).count(), 2, "{separator}: {found:?}");
+            assert_eq!(found.iter().filter(|b| matches!(b, Block::Text(_))).count(), usize::from(separator == "paragraph"), "{found:?}");
+        }
+        for indent in [1.9, 2.1] {
+            let mut lines = page(30.0, 12.0, next);
+            lines[2].x += indent;
+            let found = grouped(&lines);
+            assert_eq!(matches!(found.as_slice(), [Block::List { .. }]), indent < 2.0, "{found:?}");
+        }
+        let lines = page(30.0, 12.0, next);
+        assert!(blocks(&lines, &["P", "P", "H1", "P"]).iter().all(|b| matches!(b, Block::Text(_))));
+        let mut negative = lines.clone();
+        for e in &mut negative {
+            e.y -= 500.0;
+            e.last_y -= 500.0;
+            e.x -= 100.0;
+            e.end -= 100.0;
+            e.right -= 100.0;
+        }
+        assert_eq!(grouped(&negative), grouped(&lines));
+    }
+
+    #[test]
+    fn spaced_lists_continue_when_later_items_wrap() {
+        let long = "Print voucher and bring it to a merchant listed on";
+        for short_prefix in [false, true] {
+            let mut lines = if short_prefix {
+                vec![line("1. Short", 20.0, 460.0), line("2. Short", 20.0, 430.0)]
+            } else {
+                vec![line(&format!("1. {long}"), 20.0, 430.0)]
+            };
+            let start = lines.len();
+            for (offset, y) in [400.0, 358.0].into_iter().enumerate() {
+                lines.push(line(&format!("{}. {long}", start + offset + 1), 20.0, y));
+                lines.push(line("this voucher.", 20.0, y - 12.0));
+            }
+            lines.push(line("Terms apply to everything.", 20.0, 334.0));
+            let found = grouped(&lines);
+            let [Block::List { items, .. }, Block::Text(last)] = found.as_slice() else { panic!("{found:?}") };
+            assert_eq!(items.len(), start + 2);
+            assert!(items[..start].iter().all(|item| item.wrapped.is_empty()));
+            assert_eq!(items[start].wrapped, [start + 1]);
+            assert_eq!(items[start + 1].wrapped, [start + 3]);
+            assert_eq!(*last, lines.len() - 1);
+        }
+    }
+
+    #[test]
+    fn spaced_single_line_lists_keep_the_following_paragraph() {
+        for count in [2, 3] {
+            let mut lines: Vec<_> = (1..=count)
+                .map(|n| line(&format!("{n}. Print voucher and bring it to a merchant listed on"), 20.0, 400.0 - f64::from(n - 1) * 30.0))
+                .collect();
+            lines.push(line("Terms apply to everything.", 20.0, lines.last().unwrap().y - 12.0));
+            let found = grouped(&lines);
+            assert!(
+                matches!(found.as_slice(), [Block::List { items, .. }, Block::Text(_)]
+                if items.len() == count as usize && items.iter().all(|item| item.wrapped.is_empty())),
+                "{found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_matching_items_can_extend_column_evidence_across_a_gap() {
+        let long = "Print voucher and bring it to a merchant listed on";
+        let page = |last: &str, x: f64| {
+            vec![
+                line(&format!("1. {long}"), 20.0, 400.0),
+                line("this voucher.", 20.0, 388.0),
+                line("2. Short", 20.0, 376.0),
+                line(&format!("{last} {long}"), x, 346.0),
+            ]
+        };
+        for (marker, x, role) in [("7.", 20.0, "P"), ("3)", 20.0, "P"), ("3.", 30.0, "P"), ("3.", 20.0, "H1")] {
+            let found = blocks(&page(marker, x), &["P", "P", "P", role]);
+            assert!(found.iter().all(|b| matches!(b, Block::Text(_))), "{marker} {x} {role}: {found:?}");
+        }
+        let found = grouped(&page("3.", 20.0));
+        assert!(matches!(found.as_slice(), [Block::List { items, .. }] if items.len() == 3 && items[0].wrapped == [1]), "{found:?}");
+        let bullets = [
+            line(&format!("• {long}"), 20.0, 400.0),
+            line("this voucher.", 32.0, 388.0),
+            line(&format!("• {long}"), 20.0, 358.0),
+            line("this voucher.", 32.0, 346.0),
+        ];
+        let found = grouped(&bullets);
+        assert!(
+            matches!(found.as_slice(), [Block::List { items, .. }] if items.len() == 2 && items.iter().all(|i| i.wrapped.len() == 1)),
+            "{found:?}"
+        );
+        // The gap is measured in the preceding line's size, not the next item's.
+        let mut sizes = page("3.", 20.0);
+        sizes[2].size = 6.0;
+        let found = grouped(&sizes);
+        assert!(found.iter().all(|b| matches!(b, Block::Text(_))), "{found:?}");
+    }
+
+    #[test]
+    fn roman_markers_are_canonical_and_bounded_below_four_hundred() {
+        for token in ["cccxcix", "CCCXCIX"] {
+            // Seven letters are outside the separate six-letter guard.
+            assert!(marker(&format!("{token}. item")).is_none());
+        }
+        assert_eq!(roman("cccxcv"), Some(395));
+        for token in ["cccc", "ccccc", "cccccc", "cd", "d", "cm", "m", "mix", "ml", "dl", "mm"] {
+            assert_eq!(roman(token), None, "{token}");
+            if token.len() > 1 {
+                assert!(marker(&format!("{token}. item")).is_none(), "{token}");
+                assert!(marker(&format!("{}. item", token.to_uppercase())).is_none(), "{token}");
+            }
+        }
+        // d and m remain alphabetic markers, without a Roman alternative.
+        for token in ["d. item", "m. item"] {
+            let found = marker(token).unwrap();
+            assert_eq!(found.numbering, Numbering::LowerAlpha);
+            assert_eq!(found.alternative, None);
+        }
     }
 
     #[test]
