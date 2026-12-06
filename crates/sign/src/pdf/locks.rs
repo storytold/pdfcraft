@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, HashSet as NameSet};
 
-use super::listing::{Field, MAX_ENTRIES, MAX_FIELD_NAME_BYTES, MAX_FIELDS, MAX_NAME_BYTES, sig_fields, walk_sig_fields};
+use super::listing::{Field, MAX_ENTRIES, MAX_FIELD_NAME_BYTES, MAX_FIELDS, MAX_NAME_BYTES, sig_fields};
 use super::{Dict, Document, HashSet, ObjRef, Object};
 
 /// What a lock covers (`/Action`).
@@ -48,21 +48,6 @@ impl FieldMdpPolicy {
         }
         selection(&self.fields) == selection(&other.fields)
     }
-}
-
-/// One signed field's FieldMDP transform, with its field names as written in the PDF.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FieldMdp {
-    pub signature_field: String,
-    pub action: FieldMdpAction,
-    pub fields: Vec<String>,
-}
-
-/// A bounded listing of signed FieldMDP transforms.
-pub struct FieldMdpListing {
-    pub entries: Vec<FieldMdp>,
-    /// False when malformed data or a limit prevented reading all transforms.
-    pub complete: bool,
 }
 
 fn has_listed_parent(mut name: &str, names: &NameSet<&str>) -> bool {
@@ -177,13 +162,6 @@ pub(super) fn lock_policy_checked(doc: &Document, field: &Dict) -> Result<Option
     }
 }
 
-/// The signature field's `/Lock` in a signed revision. A missing lock is distinct from an
-/// unreadable one: callers must not treat an invalid lock as an empty selection.
-pub fn signature_field_lock(doc: &Document, signature_field: &str) -> Result<Option<FieldMdpPolicy>, &'static str> {
-    let field = sig_fields(doc).into_iter().find(|field| field.name == signature_field).ok_or("signature field not found")?;
-    lock_policy_checked(doc, &field.dict).map_err(|_| "invalid /Lock policy")
-}
-
 /// All policies belonging to one signature in its signed revision. An unreadable policy leaves
 /// the scope unknown, as it does when validating the signature.
 pub fn signed_field_policies(doc: &Document, signature_field: &str) -> Result<Vec<FieldMdpPolicy>, &'static str> {
@@ -194,55 +172,6 @@ pub fn signed_field_policies(doc: &Document, signature_field: &str) -> Result<Ve
 
 pub(super) fn policies(doc: &Document, field: &Field, signature: &Dict) -> Result<Vec<FieldMdpPolicy>, ()> {
     rules(doc, field, signature).map(|rules| rules.into_iter().map(policy).collect())
-}
-
-/// Read the valid FieldMDP transforms of signature fields. Use [`signed_field_policies`] to
-/// decide a signature's full lock scope, including its `/Lock` and any unreadable transforms.
-pub fn field_mdp(doc: &Document) -> FieldMdpListing {
-    field_mdp_with_budget(doc, MAX_NAME_BYTES)
-}
-
-fn field_mdp_with_budget(doc: &Document, mut budget: usize) -> FieldMdpListing {
-    let (fields, complete) = walk_sig_fields(doc);
-    let mut listing = FieldMdpListing { entries: Vec::new(), complete };
-    for field in fields {
-        let Some(signature) = field.signature(doc) else { continue };
-        let Some(references) = signature.get(b"Reference").map(|value| doc.resolve(value)) else { continue };
-        if matches!(&*references, Object::Null) {
-            continue;
-        }
-        let Some(references) = references.as_array() else {
-            listing.complete = false;
-            continue;
-        };
-        listing.complete &= references.len() <= MAX_REFERENCES;
-        for reference in references.iter().take(MAX_REFERENCES) {
-            let resolved = doc.resolve(reference);
-            let Some(reference) = resolved.as_dict() else {
-                listing.complete = false;
-                continue;
-            };
-            if reference.name(b"TransformMethod") != Some(b"FieldMDP") {
-                continue;
-            }
-            let params = reference.get(b"TransformParams").map(|value| doc.resolve(value));
-            let Some(parsed) = params.as_deref().and_then(Object::as_dict).and_then(|params| rule(doc, params).ok()) else {
-                listing.complete = false;
-                continue;
-            };
-            let cost = parsed.names.iter().fold(std::mem::size_of::<FieldMdp>().saturating_add(field.name.len()), |bytes, name| {
-                bytes.saturating_add(std::mem::size_of::<String>()).saturating_add(name.capacity())
-            });
-            let Some(remaining) = budget.checked_sub(cost) else {
-                listing.complete = false;
-                return listing;
-            };
-            budget = remaining;
-            let policy = policy(parsed);
-            listing.entries.push(FieldMdp { signature_field: field.name.clone(), action: policy.action, fields: policy.fields });
-        }
-    }
-    listing
 }
 
 /// The locks of signature field `field`, whose value is `value`, both as the signed revision `old`
@@ -655,19 +584,6 @@ mod tests {
             assert!(!parent.equivalent(&policy(&["address", "note", "addresses.city"])));
             assert!(!parent.equivalent(&policy(&["address ", "note"])));
         }
-    }
-
-    #[test]
-    fn field_mdp_listing_reports_total_budget_exhaustion() {
-        let doc = open(write_pdf(&[
-            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [3 0 R 4 0 R] >> >>",
-            "<< /Type /Pages /Count 0 /Kids [] >>",
-            "<< /T (one) /FT /Sig /V << /Reference [<< /TransformMethod /FieldMDP /TransformParams << /Action /All >> >>] >> >>",
-            "<< /T (two) /FT /Sig /V << /Reference [<< /TransformMethod /FieldMDP /TransformParams << /Action /All >> >>] >> >>",
-        ]));
-        let listing = field_mdp_with_budget(&doc, std::mem::size_of::<FieldMdp>() + "one".len());
-        assert!(!listing.complete);
-        assert_eq!(listing.entries, [FieldMdp { signature_field: "one".into(), action: Action::All, fields: Vec::new() }]);
     }
 
     /// A FieldMDP reference in the signature value locks as a `/Lock` on its field does: the

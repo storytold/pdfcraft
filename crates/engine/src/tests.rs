@@ -8779,30 +8779,31 @@ fn signed_xfa_manifest_keeps_calculated_values_and_warns_on_input_changes() {
         name(&s, "sign2"),
     );
     assert!(!s.get(id).unwrap().form.iter().find(|f| f.name == c).unwrap().read_only());
-    let signed = s.sign(id, &digital_id, SignOptions { field: Some(sign_name), rect: None, ..SignOptions::default() }).unwrap();
+    let policies = |s: &Session, name: &str| {
+        let cos = &s.get(id).unwrap().editor.as_ref().unwrap().cos;
+        pdfcraft_sign::pdf::signed_field_policies(cos, name).unwrap()
+    };
+    let signed = s.sign(id, &digital_id, SignOptions { field: Some(sign_name.clone()), rect: None, ..SignOptions::default() }).unwrap();
     s.mark_signed(id, signed, None).unwrap();
-    let mdp = pdfcraft_sign::pdf::field_mdp(&s.get(id).unwrap().editor.as_ref().unwrap().cos);
-    assert!(mdp.complete);
-    let mdp = mdp.entries;
-    assert_eq!(mdp.len(), 1);
-    assert_eq!(mdp[0].action, pdfcraft_sign::pdf::FieldMdpAction::Include);
-    assert!(mdp[0].fields.contains(&d));
-    assert!(mdp[0].fields.contains(&sum));
-    assert!(!mdp[0].fields.contains(&a));
-    assert!(!mdp[0].fields.contains(&sign2_name));
+    let first = policies(&s, &sign_name);
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].action, pdfcraft_sign::pdf::FieldMdpAction::Include);
+    assert!(first[0].fields.contains(&d));
+    assert!(first[0].fields.contains(&sum));
+    assert!(!first[0].fields.contains(&a));
+    assert!(!first[0].fields.contains(&sign2_name));
     assert!(
         !s.get(id).unwrap().form.iter().find(|field| field.name == sign2_name).unwrap().read_only(),
         "the unsigned Subform2 signature field must remain available after signing Subform1"
     );
-    let signed = s.sign(id, &digital_id, SignOptions { field: Some(sign2_name), rect: None, ..SignOptions::default() }).unwrap();
+    let signed = s.sign(id, &digital_id, SignOptions { field: Some(sign2_name.clone()), rect: None, ..SignOptions::default() }).unwrap();
     s.mark_signed(id, signed, None).unwrap();
-    let mdp = pdfcraft_sign::pdf::field_mdp(&s.get(id).unwrap().editor.as_ref().unwrap().cos);
-    assert!(mdp.complete);
-    let mdp = mdp.entries;
-    assert_eq!(mdp.len(), 2);
-    let second = mdp.iter().find(|rule| rule.action == pdfcraft_sign::pdf::FieldMdpAction::Exclude).unwrap();
-    assert!(second.fields.contains(&a));
-    assert!(!second.fields.contains(&f));
+    assert_eq!(policies(&s, &sign_name), first);
+    let second = policies(&s, &sign2_name);
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].action, pdfcraft_sign::pdf::FieldMdpAction::Exclude);
+    assert!(second[0].fields.contains(&a));
+    assert!(!second[0].fields.contains(&f));
     let mut data_only = s.get(id).unwrap().editor.as_ref().unwrap().cos.clone();
     pdfcraft_xfa::data::write_data_value(&mut data_only, &pdfcraft_xfa::som_to_path("form1[0].Subform1[0].Sum[0]"), "9").unwrap();
     let changed = Arc::new(pdfcraft_cos::write_incremental(&data_only, &pdfcraft_cos::SaveOptions::default()).unwrap());
@@ -8913,9 +8914,12 @@ fn signed_xfa_signature_without_manifest_locks_all_fields() {
 
     let signed = session.sign(id, &digital_id, SignOptions { field: Some(whole.clone()), ..SignOptions::default() }).unwrap();
     session.mark_signed(id, signed, None).unwrap();
-    let mdp = pdfcraft_sign::pdf::field_mdp(&session.get(id).unwrap().editor.as_ref().unwrap().cos);
-    assert!(mdp.complete);
-    assert_eq!(mdp.entries.len(), 1, "the PDF1.3 signature without a manifest does not add a FieldMDP transform");
+    let cos = &session.get(id).unwrap().editor.as_ref().unwrap().cos;
+    assert_eq!(pdfcraft_sign::pdf::signed_field_policies(cos, &partial).unwrap().len(), 1);
+    assert!(
+        pdfcraft_sign::pdf::signed_field_policies(cos, &whole).unwrap().is_empty(),
+        "the PDF1.3 signature without a manifest does not add a FieldMDP transform"
+    );
     for name in [&a, &b, &partial, &whole, &third] {
         assert!(read_only(&session, name), "{name} was not locked by the signature without a manifest");
     }

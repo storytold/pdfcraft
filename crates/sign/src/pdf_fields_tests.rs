@@ -22,16 +22,13 @@ fn field_mdp_reads_include_exclude_and_all_actions() {
             "<< /T (three) /FT /Sig /V << /Reference [<< /TransformMethod /FieldMDP /TransformParams << /Action /All >> >>] >> >>".into(),
         ],
     );
-    let listing = field_mdp(&doc);
-    assert!(listing.complete);
-    assert_eq!(
-        listing.entries,
-        [
-            FieldMdp { signature_field: "one".into(), action: FieldMdpAction::Include, fields: vec!["form.C".into(), "form.D".into()] },
-            FieldMdp { signature_field: "two".into(), action: FieldMdpAction::Exclude, fields: vec!["form.A".into()] },
-            FieldMdp { signature_field: "three".into(), action: FieldMdpAction::All, fields: vec![] },
-        ]
-    );
+    for (name, action, fields) in [
+        ("one", FieldMdpAction::Include, vec!["form.C".into(), "form.D".into()]),
+        ("two", FieldMdpAction::Exclude, vec!["form.A".into()]),
+        ("three", FieldMdpAction::All, vec![]),
+    ] {
+        assert_eq!(signed_field_policies(&doc, name), Ok(vec![FieldMdpPolicy { action, fields }]));
+    }
 }
 
 #[test]
@@ -46,12 +43,16 @@ fn signature_field_lock_reads_all_actions_without_field_mdp() {
             "<< /T (absent) /FT /Sig /V << >> >>".into(),
         ],
     );
-    assert_eq!(signature_field_lock(&doc, "include"), Ok(Some(FieldMdpPolicy { action: FieldMdpAction::Include, fields: vec!["A".into()] })));
-    assert_eq!(signature_field_lock(&doc, "exclude"), Ok(Some(FieldMdpPolicy { action: FieldMdpAction::Exclude, fields: vec!["B".into()] })));
-    assert_eq!(signature_field_lock(&doc, "all"), Ok(Some(FieldMdpPolicy { action: FieldMdpAction::All, fields: vec![] })));
-    assert_eq!(signature_field_lock(&doc, "absent"), Ok(None));
-    assert!(signature_field_lock(&doc, "invalid").is_err());
-    assert!(signature_field_lock(&doc, "missing").is_err());
+    for (name, action, fields) in [
+        ("include", FieldMdpAction::Include, vec!["A".into()]),
+        ("exclude", FieldMdpAction::Exclude, vec!["B".into()]),
+        ("all", FieldMdpAction::All, vec![]),
+    ] {
+        assert_eq!(signed_field_policies(&doc, name), Ok(vec![FieldMdpPolicy { action, fields }]));
+    }
+    assert_eq!(signed_field_policies(&doc, "absent"), Ok(vec![]));
+    assert!(signed_field_policies(&doc, "invalid").is_err());
+    assert!(signed_field_policies(&doc, "missing").is_err());
 }
 
 /// Each name's first three characters and its length: enough to tell them apart without

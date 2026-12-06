@@ -493,11 +493,7 @@ fn signed_field_mdp_allows_unlisted_values_and_rejects_protected_values() {
     let policy = pdfcraft_sign::pdf::FieldMdpPolicy { action: pdfcraft_sign::pdf::FieldMdpAction::Include, fields: vec!["A".into()] };
     let signed =
         pdfcraft_sign::sign(&open(&unsigned), &id, &SignOptions { field: Some("Approval".into()), field_mdp: Some(policy), ..opts() }).unwrap();
-    let mdp = pdfcraft_sign::pdf::field_mdp(&open(&signed));
-    assert!(mdp.complete);
-    let mdp = mdp.entries;
-    assert_eq!(mdp.len(), 1);
-    assert_eq!(mdp[0].fields, ["A"]);
+    assert_approval_writes_include_transform(&open(&signed));
     let verdict = |bytes: &[u8]| signatures(&open(bytes), bytes, &trust).into_iter().find(|s| s.field == "Approval").unwrap();
     let unprotected =
         edit_after(&signed, |doc| doc.update_dict(ObjRef::new(8, 0), |field| field.set(b"V".to_vec(), PdfString::text("changed"))).unwrap());
@@ -521,12 +517,28 @@ fn signing_copies_an_existing_field_lock_into_field_mdp() {
     doc.update_dict(ObjRef::new(6, 0), |field| field.set(b"Lock".to_vec(), Object::Ref(lock))).unwrap();
     let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
     let signed = pdfcraft_sign::sign(&doc, &id, &SignOptions { field: Some("Approval".into()), ..opts() }).unwrap();
-    let mdp = pdfcraft_sign::pdf::field_mdp(&open(&signed));
-    assert!(mdp.complete);
-    let mdp = mdp.entries;
-    assert_eq!(mdp.len(), 1);
-    assert_eq!(mdp[0].action, pdfcraft_sign::pdf::FieldMdpAction::Include);
-    assert_eq!(mdp[0].fields, ["A"]);
+    assert_approval_writes_include_transform(&open(&signed));
+}
+
+/// Inspect the written transform directly, since the authored `/Lock` could also protect A.
+fn assert_approval_writes_include_transform(doc: &Document) {
+    let field = doc.get(ObjRef::new(6, 0));
+    let signature = doc.resolve(field.as_dict().unwrap().get(b"V").unwrap());
+    let references = doc.resolve(signature.as_dict().unwrap().get(b"Reference").unwrap());
+    let field_mdp: Vec<_> = references
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|reference| doc.resolve(reference))
+        .filter(|reference| reference.as_dict().unwrap().name(b"TransformMethod") == Some(b"FieldMDP"))
+        .collect();
+    let [reference] = field_mdp.as_slice() else { panic!("expected one FieldMDP transform") };
+    let params = doc.resolve(reference.as_dict().unwrap().get(b"TransformParams").unwrap());
+    let params = params.as_dict().unwrap();
+    assert_eq!(params.name(b"Action"), Some(b"Include".as_slice()));
+    let fields = doc.resolve(params.get(b"Fields").unwrap());
+    let names: Vec<_> = fields.as_array().unwrap().iter().map(|name| doc.resolve(name).as_string().unwrap().to_text()).collect();
+    assert_eq!(names, ["A"]);
 }
 
 /// Certify `fixture` with "no changes allowed" (DocMDP P=1).
