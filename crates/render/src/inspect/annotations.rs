@@ -835,7 +835,9 @@ impl<'a> Inspector<'a> {
         if parent_name.is_some() && full.is_none() && !self.field_actions.get() && self.has_action(o, 0) {
             self.field_actions.set(true);
         }
-        let ft = full.as_ref().and_then(|_| self.name(d, b"FT").or(parent_ft));
+        // Kept when the name is suppressed too: a kid with no `/Parent` is listed under what this
+        // field passes down.
+        let ft = self.name(d, b"FT").or(parent_ft);
         let ff = d.get(b"Ff").ok().and_then(|x| x.as_i64().ok()).or(parent_ff);
         let (field_kids, widget_kids): (Vec<_>, Vec<_>) = kids.iter().copied().partition(|k| self.dict(k).is_some_and(|kd| kd.get(b"T").is_ok()));
         let field_kids: Vec<_> = field_kids.iter().filter(|k| !self.not_a_child(walk, o, k)).collect();

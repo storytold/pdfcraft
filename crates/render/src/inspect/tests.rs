@@ -1085,6 +1085,25 @@ fn shared_child_inherits_type_and_flags_from_its_own_parent() {
 }
 
 #[test]
+fn a_kid_without_a_parent_keeps_the_type_of_the_over_budget_field_listing_it() {
+    let pdf = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>".into(),
+        "<< /T (A name longer than the allowance) /FT /Tx /Ff 4096 /Kids [5 0 R] >>".into(),
+        "<< /T (c) >>".into(),
+    ]);
+    let doc = Document::load_mem(&pdf).unwrap();
+    let inspector = Inspector::new(&doc);
+    inspector.field_text.set(16);
+    let mut info = DocInfo::default();
+    inspector.fill(&mut info);
+    let [field] = info.fields.as_slice() else { panic!("{:?}", info.fields) };
+    assert_eq!(field.name, "c");
+    assert_eq!(format!("{:?}", field.kind), "Text", "the kid inherits /FT from the field listing it, even when that field's name is suppressed");
+}
+
+#[test]
 fn field_count_includes_children_when_the_parent_name_does_not_fit() {
     for (name, admitted) in [("group", 2), ("a long group name that exceeds the allowance", 0)] {
         let pdf = pdf_of(&[
