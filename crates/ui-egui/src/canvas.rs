@@ -1345,8 +1345,19 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
             crate::forms_ui::field_focused(session, cx.form, owner);
             true
         }
+        // Focus arrived on a link: the open field closes, as it does when focus moves to another field.
+        Some((Owner::Link { .. } | Owner::TextLink { .. }, _)) => {
+            crate::forms_ui::commit(session, cx.form);
+            false
+        }
         _ => false,
     };
+    // Enter on a focused link follows it, as a click does.
+    if let Some((owner, page)) = parts_out.activated
+        && let Some(LinkEvent::Follow { target, javascript }) = links_of(session, cx, body).activate(owner, page)
+    {
+        out.link = Some((target, javascript));
+    }
     if let Some((Owner::Field { .. }, forward)) = &parts_out.tab {
         if let Some(edit) = crate::forms_ui::field_tab(session, cx.info, cx.form, *forward, cx.geometry(body)) {
             session.pending_edit = Some(edit);
