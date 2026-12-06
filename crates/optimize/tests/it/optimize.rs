@@ -5,7 +5,7 @@ use std::sync::Arc;
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, SaveOptions, Stream, write_full};
 use pdfcraft_filters::{Filter, Params};
 use pdfcraft_optimize::{
-    Compatibility, Compression, ImageSettings, MonoCompression, MonoSettings, OptimizeError, Settings, SpaceCategory, audit_space,
+    Compatibility, Compression, ImageSettings, MonoCompression, MonoSettings, OptimizeError, ReduceQuality, Settings, SpaceCategory, audit_space,
     effective_resolutions, optimize,
 };
 
@@ -83,6 +83,60 @@ fn stream(doc: &Document, r: ObjRef) -> Stream {
         Object::Stream(s) => s.clone(),
         _ => panic!("not a stream"),
     }
+}
+
+#[test]
+fn print_reduces_photos_and_preserves_line_art_and_masks() {
+    // Synthetic images of 600 pixels painted one inch wide are above Print's threshold.
+    let mut doc = Document::new_empty();
+    let photo = image(&mut doc, 600, 600, 3, true, None);
+    let boundary = image(&mut doc, 450, 450, 1, true, None);
+    let gray = image(&mut doc, 600, 600, 1, false, None);
+    let color = image(&mut doc, 600, 600, 3, false, None);
+    let bits = bilevel(600, 600, false);
+    let mono = mono_image(&mut doc, 600, 600, &bits, None, &[("BitsPerComponent", 1.into()), ("ColorSpace", Object::name("DeviceGray"))]);
+    let soft_mask = image(&mut doc, 600, 600, 1, false, None);
+    let soft_masked = image(&mut doc, 600, 600, 3, true, Some(soft_mask));
+    let hard_mask = stencil(&mut doc, 600, 600);
+    let hard_masked = image(&mut doc, 600, 600, 3, true, None);
+    let mut masked_stream = stream(&doc, hard_masked);
+    masked_stream.dict.set(b"Mask".to_vec(), Object::Ref(hard_mask));
+    doc.set(hard_masked, Object::Stream(masked_stream));
+    let alternate = image(&mut doc, 600, 600, 3, false, None);
+    let mut alternates = Dict::new();
+    alternates.set(b"Image".to_vec(), Object::Ref(alternate));
+    alternates.set(b"DefaultForPrinting".to_vec(), Object::Bool(true));
+    let mut photo_stream = stream(&doc, photo);
+    photo_stream.dict.set(b"Alternates".to_vec(), Object::Array(vec![Object::Dict(alternates)]));
+    doc.set(photo, Object::Stream(photo_stream));
+    let preserved = [gray, color, mono, soft_masked, soft_mask, hard_masked, hard_mask, alternate].map(|r| (r, stream(&doc, r)));
+    page(
+        &mut doc,
+        &[("P", photo), ("B", boundary), ("G", gray), ("C", color), ("M", mono), ("S", soft_masked), ("H", hard_masked)],
+        "q 72 0 0 72 0 0 cm /P Do Q q 72 0 0 72 80 0 cm /B Do Q q 72 0 0 72 160 0 cm /G Do Q \
+         q 72 0 0 72 240 0 cm /C Do Q q 72 0 0 72 320 0 cm /M Do Q q 72 0 0 72 400 0 cm /S Do Q q 72 0 0 72 480 0 cm /H Do Q",
+    );
+    let photo_before = stream(&doc, photo);
+    optimize(&mut doc, &ReduceQuality::Print.settings()).unwrap();
+
+    let photo_after = stream(&doc, photo);
+    assert_eq!(photo_after.dict.int(b"Width"), Some(300));
+    assert_eq!(photo_after.dict.int(b"Height"), Some(300));
+    assert_eq!(photo_after.dict.name(b"Filter"), Some(&b"DCTDecode"[..]));
+    assert_eq!(photo_after.dict.get(b"Alternates"), photo_before.dict.get(b"Alternates"));
+    assert!(photo_after.raw.len() < photo_before.raw.len());
+    assert_eq!(stream(&doc, boundary).dict.int(b"Width"), Some(450), "at the threshold there is no downsampling");
+    for (r, expected) in &preserved {
+        assert_eq!(&stream(&doc, *r), expected, "image {r:?} stays at its original resolution and samples");
+    }
+
+    let bytes = write_full(&doc, &SaveOptions::default()).unwrap();
+    let saved = Document::open(Arc::new(bytes)).unwrap();
+    let pages = pdfcraft_annot::page_refs(&saved).unwrap();
+    let resources = saved.resolve(saved.get(pages[0]).as_dict().unwrap().get(b"Resources").unwrap());
+    let images = saved.resolve(resources.as_dict().unwrap().get(b"XObject").unwrap());
+    let saved_mono = images.as_dict().unwrap().reference(b"M").unwrap();
+    assert_eq!(decoded_image(&saved, &stream(&saved, saved_mono)).unwrap(), bits, "the reopened copy has identical 1-bit samples");
 }
 
 #[test]

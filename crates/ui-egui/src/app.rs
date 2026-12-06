@@ -483,6 +483,8 @@ impl PdfCraftApp {
             custom_stamps: Vec::new(),
             stamp_dialog: None,
             optimize_run: None,
+            reduce_quality: Default::default(),
+            reduce_target: None,
             scan_clean_draft: scan_clean_ui::ScanCleanDraft::default(),
             scan_clean_run: None,
             page_clipboard: None,
