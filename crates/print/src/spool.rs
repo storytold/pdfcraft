@@ -352,7 +352,7 @@ pub(crate) fn by_deadline_among<T: Send + 'static>(
     work: impl FnOnce() -> std::io::Result<T> + Send + 'static,
 ) -> std::io::Result<T> {
     use std::sync::atomic::Ordering;
-    let left = time_left(deadline)?;
+    time_left(deadline)?;
     if running.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < most).then_some(n + 1)).is_err() {
         return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "earlier connections to cupsd are still waiting"));
     }
@@ -370,7 +370,9 @@ pub(crate) fn by_deadline_among<T: Send + 'static>(
         let _finished = finished;
         let _ = tx.send(work());
     })?;
-    match rx.recv_timeout(left) {
+    // Measured here, after the thread was started, so that setting up does not stretch the wait;
+    // zero still takes a result that is already there.
+    match rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
         Ok(result) => result,
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "cupsd did not answer in time")),
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(std::io::Error::other("the connection to cupsd was lost")),
