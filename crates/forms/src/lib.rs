@@ -241,8 +241,12 @@ impl Field {
         let mut copies = 0usize;
         let mut left = read::MAX_ASSIST_TEXT_BYTES;
         let group = parent.as_dict().and_then(|d| {
-            let key: &[u8] = if xfa { b"PCXfaToolTip" } else { b"TU" };
-            read::assist_text(doc, d, key, &mut left)
+            if xfa {
+                read::assist_text(doc, d, b"PCXfaToolTip", &mut left)
+            } else {
+                // Ordinary help is outside the marked-metadata allowance, as in the reader.
+                self.tooltip.clone()
+            }
         });
         // A merged widget is the group itself; do not charge or compare its help twice.
         for w in self.widgets.iter().filter(|w| w.obj != self.obj) {

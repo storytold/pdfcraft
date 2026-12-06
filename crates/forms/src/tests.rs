@@ -8833,3 +8833,34 @@ fn accepted_xfa_hover_edits_fit_the_shared_reader_allowance() {
     assert!(apply_script_changes(&mut doc, &changes, &mut NoScripts).is_err(), "batch copies share the same reader allowance");
     assert!(fields(&doc) == before, "the entire batch is preflighted");
 }
+
+#[test]
+fn ordinary_group_help_does_not_spend_joined_xfa_option_allowance() {
+    // Contributor-original mixed AcroForm/XFA radio group with equal, large help.
+    for scripted in [false, true] {
+        let mut doc = merged_radios(&[("solo", "A", 50.0), ("other", "B", 80.0)]);
+        let all = fields(&doc);
+        let group = field(&all, "solo").obj;
+        let option = field(&all, "other").obj;
+        let help = PdfString::literal(vec![b'x'; 3 << 20]);
+        doc.update_dict(group, |d| d.set(b"TU".to_vec(), help.clone())).unwrap();
+        doc.update_dict(option, |d| d.set(b"PCXfaToolTip".to_vec(), help.clone())).unwrap();
+        rename_to(&mut doc, "other", "solo").unwrap();
+        if scripted {
+            apply_script_changes(
+                &mut doc,
+                &[FieldChange { name: "solo".into(), user_name: Some("New help".into()), ..Default::default() }],
+                &mut NoScripts,
+            )
+            .unwrap();
+        } else {
+            set_props(&mut doc, "solo", &FieldProps { tooltip: Some("New help".into()), ..Default::default() }).unwrap();
+        }
+        let all = fields(&reopen(&doc));
+        let edited = field(&all, "solo");
+        assert_eq!(edited.hover_tooltip(None), Some("New help"));
+        for widget in &edited.widgets {
+            assert_eq!(edited.hover_tooltip(Some(widget)), Some("New help"));
+        }
+    }
+}
