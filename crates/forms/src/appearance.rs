@@ -572,7 +572,8 @@ fn round_frame(doc: &Document, wd: &Dict, mk: Option<&Dict>, w: f64, h: f64) -> 
             // The stroke is centred on the path: inset by half its width, it stays inside.
             let path = circle_path(cx, cy, r - bw / 2.0);
             c.push_str(&format!("{}\n{} w\n{}{path}S\n[] 0 d\n", stroke_op(&bc), n(bw), if dashed { "[3] 0 d\n" } else { "" }));
-            if (style == b"B" || style == b"I") && r > 1.5 * bw {
+            // The arcs are stroked `bw` wide around radius r - 1.5bw, so their inner edge sits at r - 2bw.
+            if (style == b"B" || style == b"I") && r > 2.0 * bw {
                 // Beveled: a light top-left half-arc and a darker bottom-right half-arc inside
                 // the border; inset: grey top-left and light grey bottom-right.
                 let (tl, br) = if style == b"B" { ("1 G", "0.5 G") } else { ("0.5 G", "0.75 G") };
@@ -1369,7 +1370,7 @@ mod tests {
         assert!(!ops.contains("NaN") && !ops.contains("inf") && ops.contains("0 0 0 rg\n20 10 m") && !ops.contains(" S\n"));
         assert_eq!(bw, 20.0);
 
-        // Beveled border too wide for inner shading (r <= 1.5 * bw < 2 * r) draws outer circle only.
+        // Beveled border too wide for inner shading (r <= 2 * bw, here r < 1.5 * bw) draws outer circle only.
         let mut bs_mid = Dict::new();
         bs_mid.set(b"W".to_vec(), Object::Real(8.0));
         bs_mid.set(b"S".to_vec(), Object::name("B"));
@@ -1377,5 +1378,14 @@ mod tests {
         let (ops, bw) = round_frame(&doc, &wd, Some(&mk), 20.0, 20.0);
         assert!(!ops.contains("NaN") && ops.contains("16 10 m") && ops.contains(" c S\n") && !ops.contains("1 G\n"));
         assert_eq!(bw, 8.0);
+
+        // 1.5 * bw < r < 2 * bw: the shading arcs would cross the centre, so only the outer circle is drawn.
+        let mut bs_thick = Dict::new();
+        bs_thick.set(b"W".to_vec(), Object::Real(6.0));
+        bs_thick.set(b"S".to_vec(), Object::name("B"));
+        wd.set(b"BS".to_vec(), Object::Dict(bs_thick));
+        let (ops, bw) = round_frame(&doc, &wd, Some(&mk), 20.0, 20.0);
+        assert!(!ops.contains("1 G\n") && !ops.contains("0.5 G\n"));
+        assert_eq!(bw, 6.0);
     }
 }
