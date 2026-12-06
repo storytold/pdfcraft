@@ -265,3 +265,49 @@ fn an_items_list_takes_and_gives_up_entries() {
         [n, v, this.items.nodes.length].join('|')";
     assert_eq!(eval(script, "plain"), "1|One|0");
 }
+
+/// Elements only this run's writes made are elements of the list like the object's own: taking
+/// one out moves the later ones of its class up, and a fill type or widget made so is replaced
+/// by the one a script appends.
+#[test]
+fn elements_made_by_writes_alone_move_up_and_are_replaced() {
+    let script = "var b = this.border; b.getElement('edge', 0).thickness = '1pt'; b.getElement('edge', 1).thickness = '2pt';
+        b.nodes.remove(b.getElement('edge', 0));
+        [b.getElement('edge', 0).thickness, b.getElement('edge', 1).thickness].join('|')";
+    assert_eq!(eval(script, "plain"), "2pt|0.5pt");
+    let script = "var u = this.ui; u.textEdit.multiLine = '1';
+        u.nodes.append(xfa.form.createNode('numericEdit'));
+        [u.oneOfChild.className, u.isPropertySpecified('textEdit'), u.isPropertySpecified('numericEdit'), u.nodes.length].join('|')";
+    assert_eq!(eval(script, "plain"), "numericEdit|false|true|1");
+}
+
+/// A fill type appended earlier and then replaced by another goes back to standing on its own as
+/// it was in the form, with what the script wrote to it.
+#[test]
+fn a_replaced_fill_type_keeps_what_it_had() {
+    let script = "var f = this.border.fill; var l = xfa.form.createNode('linear'); f.nodes.append(l); l.type = 'toBottom';
+        l.color.value = '4,5,6';
+        f.nodes.append(xfa.form.createNode('solid'));
+        [f.oneOfChild.className, l.type, l.color.value, l.somExpression.indexOf('fill') < 0, f.isPropertySpecified('linear')].join('|')";
+    assert_eq!(eval(script, "plain"), "solid|toBottom|4,5,6|true|false");
+}
+
+/// `remove` that can't take the element out (the object's elements are past the copy budget)
+/// is an error the script can catch, and the element stays.
+#[test]
+fn a_remove_that_cant_copy_the_elements_is_an_error() {
+    let big = "x".repeat(super::MAX_COPIED + 1);
+    let root = XfaNode {
+        name: "form1".into(),
+        som: "form1[0]".into(),
+        kind: Some(XfaKind::Subform),
+        children: vec![field("huge", vec![p("desc", &[], vec![t("text", &[("name", "big")], &big)])])],
+        ..Default::default()
+    };
+    let ev = XfaEvent { activity: "click".into(), target: "form1[0].huge[0]".into(), ..Default::default() };
+    let script = "var d = this.desc; var e = 'no error'; try { d.nodes.remove(d.nodes.item(0)); } catch (x) { e = x.name + ': ' + x.message; }
+        [e, d.nodes.length, d.isPropertySpecified('text')].join('|')";
+    let o = run_xfa(script, &ev, &XfaDoc::default(), &root, Limits::default());
+    assert_eq!(o.error, None, "{o:?}");
+    assert_eq!(o.result.as_deref(), Some("GeneralError: the object's properties are too large to change|1|true"));
+}

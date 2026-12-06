@@ -228,9 +228,9 @@ impl XHost {
                 }
             }
         }
-        if in_tree {
-            self.shift(node, parent, tag, index.saturating_add(1), -1);
-        }
+        // Later elements of the class move up one, whether the element was the object's or
+        // only this run's writes made it.
+        self.shift(node, parent, tag, index.saturating_add(1), -1);
         Some((element, writes))
     }
 
@@ -244,15 +244,15 @@ impl XHost {
         }
         let tag = element.tag.clone();
         if schema(tag_of(parent)).is_some_and(|s| s.one_of.contains(&tag.as_str())) {
-            let others: Vec<String> = template_children_tags(self, node, parent)
-                .into_iter()
-                .filter(|t| schema(tag_of(parent)).is_some_and(|s| s.one_of.contains(&t.as_str())))
-                .collect();
+            // The type there now: the object's, or one only this run's writes made.
+            let mut others: Vec<String> = template_children_tags(self, node, parent);
+            others.extend(written_children_tags(self, node, parent));
+            others.retain(|t| schema(tag_of(parent)).is_some_and(|s| s.one_of.contains(&t.as_str())));
+            others.sort();
+            others.dedup();
             for t in others {
-                let gone = join(parent, &t, 0);
-                // A node made earlier that was there goes back to standing on its own, empty.
-                self.structure.moved.retain(|_, (_, to, at)| !(*to == node && within(at, &gone)));
-                self.take(node, &gone);
+                // A holder appended earlier goes back to standing on its own, as it now is.
+                self.release(node, &join(parent, &t, 0))?;
             }
         }
         let list = ensure_children(self.own_props(node)?, parent)?;
@@ -280,6 +280,50 @@ impl XHost {
             }
         }
         Some(at)
+    }
+
+    /// Take the element at `path` of node `node` out of its list, as `list.remove` does: a
+    /// holder that was taken in goes back to being on its own, as it now is, with the holders
+    /// appended into it; holders appended into an element of the object's own lose their place
+    /// with it and read as they were made. `None`, with nothing changed, when the element can't
+    /// be taken out (the object's elements can't be copied within [`MAX_COPIED`]).
+    fn release(&mut self, node: usize, path: &str) -> Option<()> {
+        // Found before the elements after it move up into its place.
+        let holder = self.structure.moved.iter().find(|(_, (_, to, at))| *to == node && at == path).map(|(k, (root, _, _))| (*k, root.clone()));
+        let inside: Vec<(usize, String)> = self
+            .structure
+            .moved
+            .iter()
+            .filter(|(k, (_, to, at))| *to == node && within(at, path) && holder.as_ref().is_none_or(|(hk, _)| hk != *k))
+            .map(|(k, (_, _, at))| (*k, at.get(path.len()..).unwrap_or_default().to_string()))
+            .collect();
+        let (element, writes) = self.take(node, path)?;
+        match holder {
+            Some((k, root)) => {
+                self.structure.moved.remove(&k);
+                if let Some(hn) = self.nodes.get_mut(k) {
+                    hn.props = std::sync::Arc::new(XfaProps { attrs: Vec::new(), elements: vec![element] });
+                }
+                if !writes.is_empty() {
+                    let all = self.prop_writes.entry(k).or_default();
+                    for (below, w) in writes {
+                        all.insert(format!("{root}{below}"), w);
+                    }
+                }
+                for (inner, rest) in inside {
+                    if let Some(e) = self.structure.moved.get_mut(&inner) {
+                        e.1 = k;
+                        e.2 = format!("{root}{rest}");
+                    }
+                }
+            }
+            None => {
+                for (inner, _) in inside {
+                    self.structure.moved.remove(&inner);
+                }
+            }
+        }
+        Some(())
     }
 
     /// Move the element at `src` (node, path) under `parent` of node `node`, before `before`
@@ -414,6 +458,20 @@ fn template_children_tags(h: &XHost, node: usize, path: &str) -> Vec<String> {
     super::template_children(h, node, path).iter().map(|p| p.tag.clone()).collect()
 }
 
+/// The tags of the elements directly under `path` of node `node` that this run's writes made
+/// (a write at or below `path/tag#i`), in no particular order.
+fn written_children_tags(h: &XHost, node: usize, path: &str) -> Vec<String> {
+    let Some(writes) = h.prop_writes.get(&node) else { return Vec::new() };
+    writes
+        .keys()
+        .filter_map(|k| {
+            let rest = if path.is_empty() { k.as_str() } else { k.strip_prefix(path)?.strip_prefix('/')? };
+            let step = rest.split('/').next()?;
+            step.rsplit_once('#').map(|(tag, _)| tag.to_string())
+        })
+        .collect()
+}
+
 /// `xfa.form.createNode(class[, name[, namespace]])`: a new property element of that class,
 /// named `name` when one is given, outside the form until a list takes it.
 pub(crate) fn create_node(_: &JsValue, args: &[JsValue], _: &JsObject, ctx: &mut Context) -> JsResult<JsValue> {
@@ -540,44 +598,9 @@ pub(crate) fn list_remove(_: &JsValue, args: &[JsValue], r: &JsObject, ctx: &mut
     if n != node || path.is_empty() || parent_of(&path) != parent {
         return Err(general_error(ctx, "the object is not in this list"));
     }
-    let mut h = host(ctx)?.borrow_mut();
-    // A holder that was taken in goes back to being on its own, as it now is, and the holders
-    // appended into it go with it; found before the elements after it move up into its place.
-    let holder = h.structure.moved.iter().find(|(_, (_, to, at))| *to == node && *at == path).map(|(k, (root, _, _))| (*k, root.clone()));
-    let inside: Vec<(usize, String)> = h
-        .structure
-        .moved
-        .iter()
-        .filter(|(k, (_, to, at))| *to == node && within(at, &path) && holder.as_ref().is_none_or(|(hk, _)| hk != *k))
-        .map(|(k, (_, _, at))| (*k, at.get(path.len()..).unwrap_or_default().to_string()))
-        .collect();
-    let Some((element, writes)) = h.take(node, &path) else { return Ok(JsValue::undefined()) };
-    match holder {
-        Some((k, root)) => {
-            h.structure.moved.remove(&k);
-            if let Some(hn) = h.nodes.get_mut(k) {
-                hn.props = std::sync::Arc::new(XfaProps { attrs: Vec::new(), elements: vec![element] });
-            }
-            if !writes.is_empty() {
-                let all = h.prop_writes.entry(k).or_default();
-                for (below, w) in writes {
-                    all.insert(format!("{root}{below}"), w);
-                }
-            }
-            for (inner, rest) in inside {
-                if let Some(e) = h.structure.moved.get_mut(&inner) {
-                    e.1 = k;
-                    e.2 = format!("{root}{rest}");
-                }
-            }
-        }
-        // An element of the template's taken out: the holders appended into it lose their
-        // place with it, and read as they were made.
-        None => {
-            for (inner, _) in inside {
-                h.structure.moved.remove(&inner);
-            }
-        }
+    let released = host(ctx)?.borrow_mut().release(node, &path);
+    if released.is_none() {
+        return Err(general_error(ctx, "the object's properties are too large to change"));
     }
     Ok(JsValue::undefined())
 }
