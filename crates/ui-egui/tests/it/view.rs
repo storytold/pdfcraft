@@ -302,6 +302,71 @@ fn page_gaps_default_survives_restart_and_applies_to_new_documents() {
     assert!(h.set_option("page-gaps", "invalid").is_err());
 }
 
+/// Controls bound to a command read in the interface language, as the menu bar does (#9285): the rail's buttons are
+/// named, and its Page display menu's rows show, the translation rather than the command's English label.
+#[test]
+fn command_controls_follow_the_interface_language() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    if crate::support::skip_without_catalogs("command_controls_follow_the_interface_language") {
+        return;
+    }
+    let mut h = harness(&[("language", "de")]);
+    let t = pdfcraft_ui_egui::i18n::t;
+    let in_german = |english: &&str| t(english) != *english;
+    let named = |h: &Harness<'static, PdfCraftApp>, roles: &[Role], label: &str| {
+        h.query_by(|n| roles.contains(&n.role()) && n.label().as_deref() == Some(label)).is_some()
+    };
+    let buttons: Vec<&str> = ["Zoom in", "Next page", "Rotate view clockwise"].into_iter().filter(in_german).collect();
+    assert!(!buttons.is_empty(), "the German catalog translates the rail's buttons");
+    for english in buttons {
+        assert!(named(&h, &[Role::Button], t(english)), "the rail's {english:?} button is named in German");
+        assert!(!named(&h, &[Role::Button], english), "the rail's {english:?} button is not named in English");
+    }
+    h.get_by_role_and_label(Role::Button, t("Page display")).click();
+    h.run_steps(3);
+    let rows = [
+        "Single page",
+        "Two-page view",
+        "Continuous scrolling",
+        "Show gaps between pages",
+        "Show cover page in two-page view",
+        "Fit to width scrolling",
+        "Fit one full page",
+        "Actual size",
+        "Zoom to page level",
+        "Fit visible",
+        "Read mode",
+        "Full screen mode",
+    ];
+    let menu_rows = [Role::MenuItem, Role::MenuItemCheckBox, Role::MenuItemRadio];
+    let translated: Vec<&str> = rows.into_iter().filter(in_german).collect();
+    assert!(!translated.is_empty(), "the German catalog translates the menu's rows");
+    for english in translated {
+        assert!(named(&h, &menu_rows, t(english)), "{english:?} is a row in German");
+        assert!(!named(&h, &menu_rows, english), "{english:?} is not left as a row in English");
+    }
+}
+
+/// A command only the catalog knows (Back to all tools) also reads in the interface language, and taking its
+/// translation leaves whether it can fire as it was.
+#[test]
+fn catalog_only_commands_follow_the_interface_language_and_keep_their_state() {
+    use craft::ui::runtime::commands::resolve;
+    if crate::support::skip_without_catalogs("catalog_only_commands_follow_the_interface_language_and_keep_their_state") {
+        return;
+    }
+    let mut h = harness(&[]);
+    let english = resolve(&h.ctx, "tools.all");
+    h.set_option("language", "de").unwrap();
+    h.run_steps(2);
+    let german = resolve(&h.ctx, "tools.all");
+    let t = pdfcraft_ui_egui::i18n::t;
+    assert_ne!(t(&english.label), &*english.label, "the German catalog translates {:?}", english.label);
+    assert_eq!(&*german.label, t(&english.label), "the command reads in German");
+    assert_eq!(german.enabled, english.enabled, "the translation leaves the command's enabled state as it was");
+}
+
 /// The real menu action removes gutters, shadows and outlines from the seam pixels.
 #[test]
 fn page_gaps_menu_joins_pages_without_a_shadow_at_the_seam() {
