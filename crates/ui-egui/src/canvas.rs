@@ -26,7 +26,7 @@ use craft::ui::style::DataColor;
 use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 use pdfcraft_engine::text_links::TextLink;
 use pdfcraft_engine::{DocId, Edit};
-use pdfcraft_render::{DestView, DocInfo, LayerOp, LinkTarget, PageText, RenderRequest, RequestKind};
+use pdfcraft_render::{DestView, DocInfo, LayerOp, LinkTarget, PageText};
 
 use crate::{PdfCraftApp, QuickTool, RightPanel, comments};
 
@@ -302,8 +302,8 @@ pub struct PageSession {
     pub placed: Vec<PlacedPage>,
     /// The text selection, and the selection gesture in progress.
     pub text: TextSelectState,
-    /// Whether the current Select-tool primary press has dragged past the click threshold.
-    pub(crate) select_dragged: bool,
+    /// Hit state and disjoint pieces for pointer selections in the page view.
+    pub(crate) pointer_selection: selection::PointerSelection,
     /// Select All while scrolling continuously (#2639): the text of every page of the document,
     /// highlighted on each page as its text arrives and copied whole ([`DocView::whole_text`]).
     pub(crate) all_text: bool,
@@ -315,6 +315,8 @@ pub struct PageSession {
     pub(crate) marks_waiting: Option<(QuickTool, TextSelection)>,
     /// Text layers, extracted in the background on demand (selection, find, copy).
     pub(crate) texts: HashMap<usize, Arc<PageText>>,
+    /// Layout snapshots built with those text layers and invalidated together.
+    pub(crate) selection_layouts: HashMap<usize, pdfcraft_render::text::selection::SelectionLayout>,
     /// Addresses written as plain text on a page (#4207), with the text layer they were found in.
     pub(crate) text_links: HashMap<usize, (Arc<PageText>, Arc<[TextLink]>)>,
     pub(crate) text_failed: HashSet<usize>,
@@ -322,6 +324,8 @@ pub struct PageSession {
     // PLAN: pdf-canvas-w10's `want_text` and `cache.rs` read `text_queue` as a `JobQueue`; they take this `Option`
     // (`as_mut()`), since a `JobQueue` needs the host's jobs and `DocView::new` has none.
     pub(crate) text_queue: Option<JobQueue<usize, cache::TextOutcome>>,
+    #[cfg(all(feature = "layout-model", not(target_arch = "wasm32")))]
+    semantic_text: cache::SemanticText,
     /// Highlight existing fields: the app's preference when the view was opened.
     pub highlight_fields: bool,
     /// Briefly outline an annotation after navigating to it from a panel.
@@ -437,14 +441,17 @@ impl PageSession {
         Self {
             placed: Vec::new(),
             text: TextSelectState::default(),
-            select_dragged: false,
+            pointer_selection: selection::PointerSelection::default(),
             all_text: false,
             actions_dismissed: None,
             marks_waiting: None,
             texts: HashMap::new(),
+            selection_layouts: HashMap::new(),
             text_links: HashMap::new(),
             text_failed: HashSet::new(),
             text_queue: None,
+            #[cfg(all(feature = "layout-model", not(target_arch = "wasm32")))]
+            semantic_text: cache::SemanticText::default(),
             highlight_fields,
             flash: None,
             compare_marks: Vec::new(),
@@ -1582,12 +1589,10 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
     // The find marks under any tool, and the text selection where the Select tool is not the one painting it.
     let texts = selection::DocTexts::new(&session.texts, &session.text_failed, cx.rotation, cx.sizes);
     let paints_selection = !page_tools::tool_selects_text(cx.tool, cx.preparing);
-    let marks = TextMarks::new(body.pages, &texts, cx.find_marks);
-    let marks = match session.text.selection.filter(|_| paints_selection) {
-        Some(selection) => marks.selection(selection),
-        None => marks,
-    };
-    marks.show_at(ui, body.rect);
+    TextMarks::new(body.pages, &texts, cx.find_marks).show_at(ui, body.rect);
+    if let Some(selected) = session.text.selection.as_ref().filter(|_| paints_selection) {
+        selection::SelectionOverlay::new(body.pages, &texts, &session.pointer_selection, selected).show_at(ui, body.rect);
+    }
     image_pick::drop_stale(cx.doc, session);
     // Until release the press may become a text drag. Picking the scan underneath now would erase
     // the text selection's anchor before the first drag event can extend it.
@@ -2001,11 +2006,21 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     if view.session.text_queue.is_none() {
         let ctx = ui.ctx().clone();
         let wake = craft::host::Wake::new(move || ctx.request_repaint());
+        #[cfg(all(feature = "layout-model", not(target_arch = "wasm32")))]
+        if cache::model_path().is_some() {
+            view.session.semantic_text.queue = Some(JobQueue::new(
+                app.host.jobs_shared().clone(),
+                wake.clone(),
+                QueueOptions { name: "semantic-text", lanes: 1, ..QueueOptions::default() },
+            ));
+        }
         view.session.text_queue =
             Some(JobQueue::new(app.host.jobs_shared().clone(), wake, QueueOptions { name: "text-layers", ..QueueOptions::default() }));
     }
     let (visible_pages, rest_pages) = text_demand(view, out.visible.clone(), chosen == QuickTool::Hand);
     view.want_text(&app.session, &visible_pages, &rest_pages);
+    #[cfg(all(feature = "layout-model", not(target_arch = "wasm32")))]
+    view.want_semantic_text(&app.session, &visible_pages, ui.input(|input| input.pointer.any_down()));
 
     find_bar(view, info.pages.len(), rect, tool == QuickTool::EditText && can_modify, ui);
     // The clipboard is read when Paste is invoked, so its menu stays enabled while the document is open.

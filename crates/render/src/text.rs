@@ -40,6 +40,7 @@ impl TextFilter {
     }
 }
 
+mod ruled;
 mod search;
 
 /// Whether `(x, y)` lies in or on the convex quadrilateral `quad`, whichever way it winds. A
@@ -278,7 +279,9 @@ impl PageText {
     }
 
     /// The word around glyph `i` as its first and last glyph (double-click): it stops at word
-    /// gaps, blank glyphs and line ends.
+    /// gaps, blank glyphs and line ends, and within such a run at Unicode word boundaries, so a
+    /// Chinese, Japanese or Thai phrase gives one word, and a word leaves the punctuation set
+    /// against it.
     pub fn word_at(&self, i: usize) -> Option<(usize, usize)> {
         self.glyphs.get(i)?;
         let blank = |k: usize| self.glyphs.get(k).is_none_or(|g| g.text.trim().is_empty());
@@ -291,6 +294,10 @@ impl PageText {
         let mut last = i;
         while joined(last + 1) && !blank(last + 1) {
             last += 1;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if first < last && !blank(i) {
+            return Some(words::word_in_run(self, first, last, i));
         }
         Some((first, last))
     }
@@ -377,6 +384,10 @@ impl PageText {
     /// (running text, a drag down one article or table column): the reading-order range is the
     /// answer.
     pub fn visual_between(&self, anchor: usize, head: usize, head_x: Option<f32>) -> Option<Vec<usize>> {
+        self.rows_by_position(anchor, head, head_x)
+    }
+
+    fn rows_by_position(&self, anchor: usize, head: usize, head_x: Option<f32>) -> Option<Vec<usize>> {
         let (a, h) = (self.glyphs.get(anchor)?, self.glyphs.get(head)?);
         if self.line_of.get(anchor)? == self.line_of.get(head)? {
             return None;
@@ -769,13 +780,26 @@ const SIDE_BY_SIDE_LINES: usize = 256;
 use craft_pdf::interpret::TransformExt;
 
 mod device;
+mod document;
+mod fragments;
+mod fusion;
+mod graph;
 mod layout;
 mod order;
+mod provenance;
+pub mod selection;
+mod structure;
+mod taix;
+#[cfg(not(target_arch = "wasm32"))]
+mod words;
+mod xycut;
 
 use device::{CELL_GAP, WORD_GAP};
 #[cfg(test)]
 use device::{MAX_REDRAW_TEXT, REDRAW_TEXT_BYTES, Replaced, TextDevice, ligature_letters};
-pub(crate) use device::{extract_page, extract_page_filtered};
+pub(crate) use device::{extract_page, extract_page_filtered, extract_page_snapshot, extract_page_with_layout, extract_selection_page};
+pub use document::{FURNITURE_REACH, furniture, without_furniture};
+pub use graph::{LayoutCell, LayoutLine, LayoutParagraph, LayoutRegion, LayoutTable, LayoutTableRow, PageLayout, RegionKind, TextCluster};
 pub use layout::layout;
 #[cfg(test)]
 use layout::{from_upright, to_upright};
@@ -783,6 +807,7 @@ use layout::{is_rtl, union};
 use order::barcode_rows;
 #[cfg(test)]
 use order::{Run, Scratch, Seg, collide, restarts_run};
+pub use provenance::{GlyphPaint, GlyphSource, NativeGlyph, NativePageText, Ruling};
 
 #[cfg(test)]
 mod tests;
