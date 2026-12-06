@@ -176,9 +176,9 @@ fn build_strip_entries(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place) -> (V
     (entries, seen_groups, has_combine)
 }
 
-/// The tab strip's Open button reads "Open" with no ellipsis, as the strip always has; the menu item, which does
-/// open a dialog, keeps "Open…" (#9220). It goes through `tl!`, so the interface language applies.
-pub(crate) fn open_button_label() -> String {
+/// The strip's Open button drops the menu item's ellipsis and reads "Open"; the menu item, which opens a dialog,
+/// keeps "Open…" (#9220). It goes through `tl!`, so the interface language applies.
+fn open_button_label() -> String {
     tl!("Open").to_string()
 }
 

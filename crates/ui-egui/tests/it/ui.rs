@@ -40,8 +40,13 @@ fn home_shows_welcome_and_tools() {
     let h = harness(|_| {});
     h.get_by_label_contains("Welcome to PdfCraft");
     assert!(h.query_all_by_label("Organize pages").count() >= 2, "tool list + home card");
-    // Home has no Open button of its own (the title bar's stays), as production's.
-    assert!(h.query_all_by_role_and_label(egui::accesskit::Role::Button, "Open").count() >= 1, "Open stays reachable");
+    // Home has no Open button of its own; the Documents strip's stays, inside the strip.
+    let strip = h.get_by_label("Documents").rect();
+    let on_strip = h.query_all_by_role_and_label(egui::accesskit::Role::Button, "Open").any(|b| {
+        let r = b.rect();
+        strip.left() <= r.left() && r.right() <= strip.right() && strip.top() <= r.center().y && r.center().y <= strip.bottom()
+    });
+    assert!(on_strip, "Open stays reachable on the Documents strip");
 }
 
 #[test]
@@ -50,6 +55,8 @@ fn open_lines_up_with_the_document_tab_strip() {
     let open = h.get_by_role_and_label(egui::accesskit::Role::Button, "Open").rect();
     let strip = h.get_by_label("Documents").rect();
     assert!((open.center().y - strip.center().y).abs() <= 1.0, "Open {open:?} is off the strip {strip:?}");
+    // #9220: the strip's button reads "Open", not the menu item's "Open…".
+    assert!(h.query_by_label("Open…").is_none(), "no ellipsis on the strip's button");
 }
 
 #[test]

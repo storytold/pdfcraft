@@ -145,20 +145,6 @@ fn the_open_button_on_the_tab_strip_is_in_the_interface_language() {
     assert!(h.query_by_label("Open").is_none(), "the Open button is not in English when the translation exists");
 }
 
-/// #9220: the tab strip's button reads "Open", not the menu item's "Open…".
-#[test]
-fn the_open_button_on_the_tab_strip_has_no_ellipsis() {
-    let h = harness(|_| {});
-    let button = h.get_by_role_and_label(Role::Button, "Open");
-    let strip = h.get_by_label("Documents").rect();
-    let r = button.rect();
-    // Only the vertical axis is loosened (the button's frame overhangs the strip's rect); horizontally it must sit inside, which holds for the empty, left-to-right strip set up here (when tabs overflow, Open sits in the trailing slot).
-    let middle = r.center().y;
-    assert!(strip.left() <= r.left() && r.right() <= strip.right(), "the button is within the strip horizontally");
-    assert!(strip.top() <= middle && middle <= strip.bottom(), "the button is on the Documents tab strip");
-    assert!(h.query_by_label("Open…").is_none(), "no ellipsis on the strip's button");
-}
-
 /// Clicks the mode bar's tab for a workspace.
 fn click_mode_tab(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
     h.get_all_by_role_and_label(Role::Tab, label).find(|n| n.rect().bottom() < 120.0).expect("a mode tab").click();
