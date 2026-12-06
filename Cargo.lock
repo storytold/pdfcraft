@@ -6560,9 +6560,11 @@ name = "pdfcraft-platform"
 version = "0.23.1"
 dependencies = [
  "async-channel",
+ "craft",
  "futures-lite",
  "log",
  "rustix 1.1.6",
+ "tempfile",
  "zbus",
 ]
 
