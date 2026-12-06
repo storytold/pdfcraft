@@ -216,6 +216,33 @@ fn keep_toolbar_in_the_margin(app: &mut PdfCraftApp) {
     }
 }
 
+/// The floating toolbar also follows the page area's left edge when something besides the Tools pane moves it: the rail,
+/// and the panel open beside it, while the rail is on the start side (#9348). `columns` are where the pass placed the
+/// dock's columns, and `area` the dock's rect, `None` on a pass the dock reported nothing; the dock reports them after
+/// the pass, so the toolbar moves on the next one. A toolbar the user has dragged further into the page stays, and so
+/// does one moved since the last pass, by the user or by the Tools pane's own rule above.
+fn keep_toolbar_beside_the_page_edge(app: &mut PdfCraftApp, columns: &[(PanelId, egui::Rect)], area: Option<egui::Rect>) -> bool {
+    let Some(area) = area else { return false };
+    let Some(rect) = toolbar_rect(&app.dock) else {
+        app.toolbar_margin = None;
+        return false;
+    };
+    let edge = columns
+        .iter()
+        .filter(|(panel, _)| edge_of(&app.dock, *panel) == Some(DockEdge::Start))
+        .map(|(_, column)| column.right())
+        .fold(area.left(), f32::max);
+    let Some((before, placed)) = app.toolbar_margin.replace((edge, rect.left())) else { return false };
+    let shift = edge - before;
+    let beside = rect.left() >= before - 1.0 && rect.left() < before + rect.width();
+    if (rect.left() - placed).abs() >= 0.5 || !beside || shift.abs() < 1.0 || !shift.is_finite() {
+        return false;
+    }
+    move_toolbar(app, rect.translate(egui::vec2(shift, 0.0)));
+    app.toolbar_margin = Some((edge, rect.left() + shift));
+    true
+}
+
 /// The floating toolbar's window rect, `None` when the toolbar is docked or closed.
 fn toolbar_rect(workspace: &Workspace<PanelId>) -> Option<egui::Rect> {
     workspace.layout().floating.iter().find(|window| window.contains(&PanelId::Toolbar)).map(|window| window.rect)
@@ -672,6 +699,9 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
     };
     app.dock_specs = specs;
     app.dock_shown = shown;
+    if toolbar && keep_toolbar_beside_the_page_edge(app, &output.columns, output.float_space.as_ref().map(|space| space.area)) {
+        ui.ctx().request_repaint();
+    }
     let before = right_of(&app.dock);
     let actions: Vec<_> = output.actions.into_iter().chain(output.requested).filter_map(keep_rail_icons).collect();
     if !actions.is_empty() {
@@ -773,10 +803,12 @@ fn move_to_edge(app: &mut PdfCraftApp, panel: PanelId, edge: DockEdge) -> Result
     Arc::make_mut(&mut app.dock).apply(Action::move_column(panel, to), false, permissions).map(drop).map_err(|_| refused())
 }
 
-/// Puts the rail, and the side panels that share its edge, on `side`.
+/// Puts the rail, and the side panels that share its edge, on `side`. The toolbar goes along only while it is docked at
+/// the rail's edge: a floating toolbar, or one docked at the other edge, stays where the user put it (#9348).
 pub(crate) fn set_rail_side(app: &mut PdfCraftApp, side: DockSide) -> Result<(), String> {
     let edge = rail_edge(side);
-    for panel in [PanelId::Toolbar].into_iter().chain(SIDE) {
+    let toolbar = (edge_of(&app.dock, PanelId::Toolbar) == Some(rail_edge(app.rail_side))).then_some(PanelId::Toolbar);
+    for panel in toolbar.into_iter().chain(SIDE) {
         if app.dock.layout().contains(&panel) {
             move_to_edge(app, panel, edge)?;
         }

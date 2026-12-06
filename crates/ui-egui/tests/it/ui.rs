@@ -667,6 +667,33 @@ fn navigation_rail_toggles_between_right_and_left_and_persists() {
     assert_eq!(side(&mut h2, "rail_side"), "left");
 }
 
+/// Preferences change the floating toolbar only through the rail's side: OK with another setting changed leaves it where
+/// it is, and the rail moving to the left keeps it floating in the page area's left margin, clear of the rail, the panel
+/// open beside it and the Tools pane, instead of docking it at the rail's edge (#9348).
+#[test]
+fn preferences_keep_the_floating_toolbar_in_the_page_margin() {
+    use egui::accesskit::Role;
+    fn apply(h: &mut Harness<'static, PdfCraftApp>, row: &str, option: &str) {
+        h.set_option("dialog", "preferences").unwrap();
+        h.run_steps(3);
+        pick_preference(h, None, row, option);
+        h.get_by_label("OK").click();
+        h.run_steps(4);
+    }
+    let toolbar = |h: &Harness<'static, PdfCraftApp>| h.get_by_role_and_label(Role::Toolbar, "Toolbar").rect();
+    let mut h = harness(|app| app.open_bytes(&egui::Context::default(), "fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens"));
+    let start = toolbar(&h);
+    apply(&mut h, "Animation effects", "Off");
+    assert_eq!(toolbar(&h), start, "applying another preference moved the floating toolbar");
+    apply(&mut h, "Navigation rail side", "Left");
+    let (rail, tools, moved) = (h.get_by_role_and_label(Role::Button, "Bookmarks").rect(), tools_dock_rect(&h), toolbar(&h));
+    assert!(rail.right() <= moved.left(), "the toolbar at {moved:?} covers the rail at {rail:?}");
+    assert!(tools.right() <= moved.left(), "the toolbar at {moved:?} covers the Tools pane at {tools:?}");
+    assert!(moved.left() - tools.right() < moved.width(), "the toolbar at {moved:?} left the margin beside the Tools pane at {tools:?}");
+    apply(&mut h, "Navigation rail side", "Right");
+    assert_eq!(toolbar(&h), start, "the toolbar did not come back with the rail");
+}
+
 /// Read mode hides the tools, not the navigation panes: the rail's Bookmarks button opens the
 /// bookmarks when Read is the default workspace (#932), and the left tool pane stays hidden.
 #[test]
