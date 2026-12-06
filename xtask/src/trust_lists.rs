@@ -1,4 +1,4 @@
-//! `cargo xtask trust-lists [--out FILE]`: write `dist/trust/eutl-qualified-ca.der`, the CA
+//! `cargo xtask trust-lists [--out FILE] [--skip CC,CC]`: write `dist/trust/eutl-qualified-ca.der`, the CA
 //! certificates of the qualified trust services in the EU Trusted Lists (eIDAS, ETSI TS 119 612).
 //!
 //! The file is a trust list for the user to load: the `eu_trusted_list` argument of the `sign_trust`
@@ -17,6 +17,13 @@
 //! `TSPService`), and its certificates only from that entry's digital identity. A certificate that
 //! one current entry lists as granted and another lists as withdrawn is kept: the granted entry
 //! vouches for it (two certificates on the Romanian list are in that case).
+//!
+//! The run is complete or nothing: a national list that can't be read (a server down, an expired
+//! TLS certificate) stops it and writes nothing. `--skip CC,CC` leaves out the national lists of
+//! the named territories (the codes the lists use: `EL` for Greece, not `GR`) and says so on the
+//! first line and in the receipt, so a bundle without a country's CAs can't pass for a full one. A
+//! code that names no list is refused. Nothing else is fetched, TLS checks are never turned off,
+//! and a list is never taken from anywhere but its own address.
 //!
 //! Not done, and why it matters:
 //! - Only a service's current status is read, not its `ServiceHistory`. Whether a CA vouched is
@@ -46,13 +53,13 @@
 //!
 //! Uses `curl` (macOS, Windows 10+ and Linux have it), like `cargo xtask models`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine as _;
 use base64::alphabet::STANDARD;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
@@ -160,19 +167,65 @@ fn text<'a>(n: roxmltree::Node<'a, '_>, name: &str) -> Option<&'a str> {
     n.descendants().find(|d| d.has_tag_name(name)).and_then(|d| d.text()).map(str::trim)
 }
 
-/// The XML list locations in the List of Trusted Lists (not itself, not the post-Brexit UK list,
-/// which the Commission still points to: a frozen copy, no longer an EU list).
-fn national_lists(lotl: &str) -> Result<Vec<String>> {
+/// A national list: its territory (ISO 3166-1 alpha-2, `EL` for Greece; empty if the pointer names
+/// none) and its XML location.
+type NationalList = (String, String);
+
+/// Each national list in the List of Trusted Lists (not itself, not the post-Brexit UK list, which
+/// the Commission still points to: a frozen copy, no longer an EU list).
+fn national_lists(lotl: &str) -> Result<Vec<NationalList>> {
     let doc = roxmltree::Document::parse(lotl).context("parsing the LOTL")?;
     Ok(doc
         .descendants()
         .filter(|n| n.has_tag_name("OtherTSLPointer"))
         .filter(|n| n.descendants().any(|d| d.has_tag_name("MimeType") && d.text().map(str::trim) == Some(TSL_XML)))
         .filter(|n| text(*n, "SchemeTerritory") != Some("UK"))
-        .filter_map(|n| text(n, "TSLLocation"))
-        .filter(|u| !u.ends_with("eu-lotl.xml"))
-        .map(str::to_string)
+        // A pointer that names no territory is still a list: fetched, but it can't be left out.
+        .filter_map(|n| Some((text(n, "SchemeTerritory").unwrap_or_default().to_string(), text(n, "TSLLocation")?.to_string())))
+        .filter(|(_, u)| !u.ends_with("eu-lotl.xml"))
         .collect())
+}
+
+/// What the command line asks for: where to write the bundle, and which territories' lists to
+/// leave out (upper case; `--skip` may be given more than once).
+fn options(args: &[String]) -> Result<(PathBuf, BTreeSet<String>)> {
+    let usage = || anyhow!("usage: cargo xtask trust-lists [--out FILE] [--skip CC,CC]");
+    let (mut out, mut skip) = (None, BTreeSet::new());
+    let mut args = args.iter();
+    while let Some(flag) = args.next() {
+        let value = args.next().ok_or_else(usage)?;
+        match flag.as_str() {
+            "--out" if out.is_none() => out = Some(PathBuf::from(value)),
+            "--skip" => {
+                for code in value.split(',') {
+                    let code = code.trim().to_ascii_uppercase();
+                    if code.is_empty() {
+                        return Err(usage());
+                    }
+                    skip.insert(code);
+                }
+            }
+            _ => return Err(usage()),
+        }
+    }
+    Ok((out.unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(OUT)), skip))
+}
+
+/// The lists to fetch and the territories left out on request. A code that names no list is an
+/// error that says which there are, so a typo does not quietly leave out nothing.
+fn select(lists: Vec<NationalList>, skip: &BTreeSet<String>) -> Result<(Vec<NationalList>, Vec<String>)> {
+    let mut known: Vec<&str> = lists.iter().map(|(territory, _)| territory.as_str()).collect();
+    known.sort_unstable();
+    known.dedup();
+    let unknown: Vec<&str> = skip.iter().map(String::as_str).filter(|code| !known.contains(code)).collect();
+    if !unknown.is_empty() {
+        bail!("--skip {}: no such national list (there are lists for {})", unknown.join(","), known.join(", "));
+    }
+    let (left_out, kept): (Vec<_>, Vec<_>) = lists.into_iter().partition(|(territory, _)| skip.contains(territory));
+    let mut skipped: Vec<String> = left_out.into_iter().map(|(territory, _)| territory).collect();
+    skipped.sort_unstable();
+    skipped.dedup();
+    Ok((kept, skipped))
 }
 
 /// Whether a `CA/QC` service issues certificates that sign documents. Its additional service
@@ -263,16 +316,17 @@ fn list_edition(list: &str) -> String {
 }
 
 pub fn run(args: &[String]) -> Result<()> {
-    let out = match args {
-        [] => Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(OUT),
-        [flag, file] if flag == "--out" => Path::new(file).to_path_buf(),
-        _ => bail!("usage: cargo xtask trust-lists [--out FILE]"),
-    };
-    let lists = national_lists(&fetch(LOTL)?)?;
-    println!("{} national trusted lists", lists.len());
+    let (out, skip) = options(args)?;
+    let (lists, skipped) = select(national_lists(&fetch(LOTL)?)?, &skip)?;
+    let left_out = skipped.join(", ");
+    if skipped.is_empty() {
+        println!("{} national trusted lists", lists.len());
+    } else {
+        println!("{} national trusted lists, {} left out on request ({left_out})", lists.len(), skipped.len());
+    }
     let mut certs: BTreeMap<[u8; 32], Vec<u8>> = BTreeMap::new();
     let mut failed = Vec::new();
-    for url in &lists {
+    for (territory, url) in &lists {
         match fetch(url).and_then(|l| qualified_cas(&l).map(|found| (list_edition(&l), found))) {
             Ok((edition, found)) => {
                 println!("  {url}: {} certificates ({edition})", found.len());
@@ -282,12 +336,16 @@ pub fn run(args: &[String]) -> Result<()> {
             }
             Err(e) => {
                 eprintln!("  {url}: {e:#}");
-                failed.push(url.as_str());
+                failed.push(if territory.is_empty() { url.clone() } else { format!("{url} ({territory})") });
             }
         }
     }
     if !failed.is_empty() {
-        bail!("{} list(s) could not be read (rerun later; the bundle was not changed): {}", failed.len(), failed.join(", "));
+        bail!(
+            "{} list(s) could not be read (rerun later, or leave a country's list out with --skip CC; the bundle was not changed): {}",
+            failed.len(),
+            failed.join(", ")
+        );
     }
     let bundle: Vec<u8> = certs.values().flatten().copied().collect();
     if let Some(dir) = out.parent() {
@@ -295,6 +353,9 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     craft::atomic::atomic_write(&out, &bundle).with_context(|| format!("writing {}", out.display()))?;
     let digest: String = Sha256::digest(&bundle).iter().map(|b| format!("{b:02x}")).collect();
+    if !skipped.is_empty() {
+        println!("Left out on request: {left_out}. A signer whose CA is listed only there stays unknown with this file.");
+    }
     println!(
         "{} certificates, {} bytes, SHA-256 {digest} -> {}\nLoad it with the sign_trust tool: {{\"tool\": \"sign_trust\", \"args\": {{\"eu_trusted_list\": \"<path>\"}}}} (the path must be inside the --root of the session). Source: the EU Trusted Lists (CC BY 4.0, European Commission and Member States' supervisory bodies).",
         certs.len(),
@@ -529,13 +590,47 @@ mod tests {
             "<TrustServiceStatusList>{}</TrustServiceStatusList>",
             [
                 pointer("DE", "https://tl.example/de.xml", TSL_XML),
+                pointer("", "https://tl.example/no-territory.xml", TSL_XML),
                 pointer("UK", "https://tl.example/a-new-address-for-the-uk.xml", TSL_XML),
                 pointer("EU", "https://ec.example/eu-lotl.xml", TSL_XML),
                 pointer("FR", "https://tl.example/fr.pdf", "application/pdf"),
             ]
             .concat()
         );
-        assert_eq!(national_lists(&lotl).unwrap(), vec!["https://tl.example/de.xml".to_string()]);
+        let lists = national_lists(&lotl).unwrap();
+        let located = |territory: &str, url: &str| (territory.to_string(), url.to_string());
+        // A pointer that names no territory is still a list, just one that can't be left out.
+        assert_eq!(lists, vec![located("DE", "https://tl.example/de.xml"), located("", "https://tl.example/no-territory.xml")]);
+    }
+
+    #[test]
+    fn a_list_left_out_on_request_is_not_fetched_and_an_unknown_code_is_refused() {
+        let list = |territory: &str| (territory.to_string(), format!("https://tl.example/{territory}.xml"));
+        let skip = |codes: &[&str]| codes.iter().map(|c| c.to_string()).collect::<BTreeSet<_>>();
+        let lists = vec![list("DE"), list("SK"), list("CY"), list("")];
+        // Nothing asked for: every list is kept, nothing is reported as left out.
+        let (kept, skipped) = select(lists.clone(), &skip(&[])).unwrap();
+        assert_eq!((kept.len(), skipped), (4, Vec::<String>::new()));
+        // A list asked for is not among those to fetch, and is named in sorted order.
+        let (kept, skipped) = select(lists.clone(), &skip(&["SK", "CY"])).unwrap();
+        assert_eq!(kept, vec![list("DE"), list("")]);
+        assert_eq!(skipped, ["CY", "SK"]);
+        // A code that matches nothing (Greece is EL) is an error that says which there are.
+        let err = select(lists, &skip(&["GR", "SK"])).unwrap_err().to_string();
+        assert!(err.contains("GR") && err.contains("CY, DE, SK"), "{err}");
+    }
+
+    #[test]
+    fn the_command_line_takes_out_and_skip_in_any_order_and_refuses_the_rest() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let (out, skip) = options(&args(&["--skip", "sk, cy", "--out", "x.der", "--skip", "DE"])).unwrap();
+        assert_eq!((out, skip.into_iter().collect::<Vec<_>>()), (PathBuf::from("x.der"), ["CY", "DE", "SK"].map(String::from).to_vec()));
+        let (out, skip) = options(&[]).unwrap();
+        assert!(out.ends_with(OUT) && skip.is_empty());
+        for bad in [&["--skip"][..], &["--skip", ""], &["--skip", "SK,,CY"], &["--out", "a", "--out", "b"], &["--force", "x"], &["x.der"]] {
+            let err = options(&args(bad)).unwrap_err().to_string();
+            assert!(err.starts_with("usage:"), "{bad:?}: {err}");
+        }
     }
 
     #[test]
