@@ -181,7 +181,11 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let Some(v) = app.cert_viewer.as_mut() else { return };
     v.selected = v.selected.min(v.chain.len().saturating_sub(1));
     let mut trust = None;
+    // The viewer is open while `app.cert_viewer` holds it. Without this binding the dialog keeps its own open
+    // state, which stays closed after the first dismissal and swallows every later "Show certificate…".
+    let mut open = true;
     let shown = Dialog::new(tl!("Certificate Viewer"))
+        .opened(Bind::bound(&mut open))
         .buttons([FooterButton::new(tl!("Export…"), DialogRole::Other).stays_open(true), FooterButton::new(tl!("OK"), DialogRole::Accept)])
         .show(ui, |ui, _| body(ui, v, &trusted, &mut trust));
     let export = if shown.output.picked == Some(0) { v.chain.get(v.selected).cloned() } else { None };
