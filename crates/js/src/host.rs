@@ -249,12 +249,24 @@ pub(crate) fn read(ctx: &Context, name: &FieldKey) -> JsResult<FieldState> {
 }
 
 pub(crate) fn write(ctx: &Context, name: &FieldKey, change: impl FnOnce(&mut FieldState)) -> JsResult<()> {
+    write_index(ctx, name, change).map(|_| ())
+}
+
+/// [`write`] a new value, which the field shows through its Format script, as it shows a
+/// calculated one.
+pub(crate) fn write_value(ctx: &Context, name: &FieldKey, vals: Vec<String>) -> JsResult<()> {
+    let i = write_index(ctx, name, |f| f.value = vals)?;
+    host(ctx)?.borrow_mut().formatted.insert(i);
+    Ok(())
+}
+
+fn write_index(ctx: &Context, name: &FieldKey, change: impl FnOnce(&mut FieldState)) -> JsResult<usize> {
     let i = field_index(ctx, name)?;
     let mut h = host(ctx)?.borrow_mut();
     let field = Arc::make_mut(&mut h.fields).get_mut(i).ok_or_else(|| error("the field is no longer available"))?;
     change(field);
     h.changed.insert(i);
-    Ok(())
+    Ok(i)
 }
 
 pub(crate) fn value_of(f: &FieldState, ctx: &mut Context) -> JsValue {
