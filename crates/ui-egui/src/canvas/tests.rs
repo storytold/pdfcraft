@@ -694,6 +694,94 @@ fn fox_pages_pdf() -> Vec<u8> {
     bytes
 }
 
+#[test]
+fn inline_text_layers_wake_find_one_page_at_a_time() {
+    use craft::host::{InlineJobs, Wake, queue::QueueOptions};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let mut app = PdfCraftApp::for_unit_tests();
+    app.open_bytes(&egui::Context::default(), "fox.pdf", None, fox_pages_pdf()).unwrap();
+    let view = &mut app.views[0];
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let wake = wakes.clone();
+    view.session.text_queue = Some(JobQueue::new(
+        Arc::new(InlineJobs),
+        Wake::new(move || {
+            wake.fetch_add(1, Ordering::Relaxed);
+        }),
+        QueueOptions { lanes: 0, ..Default::default() },
+    ));
+    view.open_find();
+    view.find.as_mut().unwrap().query = "fox".into();
+    view.rerun_find();
+    let pages = view.page_count;
+    for pass in 0..=pages {
+        // After the first pass, scroll so the last page must beat the older Find demand.
+        let visible = if pass == 0 { 0..1 } else { pages - 1..pages };
+        let (visible, rest) = text_demand(view, visible, false);
+        view.want_text(&app.session, &visible, &rest, true);
+        let counts = view.session.text_queue.as_ref().unwrap().counts();
+        let expected = (pass + 1).min(pages);
+        assert_eq!((counts.queued, counts.running, counts.finished), (0, 0, 0), "inline mode leaves no lookahead or ready result");
+        assert_eq!(view.session.texts.len() + view.session.text_failed.len(), expected, "one result is installed per pass with demand");
+        assert_eq!(wakes.load(Ordering::Relaxed), expected, "one wake per result, none with no demand");
+        if pass == 0 {
+            assert!(view.has_page_text(0), "visible text is installed on the first pass");
+        }
+        if pass == 1 {
+            assert!(
+                view.has_page_text(pages - 1) || view.session.text_failed.contains(&(pages - 1)),
+                "the newly visible page is handled before older background demand"
+            );
+        }
+    }
+    assert_eq!(view.find.as_ref().unwrap().matches.len(), 2, "Find completes across all pages, including the blank one");
+}
+
+#[test]
+fn page_invalidation_does_not_revive_an_inline_text_layer() {
+    use craft::host::{InlineJobs, Wake};
+
+    let mut app = PdfCraftApp::for_unit_tests();
+    app.open_bytes(&egui::Context::default(), "fox.pdf", None, fox_pages_pdf()).unwrap();
+    let view = &mut app.views[0];
+    view.session.text_queue = Some(JobQueue::new(Arc::new(InlineJobs), Wake::none(), QueueOptions { lanes: 0, ..Default::default() }));
+    view.want_text(&app.session, &[0], &[], true);
+    assert!(view.has_page_text(0), "the inline layer is already installed before later canvas actions");
+    assert_eq!(view.session.text_queue.as_ref().unwrap().counts().finished, 0, "nothing stale can be drained after the edit");
+
+    view.page_changed(0);
+    assert!(!view.has_page_text(0), "the edit invalidated the installed layer");
+    view.want_text(&app.session, &[], &[], true);
+    assert!(!view.has_page_text(0), "the next pass cannot restore the invalidated layer without demanding it again");
+    view.want_text(&app.session, &[0], &[], true);
+    assert!(view.has_page_text(0), "fresh demand re-extracts the invalidated layer");
+}
+
+#[test]
+fn native_text_layers_still_submit_all_find_demand_to_workers() {
+    use craft::host::{ManualJobs, Wake};
+
+    let mut app = PdfCraftApp::for_unit_tests();
+    app.open_bytes(&egui::Context::default(), "fox.pdf", None, fox_pages_pdf()).unwrap();
+    let view = &mut app.views[0];
+    let jobs = Arc::new(ManualJobs::new());
+    view.session.text_queue = Some(JobQueue::new(jobs.clone(), Wake::none(), QueueOptions { lanes: 1, ..Default::default() }));
+    view.open_find();
+    view.find.as_mut().unwrap().query = "fox".into();
+    view.rerun_find();
+    let (visible, rest) = text_demand(view, 0..1, false);
+    view.want_text(&app.session, &visible, &rest, false);
+    let counts = view.session.text_queue.as_ref().unwrap().counts();
+    assert_eq!(counts.queued, view.page_count, "native mode dispatches all demanded pages");
+    assert_eq!(counts.finished, 0, "the canvas pass does not run native text jobs");
+    assert_eq!(jobs.waiting(), 1, "one lane is scheduled on the worker host");
+    jobs.run_all();
+    assert_eq!(view.session.text_queue.as_ref().unwrap().counts().finished, view.page_count, "the workers finished each page");
+    view.want_text(&app.session, &visible, &rest, false);
+    assert_eq!(view.find.as_ref().unwrap().matches.len(), 2, "worker results still reach Find");
+}
+
 /// Replace all rewrites the matches of every page in one undo step, and a page whose text was
 /// read but holds no match (the third) neither takes part in the step nor stops it.
 #[test]
