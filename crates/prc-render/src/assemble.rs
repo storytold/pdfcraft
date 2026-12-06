@@ -2,7 +2,7 @@
 
 use crate::RenderError;
 use crate::raster::channel;
-use craft_prc::{Matrix, PrcFile, Rgba, Tessellation, TriangleMesh};
+use craft_prc::{Matrix, ModelNode, PrcFile, Rgba, Tessellation, TriangleMesh};
 
 /// The most triangles [`assemble`] places, over every placement: a tessellation many
 /// occurrences draw is copied once per occurrence.
@@ -21,13 +21,17 @@ pub struct WorldMesh {
     /// Per triangle, its own colour when its face is styled; `None` (the whole list or an entry)
     /// takes [`Self::colour`].
     pub triangle_colours: Option<Vec<Option<[u8; 4]>>>,
+    /// The index into [`PrcFile::placements`] of the placement this mesh draws; `None` for a
+    /// file with no product tree, or a mesh not placed by [`assemble`]. [`part_of`] names the
+    /// model-tree node it belongs to.
+    pub placement: Option<usize>,
 }
 
 impl WorldMesh {
     /// `mesh`, uncoloured.
     #[must_use]
     pub fn new(mesh: TriangleMesh) -> Self {
-        WorldMesh { mesh, colour: None, triangle_colours: None }
+        WorldMesh { mesh, colour: None, triangle_colours: None, placement: None }
     }
 
     /// The colour triangle `t` draws in, before the render options' default.
@@ -39,7 +43,7 @@ impl WorldMesh {
 /// `mesh` moved into the world by `matrix`, drawn in `colour` and, per triangle, `triangle_colours`.
 #[must_use]
 pub fn place(mesh: &TriangleMesh, matrix: &Matrix, colour: Option<[u8; 4]>, triangle_colours: Option<Vec<Option<[u8; 4]>>>) -> WorldMesh {
-    WorldMesh { mesh: mesh.transformed(matrix), colour, triangle_colours }
+    WorldMesh { mesh: mesh.transformed(matrix), colour, triangle_colours, placement: None }
 }
 
 /// Every triangle mesh `prc` draws, in world coordinates and coloured as its product tree says
@@ -62,7 +66,8 @@ pub fn assemble(prc: &PrcFile) -> Result<Vec<WorldMesh>, RenderError> {
         }
         return Ok(out);
     }
-    let items = prc.placements()?.into_iter().map(|p| Item {
+    let items = prc.placements()?.into_iter().enumerate().map(|(k, p)| Item {
+        placement: Some(k),
         file_structure: p.file_structure,
         tessellation: p.tessellation,
         matrix: p.matrix,
@@ -93,6 +98,7 @@ pub(crate) fn decode(
 /// One placement as [`place_items`] reads it: a tessellation by file structure and index, where
 /// it goes and how it is coloured.
 pub(crate) struct Item<'a> {
+    pub(crate) placement: Option<usize>,
     pub(crate) file_structure: usize,
     pub(crate) tessellation: usize,
     pub(crate) matrix: Matrix,
@@ -122,9 +128,17 @@ pub(crate) fn place_items<'a>(
         };
         budget.spend(mesh)?;
         let triangle_colours = (p.triangle_colours)(mesh).map(|c| c.into_iter().map(|c| c.map(bytes)).collect());
-        out.push(place(mesh, &p.matrix, p.colour.map(bytes), triangle_colours));
+        out.push(WorldMesh { placement: p.placement, ..place(mesh, &p.matrix, p.colour.map(bytes), triangle_colours) });
     }
     Ok(())
+}
+
+/// The model-tree node `placement` belongs to: the deepest of `nodes`
+/// ([`PrcFile::model_tree`]) whose [`ModelNode::placements`] holds it, so a part's own node and
+/// not an assembly above it. `None` when no node holds it.
+#[must_use]
+pub fn part_of(nodes: &[ModelNode], placement: usize) -> Option<usize> {
+    nodes.iter().enumerate().filter(|(_, n)| n.placements.contains(&placement)).max_by_key(|(_, n)| n.depth).map(|(k, _)| k)
 }
 
 /// Triangles and vertex entries (positions, normals, texture coordinates) placed so far.
