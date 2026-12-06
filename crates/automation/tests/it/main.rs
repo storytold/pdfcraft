@@ -8,6 +8,7 @@ mod backdrop;
 mod batch;
 mod batch_failures;
 mod batch_secrets;
+mod bates_remove;
 mod button_caption;
 mod document_actions;
 mod find_text;
