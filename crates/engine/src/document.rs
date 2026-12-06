@@ -558,6 +558,17 @@ impl Document {
         edits
     }
 
+    /// `targets` (page and `/Annots` index), each Replace Text strikeout among them followed by
+    /// the caret it is grouped under, which holds the replacement and is deleted with it: what a
+    /// copy of the strikeout has to carry for a paste to bring the replacement back. Anything
+    /// else stands as it is.
+    pub fn with_replace_text_carets(&self, targets: &[(usize, usize)]) -> Vec<(usize, usize)> {
+        let caret = |&(page, index): &(usize, usize)| {
+            self.editor.as_ref().and_then(|e| pdfcraft_annot::replace_text_caret(&e.cos, page, index)).map(|c| (page, c))
+        };
+        targets.iter().flat_map(|t| std::iter::once(*t).chain(caret(t))).collect()
+    }
+
     pub fn can_undo(&self) -> Option<&str> {
         self.undo_label().map(Label::as_str)
     }

@@ -16015,6 +16015,57 @@ fn comments_cut_counts_a_comment_listed_twice_once() {
     assert_eq!(left[0]["contents"], "Other");
 }
 
+/// Cut lists a Replace Text strikeout, and its copy carries the caret that holds the replacement
+/// (which the cut deletes with it), so a paste brings the replacement back; `comments_copy` of the
+/// same strikeout is unchanged.
+#[test]
+fn comments_cut_carries_a_replace_text_caret_with_its_strikeout() {
+    let dir = workdir("comments-cut-replace");
+    let mut a = auto(&dir);
+    let src = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "comment_add", json!({ "doc": src, "page": 1, "type": "replace", "find": "Page 1", "contents": "red" }));
+    let listed = ok(&mut a, "comment_list", json!({ "doc": src }));
+    let strike = &listed["comments"][0]["group"][0];
+    assert_eq!(strike["type"], "StrikeOut", "{listed}");
+    let pair = json!([strike["page"], strike["index"]]);
+    let copied = ok(&mut a, "comments_copy", json!({ "doc": src, "comments": [pair] }));
+    assert!(!copied["xfdf"].as_str().unwrap().contains("<caret"), "Copy of the strikeout alone is as it was: {copied}");
+    let cut = ok(&mut a, "comments_cut", json!({ "doc": src, "comments": [pair] }));
+    assert_eq!(cut["comments"], 1, "the one listed comment: {cut}");
+    assert!(cut["xfdf"].as_str().unwrap().contains("<caret"), "the caret goes with its strikeout: {cut}");
+    assert!(ok(&mut a, "comment_list", json!({ "doc": src }))["comments"].as_array().unwrap().is_empty(), "both halves went");
+    let dst = ok(&mut a, "doc_open", json!({ "path": "b.pdf" }))["doc"].as_u64().unwrap();
+    assert_eq!(ok(&mut a, "comments_paste", json!({ "doc": dst, "page": 1, "xfdf": cut["xfdf"] }))["comments"], 2);
+    let back = ok(&mut a, "comment_list", json!({ "doc": dst }));
+    assert_eq!(
+        (back["count"].as_u64(), back["comments"][0]["type"].as_str(), back["comments"][0]["contents"].as_str()),
+        (Some(1), Some("Caret"), Some("red")),
+        "{back}"
+    );
+}
+
+/// A file-attachment comment refuses the cut, as a locked comment does: its file would go with it
+/// and a paste can't bring it back. Nothing is deleted, the other listed comment stays, and
+/// `comments_copy` still copies it.
+#[test]
+fn comments_cut_refuses_a_file_attachment_and_deletes_nothing() {
+    let dir = workdir("comments-cut-attachment");
+    std::fs::write(dir.join("notes.txt"), b"remember").unwrap();
+    let mut a = auto(&dir);
+    let src = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "comment_add", json!({ "doc": src, "page": 1, "type": "note", "at": [30, 30], "contents": "Note" }));
+    ok(&mut a, "comment_add", json!({ "doc": src, "page": 1, "type": "attachment", "path": "notes.txt", "at": [250, 20] }));
+    let listed = ok(&mut a, "comment_list", json!({ "doc": src }));
+    let pair_of = |ty: &str| listed["comments"].as_array().unwrap().iter().find(|c| c["type"] == ty).map(|c| json!([c["page"], c["index"]])).unwrap();
+    let (note, file) = (pair_of("Text"), pair_of("FileAttachment"));
+    let err = a.call("comments_cut", &json!({ "doc": src, "comments": [note, file] })).unwrap_err().to_string();
+    assert!(err.contains("file attachment"), "{err}");
+    assert_eq!(ok(&mut a, "comment_list", json!({ "doc": src }))["comments"].as_array().unwrap().len(), 2, "nothing was deleted");
+    assert_eq!(ok(&mut a, "comments_copy", json!({ "doc": src, "comments": [file] }))["comments"], 1, "Copy still takes it");
+    assert_eq!(ok(&mut a, "comments_cut", json!({ "doc": src, "comments": [note] }))["comments"], 1, "the note alone cuts");
+    assert_eq!(ok(&mut a, "comment_list", json!({ "doc": src }))["comments"].as_array().unwrap().len(), 1, "the attachment stays");
+}
+
 /// A bitmap Type 3 font drawn with a flipped font matrix under a flipped text matrix (as TeX's
 /// bitmap fonts are): `text_lines` boxes a line by its glyphs' `d1` boxes (ISO 32000-2 §9.6.4),
 /// as high as the ink, not a 0.09-point sliver.

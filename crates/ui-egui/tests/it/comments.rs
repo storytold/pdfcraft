@@ -5241,6 +5241,48 @@ fn edit_cut_and_ctrl_x_cut_the_selected_comments_as_one_step() {
     assert_eq!(h.state().comment_clipboard.as_ref().map(|c| c.count), Some(1), "Ctrl+X copied it");
 }
 
+/// A document that forbids copying but allows comments to change: Edit ▸ Cut is greyed out for a
+/// selected comment, as Copy is, and Ctrl+X neither copies nor deletes it (eliets2's review on #8162).
+#[test]
+fn cut_is_off_for_comments_when_the_document_forbids_copying() {
+    let bytes = crate::editing::encrypted(attachment_comment_fixture(), pdfcraft_cos::Algorithm::Aes256, "", "owner", -1 ^ 16);
+    let mut h = harness_with_bytes(bytes, |_| {});
+    let id = h.state().views[0].id;
+    {
+        let doc = h.state().session.get(id).unwrap();
+        assert!(doc.allows_annotation() && !doc.allows_copying(), "comments may change, copying is forbidden");
+    }
+    h.state_mut().views[0].session.comments.select_only((0, 0));
+    h.run_steps(2);
+    crate::support::open_menu(&mut h, "Edit");
+    assert!(crate::support::menu_row(&h, "Cut").accesskit_node().is_disabled(), "Edit ▸ Cut is greyed out, as Edit ▸ Copy is");
+    assert!(crate::support::menu_row(&h, "Copy").accesskit_node().is_disabled());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::X);
+    h.run_steps(4);
+    assert_eq!(h.state().session.get(id).unwrap().info.annotations.len(), 1, "Ctrl+X left the comment");
+    assert!(h.state().comment_clipboard.is_none(), "and copied nothing");
+}
+
+/// A file-attachment comment is copied by Cut and stays on the page, as a locked comment does: its
+/// file would go with it and a paste can't bring it back (CodeRabbit's review on #8162).
+#[test]
+fn cut_copies_a_file_attachment_comment_and_leaves_it_on_the_page() {
+    let mut h = attachment_harness(|_| {});
+    let id = h.state().views[0].id;
+    h.state_mut().views[0].session.comments.select_only((0, 0));
+    h.run_steps(2);
+    crate::support::open_menu(&mut h, "Edit");
+    assert!(!crate::support::menu_row(&h, "Cut").accesskit_node().is_disabled(), "Edit ▸ Cut is on for the attachment comment");
+    crate::support::menu_row(&h, "Cut").click();
+    h.run_steps(4);
+    let doc = h.state().session.get(id).unwrap();
+    assert_eq!(doc.info.annotations.iter().filter(|a| a.subtype == "FileAttachment").count(), 1, "the attachment comment stays");
+    assert!(!doc.dirty, "nothing was deleted, so no step was made");
+    assert_eq!(h.state().comment_clipboard.as_ref().map(|c| c.count), Some(1), "it was copied");
+}
+
 /// Prepare Form keeps ⌘C off the selected comments, so Edit ▸ Copy, which sends the same Copy, is
 /// greyed out there too rather than enabled and doing nothing (#7123).
 #[test]

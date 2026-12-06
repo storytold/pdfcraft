@@ -417,19 +417,21 @@ impl PdfCraftApp {
 
     /// Cut the selected comments of tab `i`: copy them as [`Self::copy_selected_comments`] does,
     /// then delete what Delete would, as one undo step. A document that doesn't allow comments to
-    /// change refuses, and then nothing is copied. Locked comments are copied and stay, as Delete
-    /// leaves them.
+    /// change, or doesn't allow copying, refuses, and then nothing is copied. Locked comments are
+    /// copied and stay, as Delete leaves them, and so do file attachments: the attached file goes
+    /// with the comment and a paste can't bring it back.
     pub(crate) fn cut_selected_comments(&mut self, ctx: &egui::Context, i: usize) -> bool {
         let Some(id) = self.views.get(i).map(|v| v.id) else { return false };
         if self.session.get(id).is_some_and(|d| !d.allows_annotation()) {
             self.notify_error(tl!("The document's security settings don't allow this change"));
             return false;
         }
-        if !self.copy_selected_comments(i) {
+        if !self.may_copy(id) || !self.copy_selected_comments(i) {
             return false;
         }
         let (Some(view), Some(doc)) = (self.views.get_mut(i), self.session.get(id)) else { return false };
-        let keys = comments::unlocked(comments::take_selection(&mut view.session.comments), &doc.info);
+        let mut keys = comments::unlocked(comments::take_selection(&mut view.session.comments), &doc.info);
+        keys.retain(|&(page, index)| !doc.info.annotations.iter().any(|a| a.page == page && a.index == index && a.subtype == "FileAttachment"));
         // Each deletion still names its comment after the ones before it took their pop-ups and
         // replies, wherever those sit on the page.
         let mut edits = doc.annotation_deletions(&keys);

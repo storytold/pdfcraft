@@ -228,14 +228,15 @@ fn enabled(app: &PdfCraftApp, ctx: &egui::Context, command: &CommandRef) -> bool
         }
         PASTE if edit_objects && app.object_clipboard.is_some() => doc.is_some_and(pdfcraft_engine::Document::allows_modification),
         // Selected comments are what Cut takes when no text is selected, as Copy copies them (#8153);
-        // Cut also deletes them, so the document must allow comments to change.
+        // Cut also deletes them, so the document must allow comments to change, and it copies
+        // them, so it must allow copying, as Copy does.
         CUT if !organize
             && !app.is_preparing()
             && view.is_some_and(|v| {
                 v.session.comments.primary().is_some() && v.selection_waits_for_text().is_none() && v.selected_text().is_none_or(|t| t.is_empty())
             }) =>
         {
-            doc.is_some_and(pdfcraft_engine::Document::allows_annotation)
+            doc.is_some_and(|d| d.allows_annotation() && d.allows_copying())
         }
         CUT => organize && enabled_id("page.cut"),
         PASTE if organize => app.page_clipboard.is_some() && enabled_id("page.paste"),
