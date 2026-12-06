@@ -32,8 +32,9 @@ pub fn renderer_wgpu(name: &str, backend: &str, device_type: &str, software: boo
 /// ```
 ///
 /// The label, the commit (8 characters) and the build date share one group after the version; a group with
-/// none of them is left out, and a missing renderer reads `unknown` and a blank OS leaves the architecture alone. The commit and date come from the host
-/// app (not this crate, whose rebuild they would force on every commit).
+/// none of them is left out. A missing renderer reads `unknown`, and a blank OS leaves the architecture alone
+/// (both blank reads `unknown`). The commit and date come from the host app (not this crate, whose rebuild
+/// they would force on every commit).
 pub fn about_text(
     version: &str,
     label: Option<&str>,
@@ -53,15 +54,20 @@ pub fn about_text(
     let version = if details.is_empty() { version.to_owned() } else { format!("{version} ({details})") };
     let renderer = clean(renderer).unwrap_or(RENDERER_UNKNOWN);
     let machine = [clean(Some(os)), clean(Some(arch))].into_iter().flatten().collect::<Vec<_>>().join(" ");
+    let machine = if machine.is_empty() { RENDERER_UNKNOWN } else { &machine };
     format!("PdfCraft {version}\nOS: {machine}\nRenderer: {renderer}")
 }
 
 /// [`about_text`] for this build's version and label and this machine, over the commit, date and renderer
 /// the app reports.
 pub fn about_text_here(commit: Option<&str>, date: Option<&str>, renderer: Option<&str>) -> String {
-    // WebAssembly has no operating system of its own: `consts::OS` is empty there.
-    let os = if std::env::consts::OS.is_empty() { "web" } else { std::env::consts::OS };
-    about_text(VERSION, LABEL, commit, date, os, std::env::consts::ARCH, renderer)
+    about_text(VERSION, LABEL, commit, date, os_name(std::env::consts::OS), std::env::consts::ARCH, renderer)
+}
+
+/// The OS name to show for `std::env::consts::OS`: WebAssembly has no operating system of its own, so its
+/// empty name reads `web`.
+fn os_name(os: &str) -> &str {
+    if os.trim().is_empty() { "web" } else { os }
 }
 
 fn describe(version: &str, label: Option<&str>) -> String {
@@ -73,7 +79,7 @@ fn describe(version: &str, label: Option<&str>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{about_text, describe, renderer_wgpu};
+    use super::{about_text, describe, os_name, renderer_wgpu};
 
     #[test]
     fn a_label_follows_the_version_and_a_blank_one_is_ignored() {
@@ -129,7 +135,15 @@ mod tests {
         let text = about_text("0.7.1", None, None, None, "", "wasm32", None);
         assert!(!text.contains("OS:  "), "{text}");
         assert!(in_order(&text, &["OS: wasm32\n", "Renderer: unknown"]), "{text}");
-        assert!(about_text("0.7.1", None, None, None, " ", " ", None).contains("OS: \n"));
+        let both = about_text("0.7.1", None, None, None, " ", " ", None);
+        assert_eq!(both.lines().nth(1), Some("OS: unknown"), "{both}");
+    }
+
+    #[test]
+    fn an_empty_os_name_is_the_web_and_others_are_kept() {
+        assert_eq!(os_name(""), "web");
+        assert_eq!(os_name("  "), "web");
+        assert_eq!(os_name("linux"), "linux");
     }
 
     #[test]
