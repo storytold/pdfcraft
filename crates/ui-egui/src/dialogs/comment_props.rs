@@ -438,14 +438,49 @@ impl PdfCraftApp {
     /// Give the selected comments that `only` picks `color`, as one undo step: those whose look can
     /// change and that aren't locked (a locked one would refuse the whole step).
     pub(crate) fn colour_selection(&mut self, ctx: &egui::Context, color: pdfcraft_engine::Rgb, only: impl Fn(&pdfcraft_render::Annotation) -> bool) {
+        self.restyle_selection(
+            ctx,
+            only,
+            |_| true,
+            |page, index| Edit::StyleAnnotation { page, index, color: Some(color), opacity: None, width: None, endings: None },
+        );
+    }
+
+    /// Give the selected comments that `only` picks `fill` (`None`: no fill), as one undo step:
+    /// those that have a fill, whose look can change and that aren't locked. One that has `fill`
+    /// already takes no step: a click on a swatch can report its pick twice (#8207).
+    pub(crate) fn fill_selection(
+        &mut self,
+        ctx: &egui::Context,
+        fill: Option<pdfcraft_engine::Rgb>,
+        only: impl Fn(&pdfcraft_render::Annotation) -> bool,
+    ) {
+        let has = |c: &CommentProps| match (c.fill, fill) {
+            (Some(a), Some(b)) => crate::comments::colours::same_colour(&a, &b),
+            (None, None) => true,
+            _ => false,
+        };
+        self.restyle_selection(ctx, only, |c| c.fillable && !has(c), |page, index| Edit::FillAnnotation { page, index, fill });
+    }
+
+    /// `edit` for each selected comment that `only` picks and whose properties `takes` allows, as
+    /// one undo step. Replies, comments whose look can't change and locked ones are left alone: a
+    /// locked one would refuse the whole step.
+    fn restyle_selection(
+        &mut self,
+        ctx: &egui::Context,
+        only: impl Fn(&pdfcraft_render::Annotation) -> bool,
+        takes: impl Fn(&CommentProps) -> bool,
+        edit: impl Fn(usize, usize) -> Edit,
+    ) {
         let Some((i, id)) = self.active_ids() else { return };
         let Some(doc) = self.session.get(id) else { return };
         let keys = self.views.get(i).map(|v| v.session.comments.selection()).unwrap_or_default();
         let mut edits: Vec<Edit> = keys
             .into_iter()
             .filter(|(p, ix)| doc.info.annotations.iter().any(|a| a.page == *p && a.index == *ix && !a.is_reply() && only(a)))
-            .filter(|(p, ix)| doc.comment_props(*p, *ix).is_some_and(|c| c.restylable && !c.locked))
-            .map(|(page, index)| Edit::StyleAnnotation { page, index, color: Some(color), opacity: None, width: None, endings: None })
+            .filter(|(p, ix)| doc.comment_props(*p, *ix).is_some_and(|c| c.restylable && !c.locked && takes(&c)))
+            .map(|(page, index)| edit(page, index))
             .collect();
         match edits.len() {
             0 => {}

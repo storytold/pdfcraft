@@ -279,6 +279,133 @@ fn the_quick_bar_colour_changes_the_selected_comment() {
     assert_eq!(state.comment_prefs.style(CommentTool::Highlight).color, [0.0, 0.47, 0.84]);
 }
 
+/// The colour and the fill of the comment at `(0, index)`.
+fn colour_and_fill(h: &Harness<'static, PdfCraftApp>, index: usize) -> (Option<[f64; 3]>, Option<[f64; 3]>) {
+    let s = h.state();
+    let p = s.session.get(s.views[0].id).and_then(|doc| doc.comment_props(0, index)).expect("the comment");
+    (p.color, p.fill)
+}
+
+/// A rectangle filled red, drawn with the Rectangle tool and selected.
+fn selected_red_rectangle() -> Harness<'static, PdfCraftApp> {
+    use pdfcraft_ui_egui::comments::CommentTool;
+
+    let mut h = harness(|app| app.set_option(&egui::Context::default(), "quick", "square").unwrap());
+    h.state_mut().comment_prefs.set_fill(CommentTool::Rectangle, Some([1.0, 0.0, 0.0]));
+    h.run_steps(2);
+    drag_pt(&mut h, (40.0, 100.0), (140.0, 40.0));
+    assert!(colour_and_fill(&h, 0).1.is_some(), "the new rectangle is filled");
+    assert_eq!(h.state().views[0].session.comments.selection(), vec![(0, 0)], "the new rectangle is selected");
+    h
+}
+
+/// #7159: a swatch of the quick bar's Fill colour reaches the selected shape as its Colour does,
+/// as one undo step, and leaves its colour alone. It only set the fill of shapes drawn afterwards.
+#[test]
+fn the_quick_bar_fill_changes_the_selected_shape() {
+    use pdfcraft_ui_egui::comments::CommentTool;
+
+    let mut h = selected_red_rectangle();
+    let (colour, fill) = colour_and_fill(&h, 0);
+    h.get_by_label("Fill colour").click();
+    h.run_steps(2);
+    h.get_by_label("Blue").click();
+    h.run_steps(3);
+    let now = colour_and_fill(&h, 0);
+    assert_ne!(now.1, fill, "the selected rectangle takes the fill");
+    assert_eq!(now.1, h.state().comment_prefs.style(CommentTool::Rectangle).fill, "the fill new ones take");
+    assert_eq!(now.0, colour, "its colour stays");
+    h.undo();
+    h.run_steps(2);
+    assert_eq!(colour_and_fill(&h, 0).1, fill, "one undo brings the old fill back");
+}
+
+/// #7159: the quick bar's Fill colour ▸ No fill takes the selected shape's fill away, as one undo
+/// step, and leaves its colour alone.
+#[test]
+fn the_quick_bar_no_fill_empties_the_selected_shape() {
+    let mut h = selected_red_rectangle();
+    let (colour, fill) = colour_and_fill(&h, 0);
+    h.get_by_label("Fill colour").click();
+    h.run_steps(2);
+    h.get_by_label("No fill").click();
+    h.run_steps(3);
+    let now = colour_and_fill(&h, 0);
+    assert_eq!(now.1, None, "No fill takes it away");
+    assert_eq!(now.0, colour, "its colour stays");
+    h.undo();
+    h.run_steps(2);
+    assert_eq!(colour_and_fill(&h, 0).1, fill, "one undo brings the fill back");
+}
+
+/// #7159: a fill chosen with the quick bar's Fill colour ▸ Other colour… reaches the selected
+/// text box and the tool's new ones as a swatch's does, and only as a fill: the text box's colour
+/// and its own border colour stay. Colour ▸ Other colour… in turn leaves the fill alone.
+#[test]
+fn the_quick_bar_other_fill_colour_fills_the_selected_text_box() {
+    use pdfcraft_engine::{Edit, NewAnnotation, Shape, Style};
+    use pdfcraft_ui_egui::comments::CommentTool;
+
+    let mut h = harness(|app| app.set_option(&egui::Context::default(), "quick", "freetext").unwrap());
+    let shape = Shape::TextBox { rect: [40.0, 40.0, 200.0, 80.0], font_size: 12.0 };
+    let style = Style { width: 1.0, ..Style::default_for(&shape) };
+    let ctx_h = h.ctx.clone();
+    assert!(
+        h.state_mut()
+            .apply_edit(&ctx_h, Edit::AddAnnotation(NewAnnotation { page: 0, shape, style, contents: "Framed".into(), author: "Tester".into() }))
+    );
+    h.run_steps(2);
+    let index = comments(&h).iter().find(|a| a.contents.as_deref() == Some("Framed")).map(|a| a.index).expect("the text box");
+    let ctx_h = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(&ctx_h, Edit::BorderColorAnnotation { page: 0, index, color: Some([0.0, 0.47, 0.84]) }));
+    h.state_mut().comment_prefs.set_fill(CommentTool::TextBox, Some([1.0, 0.94, 0.0]));
+    h.state_mut().views[0].session.comments.select_only((0, index));
+    h.run_steps(3);
+    let look = |h: &Harness<'static, PdfCraftApp>| {
+        let s = h.state();
+        let p = s.session.get(s.views[0].id).and_then(|doc| doc.comment_props(0, index)).expect("the text box");
+        (p.color, p.fill, p.border_color)
+    };
+    let other = |h: &mut Harness<'static, PdfCraftApp>, opener: &str, hex: &str| {
+        h.get_by_label(opener).click();
+        h.run_steps(2);
+        h.get_by_label("Other colour…").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::TextInput, "Hex color").click();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.get_by_role_and_label(Role::TextInput, "Hex color").type_text(hex);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        // Close the popover that asked if the picker left it open, so the next one's Other… is the only one.
+        if h.query_by_label("Other colour…").is_some() {
+            h.get_by_label(opener).click();
+            h.run_steps(2);
+        }
+        assert!(h.query_by_label("Other colour…").is_none(), "the popover closed");
+    };
+    let (colour, fill, border) = look(&h);
+    assert!(border.is_some(), "a border colour of its own");
+    // Passes that pick nothing change nothing: the selected text box keeps a fill unlike the tool's.
+    assert_ne!(fill, h.state().comment_prefs.style(CommentTool::TextBox).fill, "a fill of its own");
+
+    other(&mut h, "Fill colour", "00FF00");
+    let now = look(&h);
+    assert_ne!(now.1, fill, "the selected text box takes the fill");
+    assert_eq!(now.1, h.state().comment_prefs.style(CommentTool::TextBox).fill, "the fill new ones take");
+    assert_eq!((now.0, now.2), (colour, border), "its colour and its border colour stay");
+    h.undo();
+    h.run_steps(2);
+    assert_eq!(look(&h).1, fill, "one undo brings the old fill back");
+    h.redo();
+    h.state_mut().views[0].session.comments.select_only((0, index));
+    h.run_steps(2);
+
+    other(&mut h, "Colour", "FF00FF");
+    let then = look(&h);
+    assert_ne!(then.0, colour, "Colour ▸ Other colour… still colours it");
+    assert_eq!(then.1, now.1, "and leaves its fill");
+}
+
 #[test]
 fn the_quick_bar_colour_changes_the_selected_arrow() {
     use pdfcraft_ui_egui::comments::CommentTool;
@@ -1615,8 +1742,10 @@ fn shapes_take_a_fill_colour_from_the_quick_bar_and_properties() {
         p.fill
     };
     assert_eq!(fill_of(&h, 0), Some([1.0, 0.5, 0.0]), "the new rectangle is filled");
-    // Quick bar ▸ Fill colour ▸ No fill: the next rectangle has none.
+    // Quick bar ▸ Fill colour ▸ No fill: the next rectangle has none. With nothing selected it sets
+    // only the tool's default; a selected rectangle would take it too (#7159).
     h.set_option("quick", "square").unwrap();
+    h.state_mut().views[0].session.comments.clear_selection();
     h.run_steps(2);
     h.get_by_label("Fill colour").click();
     h.run_steps(2);
