@@ -44,7 +44,10 @@ impl MetadataHome {
         if !declares_pdfa4 {
             return Self::Info;
         }
-        let piece_info = doc.root().is_some_and(|root| doc.get(root).as_dict().is_some_and(|c| c.get(b"PieceInfo").is_some()));
+        // A null `/PieceInfo`, direct or through a reference, is none (ISO 32000-2 §7.3.9).
+        let piece_info = doc.root().is_some_and(|root| {
+            doc.get(root).as_dict().is_some_and(|c| c.get(b"PieceInfo").is_some_and(|p| !matches!(*doc.resolve(p), pdfcraft_cos::Object::Null)))
+        });
         Self::Xmp { piece_info }
     }
 }
@@ -87,6 +90,12 @@ pub fn set_info_in(doc: &mut Document, home: MetadataHome, key: &str, value: &st
         None if value.is_empty() => {
             if custom {
                 xmp::remove_custom_properties(doc, &[key])?;
+            } else if xmp::holds_unwritten_copy(doc, key) {
+                // The dates and Trapped: their XMP copy is what readers show, and PdfCraft doesn't
+                // edit it, so taking the `/Info` entry alone would clear nothing.
+                return Err(OrganizeError::Invalid(format!(
+                    "{key} can't be cleared in a PDF/A-4 file whose XMP metadata holds it: PdfCraft writes Title, Author, Subject, Keywords, Creator and Producer there"
+                )));
             }
         }
         None => {
@@ -295,8 +304,50 @@ mod tests {
         assert!(xmp_of(&d).contains(">New<"));
     }
 
+    /// The dates and `Trapped` have XMP copies PdfCraft doesn't edit (`xmp:CreateDate`,
+    /// `xmp:ModifyDate`, `pdf:Trapped`): a clear while the packet holds one, as an element, an
+    /// attribute or an element of a default namespace, is refused with nothing changed, since
+    /// readers would still show it. Without a copy the clear takes the `/Info` entry out.
+    #[test]
+    fn a_clear_of_a_date_or_trapped_the_packet_holds_is_refused() {
+        let home = MetadataHome::Xmp { piece_info: false };
+        for (key, body) in [
+            (
+                "CreationDate",
+                "<rdf:Description rdf:about=\"\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\"><xmp:CreateDate>2020-01-01</xmp:CreateDate></rdf:Description>",
+            ),
+            ("ModDate", "<rdf:Description rdf:about=\"\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" xmp:ModifyDate=\"2020-01-01\"/>"),
+            (
+                "ModDate",
+                "<rdf:Description rdf:about=\"\"><ModifyDate xmlns=\"http://ns.adobe.com/xap/1.0/\">2020-01-01</ModifyDate></rdf:Description>",
+            ),
+            ("Trapped", "<rdf:Description rdf:about=\"\" xmlns:p=\"http://ns.adobe.com/pdf/1.3/\" p:Trapped=\"True\"/>"),
+        ] {
+            let mut d = doc(&packet(PDFA4, body), &[], &[(key, "Old")]);
+            let before = written(&d);
+            assert!(set_info_in(&mut d, home, key, "").is_err(), "{key} in {body}");
+            assert_eq!(written(&d), before, "nothing changed: {key} in {body}");
+        }
+        for key in ["CreationDate", "ModDate", "Trapped"] {
+            let mut d = doc(&packet(PDFA4, ""), &[], &[(key, "Old")]);
+            set_info_in(&mut d, home, key, "").unwrap();
+            assert!(d.trailer().get(b"Info").is_none(), "{key}");
+        }
+    }
+
+    /// A null `/PieceInfo`, direct or through a reference to no object, is none (ISO 32000-2
+    /// §7.3.9): a save of such a file stamps no `/Info`.
+    #[test]
+    fn a_null_piece_info_is_none() {
+        for null in [Object::Null, Object::Ref(pdfcraft_cos::ObjRef::new(999, 0))] {
+            let d = doc(&packet(PDFA4, ""), &[("PieceInfo", null.clone())], &[]);
+            assert_eq!(MetadataHome::of(&d, true), MetadataHome::Xmp { piece_info: false }, "{null:?}");
+        }
+    }
+
     /// A property the packet holds in a form this can't rewrite (another prefix for its
-    /// namespace, its prefix bound elsewhere, `rdf:RDF` under another prefix) refuses both the
+    /// namespace, its prefix bound elsewhere, `rdf:RDF` under another prefix, an element of a
+    /// default namespace) refuses both the
     /// change and the clear, with nothing changed: `/Info` keeps the value the packet would
     /// otherwise contradict or lose.
     #[test]
@@ -315,7 +366,11 @@ mod tests {
         );
         let vendor_xmp =
             packet(PDFA4, "<rdf:Description rdf:about=\"\" xmlns:xmp=\"urn:vendor\"><xmp:CreatorTool>Vendor</xmp:CreatorTool></rdf:Description>");
-        for (xmp, key) in [(&other_rdf, "Title"), (&other_dc, "Title"), (&vendor_xmp, "Creator")] {
+        let default_dc = packet(
+            PDFA4,
+            "<rdf:Description rdf:about=\"\"><title xmlns=\"http://purl.org/dc/elements/1.1/\"><rdf:Alt><rdf:li xml:lang=\"x-default\">Old</rdf:li></rdf:Alt></title></rdf:Description>",
+        );
+        for (xmp, key) in [(&other_rdf, "Title"), (&other_dc, "Title"), (&vendor_xmp, "Creator"), (&default_dc, "Title")] {
             for value in ["New", ""] {
                 let mut d = doc(xmp, &[], &[(key, "Old")]);
                 let before = written(&d);
