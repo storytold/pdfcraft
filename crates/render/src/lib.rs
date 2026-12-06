@@ -12,6 +12,7 @@ mod backend;
 mod inspect;
 mod link_area;
 mod pixels;
+mod pretreat;
 mod raster;
 mod reading;
 mod structure;
@@ -27,6 +28,7 @@ pub use inspect::{
 };
 pub use link_area::{MAX_LINK_QUADS, MAX_URI_BASE_BYTES, link_quads, quad_contains, resolve_uri};
 pub use pixels::Pixels;
+pub use pretreat::{PretreatStats, Pretreatment};
 pub use raster::{
     MAX_PIXELS, MAX_SIDE, PRINT_TAG, PageRenderer, RenderConfig, RenderPool, RenderRequest, RenderStats, RenderWarning, RenderedPage, RequestKind,
     Retiring, Tile, device_pixels, effective_scale,

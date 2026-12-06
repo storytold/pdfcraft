@@ -105,23 +105,28 @@ pub struct RenderConfig {
     /// prints its layers differently from how they are shown (the Print event's auto state, ISO
     /// 32000-2 §8.11.4.4): the preview shows the page as it prints. `None`: previews use `layers`.
     pub print_layers: Option<Arc<Vec<(i32, i32, bool)>>>,
+    /// Pre-treatment of heavy vector pages ([`crate::Pretreatment`]): on screen, a page that
+    /// took long to draw is drawn from a checked, faster copy once one is ready. Off unless
+    /// chosen; [`RenderConfig::on_screen`] turns it on.
+    pub pretreatment: crate::Pretreatment,
 }
 
 impl RenderConfig {
     /// This configuration for a raster that is only shown on screen (the viewer, Combine
-    /// thumbnails, figure previews): installed CJK faces may draw fonts the PDF doesn't embed.
+    /// thumbnails, figure previews): installed CJK faces may draw fonts the PDF doesn't embed,
+    /// and slow pages are pre-treated ([`crate::Pretreatment::auto`], unless another was chosen).
     /// Never use it for anything that can be saved, printed, recognised or returned to an agent
     /// (licences.md; docs/development.md "Fonts and attribution").
     #[must_use]
     pub fn on_screen(self) -> Self {
-        Self { system_fonts: true, ..self }
+        Self { system_fonts: true, pretreatment: self.pretreatment.clone().on_screen(), ..self }
     }
 
     /// Build interpreter settings with layer and comment preferences and a font resolver that
     /// tries bundled Japanese faces, then opt-in installed CJK faces, then standard substitutes.
     /// Passwords belong to parser construction; request-specific preview overrides are applied
     /// by `render_page`, which also preserves the caller's warning and cancellation hooks.
-    fn settings(&self) -> InterpreterSettings {
+    pub(crate) fn settings(&self) -> InterpreterSettings {
         let defaults = InterpreterSettings::default();
         let standard = defaults.font_resolver.clone();
         let system_fonts = self.system_fonts;
@@ -379,9 +384,29 @@ pub fn device_pixels(pt: f32, scale: f32) -> u32 {
 
 /// Render one page with a caller-owned parser and cache. Panics inside the renderer are caught
 /// and reported as `Err((message, panicked))`.
-type Output = (u32, u32, Pixels, Option<Arc<crate::text::PageText>>);
+pub(crate) type Output = (u32, u32, Pixels, Option<Arc<crate::text::PageText>>);
 
 fn render_page<'a>(
+    pdf: &'a Pdf,
+    cache: &RenderCache<'a>,
+    settings: &InterpreterSettings,
+    config: &RenderConfig,
+    req: RenderRequest,
+) -> Result<Output, (String, bool)> {
+    // Pre-treated copies draw what the page draws on screen; text and printing read the original.
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(store) = config.pretreatment.store()
+        && req.kind == RequestKind::Pixels
+        && req.tag & PRINT_TAG == 0
+        && !config.for_print
+    {
+        return crate::pretreat::render(store, pdf, cache, settings, config, req);
+    }
+    render_page_inner(pdf, cache, settings, config, req)
+}
+
+/// Draws `req` from `pdf` as it is (the pre-treatment's copies are drawn with it too).
+pub(crate) fn render_page_inner<'a>(
     pdf: &'a Pdf,
     cache: &RenderCache<'a>,
     settings: &InterpreterSettings,
@@ -562,6 +587,7 @@ pub struct PageRenderer {
 impl PageRenderer {
     pub fn new(bytes: Arc<Vec<u8>>, config: RenderConfig) -> Self {
         let pdf = parse(&bytes, config.password.as_deref());
+        let config = RenderConfig { pretreatment: config.pretreatment.attached(&bytes, config.password.as_deref()), ..config };
         let settings = config.settings();
         Self { bytes, config, pdf, settings, stats: RenderStats { parser_builds: 1, ..RenderStats::default() } }
     }

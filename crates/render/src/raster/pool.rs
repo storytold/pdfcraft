@@ -258,6 +258,7 @@ impl RenderPool {
     }
 
     fn with_mode(bytes: Arc<Vec<u8>>, threads: usize, config: RenderConfig, inline: bool) -> Self {
+        let config = RenderConfig { pretreatment: config.pretreatment.attached(&bytes, config.password.as_deref()), ..config };
         let threads = if inline || cfg!(target_arch = "wasm32") { 0 } else { threads.max(1) };
         let shared = Arc::new(Shared::default());
         let results_tx = shared.queue.clone();
