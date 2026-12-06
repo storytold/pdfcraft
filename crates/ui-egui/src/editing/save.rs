@@ -57,6 +57,9 @@ pub struct PendingLock {
 pub struct PendingRedactSave {
     pub id: DocId,
     target: SaveTarget,
+    /// The Lock signatures question was already answered in this save: the save that goes on
+    /// after the redaction answer does not ask it a second time.
+    lock_answered: bool,
     /// What was to run once the document is written (close its tab, quit).
     after: SaveThen,
     /// What runs when the save does not happen after all.
@@ -163,7 +166,10 @@ impl PdfCraftApp {
         // text and images under it stay in the file for anyone to read (#4741). Ask first, unless
         // the marks were kept on purpose and nothing changed since.
         if self.redact_answered.take() != Some(id) && self.must_ask_about_marks(id) {
-            crate::dialogs::redact::ask_before_save(self, PendingRedactSave { id, target, after: Box::new(after), failed: Box::new(failed) });
+            crate::dialogs::redact::ask_before_save(
+                self,
+                PendingRedactSave { id, target, lock_answered: answered, after: Box::new(after), failed: Box::new(failed) },
+            );
             return false;
         }
         let Some(doc) = self.session.get(id) else {
@@ -493,6 +499,7 @@ impl PdfCraftApp {
             return (p.failed)(self, ctx);
         }
         self.redact_answered = Some(p.id);
+        self.lock_answered = p.lock_answered.then_some(p.id);
         self.save_then(ctx, index, p.target, p.after, p.failed);
     }
 
@@ -512,6 +519,7 @@ impl PdfCraftApp {
             after(app, ctx);
         };
         self.redact_answered = Some(id);
+        self.lock_answered = p.lock_answered.then_some(id);
         self.save_then(ctx, index, p.target, after, p.failed);
     }
 
@@ -553,7 +561,7 @@ impl PdfCraftApp {
     /// the document's own file kept as it is, make `dest` the document's file. Returns `true` if
     /// written. The service writes atomically on the desktop and hands the bytes to the page or
     /// the browser's downloads on the web.
-    fn save_doc_to(&mut self, ctx: &egui::Context, id: DocId, dest: &Path, target: SaveTarget) -> bool {
+    pub(crate) fn save_doc_to(&mut self, ctx: &egui::Context, id: DocId, dest: &Path, target: SaveTarget) -> bool {
         let dest_text = dest.to_string_lossy().into_owned();
         let Some((_, bytes)) = self.document_bytes(ctx, id, target, Some(&dest_text)) else { return false };
         let intent = if target == SaveTarget::InPlace { WriteIntent::Save } else { WriteIntent::SaveAs };
@@ -622,8 +630,14 @@ impl PdfCraftApp {
     /// The document `id` was written as `bytes`: it is saved now, under `path` when it takes a new
     /// file. Returns `true` unless reopening the written bytes failed.
     fn finish_save(&mut self, ctx: &egui::Context, id: DocId, bytes: Arc<Vec<u8>>, path: Option<String>) -> bool {
+        // Marks kept on purpose stay kept through any write that leaves the content as it was
+        // (Save As too): the write moves the generation on, so follow it.
+        let kept = self.kept_redaction_marks.get(&id).copied().is_some_and(|g| self.session.get(id).is_some_and(|d| d.edit_generation() == g));
         match self.session.mark_saved(id, bytes, path) {
             Ok(()) => {
+                if kept && let Some(generation) = self.session.get(id).map(|d| d.edit_generation()) {
+                    self.kept_redaction_marks.insert(id, generation);
+                }
                 self.forget_recovery(id);
                 self.placed_signatures.remove(&id);
                 // The tab in use: `sync_views` brings any other tab of the document up to date.

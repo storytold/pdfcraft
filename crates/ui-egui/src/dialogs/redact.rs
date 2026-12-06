@@ -130,6 +130,11 @@ mod tests {
             }
         }
 
+        fn dirty(&self) -> bool {
+            let app = self.h.state();
+            app.session.get(app.views[0].id).unwrap().dirty
+        }
+
         fn marks(&self) -> usize {
             let app = self.h.state();
             app.session.get(app.views[0].id).map_or(0, |d| d.redaction_marks())
@@ -170,7 +175,7 @@ mod tests {
         r.h.get_by_label("Save with marks").click();
         r.steps(4);
         assert_eq!(r.marks(), 1, "the marks are kept as marks");
-        assert!(!r.h.state().session.get(r.h.state().views[0].id).unwrap().dirty, "the document was written");
+        assert!(!r.dirty(), "the document was written");
         assert!(!r.save_and_ask(), "unchanged since, the next Save does not ask again");
     }
 
@@ -178,10 +183,58 @@ mod tests {
     #[test]
     fn redact_all_and_save_applies_the_marks_then_writes() {
         let mut r = Rig::new("apply");
+        let before = std::fs::read(&r.path).unwrap();
         assert!(r.save_and_ask());
         r.h.get_by_label("Redact all and save").click();
         r.steps(6);
         assert_eq!(r.marks(), 0, "the marks were applied");
+        // Applied redactions ask where to save (the rig's picker picks nothing), so the opened file
+        // is never written over: the question is closed and the original is as it was.
+        assert!(r.h.state().prompts.redact_save.is_none(), "the question is answered");
+        assert_eq!(std::fs::read(&r.path).unwrap(), before, "the opened file is not overwritten with the redacted content");
+    }
+
+    /// Keep editable answers the signature question once for the whole save: the redaction
+    /// question that follows does not bring the signature question back.
+    #[test]
+    fn the_lock_answer_survives_the_redaction_question() {
+        use pdfcraft_engine::{Edit, NewAnnotation, Shape, Style};
+        let mut r = Rig::new("lockonce");
+        let id = r.h.state().views[0].id;
+        let shape = Shape::Typewriter { rect: pdfcraft_engine::text_box_at(0, [20.0, 250.0], 120.0, 66.0).unwrap(), font_size: 10.0 };
+        let style = Style::default_for(&shape);
+        let note = NewAnnotation { page: 0, shape, style, contents: "Ada".into(), author: "Test".into() };
+        r.h.state_mut().session.apply(id, Edit::AddAnnotation(note)).unwrap();
+        r.h.state_mut().placed_signatures.insert(id);
+        r.h.state_mut().save_active(&egui::Context::default(), SaveTarget::InPlace);
+        r.steps(3);
+        assert!(r.h.state().prompts.lock_signatures.is_some(), "the signature question comes first");
+        r.h.get_by_label("Keep editable").click();
+        r.steps(4);
+        assert!(r.h.state().prompts.redact_save.is_some(), "then the redaction question");
+        r.h.get_by_label("Save with marks").click();
+        r.steps(4);
+        assert!(r.h.state().prompts.lock_signatures.is_none(), "the signature question is not asked a second time");
+        assert!(!r.dirty(), "the document was written");
+    }
+
+    /// Save with marks, then Save As elsewhere: the write moves the generation on, and the next
+    /// Save of the unchanged document still does not ask.
+    #[test]
+    fn a_save_as_while_the_marks_are_kept_does_not_bring_the_question_back() {
+        let mut r = Rig::new("keepas");
+        assert!(r.save_and_ask());
+        r.h.get_by_label("Save with marks").click();
+        r.steps(4);
+        let elsewhere = r.dir.join("copy.pdf");
+        let ctx = egui::Context::default();
+        let app = r.h.state_mut();
+        let id = app.views[0].id;
+        let before = app.session.get(id).unwrap().edit_generation();
+        assert!(app.save_doc_to(&ctx, id, &elsewhere, SaveTarget::As));
+        assert_ne!(app.session.get(id).unwrap().edit_generation(), before, "the write moved the generation on");
+        r.steps(2);
+        assert!(!r.save_and_ask(), "unchanged content: the next Save does not ask");
     }
 
     /// Cancel writes nothing, and the next Save asks again.

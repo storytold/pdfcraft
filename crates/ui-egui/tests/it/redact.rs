@@ -492,7 +492,9 @@ fn undoing_apply_redactions_saves_in_place_again() {
     h.get_by_label("Save with marks").click();
     h.run_steps(5);
     let s = h.state();
-    assert_eq!(s.session.get(s.views[0].id).unwrap().name, "contract.pdf");
+    let doc = s.session.get(s.views[0].id).unwrap();
+    assert_eq!(doc.name, "contract.pdf", "still the opened file, not a copy");
+    assert!(!doc.dirty, "the in-place save wrote the document");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
