@@ -821,7 +821,9 @@ impl PdfCraftApp {
         let stem = doc.name.trim_end_matches(".pdf").trim_end_matches(".PDF").to_string();
         let ext = format.extension();
         let folder = document_folder(doc.path.as_deref());
-        let bytes = doc.export_office(format);
+        let export = doc.export_office_checked(format);
+        let bytes = export.bytes;
+        let truncated_pages = export.truncated_pages;
         let mut request =
             PickRequest::save("export.office").title(tl!("Export")).filter(ext.to_uppercase(), &[ext]).file_name(format!("{stem}.{ext}"));
         if let Some(folder) = folder {
@@ -830,10 +832,22 @@ impl PdfCraftApp {
         self.pick_file(request, None, move |app, _, picked| {
             let Some(path) = picked.first_path() else { return };
             match app.host.files().write(&path, &bytes, WriteIntent::SaveAs) {
-                Ok(_) => app.notify_fmt("Exported to {path}", &[("path", &path.display().to_string())]),
+                Ok(_) if truncated_pages.is_empty() => app.notify_fmt("Exported to {path}", &[("path", &path.display().to_string())]),
+                Ok(_) => app.notify_office_export_truncation(&path, &truncated_pages),
                 Err(e) => app.notify_fmt("Couldn't write {name}: {e}", &[("name", &path.display().to_string()), ("e", &e.to_string())]),
             }
         });
+    }
+
+    fn notify_office_export_truncation(&mut self, path: &std::path::Path, pages: &[usize]) {
+        if pages.is_empty() {
+            return;
+        }
+        let pages = pages.iter().map(|page| page.saturating_add(1).to_string()).collect::<Vec<_>>().join(", ");
+        self.notify_fmt(
+            "Exported to {path}, but the export left out content on pages {pages}.",
+            &[("path", &path.display().to_string()), ("pages", &pages)],
+        );
     }
 
     /// Forms ▸ Merge data files into spreadsheet: choose data files (FDF, XFDF or filled-in PDF
@@ -935,6 +949,21 @@ mod tests {
         let mut app = PdfCraftApp::for_unit_tests_on(Arc::new(host));
         app.set_option(&egui::Context::default(), "language", "en").unwrap();
         app
+    }
+
+    #[test]
+    fn office_export_warning_names_the_file_and_omitted_pages_as_one_based_numbers() {
+        let mut app = app_with(Arc::new(ScriptedFiles::answering([])), Arc::new(ManualJobs::new()));
+        app.notify_office_export_truncation(std::path::Path::new("out.docx"), &[0, 2]);
+        let said = crate::notices::texts(&mut app, &egui::Context::default());
+        assert!(said.iter().any(|t| t == "Exported to out.docx, but the export left out content on pages 1, 3."), "{said:?}");
+    }
+
+    #[test]
+    fn office_export_without_omissions_does_not_show_a_warning() {
+        let mut app = app_with(Arc::new(ScriptedFiles::answering([])), Arc::new(ManualJobs::new()));
+        app.notify_office_export_truncation(std::path::Path::new("out.docx"), &[]);
+        assert!(crate::notices::texts(&mut app, &egui::Context::default()).is_empty());
     }
 
     #[test]
