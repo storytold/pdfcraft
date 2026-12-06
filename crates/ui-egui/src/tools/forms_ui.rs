@@ -165,20 +165,27 @@ fn fillable(f: &FormField) -> bool {
     !f.read_only() && tab_kind(f)
 }
 
-/// Whether Tab can stop on a field of this kind: not a push button or a signature. A read-only
-/// field's widget is a stop when it came from XFA (see [`tab_order`]).
+/// Whether the field takes the focus, on a click and as a Tab stop: one that can be filled in, or a
+/// push button, as another viewer gives it the focus and a Tab stop too. A read-only field that is
+/// not a push button or a signature is a stop only through a widget PdfCraft laid out from XFA (see
+/// [`tab_order`]).
+fn takes_focus(f: &FormField) -> bool {
+    fillable(f) || (f.kind == FormFieldKind::PushButton && !f.read_only()) || (f.read_only() && tab_kind(f))
+}
+
+/// Whether Tab can stop on a field of this kind: not a push button or a signature.
 fn tab_kind(f: &FormField) -> bool {
     !matches!(f.kind, FormFieldKind::PushButton | FormFieldKind::Signature)
 }
 
-/// The widgets in the order Tab and Shift+Tab visit them: the fillable ones, and the read-only
-/// ones PdfCraft laid out from XFA; those with no place in the tab order (a protected XFA
-/// field's) are left out.
+/// The widgets that take the focus, in the order Tab and Shift+Tab visit them: the fillable ones,
+/// and the read-only ones PdfCraft laid out from XFA; those with no place in the tab order (a
+/// protected XFA field's) are left out.
 pub fn tab_order(form: &[FormField], info: &DocInfo) -> Vec<(usize, usize)> {
     let mut order: Vec<(usize, usize, usize)> = form
         .iter()
         .enumerate()
-        .filter(|(_, field)| tab_kind(field))
+        .filter(|(_, field)| takes_focus(field))
         .flat_map(|(fi, field)| {
             field
                 .widgets
@@ -489,6 +496,16 @@ pub(crate) fn field_press(
     }
 }
 
+/// Presses the push button `f` (its widget `w`): queues its action, or says it has none.
+fn press_button(session: &mut PageSession, f: &FormField, w: &FormWidget) {
+    match &f.button {
+        Some(a) => session.forms.button = Some((f.name.clone(), pdfcraft_engine::js::field_object_id(f.obj), a.clone())),
+        // Its press already ran its mouse-down action.
+        None if w.mouse_down => {}
+        None => session.forms.notice = Some(FormNotice::NoAction(f.name.clone())),
+    }
+}
+
 /// What a click at `at` on widget `wi` of `f` (field index `field`, widget `w`) does, with `mods` held.
 fn clicked(
     session: &mut PageSession,
@@ -506,12 +523,16 @@ fn clicked(
     }
     match f.kind {
         _ if f.read_only() || w.read_only => session.forms.notice = Some(FormNotice::ReadOnly(f.name.clone())),
-        FormFieldKind::PushButton => match &f.button {
-            Some(a) => session.forms.button = Some((f.name.clone(), pdfcraft_engine::js::field_object_id(f.obj), a.clone())),
-            // Its press already ran its mouse-down action.
-            None if w.mouse_down => {}
-            None => session.forms.notice = Some(FormNotice::NoAction(f.name.clone())),
-        },
+        FormFieldKind::PushButton => {
+            // The button takes the focus, as a check box does: what it leaves commits and blurs first,
+            // and Tab goes on from it.
+            if session.forms.focus.as_ref().is_none_or(|x| !x.is_on(f, wi)) {
+                commit(session, form);
+                session.forms.focus = Some(open_focus(f, wi));
+            }
+            session.forms.refocus = true;
+            press_button(session, f, w);
+        }
         FormFieldKind::Text if let Some(script) = &w.mouse_up_script => {
             // Close the editor so the script can replace its value without a stale draft.
             commit(session, form);
@@ -630,12 +651,21 @@ pub(crate) fn field_key(session: &mut PageSession, info: &DocInfo, form: &[FormF
     let f = focused_field(&focus, form)?;
     let widget = focus.widget;
     let read_only = f.read_only() || f.widgets.get(widget).is_some_and(|w| w.read_only);
+    // Tab can land on a read-only XFA button of an open group; its arrows still pass on to an open one.
+    let xfa_radio_stop = f.kind == FormFieldKind::Radio && !f.read_only() && f.widgets.get(widget).is_some_and(|w| w.xfa && w.read_only);
     match intent {
         Intent::Cancel => {
             session.forms.focus = None;
             None
         }
         Intent::Tab => tab_to_next_field(session, info, form, f, widget, true, geo),
+        // Space or Enter presses the focused push button, as a click's release does.
+        Intent::Activate | Intent::Space if !read_only && f.kind == FormFieldKind::PushButton => {
+            if let Some(w) = f.widgets.get(widget) {
+                press_button(session, f, w);
+            }
+            None
+        }
         Intent::Activate | Intent::Space if !read_only => match f.kind {
             FormFieldKind::Radio => select_edit(f, widget),
             FormFieldKind::CheckBox => toggle_edit(f, widget),
@@ -645,7 +675,7 @@ pub(crate) fn field_key(session: &mut PageSession, info: &DocInfo, form: &[FormF
             session.forms.focus = None;
             None
         }
-        Intent::Move(step @ (NavMove::Up | NavMove::Down | NavMove::Back | NavMove::Forward), mods) if !read_only => {
+        Intent::Move(step @ (NavMove::Up | NavMove::Down | NavMove::Back | NavMove::Forward), mods) if !read_only || xfa_radio_stop => {
             let forward = matches!(step, NavMove::Down | NavMove::Forward);
             match f.kind {
                 FormFieldKind::Radio => step_radio(session, f, widget, forward),
@@ -965,16 +995,20 @@ fn step_radio(session: &mut PageSession, f: &FormField, widget: usize, forward: 
         .filter(|(_, w)| w.page.is_some() && !w.hidden && w.tab != usize::MAX && !(w.xfa && w.read_only))
         .map(|(i, _)| i)
         .collect();
-    if let Some(pos) = stops.iter().position(|&i| i == widget) {
-        let k = if forward { (pos + 1) % stops.len() } else { (pos + stops.len() - 1) % stops.len() };
-        if let Some((wi, target)) = stops.get(k).and_then(|&wi| Some((wi, f.widgets.get(wi)?))) {
-            session.forms.focus = Some(open_focus(f, wi));
-            edit = select_edit(f, wi);
-            if let Some(p) = target.page
-                && !session.placed.iter().any(|placed| placed.page == p)
-            {
-                session.pending_page = Some((p, None));
-            }
+    // Tab can land on a read-only XFA button, which is no stop here: step on by widget order, wrapping.
+    let next = match stops.iter().position(|&i| i == widget) {
+        Some(pos) if forward => stops.get((pos + 1) % stops.len()),
+        Some(pos) => stops.get((pos + stops.len() - 1) % stops.len()),
+        None if forward => stops.iter().find(|&&i| i > widget).or(stops.first()),
+        None => stops.iter().rev().find(|&&i| i < widget).or(stops.last()),
+    };
+    if let Some((wi, target)) = next.and_then(|&wi| Some((wi, f.widgets.get(wi)?))) {
+        session.forms.focus = Some(open_focus(f, wi));
+        edit = select_edit(f, wi);
+        if let Some(p) = target.page
+            && !session.placed.iter().any(|placed| placed.page == p)
+        {
+            session.pending_page = Some((p, None));
         }
     }
     edit

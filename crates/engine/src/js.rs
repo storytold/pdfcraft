@@ -1658,7 +1658,7 @@ mod review_tests {
         assert_eq!(outcome.changed.len(), 1);
         assert_eq!(
             changes(&before, &outcome.changed, &outcome.formatted),
-            vec![FieldChange { name: "duplicate".into(), value: Some(vec!["updated".into()]), ..Default::default() }]
+            vec![FieldChange { name: "duplicate".into(), value: Some(vec!["updated".into()]), formatted: true, ..Default::default() }]
         );
         assert!(changes(&before, &[], &formatted).is_empty());
         let mut missing = first;

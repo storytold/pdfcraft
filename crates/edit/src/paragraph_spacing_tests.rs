@@ -31,7 +31,7 @@ pub(crate) fn page(content: &str) -> Document {
     Document::open(Arc::new(out)).unwrap()
 }
 
-fn reopen(doc: &Document) -> Document {
+pub(crate) fn reopen(doc: &Document) -> Document {
     let bytes = write_incremental(doc, &SaveOptions::default()).unwrap();
     Document::open(Arc::new(bytes)).unwrap()
 }
