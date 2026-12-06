@@ -135,7 +135,7 @@ pub fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>,
             None => app.views[index].go_to_page(p),
         },
         Some(Nav::Action(target)) => {
-            if let Some(open) = crate::canvas::follow_link(app, index, Some(target)) {
+            if let Some(open) = crate::canvas::follow_action(app, &ctx, index, target) {
                 crate::canvas::open_link(app, &ctx, open);
             }
         }
