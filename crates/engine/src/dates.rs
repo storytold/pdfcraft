@@ -417,7 +417,7 @@ pub static DATE_LANGUAGES: [DateLanguage; 37] = [
         months_with_day: None,
         months_short: ["იან", "თებ", "მარ", "აპრ", "მაი", "ივნ", "ივლ", "აგვ", "სექ", "ოქტ", "ნოე", "დეკ"],
         days: ["კვირა", "ორშაბათი", "სამშაბათი", "ოთხშაბათი", "ხუთშაბათი", "პარასკევი", "შაბათი"],
-        days_short: ["კვ", "ორ", "სამ", "ოთხ", "ხუთ", "პარ", "შაბ"],
+        days_short: ["კვი", "ორშ", "სამ", "ოთხ", "ხუთ", "პარ", "შაბ"],
     },
     // Indonesian. Month and weekday names are the same with and after a day number, so
     // `months_with_day` is `None`.
