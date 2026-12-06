@@ -36,12 +36,19 @@ workspace and Save target stay selected. Click the downloaded file's tab to swit
   the server send `Content-Encoding: br`.
 - **Caching:** `Cache-Control: public, max-age=31536000, immutable` on the hashed `.wasm` and
   `.js` files, and `no-cache` on `index.html`.
-- **HTTPS:** WebGPU (and the clipboard) only work in a secure context, which means `https://`
-  or `http://localhost`. Over plain HTTP elsewhere, the app falls back to WebGL2.
-- **No special isolation headers:** PdfCraft doesn't use `SharedArrayBuffer`, so it doesn't
-  need `Cross-Origin-Opener-Policy` or `Cross-Origin-Embedder-Policy`. If your site already sends
-  COEP `require-corp`, also send `Cross-Origin-Resource-Policy: same-origin` (or `cross-origin`
-  when the files live on a CDN) on the app's files.
+- **HTTPS:** the clipboard only works in a secure context, which means `https://` or
+  `http://localhost`.
+- **Opener isolation:** send `Cross-Origin-Opener-Policy: same-origin` (the sample `_headers`
+  and `.htaccess` do; Apache needs `mod_headers` for it). Pages opened from a document's links
+  then can't reach or navigate the PdfCraft tab. The app opens links with `noopener` already;
+  the header also cuts the opener for pages on another origin opened by any other means. A page
+  on the same origin that sends the same policy keeps its opener. The header has no effect
+  inside an iframe, so the embedding bridge below is unaffected, but a page on another origin
+  that opens PdfCraft with `window.open` loses its handle to that window.
+- **No cross-origin isolation:** PdfCraft doesn't use `SharedArrayBuffer`, so it doesn't need
+  `Cross-Origin-Embedder-Policy`. If your site already sends COEP `require-corp`, also send
+  `Cross-Origin-Resource-Policy: same-origin` (or `cross-origin` when the files live on a CDN) on
+  the app's files.
 
 nginx example:
 
@@ -50,8 +57,10 @@ location /pdfcraft/ {
     types { application/wasm wasm; text/javascript js; text/html html; }
     gzip on;
     gzip_types application/wasm text/javascript text/html;
+    add_header Cross-Origin-Opener-Policy "same-origin";
     location ~* \.(wasm|js)$ { add_header Cache-Control "public, max-age=31536000, immutable"; }
-    location ~* index\.html$ { add_header Cache-Control "no-cache"; }
+    # A location with its own add_header drops the outer ones, so the page repeats COOP.
+    location ~* index\.html$ { add_header Cache-Control "no-cache"; add_header Cross-Origin-Opener-Policy "same-origin"; }
 }
 ```
 
@@ -95,9 +104,11 @@ From a source build, `trunk build --release` doesn't fetch the models. Add them 
   that partition or block third-party storage may forget them between visits, and the app
   then starts with defaults.
 - **Sandboxed iframes** need at least
-  `sandbox="allow-scripts allow-same-origin allow-downloads allow-popups"`. Without
-  `allow-same-origin` there's no storage. Without `allow-downloads`, Save and Export (browser
-  downloads) are blocked.
+  `sandbox="allow-scripts allow-same-origin allow-downloads"`. Without `allow-same-origin`
+  there's no storage. Without `allow-downloads`, Save and Export (browser downloads) are blocked.
+  `allow-popups` is optional: it lets links open in a new tab (help and documentation, the
+  releases page, community links, and links in a document once the user allows them). Without
+  it they do nothing. `?embedded` on the iframe `src` hides the community links; the others stay.
 - Don't send `X-Frame-Options: DENY` or a `frame-ancestors` CSP that excludes the embedding page.
 
 ## Same-document host mode (no iframe)
@@ -170,20 +181,20 @@ const { data } = await pdfcraft.screenshot();           // the window as PNG (ba
 
 Opening a PDF, handing a saved or exported file to the page, the file name and the unsaved flag stay with the host messages above.
 
-## Renderer selection and fallback flags
+## URL query flags
 
-PdfCraft renders with wgpu. It uses **WebGPU** when the browser has it and falls back to
-**WebGL2** on its own. URL query flags override this, and they work on the iframe `src` too:
+URL query flags configure startup behavior. They work on the iframe `src` too.
 
 | Flag | Effect |
 |---|---|
-| *(none)* | WebGPU if available, otherwise WebGL2 |
-| `?webgl` | Force the WebGL2 backend (useful when a WebGPU driver misbehaves) |
-| `?cpu` | Force the CPU canvas path (slowest, most compatible) |
+| `?embedded` | Hide external community links (welcome screen card and header bar Discord button) |
 
-For example: `<iframe src="https://example.com/pdfcraft/?webgl" ...>`.
+For example: `<iframe src="https://example.com/pdfcraft/?embedded" ...>`.
 
-A browser with neither WebGPU nor WebGL2 gets a message in place of the app.
+PdfCraft renders with eframe's Glow renderer. It uses **WebGL2**, or WebGL1 when the browser has
+no WebGL2. No flag changes the renderer. In a browser with neither, the app doesn't start and the
+page stays blank: the error goes to the browser console, and a connected host gets the `failed`
+message.
 
 The build uses WebAssembly SIMD (`.cargo/config.toml`), which reads a scanned page about 2.4
 times faster. Every current browser has it (Chrome and Edge 91, Firefox 89, Safari 16.4 and
