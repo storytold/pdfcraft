@@ -796,6 +796,8 @@ fn wrap_styled_rows(
     let mut at = 0;
     // Where the draft's current line starts, in `chars`.
     let mut line_start = 0;
+    // Whether a word past the line's marker and its space (`LineIndent::glued`) has joined the line's first row.
+    let mut word_after_marker = false;
     while at < chars.len() {
         let Some(item) = chars.get(at) else { break };
         if item.0 == '\r' {
@@ -816,6 +818,7 @@ fn wrap_styled_rows(
             at += 1;
             row_start = at;
             line_start = at;
+            word_after_marker = false;
             continue;
         }
         let mut end = at + 1;
@@ -829,12 +832,10 @@ fn wrap_styled_rows(
         let word_width = measure(word)?;
         let listed = indents.and_then(|lines| lines.get(draft_line));
         let indent = listed.map_or(0.0, |line| line.of(next_soft));
-        // The marker, its space and any further spaces stay with the first word after them, as `wrap_hanging` keeps
-        // them: the word is the first if only white space stands between the marker's space and it.
-        let marker_alone = !next_soft
-            && listed.is_some_and(|line| {
-                chars.get(line_start.saturating_add(line.glued).min(at)..at).is_some_and(|gap| gap.iter().all(|c| c.0.is_whitespace()))
-            });
+        // The marker, its space and any further white space stay with the first word after them, as `wrap_hanging`
+        // keeps them; on a list paragraph's other lines, a row of white space alone does not wrap before its first word.
+        let glued_end = line_start.saturating_add(listed.map_or(0, |line| line.glued));
+        let marker_alone = !next_soft && listed.is_some() && !word_after_marker;
         if !row.is_empty() && !item.0.is_whitespace() && !marker_alone && row_width + word_width > (width - indent).max(1.0) + 0.5 {
             let mut trimmed = 0usize;
             while row.last().is_some_and(|c: &StyledChar| c.0.is_whitespace()) {
@@ -854,6 +855,7 @@ fn wrap_styled_rows(
         }
         row.extend_from_slice(word);
         row_width += word_width;
+        word_after_marker |= !item.0.is_whitespace() && end > glued_end;
         at = end;
     }
     if !row.is_empty() {
