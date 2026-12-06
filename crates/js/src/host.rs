@@ -5,6 +5,392 @@ use super::{
     RefCell, xfa,
 };
 
+/// Result of inspecting an object's property along its prototype chain without invoking getters.
+#[derive(Clone, Debug, Default)]
+pub(crate) enum PropSlot {
+    /// Own or inherited data property with its current value.
+    Data(JsValue),
+    /// Property is absent along the entire prototype chain or has only a setter.
+    #[default]
+    Absent,
+    /// Own or inherited accessor property with a callable getter.
+    Getter(JsValue),
+    /// Cycle or inaccessible object prevented a clean inspection.
+    Unknown,
+}
+
+fn own_prop_slot(obj: &super::JsObject, key: &boa_engine::property::PropertyKey) -> Result<(Option<PropSlot>, Option<super::JsObject>), ()> {
+    if obj.is::<boa_engine::builtins::proxy::Proxy>() {
+        return Err(());
+    }
+    let borrowed = obj.try_borrow().map_err(|_| ())?;
+    if let Some(desc) = borrowed.properties().get(key) {
+        let slot = match desc.value() {
+            Some(v) => PropSlot::Data(v.clone()),
+            None => match desc.get() {
+                Some(g) if g.is_callable() => PropSlot::Getter(g.clone()),
+                _ => PropSlot::Absent,
+            },
+        };
+        return Ok((Some(slot), None));
+    }
+    Ok((None, borrowed.prototype().clone()))
+}
+
+fn next_proto(obj: Option<super::JsObject>) -> Option<super::JsObject> {
+    obj.and_then(|o| o.try_borrow().ok().and_then(|b| b.prototype().clone()))
+}
+
+/// Inspect `obj.<name>` along ordinary prototype chains of arbitrary depth without invoking getters.
+pub(crate) fn prop_slot(obj: &super::JsObject, name: &JsString) -> PropSlot {
+    let key = name.clone().into();
+    let mut slow = Some(obj.clone());
+    let mut fast = Some(obj.clone());
+    let mut steps = 0usize;
+    while let Some(o) = slow {
+        let Ok((found, next_slow)) = own_prop_slot(&o, &key) else {
+            return PropSlot::Unknown;
+        };
+        if let Some(slot) = found {
+            return slot;
+        }
+        if steps > 0 && fast.as_ref().is_some_and(|f| &o == f) {
+            let mut walk = next_slow;
+            while let Some(w) = walk {
+                if w == o {
+                    return PropSlot::Unknown;
+                }
+                let Ok((found, next_w)) = own_prop_slot(&w, &key) else {
+                    return PropSlot::Unknown;
+                };
+                if let Some(slot) = found {
+                    return slot;
+                }
+                walk = next_w;
+            }
+            return PropSlot::Unknown;
+        }
+        slow = next_slow;
+        fast = next_proto(next_proto(fast));
+        steps += 1;
+    }
+    PropSlot::Absent
+}
+
+/// Return whether two [`PropSlot`] snapshots represent the same observable property descriptor
+/// state without calling getters.
+pub(crate) fn prop_slot_same(a: &PropSlot, b: &PropSlot) -> bool {
+    match (a, b) {
+        (PropSlot::Absent, PropSlot::Absent) | (PropSlot::Unknown, PropSlot::Unknown) => true,
+        (PropSlot::Data(x), PropSlot::Data(y)) | (PropSlot::Getter(x), PropSlot::Getter(y)) => JsValue::same_value(x, y),
+        _ => false,
+    }
+}
+
+pub(crate) fn prop_writes(store: Option<&super::JsObject>, ctx: &mut Context) -> JsResult<i32> {
+    match store {
+        Some(s) => s.get(super::js_string!("writes"), ctx)?.to_i32(ctx),
+        None => Ok(0),
+    }
+}
+
+const MAX_FINGERPRINT_OBJECTS: usize = 128;
+
+#[derive(Clone, Debug)]
+struct FingerprintNode {
+    obj: super::JsObject,
+    proto: boa_engine::object::JsPrototype,
+    props: Vec<(boa_engine::property::PropertyKey, PropSlot)>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ObjectFingerprint {
+    nodes: Vec<FingerprintNode>,
+}
+
+pub(crate) fn fingerprint_same(a: &Option<ObjectFingerprint>, b: &Option<ObjectFingerprint>) -> bool {
+    let (Some(a), Some(b)) = (a, b) else {
+        return false;
+    };
+    if a.nodes.len() != b.nodes.len() {
+        return false;
+    }
+    a.nodes.iter().zip(&b.nodes).all(|(na, nb)| {
+        na.obj == nb.obj
+            && na.proto == nb.proto
+            && na.props.len() == nb.props.len()
+            && na.props.iter().zip(&nb.props).all(|((k1, s1), (k2, s2))| k1 == k2 && prop_slot_same(s1, s2))
+    })
+}
+
+fn push_unique_obj(queue: &mut Vec<super::JsObject>, seen: &mut Vec<super::JsObject>, obj: super::JsObject) -> bool {
+    if obj.is_callable() || seen.contains(&obj) {
+        return true;
+    }
+    if queue.len() >= MAX_FINGERPRINT_OBJECTS {
+        return false;
+    }
+    seen.push(obj.clone());
+    queue.push(obj);
+    true
+}
+
+pub(crate) fn object_fingerprint(ctx: &mut Context, val: &JsValue) -> Option<ObjectFingerprint> {
+    let Some(root) = val.as_object() else {
+        return Some(ObjectFingerprint { nodes: Vec::new() });
+    };
+    if root.is_callable() {
+        return Some(ObjectFingerprint { nodes: Vec::new() });
+    }
+    fingerprint_roots(ctx, std::slice::from_ref(&root))
+}
+
+fn fingerprint_roots(ctx: &mut Context, roots: &[super::JsObject]) -> Option<ObjectFingerprint> {
+    let mut queue = Vec::new();
+    let mut seen = Vec::new();
+    for r in roots {
+        if !push_unique_obj(&mut queue, &mut seen, r.clone()) {
+            return None;
+        }
+    }
+    let mut nodes = Vec::new();
+    let mut cursor = 0usize;
+    while cursor < queue.len() {
+        let obj = queue[cursor].clone();
+        cursor += 1;
+        if obj.is::<boa_engine::builtins::proxy::Proxy>() {
+            nodes.push(FingerprintNode { obj, proto: None, props: Vec::new() });
+            continue;
+        }
+        let keys = obj.own_property_keys(ctx).ok()?;
+        let (proto, props, children) = {
+            let borrowed = obj.try_borrow().ok()?;
+            let proto = borrowed.prototype().clone();
+            let mut props = Vec::with_capacity(keys.len());
+            let mut children = Vec::new();
+            for k in keys {
+                if let Some(desc) = borrowed.properties().get(&k) {
+                    let slot = match desc.value() {
+                        Some(v) => {
+                            if let Some(child) = v.as_object() {
+                                children.push(child.clone());
+                            }
+                            PropSlot::Data(v.clone())
+                        }
+                        None => match desc.get() {
+                            Some(g) if g.is_callable() => PropSlot::Getter(g.clone()),
+                            _ => PropSlot::Absent,
+                        },
+                    };
+                    props.push((k, slot));
+                }
+            }
+            (proto, props, children)
+        };
+        if let Some(p) = proto.clone()
+            && !push_unique_obj(&mut queue, &mut seen, p)
+        {
+            return None;
+        }
+        for child in children {
+            if !push_unique_obj(&mut queue, &mut seen, child) {
+                return None;
+            }
+        }
+        nodes.push(FingerprintNode { obj, proto, props });
+    }
+    Some(ObjectFingerprint { nodes })
+}
+
+#[derive(Clone)]
+pub(crate) struct WorldFingerprint {
+    objects: Option<ObjectFingerprint>,
+    key_slot: PropSlot,
+    store_values: Vec<(JsValue, bool)>,
+    fields_ptr: usize,
+    changed: BTreeSet<usize>,
+    formatted: BTreeSet<usize>,
+    requests_len: usize,
+    request_bytes: usize,
+    layers: BTreeSet<usize>,
+    retained: usize,
+}
+
+pub(crate) fn world_fingerprint(
+    ctx: &mut Context,
+    object: &super::JsObject,
+    key: &JsString,
+    val: &JsValue,
+    write_store: Option<&super::JsObject>,
+) -> WorldFingerprint {
+    let mut roots = vec![ctx.global_object()];
+    if let Some(o) = val.as_object()
+        && !o.is_callable()
+    {
+        roots.push(o.clone());
+    }
+    let key_slot = prop_slot(object, key);
+    let mut store_values = Vec::new();
+    if let Some(store) = write_store {
+        let v = store.get(super::js_string!("value"), ctx).unwrap_or_default();
+        let is_set = store.get(super::js_string!("set"), ctx).is_ok_and(|b| b.to_boolean());
+        if let Some(o) = v.as_object()
+            && !o.is_callable()
+        {
+            roots.push(o.clone());
+        }
+        store_values.push((v, is_set));
+    }
+    let (fields_ptr, changed, formatted, requests_len, request_bytes, layers, retained) = match host(ctx) {
+        Ok(shared) => {
+            let h = shared.borrow();
+            let req_bytes = h.requests.iter().map(Host::request_bytes).sum();
+            (
+                Arc::as_ptr(&h.fields) as usize,
+                h.changed.clone(),
+                h.formatted.clone(),
+                h.requests.len(),
+                req_bytes,
+                h.layers_changed.clone(),
+                h.retained,
+            )
+        }
+        Err(_) => (0, BTreeSet::new(), BTreeSet::new(), 0, 0, BTreeSet::new(), 0),
+    };
+    let objects = fingerprint_roots(ctx, &roots);
+    WorldFingerprint { objects, key_slot, store_values, fields_ptr, changed, formatted, requests_len, request_bytes, layers, retained }
+}
+
+pub(crate) fn world_same(a: &Option<WorldFingerprint>, b: &Option<WorldFingerprint>) -> bool {
+    let (Some(a), Some(b)) = (a, b) else {
+        return false;
+    };
+    prop_slot_same(&a.key_slot, &b.key_slot)
+        && a.store_values.len() == b.store_values.len()
+        && a.store_values.iter().zip(&b.store_values).all(|((va, sa), (vb, sb))| sa == sb && JsValue::same_value(va, vb))
+        && a.fields_ptr == b.fields_ptr
+        && a.changed == b.changed
+        && a.formatted == b.formatted
+        && a.requests_len == b.requests_len
+        && a.request_bytes == b.request_bytes
+        && a.layers == b.layers
+        && a.retained == b.retained
+        && fingerprint_same(&a.objects, &b.objects)
+}
+
+struct PropSnapshot {
+    key: JsString,
+    own: Option<boa_engine::property::PropertyDescriptor>,
+    inherited: Option<(super::JsObject, boa_engine::property::PropertyDescriptor)>,
+    effective: PropSlot,
+}
+
+pub(crate) struct EventStoreSnapshot {
+    event: super::JsObject,
+    store: super::JsObject,
+    proto: boa_engine::object::JsPrototype,
+    value: JsValue,
+    set: JsValue,
+    writes: JsValue,
+    props: [PropSnapshot; 3],
+}
+
+fn own_prop_descriptor(obj: &super::JsObject, key: &JsString) -> JsResult<Option<boa_engine::property::PropertyDescriptor>> {
+    let borrowed = obj.try_borrow().map_err(|_| JsError::from(JsNativeError::typ().with_message("event object is busy")))?;
+    Ok(borrowed.properties().get(&key.clone().into()))
+}
+
+fn inherited_prop_descriptor(obj: &super::JsObject, key: &JsString) -> Option<(super::JsObject, boa_engine::property::PropertyDescriptor)> {
+    let prop_key = key.clone().into();
+    let mut slow = obj.prototype();
+    let mut fast = slow.clone();
+    let mut steps = 0usize;
+    while let Some(o) = slow {
+        if o.is::<boa_engine::builtins::proxy::Proxy>() {
+            return None;
+        }
+        let borrowed = o.try_borrow().ok()?;
+        if let Some(desc) = borrowed.properties().get(&prop_key) {
+            return Some((o.clone(), desc));
+        }
+        let next_slow = borrowed.prototype().clone();
+        drop(borrowed);
+        if steps > 0 && fast.as_ref().is_some_and(|f| &o == f) {
+            return None;
+        }
+        slow = next_slow;
+        fast = next_proto(next_proto(fast));
+        steps += 1;
+    }
+    None
+}
+
+fn snapshot_prop(event: &super::JsObject, key: JsString) -> JsResult<PropSnapshot> {
+    let own = own_prop_descriptor(event, &key)?;
+    let inherited = if own.is_none() { inherited_prop_descriptor(event, &key) } else { None };
+    let effective = prop_slot(event, &key);
+    Ok(PropSnapshot { key, own, inherited, effective })
+}
+
+pub(crate) fn snapshot_event_stores(ctx: &mut Context, frames: &[(super::JsObject, super::JsObject)]) -> JsResult<Vec<EventStoreSnapshot>> {
+    frames
+        .iter()
+        .map(|(event, store)| {
+            Ok(EventStoreSnapshot {
+                event: event.clone(),
+                store: store.clone(),
+                proto: event.prototype(),
+                value: store.get(super::js_string!("value"), ctx)?,
+                set: store.get(super::js_string!("set"), ctx)?,
+                writes: store.get(super::js_string!("writes"), ctx)?,
+                props: [
+                    snapshot_prop(event, super::js_string!("value"))?,
+                    snapshot_prop(event, super::js_string!("rc"))?,
+                    snapshot_prop(event, super::js_string!("change"))?,
+                ],
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn restore_event_stores(ctx: &mut Context, snapshots: &[EventStoreSnapshot]) -> JsResult<()> {
+    let mut first_err: Option<JsError> = None;
+    for snap in snapshots {
+        if let Err(e) = snap
+            .store
+            .set(super::js_string!("value"), snap.value.clone(), false, ctx)
+            .and_then(|_| snap.store.set(super::js_string!("set"), snap.set.clone(), false, ctx))
+            .and_then(|_| snap.store.set(super::js_string!("writes"), snap.writes.clone(), false, ctx))
+        {
+            first_err.get_or_insert(e);
+        }
+        if !snap.event.set_prototype(snap.proto.clone()) {
+            first_err.get_or_insert_with(|| error("cannot restore event prototype"));
+        }
+        for p in &snap.props {
+            if let Some((holder, desc)) = &p.inherited
+                && let Err(e) = holder.define_property_or_throw(p.key.clone(), desc.clone(), ctx)
+            {
+                first_err.get_or_insert(e);
+            }
+            let res = match &p.own {
+                Some(d) => snap.event.define_property_or_throw(p.key.clone(), d.clone(), ctx).map(|_| ()),
+                None => snap.event.delete_property_or_throw(p.key.clone(), ctx).map(|_| ()),
+            };
+            if let Err(e) = res {
+                first_err.get_or_insert(e);
+            }
+            if !prop_slot_same(&prop_slot(&snap.event, &p.key), &p.effective) {
+                first_err.get_or_insert_with(|| error("cannot restore inherited event property"));
+            }
+        }
+    }
+    match first_err {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
 pub(crate) struct Host {
     pub(crate) event_name: String,
     pub(crate) fields: Arc<Vec<FieldState>>,
@@ -23,8 +409,10 @@ pub(crate) struct Host {
     pub(crate) calculation_limit_exceeded: bool,
     pub(crate) calculation_work: usize,
     pub(crate) current_event: JsValue,
+    pub(crate) event_stores: Vec<(super::JsObject, super::JsObject)>,
     pub(crate) reset_calls: usize,
     pub(crate) reset_limit_exceeded: bool,
+    pub(crate) rollback_failed: Option<String>,
     /// Bytes of text kept in alerts, console lines and requests, against [`xfa::MAX_PAYLOAD`].
     pub(crate) kept: usize,
     /// Bytes of text the script has added to the fields' values and colours, net of what it
@@ -88,18 +476,28 @@ impl Host {
             Request::FocusField { name, object_id } => Request::FocusField { name: xfa::clip(name), object_id },
             other => other,
         };
-        let bytes = match &r {
-            Request::Reset(names) => names.iter().fold(0usize, |n, s| n.saturating_add(s.len()).saturating_add(std::mem::size_of::<String>())),
-            Request::LaunchUrl(u) | Request::Submit(u) | Request::Focus(u) | Request::OpenDoc(u) => u.len(),
-            Request::SpawnTemplate { name, .. } | Request::SetTemplateHidden { name, .. } | Request::OpenAttachment { name, .. } => name.len(),
-            Request::FocusField { name, .. } => name.len(),
-            _ => 0,
-        };
+        let bytes = Self::request_bytes(&r);
         let kept = self.room(bytes);
         if kept {
             self.requests.push(r);
         }
         kept
+    }
+
+    pub(crate) fn request_bytes(r: &Request) -> usize {
+        match r {
+            Request::Reset(names) => names.iter().fold(0usize, |n, s| n.saturating_add(s.len()).saturating_add(std::mem::size_of::<String>())),
+            Request::LaunchUrl(u) | Request::Submit(u) | Request::Focus(u) | Request::OpenDoc(u) => u.len(),
+            Request::SpawnTemplate { name, .. } | Request::SetTemplateHidden { name, .. } | Request::OpenAttachment { name, .. } => name.len(),
+            Request::FocusField { name, .. } => name.len(),
+            _ => 0,
+        }
+    }
+
+    pub(crate) fn refund_requests(&mut self, previous: &[Request]) {
+        let kept_bytes: usize = previous.iter().map(Self::request_bytes).sum();
+        let current_bytes: usize = self.requests.iter().map(Self::request_bytes).sum();
+        self.kept = self.kept.saturating_sub(current_bytes).saturating_add(kept_bytes);
     }
 }
 
