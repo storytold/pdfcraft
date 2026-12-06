@@ -212,6 +212,7 @@ impl XHost {
         let (tag, index) = step.rsplit_once('#')?;
         let index: usize = index.parse().ok()?;
         let in_tree = template_prop_at(self, node, path).is_some();
+        let occupies = self.occupies(node, path);
         let element = if in_tree {
             let list = children_mut(self.own_props(node)?, parent)?;
             let at = list.iter().enumerate().filter(|(_, p)| p.tag == tag).nth(index).map(|(i, _)| i)?;
@@ -231,10 +232,17 @@ impl XHost {
         // Later elements of the class move up one when there was an element to take out: the
         // object's, or one only this run's writes made. A default nothing made leaves the list
         // as it is.
-        if in_tree || !writes.is_empty() {
+        if occupies {
             self.shift(node, parent, tag, index.saturating_add(1), -1);
         }
         Some((element, writes))
+    }
+
+    /// Whether there is an element at `path` of node `node` to take out, so that taking it out
+    /// moves the later ones of its class up ([`Self::take`]): one in the object's elements, or
+    /// one this run's writes made at or below it.
+    fn occupies(&self, node: usize, path: &str) -> bool {
+        template_prop_at(self, node, path).is_some() || self.prop_writes.get(&node).is_some_and(|w| w.keys().any(|k| within(k, path)))
     }
 
     /// Put `element` (with the run's `writes` below it) under `parent` of node `node`: before
@@ -354,9 +362,10 @@ impl XHost {
             return Err("the list can't take more");
         }
         // A sibling named as the place to insert before is found again after the move takes
-        // the element out (its own occurrence may move up one).
+        // the element out (its own occurrence may move up one, when the take moves anything).
+        let shifts = from == node && self.occupies(from, &path);
         let before = before.map(|b| {
-            if from != node {
+            if !shifts {
                 return b.to_string();
             }
             let (up, step) = path.rsplit_once('/').unwrap_or(("", path.as_str()));
@@ -365,7 +374,7 @@ impl XHost {
             shifted(b, up, tag, i.saturating_add(1), -1).unwrap_or_else(|| b.to_string())
         });
         // The parent may sit after the element under the same grandparent: its path moves too.
-        let parent = if from == node {
+        let parent = if shifts {
             let (up, step) = path.rsplit_once('/').unwrap_or(("", path.as_str()));
             let (tag, i) = step.rsplit_once('#').unwrap_or((step, "0"));
             let i: usize = i.parse().unwrap_or(0);

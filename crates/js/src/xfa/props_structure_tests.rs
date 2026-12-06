@@ -280,6 +280,11 @@ fn elements_made_by_writes_alone_move_up_and_are_replaced() {
         m.nodes.remove(m.getElement('text', 0));
         [m.getElement('text', 0).value, m.getElement('text', 1).value].join('|')";
     assert_eq!(eval(script, "plain"), "|B");
+    // Nor does moving such a default: the element it goes into keeps its place.
+    let script = "var b = this.border; var e0 = b.getElement('edge', 0); var e1 = b.getElement('edge', 1); e1.thickness = '2pt';
+        e1.nodes.append(e0);
+        [b.getElement('edge', 1).thickness, b.getElement('edge', 1).nodes.length, b.getElement('edge', 0).nodes.length].join('|')";
+    assert_eq!(eval(script, "plain"), "2pt|1|0");
     let script = "var u = this.ui; u.textEdit.multiLine = '1';
         u.nodes.append(xfa.form.createNode('numericEdit'));
         [u.oneOfChild.className, u.isPropertySpecified('textEdit'), u.isPropertySpecified('numericEdit'), u.nodes.length].join('|')";
