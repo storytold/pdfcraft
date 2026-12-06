@@ -58,11 +58,6 @@ enum TextTarget {
 /// hit-testing still covers every image, so nothing becomes unselectable.
 pub(crate) const MAX_OUTLINES: usize = 250;
 
-/// The char offset of byte `at` in `text`; the end when `at` is past it or inside a char.
-fn char_of(text: &str, at: usize) -> usize {
-    text.get(..at).map_or_else(|| text.chars().count(), |head| head.chars().count())
-}
-
 /// The byte offset of char `at` in `text`; the end when `at` is past it.
 fn byte_of(text: &str, at: usize) -> usize {
     text.char_indices().nth(at).map_or(text.len(), |(byte, _)| byte)
@@ -75,21 +70,17 @@ pub(crate) fn selected_bytes(text: &str, selection: &TextSelection) -> Range<usi
     byte_of(text, chars.start)..byte_of(text, chars.end)
 }
 
-/// Format text ▸ Superscript or Subscript on `text`: on the `selection`, or all of it without one
-/// ([`pdfcraft_engine::text_script::toggle`]). A selection follows the converted characters and keeps
-/// which end is the caret. Whether the text changed.
-pub(crate) fn toggle_script(text: &mut String, selection: &mut Option<TextSelection>, script: pdfcraft_engine::text_script::Script) -> bool {
+/// Format text ▸ Superscript or Subscript on the `selection`: toggles the text rise
+/// ([`pdfcraft_engine::text_script::Script::rise`]) so the original characters stay in the text and
+/// Find, copy and extraction see them. A caret-only selection is cleared first. Whether it changed.
+pub(crate) fn toggle_script(rise: &mut f64, selection: &mut Option<TextSelection>, script: pdfcraft_engine::text_script::Script) -> bool {
     if selection.is_some_and(|s| s.is_empty()) {
         *selection = None;
     }
-    let bytes = selection.as_ref().map(|s| selected_bytes(text, s));
-    let Some((toggled, range)) = pdfcraft_engine::text_script::toggle(text, bytes.as_ref(), script) else { return false };
-    if let Some(old) = *selection {
-        let (start, end) = (char_of(&toggled, range.start), char_of(&toggled, range.end));
-        *selection = Some(if old.caret >= old.anchor { TextSelection::new(start, end) } else { TextSelection::new(end, start) });
-    }
-    *text = toggled;
-    true
+    let target = script.rise();
+    let from = *rise;
+    *rise = if (from - target).abs() < 1e-9 { 0.0 } else { target };
+    *rise != from
 }
 
 /// What a paragraph box's text, selection and rows' alignments were at one point of its typing.
@@ -285,6 +276,9 @@ pub struct LineEditor {
     max_width: f32,
     /// Current screen-space size. Recomputed from the current page transform before painting.
     size: f32,
+    /// The paragraph's own size (pt) when the box opened. A rise reset restores it even after the
+    /// selection's size followed a raised or lowered run, which would otherwise leave it stuck.
+    paragraph_size: f64,
     /// Take the keyboard focus on the next frame.
     pub focus: bool,
     /// The Format text panel's values, and what the paragraph had (to send only changes).
@@ -320,6 +314,7 @@ impl PartialEq for LineEditor {
             && self.overflow == other.overflow
             && self.max_width == other.max_width
             && self.size == other.size
+            && self.paragraph_size == other.paragraph_size
             && self.focus == other.focus
             && self.look == other.look
             && self.look0 == other.look0
@@ -339,11 +334,13 @@ pub struct Extras {
     pub paragraph_spacing: f64,
     pub char_spacing: f64,
     pub scale: f64,
+    /// Text rise in text space (0 = baseline; positive = raised, negative = lowered).
+    pub rise: f64,
 }
 
 impl Default for Extras {
     fn default() -> Self {
-        Extras { underline: false, line_spacing: 0.0, paragraph_spacing: 0.0, char_spacing: 0.0, scale: 100.0 }
+        Extras { underline: false, line_spacing: 0.0, paragraph_spacing: 0.0, char_spacing: 0.0, scale: 100.0, rise: 0.0 }
     }
 }
 
@@ -427,6 +424,10 @@ impl LineEditor {
         if l.aligns != o.aligns || self.text != self.original || style != pdfcraft_engine::BlockStyle::default() {
             style.aligns = l.aligns.clone();
         }
+        // The selection's rise (superscript or subscript): the run keeps the paragraph's own font,
+        // but is raised or lowered and set in a smaller size, so the original characters stay in
+        // the text and Find, copy and extraction see them.
+        let rise = ((self.extras.rise - self.extras0.rise).abs() >= 1e-9).then_some(self.extras.rise);
         if let Some(selection) = self.selection.filter(|s| !s.is_empty())
             && (style.family.is_some()
                 || style.resource.is_some()
@@ -434,17 +435,26 @@ impl LineEditor {
                 || style.color.is_some()
                 || style.underline.is_some()
                 || style.char_spacing.is_some()
-                || style.scale.is_some())
+                || style.scale.is_some()
+                || rise.is_some())
         {
             style.ranges.push(pdfcraft_engine::RangeStyle {
                 range: selected_bytes(&self.text, &selection),
                 family: style.family.take(),
                 resource: style.resource.take(),
-                size: style.size.take(),
+                // A raised or lowered run is set in a smaller size (0.7 × the paragraph's own);
+                // dropping the rise resets it to the paragraph's own size, which the selection's
+                // size may no longer be (it follows the raised or lowered run).
+                size: match rise {
+                    Some(r) if r.abs() >= 1e-9 => Some(self.paragraph_size * 0.7),
+                    Some(_) => Some(self.paragraph_size),
+                    None => style.size.take(),
+                },
                 color: style.color.take(),
                 underline: style.underline.take(),
                 char_spacing: style.char_spacing.take(),
                 scale: style.scale.take(),
+                rise,
             });
         }
         style
@@ -454,6 +464,8 @@ impl LineEditor {
     pub(crate) fn choose_size(&mut self, size: f64) {
         self.look.size = size;
         self.size_chosen = true;
+        // The whole paragraph takes the size, so a rise reset restores it.
+        self.paragraph_size = size;
     }
 
     /// After applying formatting: the paragraph now has it. The selection stays, so the next
@@ -856,6 +868,7 @@ fn open_editor(session: &mut PageSession, doc: &pdfcraft_engine::Document, page:
         overflow: false,
         max_width,
         size: (l.size as f32 * scale).clamp(8.0, 72.0),
+        paragraph_size: l.size,
         focus: true,
         look: look.clone(),
         look0: look,
@@ -1539,6 +1552,7 @@ mod tests {
             overflow: false,
             max_width: 400.0,
             size: block.size as f32,
+            paragraph_size: block.size,
             focus: true,
             look: look_of(&block),
             look0: look_of(&block),
@@ -1567,11 +1581,11 @@ mod tests {
     }
 
     #[test]
-    fn review_a_caret_only_script_formats_the_whole_draft() {
-        let mut text = "x2".to_string();
+    fn review_a_caret_only_script_toggles_the_rise() {
+        let mut rise = 0.0;
         let mut caret = Some(TextSelection::caret_at(1));
-        assert!(toggle_script(&mut text, &mut caret, pdfcraft_engine::text_script::Script::Super));
-        assert_eq!(text, "ˣ²");
+        assert!(toggle_script(&mut rise, &mut caret, pdfcraft_engine::text_script::Script::Super));
+        assert_eq!(rise, pdfcraft_engine::text_script::Script::Super.rise());
         assert_eq!(caret, None);
     }
 
@@ -1763,24 +1777,50 @@ mod tests {
     }
 
     #[test]
-    fn superscript_and_subscript_conversion() {
+    fn superscript_and_subscript_toggle_the_rise() {
         use pdfcraft_engine::text_script::Script;
-        let (mut text, mut selection) = ("E = mc2".to_string(), Some(TextSelection::new(6, 7)));
-        assert!(toggle_script(&mut text, &mut selection, Script::Super));
-        assert_eq!((text.as_str(), selection), ("E = mc²", Some(TextSelection::new(6, 7))), "the selection follows the converted character");
-        assert!(toggle_script(&mut text, &mut selection, Script::Super));
-        assert_eq!((text.as_str(), selection), ("E = mc2", Some(TextSelection::new(6, 7))));
-        // A backwards selection keeps its caret at the start.
-        let (mut text, mut backwards) = ("a2b".to_string(), Some(TextSelection::new(2, 1)));
-        assert!(toggle_script(&mut text, &mut backwards, Script::Super));
-        assert_eq!(backwards, Some(TextSelection::new(2, 1)));
+        let mut rise = 0.0;
+        let mut selection = Some(TextSelection::new(6, 7));
+        assert!(toggle_script(&mut rise, &mut selection, Script::Super));
+        assert_eq!(rise, Script::Super.rise(), "superscript raises");
+        assert!(toggle_script(&mut rise, &mut selection, Script::Super));
+        assert_eq!(rise, 0.0, "pressing again returns to baseline");
+        // A subscript lowers.
+        assert!(toggle_script(&mut rise, &mut selection, Script::Sub));
+        assert_eq!(rise, Script::Sub.rise(), "subscript lowers");
+        assert!(toggle_script(&mut rise, &mut selection, Script::Sub));
+        assert_eq!(rise, 0.0, "pressing again returns to baseline");
+        // A caret-only selection is cleared.
+        let mut caret = Some(TextSelection::caret_at(1));
+        assert!(toggle_script(&mut rise, &mut caret, Script::Super));
+        assert_eq!(caret, None);
+    }
 
-        // No selection: the whole text. H and O have no subscript form, and it still toggles back.
-        let (mut text, mut none) = ("H2O".to_string(), None);
-        assert!(toggle_script(&mut text, &mut none, Script::Sub));
-        assert_eq!((text.as_str(), none), ("H₂O", None));
-        assert!(toggle_script(&mut text, &mut none, Script::Sub));
-        assert_eq!(text, "H2O");
+    #[test]
+    fn the_style_sends_the_reset_when_the_script_is_toggled_back() {
+        use pdfcraft_engine::text_script::Script;
+        let (_app, mut ed) = preview_app();
+        let base = ed.paragraph_size;
+        ed.selection = Some(TextSelection::new(0, 1));
+        // Toggle on: the rise and the smaller size are sent.
+        ed.extras.rise = Script::Super.rise();
+        let style = ed.style();
+        assert_eq!(style.ranges.len(), 1);
+        assert_eq!(style.ranges[0].rise, Some(Script::Super.rise()));
+        assert_eq!(style.ranges[0].size, Some(base * 0.7));
+        ed.applied();
+        // applied() clears the selection; the user re-selects the raised run, and the selection's
+        // size follows it (sync_selection_look), so look.size is no longer the paragraph's own.
+        ed.selection = Some(TextSelection::new(0, 1));
+        ed.look.size = base * 0.7;
+        ed.look0.size = base * 0.7;
+        // Toggle back: the reset (baseline rise, the paragraph's own size) is sent, not the
+        // selection's size, which would leave the run stuck at the smaller size.
+        ed.extras.rise = 0.0;
+        let style = ed.style();
+        assert_eq!(style.ranges.len(), 1);
+        assert_eq!(style.ranges[0].rise, Some(0.0));
+        assert_eq!(style.ranges[0].size, Some(base));
     }
 
     #[test]
@@ -1799,6 +1839,7 @@ mod tests {
             source: None,
             multiline: false,
             size: 12.0,
+            paragraph_size: 12.0,
             family_chosen: false,
             size_chosen: false,
             focus: true,
