@@ -132,14 +132,23 @@ pub(crate) fn show(
     info: &DocInfo,
     hovered: Option<(usize, usize)>,
 ) -> Option<(usize, Rect)> {
+    // An invisible pass (a layout's sizing pass) draws no pages and so finds no link under the pointer: it keeps the
+    // anchor of the link the pointer rests on.
+    if !ui.is_visible() {
+        return None;
+    }
     let ctx = ui.ctx();
-    let link = hovered.and_then(|(page, index)| info.links.iter().find(|l| l.page == page && l.index == index));
-    let (Some(link), Some(view), Some(pointer)) = (link, doc_view.canvas, ctx.pointer_hover_pos()) else {
+    // Only a link to a page of this document has a preview; any other hover forgets where the last one opened, so
+    // coming back to that link opens it at the pointer again.
+    let found =
+        hovered.and_then(|(page, index)| info.links.iter().find(|l| l.page == page && l.index == index)).and_then(|link| match &link.target {
+            LinkTarget::Page(target, dest) => info.pages.get(*target).map(|page| (link, target, dest, page)),
+            _ => None,
+        });
+    let (Some((link, target, dest, page)), Some(view), Some(pointer)) = (found, doc_view.canvas, ctx.pointer_hover_pos()) else {
         forget(ctx, doc_view.view_key());
         return None;
     };
-    let LinkTarget::Page(target, dest) = &link.target else { return None };
-    let page = info.pages.get(*target)?;
     let rotation = doc_view.view.rotation;
     let dest = resolved(*dest, doc_view.place_at_corner(info));
 

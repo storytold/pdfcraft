@@ -999,6 +999,98 @@ fn link_previews_replace_the_go_to_page_tip_until_turned_off() {
     assert!(h.state().views[0].session.link_preview.is_none(), "and no preview");
 }
 
+/// Three pages; page 1 has, side by side at y 250..300, a link to page 3 (x 50..150) and one to a web address
+/// (x 160..260), and above them (y 320..370) a link to page 10, which the document doesn't have.
+const LINKS: &[u8] = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 300 400] >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /Annots [6 0 R 7 0 R 8 0 R] >> endobj
+4 0 obj << /Type /Page /Parent 2 0 R >> endobj
+5 0 obj << /Type /Page /Parent 2 0 R >> endobj
+6 0 obj << /Type /Annot /Subtype /Link /Rect [50 250 150 300] /Border [0 0 0] /Dest [5 0 R /Fit] >> endobj
+7 0 obj << /Type /Annot /Subtype /Link /Rect [160 250 260 300] /Border [0 0 0] /A << /S /URI /URI (https://example.org/) >> >> endobj
+8 0 obj << /Type /Annot /Subtype /Link /Rect [50 320 250 370] /Border [0 0 0] /Dest [9 /Fit] >> endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+
+fn links_harness() -> Harness<'static, PdfCraftApp> {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "links.pdf", None, LINKS.to_vec()).expect("opens");
+        app.set_option(&egui::Context::default(), "left", "closed").unwrap();
+        app.set_option(&egui::Context::default(), "panel", "none").unwrap();
+        app
+    });
+    h.run_steps(8);
+    h
+}
+
+/// The screen point of (`x`, `y`) in PDF space (y up) on page 1 of [`LINKS`].
+fn on_links_page(h: &Harness<'static, PdfCraftApp>, x: f32, y: f32) -> egui::Pos2 {
+    let r = rect(h, 0).expect("page 1");
+    egui::pos2(r.min.x + r.width() * (x / 300.0), r.min.y + r.height() * (1.0 - y / 400.0))
+}
+
+/// The link preview once drawn (pictures arrive between frames).
+fn drawn_preview(h: &mut Harness<'static, PdfCraftApp>) -> Option<(usize, egui::Rect)> {
+    for _ in 0..600 {
+        h.run_steps(1);
+        if let Some(shown) = h.state().views[0].session.link_preview {
+            return Some(shown);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    None
+}
+
+/// Moving from a link to a page straight onto a link to a web address and back opens the preview at the pointer
+/// again, not where it opened the first time.
+#[test]
+fn returning_to_a_link_opens_its_preview_at_the_pointer() {
+    let mut h = links_harness();
+    let first_at = on_links_page(&h, 100.0, 295.0);
+    h.hover_at(first_at);
+    let (page, first) = drawn_preview(&mut h).expect("the preview is drawn");
+    assert_eq!(page, 2, "it shows page 3");
+
+    // One frame on the web address, before its tip opens (an open tip covers the page and so forgets the anchor).
+    h.hover_at(on_links_page(&h, 210.0, 295.0));
+    h.run_steps(1);
+    assert!(h.state().views[0].session.link_preview.is_none(), "a web address has no preview");
+
+    let again_at = on_links_page(&h, 60.0, 255.0);
+    h.hover_at(again_at);
+    let (_, again) = drawn_preview(&mut h).expect("the preview is drawn again");
+    assert_ne!(again, first, "opened at {again_at:?}, not at {first_at:?}");
+    assert!(!again.contains(again_at), "{again:?} leaves the link under the pointer in sight");
+}
+
+/// While the pointer moves on the same link the preview stays where it opened.
+#[test]
+fn the_preview_stays_where_it_opened_while_the_pointer_moves_on_the_link() {
+    let mut h = links_harness();
+    h.hover_at(on_links_page(&h, 100.0, 295.0));
+    let (_, opened) = drawn_preview(&mut h).expect("the preview is drawn");
+    for x in [90.0, 80.0, 70.0, 60.0] {
+        h.hover_at(on_links_page(&h, x, 290.0));
+        h.run_steps(2);
+        assert_eq!(h.state().views[0].session.link_preview.map(|(_, at)| at), Some(opened), "still where it opened at x {x}");
+    }
+}
+
+/// A link to a page the document doesn't have can show no picture, so it keeps its tip.
+#[test]
+fn a_link_to_a_missing_page_keeps_its_tip() {
+    let mut h = links_harness();
+    assert!(h.state().link_previews, "on by default");
+    h.hover_at(on_links_page(&h, 150.0, 345.0));
+    h.run_steps(4);
+    assert!(h.query_by_label("Go to page ?").is_some(), "the tip shows");
+    assert!(h.state().views[0].session.link_preview.is_none(), "and no preview");
+}
+
 /// Bookmarks and a link with positioned destinations (ISO 32000-2 §12.3.2.2). Page 2's crop box
 /// is away from the origin (x 50..350, y 100..500), so its user-space y 420 is 20% down the page.
 const DESTS: &[u8] = b"%PDF-1.7
