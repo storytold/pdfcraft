@@ -24,6 +24,18 @@ enum ScrollCommit {
     Reopen(crate::forms_ui::Focus),
 }
 
+/// Keep the draft on its widget if it can still take focus, otherwise use the next available field stop.
+fn reopen_widget(
+    form: &[pdfcraft_engine::FormField],
+    info: &pdfcraft_render::DocInfo,
+    field: pdfcraft_cos::ObjRef,
+    preferred: usize,
+) -> Option<usize> {
+    let mut eligible = crate::forms_ui::tab_order(form, info).into_iter().filter_map(|(fi, wi)| (form[fi].obj == field).then_some(wi));
+    let first = eligible.next()?;
+    Some(if first == preferred || eligible.any(|wi| wi == preferred) { preferred } else { first })
+}
+
 /// Text typed into a new text box that isn't added to the page yet.
 fn new_text_typed(v: &crate::DocView) -> bool {
     v.session.content.draft.as_ref().is_some_and(|d| d.index.is_none() && !d.text.trim().is_empty())
@@ -253,8 +265,9 @@ impl PdfCraftApp {
                 // A form edit that leaves the pages and XFA as they were: the pages its fields are
                 // on, and the values that show over them until those pages' rasters have them.
                 let form_edit = form_before
+                    .as_ref()
                     .filter(|_| doc.info.pages.len() == page_count_before && doc.xfa.is_some() == had_xfa && doc.xfa.is_none() && is_form_edit(&edit))
-                    .map(|before| form_edit_pages(&before, &doc.form));
+                    .map(|before| form_edit_pages(before, &doc.form));
                 let one_page = comment_page(&edit).or_else(|| content_page(&edit));
                 if signatures_before.is_some_and(|before| crate::canvas::signature_states_changed(&before, &doc.signatures)) {
                     signatures_changed_after_edit(ctx, view, &edit, info, &annots_before, form_edit.map(|(_, u)| u), one_page);
@@ -296,6 +309,24 @@ impl PdfCraftApp {
                 }
                 if std::mem::take(&mut view.session.comments.tool_done) && !self.comment_prefs.pinned {
                     self.quick_tool = crate::QuickTool::Select;
+                }
+                // A commit or a partial reset can change the value displayed by an untouched editor,
+                // including an editor in another pane or a field changed by a calculation.
+                if matches!(edit, Edit::SetFieldValue { .. } | Edit::ResetForm { .. })
+                    && let Some(before) = form_before
+                {
+                    for focus in self.views.iter_mut().filter(|v| v.id == id).filter_map(|v| v.session.forms.focus.as_mut()) {
+                        if let (Some(old), Some(new)) =
+                            (crate::forms_ui::focused_field(focus, &before), crate::forms_ui::focused_field(focus, &doc.form))
+                            && old.value != new.value
+                        {
+                            crate::forms_ui::refresh_draft(
+                                focus,
+                                (&crate::forms_ui::draft_text(old), &old.value),
+                                (crate::forms_ui::draft_text(new), &new.value),
+                            );
+                        }
+                    }
                 }
                 // Text saved as typed but drawn with `?` (its font can't draw it), or pages whose
                 // own backdrop stays off, or places applied redactions left holding the removed text
@@ -1214,12 +1245,6 @@ impl PdfCraftApp {
         if !exists {
             return ScrollCommit::Settled;
         }
-        // Another widget may have opened its editor with the old model value in this pass.
-        let before = self.views.get(i).and_then(|v| {
-            let focus = v.session.forms.focus.as_ref()?;
-            let field = crate::forms_ui::focused_field(focus, &self.session.get(v.id)?.form)?;
-            Some((crate::forms_ui::draft_text(field), field.value.clone()))
-        });
         // Set the pass's one-shot state aside: the scroll commit's own follow-ups must not consume it.
         let aside = self.views.get_mut(i).map(|v| {
             (
@@ -1237,13 +1262,6 @@ impl PdfCraftApp {
             v.session.picked_image = image;
         }
         let Err(e) = result else {
-            if let Some((text, value)) = before
-                && let Some(view) = self.views.get_mut(i)
-                && let Some(focus) = view.session.forms.focus.as_mut()
-                && let Some(field) = self.session.get(view.id).and_then(|d| crate::forms_ui::focused_field(focus, &d.form))
-            {
-                crate::forms_ui::refresh_draft(focus, (&text, &value), (crate::forms_ui::draft_text(field), &field.value));
-            }
             return ScrollCommit::Settled;
         };
         if e.is_rejected_value() || !reopen {
@@ -1253,20 +1271,21 @@ impl PdfCraftApp {
         // takes that object, so it opens on the field and the reveal below shows the same widget.
         let found = self.views.get(i).and_then(|v| self.session.get(v.id)).and_then(|d| {
             let f = crate::forms_ui::focused_field(&draft, &d.form)?;
-            let target = f.widgets.get(draft.widget).and_then(|w| Some(crate::forms_ui::reveal_target(w.page?, w.rect)));
-            Some((f.obj, target))
+            let widget = reopen_widget(&d.form, &d.info, f.obj, draft.widget)?;
+            let w = f.widgets.get(widget)?;
+            Some((f.obj, widget, crate::forms_ui::reveal_target(w.page?, w.rect)))
         });
+        let Some((obj, widget, target)) = found else {
+            self.notify_tr("The rejected field value cannot be reopened because the field has no editable widget");
+            return ScrollCommit::Refused;
+        };
         let mut draft = draft;
-        if let Some((obj, _)) = &found {
-            draft.obj = Some(*obj);
-        }
-        let widget = found.and_then(|(_, t)| t);
+        draft.obj = Some(obj);
+        draft.widget = widget;
         if let Some(view) = self.views.get_mut(i) {
             view.session.forms.refused_off_screen = Some((draft.name.clone(), draft.obj, draft.widget, draft.text.clone()));
             view.session.forms.focus = Some(draft.clone());
-            if let Some(target) = widget {
-                view.session.pending_page = Some(target);
-            }
+            view.session.pending_page = Some(target);
         }
         ScrollCommit::Reopen(draft)
     }
@@ -1842,6 +1861,56 @@ mod revert_draft_tests {
     }
 
     #[test]
+    fn a_scroll_commit_refreshes_an_untouched_editor_in_the_other_pane() {
+        let ctx = egui::Context::default();
+        for (draft, expected) in [("", "Typed"), ("New typing", "New typing")] {
+            let mut app = app();
+            let id = app.views[0].id;
+            app.split_tab(&ctx, 0, false);
+            let other = app.views.iter().position(|v| v.place() == crate::panes::Place::Second).unwrap();
+            let main = 1 - other;
+            app.active = Some(main);
+            app.views[main].session.forms.focus = Some(focus(draft));
+            app.views[other].session.forms.focus = Some(focus("Typed"));
+            let form = app.session.get(id).unwrap().form.clone();
+            crate::forms_ui::commit_off_screen(&mut app.views[other].session, &form);
+            assert!(app.process_pending_edits(&ctx));
+            assert_eq!(app.views[main].session.forms.focus.as_ref().unwrap().text, expected);
+            assert!(app.commit_typing_in(&ctx, id));
+            assert_eq!(value_of(&app, "name"), [expected]);
+        }
+    }
+
+    #[test]
+    fn a_partial_reset_refreshes_an_untouched_calculated_editor() {
+        let ctx = egui::Context::default();
+        for (draft, expected) in [("99", "7"), ("New typing", "New typing")] {
+            let mut app = app();
+            assert!(app.apply_edit(
+                &ctx,
+                Edit::SetFieldProps {
+                    name: "city".into(),
+                    props: Box::new(pdfcraft_engine::FieldProps { default_value: Some(Some("7".into())), ..Default::default() }),
+                },
+            ));
+            assert!(app.apply_edit(&ctx, Edit::SetFieldValue { name: "city".into(), value: FieldValue::Text("99".into()) }));
+            assert!(app.apply_edit(
+                &ctx,
+                Edit::SetFieldScript { name: "name".into(), event: "calculate".into(), script: Some("event.value = getField('city').value;".into()) },
+            ));
+            app.session.set_javascript(true);
+            let id = app.views[0].id;
+            app.session.run_javascript(id, "calculateNow();", None).unwrap();
+            assert_eq!(value_of(&app, "name"), ["99"]);
+            app.views[0].session.forms.focus = Some(Focus { picked: vec!["99".into()], ..focus(draft) });
+            app.views[0].session.pending_edit = Some(Edit::ResetForm { names: Some(vec!["city".into()]) });
+            assert!(app.process_pending_edits(&ctx));
+            assert_eq!(value_of(&app, "name"), ["7"]);
+            assert_eq!(app.views[0].session.forms.focus.as_ref().unwrap().text, expected);
+        }
+    }
+
+    #[test]
     fn a_scroll_commit_rejected_by_validation_blocks_save_without_reopening() {
         let mut app = app();
         let ctx = egui::Context::default();
@@ -2285,6 +2354,22 @@ mod revert_draft_tests {
         let forms = &app.views[0].session.forms;
         assert_eq!(forms.focus.as_ref().map(|f| f.widget), Some(0));
         assert!(app.views[0].session.pending_page.is_some());
+    }
+
+    #[test]
+    fn a_refused_scroll_draft_can_only_reopen_on_an_editable_widget() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        two_widgets_with_commit(&mut app, &ctx, "Typed", 0);
+        let doc = app.session.get(app.views[0].id).unwrap();
+        let mut form = doc.form.as_ref().clone();
+        let field = form.iter_mut().find(|f| f.name == "name").unwrap();
+        let id = field.obj;
+        field.widgets[0].read_only = true;
+        assert_eq!(super::reopen_widget(&form, &doc.info, id, 0), Some(1));
+        let field = form.iter_mut().find(|f| f.obj == id).unwrap();
+        field.widgets[1].read_only = true;
+        assert_eq!(super::reopen_widget(&form, &doc.info, id, 0), None);
     }
 
     /// The field's only widget deleted takes the field with it: the commit goes quietly, as for DeleteField.
@@ -2965,8 +3050,10 @@ mod revert_draft_tests {
         app.views[other].session.forms.focus = Some(focus("Unsaved typing"));
         crate::forms_ui::commit_off_screen(&mut app.views[other].session, &form);
         assert!(app.views[other].session.forms.scroll_commit.is_some());
+        app.views[other].session.fill_signature = Some(0);
         app.active = Some(1 - other);
         app.revert_active(&ctx);
+        assert!(app.views[other].session.fill_signature.is_none(), "Revert also discarded the other pane's queued signature");
         assert!(app.commit_typing_in(&ctx, id));
         assert!(value_of(&app, "name").is_empty(), "settling the other pane did not restore discarded typing");
     }

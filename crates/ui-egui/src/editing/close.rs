@@ -97,6 +97,7 @@ impl PdfCraftApp {
                     view.session.forms.committed = None;
                     view.session.forms.unbaked.clear();
                     view.session.pending_edit = None;
+                    view.session.fill_signature = None;
                     view.session.forms.scroll_commit = None;
                     view.session.forms.refused_off_screen = None;
                 }
