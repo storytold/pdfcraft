@@ -109,3 +109,5 @@ mod paragraph_spacing_tests;
 mod raised_row_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod typed_format_chars_tests;
