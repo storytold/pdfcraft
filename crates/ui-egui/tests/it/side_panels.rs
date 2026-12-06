@@ -152,7 +152,7 @@ fn the_open_button_on_the_tab_strip_has_no_ellipsis() {
     let button = h.get_by_role_and_label(Role::Button, "Open");
     let strip = h.get_by_label("Documents").rect();
     let r = button.rect();
-    // Only the vertical axis is loosened (the button's frame overhangs the strip's rect); horizontally it must sit inside.
+    // Only the vertical axis is loosened (the button's frame overhangs the strip's rect); horizontally it must sit inside, which holds for the empty, left-to-right strip set up here (when tabs overflow, Open sits in the trailing slot).
     let middle = r.center().y;
     assert!(strip.left() <= r.left() && r.right() <= strip.right(), "the button is within the strip horizontally");
     assert!(strip.top() <= middle && middle <= strip.bottom(), "the button is on the Documents tab strip");

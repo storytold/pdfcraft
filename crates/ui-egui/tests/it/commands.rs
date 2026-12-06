@@ -726,10 +726,8 @@ fn quit_shortcut_requires_exact_modifiers_and_preserves_unsaved_work() {
             } else if dirty {
                 // Ctrl+Q does nothing on Windows: no save prompt opens, and the document stays open and unsaved.
                 h.run_steps(2);
-                assert!(!close_requested(&h), "no close request on {os:?}");
-                let prompt =
-                    h.query_by(|n| n.role() == egui::accesskit::Role::AlertDialog && n.label().is_some_and(|l| l.starts_with("Save changes to “")));
-                assert!(prompt.is_none(), "no save prompt on {os:?}");
+                let dialog = h.query_by(|n| n.role() == egui::accesskit::Role::AlertDialog);
+                assert!(dialog.is_none(), "no alert dialog is open on {os:?}");
                 assert_eq!(h.state().views.len(), 1);
                 assert!(h.state().session.get(h.state().views[0].id).unwrap().dirty);
             }

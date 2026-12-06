@@ -675,7 +675,7 @@ mod tests {
         assert!(bar.find(&CommandRef::new(NO_RECENT)).is_some(), "an empty list shows a placeholder");
         assert!(bar.find(&CommandRef::new("file.clear_recent")).is_none());
     }
-    /// #9227: File > Exit on Windows shows no shortcut and binds none; macOS keeps Cmd+Q and Linux Ctrl+Q.
+    /// #9227: File > Exit on Windows shows no shortcut and binds none; Linux and macOS keep the registry's Quit shortcut.
     #[test]
     fn exit_has_no_shortcut_on_windows_only() {
         let (app, ctx) = app(&["a.pdf"]);
