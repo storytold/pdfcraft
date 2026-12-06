@@ -174,6 +174,24 @@ fn identity_h(doc: &Document, font: &Dict) -> bool {
     font.get(b"Encoding").is_some_and(|e| doc.resolve(e).as_name() == Some(b"Identity-H".as_slice()))
 }
 
+/// The font's parsed ToUnicode if it may map Thai absent from the program's cmap. A legacy
+/// Identity-H subset can keep a Latin-only cmap beside its Thai glyphs. Read the map only when
+/// the program lacks some Thai, and return it so the editor's metrics can reuse it.
+fn thai_unicode_for_editor(font: &Dict, face: &skrifa::FontRef<'_>, reads: &mut Reads<'_>) -> Option<Unicode> {
+    use skrifa::MetadataProvider as _;
+    let doc = reads.doc;
+    if font.name(b"Subtype") != Some(b"Type0") || !identity_h(doc, font) {
+        return None;
+    }
+    let charmap = face.charmap();
+    let lacks = |u: u32| charmap.map(u).is_none();
+    if !(0x0e01..=0x0e5b).any(lacks) {
+        return None;
+    }
+    let unicode = unicode_map(doc, font, true, reads);
+    unicode.may_map_thai(lacks).then_some(unicode)
+}
+
 /// Whether `base_font` (subset tag allowed) names a legacy Indic font family that is laid out in
 /// visual order (Kruti Dev, DevLys, Chanakya, Shusha, Shivaji, Walkman, Akruti, APS-DV, DV-TT…).
 fn legacy_indic_font(base_font: &str) -> bool {
@@ -217,10 +235,13 @@ pub fn embedded_sfnt_within(doc: &Document, font: &Dict, budget: &mut DecodeBudg
         }
         let own_cmap = face.charmap().mappings().next().is_some();
         let single_gid = only_outlined_gid(&face);
-        // A legacy THSarabunPSK subset may keep a Latin-only cmap beside its Thai glyphs, which
-        // only the PDF's verified maps reach (`composite_glyph_maps`); other programs keep theirs.
-        let base_font = font.name(b"BaseFont").map(String::from_utf8_lossy).unwrap_or_default();
-        if own_cmap && !base_font.rsplit('+').next().is_some_and(|f| f.starts_with("THSarabunPSK")) {
+        let mut reads = Reads::new(doc, budget);
+        let unicode = if own_cmap { thai_unicode_for_editor(font, &face, &mut reads) } else { None };
+        // A map refused by the allowance cannot tell us whether the program's cmap needs repair.
+        if reads.refused {
+            continue;
+        }
+        if own_cmap && unicode.is_none() {
             if let Some(gid) = single_gid
                 && stream_shares_single_gid(doc, descendant.as_ref(), gid, budget) != Some(false)
             {
@@ -229,25 +250,15 @@ pub fn embedded_sfnt_within(doc: &Document, font: &Dict, budget: &mut DecodeBudg
             return Some(bytes);
         }
         // A composite font's cmap is rebuilt only through Identity-H codes (`composite_glyph_maps`):
-        // with any other `/Encoding` nothing is, so its metrics aren't read, and a program with a
-        // cmap of its own is kept as it is, as when the rebuild finds nothing.
+        // with any other `/Encoding` its metrics aren't read.
         if font.name(b"Subtype") == Some(b"Type0") && !identity_h(doc, font) {
-            if own_cmap {
-                if let Some(gid) = single_gid
-                    && stream_shares_single_gid(doc, descendant.as_ref(), gid, budget) != Some(false)
-                {
-                    continue;
-                }
-                return Some(bytes);
-            }
             continue;
         }
-        // PDF subsets may remove the Unicode cmap entirely. Rebuild an editor-only
-        // cmap from ToUnicode and the actual CID-to-glyph map; source bytes stay unchanged.
-        // Metrics read past the allowance, its widths' read of the program again included,
-        // adapt no copy. Skip redundant structural glyphless check when >=2 (or 0) outlined glyphs exist.
+        // Rebuild an editor-only cmap from ToUnicode and the actual CID-to-glyph map; source bytes
+        // stay unchanged. Reuse the map if we read it above; all other streams still pay for reads.
+        // Skip redundant structural glyphless checks when there isn't exactly one outlined glyph.
         let known_glyphless = single_gid.is_none().then_some(false);
-        let metrics = Metrics::from_dict_with_glyphless(doc, font, budget, known_glyphless);
+        let metrics = Metrics::from_dict_with_reads(font, &mut reads, known_glyphless, unicode);
         if metrics.glyphless || metrics.past_allowance {
             continue;
         }
@@ -706,6 +717,26 @@ struct BfRange {
 }
 
 impl Unicode {
+    /// Whether some code may map to one Thai character (U+0E01–U+0E5B) that `wanted` accepts. A
+    /// range reaching one counts even where a later declaration overrides it, so `true` may
+    /// over-estimate; `false` is certain.
+    fn may_map_thai(&self, wanted: impl Fn(u32) -> bool) -> bool {
+        const THAI: std::ops::RangeInclusive<u32> = 0x0e01..=0x0e5b;
+        self.explicit.values().filter_map(|(_, text)| only_char(text)).map(u32::from).any(|c| THAI.contains(&c) && wanted(c))
+            || self.ranges.iter().any(|r| match *r.units {
+                // Its codes map to `first` onwards, as `text_at` counts them: in 16 bits, wrapping
+                // past U+FFFF to U+0000 (a range spans at most 65 536 codes).
+                [first] => {
+                    let first = u32::from(first);
+                    let last = first.saturating_add(r.hi.saturating_sub(r.lo).min(0xffff));
+                    let wrapped = last.checked_sub(0x1_0000);
+                    let reached = |c: &u32| (first..=last).contains(c) || wrapped.is_some_and(|end| *c <= end);
+                    THAI.filter(reached).any(&wanted)
+                }
+                _ => false,
+            })
+    }
+
     /// Whether `code` may have an explicit entry; false is certain for codes below 65 536 without one.
     #[inline]
     fn may_be_explicit(&self, code: u32) -> bool {
@@ -1053,12 +1084,12 @@ impl Metrics {
     /// it reads (a page's, say): each stream pays for what it decodes, usable or not. A stream the
     /// allowance can't pay for is left unread, and [`Metrics::past_allowance`] says so.
     pub fn from_dict_within(doc: &Document, font: &Dict, budget: &mut DecodeBudget) -> Self {
-        Self::from_dict_with_glyphless(doc, font, budget, None)
+        Self::from_dict_with_reads(font, &mut Reads::new(doc, budget), None, None)
     }
 
-    fn from_dict_with_glyphless(doc: &Document, font: &Dict, budget: &mut DecodeBudget, known_glyphless: Option<bool>) -> Self {
-        let mut reads = Reads::new(doc, budget);
-        let mut m = Self::read_metrics(doc, font, &mut reads);
+    fn from_dict_with_reads(font: &Dict, reads: &mut Reads<'_>, known_glyphless: Option<bool>, unicode: Option<Unicode>) -> Self {
+        let doc = reads.doc;
+        let mut m = Self::read_metrics(doc, font, reads);
         let base = base_font_name(doc, font);
         m.subset = base.len() > 7 && base.as_bytes()[6] == b'+' && base[..6].bytes().all(|b| b.is_ascii_uppercase());
         let (bold, italic) = style_from_name(&base);
@@ -1067,7 +1098,7 @@ impl Metrics {
         m.base_font = base;
         m.glyphless = has_glyphless_font_name(doc, font);
         if m.composite && !m.glyphless {
-            let (outlines, structural_glyphless) = composite_outlines_and_glyphless(doc, font, m.subset, known_glyphless, &mut reads);
+            let (outlines, structural_glyphless) = composite_outlines_and_glyphless(doc, font, m.subset, known_glyphless, reads);
             m.outlined_cids = outlines;
             m.glyphless = structural_glyphless;
         }
@@ -1076,9 +1107,9 @@ impl Metrics {
             Codes::Two => 2,
             Codes::Ranges(r) => r.last().map_or(2, |x| x.0.clamp(1, 4)),
         };
-        m.unicode = unicode_map(doc, font, m.composite, &mut reads);
+        m.unicode = unicode.unwrap_or_else(|| unicode_map(doc, font, m.composite, reads));
         if m.std14.is_some() && !m.glyphless {
-            embedded_widths(doc, font, &mut m, &mut reads);
+            embedded_widths(doc, font, &mut m, reads);
         }
         m.past_allowance = reads.refused;
         let mut reverse = HashMap::new();
