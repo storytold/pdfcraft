@@ -19,7 +19,8 @@ mod widgets;
 pub use common::jpeg_size;
 pub(crate) use common::rounded;
 use common::{
-    all_faces, content_hash, empty_form, hex32, jpeg_info, js_action, js_string, n, parse_hex32, rgb, rgb_array, standard_font, state_name,
+    all_faces, content_hash, empty_form, hex32, jpeg_info, js_action, js_string, js_text_action, n, parse_hex32, rgb, rgb_array, standard_font,
+    state_name,
 };
 pub(crate) use strip::USAGE_RIGHTS_REMOVED;
 use strip::drop_usage_rights;
@@ -184,6 +185,32 @@ fn existing_fields(doc: &Document, catalog: &Dict) -> (HashMap<String, Signed>, 
     (out, names)
 }
 
+/// Gives the field `d` of text widget `w` its Format and Keystroke actions: Acrobat's date, time or
+/// number format. A plain text or password field has none.
+fn set_format_actions(w: &Widget, d: &mut Dict) {
+    let (format, keystroke) = match &w.kind {
+        // Shown through the display picture, typed in the edit picture's pattern.
+        WidgetKind::Date(pattern) | WidgetKind::Time(pattern) => {
+            // Text the pattern doesn't read is kept as typed (#8411).
+            d.set(DATE_KEY.to_vec(), Object::Bool(true));
+            let af = if matches!(w.kind, WidgetKind::Date(_)) { "AFDate" } else { "AFTime" };
+            let (shown, typed) = (js_string(w.display_date.as_deref().unwrap_or(pattern)), js_string(pattern));
+            (js_action(&format!("{af}_FormatEx({shown});")), js_action(&format!("{af}_KeystrokeEx({typed});")))
+        }
+        // Shown through the display picture; typing takes a number, as the field is a numeric one.
+        // The currency may be any text (`€`): a text string holds it.
+        WidgetKind::Number(f) => {
+            let args = format!("{}, {}, {}, 0, {}, {}", f.decimals, f.sep, f.neg, js_string(&f.currency), f.prepend);
+            (js_text_action(&format!("AFNumber_Format({args});")), js_text_action(&format!("AFNumber_Keystroke({args});")))
+        }
+        _ => return,
+    };
+    let mut aa = Dict::new();
+    aa.set(b"F".to_vec(), format);
+    aa.set(b"K".to_vec(), keystroke);
+    d.set(b"AA".to_vec(), Object::Dict(aa));
+}
+
 /// Required (`Ff` bit 2), which viewers outline when they highlight a form's fields, for widget
 /// `w` when it must be filled in. A radio button's flags are its group's (the group takes it,
 /// [`Emitter::radio_group`]), and a push button keeps no value (ISO 32000-2 §12.7.5.2.2), so
@@ -303,7 +330,7 @@ impl Emitter<'_> {
         // SOM path.
         let mut under: Option<String> = None;
         match &w.kind {
-            WidgetKind::Text | WidgetKind::Date(_) | WidgetKind::Time(_) | WidgetKind::Password => {
+            WidgetKind::Text | WidgetKind::Date(_) | WidgetKind::Time(_) | WidgetKind::Number(_) | WidgetKind::Password => {
                 d.set(b"FT".to_vec(), Object::name("Tx"));
                 if w.multiline {
                     ff |= 1 << 12;
@@ -332,26 +359,7 @@ impl Emitter<'_> {
                 if let Some(v) = &w.default {
                     d.set(b"DV".to_vec(), Object::String(PdfString::text(v)));
                 }
-                if let WidgetKind::Date(pattern) = &w.kind {
-                    d.set(DATE_KEY.to_vec(), Object::Bool(true));
-                    let mut aa = Dict::new();
-                    // Shown through the display picture, typed in the edit picture's pattern.
-                    let shown = js_string(w.display_date.as_deref().unwrap_or(pattern));
-                    let pattern = js_string(pattern);
-                    aa.set(b"F".to_vec(), js_action(&format!("AFDate_FormatEx({shown});")));
-                    aa.set(b"K".to_vec(), js_action(&format!("AFDate_KeystrokeEx({pattern});")));
-                    d.set(b"AA".to_vec(), Object::Dict(aa));
-                }
-                if let WidgetKind::Time(pattern) = &w.kind {
-                    // Text the pattern doesn't read is kept as typed, as for a date (#8411).
-                    d.set(DATE_KEY.to_vec(), Object::Bool(true));
-                    let mut aa = Dict::new();
-                    let shown = js_string(w.display_date.as_deref().unwrap_or(pattern));
-                    let pattern = js_string(pattern);
-                    aa.set(b"F".to_vec(), js_action(&format!("AFTime_FormatEx({shown});")));
-                    aa.set(b"K".to_vec(), js_action(&format!("AFTime_KeystrokeEx({pattern});")));
-                    d.set(b"AA".to_vec(), Object::Dict(aa));
-                }
+                set_format_actions(w, d);
             }
             WidgetKind::Choice { options, list_box, multi, editable } => {
                 d.set(b"FT".to_vec(), Object::name("Ch"));
