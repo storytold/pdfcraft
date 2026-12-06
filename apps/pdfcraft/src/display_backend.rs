@@ -147,12 +147,26 @@ pub(crate) fn local_reachable(_: &std::path::Path) -> bool {
     false
 }
 
-/// Whether `host:port` accepts a TCP connection within a short time per address.
+/// Whether `host:port` accepts a TCP connection within a short time per address, the name lookup
+/// included: a slow resolver must not hold up startup (or the hand-off to a running instance).
 pub(crate) fn tcp_reachable(host: &str, port: u16) -> bool {
     use std::net::ToSocketAddrs;
     const TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
-    let Ok(addrs) = (host, port).to_socket_addrs() else { return false };
-    addrs.take(4).any(|addr| std::net::TcpStream::connect_timeout(&addr, TIMEOUT).is_ok())
+    const ADDRS: usize = 4;
+    // The lookup can't be given a timeout, so the probe runs on its own thread and is given up on
+    // at the deadline; a thread still waiting on the resolver then ends on its own.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let host = host.to_owned();
+    let probe = move || {
+        let reachable = (host.as_str(), port)
+            .to_socket_addrs()
+            .is_ok_and(|addrs| addrs.take(ADDRS).any(|addr| std::net::TcpStream::connect_timeout(&addr, TIMEOUT).is_ok()));
+        let _ = tx.send(reachable);
+    };
+    if std::thread::Builder::new().name("x11-probe".into()).spawn(probe).is_err() {
+        return false;
+    }
+    rx.recv_timeout(TIMEOUT * ADDRS as u32).unwrap_or(false)
 }
 
 #[cfg(test)]
