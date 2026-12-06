@@ -6,8 +6,8 @@ use super::fallback::{
 };
 use super::interp::{Carry, Origin, TextState, interpret};
 use super::lines::{
-    content_streams, dropped_advances, dropped_side_effects, joined, page_dict, reopen_text_object, rewritten_contents, show_side_effects, splice,
-    text_lines,
+    content_streams, dropped_advances, dropped_side_effects, first_op_after_damage, joined, page_dict, reopen_text_object, rewritten_contents,
+    show_side_effects, splice, text_lines,
 };
 use super::{
     Dict, Document, EditError, HashMap, HashSet, Matrix, Metrics, Object, Op, PdfString, TextLine, TextSession, alignment_frame, existing_gap,
@@ -1443,6 +1443,99 @@ pub(crate) fn show_starts(doc: &Document, ops: &[Op], resources: &Dict) -> Resul
     Ok(shown.into_iter().map(|s| (s.op, (s.tm, s.state.render_mode))).collect())
 }
 
+/// Operators a field's own clip scope may hold besides its clip and text: text and colour state,
+/// marked content, and the text-showing operators themselves (and, inside a nested `q … Q` such
+/// as an edit writes, `cm`). Anything that paints otherwise (a path, a picture, a shading) makes
+/// the clip shared, not the text's own.
+const IN_OWN_CLIP: [&str; 40] = [
+    "BT", "ET", "Tj", "TJ", "'", "\"", "Tf", "Tc", "Tw", "Tz", "TL", "Ts", "Tr", "Td", "TD", "Tm", "T*", "g", "G", "rg", "RG", "k", "K", "cs", "CS",
+    "sc", "SC", "scn", "SCN", "gs", "w", "J", "j", "M", "d", "ri", "i", "BMC", "BDC", "EMC",
+];
+
+/// The scopes `q [cm…] re W n … Q` whose clip holds only text and whose text-showing operators
+/// are all in `selected`, as report generators draw each field (#9276): `(q, Q, CTM at q)`.
+/// Such a clip belongs to the selected text alone, so it may move with it. A scope whose `Q` is
+/// at or past `hidden` ([`first_op_after_damage`]) is left out: a stream between that wasn't
+/// read may draw in it too.
+fn own_clip_scopes(ops: &[Op], selected: &std::collections::BTreeSet<usize>, hidden: usize) -> Vec<(usize, usize, Matrix)> {
+    let is_show = |o: &Op| o.is("Tj") || o.is("TJ") || o.is("'") || o.is("\"");
+    let mut scopes = Vec::new();
+    let mut ctm = Matrix::IDENTITY;
+    let mut stack = Vec::new();
+    let mut i = 0;
+    // A scan doesn't start inside the operators an earlier one read, so the walk stays linear.
+    // (A field clip nested in a shared one is then left as it is, as the shared clip would
+    // hide the moved text anyway.)
+    let mut scanned = 0;
+    while let Some(op) = ops.get(i) {
+        if op.is("q") && i >= scanned {
+            let mut j = i + 1;
+            while ops.get(j).is_some_and(|o| o.is("cm")) {
+                j += 1;
+            }
+            let clip = ops.get(j).is_some_and(|o| o.is("re"))
+                && ops.get(j + 1).is_some_and(|o| o.is("W") || o.is("W*"))
+                && ops.get(j + 2).is_some_and(|o| o.is("n"));
+            if clip {
+                let mut k = j + 3;
+                let mut shows = 0_usize;
+                let mut own = true;
+                let mut depth = 0_usize;
+                while let Some(o) = ops.get(k) {
+                    if o.is("q") && depth < 64 {
+                        depth += 1;
+                    } else if o.is("Q") {
+                        let Some(up) = depth.checked_sub(1) else { break };
+                        depth = up;
+                    } else if !(IN_OWN_CLIP.iter().any(|name| o.is(name)) || (depth > 0 && o.is("cm"))) {
+                        break;
+                    }
+                    if is_show(o) {
+                        own &= selected.contains(&k);
+                        shows += 1;
+                    }
+                    k += 1;
+                }
+                // A scan stopped by other drawing makes the clip shared: none of the scopes
+                // nested in it may move either, so the next scan starts after its own `Q`.
+                let mut end = k;
+                if !ops.get(k).is_some_and(|o| o.is("Q")) {
+                    while let Some(o) = ops.get(end) {
+                        if o.is("q") {
+                            depth = depth.saturating_add(1);
+                        } else if o.is("Q") {
+                            let Some(up) = depth.checked_sub(1) else { break };
+                            depth = up;
+                        }
+                        end += 1;
+                    }
+                }
+                scanned = end;
+                if own && shows > 0 && k < hidden && ops.get(k).is_some_and(|o| o.is("Q")) {
+                    scopes.push((i, k, ctm));
+                }
+            }
+        }
+        match op.op.as_slice() {
+            b"q" => {
+                if stack.len() >= 1024 {
+                    break;
+                }
+                stack.push(ctm);
+            }
+            b"Q" => ctm = stack.pop().unwrap_or(ctm),
+            b"cm" => {
+                if let Some(m) = op.nums::<6>() {
+                    ctm = Matrix(m).then(&ctm);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    scopes
+}
+
 /// Translate paragraphs together without re-encoding glyphs, changing fonts or reflowing.
 /// Numeric TJ offsets and text rise temporarily move each selected show operation, then
 /// restore both advances and rise. The PDF reader advances the original glyph bytes itself:
@@ -1463,6 +1556,32 @@ pub(crate) fn translate_blocks(doc: &mut Document, page: usize, indexes: &[usize
     // Keep full precision: a tiny rounded text-space change can be magnified by a CTM,
     // and restoring rise/spacing must not alter following unselected text.
     let n = Object::Real;
+    // Text alone in a clip of its own moves with that clip (#9276): one translation after the
+    // scope's `q` moves both, where moving the glyphs alone would leave them clipped out.
+    let hidden = first_op_after_damage(&streams, &pieces, &ops);
+    let mut in_moved_clip = std::collections::BTreeSet::new();
+    for (q, end, ctm) in own_clip_scopes(&ops, &selected, hidden) {
+        let inverse = Matrix([ctm.0[0], ctm.0[1], ctm.0[2], ctm.0[3], 0.0, 0.0]).invert();
+        let Some([a, b, c, d, _, _]) = inverse.map(|m| m.0) else { continue };
+        let (dx, dy) = (a * offset[0] + c * offset[1], b * offset[0] + d * offset[1]);
+        if ![dx, dy].iter().all(|v| v.is_finite() && v.abs() <= 1e12) {
+            continue;
+        }
+        // A translation already first in the scope (one an earlier move put there) takes this
+        // one too, so moving a field again doesn't add a `cm` each time.
+        let first = ops.get(q + 1).filter(|o| o.is("cm")).and_then(|o| o.nums::<6>());
+        match first {
+            Some([1.0, 0.0, 0.0, 1.0, e, f]) => {
+                patches.insert(q + 1, vec![Op::new("cm", [1.0, 0.0, 0.0, 1.0, e + dx, f + dy].into_iter().map(n).collect())]);
+            }
+            _ => {
+                let open = ops.get(q).cloned().ok_or_else(|| EditError::Invalid("a selected text operation is missing".into()))?;
+                patches.insert(q, vec![open, Op::new("cm", [1.0, 0.0, 0.0, 1.0, dx, dy].into_iter().map(n).collect())]);
+            }
+        }
+        in_moved_clip.extend(selected.range(q..end).copied());
+    }
+    let mut moved = in_moved_clip.len();
     for s in shown.into_iter().filter(|s| selected.contains(&s.op)) {
         if !(0..=3).contains(&s.state.render_mode) {
             return Err(EditError::Invalid("text used as a clipping path cannot be moved in a group".into()));
@@ -1474,6 +1593,9 @@ pub(crate) fn translate_blocks(doc: &mut Document, page: usize, indexes: &[usize
             .ok_or_else(|| EditError::Invalid("a selected paragraph has no font".into()))?;
         if vertical_encoding(doc, &font)? {
             return Err(EditError::Invalid("vertical text cannot be moved in a group".into()));
+        }
+        if in_moved_clip.contains(&s.op) {
+            continue;
         }
         let inverse = s.tm.then(&s.state.ctm).invert().ok_or_else(|| EditError::Invalid("a selected paragraph has no area".into()))?;
         let [a, b, c, d, _, _] = inverse.0;
@@ -1522,8 +1644,9 @@ pub(crate) fn translate_blocks(doc: &mut Document, page: usize, indexes: &[usize
             replacement.push(Op::new("Ts", vec![n(s.state.rise)]));
         }
         patches.insert(s.op, replacement);
+        moved += 1;
     }
-    if patches.len() != selected.len() {
+    if moved != selected.len() {
         return Err(EditError::Invalid("a selected text operation cannot be moved".into()));
     }
     let data = splice(&pieces, &ops, |i| patches.remove(&i).map_or((Vec::new(), true), |v| (v, false)));
