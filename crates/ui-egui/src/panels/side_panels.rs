@@ -485,7 +485,7 @@ fn refresh_specs(app: &mut PdfCraftApp, ui: &Ui) {
                 // rows of tools. Cap that frame at the fewest tool columns whose height fits the frame's: one
                 // column, as the toolbar stands when it floats or docks in a column, unless the window is too
                 // short for it. This also holds for already saved layouts.
-                let grid = DockGrid::rail(specs.toolbar_cells).resolved(&sizes);
+                let grid = craft::ui::docking::DockGrid::rail(specs.toolbar_cells).resolved(&sizes);
                 // A minimized window offers no height; one column then, not as many as the tools have.
                 let room = app.hotbar.layout_height.filter(|height| *height >= 1.0).unwrap_or(ui.available_height()).max(1.0);
                 let steps = grid.steps_for_height(room, |width| crate::hotbar::measure_rail(app, ui, width));
