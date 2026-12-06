@@ -103,6 +103,9 @@ pub(crate) fn take(doc: &Document) -> Carried {
     let mut page = 0usize;
     // An annotation listed twice (on two pages, or twice on one) is carried once, where first met.
     let mut carried = HashSet::new();
+    // An `/Annots` array of its own, shared by several pages, is read once, on the first of them:
+    // its annotations held in place (not by reference) would otherwise be copied once per page.
+    let mut lists = HashSet::new();
     let mut read = 0usize;
     while let Some((node, depth)) = stack.pop() {
         if seen.contains(&node.num) {
@@ -130,6 +133,12 @@ pub(crate) fn take(doc: &Document) -> Carried {
             continue;
         }
         out.old_pages.entry(node).or_insert(page);
+        if let Some(list) = d.get(b"Annots").and_then(Object::as_ref)
+            && !lists.insert(list.num)
+        {
+            page += 1;
+            continue;
+        }
         // Read in place: only what the budget still allows is looked at, never the whole list.
         let annots = d.get(b"Annots").map(|a| doc.resolve(a));
         let annots = annots.as_deref().and_then(Object::as_array).map(Vec::as_slice).unwrap_or_default();
@@ -427,6 +436,24 @@ mod tests {
         assert_eq!(carried.annots.len(), 1);
         assert_eq!(carried.old_pages.len(), 2_000);
         assert!(took < std::time::Duration::from_secs(20), "the walk took {took:?}");
+    }
+
+    /// Thousands of pages sharing one `/Annots` array that holds a large annotation in place (not
+    /// by reference): the array is read once, so the annotation is carried once, on the first
+    /// page, rather than copied for every page that lists it.
+    #[test]
+    fn an_annotation_held_in_place_in_a_shared_list_is_carried_once() {
+        let mut doc = Document::new_empty();
+        let contents = Object::String(pdfcraft_cos::PdfString::literal(vec![b'x'; 1 << 16]));
+        let note = dict(&[(b"Type", Object::name("Annot")), (b"Subtype", Object::name("Text")), (b"Contents", contents)]);
+        let list = doc.add(Object::Array(vec![note]));
+        let pages: Vec<ObjRef> = (0..2_000).map(|_| doc.add(dict(&[(b"Type", Object::name("Page")), (b"Annots", Object::Ref(list))]))).collect();
+        with_pages(&mut doc, &pages);
+        let carried = take(&doc);
+        assert_eq!(carried.annots.len(), 1, "carried once, not once per page");
+        assert_eq!(carried.annots.first().map(|a| a.page), Some(0));
+        assert_eq!(carried.old_pages.len(), 2_000);
+        assert!(!carried.cut);
     }
 
     /// A page tree deeper than [`MAX_DEPTH`] with a comment on its one page: the page is not
