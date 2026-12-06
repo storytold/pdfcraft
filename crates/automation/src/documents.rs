@@ -1,7 +1,7 @@
 use super::error::{Result, ToolError, failed};
 use super::json::{Args, nest_rows, security, summary};
 use super::paths::{child, read_input, write_atomic};
-use super::{Arc, Automation, BlockKey, DocId, Document, Edit, Path, TextBlock, Value, comments, json};
+use super::{Arc, Automation, BlockKey, DocId, Document, Edit, Path, PathBuf, TextBlock, Value, comments, file_access, json};
 
 /// How far a watermark may be moved from the page centre, in points (a page is at most 14,400).
 const WATERMARK_MAX_OFFSET: f64 = 20_000.0;
@@ -15,7 +15,107 @@ const BOOKMARK_PAGE: usize = 100;
 
 const MAX_BOOKMARK_PAGE: usize = 1000;
 
+/// The ids `doc_header_footers` gives one document's headers and footers, for
+/// `doc_header_footer`'s `update` (#5785).
+///
+/// A mark is known by its recorded settings (marks with equal ones count as one, and Update finds
+/// the one to change by them), so the id names the mark with those settings wherever it moves and
+/// however the list around it changes. But equal settings alone don't make the same mark: one
+/// removed and then added again with the same settings is a new one. So each mark gets a serial
+/// when it is first seen, never given before, which it keeps only while it stays: every tool call
+/// ends by forgetting the serials of the marks it removed or changed
+/// ([`Automation::forget_removed_header_footers`]). An id taken before then names no mark, and
+/// a stale selection is refused rather than applied to another mark.
+pub(crate) struct HeaderFooterIds {
+    /// The working file the serials were last checked against: a call that leaves it as it was
+    /// removed no mark.
+    seen: Arc<Vec<u8>>,
+    /// The serial of each mark the document has, by [`settings_digest`].
+    serials: std::collections::HashMap<u64, u64>,
+}
+
+/// The key ids are hashed with: afresh each run, like doc handles, so an id tells nothing about
+/// text a document doesn't allow copying.
+fn id_hasher() -> std::hash::DefaultHasher {
+    use std::hash::BuildHasher;
+    static KEY: std::sync::OnceLock<std::collections::hash_map::RandomState> = std::sync::OnceLock::new();
+    KEY.get_or_init(Default::default).build_hasher()
+}
+
+/// The `id` of the mark with settings digest `digest` and serial `serial` ([`HeaderFooterIds`]).
+fn header_footer_id(digest: u64, serial: u64) -> String {
+    use std::hash::Hasher;
+    let mut h = id_hasher();
+    h.write_u64(digest);
+    h.write_u64(serial);
+    format!("{:016x}", h.finish())
+}
+
+/// Settings equal as compared, and only those, digest alike.
+fn settings_digest(settings: &pdfcraft_engine::HeaderFooter) -> u64 {
+    use std::hash::{Hash, Hasher};
+    // Every field, so a new one can't be left out.
+    let pdfcraft_engine::HeaderFooter { text, font, font_size, color, underline, margins, start_number, shrink } = settings;
+    let mut h = id_hasher();
+    text.hash(&mut h);
+    h.write_u8(match font {
+        pdfcraft_engine::FontFamily::Helvetica => 0,
+        pdfcraft_engine::FontFamily::Times => 1,
+        pdfcraft_engine::FontFamily::Courier => 2,
+    });
+    // -0.0 equals 0.0 as a setting, so both hash as 0.0. (Listed settings are finite.)
+    for v in std::iter::once(font_size).chain(color).chain(margins) {
+        h.write_u64(if *v == 0.0 { 0 } else { v.to_bits() });
+    }
+    underline.hash(&mut h);
+    start_number.hash(&mut h);
+    shrink.hash(&mut h);
+    h.finish()
+}
+
 impl Automation {
+    /// The headers and footers of `id` (as `Document::header_footers` lists them) with their ids,
+    /// giving a new serial to each one not seen before and forgetting those of the ones gone.
+    fn header_footers_with_ids(&mut self, id: DocId) -> Result<Vec<(pdfcraft_engine::HeaderFooterMark, String)>> {
+        let doc = self.session.get(id).ok_or_else(|| failed("no such document"))?;
+        let marks = doc.header_footers();
+        let ids = self.header_footer_ids.entry(id).or_insert_with(|| HeaderFooterIds { seen: doc.bytes.clone(), serials: Default::default() });
+        ids.seen = doc.bytes.clone();
+        let digests: Vec<u64> = marks.iter().map(|m| settings_digest(&m.settings)).collect();
+        ids.serials.retain(|d, _| digests.contains(d));
+        let last = &mut self.last_header_footer;
+        Ok(marks
+            .into_iter()
+            .zip(digests)
+            .map(|(m, d)| {
+                let serial = *ids.serials.entry(d).or_insert_with(|| {
+                    *last += 1;
+                    *last
+                });
+                (m, header_footer_id(d, serial))
+            })
+            .collect())
+    }
+
+    /// After every tool call: forget the ids of the headers and footers the call removed or
+    /// changed, in each document ids were given for, so none passes to one added later
+    /// ([`HeaderFooterIds`]). A document whose working file the call left as it was is skipped.
+    pub(crate) fn forget_removed_header_footers(&mut self) {
+        let docs: Vec<DocId> = self.header_footer_ids.keys().copied().collect();
+        for id in docs {
+            let changed = match self.session.get(id) {
+                None => {
+                    self.header_footer_ids.remove(&id);
+                    continue;
+                }
+                Some(doc) => !Arc::ptr_eq(&doc.bytes, &self.header_footer_ids[&id].seen),
+            };
+            if changed {
+                let _ = self.header_footers_with_ids(id);
+            }
+        }
+    }
+
     // ---- documents ---------------------------------------------------------------------------
 
     /// One page of a document's bookmarks: `offset` (from 0) and `limit` (1 to `MAX_BOOKMARK_PAGE`).
@@ -116,6 +216,7 @@ impl Automation {
         let bytes = read_input(&path)?;
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let id = self.session.open(name, Some(path.to_string_lossy().into_owned()), Arc::new(bytes), a.opt_str("password")?).map_err(failed)?;
+        let errors = self.session.take_js_errors(id);
         let doc = self.session.get(id).ok_or_else(|| failed("the document vanished"))?;
         let mut value = summary(doc);
         if let Some(destination) = destination {
@@ -123,6 +224,10 @@ impl Automation {
             value["destination_applied"] = json!(applied);
             value["destination"] = destination;
             value["warning"] = json!(warning);
+        }
+        // warnings lists the errors of the form's scripts that ran on open, including the messages that the scripts were stopped or turned off.
+        if !errors.is_empty() {
+            value["warnings"] = json!(errors);
         }
         Ok(value)
     }
@@ -174,6 +279,13 @@ impl Automation {
         // A save that adds or removes encryption, or must not keep the old revision (Sanitize,
         // redaction), is rewritten in full even when an incremental save was asked for.
         let incremental = !full && bytes.starts_with(&self.doc(a)?.saved_bytes());
+        // A file that can't be replaced in place (read-only, extended attributes it can't keep, a
+        // folder that refuses the new file) stays as it was, and so does the unsaved edit: say how
+        // to keep the work, as 0.22.0 did before the writer moved into the framework.
+        let write = |path: &Path, bytes: &[u8]| match write(path, bytes) {
+            Err(ToolError::Failed(m)) if same_file => Err(failed(format!("{m}; save a copy with Save As (doc_save with a new path)"))),
+            other => other,
+        };
         let mut out = self.publish_save(id, &target, bytes, incremental, write)?;
         if !scripts.is_empty()
             && let Some(o) = out.as_object_mut()
@@ -181,6 +293,33 @@ impl Automation {
             o.insert("will_save".into(), crate::a11y::form_tools::js_output_json(&scripts));
         }
         Ok(out)
+    }
+
+    /// Rename the document's file in its own folder (#2102). Both the old and the new name are
+    /// writes there, so the automation write root must allow the folder; unsaved changes are refused
+    /// rather than left behind in a file that no longer matches the document.
+    pub(crate) fn doc_rename(&mut self, a: &Args) -> Result<Value> {
+        let doc = self.doc(a)?;
+        let id = doc.id;
+        let own = doc.path.clone().ok_or_else(|| failed("the document has no file yet: save it with doc_save and a path first"))?;
+        let name = a.str("name")?;
+        let own_path = PathBuf::from(&own);
+        self.resolve_for(&own, file_access::Access::Write, true)?;
+        if let Some(target) = pdfcraft_engine::rename_target(&own_path, name).map_err(failed)? {
+            let shown = target.to_string_lossy().into_owned();
+            self.resolve_for(&shown, file_access::Access::Write, true)?;
+        }
+        // The move is made below the write folder where the system allows it (Linux: no link on the
+        // way is followed, so a folder swapped for a link after the checks above can't carry the
+        // file out). macOS and Windows keep the check-then-rename model.
+        let root = match (self.roots.as_ref().and_then(|r| r.write_root()), self.root.as_deref()) {
+            (Some(w), Some(r)) => Some(if r.starts_with(w) { r } else { w }),
+            (w, r) => w.or(r),
+        }
+        .map(Path::to_path_buf);
+        let path = self.session.rename_file_in(id, name, root.as_deref()).map_err(failed)?;
+        let doc = self.session.get(id).ok_or_else(|| failed("the renamed document is no longer open"))?;
+        Ok(json!({ "path": path, "name": doc.name.clone(), "document": summary(doc) }))
     }
 
     /// Validate the prepared bytes before publishing them or marking the document saved.
@@ -550,11 +689,43 @@ impl Automation {
 
     /// The document's summary after an edit, with what it stored as typed but drew with `?`.
     fn applied(&mut self, a: &Args) -> Result<Value> {
+        let id = self.doc(a)?.id;
+        let errors = self.session.take_js_errors(id);
         let doc = self.doc(a)?;
         let mut out = summary(doc);
         // Text the edit stored as typed but drew with `?` (its font can't draw it): said, not silent.
-        if !doc.edit_notices.is_empty() {
-            out["warnings"] = json!(doc.edit_notices.iter().map(ToString::to_string).collect::<Vec<_>>());
+        let mut warnings: Vec<String> = doc.edit_notices.iter().map(ToString::to_string).collect();
+        // The errors of the scripts the edit ran follow the notices, including the messages that a form's scripts were stopped or turned off.
+        warnings.extend(errors);
+        if !warnings.is_empty() {
+            out["warnings"] = json!(warnings);
+        }
+        Ok(out)
+    }
+
+    /// The headers and footers with recorded settings, each with the `id` `doc_header_footer`'s
+    /// `update` names it by. Their text is copied out only where the document allows copying, as
+    /// with `doc_to_copy`.
+    pub(crate) fn header_footers(&mut self, a: &Args) -> Result<Value> {
+        let id = self.doc(a)?.id;
+        let marks = self.header_footers_with_ids(id)?;
+        let copying = self.doc(a)?.check_copying().is_ok();
+        let found: Vec<Value> = marks
+            .iter()
+            .map(|(m, id)| {
+                let mut out = json!({ "id": id, "pages": m.pages.iter().map(|p| p + 1).collect::<Vec<_>>() });
+                if copying {
+                    let boxes = ["header_left", "header_center", "header_right", "footer_left", "footer_center", "footer_right"];
+                    let text: serde_json::Map<String, Value> =
+                        boxes.iter().zip(&m.settings.text).filter(|(_, t)| !t.is_empty()).map(|(k, t)| ((*k).to_string(), json!(t))).collect();
+                    out["text"] = Value::Object(text);
+                }
+                out
+            })
+            .collect();
+        let mut out = json!({ "header_footers": found });
+        if !copying {
+            out["text_withheld"] = json!("the document does not allow copying its text");
         }
         Ok(out)
     }
@@ -584,9 +755,28 @@ impl Automation {
     pub(crate) fn marks(&mut self, tool: &str, a: &Args) -> Result<Value> {
         use pdfcraft_engine::{Background, HeaderFooter, MarkKind, Watermark};
         let n = self.doc(a)?.info.pages.len();
-        let pages = match a.opt_ints("pages")? {
-            Some(_) => self.pages(a, "pages")?,
-            None => (0..n).collect(),
+        // The header and footer `update` names, as `doc_header_footers` lists it.
+        let updating = match a.opt_str("update")? {
+            Some(_) if tool != "doc_header_footer" => return Err(ToolError::InvalidArgs("update is only for doc_header_footer".into())),
+            Some(_) if a.opt_bool("replace")?.is_some() => return Err(ToolError::InvalidArgs("give update or replace, not both".into())),
+            Some(id) => {
+                // By id, never by place in the list: a selection made before the list changed
+                // still reaches its own header and footer, or none (#5785).
+                let doc = self.doc(a)?.id;
+                let mark = self.header_footers_with_ids(doc)?.into_iter().find(|(_, i)| i == id).map(|(m, _)| m);
+                Some(mark.ok_or_else(|| {
+                    ToolError::InvalidArgs(format!(
+                        "no header and footer has the id {id:?}: it was changed or removed since doc_header_footers listed it, so list them again"
+                    ))
+                })?)
+            }
+            None => None,
+        };
+        let updated = updating.is_some();
+        let pages = match (a.opt_ints("pages")?, &updating) {
+            (Some(_), _) => self.pages(a, "pages")?,
+            (None, Some(mark)) => mark.pages.clone(),
+            (None, None) => (0..n).collect(),
         };
         let color =
             |key: &str, default: [f64; 3]| -> Result<[f64; 3]> { Ok(a.opt_str(key)?.map(comments::parse_color).transpose()?.unwrap_or(default)) };
@@ -617,7 +807,10 @@ impl Automation {
                     hf.start_number = s.clamp(1, u32::MAX as i64) as u32;
                 }
                 hf.shrink = a.opt_bool("shrink")?.unwrap_or(false);
-                Edit::AddHeaderFooter { pages, settings: hf, replace }
+                match updating {
+                    Some(mark) => Edit::UpdateHeaderFooter { old: mark.settings, pages, settings: hf },
+                    None => Edit::AddHeaderFooter { pages, settings: hf, replace },
+                }
             }
             "doc_watermark" => {
                 let d = Watermark::default();
@@ -632,7 +825,13 @@ impl Automation {
                     scale: a.opt_num("scale")?.unwrap_or(d.scale).clamp(0.01, 1.0),
                     font_size: a.opt_num("font_size")?.unwrap_or(0.0),
                     color: color("color", d.color)?,
-                    opacity: a.opt_num("opacity")?.unwrap_or(d.opacity),
+                    opacity: match a.opt_num("opacity")? {
+                        Some(o) if !(0.0..=1.0).contains(&o) => {
+                            return Err(ToolError::InvalidArgs(format!("opacity must be between 0 and 1, got {o}")));
+                        }
+                        Some(o) => o,
+                        None => d.opacity,
+                    },
                     rotation: a.opt_num("rotation")?.unwrap_or(d.rotation),
                     behind: a.opt_bool("behind")?.unwrap_or(false),
                     offset: [
@@ -646,7 +845,13 @@ impl Automation {
                 pages,
                 settings: Background {
                     color: color("color", [1.0; 3])?,
-                    opacity: a.opt_num("opacity")?.unwrap_or(1.0),
+                    opacity: match a.opt_num("opacity")? {
+                        Some(o) if !(0.0..=1.0).contains(&o) => {
+                            return Err(ToolError::InvalidArgs(format!("opacity must be between 0 and 1, got {o}")));
+                        }
+                        Some(o) => o,
+                        None => 1.0,
+                    },
                     scale: a.opt_num("scale")?.unwrap_or(1.0).clamp(0.01, 1.0),
                     replace_backdrop: a.opt_bool("replace_backdrop")?.unwrap_or(true),
                     ..Background::default()
@@ -686,7 +891,13 @@ impl Automation {
                 Edit::RemoveMarks { kind }
             }
         };
-        self.apply(a, edit)
+        let mut out = self.apply(a, edit)?;
+        // An update gives the header and footer it changed a new id (its settings changed): hand
+        // back the list as it now is.
+        if updated {
+            out["header_footers"] = self.header_footers(a)?["header_footers"].take();
+        }
+        Ok(out)
     }
 
     pub(crate) fn export(&mut self, tool: &str, a: &Args) -> Result<Value> {

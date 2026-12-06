@@ -23,18 +23,17 @@ use pdfcraft_forms::{FieldKind, FieldValue};
 mod appearance;
 mod common;
 mod fdf;
-mod grammar;
 mod xfdf;
 
 #[cfg(test)]
 use common::{MAX_DEPTH, MAX_XML_DEPTH, arr, nums_of, parse_hex, text_of, xml_nesting_depth};
 use common::{check_form_xml_depth, el_text, esc, parse_form_xml, xml_name};
+use craft_xfdf::grammar::SUBTYPES;
+pub use craft_xfdf::grammar::is_xfdf_comments;
 pub use fdf::export_fdf;
 use fdf::{ImportBudget, fdf_body, import_fdf, walk_fdf};
 #[cfg(test)]
 use fdf::{MAX_FDF_BYTES, MAX_FDF_OBJECTS};
-use grammar::SUBTYPES;
-pub use grammar::is_xfdf_comments;
 #[cfg(test)]
 use xfdf::{LOCKED, find_by_name};
 pub use xfdf::{Outline, comment_count, comment_outlines, comments_bounds, export_xfdf, export_xfdf_comments, import_comments};
@@ -199,6 +198,11 @@ pub fn data_values(bytes: &[u8]) -> Result<Vec<(String, Vec<String>)>, DataError
 /// that starts with `=`, `+`, `-` or `@` (after any leading whitespace) as a formula. Such a cell
 /// is written with a leading `'`, which keeps it text; a plain number such as `-12.5` is not.
 pub fn merge_csv(files: &[Vec<(String, Vec<String>)>]) -> String {
+    merge_csv_with_columns(files).0
+}
+
+/// Merge to CSV and report the number of distinct fields used to write the header.
+pub fn merge_csv_with_columns(files: &[Vec<(String, Vec<String>)>]) -> (String, usize) {
     let mut columns: Vec<&str> = Vec::new();
     let mut known: HashSet<&str> = HashSet::new();
     for f in files {
@@ -231,7 +235,7 @@ pub fn merge_csv(files: &[Vec<(String, Vec<String>)>]) -> String {
         out.push_str(&row.join(","));
         out.push('\n');
     }
-    out
+    (out, columns.len())
 }
 
 /// Whether a spreadsheet program runs CSV cell `s` as a formula: after any leading whitespace it
