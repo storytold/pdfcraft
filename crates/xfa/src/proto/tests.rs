@@ -278,7 +278,10 @@ fn namespaces_bound_again_inside_the_template_keep_their_own_uri() {
     let out = expanded(&xml);
     let doc = crate::xml::Document::parse(&out).unwrap();
     let bodies: Vec<_> = doc.descendants().filter(|n| n.tag_name().name() == "body").collect();
-    assert_eq!(bodies.len(), 2, "{out}");
+    // The prototype's own body stays in its kept `<proto>`; the form has two.
+    let protos = doc.descendants().filter(|n| n.tag_name().name() == "proto");
+    let in_protos = protos.flat_map(|p| p.descendants()).filter(|n| n.tag_name().name() == "body").count();
+    assert_eq!(bodies.len() - in_protos, 2, "{out}");
     for b in &bodies {
         assert_eq!(b.tag_name().namespace(), Some(XHTML), "{out}");
         assert!(b.descendants().filter(|n| n.is_element()).all(|n| n.tag_name().namespace() == Some(XHTML)), "{out}");

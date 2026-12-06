@@ -223,8 +223,23 @@ fn parse_para(n: Option<XmlNode>) -> ParaSpec {
         space_above: attr_measure(n, "spaceAbove"),
         space_below: attr_measure(n, "spaceBelow"),
         text_indent: attr_measure(n, "textIndent"),
+        orphans: line_count(n.attribute("orphans")),
+        widows: line_count(n.attribute("widows")),
     }
 }
+
+/// `orphans` or `widows`: a whole number of lines, at most [`MAX_KEPT_LINES`] (a larger one, of
+/// any length, keeps that many). Anything else, a sign included, is not read.
+fn line_count(v: Option<&str>) -> Option<u32> {
+    let v = v?.trim();
+    if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(v.parse::<u32>().map_or(MAX_KEPT_LINES, |n| n.min(MAX_KEPT_LINES)))
+}
+
+/// The most lines `orphans` or `widows` keeps together: more than any content area holds.
+const MAX_KEPT_LINES: u32 = 1000;
 
 /// `relevant`: a space-separated list of views, each `+name` (or `name`) or `-name`. What it says
 /// about printing (`Some(true)` for `+print`, `Some(false)` for `-print`; the last one counts), and
@@ -990,50 +1005,11 @@ fn parse_page_set(n: XmlNode, warnings: &mut Vec<String>, depth: usize) -> PageS
 fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layout: Option<Layout>) -> Subform {
     let common = parse_common(n, warnings);
     let layout = set_layout.unwrap_or_else(|| Layout::parse(n.attribute("layout")));
-    let mut children_out = Vec::new();
-    let mut page_set = None;
-    for c in n.children().filter(|c| c.is_element()) {
-        match c.tag_name().name() {
-            "pageSet" => page_set = Some(parse_page_set(c, warnings, depth + 1)),
-            _ => {
-                if let Some(node) = parse_node(c, warnings, depth + 1, layout) {
-                    children_out.push(node);
-                }
-            }
-        }
-    }
+    let (children_out, page_set, protos) = parse_subform_children(n, warnings, depth, layout);
     let column_widths: Vec<f64> =
         n.attribute("columnWidths").map(|s| s.split_whitespace().filter_map(measure).map(|w| w.max(0.0)).take(256).collect()).unwrap_or_default();
-    let is_page_target = |t: Option<&str>| t.is_none_or(|v| v == "pageArea" || v == "contentArea");
-    // A break to a page or content area. With no targetType, the default is `auto`: "layout
-    // continues using the current layout container" (XFA 3.3 p. 638), so no break.
-    let break_to_page = |name: &str| children(n, name).any(|b| b.attribute("targetType").is_some_and(|t| t == "pageArea" || t == "contentArea"));
-    let non_empty = |s: Option<&str>| s.map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
-    // The break element of kind `name` that applies: the first to a page or content area. Its
-    // target and its mode are read from it together, so neither comes from another element.
-    let break_el = |name: &'static str| {
-        children(n, name).find(|b| match b.attribute("targetType") {
-            Some(t) => t == "pageArea" || t == "contentArea",
-            None => non_empty(b.attribute("target")).is_some(),
-        })
-    };
-    let break_target = |name: &'static str, break_attr: &str, target_attr: &str| -> Option<String> {
-        match break_el(name) {
-            Some(b) => non_empty(b.attribute("target")),
-            None => child(n, "break").filter(|b| is_page_target(b.attribute(break_attr))).and_then(|b| non_empty(b.attribute(target_attr))),
-        }
-    };
-    // How the break element the flags above read moves on.
-    let break_mode = |name: &'static str, legacy: &str| -> BreakMode {
-        let start_new = |b: XmlNode| b.attribute("startNew").map(str::trim) == Some("1");
-        match break_el(name) {
-            Some(b) => BreakMode { content_area: b.attribute("targetType") == Some("contentArea"), start_new: start_new(b) },
-            None => child(n, "break")
-                .map_or_else(BreakMode::default, |b| BreakMode { content_area: b.attribute(legacy) == Some("contentArea"), start_new: start_new(b) }),
-        }
-    };
-    let break_before_target = break_target("breakBefore", "before", "beforeTarget");
-    let break_after_target = break_target("breakAfter", "after", "afterTarget");
+    let break_before_target = break_target(n, "breakBefore", "before", "beforeTarget");
+    let break_after_target = break_target(n, "breakAfter", "after", "afterTarget");
     let overflow_target = child(n, "overflow")
         .and_then(|o| non_empty(o.attribute("target")))
         .or_else(|| child(n, "break").and_then(|b| non_empty(b.attribute("overflowTarget"))));
@@ -1044,21 +1020,97 @@ fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layou
         scripts: parse_events(n),
         page_set,
         occur: parse_occur(child(n, "occur")),
-        break_before_page: break_to_page("breakBefore")
-            || break_before_target.is_some()
-            || child(n, "break").is_some_and(|b| b.attribute("before").is_some_and(|v| v == "pageArea" || v == "contentArea")),
-        break_after_page: break_to_page("breakAfter")
-            || break_after_target.is_some()
-            || child(n, "break").is_some_and(|b| b.attribute("after").is_some_and(|v| v == "pageArea" || v == "contentArea")),
+        break_before_page: breaks_to_page(n, "breakBefore", "before") || break_before_target.is_some(),
+        break_after_page: breaks_to_page(n, "breakAfter", "after") || break_after_target.is_some(),
         break_before_target,
         break_after_target,
         overflow_target,
         set: false,
         column_widths,
-        overflow_leader: child(n, "overflow").and_then(|o| o.attribute("leader")).map(str::to_string).filter(|s| !s.is_empty()),
-        break_before_mode: break_mode("breakBefore", "before"),
-        break_after_mode: break_mode("breakAfter", "after"),
+        overflow_leader: asserted(n, "overflow", "leader", "overflowLeader"),
+        overflow_trailer: asserted(n, "overflow", "trailer", "overflowTrailer"),
+        bookend_leader: asserted(n, "bookend", "leader", "bookendLeader").filter(|v| !v.is_empty()),
+        bookend_trailer: asserted(n, "bookend", "trailer", "bookendTrailer").filter(|v| !v.is_empty()),
+        occur_given: child(n, "occur").is_some(),
+        protos,
+        break_before_mode: break_mode(n, "breakBefore", "before"),
+        break_after_mode: break_mode(n, "breakAfter", "after"),
     }
+}
+
+/// A subform's children, its `pageSet`, and the subforms of its `<proto>` elements.
+fn parse_subform_children(n: XmlNode, warnings: &mut Vec<String>, depth: usize, layout: Layout) -> (Vec<Node>, Option<PageSet>, Vec<Node>) {
+    let (mut out, mut page_set, mut protos) = (Vec::new(), None, Vec::new());
+    for c in n.children().filter(|c| c.is_element()) {
+        match c.tag_name().name() {
+            "pageSet" => page_set = Some(parse_page_set(c, warnings, depth + 1)),
+            "proto" => {
+                let subforms = c.children().filter(|p| p.is_element() && matches!(p.tag_name().name(), "subform" | "subformSet"));
+                protos.extend(subforms.filter_map(|p| parse_node(p, warnings, depth + 2, Layout::Positioned)));
+            }
+            _ => out.extend(parse_node(c, warnings, depth + 1, layout)),
+        }
+    }
+    (out, page_set, protos)
+}
+
+/// The trimmed value, when it isn't empty.
+fn non_empty(s: Option<&str>) -> Option<String> {
+    s.map(str::trim).filter(|v| !v.is_empty()).map(str::to_string)
+}
+
+/// A break element's `targetType` (or the legacy `break`'s `before`/`after`) that moves to a page
+/// or content area; absent, it is `auto`.
+fn is_page_target(t: Option<&str>) -> bool {
+    t.is_none_or(|v| v == "pageArea" || v == "contentArea")
+}
+
+/// Whether `breakBefore`/`breakAfter` (`name`), or the legacy `<break before/after>` (`legacy`),
+/// breaks to a page or content area. With no targetType the default is `auto`: "layout continues
+/// using the current layout container" (XFA 3.3 p. 638), so no break.
+fn breaks_to_page(n: XmlNode, name: &str, legacy: &str) -> bool {
+    children(n, name).any(|b| b.attribute("targetType").is_some_and(|t| t == "pageArea" || t == "contentArea"))
+        || child(n, "break").is_some_and(|b| b.attribute(legacy).is_some_and(|v| v == "pageArea" || v == "contentArea"))
+}
+
+/// The break element of kind `name` that applies: the first to a page or content area. Its target
+/// and its mode are read from it together, so neither comes from another element.
+fn break_el<'a>(n: XmlNode<'a>, name: &'a str) -> Option<XmlNode<'a>> {
+    children(n, name).find(|b| match b.attribute("targetType") {
+        Some(t) => t == "pageArea" || t == "contentArea",
+        None => non_empty(b.attribute("target")).is_some(),
+    })
+}
+
+/// The `target` of break element `name`, or of the legacy `break`'s `target_attr`.
+fn break_target(n: XmlNode, name: &str, break_attr: &str, target_attr: &str) -> Option<String> {
+    match break_el(n, name) {
+        Some(b) => non_empty(b.attribute("target")),
+        None => child(n, "break").filter(|b| is_page_target(b.attribute(break_attr))).and_then(|b| non_empty(b.attribute(target_attr))),
+    }
+}
+
+/// How break element `name` (or the legacy `break`'s `legacy` attribute) moves on, and its leader
+/// and trailer. The legacy `break` has no break leader or trailer (XFA 3.3 p. 632).
+fn break_mode(n: XmlNode, name: &str, legacy: &str) -> BreakMode {
+    let el = break_el(n, name);
+    let start_new = |b: XmlNode| b.attribute("startNew").map(str::trim) == Some("1");
+    // Leaders and trailers are read from any break element of that kind.
+    let leader = children(n, name).find_map(|b| non_empty(b.attribute("leader")));
+    let trailer = children(n, name).find_map(|b| non_empty(b.attribute("trailer")));
+    match el {
+        Some(b) => BreakMode { content_area: b.attribute("targetType") == Some("contentArea"), start_new: start_new(b), leader, trailer },
+        None => match child(n, "break") {
+            Some(b) => BreakMode { content_area: b.attribute(legacy) == Some("contentArea"), start_new: start_new(b), leader, trailer },
+            None => BreakMode { leader, trailer, ..BreakMode::default() },
+        },
+    }
+}
+
+/// Attribute `a` of child `el` (`overflow` or `bookend`), or the legacy `break`'s `legacy` one:
+/// present but empty is kept, as it blocks inheritance.
+fn asserted(n: XmlNode, el: &str, a: &str, legacy: &str) -> Option<String> {
+    child(n, el).and_then(|o| o.attribute(a)).or_else(|| child(n, "break").and_then(|b| b.attribute(legacy))).map(|v| v.trim().to_string())
 }
 
 /// The template object element `c` stands for (a subform, area, field, draw or exclusion group,
@@ -1307,6 +1359,8 @@ fn collect_page_roles(nodes: &[Node], out: &mut Vec<(String, PageRole)>, depth: 
             }
             Node::Subform(s) => {
                 collect_page_roles(&s.children, out, depth + 1);
+                // A leader or trailer laid out from a prototype shows its page fields too.
+                collect_page_roles(&s.protos, out, depth + 1);
                 if let Some(ps) = &s.page_set {
                     for a in &ps.areas {
                         collect_page_roles(&a.items, out, depth + 1);
