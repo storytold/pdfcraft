@@ -728,6 +728,8 @@ fn quit_shortcut_requires_exact_modifiers_and_preserves_unsaved_work() {
                 h.run_steps(2);
                 let dialog = h.query_by(|n| n.role() == egui::accesskit::Role::AlertDialog);
                 assert!(dialog.is_none(), "no alert dialog is open on {os:?}");
+                assert!(!support::dialog_open(&h), "no dialog is open on {os:?}");
+                assert!(!close_requested(&h), "no close request on {os:?}");
                 assert_eq!(h.state().views.len(), 1);
                 assert!(h.state().session.get(h.state().views[0].id).unwrap().dirty);
             }
