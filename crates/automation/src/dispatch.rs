@@ -851,8 +851,6 @@ impl Automation {
         Ok(vec![Content::Json(out)])
     }
 
-    /// `text_script`: Format text ▸ Superscript or Subscript on a paragraph, or on a byte range
-    /// of its editor text, written as `text_edit` writes the paragraph.
     /// `text_edit` by line number: replace the line's text.
     fn text_edit_line(&mut self, a: &Args) -> Result<Value> {
         let page = self.page(a)?;
@@ -867,21 +865,20 @@ impl Automation {
         let mut out = self.apply(a, Edit::EditTextLine { page, line: line as usize - 1, text })?;
         let doc = self.doc(a)?;
         let after = doc.text_lines(page);
-        // Only the line that now shows the requested text is the edited one: a neighbour that
-        // took its number (the edit emptied the line) is the document's own text, echoed only
-        // when the document allows copying it, as for a paragraph.
-        // Lines are numbered in content order, and only the edited line and copies of it drawn on
-        // its baseline go: the first line that differs from the page as it was is the edited one.
-        // Counting every removed line instead would also count ones removed after it.
-        // The edited line keeps its box: an overlay removed ahead of it shifts the numbers of the
-        // lines after it, not where it sits, so the box says which line is the one edited.
-        let edited = before.get(line as usize - 1);
-        let found = after
+        // The edited line is looked for in this order, and only a line that shows the requested
+        // text is echoed (a neighbour that took its number is never echoed, whatever the
+        // permissions): first the line at the edited line's old box (an overlay removed ahead of
+        // it shifts the numbers of the lines after it, not where it sits), then the first line
+        // that differs from the page as it was (lines are numbered in content order, and only the
+        // edited line and copies of it drawn on its baseline go), then the requested number.
+        // When no line shows the typed text (a right-to-left line may read back as another
+        // logical reading of it), the line at the old box or number still gives its font and
+        // index, without its text.
+        let edited = before.get(line as usize - 1).map(|e| (e.rect[0], e.rect[1]));
+        let exact = after
             .iter()
             .enumerate()
-            .find(|(_, l)| {
-                edited.is_some_and(|e| e.rect[0] == l.rect[0] && e.rect[1] == l.rect[1]) && l.text.split_whitespace().collect::<String>() == wanted
-            })
+            .find(|(_, l)| edited == Some((l.rect[0], l.rect[1])) && l.text.split_whitespace().collect::<String>() == wanted)
             .or_else(|| {
                 let first_changed = before.iter().zip(&after).position(|(b, a)| b.text != a.text);
                 first_changed
@@ -890,16 +887,22 @@ impl Automation {
                     .filter_map(|i| after.get(i).map(|l| (i, l)))
                     .find(|(_, l)| l.text.split_whitespace().collect::<String>() == wanted)
             });
+        let shown = exact.is_some();
+        let found = exact
+            .or_else(|| after.iter().enumerate().find(|(_, l)| edited == Some((l.rect[0], l.rect[1]))))
+            .or_else(|| after.get(line as usize - 1).map(|l| (line as usize - 1, l)));
         if let Some((i, l)) = found {
             // `index`: the edited line's 1-based number on the page as it is now.
             out["line"] = json!({ "font": l.base_font, "index": i + 1 });
-            if doc.allows_copying() {
+            if shown && doc.allows_copying() {
                 out["line"]["text"] = json!(l.text);
             }
         }
         Ok(out)
     }
 
+    /// `text_script`: Format text ▸ Superscript or Subscript on a paragraph, or on a byte range
+    /// of its editor text, written as `text_edit` writes the paragraph.
     fn text_script(&mut self, a: &Args) -> Result<Value> {
         use pdfcraft_engine::text_script::{Script, toggle};
         let name = a.str("script")?;
