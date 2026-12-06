@@ -313,11 +313,7 @@ impl Walker<'_> {
             let sib = sibs.at(i);
             match n {
                 Node::Subform(sf) => {
-                    let from_data = match (&sf.common.name, self.data) {
-                        (Some(name), Some(d)) if sf.occur.max != Some(1) => d.count(&data_path(self.tpl, parent_som), name),
-                        _ => 0,
-                    };
-                    let instances = crate::layout::instance_count(&sf.occur, from_data);
+                    let instances = crate::layout::subform_instances(self.tpl, self.data, sf, parent_som);
                     for k in 0..instances {
                         // The first instance was counted above.
                         if k > 0 && !self.take() {
@@ -384,8 +380,7 @@ impl Walker<'_> {
                     let selected =
                         self.data.and_then(|d| d.text_at(&data_path(self.tpl, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
                     self.push_events(&som, &g.scripts, None, None, None);
-                    let fields: Vec<Node> = g.fields.iter().map(|f| Node::Field(Box::new(f.clone()))).collect();
-                    let fsibs = SomIndices::of(&fields);
+                    let fsibs = SomIndices::of_fields(&g.fields);
                     let mut children = Vec::new();
                     for (fi, f) in g.fields.iter().enumerate() {
                         if !self.take() {
@@ -567,8 +562,7 @@ pub(crate) fn apply_overrides_to(nodes: &mut [Node], parent_som: &str, ov: &Over
                 if let Some(p) = presence {
                     g.common.presence = p;
                 }
-                let fields: Vec<Node> = g.fields.iter().map(|f| Node::Field(Box::new(f.clone()))).collect();
-                let fsibs = SomIndices::of(&fields);
+                let fsibs = SomIndices::of_fields(&g.fields);
                 for (fi, f) in g.fields.iter_mut().enumerate() {
                     let fsom = child_som(&som, f.common.name.as_deref().or(Some("field")), fsibs.at(fi));
                     if let Some(p) = ov.presence.get(&fsom) {
@@ -796,6 +790,7 @@ pub fn template_of(doc: &Document) -> Result<Template, XfaError> {
         return Err(XfaError::Malformed("the XFA packets hold no template".into()));
     }
     let (mut tpl, _) = crate::parse(&packets.xdp)?;
+    crate::numbering::as_saved(&mut tpl, doc);
     crate::linked_images::resolve(&mut tpl, doc);
     Ok(tpl)
 }
