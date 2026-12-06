@@ -17135,3 +17135,19 @@ fn inline_conversions_refuse_office_documents_without_running_libreoffice() {
     assert_eq!(s.convert_to_pdf_inline("notes.txt", &Arc::new(b"hello".to_vec())).unwrap().0, SourceKind::Text);
     assert!(s.as_pdf_inline("scan.jpg", &Arc::new(jpeg_bytes())).unwrap().starts_with(b"%PDF-"));
 }
+
+/// Planning the untagged-artifact edit on a read-only document is refused as the edit would be,
+/// not answered with an empty plan.
+#[test]
+fn planning_untagged_artifacts_on_a_read_only_document_is_refused() {
+    let (mut s, id) = session_with(1);
+    s.docs.iter_mut().find(|d| d.id == id).expect("open").editor = None;
+    let refused = s.get(id).expect("open").untagged_artifacts(&[]);
+    assert!(matches!(refused, Err(EditError::ReadOnly(_))), "{refused:?}");
+
+    let mut s = Session::new();
+    let id = s.open("r.pdf", None, protected("", "owner", 0b0100), None).unwrap();
+    let planned = s.get(id).unwrap().untagged_artifacts(&[]);
+    assert!(matches!(planned, Err(EditError::NotPermitted(_))), "{planned:?}");
+    assert_eq!(planned.err(), s.apply(id, Edit::MarkUntaggedArtifact { pages: Vec::new() }).err(), "the plan is refused as the edit is");
+}
