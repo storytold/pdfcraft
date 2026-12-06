@@ -310,3 +310,18 @@ fn exec_event_is_bounded() {
     assert_eq!(o.result.as_deref(), Some("ok"), "{o:?}");
     assert!(values(&o).is_empty(), "{:?}", o.effects);
 }
+
+/// Assignments in a handler read back as in a script of the handler's node on its own: a name of
+/// the caller's the handler lacks takes the value given, and a name its scope finds keeps naming
+/// that object.
+#[test]
+fn assignments_in_a_handler_read_back_as_in_a_script_of_its_own() {
+    let f =
+        form(vec![script_event("click", "event__click", true, "only = 'mine'; t = 5; this.rawValue = [only, typeof t, t.somExpression].join('|');")]);
+    let o = run_on(&f, "xfa.resolveNode('form1.s1.a').execEvent('click'); typeof only", C);
+    assert_eq!(o.error, None, "{o:?}");
+    assert_eq!(values(&o), [("form1[0].s1[0].a[0]".to_string(), "mine|object|form1[0].s1[0].t[0]".to_string())]);
+    assert!(o.console.is_empty(), "{:?}", o.console);
+    // The caller's own `only` is still its field.
+    assert_eq!(o.result.as_deref(), Some("object"));
+}

@@ -185,7 +185,10 @@ fn scoped(h: &XHost, node: usize, name: &str) -> Option<Scoped> {
 /// and, as unset, those the calling script's scope defines that the handler's lacks. Every other
 /// name (the script's own variables, the host's globals) is looked up as usual. Its target keeps
 /// the node under the empty name, which no identifier is, so every name (a field called `node`
-/// too) is the traps' to answer.
+/// too) is the traps' to answer. An assignment to a name it answers lands on the target: a name
+/// the scope finds keeps naming its object, as a global of a script on its own does (they are
+/// not writable), and a name of the caller's the handler lacks reads the value assigned to it, as
+/// an undeclared name would there.
 fn scope_object(ctx: &mut Context, node: usize) -> JsResult<JsValue> {
     let target = ObjectInitializer::new(ctx).property(js_string!(""), JsValue::from(node as f64), boa_engine::property::Attribute::READONLY).build();
     let proxy = JsProxy::builder(target).has(scope_has).get(scope_get).build(ctx)?;
@@ -219,7 +222,11 @@ fn scope_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
     match found {
         Some(Scoped::Node(c)) => node_object(ctx, c),
         Some(Scoped::Manager(scope, base)) => instance_manager(ctx, scope, &base),
-        None => Ok(JsValue::undefined()),
+        // A caller's name the handler assigned to reads what it was given; unset until then.
+        None => match arg(args, 0).as_object() {
+            Some(t) if t.has_own_property(JsString::from(name.as_str()), ctx)? => t.get(JsString::from(name.as_str()), ctx),
+            _ => Ok(JsValue::undefined()),
+        },
     }
 }
 
