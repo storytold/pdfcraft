@@ -68,8 +68,8 @@ pub(crate) enum ScriptShown {
     /// The count of messages the queue had no room for, with that count: said again if the notice was dropped
     /// before it was shown its time.
     Count(ToastId, u64),
-    /// The notice that a form script failed, with the error it quotes: said again if the notice was dropped before
-    /// it was shown its time. Its button opens the JavaScript console.
+    /// The notice that a form script failed. The error it quotes is in `script_failure_shown`, which puts it back to
+    /// wait if the notice was dropped before it was shown its time. Its button opens the JavaScript console.
     Failure(ToastId),
 }
 
@@ -113,6 +113,17 @@ impl PdfCraftApp {
     /// the console, print and page requests are carried out, links wait for the user's permission
     /// (form submissions are reported, never sent).
     pub fn handle_js(&mut self, ctx: &egui::Context, id: DocId, out: JsOutput) {
+        self.handle_js_as(ctx, id, out, true);
+    }
+
+    /// [`Self::handle_js`], for output the user did not just cause: an interval timer's frame or a page's open
+    /// action runs on its own, so a failure there stays a console line instead of a notice every period.
+    fn handle_js_unprompted(&mut self, ctx: &egui::Context, id: DocId, out: JsOutput) {
+        self.handle_js_as(ctx, id, out, false);
+    }
+
+    /// `handle_js`, saying that a script failed only when `by_user`: the output is from what the user did.
+    fn handle_js_as(&mut self, ctx: &egui::Context, id: DocId, out: JsOutput, by_user: bool) {
         let view = self.views.iter().position(|v| v.id == id);
         let mut turned_off = false;
         // A script that ran away turned the form's scripts off: calculations and buttons stop
@@ -204,7 +215,8 @@ impl PdfCraftApp {
         // once for what the user did, however many scripts failed, after what they showed. Not while the console is
         // open (its log shows the error), nor when the scripts were just turned off (said above, and the error is
         // why). A document script's error is the document-script notice's to say, so it is skipped here.
-        if !turned_off
+        if by_user
+            && !turned_off
             && self.js_dialog != Some(crate::JsDialog::Console)
             && let Some(e) = out.errors.iter().find(|e| !out.doc_errors.contains(e))
         {
@@ -290,6 +302,10 @@ impl PdfCraftApp {
             // Every message the queue held has been shown: say how many it had no room for.
             if self.script_messages_dropped == 0 {
                 let Some(failure) = self.script_failure.take() else { return false };
+                // The console was opened while it waited: its log shows the error.
+                if self.js_dialog == Some(crate::JsDialog::Console) {
+                    return false;
+                }
                 let text = failure_notice(&failure.error);
                 let text = if failure.document.is_empty() {
                     text
@@ -328,8 +344,9 @@ impl PdfCraftApp {
         }
     }
 
-    /// A notice ended: when it is the script notice on screen, the next message is posted. A count notice
-    /// the card limit dropped before its time is said again.
+    /// A notice ended: when it is the script notice on screen, the next message is posted. A count notice or a
+    /// failure notice the card limit dropped before its time is said again; a failure notice's button opens the
+    /// JavaScript console.
     pub(crate) fn script_notice_ended(&mut self, ctx: &egui::Context, end: &NoticeEnd) {
         let (NoticeEnd::Closed(id) | NoticeEnd::Expired(id) | NoticeEnd::Dropped(id) | NoticeEnd::Action(id) | NoticeEnd::Silenced { id, .. }) = end
         else {
@@ -406,7 +423,7 @@ impl PdfCraftApp {
                     self.views[i].page_changed(*p);
                 }
             }
-            self.handle_js(ctx, id, run.output);
+            self.handle_js_unprompted(ctx, id, run.output);
             frame::request_repaint_after(ctx, 0.0);
         }
         if let Some(at) = self.session.next_timer(id) {
@@ -661,6 +678,37 @@ mod doc_error_notice_tests {
         assert_eq!(app.script_messages.len(), 1, "the error notice waits its turn");
         assert!(app.script_messages[0].text.contains("document script"), "{:?}", app.script_messages);
         assert!(app.script_messages[0].text.contains("boom"), "{:?}", app.script_messages);
+    }
+
+    /// A failing interval timer (or page open action) runs by itself: every period's error stays a console
+    /// line and posts no failure notice, while the same error from a button click does.
+    #[test]
+    fn a_failing_timer_raises_no_failure_notice_but_a_failing_click_does() {
+        let ctx = egui::Context::default();
+        let (mut app, id) = app(&ctx);
+        let failing = || JsOutput { errors: vec!["ReferenceError: tick is not defined".into()], ..Default::default() };
+        for _ in 0..4 {
+            app.handle_js_unprompted(&ctx, id, failing());
+            app.script_tick(&ctx);
+        }
+        assert!(app.script_failure.is_none() && app.script_shown.is_none(), "no notice for timer runs");
+        assert!(app.posted_notices.is_empty(), "{:?}", app.posted_notices);
+        assert!(app.js_console.log.iter().any(|l| l.contains("tick is not defined")), "{:?}", app.js_console.log);
+        app.handle_js(&ctx, id, failing());
+        assert!(app.script_failure.is_some() || app.script_shown.is_some(), "a click's failure is said");
+    }
+
+    /// A failure that waited while the console was opened is not posted: the console's log shows the error.
+    #[test]
+    fn a_waiting_failure_is_skipped_once_the_console_is_open() {
+        let ctx = egui::Context::default();
+        let (mut app, id) = app(&ctx);
+        app.script_shown = None;
+        app.script_failure = Some(ScriptFailure { error: "boom".into(), document: String::new() });
+        app.js_dialog = Some(crate::JsDialog::Console);
+        let _ = id;
+        assert!(!app.next_script_message(&ctx));
+        assert!(app.script_failure.is_none() && app.script_shown.is_none() && app.posted_notices.is_empty());
     }
 
     #[test]
