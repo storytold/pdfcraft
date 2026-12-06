@@ -2538,6 +2538,20 @@ mod session {
         assert_eq!(o.result.as_deref(), Some("null"), "{o:?}");
     }
 
+    /// A single-name `resolveNode` looks from the node it is called on: an outer subform finds its own object, not the one an
+    /// inner subform declares under the same name, nor one only an inner subform declares.
+    #[test]
+    fn single_name_resolve_node_looks_from_the_node_it_is_called_on() {
+        let mut s = XfaSession::new(XfaDoc { page_count: 1, ..Default::default() });
+        let mut outer = object("Calc", Some("form1[0]"), "var who = 'outer';");
+        outer.bare = false;
+        let objects =
+            [outer, object("Calc", Some("form1[0].page1[0]"), "var who = 'inner';"), object("Only", Some("form1[0].page1[0]"), "var v = 1;")];
+        let calls = "form1.resolveNode('Calc').who + ',' + page1.resolveNode('Calc').who + ',' + xfa.resolveNode('Calc').who + ',' \
+            + form1.resolveNode('Only') + ',' + page1.resolveNode('Only').v";
+        assert_eq!(with_objects(&mut s, calls, &objects).as_deref(), Ok("outer,inner,inner,null,1"));
+    }
+
     /// The #5079 reproduction on the XFA-open path: an initialize script of `/'/` followed by
     /// 64,000 `(` overflowed the `pdfcraft-xfa-session` thread's stack and aborted the app. The
     /// nesting guard reads past the regex's quote, so the script is refused and the session stays

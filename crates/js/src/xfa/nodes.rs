@@ -468,7 +468,7 @@ fn object_by_som(ctx: &mut Context, from: usize, expr: &str) -> JsResult<JsValue
     }
     let name = name.split('[').next().unwrap_or(name);
     let found = match (parent, through) {
-        (None, false) => super::objects::named_object(ctx, name)?,
+        (None, false) => super::objects::scoped_object(ctx, from, name)?,
         _ => match node(ctx)? {
             Some(i) => super::objects::child_object(ctx, i, name)?,
             None => JsValue::undefined(),
