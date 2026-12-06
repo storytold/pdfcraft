@@ -313,6 +313,9 @@ pub struct PageSession {
     pub(crate) text_links: HashMap<usize, (Arc<PageText>, Arc<[TextLink]>)>,
     /// The link preview drawn in the last pass: the destination page and where on screen (`link_preview`).
     pub link_preview: Option<(usize, Rect)>,
+    /// The link (page, annotation index) under the pointer whose preview picture could not be made: it keeps its Go
+    /// to page tip.
+    pub link_preview_failed: Option<(usize, usize)>,
     pub(crate) text_failed: HashSet<usize>,
     /// The background jobs that extract text layers, made on the first pass that has the app's job host.
     // PLAN: pdf-canvas-w10's `want_text` and `cache.rs` read `text_queue` as a `JobQueue`; they take this `Option`
@@ -440,6 +443,7 @@ impl PageSession {
             texts: HashMap::new(),
             text_links: HashMap::new(),
             link_preview: None,
+            link_preview_failed: None,
             text_failed: HashSet::new(),
             text_queue: None,
             highlight_fields,
@@ -1968,7 +1972,13 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     if let Some(e) = crate::comments::composer(ui, view, info, &app.comment_prefs) {
         view.session.pending_edit = Some(e);
     }
-    view.session.link_preview = link_preview::show(ui, &app.session, doc_id, view, info, body_out.hovered_link);
+    // An invisible pass (a layout's sizing pass) draws no pages and so finds no link under the pointer: it leaves the
+    // preview, its anchor and a failed picture's link as they are.
+    if ui.is_visible() {
+        let shown = link_preview::show(ui, &app.session, doc_id, view, info, body_out.hovered_link);
+        view.session.link_preview = shown.ok().flatten();
+        view.session.link_preview_failed = shown.err();
+    }
     let popups = crate::comments::note_popups(ui, view, info, &app.comment_prefs, doc.comments_hidden(), allowed, body_out.hovered_comment);
     if let Some(e) = popups {
         let session = &mut view.session;

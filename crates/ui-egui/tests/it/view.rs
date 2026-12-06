@@ -1091,6 +1091,21 @@ fn a_link_to_a_missing_page_keeps_its_tip() {
     assert!(h.state().views[0].session.link_preview.is_none(), "and no preview");
 }
 
+/// A link whose destination's picture could not be made shows its Go to page tip. The failure is recorded by hand,
+/// as `link_preview::show` records it each pass (a page the renderer refuses is not one a small test file can hold).
+#[test]
+fn a_link_whose_picture_failed_shows_its_tip() {
+    let mut h = links_harness();
+    h.hover_at(on_links_page(&h, 100.0, 295.0));
+    h.run_steps(4);
+    assert!(h.query_by_label("Go to page 3").is_none(), "the preview stands in for the tip");
+    for _ in 0..6 {
+        h.state_mut().views[0].session.link_preview_failed = Some((0, 0));
+        h.run_steps(1);
+    }
+    assert!(h.query_by_label("Go to page 3").is_some(), "the tip shows instead");
+}
+
 /// Bookmarks and a link with positioned destinations (ISO 32000-2 §12.3.2.2). Page 2's crop box
 /// is away from the origin (x 50..350, y 100..500), so its user-space y 420 is 20% down the page.
 const DESTS: &[u8] = b"%PDF-1.7

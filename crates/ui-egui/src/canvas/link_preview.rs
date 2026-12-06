@@ -123,7 +123,8 @@ fn placement(pointer: Pos2, size: egui::Vec2, bounds: Rect) -> Pos2 {
 
 /// Shows the preview of the link `index` on `page` of `doc_view` when it goes to a place in this document, and returns
 /// the destination page and where the preview was drawn. Nothing for links that go elsewhere (web addresses, other
-/// files, scripts): their tip says where they go.
+/// files, scripts): their tip says where they go. `Err` names the link (page, annotation index) whose picture could
+/// not be made, which shows its tip instead.
 pub(crate) fn show(
     ui: &egui::Ui,
     session: &Session,
@@ -131,12 +132,7 @@ pub(crate) fn show(
     doc_view: &DocView,
     info: &DocInfo,
     hovered: Option<(usize, usize)>,
-) -> Option<(usize, Rect)> {
-    // An invisible pass (a layout's sizing pass) draws no pages and so finds no link under the pointer: it keeps the
-    // anchor of the link the pointer rests on.
-    if !ui.is_visible() {
-        return None;
-    }
+) -> Result<Option<(usize, Rect)>, (usize, usize)> {
     let ctx = ui.ctx();
     // Only a link to a page of this document has a preview; any other hover forgets where the last one opened, so
     // coming back to that link opens it at the pointer again.
@@ -147,7 +143,7 @@ pub(crate) fn show(
         });
     let (Some((link, target, dest, page)), Some(view), Some(pointer)) = (found, doc_view.canvas, ctx.pointer_hover_pos()) else {
         forget(ctx, doc_view.view_key());
-        return None;
+        return Ok(None);
     };
     let rotation = doc_view.view.rotation;
     let dest = resolved(*dest, doc_view.place_at_corner(info));
@@ -159,7 +155,7 @@ pub(crate) fn show(
     let zoom = view.zoom as f32;
     let bounds = view.rect.shrink(8.0);
     if !zoom.is_finite() || zoom <= 0.0 || !bounds.is_positive() {
-        return None;
+        return Ok(None);
     }
     let ppp = ctx.pixels_per_point();
     let (dw, dh) = displayed(page, rotation);
@@ -175,8 +171,10 @@ pub(crate) fn show(
     let source = DocPages::new(session, doc).rotated(rotation).revisions(&doc_view.revisions);
     let texture = match store.state(ctx, &source, target, &request, Priority::VISIBLE) {
         TextureState::Ready(texture) => texture,
+        // A picture that could not be made is not asked again: the link shows its tip instead.
+        TextureState::Failed { .. } => return Err((link.page, link.index)),
         // Nothing until the picture is drawn: no frame or progress mark flashes up over the page.
-        _ => return None,
+        _ => return Ok(None),
     };
     let sized = texture.sized();
     let size = sized.size / ppp;
@@ -201,7 +199,7 @@ pub(crate) fn show(
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("pdfcraft-link-preview")));
     painter.add(shadow.as_shape(rect, egui::CornerRadius::ZERO));
     painter.image(sized.id, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), egui::Color32::WHITE);
-    Some((*target, rect))
+    Ok(Some((*target, rect)))
 }
 
 #[cfg(test)]

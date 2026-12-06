@@ -179,8 +179,11 @@ impl LinksOnPage<'_> {
     fn follow_parts(&self, out: &mut Vec<PagePart>) {
         for link in self.info.links.iter().filter(|l| l.page == self.page) {
             // With previews on, a link to a page of this document shows its destination's picture instead
-            // (`link_preview`); one to a page the document doesn't have keeps its tip, as no picture can show.
-            let previewed = self.previews && matches!(link.target, LinkTarget::Page(target, _) if target < self.info.pages.len());
+            // (`link_preview`); one to a page the document doesn't have, or whose picture could not be made, keeps
+            // its tip.
+            let previewed = self.previews
+                && matches!(link.target, LinkTarget::Page(target, _) if target < self.info.pages.len())
+                && self.session.link_preview_failed != Some((link.page, link.index));
             let tip = (self.unobstructed && !previewed).then(|| target_label(self.info, &link.target));
             for shape in self.link_shapes(link) {
                 out.push(link_part(Owner::Link { index: link.index }, self.page, shape, tip.clone()));
