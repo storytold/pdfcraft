@@ -1,4 +1,4 @@
-//! Installed CJK faces for CID fonts a PDF doesn't embed.
+//! Installed faces for CID fonts a PDF doesn't embed.
 //!
 //! Acrobat and other tools often write Chinese, Japanese or Korean text with one of the Adobe
 //! collections (Adobe-Japan1, GB1, CNS1, Korea1) and a font name such as `KozGoPr6N-Medium` or
@@ -10,11 +10,13 @@
 //! (docs/development.md "Fonts and attribution"), Noto CJK and Source Han are left out on purpose (clean-room.md), and
 //! `PDFCRAFT_SYSTEM_FONTS=0` turns it off, as for the interface font.
 //!
-//! A CID font of the Identity collection (`/Identity-H`, `Adobe-Identity`) has no regional
-//! collection to pick a face by: its CIDs are the glyph ids of the font it names, so only that
-//! very font draws it. On Windows such a font named after an installed face (`SimSun`, as Word
-//! writes Chinese it doesn't embed) is drawn with that face, and only when the face carries the
-//! name (#6168); any other Identity font still gets no installed face.
+//! A CID font of the Identity collection (`/Identity-H`, `Adobe-Identity`), or of a collection no
+//! Adobe registry defines (AutoCAD writes `PDFAUTOCAD-Indentity0`), has no regional collection to
+//! pick a face by: its CIDs are the glyph ids of the font it names, so only that very font draws
+//! it. On Windows such a font named after an installed face (`SimSun`, as Word writes Chinese it
+//! doesn't embed; `ArialMT`, as AutoCAD writes text with `²` or accents) is drawn with that face,
+//! and only when the face carries the name (#6168, #6340); any other such font still gets no
+//! installed face.
 
 use std::collections::HashMap;
 use std::io::Read as _;
@@ -146,6 +148,12 @@ const WINDOWS_NAMED_FACES: &[(&str, &str)] = &[
     ("MalgunGothic", "malgun.ttf"),
     ("Gulim", "gulim.ttc"),
     ("Batang", "batang.ttc"),
+    // AutoCAD writes text with `²` or accented letters in a TrueType CID font named after Arial,
+    // of a collection of its own (#6340). Each style is a face of its own file.
+    ("ArialMT", "arial.ttf"),
+    ("Arial-BoldMT", "arialbd.ttf"),
+    ("Arial-ItalicMT", "ariali.ttf"),
+    ("Arial-BoldItalicMT", "arialbi.ttf"),
 ];
 
 /// Listed families whose bold is a face of its own, in a file of its own. Windows draws a bold
@@ -211,13 +219,14 @@ fn face_named(bytes: &[u8], wanted: impl Fn(StringId, &str) -> bool) -> Option<u
 
 /// The installed face to draw a CID font of `query`'s collection with, as `(data, face index)`.
 /// `None` when it is turned off, the collection isn't one of the four, or nothing fits; for the
-/// Identity collection, when the font doesn't name an installed Windows face ([`named_face_in`]).
+/// Identity collection or one no Adobe registry defines, when the font doesn't name an installed
+/// Windows face ([`named_face_in`]).
 pub(crate) fn fallback(query: &FallbackFontQuery) -> Option<(FontData, u32)> {
     if cfg!(target_arch = "wasm32") || std::env::var_os("PDFCRAFT_SYSTEM_FONTS").is_some_and(|v| v == "0") {
         return None;
     }
     let collection = &query.character_collection.as_ref()?.family;
-    if *collection == CidFamily::AdobeIdentity {
+    if matches!(collection, CidFamily::AdobeIdentity | CidFamily::Custom { .. }) {
         if !cfg!(windows) {
             return None;
         }

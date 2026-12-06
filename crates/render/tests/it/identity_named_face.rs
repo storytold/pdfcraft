@@ -1,6 +1,7 @@
-//! A Type 0 font with `/Identity-H` that the document names but doesn't embed (#6168): its CIDs
-//! are the glyph ids of the font it names (ISO 32000-2 §9.7.4.2, `/CIDToGIDMap` /Identity), so
-//! given that very face as its substitute, the text draws as it would with the font embedded.
+//! A Type 0 font with `/Identity-H` that the document names but doesn't embed (#6168), of the
+//! Identity collection or of one no Adobe registry defines (AutoCAD's, #6340): its CIDs are the
+//! glyph ids of the font it names (ISO 32000-2 §9.7.4.2, `/CIDToGIDMap` /Identity), so given that
+//! very face as its substitute, the text draws as it would with the font embedded.
 //! Contributor-original synthetic fixtures; the face is the repository's Inter.
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_interpret::font::{FontData, FontQuery};
@@ -12,18 +13,23 @@ use std::sync::Arc;
 
 const INTER: &[u8] = include_bytes!("../../../../assets/fonts/Inter-Regular.ttf");
 
-/// The page shows "HI" by Inter's glyph ids in a CIDFontType2 named `Inter-Regular`, with no
-/// `/ToUnicode`; `embed` puts Inter in the descriptor as `/FontFile2`.
-fn page(embed: bool) -> Vec<u8> {
+/// The Adobe-Identity collection, as Word writes a font it doesn't embed.
+const ADOBE_IDENTITY: (&str, &str) = ("Adobe", "Identity");
+/// The collection AutoCAD writes for its Arial (`Indentity0`, as it spells it).
+const AUTOCAD: (&str, &str) = ("PDFAUTOCAD", "Indentity0");
+
+/// The page shows "HI" by Inter's glyph ids in a CIDFontType2 named `name` of `collection`, with
+/// no `/ToUnicode`; `embed` puts Inter in the descriptor as `/FontFile2`.
+fn page(name: &str, collection: (&str, &str), embed: bool) -> Vec<u8> {
     let font = skrifa::FontRef::new(INTER).unwrap();
     let gids: Vec<u32> = "HI".chars().map(|c| font.charmap().map(c).unwrap().to_u32()).collect();
-    identity_page("Inter-Regular", &gids, embed.then_some(INTER))
+    identity_page(name, collection, &gids, embed.then_some(INTER))
 }
 
 /// A one-page document showing the glyph ids `gids` at 60 pt in a Type 0 font with
-/// `/Identity-H`, its descendant a CIDFontType2 of the Adobe-Identity collection named `name`,
-/// without `/ToUnicode`, and with `file` as its `/FontFile2` when given.
-fn identity_page(name: &str, gids: &[u32], file: Option<&[u8]>) -> Vec<u8> {
+/// `/Identity-H`, its descendant a CIDFontType2 named `name` of the collection `(registry,
+/// ordering)`, without `/ToUnicode`, and with `file` as its `/FontFile2` when given.
+fn identity_page(name: &str, (registry, ordering): (&str, &str), gids: &[u32], file: Option<&[u8]>) -> Vec<u8> {
     let codes: String = gids.iter().map(|g| format!("{g:04X}")).collect();
     let body = format!("BT /F1 60 Tf 10 20 Td <{codes}> Tj ET");
     let mut objects = vec![
@@ -34,7 +40,7 @@ fn identity_page(name: &str, gids: &[u32], file: Option<&[u8]>) -> Vec<u8> {
         format!("<< /Type /Font /Subtype /Type0 /BaseFont /{name} /Encoding /Identity-H /DescendantFonts [6 0 R] >>"),
         format!(
             "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{name} \
-             /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor 7 0 R /DW 700 >>"
+             /CIDSystemInfo << /Registry ({registry}) /Ordering ({ordering}) /Supplement 0 >> /FontDescriptor 7 0 R /DW 700 >>"
         ),
         format!(
             "<< /Type /FontDescriptor /FontName /{name} /Flags 32 /FontBBox [-700 -300 2600 1100] \
@@ -63,12 +69,16 @@ fn identity_page(name: &str, gids: &[u32], file: Option<&[u8]>) -> Vec<u8> {
     bytes
 }
 
-/// The page's pixels, with a resolver that answers an Identity font's fallback request with
-/// Inter when `substitute` is set, and every other request with nothing.
+/// The page's pixels, with a resolver that answers the fallback request of an Identity font, or
+/// of one of a collection no Adobe registry defines, with Inter when `substitute` is set, and
+/// every other request with nothing.
 fn pixels(bytes: Vec<u8>, substitute: bool) -> Vec<u8> {
     let settings = InterpreterSettings {
         font_resolver: Arc::new(move |query| match query {
-            FontQuery::Fallback(f) if substitute && f.character_collection.as_ref().is_some_and(|cc| cc.family == CidFamily::AdobeIdentity) => {
+            FontQuery::Fallback(f)
+                if substitute
+                    && f.character_collection.as_ref().is_some_and(|cc| matches!(cc.family, CidFamily::AdobeIdentity | CidFamily::Custom { .. })) =>
+            {
                 Some((Arc::new(INTER.to_vec()) as FontData, 0))
             }
             _ => None,
@@ -87,10 +97,23 @@ fn inked(pixels: &[u8]) -> usize {
 
 #[test]
 fn an_identity_font_drawn_with_the_face_it_names_matches_the_font_embedded() {
-    let embedded = pixels(page(true), false);
+    let embedded = pixels(page("Inter-Regular", ADOBE_IDENTITY, true), false);
     assert!(inked(&embedded) > 200, "the embedded font draws HI");
-    assert_eq!(inked(&pixels(page(false), false)), 0, "without the face, nothing is drawn");
-    assert!(pixels(page(false), true) == embedded, "the named face draws the same glyphs where the embedded font does");
+    assert_eq!(inked(&pixels(page("Inter-Regular", ADOBE_IDENTITY, false), false)), 0, "without the face, nothing is drawn");
+    assert!(
+        pixels(page("Inter-Regular", ADOBE_IDENTITY, false), true) == embedded,
+        "the named face draws the same glyphs where the embedded font does"
+    );
+}
+
+/// #6340: AutoCAD names its Arial `ArialMT`, a name that stands for a standard font, in a
+/// collection of its own. The font is still asked for by name, so given the face it names, it
+/// draws as with the font embedded rather than with the standard font's glyphs.
+#[test]
+fn a_font_of_autocads_collection_named_after_a_standard_font_draws_with_the_face_it_names() {
+    let embedded = pixels(page("ArialMT", AUTOCAD, true), false);
+    assert!(inked(&embedded) > 200, "the embedded font draws HI");
+    assert!(pixels(page("ArialMT", AUTOCAD, false), true) == embedded, "the named face draws the same glyphs where the embedded font does");
 }
 
 /// Through the viewer's own font resolver, on Windows: a SimSun Identity font the document
@@ -127,7 +150,7 @@ fn windows_draws_an_identity_simsun_font_on_screen_only() {
         return;
     };
     let gids: Vec<u32> = "\u{4E2D}\u{6587}".chars().map(|c| face.charmap().map(c).expect("SimSun maps it").to_u32()).collect();
-    let bytes = Arc::new(identity_page("ABCDEF+SimSun", &gids, None));
+    let bytes = Arc::new(identity_page("ABCDEF+SimSun", ADOBE_IDENTITY, &gids, None));
     let ink = |config: RenderConfig| {
         let mut renderer = PageRenderer::new(bytes.clone(), config);
         let image = renderer.render(RenderRequest { page: 0, scale: 1.0, ..Default::default() });
@@ -136,4 +159,37 @@ fn windows_draws_an_identity_simsun_font_on_screen_only() {
     };
     assert!(ink(RenderConfig::default().on_screen()) > 100, "the installed SimSun draws it on screen");
     assert_eq!(ink(RenderConfig::default()), 0, "exports use no installed face");
+}
+
+/// Through the viewer's own font resolver, on Windows: AutoCAD's `ArialMT`, which the document
+/// doesn't embed, draws "m²" with the installed Arial on screen as it does with Arial embedded,
+/// and the export configuration, which uses no installed face, draws it otherwise (#6340).
+/// Skipped where Arial isn't installed or installed faces are turned off.
+#[cfg(windows)]
+#[test]
+fn windows_draws_autocads_arial_with_the_installed_arial_on_screen_only() {
+    use pdfcraft_render::{PageRenderer, RenderConfig, RenderRequest};
+    if std::env::var_os("PDFCRAFT_SYSTEM_FONTS").is_some_and(|v| v == "0") {
+        eprintln!("installed faces are turned off: skipped");
+        return;
+    }
+    let fonts = std::env::var_os("WINDIR")
+        .or_else(|| std::env::var_os("SystemRoot"))
+        .map_or_else(|| std::path::PathBuf::from(r"C:\Windows"), std::path::PathBuf::from)
+        .join("Fonts");
+    let Ok(arial) = std::fs::read(fonts.join("arial.ttf")) else {
+        eprintln!("Arial is not installed here: skipped");
+        return;
+    };
+    let face = skrifa::FontRef::new(&arial).expect("arial.ttf is a font");
+    let gids: Vec<u32> = "m\u{B2}".chars().map(|c| face.charmap().map(c).expect("Arial maps it").to_u32()).collect();
+    let draw = |file: Option<&[u8]>, config: RenderConfig| {
+        let mut renderer = PageRenderer::new(Arc::new(identity_page("ArialMT", AUTOCAD, &gids, file)), config);
+        let image = renderer.render(RenderRequest { page: 0, scale: 1.0, ..Default::default() });
+        assert!(image.error.is_none(), "{:?}", image.error);
+        image.rgba.as_ref().to_vec()
+    };
+    let embedded = draw(Some(&arial), RenderConfig::default());
+    assert!(draw(None, RenderConfig::default().on_screen()) == embedded, "the installed Arial draws it on screen");
+    assert!(draw(None, RenderConfig::default()) != embedded, "exports use no installed face");
 }
