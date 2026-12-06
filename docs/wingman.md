@@ -1,5 +1,7 @@
 # Wingman in PdfCraft
 
-In the desktop app, enable **Preferences → General → Show Wingman pane** and select **Wingman** on the mode toolbar. Open a PDF to use page and editing tools.
+Enable **Preferences → General → Show Wingman pane** and select **Wingman** on the mode toolbar. Open a PDF to use page and editing tools.
 
-The [PdfCraft Wingman guide](https://github.com/CommanderTurtle/craft-libs/blob/feat/wingman/integrations/wingman/editors/pdfcraft/docs/wingman.md) describes the panel, tools, and supported commands. The [shared integration](https://github.com/CommanderTurtle/craft-libs/tree/feat/wingman/integrations/wingman) owns the implementation; this workspace’s Cargo pin selects the version compiled by `cargo build --release`.
+From this app checkout, run `cargo build --release`. Cargo includes Wingman when `../craft-ai-integrations/integrations/wingman` is present; without it the same command builds the regular app. No feature flag, model server, or prebuilt Wingman binary is required to build.
+
+The companion checkout contains this editor’s tool guide at `integrations/wingman/editors/pdfcraft/docs/wingman.md`.
