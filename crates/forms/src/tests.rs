@@ -8661,6 +8661,50 @@ fn xfa_per_option_hover_edits_refuse_before_changing_the_group() {
 }
 
 #[test]
+fn xfa_radio_hover_edits_compare_decoded_help() {
+    // Original synthetic objects: display-equivalent names and PDF text encodings.
+    for (parent, option) in [
+        (Object::Name(b"A#B".to_vec()), Object::from(PdfString::text("A#B"))),
+        (Object::from(PdfString::text("A#B")), Object::Name(b"A#B".to_vec())),
+        (Object::from(PdfString::literal(vec![0xe9])), Object::from(PdfString::literal(vec![0xfe, 0xff, 0, 0xe9]))),
+        (Object::from(PdfString::text("Group help")), Object::Name(Vec::new())),
+    ] {
+        for scripted in [false, true] {
+            let mut doc = fixture();
+            let group = field(&fields(&doc), "size").clone();
+            doc.update_dict(group.obj, |d| d.set(b"PCXfaToolTip".to_vec(), parent.clone())).unwrap();
+            for w in &group.widgets {
+                doc.update_dict(w.obj, |d| d.set(b"PCXfaToolTip".to_vec(), option.clone())).unwrap();
+            }
+            if scripted {
+                apply_script_changes(
+                    &mut doc,
+                    &[FieldChange { name: "size".into(), user_name: Some("New help".into()), ..Default::default() }],
+                    &mut NoScripts,
+                )
+                .unwrap();
+            } else {
+                set_props(&mut doc, "size", &FieldProps { tooltip: Some("New help".into()), ..Default::default() }).unwrap();
+            }
+            let reopened = reopen(&doc);
+            let all = fields(&reopened);
+            let edited = field(&all, "size");
+            assert_eq!(edited.hover_tooltip(None), Some("New help"));
+            for w in &edited.widgets {
+                assert_eq!(edited.hover_tooltip(Some(w)), Some("New help"));
+            }
+            doc.update_dict(group.widgets[0].obj, |d| d.set(b"PCXfaToolTip".to_vec(), Object::Name(b"Distinct help".to_vec()))).unwrap();
+            let before = write_incremental(&doc, &SaveOptions::default()).unwrap();
+            let result = set_props(&mut doc, "size", &FieldProps { tooltip: Some("Refused".into()), required: Some(true), ..Default::default() });
+            assert!(
+                matches!(result, Err(FormError::Invalid(ref message)) if message.contains("size") && message.contains("independent option help"))
+            );
+            assert_eq!(write_incremental(&doc, &SaveOptions::default()).unwrap(), before);
+        }
+    }
+}
+
+#[test]
 fn xfa_radio_hover_edits_update_empty_and_inherited_options_without_changing_prompts() {
     for old in ["", "Old group help"] {
         let mut doc = fixture();

@@ -235,10 +235,11 @@ unsuppressed names fall back to the field identifier. Radio options use their ow
 then the group prompt; parent speech suppression takes precedence over either prompt.
 `widget_names` is emitted only for XFA radio fields. Tooltip properties and AcroForm `userName`
 read/write pointer help without replacing the selected prompt. Radio-group edits update the group
-and options with empty or identical stored help. Distinct option help causes a refusal naming the
+and options with empty or equal decoded help. Distinct option help causes a refusal naming the
 field before any direct, bulk or script-batch mutation. This also applies to XFA options moved into
-an ordinary group. Comparison uses stored PDF values, not budget-limited decoded strings; differently
-encoded values may conservatively count as distinct. Distinct help must be changed in the source
+an ordinary group. Comparison decodes stored help with the forms reader's 16 MiB allowance (three times
+each source byte length); equivalent Name/string and PDFDocEncoding/UTF-16 text matches.
+Unreadable or over-budget option help refuses rather than counting as empty. Distinct help must be changed in the source
 XFA template, which PdfCraft cannot edit. These edits affect the generated
 AcroForm, not the XFA template, so a later template layout can replace them.
 Field metadata has a separate 16 MiB UTF-8 emission budget (conservatively charging group metadata

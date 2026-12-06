@@ -7,7 +7,7 @@ const MAX_LAYER_STATE: usize = 1024;
 // Bound decoded XFA assist text across repeated/shared dictionaries before allocating. UTF-8
 // conversion can expand each source byte to three bytes. Field.tooltip and XfaAssist.name
 // share one decode and have at most two owned copies (thus at most twice this allowance).
-const MAX_ASSIST_TEXT_BYTES: usize = 16 << 20;
+pub(crate) const MAX_ASSIST_TEXT_BYTES: usize = 16 << 20;
 
 /// A push button's mouse-up action (`/A`, or `/AA /U`, on the field or its widget).
 fn button_action(doc: &Document, d: &Dict, widgets: &[ObjRef], scripts: &mut DecodeBudget) -> Option<af::ButtonAction> {
@@ -885,7 +885,7 @@ pub(crate) fn check_hover_budget<'a>(
 }
 
 /// Charge each copy before decoding, including shared strings repeated by hostile field trees.
-fn assist_text(doc: &Document, d: &Dict, key: &[u8], left: &mut usize) -> Option<String> {
+pub(crate) fn assist_text(doc: &Document, d: &Dict, key: &[u8], left: &mut usize) -> Option<String> {
     let object = doc.resolve(d.get(key)?);
     let bytes = match &*object {
         Object::String(s) => s.bytes.as_slice(),

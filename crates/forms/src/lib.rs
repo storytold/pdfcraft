@@ -234,19 +234,23 @@ impl Field {
     }
 
     pub(crate) fn check_hover_edit(&self, doc: &Document, replacement: &str) -> Result<(), FormError> {
-        // Compare stored values, not budget-limited reader output: omitted help is not empty.
+        // Decode stored help with the reader's allowance: omitted help must not count as empty.
         // Matching or empty copies follow the group; distinct option help needs template editing.
         let parent = doc.get(self.obj);
         let xfa = parent.as_dict().is_some_and(|d| d.contains(b"PCXfaToolTip"));
         let mut copies = 0usize;
-        let group = parent.as_dict().and_then(|d| d.get(b"PCXfaToolTip").or_else(|| d.get(b"TU"))).map(|v| doc.resolve(v));
-        for w in &self.widgets {
+        let mut left = read::MAX_ASSIST_TEXT_BYTES;
+        let group = parent.as_dict().and_then(|d| {
+            let key: &[u8] = if xfa { b"PCXfaToolTip" } else { b"TU" };
+            read::assist_text(doc, d, key, &mut left)
+        });
+        // A merged widget is the group itself; do not charge or compare its help twice.
+        for w in self.widgets.iter().filter(|w| w.obj != self.obj) {
             let obj = doc.get(w.obj);
-            let Some(tip) = obj.as_dict().and_then(|d| d.get(b"PCXfaToolTip")) else { continue };
-            copies = copies.saturating_add(usize::from(w.obj != self.obj));
-            let tip = doc.resolve(tip);
-            let empty = tip.as_string().is_some_and(|s| s.bytes.is_empty() || s.bytes.as_slice() == [0xfe, 0xff]);
-            if !empty && group.as_deref() != Some(&*tip) {
+            let Some(d) = obj.as_dict().filter(|d| d.contains(b"PCXfaToolTip")) else { continue };
+            copies = copies.saturating_add(1);
+            let tip = read::assist_text(doc, d, b"PCXfaToolTip", &mut left);
+            if !tip.as_deref().is_some_and(|text| text.is_empty() || Some(text) == group.as_deref()) {
                 return Err(FormError::Invalid(format!(
                     "{} has independent option help: edit its XFA template to change group hover help",
                     self.name
