@@ -122,6 +122,8 @@ pub(crate) struct XHost {
     /// Bytes of script object code compiled on the script's engine, by it and by the scripts that ran on that engine before
     /// it, against [`super::objects::MAX_LOADED_BYTES`].
     pub(crate) loaded_bytes: usize,
+    /// The error of each script object whose code failed on the script's engine, by its identity: it is not run again.
+    pub(crate) failed_objects: std::collections::HashMap<String, String>,
     /// A hash of the form's structure (each node's SOM and kind): the engine a session keeps serves the next script while it is
     /// the same, the objects it built pointing at the same nodes.
     pub(crate) shape: u64,
@@ -187,6 +189,7 @@ impl XHost {
             messages: 0,
             objects: Vec::new(),
             loaded_bytes: 0,
+            failed_objects: std::collections::HashMap::new(),
             shape,
         }
     }

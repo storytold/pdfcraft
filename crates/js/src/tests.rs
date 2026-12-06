@@ -2552,6 +2552,20 @@ mod session {
         assert_eq!(with_objects(&mut s, calls, &objects).as_deref(), Ok("outer,inner,inner,null,1"));
     }
 
+    /// A script object whose code throws reports its own error each time a script reaches it, and what it compiled does not
+    /// count against the bound, so other objects still load.
+    #[test]
+    fn a_failing_script_object_reports_its_own_error_every_time() {
+        let mut s = XfaSession::new(XfaDoc { page_count: 1, ..Default::default() });
+        let bad = object("Bad", None, &format!("throw new Error('boom'); // {}", "x".repeat(2 << 20)));
+        let all = [bad, object("Small", None, "var v = 1;")];
+        for _ in 0..6 {
+            let e = with_objects(&mut s, "Bad.x", &all).unwrap_err();
+            assert!(e.contains("boom") && !e.contains("MiB"), "{e}");
+        }
+        assert_eq!(with_objects(&mut s, "Small.v", &all).as_deref(), Ok("1"));
+    }
+
     /// The #5079 reproduction on the XFA-open path: an initialize script of `/'/` followed by
     /// 64,000 `(` overflowed the `pdfcraft-xfa-session` thread's stack and aborted the app. The
     /// nesting guard reads past the regex's quote, so the script is refused and the session stays
