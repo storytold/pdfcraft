@@ -258,14 +258,15 @@ pub(super) fn editor_galley(
         let free = (width - row.size.x).max(0.0);
         placed.pos.x = match own {
             Some(pdfcraft_engine::TextAlign::Center) => free / 2.0,
-            Some(pdfcraft_engine::TextAlign::Right) => free,
-            Some(pdfcraft_engine::TextAlign::Left | pdfcraft_engine::TextAlign::Justify) => 0.0,
-            // As the rewrite sets it: the spaces typed after the row's last word are drawn on its
-            // left, and a row that fills the paragraph hangs them out there.
-            None if rtl => {
+            // As the rewrite sets it, right-aligned by default or by choice: the spaces typed after
+            // the row's last word are drawn on its left, and a row that fills the paragraph hangs
+            // them out there.
+            Some(pdfcraft_engine::TextAlign::Right) | None if rtl => {
                 let hang: f32 = row.glyphs.iter().rev().take_while(|glyph| glyph.chr.is_whitespace()).map(|glyph| glyph.advance_width).sum();
                 (right_edge - row.size.x).max(-hang)
             }
+            Some(pdfcraft_engine::TextAlign::Right) => free,
+            Some(pdfcraft_engine::TextAlign::Left | pdfcraft_engine::TextAlign::Justify) => 0.0,
             None if centered => (width - row.size.x) / 2.0,
             None => (source_rect[0] - block.rect[0]) as f32 * scale,
         };

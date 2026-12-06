@@ -8193,6 +8193,21 @@ fn a_slanted_hebrew_paragraph_set_left_does_not_creep() {
     assert!((once - twice).abs() < 0.01, "{once} then {twice}");
 }
 
+/// The same for a Hebrew paragraph mirrored by a negative `Tz`: its rows run left from where they
+/// start, so its box's left edge is where they end, not where they are laid out from.
+#[test]
+fn a_mirrored_hebrew_paragraph_set_left_does_not_creep() {
+    let row = |y: u32| format!("BT /F1 12 Tf -100 Tz 300 {y} Td (EDCBA HDGF) Tj ET");
+    let mut doc = hebrew_page(&format!("{} {}", row(700), row(685)));
+    let left = |doc: &Document| text::text_lines(&reopen(doc), 0).unwrap()[0].rect[0];
+    let style = text::BlockStyle { align: Some(crate::added::Align::Left), ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some("שלום בדיוק\nשלום בדיוק"), &style).unwrap();
+    let once = left(&doc);
+    text::rewrite_block(&mut doc, 0, 0, Some("שלום בדיוק\nשלום בדיוק"), &style).unwrap();
+    let twice = left(&doc);
+    assert!((once - twice).abs() < 0.01, "{once} then {twice}");
+}
+
 /// A right-to-left row whose words fill the paragraph, with a space typed after the last one, still
 /// ends at the right edge: the space is drawn on the row's left, and the row started at the left
 /// edge ended past the right one by the space's width.
