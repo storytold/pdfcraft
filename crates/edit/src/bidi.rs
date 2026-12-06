@@ -258,7 +258,8 @@ fn reading(visual: &[Cluster], rtl: bool, wide: bool) -> Vec<Cluster> {
 /// `r`, a left-to-right stretch of `cl` (a right-to-left line put in reading order, the stretch
 /// still backwards), widened over a bracket next to it that closes or opens one inside it: a
 /// stretch starts and ends at a letter or digit, so the `)` of `A (5 , -10)` or `f'(x)` would be
-/// left in the right-to-left text around it, turned round and put before the stretch.
+/// left in the right-to-left text around it, turned round and put before the stretch. Each step
+/// reads the stretch again, so it takes in at most [`MAX_OWN_BRACKETS`].
 fn with_own_brackets(cl: &[Cluster], mut r: std::ops::Range<usize>) -> std::ops::Range<usize> {
     let unpaired = |r: &std::ops::Range<usize>| {
         let mut open: Vec<char> = Vec::new();
@@ -277,7 +278,7 @@ fn with_own_brackets(cl: &[Cluster], mut r: std::ops::Range<usize>) -> std::ops:
         unpaired + open.len()
     };
     let bracket = |i: usize| cl.get(i).is_some_and(|c| matches!(c.text.as_str(), "(" | ")" | "[" | "]" | "{" | "}"));
-    loop {
+    for _ in 0..MAX_OWN_BRACKETS {
         let now = unpaired(&r);
         let wider = [r.start.checked_sub(1).filter(|&i| bracket(i)).map(|i| i..r.end), bracket(r.end).then(|| r.start..r.end + 1)]
             .into_iter()
@@ -288,7 +289,12 @@ fn with_own_brackets(cl: &[Cluster], mut r: std::ops::Range<usize>) -> std::ops:
             _ => return r,
         }
     }
+    r
 }
+
+/// How many brackets next to a left-to-right stretch it takes in: a formula's closing brackets,
+/// not a hostile line of thousands.
+const MAX_OWN_BRACKETS: usize = 8;
 
 /// Whether the neutral at `j` sits between a left-to-right word on one side and a number on the
 /// other (UAX #9 resolves such a space to the line's direction, splitting the run).

@@ -113,13 +113,20 @@ pub(crate) fn is_centred(block: &TextBlock, lines: &[TextLine], page_centre: f64
 }
 
 pub(crate) fn group_blocks(lines: &[TextLine]) -> Vec<TextBlock> {
-    group_layout(lines, true)
+    group_layout(lines, true, latin_page(lines))
+}
+
+/// Whether the page reads left to right as a whole (see [`right_to_left_row`]): counted over all
+/// its lines, never a slice of them.
+fn latin_page(lines: &[TextLine]) -> bool {
+    crate::bidi::mostly_left_to_right(lines.iter().map(|line| line.text.as_str()))
 }
 
 /// Exporters currently represent a block with one style. Keep their style boundaries until
 /// they support rich runs, while edit selection may encompass the complete visual region.
 /// Dotted-leader entries stay on one row and use the title run's style.
 pub(crate) fn group_reading_blocks(lines: &[TextLine]) -> Vec<TextBlock> {
+    let latin = latin_page(lines);
     let mut blocks = Vec::new();
     let mut start = 0;
     let mut offset = 0;
@@ -139,16 +146,16 @@ pub(crate) fn group_reading_blocks(lines: &[TextLine]) -> Vec<TextBlock> {
         {
             // Tab leaders are a single reading row, even when the title, dots and page
             // number are separate text objects far apart. Do not merge neighbouring entries.
-            blocks.extend(group_layout(lines.get(start..offset).unwrap_or_default(), false));
+            blocks.extend(group_layout(lines.get(start..offset).unwrap_or_default(), false, latin));
             let mut line = first.clone();
             line.text = text;
             line.rect = row.iter().map(|line| line.rect).reduce(union).unwrap_or(first.rect);
-            blocks.extend(group_layout(std::slice::from_ref(&line), false));
+            blocks.extend(group_layout(std::slice::from_ref(&line), false, latin));
             start = offset + row.len();
         }
         offset += row.len();
     }
-    blocks.extend(group_layout(lines.get(start..).unwrap_or_default(), false));
+    blocks.extend(group_layout(lines.get(start..).unwrap_or_default(), false, latin));
     blocks
 }
 
@@ -235,9 +242,7 @@ fn starts_list_item(row: &[usize], lines: &[TextLine]) -> bool {
     row.iter().filter_map(|i| lines.get(*i)).map(|l| l.text.trim_start()).find(|t| !t.is_empty()).is_some_and(opens_with_marker)
 }
 
-fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
-    // Counted once for the page (see [`right_to_left_row`]).
-    let latin_page = crate::bidi::mostly_left_to_right(lines.iter().map(|line| line.text.as_str()));
+fn group_layout(lines: &[TextLine], mixed: bool, latin_page: bool) -> Vec<TextBlock> {
     let mut rows: Vec<Vec<usize>> = Vec::new();
     for (i, line) in lines.iter().enumerate() {
         let joins = rows.last().and_then(|r| r.last()).and_then(|i| lines.get(*i)).is_some_and(|prev| {
@@ -460,7 +465,8 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
 /// character with its marks and the run it came from, `None` for a space put between runs.
 /// `None` when the row is a single run or reads left to right, which join in turn. On a
 /// `latin_page` (one that reads left to right as a whole) the row is put in reading order left to
-/// right: a footnote of a German article that cites a Hebrew title reads from its left.
+/// right, a footnote of a German article that cites a Hebrew title reads from its left, unless
+/// Hebrew holds both its ends: a Hebrew sentence that quotes a Latin word reads from its right.
 fn right_to_left_row(row: &[usize], lines: &[TextLine], latin_page: bool) -> Option<Vec<(String, Option<usize>)>> {
     if row.len() < 2 {
         return None;
@@ -485,7 +491,10 @@ fn right_to_left_row(row: &[usize], lines: &[TextLine], latin_page: bool) -> Opt
         visual.extend(drawn.chars().map(|c| (c, Some(index))));
         prev = Some(line);
     }
-    Some(crate::bidi::to_logical_owned(&visual, !latin_page))
+    let mut letters = visual.iter().map(|(c, _)| *c).filter(|c| c.is_alphabetic());
+    let first = letters.next();
+    let hebrew_ends = first.zip(letters.next_back().or(first)).is_some_and(|(a, b)| crate::bidi::is_hebrew(a) && crate::bidi::is_hebrew(b));
+    Some(crate::bidi::to_logical_owned(&visual, !latin_page || hebrew_ends))
 }
 
 /// The text a width change should reflow. A `/PCSoft` line is a wrap and rejoins. A `/PCHard`
