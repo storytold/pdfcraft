@@ -9,7 +9,7 @@
 //! Any missing key, permission error or unexpected value counts as policy not set: reading the
 //! policy never panics and never blocks startup.
 
-/// Environment variable an administrator can set machine-wide to disable update checks.
+/// Environment variable that disables update checks for the processes that inherit it.
 pub const ENV_VAR: &str = "PDFCRAFT_DISABLE_UPDATE_CHECK";
 
 /// Windows policy registry subkey under `HKEY_LOCAL_MACHINE`.
