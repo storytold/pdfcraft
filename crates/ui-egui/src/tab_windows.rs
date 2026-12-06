@@ -1907,7 +1907,8 @@ mod native {
             }));
             host.route_opens(&ctx);
             assert_eq!(host.root.pending_opens.len(), 1);
-            assert_eq!(host.root.pending_opens[0].then, ["view.rotate.cw"]);
+            let commands: Vec<_> = host.root.pending_opens[0].then.iter().map(|command| command.name).collect();
+            assert_eq!(commands, ["view.rotate.cw"]);
             assert_eq!(host.root.pending_opens[0].target_group, Some((destination, crate::panes::Place::Main)));
             assert!(host.windows[0].app.pending_opens.is_empty());
             jobs.run_all();
