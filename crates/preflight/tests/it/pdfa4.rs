@@ -1287,8 +1287,8 @@ fn a_null_entry_is_no_entry_in_pdfa4s_rules() {
         let named = File { packet: packet("4", Some("2020"), Some("F")), ..with_catalog(&format!("/Names << /EmbeddedFiles {null} >>")) };
         reports(&named, Level::A4f, "6.9", "EmbeddedFiles");
     }
-    // `/NeedsRendering false` is the default: it asks for nothing.
-    passes(&with_catalog("/NeedsRendering false"), Level::A4);
+    // ISO 19005-4 6.4.2 forbids the key itself: `false` is reported too.
+    reports(&with_catalog("/NeedsRendering false"), Level::A4, "6.4.2", "NeedsRendering");
 }
 
 /// An object that is only a reference to another stands for it (ISO 32000-2 7.3.10): a component
