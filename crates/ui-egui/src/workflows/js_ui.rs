@@ -404,7 +404,7 @@ impl PdfCraftApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.start_link_script(id, page, index);
+            self.start_link_script(ctx, id, page, index);
         }
         // Script getters read the clicked view's zoom, page and field highlight, as on the
         // desktop, where starting the script sets them.
