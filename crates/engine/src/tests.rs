@@ -16863,6 +16863,17 @@ fn a_comment_imported_without_its_appearance_is_said_in_the_repair_log() {
     assert_eq!(said(&s, id), 1, "{:?}", s.get(id).unwrap().repair_log());
 }
 
+/// An FDF comment that brings an embedded file into the document says so in the repair log, which
+/// the interface shows and the tools return.
+#[test]
+fn a_file_an_fdf_comment_brings_in_is_said_in_the_repair_log() {
+    let fdf = "%FDF-1.2\n1 0 obj\n<< /FDF << /Annots [<< /Subtype /FileAttachment /NM (att1) /Page 0 /Rect [10 10 30 30] /FS << /Type /Filespec /UF (report.txt) /EF << /F 2 0 R >> >> >>] >> >>\nendobj\n2 0 obj\n<< /Length 11 >>\nstream\nhello world\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
+    let (mut s, id) = session_with(1);
+    s.apply(id, Edit::ImportData { name: "notes.fdf".into(), bytes: Arc::new(fdf.as_bytes().to_vec()) }).unwrap();
+    let log = s.get(id).unwrap().repair_log().to_vec();
+    assert!(log.iter().any(|l| l.contains("embedded file") && l.contains("report.txt") && l.contains("att1") && l.contains("11 bytes")), "{log:?}");
+}
+
 /// Six comments without their appearances: one line naming five and counting the sixth, a name
 /// holding a line break stays on that line, and a long name is cut short.
 #[test]

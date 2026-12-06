@@ -351,11 +351,53 @@ const MAX_FDF_IMPORT_VALUES: usize = 1_000_000;
 pub(crate) struct ImportBudget {
     values: usize,
     bytes: usize,
+    /// What the import may still decode to measure embedded files (the data is dropped as soon
+    /// as it is counted), over all of its comments.
+    measure: usize,
+    /// What was measured of each stream (by its reference in the FDF), so one that several
+    /// comments share is decoded once.
+    measured: HashMap<ObjRef, Option<usize>>,
 }
 
+/// At most this much embedded-file data is decoded, over a whole import, to say how big a file is.
+const MAX_MEASURED_BYTES: usize = 16 * 1024 * 1024;
+
 impl ImportBudget {
+    /// The decoded length of `stream` (the object `at` in the FDF, when it is one), measured
+    /// within what is left of the allowance (the data is dropped at once), or `None` when it
+    /// can't be: damaged, an unsupported filter, or too much for the allowance. The allowance
+    /// pays for the stream's stored length first, so the input is bounded as well as the output
+    /// (a stream too long for what is left is not decoded), and a refusal spends what is left, so
+    /// a stream that expands past it costs no more than one that decodes. A stream is measured
+    /// once: the answer is kept for the comments that share it.
+    fn measure(&mut self, at: Option<ObjRef>, stream: &pdfcraft_cos::Stream) -> Option<usize> {
+        if let Some(known) = at.and_then(|r| self.measured.get(&r)) {
+            return *known;
+        }
+        let size = match self.measure.checked_sub(stream.raw.len()) {
+            Some(left) if left > 0 => {
+                self.measure = left;
+                match stream.decoded_strict_within(left) {
+                    Ok(data) => {
+                        self.measure = left.saturating_sub(data.len());
+                        Some(data.len())
+                    }
+                    Err(_) => {
+                        self.measure = 0;
+                        None
+                    }
+                }
+            }
+            _ => None,
+        };
+        if let Some(r) = at {
+            self.measured.insert(r, size);
+        }
+        size
+    }
+
     pub(crate) fn new() -> Self {
-        Self { values: MAX_FDF_IMPORT_VALUES, bytes: MAX_FDF_BYTES }
+        Self { values: MAX_FDF_IMPORT_VALUES, bytes: MAX_FDF_BYTES, measure: MAX_MEASURED_BYTES, measured: HashMap::new() }
     }
 
     fn spend(&mut self, values: usize, bytes: usize) -> Result<(), DataError> {
@@ -524,6 +566,68 @@ pub(crate) fn fdf_body(fdf: &Document) -> Result<Dict, DataError> {
         .ok_or(DataError::UnknownFormat)
 }
 
+/// At most this many files of one comment are listed in the report; the rest are counted.
+const MAX_LISTED_FILES: usize = 16;
+/// A comment or file name in the report is cut to this many characters.
+const MAX_NAME_CHARS: usize = 200;
+
+/// The files a `FileAttachment` comment carries (its `/FS` file specification with embedded files
+/// in `/EF`), one per distinct stream: `deep` copies every stream `/EF` holds, whatever its key,
+/// so every entry is looked at, not only `/F`. Up to [`MAX_LISTED_FILES`] are listed (names cut to
+/// [`MAX_NAME_CHARS`]); the second value counts the distinct streams beyond that, so a crowded
+/// `/EF` is not under-reported. The size is the file's `/Params /Size` when it gives one, else
+/// the decoded length of a filtered stream (measured within [`MAX_MEASURED_BYTES`] for the whole
+/// import, the data dropped at once), else the stored length (`stored`, when the data can't be
+/// decoded within that allowance).
+fn attachments_of(fdf: &Document, comment: &Dict, budget: &mut ImportBudget) -> (Vec<Attachment>, usize) {
+    let none = (Vec::new(), 0);
+    if comment.get(b"Subtype").is_none_or(|s| fdf.resolve(s).as_name() != Some(b"FileAttachment".as_slice())) {
+        return none;
+    }
+    let Some(fs) = comment.get(b"FS").map(|f| fdf.resolve(f)) else { return none };
+    let Some(fs) = fs.as_dict() else { return none };
+    let Some(ef) = fs.get(b"EF").map(|e| fdf.resolve(e)) else { return none };
+    let Some(ef) = ef.as_dict() else { return none };
+    let cut = |t: String| t.chars().take(MAX_NAME_CHARS).collect::<String>();
+    let name = cut(text_of(fdf, comment, b"NM").unwrap_or_else(|| "comment".to_string()));
+    let file = cut(text_of(fdf, fs, b"UF").or_else(|| text_of(fdf, fs, b"F")).unwrap_or_else(|| "unnamed file".to_string()));
+    let mut seen: std::collections::HashSet<ObjRef> = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    let mut omitted = 0;
+    for (_, entry) in ef.iter() {
+        if let Some(r) = entry.as_ref()
+            && !seen.insert(r)
+        {
+            continue;
+        }
+        let stream = fdf.resolve(entry);
+        let Object::Stream(stream) = &*stream else { continue };
+        if out.len() >= MAX_LISTED_FILES {
+            omitted += 1;
+            continue;
+        }
+        let declared = stream
+            .dict
+            .get(b"Params")
+            .map(|p| fdf.resolve(p))
+            .and_then(|p| p.as_dict().and_then(|p| p.get(b"Size").map(|n| fdf.resolve(n).as_int())).flatten())
+            .and_then(|n| usize::try_from(n).ok());
+        // Without a declared size, a filtered stream is measured decoded (within the budget); a
+        // stream that can't be, or has no filter, gives its stored length, which for an unfiltered
+        // one is the file's size.
+        let (size, stored) = match declared {
+            Some(n) => (n, false),
+            None if stream.filters().is_empty() => (stream.raw.len(), false),
+            None => match budget.measure(entry.as_ref(), stream) {
+                Some(n) => (n, false),
+                None => (stream.raw.len(), true),
+            },
+        };
+        out.push(Attachment { comment: name.clone(), file: file.clone(), size, stored });
+    }
+    (out, omitted)
+}
+
 pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, DataError> {
     let fdf = Document::open(std::sync::Arc::new(bytes.to_vec())).map_err(|e| DataError::Malformed(e.to_string()))?;
     let body = fdf_body(&fdf)?;
@@ -561,10 +665,23 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
         // anyway points into the file and is replaced below, so it is not copied (nor what it
         // reaches).
         src.remove(b"P");
+        // An action (/A) or additional-actions dictionary (/AA) is code or a launch target from an
+        // untrusted file, and the XFDF import never carries one: neither is copied. The drop is
+        // recorded so it is not silent.
+        for key in [b"A".as_slice(), b"AA".as_slice()] {
+            if src.get(key).is_some() {
+                src.remove(key);
+                let name = text_of(&fdf, &src, b"NM").unwrap_or_else(|| "comment".to_string());
+                report.skipped.push(format!("{name}: /{} action not imported", String::from_utf8_lossy(key)));
+            }
+        }
         // A redaction mark is always drawn by PdfCraft (see `place`): its appearance is not copied.
         if src.get(b"Subtype").is_some_and(|s| fdf.resolve(s).as_name() == Some(b"Redact".as_slice())) {
             src.remove(b"AP");
         }
+        // A file attachment brings its file specification and the embedded file into the document.
+        // They are kept (they are the comment's content) but said in the report, not slipped in.
+        let (attached, unlisted) = attachments_of(&fdf, &src, &mut budget);
         let mut path: Vec<ObjRef> = a.as_ref().into_iter().collect();
         let mut target = DeepTarget { doc: &mut *doc, streams: std::mem::take(&mut copied_streams) };
         let copy = deep(&fdf, &mut target, &Object::Dict(src), 0, &mut path, &mut budget);
@@ -592,6 +709,8 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
             later.insert(r, (irt.as_ref(), parent_name));
         }
         report.comments += 1;
+        report.attachments.extend(attached);
+        report.attachments_unlisted += unlisted;
     }
     for (r, (parent_obj, parent_name)) in later {
         // The parent imported from this file, else one already in the document with its name.
