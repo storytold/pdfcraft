@@ -83,7 +83,7 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         (SignStep::Choose, _) => tl!("Sign with a Digital ID").to_string(),
         (SignStep::Configure, _) => tl!("Configure a Digital ID for Signing").to_string(),
         (SignStep::SignAs, Some(d)) => {
-            let name = d.selected.and_then(|i| app.digital_ids.get(i)).map(|e| e.name.as_str()).unwrap_or_default();
+            let name = d.selected.and_then(|i| app.digital_ids.get(i)).map(|e| e.signed_name()).unwrap_or_default();
             let verb = if d.certify.is_some() { tl!("Certify") } else { tl!("Sign") };
             crate::i18n::fmt(tl!("{verb} as \"{name}\""), &[("verb", verb), ("name", name)])
         }
@@ -468,12 +468,15 @@ fn sign_as(
         d.step = SignStep::Choose;
         return;
     };
+    // The name the saved signature shows, not the picker's label (which may carry the store's
+    // Friendly Name beside the subject): the preview must show what signing will stamp.
+    let sign_name = entry.signed_name();
     let in_os_key_store = entry.path.starts_with("keychain:") || entry.path.starts_with("windows:");
     if d.rect.is_some() || d.field.is_some() {
         let graphic = graphic_of(saved, &d.graphic);
         let (labels, in_english) = appearance_labels(crate::i18n::current());
-        let lines = detail_lines(&d.appearance, &labels, &entry.name, &d.reason, &d.location, date);
-        preview(ui, &entry.name, &d.appearance, &lines, graphic);
+        let lines = detail_lines(&d.appearance, &labels, sign_name, &d.reason, &d.location, date);
+        preview(ui, sign_name, &d.appearance, &lines, graphic);
         if in_english && d.appearance.labels {
             caption(english_note).show(ui);
         }
