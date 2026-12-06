@@ -82,6 +82,16 @@ pub(crate) fn instances(h: &XHost, parent: usize, name: &str) -> Vec<usize> {
         .unwrap_or_default()
 }
 
+/// The node a new instance of `name` under `parent` is copied from, and whose occurrence limits
+/// its instance manager reports: the first live instance, or, once a script removed the last
+/// one (a subform with `occur min="0"`), a removed one. The instance manager outlives its
+/// instances (XFA 3.3, "instanceManager"), so `_name` still finds it then.
+pub(crate) fn instance_pattern(h: &XHost, parent: usize, name: &str) -> Option<usize> {
+    let p = h.nodes.get(parent)?;
+    let named = |c: &usize| h.nodes.get(*c).is_some_and(|n| &*n.name == name);
+    instances(h, parent, name).first().copied().or_else(|| p.children.iter().copied().find(named))
+}
+
 /// Resolve a SOM expression from node `from`: `$`, `$form`, `$record`, `$host`, `xfa.form…`,
 /// `parent`, `..name` (descendant search), `name[n]`, `name[*]`, `_name`.
 pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
@@ -271,7 +281,7 @@ fn node_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
         "length" => JsValue::undefined(),
         other => {
             if let Some(child) = other.strip_prefix('_') {
-                let exists = child_named(&host(ctx)?.borrow(), idx, child).is_some();
+                let exists = instance_pattern(&host(ctx)?.borrow(), idx, child).is_some();
                 return if exists { instance_manager(ctx, idx, child) } else { Ok(JsValue::undefined()) };
             }
             // `#border`: the property, whatever the children are called.
