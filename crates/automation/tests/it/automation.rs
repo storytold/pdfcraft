@@ -3457,6 +3457,8 @@ fn protecting_through_tools() {
         ("text_word_count", json!({ "doc": re })),
         ("text_paragraphs", json!({ "doc": re, "page": 1 })),
         ("doc_export_text", json!({ "doc": re, "path": "out.txt" })),
+        ("doc_export_dxf", json!({ "doc": re, "path": "out.dxf" })),
+        ("doc_extract_vectors", json!({ "doc": re, "page": 1 })),
         ("doc_export_images", json!({ "doc": re, "folder": "pages" })),
         ("doc_export_all_images", json!({ "doc": re, "folder": "images" })),
         ("doc_export_office", json!({ "doc": re, "path": "out.docx" })),
@@ -16463,4 +16465,64 @@ fn image_pages_go_on_a_chosen_paper_size_through_every_create_tool() {
     let image_page = size(&mut a, doc_mixed, last);
     assert!(close(image_page, A4) || close(image_page, (A4.1, A4.0)), "the image page did go on the sheet: {image_page:?}");
     assert!(pages.len() > 2, "all three sources contributed pages: {}", pages.len());
+}
+
+#[test]
+fn doc_export_dxf_and_extract_vectors_preserve_ocg_layers_and_text() {
+    let dir = workdir("dxf-vectors");
+    let body = b"/OC /MC0 BDC 1 0 0 RG 10 10 80 40 re S BT /F1 12 Tf 15 20 Td (GRID-A) Tj ET EMC";
+    let objects: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 100] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /Properties << /MC0 6 0 R >> >> >>".to_vec(),
+        format!("<< /Length {} >>\nstream\n{}\nendstream", body.len(), std::str::from_utf8(body).unwrap()).into_bytes(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        b"<< /Type /OCG /Name (S-GRID) >>".to_vec(),
+    ];
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, object) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        pdf.extend_from_slice(object);
+        pdf.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+    for offset in offsets {
+        pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+    std::fs::write(dir.join("cad.pdf"), pdf).unwrap();
+
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "cad.pdf" }))["doc"].as_u64().unwrap();
+
+    let vecs = ok(&mut a, "doc_extract_vectors", json!({ "doc": doc, "page": 1, "include_text": true }));
+    assert_eq!(vecs["page"], 1);
+    assert_eq!(vecs["polylines"], 1);
+    assert_eq!(vecs["text_runs"], 1);
+    assert!(vecs["layers"].as_array().unwrap().iter().any(|l| l["name"] == "S-GRID" && l["entities"] == 2));
+
+    let dxf_res = ok(
+        &mut a,
+        "doc_export_dxf",
+        json!({
+            "doc": doc,
+            "path": "cad.dxf",
+            "pages": [1],
+            "units": "mm",
+            "include_text": true
+        }),
+    );
+    assert_eq!(dxf_res["count"], 1);
+    let file_info = &dxf_res["files"][0];
+    assert_eq!(file_info["outcome"]["polylines"], 1);
+    assert_eq!(file_info["outcome"]["text_entities"], 1);
+    assert!(file_info["outcome"]["layers"].as_array().unwrap().iter().any(|l| l == "S-GRID"));
+
+    let written = std::fs::read_to_string(dir.join("cad.dxf")).unwrap();
+    assert!(written.contains("S-GRID"));
+    assert!(written.contains("GRID-A"));
+    assert!(written.contains("LWPOLYLINE"));
 }

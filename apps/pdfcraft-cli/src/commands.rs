@@ -1,6 +1,6 @@
 use super::options::{
-    COMBINE_OPTIONS, EXTRACT_OPTIONS, INFO_OPTIONS, RENDER_OPTIONS, SPLIT_OPTIONS, TEXT_OPTIONS, can_be_path_value, needs_value, positional,
-    validate_options, value_of_flag,
+    COMBINE_OPTIONS, EXPORT_DXF_OPTIONS, EXTRACT_OPTIONS, INFO_OPTIONS, RENDER_OPTIONS, SPLIT_OPTIONS, TEXT_OPTIONS, VECTORS_OPTIONS,
+    can_be_path_value, needs_value, positional, validate_options, value_of_flag,
 };
 use super::{Arc, CliError, ImageFormat, PageRenderer, Path, PathBuf, RenderConfig, RenderRequest, RequestKind, Write, inspect, stdout_line};
 
@@ -461,4 +461,148 @@ pub(crate) fn render(args: &[String]) -> Result<(), CliError> {
         }
     }
     Ok(())
+}
+
+fn export_source_for_cli(path: &str, password: Option<&str>, command: &str) -> Result<pdfcraft_engine::export::ExportSource, CliError> {
+    let bytes = read(path)?;
+    let mut session = pdfcraft_engine::Session::new();
+    let id = session.open(path, None, bytes.clone(), password).map_err(|e| format!("{command}: {e}"))?;
+    let doc = session.get(id).ok_or_else(|| format!("{command}: the document could not be opened"))?;
+    doc.check_copying()
+        .map_err(|_| format!("{command}: the document's permissions don't allow copying its content; pass the owner password with --password"))?;
+    Ok(doc.export_source())
+}
+
+fn has_flag(args: &[String], specs: &[super::options::OptionSpec], flag_name: &str) -> bool {
+    let mut i = 0;
+    while let Some(arg) = args.get(i) {
+        if arg == flag_name {
+            return true;
+        }
+        match specs.iter().find(|s| s.name == arg.as_str()) {
+            Some(spec) if spec.takes_value => i += 2,
+            _ => i += 1,
+        }
+    }
+    false
+}
+
+pub(crate) fn export_dxf(args: &[String]) -> Result<(), CliError> {
+    use pdfcraft_engine::export::{DxfOptions, DxfUnits, DxfVersion, dxf};
+    validate_options("export-dxf", args, EXPORT_DXF_OPTIONS)?;
+    let path = *positional(args, EXPORT_DXF_OPTIONS).first().ok_or("export-dxf: missing file")?;
+    let out = value_of_flag("export-dxf", args, EXPORT_DXF_OPTIONS, "--out")?.ok_or("export-dxf: missing --out")?;
+    let password = value_of_flag("export-dxf", args, EXPORT_DXF_OPTIONS, "--password")?;
+    let src = export_source_for_cli(path, password, "export-dxf")?;
+    if src.pages == 0 {
+        return Err("export-dxf: the document has no pages".into());
+    }
+    let pages: Vec<usize> = match value_of_flag("export-dxf", args, EXPORT_DXF_OPTIONS, "--pages")? {
+        Some(list) => page_list(list)?,
+        None => (0..src.pages).collect(),
+    };
+    if let Some(&bad) = pages.iter().find(|&&p| p >= src.pages) {
+        return Err(format!("export-dxf: page {} does not exist (document has {} pages)", bad + 1, src.pages).into());
+    }
+    let units = match value_of_flag("export-dxf", args, EXPORT_DXF_OPTIONS, "--units")?.unwrap_or("mm") {
+        "mm" => DxfUnits::Millimetres,
+        "in" => DxfUnits::Inches,
+        other => return Err(format!("export-dxf: unknown --units {other:?} (expected mm or in)").into()),
+    };
+    let scale = match value_of_flag("export-dxf", args, EXPORT_DXF_OPTIONS, "--scale")? {
+        Some(s) => s.parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0).ok_or("bad --scale: expected a positive finite number")?,
+        None => 1.0,
+    };
+    let tolerance = match value_of_flag("export-dxf", args, EXPORT_DXF_OPTIONS, "--tolerance")? {
+        Some(t) => t.parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0).ok_or("bad --tolerance: expected a positive finite number")?,
+        None => 0.25,
+    };
+    let version = match value_of_flag("export-dxf", args, EXPORT_DXF_OPTIONS, "--version")?.unwrap_or("r2000").to_ascii_lowercase().as_str() {
+        "r12" => DxfVersion::R12,
+        "r13" => DxfVersion::R13,
+        "r14" => DxfVersion::R14,
+        "r2000" => DxfVersion::R2000,
+        "r2004" => DxfVersion::R2004,
+        "r2007" => DxfVersion::R2007,
+        "r2010" => DxfVersion::R2010,
+        "r2013" => DxfVersion::R2013,
+        "r2018" => DxfVersion::R2018,
+        other => return Err(format!("export-dxf: unknown --version {other:?} (r12, r13, r14, r2000, r2004, r2007, r2010, r2013, r2018)").into()),
+    };
+    let opts = DxfOptions {
+        units,
+        scale,
+        version,
+        arc_fitting: !has_flag(args, EXPORT_DXF_OPTIONS, "--no-arc-fitting"),
+        tolerance,
+        preserve_layers: !has_flag(args, EXPORT_DXF_OPTIONS, "--no-layers"),
+        include_text: has_flag(args, EXPORT_DXF_OPTIONS, "--include-text"),
+    };
+
+    let out_path = Path::new(out);
+    let multi = pages.len() > 1 || out_path.is_dir();
+    if multi {
+        std::fs::create_dir_all(out_path).map_err(|e| format!("export-dxf: {}: {e}", out_path.display()))?;
+    } else if let Some(parent) = out_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|e| format!("export-dxf: {}: {e}", parent.display()))?;
+    }
+    let stem = file_stem(path);
+    let mut written = Vec::with_capacity(pages.len());
+    for p in pages {
+        let exported = dxf(&src, p, &opts).map_err(|e| format!("export-dxf: {e}"))?;
+        let target = if multi { out_path.join(format!("{stem}_page_{}.dxf", p + 1)) } else { out_path.to_path_buf() };
+        craft::atomic::atomic_write(&target, &exported.bytes).map_err(|e| format!("{}: {e}", target.display()))?;
+        written.push(serde_json::json!({
+            "page": p + 1,
+            "path": target.to_string_lossy(),
+            "bytes": exported.bytes.len(),
+            "width": exported.width,
+            "height": exported.height,
+            "outcome": exported.outcome,
+        }));
+    }
+    let report = serde_json::json!({ "count": written.len(), "files": written });
+    let json = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+    stdout_line(format_args!("{json}"))
+}
+
+pub(crate) fn vectors(args: &[String]) -> Result<(), CliError> {
+    use pdfcraft_engine::export::{VectorExtractOptions, extract_vectors};
+    validate_options("vectors", args, VECTORS_OPTIONS)?;
+    let path = *positional(args, VECTORS_OPTIONS).first().ok_or("vectors: missing file")?;
+    let page: usize = value_of_flag("vectors", args, VECTORS_OPTIONS, "--page")?
+        .unwrap_or("1")
+        .parse()
+        .ok()
+        .filter(|p| *p > 0)
+        .ok_or("bad --page: expected a positive page number")?;
+    let max_primitives: usize = value_of_flag("vectors", args, VECTORS_OPTIONS, "--max-primitives")?
+        .unwrap_or("500")
+        .parse()
+        .ok()
+        .filter(|n| (1..=50_000).contains(n))
+        .ok_or("bad --max-primitives: expected 1..=50000")?;
+    let tolerance = match value_of_flag("vectors", args, VECTORS_OPTIONS, "--tolerance")? {
+        Some(t) => t.parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0).ok_or("bad --tolerance: expected a positive finite number")?,
+        None => 0.25,
+    };
+    let password = value_of_flag("vectors", args, VECTORS_OPTIONS, "--password")?;
+    let src = export_source_for_cli(path, password, "vectors")?;
+    let opts = VectorExtractOptions {
+        summary_only: has_flag(args, VECTORS_OPTIONS, "--summary-only"),
+        max_primitives,
+        include_text: !has_flag(args, VECTORS_OPTIONS, "--no-text"),
+        arc_fitting: !has_flag(args, VECTORS_OPTIONS, "--no-arc-fitting"),
+        tolerance,
+        ..VectorExtractOptions::default()
+    };
+    let extracted = extract_vectors(&src, page - 1, &opts).map_err(|e| format!("vectors: {e}"))?;
+    let mut value = serde_json::to_value(&extracted).map_err(|e| e.to_string())?;
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("page".into(), serde_json::json!(page));
+    }
+    let json = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
+    stdout_line(format_args!("{json}"))
 }

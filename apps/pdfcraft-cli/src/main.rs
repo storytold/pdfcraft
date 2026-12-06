@@ -67,7 +67,7 @@ mod run;
 mod ui;
 
 use check::{audit, check, check_one};
-use commands::{combine, edit, extract, info, render, split, text};
+use commands::{combine, edit, export_dxf, extract, info, render, split, text, vectors};
 use options::{OptionSpec, flag, validate_options};
 #[cfg(feature = "mcp")]
 use run::mcp;
@@ -81,6 +81,11 @@ pdfcraft-cli info   <file.pdf> [--password PW]            document summary as JS
                                                           (includes any declared PDF/A or PDF/UA level)
 pdfcraft-cli render <file.pdf> --page N [--dpi 96] --out x.png   (.png, .jpg, .tif or .pam)
 pdfcraft-cli text   <file.pdf> [--page N]                  extracted text (pages separated by form feeds)
+pdfcraft-cli vectors <file.pdf> [--page N] [--summary-only] [--max-primitives N] [--no-text] [--password PW]
+                                                          extracted vector primitives and OCG layers as JSON
+pdfcraft-cli export-dxf <file.pdf> --out path.dxf|dir [--pages 1,3-5] [--units mm|in] [--scale F]
+                      [--version r12|r2000|r2010|r2018] [--no-layers] [--include-text] [--password PW]
+                                                          export vector drawing (with OCG layers) to ASCII DXF
 pdfcraft-cli edit   <in.pdf> --out out.pdf [--rotate 1,3:90] [--delete 2,4] [--move 5:1]
                       [--insert-blank 1] [--title T] [--author A] [--full]
                       (options run in order; page numbers refer to the document after the earlier options)
@@ -141,6 +146,8 @@ fn main() -> ExitCode {
         Some("info") => info(&args[1..]),
         Some("render") => render(&args[1..]),
         Some("text") => text(&args[1..]),
+        Some("vectors") => vectors(&args[1..]),
+        Some("export-dxf") => export_dxf(&args[1..]),
         Some("edit") => edit(&args[1..]),
         Some("combine") => combine(&args[1..]),
         Some("extract") => extract(&args[1..]),
