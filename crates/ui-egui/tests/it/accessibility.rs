@@ -7,7 +7,7 @@ use crate::support::AppHarness as _;
 use craft::host::{PickKind, Picked, ScriptedFiles};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use pdfcraft_engine::a11y::{Rule, Status};
 use pdfcraft_ui_egui::{PdfCraftApp, RightPanel};
 
@@ -343,6 +343,76 @@ fn setting_alternate_text_figure_by_figure() {
     let f = doc.figures();
     assert_eq!(f.len(), 1, "the decorative one left the tags");
     assert_eq!(f[0].alt.as_deref(), Some("A grey square"));
+}
+
+/// `FIGURES` with the first figure owning a link annotation through an OBJR kid, which makes
+/// marking that figure decorative a refused edit.
+fn figures_with_a_link() -> Vec<u8> {
+    String::from_utf8_lossy(FIGURES)
+        .replace("/StructParents 0 /Resources", "/StructParents 0 /Annots [11 0 R] /Resources")
+        .replace("/S /Figure /P 6 0 R /Pg 3 0 R /K 0 >>", "/S /Figure /P 6 0 R /Pg 3 0 R /K [0 << /Type /OBJR /Obj 11 0 R >>] >>")
+        .replace("/Nums [0 [7 0 R 8 0 R]]", "/Nums [0 [7 0 R 8 0 R] 1 7 0 R]")
+        .replace("trailer", "11 0 obj << /Type /Annot /Subtype /Link /Rect [10 10 50 50] /StructParent 1 >> endobj\ntrailer")
+        .into_bytes()
+}
+
+/// When Save & Close is refused (a figure marked decorative owns an annotation), nothing is
+/// saved and the dialog stays open with everything typed for every figure and the reason, so
+/// the refused figure can be changed and the rest saved.
+#[test]
+fn a_refused_alt_text_save_keeps_what_was_typed() {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "figures.pdf", None, figures_with_a_link()).unwrap();
+            app
+        }
+    });
+    h.run_steps(4);
+    assert!(h.execute("a11y.alt_text"));
+    h.run_steps(2);
+    h.get_by_label("Figure 1 of 2 on page 1");
+    h.get_by_label_contains("decorative").click();
+    h.run_steps(1);
+    h.get_by_label("Next figure").click();
+    h.run_steps(2);
+    let field = h.get_by_role_and_label(Role::MultilineTextInput, "Alternate text");
+    field.focus();
+    field.type_text("A tall bar");
+    h.run_steps(2);
+    h.get_by_label("Save & Close").click();
+    h.run_steps(3);
+    {
+        let s = h.state();
+        let doc = s.session.get(s.views[0].id).unwrap();
+        assert_eq!(doc.can_undo(), None, "nothing was saved");
+    }
+    let dialog = h.get_by_role_and_label(Role::Dialog, "Set Alternate Text");
+    assert!(dialog.query_by_label_contains("Set alternate text failed").is_some(), "the dialog says why");
+    h.get_by_label("Figure 2 of 2 on page 1");
+    let typed = h.get_by_role_and_label(Role::MultilineTextInput, "Alternate text").value();
+    assert!(typed.is_some_and(|v| v.contains("A tall bar")), "the second figure keeps its typing");
+    h.get_by_label("Previous figure").click();
+    h.run_steps(2);
+    h.get_by_label("Figure 1 of 2 on page 1");
+    let dialog = h.get_by_role_and_label(Role::Dialog, "Set Alternate Text");
+    assert!(dialog.query_by_label_contains("Set alternate text failed").is_some(), "the reason stays while looking for the refused figure");
+    let decorative = h.get_by_label_contains("decorative");
+    assert_eq!(decorative.accesskit_node().toggled(), Some(egui::accesskit::Toggled::True), "the first figure is still marked decorative");
+    // Unmarked, the rest saves as one step.
+    decorative.click();
+    h.run_steps(1);
+    h.get_by_label("Save & Close").click();
+    h.run_steps(4);
+    assert!(h.query_by_role_and_label(Role::Dialog, "Set Alternate Text").is_none(), "saved, the dialog closes");
+    let s = h.state();
+    let doc = s.session.get(s.views[0].id).unwrap();
+    assert_eq!(doc.can_undo(), Some("Set alternate text"));
+    let alts: Vec<_> = doc.figures().into_iter().map(|f| f.alt).collect();
+    assert_eq!(alts.len(), 2, "no figure left the tags");
+    assert!(alts[1].as_deref().is_some_and(|a| a.contains("A tall bar")), "the second figure's typing was saved");
 }
 
 #[test]
