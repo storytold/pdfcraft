@@ -174,13 +174,14 @@ pub(crate) fn run_here_with(
     let mut kept = match kept {
         Some(k) => k,
         None => match Context::builder().host_hooks(std::rc::Rc::new(crate::CheckedCodeFromStrings)).build() {
-            Ok(ctx) => Kept { shape, ctx, defined: None, loaded_bytes: 0 },
+            Ok(ctx) => Kept { shape, ctx, defined: None, loaded_bytes: 0, failed_objects: Default::default() },
             Err(e) => return XfaOutcome { error: Some(format!("the script engine could not start: {e}")), ..Default::default() },
         },
     };
-    let Kept { ctx, defined, loaded_bytes, .. } = &mut kept;
+    let Kept { ctx, defined, loaded_bytes, failed_objects, .. } = &mut kept;
     // the objects' bound is the engine's: what earlier scripts compiled on it counts
     host_state.loaded_bytes = *loaded_bytes;
+    host_state.failed_objects = std::mem::take(failed_objects);
     ctx.runtime_limits_mut().set_loop_iteration_limit(limits.loop_iterations);
     ctx.runtime_limits_mut().set_recursion_limit(limits.recursion);
     ctx.insert_data(RefCell::new(host_state));
@@ -234,6 +235,7 @@ pub(crate) fn run_here_with(
         out.effects = h.effects;
         out.console = h.console;
         out.messages = h.messages;
+        *failed_objects = h.failed_objects;
     }
     clip_result(&mut out);
     // A script that froze the global object leaves nothing the next one can set up in: that one gets an engine of its own.
@@ -252,6 +254,8 @@ struct Kept {
     /// Bytes of script object code compiled on `ctx` so far, by every script that ran on it, against
     /// [`super::objects::MAX_LOADED_BYTES`].
     loaded_bytes: usize,
+    /// The objects whose code failed on `ctx`, with their error.
+    failed_objects: std::collections::HashMap<String, String>,
 }
 
 /// Whether `script` names one of the script objects it reaches (`calcs.sum()`, `form1.calcs`, `resolveNode("calcs")`): a

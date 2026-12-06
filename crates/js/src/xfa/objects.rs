@@ -288,14 +288,22 @@ fn object_at(ctx: &mut Context, k: usize) -> JsResult<JsValue> {
 /// function and variable it declares at its top level.
 fn load(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let k = arg(args, 0).to_number(ctx)? as usize;
-    let (object, this) = {
+    let (object, this, id, known) = {
         let h = host(ctx)?.borrow();
         let Some(o) = h.objects.get(k).cloned() else { return Ok(JsValue::undefined()) };
-        check_room(h.loaded_bytes, o.text.len(), &o.name)?;
+        let id = identity(&o);
+        let known = h.failed_objects.get(&id).cloned();
+        if known.is_none() {
+            check_room(h.loaded_bytes, o.text.len(), &o.name)?;
+        }
         let this = o.som.as_deref().and_then(|som| h.nodes.iter().position(|n| &*n.som == som && n.kind != XfaKind::Form));
-        (o, this)
+        (o, this, id, known)
     };
     let failed = |why: String| JsNativeError::error().with_message(format!("the script object {} did not load: {why}", object.name));
+    // an object whose code failed once fails the same way again, without running or counting again
+    if let Some(why) = known {
+        return Err(failed(why).into());
+    }
     if let Some(why) = crate::run::refuse_nesting(&object.text) {
         return Err(failed(why).into());
     }
@@ -308,13 +316,26 @@ fn load(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         h.loaded_bytes = h.loaded_bytes.saturating_add(size);
     }
     let code = format!("(function () {{\n{}\n;return (function (o) {{ {members} return o; }})({{}});\n}})", object.text);
-    let build = ctx.eval(Source::from_bytes(code.as_bytes())).map_err(|e| failed(e.to_string()))?;
-    let this = match this {
-        Some(i) => node_object(ctx, i)?,
-        None => JsValue::undefined(),
+    let built = match ctx.eval(Source::from_bytes(code.as_bytes())) {
+        Ok(build) => {
+            let this = match this {
+                Some(i) => node_object(ctx, i)?,
+                None => JsValue::undefined(),
+            };
+            match build.as_callable() {
+                Some(build) => build.call(&this, &[], ctx),
+                None => Ok(JsValue::undefined()),
+            }
+        }
+        Err(e) => Err(e),
     };
-    let Some(build) = build.as_callable() else { return Ok(JsValue::undefined()) };
-    build.call(&this, &[], ctx).map_err(|e| failed(e.to_string()).into())
+    built.map_err(|e| {
+        let why = e.to_string();
+        if let Ok(h) = host(ctx) {
+            h.borrow_mut().failed_objects.insert(id, why.clone());
+        }
+        failed(why).into()
+    })
 }
 
 /// Whether `size` more bytes of object code fit on an engine that compiled `loaded` already: an object refused counts nothing,
