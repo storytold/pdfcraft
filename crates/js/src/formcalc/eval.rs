@@ -372,17 +372,18 @@ impl Interp<'_> {
 
     /// What `resolveNode(expr)` (`many`: `resolveNodes`) from node `from` gives: the property
     /// objects a SOM expression runs into (`"field.ui.#textEdit.border.fill.color"`, XFA 3.3
-    /// p. 96), as JavaScript's `resolveNode` gives them, else the nodes it names.
+    /// p. 96), as JavaScript's `resolveNode` gives them (the first of them for `resolveNode`,
+    /// as `row[*].font` runs into several), else the nodes it names.
     fn resolved(&self, from: usize, expr: &str, many: bool) -> Val {
         let into = props::resolve_into_props(self.h, from, expr);
         if into.is_empty() {
             return self.set_val(resolve_som(self.h, from, expr), many);
         }
-        let mut vals: Vec<Val> = into.into_iter().map(|(n, p)| if p.is_empty() { Val::Node(n) } else { Val::Prop(n, p) }).collect();
-        if !many && vals.len() == 1 {
-            return vals.pop().unwrap_or(Val::Null);
+        let mut vals = into.into_iter().map(|(n, p)| if p.is_empty() { Val::Node(n) } else { Val::Prop(n, p) });
+        if !many {
+            return vals.next().unwrap_or(Val::Null);
         }
-        Val::List(vals)
+        Val::List(vals.collect())
     }
 
     fn set_val(&self, found: Vec<usize>, many: bool) -> Val {
