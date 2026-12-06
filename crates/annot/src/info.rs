@@ -184,8 +184,10 @@ pub fn summaries(doc: &Document) -> Vec<Summary> {
                 if let Some(i) = t.iter().position(|x| *x == "rg")
                     && i >= 3
                 {
-                    let f = |k: usize| t[k].parse::<f32>().unwrap_or(0.0);
-                    color = Some([f(i - 3), f(i - 2), f(i - 1)]);
+                    let f = |k: usize| t[k].parse::<f32>();
+                    if let (Ok(r), Ok(g), Ok(b)) = (f(i - 3), f(i - 2), f(i - 1)) {
+                        color = Some([r, g, b]);
+                    }
                 }
             }
             // Only usable quads, by the rule redaction apply reads them with, so a mark's outline
