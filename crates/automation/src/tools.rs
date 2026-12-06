@@ -85,10 +85,9 @@ fn schema(props: Value, required: &[&str]) -> Value {
     json!({ "type": "object", "properties": props, "required": required, "additionalProperties": false })
 }
 
-/// The language codes the engines read, as the `language` enum — from the engine's own table,
-/// so the schema and the validator can never disagree.
-fn language_enum() -> Value {
-    Value::Array(pdfcraft_engine::ocr::LANGUAGES.iter().map(|(code, _)| json!(code)).collect())
+/// The engine validates individual codes and ordered pairs against its catalog.
+fn language_schema() -> Value {
+    json!({"type":"string","description":"OCR language (default en), or an ordered Tesseract pair such as ja+en."})
 }
 
 struct T {
@@ -1574,7 +1573,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "doc": doc(),
                     "pages": pages("to recognise (default: all)"),
                     "dpi": { "type": "number", "minimum": 72, "maximum": 600, "description": "Resolution pages are read at (default 300; a scanned page is read at most at its own resolution)." },
-                    "language": { "type": "string", "enum": language_enum(), "description": "Document language (default en)." },
+                    "language": language_schema(),
                     "engine": { "type": "string", "enum": ["auto", "ocrs", "tesseract"], "description": "Which engine reads the pages (default ocrs). auto: ocrs first and tesseract as the second engine, combined by strategy (only the engines that can run take part)." },
                     "strategy": { "type": "string", "enum": ["primary", "confidence", "rover"], "description": "How two engines' readings combine: primary = the first engine alone; confidence = the second engine joins when the first reading's mean confidence is under 70 or unknown; rover = both always read, merged. Default: confidence with engine auto, primary otherwise." },
                     "output_mode": { "type": "string", "enum": ["searchable", "editable"], "description": "searchable (default): invisible text over the pages of the open document. editable: a NEW <document>_ocr-style file of visible text written to out; the source is not touched." },
@@ -1599,7 +1598,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "region": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
                     "pages": pages("to read (default: all)"),
                     "dpi": { "type": "number", "minimum": 72, "maximum": 600 },
-                    "language": { "type": "string", "enum": language_enum() },
+                    "language": language_schema(),
                     "engine": { "type": "string", "enum": ["auto", "ocrs", "tesseract"] },
                     "strategy": { "type": "string", "enum": ["primary", "confidence", "rover"] },
                     "auto_rotate": { "type": "boolean" },
@@ -1626,7 +1625,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "paths": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
                     "folder": { "type": "string" },
                     "dpi": { "type": "number", "minimum": 72, "maximum": 600 },
-                    "language": { "type": "string", "enum": language_enum() },
+                    "language": language_schema(),
                     "engine": { "type": "string", "enum": ["auto", "ocrs", "tesseract"] },
                     "strategy": { "type": "string", "enum": ["primary", "confidence", "rover"] },
                     "skip_text_pages": { "type": "boolean", "description": "Leave pages that already contain text alone (default true)." },
