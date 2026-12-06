@@ -153,15 +153,15 @@ fn editing_an_unlocked_xfa_input_shows_the_signed_calculation_warning() {
     crate::support::settle(&mut h);
 
     click_field(&mut h, total);
-    assert!(h.state().views[0].forms.focus.is_none(), "the protected total cannot be edited");
+    assert!(h.state().views[0].session.forms.focus.is_none(), "the protected total cannot be edited");
     click_field(&mut h, qty);
-    assert_eq!(h.state().views[0].forms.focus.as_ref().map(|field| field.name.as_str()), Some(qty));
+    assert_eq!(h.state().views[0].session.forms.focus.as_ref().map(|field| field.name.as_str()), Some(qty));
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
     h.event(egui::Event::Text("5".into()));
     h.run_steps(2);
     h.key_press_modifiers(Modifiers::NONE, Key::Tab);
     h.run_steps(4);
-    h.get_by_label_contains("kept its previous value");
+    h.get_by_label_contains(&format!("{total} kept its previous value"));
     let app = h.state();
     let doc = app.session.get(app.views[0].id).unwrap();
     let value = |name| doc.form.iter().find(|field| field.name == name).unwrap().value.as_slice();
