@@ -16,7 +16,7 @@
 
 use pdfcraft_cos::{Dict, Object, PdfString, Stream};
 use pdfcraft_fonts::shaped_text;
-use pdfcraft_fonts::{first_undrawable, literal, win_ansi, wrap_with};
+use pdfcraft_fonts::{first_undrawable, helvetica_width, literal, win_ansi, wrap_with};
 
 /// The width of `text` at `size` as appearances draw it: Helvetica, with Thai and Chinese shaped
 /// in the fallback faces that text boxes draw them with.
@@ -818,7 +818,7 @@ fn drawn_points(doc: &Document, d: &Dict) -> Option<(Vec<f64>, f64)> {
             // The caption's box: its width along the text matrix, from the descender to the
             // cap height and a little over (Helvetica, as `draw_line` sets it).
             if let Some((text, m)) = &layout.caption {
-                let width = text_width(text, CAPTION_SIZE);
+                let width = helvetica_width(text, CAPTION_SIZE);
                 for (x, y) in [(0.0, -0.25), (width, -0.25), (0.0, 1.0), (width, 1.0)].map(|(x, y)| (x, y * CAPTION_SIZE)) {
                     points.extend([m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]);
                 }
@@ -902,7 +902,7 @@ fn finish_appearance(context: &AppearanceContext<'_>, mut drawing: AppearanceDra
         let value = value.to_text();
         if value.chars().count() <= 256 && matches!(context.subtype, b"Line" | b"PolyLine" | b"Polygon") {
             let size = 10.0;
-            let x = (context.rect[0] + context.rect[2] - text_width(&value, size)) * 0.5;
+            let x = (context.rect[0] + context.rect[2] - helvetica_width(&value, size)) * 0.5;
             let y = context.rect[3] - 12.0;
             let col = context.stroke.unwrap_or([0.0, 0.47, 0.84]);
             out.extend(format!("{}BT /Helv {} Tf {} {} Td ", rg(col), n(size), n(x), n(y)).bytes());
@@ -1323,11 +1323,11 @@ fn draw_stamp(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawing) -
         if let Some(l) = &line {
             // Centred in the band, at its usual size unless the stamp was made narrower.
             let mut size = band * crate::CUSTOM_LINE_TEXT;
-            let tw = text_width(l, size);
+            let tw = helvetica_width(l, size);
             if tw > w - 4.0 && tw > 0.0 {
                 size *= ((w - 4.0) / tw).max(0.0);
             }
-            let tw = text_width(l, size);
+            let tw = helvetica_width(l, size);
             let ty = y0 + (band - size * 0.72) / 2.0;
             content.extend(format!("BT\n0.2 0.2 0.2 rg\n/Helv {} Tf\n1 0 0 1 {} {} Tm ", n(size), n(x0 + (w - tw) / 2.0), n(ty)).bytes());
             content.extend(literal(&win_ansi(l)));

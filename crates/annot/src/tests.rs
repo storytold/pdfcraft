@@ -5976,6 +5976,33 @@ fn chinese_in_a_times_text_box_keeps_times_for_the_rest() {
     assert!(fonts.get(b"PCZh1").and_then(|f| f.as_dict()).is_some_and(|f| f.name(b"Subtype") == Some(&b"Type3"[..])), "{fonts:?}");
 }
 
+/// Line captions and stamp by-lines still draw in Helvetica (WinAnsi, writing `?` for Chinese), so
+/// their centring and inline gaps measure with Helvetica's widths rather than the Chinese face's.
+#[test]
+fn standard_only_annotations_measure_chinese_with_helvetica_width() {
+    let cap_text = "测试长度";
+    let cap = ("Cap", Object::Bool(true));
+    let contents = ("Contents", Object::String(PdfString::text(cap_text)));
+    let line = line_drawing(&table_178_line([0.0, 100.0, 200.0, 100.0], &[cap, contents]));
+    let expected_x = n(100.0 - pdfcraft_fonts::helvetica_width(cap_text, 10.0) / 2.0);
+    assert!(line.contains(&format!("1 0 0 1 {expected_x} ")) && line.contains("(????) Tj"), "{line}");
+    let mut doc = fixture();
+    let stamp = Shape::Stamp { rect: [100.0, 100.0, 260.0, 142.0], stamp: StampKind::DynApproved, by: Some("张三".into()) };
+    let s = add_annotation(
+        &mut doc,
+        &NewAnnotation { page: 0, style: Style::default_for(&stamp), shape: stamp, contents: String::new(), author: "张三".into() },
+        &meta("s"),
+    )
+    .unwrap();
+    let ap = ap_content(&doc, &list(&doc, 0)[s]);
+    let by_size = 42.0 * 0.22;
+    let lw = (42.0 * 0.07_f64).clamp(1.0, 3.0);
+    let area_w = (260.0 - lw * 2.0) - (100.0 + lw * 2.0);
+    let bw = pdfcraft_fonts::helvetica_width("张三", by_size);
+    let expected_by_x = n(100.0 + lw * 2.0 + (area_w - bw) / 2.0);
+    assert!(ap.contains(&format!("1 0 0 1 {expected_by_x} ")) && ap.contains("(??) Tj"), "{ap}");
+}
+
 const QUAD: [f64; 8] = [20.0, 110.0, 40.0, 110.0, 20.0, 95.0, 40.0, 95.0];
 
 fn reals(v: &[f64]) -> Vec<Object> {
