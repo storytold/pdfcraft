@@ -228,6 +228,20 @@ impl DocumentCopyJob {
     }
 }
 
+/// A follow-up command retains its own caller's scope when pending opens are joined.
+#[derive(Clone)]
+pub(crate) struct OpenCommand {
+    pub(crate) name: &'static str,
+    pub(crate) scope: Option<crate::agent_scope::Guard>,
+}
+
+impl OpenCommand {
+    #[cfg(any(not(target_arch = "wasm32"), test))]
+    pub(crate) fn new(name: &'static str) -> Self {
+        Self { name, scope: crate::agent_scope::current() }
+    }
+}
+
 pub struct PasswordPrompt {
     pub name: String,
     pub path: Option<String>,
@@ -243,7 +257,7 @@ pub struct PasswordPrompt {
     /// path and recovery entry. Cancelling the prompt drops the association with it (#813).
     pub(crate) recovered: Option<craft::platform::autosave::RecoveryEntry>,
     /// Commands requested for this file, in order; run once the document is unlocked.
-    pub(crate) then: Vec<&'static str>,
+    pub(crate) then: Vec<OpenCommand>,
     /// A link destination to apply after the linked PDF is unlocked.
     pub(crate) after_open: Option<pdfcraft_render::RemoteDestination>,
     /// A launch-time display override, applied only after this PDF is unlocked.
@@ -262,7 +276,7 @@ pub(crate) struct OpenRequest {
     pub(crate) activate: bool,
     pub(crate) after_open: Option<pdfcraft_render::RemoteDestination>,
     pub(crate) recovered: Option<craft::platform::autosave::RecoveryEntry>,
-    pub(crate) then: Vec<&'static str>,
+    pub(crate) then: Vec<OpenCommand>,
     /// Where the open waits in the worker's queue: a file the user named goes before files
     /// reopened from the last session.
     pub(crate) priority: craft::host::queue::Priority,

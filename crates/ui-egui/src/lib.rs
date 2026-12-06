@@ -207,7 +207,7 @@ struct PendingOpen {
     activate: bool,
     after_open: Option<pdfcraft_render::RemoteDestination>,
     recovered: Option<craft::platform::autosave::RecoveryEntry>,
-    then: Vec<&'static str>,
+    then: Vec<state::OpenCommand>,
     display_override: Option<(craft::pages::PageDisplay, bool)>,
     /// An answer taken from the queue and kept back for later (a password prompt waiting for an
     /// earlier file's password retry).
@@ -562,7 +562,7 @@ pub struct PdfCraftApp {
     pub(crate) progress_cards: std::collections::HashMap<crate::notices::ProgressKey, craft::ui::runtime::toast::ToastId>,
     pub password_prompt: Option<PasswordPrompt>,
     /// Commands requested while opening files, retained across dialogs and native pickers.
-    pub(crate) open_commands: std::collections::VecDeque<(DocId, &'static str)>,
+    pub(crate) open_commands: std::collections::VecDeque<(DocId, state::OpenCommand)>,
     pub(crate) running_open_commands: bool,
     /// Whole-document text copies (#2639) reading their pages off the UI thread.
     pub(crate) text_copies: Queue<DocId, String>,

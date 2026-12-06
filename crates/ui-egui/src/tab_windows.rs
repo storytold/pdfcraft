@@ -50,7 +50,8 @@ pub(crate) struct WindowOpenRequest {
     pub order: u64,
     pub target: WindowOpenTarget,
     pub destination: Option<pdfcraft_render::RemoteDestination>,
-    pub commands: Vec<&'static str>,
+    pub commands: Vec<crate::state::OpenCommand>,
+    pub scope: Option<crate::agent_scope::Guard>,
     pub group: Option<(crate::tab_group::TabGroupId, crate::panes::Place)>,
     pub display: Option<(crate::canvas::PageDisplay, bool)>,
     pub activate: bool,
@@ -905,7 +906,7 @@ mod native {
             assert!(with_shared(&mut host.root, &mut host.windows[0].app, |child| {
                 assert!(child.execute(&ctx, "export.text"));
                 assert!(child.modal_open());
-                child.open_commands.push_back((id, "page.insert_blank"));
+                child.open_commands.push_back((id, crate::state::OpenCommand::new("page.insert_blank")));
             }));
 
             let child = &mut host.windows[0].app;
@@ -2134,6 +2135,37 @@ mod native {
 
             assert!(checked.lock().unwrap().contains(&(path, crate::agent_scope::FileUse::Read)));
             assert_eq!(host.root.active_ids().unwrap().1, target);
+        }
+
+        #[test]
+        fn a_routed_file_open_retains_its_scope_after_the_input_pass() {
+            use std::sync::Arc;
+            use std::sync::atomic::{AtomicUsize, Ordering};
+
+            let ctx = egui::Context::default();
+            let mut host = NativeWindows::new(app());
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("queued.pdf");
+            let bytes = host.root.session.create_blank(300.0, 400.0, 1).unwrap();
+            std::fs::write(&path, bytes.as_slice()).unwrap();
+            let path = path.to_string_lossy();
+            assert!(host.root.window_open_paths.reserve(&path));
+            let reads = Arc::new(AtomicUsize::new(0));
+            let guard: crate::agent_scope::Guard = Arc::new({
+                let reads = reads.clone();
+                move |_, use_| {
+                    assert_eq!(use_, crate::agent_scope::FileUse::Read);
+                    reads.fetch_add(1, Ordering::Relaxed);
+                    Ok(())
+                }
+            });
+            crate::agent_scope::confine(Some(&guard), || {
+                assert_eq!(host.root.open_path(&path), crate::OpenOutcome::Pending);
+            });
+            let before_delivery = reads.load(Ordering::Relaxed);
+            assert!(!host.root.window_open_requests.is_empty());
+            host.route_opens(&ctx);
+            assert!(reads.load(Ordering::Relaxed) > before_delivery, "delivery checks the original read scope");
         }
 
         #[test]
