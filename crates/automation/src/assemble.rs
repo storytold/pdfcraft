@@ -454,7 +454,14 @@ impl Automation {
         let dir = self.resolve(a.str("out_dir")?, true)?;
         std::fs::create_dir_all(&dir).map_err(|e| failed(format!("{}: {e}", dir.display())))?;
         let mut files = Vec::new();
+        // Names already taken in the folder (case-insensitive): a part whose name is taken gets the
+        // next free number, so Split never overwrites a file that is already there (#7997).
         let mut used = std::collections::HashSet::new();
+        for entry in std::fs::read_dir(&dir).map_err(|e| failed(format!("{}: {e}", dir.display())))?.flatten() {
+            if let Some(name) = entry.file_name().to_str() {
+                used.insert(name.to_lowercase());
+            }
+        }
         for (i, (first, last, bytes)) in parts.iter().enumerate() {
             let safe = |t: &str| t.chars().map(|c| if c.is_alphanumeric() || " -_.,()".contains(c) { c } else { '_' }).collect::<String>();
             let mut base = match titles.iter().find(|t| t.0 + 1 == *first) {
@@ -466,16 +473,39 @@ impl Automation {
                 base.truncate(end);
             }
             let file = format!("{base}.pdf");
-            // Equal titles (or titles that sanitize alike) get -2, -3, ... so no part overwrites another; compared case-insensitively.
-            let mut unique = file;
+            // The next free number, reserved with an exclusive create so a file that appears in the
+            // meantime is not replaced either; equal titles (or ones that sanitize alike) advance the
+            // same way, compared case-insensitively.
             let mut n = 1;
-            while !used.insert(unique.to_lowercase()) {
-                n += 1;
-                unique = format!("{base}-{n}.pdf");
+            loop {
+                let unique = if n == 1 { file.clone() } else { format!("{base}-{n}.pdf") };
+                if !used.insert(unique.to_lowercase()) {
+                    n += 1;
+                    continue;
+                }
+                let path = child(&dir, &unique);
+                match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                    Ok(mut handle) => {
+                        use std::io::Write;
+                        match handle.write_all(bytes).and_then(|_| handle.flush()) {
+                            Ok(()) => {
+                                files.push(json!({ "path": path.to_string_lossy(), "first_page": first, "last_page": last }));
+                                break;
+                            }
+                            Err(e) => {
+                                // The part failed to write: drop the reserved name so it is not left empty.
+                                let _ = std::fs::remove_file(&path);
+                                return Err(failed(format!("{}: {e}", path.display())));
+                            }
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        // A file appeared between the check and the create: take the next number.
+                        n += 1;
+                    }
+                    Err(e) => return Err(failed(format!("{}: {e}", path.display()))),
+                }
             }
-            let path = child(&dir, &unique);
-            write_atomic(&path, bytes)?;
-            files.push(json!({ "path": path.to_string_lossy(), "first_page": first, "last_page": last }));
         }
         Ok(json!({ "files": files }))
     }
