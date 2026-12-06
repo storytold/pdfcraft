@@ -407,6 +407,7 @@ impl Session {
             xfa_scripts_off: false,
             xfa_exited: Default::default(),
             xfa_unvalidated: Default::default(),
+            xfa_redo_unvalidated: Vec::new(),
             xfa_focus: None,
             xfa_ran_away: Default::default(),
             fonts_stale: false,

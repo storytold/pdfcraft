@@ -8476,6 +8476,40 @@ fn a_list_box_with_only_a_validate_script_validates_as_the_focus_leaves() {
     assert_eq!(s.take_js_output(id).alerts, [crate::js::Message::plain("list: its own message")], "as the focus leaves");
 }
 
+/// A list box pick undone and redone while it has the focus still validates as the focus leaves it:
+/// undo drops the pending validation with the pick, and redo gives it back.
+#[test]
+fn a_list_box_pick_undone_and_redone_still_validates_as_the_focus_leaves() {
+    use crate::js::FieldFocus::{Enter, Exit};
+    let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="list" w="2in" h="0.9in"><ui><choiceList open="always"/></ui><items><text>Apple</text><text>Banana</text></items><validate scriptTest="error"><message><text name="scriptTest">list: its own message</text></message><script contentType="application/x-javascript">this.rawValue != "Apple";</script></validate></field>
+</subform>
+</template>
+</xdp:xdp>
+"##;
+    let mut s = Session::new();
+    let id = s.open("list.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).expect("opens");
+    let _ = s.take_js_output(id);
+    assert!(s.field_focus(id, "list", 0, Enter).is_ok());
+    s.apply(id, Edit::SetFieldValue { name: "list".into(), value: FieldValue::Choice(vec!["Apple".into()]) }).unwrap();
+    s.undo(id).unwrap();
+    s.redo(id).unwrap();
+    let _ = s.take_js_output(id);
+    assert!(s.field_focus(id, "list", 0, Exit).is_ok());
+    assert_eq!(s.take_js_output(id).alerts, [crate::js::Message::plain("list: its own message")], "the redone pick validates as the focus leaves");
+    // Undone, the pick is gone and leaves nothing to validate.
+    assert!(s.field_focus(id, "list", 0, Enter).is_ok());
+    s.apply(id, Edit::SetFieldValue { name: "list".into(), value: FieldValue::Choice(vec!["Apple".into()]) }).unwrap();
+    s.undo(id).unwrap();
+    let _ = s.take_js_output(id);
+    assert!(s.field_focus(id, "list", 0, Exit).is_ok());
+    assert!(s.take_js_output(id).alerts.is_empty(), "an undone pick doesn't validate");
+}
+
 /// Revert forgets where the focus was: a check box set after it, with nothing focused, runs its
 /// exit with the change.
 #[test]

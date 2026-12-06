@@ -68,6 +68,10 @@ pub struct Document {
     /// SOM paths of the XFA list boxes picked in while they had the focus: they validate when they
     /// lose it, before their exit ([`Session::field_focus`]).
     pub(crate) xfa_unvalidated: std::collections::HashSet<String>,
+    /// What [`Session::undo`] set aside of `xfa_unvalidated` for each undone edit, innermost last:
+    /// [`Session::redo`] puts it back, since the redone pick still has the focus and still owes its
+    /// validation. A new edit forgets them with the redo history.
+    pub(crate) xfa_redo_unvalidated: Vec<std::collections::HashSet<String>>,
     /// SOM path of the XFA object that has the focus (a field's widget, a radio button), as
     /// [`Session::field_focus`] last heard: a check box or radio group set while it has the focus
     /// runs its exit scripts only when it loses it ([`xfa::on_changes`]).

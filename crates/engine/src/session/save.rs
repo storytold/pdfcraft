@@ -161,6 +161,7 @@ impl Session {
         // The changes whose exits ran are gone with the rest: skip no exit.
         doc.xfa_exited.clear();
         doc.xfa_unvalidated.clear();
+        doc.xfa_redo_unvalidated.clear();
         // Nor is any field the focus was on still edited: no check box keeps its exit for later.
         doc.xfa_focus = None;
         doc.generation += 1;

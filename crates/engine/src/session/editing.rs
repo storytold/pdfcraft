@@ -436,6 +436,7 @@ impl Session {
         // no reason to skip a later one.
         doc.xfa_exited.clear();
         doc.xfa_exited.extend(left.exited);
+        doc.xfa_redo_unvalidated.clear();
         doc.xfa_unvalidated.extend(left.unvalidated);
         if !cx.xfa_removed.is_empty() {
             let removed: Vec<String> = cx.xfa_removed.iter().map(|n| format!("{XFA_REMOVED_PREFIX}{n}")).collect();
@@ -484,9 +485,11 @@ impl Session {
         {
             sync_script_history(doc, previous, &editor.cos);
         }
-        // The change whose exit ran is undone (or redone without its scripts): skip no exit.
+        // The change whose exit ran is undone (or redone without its scripts): skip no exit. A
+        // list box pick still owes its validation, which redo gives back to it.
         doc.xfa_exited.clear();
-        doc.xfa_unvalidated.clear();
+        let pending = std::mem::take(&mut doc.xfa_unvalidated);
+        doc.xfa_redo_unvalidated.push(pending);
         doc.generation += 1;
         Ok(label)
     }
@@ -522,9 +525,10 @@ impl Session {
         {
             sync_script_history(doc, previous, &editor.cos);
         }
-        // The change whose exit ran is undone (or redone without its scripts): skip no exit.
+        // The change whose exit ran is undone (or redone without its scripts): skip no exit. A
+        // list box pick redone while it has the focus validates as the focus leaves, as it did.
         doc.xfa_exited.clear();
-        doc.xfa_unvalidated.clear();
+        doc.xfa_unvalidated = doc.xfa_redo_unvalidated.pop().unwrap_or_default();
         doc.generation += 1;
         Ok(label)
     }
