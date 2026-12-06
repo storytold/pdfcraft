@@ -256,8 +256,10 @@ fn migrate_legacy_folders() {
         if !old.is_dir() || new.exists() {
             continue;
         }
-        if let Some(parent) = new.parent() {
-            let _ = std::fs::create_dir_all(parent);
+        if let Some(parent) = new.parent()
+            && let Err(error) = std::fs::create_dir_all(parent)
+        {
+            log::warn!("could not create {}: {error}", parent.display());
         }
         match std::fs::rename(&old, &new) {
             Ok(()) => log::info!("moved {} to {}", old.display(), new.display()),
@@ -1044,7 +1046,15 @@ fn is_internal_panel(connector: &str) -> bool {
 #[cfg(target_os = "linux")]
 fn linux_display_gpus(drm: &std::path::Path) -> Vec<DisplayGpu> {
     let read_hex = |p: std::path::PathBuf| -> Option<u32> {
-        let s = std::fs::read_to_string(p).ok()?;
+        let s = match std::fs::read_to_string(&p) {
+            Ok(s) => s,
+            Err(error) => {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    log::warn!("could not read {}: {error}", p.display());
+                }
+                return None;
+            }
+        };
         u32::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok()
     };
     let mut gpus: Vec<DisplayGpu> = Vec::new();

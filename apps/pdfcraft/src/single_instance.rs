@@ -250,8 +250,10 @@ fn socket_name(session: Option<u32>, session_name: Option<&str>) -> String {
 /// however it ends. Best effort: without the lock the launch goes on as before.
 #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
 fn election(socket: &std::path::Path) -> Option<std::fs::File> {
-    if let Some(dir) = socket.parent() {
-        let _ = std::fs::create_dir_all(dir);
+    if let Some(dir) = socket.parent()
+        && let Err(error) = std::fs::create_dir_all(dir)
+    {
+        log::warn!("could not create {}: {error}", dir.display());
     }
     let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(socket.with_extension("lock")).ok()?;
     let deadline = std::time::Instant::now() + TIMEOUT;
@@ -306,8 +308,10 @@ fn claim_at(path: &std::path::Path, files: &[String], may_hand_off: bool, combin
                 }
             },
         }
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
+        if let Some(dir) = path.parent()
+            && let Err(error) = std::fs::create_dir_all(dir)
+        {
+            log::warn!("could not create {}: {error}", dir.display());
         }
         match UnixListener::bind(path) {
             Ok(listener) => return serve(listener),
