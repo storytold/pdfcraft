@@ -82,8 +82,10 @@ synchronous field callback behind an unanswered dialog.
 
 The native prompt UI is not implemented for the web build. The existing headless/unsupported
 host path cancels unanswered popups and response dialogs; no web-interaction parity is claimed.
-This work does not add timer execution, PDF annotations/layers to the JS object model, or the
-remaining document action triggers.
+Timer execution and `this.getOCGs()` layers were added later (see *Page actions, timers and layers*
+below), and catalog `/OpenAction`, Will Save (`/AA /WS`), and Will Print (`/AA /WP`) run; the
+`Annotation` object and Will Close (`/WC`), Did Save (`/DS`), and Did Print (`/DP`) triggers
+remain missing.
 
 ## Link actions
 
