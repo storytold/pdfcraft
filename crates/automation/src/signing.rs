@@ -112,6 +112,7 @@ impl Automation {
         Ok(json!({
             "field": s.field,
             "signed": s.signed,
+            "read_only": s.read_only,
             "status": if !s.signed { "unsigned" } else { match s.status { SignatureStatus::Valid => "valid", SignatureStatus::Unknown => "unknown", SignatureStatus::Invalid => "invalid" } },
             "summary": s.summary(),
             "signer": s.signer,

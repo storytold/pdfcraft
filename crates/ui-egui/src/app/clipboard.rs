@@ -135,11 +135,19 @@ impl PdfCraftApp {
         self.text_copies.reprioritize(|doc, priority| (!copied && open(views, doc)).then_some(priority));
     }
 
-    /// Copy on the canvas: with objects selected in Edit a PDF, those; with no text selected, the
-    /// selected comments with their replies; else the text; else the selected image.
+    /// Copy on the canvas: while preparing a form, the selected fields; with objects selected in
+    /// Edit a PDF, those; with no text selected, the selected comments with their replies; else
+    /// the text; else the selected image.
     pub(crate) fn copy_from_canvas(&mut self, ctx: &egui::Context, i: usize) -> bool {
         if self.views.get(i).is_some_and(|v| v.session.forms.focus.is_some() || v.organize) {
             return false;
+        }
+        if self.is_preparing()
+            && let Some(names) = self.copy_selected_fields(i)
+        {
+            // A whole-document text copy still running would put its older text over the names.
+            self.cancel_text_copies();
+            return self.put_text(&names);
         }
         // Objects selected together in Edit a PDF take the copy.
         if self.quick_tool == QuickTool::EditText && self.views.get(i).is_some_and(|v| v.session.objects.count() > 0) {
@@ -158,6 +166,13 @@ impl PdfCraftApp {
         let Some(sel) = self.views.get(i).and_then(|v| v.session.image_selection.clone()) else { return false };
         let Some(id) = self.views.get(i).map(|v| v.id) else { return false };
         self.may_copy(id) && self.copy_page_image(sel.page, sel.index)
+    }
+
+    /// Prepare's Copy in view `i`: its selected fields, with their widgets' objects.
+    fn copy_selected_fields(&mut self, i: usize) -> Option<String> {
+        let view = self.views.get_mut(i)?;
+        let form = self.session.get(view.id).map(|d| d.form.clone()).unwrap_or_default();
+        crate::prepare::copy_selected(&mut view.session.prepare, &form)
     }
 
     /// Cut on the canvas: objects selected in Edit a PDF, else the selected image.
@@ -218,6 +233,11 @@ impl PdfCraftApp {
             if !received && self.clipboard.has(&[TEXT]) { self.clipboard.read_text().ok().flatten().filter(|t| !t.is_empty()) } else { None }
         });
         let image = delivered_image.or_else(|| if received { None } else { self.clipboard.read_image().ok().flatten() });
+        // Prepare a form keeps Paste for its fields: anything else on the clipboard pastes nothing.
+        if self.is_preparing() {
+            self.paste_fields(i, text.as_deref());
+            return;
+        }
         if self.quick_tool == QuickTool::EditText && self.object_clipboard.is_some() && self.pastes_objects(text.as_deref(), image.as_ref()) {
             self.paste_objects(ctx, i);
             return;
@@ -245,6 +265,19 @@ impl PdfCraftApp {
             }
         }
         self.paste_image(ctx, page, None);
+    }
+
+    /// Paste while preparing a form: the fields Copy took, when the clipboard still holds their
+    /// copy (`text`), they still exist, and the document may be changed.
+    fn paste_fields(&mut self, i: usize, text: Option<&str>) {
+        let Some(view) = self.views.get_mut(i) else { return };
+        let Some(doc) = self.session.get(view.id) else { return };
+        if !crate::prepare::pastes_fields(&view.session.prepare, text) || !doc.allows_modification() {
+            return;
+        }
+        if let Some(edit) = crate::prepare::paste_copied(view, &doc.form, &doc.info.pages) {
+            view.session.pending_edit = Some(edit);
+        }
     }
 
     /// Copy in Edit a PDF with objects selected together: copy them for Paste in any open
@@ -578,5 +611,32 @@ mod review_tests {
         assert_eq!(jobs.waiting(), 1, "the selection's copy started");
         assert!(app.comment_clipboard.is_none(), "the comment was not copied");
         assert!(writes.lock().unwrap().is_empty(), "no comment payload reached the clipboard");
+    }
+
+    /// Review of #8604: Copy of the selected fields while a whole-document text copy is still
+    /// running drops that copy, so its older text can't land over the field names later.
+    #[test]
+    fn copying_fields_drops_a_running_text_copy() {
+        let ctx = &egui::Context::default();
+        let (mut app, writes) = app_with_clipboard();
+        let jobs = Arc::new(ManualJobs::new());
+        app.text_copies = JobQueue::new(jobs.clone(), Wake::none(), QueueOptions::default());
+        let field = pdfcraft_engine::Edit::AddField {
+            page: 0,
+            rect: [20.0, 20.0, 50.0, 50.0],
+            kind: pdfcraft_engine::NewField::CheckBox,
+            name: Some("consent".into()),
+        };
+        assert!(app.apply_edit(ctx, field));
+        let id = app.views[0].id;
+        app.views[0].session.texts.clear();
+        app.views[0].session.all_text = true;
+        assert!(app.copy_selected_text(0));
+        assert!(app.text_copies.contains(&id), "the document's text copy is running");
+        assert!(app.execute(ctx, "form.prepare"));
+        app.views[0].session.prepare.selected = Some(("consent".into(), 0));
+        assert!(app.copy_from_canvas(ctx, 0));
+        assert!(!app.text_copies.contains(&id), "the older text copy was dropped");
+        assert_eq!(writes.lock().unwrap().len(), 1, "the field names reached the clipboard");
     }
 }
