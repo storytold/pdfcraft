@@ -865,7 +865,7 @@ impl PdfCraftApp {
                     let id = self.views[i].id;
                     let hide = !self.session.get(id).is_some_and(|d| d.comments_hidden());
                     if self.session.set_hide_comments(id, hide) {
-                        self.views[i].invalidate_content();
+                        self.sync_comment_visibility();
                     }
                 }
             }

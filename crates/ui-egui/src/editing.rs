@@ -22,17 +22,6 @@ fn new_text_typed(v: &crate::DocView) -> bool {
     v.session.content.draft.as_ref().is_some_and(|d| d.index.is_none() && !d.text.trim().is_empty())
 }
 
-/// Clear an unfinished page-anchored drawing or composer when a page edit shifts or removes `page`.
-fn clear_shifted_page_comment_state(view: &mut crate::DocView, shifted_from: usize) {
-    // The shape being clicked out is on the tool's page.
-    if !view.session.comments.tool.drawing().is_empty() && view.session.comments.tool.page >= shifted_from {
-        view.session.comments.tool.cancel_drawing();
-    }
-    if view.session.comments.composer.as_ref().is_some_and(|c| !matches!(c.kind, crate::comments::ComposerKind::Edit(_)) && c.page >= shifted_from) {
-        view.session.comments.composer = None;
-    }
-}
-
 /// Keeps the pages (or comment) the user acted on selected, where they now are. `annots_before`
 /// is the page's annotations before a delete or a paste of comments (empty for other edits);
 /// `across_pages`, for markup on a text selection across pages, the page that selection ends on.
@@ -46,24 +35,30 @@ fn select_after_edit(
 ) {
     match edit {
         Edit::MovePages { pages, to } => {
-            clear_shifted_page_comment_state(view, 0);
-            let n = pages.iter().collect::<std::collections::BTreeSet<_>>().len();
+            let moved: std::collections::BTreeSet<_> = pages.iter().copied().collect();
+            let n = moved.len();
             let to = (*to).min(info.pages.len() - n);
+            if let (Some(first), Some(last)) = (moved.first(), moved.last()) {
+                let affected = (*first).min(to)..=(*last).max(to + n - 1);
+                view.session.comments.drop_shifted_page_state(|page| affected.contains(&page));
+            }
             view.select_pages(&(to..to + n).collect::<Vec<_>>());
         }
+        Edit::ReversePages { pages } => view.session.comments.drop_shifted_page_state(|page| pages.contains(&page)),
         Edit::DuplicatePages { pages, at: Some(at) } => {
-            clear_shifted_page_comment_state(view, *at);
+            view.session.comments.drop_shifted_page_state(|page| page >= *at);
             let n = pages.iter().collect::<std::collections::BTreeSet<_>>().len();
             let at = (*at).min(info.pages.len().saturating_sub(n));
             view.select_pages(&(at..at + n).collect::<Vec<_>>());
         }
         Edit::InsertBlankPage { at, .. } => {
-            clear_shifted_page_comment_state(view, *at);
+            view.session.comments.drop_shifted_page_state(|page| page >= *at);
             view.select_pages(&[(*at).min(info.pages.len() - 1)]);
         }
+        Edit::InsertPagesFrom { at, .. } => view.session.comments.drop_shifted_page_state(|page| page >= *at),
         Edit::DeletePages { pages } => {
             if let Some(&first) = pages.iter().min() {
-                clear_shifted_page_comment_state(view, first);
+                view.session.comments.drop_shifted_page_state(|page| page >= first);
             }
             view.clear_page_selection(None);
         }
@@ -80,7 +75,13 @@ fn select_after_edit(
         }
         Edit::AddAnnotation(a) => {
             // Select the new comment alone (appended last among the page's comments).
-            let newest = info.annotations.iter().filter(|x| x.page == a.page && !x.is_reply()).map(|x| x.index).max();
+            let newest = info
+                .annotations
+                .iter()
+                .filter(|x| x.page == a.page && !x.is_reply())
+                .max_by_key(|x| x.index)
+                .filter(|x| crate::comments_panel::type_visible(x, view.session.comments.hidden_types()))
+                .map(|x| x.index);
             view.session.comments.clear_selection();
             if let Some(n) = newest {
                 view.session.comments.select_keys(&[(a.page, n)]);
@@ -119,6 +120,7 @@ fn select_after_edit(
                 .annotations
                 .iter()
                 .filter(|x| x.page == *page && !x.is_reply() && !annots_before.iter().any(|b| b.name == x.name))
+                .filter(|x| crate::comments_panel::type_visible(x, view.session.comments.hidden_types()))
                 .map(|x| (*page, x.index))
                 .collect();
             view.session.comments.clear_selection();
