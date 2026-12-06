@@ -863,6 +863,10 @@ fn export_csv(app: &mut PdfCraftApp) {
                 ));
             }
             let request = PickRequest::save("measurements").file_name("measurements.csv").filter("CSV", &["csv"]);
+            if app.host.files().browser_saves() {
+                app.save_browser_output(request, csv.into_bytes(), None, None);
+                return;
+            }
             app.pick_file(request, None, move |app: &mut PdfCraftApp, _: &egui::Context, picked: Picked| {
                 let Some(path) = picked.first_path() else { return };
                 // A browser answers with a name, not a path to write: the files service hands the bytes over as a download.

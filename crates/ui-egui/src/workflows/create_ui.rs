@@ -263,6 +263,10 @@ impl PdfCraftApp {
         if let Err(e) = self.session.optimize_job(id, &settings, &[]) {
             return self.save_optimized(id, Reduce, Err(e), None);
         }
+        if self.host.files().browser_saves() {
+            self.run_optimize(ctx, id, Reduce, &settings, &[], None);
+            return;
+        }
         let Some(doc) = self.session.get(id) else { return };
         let name = optimized_name(&doc.name, Reduce);
         let folder = doc.path.as_deref().and_then(|p| Path::new(p).parent()).map(Path::to_path_buf);
@@ -325,7 +329,7 @@ impl PdfCraftApp {
         };
         match destination {
             Some(path) => self.write_optimized(path, name, folder, bytes, saved),
-            None => self.ask_where_to_save_optimized(name, folder, bytes, saved),
+            None => self.ask_where_to_save_optimized(name, folder, bytes, saved, true),
         }
     }
 
@@ -343,23 +347,40 @@ impl PdfCraftApp {
             Ok(_) => saved(self, path),
             Err(e) => {
                 self.notify_fmt("Couldn't write {path}: {e}", &[("path", &path), ("e", &e.to_string())]);
-                self.ask_where_to_save_optimized(name, folder, bytes, saved);
+                self.ask_where_to_save_optimized(name, folder, bytes, saved, true);
             }
         }
     }
 
-    /// Ask where an optimized copy goes and write it there, asking again until it is written or
-    /// the question is cancelled.
+    /// Ask where an optimized copy goes and write it there. The desktop can ask again after
+    /// each failed write. The browser retries once, usually as a download.
     fn ask_where_to_save_optimized(
         &mut self,
         name: String,
         folder: Option<PathBuf>,
         bytes: Arc<Vec<u8>>,
         saved: impl FnOnce(&mut Self, String) + 'static,
+        retry_browser: bool,
     ) {
         let mut request = PickRequest::save("reduce").file_name(name.clone()).filter("PDF", &["pdf"]);
         if let Some(folder) = &folder {
             request = request.default_directory(folder.clone());
+        }
+        if self.host.files().browser_saves() {
+            let saved = Some(Box::new(saved) as _);
+            if retry_browser {
+                // A picker refused outside a user gesture falls back to a download. That can
+                // fail too, so retry only once rather than asking again on every pass.
+                self.save_browser_output(
+                    request,
+                    bytes.as_ref().clone(),
+                    saved,
+                    Some(Box::new(move |app, saved| app.ask_where_to_save_optimized(name, folder, bytes, saved, false))),
+                );
+            } else {
+                self.save_browser_output(request, Arc::unwrap_or_clone(bytes), saved, None);
+            }
+            return;
         }
         self.pick_file(request, None, move |app, _, picked| {
             if let Some(path) = picked.paths().into_iter().next() {
