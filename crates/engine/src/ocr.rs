@@ -245,6 +245,13 @@ impl OcrPage {
     pub fn suspects(&self) -> Vec<usize> {
         self.words.iter().enumerate().filter(|(_, w)| pdfcraft_ocr::is_suspect(w.confidence)).map(|(i, _)| i).collect()
     }
+
+    /// Whether the page was skipped because it already has text (a genuine skip: the page's
+    /// own text is there and nothing was attempted) — as opposed to a page that could not
+    /// be read (render, preprocessing or engine failure).
+    pub fn skipped_because_text(&self) -> bool {
+        matches!(self.skipped.as_deref(), Some("the page already contains text" | "the file already contains text"))
+    }
 }
 
 /// The engines a job reads with: one primary and, for ensemble strategies, an optional
@@ -1165,6 +1172,32 @@ impl FileResult {
     pub fn skipped(&self) -> bool {
         self.file_skipped.is_some()
     }
+
+    /// Whether the file read nothing and at least one page could not be read: the run is a
+    /// failure with the real reason, never an OCR success.
+    pub fn read_nothing(&self) -> bool {
+        !self.pages.is_empty()
+            && self.pages.iter().all(|p| p.skipped.is_some())
+            && self.pages.iter().any(|p| p.skipped.is_some() && !p.skipped_because_text())
+    }
+
+    /// The pages that could not be read (skipped for a reason other than "already has text").
+    pub fn unreadable_pages(&self) -> Vec<&OcrPage> {
+        self.pages.iter().filter(|p| p.skipped.is_some() && !p.skipped_because_text()).collect()
+    }
+
+    /// The reasons the file's pages could not be read, distinct, in first-seen order.
+    pub fn unreadable_reasons(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for p in self.unreadable_pages() {
+            if let Some(why) = &p.skipped
+                && !out.contains(why)
+            {
+                out.push(why.clone());
+            }
+        }
+        out
+    }
 }
 
 /// The output names a multi-file run would write more than once: the batch writes every
@@ -1758,6 +1791,56 @@ mod tests {
     fn fake_recognizers() -> (Recognizers, Arc<Fake>) {
         let fake = Arc::new(Fake::new());
         (Recognizers { primary: fake.clone(), secondary: None }, fake)
+    }
+
+    /// A failing engine: every reading fails with a named reason (a missing language, a dead
+    /// worker, a render failure all land here).
+    struct Failing;
+
+    impl Recognizer for Failing {
+        fn id(&self) -> &'static str {
+            "failing"
+        }
+        fn available(&self) -> bool {
+            true
+        }
+        fn languages(&self) -> Vec<(String, String)> {
+            vec![("en".into(), "English".into())]
+        }
+        fn recognize(&self, _image: &pdfcraft_ocr::OcrImage, _options: &pdfcraft_ocr::RecognizeOptions) -> Result<Vec<pdfcraft_ocr::Line>, OcrError> {
+            Err(OcrError::Recognize("the engine failed".into()))
+        }
+    }
+
+    /// #8156: a file in which nothing could be read (the engine fails) is not an OCR
+    /// success: it is not the skip bucket, it read nothing, and it names the real reason —
+    /// never "already had text".
+    #[test]
+    fn a_file_nothing_could_be_read_is_not_a_success() {
+        let s = Session::new();
+        let bytes = s.create_from_text("t", "A page").unwrap();
+        let r = Recognizers { primary: Arc::new(Failing), secondary: None };
+        let settings = OcrSettings { force_ocr: true, ..Default::default() };
+        let out = recognize_file("t.pdf", bytes, None, settings, &r, true, |_, _| true).unwrap();
+        assert!(!out.skipped(), "it is not the skip-files bucket");
+        assert_eq!(out.words(), 0);
+        assert!(out.read_nothing(), "{out:?}");
+        let reasons = out.unreadable_reasons();
+        assert!(reasons.iter().any(|r| r.contains("the engine failed")), "{reasons:?}");
+        assert!(!reasons.iter().any(|r| r.contains("already")), "{reasons:?}");
+    }
+
+    /// #8156: a file the skip option passes over is a genuine skip, not an unreadable one.
+    #[test]
+    fn a_skipped_file_is_not_unreadable() {
+        let s = Session::new();
+        let bytes = s.create_from_text("t", "Already typed here").unwrap();
+        let (r, _fake) = fake_recognizers();
+        let settings = OcrSettings { skip_text_files: true, ..Default::default() };
+        let out = recognize_file("t.pdf", bytes, None, settings, &r, true, |_, _| true).unwrap();
+        assert!(out.skipped());
+        assert!(!out.read_nothing(), "{out:?}");
+        assert!(out.unreadable_reasons().is_empty());
     }
 
     /// Skip-files: a file that already has text is passed over entirely — the engine never
