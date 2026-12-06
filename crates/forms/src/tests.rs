@@ -8489,3 +8489,378 @@ fn a_transparent_borderless_multiline_field_pastes_onto_another_page_as_it_was()
     assert_ne!(sa, ca);
     assert_eq!(doc.get(sa), doc.get(ca), "the source's appearance, not a redrawn one");
 }
+
+#[test]
+fn xfa_tooltip_edits_and_script_user_name_preserve_speech() {
+    let mut doc = fixture();
+    let obj = field(&fields(&doc), "name").obj;
+    doc.update_dict(obj, |d| {
+        d.set(b"TU".to_vec(), PdfString::text("Spoken prompt"));
+        d.set(b"PCXfaToolTip".to_vec(), PdfString::text("Hover help"));
+    })
+    .unwrap();
+    for tip in ["New help", ""] {
+        set_props(&mut doc, "name", &FieldProps { tooltip: Some(tip.into()), ..Default::default() }).unwrap();
+        let all = fields(&doc);
+        let f = field(&all, "name");
+        assert_eq!(f.accessible_name(None), "Spoken prompt");
+        assert_eq!(f.hover_tooltip(Some(&f.widgets[0])), (!tip.is_empty()).then_some(tip));
+    }
+    apply_script_changes(
+        &mut doc,
+        &[FieldChange { name: "name".into(), user_name: Some("Script label".into()), ..Default::default() }],
+        &mut NoScripts,
+    )
+    .unwrap();
+    let all = fields(&reopen(&doc));
+    let f = field(&all, "name");
+    assert_eq!(f.accessible_name(None), "Spoken prompt");
+    assert_eq!(f.hover_tooltip(None), Some("Script label"));
+}
+
+#[test]
+fn xfa_missing_option_prompt_falls_back_to_group_without_overriding_suppression() {
+    let mut doc = fixture();
+    let obj = field(&fields(&doc), "size").obj;
+    doc.update_dict(obj, |d| {
+        d.set(b"TU".to_vec(), PdfString::text("Select a size"));
+        d.set(b"PCXfaToolTip".to_vec(), PdfString::text("Group help"));
+    })
+    .unwrap();
+    let kid = field(&fields(&doc), "size").widgets[0].obj;
+    doc.update_dict(kid, |d| {
+        d.set(b"PCXfaToolTip".to_vec(), PdfString::text(""));
+    })
+    .unwrap();
+    let all = fields(&doc);
+    let f = field(&all, "size");
+    assert_eq!(f.accessible_name(Some(&f.widgets[0])), "Select a size");
+    doc.update_dict(kid, |d| {
+        d.set(b"PCXfaSpeakDisabled".to_vec(), Object::Bool(true));
+    })
+    .unwrap();
+    let all = fields(&doc);
+    let f = field(&all, "size");
+    assert_eq!(f.accessible_name(Some(&f.widgets[0])), "");
+}
+
+#[test]
+fn name_valued_tooltips_remain_readable() {
+    let mut doc = fixture();
+    let obj = field(&fields(&doc), "name").obj;
+    doc.update_dict(obj, |d| {
+        d.set(b"TU".to_vec(), Object::name("Help"));
+    })
+    .unwrap();
+    assert_eq!(field(&fields(&doc), "name").hover_tooltip(None), Some("Help"));
+}
+
+#[test]
+fn ordinary_tooltips_are_preserved_while_xfa_assist_text_is_bounded() {
+    for marked in [0, 6, usize::MAX] {
+        let mut doc = fixture();
+        let bytes = vec![b'x'; 1 << 20];
+        let shared = doc.add(Object::String(PdfString::literal(bytes.clone())));
+        let original = fields(&doc);
+        for (i, f) in original.iter().enumerate() {
+            doc.update_dict(f.obj, |d| {
+                d.set(b"TU".to_vec(), Object::Ref(shared));
+                if i < marked {
+                    d.set(b"PCXfaToolTip".to_vec(), PdfString::text("Help"));
+                }
+            })
+            .unwrap();
+        }
+        let all = fields(&doc);
+        let xfa: Vec<_> = all.iter().filter(|f| f.xfa_assist.is_some()).collect();
+        if !xfa.is_empty() {
+            let kept = xfa.iter().filter(|f| f.tooltip.is_some()).count();
+            assert!(kept >= 4 && kept < xfa.len(), "XFA copies share a bounded allowance: {kept}");
+        }
+        for f in &all {
+            if let Some(a) = &f.xfa_assist {
+                assert_eq!(f.tooltip.as_deref(), a.name.as_deref());
+            } else {
+                assert_eq!(
+                    f.tooltip.as_deref().map(str::as_bytes),
+                    Some(bytes.as_slice()),
+                    "ordinary TU must remain complete, even after XFA spends its allowance"
+                );
+            }
+            if let Some(tip) = &f.tooltip {
+                assert_eq!(tip.as_bytes(), bytes);
+            }
+            for w in &f.widgets {
+                if w.obj == f.obj {
+                    assert!(w.xfa_assist.is_none(), "merged widget uses field metadata");
+                }
+            }
+        }
+    }
+    let mut doc = fixture();
+    let obj = field(&fields(&doc), "name").obj;
+    for tip in ["", " \t "] {
+        doc.update_dict(obj, |d| d.set(b"TU".to_vec(), PdfString::text(tip))).unwrap();
+        let all = fields(&doc);
+        let f = field(&all, "name");
+        assert_eq!(f.hover_tooltip(None), Some(tip), "ordinary empty/whitespace TU is still present");
+    }
+}
+
+#[test]
+fn xfa_joined_radio_keeps_its_own_prompt_and_hover() {
+    let mut doc = merged_radios(&[("solo", "A", 50.0), ("other", "B", 80.0)]);
+    let obj = field(&fields(&doc), "other").obj;
+    doc.update_dict(obj, |d| {
+        d.set(b"TU".to_vec(), PdfString::text("Option prompt"));
+        d.set(b"PCXfaToolTip".to_vec(), PdfString::text("Option help"));
+    })
+    .unwrap();
+    rename_to(&mut doc, "other", "solo").unwrap();
+    let all = fields(&reopen(&doc));
+    let f = field(&all, "solo");
+    let w = f.widgets.iter().find(|w| w.on_state.as_deref() == Some("B")).unwrap();
+    assert_eq!(f.accessible_name(Some(w)), "Option prompt");
+    assert_eq!(f.hover_tooltip(Some(w)), Some("Option help"));
+}
+
+#[test]
+fn xfa_per_option_hover_edits_refuse_before_changing_the_group() {
+    let mut doc = fixture();
+    let group = field(&fields(&doc), "size").clone();
+    for obj in [group.obj, group.widgets[0].obj] {
+        doc.update_dict(obj, |d| {
+            d.set(b"TU".to_vec(), PdfString::text("Prompt"));
+            d.set(b"PCXfaToolTip".to_vec(), PdfString::text(if obj == group.obj { "Group help" } else { "Own help" }));
+        })
+        .unwrap();
+    }
+    let before = fields(&doc);
+    let result = set_props(&mut doc, "size", &FieldProps { tooltip: Some("New help".into()), required: Some(true), ..Default::default() });
+    assert!(matches!(result, Err(FormError::Invalid(ref message)) if message.contains("size") && message.contains("independent option help")));
+    assert_eq!(fields(&doc), before);
+    let result = apply_script_changes(
+        &mut doc,
+        &[
+            FieldChange { name: "name".into(), required: Some(true), ..Default::default() },
+            FieldChange { name: "size".into(), user_name: Some("New help".into()), required: Some(true), ..Default::default() },
+        ],
+        &mut NoScripts,
+    );
+    assert!(matches!(result, Err(FormError::Invalid(ref message)) if message.contains("size") && message.contains("independent option help")));
+    assert_eq!(fields(&doc), before, "a refused script batch must not leave earlier field changes behind");
+    // A reader-budget omission must not turn independently stored help into an editable empty copy.
+    doc.update_dict(group.widgets[0].obj, |d| {
+        d.set(b"PCXfaToolTip".to_vec(), PdfString::literal(vec![b'x'; 6 << 20]));
+    })
+    .unwrap();
+    let result = set_props(&mut doc, "size", &FieldProps { tooltip: Some("Replacement".into()), ..Default::default() });
+    assert!(matches!(result, Err(FormError::Invalid(ref message)) if message.contains("size") && message.contains("independent option help")));
+    let stored = doc.get(group.widgets[0].obj);
+    assert_eq!(stored.as_dict().unwrap().get(b"PCXfaToolTip").unwrap().as_string().unwrap().bytes.len(), 6 << 20);
+}
+
+#[test]
+fn xfa_radio_hover_edits_compare_decoded_help() {
+    // Original synthetic objects: display-equivalent names and PDF text encodings.
+    for (parent, option) in [
+        (Object::Name(b"A#B".to_vec()), Object::from(PdfString::text("A#B"))),
+        (Object::from(PdfString::text("A#B")), Object::Name(b"A#B".to_vec())),
+        (Object::from(PdfString::literal(vec![0xe9])), Object::from(PdfString::literal(vec![0xfe, 0xff, 0, 0xe9]))),
+        (Object::from(PdfString::text("Group help")), Object::Name(Vec::new())),
+    ] {
+        for scripted in [false, true] {
+            let mut doc = fixture();
+            let group = field(&fields(&doc), "size").clone();
+            doc.update_dict(group.obj, |d| d.set(b"PCXfaToolTip".to_vec(), parent.clone())).unwrap();
+            for w in &group.widgets {
+                doc.update_dict(w.obj, |d| d.set(b"PCXfaToolTip".to_vec(), option.clone())).unwrap();
+            }
+            if scripted {
+                apply_script_changes(
+                    &mut doc,
+                    &[FieldChange { name: "size".into(), user_name: Some("New help".into()), ..Default::default() }],
+                    &mut NoScripts,
+                )
+                .unwrap();
+            } else {
+                set_props(&mut doc, "size", &FieldProps { tooltip: Some("New help".into()), ..Default::default() }).unwrap();
+            }
+            let reopened = reopen(&doc);
+            let all = fields(&reopened);
+            let edited = field(&all, "size");
+            assert_eq!(edited.hover_tooltip(None), Some("New help"));
+            for w in &edited.widgets {
+                assert_eq!(edited.hover_tooltip(Some(w)), Some("New help"));
+            }
+            doc.update_dict(group.widgets[0].obj, |d| d.set(b"PCXfaToolTip".to_vec(), Object::Name(b"Distinct help".to_vec()))).unwrap();
+            let before = write_incremental(&doc, &SaveOptions::default()).unwrap();
+            let result = set_props(&mut doc, "size", &FieldProps { tooltip: Some("Refused".into()), required: Some(true), ..Default::default() });
+            assert!(
+                matches!(result, Err(FormError::Invalid(ref message)) if message.contains("size") && message.contains("independent option help"))
+            );
+            assert_eq!(write_incremental(&doc, &SaveOptions::default()).unwrap(), before);
+        }
+    }
+}
+
+#[test]
+fn xfa_radio_hover_edits_update_empty_and_inherited_options_without_changing_prompts() {
+    for old in ["", "Old group help"] {
+        let mut doc = fixture();
+        let group = field(&fields(&doc), "size").clone();
+        for obj in std::iter::once(group.obj).chain(group.widgets.iter().map(|w| w.obj)) {
+            doc.update_dict(obj, |d| {
+                d.set(b"PCXfaToolTip".to_vec(), PdfString::text(old));
+                d.set(b"TU".to_vec(), PdfString::text(if obj == group.obj { "Group prompt" } else { "Option prompt" }));
+            })
+            .unwrap();
+        }
+        for tip in ["New group help", ""] {
+            set_props(&mut doc, "size", &FieldProps { tooltip: Some(tip.into()), ..Default::default() }).unwrap();
+            let all = fields(&reopen(&doc));
+            let f = field(&all, "size");
+            assert_eq!(f.accessible_name(None), "Group prompt");
+            assert_eq!(f.hover_tooltip(None), (!tip.is_empty()).then_some(tip));
+            for w in &f.widgets {
+                assert_eq!(f.accessible_name(Some(w)), "Option prompt");
+                assert_eq!(f.hover_tooltip(Some(w)), (!tip.is_empty()).then_some(tip));
+            }
+        }
+    }
+}
+
+#[test]
+fn tooltip_edits_keep_direct_strings_without_creating_orphan_objects() {
+    let string_objects = |doc: &Document| {
+        doc.object_numbers().into_iter().filter(|&num| matches!(&*doc.get(ObjRef { num, generation: 0 }), Object::String(_))).collect::<Vec<_>>()
+    };
+    for (name, xfa) in [("name", false), ("size", false), ("size", true)] {
+        let mut doc = fixture();
+        let group = field(&fields(&doc), name).clone();
+        if xfa {
+            for obj in std::iter::once(group.obj).chain(group.widgets.iter().map(|w| w.obj)) {
+                doc.update_dict(obj, |d| d.set(b"PCXfaToolTip".to_vec(), PdfString::text(""))).unwrap();
+            }
+        }
+        let strings = string_objects(&doc);
+        for (i, tip) in ["First help", "Replacement help", "", "Again", ""].into_iter().enumerate() {
+            set_props(&mut doc, name, &FieldProps { tooltip: Some(tip.into()), max_len: (name == "name").then_some(Some(20)), ..Default::default() })
+                .unwrap();
+            if name == "name" && i == 0 {
+                let object = doc.get(group.obj);
+                let dict = object.as_dict().unwrap();
+                let tip_at = dict.iter().position(|(k, _)| k == b"TU").unwrap();
+                let limit_at = dict.iter().position(|(k, _)| k == b"MaxLen").unwrap();
+                assert!(tip_at < limit_at, "combined edits preserve main's serialized key order");
+            }
+            assert_eq!(string_objects(&doc), strings, "editing or clearing adds no standalone string, referenced or orphaned");
+            doc = reopen(&doc);
+            assert_eq!(string_objects(&doc), strings, "saving must not accumulate tooltip objects");
+            for obj in std::iter::once(group.obj).chain(group.widgets.iter().map(|w| w.obj).filter(|_| xfa)) {
+                let stored = doc.get(obj);
+                let key: &[u8] = if xfa { b"PCXfaToolTip" } else { b"TU" };
+                let value = stored.as_dict().unwrap().get(key);
+                if tip.is_empty() && !xfa {
+                    assert!(value.is_none());
+                } else {
+                    assert_eq!(value.and_then(Object::as_string).map(PdfString::to_text).as_deref(), Some(tip));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn xfa_hover_copy_budget_refuses_before_direct_or_script_batch_changes() {
+    let mut doc = fixture();
+    let group = field(&fields(&doc), "size").clone();
+    for obj in std::iter::once(group.obj).chain(group.widgets.iter().map(|w| w.obj)) {
+        doc.update_dict(obj, |d| d.set(b"PCXfaToolTip".to_vec(), PdfString::text(""))).unwrap();
+    }
+    let before = fields(&doc);
+    let text = "x".repeat(6 << 20);
+    let result = set_props(&mut doc, "size", &FieldProps { tooltip: Some(text.clone()), required: Some(true), ..Default::default() });
+    assert!(matches!(result, Err(FormError::Invalid(ref m)) if m.contains("size") && m.contains("too much XFA hover text")));
+    assert_eq!(fields(&doc), before);
+    let result = apply_script_changes(
+        &mut doc,
+        &[
+            FieldChange { name: "name".into(), required: Some(true), ..Default::default() },
+            FieldChange { name: "size".into(), user_name: Some(text), ..Default::default() },
+        ],
+        &mut NoScripts,
+    );
+    assert!(matches!(result, Err(FormError::Invalid(ref m)) if m.contains("size") && m.contains("too much XFA hover text")));
+    assert_eq!(fields(&doc), before);
+}
+
+#[test]
+fn accepted_xfa_hover_edits_fit_the_shared_reader_allowance() {
+    for (size, existing) in [(6 << 20, 0), (2 << 20, 4 << 20)] {
+        let mut doc = fixture();
+        for name in ["name", "notes"] {
+            let obj = field(&fields(&doc), name).obj;
+            doc.update_dict(obj, |d| {
+                d.set(b"PCXfaToolTip".to_vec(), PdfString::text(if name == "notes" { "existing" } else { "" }));
+                if name == "notes" {
+                    d.set(b"TU".to_vec(), PdfString::literal(vec![b'p'; existing]));
+                }
+            })
+            .unwrap();
+        }
+        let before = fields(&doc);
+        let result = set_props(&mut doc, "name", &FieldProps { tooltip: Some("x".repeat(size)), required: Some(true), ..Default::default() });
+        assert!(result.is_err(), "an edit must not succeed with help omitted by the next read");
+        assert_eq!(fields(&doc), before);
+        let help = "readable".repeat(1 << 15);
+        set_props(&mut doc, "name", &FieldProps { tooltip: Some(help.clone()), ..Default::default() }).unwrap();
+        assert_eq!(field(&fields(&reopen(&doc)), "name").hover_tooltip(None), Some(help.as_str()));
+    }
+    let mut doc = fixture();
+    for name in ["name", "notes"] {
+        let obj = field(&fields(&doc), name).obj;
+        doc.update_dict(obj, |d| {
+            d.set(b"PCXfaToolTip".to_vec(), PdfString::text(""));
+        })
+        .unwrap();
+    }
+    let before = fields(&doc);
+    let changes: Vec<_> = ["name", "notes"]
+        .into_iter()
+        .map(|name| FieldChange { name: name.into(), user_name: Some("x".repeat(3 << 20)), required: Some(true), ..Default::default() })
+        .collect();
+    assert!(apply_script_changes(&mut doc, &changes, &mut NoScripts).is_err(), "batch copies share the same reader allowance");
+    assert!(fields(&doc) == before, "the entire batch is preflighted");
+}
+
+#[test]
+fn ordinary_group_help_does_not_spend_joined_xfa_option_allowance() {
+    // Contributor-original mixed AcroForm/XFA radio group with equal, large help.
+    for scripted in [false, true] {
+        let mut doc = merged_radios(&[("solo", "A", 50.0), ("other", "B", 80.0)]);
+        let all = fields(&doc);
+        let group = field(&all, "solo").obj;
+        let option = field(&all, "other").obj;
+        let help = PdfString::literal(vec![b'x'; 3 << 20]);
+        doc.update_dict(group, |d| d.set(b"TU".to_vec(), help.clone())).unwrap();
+        doc.update_dict(option, |d| d.set(b"PCXfaToolTip".to_vec(), help.clone())).unwrap();
+        rename_to(&mut doc, "other", "solo").unwrap();
+        if scripted {
+            apply_script_changes(
+                &mut doc,
+                &[FieldChange { name: "solo".into(), user_name: Some("New help".into()), ..Default::default() }],
+                &mut NoScripts,
+            )
+            .unwrap();
+        } else {
+            set_props(&mut doc, "solo", &FieldProps { tooltip: Some("New help".into()), ..Default::default() }).unwrap();
+        }
+        let all = fields(&reopen(&doc));
+        let edited = field(&all, "solo");
+        assert_eq!(edited.hover_tooltip(None), Some("New help"));
+        for widget in &edited.widgets {
+            assert_eq!(edited.hover_tooltip(Some(widget)), Some("New help"));
+        }
+    }
+}

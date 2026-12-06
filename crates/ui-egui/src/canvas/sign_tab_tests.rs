@@ -43,6 +43,7 @@ fn listing(name: &str, page: usize, rect: [f64; 4]) -> SignatureInfo {
 /// The signature form field `name` with one shown widget on `page` at `rect`.
 fn field(name: &str, page: usize, rect: [f64; 4]) -> FormField {
     FormField {
+        xfa_assist: None,
         name: name.into(),
         obj: pdfcraft_cos::ObjRef::new(4, 0),
         kind: FormFieldKind::Signature,
@@ -57,6 +58,7 @@ fn field(name: &str, page: usize, rect: [f64; 4]) -> FormField {
         quadding: 0,
         tooltip: None,
         widgets: vec![FormWidget {
+            xfa_assist: None,
             mouse_up_script: None,
             mouse_down: false,
             obj: pdfcraft_cos::ObjRef::new(4, 0),

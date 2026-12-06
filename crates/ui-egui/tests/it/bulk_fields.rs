@@ -1,4 +1,5 @@
-//! Shared properties and multi-selection through the real Prepare-a-form shell.
+//! Single and shared field properties through the real Prepare-a-form shell.
+//! Paired refusal checks use the same selection helpers for both dialogs.
 
 use crate::support::AppHarness as _;
 use craft::ui::dialog::StackDialog;
@@ -374,4 +375,60 @@ fn shared_properties_preserve_unchecked_changes_made_after_the_dialog_opened() {
     h.execute("edit.undo");
     h.run_steps(4);
     assert_eq!(bytes(&h), before);
+}
+
+#[test]
+fn xfa_independent_option_help_refusal_names_the_field_in_each_dialog() {
+    let xml = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform layout="tb"><pageSet><pageArea><contentArea w="8in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+<field name="entry" w="3in" h="0.3in"><ui><textEdit/></ui></field>
+<exclGroup name="method" layout="tb"><assist><toolTip>Group help</toolTip></assist>
+<field name="choice" w="2in" h="0.3in"><ui><checkButton shape="round"/></ui><assist><toolTip>Own help</toolTip></assist></field>
+</exclGroup></subform></template></xdp:xdp>"#;
+    for bulk in [false, true] {
+        let mut h = Harness::builder().with_size(egui::vec2(1200.0, 900.0)).build_eframe(|cc| {
+            crate::support::install_runtime(&cc.egui_ctx);
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "xfa.pdf", None, pdfcraft_xfa::fixtures::shell(xml)).unwrap();
+            app.execute(&egui::Context::default(), "form.prepare");
+            app
+        });
+        h.run_steps(4);
+        let before = doc(&h).form.clone();
+        if bulk {
+            select(&mut h, &["method", "entry"]);
+            set_tooltip(&mut h, "Changed");
+        } else {
+            select(&mut h, &["method"]);
+            h.get_by_role_and_label(Role::TextInput, "Tooltip:").click();
+            h.run_steps(1);
+            h.get_by_role_and_label(Role::TextInput, "Tooltip:").type_text("Changed");
+            h.run_steps(4);
+        }
+        h.get_by_role_and_label(Role::Button, "OK").click();
+        h.run_steps(4);
+        let dialog = h.get_by_role_and_label(Role::Dialog, if bulk { "Shared Field Properties" } else { "Radio Button Properties" });
+        dialog.get_by_label_contains("method has independent option help");
+        assert_eq!(doc(&h).form, before, "the refused edit leaves all fields unchanged");
+    }
+}
+
+#[test]
+fn ordinary_single_field_refusal_keeps_the_existing_inline_message() {
+    let mut h = harness();
+    select(&mut h, &["alpha"]);
+    h.get_by_role_and_label(Role::TextInput, "Tooltip:").click();
+    h.run_steps(1);
+    h.get_by_role_and_label(Role::TextInput, "Tooltip:").type_text("Changed");
+    h.run_steps(4);
+    let id = h.state().views[0].id;
+    h.state_mut()
+        .session
+        .apply(id, Edit::SetFieldProps { name: "alpha".into(), props: Box::new(FieldProps { locked: Some(true), ..Default::default() }) })
+        .unwrap();
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::Dialog, "Text Field Properties").get_by_label("The field properties could not be changed.");
+    assert_eq!(doc(&h).form.iter().find(|f| f.name == "alpha").unwrap().tooltip.as_deref(), Some("Help for alpha"));
 }

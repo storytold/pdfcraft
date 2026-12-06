@@ -1204,6 +1204,8 @@ fn fields_sharing_a_tooltip_and_repeated_layers_stop_at_the_text_budget() {
     assert!(kept > 0 && kept <= super::core::MAX_FIELD_TEXT_BYTES, "{kept}");
     assert!(info.fields.iter().any(|f| f.tooltip.is_none()), "text past the allowance is left out");
     assert_eq!(info.layers.len(), 1);
+    assert!(kept > super::core::MAX_FIELD_TEXT_BYTES * 3 / 4, "duplicate TU reads consume the allowance: {kept}");
+    assert!(info.fields.iter().all(|f| f.tooltip == f.accessible_name), "ordinary names and tips are read together");
 }
 
 /// A link reached through an indirect object that holds only a reference to it is the same

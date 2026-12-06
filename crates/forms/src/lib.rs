@@ -16,6 +16,9 @@
 
 use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object, PdfString};
 
+/// Maximum conservative encoded size of direct XFA hover copies in one edit.
+const MAX_XFA_HOVER_COPY_BYTES: usize = 16 << 20;
+
 mod actions;
 pub mod af;
 pub mod appearance;
@@ -122,6 +125,8 @@ pub mod flags {
 /// One widget (the field's appearance on a page).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Widget {
+    /// Generated XFA metadata; absent on ordinary fields and merged widgets using their field.
+    pub xfa_assist: Option<XfaAssist>,
     pub obj: ObjRef,
     /// 0-based page index, when the widget is on a page.
     pub page: Option<usize>,
@@ -157,9 +162,22 @@ pub struct Widget {
     pub round: bool,
 }
 
+/// XFA's spoken prompt and hover help are independent of the PDF field identifier.
+#[derive(Clone, Debug, PartialEq)]
+pub struct XfaAssist {
+    /// Selected prompt; absence allows fallback to the parent field or identifier.
+    pub name: Option<String>,
+    /// Original pointer help; empty prevents falling back to the selected prompt.
+    pub tooltip: String,
+    /// Explicit speak suppression, distinct from a missing prompt.
+    pub speech_disabled: bool,
+}
+
 /// A terminal form field.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Field {
+    /// Generated XFA metadata; absent on ordinary fields.
+    pub xfa_assist: Option<XfaAssist>,
     /// Fully qualified name (`parent.child`).
     pub name: String,
     pub obj: ObjRef,
@@ -193,6 +211,74 @@ pub struct Field {
 }
 
 impl Field {
+    /// A widget's own XFA prompt (radio choices), or its field's alternate name. Suppression
+    /// deliberately returns empty text instead of falling back to the internal field name.
+    pub fn accessible_name<'a>(&'a self, widget: Option<&'a Widget>) -> &'a str {
+        self.accessible_prompt(widget).0
+    }
+
+    /// Selected prompt and the suppression that produced it, including parent fallback.
+    pub fn accessible_prompt<'a>(&'a self, widget: Option<&'a Widget>) -> (&'a str, bool) {
+        if self.xfa_assist.as_ref().is_some_and(|assist| assist.speech_disabled) {
+            return ("", true);
+        }
+        for assist in [widget.and_then(|w| w.xfa_assist.as_ref()), self.xfa_assist.as_ref()].into_iter().flatten() {
+            if assist.speech_disabled {
+                return ("", true);
+            }
+            if let Some(name) = assist.name.as_deref().filter(|s| !s.trim().is_empty()) {
+                return (name, false);
+            }
+        }
+        (self.tooltip.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(&self.name), false)
+    }
+
+    pub(crate) fn check_hover_edit(&self, doc: &Document, replacement: &str) -> Result<(), FormError> {
+        // Decode stored help with the reader's allowance: omitted help must not count as empty.
+        // Matching or empty copies follow the group; distinct option help needs template editing.
+        let parent = doc.get(self.obj);
+        let xfa = parent.as_dict().is_some_and(|d| d.contains(b"PCXfaToolTip"));
+        let mut copies = 0usize;
+        let mut left = read::MAX_ASSIST_TEXT_BYTES;
+        let group = parent.as_dict().and_then(|d| {
+            if xfa {
+                read::assist_text(doc, d, b"PCXfaToolTip", &mut left)
+            } else {
+                // Ordinary help is outside the marked-metadata allowance, as in the reader.
+                self.tooltip.clone()
+            }
+        });
+        // A merged widget is the group itself; do not charge or compare its help twice.
+        for w in self.widgets.iter().filter(|w| w.obj != self.obj) {
+            let obj = doc.get(w.obj);
+            let Some(d) = obj.as_dict().filter(|d| d.contains(b"PCXfaToolTip")) else { continue };
+            copies = copies.saturating_add(1);
+            let tip = read::assist_text(doc, d, b"PCXfaToolTip", &mut left);
+            if !tip.as_deref().is_some_and(|text| text.is_empty() || Some(text) == group.as_deref()) {
+                return Err(FormError::Invalid(format!(
+                    "{} has independent option help: edit its XFA template to change group hover help",
+                    self.name
+                )));
+            }
+        }
+        // Bound new direct XFA copies before writing. Two bytes per UTF-8 input byte plus
+        // a BOM bounds PDF text encoding; the field itself is written as well as the options.
+        // Ordinary /TU edits retain their existing behavior without this XFA-only allowance.
+        let encoded = replacement.len().saturating_mul(2).saturating_add(2);
+        if (xfa || copies > 0) && encoded.saturating_mul(copies.saturating_add(1)) > MAX_XFA_HOVER_COPY_BYTES {
+            return Err(FormError::Invalid(format!("{} would copy too much XFA hover text (16 MiB limit)", self.name)));
+        }
+        Ok(())
+    }
+
+    /// Pointer help, honoring an explicit empty XFA marker instead of hovering the prompt.
+    pub fn hover_tooltip<'a>(&'a self, widget: Option<&'a Widget>) -> Option<&'a str> {
+        match widget.and_then(|w| w.xfa_assist.as_ref()).or(self.xfa_assist.as_ref()) {
+            Some(a) => Some(a.tooltip.as_str()).filter(|s| !s.trim().is_empty()),
+            None => self.tooltip.as_deref(),
+        }
+    }
+
     pub fn has(&self, flag: u32) -> bool {
         self.flags & flag != 0
     }

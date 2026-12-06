@@ -188,6 +188,7 @@ struct Layouter<'t> {
     names: HashMap<String, usize>,
     /// State before the current master was drawn, for replacing an otherwise empty page.
     page_fields: usize,
+    page_assist_bytes: usize,
     /// Only names touched on this page, including reservations that emitted no widget.
     page_names: HashMap<String, Option<usize>>,
     /// PDF field names added to [`Self::taken`] on the current page.
@@ -212,6 +213,8 @@ struct Layouter<'t> {
     measures: Cell<usize>,
     /// Characters the draw phase has laid out, each pass counted (see [`MAX_DRAW_CHARS`]).
     drawn_chars: Cell<usize>,
+    /// UTF-8 bytes copied into generated field prompt/hover dictionaries.
+    assist_bytes: usize,
     /// The fields and draws of the block being placed: (first item, one past the last, top,
     /// bottom) on the last page. A page break keeps each whole (see `split_block`).
     leaves: Vec<(usize, usize, f64, f64)>,
@@ -297,6 +300,7 @@ fn layout_inner(tpl: &Template, data: Option<&DataNode>, overrides: Option<&crat
         cur: None,
         names: HashMap::new(),
         page_fields: 0,
+        page_assist_bytes: 0,
         page_names: HashMap::new(),
         page_taken: Vec::new(),
         taken: HashSet::new(),
@@ -310,6 +314,7 @@ fn layout_inner(tpl: &Template, data: Option<&DataNode>, overrides: Option<&crat
         measured: RefCell::new(HashMap::new()),
         measures: Cell::new(0),
         drawn_chars: Cell::new(0),
+        assist_bytes: 0,
         leaves: Vec::new(),
         splitting: None,
         field_border: None,

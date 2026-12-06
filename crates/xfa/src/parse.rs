@@ -743,6 +743,38 @@ fn parse_value(n: Option<XmlNode>, warnings: &mut Vec<String>) -> Value {
     Value::Empty
 }
 
+fn parse_tooltip(n: XmlNode) -> Option<String> {
+    child(n, "assist").and_then(|a| child(a, "toolTip")).map(text_of).map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+}
+
+/// Select the first nonempty source; moving the priority source preserves the others' order.
+/// XFA 3.3 pp. 505 and 837–838. Whitespace-only text is treated as absent, as for toolTip.
+fn spoken_name(n: XmlNode, caption: Option<&Caption>, tooltip: Option<&str>) -> crate::model::SpokenName {
+    let assist = child(n, "assist");
+    let speak = assist.and_then(|a| child(a, "speak"));
+    if speak.is_some_and(|s| s.attribute("disable") == Some("1")) {
+        return crate::model::SpokenName { disabled: true, ..Default::default() };
+    }
+    let order = match speak.and_then(|s| s.attribute("priority")) {
+        Some("caption") => [2, 0, 1, 3],
+        Some("name") => [3, 0, 1, 2],
+        Some("toolTip" | "tooltip") => [1, 0, 2, 3],
+        _ => [0, 1, 2, 3],
+    };
+    let selected = order.into_iter().find_map(|source| {
+        let text = match source {
+            0 => speak.map(text_of),
+            1 => tooltip.map(str::to_owned),
+            2 => caption.and_then(|c| c.value.plain()),
+            _ => n.attribute("name").map(|s| s.get(..s.floor_char_boundary(MAX_TEXT)).unwrap_or_default().to_owned()),
+        }?;
+        let text = text.trim();
+        (!text.is_empty()).then(|| (std::sync::Arc::from(text), source == 3))
+    });
+    let (text, identifier) = selected.map_or((None, false), |(text, identifier)| (Some(text), identifier));
+    crate::model::SpokenName { text, identifier, disabled: false }
+}
+
 fn parse_caption(n: Option<XmlNode>, warnings: &mut Vec<String>) -> Option<Caption> {
     let n = n?;
     Some(Caption {
@@ -845,7 +877,11 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         .map(text_of)
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty());
+    let caption = parse_caption(child(n, "caption"), warnings);
+    let tooltip = parse_tooltip(n);
+    let spoken_name = spoken_name(n, caption.as_ref(), tooltip.as_deref());
     Field {
+        spoken_name,
         common: parse_common(n, warnings),
         ui: kind,
         ui_border: ui_el.and_then(|e| parse_border(child(e, "border"))),
@@ -854,13 +890,13 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         check_round: ui_el.is_some_and(|e| e.attribute("shape") == Some("round")),
         multiline,
         no_scroll: ui_el.is_some_and(|e| e.attribute(if multiline { "vScrollPolicy" } else { "hScrollPolicy" }) == Some("off")),
-        caption: parse_caption(child(n, "caption"), warnings),
+        caption,
         value: parse_value(value_el, warnings),
         items,
         item_values,
         choice,
         max_chars,
-        tooltip: child(n, "assist").and_then(|a| child(a, "toolTip")).map(text_of).map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
+        tooltip,
         access: match n.attribute("access") {
             Some("readOnly") => Access::ReadOnly,
             Some("protected") => Access::Protected,
@@ -1086,14 +1122,18 @@ fn parse_node(c: XmlNode, warnings: &mut Vec<String>, depth: usize, parent: Layo
         })),
         "field" => Node::Field(Box::new(parse_field(c, warnings))),
         "draw" => Node::Draw(Box::new(Draw { common: parse_common(c, warnings), value: parse_value(child(c, "value"), warnings) })),
-        "exclGroup" => Node::ExclGroup(Box::new(ExclGroup {
-            common: parse_common(c, warnings),
-            layout: Layout::parse(c.attribute("layout")),
-            fields: children(c, "field").map(|f| parse_field(f, warnings)).collect(),
-            tooltip: child(c, "assist").and_then(|a| child(a, "toolTip")).map(text_of).map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
-            scripts: parse_events(c),
-            required: must_be_filled(child(c, "validate")),
-        })),
+        "exclGroup" => {
+            let tooltip = parse_tooltip(c);
+            Node::ExclGroup(Box::new(ExclGroup {
+                spoken_name: spoken_name(c, parse_caption(child(c, "caption"), warnings).as_ref(), tooltip.as_deref()),
+                common: parse_common(c, warnings),
+                layout: Layout::parse(c.attribute("layout")),
+                fields: children(c, "field").map(|f| parse_field(f, warnings)).collect(),
+                tooltip: tooltip.map(std::sync::Arc::from),
+                scripts: parse_events(c),
+                required: must_be_filled(child(c, "validate")),
+            }))
+        }
         _ => return None,
     })
 }

@@ -168,7 +168,15 @@ fn resolved(doc: &Document, o: &Object) -> std::sync::Arc<Object> {
 }
 
 fn text_of(doc: &Document, d: &Dict, key: &[u8]) -> Option<String> {
-    d.get(key).map(|o| doc.resolve(o)).and_then(|o| o.as_string().map(|s| s.to_text())).map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
+    d.get(key)
+        .map(|o| doc.resolve(o))
+        .and_then(|o| match &*o {
+            Object::String(s) => Some(s.to_text()),
+            Object::Name(n) if key == b"PCXfaToolTip" => Some(String::from_utf8_lossy(n).into_owned()),
+            _ => None,
+        })
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
 }
 
 fn doc_finding(sentence: &'static str) -> Vec<Finding> {
@@ -360,7 +368,13 @@ pub(crate) fn page_rule(doc: &Document, rule: Rule, pages: &[Page], list: &[usiz
                         continue;
                     }
                     let fd = doc.get(field).as_dict().cloned().unwrap_or_default();
-                    if text_of(doc, &fd, b"TU").is_none() {
+                    // A generated identifier is a speech fallback, not an authored description.
+                    // Disabled speech can still have useful authored pointer help.
+                    let xfa = fd.contains(b"PCXfaToolTip");
+                    let identifier = xfa && matches!(fd.get(b"PCXfaNameIsIdentifier").map(|v| doc.resolve(v)).as_deref(), Some(Object::Bool(true)));
+                    let description = if xfa { text_of(doc, &fd, b"PCXfaToolTip") } else { None }
+                        .or_else(|| (!identifier).then(|| text_of(doc, &fd, b"TU")).flatten());
+                    if description.is_none() {
                         let mut finding = Finding::worded(
                             Some(p),
                             "Field \"{}\" on page {p} has no description (tooltip)",

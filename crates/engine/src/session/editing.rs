@@ -612,24 +612,10 @@ impl Session {
                 doc.links = OnceLock::new();
             }
             Scope::Form => {
-                // PERF: keystroke path, index once. A linear find per field is O(F^2);
-                // forms reach 10k fields.
-                let mut by_name = std::collections::HashMap::with_capacity(form.len());
-                for x in form.iter() {
-                    // First match wins (do not simplify to collect: it keeps the last).
-                    by_name.entry(x.name.as_str()).or_insert(x);
-                }
-                for f in &mut doc.info.fields {
-                    if let Some(ff) = by_name.get(f.name.as_str()) {
-                        f.value = match ff.kind {
-                            pdfcraft_forms::FieldKind::CheckBox | pdfcraft_forms::FieldKind::Radio => {
-                                Some(ff.value.first().cloned().unwrap_or_else(|| "Off".into()))
-                            }
-                            _ if ff.value.is_empty() => None,
-                            _ => Some(ff.value.join(", ")),
-                        };
-                    }
-                }
+                // Reuse inspection's object traversal and shared field/layer text allowance:
+                // names are not unique identities, and copying help per field bypasses its cap.
+                pdfcraft_render::refresh_form_info(bytes.clone(), doc.password.as_deref(), &mut doc.info)
+                    .map_err(|e| EditError::Reopen(e.to_string()))?;
             }
             Scope::Links => return Self::refresh_links(doc),
             // Handled above; kept as a full refresh so the match stays total.

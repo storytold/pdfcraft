@@ -105,3 +105,87 @@ fn an_xfa_form_edit_reads_the_fields_a_fixed_number_of_times() {
     assert_eq!(a, b, "{counts:?}");
     assert!(a.iter().all(|&r| r <= 2), "{counts:?}");
 }
+
+// Contributor-original synthetic dictionaries; no external fixture assets.
+fn with_field_help(n: usize, help: impl Fn(usize, &mut pdfcraft_cos::Dict)) -> Vec<u8> {
+    let mut doc = pdfcraft_cos::Document::open(Arc::new(acroform(n))).unwrap();
+    let fields = pdfcraft_forms::fields(&doc);
+    for (i, f) in fields.iter().enumerate() {
+        doc.update_dict(f.obj, |d| help(i, d)).unwrap();
+    }
+    pdfcraft_cos::write_full(&doc, &Default::default()).unwrap()
+}
+
+#[test]
+fn form_refresh_keeps_duplicate_field_help_attached_to_its_object() {
+    let bytes = with_field_help(3, |i, d| {
+        if i < 2 {
+            d.set(b"T".to_vec(), pdfcraft_cos::PdfString::text("same"));
+        }
+    });
+    let mut s = Session::new();
+    let id = s.open("form.pdf", None, Arc::new(bytes), None).unwrap();
+    let help = |s: &Session| s.get(id).unwrap().info.fields.iter().map(|f| (f.accessible_name.clone(), f.tooltip.clone())).collect::<Vec<_>>();
+    let before = help(&s);
+    assert_ne!(before[0], before[1]);
+    fill(&mut s, id, "f2", "changed");
+    assert_eq!(help(&s), before);
+    s.undo(id).unwrap();
+    assert_eq!(help(&s), before);
+    s.redo(id).unwrap();
+    assert_eq!(help(&s), before);
+}
+
+#[test]
+fn form_refresh_keeps_inspection_help_within_the_shared_text_allowance() {
+    let mut doc = pdfcraft_cos::Document::open(Arc::new(acroform(72))).unwrap();
+    let help = doc.add(pdfcraft_cos::Object::from(pdfcraft_cos::PdfString::text(&"h".repeat(1 << 20))));
+    for f in pdfcraft_forms::fields(&doc) {
+        doc.update_dict(f.obj, |d| d.set(b"TU".to_vec(), pdfcraft_cos::Object::Ref(help))).unwrap();
+    }
+    let bytes = pdfcraft_cos::write_full(&doc, &Default::default()).unwrap();
+    let mut s = Session::new();
+    let id = s.open("form.pdf", None, Arc::new(bytes), None).unwrap();
+    let kept = |s: &Session| {
+        s.get(id)
+            .unwrap()
+            .info
+            .fields
+            .iter()
+            .map(|f| f.accessible_name.as_ref().map_or(0, String::len) + f.tooltip.as_ref().map_or(0, String::len))
+            .sum::<usize>()
+    };
+    let before = kept(&s);
+    assert!(before > 0);
+    fill(&mut s, id, "f0", "changed");
+    assert!(kept(&s) <= before, "refresh must respect the full inspection allowance");
+    let doc = s.get(id).unwrap();
+    let full = pdfcraft_render::inspect(doc.bytes.clone(), None).unwrap();
+    let help =
+        |fields: &[pdfcraft_render::Field]| fields.iter().map(|f| (f.name.clone(), f.accessible_name.clone(), f.tooltip.clone())).collect::<Vec<_>>();
+    assert_eq!(help(&doc.info.fields), help(&full.fields));
+}
+
+#[test]
+fn form_refresh_and_forms_decode_help_names_without_escaping_literal_hashes() {
+    let bytes = with_field_help(4, |i, d| {
+        let help = if i == 0 || i == 2 { pdfcraft_cos::Object::Name(b"A#B".to_vec()) } else { pdfcraft_cos::PdfString::text("A#23B").into() };
+        d.set(b"TU".to_vec(), help.clone());
+        if i < 2 {
+            d.set(b"PCXfaToolTip".to_vec(), help);
+        }
+    });
+    let mut s = Session::new();
+    let id = s.open("form.pdf", None, Arc::new(bytes), None).unwrap();
+    for changed in [false, true] {
+        if changed {
+            fill(&mut s, id, "f3", "changed");
+        }
+        let doc = s.get(id).unwrap();
+        for (i, expected) in ["A#B", "A#23B", "A#B", "A#23B"].into_iter().enumerate() {
+            assert_eq!(doc.info.fields[i].tooltip.as_deref(), Some(expected));
+            assert_eq!(doc.form[i].hover_tooltip(None), Some(expected));
+            assert_eq!(doc.form[i].accessible_name(None), expected);
+        }
+    }
+}

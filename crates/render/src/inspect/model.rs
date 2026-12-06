@@ -782,6 +782,8 @@ pub enum FieldKind {
 
 #[derive(Clone, Debug)]
 pub struct Field {
+    pub accessible_name: Option<String>,
+    pub speech_disabled: bool,
     pub name: String,
     pub kind: FieldKind,
     pub value: Option<String>,

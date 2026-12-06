@@ -138,6 +138,9 @@ pub struct Widget {
     /// The template's scripting object model path, for data round trips.
     pub som: String,
     pub tooltip: Option<String>,
+    pub spoken_name: crate::model::SpokenName,
+    /// The group's prompt and hover help are independent of the first button's own assist.
+    pub group_assist: Option<(crate::model::SpokenName, Option<std::sync::Arc<str>>)>,
     pub face: Face,
     pub h_align: HAlign,
     pub multiline: bool,

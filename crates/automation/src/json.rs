@@ -327,7 +327,7 @@ pub(crate) fn info(d: &Document) -> Value {
         })).collect::<Vec<_>>(),
         "fields": i.fields.iter().map(|f| json!({
             "name": f.name, "kind": format!("{:?}", f.kind), "value": f.value, "page": f.page.map(page1),
-            "tooltip": f.tooltip, "has_actions": f.has_actions,
+            "tooltip": f.tooltip, "accessible_name": f.accessible_name.as_deref().unwrap_or(&f.name), "speech_disabled": f.speech_disabled, "has_actions": f.has_actions,
         })).collect::<Vec<_>>(),
         "links": i.links.iter().map(|l| json!({
             "page": page1(l.page), "rect": view_rect(i, l.page, l.rect),

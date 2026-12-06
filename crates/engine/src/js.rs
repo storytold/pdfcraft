@@ -345,12 +345,15 @@ pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_
     s.fill_color = Some(
         look.fill.map_or_else(|| std::sync::Arc::from(["T".into()]), |rgb| std::iter::once("RGB".into()).chain(rgb.map(|v| v.to_string())).collect()),
     );
-    s.user_name = doc
-        .get(f.obj)
-        .as_dict()
-        .and_then(|d| d.get(b"TU").map(|v| doc.resolve(v)))
-        .and_then(|v| v.as_string().map(|v| v.to_text()))
-        .unwrap_or_default();
+    s.user_name = if let Some(assist) = &f.xfa_assist {
+        assist.tooltip.clone()
+    } else {
+        doc.get(f.obj)
+            .as_dict()
+            .and_then(|d| d.get(b"TU").map(|v| doc.resolve(v)))
+            .and_then(|v| v.as_string().map(|v| v.to_text()))
+            .unwrap_or_default()
+    };
     s.text_size =
         f.da.split_whitespace()
             .collect::<Vec<_>>()
@@ -2328,6 +2331,7 @@ mod widget_budget_review_tests {
     #[test]
     fn reset_budget_charges_all_widgets() {
         let widget = pdfcraft_forms::Widget {
+            xfa_assist: None,
             obj: pdfcraft_cos::ObjRef { num: 1, generation: 0 },
             page: None,
             rect: [0.0; 4],
@@ -2345,6 +2349,7 @@ mod widget_budget_review_tests {
             round: false,
         };
         let mut field = Field {
+            xfa_assist: None,
             name: "x".into(),
             obj: widget.obj,
             kind: FieldKind::Text,

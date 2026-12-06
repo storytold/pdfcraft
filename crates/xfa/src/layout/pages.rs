@@ -1,3 +1,9 @@
+// Field metadata has a separate byte allowance; drawn_chars counts visible characters.
+#[cfg(not(test))]
+const MAX_ASSIST_BYTES: usize = 16 << 20;
+#[cfg(test)]
+const MAX_ASSIST_BYTES: usize = 1 << 20;
+
 #[cfg(test)]
 use super::EMBED_COPIED;
 use super::items::{Item, Page, UNDERLINE_DROP};
@@ -124,6 +130,19 @@ impl Layouter<'_> {
         let views = self.views;
         let item = match item {
             Item::Widget(mut w) => {
+                let name_bytes = w.spoken_name.text.as_ref().map_or(0, |t| t.len());
+                let group_bytes = w
+                    .group_assist
+                    .as_ref()
+                    .map_or(0, |(name, tip)| name.text.as_ref().map_or(0, |t| t.len()).saturating_add(tip.as_ref().map_or(0, |t| t.len())));
+                self.assist_bytes = self
+                    .assist_bytes
+                    .saturating_add(name_bytes)
+                    .saturating_add(group_bytes)
+                    .saturating_add(w.tooltip.as_ref().map_or(0, String::len));
+                if self.assist_bytes > MAX_ASSIST_BYTES {
+                    return Err(XfaError::TooLarge("the form repeats too much field prompt and hover text".into()));
+                }
                 w.views = views;
                 Item::Widget(w)
             }
@@ -201,6 +220,7 @@ impl Layouter<'_> {
             self.items = self.items.saturating_sub(old.items.len());
         }
         self.fields = self.page_fields;
+        self.assist_bytes = self.page_assist_bytes;
         for name in self.page_taken.drain(..) {
             self.taken.remove(&name);
         }
@@ -258,6 +278,7 @@ impl Layouter<'_> {
         self.cur = Some(Cursor { area: idx, content: 0, rect: content, y: content.y, placed: false });
         self.refresh_frame_widths(old_area);
         self.page_fields = self.fields;
+        self.page_assist_bytes = self.assist_bytes;
         self.page_names.clear();
         self.page_taken.clear();
         // Master page content: positioned draws and fields. The page area's own SOM index counts
