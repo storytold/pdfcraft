@@ -145,12 +145,18 @@ impl Automation {
                     let target = if target.exists() {
                         let stem =
                             std::path::Path::new(&name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "document".into());
-                        unused(&folder, &stem)?
+                        unused(&folder, &stem)
                     } else {
-                        target
+                        Ok(target)
                     };
-                    write_atomic(&target, &r.bytes)?;
-                    json!({ "path": p, "output": target.to_string_lossy(), "log": r.log })
+                    match target {
+                        Ok(target) => {
+                            write_atomic(&target, &r.bytes)?;
+                            json!({ "path": p, "output": target.to_string_lossy(), "log": r.log })
+                        }
+                        // every numbered name taken is this file's failure, not the whole call's
+                        Err(e) => json!({ "path": p, "error": e.to_string() }),
+                    }
                 }
                 Err(e) => json!({ "path": p, "error": e }),
             });
