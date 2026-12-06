@@ -1899,9 +1899,11 @@ fn password_field<'h>(h: &'h Harness<'static, PdfCraftApp>) -> egui_kittest::Nod
 /// The password dialog is open and asks for the permissions password (its OK is Unlock), or for the one that opens
 /// the file (Open).
 fn password_dialog_asks(h: &Harness<'static, PdfCraftApp>, permissions: bool) {
-    h.get_by_role(Role::Dialog);
+    let dialog = h.get_by_role(Role::Dialog).rect();
     let _ = password_field(h);
-    h.get_by_role_and_label(Role::Button, if permissions { "Unlock" } else { "Open" });
+    // The tab strip's own Open button is not the dialog's: the dialog's lies inside the dialog.
+    let label = if permissions { "Unlock" } else { "Open" };
+    assert!(h.get_all_by_role_and_label(Role::Button, label).any(|n| dialog.contains_rect(n.rect())), "the dialog has {label}");
 }
 
 fn type_password(h: &mut Harness<'static, PdfCraftApp>, password: &str) {

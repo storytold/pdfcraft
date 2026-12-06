@@ -693,6 +693,7 @@ fn palette_search_by_command_id_runs_the_command_in_a_translated_interface() {
 #[test]
 fn quit_shortcut_requires_exact_modifiers_and_preserves_unsaved_work() {
     for (os, modifiers) in [
+        (OperatingSystem::Nix, Modifiers { ctrl: true, command: true, ..Default::default() }),
         (OperatingSystem::Windows, Modifiers { ctrl: true, command: true, ..Default::default() }),
         (OperatingSystem::Mac, Modifiers { mac_cmd: true, command: true, ..Default::default() }),
     ] {
@@ -709,8 +710,11 @@ fn quit_shortcut_requires_exact_modifiers_and_preserves_unsaved_work() {
             h.step();
             // Catalog commands run in the next frame's input hook.
             h.step();
+            // Windows' Exit has no keyboard shortcut (#9227): Ctrl+Q does nothing there.
+            let bound = os != OperatingSystem::Windows;
+            let should_close = should_close && bound;
             assert_eq!(close_requested(&h), should_close, "{os:?}, extra={extra:?}, dirty={dirty}");
-            if dirty {
+            if dirty && bound {
                 // The save prompt is a modal laid out after the key pass; let that pass settle
                 // before looking it up.
                 h.run_steps(2);
@@ -719,6 +723,15 @@ fn quit_shortcut_requires_exact_modifiers_and_preserves_unsaved_work() {
                 assert_eq!(h.state().views.len(), 1);
                 assert!(h.state().session.get(h.state().views[0].id).unwrap().dirty);
                 assert!(!close_requested(&h));
+            } else if dirty {
+                // Ctrl+Q does nothing on Windows: no save prompt opens, and the document stays open and unsaved.
+                h.run_steps(2);
+                let dialog = h.query_by(|n| n.role() == egui::accesskit::Role::AlertDialog);
+                assert!(dialog.is_none(), "no alert dialog is open on {os:?}");
+                assert!(!support::dialog_open(&h), "no dialog is open on {os:?}");
+                assert!(!close_requested(&h), "no close request on {os:?}");
+                assert_eq!(h.state().views.len(), 1);
+                assert!(h.state().session.get(h.state().views[0].id).unwrap().dirty);
             }
         }
     }
