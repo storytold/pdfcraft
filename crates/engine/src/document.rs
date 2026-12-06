@@ -75,15 +75,13 @@ impl AttachmentIdentity {
     }
 }
 
+type PromotedAttachment = (AttachmentSource, (u32, u16));
+
 /// Reserve one object per direct attachment annotation before an edit can move/delete it.
 /// Identity lookups run the same allocation on a clone; only successful edits retain it.
 /// Existing indirect annotations and their object identities are left alone.
-pub(crate) fn promote_direct_attachments(
-    cos: &mut pdfcraft_cos::Document,
-    attachments: &[pdfcraft_render::Attachment],
-) -> Result<Vec<(pdfcraft_render::AttachmentSource, (u32, u16))>, EditError> {
+pub(crate) fn promote_direct_attachments(cos: &mut pdfcraft_cos::Document, attachments: &[Attachment]) -> Result<Vec<PromotedAttachment>, EditError> {
     use pdfcraft_cos::Object;
-    use pdfcraft_render::AttachmentSource;
 
     let mut by_page = std::collections::BTreeMap::<usize, Vec<usize>>::new();
     for attachment in attachments {

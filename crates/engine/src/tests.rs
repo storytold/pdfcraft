@@ -997,8 +997,11 @@ fn comment_edits_keep_attachment_slots_current_through_undo_and_redo_without_ful
     take_full_refreshes();
 
     session.apply(id, Edit::SetAnnotationContents { page: 0, index: 0, text: "Some text".into() }).unwrap();
-    assert_eq!(session.get(id).unwrap().info.annotations[0].contents.as_deref(), Some("Some text"));
-    assert_eq!(session.get(id).unwrap().info.attachments[0].source, original_source);
+    let doc = session.get(id).unwrap();
+    // The displayed comment list sorts by position, not by the editable /Annots slot.
+    let note = doc.info.annotations.iter().find(|annotation| annotation.page == 0 && annotation.index == 0).unwrap();
+    assert_eq!(note.contents.as_deref(), Some("Some text"));
+    assert_eq!(doc.info.attachments[0].source, original_source);
 
     session.apply(id, Edit::DeleteAnnotation { page: 0, index: 0 }).unwrap();
     let doc = session.get(id).unwrap();
