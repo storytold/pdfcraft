@@ -667,6 +667,34 @@ fn navigation_rail_toggles_between_right_and_left_and_persists() {
     assert_eq!(side(&mut h2, "rail_side"), "left");
 }
 
+/// Reset side panels with the navigation rail on the left puts the floating toolbar just past the Tools pane, which starts
+/// after the rail, instead of over the pane (#9386). The rail shows only beside a document, so a reset with none open
+/// places the toolbar once one opens.
+#[test]
+fn reset_side_panels_puts_the_toolbar_past_the_tools_pane_with_the_rail_on_the_left() {
+    use egui::accesskit::Role;
+    for document_open in [true, false] {
+        let mut h = harness(move |app| {
+            if document_open {
+                app.open_bytes(&egui::Context::default(), "fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens");
+            }
+        });
+        pdfcraft_ui_egui::side_panels::command(h.state_mut(), false, &serde_json::json!({ "rail_side": "left" })).expect("the rail moves");
+        h.run_steps(3);
+        run_command(&mut h, "ui.dock.reset");
+        h.run_steps(4);
+        if !document_open {
+            let ctx = h.ctx.clone();
+            h.state_mut().open_bytes(&ctx, "fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens");
+            h.run_steps(4);
+        }
+        let (tools, bar) = (tools_dock_rect(&h), h.get_by_role_and_label(Role::Toolbar, "Toolbar").rect());
+        let case = if document_open { "reset beside a document" } else { "reset before a document opened" };
+        assert!(tools.right() <= bar.left(), "{case}: the toolbar at {bar:?} covers the Tools pane at {tools:?}");
+        assert!(bar.left() - tools.right() < bar.width(), "{case}: the toolbar at {bar:?} is not beside the Tools pane at {tools:?}");
+    }
+}
+
 /// Read mode hides the tools, not the navigation panes: the rail's Bookmarks button opens the
 /// bookmarks when Read is the default workspace (#932), and the left tool pane stays hidden.
 #[test]

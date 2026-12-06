@@ -216,6 +216,27 @@ fn keep_toolbar_in_the_margin(app: &mut PdfCraftApp) {
     }
 }
 
+/// Puts the floating toolbar `TOOLBAR_INSET` past the page area's left edge as the dock placed it this pass, once the
+/// dock is reset. `default_workspace` places it by the Tools pane's width alone, and the rail on the start side moves the
+/// pane, and the page area's edge, one rail width further (#9386). `columns` are where the pass placed the dock's
+/// columns, and `area` the dock's rect, `None` on a pass the dock reported nothing. Returns whether the toolbar moved.
+fn place_toolbar_by_the_page(app: &mut PdfCraftApp, columns: &[(PanelId, egui::Rect)], area: Option<egui::Rect>) -> bool {
+    let Some(area) = area else { return false };
+    app.place_toolbar = false;
+    let Some(rect) = toolbar_rect(&app.dock) else { return false };
+    let edge = columns
+        .iter()
+        .filter(|(panel, _)| edge_of(&app.dock, *panel) == Some(DockEdge::Start))
+        .map(|(_, column)| column.right())
+        .fold(area.left(), f32::max);
+    let shift = edge + TOOLBAR_INSET - rect.left();
+    if shift.abs() < 0.5 || !shift.is_finite() {
+        return false;
+    }
+    move_toolbar(app, rect.translate(egui::vec2(shift, 0.0)));
+    true
+}
+
 /// The floating toolbar's window rect, `None` when the toolbar is docked or closed.
 fn toolbar_rect(workspace: &Workspace<PanelId>) -> Option<egui::Rect> {
     workspace.layout().floating.iter().find(|window| window.contains(&PanelId::Toolbar)).map(|window| window.rect)
@@ -672,6 +693,10 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
     };
     app.dock_specs = specs;
     app.dock_shown = shown;
+    // The rail shows only beside a document, so a reset waits for a pass that shows the toolbar.
+    if app.place_toolbar && toolbar && place_toolbar_by_the_page(app, &output.columns, output.float_space.as_ref().map(|space| space.area)) {
+        ui.ctx().request_repaint();
+    }
     let before = right_of(&app.dock);
     let actions: Vec<_> = output.actions.into_iter().chain(output.requested).filter_map(keep_rail_icons).collect();
     if !actions.is_empty() {
@@ -813,6 +838,7 @@ fn edge_param(value: &str, key: &str) -> Result<DockEdge, String> {
 pub fn command(app: &mut PdfCraftApp, reset: bool, params: &Value) -> Result<Value, String> {
     if reset {
         Arc::make_mut(&mut app.dock).replace(default_workspace(app.rail_side));
+        app.place_toolbar = true;
         return Ok(json!({ "side_panels": state(app) }));
     }
     if params.get("width").is_some_and(|width| !width.is_null()) {
