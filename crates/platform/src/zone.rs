@@ -23,24 +23,51 @@ const MAX_ZONE_STREAM: u64 = 64 * 1024;
 pub fn mark_from(target: &Path, source: Option<&Path>) -> std::io::Result<()> {
     #[cfg(windows)]
     {
-        use std::os::windows::fs::OpenOptionsExt;
-        // FILE_SHARE_READ | FILE_SHARE_WRITE, without FILE_SHARE_DELETE: while this handle is open
-        // the target can't be deleted or renamed, so the stream write below can't recreate it.
-        const SHARE_READ_WRITE: u32 = 0x1 | 0x2;
-        let held = std::fs::OpenOptions::new().read(true).share_mode(SHARE_READ_WRITE).open(target)?;
-        if !held.metadata()?.is_file() {
-            return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "the zone's target is not a file"));
-        }
         let zone = source.and_then(read_zone).unwrap_or_else(|| INTERNET_ZONE.as_bytes().to_vec());
-        let written = std::fs::write(zone_stream(target), zone);
-        drop(held);
-        written
+        write_zone(target, &zone)
     }
     #[cfg(not(windows))]
     {
         let _ = (target, source);
         Ok(())
     }
+}
+
+/// Give `target` the zone of `source` when `source` has one, and leave `target` as it is when
+/// not: a Save As copy of a document from the internet is that same document (#7887), while a
+/// copy of a local one stays local. Windows only; best effort and refused for a missing `target`,
+/// as [`mark_from`].
+pub fn copy_zone(target: &Path, source: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        match read_zone(source) {
+            Some(zone) => write_zone(target, &zone),
+            None => Ok(()),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (target, source);
+        Ok(())
+    }
+}
+
+/// Write `zone` as `target`'s `Zone.Identifier` stream. Fails with `NotFound` when `target` isn't
+/// an existing file: writing `target:Zone.Identifier` would otherwise create an empty `target`.
+/// The target is held open, without delete sharing, until the stream is written.
+#[cfg(windows)]
+fn write_zone(target: &Path, zone: &[u8]) -> std::io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // FILE_SHARE_READ | FILE_SHARE_WRITE, without FILE_SHARE_DELETE: while this handle is open
+    // the target can't be deleted or renamed, so the stream write below can't recreate it.
+    const SHARE_READ_WRITE: u32 = 0x1 | 0x2;
+    let held = std::fs::OpenOptions::new().read(true).share_mode(SHARE_READ_WRITE).open(target)?;
+    if !held.metadata()?.is_file() {
+        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "the zone's target is not a file"));
+    }
+    let written = std::fs::write(zone_stream(target), zone);
+    drop(held);
+    written
 }
 
 /// `path`'s `Zone.Identifier` stream, when it has one that reads as a zone.
@@ -134,6 +161,19 @@ mod tests {
         assert!(read_zone(&folder).is_none());
     }
 
+    /// A Save As whose copy never reached the disk is not created by copying the zone onto it.
+    #[test]
+    fn a_copy_to_a_missing_target_is_not_created() {
+        let dir = Dir::new("copy-missing");
+        let source = dir.0.join("from mail.pdf");
+        std::fs::write(&source, b"%PDF").unwrap();
+        std::fs::write(zone_stream(&source), INTERNET_ZONE).unwrap();
+        let target = dir.0.join("never saved.pdf");
+        assert_eq!(copy_zone(&target, &source).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        assert!(!target.exists(), "copying a zone onto a file that was never written must not create it");
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1, "only the source is in the folder");
+    }
+
     #[test]
     fn a_file_from_a_document_gets_that_documents_zone() {
         let dir = Dir::new("copy");
@@ -145,6 +185,27 @@ mod tests {
         std::fs::write(&target, b"PK").unwrap();
         mark_from(&target, Some(&source)).unwrap();
         assert_eq!(read_zone(&target).unwrap(), zone.as_bytes());
+    }
+
+    /// A Save As copy takes the zone of a document from the internet (#7887), and a copy of a
+    /// local document stays as it was: unlike [`mark_from`], no Internet zone is made up.
+    #[test]
+    fn a_copy_takes_only_a_zone_the_source_has() {
+        let dir = Dir::new("save-as");
+        let source = dir.0.join("from mail.pdf");
+        std::fs::write(&source, b"%PDF").unwrap();
+        let zone = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://mail.example/a.pdf\r\n";
+        std::fs::write(zone_stream(&source), zone).unwrap();
+        let copy = dir.0.join("copy.pdf");
+        std::fs::write(&copy, b"%PDF").unwrap();
+        copy_zone(&copy, &source).unwrap();
+        assert_eq!(read_zone(&copy).unwrap(), zone.as_bytes());
+        let local = dir.0.join("local.pdf");
+        std::fs::write(&local, b"%PDF").unwrap();
+        let local_copy = dir.0.join("local copy.pdf");
+        std::fs::write(&local_copy, b"%PDF").unwrap();
+        copy_zone(&local_copy, &local).unwrap();
+        assert_eq!(read_zone(&local_copy), None);
     }
 
     #[test]

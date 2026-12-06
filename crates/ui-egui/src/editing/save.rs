@@ -490,6 +490,8 @@ impl PdfCraftApp {
     fn save_doc_to(&mut self, ctx: &egui::Context, id: DocId, dest: &Path, target: SaveTarget) -> bool {
         let dest_text = dest.to_string_lossy().into_owned();
         let Some((_, bytes)) = self.document_bytes(ctx, id, target, Some(&dest_text)) else { return false };
+        // A copy in another file: Save As, or Save of an email attachment's temporary copy.
+        let copied_from = self.session.get(id).and_then(|d| d.path.clone()).filter(|p| !crate::same_file(p, &dest_text));
         let intent = if target == SaveTarget::InPlace { WriteIntent::Save } else { WriteIntent::SaveAs };
         let to_page = match self.host.files().write(dest, &bytes, intent) {
             Ok(to_page) => to_page,
@@ -498,6 +500,14 @@ impl PdfCraftApp {
                 return false;
             }
         };
+        // A copy of a document from the internet keeps its Mark-of-the-Web (#7887). Best effort,
+        // as for a saved attachment: some volumes keep no zone, and then the save still stands
+        // and its notice says the copy lost the zone. A save in place replaces the file through
+        // the atomic writer, which is where the file's own zone has to be kept.
+        let zone_lost = copied_from.filter(|_| !to_page).and_then(|source| pdfcraft_platform::zone::copy_zone(dest, Path::new(&source)).err());
+        if let Some(e) = &zone_lost {
+            log::warn!("{}: the copy kept no internet zone: {:?}: {e}", short_name(dest), e.kind());
+        }
         // Our own write is not a change on disk to reload (#431), and the flow is free again.
         #[cfg(not(target_arch = "wasm32"))]
         self.save_flow.written(&mut self.watch, id, dest);
@@ -510,6 +520,11 @@ impl PdfCraftApp {
             let short = short_name(dest);
             if cfg!(target_arch = "wasm32") {
                 self.notify_fmt("Downloaded {name}", &[("name", &short)]);
+            } else if let Some(e) = zone_lost {
+                self.notify_fmt(
+                    "Saved {name}, but without its mark as a file from the internet, so Windows treats it as a local file: {e}",
+                    &[("name", &short), ("e", &e.to_string())],
+                );
             } else {
                 self.notify_fmt("Saved {name}", &[("name", &short)]);
             }
