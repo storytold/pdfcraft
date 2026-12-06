@@ -29,26 +29,15 @@ impl PdfCraftApp {
             return;
         }
         let mut wingman = std::mem::take(&mut self.wingman);
-        let max = (ui.available_width() * 0.65).max(1.0);
-        let frame = egui::Frame::NONE.fill(ui.visuals().panel_fill).inner_margin(8);
-        let closed = egui::Panel::right("wingman-pane")
-            .resizable(true)
-            .min_size(max.min(195.0))
-            .default_size(max.min(330.0))
-            .max_size(max)
-            .frame(frame)
-            .show(ui, |ui| {
-                self.wingman_attachment_bar(ui);
-                let mut host = PdfHost { app: self, ctx: ui.ctx().clone() };
-                wingman.show(ui, &mut host)
-            })
-            .inner;
+        let fill = ui.visuals().panel_fill;
+        let closed = craft_wingman::dock::right(ui, "wingman-pane", 1.0, fill, self.wingman_launcher, |ui| {
+            self.wingman_attachment_bar(ui);
+            let mut host = PdfHost { app: self, ctx: ui.ctx().clone() };
+            wingman.show(ui, &mut host)
+        });
         self.wingman = wingman;
         if closed {
             self.wingman_open = false;
-            if let Some(id) = self.wingman_launcher {
-                ui.memory_mut(|m| m.request_focus(id));
-            }
         }
     }
 }
