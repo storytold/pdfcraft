@@ -386,6 +386,9 @@ fn native_script_prompt_uses_the_german_catalog_when_available() {
     assert_eq!(tr(german, source), heading);
     let mut h = harness();
     h.set_option("language", "de").unwrap();
+    // The translated tools change the fitted page width. A script started before that layout
+    // settles would correctly be discarded when its recorded page zoom becomes stale.
+    h.run_steps(5);
     let id = h.state().active_ids().unwrap().1;
     h.run_button_script(id, "hello", "app.response({cQuestion:'Test',bPassword:true});");
     wait_for_prompt(&mut h, heading, |h| h.query_by_role_and_label(egui::accesskit::Role::Dialog, heading).is_some());
