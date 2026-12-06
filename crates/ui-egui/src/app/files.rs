@@ -975,6 +975,10 @@ impl PdfCraftApp {
         target_group: Option<(crate::tab_group::TabGroupId, crate::panes::Place)>,
         policy: OpenPolicy,
     ) -> OpenOutcome {
+        // An agent in the open window opens only from its read folder (`agent_scope`).
+        if let Err(refused) = crate::agent_scope::check(std::path::Path::new(path), crate::agent_scope::FileUse::Read) {
+            return OpenOutcome::Failed(refused);
+        }
         let activate = policy.activate || !then.is_empty();
         if self.managed_windows && policy.route {
             let doc = self.session.docs().iter().find(|doc| doc.path.as_deref().is_some_and(|open| same_file(open, path))).map(|doc| doc.id);
