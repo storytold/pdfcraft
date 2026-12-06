@@ -2008,7 +2008,7 @@ mod native {
             host.collect(&ctx);
             let position = host.windows[1].initial_rect.unwrap().min;
             assert!(position.distance(child_origin) < position.distance(root_origin));
-            let _ = ctx.end_pass();
+            ctx.end_pass().textures_delta.clear();
         }
 
         #[cfg(target_os = "linux")]
