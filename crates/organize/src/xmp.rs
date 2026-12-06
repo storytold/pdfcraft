@@ -1025,7 +1025,7 @@ mod tests {
     #[test]
     fn a_property_in_a_default_namespace_is_held() {
         assert_eq!(held_prefixes(&format!("<a><title xmlns=\"{DC}\">x</title></a>"), "dc", "title", DC), vec![String::new()]);
-        assert!(held_prefixes(&format!("<a xmlns=\"urn:other\"><title>x</title></a>"), "dc", "title", DC).is_empty());
+        assert!(held_prefixes("<a xmlns=\"urn:other\"><title>x</title></a>", "dc", "title", DC).is_empty());
         assert!(held_prefixes(&format!("<a xmlns=\"{DC}\" title=\"x\"/>"), "dc", "title", DC).is_empty());
         assert!(other_prefix(&format!("<ModifyDate xmlns=\"{XMP}\">1</ModifyDate>"), "ModifyDate"));
     }
