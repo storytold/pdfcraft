@@ -9,7 +9,9 @@ use std::collections::{HashMap, HashSet};
 
 use pdfcraft_cos::{Dict, Document, Object, PdfString, Stream};
 
-use crate::{GlyphError, GlyphOutline, ShapedCluster, ShapedScript, latin_has, literal, shape_latin, shape_thai, shaped_glyph};
+use crate::{
+    GlyphError, GlyphOutline, ShapedCluster, ShapedScript, chinese_has, latin_has, literal, shape_chinese, shape_latin, shape_thai, shaped_glyph,
+};
 
 /// Most glyphs in one Type 3 font: its codes are single bytes, 1–240. Text gets one such font per
 /// 240 distinct clusters it needs.
@@ -18,6 +20,25 @@ pub const GLYPHS_PER_FONT: usize = 240;
 /// The Thai block (U+0E00–U+0E7F): letters, vowels, tone marks, digits and signs.
 pub fn is_thai(c: char) -> bool {
     matches!(u32::from(c), 0x0E00..=0x0E7F)
+}
+
+/// CJK characters (Han ideographs, radicals, CJK symbols and punctuation, Bopomofo, kana,
+/// enclosed/compatibility CJK, vertical/small forms, halfwidth and fullwidth forms) that belong in
+/// a CJK face rather than a Latin font.
+pub fn is_cjk(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x2E80..=0x2FFF
+            | 0x3000..=0x303F
+            | 0x3040..=0x33FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xF900..=0xFAFF
+            | 0xFE10..=0xFE1F
+            | 0xFE30..=0xFE6F
+            | 0xFF00..=0xFFEF
+            | 0x20000..=0x3FFFF
+    )
 }
 
 /// Thai vowel signs and tone marks drawn on the consonant before them, and Sara Am, which the
@@ -52,15 +73,38 @@ pub fn latin_message(e: GlyphError, text: &str) -> String {
     }
 }
 
+/// Whether a generated appearance draws `c` from the craft-fonts Chinese face rather than the
+/// standard font: a CJK character WinAnsiEncoding lacks (`我`, `，`, `。`) that the face has.
+/// Line breaks and Thai never are; false when built without a Chinese craft-fonts face.
+pub fn chinese_fallback(c: char) -> bool {
+    !matches!(c, '\n' | '\r') && !is_thai(c) && !crate::win_ansi_encodable(c) && is_cjk(c) && chinese_has(c)
+}
+
+/// Why the craft-fonts Chinese face can't draw `text`, for a message an agent or user can act on.
+pub fn chinese_message(e: GlyphError, text: &str) -> String {
+    match e {
+        GlyphError::NoFont => "Chinese text needs a Chinese font, and this build has none; rebuild with CRAFT_FONTS_DIR pointing to a craft-fonts \
+                               checkout with a Hans face"
+            .into(),
+        GlyphError::Missing => format!("the Chinese font can't show \"{text}\""),
+        GlyphError::TooComplex => format!("the Chinese font's glyphs for \"{text}\" are too complex"),
+    }
+}
+
 /// `line` split as a generated appearance draws it, in typing order: with `thai`, its Thai runs
 /// shaped with the Thai face; with `latin`, its runs of [`latin_fallback`] characters shaped with
 /// the bundled Inter face; and the text between them, left to the standard font. An error when a
 /// run can't be shaped (no Thai face, a missing character).
 pub fn fallback_pieces(line: &str, thai: bool, latin: bool) -> Result<Vec<Piece>, GlyphError> {
+    fallback_pieces_with(line, thai, latin, false)
+}
+
+fn fallback_pieces_with(line: &str, thai: bool, latin: bool, chinese: bool) -> Result<Vec<Piece>, GlyphError> {
     #[derive(Clone, Copy, PartialEq)]
     enum Run {
         Thai,
         Latin,
+        Chinese,
         Standard,
     }
     let kind = |c: char| {
@@ -68,6 +112,8 @@ pub fn fallback_pieces(line: &str, thai: bool, latin: bool) -> Result<Vec<Piece>
             Run::Thai
         } else if latin && latin_fallback(c) {
             Run::Latin
+        } else if chinese && chinese_fallback(c) {
+            Run::Chinese
         } else {
             Run::Standard
         }
@@ -101,6 +147,7 @@ pub fn fallback_pieces(line: &str, thai: bool, latin: bool) -> Result<Vec<Piece>
         .map(|(run, s)| match run {
             Run::Thai => shape_thai(&s).map(Piece::Shaped),
             Run::Latin => shape_latin(&s).map(Piece::Shaped),
+            Run::Chinese => shape_chinese(&s).map(Piece::Shaped),
             Run::Standard => Ok(Piece::Latin(s)),
         })
         .collect()
@@ -115,10 +162,20 @@ fn is_mark(c: char) -> bool {
 /// measured by `standard`. Text with nothing for the fallback faces, or that they can't shape, is
 /// measured by `standard` as a whole (drawing then reports why).
 pub fn fallback_width(text: &str, size: f64, thai: bool, latin: bool, standard: impl Fn(&str, f64) -> f64) -> f64 {
-    if !text.chars().any(|c| (thai && is_thai(c)) || (latin && latin_fallback(c))) {
+    fallback_width_with(text, size, thai, latin, false, standard)
+}
+
+/// The width of `text` at `size` as [`appearance_lines`] splits it (Thai and Chinese shaped, the
+/// rest measured by `standard`).
+pub fn appearance_width(text: &str, size: f64, standard: impl Fn(&str, f64) -> f64) -> f64 {
+    fallback_width_with(text, size, true, false, true, standard)
+}
+
+fn fallback_width_with(text: &str, size: f64, thai: bool, latin: bool, chinese: bool, standard: impl Fn(&str, f64) -> f64) -> f64 {
+    if !text.chars().any(|c| (thai && is_thai(c)) || (latin && latin_fallback(c)) || (chinese && chinese_fallback(c))) {
         return standard(text, size);
     }
-    match fallback_pieces(text, thai, latin) {
+    match fallback_pieces_with(text, thai, latin, chinese) {
         Ok(pieces) => pieces_width(&pieces, size, 0.0, standard),
         Err(_) => standard(text, size),
     }
@@ -324,13 +381,14 @@ impl ShapedFonts {
     }
 }
 
-/// `lines` as a generated appearance not yet in a document draws them: each line's pieces, its
-/// Thai shaped, and the Type 3 fonts for that Thai built into `fonts` (the form's font resources)
-/// as direct objects, whose streams [`store_streams`] moves into the document with the
-/// appearance. Thai the face can't draw, and every line when a glyph can't be read, is left to the
-/// standard font, whose encoder writes `?` for it; [`first_undrawable`] reports that.
+/// `lines` as a generated FreeText appearance not yet in a document draws them: each line's pieces,
+/// its Thai and Chinese runs shaped, and the Type 3 fonts built into `fonts` (the form's font
+/// resources) as direct objects, whose streams [`store_streams`] moves into the document with the
+/// appearance. Characters no fallback face can draw, and every line when a glyph can't be read,
+/// are left to the standard font, whose encoder writes `?` for them;
+/// [`appearance_first_undrawable`] reports that.
 pub fn appearance_lines(lines: &[String], fonts: &mut Dict) -> (Vec<Vec<Piece>>, ShapedFonts) {
-    fallback_appearance_lines(lines, true, false, fonts)
+    fallback_appearance_lines_with(lines, true, false, true, fonts)
 }
 
 /// [`appearance_lines`] with the pieces [`fallback_pieces`] splits each line into: its Thai with
@@ -339,11 +397,25 @@ pub fn appearance_lines(lines: &[String], fonts: &mut Dict) -> (Vec<Vec<Piece>>,
 /// `PCLa…`. A line whose runs can't be shaped, and every line when a glyph can't be read, is left
 /// to the standard font, which writes `?` for what it lacks; the caller reports that.
 pub fn fallback_appearance_lines(lines: &[String], thai: bool, latin: bool, fonts: &mut Dict) -> (Vec<Vec<Piece>>, ShapedFonts) {
+    fallback_appearance_lines_with(lines, thai, latin, false, fonts)
+}
+
+fn fallback_appearance_lines_with(lines: &[String], thai: bool, latin: bool, chinese: bool, fonts: &mut Dict) -> (Vec<Vec<Piece>>, ShapedFonts) {
     let plain = |l: &String| vec![Piece::Latin(l.clone())];
-    let needs = |c: char| (thai && is_thai(c)) || (latin && latin_fallback(c));
-    let pieces: Vec<Vec<Piece>> =
-        lines.iter().map(|l| if l.chars().any(needs) { fallback_pieces(l, thai, latin).unwrap_or_else(|_| plain(l)) } else { plain(l) }).collect();
-    let prefix = if thai { "PCTh" } else { "PCLa" };
+    let needs = |c: char| (thai && is_thai(c)) || (latin && latin_fallback(c)) || (chinese && chinese_fallback(c));
+    let pieces: Vec<Vec<Piece>> = lines
+        .iter()
+        .map(|l| if l.chars().any(needs) { fallback_pieces_with(l, thai, latin, chinese).unwrap_or_else(|_| plain(l)) } else { plain(l) })
+        .collect();
+    let prefix = if clusters(pieces.iter().map(Vec::as_slice)).any(|c| c.script == ShapedScript::Thai) {
+        "PCTh"
+    } else if clusters(pieces.iter().map(Vec::as_slice)).any(|c| c.script == ShapedScript::Chinese) {
+        "PCZh"
+    } else if thai && !latin {
+        "PCTh"
+    } else {
+        "PCLa"
+    };
     match ShapedFonts::new(clusters(pieces.iter().map(Vec::as_slice)), shaped_glyph, &Dict::new(), fonts, prefix, &mut |o| o).map_err(|(e, _)| e) {
         Ok(shaped) => (pieces, shaped),
         Err(_) => (lines.iter().map(plain).collect(), ShapedFonts::default()),
@@ -356,9 +428,21 @@ pub fn thai_reach(line: &str) -> Option<[f64; 2]> {
     if !line.chars().any(is_thai) {
         return None;
     }
-    let pieces = thai_pieces(line).ok()?;
+    pieces_reach(&thai_pieces(line).ok()?)
+}
+
+/// How far the shaped Thai or Chinese glyphs of `line` reach below and above its baseline, in em
+/// units; `None` without shaped fallback glyphs, or when they can't be drawn.
+pub fn appearance_reach(line: &str) -> Option<[f64; 2]> {
+    if !line.chars().any(|c| is_thai(c) || chinese_fallback(c)) {
+        return None;
+    }
+    pieces_reach(&fallback_pieces_with(line, true, false, true).ok()?)
+}
+
+fn pieces_reach(pieces: &[Piece]) -> Option<[f64; 2]> {
     let mut reach: Option<[f64; 2]> = None;
-    for c in clusters([pieces.as_slice()]) {
+    for c in clusters([pieces]) {
         for (id, [_, dy]) in &c.glyphs {
             let g = shaped_glyph(c.script, *id).ok()?;
             if !g.contours.is_empty() {
@@ -381,6 +465,21 @@ pub fn first_undrawable(s: &str) -> Option<char> {
 pub fn first_undrawable_in_line(line: &str) -> Option<char> {
     let thai_fails = line.chars().any(is_thai) && thai_pieces(line).is_err();
     line.chars().find(|c| if is_thai(*c) { thai_fails } else { !crate::win_ansi_encodable(*c) })
+}
+
+/// The first character of `s` a FreeText appearance ([`appearance_lines`]) would draw as `?`:
+/// one neither the standard fonts (WinAnsiEncoding), the Thai face, nor the Chinese face can draw.
+/// Line breaks don't count.
+pub fn appearance_first_undrawable(s: &str) -> Option<char> {
+    s.split(['\n', '\r']).find_map(appearance_first_undrawable_in_line)
+}
+
+fn appearance_first_undrawable_in_line(line: &str) -> Option<char> {
+    let has_fallback = line.chars().any(|c| is_thai(c) || chinese_fallback(c));
+    let fallback_fails = has_fallback
+        && fallback_pieces_with(line, true, false, true)
+            .map_or(true, |pieces| !clusters([pieces.as_slice()]).all(|c| c.glyphs.iter().all(|(id, _)| shaped_glyph(c.script, *id).is_ok())));
+    line.chars().find(|&c| if is_thai(c) || chinese_fallback(c) { fallback_fails } else { !crate::win_ansi_encodable(c) })
 }
 
 /// Why the Thai in `text` can't be drawn ([`thai_message`]): this build has no Thai face, or the
@@ -460,6 +559,7 @@ fn type3_font(clusters: &[&ShapedCluster], outlines: &HashMap<(ShapedScript, u32
                 ShapedScript::Hebrew => "Hebrew",
                 ShapedScript::Thai => "Thai",
                 ShapedScript::Latin => "Inter",
+                ShapedScript::Chinese => "Chinese",
             },
             |f| f.family,
         ),
@@ -648,5 +748,31 @@ mod tests {
         let text: String = clusters([pieces.as_slice()]).map(|c| c.text.as_str()).collect();
         assert_eq!(text, "ชื่อบุญฤทธิ์");
         assert!(thai_width("น้ำ", 10.0, |_, _| 0.0) > 0.0);
+    }
+
+    #[test]
+    fn chinese_runs_are_shaped_and_the_rest_left_to_the_standard_font() {
+        assert!(is_cjk('我') && is_cjk('，') && is_cjk('。') && is_cjk('繁') && !is_cjk('a') && !is_cjk('Γ') && !is_cjk('ก'));
+        if crate::document_chinese_font().is_none() {
+            assert!(!chinese_fallback('我'));
+            assert!(chinese_message(GlyphError::NoFont, "").contains("CRAFT_FONTS_DIR"));
+            assert_eq!(appearance_first_undrawable("ok\n我测试"), Some('我'));
+            assert_eq!(appearance_width("我", 10.0, |s, size| s.chars().count() as f64 * size), 10.0);
+            return;
+        }
+        assert!(chinese_fallback('我') && chinese_fallback('，') && !chinese_fallback('a') && !chinese_fallback('п') && !chinese_fallback('\n'));
+        assert_eq!(appearance_first_undrawable("我测试一下，你好！\nOK 123"), None);
+        assert_eq!(appearance_first_undrawable("你好 ☺"), Some('☺'));
+        assert!(appearance_width("我测试", 10.0, |_, _| 0.0) > 20.0);
+        assert!(appearance_reach("我测试").is_some());
+        let mut fonts = Dict::new();
+        let (lines, shaped) = appearance_lines(&["Hi 我，测试 12".to_string()], &mut fonts);
+        assert!(fonts.iter().any(|(k, _)| k.starts_with(b"PCZh")), "{fonts:?}");
+        assert!(
+            matches!(&lines[0][..], [Piece::Latin(a), Piece::Shaped(c), Piece::Latin(b)] if a == "Hi " && b == " 12" && shaped.code(&c[0]).is_some()),
+            "{lines:?}"
+        );
+        let text: String = clusters([lines[0].as_slice()]).map(|c| c.text.as_str()).collect();
+        assert_eq!(text, "我，测试");
     }
 }
