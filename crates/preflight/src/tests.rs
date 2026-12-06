@@ -3105,6 +3105,20 @@ fn optional_content_configurations_are_checked_clause_6_9() {
     }
 }
 
+/// An object that only refers to a group stands for it (ISO 32000-2 7.3.10), in `/OCGs` and in
+/// `/Order` alike; a configuration that is no dictionary has no Name.
+#[test]
+fn optional_content_reads_aliases_and_configurations_that_are_no_dictionary() {
+    let oc = |properties: &str| -> Vec<String> {
+        let catalog = format!("<< /Type /Catalog /Pages 2 0 R /OCProperties << {properties} >> >>");
+        let doc = build(&[&catalog, "<< /Type /Pages /Kids [] /Count 0 >>", "<< /Type /OCG /Name (a) >>", "<< /Type /OCG /Name (b) >>", "3 0 R"], "");
+        verify(&doc, Level::A2b).into_iter().filter(|i| i.message.contains("optional content")).map(|i| i.message).collect()
+    };
+    assert!(oc("/OCGs [3 0 R 4 0 R] /D << /Name (V) /Order [5 0 R 4 0 R] >>").is_empty());
+    assert!(oc("/OCGs [5 0 R 4 0 R] /D << /Name (V) /Order [3 0 R 4 0 R] >>").is_empty());
+    assert_eq!(oc("/OCGs [3 0 R 4 0 R] /D << /Name (V) >> /Configs [5]"), ["An optional content configuration has no Name"]);
+}
+
 /// A PDF/A-4 file (ISO 19005-4) without pages whose objects from 4 on are `more`. With nothing
 /// more it passes verification.
 fn pdfa4_file(more: &[Vec<u8>]) -> Vec<u8> {

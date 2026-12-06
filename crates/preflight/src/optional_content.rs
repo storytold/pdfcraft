@@ -39,8 +39,9 @@ fn ordered(doc: &Document, order: &Object) -> Option<HashSet<ObjRef>> {
                 Object::Array(a) => a.clone(),
                 // A reference to null, or to no object, names no group (ISO 32000-2 7.3.10).
                 Object::Null => continue,
+                // A group, as the object its reference ends at (ISO 32000-2 7.3.10).
                 _ => {
-                    found.insert(r);
+                    found.insert(crate::terminal_ref(doc, r));
                     continue;
                 }
             },
@@ -86,13 +87,19 @@ pub(crate) fn check(
     let groups: HashSet<ObjRef> = properties
         .get(b"OCGs")
         .map(|g| doc.resolve(g))
-        .and_then(|g| g.as_array().map(|a| a.iter().take(MAX_ORDER_ENTRIES).filter_map(Object::as_ref).collect()))
+        .and_then(|g| {
+            g.as_array().map(|a| a.iter().take(MAX_ORDER_ENTRIES).filter_map(Object::as_ref).map(|r| crate::terminal_ref(doc, r)).collect())
+        })
         .unwrap_or_default();
     let mut names = HashSet::new();
     let (mut unnamed, mut repeated, mut unordered, mut auto_state) = (false, false, false, false);
     for configuration in &configurations {
         let configuration = doc.resolve(configuration);
-        let Some(configuration) = configuration.as_dict() else { continue };
+        // A configuration that is no dictionary has no Name either.
+        let Some(configuration) = configuration.as_dict() else {
+            unnamed = true;
+            continue;
+        };
         match configuration.get(b"Name").map(|n| doc.resolve(n)).and_then(|n| n.as_string().map(pdfcraft_cos::PdfString::to_text)) {
             Some(name) => repeated |= !names.insert(name),
             None => unnamed = true,
