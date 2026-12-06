@@ -388,7 +388,7 @@ fn add_annotation(s: &Shape) -> &'static str {
         Shape::Mark { mark: FillMark::Dot, .. } => "Add dot",
         Shape::Mark { mark: FillMark::Line, .. } => "Add line",
         Shape::Signature { .. } | Shape::TypedSignature { .. } => "Add signature",
-        Shape::Redact { .. } => "Add redaction mark",
+        Shape::Redact { .. } | Shape::RedactOutside { .. } => "Add redaction mark",
         Shape::Stamp { .. } | Shape::CustomStamp { .. } => "Add stamp",
         Shape::Polygon { cloud: true, .. } => "Add cloud",
         Shape::Polygon { .. } => "Add polygon",

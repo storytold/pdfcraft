@@ -5842,6 +5842,18 @@ evidence = ["crates/ui-egui/tests/it/redact.rs::marking_applying_and_clearing", 
 notes = "drag a box anywhere else"
 
 [[feature]]
+id = "protect.redact-outside"
+title = "Redact everything outside an area"
+area = "G"
+tier = "P2"
+milestone = "M8"
+status = "partial"
+commands = []
+tools = ["redact_mark"]
+evidence = ["crates/automation/tests/it/automation.rs::redacting_outside_a_box_takes_the_rest_of_the_page_through_tools", "crates/annot/src/tests.rs::a_kept_box_in_the_middle_leaves_four_strips_that_cover_the_rest", "crates/automation/tests/it/automation.rs::redacting_outside_a_box_takes_content_past_the_strips_through_tools", "crates/automation/tests/it/automation.rs::redacting_outside_a_box_past_the_reach_on_a_huge_page_keeps_the_box_through_tools", "crates/redact/src/tests.rs::an_outside_mark_takes_content_past_its_strips_and_keeps_its_box", "crates/redact/src/tests.rs::an_ordinary_mark_with_a_far_edge_takes_only_what_it_covers"]
+notes = "Headless only: redact_mark with rect, page and outside: true marks the rest of the page as one /Redact annotation of up to four strips, with the kept box recorded under /PCKeep; redact_apply removes everything outside that box, so content drawn off the page, hidden by the crop box or past the strips goes too. Other viewers apply only the strips. One page per call; no overlay text or code set on such a mark. No GUI command yet."
+
+[[feature]]
 id = "protect.redact-pages"
 title = "Mark whole pages for redaction"
 area = "G"
