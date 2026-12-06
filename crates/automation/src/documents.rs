@@ -278,7 +278,10 @@ impl Automation {
         let bytes = if full { self.session.save_full_bytes(id) } else { self.session.save_bytes(id) }.map_err(failed)?;
         // A save that adds or removes encryption, or must not keep the old revision (Sanitize,
         // redaction), is rewritten in full even when an incremental save was asked for.
-        let incremental = !full && bytes.starts_with(&self.doc(a)?.saved_bytes());
+        // Incremental means the bytes written start with the document's file as it was opened
+        // or last saved (#1329): not the copy opening rebuilt in memory, which a repaired file's
+        // first save writes in full. The destination is not read again to compare.
+        let incremental = !full && bytes.starts_with(&self.doc(a)?.file_bytes());
         // A file that can't be replaced in place (read-only, extended attributes it can't keep, a
         // folder that refuses the new file) stays as it was, and so does the unsaved edit: say how
         // to keep the work, as 0.22.0 did before the writer moved into the framework.
