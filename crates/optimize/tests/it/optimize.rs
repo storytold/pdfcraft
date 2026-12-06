@@ -5840,3 +5840,74 @@ fn the_fewest_strips_that_make_a_picture_are_merged() {
     let r = optimize(&mut doc, &keep).unwrap();
     assert_eq!((r.merged_images, r.fragments_merged), (0, 0), "{r:?}");
 }
+
+#[test]
+fn lossless_profile_preserves_images_and_document_data() {
+    let mut doc = Document::new_empty();
+    let photo = image(&mut doc, 256, 256, 3, true, None);
+    let alternate = image(&mut doc, 128, 128, 3, false, None);
+    let mut picture = stream(&doc, photo);
+    picture.dict.set(b"Alternates".to_vec(), Object::Array(vec![Object::Ref(alternate)]));
+    doc.set(photo, Object::Stream(picture));
+    let raw = image(&mut doc, 128, 128, 1, false, None);
+    let encoded = stream(&doc, raw);
+    let mut raw_dict = encoded.dict.clone();
+    raw_dict.remove(b"Filter");
+    doc.set(raw, Object::Stream(Stream::from_raw(raw_dict, encoded.decoded().unwrap())));
+    let p = page(
+        &mut doc,
+        &[("Photo", photo), ("Raw", raw), ("Unused", alternate)],
+        "q 36 0 0 36 20 20 cm /Photo Do Q q 72 0 0 72 100 100 cm /Raw Do Q % repeated padding repeated padding repeated padding",
+    );
+    let root = doc.root().unwrap();
+    let mut preferences = Dict::new();
+    preferences.set(b"Duplex".to_vec(), Object::name("DuplexFlipLongEdge"));
+    let mut dests = Dict::new();
+    dests.set(
+        b"Names".to_vec(),
+        Object::Array(vec![
+            Object::String(pdfcraft_cos::PdfString::literal(b"unused".to_vec())),
+            Object::Array(vec![Object::Ref(p), Object::name("Fit")]),
+        ]),
+    );
+    let mut names = Dict::new();
+    names.set(b"Dests".to_vec(), Object::Dict(dests));
+    let mut link = Dict::new();
+    link.set(b"Subtype".to_vec(), Object::name("Link"));
+    link.set(b"Rect".to_vec(), Object::Array(vec![0.into(), 0.into(), 10.into(), 10.into()]));
+    link.set(b"Dest".to_vec(), Object::name("missing"));
+    let link = doc.add(Object::Dict(link));
+    doc.update_dict(p, |d| d.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(link)]))).unwrap();
+    doc.update_dict(root, |d| {
+        d.set(b"ViewerPreferences".to_vec(), Object::Dict(preferences));
+        d.set(b"StructTreeRoot".to_vec(), Object::Dict(Dict::new()));
+        d.set(b"Names".to_vec(), Object::Dict(names));
+        d.set(b"PrivateMarker".to_vec(), Object::name("KeepMe"));
+    })
+    .unwrap();
+    let before_root = doc.get(root);
+    let before_page = doc.get(p);
+    let original_images = [photo, raw, alternate].map(|r| stream(&doc, r));
+    let pixels = render_page(&doc, 0);
+    let report = optimize(&mut doc, &pdfcraft_optimize::Preset::Lossless.settings()).unwrap();
+    assert_eq!((report.images_resampled, report.images_recompressed, report.unused_xobjects), (0, 0, 0));
+    assert_eq!((report.thumbnails, report.alternate_images, report.print_settings, report.unreferenced_dests), (0, 0, 0, 0));
+    assert!(!report.tags_removed);
+    assert_eq!(report.invalid_links, 0);
+    assert!(report.streams_compressed > 0, "non-image content can still be compressed");
+    assert_eq!(doc.get(root), before_root);
+    assert_eq!(doc.get(p), before_page);
+    for (r, before) in [photo, raw, alternate].into_iter().zip(original_images) {
+        assert_eq!(stream(&doc, r), before);
+    }
+    assert_eq!(render_page(&doc, 0), pixels);
+}
+
+#[test]
+fn lossless_profile_keeps_printed_image_fragments_exact() {
+    let (mut doc, _) = printed_page(120, |r| r % 2 == 1, |_, s| s);
+    let before = drawn_images(&doc);
+    let report = optimize(&mut doc, &pdfcraft_optimize::Preset::Lossless.settings()).unwrap();
+    assert_eq!((report.merged_images, report.fragments_merged), (0, 0));
+    assert_eq!(drawn_images(&doc), before);
+}
