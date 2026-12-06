@@ -22,8 +22,12 @@ fn harness(setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, P
 #[test]
 fn home_community_card_closes_for_this_run() {
     let mut h = harness(|_| {});
-    h.get_by_role_and_label(egui::accesskit::Role::Group, "Join the ArtCraft community");
-    h.get_by_role_and_label(egui::accesskit::Role::Group, "Join the ArtCraft community").get_by_label("Close").click();
+    let card = h.get_by_role_and_label(egui::accesskit::Role::Group, "Join the ArtCraft community");
+    let close = card.get_by_label("Close");
+    let close_rect = close.rect();
+    let end_gap = card.rect().right() - close_rect.right();
+    assert!(end_gap >= 0.0 && end_gap < close_rect.width(), "Close sits just inside the card's trailing edge");
+    close.click();
     h.run_steps(2);
     assert!(h.state().community_card_closed);
     assert!(h.query_by_label("Join the ArtCraft community").is_none());
@@ -66,4 +70,40 @@ fn about_dialog_has_contributors_and_models_tabs() {
     settled(&mut h, "Models").click();
     h.run_steps(4);
     assert!(h.query_all_by_label("Anthropic").count() >= 1);
+}
+
+#[test]
+fn embedded_mode_hides_community_links_and_discord_button() {
+    let h = harness(|app| {
+        app.embedded = true;
+    });
+    assert!(h.query_by_label("Join the ArtCraft community").is_none());
+    assert!(h.query_by_label("Join our Discord").is_none());
+    assert!(h.query_by_label("PdfCraft web page").is_none());
+    assert!(h.query_by_label("PdfCraft on GitHub").is_none());
+    assert!(h.query_by_label("ArtCraft website").is_none());
+    assert!(h.query_by_label("Discord").is_none());
+}
+
+#[test]
+fn set_option_embedded_configures_flag() {
+    let mut app = crate::control::new_app();
+    let ctx = egui::Context::default();
+    assert!(!app.embedded);
+    app.set_option(&ctx, "embedded", "true").unwrap();
+    assert!(app.embedded);
+    app.set_option(&ctx, "embedded", "off").unwrap();
+    assert!(!app.embedded);
+    app.set_option(&ctx, "embedded", "1").unwrap();
+    assert!(app.embedded);
+    app.set_option(&ctx, "embedded", "0").unwrap();
+    assert!(!app.embedded);
+    app.set_option(&ctx, "embedded", "on").unwrap();
+    assert!(app.embedded);
+    app.set_option(&ctx, "embedded", "false").unwrap();
+    assert!(!app.embedded);
+    for value in ["yes", ""] {
+        assert!(app.set_option(&ctx, "embedded", value).is_err());
+        assert!(!app.embedded, "a refused value leaves the flag unchanged");
+    }
 }

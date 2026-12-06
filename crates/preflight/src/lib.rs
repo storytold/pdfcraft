@@ -608,10 +608,27 @@ pub(crate) fn terminal_ref(doc: &Document, r: ObjRef) -> ObjRef {
     at
 }
 
+/// `s` with its `/Filter` and `/DecodeParms`, given by reference or holding references, made
+/// direct (ISO 32000-2 7.3.8.2, Table 5), so a decoder that reads the stream alone reads the
+/// filters and parameters `doc` gives it.
+pub(crate) fn decodable<'s>(doc: &Document, s: &'s Stream) -> std::borrow::Cow<'s, Stream> {
+    let filters = part4::with_direct_filters(doc, s);
+    match doc.with_direct_parms(&filters) {
+        std::borrow::Cow::Borrowed(_) => filters,
+        std::borrow::Cow::Owned(made) => std::borrow::Cow::Owned(made),
+    }
+}
+
+/// The entry `key` of `dict`, if it has one: a null value, written so or through a reference, is
+/// the same as no entry (ISO 32000-2 7.3.9).
+pub(crate) fn entry<'d>(doc: &Document, dict: &'d Dict, key: &[u8]) -> Option<&'d Object> {
+    dict.get(key).filter(|v| !matches!(*doc.resolve(v), Object::Null))
+}
+
 /// Whether the dictionary `dict` has the entry `key`: a null value, written so or through a
 /// reference, is the same as no entry (ISO 32000-2 7.3.9).
 pub(crate) fn present(doc: &Document, dict: &Dict, key: &[u8]) -> bool {
-    dict.get(key).is_some_and(|v| !matches!(*doc.resolve(v), Object::Null))
+    entry(doc, dict, key).is_some()
 }
 
 /// The most content [`drawing_fonts`] decodes, all streams together. Past it, every font of a
@@ -722,7 +739,7 @@ fn drawing_fonts(
                 }
                 _ => continue,
             };
-            let Ok(data) = fonts.budget.decode(s) else {
+            let Ok(data) = fonts.budget.decode(&decodable(doc, s)) else {
                 joined = None;
                 break;
             };
@@ -816,11 +833,14 @@ enum Current {
 }
 
 /// What [`Fonts::read`] keeps of the graphics state: the current font, unknown until content sets
-/// one, and whether the text rendering mode is 3, which neither fills nor strokes (ISO 32000-2
-/// 9.3.6, Table 104).
+/// one, the graphics state content without resources of its own set since, which may have set
+/// another font (`gs`, ISO 32000-2 Table 57 `/Font`), and whether the text rendering mode is 3,
+/// which neither fills nor strokes (9.3.6, Table 104). Text shown visibly is in the one font or
+/// the other, so both count then.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 struct TextState {
     font: Option<Current>,
+    maybe: Option<Selection>,
     invisible: bool,
     /// A `Q` past [`MAX_SAVED_STATES`] restored a font that wasn't kept, and no font has been
     /// selected since: `font` is one that may have been replaced, which the `.notdef` check
@@ -890,7 +910,7 @@ impl Fonts<'_> {
         // is in the font this content was drawn with. Such patterns are read in that state, as
         // well as on their own, wherever content paints with them: which content does isn't
         // followed. Content that starts with no font gives them nothing to inherit.
-        if start.font.is_some()
+        if (start.font.is_some() || start.maybe.is_some())
             && let Some(patterns) = resources.and_then(|r| r.get(b"Pattern")).map(|p| transparency::held(doc, p))
             && let Some(patterns) = patterns.as_dict()
         {
@@ -903,7 +923,7 @@ impl Fonts<'_> {
                 }
             }
         }
-        let start_font = start.font.clone();
+        let (start_font, start_maybe) = (start.font.clone(), start.maybe.clone());
         let mut state = start.clone();
         let mut saved: Vec<TextState> = Vec::new();
         // `q`s past MAX_SAVED_STATES, whose `Q`s restore a state that wasn't kept.
@@ -925,7 +945,7 @@ impl Fonts<'_> {
                     if !lost {
                         lost = true;
                         self.unread(holder);
-                        self.shows(&TextState { font: start_font.clone(), ..TextState::default() });
+                        self.shows(&TextState { font: start_font.clone(), maybe: start_maybe.clone(), ..TextState::default() });
                     }
                 }
                 b"Q" => {
@@ -941,6 +961,7 @@ impl Fonts<'_> {
                             Some(by_name) => by_name.get(&selection).map(|r| Current::Font(*r)),
                             None => Some(Current::Named(selection)),
                         };
+                        state.maybe = None;
                     }
                 }
                 b"gs" => {
@@ -952,17 +973,21 @@ impl Fonts<'_> {
                                 if let Some(r) = by_name.get(&selection) {
                                     state.font = Some(Current::Font(*r));
                                     state.font_lost = false;
+                                    state.maybe = None;
                                 }
                             }
-                            // Whether it sets a font isn't known, nor whether the text after it
-                            // shows: its font counts. One of the form's default resources that
-                            // sets a font gives the font text is shown with (ISO 32000-2 12.7.3).
+                            // One of the form's default resources that sets a font gives the font
+                            // text is shown with (ISO 32000-2 12.7.3). Otherwise whether it sets a
+                            // font isn't known: the text shown after it, if any shows, is in the
+                            // font it may set or in the one current before.
                             None => {
                                 if self.defaults.contains_key(&selection) {
-                                    state.font = Some(Current::Named(selection.clone()));
+                                    state.font = Some(Current::Named(selection));
                                     state.font_lost = false;
+                                    state.maybe = None;
+                                } else {
+                                    state.maybe = Some(selection);
                                 }
-                                self.anywhere.insert(selection);
                             }
                         }
                     }
@@ -999,8 +1024,8 @@ impl Fonts<'_> {
     /// Reads the content stream `s`, the object `r`, on its own: from the start state, with its own
     /// resources or none known.
     fn read_alone(&mut self, r: ObjRef, s: &Stream) {
-        let own = s.dict.get(b"Resources").is_some().then_some(&s.dict);
-        match self.budget.decode(s) {
+        let own = present(self.doc, &s.dict, b"Resources").then_some(&s.dict);
+        match self.budget.decode(&decodable(self.doc, s)) {
             Ok(data) => self.read(&data, own.map(|d| (d, Holder::Stream(r))), TextState::default(), 0),
             Err(_) => self.unread(own),
         }
@@ -1009,7 +1034,7 @@ impl Fonts<'_> {
     /// Content that isn't read, drawn in `state`: it may set a visible mode and show text with the
     /// current font, so that font draws whatever the mode is.
     fn may_show(&mut self, state: &TextState) {
-        self.shows(&TextState { font: state.font.clone(), ..TextState::default() });
+        self.shows(&TextState { font: state.font.clone(), maybe: state.maybe.clone(), ..TextState::default() });
     }
 
     /// Text shown in `state`: its font draws, unless the mode is 3.
@@ -1023,6 +1048,9 @@ impl Fonts<'_> {
                 self.anywhere.insert(selection.clone());
             }
             None => {}
+        }
+        if let Some(selection) = &state.maybe {
+            self.anywhere.insert(selection.clone());
         }
     }
 
@@ -1053,7 +1081,9 @@ impl Fonts<'_> {
     fn draw(&mut self, name: &[u8], holder: Option<(&Dict, Holder)>, xobjects: Option<&Dict>, state: &TextState, depth: usize) {
         let (which, holder) = (holder.map(|(_, w)| w), holder.map(|(h, _)| h));
         let doc = self.doc;
-        let target = xobjects.and_then(|x| x.get(name)).and_then(Object::as_ref);
+        // The form as the object its reference ends at (ISO 32000-2 7.3.10), as the pass reading
+        // undrawn content on its own knows it: drawn through an alias, it is still drawn.
+        let target = xobjects.and_then(|x| x.get(name)).and_then(Object::as_ref).map(|r| terminal_ref(doc, r));
         let Some(r) = target else {
             if holder.is_none() {
                 self.may_show(state);
@@ -1083,7 +1113,8 @@ impl Fonts<'_> {
             }
             return;
         }
-        let own = s.dict.get(b"Resources").is_some();
+        // A null `/Resources` is none (ISO 32000-2 7.3.9): the form takes the drawer's (7.8.3).
+        let own = present(self.doc, &s.dict, b"Resources");
         let inherited = if own { None } else { which };
         if !self.entered.insert((r, state.clone(), inherited)) {
             return;
@@ -1092,7 +1123,7 @@ impl Fonts<'_> {
             self.reached.insert(r);
         }
         let resources = if own { Some((&s.dict, Holder::Stream(r))) } else { holder.zip(which) };
-        match self.budget.decode(s) {
+        match self.budget.decode(&decodable(self.doc, s)) {
             Ok(data) => self.read(&data, resources, state.clone(), depth.saturating_add(1)),
             Err(_) => {
                 self.may_show(state);
@@ -1355,7 +1386,7 @@ pub fn verify(doc: &Document, level: Level) -> Vec<Issue> {
     }
     let page_of = |r: ObjRef| annot_pages.get(&r).copied();
     for (i, p) in pages.iter().enumerate() {
-        match p.dict.get(b"AA") {
+        match entry(doc, &p.dict, b"AA") {
             Some(aa) if part4 => {
                 if let Some(trigger) = part4::forbidden_trigger(doc, aa) {
                     issue("6.5.2", "A page's additional actions use the trigger {}, which PDF/A-4 doesn't allow", Some(trigger), Some(i), false);
@@ -1701,7 +1732,7 @@ fn check_catalog_actions(doc: &Document, level: Level, issue: &mut impl FnMut(&'
     // 6.1.3 / 6.6.1: catalog actions. PDF/A-4 allows JavaScript and some additional actions.
     let cat = catalog(doc);
     let part4 = level.part() == 4;
-    match cat.get(b"AA") {
+    match entry(doc, &cat, b"AA") {
         Some(aa) if part4 => {
             if let Some(trigger) = part4::forbidden_trigger(doc, aa) {
                 issue("6.5.2", "The document's additional actions (/AA) use the trigger {}, which PDF/A-4 doesn't allow", Some(trigger), None, false);
@@ -1967,7 +1998,7 @@ fn check_one_object(
         return;
     }
     // PDF/A-4 lets form fields have additional actions.
-    if dict.get(b"FT").is_some() && dict.get(b"AA").is_some() && !is_annot && level.part() != 4 {
+    if dict.get(b"FT").is_some() && present(doc, dict, b"AA") && !is_annot && level.part() != 4 {
         issue("6.5.2", "A form field has additional actions", None, None, true);
     }
     // A Type 0 font's descendant is checked through it.
@@ -2038,7 +2069,7 @@ fn check_annotation(
     if part4 {
         part4::annotation(doc, dict, subtype, &name, page, issue);
     }
-    match dict.get(b"AA") {
+    match entry(doc, dict, b"AA") {
         // PDF/A-4 lets a widget have any additional actions, and other annotations those of pointer
         // and focus.
         Some(aa) if part4 => {
@@ -2128,7 +2159,7 @@ fn check_embedded_file(
 ) {
     match level {
         Level::A2b => issue("6.8", "Embedded files must be PDF/A files themselves (use PDF/A-3 for others)", None, None, false),
-        Level::A3b if dict.get(b"AFRelationship").is_none() => {
+        Level::A3b if !present(doc, dict, b"AFRelationship") => {
             issue("6.8", "An embedded file has no AFRelationship", None, None, true);
         }
         Level::A3b => {}
@@ -2172,7 +2203,7 @@ fn font_embedded(doc: &Document, d: &Dict) -> bool {
     descriptor
         .map(|fd| doc.resolve(&fd))
         .and_then(|fd| fd.as_dict().cloned())
-        .is_some_and(|fd| fd.get(b"FontFile").is_some() || fd.get(b"FontFile2").is_some() || fd.get(b"FontFile3").is_some())
+        .is_some_and(|fd| [b"FontFile".as_slice(), b"FontFile2", b"FontFile3"].iter().any(|key| present(doc, &fd, key)))
 }
 
 fn info(doc: &Document, key: &str) -> Option<String> {
@@ -2536,7 +2567,7 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos:
             }
             continue;
         }
-        if level == Level::A3b && ty.as_deref() == Some(b"Filespec") && d.get(b"EF").is_some() && d.get(b"AFRelationship").is_none() {
+        if level == Level::A3b && ty.as_deref() == Some(b"Filespec") && d.get(b"EF").is_some() && !present(doc, &d, b"AFRelationship") {
             let mut nd = d.clone();
             nd.set(b"AFRelationship".to_vec(), Object::name("Unspecified"));
             doc.set_existing(r, Object::Dict(nd))?;
