@@ -345,6 +345,8 @@ fn a_save_action_queued_with_a_rejected_value_does_not_run() {
         text: "4500".into(),
         picked: Vec::new(),
         selection: Default::default(),
+        scroll_y: None,
+        drag_moved_caret: false,
         list_open: false,
         calendar_open: false,
     });

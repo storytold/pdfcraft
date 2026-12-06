@@ -9,13 +9,15 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use craft::behavior::CanvasView;
 use craft::behavior::kurbo::Point;
+use craft::behavior::{CanvasView, Input, Sense, WheelNotch};
 use craft::pages::ui::view::PageBody;
 use craft::text::ui::editor::{CaretLine, EditKind, EditorEnd, EditorMode, HostLine, HostRun, TextEditor, TextEditorHost};
-use craft::ui::contract::{Bind, Props as _, Show as _};
+use craft::ui::contract::{Bind, Common, Component, Cx, Pointer as _, Props as _, Role, Show as _};
+use craft::ui::runtime::focus;
+use craft::ui::style::{ComponentStyle, Metrics, StyleCx};
 use egui::text::{CCursor, CharIndex, LayoutJob};
-use egui::{Align, Color32, CornerRadius, FontId, Pos2, Rect, pos2, vec2};
+use egui::{Align, Color32, CornerRadius, FontId, Pos2, Rect, Response, pos2, vec2};
 use pdfcraft_engine::{Document, FormField, FormFieldKind, FormWidget, field_flags, form_appearance};
 use pdfcraft_render::DocInfo;
 
@@ -44,6 +46,9 @@ struct FieldLayout {
     /// The laid-out lines; never empty.
     rows: Vec<Row>,
     row_height: f32,
+    inner_height: f32,
+    scroll: f32,
+    max_scroll: f32,
     /// Where the galley's top-left corner is in the upright box.
     origin: Pos2,
     /// The width of a comb cell, for a comb field.
@@ -56,8 +61,8 @@ struct FieldLayout {
 impl FieldLayout {
     /// Lay `text` out as the field's page appearance does: at the field's text size, aligned by `/Q`,
     /// wrapped at the box less its margins when the field has several lines, in cells for a comb.
-    /// A line wider than the box, and lines below it, scroll to keep the char at `caret` in view.
-    fn build(ctx: &egui::Context, f: &FormField, w: &FormWidget, geo: Geometry, text: &str, caret: usize) -> Self {
+    /// An existing vertical offset takes precedence over following the caret automatically.
+    fn build(ctx: &egui::Context, f: &FormField, w: &FormWidget, geo: Geometry, text: &str, caret: usize, scroll: Option<f32>) -> Self {
         let painter = egui::Painter::new(ctx.clone(), egui::LayerId::background(), Rect::EVERYTHING);
         let font = field_screen_font(&painter, f, w, text, geo.zoom);
         let multiline = f.has(field_flags::MULTILINE);
@@ -105,16 +110,33 @@ impl FieldLayout {
 
         let cell = (f.is_comb()).then_some(f.max_len).flatten().filter(|n| *n > 0).map(|n| inner_w / n as f32);
         let mut origin = upright.min + vec2(3.0, 1.0);
+        let last = galley.pos_from_cursor(CCursor::new(count));
+        let max_scroll = (galley.size().y.max(last.min.y + font) - inner_h).max(0.0);
+        let mut vertical_offset = 0.0;
         if cell.is_none() {
             let width = galley.rect.width();
             let caret_at = galley.pos_from_cursor(CCursor::new(caret.min(count)));
             if multiline {
-                origin.y -= (caret_at.max.y - inner_h).max(0.0);
+                vertical_offset = scroll.unwrap_or(caret_at.max.y.max(caret_at.min.y + font) - inner_h).clamp(0.0, max_scroll);
+                origin.y -= vertical_offset;
             } else {
                 origin.x += ((inner_w - width) * factor).max(0.0) - (caret_at.max.x - inner_w).max(0.0);
             }
         }
-        Self { frame: geo.frame, galley, rows, row_height, origin, cell, font, shown }
+        Self { frame: geo.frame, galley, rows, row_height, inner_height: inner_h, scroll: vertical_offset, max_scroll, origin, cell, font, shown }
+    }
+
+    fn scroll_by(&mut self, delta: f32) {
+        let next = (self.scroll + delta).clamp(0.0, self.max_scroll);
+        self.origin.y += self.scroll - next;
+        self.scroll = next;
+    }
+
+    fn reveal_caret(&mut self, caret: usize) {
+        let [top, bottom] = self.caret_box(caret, self.row_of(caret));
+        let visible_top = self.frame.upright.min.y + 1.0;
+        let visible_bottom = visible_top + self.inner_height;
+        self.scroll_by(if top.y < visible_top { top.y - visible_top } else { (bottom.y - visible_bottom).max(0.0) });
     }
 
     fn last_row(&self) -> usize {
@@ -186,6 +208,54 @@ impl FieldLayout {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
+struct FieldWheelStyle {
+    #[style(metrics)]
+    metrics: Metrics,
+}
+
+/// Route the vertical wheel to the overflowing widget through the same wheel service as the page.
+#[derive(craft::ui::contract::Component)]
+#[component(canvas_control, unregistered)]
+struct FieldWheel<'a> {
+    #[common]
+    common: Common,
+    layout: &'a mut FieldLayout,
+}
+
+impl Component for FieldWheel<'_> {
+    const ROLE: Role = Role::None;
+    const INPUT: Input = Input::Display;
+    const PARTS: bool = false;
+    const STOPS: bool = false;
+    const OVERLAYS: bool = false;
+    const SHOWS_LABEL: bool = false;
+    type Style = FieldWheelStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: FieldWheelStyleKey) -> FieldWheelStyle {
+        FieldWheelStyle { metrics: Metrics::new() }
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::WHEEL_Y
+    }
+
+    fn wheel_notch(&self) -> WheelNotch {
+        WheelNotch::Points(self.layout.row_height)
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if let Some(wheel) = cx.take_wheel() {
+            self.layout.scroll_by(-wheel.scroll.y);
+        }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
 /// A focused field's draft as the framework's text editor sees it.
 struct FieldHost<'a> {
     ctx: egui::Context,
@@ -200,13 +270,16 @@ struct FieldHost<'a> {
     text: &'a mut String,
     /// The caret as the editor last had it, which the layout keeps in view.
     caret: usize,
+    scroll: Option<f32>,
     laid: Option<FieldLayout>,
 }
 
 impl FieldHost<'_> {
     /// Run `read` on the layout of the draft as it is and the canvas view.
     fn with<R>(&mut self, read: impl FnOnce(&FieldLayout, &CanvasView) -> R) -> R {
-        let laid = self.laid.get_or_insert_with(|| FieldLayout::build(&self.ctx, self.field, self.widget, self.geo, self.text.as_str(), self.caret));
+        let laid = self
+            .laid
+            .get_or_insert_with(|| FieldLayout::build(&self.ctx, self.field, self.widget, self.geo, self.text.as_str(), self.caret, self.scroll));
         read(laid, &self.view)
     }
 
@@ -335,7 +408,8 @@ pub(super) fn offset_at(
     let Some(xf) = session.page_xform(page, geo) else { return 0 };
     let rect = widget_rect(&xf, info, page, w.rect);
     let frame = TextFrame::of(&xf, info, page, w, rect);
-    let laid = FieldLayout::build(ctx, f, w, Geometry { frame, zoom: xf.zoom() }, &focus.text, focus.selection.caret);
+    let laid =
+        FieldLayout::build(ctx, f, w, Geometry { frame, zoom: xf.zoom() }, &focus.text, focus.selection.caret, focus.scroll_y.map(|y| y * xf.zoom()));
     laid.hit_box(frame.in_box(at)).0
 }
 
@@ -379,15 +453,31 @@ pub(crate) fn show(
     if types {
         let room = (f.kind == FormFieldKind::Text && f.has(field_flags::DO_NOT_SCROLL)).then(|| doc.field_text_box(&focus.name, widget)).flatten();
         let focus = session.forms.focus.as_mut()?;
-        let Focus { text, selection, .. } = focus;
-        let mut host = FieldHost { ctx: ui.ctx().clone(), view: body.view, field: f, widget: w, geo, room, text, caret: selection.caret, laid: None };
+        let Focus { text, selection, scroll_y, drag_moved_caret, .. } = focus;
+        let dragged = std::mem::take(drag_moved_caret);
+        let multiline = f.kind == FormFieldKind::Text && f.has(field_flags::MULTILINE);
+        let scrollable = multiline && !f.has(field_flags::DO_NOT_SCROLL);
+        let layout = FieldLayout::build(ui.ctx(), f, w, geo, text, selection.caret, scroll_y.map(|y| y * zoom));
+        let clip = rect.intersect(body.rect).intersect(ui.clip_rect());
         // PLAN: paints through an egui `Painter` with black text, as pdf-forms-w7's `paint_page` does; both move to the `Draw` tokens and the field's `/DA` colour together.
-        let painter = ui.painter_at(rect.intersect(body.rect));
+        let painter = ui.painter_at(clip);
         painter.rect_filled(rect, CornerRadius::ZERO, FIELD_FILL);
         // The field being typed in carries a blue border, as production draws it.
         painter.rect_stroke(rect, CornerRadius::ZERO, egui::Stroke::new(1.5, FOCUS_BLUE), egui::StrokeKind::Inside);
-        host.with(|laid, _| laid.paint(&painter));
-        let multiline = f.kind == FormFieldKind::Text && f.has(field_flags::MULTILINE);
+        layout.paint(&painter);
+        let painted_scroll = layout.scroll;
+        let mut host = FieldHost {
+            ctx: ui.ctx().clone(),
+            view: body.view,
+            field: f,
+            widget: w,
+            geo,
+            room,
+            text,
+            caret: selection.caret,
+            scroll: scrollable.then_some(painted_scroll),
+            laid: Some(layout),
+        };
         let editor = TextEditor::new(f.name.clone(), &mut host, Bind::bound(selection))
             .id_salt((f.obj, widget))
             .mode(if multiline { EditorMode::FieldLines } else { EditorMode::FieldLine })
@@ -396,7 +486,33 @@ pub(crate) fn show(
             // field again, so an ended session leaves the focus as production does.
             .returns_focus(false);
         let editor = if f.has(field_flags::PASSWORD) { editor.masked() } else { editor };
-        let out = ui.push_id((&f.name, f.obj, widget), |ui| editor.show_at(ui, rect)).inner;
+        let out = ui
+            .push_id((&f.name, f.obj, widget), |ui| {
+                ui.shrink_clip_rect(clip);
+                editor.show_at(ui, rect)
+            })
+            .inner;
+        if scrollable {
+            // Home and End may leave the caret index unchanged after wheel scrolling.
+            let navigated = focus::is_focused(ui.ctx(), out.response.id)
+                && ui.input(|input| {
+                    use egui::Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp, End, Home, PageDown, PageUp};
+                    [ArrowDown, ArrowLeft, ArrowRight, ArrowUp, End, Home, PageDown, PageUp].into_iter().any(|key| input.key_pressed(key))
+                });
+            let layout = host.laid.get_or_insert_with(|| FieldLayout::build(ui.ctx(), f, w, geo, host.text, selection.caret, Some(painted_scroll)));
+            // The editor also registers for the wheel when it holds focus. Register the
+            // scroll region after it so the router gives the wheel to this region first.
+            if layout.max_scroll > 0.0 && clip.is_positive() {
+                FieldWheel { common: Common::new(), layout }.id_salt((f.obj, widget)).show_at(ui, clip);
+            }
+            if out.changed || out.selection_changed || navigated || dragged {
+                layout.reveal_caret(selection.caret);
+            }
+            *scroll_y = Some(layout.scroll / zoom);
+            if layout.scroll != painted_scroll || out.changed {
+                ui.ctx().request_repaint();
+            }
+        }
         ended = out.ended;
         shown = Some(out.response.id);
     }
