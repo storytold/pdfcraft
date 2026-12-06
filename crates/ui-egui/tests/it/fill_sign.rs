@@ -925,6 +925,72 @@ fn changing_saved_signatures_and_initials_preserves_placed_marks() {
     assert_eq!(again.initials, Some(SavedSig::Typed("GH".into())));
 }
 
+/// Only the primary button draws in the pad: a right-button drag, which is also what a pen's
+/// barrel button held in the air sends, leaves no stroke, and a primary press joining a
+/// right-button drag starts a stroke of its own where it pressed.
+#[test]
+fn only_the_primary_button_draws_in_the_signature_pad() {
+    let mut h = harness();
+    assert!(h.execute("sign.fill.signature"));
+    h.run_steps(2);
+    h.get_all_by_label("Draw").last().unwrap().click();
+    h.run_steps(2);
+    let pad = h.get_by_role_and_label(egui::accesskit::Role::Image, "Draw").rect();
+    let start = pos2(pad.left() + pad.width() * 0.1, pad.center().y);
+    let step = pad.width() * 0.1;
+    let button = |h: &mut Harness<'static, PdfCraftApp>, pos: Pos2, button: egui::PointerButton, pressed: bool| {
+        h.event(egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    };
+    let stroke = |h: &mut Harness<'static, PdfCraftApp>, which: egui::PointerButton| {
+        h.hover_at(start);
+        h.run_steps(1);
+        button(h, start, which, true);
+        for k in 1..=6 {
+            h.hover_at(start + egui::vec2(k as f32 * step, if k % 2 == 0 { -20.0 } else { 20.0 }));
+            h.run_steps(1);
+        }
+        button(h, start + egui::vec2(6.0 * step, 0.0), which, false);
+        h.run_steps(1);
+    };
+    stroke(&mut h, egui::PointerButton::Secondary);
+    assert!(!can_apply(&h), "a right-button drag draws nothing");
+    stroke(&mut h, egui::PointerButton::Primary);
+    assert!(can_apply(&h), "a primary drag draws");
+
+    // The right button goes down first; the primary press joins it further along.
+    let joined = start + egui::vec2(2.0 * step, -30.0);
+    h.hover_at(start);
+    h.run_steps(1);
+    button(&mut h, start, egui::PointerButton::Secondary, true);
+    h.hover_at(joined);
+    h.run_steps(1);
+    button(&mut h, joined, egui::PointerButton::Primary, true);
+    for k in 1..=4 {
+        h.hover_at(joined + egui::vec2(k as f32 * step, 0.0));
+        h.run_steps(1);
+    }
+    let end = joined + egui::vec2(4.0 * step, 0.0);
+    button(&mut h, end, egui::PointerButton::Primary, false);
+    button(&mut h, end, egui::PointerButton::Secondary, false);
+    h.run_steps(1);
+    h.get_by_label("Apply").click();
+    h.run_steps(3);
+    let strokes = match &h.state().signature {
+        Some(SavedSig::Drawn(strokes)) => strokes.clone(),
+        other => panic!("the Draw tab saves strokes, not {other:?}"),
+    };
+    assert_eq!(strokes.len(), 2, "one stroke per primary drag: {strokes:?}");
+    assert!(strokes.iter().all(|s| s.len() > 1), "both strokes are visible: {strokes:?}");
+    // Pad x is normalised to its width: the joined stroke begins where the primary button went
+    // down, not where the right button did.
+    let first_x = |s: &[[f32; 2]]| s.iter().map(|p| p[0]).fold(f32::MAX, f32::min);
+    assert!(
+        first_x(&strokes[1]) > first_x(&strokes[0]) + 0.5 * (joined.x - start.x) / pad.width(),
+        "the joined stroke starts at the primary press: {strokes:?}"
+    );
+}
+
 #[test]
 fn saved_signature_cards_remove_and_add_without_changing_the_document() {
     let mut h = harness();
