@@ -228,9 +228,12 @@ impl XHost {
                 }
             }
         }
-        // Later elements of the class move up one, whether the element was the object's or
-        // only this run's writes made it.
-        self.shift(node, parent, tag, index.saturating_add(1), -1);
+        // Later elements of the class move up one when there was an element to take out: the
+        // object's, or one only this run's writes made. A default nothing made leaves the list
+        // as it is.
+        if in_tree || !writes.is_empty() {
+            self.shift(node, parent, tag, index.saturating_add(1), -1);
+        }
         Some((element, writes))
     }
 

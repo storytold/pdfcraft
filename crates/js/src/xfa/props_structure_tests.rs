@@ -275,6 +275,11 @@ fn elements_made_by_writes_alone_move_up_and_are_replaced() {
         b.nodes.remove(b.getElement('edge', 0));
         [b.getElement('edge', 0).thickness, b.getElement('edge', 1).thickness].join('|')";
     assert_eq!(eval(script, "plain"), "2pt|0.5pt");
+    // A default nothing made is no element: taking it out leaves the later ones where they are.
+    let script = "var m = this.validate.message; m.getElement('text', 1).value = 'B';
+        m.nodes.remove(m.getElement('text', 0));
+        [m.getElement('text', 0).value, m.getElement('text', 1).value].join('|')";
+    assert_eq!(eval(script, "plain"), "|B");
     let script = "var u = this.ui; u.textEdit.multiLine = '1';
         u.nodes.append(xfa.form.createNode('numericEdit'));
         [u.oneOfChild.className, u.isPropertySpecified('textEdit'), u.isPropertySpecified('numericEdit'), u.nodes.length].join('|')";
