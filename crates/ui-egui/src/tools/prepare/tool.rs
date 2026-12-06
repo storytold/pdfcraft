@@ -354,7 +354,7 @@ pub(crate) fn selection_box(
         .with_allow(BoxAllow::new(false, false, false).with_warp(false))
         .with_handles(BoxHandles::Corners);
     let start = KRect::from_points(view.to_doc(rect.min), view.to_doc(rect.max));
-    let shown = TransformBox::new("Field", Bind::given(BoxState::from_rect(start)), start, 0.0)
+    let shown = TransformBox::new(tl_ctx!("form field", "Field"), Bind::given(BoxState::from_rect(start)), start, 0.0)
         .rules(rules)
         .reference_point(false)
         .inside_moves(false)
