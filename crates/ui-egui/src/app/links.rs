@@ -125,8 +125,7 @@ impl PdfCraftApp {
     /// for a document wins over a named destination still being looked up.
     pub(crate) fn apply_destination_at(&mut self, index: usize, destination: pdfcraft_render::RemoteDestination) {
         let Some(id) = self.views.get(index).map(|view| view.id) else { return };
-        #[cfg(not(target_arch = "wasm32"))]
-        self.pending_destinations.retain(|pending| pending.doc != id);
+        self.drop_pending_destination(index);
         let destination = match destination {
             pdfcraft_render::RemoteDestination::Named(name) => match self.look_up_named_destination(id, name) {
                 Some(destination) => destination,
@@ -135,6 +134,17 @@ impl PdfCraftApp {
             other => other,
         };
         self.show_destination_at(index, destination);
+    }
+
+    /// Forgets a named destination still being looked up for the tab at `index`, so navigation
+    /// asked for since is not undone when the lookup finishes: the latest request wins.
+    pub(crate) fn drop_pending_destination(&mut self, index: usize) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(id) = self.views.get(index).map(|view| view.id) {
+            self.pending_destinations.retain(|pending| pending.doc != id);
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = index;
     }
 
     /// Looks `name` up in document `id`. On the desktop the name tree is read off the UI thread:

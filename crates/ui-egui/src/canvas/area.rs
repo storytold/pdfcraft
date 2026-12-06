@@ -202,10 +202,23 @@ pub(super) fn run_button(
             // What PdfCraft's XFA buttons use, and what a script's `execMenuItem("Save")`
             // does too: the Save As dialog, so a click never overwrites the file unasked.
             "SaveAs" => app.run_command(ctx, "file.save_as"),
-            "NextPage" => app.views[index].step_page(true),
-            "PrevPage" => app.views[index].step_page(false),
-            "FirstPage" => app.views[index].go_to_page(0),
-            "LastPage" => app.views[index].go_to_page(pages.saturating_sub(1)),
+            // Each drops a named lookup still pending from an earlier click, as `apply_destination_at` does.
+            "NextPage" => {
+                app.drop_pending_destination(index);
+                app.views[index].step_page(true);
+            }
+            "PrevPage" => {
+                app.drop_pending_destination(index);
+                app.views[index].step_page(false);
+            }
+            "FirstPage" => {
+                app.drop_pending_destination(index);
+                app.views[index].go_to_page(0);
+            }
+            "LastPage" => {
+                app.drop_pending_destination(index);
+                app.views[index].go_to_page(pages.saturating_sub(1));
+            }
             other => app.notify_fmt("{name}: the {other} action isn't supported yet", &[("name", name), ("other", other)]),
         },
         B::Uri(u) => app.request_document_url(&u, crate::LinkOrigin::Button),
