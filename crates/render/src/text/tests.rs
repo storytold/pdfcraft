@@ -4312,3 +4312,58 @@ fn an_unattached_alphabetic_mark_reads_with_the_glyphs_at_its_place() {
     let text = layout(v).plain_text();
     assert_eq!(text, "שלום\u{345}ab");
 }
+
+/// #9144: an amendments page. Each clause is a number, a tab gap and its sentence on one baseline, and the
+/// quoted lines under them start at the number's left edge. Synthetic page, built here from content-stream
+/// operators; `tab` is where each sentence starts. Lines are 12 apart inside a block; headings have space
+/// after them.
+fn amendments_page(tab: f64) -> String {
+    fn line(ops: &mut String, x: f64, y: f64, body: &str) {
+        *ops += &format!("BT /F1 10 Tf 1 0 0 1 {x} {y} Tm ({body}) Tj ET\n");
+    }
+    let mut ops = String::new();
+    line(&mut ops, 40.0, 350.0, "Rule 5");
+    line(&mut ops, 40.0, 338.0, "Provision of radiocommunication services");
+    let clauses = [
+        (308.0, "1", "A new paragraph is added after the existing paragraph 2:"),
+        (216.0, "2", "Rule 4 is replaced by the following:"),
+        (124.0, "3", "The heading of paragraph 2 is replaced by the following:"),
+    ];
+    let headings = [(258.0, "Rule 4", "Notices to mariners"), (166.0, "Rule 3", "Maritime safety")];
+    for (y, number, sentence) in clauses {
+        line(&mut ops, 40.0, y, number);
+        line(&mut ops, tab, y, sentence);
+    }
+    for (y, a, b) in headings {
+        line(&mut ops, 40.0, y, a);
+        line(&mut ops, 40.0, y - 12.0, b);
+    }
+    for (y, x, body) in [
+        (296.0, 40.0, "\"3  Every contracting government undertakes to use all mobile"),
+        (284.0, 52.0, "services of the region, taking into account the rule IV/5.3:"),
+        (204.0, 40.0, "\"Every contracting government shall take the measures needed to"),
+        (192.0, 52.0, "ensure that the service works as required."),
+        (112.0, 40.0, "\"2  In particular, the contracting governments undertake to"),
+        (100.0, 52.0, "carry out the supervision of the service."),
+    ] {
+        line(&mut ops, x, y, body);
+    }
+    line(&mut ops, 40.0, 60.0, "https://example.invalid/doc");
+    ops
+}
+
+/// A sentence that shares its baseline with a lone clause number stays on that number's line: the number is
+/// the label of the row, and the quoted lines below start at the number's left edge.
+#[test]
+fn a_sentence_sharing_its_line_with_a_clause_number_stays_on_that_line() {
+    for tab in [70.0, 90.0, 120.0] {
+        let text = page_text(&amendments_page(tab));
+        for (number, sentence) in [("1", "A new paragraph is added"), ("2", "Rule 4 is replaced"), ("3", "The heading of paragraph 2")] {
+            let same_line = text.lines().any(|l| l.split_whitespace().next() == Some(number) && l.contains(sentence));
+            assert!(same_line, "tab {tab}: {number} is not on the line of its sentence:\n{text}");
+        }
+    }
+}
+
+#[path = "label_row_followup.rs"]
+mod label_row_followup;

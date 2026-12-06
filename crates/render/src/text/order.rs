@@ -91,6 +91,11 @@ impl Seg {
         (self.bbox[1] + self.bbox[3]) / 2.0
     }
 
+    /// Whether any run, including one merged into the segment, carries right-to-left script.
+    pub(super) fn has_rtl(&self, glyphs: &[&TextGlyph]) -> bool {
+        self.runs().flat_map(|run| run.range()).filter_map(|i| glyphs.get(i)).any(|glyph| glyph.text.chars().any(is_rtl))
+    }
+
     fn runs(&self) -> impl Iterator<Item = Run> + '_ {
         std::iter::once(self.first).chain(self.extra.iter().flat_map(|e| e.more.iter().copied()))
     }
