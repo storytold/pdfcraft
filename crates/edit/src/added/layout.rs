@@ -319,6 +319,9 @@ pub(super) fn shaped_layout(t: &AddedText, line: &str, rtl: bool) -> Result<(Vec
                     ShapedScript::Latin => {
                         pdfcraft_fonts::shape_latin(&s).map_err(|e| EditError::Invalid(pdfcraft_fonts::shaped_text::latin_message(e, &s)))?
                     }
+                    ShapedScript::Chinese => {
+                        pdfcraft_fonts::shape_chinese(&s).map_err(|e| EditError::Invalid(pdfcraft_fonts::shaped_text::chinese_message(e, &s)))?
+                    }
                 };
                 Piece::Shaped(shaped)
             } else if run_rtl {

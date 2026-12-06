@@ -1459,7 +1459,7 @@ fn flattening_reads_an_unknown_or_malformed_rt_as_a_reply_and_a_widget_with_irt_
 #[test]
 fn flattening_refuses_what_would_bake_in_question_marks() {
     let page = stream("", " ");
-    let refused = |annot: &str, comments: bool, fields: bool, what: &str| {
+    let refused = |annot: &str, comments: bool, fields: bool, what: &str, expected: &str| {
         let mut doc = build(&[
             "<< /Type /Catalog /Pages 2 0 R >>",
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -1470,28 +1470,46 @@ fn flattening_refuses_what_would_bake_in_question_marks() {
         ]);
         let before = write_incremental(&doc, &SaveOptions::default()).unwrap();
         let err = flatten(&mut doc, &[0], comments, fields).unwrap_err().to_string();
-        assert!(err.contains(what) && err.contains("page 1") && err.contains("\"欢\" (U+6B22)") && err.contains("nothing was flattened"), "{err}");
+        assert!(err.contains(what) && err.contains("page 1") && err.contains(expected) && err.contains("nothing was flattened"), "{err}");
         assert_eq!(write_incremental(&doc, &SaveOptions::default()).unwrap(), before, "a refused flatten changes nothing");
         assert!(pdfcraft_model::pages(&doc)[0].dict.contains(b"Annots"), "the annotation is still there");
     };
     refused(
-        "<< /Type /Annot /Subtype /FreeText /Rect [10 10 150 40] /DA (0 g /Helv 12 Tf) /Contents <FEFF6B228FCE> /F 4 >>",
+        "<< /Type /Annot /Subtype /FreeText /Rect [10 10 150 40] /DA (0 g /Helv 12 Tf) /Contents <FEFF263A> /F 4 >>",
         true,
         false,
         "a comment",
+        "\"☺\" (U+263A)",
     );
     refused(
         "<< /Type /Annot /Subtype /FreeText /Rect [10 10 150 40] /DA (0 g /Helv 12 Tf) /Contents <FEFF6B228FCE> /F 4 /AP << /N 6 0 R >> /PCUndrawn <FEFF6B22> >>",
         true,
         false,
         "a comment",
+        "\"欢\" (U+6B22)",
     );
     refused(
         "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /V <FEFF6B228FCE> /Rect [10 10 150 40] /F 4 /AP << /N 6 0 R >> /PCUndrawn <FEFF6B22> >>",
         false,
         true,
         "a form field",
+        "\"欢\" (U+6B22)",
     );
+    // A bare Chinese text box flattens when the craft-fonts Chinese face is built in, and is refused otherwise.
+    let chinese_bare = "<< /Type /Annot /Subtype /FreeText /Rect [10 10 150 40] /DA (0 g /Helv 12 Tf) /Contents <FEFF6B228FCE> /F 4 >>";
+    if pdfcraft_fonts::document_chinese_font().is_some() {
+        let mut doc = build(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> /Contents 4 0 R /Annots [5 0 R] >>",
+            &page,
+            chinese_bare,
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 140 30] /Length 0 >>\nstream\n\nendstream",
+        ]);
+        assert_eq!(flatten(&mut doc, &[0], true, false).unwrap(), 1);
+    } else {
+        refused(chinese_bare, true, false, "a comment", "\"欢\" (U+6B22)");
+    }
     // Drawn by another program, with a font that has 欢: no mark, so it flattens.
     let mut doc = build(&[
         "<< /Type /Catalog /Pages 2 0 R >>",
