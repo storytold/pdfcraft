@@ -284,6 +284,14 @@ impl PdfCraftApp {
         }
     }
 
+    /// Applies a placement change from outside Preferences without discarding other draft edits.
+    pub(crate) fn set_live_rail_controls_top(&mut self, top: bool) {
+        self.rail_controls_top = top;
+        if let Some(prefs) = self.preferences.as_mut() {
+            prefs.draft.controls_top = top;
+        }
+    }
+
     /// Shows the Preferences window for this pass while it is open, and closes it when answered.
     pub(crate) fn show_preferences(&mut self, ui: &mut Ui) {
         let Some(mut session) = self.preferences.take() else {

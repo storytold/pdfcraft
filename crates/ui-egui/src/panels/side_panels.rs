@@ -883,7 +883,7 @@ pub fn command(app: &mut PdfCraftApp, reset: bool, params: &Value) -> Result<Val
         set_rail_side(app, side)?;
     }
     if let Some(top) = controls {
-        app.rail_controls_top = top;
+        app.set_live_rail_controls_top(top);
     }
     Ok(json!({ "side_panels": state(app) }))
 }

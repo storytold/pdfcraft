@@ -775,6 +775,18 @@ fn view_controls_move_to_a_bar_at_the_top_and_persist() {
     assert_eq!(side(&mut h2, "rail_controls"), "top");
 }
 
+#[test]
+fn external_rail_placement_survives_an_open_preferences_draft() {
+    let mut h = harness(|app| app.open_bytes(&egui::Context::default(), "fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens"));
+    h.set_option("dialog", "preferences").unwrap();
+    h.run_steps(3);
+    for place in ["top", "rail"] {
+        pdfcraft_ui_egui::side_panels::command(h.state_mut(), false, &serde_json::json!({"rail_controls": place})).unwrap();
+        h.run_steps(3);
+        assert_eq!(side(&mut h, "rail_controls"), place, "open Preferences must not undo the external placement");
+    }
+}
+
 /// Read mode hides the tools, not the navigation panes: the rail's Bookmarks button opens the
 /// bookmarks when Read is the default workspace (#932), and the left tool pane stays hidden.
 #[test]

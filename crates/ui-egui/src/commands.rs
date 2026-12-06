@@ -214,7 +214,20 @@ impl PdfCraftApp {
                     self.notify(e);
                 }
             }
-            "view.rail.top" | "view.rail.in_rail" => self.rail_controls_top = id == "view.rail.top",
+            "view.rail.top" | "view.rail.in_rail" => {
+                let top = id == "view.rail.top";
+                if top != self.rail_controls_top {
+                    self.set_live_rail_controls_top(top);
+                    if let Some(view) = active.and_then(|i| self.views.get(i)) {
+                        ctx.data_mut(|data| data.insert_temp(view.page_input_id().with("rail-placement-focus"), true));
+                    }
+                    let message =
+                        if top { tl!("Page navigation controls moved to the top bar") } else { tl!("Page navigation controls moved to the rail") };
+                    use craft::ui::runtime::access::{Politeness, announce};
+                    announce(ctx, message.to_string(), Politeness::Polite);
+                    ctx.request_repaint();
+                }
+            }
             "home.unpin_tool" => {
                 // PLAN: assumed params `{ "tool": <group id> }` and `PdfCraftApp::unpin_tool(&mut self, &str)` (pdf-chrome-w9).
                 if let Some(tool) = fired.command.params.get("tool").and_then(|t| t.as_str()) {

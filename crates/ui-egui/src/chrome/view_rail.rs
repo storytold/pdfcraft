@@ -40,6 +40,12 @@ fn controls(app: &mut PdfCraftApp, ui: &mut Ui, top: bool) {
     let Some(page) = doc.info.pages.get(current) else { return };
     let page_size = Size::new(f64::from(page.width.max(1.0)), f64::from(page.height.max(1.0)));
 
+    if top {
+        // Keep the way back in the visible start of the row even at a narrow window width.
+        let icon = if rail_on_right { "panel_right" } else { "panel_left" };
+        IconButton::command(IconId::new(icon), "view.rail.in_rail").show(ui);
+    }
+
     let (field_size, caption_size) = {
         let env = Env::of(ui);
         // The page box takes the rail's whole width, as the zoom field does, so a four-digit page number fits.
@@ -50,13 +56,11 @@ fn controls(app: &mut PdfCraftApp, ui: &mut Ui, top: bool) {
     let reselect = std::mem::take(&mut view.page_input_reselect);
     let input_id = view.page_input_id();
     let (field_rect, _) = ui.allocate_exact_size(field_size, egui::Sense::hover());
-    let edit = TextField::new("Current page", Bind::bound(&mut view.page_input))
-        .id(input_id)
-        .centred()
-        .select_on_focus()
-        .select_all(reselect)
-        .submits()
-        .show_at(ui, field_rect);
+    let focus_page = ui.ctx().data_mut(|data| data.remove_temp::<bool>(input_id.with("rail-placement-focus"))).unwrap_or_default();
+    let page_field =
+        TextField::new("Current page", Bind::bound(&mut view.page_input)).id(input_id).centred().select_on_focus().select_all(reselect).submits();
+    let page_field = if focus_page { page_field.request_focus(focus::FocusRequest::Take) } else { page_field };
+    let edit = page_field.show_at(ui, field_rect);
     if !edit.events.is_empty() {
         view.page_input_draft = true;
     }
@@ -83,8 +87,12 @@ fn controls(app: &mut PdfCraftApp, ui: &mut Ui, top: bool) {
     // "1488/1500" has no space to wrap at and is wider than the rail: it breaks after the slash instead.
     let one_line =
         ui.fonts_mut(|fonts| fonts.layout_no_wrap(position.clone(), egui::FontId::proportional(caption_size), egui::Color32::PLACEHOLDER).size().x);
-    let position = if one_line > ui.available_width() { position.replacen('/', "/\n", 1) } else { position };
-    ui.vertical_centered(|ui| Text::new(position).role(TypeRole::Caption).tooltip(of).show(ui));
+    if top {
+        Text::new(position).role(TypeRole::Caption).tooltip(of).show(ui);
+    } else {
+        let position = if one_line > ui.available_width() { position.replacen('/', "/\n", 1) } else { position };
+        ui.vertical_centered(|ui| Text::new(position).role(TypeRole::Caption).tooltip(of).show(ui));
+    }
 
     IconButton::command(IconId::new("chevron_left"), "view.previous_view").show(ui);
     IconButton::command(IconId::new("chevron_right"), "view.next_view").show(ui);
@@ -129,16 +137,14 @@ fn controls(app: &mut PdfCraftApp, ui: &mut Ui, top: bool) {
         }
     });
 
-    if top {
-        // Back into the rail, on the side the rail is docked.
-        let icon = if rail_on_right { "panel_right" } else { "panel_left" };
-        IconButton::command(IconId::new(icon), "view.rail.in_rail").show(ui);
-    } else {
-        if rail_on_right {
-            IconButton::command(IconId::new("panel_left"), "view.rail.left").show(ui);
-        } else {
-            IconButton::command(IconId::new("panel_right"), "view.rail.right").show(ui);
-        }
-        IconButton::command(IconId::new("panels_top_left"), "view.rail.top").show(ui);
+    if !top {
+        // Share one footer row so the additional action does not crowd the scrollable rail buttons.
+        let (icon, side_command) = if rail_on_right { ("panel_left", "view.rail.left") } else { ("panel_right", "view.rail.right") };
+        let row_height = Env::of(ui).tokens.size.control.md;
+        let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row_height), egui::Sense::hover());
+        let left = egui::Rect::from_min_max(row.min, egui::pos2(row.center().x, row.bottom()));
+        let right = egui::Rect::from_min_max(egui::pos2(row.center().x, row.top()), row.max);
+        IconButton::command(IconId::new(icon), side_command).show_at(ui, left);
+        IconButton::command(IconId::new("panels_top_left"), "view.rail.top").show_at(ui, right);
     }
 }
