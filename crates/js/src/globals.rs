@@ -673,7 +673,7 @@ pub(crate) fn event_object(ctx: &mut Context, e: &Event) -> JsResult<(JsObject, 
         .property(js_string!("type"), s(&e.kind), Attribute::all())
         .accessor(js_string!("value"), Some(value_get), Some(value_set), Attribute::CONFIGURABLE | Attribute::ENUMERABLE)
         .property(js_string!("change"), s(&e.change), Attribute::all())
-        .property(js_string!("changeEx"), s(&e.change), Attribute::all())
+        .property(js_string!("changeEx"), s(e.change_ex.as_deref().unwrap_or(&e.change)), Attribute::all())
         .property(js_string!("willCommit"), e.will_commit, Attribute::all())
         .property(js_string!("rc"), true, Attribute::all())
         .property(js_string!("target"), target, target_attributes)
