@@ -128,7 +128,7 @@ pub use pdfcraft_measure as measure;
 pub use pdfcraft_xfa::Report as XfaLayout;
 
 pub use object_clip::{ObjectClip, ObjectClipboard};
-pub use pdfcraft_edit::{EditableObject, MAX_MOVE_OBJECTS, ObjectKind, ObjectTarget, Restack};
+pub use pdfcraft_edit::{EditableObject, MAX_MOVE_OBJECTS, ObjectInventory, ObjectKind, ObjectTarget, Restack};
 
 pub use pdfcraft_fonts::{MAX_SIGNATURE_CHARS, ScriptOutline, script_missing, script_outline, undrawable_message};
 

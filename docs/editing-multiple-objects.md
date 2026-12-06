@@ -83,7 +83,10 @@ edit is one undo step and is refused without a partial change when the index no 
 
 `Edit::ResizePageGraphic { page, index, rect }` gives one graphic the user-space `rect` it should
 occupy. Its paths scale about the old box's top-left corner, so a point that was there stays
-there; stroke widths, dashes and colours keep their own size rather than scaling with the box.
+there; stroke widths, dashes and colours keep their own size rather than scaling with the box. A
+stroked graphic is resized by rewriting its path coordinates (a transform around a stroke would
+scale its line, unevenly when the box changes shape), so a stroked graphic that carries a clip of
+its own is refused; fill-only artwork is resized as one piece, clip and all.
 A whole `q … Q` graphic moves and scales as one piece, so a clip box that wraps its artwork (as
 pasted or exported icons often have) travels with it: enlarging is not cut off at the old box,
 and moving does not leave the clip behind.
@@ -101,12 +104,20 @@ objects' own drawing operators move; everything else is copied byte for byte, in
 A paragraph, picture or graphic painted inside a `q … Q` scope (or the `BT … ET` text object of a
 paragraph) that holds nothing else moves as a whole, so its clip box and nested state travel with
 it. Content in a scope shared with other objects moves just its own operators, wrapped in `q`, the
-paint state it inherited and a `cm` that restores its page-space transform at the new level, then
-`Q`, so its colour, text state, transparency and position stay. An added item moves as a whole
+clips it was drawn under (their paths restated at the transform they were set in), the paint state it
+inherited (colour spaces included, a colour restated after its space) and a `cm` that restores its
+page-space transform at the new level, then `Q`, so its colour, text state, transparency, clip and
+position stay. A clip made by text, an unclosed `q`, or an optional-content (`/OC`) layer shared with
+other content is refused; marked content (`BDC … EMC`) that holds only the object travels with it,
+and an object never lands inside a marked-content sequence or a text object. A paragraph that shares
+its `BT … ET` with another paragraph can't be moved itself, but the page's other objects still can,
+as long as the move doesn't have to pass it. A stream that can't be decoded or is damaged is kept as it
+is, and nothing is drawn after it from the outside. An added item moves as a whole
 `/Contents` entry with its `/PCAdded` parameters, so it remains editable. `Front` inserts after all
 content, above marks already there; `Back` inserts after a leading background or watermark but
-below everything else. The move is one undo step and is a no-op when the object or group is already
-at that end. It is refused as a whole when an object shares its text object or content stream with
+below everything else. The move is one undo step. When the object or group is already at that end
+nothing moves: the engine reports success without recording an undo step (the redo steps stay and the
+document is not marked changed). It is refused as a whole when an object shares its text object or content stream with
 content that would have to move with it, and when any target no longer exists. The Edit panel always
 shows a **Manage levels** section with the four actions, with the Lucide `arrow-up-from-line`,
 `chevron-up`, `chevron-down` and `arrow-down-from-line` icons. With nothing selected they are drawn
@@ -175,6 +186,9 @@ using the same generation guard:
   {"tool":"doc_save","args":{"doc":1,"path":"resized.pdf"}}
 ]
 ```
+
+`object_list` adds `"graphicsOmitted": true` when the page's vector graphics could not be listed (they
+could not be read, or there are more than the inventory takes); its text and images are still listed.
 
 `graphic_resize` takes the displayed box it should occupy, `[left, top, right, bottom]` in points
 (positive width and height). `graphic_delete`, with the same `index` and `generation`, removes the

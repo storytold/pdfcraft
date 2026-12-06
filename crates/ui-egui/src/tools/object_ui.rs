@@ -19,14 +19,25 @@ use pdfcraft_render::DocInfo;
 use crate::canvas::page_parts::{Owner, PageLayer, PagePart, PagePress};
 use crate::canvas::{DocView, PageGeometry, PageSession, PageXform};
 
+/// The most pages whose inventories are kept: a few screens of a zoomed-out document.
+const CACHED_PAGES: usize = 32;
+/// A page narrower than this on screen shows no faint graphic outlines: they would be specks.
+const MIN_OUTLINE_PAGE_WIDTH: f32 = 160.0;
+
 #[derive(Default)]
 pub(crate) struct ObjectSelection {
     generation: Option<u64>,
-    cache: HashMap<usize, Result<Vec<EditableObject>, String>>,
+    /// Per page: the document edit generation it was listed at, and its inventory.
+    cache: HashMap<usize, (u64, Result<Vec<EditableObject>, String>)>,
+    /// The cached pages, least recently used first.
+    recent: Vec<usize>,
     page: Option<usize>,
     selected: Vec<EditableObject>,
     /// Expected geometry after our own edit, for remapping indexes that grouping can change.
     pending: Option<Vec<EditableObject>>,
+    /// The pending graphic is found again by its place in the drawing order, not by its box: a
+    /// resize past the crop box is listed clipped to it.
+    pending_by_index: bool,
     pub notice: Option<String>,
     input_blocked: bool,
     /// A paragraph (page, block) to select once the document is at hand: Esc in the inline
@@ -117,6 +128,7 @@ impl ObjectSelection {
         self.page = None;
         self.selected.clear();
         self.pending = None;
+        self.pending_by_index = false;
         self.select_paragraph = None;
     }
 
@@ -135,16 +147,25 @@ impl ObjectSelection {
         let generation = doc.edit_generation();
         if self.generation != Some(generation) {
             self.cache.clear();
+            self.recent.clear();
             let expected = self.pending.take();
+            let by_index = std::mem::take(&mut self.pending_by_index);
             let remapped = self.page.zip(expected).and_then(|(page, expected)| {
                 let inventory = doc.editable_objects(page).ok()?;
                 let mut out = Vec::new();
                 for old in expected {
                     let mut matches = inventory.iter().filter(|o| {
-                        o.target.kind == old.target.kind
-                            && o.content_type == old.content_type
-                            && o.text == old.text
-                            && o.rect.iter().zip(old.rect).all(|(a, b)| (a - b).abs() < 0.01)
+                        let near = |r: [f64; 4]| o.rect.iter().zip(r).all(|(a, b)| (a - b).abs() < 0.01);
+                        if by_index && old.target.kind == ObjectKind::Graphic {
+                            // The graphic is the same drawing; its listed box is the one it asked for
+                            // cut to the crop box (and any clip), so it lies inside it.
+                            return o.target == old.target
+                                && o.rect[0] >= old.rect[0] - 0.01
+                                && o.rect[1] >= old.rect[1] - 0.01
+                                && o.rect[2] <= old.rect[2] + 0.01
+                                && o.rect[3] <= old.rect[3] + 0.01;
+                        }
+                        o.target.kind == old.target.kind && o.content_type == old.content_type && o.text == old.text && near(old.rect)
                     });
                     let object = matches.next()?;
                     if matches.next().is_some() || out.iter().any(|o: &EditableObject| o.target == object.target) {
@@ -187,10 +208,18 @@ impl ObjectSelection {
     /// The objects of `page` that can be selected together, as `doc.editable_objects` lists them, or
     /// why they can't be.
     pub(crate) fn inventory(&mut self, doc: &Document, page: usize) -> Result<Vec<EditableObject>, String> {
-        if self.cache.len() >= 8 && !self.cache.contains_key(&page) {
-            self.cache.clear();
+        let generation = doc.edit_generation();
+        self.recent.retain(|p| *p != page);
+        self.recent.push(page);
+        if self.cache.get(&page).is_none_or(|(at, _)| *at != generation) {
+            // The page scrolled into view, or the document changed since it was listed.
+            while self.recent.len() > CACHED_PAGES {
+                let oldest = self.recent.remove(0);
+                self.cache.remove(&oldest);
+            }
+            self.cache.insert(page, (generation, doc.editable_objects(page)));
         }
-        self.cache.entry(page).or_insert_with(|| doc.editable_objects(page)).clone()
+        self.cache.get(&page).map(|(_, inventory)| inventory.clone()).unwrap_or_else(|| Err("the page's objects can't be listed".into()))
     }
 }
 
@@ -501,6 +530,7 @@ pub(crate) fn object_controls(
                 expected.rect = *rect;
             }
             session.objects.pending = Some(vec![expected]);
+            session.objects.pending_by_index = true;
             return Some(edit);
         }
     }
@@ -522,6 +552,9 @@ fn graphic_outlines(
     let page = placed.page;
     let xf = &geo.xform_of(placed);
     let clip = xf.rect.intersect(geo.viewport);
+    if xf.rect.width() < MIN_OUTLINE_PAGE_WIDTH {
+        return;
+    }
     let Ok(objects) = session.objects.inventory(doc, page) else { return };
     let selected = |o: &EditableObject| session.objects.page == Some(page) && session.objects.selected.iter().any(|s| s.target == o.target);
     let graphics: Vec<&EditableObject> = selectable_graphics(info, page, &objects).collect();
@@ -765,6 +798,39 @@ mod tests {
         let once = [t(ObjectKind::Added, 0), t(ObjectKind::Text, 1), t(ObjectKind::Image, 0)];
         assert!(matches!(&edit, Edit::DeleteObjects { page: 0, objects } if *objects == once), "{edit:?}");
         assert_eq!(edit.label().wording, "Delete content");
+    }
+
+    /// Enlarging a graphic past the crop box lists it clipped to the crop box: the selection still
+    /// finds it, and the next `prepare` keeps it.
+    #[test]
+    fn a_graphic_resized_past_the_crop_box_stays_selected() {
+        use pdfcraft_cos::{Document as Cos, Object, SaveOptions, write_full};
+        let mut session = pdfcraft_engine::Session::new();
+        let blank = session.create_blank(300.0, 300.0, 1).unwrap();
+        let mut cos = Cos::open(blank).unwrap();
+        let page = pdfcraft_model::pages(&cos)[0].obj;
+        let content = cos.add(Object::Stream(pdfcraft_cos::Stream::flate(pdfcraft_cos::Dict::new(), b"q 150 150 40 40 re f Q")));
+        cos.update_dict(page, |d| {
+            d.set(b"Contents".to_vec(), Object::Ref(content));
+            d.set(b"CropBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 200.into(), 200.into()]));
+        })
+        .unwrap();
+        let id = session.open_new("crop.pdf", std::sync::Arc::new(write_full(&cos, &SaveOptions::default()).unwrap())).unwrap();
+
+        let mut selection = ObjectSelection::default();
+        selection.prepare(session.get(id).unwrap(), true);
+        selection.select_graphic(session.get(id).unwrap(), 0, 0);
+        assert_eq!(selection.count(), 1);
+        let mut expected = selection.selected[0].clone();
+        expected.rect = [150.0, 150.0, 210.0, 210.0];
+        selection.pending = Some(vec![expected]);
+        selection.pending_by_index = true;
+        session.apply(id, Edit::ResizePageGraphic { page: 0, index: 0, rect: [150.0, 150.0, 210.0, 210.0] }).unwrap();
+        selection.prepare(session.get(id).unwrap(), true);
+        assert_eq!(selection.count(), 1, "the resized graphic is still selected");
+        assert!(selection.selected[0].rect[2] <= 200.01, "it is listed cut to the crop box: {:?}", selection.selected[0].rect);
+        selection.prepare(session.get(id).unwrap(), true);
+        assert_eq!(selection.count(), 1, "and the next prepare keeps it");
     }
 
     #[test]

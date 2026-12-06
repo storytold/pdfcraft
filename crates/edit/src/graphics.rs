@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 
-use pdfcraft_content::{Matrix, Op};
+use pdfcraft_content::{Matrix, Op, serialize_ops};
 use pdfcraft_cos::{Document, Object};
 
 use crate::EditError;
@@ -285,18 +285,11 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
     let mut path_bad = false;
     let mut pending_clip = false;
     let mut in_text = false;
-    let mut inline_image = false;
     let mut runs: Vec<Run> = Vec::new();
     let current = |stack: &[usize]| stack.last().copied().unwrap_or(0);
 
     for (index, op) in ops.iter().enumerate() {
         let keyword = op.op.as_slice();
-        if inline_image {
-            if keyword == b"EI" {
-                inline_image = false;
-            }
-            continue;
-        }
         match keyword {
             b"q" => {
                 if saved.len() >= MAX_DEPTH {
@@ -362,12 +355,6 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
         } else if keyword == b"ET" {
             in_text = false;
             scopes[current(&stack)].other = true;
-        } else if keyword == b"BI" {
-            inline_image = true;
-            scopes[current(&stack)].other = true;
-            if path_start.is_some() {
-                path_bad = true;
-            }
         } else if path_operator(keyword) {
             if path_start.is_none() {
                 path_start = Some(index);
@@ -408,7 +395,8 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
             path = Bounds::new();
             path_start = None;
             path_bad = false;
-        } else if keyword == b"Do" || keyword == b"sh" {
+        } else if keyword == b"Do" || keyword == b"sh" || keyword == b"BI" {
+            // The parser reads an inline image as one `BI` operator (data included), like a `Do`.
             scopes[current(&stack)].other = true;
             pending_clip = false;
             path = Bounds::new();
@@ -592,6 +580,86 @@ fn path_bounds(ops: &[Op], matrix: &Matrix) -> Option<[f64; 4]> {
     b.rect()
 }
 
+/// A path operator with its points moved by `local` (the transform of the path's own
+/// coordinates). A rectangle becomes its four corners, for a transformed one is not
+/// necessarily axis-aligned. `None` for an operator that is not a path operator or is malformed.
+fn transform_path_op(op: &Op, local: &Matrix) -> Option<Vec<Op>> {
+    let point = |x: f64, y: f64| {
+        let (x, y) = local.apply(x, y);
+        vec![Object::Real(x), Object::Real(y)]
+    };
+    Some(match op.op.as_slice() {
+        b"m" | b"l" => {
+            let [x, y] = op.nums::<2>()?;
+            vec![Op::new(if op.is("m") { "m" } else { "l" }, point(x, y))]
+        }
+        b"c" => {
+            let [x1, y1, x2, y2, x3, y3] = op.nums::<6>()?;
+            let mut operands = point(x1, y1);
+            operands.extend(point(x2, y2));
+            operands.extend(point(x3, y3));
+            vec![Op::new("c", operands)]
+        }
+        b"v" | b"y" => {
+            let [x1, y1, x2, y2] = op.nums::<4>()?;
+            let mut operands = point(x1, y1);
+            operands.extend(point(x2, y2));
+            vec![Op::new(if op.is("v") { "v" } else { "y" }, operands)]
+        }
+        b"re" => {
+            let [x, y, w, h] = op.nums::<4>()?;
+            vec![
+                Op::new("m", point(x, y)),
+                Op::new("l", point(x + w, y)),
+                Op::new("l", point(x + w, y + h)),
+                Op::new("l", point(x, y + h)),
+                Op::new("h", vec![]),
+            ]
+        }
+        b"h" => vec![Op::new("h", vec![])],
+        _ => return None,
+    })
+}
+
+/// Whether the clip set just before the `q … Q` scope that starts at `start` clips nothing but the `q … Q` scope that starts
+/// else: no other content is painted after that scope in the saved state holding the clip.
+/// Rewriting a clip shared with a badge, a label or a later icon would move or resize theirs.
+fn clip_serves_only(ops: &[Op], start: usize) -> bool {
+    let painting = |op: &Op| paint_operator(op.op.as_slice()) || matches!(op.op.as_slice(), b"Do" | b"sh" | b"BI" | b"Tj" | b"TJ" | b"'" | b"\"");
+    // The graphic's own `Q`.
+    let mut depth = 0usize;
+    let mut after = None;
+    for (i, op) in ops.iter().enumerate().skip(start) {
+        match op.op.as_slice() {
+            b"q" => depth += 1,
+            b"Q" => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    after = Some(i + 1);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(after) = after else { return false };
+    // What is painted from there to the `Q` that closes the clip's saved state (or the end).
+    let mut open = 0usize;
+    for op in ops.iter().skip(after) {
+        match op.op.as_slice() {
+            b"q" => open += 1,
+            b"Q" => match open.checked_sub(1) {
+                Some(less) => open = less,
+                None => return true,
+            },
+            _ if painting(op) => return false,
+            _ => {}
+        }
+    }
+    // The clip was set outside every saved state: it holds to the end of the page.
+    true
+}
+
 /// A graphic's own clip: the path clipped just before its `q … Q` scope, when that box is tight
 /// around the artwork. Pasted or exported artwork is often wrapped as `re W n q … Q` with the
 /// same box as the artwork; moving or scaling only the paths would leave that clip behind, so
@@ -615,6 +683,9 @@ fn transformed_own_clip(ops: &[Op], start: usize, rect: [f64; 4], change: Matrix
     if first == end {
         return None;
     }
+    if !clip_serves_only(ops, start) {
+        return None;
+    }
     let ctm = ctm_at(ops, first)?;
     let clip = path_bounds(&ops[first..end], &ctm)?;
     // The clip may be a little larger than the painted paths (a box with a margin), but not a
@@ -630,59 +701,33 @@ fn transformed_own_clip(ops: &[Op], start: usize, rect: [f64; 4], change: Matrix
     if !local.0.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE) {
         return None;
     }
-    let point = |x: f64, y: f64| {
-        let (x, y) = local.apply(x, y);
-        vec![Object::Real(x), Object::Real(y)]
-    };
     let mut out = Vec::with_capacity(end - first + 1);
     for op in &ops[first..end] {
-        match op.op.as_slice() {
-            b"m" | b"l" => {
-                let [x, y] = op.nums::<2>()?;
-                out.push(Op::new(if op.is("m") { "m" } else { "l" }, point(x, y)));
-            }
-            b"c" => {
-                let [x1, y1, x2, y2, x3, y3] = op.nums::<6>()?;
-                let mut operands = point(x1, y1);
-                operands.extend(point(x2, y2));
-                operands.extend(point(x3, y3));
-                out.push(Op::new("c", operands));
-            }
-            b"v" | b"y" => {
-                let [x1, y1, x2, y2] = op.nums::<4>()?;
-                let mut operands = point(x1, y1);
-                operands.extend(point(x2, y2));
-                out.push(Op::new(if op.is("v") { "v" } else { "y" }, operands));
-            }
-            b"re" => {
-                // A transformed rectangle is not necessarily axis-aligned: write its corners.
-                let [x, y, w, h] = op.nums::<4>()?;
-                out.push(Op::new("m", point(x, y)));
-                out.push(Op::new("l", point(x + w, y)));
-                out.push(Op::new("l", point(x + w, y + h)));
-                out.push(Op::new("l", point(x, y + h)));
-                out.push(Op::new("h", vec![]));
-            }
-            _ if op.is("h") => out.push(Op::new("h", vec![])),
-            _ => return None,
-        }
+        out.extend(transform_path_op(op, &local)?);
     }
     Some((first, end, out))
 }
 
-/// Apply the page-user-space affine `change` to the painted paths of `runs` (operator ranges and
-/// local-to-user transforms from [`page_graphics`]) as one content rewrite. A run's first
-/// operator gains the change expressed in its own coordinates (`local · change · local⁻¹`) and
-/// the operator after its paint gains its inverse: the newest `cm` composes last, so the change
-/// acts on the run's rendering in user space, and the inverse hands the graphics state back
-/// untouched — the page's own text, images, clips and neighbouring artwork keep their place.
-fn transform_runs(
-    doc: &mut Document,
-    page: usize,
-    runs: &[(usize, usize, Matrix)],
-    scopes: &[(usize, usize, Matrix, [f64; 4])],
-    change: Matrix,
-) -> Result<(), EditError> {
+/// The parts of graphics a transform acts on.
+#[derive(Default)]
+struct Targets {
+    /// Painted paths changed by a `cm` around them (operator ranges, local-to-user transforms).
+    runs: Vec<(usize, usize, Matrix)>,
+    /// Painted paths whose coordinates are rewritten instead, so the line width and dashes they
+    /// are stroked with keep their size.
+    direct: Vec<(usize, usize, Matrix)>,
+    /// Whole `q … Q` scopes: start, end, the transform before them and their box.
+    scopes: Vec<(usize, usize, Matrix, [f64; 4])>,
+}
+
+/// Apply the page-user-space affine `change` to `targets` from [`page_graphics`] as one content
+/// rewrite. A run's first operator gains the change expressed in its own coordinates
+/// (`local · change · local⁻¹`) and the operator after its paint gains its inverse: the newest
+/// `cm` composes last, so the change acts on the run's rendering in user space, and the inverse
+/// hands the graphics state back untouched — the page's own text, images, clips and neighbouring
+/// artwork keep their place. Where one operator closes a scope, ends a run and opens the next
+/// one, the closers come first and the openers last, so no change leaks into what follows.
+fn transform_runs(doc: &mut Document, page: usize, targets: &Targets, change: Matrix) -> Result<(), EditError> {
     if change.0.iter().any(|v| !v.is_finite() || v.abs() > MAX_COORDINATE) {
         return Err(EditError::Invalid("the graphic transform is out of range".into()));
     }
@@ -690,24 +735,35 @@ fn transform_runs(
     let all = content_streams(doc, &p.dict)?;
     let pieces = crate::text::joined(&all);
     let ops = pieces.parse().ops;
+    let cm = |m: Matrix| Op::new("cm", m.0.iter().copied().map(pdfcraft_content::num).collect());
     // A whole graphics scope is transformed as one piece, `q cm <scope> Q`, the way an image's
     // own scope is: its clip paths and any nested state scale and move with the artwork instead
-    // of cutting it off at its old box. A clip set just outside that scope (some producers wrap
-    // pasted artwork as `re W n q … Q`) is rewritten too.
+    // of cutting it off at its old box. A scope that already starts with a `cm` takes the change
+    // into it, so repeated edits don't nest deeper. A clip set just outside that scope (some
+    // producers wrap pasted artwork as `re W n q … Q`) is rewritten too.
     let mut replaces: BTreeMap<usize, Vec<Op>> = BTreeMap::new();
     let mut drops: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
-    let mut wraps: BTreeMap<usize, Vec<Op>> = BTreeMap::new();
-    for &(start, end, matrix, rect) in scopes {
+    let mut scope_opens: BTreeMap<usize, Vec<Op>> = BTreeMap::new();
+    let mut scope_closes: BTreeMap<usize, Vec<Op>> = BTreeMap::new();
+    for &(start, end, matrix, rect) in &targets.scopes {
         let inverse = matrix.invert().ok_or_else(|| EditError::Invalid("the graphic transform is degenerate".into()))?;
         let local = matrix.then(&change).then(&inverse);
         if !local.0.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE) {
             return Err(EditError::Invalid("the graphic transform is out of range".into()));
         }
-        let open = wraps.entry(start).or_default();
-        open.push(Op::new("q", vec![]));
-        open.push(Op::new("cm", local.0.iter().copied().map(pdfcraft_content::num).collect()));
-        if end < ops.len() {
-            wraps.entry(end).or_default().push(Op::new("Q", vec![]));
+        let leading = ops.get(start + 1).filter(|op| op.is("cm")).and_then(|op| op.nums::<6>());
+        if let Some(old) = leading.filter(|m| m.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE)) {
+            let folded = Matrix(old).then(&local);
+            if folded.0.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE) {
+                replaces.insert(start + 1, vec![cm(folded)]);
+            } else {
+                return Err(EditError::Invalid("the graphic transform is out of range".into()));
+            }
+        } else {
+            let open = scope_opens.entry(start).or_default();
+            open.push(Op::new("q", vec![]));
+            open.push(cm(local));
+            scope_closes.entry(end).or_default().push(Op::new("Q", vec![]));
         }
         if let Some((first, clip_end, path)) = transformed_own_clip(&ops, start, rect, change) {
             replaces.insert(first, path);
@@ -715,8 +771,8 @@ fn transform_runs(
         }
     }
     // Each run in its own coordinates: open at its start, close after its paint.
-    let mut prepared = Vec::with_capacity(runs.len());
-    for &(start, end, local) in runs {
+    let mut prepared = Vec::with_capacity(targets.runs.len());
+    for &(start, end, local) in &targets.runs {
         if end > ops.len() || start >= end || !local.0.iter().all(|v| v.is_finite()) {
             return Err(EditError::Invalid("the graphic operation could not be located".into()));
         }
@@ -729,10 +785,7 @@ fn transform_runs(
     let mut closes: BTreeMap<usize, Vec<Matrix>> = BTreeMap::new();
     for (start, end, open, close) in prepared {
         opens.entry(start).or_default().push(open);
-        // A run ending with the stream itself has nothing after it to hand the state back to.
-        if end < ops.len() {
-            closes.entry(end).or_default().push(close);
-        }
+        closes.entry(end).or_default().push(close);
     }
     // Where one run's close meets the next run's open of the same transform, the pair is
     // `open⁻¹` then `open`: together they change nothing, so neither is written and an icon's
@@ -749,22 +802,41 @@ fn transform_runs(
         inserts.insert(i, close);
     }
     inserts.extend(closes);
-    let cm = |m: Matrix| Op::new("cm", m.0.iter().copied().map(pdfcraft_content::num).collect());
-    let data = crate::text::splice(&pieces, &ops, |i| {
-        let mut out = Vec::new();
-        if let Some(path) = replaces.remove(&i) {
-            out = path;
-        } else if drops.contains(&i) {
-            return (Vec::new(), false);
+    // Paths whose coordinates change: the path operators are replaced, the paint stays.
+    for &(start, end, local) in &targets.direct {
+        if end > ops.len() || start >= end {
+            return Err(EditError::Invalid("the graphic operation could not be located".into()));
         }
-        if let Some(ops) = wraps.remove(&i) {
-            out.extend(ops);
+        let inverse = local.invert().ok_or_else(|| EditError::Invalid("the graphic transform is degenerate".into()))?;
+        let moved = local.then(&change).then(&inverse);
+        if !moved.0.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE) {
+            return Err(EditError::Invalid("the graphic transform is out of range".into()));
         }
-        if let Some(ms) = inserts.get(&i) {
-            out.extend(ms.iter().map(|m| cm(*m)));
+        for (i, op) in ops.iter().enumerate().take(end).skip(start) {
+            if path_operator(op.op.as_slice()) {
+                replaces.insert(i, transform_path_op(op, &moved).ok_or_else(|| EditError::Invalid("the graphic path is malformed".into()))?);
+            }
         }
-        (out, true)
+    }
+    let mut data = crate::text::splice(&pieces, &ops, |i| {
+        // Scopes end, runs end, runs start, scopes start: the order the content nests in.
+        let mut out = scope_closes.remove(&i).unwrap_or_default();
+        out.extend(inserts.remove(&i).unwrap_or_default().into_iter().map(cm));
+        out.extend(scope_opens.remove(&i).unwrap_or_default());
+        let replaced = replaces.remove(&i);
+        let keep = replaced.is_none() && !drops.contains(&i);
+        out.extend(replaced.unwrap_or_default());
+        (out, keep)
     });
+    // What closes at the end of the content has no operator after it to hang on: it goes last.
+    let mut tail = scope_closes.remove(&ops.len()).unwrap_or_default();
+    tail.extend(inserts.remove(&ops.len()).unwrap_or_default().into_iter().map(cm));
+    if !tail.is_empty()
+        && let Some(last) = data.last_mut()
+    {
+        last.push(b'\n');
+        last.extend(serialize_ops(&tail));
+    }
     let contents = crate::text::rewritten_contents(doc, &all, data)?;
     doc.update_dict(p.obj, |d| d.set(b"Contents".to_vec(), contents))?;
     Ok(())
@@ -780,22 +852,46 @@ pub(crate) fn translate_graphics(doc: &mut Document, page: usize, indexes: &[usi
         return Err(EditError::Invalid("the object move is out of range".into()));
     }
     let graphics = page_graphics(doc, page)?;
-    let mut runs = Vec::new();
-    let mut scopes = Vec::new();
+    let mut targets = Targets::default();
     for index in indexes {
         let graphic = graphics.get(*index).ok_or_else(|| EditError::Invalid(format!("page {} has no graphic {}", page + 1, index + 1)))?;
         if graphic.whole_scope {
-            scopes.push((graphic.start, graphic.end, graphic.matrix, graphic.rect));
+            targets.scopes.push((graphic.start, graphic.end, graphic.matrix, graphic.rect));
         } else {
-            runs.extend_from_slice(&graphic.runs);
+            targets.runs.extend_from_slice(&graphic.runs);
         }
     }
-    transform_runs(doc, page, &runs, &scopes, Matrix::translate(offset[0], offset[1]))
+    transform_runs(doc, page, &targets, Matrix::translate(offset[0], offset[1]))
+}
+
+/// The page's operators.
+fn page_ops(doc: &Document, page: usize) -> Result<Vec<Op>, EditError> {
+    let p = page_of(doc, page)?;
+    let all = content_streams(doc, &p.dict)?;
+    Ok(crate::text::joined(&all).parse().ops)
+}
+
+/// Whether any path of `graphic` is stroked.
+fn stroked(doc: &Document, page: usize, graphic: &PageGraphic) -> Result<bool, EditError> {
+    let ops = page_ops(doc, page)?;
+    Ok(graphic
+        .runs
+        .iter()
+        .any(|(_, end, _)| ops.get(end.saturating_sub(1)).is_some_and(|op| matches!(op.op.as_slice(), b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*"))))
+}
+
+/// Whether the scope of `graphic` sets a clip.
+fn holds_clip(doc: &Document, page: usize, graphic: &PageGraphic) -> Result<bool, EditError> {
+    let ops = page_ops(doc, page)?;
+    Ok(ops.get(graphic.start..graphic.end).unwrap_or_default().iter().any(|op| op.is("W") || op.is("W*")))
 }
 
 /// Resize graphic `index` (from [`page_graphics`]) so its box becomes `rect` (user space): the
 /// paths scale about the box's top-left corner. Stroke widths, dashes and colours keep their
-/// size; only the drawn geometry scales. One content rewrite, one undo step in the caller.
+/// size; only the drawn geometry scales. A graphic that is stroked has its path coordinates
+/// rewritten (a `cm` around a stroke would scale its width, unevenly when the box changes shape),
+/// which a clip inside it can't follow, so that case is refused. One content rewrite, one undo
+/// step in the caller.
 pub fn resize_graphic(doc: &mut Document, page: usize, index: usize, rect: [f64; 4]) -> Result<(), EditError> {
     if !rect.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE) || rect[2] <= rect[0] || rect[3] <= rect[1] {
         return Err(EditError::Invalid("the graphic rectangle must be finite with positive width and height".into()));
@@ -813,13 +909,23 @@ pub fn resize_graphic(doc: &mut Document, page: usize, index: usize, rect: [f64;
     // A point at the box's top-left corner must land on the new one: `(sx·x0 + e, sy·y0 + f)`.
     let change = Matrix([sx, 0.0, 0.0, sy, rect[0] - sx * x0, rect[1] - sy * y0]);
     let mut work = doc.clone();
-    if graphic.whole_scope {
-        transform_runs(&mut work, page, &[], &[(graphic.start, graphic.end, graphic.matrix, graphic.rect)], change)?;
+    let mut targets = Targets::default();
+    if stroked(doc, page, graphic)? {
+        if graphic.whole_scope && holds_clip(doc, page, graphic)? {
+            return Err(EditError::Invalid("a stroked graphic with a clip of its own can't be resized without changing its line widths".into()));
+        }
+        targets.direct = graphic.runs.clone();
+    } else if graphic.whole_scope {
+        targets.scopes.push((graphic.start, graphic.end, graphic.matrix, graphic.rect));
     } else {
-        transform_runs(&mut work, page, &graphic.runs, &[], change)?;
+        targets.runs = graphic.runs.clone();
     }
+    transform_runs(&mut work, page, &targets, change)?;
     // A resize that leaves geometry the object inventory cannot use is refused before swapping.
-    crate::editable_objects(&work, page)?;
+    let inventory = crate::object_inventory(&work, page)?;
+    if inventory.graphics_omitted {
+        return Err(EditError::Invalid("the resized graphic can't be listed with the page's objects".into()));
+    }
     *doc = work;
     Ok(())
 }

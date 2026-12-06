@@ -346,7 +346,8 @@ impl Automation {
         let page = self.page(a)?;
         let doc = self.doc(a)?;
         let info = doc.info.pages.get(page).ok_or_else(|| bad("the page no longer exists"))?;
-        let objects = doc.editable_objects(page).map_err(failed)?;
+        let inventory = doc.object_inventory(page).map_err(failed)?;
+        let objects = inventory.objects;
         // The objects' text is the document's: left out when it doesn't allow copying.
         let copy = doc.allows_copying();
         let items = objects
@@ -361,7 +362,12 @@ impl Automation {
                 v
             })
             .collect::<Vec<_>>();
-        Ok(json!({"page":page+1,"generation":doc.edit_generation(),"count":items.len(),"objects":items}))
+        let mut out = json!({"page":page+1,"generation":doc.edit_generation(),"count":items.len(),"objects":items});
+        if inventory.graphics_omitted {
+            // Say so rather than present a partial list as the whole page.
+            out["graphicsOmitted"] = json!(true);
+        }
+        Ok(out)
     }
 
     /// The references `objects` names (from object_list), or with `all` every object on `page`,
@@ -520,7 +526,7 @@ impl Automation {
     /// Resize one inline vector graphic (a kind "graphic" index from `object_list`) so its
     /// displayed box becomes `rect` (points, top-left origin, as `object_list` reports it).
     /// Its paths scale about the old box's top-left corner; stroke widths and colours keep
-    /// their size. One undo step.
+    /// their size (a stroked graphic with a clip of its own is refused). One undo step.
     pub(crate) fn graphic_resize(&mut self, a: &Args) -> Result<Value> {
         let page = self.page(a)?;
         let index = a

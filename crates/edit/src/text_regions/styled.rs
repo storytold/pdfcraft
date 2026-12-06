@@ -664,9 +664,12 @@ fn validated_ranges<'a>(draft: &str, style: &'a BlockStyle) -> Result<Vec<&'a Ra
 fn replacement_text<'a>(block: &'a TextBlock, text: Option<&'a str>, style: &BlockStyle) -> Result<&'a str, EditError> {
     let draft = match text {
         Some(text) if text != block.text => text,
-        // A width change with the text untouched reflows the paragraph's own text, whose rows
-        // join with spaces; the editor text's row breaks would become hard breaks and distort it.
-        _ if style.width.is_some() => &block.text,
+        // A width change handed the paragraph's own text reflows it, whose rows join with spaces;
+        // the editor text's row breaks would become hard breaks and distort it.
+        Some(_) if style.width.is_some() => &block.text,
+        // With no text at all the paragraph keeps what was typed: its wrapped rows rejoin with
+        // spaces, a typed break stays a hard one.
+        None if style.width.is_some() => &block.reflow_text,
         _ => &block.editor_text,
     };
     if draft.len() > 4_000_000 {

@@ -47,7 +47,8 @@ mod rules;
 pub use rules::page_rules;
 pub mod objects;
 pub use objects::{
-    CopiedObjects, EditableObject, MAX_MOVE_OBJECTS, ObjectKind, ObjectTarget, copy_objects, editable_objects, move_objects, paste_objects,
+    CopiedObjects, EditableObject, MAX_MOVE_OBJECTS, ObjectInventory, ObjectKind, ObjectTarget, copy_objects, editable_objects, move_objects,
+    object_inventory, paste_objects,
 };
 mod restack;
 pub use restack::{Restack, restack_object, restack_objects};

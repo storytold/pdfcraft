@@ -1296,7 +1296,11 @@ fn content_page(edit: &Edit) -> Option<usize> {
         | Edit::UpdateContent { page, .. }
         | Edit::DeleteContent { page, .. }
         | Edit::ReplaceImage { page, .. }
-        | Edit::PasteObjects { page, .. } => Some(*page),
+        | Edit::PasteObjects { page, .. }
+        | Edit::RestackObject { page, .. }
+        | Edit::RestackObjects { page, .. }
+        | Edit::ResizePageGraphic { page, .. }
+        | Edit::DeletePageGraphic { page, .. } => Some(*page),
         _ => None,
     }
 }
@@ -1913,6 +1917,16 @@ mod content_page_tests {
     fn single_page_content_edits_map_to_their_page() {
         let moved = Edit::MoveObjects { page: 3, objects: vec![ObjectTarget { kind: ObjectKind::Text, index: 0 }], offset: [1.0, 0.0] };
         assert_eq!(content_page(&moved), Some(3));
+        // Restacking, resizing and deleting artwork rewrite one page's content only.
+        let object = ObjectTarget { kind: ObjectKind::Graphic, index: 0 };
+        for edit in [
+            Edit::RestackObject { page: 2, object, direction: pdfcraft_engine::Restack::Front },
+            Edit::RestackObjects { page: 2, objects: vec![object], direction: pdfcraft_engine::Restack::Back },
+            Edit::ResizePageGraphic { page: 2, index: 0, rect: [0.0, 0.0, 1.0, 1.0] },
+            Edit::DeletePageGraphic { page: 2, index: 0 },
+        ] {
+            assert_eq!(content_page(&edit), Some(2), "{edit:?}");
+        }
         assert_eq!(content_page(&Edit::RotatePages { pages: vec![0], degrees: 90 }), None);
         assert_eq!(content_page(&Edit::SetInfo { key: "Title".into(), value: "x".into() }), None);
     }

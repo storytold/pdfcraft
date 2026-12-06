@@ -2327,12 +2327,27 @@ impl ImageScopes {
 /// still open at op `hidden` ([`crate::text::first_op_after_damage`]) holds a stream that wasn't
 /// read, which may paint there: it counts as painting something else.
 fn image_scopes(ops: &[Op], target: usize, done: &str, hidden: usize) -> Result<ImageScopes, EditError> {
+    image_scopes_of(ops, &std::collections::BTreeSet::from([target]), done, hidden)?
+        .remove(&target)
+        .ok_or_else(|| EditError::Invalid("the image operation is missing".into()))
+}
+
+/// [`image_scopes`] for every `Do` in `targets`, from one pass over the operators: a scope
+/// belongs to a target when that `Do` is the only thing it paints.
+fn image_scopes_of(
+    ops: &[Op],
+    targets: &std::collections::BTreeSet<usize>,
+    done: &str,
+    hidden: usize,
+) -> Result<std::collections::BTreeMap<usize, ImageScopes>, EditError> {
     struct Scope {
         start: usize,
         matrix: Matrix,
         inherited_clip: bool,
         inherited_path: bool,
-        selected: bool,
+        /// How many things it paints, and the first of them.
+        paints: usize,
+        first_paint: usize,
         other_paint: bool,
     }
     let mut stack: Vec<Scope> = Vec::new();
@@ -2341,9 +2356,9 @@ fn image_scopes(ops: &[Op], target: usize, done: &str, hidden: usize) -> Result<
     let mut path = false;
     let mut pending_clip = false;
     let mut text = false;
-    let mut at_image = None;
-    let mut isolated = None;
-    let mut outermost = None;
+    let mut at_image: std::collections::BTreeMap<usize, (Matrix, bool)> = std::collections::BTreeMap::new();
+    let mut isolated: std::collections::BTreeMap<usize, (usize, usize, Matrix)> = std::collections::BTreeMap::new();
+    let mut outermost: std::collections::BTreeMap<usize, (usize, usize, Matrix)> = std::collections::BTreeMap::new();
     for (index, op) in ops.iter().enumerate() {
         if index == hidden {
             for scope in &mut stack {
@@ -2355,17 +2370,26 @@ fn image_scopes(ops: &[Op], target: usize, done: &str, hidden: usize) -> Result<
                 if stack.len() >= 256 {
                     return Err(EditError::Invalid("the image graphics state is nested too deeply".into()));
                 }
-                stack.push(Scope { start: index, matrix, inherited_clip: clipped, inherited_path: path, selected: false, other_paint: false });
+                stack.push(Scope {
+                    start: index,
+                    matrix,
+                    inherited_clip: clipped,
+                    inherited_path: path,
+                    paints: 0,
+                    first_paint: 0,
+                    other_paint: false,
+                });
             }
             b"Q" => {
                 if let Some(scope) = stack.pop() {
-                    if scope.selected && !scope.other_paint && !scope.inherited_path {
+                    // Only an image the scope holds alone, with nothing else drawn in it.
+                    if scope.paints == 1 && targets.contains(&scope.first_paint) && !scope.other_paint && !scope.inherited_path {
                         let found = (scope.start, index, scope.matrix);
                         if !scope.inherited_clip {
-                            isolated.get_or_insert(found);
+                            isolated.entry(scope.first_paint).or_insert(found);
                         }
                         // Scopes close inner first, so the last one recorded is the outermost.
-                        outermost = Some(found);
+                        outermost.insert(scope.first_paint, found);
                     }
                     matrix = scope.matrix;
                     clipped = scope.inherited_clip;
@@ -2384,20 +2408,23 @@ fn image_scopes(ops: &[Op], target: usize, done: &str, hidden: usize) -> Result<
             b"W" | b"W*" => pending_clip = true,
             _ => {}
         }
-        if index == target {
+        if targets.contains(&index) {
             if text {
                 return Err(EditError::Invalid(format!("an image inside a text object cannot be {done}")));
             }
-            at_image = Some((matrix, clipped));
+            at_image.insert(index, (matrix, clipped));
+        }
+        if targets.contains(&index)
+            || matches!(
+                op.op.as_slice(),
+                b"Do" | b"Tj" | b"TJ" | b"'" | b"\"" | b"sh" | b"BI" | b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*"
+            )
+        {
             for scope in &mut stack {
-                scope.selected = true;
-            }
-        } else if matches!(
-            op.op.as_slice(),
-            b"Do" | b"Tj" | b"TJ" | b"'" | b"\"" | b"sh" | b"BI" | b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*"
-        ) {
-            for scope in &mut stack {
-                scope.other_paint = true;
+                if scope.paints == 0 {
+                    scope.first_paint = index;
+                }
+                scope.paints = scope.paints.saturating_add(1);
             }
         }
         if matches!(op.op.as_slice(), b"n" | b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*") {
@@ -2406,8 +2433,12 @@ fn image_scopes(ops: &[Op], target: usize, done: &str, hidden: usize) -> Result<
             path = false;
         }
     }
-    let (placement, clipped) = at_image.ok_or_else(|| EditError::Invalid("the image operation is missing".into()))?;
-    Ok(ImageScopes { isolated, outermost, placement, clipped })
+    let mut out = std::collections::BTreeMap::new();
+    for target in targets {
+        let &(placement, clipped) = at_image.get(target).ok_or_else(|| EditError::Invalid("the image operation is missing".into()))?;
+        out.insert(*target, ImageScopes { isolated: isolated.get(target).copied(), outermost: outermost.get(target).copied(), placement, clipped });
+    }
+    Ok(out)
 }
 
 /// A marked-content point identifies only the clipping path written by this editor.
@@ -2768,12 +2799,14 @@ pub(crate) fn translate_images(doc: &mut Document, page: usize, indexes: &[usize
             return Err(EditError::Invalid("an image inside a text object cannot be moved in a group".into()));
         }
     }
+    // The scopes around every moved image, from one pass: both loops below look at them.
+    let scopes_of = image_scopes_of(&ops, &plans.keys().copied().collect(), "moved", hidden)?;
     let mut crop_starts = std::collections::BTreeMap::new();
     let mut crop_ends = std::collections::BTreeSet::new();
     let mut folds = std::collections::BTreeMap::new();
     for image in images.iter().filter(|image| image.has_editor_crop()) {
         let Some(&(_, _, offset)) = plans.get(&image.op) else { continue };
-        let Some((start, end, placement)) = image_scopes(&ops, image.op, "moved", hidden)?.transform_scope(image.op) else {
+        let Some((start, end, placement)) = scopes_of.get(&image.op).and_then(|scopes| scopes.transform_scope(image.op)) else {
             return Err(EditError::Invalid("the image crop cannot be moved independently".into()));
         };
         let inverse = placement.invert().ok_or_else(|| EditError::Invalid("a selected image has no area".into()))?;
@@ -2816,7 +2849,7 @@ pub(crate) fn translate_images(doc: &mut Document, page: usize, indexes: &[usize
     // An image with no `q … Q` of its own gets one, so the `cm` cannot outlive its `Do`.
     let mut wrapped = std::collections::BTreeSet::new();
     for (target, (_, placement, _)) in &plans {
-        let (start, end, scope) = image_scopes(&ops, *target, "moved", hidden)?.transform_scope(*target).unwrap_or((*target, *target, *placement));
+        let (start, end, scope) = scopes_of.get(target).and_then(|scopes| scopes.transform_scope(*target)).unwrap_or((*target, *target, *placement));
         let inverse = scope.invert().ok_or_else(|| EditError::Invalid("a selected image has no area".into()))?;
         let local = scope.then(&translation).then(&inverse);
         if !local.0.iter().all(|v| v.is_finite() && v.abs() <= 1e12) {
