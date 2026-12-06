@@ -3,6 +3,12 @@
 Layer L4 (may use `fonts` for the text layers' metrics): Scan & OCR — recognising the words in
 a page raster and turning them back into page content (execution plan M10).
 
+On desktop, **Recognize Text → Document language → Traditional Chinese + English**
+reads both scripts on each page in one local Tesseract pass. Install the
+`chi_tra` and `eng` traineddata files in Tesseract's tessdata directory. The
+automation language code is `zh-Hant+en`. For Traditional Chinese alone, use
+`zh-Hant`.
+
 ```rust
 // The caller renders a page to pixels and hands them over:
 let image = OcrImage::new(w, h, rgba)?;                  // validated by construction
@@ -29,7 +35,7 @@ let layer = visible_text_layer(&placed, &plan);          // visible text: the ed
 - **The tesseract process is fenced in.** The program comes from a user-configured location or
   the PATH, never from document data (the engine validates a configured path as an absolute
   path to an existing executable file before it is used). The language code is allow-listed
-  (`tesseract::language_code`, 12 codes) before anything reaches a process; the page image
+  (`tesseract::language_code`) before anything reaches a process; the page image
   goes to a private temp file (a fresh 0700 directory holding a 0600 file on Unix) that is
   deleted afterwards; the run has a 120 s timeout, a 64 MiB output cap and a 50 000-word
   reading cap (an incomplete reading is rejected rather than applied); every failure comes back through `OcrError` with its cause named. A configured

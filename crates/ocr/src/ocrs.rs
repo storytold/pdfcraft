@@ -357,7 +357,7 @@ impl OcrsRecognizer {
 
     /// [`Ocr::find_among`]: the search folders' models, else a verified pack under `roots`.
     pub fn find_among(roots: Option<&[PathBuf]>) -> Result<OcrsRecognizer, OcrError> {
-        Ok(OcrsRecognizer { engine: Ocr::find_among(roots)?, in_memory: false })
+        Ok(OcrsRecognizer { engine: Ocr::find_among(roots)?, in_memory: false, languages: Vec::new() })
     }
 }
 
