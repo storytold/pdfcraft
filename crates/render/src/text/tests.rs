@@ -4823,6 +4823,37 @@ fn a_tight_table_of_three_columns_reads_row_by_row() {
     assert_eq!(text_lines(&layout(v)), ["A0 B0 C0", "A1 B1 C1", "A2 B2 C2", "A3 B3 C3"]);
 }
 
+/// A table whose every cell is a long number, as wide as a line of a narrow column of prose, is still a table: it
+/// reads row by row, not column by column.
+#[test]
+fn a_table_of_wide_numbers_reads_row_by_row() {
+    let mut v = Vec::new();
+    for row in 0..3 {
+        for (x, digit) in [(40.0, '1'), (160.0, '2'), (280.0, '3')] {
+            let id: String = std::iter::repeat_n(digit, 17).chain(char::from_digit(row, 10)).collect();
+            set(&mut v, &id, x, 100.0 + row as f32 * 14.0, 10.0);
+        }
+    }
+    let lines = text_lines(&layout(v));
+    assert_eq!(lines.len(), 3, "each row one line: {lines:?}");
+    assert!(lines.iter().all(|l| l.split_whitespace().count() == 3), "{lines:?}");
+}
+
+/// The first row of a table set a little off the others, as each row is a little further right than the one above,
+/// takes nothing from the rows after it: they are a table of their own.
+#[test]
+fn a_table_after_a_drifting_row_is_found() {
+    let mut v = Vec::new();
+    for (row, shift) in [0.0, 5.0, 10.0, 10.0].into_iter().enumerate() {
+        for (x, cell) in [(40.0, "A"), (140.0, "B"), (240.0, "C")] {
+            set(&mut v, &format!("{cell}{row}"), x + shift, 100.0 + row as f32 * 14.0, 10.0);
+        }
+    }
+    let t = layout(v);
+    let rows: Vec<usize> = t.layout_graph().tables().iter().map(|table| table.rows.len()).collect();
+    assert!(rows.iter().any(|&n| n >= 3), "a table of the last rows: {rows:?}");
+}
+
 /// A small table set beside some lines of a column of running text makes no grid with them: the column reads on
 /// through those lines, and the table is read apart from it.
 #[test]

@@ -93,7 +93,7 @@ impl Seg {
         (self.bbox[1] + self.bbox[3]) / 2.0
     }
 
-    fn runs(&self) -> impl Iterator<Item = Run> + '_ {
+    pub(super) fn runs(&self) -> impl Iterator<Item = Run> + '_ {
         std::iter::once(self.first).chain(self.extra.iter().flat_map(|e| e.more.iter().copied()))
     }
 

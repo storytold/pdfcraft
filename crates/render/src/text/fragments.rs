@@ -3,7 +3,7 @@
 use std::collections::{BTreeSet, VecDeque};
 
 use super::{
-    HashMap,
+    HashMap, TextGlyph,
     layout::union,
     order::{Seg, is_script_on},
 };
@@ -81,7 +81,8 @@ const GRID_EVEN: f32 = 0.25;
 const GRID_ALIGN: f32 = 0.65;
 /// ... each row at most this many line heights below the one above it.
 const GRID_PITCH: f32 = 3.0;
-/// A column of cells this many line heights wide (median) is running text, as `xycut.rs` measures columns.
+/// A column of cells this many line heights wide (median), mostly letters, is running text, as `xycut.rs` measures
+/// columns: a column of long numbers as wide is a table's.
 const GRID_PROSE: f32 = 8.0;
 /// Segments of one region a grid is looked for among, at most.
 const GRID_SEGMENTS: usize = 50_000;
@@ -92,7 +93,7 @@ const GRID_SEGMENTS: usize = 50_000;
 /// cells ([`GRID_COLUMNS`] or more), each cell lining up with the one above it. Not a grid: rows whose every column is
 /// running text (columns of prose the cut did not part), and rows beside lines of a running-text column that goes on
 /// above or below them (notes in the margin of a column).
-pub(super) fn join_grid_rows(segs: Vec<Seg>) -> Vec<Seg> {
+pub(super) fn join_grid_rows(segs: Vec<Seg>, glyphs: &[&TextGlyph]) -> Vec<Seg> {
     let mut regions: HashMap<u32, Vec<usize>> = HashMap::new();
     for (i, seg) in segs.iter().enumerate().filter(|(_, s)| !s.barcode) {
         regions.entry(seg.region).or_default().push(i);
@@ -124,7 +125,7 @@ pub(super) fn join_grid_rows(segs: Vec<Seg>) -> Vec<Seg> {
                 pitch = Some(step);
                 end += 1;
             }
-            if end - k >= GRID_ROWS && rows[k].len() >= GRID_COLUMNS && !running_text(&segs, &rows, k..end) {
+            if end - k >= GRID_ROWS && rows[k].len() >= GRID_COLUMNS && !running_text(&segs, glyphs, &rows, k..end) {
                 joined.extend(rows[k..end].iter().cloned());
             }
             k = end;
@@ -163,16 +164,23 @@ fn lined_up(segs: &[Seg], above: &[usize], below: &[usize]) -> bool {
 }
 
 /// Whether the grid rows `rows[run]` are running text rather than a grid's cells: every column of them as wide as a
-/// column of prose, or one such column going on above or below them in lines as wide.
-fn running_text(segs: &[Seg], rows: &[Vec<usize>], run: std::ops::Range<usize>) -> bool {
+/// column of prose and mostly letters, or one such column going on above or below them in lines like it.
+fn running_text(segs: &[Seg], glyphs: &[&TextGlyph], rows: &[Vec<usize>], run: std::ops::Range<usize>) -> bool {
     let Some(columns) = rows.get(run.start).map(Vec::len) else { return true };
-    let wide = |s: &Seg| s.bbox[2] - s.bbox[0] >= GRID_PROSE * s.h.max(0.1);
+    // A segment's letters and its other visible characters.
+    let letters = |s: &Seg| {
+        let chars = s.runs().flat_map(|r| glyphs.get(r.start..r.end).unwrap_or_default()).flat_map(|g| g.text.chars()).filter(|c| !c.is_whitespace());
+        chars.fold((0u64, 0u64), |(l, n), c| (l + u64::from(c.is_alphabetic()), n + 1))
+    };
+    let mostly_letters = |(l, n): (u64, u64)| l * 2 > n;
+    let wide = |s: &Seg| s.bbox[2] - s.bbox[0] >= GRID_PROSE * s.h.max(0.1) && mostly_letters(letters(s));
     let prose: Vec<bool> = (0..columns)
         .map(|c| {
-            let mut ems: Vec<f32> =
-                rows[run.clone()].iter().filter_map(|row| row.get(c)).map(|&i| (segs[i].bbox[2] - segs[i].bbox[0]) / segs[i].h.max(0.1)).collect();
+            let cells: Vec<&Seg> = rows[run.clone()].iter().filter_map(|row| row.get(c)).map(|&i| &segs[i]).collect();
+            let mut ems: Vec<f32> = cells.iter().map(|s| (s.bbox[2] - s.bbox[0]) / s.h.max(0.1)).collect();
             ems.sort_by(f32::total_cmp);
-            ems.get(ems.len() / 2).is_some_and(|&m| m >= GRID_PROSE)
+            let sum = cells.iter().map(|s| letters(s)).fold((0, 0), |(l, n), (a, b)| (l + a, n + b));
+            ems.get(ems.len() / 2).is_some_and(|&m| m >= GRID_PROSE) && mostly_letters(sum)
         })
         .collect();
     if prose.iter().all(|&p| p) {

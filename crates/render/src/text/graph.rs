@@ -481,20 +481,39 @@ enum Scan {
 fn repeated_cells(analysed: &[Option<Cells>], lines: &[LayoutLine], first: usize, fits: impl Fn(usize) -> bool) -> Scan {
     let Some(Some(first_cells)) = analysed.get(first) else { return Scan::None };
     let height = |r: &[f32; 4]| (r[3] - r[1]).max(0.1);
-    let compatible = |previous: &LayoutLine, next: &LayoutLine, row: &Cells| {
-        let h = height(&previous.bounds).max(height(&next.bounds));
+    // How far a row's cells may sit from the first row's: it depends only on the row's line and the one above it.
+    let tolerance = |index: usize| 0.65 * height(&lines[index - 1].bounds).max(height(&lines[index].bounds));
+    // A row placed as the next of the table: as many cells, close below the line above it.
+    let placed = |index: usize, row: &Cells| {
+        let (previous, next) = (&lines[index - 1], &lines[index]);
         row.bounds.len() == first_cells.bounds.len()
             && matches!(next.bounds[1].total_cmp(&previous.bounds[1]), Ordering::Greater)
-            && next.bounds[1] - previous.bounds[3] < 1.5 * h
-            && row.bounds.iter().zip(&first_cells.bounds).all(|(a, b)| (a[0] - b[0]).abs().min((a[2] - b[2]).abs()) < 0.65 * h)
+            && next.bounds[1] - previous.bounds[3] < 1.5 * height(&previous.bounds).max(height(&next.bounds))
+    };
+    // How far each cell of `row` sits from the first row's, at its left and at its right edge.
+    let offsets = |row: &Cells| -> Vec<[f32; 2]> {
+        row.bounds.iter().zip(&first_cells.bounds).map(|(a, b)| [(a[0] - b[0]).abs(), (a[2] - b[2]).abs()]).collect()
     };
     // Whether each row is figures, and whether it has leaders.
     let mut all: Vec<(bool, bool)> = vec![(first_cells.numbers != 0, first_cells.leaders)];
+    // The rows' cells line up as closely with any row of the run as with the first: in each column, every cell's
+    // left edge, or every cell's right edge, within half the smallest tolerance of the first's ...
+    let mut least = f32::INFINITY;
+    let mut furthest = vec![[0.0f32; 2]; first_cells.bounds.len()];
+    // ... and the run ends where a scan from any of its rows would: not at a row placed as its next, which a later
+    // row's cells, or zone, might take.
+    let mut open_end = false;
     for index in first + 1..lines.len() {
-        let Some(row) = analysed.get(index).and_then(Option::as_ref).filter(|r| fits(index) && compatible(&lines[index - 1], &lines[index], r))
-        else {
+        let Some(row) = analysed.get(index).and_then(Option::as_ref) else { break };
+        let off = offsets(row);
+        if !(placed(index, row) && off.iter().all(|o| o[0].min(o[1]) < tolerance(index)) && fits(index)) {
+            open_end = placed(index, row);
             break;
-        };
+        }
+        least = least.min(tolerance(index));
+        for (far, o) in furthest.iter_mut().zip(off) {
+            *far = [far[0].max(o[0]), far[1].max(o[1])];
+        }
         all.push((row.numbers != 0, row.leaders));
         // Reject an ambiguous sequence early, rather than rescanning the same page
         // from every line in a regular two-column layout.
@@ -517,6 +536,11 @@ fn repeated_cells(analysed: &[Option<Cells>], lines: &[LayoutLine], first: usize
     if let Some(kind) = kind(numbers, leaders, count) {
         let rows = (first..first + count).filter_map(|l| analysed.get(l).and_then(Option::as_ref).map(|c| c.row.clone())).collect();
         return Scan::Table(kind, rows);
+    }
+    // A later row lines its run up on its own cells: unless the rows sit closer together than that tolerance, and the
+    // run ends for a reason no later row changes, a scan from each later row may find more, or fewer, rows.
+    if open_end || furthest.iter().any(|far| 2.0 * far[0].min(far[1]) >= least) {
+        return Scan::None;
     }
     // Too few figures or leaders over the whole run. A run from a later row of it is, as far as its rows go alike,
     // this run's tail (every row has the first's cells): tried from the first tail with enough of them, if any; else

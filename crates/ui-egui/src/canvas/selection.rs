@@ -406,8 +406,15 @@ impl PageSession {
 
     /// Drops the selection, with the bar and the marks that waited on it.
     pub(crate) fn clear_selection(&mut self) {
-        self.text.selection = None;
+        self.drop_selection();
         self.pointer_selection = PointerSelection::default();
+    }
+
+    /// Drops the selection, its pieces, the bar and the marks that waited on it, and keeps the gesture of a press still
+    /// held: a picture found under the press leaves its drag one through the page's layout.
+    pub(crate) fn drop_selection(&mut self) {
+        self.text.selection = None;
+        self.pointer_selection.current = None;
         self.actions_dismissed = None;
         self.marks_waiting = None;
     }
