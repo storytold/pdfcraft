@@ -35,6 +35,22 @@ impl PageBoxDrag {
         true
     }
 
+    /// Keeps the drag on the page it began on when that page moved or was resized on screen since
+    /// the last pass (a scroll or zoom with the button held): the start stays on the same page
+    /// point, and the free corner stays inside the page. Crop calls it each pass, so a rectangle can
+    /// span more of a page than the window shows.
+    pub(crate) fn follow(&mut self, placed: &[PlacedPage]) {
+        let Some(a) = &mut self.active else { return };
+        let Some(now) = placed.iter().find(|p| p.page == a.page).map(|p| p.rect) else { return };
+        if now == a.bounds || !now.is_positive() || !a.bounds.is_positive() {
+            return;
+        }
+        let scale = now.size() / a.bounds.size();
+        a.start = now.min + (a.start - a.bounds.min) * scale;
+        a.bounds = now;
+        a.end = pos2(a.end.x.clamp(now.left(), now.right()), a.end.y.clamp(now.top(), now.bottom()));
+    }
+
     /// Moves the free corner to `at`, clamped to the page.
     pub(crate) fn drag(&mut self, at: Pos2) {
         if let Some(a) = &mut self.active {
