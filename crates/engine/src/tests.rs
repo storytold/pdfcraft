@@ -8955,6 +8955,36 @@ fn signed_xfa_document_lock_rejects_new_fields() {
     }
 }
 
+#[test]
+fn opening_a_signed_xfa_form_discards_initialization_that_changes_a_locked_field() {
+    let xdp = pdfcraft_xfa::fixtures::signature_calculation_template().replace(
+        "<value><integer>2</integer></value></field>",
+        r#"<value><integer>2</integer></value>
+        <event activity="initialize"><script contentType="application/x-javascript">this.rawValue = 9; total.rawValue = 90;</script></event>
+        </field>"#,
+    );
+    let (digital_id, _) = test_identity();
+    let bytes = Arc::new(pdfcraft_xfa::fixtures::shell(&xdp));
+    let mut session = Session::new().with_clock(|| 1_800_000_000);
+    session.set_javascript(false);
+    let id = session.open("initialize.pdf", None, bytes, None).unwrap();
+    let doc = session.get(id).unwrap();
+    let name = |leaf: &str| doc.form.iter().find(|field| field.name == leaf || field.name.ends_with(&format!(".{leaf}[0]"))).unwrap().name.clone();
+    let (qty, total, approval) = (name("qty"), name("total"), name("approval"));
+    let values = |doc: &Document| [&qty, &total].map(|name| doc.form.iter().find(|field| &field.name == name).unwrap().value.clone());
+    let before = values(doc);
+    let signed = session.sign(id, &digital_id, SignOptions { field: Some(approval), ..SignOptions::default() }).unwrap();
+
+    let mut reopened = Session::new().with_clock(|| 1_800_000_000);
+    reopened.set_javascript(true);
+    let id = reopened.open("signed-initialize.pdf", None, signed.clone(), None).unwrap();
+    let doc = reopened.get(id).unwrap();
+    assert_eq!(values(doc), before, "the open must preserve both the free and the locked field");
+    assert_eq!(doc.bytes, signed, "the rejected initialization must not append a revision");
+    let output = reopened.take_js_output(id);
+    assert!(output.errors.iter().any(|error| error.contains(&total) && error.contains("opening scripts would change")), "{output:?}");
+}
+
 /// A different signer can leave only the AcroForm signature widget and a required XFA layout.
 /// Keep the saved pages, since replacing them would invalidate the signature.
 #[test]
