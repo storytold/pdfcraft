@@ -653,6 +653,34 @@ pub fn leave_template(data: &str) -> String {
     )
 }
 
+/// Two time fields (#8411): `start` is typed and shown as `h:MM A` (`2:30 PM`), `at` has no
+/// picture. Both hold a `<time/>`, which the data keeps as `HH:MM:SS`. `note` is a plain text
+/// field.
+pub fn time_template(data: &str) -> String {
+    let datasets = if data.is_empty() {
+        String::new()
+    } else {
+        format!("<xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"><xfa:data>{data}</xfa:data></xfa:datasets>")
+    };
+    format!(
+        r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <subform name="page" layout="tb">
+  <field name="start" w="2in" h="0.3in"><ui><dateTimeEdit/><picture>time{{h:MM A}}</picture></ui><value><time/></value><format><picture>time{{h:MM A}}</picture></format></field>
+  <field name="at" w="2in" h="0.3in"><ui><dateTimeEdit/></ui><value><time/></value></field>
+  <field name="note" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+ </subform>
+</subform>
+</template>
+{datasets}
+</xdp:xdp>
+"##
+    )
+}
+
 /// Two date fields shown as `MM/DD/YYYY`: `due` binds its value to the data as `YYYYMMDD`
 /// (`<bind><picture>`), `when` has no data picture, so its data holds ISO dates.
 pub fn bound_date_template(data: &str) -> String {
@@ -983,6 +1011,30 @@ pub fn shell(xdp: &str) -> Vec<u8> {
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>".to_vec(),
         b"<< /Length 44 >>\nstream\nBT /F1 12 Tf 72 700 Td (Please wait...) Tj ET\nendstream".to_vec(),
         format!("<< /Length {} >>\nstream\n{xdp}\nendstream", xdp.len()).into_bytes(),
+    ];
+    assemble(objs)
+}
+
+/// [`shell`] with bookmarks and named destinations that name the placeholder page: a
+/// `/Outlines` item with a `/Dest`, one with a `GoTo` action, a `/Dests` entry, and a
+/// `/Names` tree entry, all at the page.
+pub fn dests_shell(xdp: &str) -> Vec<u8> {
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /NeedsRendering true /AcroForm << /XFA 5 0 R /Fields [] >> /Outlines 6 0 R /Dests 7 0 R /Names 8 0 R >>"
+            .to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>".to_vec(),
+        b"<< /Length 44 >>\nstream\nBT /F1 12 Tf 72 700 Td (Please wait...) Tj ET\nendstream".to_vec(),
+        format!("<< /Length {} >>\nstream\n{xdp}\nendstream", xdp.len()).into_bytes(),
+        b"<< /Type /Outlines /Count 2 /First 9 0 R /Last 10 0 R >>".to_vec(),
+        b"<< /top 11 0 R >>".to_vec(),
+        b"<< /Dests 12 0 R >>".to_vec(),
+        b"<< /Title (Top) /Parent 6 0 R /Next 10 0 R /Dest [3 0 R /Fit] >>".to_vec(),
+        b"<< /Title (Go) /Parent 6 0 R /Prev 9 0 R /A 13 0 R >>".to_vec(),
+        b"[3 0 R /Fit]".to_vec(),
+        b"<< /Names [(end) 14 0 R] >>".to_vec(),
+        b"<< /S /GoTo /D [3 0 R /Fit] >>".to_vec(),
+        b"[3 0 R /Fit]".to_vec(),
     ];
     assemble(objs)
 }

@@ -2795,10 +2795,10 @@ fn typing_a_fill_text_size_that_rounds_to_the_stored_one_adds_no_undo_step() {
         h.key_press(egui::Key::Enter);
         h.run_steps(4);
     };
-    type_size(&mut h, "36.1234");
+    type_size(&mut h, &crate::support::typed_decimal(36.1234, 4));
     let resized = placed_height(&h, "Round me");
     assert!(resized > height, "the first size applies: {height} -> {resized}");
-    type_size(&mut h, "36.1231");
+    type_size(&mut h, &crate::support::typed_decimal(36.1231, 4));
     assert_eq!(h.state().fill_text_size, 36.1231);
     h.execute("edit.undo");
     h.run_steps(3);
@@ -2841,18 +2841,8 @@ fn commit_typed_text(h: &mut Harness<'static, PdfCraftApp>) {
     h.run_steps(3);
 }
 
-fn fill_input(h: &mut Harness<'static, PdfCraftApp>, events: impl IntoIterator<Item = egui::Event>) {
-    h.input_mut().events.extend(events);
-    let ctx = h.ctx.clone();
-    let mut raw = std::mem::take(h.input_mut());
-    eframe::App::raw_input_hook(h.state_mut(), &ctx, &mut raw);
-    *h.input_mut() = raw;
-    h.step();
-    h.run_steps(2);
-}
-
 fn fill_key(h: &mut Harness<'static, PdfCraftApp>, key: egui::Key) {
-    fill_input(
+    crate::support::input::native_input(
         h,
         [true, false].map(|pressed| egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: egui::Modifiers::NONE }),
     );
@@ -2872,10 +2862,10 @@ fn fill_sign_enter_adds_lines_outside_click_commits_and_escape_cancels() {
         Some("\n"),
         "Enter inserts a newline and keeps the editor open"
     );
-    fill_input(&mut h, [egui::Event::Text("Ada".into())]);
+    crate::support::input::native_input(&mut h, [egui::Event::Text("Ada".into())]);
     fill_key(&mut h, egui::Key::Enter);
     fill_key(&mut h, egui::Key::Enter);
-    fill_input(&mut h, [egui::Event::Text("Lovelace".into())]);
+    crate::support::input::native_input(&mut h, [egui::Event::Text("Lovelace".into())]);
     fill_key(&mut h, egui::Key::Enter);
     let text = "\nAda\n\nLovelace\n";
     assert_eq!(h.state().views[0].session.fill_text.as_ref().unwrap().text, text);
@@ -2920,7 +2910,7 @@ fn fill_sign_enter_adds_lines_outside_click_commits_and_escape_cancels() {
     };
     let before = unchanged(&h);
     click(&mut h, 50.0, 180.0);
-    fill_input(&mut h, [egui::Event::Text("Cancel me".into())]);
+    crate::support::input::native_input(&mut h, [egui::Event::Text("Cancel me".into())]);
     fill_key(&mut h, egui::Key::Enter);
     fill_key(&mut h, egui::Key::Escape);
     assert!(h.state().views[0].session.fill_text.is_none());
