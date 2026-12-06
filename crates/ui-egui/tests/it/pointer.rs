@@ -385,6 +385,32 @@ fn a_drag_from_text_onto_a_link_selects_the_text() {
     assert!(selected.contains("example.org"), "the drag selected across the link: {selected:?}");
 }
 
+/// A scanned page can have a page-sized image plus recognized text drawn in invisible rendering mode.
+#[test]
+fn dragging_across_invisible_ocr_text_selects_the_words_instead_of_the_scan() {
+    let image = "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\nA\nendstream";
+    let content = stream("q 300 0 0 400 0 0 cm /Scan Do Q BT /F1 12 Tf 3 Tr 40 300 Td (ONE TWO SIX END) Tj ET");
+    let bytes = pdf(&[
+        CATALOG,
+        PAGES,
+        "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Scan 4 0 R >> /Font << /F1 5 0 R >> >> /Contents 6 0 R >>",
+        image,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>",
+        &content,
+    ]);
+    let mut h = open(bytes, "150", false);
+    let background = at(&h, 150.0, 180.0);
+    mouse_click(&mut h, background);
+    assert!(h.state().views[0].session.picked_image.is_some(), "a click on the scan still picks its image");
+
+    // In 12 pt Courier each glyph is 7.2 points wide. Start inside the T and release inside the X.
+    let start = at(&h, 40.0 + 4.5 * 7.2, 304.0);
+    let end = at(&h, 40.0 + 10.5 * 7.2, 304.0);
+    mouse_drag(&mut h, start, end - start);
+    assert_eq!(h.state().views[0].selected_text().as_deref(), Some("TWO SIX"));
+    assert!(h.state().views[0].session.picked_image.is_none(), "the underlying image stays unselected after the drag");
+}
+
 /// With the Select tool a click on a link over a picture follows the link and picks no picture; one
 /// on the picture beside the link picks it. The link's click used to pick the picture under it too.
 #[test]
@@ -665,8 +691,10 @@ fn escape_cancels_a_crop_rectangle() {
     h.run_steps(1);
     h.drop_at(b);
     h.run_steps(4);
+    assert!(h.query_by_label("Set Page Boxes").is_none(), "an abandoned rectangle doesn't open Set Page Boxes");
     let s = h.state();
     assert_eq!(s.session.get(s.views[0].id).unwrap().can_undo(), None, "no page box was set");
+    assert_eq!(s.boxes_draft.drawn, None);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1389,6 +1417,27 @@ fn touching_pages(tool: impl FnOnce(&mut PdfCraftApp)) -> (Harness<'static, PdfC
 fn stamp_pages(h: &Harness<'_, PdfCraftApp>) -> Vec<usize> {
     let s = h.state();
     s.session.get(s.views[0].id).unwrap().info.annotations.iter().filter(|a| a.subtype == "Stamp").map(|a| a.page).collect()
+}
+
+/// The saved annotation stays under the click after applying both the view zoom and a second page's offset.
+#[test]
+fn the_saved_stamp_is_centred_on_the_click_on_zoomed_page_two() {
+    let mut h = open(two_pages_pdf(), "75", false);
+    h.state_mut().quick_tool = QuickTool::Stamp(StampKind::DynApproved);
+    h.run_steps(4);
+    let page = h.state().views[0].page_screen_rect(1).expect("page two is visible");
+    // This 300 by 400 point page is unrotated: (60 %, 25 %) from its top left is PDF (180, 300).
+    let click = page.min + egui::vec2(page.width() * 0.6, page.height() * 0.25);
+    mouse_click(&mut h, click);
+    let app = h.state();
+    let bytes = app.session.save_bytes(app.views[0].id).unwrap();
+    let mut reopened = pdfcraft_engine::Session::new();
+    let id = reopened.open("stamped.pdf", None, bytes, None).unwrap();
+    let annotations = &reopened.get(id).unwrap().info.annotations;
+    let [stamp] = annotations.as_slice() else { panic!("expected exactly one saved annotation") };
+    assert_eq!((stamp.page, stamp.subtype.as_str()), (1, "Stamp"));
+    let [left, bottom, right, top] = stamp.rect;
+    assert!(((left + right) * 0.5 - 180.0).abs() < 1.0 && ((bottom + top) * 0.5 - 300.0).abs() < 1.0, "saved /Rect {:?}", stamp.rect);
 }
 
 /// Where pages touch (the gaps hidden), a press on the row they share is the first page's: a stamp
