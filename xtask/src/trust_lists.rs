@@ -35,10 +35,11 @@
 //! incomplete or that the loader refuses as damaged.
 //!
 //! The bundle is every certificate's DER, concatenated and sorted by SHA-256, so a rerun with the
-//! same lists gives the same bytes. The XML signatures on the lists are *not* checked, and nothing
-//! is pinned, so everything is fetched over HTTPS only: a list the List of Trusted Lists points to
-//! with `http://` (Slovakia's does) is fetched from the same address with `https://`, and curl
-//! refuses any other protocol, redirects included.
+//! same lists gives the same bytes. It replaces the previous file atomically (`craft::atomic`): a
+//! write that fails, for a full disk say, leaves the previous bundle as it was. The XML signatures
+//! on the lists are *not* checked, and nothing is pinned, so everything is fetched over HTTPS only:
+//! a list the List of Trusted Lists points to with `http://` (Slovakia's does) is fetched from the
+//! same address with `https://`, and curl refuses any other protocol, redirects included.
 //!
 //! So that a reviewer can compare a run with what the authorities published, each list's line
 //! shows the sequence number and issue date it states, and the last line the SHA-256 of the file.
@@ -292,7 +293,7 @@ pub fn run(args: &[String]) -> Result<()> {
     if let Some(dir) = out.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::write(&out, &bundle)?;
+    craft::atomic::atomic_write(&out, &bundle).with_context(|| format!("writing {}", out.display()))?;
     let digest: String = Sha256::digest(&bundle).iter().map(|b| format!("{b:02x}")).collect();
     println!(
         "{} certificates, {} bytes, SHA-256 {digest} -> {}\nLoad it with the sign_trust tool: {{\"tool\": \"sign_trust\", \"args\": {{\"eu_trusted_list\": \"<path>\"}}}} (the path must be inside the --root of the session). Source: the EU Trusted Lists (CC BY 4.0, European Commission and Member States' supervisory bodies).",

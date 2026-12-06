@@ -10793,6 +10793,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "chrono",
+ "craft",
  "craft-image-codecs",
  "lopdf",
  "pdfcraft-cos",

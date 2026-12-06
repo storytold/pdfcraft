@@ -22,3 +22,5 @@ toml = "1"
 chrono = { workspace = true }
 roxmltree = "0.20"
 base64 = "0.22"
+# The framework, through its facade: `craft::atomic` replaces the bundle without truncating the old one.
+craft = { workspace = true, features = ["atomic"] }
