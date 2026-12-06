@@ -134,5 +134,7 @@ fn about_copy_button_puts_the_version_info_on_the_clipboard() {
         let at = text[from..].find(part).unwrap_or_else(|| panic!("{part:?} missing or out of order in {text}"));
         from += at + part.len();
     }
+    assert!(text.contains(&format!("\n{machine}\n")), "{text}");
+    assert!(text.ends_with("Renderer: GPU, Test Adapter (Metal, IntegratedGpu)"), "{text}");
     assert!(!text.contains("c8cf30aa1"), "only 8 characters of the commit: {text}");
 }

@@ -31,7 +31,6 @@ fn main() {
     println!("cargo:rerun-if-changed=src/windows_manifest.rs");
     println!("cargo:rerun-if-env-changed=PDFCRAFT_REQUIRE_WINRES");
     println!("cargo:rerun-if-env-changed=PDFCRAFT_BUILD_SHA");
-    println!("cargo:rerun-if-env-changed=PDFCRAFT_BUILD_DATE");
     println!("cargo:rerun-if-env-changed=PDFCRAFT_BUILD_CHANNEL");
     println!("cargo:rerun-if-env-changed=PDFCRAFT_VERSION");
     println!("cargo:rustc-check-cfg=cfg(pdfcraft_nightly_v1)");

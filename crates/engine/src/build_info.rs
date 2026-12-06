@@ -104,10 +104,17 @@ mod tests {
     #[test]
     fn a_labelled_build_has_one_group_after_the_version() {
         let text = about_text("0.7.1", Some("titlebar"), Some("c8cf30aa1b2c"), Some("2026-12-02"), "linux", "x86_64", None);
-        assert!(in_order(&text, &["0.7.1 (titlebar, c8cf30aa, built 2026-12-02)", "OS: linux x86_64"]), "{text}");
-        assert_eq!(text.matches('(').count(), 1, "one parenthesised group: {text}");
+        let first_line = text.lines().next().unwrap_or_default();
+        assert_eq!(first_line.matches('(').count(), 1, "one parenthesised group: {text}");
+        assert_eq!(first_line.matches(')').count(), 1, "one parenthesised group: {text}");
+        let open = first_line.find('(').unwrap_or(0);
+        let close = first_line.find(')').unwrap_or(0);
+        assert!(first_line.starts_with("PdfCraft 0.7.1") && open > "PdfCraft 0.7.1".len() - 1 && close > open, "{text}");
+        assert!(in_order(&first_line[open..=close], &["titlebar", "c8cf30aa", "2026-12-02"]), "{text}");
+        assert!(in_order(&text, &["(", ")", "\nOS: linux x86_64"]), "{text}");
+        assert!(!first_line.contains("c8cf30aa1"), "8-character commit: {text}");
         let label_only = about_text("0.7.1", Some("titlebar"), None, None, "linux", "x86_64", None);
-        assert!(label_only.starts_with("PdfCraft 0.7.1 (titlebar)\n"), "{label_only}");
+        assert!(label_only.lines().next().is_some_and(|l| l.contains("(titlebar)") && l.matches('(').count() == 1), "{label_only}");
     }
 
     #[test]

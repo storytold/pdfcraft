@@ -770,6 +770,8 @@ fn app_creator<'a>(
         }
         // The OCR Verify screen stores its per-language dictionary in the data folder.
         app.ocr_verify.dictionary_dir = pdfcraft_ui_egui::settings::dictionary_dir();
+        app.build_commit = option_env!("PDFCRAFT_BUILD_SHA").map(str::to_owned);
+        app.build_date = option_env!("PDFCRAFT_BUILD_DATE").map(str::to_owned);
         if let Some(state) = &cc.wgpu_render_state {
             let adapter = state.adapter.get_info();
             let max_texture_dimension_2d = state.device.limits().max_texture_dimension_2d;
@@ -780,8 +782,6 @@ fn app_creator<'a>(
                 adapter.backend
             );
             let software = adapter.device_type == eframe::wgpu::DeviceType::Cpu;
-            app.build_commit = option_env!("PDFCRAFT_BUILD_SHA").map(str::to_owned);
-            app.build_date = option_env!("PDFCRAFT_BUILD_DATE").map(str::to_owned);
             app.renderer = Some(pdfcraft_engine::build_info::renderer_wgpu(
                 &adapter.name,
                 &format!("{:?}", adapter.backend),
@@ -790,8 +790,6 @@ fn app_creator<'a>(
             ));
             notify_software_renderer(&mut app, adapter.device_type);
         } else {
-            app.build_commit = option_env!("PDFCRAFT_BUILD_SHA").map(str::to_owned);
-            app.build_date = option_env!("PDFCRAFT_BUILD_DATE").map(str::to_owned);
             app.renderer = Some("OpenGL (glow)".to_owned());
             log::info!("renderer: OpenGL (glow)");
         }
