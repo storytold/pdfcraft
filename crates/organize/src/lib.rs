@@ -12,6 +12,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString, XrefEntry};
+use std::collections::{HashMap, HashSet};
 
 mod attachments;
 mod boxes;
@@ -20,26 +21,30 @@ mod dedupe;
 mod import;
 mod labels;
 mod outline;
+mod outline_io;
 mod pdfx;
 mod prune;
+mod templates;
 mod transition;
 pub mod view;
 mod xmp;
 
-pub use attachments::{add_attachment, attachment_keys, delete_attachment, mime_for_name};
-pub use boxes::{BoxSpec, PageBox, page_boxes, set_page_box};
+pub use attachments::{add_attachment, attachment_keys, delete_attachment, mime_for_name, set_attachment_description};
+pub use boxes::{BoxSpec, PageBox, defined_page_boxes, page_boxes, set_page_box};
 pub use comments::import_comments;
 pub use dedupe::dedupe_resources;
 pub use import::{
     CombineOutcome, Combiner, FieldConflicts, ImportOutcome, Run, SplitBy, combine, combine_field_conflicts, combine_grouped, combine_grouped_with,
-    combine_selected, combine_selected_with, combine_with, extract_pages, field_name_conflicts, import_pages, import_pages_with, insert_file_pages,
-    page_as_form, split, split_ranges,
+    combine_selected, combine_selected_with, combine_with, extract_pages, field_name_conflicts, import_pages, import_pages_with, import_value,
+    insert_file_pages, page_as_form, reachable, split, split_ranges,
 };
 pub use labels::{LabelRange, LabelStyle, PageLabels, number_pages, page_label_ranges, page_labels, set_page_label_ranges};
 pub use outline::{
     Bookmark, BookmarkPage, OutlineEntry, OutlineError, add_bookmark, add_bookmark_at, add_bookmark_tree, bookmark_page, bookmarks, delete_bookmark,
     move_bookmark, rename_bookmark, set_bookmark_color, set_bookmark_open, set_bookmark_page, set_bookmark_style, top_level_bookmarks,
 };
+pub use outline_io::{MAX_IMPORT_BOOKMARKS, OutlineNode, OutlineTree, import_outline, outline_tree, unmapped, view_arity};
+pub use templates::{Template, set_template_hidden, spawn_template, templates};
 pub use transition::{TRANSITION_DIRECTIONS, TRANSITION_STYLES, Transition, TransitionSpec, set_transition};
 pub use view::{InitialView, displays_doc_title, initial_view, set_initial_view};
 
@@ -156,6 +161,12 @@ pub fn page_rotation(doc: &Document, index: usize) -> Result<i64, OrganizeError>
     let pages = walk(doc)?;
     let (_, attrs) = pages.get(index).ok_or(OrganizeError::NoSuchPage(index))?;
     Ok(resolved_rotation(doc, attrs).rem_euclid(360))
+}
+
+/// Effective inherited rotation of every leaf page, clockwise in degrees, from one walk of the
+/// page tree (what [`page_rotation`] gives per page).
+pub fn page_rotations(doc: &Document) -> Result<Vec<i64>, OrganizeError> {
+    Ok(walk(doc)?.iter().map(|(_, attrs)| resolved_rotation(doc, attrs).rem_euclid(360)).collect())
 }
 
 pub fn page_count(doc: &Document) -> Result<usize, OrganizeError> {
@@ -296,9 +307,12 @@ pub fn delete_pages(doc: &mut Document, indices: &[usize]) -> Result<(), Organiz
 
 /// Bookmarks, and links on the `keep` pages, that go to one of the `gone` pages lose that
 /// destination (/Dest, or a GoTo /A), rather than pointing at nothing; so does the catalog's /OpenAction.
+/// A bookmark left with no destination and no surviving children is removed from the outline; one
+/// with surviving children stays as a heading for them.
 fn drop_destinations_to(doc: &mut Document, gone: &[ObjRef], keep: &[(ObjRef, Dict)]) -> Result<(), OrganizeError> {
     let dead_names = drop_named_destinations(doc, gone)?;
     let mut holders = outline::items(doc);
+    let outline_items: HashSet<ObjRef> = holders.iter().copied().collect();
     for (p, _) in keep {
         let annots = doc.get(*p).as_dict().and_then(|d| d.get(b"Annots").cloned()).map(|a| doc.resolve(&a).as_array().cloned().unwrap_or_default());
         holders.extend(
@@ -340,11 +354,49 @@ fn drop_destinations_to(doc: &mut Document, gone: &[ObjRef], keep: &[(ObjRef, Di
             dead.push((root, b"OpenAction"));
         }
     }
+    // Outline items whose destination this call removes. Only these seed the pruning, so a
+    // bookmark that never had a destination survives every deletion.
+    let stripped: HashSet<ObjRef> = dead.iter().map(|(h, _)| *h).filter(|h| outline_items.contains(h)).collect();
     for (h, key) in dead {
         doc.update_dict(h, |d| {
             d.remove(key);
         })?;
     }
+    prune_emptied(doc, &stripped)
+}
+
+/// Unlink the outline items left empty once `stripped` lost their destinations: an item goes when
+/// it has no destination and all its children go, and it either was stripped or has children.
+fn prune_emptied(doc: &mut Document, stripped: &HashSet<ObjRef>) -> Result<(), OrganizeError> {
+    if stripped.is_empty() {
+        return Ok(());
+    }
+    let destinationless = |h: ObjRef| doc.get(h).as_dict().is_some_and(|d| !d.contains(b"Dest") && !d.contains(b"A"));
+    // An item goes once it has no destination and every child of it goes, and it either lost its
+    // destination here or has children: so removal cascades up any depth, and a heading kept by an
+    // earlier deletion goes once this call removes its last children. Each item counts its
+    // children still present, and a removal notifies its one parent from the shared walk, so the
+    // work and memory are linear in the outline.
+    let mut parent_of: HashMap<ObjRef, ObjRef> = HashMap::new();
+    let mut present: HashMap<ObjRef, usize> = HashMap::new();
+    // The root (first in the walk) is not an item: it is never pruned.
+    for (h, kids) in outline::tree(doc).into_iter().skip(1) {
+        present.insert(h, kids.len());
+        for k in kids {
+            parent_of.insert(k, h);
+        }
+    }
+    let mut queue: Vec<ObjRef> = stripped.iter().copied().filter(|h| present.get(h) == Some(&0) && destinationless(*h)).collect();
+    let mut orphans: HashSet<ObjRef> = queue.iter().copied().collect();
+    while let Some(h) = queue.pop() {
+        let Some(&p) = parent_of.get(&h) else { continue };
+        let Some(left) = present.get_mut(&p) else { continue };
+        *left = left.saturating_sub(1);
+        if *left == 0 && destinationless(p) && orphans.insert(p) {
+            queue.push(p);
+        }
+    }
+    outline::unlink_items(doc, &orphans.into_iter().collect::<Vec<_>>())?;
     Ok(())
 }
 
@@ -683,7 +735,8 @@ pub fn has_info(doc: &Document, key: &str) -> bool {
 ///
 /// Documents with XMP metadata also carry Title, Author, Subject, Keywords, Creator and Producer
 /// in the XMP packet, and viewers that read XMP first show its value: the packet's property is
-/// changed (or removed) to match (see `xmp`).
+/// changed (or removed) to match, and a custom property is kept there as `pdfx:<key>` as Acrobat
+/// keeps it (see `xmp`).
 pub fn set_info(doc: &mut Document, key: &str, value: &str) -> Result<(), OrganizeError> {
     if !STANDARD_INFO_KEYS.contains(&key) {
         check_custom_key(key)?;
@@ -743,8 +796,11 @@ impl Standard {
 
 /// Remove what identifies the document as meeting `standard`: the `pdfaid:` XMP properties of
 /// ISO 19005, or ISO 15930's `GTS_PDFXVersion` and `GTS_PDFXConformance` in the document
-/// information and as `pdfxid:` XMP properties. Output intents and other metadata stay. Refused
-/// when the document declares nothing of the kind.
+/// information and as `pdfxid:` XMP properties, with the `pdfx:` copies that mirror those
+/// information entries as custom properties (see `xmp`; a packet that binds `pdfx` to another
+/// namespace keeps that namespace's properties). Output intents and other metadata stay. Refused,
+/// changing nothing, when the document declares nothing of the kind: a `pdfx:` copy alone is not a
+/// declaration.
 pub fn remove_standard_id(doc: &mut Document, standard: Standard) -> Result<(), OrganizeError> {
     let (props, info_keys): (&[&str], &[&str]) = match standard {
         Standard::PdfA => (&["pdfaid:part", "pdfaid:conformance", "pdfaid:amd", "pdfaid:rev"], &[]),
@@ -757,7 +813,12 @@ pub fn remove_standard_id(doc: &mut Document, standard: Standard) -> Result<(), 
             removed = true;
         }
     }
-    if removed { Ok(()) } else { Err(OrganizeError::Invalid(format!("the document doesn't declare {}", standard.label()))) }
+    if !removed {
+        return Err(OrganizeError::Invalid(format!("the document doesn't declare {}", standard.label())));
+    }
+    // The information entries' custom-property copies go with them.
+    xmp::remove_custom_properties(doc, info_keys)?;
+    Ok(())
 }
 
 #[cfg(test)]

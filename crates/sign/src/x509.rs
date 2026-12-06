@@ -151,6 +151,7 @@ pub struct Certificate {
 /// qcStatements (1.3.6.1.5.5.7.1.3) is included: RFC 3739 lets qualified (eIDAS and other national)
 /// certificates mark it critical, and it declares the certificate's status rather than limiting
 /// what the key may sign.
+#[cfg(test)]
 const PROCESSED_EXTENSIONS: [&str; 11] = [
     "2.5.29.19",
     "2.5.29.15",
@@ -178,6 +179,7 @@ const DOCUMENT_SIGNING_EKUS: [&str; 6] =
 /// extension that does not parse leaves its field at the default instead of failing the
 /// certificate (real-world issuers use encodings with edge cases, e.g. a single-URI CRL
 /// distribution point whose `fullName [0]` is IMPLICIT over a bare GeneralName).
+#[cfg(test)]
 #[derive(Default)]
 struct Extensions {
     is_ca: bool,
@@ -191,6 +193,7 @@ struct Extensions {
     crl_urls: Vec<String>,
 }
 
+#[cfg(test)]
 impl Extensions {
     fn read(&mut self, oid: &str, value: &Tlv<'_>) {
         match oid {
@@ -288,6 +291,51 @@ impl Extensions {
 
 impl Certificate {
     pub fn parse(raw: &[u8]) -> Result<Certificate, SignError> {
+        craft_pkcs7::x509::Certificate::parse(raw).map(Self::from_shared).map_err(crate::der::app_error)
+    }
+
+    pub(crate) fn from_shared(cert: craft_pkcs7::x509::Certificate) -> Self {
+        let parsed = cert.into_parts();
+        use craft_pkcs7::keys::PublicKey as Shared;
+        let public_key = match parsed.public_key {
+            Shared::Rsa { n, e } => PublicKey::Rsa { n, e },
+            Shared::P256(v) => PublicKey::P256(v),
+            Shared::P384(v) => PublicKey::P384(v),
+            Shared::P521(v) => PublicKey::P521(v),
+            Shared::BrainpoolP256(v) => PublicKey::BrainpoolP256(v),
+            Shared::BrainpoolP384(v) => PublicKey::BrainpoolP384(v),
+            Shared::BrainpoolP512(v) => PublicKey::BrainpoolP512(v),
+            Shared::Ed25519(v) => PublicKey::Ed25519(v),
+            Shared::Unsupported { what, spki } => PublicKey::Unsupported { what, spki },
+        };
+        Self {
+            raw: parsed.raw,
+            tbs: parsed.tbs,
+            sig_alg: parsed.sig_alg,
+            signature: parsed.signature,
+            serial: parsed.serial,
+            issuer: Name { attrs: parsed.issuer.attrs, raw: parsed.issuer.raw },
+            subject: Name { attrs: parsed.subject.attrs, raw: parsed.subject.raw },
+            not_before: parsed.not_before,
+            not_after: parsed.not_after,
+            public_key,
+            is_ca: parsed.is_ca,
+            has_basic_constraints: parsed.has_basic_constraints,
+            path_len: parsed.path_len,
+            key_usage: parsed.key_usage,
+            subject_key_id: parsed.subject_key_id,
+            authority_key_id: parsed.authority_key_id,
+            extended_key_usage: parsed.extended_key_usage,
+            ocsp_urls: parsed.ocsp_urls,
+            crl_urls: parsed.crl_urls,
+            version: parsed.version,
+            unknown_critical: parsed.unknown_critical,
+        }
+    }
+
+    // Original certificate reader retained as an independent parity oracle; see source history.
+    #[cfg(test)]
+    pub(crate) fn parse_legacy(raw: &[u8]) -> Result<Certificate, SignError> {
         let cert = Tlv::parse_all(raw)?.expect(tag::SEQUENCE, "Certificate")?;
         let parts = cert.children()?;
         let [tbs, sig_alg, sig] = parts.as_slice() else { return Err(SignError::Malformed("Certificate".into())) };
@@ -415,10 +463,19 @@ impl Certificate {
 
     /// Whether `key` verifies this certificate's signature.
     pub fn signed_by(&self, key: &PublicKey) -> bool {
+        self.signed_by_cached(key, &mut None)
+    }
+
+    /// [`Self::signed_by`] keeping the digest of the signed part in `digest`, so checking one
+    /// certificate against many candidate keys hashes it once.
+    fn signed_by_cached(&self, key: &PublicKey, digest: &mut Option<Vec<u8>>) -> bool {
         let Ok(alg) = Tlv::parse_all(&self.sig_alg) else { return false };
         match keys::signature_algorithm(&alg) {
             Ok((scheme @ keys::Scheme::Ed25519, _)) => key.verify_message(scheme, &self.tbs, &self.signature).unwrap_or(false),
-            Ok((scheme, Some(digest))) => key.verify(scheme, digest, &digest.digest(&[&self.tbs]), &self.signature).unwrap_or(false),
+            Ok((scheme, Some(d))) => {
+                let hash = digest.get_or_insert_with(|| d.digest(&[&self.tbs]));
+                key.verify(scheme, d, hash, &self.signature).unwrap_or(false)
+            }
             _ => false,
         }
     }
@@ -512,7 +569,7 @@ pub fn subject_of(raw: &[u8]) -> Option<Name> {
 /// `pathLenConstraint` allows the CA certificates below it, and (when `at` is given) it was valid
 /// then. Stops at a self-signed certificate. Certificates embedded in a document are in `pool`
 /// too, so an ordinary end-entity certificate must never be accepted as an issuer.
-pub fn build_chain<'a>(leaf: &'a Certificate, pool: &'a [Certificate], at: Option<Time>) -> Vec<&'a Certificate> {
+pub fn build_chain<'a>(leaf: &'a Certificate, pool: impl IntoIterator<Item = &'a Certificate> + Clone, at: Option<Time>) -> Vec<&'a Certificate> {
     build_chain_noted(leaf, pool, at).0
 }
 
@@ -522,7 +579,11 @@ pub fn build_chain<'a>(leaf: &'a Certificate, pool: &'a [Certificate], at: Optio
 /// The reason is a whole sentence of ours, listed in [`WORDINGS`](crate::pdf::WORDINGS), with the two
 /// certificates' own names put in afterwards, so an interface reading in another language says it in
 /// it.
-pub fn build_chain_noted<'a>(leaf: &'a Certificate, pool: &'a [Certificate], at: Option<Time>) -> (Vec<&'a Certificate>, Option<Detail>) {
+pub fn build_chain_noted<'a>(
+    leaf: &'a Certificate,
+    pool: impl IntoIterator<Item = &'a Certificate> + Clone,
+    at: Option<Time>,
+) -> (Vec<&'a Certificate>, Option<Detail>) {
     let mut chain = vec![leaf];
     let mut refused = None;
     while chain.len() < 10 {
@@ -533,7 +594,12 @@ pub fn build_chain_noted<'a>(leaf: &'a Certificate, pool: &'a [Certificate], at:
         // CA certificates between `last` and the leaf: what a candidate's pathLenConstraint limits.
         let below = chain.len() - 1;
         let mut found = None;
-        for c in pool.iter().filter(|c| c.subject.raw == last.issuer.raw && !chain.contains(c) && last.signed_by(&c.public_key)) {
+        let mut digest = None;
+        for c in pool
+            .clone()
+            .into_iter()
+            .filter(|c| c.subject.raw == last.issuer.raw && !chain.contains(c) && last.signed_by_cached(&c.public_key, &mut digest))
+        {
             // Each reason is a whole sentence, not a phrase stitched into one: a language puts the
             // two names where it needs them.
             let why = if !c.may_issue() {
@@ -564,11 +630,17 @@ pub fn build_chain_noted<'a>(leaf: &'a Certificate, pool: &'a [Certificate], at:
     (chain, refused)
 }
 
+/// Whether `bytes` hold PEM. PEM may start with explanatory text, even text that begins with a
+/// "0" (0x30), which is also the first byte of every DER certificate.
+pub(crate) fn is_pem(bytes: &[u8]) -> bool {
+    bytes.windows(10).any(|w| w == b"-----BEGIN")
+}
+
 /// Certificates from a file: DER, or PEM with one or more `CERTIFICATE` blocks (`.cer`, `.crt`,
 /// `.pem`, Acrobat's `.fdf`-free exports), or a PKCS #7 bundle (`.p7b`, `.p7c`) in DER or as a
 /// PEM `PKCS7`/`CMS` block, as Windows, Acrobat and certificate authorities export chains.
 pub fn load_certificates(bytes: &[u8]) -> Result<Vec<Certificate>, SignError> {
-    if bytes.first() == Some(&0x30) {
+    if bytes.first() == Some(&0x30) && !is_pem(bytes) {
         // One DER certificate, else a DER bundle; a file that is neither reports the
         // certificate's error, the common case.
         return match Certificate::parse(bytes) {
@@ -582,6 +654,10 @@ pub fn load_certificates(bytes: &[u8]) -> Result<Vec<Certificate>, SignError> {
     let mut block: Option<(&str, String)> = None;
     for line in text.lines().map(str::trim) {
         if let Some(label) = line.strip_prefix("-----BEGIN ").and_then(|l| l.strip_suffix("-----")) {
+            // A block that begins before the open one ended is a file cut short or spliced.
+            if block.is_some() {
+                return Err(SignError::Malformed("a PEM block is not closed".into()));
+            }
             block = matches!(label, "CERTIFICATE" | "PKCS7" | "CMS").then(|| (label, String::new()));
         } else if let Some(label) = line.strip_prefix("-----END ").and_then(|l| l.strip_suffix("-----")) {
             // An END that doesn't close the open block ends nothing.
@@ -681,6 +757,37 @@ mod xfa_ext_tests {
                 let mut ext = Extensions::default();
                 ext.read(oid, &extn); // must not panic and must leave defaults
                 assert!(ext.ocsp_urls.is_empty() && ext.crl_urls.is_empty() && !ext.is_ca);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod shared_certificate_tests {
+    use super::*;
+
+    #[test]
+    fn shared_certificate_matches_retained_parser_and_error_policy() {
+        let compare = |bytes: &[u8]| match (Certificate::parse(bytes), Certificate::parse_legacy(bytes)) {
+            (Ok(a), Ok(b)) => assert_eq!(a, b),
+            (Err(a), Err(b)) => assert_eq!(format!("{a:?}"), format!("{b:?}")),
+            _ => panic!("shared and retained certificate parsers disagree"),
+        };
+        for fixture in [
+            include_bytes!("../tests/data/ec-p256.p12").as_slice(),
+            include_bytes!("../tests/data/ec-p384.p12").as_slice(),
+            include_bytes!("../tests/data/rsa-aes.p12").as_slice(),
+        ] {
+            let id = crate::pkcs12::open(fixture, "test").unwrap();
+            let raw = &id.certificate.raw;
+            compare(raw);
+            for end in 0..raw.len() {
+                compare(&raw[..end]);
+            }
+            for i in 0..raw.len() {
+                let mut changed = raw.clone();
+                changed[i] ^= 0x80;
+                compare(&changed);
             }
         }
     }
