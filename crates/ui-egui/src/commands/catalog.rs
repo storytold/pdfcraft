@@ -30,7 +30,7 @@ pub(crate) const CATALOG_ONLY: &[(&str, &str, &str)] = &[
     ("view.rail.left", "Dock navigation rail on Left", "panel-left"),
     ("view.rail.right", "Dock navigation rail on Right", "panel-right"),
     // The view controls (page number, page stepping, zoom, page display) in a bar above the document, or back in the rail.
-    ("view.rail.top", "Show navigation controls at the Top", "panels-top-left"),
+    ("view.rail.top", "Show navigation controls at the Top", "rows-3"),
     ("view.rail.in_rail", "Show navigation controls in the Rail", "panel-right"),
     ("view.fit_toggle", "Toggle fit", "scan"),
     ("bookmark.paste", "Paste bookmarks", "clipboard-paste"),

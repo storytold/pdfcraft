@@ -145,6 +145,6 @@ fn controls(app: &mut PdfCraftApp, ui: &mut Ui, top: bool) {
         let left = egui::Rect::from_min_max(row.min, egui::pos2(row.center().x, row.bottom()));
         let right = egui::Rect::from_min_max(egui::pos2(row.center().x, row.top()), row.max);
         IconButton::command(IconId::new(icon), side_command).show_at(ui, left);
-        IconButton::command(IconId::new("panels_top_left"), "view.rail.top").show_at(ui, right);
+        IconButton::command(IconId::new("rows-3"), "view.rail.top").show_at(ui, right);
     }
 }
