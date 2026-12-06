@@ -824,7 +824,9 @@ impl Walk {
                 // font leaves the one in force, which then counts with them.
                 let mut sets_type3 = None;
                 let mut keeps_font = false;
-                for name in [op.last_name(), op.name(0)].into_iter().flatten() {
+                // Only `gs` selects a state: this arm also takes `d`, whose operands name none.
+                let names = if op.op.as_slice() == b"gs" { [op.last_name(), op.name(0)] } else { [None, None] };
+                for name in names.into_iter().flatten() {
                     let Some(state) = self.ext_gstates.get(name).map(|s| doc.resolve(s)) else {
                         keeps_font = true;
                         continue;
