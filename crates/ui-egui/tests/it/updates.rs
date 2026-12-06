@@ -198,6 +198,7 @@ fn app_with_unsaved_file(test: &str) -> (Harness<'static, PdfCraftApp>, PathBuf)
         let updater = craft::update::updater::Updater::ready_for_tests(&pdfcraft_ui_egui::UPDATE_APP, "0.1.0", release("v99.0.0"), || Ok(()));
         let host = Arc::new(Host::builder(info()).build());
         let mut app = PdfCraftApp::with_host(host, services_asking(None).with_updater(updater));
+        app.update_policy_disabled = false;
         app.set_option(&egui::Context::default(), "language", "en").unwrap();
         app
     });
