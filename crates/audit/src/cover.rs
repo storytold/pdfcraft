@@ -1,12 +1,21 @@
 //! Walk page content streams and collect the opaque filled rectangles they draw.
 //!
 //! This is the geometric half of the faux-redaction audit: a rectangle filled with an opaque
-//! color (`re` + `f`) is the classic way a "redaction" is faked. A single closed `m`/`l` subpath
-//! whose four corners form an axis-aligned rectangle in user space is the same shape and counts
-//! too (#1510). Graphics state tracked here is deliberately small: the CTM stack (`q`/`Q`/`cm`),
-//! the non-stroking color (`g`/`rg`/`k`) and the non-stroking alpha from ExtGState (`gs` reading
-//! `/ca`). Form XObjects are followed read-only with a depth cap. Anything fancier (other filled paths, shadings, patterns) is
-//! out of scope and documented as such.
+//! color (`re` + `f`) is the classic way a "redaction" is faked. A closed `m`/`l` subpath whose
+//! four corners form an axis-aligned rectangle in user space is the same shape and counts too
+//! (#1510). A fill paints every subpath of its path, so each rectangular subpath counts, with
+//! the holes the even-odd rule or opposite windings cut out of overlapping ones; other subpaths
+//! in the same path are not read and cut no holes. A single `m`/`l` segment along an axis,
+//! stroked (`S`) wide enough to blot the text out ("marker" style), counts as the rectangle the
+//! stroke paints (#2385). Operands are taken from the end of the operand list, as the renderer
+//! takes them. Graphics state tracked here is deliberately small: the CTM stack (`q`/`Q`/`cm`), the colors (`g`/`rg`/`k` and
+//! `G`/`RG`/`K`), the line width (`w`) and what ExtGState sets of them (`gs` reading `/ca`,
+//! `/CA` and `/LW`), rectangular and glyph clipping, form bounds, and default-off
+//! optional-content groups. Rotated rectangles are conservatively bounded in user space.
+//! If only the source of a glyph clip is known, the audit excludes fills of that text object
+//! from its own cover findings and retains potential covers on independently drawn text.
+//! Form XObjects are followed read-only with a depth and decode budget. Other filled paths,
+//! slanted or bent strokes, shadings and patterns remain out of scope.
 //!
 //! Paint order: a page's content streams are one stream in pieces (ISO 32000-2 §7.8.2), so they
 //! are parsed joined and walked once with a single graphics state — state set in an earlier
@@ -15,8 +24,11 @@
 //! the joined stream)`; rectangles inside a form XObject carry the `Do` operator's position.
 //! Positions compare lexicographically in paint order.
 
+use std::collections::HashSet;
+use std::ops::Range;
+
 use pdfcraft_content::{Matrix, Op, Pieces, ops};
-use pdfcraft_cos::{DecodeBudget, Dict, Document, Object};
+use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object};
 
 use crate::AuditError;
 
@@ -27,16 +39,48 @@ const MAX_DEPTH: usize = 32;
 /// Hitting it fails the audit: a truncated walk must never report "clean".
 const MAX_OPS: usize = 2_000_000;
 
-/// One opaque filled rectangle, in page user space.
+/// One opaque filled rectangle (or a stroke that paints one), in page user space.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FilledRect {
     /// `[x0, y0, x1, y1]`, normalized so `x0 <= x1` and `y0 <= y1`.
     pub rect: [f64; 4],
-    /// The fill color as sRGB-ish `[r, g, b]` (CMYK is converted approximately).
+    /// The paint color as sRGB-ish `[r, g, b]` (CMYK is converted approximately).
     pub rgb: [f64; 3],
     /// Paint position: `(content-stream index, operator index in the joined stream)`.
     /// Rectangles inside a form XObject carry the `Do` operator's position.
     pub pos: (usize, usize),
+    /// Page operators of the text object whose own glyphs this paint fills.
+    pub glyph_source: Option<GlyphSource>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct GlyphSource {
+    pub operators: Range<usize>,
+    pub painted: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Clip {
+    Unbounded,
+    Rect([f64; 4]),
+    Empty,
+}
+
+impl Clip {
+    fn visible_rect(self, rect: [f64; 4]) -> Option<[f64; 4]> {
+        match self {
+            Self::Unbounded => Some(rect),
+            Self::Rect(clip) => {
+                let intersection = [rect[0].max(clip[0]), rect[1].max(clip[1]), rect[2].min(clip[2]), rect[3].min(clip[3])];
+                (intersection[0] < intersection[2] && intersection[1] < intersection[3]).then_some(intersection)
+            }
+            Self::Empty => None,
+        }
+    }
+
+    fn intersect_rect(&mut self, rect: [f64; 4]) {
+        *self = self.visible_rect(rect).map_or(Self::Empty, Self::Rect);
+    }
 }
 
 #[derive(Clone)]
@@ -44,40 +88,192 @@ struct Gs {
     ctm: Matrix,
     fill: [f64; 3],
     alpha: f64,
+    stroke: [f64; 3],
+    stroke_alpha: f64,
+    clip: Clip,
+    text_render_mode: u8,
+    glyph_source: Option<GlyphSource>,
+    /// Line width, in the space the path is drawn in.
+    width: f64,
+    /// Line cap (`J`, `/LC`): 0 butt, 1 round, 2 projecting square.
+    cap: i64,
 }
 
-/// The path under construction, as far as the audit cares about it.
-enum Path {
-    Empty,
-    /// A `re` rectangle, in user space.
-    Rect([f64; 4]),
-    /// One `m`/`l` subpath, corners already mapped to user space; `true` once closed by `h`.
-    Lines(Vec<[f64; 2]>, bool),
-    /// Anything else: curves, a second subpath, a CTM change mid-path.
-    Other,
+/// Most subpaths in one path whose painted region is worked out exactly when the fill rule can
+/// leave holes (even-odd, or windings that disagree). Past it every rectangular subpath counts
+/// as painted: the audit may then flag text in a hole, but never misses a cover.
+const MAX_EXACT_SUBPATHS: usize = 32;
+/// Bound on the grid cells times subpaths [`painted`] examines per page.
+const MAX_PATH_WORK: usize = 100_000_000;
+/// Most rectangular subpaths one path holds, and most filled rectangles one page's walk keeps: past
+/// either the page has more covers than the audit compares, so the audit says so before the
+/// buffers grow (a page of two million `re` operators and one fill would otherwise keep them all).
+const MAX_PATH_RECTS: usize = 1 << 16;
+const MAX_PAGE_RECTS: usize = 1 << 20;
+
+/// Most rectangles one fill paints that [`join_touching`] looks for neighbours among.
+const MAX_JOINED: usize = 64;
+
+/// `rects` with those that touch along a whole edge (same extent on the other axis) joined into
+/// one: a fill of four rectangles side by side over a word hides it as one, and each alone covers
+/// too little of it to be a cover. Left as they are past [`MAX_JOINED`], where every rectangle is
+/// still reported separately.
+fn join_touching(mut rects: Vec<[f64; 4]>) -> Vec<[f64; 4]> {
+    if rects.len() < 2 || rects.len() > MAX_JOINED {
+        return rects;
+    }
+    let mut again = true;
+    while again {
+        again = false;
+        'pairs: for i in 0..rects.len() {
+            for j in i + 1..rects.len() {
+                let (a, b) = (rects[i], rects[j]);
+                let beside = a[1] == b[1] && a[3] == b[3] && a[0] <= b[2] && b[0] <= a[2];
+                let above = a[0] == b[0] && a[2] == b[2] && a[1] <= b[3] && b[1] <= a[3];
+                if beside || above {
+                    rects[i] = [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])];
+                    rects.swap_remove(j);
+                    again = true;
+                    break 'pairs;
+                }
+            }
+        }
+    }
+    rects
+}
+
+/// The path under construction, as far as the audit cares about it: every closed rectangular
+/// subpath it holds, so a fill paints all of them (ISO 32000-2 §8.5.3.3), not just the last.
+#[derive(Default)]
+struct Path {
+    /// Rectangular subpaths so far, in user space, each with its winding direction (+1
+    /// counterclockwise, -1 clockwise).
+    rects: Vec<([f64; 4], i8)>,
+    /// The `m`/`l` subpath being built, corners already mapped to user space; `true` once closed
+    /// by `h`. `None` when there is none, or when it can no longer be a rectangle.
+    lines: Option<(Vec<[f64; 2]>, bool)>,
+    /// More rectangular subpaths than [`MAX_PATH_RECTS`]: the rest are not kept, and a fill that
+    /// would paint them fails the audit ([`Path::finish`]).
+    too_many: bool,
+    /// Any path-construction operator has been seen.
+    touched: bool,
+    /// More than one subpath has been started: no single rectangle or segment describes it.
+    multiple: bool,
+    /// A CTM change mid-path: the path is not read at all.
+    unreadable: bool,
+    /// A `re` drawn under a CTM that is not axis-aligned: it is kept as its bounding box, so a
+    /// hole cut from that box can reach past the real inner shape.
+    skewed: bool,
 }
 
 impl Path {
-    /// The rectangle a fill of this path paints, if the path is one.
-    fn rect(self) -> Option<[f64; 4]> {
-        match self {
-            Path::Rect(r) => Some(r),
-            Path::Lines(pts, _) => lines_rect(pts),
-            Path::Empty | Path::Other => None,
+    fn is_empty(&self) -> bool {
+        !self.touched
+    }
+
+    /// Starts a subpath of its own (`m`, `re`): any `m`/`l` subpath before it ends, and a path
+    /// that already had content now holds more than one subpath.
+    fn start_subpath(&mut self) {
+        self.multiple |= self.touched;
+        self.touched = true;
+        self.close_lines();
+    }
+
+    /// Ends the `m`/`l` subpath being built, keeping it when it is a rectangle.
+    fn close_lines(&mut self) {
+        if let Some((pts, _)) = self.lines.take()
+            && let Some(r) = lines_rect(&pts)
+        {
+            self.keep(r);
+        }
+    }
+
+    /// Adds a rectangular subpath, unless the path already holds [`MAX_PATH_RECTS`] of them.
+    fn keep(&mut self, r: ([f64; 4], i8)) {
+        if self.rects.len() >= MAX_PATH_RECTS {
+            self.too_many = true;
+        } else {
+            self.rects.push(r);
+        }
+    }
+
+    /// A segment or curve after `h` starts a new subpath, so the closed one is complete: keep it
+    /// when it is a rectangle. Either way the subpath now being built is no rectangle.
+    fn leave_subpath(&mut self) {
+        if matches!(self.lines, Some((_, true))) {
+            self.close_lines();
+        }
+        self.lines = None;
+    }
+
+    /// The rectangular subpaths a fill of this path paints, in user space. A path with more of
+    /// them than the audit keeps fails it, as a fill would paint covers it never compared; a path
+    /// that is clipped (not read) or never filled costs nothing.
+    fn finish(mut self) -> Result<Vec<([f64; 4], i8)>, AuditError> {
+        self.close_lines();
+        if self.unreadable {
+            Ok(Vec::new())
+        } else if self.too_many {
+            Err(AuditError::TooManyComparisons)
+        } else {
+            Ok(self.rects)
+        }
+    }
+
+    /// The rectangle a fill of this path paints, if the path is that one rectangle alone.
+    fn rect(&self) -> Option<[f64; 4]> {
+        if self.unreadable {
+            return None;
+        }
+        match (self.rects.as_slice(), &self.lines) {
+            ([(r, _)], None) => Some(*r),
+            ([], Some((pts, _))) => lines_rect(pts).map(|(r, _)| r),
+            _ => None,
+        }
+    }
+
+    /// The rectangle a stroke of this path paints, if the path is one segment along an axis: the
+    /// segment widened by half the line width each side, and lengthened by as much at each end
+    /// under a round or projecting square cap (a round cap is counted by its box). Both are
+    /// measured after the CTM: the pen is a disc of the line width in the space the path is
+    /// drawn in, and its extent along a page direction is that direction's length under the
+    /// transposed matrix, so a non-uniform scale widens only the strokes it stretches across.
+    fn stroked_rect(&self, gs: &Gs) -> Option<[f64; 4]> {
+        const EPS: f64 = 1e-6;
+        if self.unreadable || self.multiple {
+            return None;
+        }
+        let (pts, _) = self.lines.as_ref()?;
+        let [a, b] = <[[f64; 2]; 2]>::try_from(pts.as_slice()).ok()?;
+        let [m0, m1, m2, m3, ..] = gs.ctm.0;
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let len = dx.hypot(dy);
+        let half = gs.width * (m3 * dx - m2 * dy).hypot(m0 * dy - m1 * dx) / len / 2.0;
+        if half.is_nan() || half <= EPS {
+            return None;
+        }
+        let cap = if gs.cap == 0 { 0.0 } else { gs.width * (m0 * dx + m1 * dy).hypot(m2 * dx + m3 * dy) / len / 2.0 };
+        if cap.is_nan() {
+            return None;
+        }
+        if (a[1] - b[1]).abs() <= EPS && (a[0] - b[0]).abs() > EPS {
+            Some([a[0].min(b[0]) - cap, a[1] - half, a[0].max(b[0]) + cap, a[1] + half])
+        } else if (a[0] - b[0]).abs() <= EPS && (a[1] - b[1]).abs() > EPS {
+            Some([a[0] - half, a[1].min(b[1]) - cap, a[0] + half, a[1].max(b[1]) + cap])
+        } else {
+            None
         }
     }
 }
 
-/// The bounding box of a closed polygon that is an axis-aligned rectangle, or `None`. A repeated
-/// start point is dropped first; the remaining four corners must alternate horizontal and
-/// vertical edges.
-fn lines_rect(mut pts: Vec<[f64; 2]>) -> Option<[f64; 4]> {
+/// The bounding box of a closed polygon that is an axis-aligned rectangle, with its winding
+/// direction, or `None`. A repeated start point is dropped first; the remaining four corners
+/// must alternate horizontal and vertical edges.
+fn lines_rect(pts: &[[f64; 2]]) -> Option<([f64; 4], i8)> {
     // CTM products leave rounding noise, so corners compare with a tolerance (in points).
     const EPS: f64 = 1e-6;
     let same = |a: f64, b: f64| (a - b).abs() <= EPS;
-    if pts.len() == 5 && same(pts[0][0], pts[4][0]) && same(pts[0][1], pts[4][1]) {
-        pts.pop();
-    }
+    let pts = if pts.len() == 5 && same(pts[0][0], pts[4][0]) && same(pts[0][1], pts[4][1]) { &pts[..4] } else { pts };
     let [a, b, c, d] = <[[f64; 2]; 4]>::try_from(pts).ok()?;
     let fits = |first_horizontal: bool| {
         [(a, b), (b, c), (c, d), (d, a)]
@@ -95,12 +291,102 @@ fn lines_rect(mut pts: Vec<[f64; 2]>) -> Option<[f64; 4]> {
         xs.into_iter().fold(f64::NEG_INFINITY, f64::max),
         ys.into_iter().fold(f64::NEG_INFINITY, f64::max),
     ];
-    (r[2] - r[0] > EPS && r[3] - r[1] > EPS).then_some(r)
+    // Shoelace: twice the signed area, positive when the corners run counterclockwise.
+    let twice_area: f64 = [(a, b), (b, c), (c, d), (d, a)].iter().map(|(p, q)| p[0] * q[1] - q[0] * p[1]).sum();
+    let winding = if twice_area < 0.0 { -1 } else { 1 };
+    (r[2] - r[0] > EPS && r[3] - r[1] > EPS).then_some((r, winding))
+}
+
+/// The region a fill paints from rectangular subpaths `rects`, as rectangles. Under the nonzero
+/// rule, subpaths that all wind the same way paint their union, so each is painted whole.
+/// Otherwise overlaps can cancel (an even-odd frame is an outer rectangle with an inner hole), so
+/// the region is worked out on the grid the rectangles' edges make, charging the cells examined
+/// to `work`.
+pub(crate) fn painted(rects: Vec<([f64; 4], i8)>, even_odd: bool, work: &mut usize) -> Result<Vec<[f64; 4]>, AuditError> {
+    let same_winding = rects.windows(2).all(|w| w[0].1 == w[1].1);
+    if rects.len() <= 1 || rects.len() > MAX_EXACT_SUBPATHS {
+        return Ok(rects.into_iter().map(|(r, _)| r).collect());
+    }
+    if !even_odd && same_winding {
+        // The union: a rectangle inside another (or the same one again) adds nothing to it, and
+        // would only report the same cover twice.
+        let inside = |a: &[f64; 4], b: &[f64; 4]| b[0] <= a[0] && b[1] <= a[1] && a[2] <= b[2] && a[3] <= b[3];
+        let kept = rects
+            .iter()
+            .enumerate()
+            .filter(|(i, (r, _))| !rects.iter().enumerate().any(|(j, (o, _))| j != *i && inside(r, o) && (!inside(o, r) || j < *i)));
+        return Ok(kept.map(|(_, (r, _))| *r).collect());
+    }
+    let edges = |lo: usize, hi: usize| {
+        let mut v: Vec<f64> = rects.iter().flat_map(|(r, _)| [r[lo], r[hi]]).collect();
+        v.sort_by(f64::total_cmp);
+        v.dedup();
+        v
+    };
+    let (xs, ys) = (edges(0, 2), edges(1, 3));
+    let cells = xs.len().saturating_sub(1).saturating_mul(ys.len().saturating_sub(1));
+    *work = work.saturating_add(cells.saturating_mul(rects.len()));
+    if *work > MAX_PATH_WORK {
+        return Err(AuditError::TooMuchPathWork);
+    }
+    let filled = |cx: f64, cy: f64| {
+        let inside = rects.iter().filter(|(r, _)| r[0] < cx && cx < r[2] && r[1] < cy && cy < r[3]);
+        if even_odd { inside.count() % 2 == 1 } else { inside.map(|(_, w)| i64::from(*w)).sum::<i64>() != 0 }
+    };
+    // Filled cells, merged into horizontal runs per grid row, and runs with the same span in
+    // adjacent rows merged into one rectangle.
+    let mut out: Vec<[f64; 4]> = Vec::new();
+    let mut open: Vec<usize> = Vec::new();
+    for row in ys.windows(2) {
+        let (y0, y1) = (row[0], row[1]);
+        let mut runs: Vec<(f64, f64)> = Vec::new();
+        for col in xs.windows(2) {
+            // Halve each edge before adding: both can sit near 1e308, where the sum is infinite.
+            let (cx, cy) = (col[0] / 2.0 + col[1] / 2.0, y0 / 2.0 + y1 / 2.0);
+            // A cell too narrow for a representable interior point holds nothing a stroke can be
+            // attributed to. Testing one of its edges instead would flip the parity of every rect
+            // whose boundary it is, dropping the whole strip the cell belongs to.
+            if !(col[0] < cx && cx < col[1] && y0 < cy && cy < y1) || !filled(cx, cy) {
+                continue;
+            }
+            match runs.last_mut() {
+                Some(run) if run.1 == col[0] => run.1 = col[1],
+                _ => runs.push((col[0], col[1])),
+            }
+        }
+        let mut next_open = Vec::with_capacity(runs.len());
+        for (x0, x1) in runs {
+            let grown = open.iter().copied().find(|&i| out.get(i).is_some_and(|r| r[0] == x0 && r[2] == x1 && r[3] == y0));
+            match grown.and_then(|i| out.get_mut(i).map(|r| (i, r))) {
+                Some((i, r)) => {
+                    r[3] = y1;
+                    next_open.push(i);
+                }
+                None => {
+                    out.push([x0, y0, x1, y1]);
+                    next_open.push(out.len().saturating_sub(1));
+                }
+            }
+        }
+        open = next_open;
+    }
+    Ok(out)
 }
 
 impl Default for Gs {
     fn default() -> Self {
-        Gs { ctm: Matrix::IDENTITY, fill: [0.0, 0.0, 0.0], alpha: 1.0 }
+        Gs {
+            ctm: Matrix::IDENTITY,
+            fill: [0.0, 0.0, 0.0],
+            alpha: 1.0,
+            stroke: [0.0, 0.0, 0.0],
+            stroke_alpha: 1.0,
+            clip: Clip::Unbounded,
+            text_render_mode: 0,
+            glyph_source: None,
+            width: 1.0,
+            cap: 0,
+        }
     }
 }
 
@@ -109,9 +395,13 @@ struct Walker<'a> {
     pieces: &'a Pieces,
     out: Vec<FilledRect>,
     ops_seen: usize,
+    /// Grid cells times subpaths examined working out what compound paths paint ([`painted`]).
+    path_work: usize,
     /// Decoded bytes and form entries left for the page, its forms included: spending either
     /// fails the audit.
     budget: DecodeBudget,
+    off_layers: HashSet<ObjRef>,
+    blank_clips: &'a HashSet<usize>,
 }
 
 impl<'a> Walker<'a> {
@@ -119,6 +409,36 @@ impl<'a> Walker<'a> {
         self.ops_seen += 1;
         if self.ops_seen > MAX_OPS {
             return Err(AuditError::TooManyOps);
+        }
+        Ok(())
+    }
+
+    fn push_cover(&mut self, rect: Option<[f64; 4]>, gs: &Gs, stroke: bool, pos: (usize, usize)) {
+        let (alpha, rgb) = if stroke { (gs.stroke_alpha, gs.stroke) } else { (gs.alpha, gs.fill) };
+        if alpha >= 1.0
+            && let Some(rect) = rect.and_then(|rect| gs.clip.visible_rect(rect))
+        {
+            self.out.push(FilledRect { rect, rgb, pos, glyph_source: gs.glyph_source.clone() });
+        }
+    }
+
+    fn paint_path(&mut self, path: Path, operator: &[u8], gs: &Gs, pos: (usize, usize)) -> Result<(), AuditError> {
+        if matches!(operator, b"B" | b"B*" | b"b" | b"b*" | b"S" | b"s") {
+            self.push_cover(path.stroked_rect(gs), gs, true, pos);
+        }
+        if !matches!(operator, b"S" | b"s" | b"n") && gs.alpha >= 1.0 {
+            let (even_odd, skewed) = (operator.ends_with(b"*"), path.skewed);
+            let rects = path.finish()?;
+            // A skewed rectangle's box overstates any hole it cuts: count every rectangle as
+            // painted, as past `MAX_EXACT_SUBPATHS`.
+            let painted = if skewed { rects.into_iter().map(|(r, _)| r).collect() } else { painted(rects, even_odd, &mut self.path_work)? };
+            let painted = join_touching(painted);
+            if self.out.len().saturating_add(painted.len()) > MAX_PAGE_RECTS {
+                return Err(AuditError::TooManyComparisons);
+            }
+            for r in painted {
+                self.push_cover(Some(r), gs, false, pos);
+            }
         }
         Ok(())
     }
@@ -136,7 +456,13 @@ impl<'a> Walker<'a> {
         depth: usize,
         at_do: Option<(usize, usize)>,
     ) -> Result<(), AuditError> {
-        let mut path = Path::Empty;
+        let mut path = Path::default();
+        let mut clip_next = false;
+        let mut glyph_clip_pending = false;
+        let mut glyph_only_text = false;
+        let mut glyph_source_painted = false;
+        let mut text_start = 0;
+        let mut hidden_depth = 0usize;
         for (i, op) in ops.enumerate() {
             self.bump()?;
             let op = &op;
@@ -157,102 +483,179 @@ impl<'a> Walker<'a> {
                 }
                 b"cm" => {
                     let before = gs.ctm;
-                    if let Some(m) = Matrix::from_operands(&op.operands)
+                    if let Some(m) = op.nums::<6>().map(Matrix)
                         && m.0.iter().all(|v| v.is_finite())
                     {
                         gs.ctm = m.then(&gs.ctm);
                     }
                     // A `cm` that leaves the CTM unchanged (an identity matrix) cannot move the
                     // pending path, so keep it for the fill (#1333).
-                    if gs.ctm != before && !matches!(path, Path::Empty) {
-                        path = Path::Other;
+                    if gs.ctm != before && !path.is_empty() {
+                        path.unreadable = true;
                     }
                 }
-                b"g" => {
-                    if let Some(v) = op.num(0).filter(|v| v.is_finite()) {
+                b"g" | b"G" => {
+                    // The renderer takes operands from the end and ignores any surplus before
+                    // them, so the gray level is the last operand, as for `rg` and `k`.
+                    if let Some([v]) = op.nums::<1>().filter(|v| v[0].is_finite()) {
                         let v = v.clamp(0.0, 1.0);
-                        gs.fill = [v, v, v];
+                        *gs.color(op.op[0] == b'G') = [v, v, v];
                     }
                 }
-                b"rg" => {
+                b"rg" | b"RG" => {
                     if let Some([r, g, b]) = op.nums::<3>()
                         && [r, g, b].iter().all(|v| v.is_finite())
                     {
-                        gs.fill = [r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0)];
+                        *gs.color(op.op[0] == b'R') = [r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0)];
                     }
                 }
-                b"k" => {
+                b"k" | b"K" => {
                     if let Some([c, m, y, k]) = op.nums::<4>()
                         && [c, m, y, k].iter().all(|v| v.is_finite())
                     {
                         // Naive CMYK -> RGB; good enough to tell black from white.
                         let (c, m, y, k) = (c.clamp(0.0, 1.0), m.clamp(0.0, 1.0), y.clamp(0.0, 1.0), k.clamp(0.0, 1.0));
-                        gs.fill = [(1.0 - c) * (1.0 - k), (1.0 - m) * (1.0 - k), (1.0 - y) * (1.0 - k)];
+                        *gs.color(op.op[0] == b'K') = [(1.0 - c) * (1.0 - k), (1.0 - m) * (1.0 - k), (1.0 - y) * (1.0 - k)];
+                    }
+                }
+                b"w" => {
+                    if let Some(v) = op.num(0).filter(|v| v.is_finite() && *v >= 0.0) {
+                        gs.width = v;
+                    }
+                }
+                b"J" => {
+                    if let Some(v) = op.num(0).filter(|v| [0.0, 1.0, 2.0].contains(v)) {
+                        gs.cap = v as i64;
                     }
                 }
                 b"gs" => {
-                    if let Some(name) = op.name(0) {
-                        gs.alpha = ext_alpha(self.doc, resources, name);
+                    if let Some(name) = op.last_name() {
+                        ext_state(self.doc, resources, name, gs);
                     }
                 }
                 b"re" => {
+                    // `re` is a complete subpath of its own: it ends any `m`/`l` subpath and
+                    // joins the rectangles already in the path, which one fill paints together.
+                    path.start_subpath();
                     let rect = op.nums::<4>().and_then(|[x, y, w, h]| {
                         if [x, y, w, h].iter().all(|v| v.is_finite()) && w != 0.0 && h != 0.0 {
                             let r = gs.ctm.bbox([x.min(x + w), y.min(y + h), x.max(x + w), y.max(y + h)]);
-                            (r[2] > r[0] && r[3] > r[1]).then_some(r)
+                            let [a, b, c, d, ..] = gs.ctm.0;
+                            path.skewed |= !((b == 0.0 && c == 0.0) || (a == 0.0 && d == 0.0));
+                            // Counterclockwise in pattern space when `w` and `h` share a sign;
+                            // a mirroring CTM turns it around.
+                            let winding = if (w * h).signum() * (a * d - b * c).signum() < 0.0 { -1 } else { 1 };
+                            (r[2] > r[0] && r[3] > r[1]).then_some((r, winding))
                         } else {
                             None
                         }
                     });
-                    path = rect.map_or(Path::Other, Path::Rect);
+                    if let Some(r) = rect {
+                        path.keep(r);
+                    }
                 }
                 b"m" => {
-                    path = match (path, user_point(gs, op)) {
-                        (Path::Empty, Some(p)) => Path::Lines(vec![p], false),
-                        _ => Path::Other,
-                    };
+                    path.start_subpath();
+                    path.lines = user_point(gs, op).map(|p| (vec![p], false));
                 }
                 b"l" => {
-                    path = match (path, user_point(gs, op)) {
+                    path.touched = true;
+                    // A segment after `h` starts a new subpath; the closed one stands.
+                    if matches!(path.lines, Some((_, true))) {
+                        path.close_lines();
+                    }
+                    path.lines = match (path.lines.take(), user_point(gs, op)) {
                         // Past a repeated start point it can no longer be a rectangle.
-                        (Path::Lines(mut pts, false), Some(p)) if pts.len() < 5 => {
+                        (Some((mut pts, false)), Some(p)) if pts.len() < 5 => {
                             pts.push(p);
-                            Path::Lines(pts, false)
+                            Some((pts, false))
                         }
-                        _ => Path::Other,
+                        _ => None,
                     };
                 }
                 b"h" => {
-                    path = match path {
-                        Path::Lines(pts, _) => Path::Lines(pts, true),
-                        // `re` already closed its subpath, so a further `h` changes nothing.
-                        Path::Rect(r) => Path::Rect(r),
-                        _ => Path::Other,
-                    };
-                }
-                // `b`/`b*` close the path before filling it, which the fill does anyway.
-                b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" => {
-                    if let Some(r) = std::mem::replace(&mut path, Path::Empty).rect()
-                        && gs.alpha >= 1.0
-                    {
-                        self.out.push(FilledRect { rect: r, rgb: gs.fill, pos });
+                    // `re` already closed its subpath, so a further `h` changes nothing.
+                    if let Some((_, closed)) = &mut path.lines {
+                        *closed = true;
                     }
                 }
-                b"S" | b"s" | b"n" => path = Path::Empty,
-                b"c" | b"v" | b"y" | b"W" | b"W*" => path = Path::Other,
+                b"W" | b"W*" => clip_next = true,
+                // `b`/`b*` close the path before filling it, which the fill does anyway.
+                b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"S" | b"s" | b"n" => {
+                    let done = std::mem::take(&mut path);
+                    // A clipping operator takes effect after the path-ending paint.
+                    let clip = if clip_next && !done.multiple { done.rect() } else { None };
+                    if hidden_depth == 0 {
+                        self.paint_path(done, op.op.as_slice(), gs, pos)?;
+                    }
+                    if let Some(rect) = clip {
+                        gs.clip.intersect_rect(rect);
+                    }
+                    clip_next = false;
+                }
+                // A curve leaves the subpath being built no rectangle; other subpaths stand,
+                // a closed one included.
+                b"c" | b"v" | b"y" => {
+                    path.touched = true;
+                    path.leave_subpath();
+                }
+                b"BT" => {
+                    glyph_clip_pending = false;
+                    glyph_only_text = true;
+                    glyph_source_painted = false;
+                    text_start = i;
+                }
+                b"Tr" => {
+                    if let Some(mode) = op.num(0).filter(|v| (0.0..=7.0).contains(v) && v.fract() == 0.0) {
+                        gs.text_render_mode = mode as u8;
+                    }
+                }
+                b"Tj" | b"TJ" | b"'" | b"\"" if shows_glyphs(op) => {
+                    let clips = gs.text_render_mode >= 4;
+                    glyph_clip_pending |= clips && (at_do.is_some() || !self.blank_clips.contains(&i));
+                    glyph_only_text &= clips;
+                    glyph_source_painted |= hidden_depth == 0
+                        && ((matches!(gs.text_render_mode, 4 | 6) && gs.alpha > 0.0)
+                            || (matches!(gs.text_render_mode, 5 | 6) && gs.stroke_alpha > 0.0));
+                }
+                b"ET" => {
+                    if std::mem::take(&mut glyph_clip_pending) {
+                        // Without glyph outlines, retain the rectangular bound as a conservative
+                        // estimate. Paint through the clip can still cover independently drawn text.
+                        gs.glyph_source =
+                            (glyph_only_text && at_do.is_none()).then_some(GlyphSource { operators: text_start..i, painted: glyph_source_painted });
+                    }
+                }
+                b"BDC" => {
+                    if hidden_depth > 0 || (op.name(0) == Some(b"OC") && self.layer_is_off(resources, op.operands.get(1))) {
+                        hidden_depth += 1;
+                    }
+                }
+                b"BMC" if hidden_depth > 0 => hidden_depth += 1,
+                b"EMC" => hidden_depth = hidden_depth.saturating_sub(1),
                 b"Do" => {
-                    if let Some(name) = op.name(0) {
+                    if let Some(name) = op.last_name().filter(|_| hidden_depth == 0) {
                         if depth >= MAX_DEPTH {
                             return Err(AuditError::TooDeep);
                         }
                         self.walk_xobject(name, gs, resources, depth, pos)?;
                     }
-                    path = Path::Empty;
+                    path = Path::default();
+                    clip_next = false;
                 }
                 _ => {}
             }
         }
         Ok(())
+    }
+
+    fn layer_is_off(&self, resources: &Dict, property: Option<&Object>) -> bool {
+        let Object::Name(name) = property.unwrap_or(&Object::Null) else {
+            return matches!(property, Some(Object::Ref(id)) if self.off_layers.contains(id));
+        };
+        let props = resources.get(b"Properties").map(|value| self.doc.resolve(value));
+        let layer = props.as_deref().and_then(Object::as_dict).and_then(|dict| dict.get(name));
+        matches!(layer, Some(Object::Ref(id)) if self.off_layers.contains(id))
     }
 
     /// Follow a form XObject read-only, composing its matrix onto the current CTM. State
@@ -266,6 +669,9 @@ impl<'a> Walker<'a> {
         let Object::Stream(stream) = &*resolved else { return Ok(()) };
         let dict = &stream.dict;
         if crate::subtype(self.doc, dict)?.as_deref() != Some(b"Form") {
+            return Ok(());
+        }
+        if matches!(dict.get(b"OC"), Some(Object::Ref(id)) if self.off_layers.contains(id)) {
             return Ok(());
         }
         let matrix = dict
@@ -287,6 +693,19 @@ impl<'a> Walker<'a> {
         // The XObject matrix maps form space into the user space active at `Do`.
         let mut sub_gs = gs.clone();
         sub_gs.ctm = matrix.then(&gs.ctm);
+        let bbox = dict.get(b"BBox").map(|value| self.doc.resolve(value));
+        if let Some([x0, y0, x1, y1]) =
+            bbox.as_deref().and_then(Object::as_array).and_then(|operands| <&[Object; 4]>::try_from(operands.as_slice()).ok()).and_then(|values| {
+                let [x0, y0, x1, y1] = values.each_ref().map(|value| self.doc.resolve(value).as_f64());
+                Some([x0?, y0?, x1?, y1?]).filter(|values| values.iter().all(|v| v.is_finite()))
+            })
+        {
+            let bounds = [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)];
+            let bbox = sub_gs.ctm.bbox(bounds);
+            if bbox.iter().all(|v| v.is_finite()) {
+                sub_gs.clip.intersect_rect(bbox);
+            }
+        }
         let mut sub_stack = Vec::new();
         self.walk_ops(ops(&data), &mut sub_gs, &mut sub_stack, sub_resources, depth + 1, Some(pos))
     }
@@ -299,13 +718,59 @@ fn user_point(gs: &Gs, op: &Op) -> Option<[f64; 2]> {
     Some([x, y])
 }
 
-/// The non-stroking alpha (`/ca`) of a named ExtGState, defaulting to opaque.
-fn ext_alpha(doc: &Document, resources: &Dict, name: &[u8]) -> f64 {
+impl Gs {
+    /// The stroking or the non-stroking color.
+    fn color(&mut self, stroking: bool) -> &mut [f64; 3] {
+        if stroking { &mut self.stroke } else { &mut self.fill }
+    }
+}
+
+/// Apply what a named ExtGState sets of the state tracked here: the non-stroking and stroking
+/// alphas (`/ca`, `/CA`), the line width (`/LW`) and the line cap (`/LC`). A key it leaves out
+/// keeps its value.
+fn ext_state(doc: &Document, resources: &Dict, name: &[u8], gs: &mut Gs) {
     // Borrowed, not copied: a `gs` must not cost the size of the whole ExtGState table.
     let states = resources.get(b"ExtGState").map(|o| doc.resolve(o));
     let state = states.as_deref().and_then(Object::as_dict).and_then(|d| d.get(name)).map(|o| doc.resolve(o));
-    let alpha = state.as_deref().and_then(Object::as_dict).and_then(|d| d.get(b"ca").map(|o| doc.resolve(o)).and_then(|o| o.as_f64()));
-    alpha.filter(|a| a.is_finite()).map(|a| a.clamp(0.0, 1.0)).unwrap_or(1.0)
+    let Some(state) = state.as_deref().and_then(Object::as_dict) else { return };
+    let num = |key: &[u8]| state.get(key).map(|o| doc.resolve(o)).and_then(|o| o.as_f64()).filter(|v| v.is_finite());
+    if let Some(a) = num(b"ca") {
+        gs.alpha = a.clamp(0.0, 1.0);
+    }
+    if let Some(a) = num(b"CA") {
+        gs.stroke_alpha = a.clamp(0.0, 1.0);
+    }
+    if let Some(w) = num(b"LW").filter(|w| *w >= 0.0) {
+        gs.width = w;
+    }
+    if let Some(c) = num(b"LC").filter(|c| [0.0, 1.0, 2.0].contains(c)) {
+        gs.cap = c as i64;
+    }
+}
+
+/// Empty shows and TJ positioning adjustments contribute no outline to a text clip.
+fn shows_glyphs(op: &Op) -> bool {
+    let nonempty = |value: &Object| matches!(value, Object::String(text) if !text.bytes.is_empty());
+    match op.operands.last() {
+        Some(Object::Array(items)) if op.is("TJ") => items.iter().any(nonempty),
+        Some(value) if !op.is("TJ") => nonempty(value),
+        _ => false,
+    }
+}
+
+/// Only explicit groups in `/D /OFF` suppress covers. `/BaseState`, `/ON` and
+/// optional-content membership dictionaries stay visible to the audit.
+fn off_layers(doc: &Document) -> HashSet<ObjRef> {
+    let Some(root) = doc.trailer().get(b"Root").map(|value| doc.resolve(value)) else { return HashSet::new() };
+    let props = root.as_dict().and_then(|dict| dict.get(b"OCProperties")).map(|value| doc.resolve(value));
+    let configuration = props.as_deref().and_then(Object::as_dict).and_then(|dict| dict.get(b"D")).map(|value| doc.resolve(value));
+    let off = configuration.as_deref().and_then(Object::as_dict).and_then(|dict| dict.get(b"OFF")).map(|value| doc.resolve(value));
+    off.as_deref()
+        .and_then(Object::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|value| if let Object::Ref(id) = value { Some(*id) } else { None })
+        .collect()
 }
 
 /// Every opaque filled rectangle drawn by a page's content (and its form XObjects), with paint
@@ -313,7 +778,7 @@ fn ext_alpha(doc: &Document, resources: &Dict, name: &[u8]) -> f64 {
 /// state set in an earlier stream is still in force in the later ones. Any content stream that
 /// cannot be decoded, or content and forms that decode or enter past one page's [`DecodeBudget`]
 /// in all, is an audit failure, never an empty result.
-pub fn filled_rects(doc: &Document, page: &Dict) -> Result<Vec<FilledRect>, AuditError> {
+pub fn filled_rects(doc: &Document, page: &Dict, blank_clips: &HashSet<usize>) -> Result<Vec<FilledRect>, AuditError> {
     let resources = page.get(b"Resources").map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()).unwrap_or_default();
     let contents: Vec<Object> = match page.get(b"Contents") {
         None => Vec::new(),
@@ -330,7 +795,7 @@ pub fn filled_rects(doc: &Document, page: &Dict) -> Result<Vec<FilledRect>, Audi
         }
     }
     let pieces = Pieces::join(&streams);
-    let mut w = Walker { doc, pieces: &pieces, out: Vec::new(), ops_seen: 0, budget };
+    let mut w = Walker { doc, pieces: &pieces, out: Vec::new(), ops_seen: 0, path_work: 0, budget, off_layers: off_layers(doc), blank_clips };
     let mut gs = Gs::default();
     let mut stack = Vec::new();
     // Read one operator at a time: the joined stream can hold millions of them within the
