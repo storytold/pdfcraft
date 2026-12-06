@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use crate::XfaError;
 use crate::data::DataNode;
 use crate::model::Template;
-use crate::script::{NodeKind, Overrides, form_tree};
+use crate::script::{FormNode, NodeKind, Overrides, form_tree};
 use crate::xml::{Document, Node, ParsingOptions};
 
 /// How a signature manifest selects its fields.
@@ -252,6 +252,9 @@ pub fn signature_manifest_for_field(
         return Err(ambiguous());
     }
     let som = canonical_som(widget);
+    if [widget, som.as_str()].into_iter().any(|path| names.get(path).is_some_and(|mapped| mapped != field)) {
+        return Ok(None);
+    }
     let mut manifests = signature_manifests(xml)?;
     let mut exact = manifests.iter().enumerate().filter(|(_, manifest)| manifest.signature_field == som);
     if let Some((index, _)) = exact.next() {
@@ -279,6 +282,36 @@ pub struct ManifestCandidates {
     pub fields: Vec<String>,
     /// Live nodes that may resolve a SOM reference but are skipped in a PDF manifest.
     non_fields: HashSet<String>,
+    /// A named PDF radio field owns the value of all its button widgets.
+    radio_groups: HashMap<String, String>,
+    /// The true parents and class occurrences before transparent SOM nodes are flattened.
+    class_nodes: Vec<ManifestNode>,
+}
+
+struct ManifestNode {
+    parent: Option<usize>,
+    som: String,
+    named: bool,
+    class: &'static str,
+    occurrence: usize,
+    field: bool,
+}
+
+impl ManifestNode {
+    fn name_step(&self) -> &str {
+        self.som.rsplit('.').next().unwrap_or_default()
+    }
+}
+
+fn node_class(node: &FormNode) -> &'static str {
+    node.som_class.unwrap_or(match node.kind {
+        Some(NodeKind::Subform) => "#subform",
+        Some(NodeKind::Area) => "#area",
+        Some(NodeKind::Field) => "#field",
+        Some(NodeKind::Draw) => "#draw",
+        Some(NodeKind::ExclGroup) => "#exclGroup",
+        None => "",
+    })
 }
 
 /// Collect the instantiated nodes and generated PDF widget paths in the signature's scope.
@@ -293,16 +326,41 @@ pub fn manifest_candidates(
         return Err(XfaError::TooLarge("the live XFA form is too large to resolve signature references".into()));
     }
     let mut out = ManifestCandidates::default();
-    let mut pending = vec![live.root];
-    while let Some(node) = pending.pop() {
+    let mut pending: Vec<(FormNode, Option<usize>, usize)> = vec![(live.root, None, 0)];
+    while let Some((node, parent, occurrence)) = pending.pop() {
+        let parent_node = parent.and_then(|index| out.class_nodes.get(index));
+        let field = node.kind == Some(NodeKind::Field) || widget_names.contains_key(&node.som);
+        let named = !node.som.is_empty() && parent_node.is_none_or(|parent| parent.som != node.som);
+        let class = node_class(&node);
+        let index = out.class_nodes.len();
+        out.class_nodes.push(ManifestNode { parent, som: node.som.clone(), named, class, occurrence, field: named && field });
         match node.kind {
-            Some(NodeKind::Field) => out.fields.push(node.som),
-            Some(_) if !node.som.is_empty() => {
-                out.non_fields.insert(node.som);
+            Some(NodeKind::Field) => out.fields.push(node.som.clone()),
+            Some(NodeKind::ExclGroup) if widget_names.contains_key(&node.som) => {
+                for button in &node.children {
+                    out.radio_groups.insert(button.som.clone(), node.som.clone());
+                }
+            }
+            Some(_) if named => {
+                out.non_fields.insert(node.som.clone());
             }
             _ => {}
         }
-        pending.extend(node.children.into_iter().rev());
+        let page_set = node.children.iter().any(|child| child.som_class == Some("#pageArea")).then(|| {
+            let page_set = out.class_nodes.len();
+            out.class_nodes.push(ManifestNode { parent: Some(index), som: node.som, named: false, class: "#pageSet", occurrence: 0, field: false });
+            page_set
+        });
+        let mut next_occurrence = HashMap::new();
+        let start = pending.len();
+        for child in node.children {
+            let class = node_class(&child);
+            let occurrence = next_occurrence.entry(class).or_insert(0);
+            let parent = if class == "#pageArea" { page_set } else { Some(index) };
+            pending.push((child, parent, *occurrence));
+            *occurrence += 1;
+        }
+        pending[start..].reverse();
     }
     let fields: HashSet<_> = out.fields.iter().collect();
     out.non_fields.retain(|som| !fields.contains(som));
@@ -311,11 +369,14 @@ pub fn manifest_candidates(
     Ok(out)
 }
 
-fn step_matches(pattern: &str, value: &str) -> bool {
+fn step_matches(pattern: &str, value: &str, inferred: Option<&str>) -> bool {
     let (name, index) = pattern.split_once('[').map_or((pattern, None), |(name, rest)| (name, rest.strip_suffix(']')));
     let (actual, actual_index) = value.split_once('[').map_or((value, None), |(name, rest)| (name, rest.strip_suffix(']')));
-    // The caller uses the signer's indexed path for the relative prefix (XFA 3.3, p. 119).
-    let index = index.unwrap_or("0");
+    let inferred = inferred.and_then(|step| {
+        let (ancestor, index) = step.split_once('[')?;
+        (name == ancestor).then(|| index.strip_suffix(']')).flatten()
+    });
+    let index = index.or(inferred).unwrap_or("0");
     (name == "*" || name == actual) && (index == "*" || Some(index) == actual_index)
 }
 
@@ -338,8 +399,10 @@ fn supported_pattern(path: &str) -> bool {
             }
             None => (step, None),
         };
+        let class = matches!(name, "#subform" | "#subformSet" | "#area" | "#pageSet" | "#pageArea");
         if name.is_empty()
-            || name.chars().any(|c| matches!(c, '$' | '#' | '/' | '@' | '(' | ')' | '[' | ']'))
+            || (!class && name.contains('#'))
+            || name.chars().any(|c| matches!(c, '$' | '/' | '@' | '(' | ')' | '[' | ']'))
             || index.is_none() && step.contains(']')
         {
             return false;
@@ -350,7 +413,7 @@ fn supported_pattern(path: &str) -> bool {
 
 /// Match a reference's steps against one node path. A double dot permits descendant search;
 /// a single dot requires the next direct child. The node itself must be the final match.
-fn matches_steps(steps: &[(bool, &str)], path: &[&str], work: &mut usize) -> Result<bool, XfaError> {
+fn matches_steps(steps: &[(bool, &str)], path: &[&str], ancestors: &[&str], work: &mut usize) -> Result<bool, XfaError> {
     if steps.len() > path.len() {
         return Ok(false);
     }
@@ -365,14 +428,80 @@ fn matches_steps(steps: &[(bool, &str)], path: &[&str], work: &mut usize) -> Res
     let mut next = vec![false; reachable.len()];
     for &(descendant, step) in steps {
         let mut earlier = false;
-        for ((&previous, part), matched) in reachable.iter().zip(path).zip(next.iter_mut().skip(1)) {
+        let mut on_ancestor_path = true;
+        for (index, ((&previous, part), matched)) in reachable.iter().zip(path).zip(next.iter_mut().skip(1)).enumerate() {
             earlier = previous || (descendant && earlier);
-            *matched = earlier && step_matches(step, part);
+            let ancestor = ancestors.get(index).copied().filter(|_| on_ancestor_path);
+            *matched = earlier && step_matches(step, part, ancestor);
+            on_ancestor_path = ancestor == Some(*part);
         }
         std::mem::swap(&mut reachable, &mut next);
         if let Some(first) = reachable.first_mut() {
             *first = false;
         }
+    }
+    Ok(reachable.last().copied().unwrap_or(false))
+}
+
+// Match explicit class steps against the true ancestors rather than the flattened PDF SOM.
+fn matches_class_steps(
+    steps: &[(bool, &str)],
+    nodes: &[ManifestNode],
+    index: usize,
+    scope: &[&str],
+    ancestors: &[&str],
+    work: &mut usize,
+) -> Result<bool, XfaError> {
+    let mut path = Vec::new();
+    let mut current = Some(index);
+    while let Some(i) = current {
+        if nodes[i].som.len() > MAX_SOM_BYTES {
+            return Err(XfaError::TooLarge("a node path is too long to resolve the signature manifest".into()));
+        }
+        path.push(&nodes[i]);
+        current = nodes[i].parent;
+    }
+    *work = work.saturating_add((steps.len() + 1).saturating_mul(path.len()));
+    if *work > MAX_MATCH_WORK {
+        return Err(XfaError::TooLarge("the signature manifest needs too many node comparisons".into()));
+    }
+    path.reverse();
+    let mut prefix = path.iter().enumerate().filter(|(_, node)| node.named);
+    let mut start = 0;
+    for ancestor in scope {
+        let Some((i, node)) = prefix.next() else { return Ok(false) };
+        if node.name_step() != *ancestor {
+            return Ok(false);
+        }
+        start = i + 1;
+    }
+    let path = &path[start..];
+    let mut reachable = vec![false; path.len() + 1];
+    reachable[0] = true;
+    let mut next = vec![false; reachable.len()];
+    for &(descendant, step) in steps {
+        let class_step = step.starts_with('#');
+        let class_pattern = step.split_once('[').map_or((step, "0"), |(class, index)| (class, index.trim_end_matches(']')));
+        let mut carry = false;
+        let mut named = 0;
+        let mut on_ancestor_path = true;
+        for ((&previous, node), matched) in reachable.iter().zip(path).zip(next.iter_mut().skip(1)) {
+            let available = previous || carry;
+            let ancestor = ancestors.get(named).copied().filter(|_| on_ancestor_path);
+            *matched = available
+                && if class_step {
+                    node.class == class_pattern.0 && (class_pattern.1 == "*" || class_pattern.1.parse::<usize>() == Ok(node.occurrence))
+                } else {
+                    node.named && step_matches(step, node.name_step(), ancestor)
+                };
+            carry = available && (descendant || (!class_step && !node.named));
+            if node.named {
+                on_ancestor_path = ancestor == Some(node.name_step());
+                named += 1;
+            }
+        }
+        std::mem::swap(&mut reachable, &mut next);
+        next[0] = false;
     }
     Ok(reachable.last().copied().unwrap_or(false))
 }
@@ -396,8 +525,9 @@ pub fn referenced_field_soms(manifest: &SignatureManifest, candidates: &Manifest
         .chain(candidates.non_fields.iter().map(|som| (som, false)));
     for reference in &manifest.refs {
         let raw = reference.trim();
-        let absolute = raw.starts_with("xfa[0].template[0].") || raw.starts_with("$template.") || raw.starts_with("$form.");
-        let normalized = raw.strip_prefix("$form.").map_or_else(|| canonical_som(raw), canonical_som_steps);
+        let rooted = raw.strip_prefix("xfa[0].template[0].").or_else(|| raw.strip_prefix("$template.")).or_else(|| raw.strip_prefix("$form."));
+        let absolute = rooted.is_some();
+        let normalized = rooted.unwrap_or(raw);
         if normalized.len() > MAX_SOM_BYTES || !supported_pattern(&normalized) {
             return Err(XfaError::Malformed(format!("unsupported signature manifest reference {reference:?}")));
         }
@@ -415,37 +545,59 @@ pub fn referenced_field_soms(manifest: &SignatureManifest, candidates: &Manifest
             return Err(XfaError::TooLarge("the signature manifest reference is too deeply nested".into()));
         }
         let depths: Vec<usize> = if absolute { vec![0] } else { (0..=parent.len()).rev().collect() };
+        let has_class = steps.iter().any(|(_, step)| step.starts_with('#'));
         let mut resolved = false;
+        let mut accept = |candidate: &str, is_field: bool| {
+            resolved = true;
+            if !is_field {
+                return Ok(());
+            }
+            let field = if manifest.action == ManifestAction::Include {
+                candidates.radio_groups.get(candidate).map_or(candidate, String::as_str)
+            } else {
+                candidate
+            };
+            matched_bytes = matched_bytes.saturating_add(field.len().saturating_add(std::mem::size_of::<String>()));
+            if matched_bytes > MAX_MATCH_BYTES {
+                return Err(XfaError::TooLarge("the signature manifest selects too many field names".into()));
+            }
+            out.push(field.to_string());
+            Ok(())
+        };
         for depth in depths {
-            for (candidate, is_field) in nodes.clone() {
-                work += 1;
-                if work > MAX_MATCH_WORK {
-                    return Err(XfaError::TooLarge("the signature manifest needs too many node comparisons".into()));
-                }
-                if candidate.len() > MAX_SOM_BYTES {
-                    return Err(XfaError::TooLarge("a node path is too long to resolve the signature manifest".into()));
-                }
-                let parts: Vec<&str> = candidate.split('.').collect();
-                if let Some(suffix) = parts.get(depth..)
-                    && parts.iter().take(depth).copied().eq(parent.iter().take(depth).copied())
-                    && matches_steps(&steps, suffix, &mut work)?
-                {
-                    resolved = true;
-                    if !is_field {
-                        continue;
+            let ancestors = if absolute { &[][..] } else { &parent[depth..] };
+            let mut found = false;
+            if has_class {
+                for (index, node) in candidates.class_nodes.iter().enumerate() {
+                    if matches_class_steps(&steps, &candidates.class_nodes, index, &parent[..depth], ancestors, &mut work)? {
+                        found = true;
+                        accept(&node.som, node.field)?;
                     }
-                    matched_bytes = matched_bytes.saturating_add(candidate.len().saturating_add(std::mem::size_of::<String>()));
-                    if matched_bytes > MAX_MATCH_BYTES {
-                        return Err(XfaError::TooLarge("the signature manifest selects too many field names".into()));
+                }
+            } else {
+                for (candidate, is_field) in nodes.clone() {
+                    work += 1;
+                    if work > MAX_MATCH_WORK {
+                        return Err(XfaError::TooLarge("the signature manifest needs too many node comparisons".into()));
                     }
-                    out.push(candidate.clone());
+                    if candidate.len() > MAX_SOM_BYTES {
+                        return Err(XfaError::TooLarge("a node path is too long to resolve the signature manifest".into()));
+                    }
+                    let parts: Vec<&str> = candidate.split('.').collect();
+                    if let Some(suffix) = parts.get(depth..)
+                        && parts.iter().take(depth).copied().eq(parent[..depth].iter().copied())
+                        && matches_steps(&steps, suffix, ancestors, &mut work)?
+                    {
+                        found = true;
+                        accept(candidate, is_field)?;
+                    }
                 }
             }
-            if resolved {
+            if found {
                 break;
             }
         }
-        if manifest.action == ManifestAction::Include && !resolved {
+        if !resolved && (manifest.action == ManifestAction::Include || has_class) {
             return Err(XfaError::Malformed(format!("unresolved signature manifest reference {reference:?}")));
         }
     }
@@ -505,8 +657,14 @@ mod tests {
     #[test]
     fn absolute_manifest_references_resolve_through_unnamed_subforms() {
         let field = "form[0].body[0].amount[0]";
-        let candidates =
-            ManifestCandidates { fields: vec!["form[0].signer[0].form[0].body[0].amount[0]".into(), field.into()], ..Default::default() };
+        let xml = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+          <subform name="form">
+            <subform><subform name="body"><field name="amount"/></subform></subform>
+            <subform name="signer"><subform name="form"><subform name="body"><field name="amount"/></subform></subform></subform>
+          </subform>
+        </template>"#;
+        let (template, _) = crate::parse(xml).unwrap();
+        let candidates = manifest_candidates(&template, None, &HashMap::new()).unwrap();
         let mut manifest = SignatureManifest {
             signature_field: "form[0].signer[0].sign[0]".into(),
             action: ManifestAction::Include,
@@ -518,6 +676,68 @@ mod tests {
         for root in ["$form", "$template", "xfa[0].template[0]"] {
             manifest.refs = vec![format!("{root}.form[0].#subform[0].body[0].amount[0]")];
             assert_eq!(referenced_field_soms(&manifest, &candidates).unwrap(), [field], "{root}");
+        }
+    }
+
+    #[test]
+    fn manifest_class_indexes_count_named_and_unnamed_subforms() {
+        let xml = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+          <subform name="form">
+            <field name="direct"/>
+            <subform name="body"><field name="direct"/></subform>
+            <subform><field name="other"/></subform>
+            <field name="sign"><ui><signature type="PDF1.6"><manifest action="include"/></signature></ui></field>
+          </subform>
+        </template>"#;
+        let (template, _) = crate::parse(xml).unwrap();
+        let candidates = manifest_candidates(&template, None, &HashMap::new()).unwrap();
+        let mut manifest = signature_manifests(xml).unwrap().remove(0);
+        for root in ["$form", "$template", "xfa[0].template[0]"] {
+            manifest.refs = vec![format!("{root}.form[0].#subform[0].direct[0]")];
+            assert_eq!(referenced_field_soms(&manifest, &candidates).unwrap(), ["form[0].body[0].direct[0]"]);
+            manifest.refs = vec![format!("{root}.form[0].#subform[1].other[0]")];
+            assert_eq!(referenced_field_soms(&manifest, &candidates).unwrap(), ["form[0].other[0]"]);
+            for action in [ManifestAction::Include, ManifestAction::Exclude] {
+                manifest.action = action;
+                manifest.refs = vec![format!("{root}.form[0].#subform[9].direct[0]")];
+                assert!(referenced_field_soms(&manifest, &candidates).is_err());
+            }
+            manifest.action = ManifestAction::Include;
+        }
+    }
+
+    #[test]
+    fn manifest_omitted_ancestor_index_inherits_the_signers_row() {
+        let mut manifest = SignatureManifest {
+            signature_field: "form[0].row[1].sign[0]".into(),
+            action: ManifestAction::Exclude,
+            refs: vec!["row.amount".into()],
+            explicit: true,
+            certify: None,
+            lock_document: None,
+        };
+        let first = "form[0].row[0].amount[0]";
+        let second = "form[0].row[1].amount[0]";
+        let candidates = ManifestCandidates { fields: vec![first.into(), second.into()], ..Default::default() };
+        assert_eq!(referenced_field_soms(&manifest, &candidates).unwrap(), [second]);
+        manifest.refs = vec!["row[0].amount".into()];
+        assert_eq!(referenced_field_soms(&manifest, &candidates).unwrap(), [first]);
+        manifest.refs = vec!["row[*].amount".into()];
+        assert_eq!(referenced_field_soms(&manifest, &candidates).unwrap(), [first, second]);
+    }
+
+    #[test]
+    fn signature_manifest_does_not_borrow_another_widgets_policy() {
+        let xml = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+          <subform name="form"><subform name="row"><occur min="2" max="3" initial="2"/>
+            <field name="sign"><ui><signature/></ui></field></subform></subform>
+        </template>"#;
+        let (template, _) = crate::parse(xml).unwrap();
+        for row in [0, 1] {
+            let som = format!("form[0].row[{row}].sign[0]");
+            let names = HashMap::from([(som.clone(), "MappedApproval".into())]);
+            assert!(signature_manifest_for_field(xml, &template, &names, &som).unwrap().is_none());
+            assert_eq!(signature_manifest_for_field(xml, &template, &names, "MappedApproval").unwrap().unwrap().signature_field, som);
         }
     }
 
