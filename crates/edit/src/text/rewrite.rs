@@ -635,35 +635,55 @@ fn source_mix(doc: &Document, fonts_res: &Dict, members: &[&TextLine], flat: &st
         }
         advances.insert(ch, found.map(|(_, w)| w));
     }
+    // A point is placed on its letter by the font that draws both; drawn by another font it would
+    // stand beside the letter, so such a paragraph goes to the fallback, which says what it can't do.
+    let mut chars = flat.chars().peekable();
+    while let Some(letter) = chars.next() {
+        while let Some(&mark) = chars.peek().filter(|c| crate::bidi::is_hebrew_mark(**c)) {
+            if of.get(&mark) != of.get(&letter) {
+                return None;
+            }
+            chars.next();
+        }
+    }
     // Only worth it when the paragraph's fonts show its letters, not a stray digit or two.
     of.keys().any(|c| crate::bidi::is_hebrew(*c)).then_some(SourceMix { fonts, of, advances })
 }
 
-/// How many of a page's other fonts are read when looking for more subsets of the paragraph's faces.
+/// How many of a page's other subsets of the paragraph's faces are read.
 const MAX_SAME_FACE_SUBSETS: usize = 64;
 
 /// `fonts`, a paragraph's own, followed by the page's other subsets of the same faces, by resource
 /// name. A writer splits one face into several subsets, each holding what one stretch of the page
 /// drew: the digit typed into an amount may be in the subset that drew the date, and it belongs
 /// there rather than in a fallback face of another design and size. Another face on the page (a
-/// heading's bold) is not the paragraph's and is left out.
+/// heading's bold) is not the paragraph's and is left out, whether its name says so or only its
+/// descriptor: a subset is taken when its name and its weight and slant match one of `fonts`.
+/// Names cost no metrics, so a page of many fonts is looked through whole and only the subsets of
+/// the same name (at most [`MAX_SAME_FACE_SUBSETS`]) are read.
 fn with_same_face_subsets(doc: &Document, fonts_res: &Dict, mut fonts: Vec<(String, Metrics)>) -> Vec<(String, Metrics)> {
-    let face = |m: &Metrics| pdfcraft_fonts::embedding::face_key(&m.base_font);
-    let faces: Vec<String> = fonts.iter().map(|(_, m)| face(m)).filter(|key| !key.is_empty()).collect();
+    use pdfcraft_fonts::embedding::face_key;
+    let faces: Vec<(String, bool, bool)> =
+        fonts.iter().map(|(_, m)| (face_key(&m.base_font), m.bold, m.italic)).filter(|(key, ..)| !key.is_empty()).collect();
     if faces.is_empty() {
         return fonts;
     }
-    let mut others: Vec<String> = fonts_res
+    let mut others: Vec<(String, Dict)> = fonts_res
         .iter()
-        .take(MAX_SAME_FACE_SUBSETS)
-        .map(|(name, _)| String::from_utf8_lossy(name).into_owned())
-        .filter(|name| !fonts.iter().any(|(own, _)| own == name))
+        .filter_map(|(name, font)| {
+            let name = String::from_utf8_lossy(name).into_owned();
+            let resolved = doc.resolve(font);
+            let dict = resolved.as_dict()?;
+            let key = face_key(&pdfcraft_fonts::pdf::base_font_name(doc, dict));
+            let wanted = !fonts.iter().any(|(own, _)| *own == name) && faces.iter().any(|(face, ..)| *face == key);
+            wanted.then(|| (name, dict.clone()))
+        })
         .collect();
-    others.sort_unstable();
-    for name in others {
-        let Some(dict) = fonts_res.get(name.as_bytes()).and_then(|f| doc.resolve(f).as_dict().cloned()) else { continue };
+    others.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    for (name, dict) in others.into_iter().take(MAX_SAME_FACE_SUBSETS) {
         let metrics = Metrics::from_dict(doc, &dict);
-        if !metrics.visual_order && faces.contains(&face(&metrics)) {
+        let style = (face_key(&metrics.base_font), metrics.bold, metrics.italic);
+        if !metrics.visual_order && faces.contains(&style) {
             fonts.push((name, metrics));
         }
     }

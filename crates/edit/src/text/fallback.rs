@@ -243,8 +243,6 @@ pub(crate) struct Type3Glyph {
     pub(crate) ch: char,
     pub(crate) path: Vec<u8>,
     pub(crate) width: f64,
-    /// The scale its outline is drawn at beside the face's own size; 1 as the face has it.
-    pub(crate) fit: f64,
 }
 
 fn pdf_num(v: f64) -> String {
@@ -481,28 +479,25 @@ pub(super) fn type3_font(
     let per_font = max_glyphs.clamp(1, MAX_TYPE3_GLYPHS);
     let mut glyphs = Vec::with_capacity(chars.len());
     for (i, ch) in chars.into_iter().enumerate() {
-        let mut scale = 1.0;
         let drawn = if is_variation_selector(ch) {
             Some((SELECTOR_GLYPH_PROC.to_vec(), 0.0))
         } else {
             // The chosen face first, then the faces after it (Hebrew text takes a character the
             // Hebrew face lacks from the next face that has it); a character no face draws is
             // reported once.
-            scale = fit(face, ch);
-            let mut drawn = type3_glyph_fitted(face, ch, scale)?;
+            let mut drawn = type3_glyph_fitted(face, ch, fit(face, ch))?;
             for f in others.iter().copied() {
                 if drawn.is_some() {
                     break;
                 }
-                scale = fit(f, ch);
-                drawn = type3_glyph_fitted(f, ch, scale)?;
+                drawn = type3_glyph_fitted(f, ch, fit(f, ch))?;
             }
             drawn
         };
         let Some((path, width)) = drawn else { return Err(no_glyph_for(face, ch)) };
         let code = u8::try_from((i % per_font).saturating_add(1))
             .map_err(|_| EditError::Invalid("replacement text has too many unique characters".into()))?;
-        glyphs.push(Type3Glyph { code, ch, path, width, fit: scale });
+        glyphs.push(Type3Glyph { code, ch, path, width });
     }
     Ok(write_type3_glyphs(doc, fonts_res, face, hebrew, glyphs, per_font))
 }
@@ -540,9 +535,12 @@ pub(crate) fn write_type3_glyphs(
 /// outlines were read already.
 pub(super) fn add_type3_font(doc: &mut Document, fonts_res: &mut Dict, face: &EmbeddedFace, hebrew: bool, glyphs: Vec<Type3Glyph>) -> String {
     let last_char = glyphs.len();
-    // Glyphs fitted to taller text are drawn larger than the face has them: the font's box
-    // grows with the largest of them, since no glyph may mark outside it (ISO 32000-2 §9.6.4).
-    let reach = glyphs.iter().map(|glyph| glyph.fit).fold(1.0_f64, f64::max);
+    // No glyph may mark outside the font's box (ISO 32000-2 §9.6.4), and one fitted to taller text
+    // is drawn larger than its face has it: the box takes in each glyph's own `d1` box.
+    let bbox = glyphs
+        .iter()
+        .filter_map(|glyph| d1_box(&glyph.path))
+        .fold([0.0_f64, -300.0, 1000.0, 1000.0], |[l, b, r, t], [gl, gb, gr, gt]| [l.min(gl), b.min(gb), r.max(gr), t.max(gt)]);
     let mut charprocs = Dict::new();
     let mut widths = Vec::with_capacity(last_char);
     let mut differences = vec![Object::Int(1)];
@@ -580,12 +578,7 @@ pub(super) fn add_type3_font(doc: &mut Document, fonts_res: &mut Dict, face: &Em
     descriptor.set(b"ItalicAngle".to_vec(), Object::Int(0));
     // PDF 1.7 tables 5.9 and 5.19: a Type 3 descriptor is indirect; Ascent/Descent may be omitted.
     font.set(b"FontDescriptor".to_vec(), Object::Ref(doc.add(Object::Dict(descriptor))));
-    let bbox = if reach > 1.0 {
-        [0.0_f64, -300.0, 1000.0, 1000.0].map(|edge| Object::Real((edge.abs() * reach).ceil().copysign(edge))).to_vec()
-    } else {
-        vec![Object::Int(0), Object::Int(-300), Object::Int(1000), Object::Int(1000)]
-    };
-    font.set(b"FontBBox".to_vec(), Object::Array(bbox));
+    font.set(b"FontBBox".to_vec(), Object::Array(bbox.map(pdf_box_edge).to_vec()));
     font.set(
         b"FontMatrix".to_vec(),
         Object::Array(vec![Object::Real(0.001), Object::Int(0), Object::Int(0), Object::Real(0.001), Object::Int(0), Object::Int(0)]),
@@ -604,6 +597,21 @@ pub(super) fn add_type3_font(doc: &mut Document, fonts_res: &mut Dict, face: &Em
     }
     fonts_res.set(name.as_bytes().to_vec(), Object::Dict(font));
     name
+}
+
+/// The box `d1` declares at the start of a glyph procedure we wrote: `wx wy llx lly urx ury d1`.
+fn d1_box(path: &[u8]) -> Option<[f64; 4]> {
+    let line = path.split(|b| *b == b'\n').next()?;
+    let words: Vec<f64> = std::str::from_utf8(line).ok()?.strip_suffix("d1")?.split_whitespace().map(str::parse).collect::<Result<_, _>>().ok()?;
+    match words[..] {
+        [_, _, llx, lly, urx, ury] if [llx, lly, urx, ury].iter().all(|v| v.is_finite()) => Some([llx, lly, urx, ury]),
+        _ => None,
+    }
+}
+
+/// A font box edge, whole where it is.
+fn pdf_box_edge(edge: f64) -> Object {
+    if edge.fract() == 0.0 && edge.abs() < 1e9 { Object::Int(edge as i64) } else { Object::Real(edge) }
 }
 
 /// A glyph's CharProc body at 1000 units per em, with a six-operand `d1` and its actual ink box.

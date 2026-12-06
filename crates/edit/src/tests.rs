@@ -8232,6 +8232,24 @@ fn a_hebrew_paragraph_takes_a_letter_from_the_subset_that_draws_it() {
     assert!(!shown.contains(&("F1".into(), vec![0x00, 0x25])), "not from the one that emptied it: {shown:?}");
 }
 
+/// A point is drawn on its letter by its font's own positioning, which a rewrite doesn't keep:
+/// a letter in one of a paragraph's fonts with its point in another (here ש, and the qamats only
+/// the font that drew בָ has, with a width so that a simple font counts it as drawn) is refused, as
+/// the stand-in face refuses points, rather than written with the point beside the letter.
+#[test]
+fn a_point_in_another_font_than_its_letter_is_refused() {
+    let cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapType 2 def \
+                1 begincodespacerange <00> <FF> endcodespacerange 2 beginbfchar <41> <05D1> <49> <05B8> endbfchar \
+                endcmap CMapName currentdict /CMap defineresource pop end end";
+    let mut doc = hebrew_page_with_objects(
+        "BT /F1 12 Tf 300 700 Td (HDGF) Tj ET BT /F2 12 Tf 324 700 Td (AI) Tj ET",
+        "/F2 << /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+FakePoints /FirstChar 65 /LastChar 73 /Widths [500 0 0 0 0 0 0 0 1] /ToUnicode 7 0 R >>",
+        &[format!("<< /Length {} >>\nstream\n{cmap}\nendstream", cmap.len())],
+    );
+    let err = text::rewrite_block(&mut doc, 0, 0, Some("ש\u{05B8}לום"), &text::BlockStyle::default()).unwrap_err();
+    assert!(err.to_string().contains("niqqud"), "{err}");
+}
+
 /// What a Hebrew paragraph's fonts lack is drawn as it is where the whole paragraph is: a sign
 /// that is no Hebrew letter in the Hebrew stand-in face all the same, not in the face other text
 /// takes; and a selector alone, which no face draws, does not stop the edit.
@@ -8259,7 +8277,7 @@ fn a_hebrew_paragraphs_stand_in_follows_the_paragraph() {
 /// A digit typed into a Hebrew paragraph that neither of its fonts has is shown in another subset
 /// of the same face on the page (the one that drew the date), not in the fallback face, whose
 /// digits are of another design and height. A font of another face that has the digit (a
-/// heading's) is not taken.
+/// heading's) is not taken, and the subset is found behind however many such fonts.
 #[test]
 fn a_digit_the_paragraph_lacks_comes_from_another_subset_of_its_face() {
     let digits = |code: &str, digit: &str| {
@@ -8275,19 +8293,15 @@ fn a_digit_the_paragraph_lacks_comes_from_another_subset_of_its_face() {
         let widths: Vec<&str> = (32..=72u8).map(|c| if c == code { "500" } else { "0" }).collect();
         format!("<< /Type /Font /Subtype /Type1 /BaseFont /{name} /FirstChar 32 /LastChar 72 /Widths [{}] /ToUnicode {cmap} 0 R >>", widths.join(" "))
     };
-    let page = || {
+    let page_after = |others: &str, f3: &str| {
         hebrew_page_with_objects(
             "BT /F1 12 Tf 300 700 Td (EDCBA) Tj ET BT /F2 12 Tf 334 700 Td (1) Tj ET BT /F1 12 Tf 351 700 Td (HDGF) Tj ET \
              BT /F3 12 Tf 100 300 Td (6) Tj ET BT /F4 12 Tf 100 200 Td (7) Tj ET",
-            &format!(
-                "/F2 {} /F3 {} /F4 {}",
-                font("GHIJKL+FakeDigits", b'1', 7),
-                font("MNOPQR+FakeDigits", b'6', 8),
-                font("STUVWX+OtherDigits", b'7', 9)
-            ),
+            &format!("{others} /F2 {} /F3 {f3} /F4 {}", font("GHIJKL+FakeDigits", b'1', 7), font("STUVWX+OtherDigits", b'7', 9)),
             &[digits("31", "0031"), digits("36", "0036"), digits("37", "0037")],
         )
     };
+    let page = || page_after("", &font("MNOPQR+FakeDigits", b'6', 8));
     // Runs read back join the subsets of one face into one run, so the fonts are counted where they are set.
     let set_in = |doc: &Document, font: &str| page_content(doc).matches(&format!("/{font} ")).count();
     let mut doc = page();
@@ -8303,6 +8317,20 @@ fn a_digit_the_paragraph_lacks_comes_from_another_subset_of_its_face() {
     if text::rewrite_block(&mut doc, 0, block, Some("שלום 17 בדיוק"), &text::BlockStyle::default()).is_ok() {
         assert_eq!(set_in(&reopen(&doc), "F4"), set_in(&page(), "F4"));
     }
+
+    // A subset of the same name that its descriptor makes bold is another face.
+    let bold = font("MNOPQR+FakeDigits", b'6', 8).replace(" /ToUnicode", " /FontDescriptor << /Type /FontDescriptor /FontWeight 700 >> /ToUnicode");
+    let mut doc = page_after("", &bold);
+    if text::rewrite_block(&mut doc, 0, block, Some("שלום 16 בדיוק"), &text::BlockStyle::default()).is_ok() {
+        assert_eq!(set_in(&reopen(&doc), "F3"), 1, "{}", page_content(&reopen(&doc)));
+    }
+
+    // Behind more fonts of another face than are read, the subset is still found.
+    let others: String = (0..80).map(|i| format!("/E{i:02} << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> ")).collect();
+    let mut doc = page_after(&others, &font("MNOPQR+FakeDigits", b'6', 8));
+    let edit = text::rewrite_block(&mut doc, 0, block, Some("שלום 16 בדיוק"), &text::BlockStyle::default()).unwrap();
+    assert_eq!(edit.substituted, None);
+    assert!(set_in(&reopen(&doc), "F3") > set_in(&page(), "F3"));
 }
 
 /// A whole word retyped takes the font of its first character, and a character that font lacks

@@ -87,10 +87,10 @@ pub(crate) fn editor_fill(text: Color32) -> Color32 {
 /// interface family's.
 pub(crate) fn source_faces(cx: &impl FacesCx, ctx: &egui::Context, doc: &pdfcraft_engine::Document, page: usize) -> BTreeMap<String, FontRef> {
     let programs: Vec<_> = doc.text_editor_fonts(page).into_iter().filter(|font| !font.choice_only).collect();
-    // Each program's face key, its resource and its document-face key.
-    let keys: Vec<(String, &str, String)> = programs
+    // Each program's face (key, weight and slant), its resource and its document-face key.
+    let keys: Vec<(FaceStyle, &str, String)> = programs
         .iter()
-        .map(|p| (pdfcraft_fonts::embedding::face_key(&p.face), p.resource.as_str(), format!("pdf-source-{}-{}", p.resource, p.bytes.len())))
+        .map(|p| (FaceStyle::of(&p.face, p.bold, p.italic), p.resource.as_str(), format!("pdf-source-{}-{}", p.resource, p.bytes.len())))
         .collect();
     let mut faces = BTreeMap::new();
     for (program, (face, resource, key)) in programs.iter().zip(&keys) {
@@ -110,8 +110,11 @@ pub(crate) fn source_faces(cx: &impl FacesCx, ctx: &egui::Context, doc: &pdfcraf
                     .filter(|c| inked.contains(c))
                     .filter_map(|c| Some((c, pdfcraft_fonts::glyph_top(&program.bytes, c)?)))
                     .collect();
-                let facts =
-                    FaceFacts { inked: Arc::new(inked), tops: Arc::new(tops), face: Arc::from(pdfcraft_fonts::embedding::face_key(&program.face)) };
+                let facts = FaceFacts {
+                    inked: Arc::new(inked),
+                    tops: Arc::new(tops),
+                    face: Arc::new(FaceStyle::of(&program.face, program.bold, program.italic)),
+                };
                 ctx.data_mut(|d| d.insert_temp(id, facts));
             }
             faces.insert(program.resource.clone(), face);
@@ -150,8 +153,23 @@ struct FaceFacts {
     /// How far above the baseline it draws the characters stand-in glyphs are fitted by
     /// ([`FitKind::references`]), in ems.
     tops: Arc<HashMap<char, f64>>,
-    /// Its face, the same for every subset of one face ([`pdfcraft_fonts::embedding::face_key`]).
-    face: Arc<str>,
+    /// Its face, the same for every subset of one face.
+    face: Arc<FaceStyle>,
+}
+
+/// A source font's face as the rewrite tells subsets apart: its name
+/// ([`pdfcraft_fonts::embedding::face_key`]), weight and slant.
+#[derive(Clone, PartialEq)]
+struct FaceStyle {
+    key: String,
+    bold: bool,
+    italic: bool,
+}
+
+impl FaceStyle {
+    fn of(face: &str, bold: bool, italic: bool) -> Self {
+        Self { key: pdfcraft_fonts::embedding::face_key(face), bold, italic }
+    }
 }
 
 /// Where `face`'s [`FaceFacts`] are kept.
@@ -178,7 +196,7 @@ fn drawn_by_font<'a>(
     let facts = |face: &FontRef| ctx.data(|d| d.get_temp::<FaceFacts>(facts_id(face)));
     let runs = || block.lines.iter().filter_map(|i| lines.get(*i));
     let mut drawn: Vec<(&str, HashSet<char>)> = Vec::new();
-    let mut own: Vec<Arc<str>> = Vec::new();
+    let mut own: Vec<Arc<FaceStyle>> = Vec::new();
     for font in pdfcraft_engine::TextBlock::fonts_by_use(runs()) {
         let Some(face) = faces.get(font) else { continue };
         let mut chars: HashSet<char> = runs().filter(|line| line.font == font).flat_map(|line| line.text.chars()).collect();
@@ -192,7 +210,7 @@ fn drawn_by_font<'a>(
         if drawn.iter().any(|(font, _)| *font == resource.as_str()) {
             continue;
         }
-        if let Some(facts) = facts(face).filter(|facts| !facts.face.is_empty() && own.contains(&facts.face)) {
+        if let Some(facts) = facts(face).filter(|facts| !facts.face.key.is_empty() && own.contains(&facts.face)) {
             drawn.push((resource.as_str(), facts.inked.iter().copied().collect()));
         }
     }

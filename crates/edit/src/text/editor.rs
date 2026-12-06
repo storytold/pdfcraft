@@ -11,6 +11,10 @@ pub struct TextEditorFont {
     pub resource: String,
     pub face: String,
     pub bytes: Vec<u8>,
+    /// Whether the PDF marks the face bold or italic, by its name or its descriptor: a subset of
+    /// the same name in another weight or slant is another face.
+    pub bold: bool,
+    pub italic: bool,
     /// A selectable replacement, rather than a source/matching preview face. Merely listing
     /// this choice must not reload an open editor's font atlas.
     pub choice_only: bool,
@@ -43,17 +47,20 @@ pub fn text_editor_fonts(doc: &Document, page: usize) -> Result<Vec<TextEditorFo
             continue;
         }
         budget -= bytes.len();
+        let metrics = pdfcraft_fonts::pdf::Metrics::from_dict_within(doc, &font, &mut decode);
         result.push(TextEditorFont {
             resource: String::from_utf8_lossy(name).into_owned(),
             face: pdfcraft_fonts::pdf::base_font_name(doc, &font).rsplit('+').next().unwrap_or_default().to_owned(),
             bytes,
+            bold: metrics.bold,
+            italic: metrics.italic,
             choice_only: false,
         });
     }
     // The approved full face follows all source subsets in the editor's font stack. It can
     // display newly inserted glyphs before Apply without changing the source text's face.
-    let source_faces: Vec<_> = result.iter().map(|p| p.face.clone()).collect();
-    for face in source_faces {
+    let source_faces: Vec<_> = result.iter().map(|p| (p.face.clone(), p.bold, p.italic)).collect();
+    for (face, bold, italic) in source_faces {
         for full in pdfcraft_fonts::embedding::matching_faces(&face) {
             if full.bytes.len() > budget || result.iter().any(|p| p.resource == format!("PCApproved{}", full.name())) {
                 continue;
@@ -63,6 +70,8 @@ pub fn text_editor_fonts(doc: &Document, page: usize) -> Result<Vec<TextEditorFo
                 resource: format!("PCApproved{}", full.name()),
                 face: face.clone(),
                 bytes: full.bytes.to_vec(),
+                bold,
+                italic,
                 choice_only: false,
             });
         }
@@ -76,6 +85,8 @@ pub fn text_editor_fonts(doc: &Document, page: usize) -> Result<Vec<TextEditorFo
             resource: builtin_thai_choice(&fonts),
             face: thai.family.into(),
             bytes: thai.bytes.to_vec(),
+            bold: false,
+            italic: false,
             choice_only: true,
         });
     }

@@ -362,7 +362,7 @@ impl FallbackBuilder {
             let (path, width) = type3_glyph(group.face, ch)?.ok_or_else(|| no_glyph_for(group.face, ch))?;
             let code = u8::try_from((group.glyphs.len() % self.per_font).saturating_add(1))
                 .map_err(|_| EditError::Invalid("replacement text has too many unique characters".into()))?;
-            group.glyphs.push(Type3Glyph { code, ch, path, width, fit: 1.0 });
+            group.glyphs.push(Type3Glyph { code, ch, path, width });
             self.glyphs = self.glyphs.saturating_add(1);
         }
         group.positions.push(position);
