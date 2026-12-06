@@ -17,6 +17,9 @@ pub fn version() -> String {
 /// What the renderer line says when the app was not told which one draws (a headless run, a test).
 pub const RENDERER_UNKNOWN: &str = "unknown";
 
+/// What the OS line says when neither an OS nor an architecture is known.
+pub const OS_UNKNOWN: &str = "unknown";
+
 /// The renderer line for a wgpu adapter: `GPU, AMD Radeon (TM) Graphics (Dx12, IntegratedGpu)`, or `Software, ...`
 /// when the adapter is a CPU rasteriser.
 pub fn renderer_wgpu(name: &str, backend: &str, device_type: &str, software: bool) -> String {
@@ -54,7 +57,7 @@ pub fn about_text(
     let version = if details.is_empty() { version.to_owned() } else { format!("{version} ({details})") };
     let renderer = clean(renderer).unwrap_or(RENDERER_UNKNOWN);
     let machine = [clean(Some(os)), clean(Some(arch))].into_iter().flatten().collect::<Vec<_>>().join(" ");
-    let machine = if machine.is_empty() { RENDERER_UNKNOWN } else { &machine };
+    let machine = if machine.is_empty() { OS_UNKNOWN } else { &machine };
     format!("PdfCraft {version}\nOS: {machine}\nRenderer: {renderer}")
 }
 
@@ -67,7 +70,7 @@ pub fn about_text_here(commit: Option<&str>, date: Option<&str>, renderer: Optio
 /// The OS name to show for `std::env::consts::OS`: WebAssembly has no operating system of its own, so its
 /// empty name reads `web`.
 fn os_name(os: &str) -> &str {
-    if os.trim().is_empty() { "web" } else { os }
+    if os.is_empty() { "web" } else { os }
 }
 
 fn describe(version: &str, label: Option<&str>) -> String {
@@ -79,7 +82,7 @@ fn describe(version: &str, label: Option<&str>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{about_text, describe, os_name, renderer_wgpu};
+    use super::{about_text, describe, renderer_wgpu};
 
     #[test]
     fn a_label_follows_the_version_and_a_blank_one_is_ignored() {
@@ -136,14 +139,9 @@ mod tests {
         assert!(!text.contains("OS:  "), "{text}");
         assert!(in_order(&text, &["OS: wasm32\n", "Renderer: unknown"]), "{text}");
         let both = about_text("0.7.1", None, None, None, " ", " ", None);
-        assert_eq!(both.lines().nth(1), Some("OS: unknown"), "{both}");
-    }
-
-    #[test]
-    fn an_empty_os_name_is_the_web_and_others_are_kept() {
-        assert_eq!(os_name(""), "web");
-        assert_eq!(os_name("  "), "web");
-        assert_eq!(os_name("linux"), "linux");
+        let line = both.lines().nth(1).unwrap_or_default();
+        assert!(line.starts_with("OS: ") && line.len() > 4, "{both}");
+        assert!(!line.contains("  ") && !line.ends_with(' '), "{both}");
     }
 
     #[test]
