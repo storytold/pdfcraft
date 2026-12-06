@@ -704,3 +704,40 @@ fn a_display_only_certified_form_with_a_password_value_takes_only_validation_dat
     s.mark_signed(id, stamped, None).unwrap();
     assert_eq!(s.get(id).unwrap().info.pages.len(), pages, "the pages shown stay");
 }
+
+/// The same over a plain AcroForm, which opening doesn't reconcile and so isn't shown for display
+/// only: its signed file holds a value in a text field with the Password flag (Table 231 says not
+/// to store one, but another program did). The document timestamp and the revocation evidence
+/// still go onto the file as it is, with the value left where it was signed: clearing it would
+/// be filling in a field in the same update, which the no-changes certification forbids.
+#[test]
+fn an_acroform_certified_with_no_changes_and_a_stored_password_takes_only_validation_data() {
+    let bytes = String::from_utf8(form()).unwrap().replace("/FT /Tx /T (name)", "/FT /Tx /Ff 8192 /V (1234) /T (name)");
+    let signed = certified_as_is(bytes.into_bytes(), 1);
+    assert!(pdfcraft_forms::has_password_values(&pdfcraft_cos::Document::open(signed.clone()).unwrap()), "the signed file holds it");
+    let mut s = Session::new().with_clock(|| 1_800_000_000);
+    s.set_trusted_certificates(vec![digital_id().certificate]);
+    let id = s.open("form.pdf", None, signed.clone(), None).unwrap();
+    assert_eq!(s.get(id).unwrap().certification(), Some(1));
+    s.save_bytes(id).expect("a plain AcroForm is not shown for display only: saving it is not refused");
+
+    let stamped = s.timestamp_document(id, &TestTsa(digital_id()), String::new()).expect("a document timestamp is permitted");
+    assert!(stamped.starts_with(&signed), "appended to the signed file");
+    let cert = certification_of(&stamped);
+    assert_eq!(cert.status, sign::Status::Valid, "{:?}", cert.details);
+    assert!(
+        matches!(&cert.modification, Modification::Allowed(k) if k.contains(&sign::kind::SIGNATURE) && !k.contains(&sign::kind::FORM_FILL)),
+        "{:?}",
+        cert.modification
+    );
+
+    let evidence = sign::dss::Evidence { certs: vec![digital_id().certificate.raw.clone()], ocsps: Vec::new(), crls: Vec::new() };
+    let ltv = s.embed_ltv(id, &evidence).expect("a document security store is permitted");
+    let cert = certification_of(&ltv);
+    assert_eq!(cert.status, sign::Status::Valid, "{:?}", cert.details);
+    assert!(
+        matches!(&cert.modification, Modification::Allowed(k) if k.contains(&sign::kind::SECURITY_STORE) && !k.contains(&sign::kind::FORM_FILL)),
+        "{:?}",
+        cert.modification
+    );
+}
