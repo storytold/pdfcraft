@@ -246,6 +246,14 @@ fn exec_event_skips_inactive_objects_and_handlers_for_other_sources() {
     inactive.children[0].children[0].presence = "inactive".into();
     let o = run_on(&inactive, "xfa.resolveNode('form1.s1.a').execEvent('click')", C);
     assert!(values(&o).is_empty(), "{:?}", o.effects);
+    // Inside a container the script makes inactive, or one the template makes so, it is inactive
+    // too (XFA 3.3 p. 68).
+    let o = run_on(&f, "var s = xfa.resolveNode('form1.s1'); s.presence = 'inactive'; s.a.execEvent('click')", C);
+    assert!(values(&o).is_empty(), "{:?}", o.effects);
+    let mut outer = f.clone();
+    outer.children[0].presence = "inactive".into();
+    let o = run_on(&outer, "xfa.resolveNode('form1.s1.a').execEvent('click')", C);
+    assert!(values(&o).is_empty(), "{:?}", o.effects);
     // Active again, it runs.
     let o = run_on(&f, "xfa.resolveNode('form1.s1.a').execEvent('click')", C);
     assert_eq!(values(&o), [("form1[0].s1[0].t[0]".to_string(), "ran".to_string())]);

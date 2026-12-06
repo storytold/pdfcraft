@@ -75,6 +75,20 @@ impl ExecState {
     }
 }
 
+/// Whether node `node` or a container around it is inactive.
+fn inactive_within(h: &XHost, node: usize) -> bool {
+    let mut at = Some(node);
+    // A parent chain is at most as long as there are nodes.
+    for _ in 0..h.nodes.len() {
+        let Some(n) = at.and_then(|i| h.nodes.get(i)) else { return false };
+        if &*n.presence == "inactive" {
+            return true;
+        }
+        at = n.parent;
+    }
+    false
+}
+
 /// `node.execEvent(activity)`: see the module comment. Returns undefined, as the object model's
 /// method does.
 pub(crate) fn exec_event(_: &JsValue, args: &[JsValue], r: &JsObject, ctx: &mut Context) -> JsResult<JsValue> {
@@ -83,8 +97,10 @@ pub(crate) fn exec_event(_: &JsValue, args: &[JsValue], r: &JsObject, ctx: &mut 
     let (handlers, som) = {
         let mut h = host(ctx)?.borrow_mut();
         let Some(n) = h.nodes.get(node) else { return Ok(JsValue::undefined()) };
-        // An inactive container's handlers don't run (p. 409), nor a removed instance's.
-        if n.gone || &*n.presence == "inactive" || n.kind == XfaKind::Form {
+        // An inactive container's handlers don't run (p. 409), nor a removed instance's. A
+        // container inside an inactive one is inactive too, whatever its own presence ("the
+        // inner containers inherit the outer container's restricted behavior", p. 68).
+        if n.gone || n.kind == XfaKind::Form || inactive_within(&h, node) {
             return Ok(JsValue::undefined());
         }
         let som = n.som.to_string();
