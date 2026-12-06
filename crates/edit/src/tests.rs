@@ -8540,6 +8540,193 @@ fn hebrew_letters_the_page_font_lacks_use_the_hebrew_face() {
     assert_eq!(text::text_blocks(&reopen(&doc), 0).unwrap()[0].text, "עברית מלאה");
 }
 
+/// The Korean face, or `None` in a build without craft-fonts. A build with craft-fonts must have
+/// one: the pinned revision carries NanumGothic, so a missing face fails here instead of letting
+/// the Korean tests pass without drawing anything.
+fn korean_face_or_skip() -> Option<&'static pdfcraft_fonts::EmbeddedFace> {
+    let face = pdfcraft_fonts::document_korean_font();
+    if face.is_none() {
+        assert!(pdfcraft_fonts::CRAFT_FONTS.is_empty(), "craft-fonts is built in but has no Korean face");
+        eprintln!("built without craft-fonts: the Korean Type 3 path is checked with CRAFT_FONTS_DIR");
+    }
+    face
+}
+
+/// The generated font `name` on page 1 of `doc`: its `/Name`, its glyph count, and how many of
+/// those glyphs have an outline (a path), as opposed to an empty box.
+fn type3_glyphs(doc: &Document, name: &str) -> (Vec<u8>, usize, usize) {
+    let p = pdfcraft_model::pages(doc).swap_remove(0);
+    let res = doc.resolve(p.dict.get(b"Resources").unwrap());
+    let fonts = doc.resolve(res.as_dict().unwrap().get(b"Font").unwrap());
+    let font = doc.resolve(fonts.as_dict().unwrap().get(name.as_bytes()).unwrap_or_else(|| panic!("no font {name}")));
+    let font = font.as_dict().unwrap();
+    let procs = doc.resolve(font.get(b"CharProcs").unwrap());
+    let procs = procs.as_dict().unwrap();
+    let mut outlined = 0;
+    for (_, glyph) in procs.iter() {
+        let pdfcraft_cos::Object::Stream(s) = &*doc.resolve(glyph) else { panic!("glyph stream") };
+        let path = String::from_utf8(s.decoded().unwrap()).unwrap();
+        assert!(path.starts_with(|c: char| c.is_ascii_digit()) && path.contains(" d1"), "{path}");
+        outlined += usize::from(path.contains(" m\n"));
+    }
+    (font.name(b"Name").unwrap_or_default().to_vec(), procs.iter().count(), outlined)
+}
+
+/// The distinct characters of `text`, and the distinct ones with ink (not whitespace).
+fn distinct_and_inked(text: &str) -> (usize, usize) {
+    let all = text.chars().collect::<std::collections::HashSet<_>>();
+    (all.len(), all.iter().filter(|c| !c.is_whitespace()).count())
+}
+
+/// Hangul is drawn with the Korean face from craft-fonts (NanumGothic), and so are the Latin
+/// letters and digits on its line; the Japanese faces have no Hangul, so it used to be refused.
+/// A build without the Korean face says so and changes nothing.
+#[test]
+fn korean_replacement_uses_the_korean_face() {
+    let mut doc = text_page("BT /F2 12 Tf 72 700 Td (ab) Tj ET");
+    let before = page_content_bytes(&doc, 0);
+    // Syllables, a compatibility jamo, Latin, digits and punctuation on one line.
+    let typed = "한글 편집 ㅋ 2026 (PDF), 가나다!";
+    let line = text::replace_line(&mut doc, 0, 0, typed);
+    let Some(korean) = korean_face_or_skip() else {
+        let Err(EditError::Invalid(msg)) = line else { panic!("expected a clear error, got {line:?}") };
+        assert!(msg.contains("Korean fallback font") && msg.contains("CRAFT_FONTS_DIR"), "{msg}");
+        assert_eq!(page_content_bytes(&doc, 0), before);
+        return;
+    };
+    assert_eq!(line.unwrap().substituted.as_deref(), Some("NanumGothic Type3"));
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(content.contains("/PCKo") && !content.contains("/PCJp"), "{content}");
+    let reopened = reopen(&doc);
+    assert_eq!(text::text_lines(&reopened, 0).unwrap()[0].text, typed);
+    // One glyph per distinct character, every one with ink outlined, in a font recognized as ours.
+    let (name, glyphs, outlined) = type3_glyphs(&reopened, "PCKo");
+    assert_eq!(name, b"PCKorean");
+    assert_eq!((glyphs, outlined), distinct_and_inked(typed));
+
+    // A whole paragraph too, then an edit of the edited line.
+    let mut doc = text_page("BT /F2 12 Tf 72 700 Td (ab) Tj ET");
+    assert_eq!(text::replace_block(&mut doc, 0, 0, "문단 전체를 한글로").unwrap().substituted.as_deref(), Some("NanumGothic Type3"));
+    assert_eq!(text::text_blocks(&reopen(&doc), 0).unwrap()[0].text, "문단 전체를 한글로");
+    text::replace_line(&mut doc, 0, 0, "다시 고침").unwrap();
+    assert_eq!(text::text_lines(&reopen(&doc), 0).unwrap()[0].text, "다시 고침");
+
+    // Hanja the Korean face lacks come from the Japanese faces, into the same Korean font. 働 is a
+    // Japanese-made character, outside the Korean character sets the Korean face covers; the
+    // Japanese faces come with the Korean one in craft-fonts.
+    assert!(pdfcraft_fonts::japanese_glyph_from(korean, '働').is_err(), "the Korean face has 働: pick another Japanese-only character");
+    assert!(pdfcraft_fonts::document_japanese_font().is_some(), "craft-fonts has the Korean face but no Japanese one");
+    let hanja = "노동 勞動 働";
+    let mut doc = text_page("BT /F2 12 Tf 72 700 Td (ab) Tj ET");
+    text::replace_line(&mut doc, 0, 0, hanja).unwrap();
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(content.contains("/PCKo") && !content.contains("/PCJp"), "{content}");
+    let reopened = reopen(&doc);
+    assert_eq!(text::text_lines(&reopened, 0).unwrap()[0].text, hanja);
+    let (_, glyphs, outlined) = type3_glyphs(&reopened, "PCKo");
+    assert_eq!((glyphs, outlined), distinct_and_inked(hanja));
+}
+
+/// A Korean replacement with more distinct characters than one generated font holds is split
+/// across `PCKo`, `PCKo1`, ..., which read back as one line.
+#[test]
+fn long_korean_replacement_is_split_across_korean_fonts() {
+    if korean_face_or_skip().is_none() {
+        return;
+    }
+    let typed = "가나다라 마바사";
+    let mut doc = text_page("BT /F2 12 Tf 72 700 Td (ab) Tj ET");
+    text::replace_line_with_limit(&mut doc, 0, 0, typed, 4).unwrap();
+    let reopened = reopen(&doc);
+    assert_eq!(text::text_lines(&reopened, 0).unwrap()[0].text, typed);
+    let (first, first_glyphs, first_outlined) = type3_glyphs(&reopened, "PCKo");
+    let (second, second_glyphs, second_outlined) = type3_glyphs(&reopened, "PCKo1");
+    assert_eq!((first.as_slice(), second.as_slice()), (&b"PCKorean"[..], &b"PCKorean"[..]));
+    assert_eq!((first_glyphs + second_glyphs, first_outlined + second_outlined), distinct_and_inked(typed));
+    assert!(first_glyphs <= 4 && second_glyphs <= 4);
+}
+
+/// Hebrew and Hangul on one line: the Hebrew face draws the line, and the Hangul it lacks comes
+/// from the Korean face, into the same Hebrew font.
+#[test]
+fn hebrew_and_korean_on_one_line() {
+    if korean_face_or_skip().is_none() || pdfcraft_fonts::document_hebrew_font(false).is_none() {
+        return;
+    }
+    let typed = "שלום 한글";
+    let mut doc = text_page("BT /F2 12 Tf 72 700 Td (ab) Tj ET");
+    text::replace_line(&mut doc, 0, 0, typed).unwrap();
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(content.contains("/PCHe") && !content.contains("/PCKo") && !content.contains("/PCJp"), "{content}");
+    let reopened = reopen(&doc);
+    let read = text::text_lines(&reopened, 0).unwrap()[0].text.clone();
+    let sorted = |s: &str| {
+        let mut c: Vec<char> = s.chars().filter(|c| !c.is_whitespace()).collect();
+        c.sort_unstable();
+        c
+    };
+    // Every character comes back; the order of a mixed-direction line is the reader's to choose.
+    assert_eq!(sorted(&read), sorted(typed), "{read:?}");
+    let (name, glyphs, outlined) = type3_glyphs(&reopened, "PCHe");
+    assert_eq!(name, b"PCHebrew");
+    assert_eq!((glyphs, outlined), distinct_and_inked(typed));
+}
+
+/// Hangul pasted as conjoining jamo (NFD, as macOS file names have it) is composed into
+/// syllables before it is drawn, one glyph per syllable, and style ranges given in the typed text
+/// still land on the characters they were given for.
+#[test]
+fn decomposed_korean_is_written_as_syllables() {
+    if korean_face_or_skip().is_none() {
+        return;
+    }
+    let nfd = "\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF} 2026";
+    let mut doc = text_page("BT /F2 12 Tf 72 700 Td (ab) Tj ET");
+    text::replace_line(&mut doc, 0, 0, nfd).unwrap();
+    let reopened = reopen(&doc);
+    assert_eq!(text::text_lines(&reopened, 0).unwrap()[0].text, "한글 2026");
+    // 한, 글, space, 2, 0, 6: no glyph for a lone jamo.
+    let (_, glyphs, outlined) = type3_glyphs(&reopened, "PCKo");
+    assert_eq!((glyphs, outlined), (6, 5));
+
+    // Styled paragraphs: ranges are given in the decomposed text.
+    let typed = "AB \u{1112}\u{1161}\u{11AB} CD";
+    let han = typed.find('\u{1112}').unwrap();
+    let han_end = han + "\u{1112}\u{1161}\u{11AB}".len();
+    let cd = typed.find("CD").unwrap();
+    let styled = |range: std::ops::Range<usize>| {
+        let style = BlockStyle {
+            ranges: vec![RangeStyle {
+                range,
+                family: None,
+                resource: None,
+                size: Some(18.0),
+                color: None,
+                underline: None,
+                char_spacing: None,
+                scale: None,
+            }],
+            ..Default::default()
+        };
+        let mut doc = text_page("BT /F2 12 Tf 72 700 Td (ab) Tj ET");
+        text::rewrite_block(&mut doc, 0, 0, Some(typed), &style).unwrap();
+        let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+        assert!(content.contains("/PCKo"), "{content}");
+        let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+        assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<String>().replace(' ', ""), "AB한CD", "{lines:?}");
+        // The text drawn at 18 pt, without spaces.
+        lines.iter().filter(|l| l.size == 18.0).map(|l| l.text.replace(' ', "")).collect::<String>()
+    };
+    // After the syllable, over its whole jamo sequence, and from its first jamo into "CD".
+    assert_eq!(styled(cd..cd + 2), "CD");
+    assert_eq!(styled(han..han_end), "한");
+    assert_eq!(styled(han..cd + 1), "한C");
+    // A range ending inside the sequence takes the whole syllable (a folded jamo ends with it);
+    // one starting inside it starts after the syllable, so the syllable isn't split.
+    assert_eq!(styled(han..han + 3), "한");
+    assert_eq!(styled(han + 3..cd + 2), "CD");
+}
+
 /// #2013: the dialog asks `first_undrawable` before offering OK, so it must refuse exactly what
 /// applying refuses: a Cyrillic footer was previewed (in the interface font) and then failed.
 #[test]
