@@ -796,8 +796,10 @@ mod native {
                         }
                         app.logic(&ctx, frame);
                         app.ui(ui, frame);
-                        let earlier = if input_owner == Some(window.key) { input_output.take() } else { None };
-                        app.finish_window_output(&ctx, earlier);
+                        if !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(&ctx) {
+                            let earlier = if input_owner == Some(window.key) { input_output.take() } else { None };
+                            app.finish_window_output(&ctx, earlier);
+                        }
                     });
                     if shown.output.close_requested.is_some() {
                         app.window_close_requested = true;

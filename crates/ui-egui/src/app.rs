@@ -1005,7 +1005,10 @@ impl PdfCraftApp {
         // pass's own copies, which replace it).
         self.drain_text_copies(&ctx);
         // The native menu bar (macOS): its clicks fire as commands and it takes this pass's command states, last.
-        crate::menus::frame(self, &ctx);
+        // A document window's sizing pass cannot fire commands, so it must not drain native clicks.
+        if !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(&ctx) {
+            crate::menus::frame(self, &ctx);
+        }
         // Screenshots are issued only after a settled pass that really drew the window.
         self.control_ui_pass(&ctx);
         // Addresses `open_url` queued: the runtime opens them in the browser.
