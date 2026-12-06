@@ -88,7 +88,16 @@ pub struct WindowsScan {
 
 impl WindowsScanner {
     pub fn open(id: &str, name: &str) -> Result<(Self, Capabilities), String> {
-        let device = ImageScanner::FromIdAsync(&HSTRING::from(id)).and_then(|op| op.join()).map_err(|e| e.to_string())?;
+        let op = ImageScanner::FromIdAsync(&HSTRING::from(id)).map_err(|e| e.to_string())?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while op.Status().map_err(|e| e.to_string())? == AsyncStatus::Started {
+            if Instant::now() >= deadline {
+                let _ = op.Cancel();
+                return Err("Windows timed out opening the selected scanner.".into());
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        let device = op.GetResults().map_err(|e| e.to_string())?;
         let scanner = Self { device };
         let mut caps = Capabilities { model: name.to_owned(), version: String::new(), profiles: Vec::new() };
         for mode in [Source::Glass, Source::Feeder, Source::Duplex] {
@@ -231,22 +240,41 @@ fn completed_paths(folder: &Path, count: u32) -> Result<Vec<std::path::PathBuf>,
 }
 
 fn read_files(paths: impl IntoIterator<Item = Result<std::path::PathBuf, String>>, root: &Path, scan: &mut WindowsScan) -> Result<(), String> {
-    let mut remaining = 512u64 * 1024 * 1024;
-    for path in paths {
-        let path = path?.canonicalize().map_err(|e| e.to_string())?;
-        if path.parent() != Some(root) {
-            return Err("Windows returned a scan outside its job folder.".into());
+    let order: Vec<_> = scan.files.iter().map(|(name, _)| name.clone()).collect();
+    let mut remaining = 512u64 * 1024 * 1024 - scan.files.iter().map(|(_, data)| data.len() as u64).sum::<u64>();
+    let mut saved: std::collections::BTreeMap<_, _> = std::mem::take(&mut scan.files).into_iter().collect();
+    let result = (|| {
+        for path in paths {
+            let path = path?;
+            // The driver can remove a completed spool file after Cancel. Its bytes are already safe.
+            if !saved.is_empty()
+                && path.parent().and_then(|p| p.canonicalize().ok()).as_deref() == Some(root)
+                && let Some((name, data)) = path.file_name().and_then(|n| n.to_str()).and_then(|n| saved.remove_entry(n))
+            {
+                scan.files.push((name, data));
+                continue;
+            }
+            let path = path.canonicalize().map_err(|e| e.to_string())?;
+            if path.parent() != Some(root) {
+                return Err("Windows returned a scan outside its job folder.".into());
+            }
+            let limit = remaining.min(128 * 1024 * 1024);
+            let mut data = Vec::new();
+            fs::File::open(&path).map_err(|e| e.to_string())?.take(limit + 1).read_to_end(&mut data).map_err(|e| e.to_string())?;
+            if data.len() as u64 > limit {
+                return Err("The scan reached the data limit.".into());
+            }
+            remaining -= data.len() as u64;
+            scan.files.push((path.file_name().unwrap_or_default().to_string_lossy().into_owned(), data));
         }
-        let limit = remaining.min(128 * 1024 * 1024);
-        let mut data = Vec::new();
-        fs::File::open(&path).map_err(|e| e.to_string())?.take(limit + 1).read_to_end(&mut data).map_err(|e| e.to_string())?;
-        if data.len() as u64 > limit {
-            return Err("The scan reached the data limit.".into());
-        }
-        remaining -= data.len() as u64;
-        scan.files.push((path.file_name().unwrap_or_default().to_string_lossy().into_owned(), data));
+        Ok(())
+    })();
+    if result.is_err() && !saved.is_empty() {
+        // A partially readable list cannot supersede the original completed prefix.
+        saved.extend(std::mem::take(&mut scan.files));
+        scan.files = order.into_iter().filter_map(|name| saved.remove(&name).map(|data| (name, data))).collect();
     }
-    Ok(())
+    result
 }
 
 impl WindowsJob {
@@ -300,7 +328,6 @@ impl WindowsJob {
                 report(ScanEvent::WindowsTransfer { files: count, bytes: last.1 });
                 if count > 0 {
                     // Windows completed before cancellation. Replace the provisional snapshot in driver order.
-                    scan.files.clear();
                     scan.warning = None;
                     if count > 512 {
                         scan.warning = Some("The scan reached the file limit.".into());
@@ -312,7 +339,14 @@ impl WindowsJob {
                     }
                 }
             }
-            Err(error) if !stopping => return Err(error.to_string()),
+            Err(error) if !stopping => {
+                let recovery =
+                    completed_paths(&root, files.load(Ordering::Acquire)).and_then(|paths| read_files(paths.into_iter().map(Ok), &root, &mut scan));
+                scan.warning = Some(match recovery {
+                    Ok(()) => error.to_string(),
+                    Err(detail) => format!("{error}. {detail}"),
+                });
+            }
             Err(_) => {}
         }
         if scan.files.is_empty() {
@@ -325,6 +359,17 @@ impl WindowsJob {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn final_list_reuses_saved_bytes_and_a_partial_list_preserves_the_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let mut scan = WindowsScan { files: vec![("front.png".into(), vec![1])], pdf: false, dpi: 300.0, warning: None };
+        assert!(read_files([Err("final list unavailable".into())], &root, &mut scan).is_err());
+        assert_eq!(scan.files, [("front.png".to_owned(), vec![1])]);
+        fs::write(root.join("back.png"), [2]).unwrap();
+        read_files([Ok(root.join("back.png")), Ok(root.join("front.png"))], &root, &mut scan).unwrap();
+        assert_eq!(scan.files, [("back.png".to_owned(), vec![2]), ("front.png".to_owned(), vec![1])]);
+    }
     #[test]
     fn windows_callback_counts_files_while_an_incomplete_file_reports_bytes() {
         let dir = tempfile::tempdir().unwrap();

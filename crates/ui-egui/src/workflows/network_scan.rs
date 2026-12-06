@@ -16,6 +16,38 @@ use picker::Picker;
 use progress::ScanProgress;
 const OPTIONS: &str = "create.scanner.settings";
 
+#[cfg(test)]
+mod notice_tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    #[test]
+    fn opening_and_scanning_notices_stay_separate_in_a_short_viewport() {
+        let mut h = Harness::builder().with_size(egui::vec2(600.0, 400.0)).build_ui_state(
+            |ui, app: &mut Option<PdfCraftApp>| {
+                let app = app.get_or_insert_with(|| {
+                    PdfCraftApp::install_runtime(ui.ctx());
+                    let mut app = PdfCraftApp::for_unit_tests();
+                    for label in ["First", "Second", "Third"] {
+                        app.notify(label);
+                    }
+                    app.opening_notice =
+                        Some(crate::OpeningNotice { token: 1, lang: crate::i18n::current(), label: "Opening audit document".into() });
+                    start(&mut app, "Reading audit scanner".into(), false);
+                    app
+                });
+                crate::notices::show(app, ui);
+            },
+            None,
+        );
+        h.run_steps(3);
+        let opening = h.get_all_by_label_contains("Opening audit document").map(|n| n.rect()).reduce(|a, b| a.union(b)).unwrap();
+        let scanner = h.get_all_by_label_contains("Reading audit scanner").map(|n| n.rect()).reduce(|a, b| a.union(b)).unwrap();
+        assert!(opening.is_positive() && scanner.is_positive());
+        assert!(opening.bottom() <= scanner.top(), "{opening:?} overlaps {scanner:?}");
+    }
+}
+
 pub(crate) enum Outcome {
     Connected(String, Box<Connection>, Capabilities),
     ConnectionFailed { address: String, manual: bool, reason: String },
@@ -142,9 +174,13 @@ pub(crate) fn cancel(app: &mut PdfCraftApp) {
     }
 }
 
+pub(crate) fn progress_visible(app: &PdfCraftApp) -> bool {
+    app.network_scan.active.is_some()
+}
+
 pub(crate) fn show_progress(app: &PdfCraftApp, ui: &mut egui::Ui) {
     if let Some(active) = &app.network_scan.active {
-        crate::notices::job_area(ui.ctx(), "scanner-progress", usize::from(app.opening_notice.is_some())).show(ui.ctx(), |ui| active.draw(ui));
+        active.draw(ui);
     }
 }
 
@@ -177,7 +213,7 @@ pub(crate) fn pass(app: &mut PdfCraftApp, ctx: &egui::Context) {
                 app.scanner_address = Some(address);
                 app.save_settings();
                 let driver = scanner.driver_caps().cloned();
-                let network = scanner.network_caps().cloned();
+                let network = scanner.network_caps();
                 app.network_scan.connected = Some((scanner, caps.clone()));
                 options(app, ctx, caps, driver, network);
             }

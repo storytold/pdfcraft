@@ -27,7 +27,7 @@ fn add_service(c: &mut Catalog, kind: &str, name: &str, host: &str, port: u16, f
     srv.extend(port.to_be_bytes());
     srv.extend(wire_name(host));
     feed(c, answer(&full, SRV, &srv));
-    let mut txt = Vec::new();
+    let mut txt = if fields.is_empty() { vec![0] } else { Vec::new() };
     for field in fields {
         txt.push(field.len() as u8);
         txt.extend(field.as_bytes());
@@ -71,6 +71,33 @@ fn standalone_queues_keep_distinct_keys_when_their_matching_names_coincide() {
 }
 
 #[test]
+fn queue_description_matches_a_unique_scanner_without_becoming_a_queue_key() {
+    let mut c = Catalog::default();
+    add_service(&mut c, SERVICES[0], "Desk scanner", "desk.local", 80, &[]);
+    let rows = add_queues(c.devices(), [("renamed queue", "Desk scanner"), ("Office", "Same label"), ("Office series", "Same label")]);
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().any(|d| d.name == "Desk scanner" && d.printer && d.can_scan()));
+    for key in ["queue:Office", "queue:Office series"] {
+        assert!(rows.iter().any(|d| d.id == key && d.model == "Same label"));
+    }
+}
+
+#[test]
+fn a_failed_browse_expires_only_due_records_and_a_settled_browse_does_not_guess_after_txt_expiry() {
+    let mut c = Catalog::default();
+    add_service(&mut c, SERVICES[0], "Desk", "desk.local", 80, &["rs=eSCL"]);
+    let now = Instant::now();
+    let owner = format!("Desk.{}", SERVICES[0]);
+    c.update(1, Record { name: owner, data: Data::Text(BTreeMap::from([("rs".into(), "eSCL".into())])), ttl: 0, cache_flush: false }, now);
+    c.finish_browse(now + Duration::from_millis(250), false);
+    assert!(c.devices()[0].can_scan());
+    c.finish_browse(now + Duration::from_secs(2), false);
+    assert!(!c.devices()[0].can_scan());
+    c.finish_browse(now + Duration::from_secs(2), true);
+    assert!(!c.devices()[0].can_scan());
+}
+
+#[test]
 fn two_scanners_of_the_same_model_keep_distinct_endpoints() {
     let mut c = Catalog::default();
     for (name, host, id) in [("Reception", "front.local", "UUID=first"), ("Back room", "back.local", "UUID=second")] {
@@ -80,6 +107,28 @@ fn two_scanners_of_the_same_model_keep_distinct_endpoints() {
     assert_eq!(d.len(), 2);
     assert_ne!(d[0].id, d[1].id);
     assert_ne!(d[0].addresses, d[1].addresses);
+}
+
+#[test]
+fn overlapping_links_offer_only_unambiguous_addresses() {
+    let mut c = Catalog::default();
+    add_service(&mut c, SERVICES[0], "Office", "office.local", 80, &[]);
+    let ip = IpAddr::from([192, 168, 1, 20]);
+    for link in [1, 2] {
+        c.update(link, Record { name: "office.local".into(), data: Data::Address(ip), ttl: 120, cache_flush: false }, Instant::now());
+    }
+    assert!(!c.devices()[0].can_scan());
+    let unique = IpAddr::from([192, 168, 1, 21]);
+    c.update(1, Record { name: "office.local".into(), data: Data::Address(unique), ttl: 120, cache_flush: false }, Instant::now());
+    assert_eq!(c.devices()[0].addresses, ["http://192.168.1.21/eSCL"]);
+}
+
+#[test]
+fn truncated_txt_does_not_replace_an_advertised_scan_path() {
+    let mut c = Catalog::default();
+    add_service(&mut c, SERVICES[0], "Office", "office.local", 80, &["rs=custom"]);
+    feed(&mut c, answer(&format!("Office.{}", SERVICES[0]), TXT, &[4, b'r', b's', b'=', b'x', 6, b'y']));
+    assert_eq!(c.devices()[0].addresses, ["http://office.local/custom"]);
 }
 
 #[test]

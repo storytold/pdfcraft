@@ -25,7 +25,7 @@ use pdfcraft_network_scan::windows_scan as platform;
 const KEY: &str = "create.scanner.devices";
 
 enum Update {
-    Printers(Vec<String>),
+    Printers(Vec<(String, String)>),
     #[cfg(any(windows, target_os = "linux"))]
     Installed(Result<Vec<(String, String)>, String>),
     Network(Vec<Device>),
@@ -50,7 +50,7 @@ impl Search {
                 wake.request_repaint();
             };
             let queues = printers.map_or_else(pdfcraft_engine::print::spool::printer_queues, |list| list());
-            publish(Update::Printers(queues.into_iter().map(|p| if p.description.is_empty() { p.name } else { p.description }).collect()));
+            publish(Update::Printers(queues.into_iter().map(|p| (p.name, p.description)).collect()));
             if stopped.load(Ordering::Acquire) {
                 return;
             }
@@ -99,7 +99,7 @@ impl DisplayOrder<String> for Rows<'_> {
 impl ItemSource<String> for Rows<'_> {}
 
 pub(super) struct Choice {
-    pub addresses: Vec<String>,
+    pub services: Vec<Vec<String>>,
     pub manual: bool,
     pub driver_device: Option<(String, String, String)>,
 }
@@ -109,7 +109,7 @@ pub(super) struct Picker {
     printer_source: Option<crate::print_ui::PrinterSource>,
     scanner_devices: Option<Vec<Device>>,
     searching: bool,
-    printers: Vec<String>,
+    printers: Vec<(String, String)>,
     installed: Vec<(String, String)>,
     network: Vec<Device>,
     rows: Vec<Device>,
@@ -185,7 +185,8 @@ impl Picker {
             let merge = discovery::with_sane;
             #[cfg(not(target_os = "linux"))]
             let merge = discovery::with_installed;
-            self.rows = merge(self.network.clone(), &self.printers, &self.installed);
+            let devices = merge(self.network.clone(), &[], &self.installed);
+            self.rows = discovery::add_queues(devices, self.printers.iter().map(|(name, description)| (name.as_str(), description.as_str())));
             self.prefer_available();
         }
     }
@@ -207,9 +208,7 @@ impl Picker {
                     !different_uuid && !different_driver && d.addresses.iter().any(|address| chosen.addresses.contains(address))
                 }))
             });
-            if let Some(device) = self.selected_device().cloned() {
-                self.explicit = Some(device);
-            }
+
             return;
         }
         let saved = unique(scanners.clone().filter(|d| d.id == self.saved || d.addresses.contains(&self.saved)));
@@ -222,6 +221,14 @@ impl Picker {
             self.selected = Some(device.id.clone());
             self.explicit = Some(device.clone());
         }
+    }
+
+    fn can_accept(&self) -> bool {
+        if self.manual {
+            return !self.address.trim().is_empty();
+        }
+        // Later replies may expose the same address on a second link.
+        self.selected_device().is_some_and(|d| !self.searching || d.addresses.is_empty())
     }
 
     fn selected_device(&self) -> Option<&Device> {
@@ -249,7 +256,11 @@ impl Picker {
                     (false, _) => tl!("No scan service available"),
                 };
                 let row = ListRow::new(d.name.clone())
-                    .detail(detail)
+                    .detail(if d.id.starts_with("queue:") && !d.model.is_empty() && d.model != d.name {
+                        format!("{detail} · {}", d.model)
+                    } else {
+                        detail.to_string()
+                    })
                     .icon(IconSpec::svg(IconId::new(icon)))
                     .strong(d.can_scan())
                     .state(item.row.clone())
@@ -277,7 +288,7 @@ impl StackDialog for Picker {
     fn show(&mut self, ui: &mut egui::Ui, _: &DialogStack) -> Option<DialogResult<Choice>> {
         self.poll();
         let mut accept = FooterButton::new(if self.manual { tl!("Connect") } else { tl!("Use scanner") }, DialogRole::Accept);
-        accept.set_enabled(if self.manual { !self.address.trim().is_empty() } else { self.selected_device().is_some() });
+        accept.set_enabled(self.can_accept());
         let shown =
             Dialog::new(tl!("Create PDF from scanner")).buttons([accept, FooterButton::new(tl!("Cancel"), DialogRole::Cancel)]).show(ui, |ui, _| {
                 let em = ui.text_style_height(&egui::TextStyle::Body);
@@ -334,18 +345,23 @@ impl StackDialog for Picker {
         if self.searching {
             ui.ctx().request_repaint_after(Duration::from_millis(150));
         }
-        shown.output.result(|| Choice {
-            manual: self.manual,
-            driver_device: self
-                .selected_device()
-                .filter(|_| !self.manual)
-                .and_then(|d| Some((d.installed_id()?.to_owned(), d.name.clone(), d.id.clone()))),
-            addresses: if self.manual {
-                vec![self.address.trim().into()]
-            } else {
-                self.selected_device().map(|d| d.addresses.clone()).unwrap_or_default()
-            },
-        })
+        shown
+            .output
+            .result(|| Choice {
+                manual: self.manual,
+                driver_device: self
+                    .selected_device()
+                    .filter(|_| !self.manual)
+                    .and_then(|d| Some((d.installed_id()?.to_owned(), d.name.clone(), d.id.clone()))),
+                services: if self.manual {
+                    vec![vec![self.address.trim().into()]]
+                } else {
+                    self.selected_device()
+                        .map(|d| if d.services.is_empty() { vec![d.addresses.clone()] } else { d.services.clone() })
+                        .unwrap_or_default()
+                },
+            })
+            .filter(|result| !matches!(result, DialogResult::Ok(_)) || self.can_accept())
     }
 }
 
@@ -359,6 +375,7 @@ mod tests {
             model: String::new(),
             printer: true,
             addresses: vec![address.into()],
+            services: vec![vec![address.into()]],
             windows_id: None,
             #[cfg(target_os = "linux")]
             sane_id: None,
@@ -439,5 +456,24 @@ mod tests {
         p.rows = vec![device("uuid:1", "addr-a"), device("uuid:2", "addr-a")];
         p.prefer_available();
         assert!(p.selected_device().is_none());
+    }
+
+    #[test]
+    fn explicit_endpoint_survives_a_provisional_uuid_merge() {
+        let mut p = picker();
+        p.rows = vec![device("mdns:a", "addr-a")];
+        p.choose("mdns:a");
+        p.searching = true;
+        assert!(!p.can_accept());
+        p.searching = false;
+        assert!(p.can_accept());
+        let mut merged = device("uuid:b", "addr-b");
+        merged.addresses.push("addr-a".into());
+        p.rows = vec![merged];
+        p.prefer_available();
+        assert_eq!(p.selected_device().unwrap().id, "uuid:b");
+        p.rows = vec![device("uuid:b", "addr-b"), device("uuid:a", "addr-a")];
+        p.prefer_available();
+        assert_eq!(p.selected_device().unwrap().id, "uuid:a");
     }
 }

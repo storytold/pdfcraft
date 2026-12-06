@@ -29,6 +29,7 @@ fn network_scanner_opens_one_unsaved_pdf_in_transfer_order() {
     let front = session.create_blank(300.0, 450.0, 1).unwrap();
     let back = session.create_blank(450.0, 300.0, 1).unwrap();
     let caps = r#"<s:ScannerCapabilities xmlns:s="http://schemas.hp.com/imaging/escl/2011/05/03" xmlns:p="http://www.pwg.org/schemas/2010/12/sm"><p:Version>2.62</p:Version><p:MakeAndModel>Test feeder</p:MakeAndModel><s:AdfDuplexInputCaps><s:MaxWidth>2550</s:MaxWidth><s:MaxHeight>4200</s:MaxHeight><s:SettingProfile><s:ColorMode>RGB24</s:ColorMode><p:DocumentFormat>application/pdf</p:DocumentFormat><s:DiscreteResolution><s:XResolution>300</s:XResolution><s:YResolution>300</s:YResolution></s:DiscreteResolution></s:SettingProfile></s:AdfDuplexInputCaps></s:ScannerCapabilities>"#;
+    let (acquisition_done, finished) = std::sync::mpsc::channel::<()>();
     let server = std::thread::spawn(move || {
         let steps: [(&str, u16, &str, &[u8]); 6] = [
             ("GET /eSCL/ScannerCapabilities ", 200, "", caps.as_bytes()),
@@ -45,12 +46,16 @@ fn network_scanner_opens_one_unsaved_pdf_in_transfer_order() {
         ];
         let mut steps = steps.into_iter().peekable();
         let mut held: Option<(std::net::TcpStream, Vec<u8>)> = None;
-        while let Some((prefix, ..)) = steps.peek() {
+        let mut served_terminal = false;
+        'requests: while let Some((prefix, ..)) = steps.peek() {
             let deadline = std::time::Instant::now() + Duration::from_secs(15);
             let stream = loop {
                 match listener.accept() {
                     Ok((stream, _)) => break stream,
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && std::time::Instant::now() < deadline => {
+                        if served_terminal && finished.try_recv().is_err_and(|e| e == std::sync::mpsc::TryRecvError::Disconnected) {
+                            break 'requests;
+                        }
                         std::thread::sleep(Duration::from_millis(5))
                     }
                     Err(e) => panic!("waiting for {prefix}: {e}"),
@@ -84,7 +89,12 @@ fn network_scanner_opens_one_unsaved_pdf_in_transfer_order() {
                 continue;
             }
             assert!(first.starts_with(prefix), "{first}");
-            let (prefix, status, fields, data) = steps.next().unwrap();
+            let (prefix, status, fields, data) = *steps.peek().unwrap();
+            if steps.len() == 1 && prefix.contains("ScannerStatus") {
+                served_terminal = true;
+            } else {
+                steps.next();
+            }
             if prefix.starts_with("POST") {
                 assert!(String::from_utf8(body).unwrap().contains("<scan:Duplex>true</scan:Duplex>"));
             }
@@ -103,7 +113,7 @@ fn network_scanner_opens_one_unsaved_pdf_in_transfer_order() {
         app.printer_source = Some(Arc::new(|| {
             vec![pdfcraft_engine::print::spool::Printer {
                 name: "Test print queue".into(),
-                description: String::new(),
+                description: "Shared office queue description".into(),
                 default: false,
                 two_sided: None,
             }]
@@ -113,7 +123,7 @@ fn network_scanner_opens_one_unsaved_pdf_in_transfer_order() {
     h.state_mut().run_command(&ctx, "create.scanner");
     h.run_steps(3);
     assert!(h.query_by_role_and_label(Role::TextInput, "Scanner address").is_none());
-    let printer = "Test print queue, No scan service available";
+    let printer = "Test print queue, No scan service available · Shared office queue description";
     let deadline = std::time::Instant::now() + Duration::from_secs(4);
     while h.query_by_role_and_label(Role::ListItem, printer).is_none() && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
@@ -140,6 +150,8 @@ fn network_scanner_opens_one_unsaved_pdf_in_transfer_order() {
     assert!(doc.path.is_none() && doc.dirty);
     let sizes: Vec<_> = doc.info.pages.iter().map(|p| (p.width, p.height)).collect();
     assert_eq!(sizes, [(300.0, 450.0), (450.0, 300.0)]);
+    assert!(h.query_all_by_label_contains("Scan stopped").next().is_none());
+    drop(acquisition_done);
     server.join().unwrap();
     if let Some(path) = std::env::var_os("PDFCRAFT_SCANNER_PICKER_SHOT").map(PathBuf::from) {
         let mut preview = scripted(Arc::new(ScriptedFiles::new()), Arc::new(ManualJobs::new()), egui::vec2(1080.0, 720.0), |_| {});

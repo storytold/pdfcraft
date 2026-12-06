@@ -1,8 +1,9 @@
-use super::process::{command, launch_error};
+use super::process::{chunk, command, launch_error, nonblocking};
 use crate::ScanEvent;
-use rustix::process::{Pid, Signal, kill_process};
+use rustix::process::{Pid, Signal, kill_process_group};
 use std::fs;
 use std::io::{self, Read};
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -66,23 +67,13 @@ impl Log {
 }
 
 // Progress overwrites the terminal line with CR; status records end in LF.
-fn read_log(mut pipe: impl Read, report: &impl Fn(ScanEvent)) -> io::Result<Log> {
-    let mut state = Log::default();
-    let mut buffer = [0u8; 4096];
-    let mut line = Vec::new();
-    loop {
-        let n = pipe.read(&mut buffer)?;
-        for &b in &buffer[..n] {
-            if matches!(b, b'\r' | b'\n') {
-                state.line(&String::from_utf8_lossy(&line), report);
-                line.clear();
-            } else if line.len() < 2048 {
-                line.push(b);
-            }
-        }
-        if n == 0 {
-            state.line(&String::from_utf8_lossy(&line), report);
-            return Ok(state);
+fn progress_bytes(state: &mut Log, line: &mut Vec<u8>, bytes: &[u8], report: &impl Fn(ScanEvent)) {
+    for &b in bytes {
+        if matches!(b, b'\r' | b'\n') {
+            state.line(&String::from_utf8_lossy(line), report);
+            line.clear();
+        } else if line.len() < 2048 {
+            line.push(b);
         }
     }
 }
@@ -120,6 +111,7 @@ impl SaneJob {
         let folder = tempfile::Builder::new().prefix("pdfcraft-scan-").tempdir().map_err(|e| e.to_string())?;
         let limit = if self.feeder { PAGE_LIMIT } else { 1 };
         let mut child = command()
+            .process_group(0)
             .current_dir(folder.path())
             .args(&self.args)
             .args(["--format=png", "--progress", "--batch=page-%06d.png"])
@@ -129,20 +121,39 @@ impl SaneJob {
             .spawn()
             .map_err(launch_error)?;
         report(ScanEvent::Scanning);
-        let pipe = child.stderr.take().ok_or("Could not read scan progress.")?;
+        let group = Pid::from_child(&child);
+        let mut pipe = child.stderr.take().ok_or("Could not read scan progress.")?;
         let mut warning = None;
-        let (status, log) = std::thread::scope(|scope| -> Result<_, String> {
-            let reader = scope.spawn(|| read_log(pipe, &report));
+        let mut log = Log::default();
+        let mut line = Vec::new();
+        let mut buf = [0; 4096];
+        let supervision = (|| -> std::io::Result<_> {
+            nonblocking(&pipe)?;
             let mut stopping = None;
             let mut next_check = Instant::now();
-            let status = loop {
-                if let Some(code) = child.try_wait().map_err(|e| e.to_string())? {
-                    break code;
+            let mut exited = None;
+            loop {
+                let n = chunk(&mut pipe, &mut buf)?;
+                if let Some(n) = n {
+                    progress_bytes(&mut log, &mut line, &buf[..n], &report);
                 }
                 let now = Instant::now();
-                if let Some(sent) = stopping {
+                if exited.is_none()
+                    && let Some(status) = child.try_wait()?
+                {
+                    exited = Some((status, now));
+                    continue; // Drain again after observing exit, including a final short write.
+                }
+                if let Some((status, at)) = exited {
+                    if n.unwrap_or(0) == 0 {
+                        return Ok(status);
+                    }
+                    if now.duration_since(at) > Duration::from_secs(2) {
+                        return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "The scanner progress pipe did not finish."));
+                    }
+                } else if let Some(sent) = stopping {
                     if now.duration_since(sent) >= Duration::from_secs(2) {
-                        let _ = child.kill();
+                        let _ = kill_process_group(group, Signal::KILL);
                     }
                 } else {
                     if cancelled() {
@@ -154,25 +165,35 @@ impl SaneJob {
                         }
                     }
                     if warning.is_some() {
-                        // scanimage handles SIGINT by cancelling SANE's active job.
-                        let _ = kill_process(Pid::from_child(&child), Signal::INT);
+                        let _ = kill_process_group(group, Signal::INT);
                         stopping = Some(now);
                     }
                 }
-                std::thread::sleep(Duration::from_millis(30));
-            };
-            let log = reader.join().map_err(|_| "The scan progress reader stopped.")?.map_err(|e| e.to_string())?;
-            Ok((status, log))
-        })?;
-        let empty = log.empty || status.code() == Some(7);
-        if warning.is_none() && !empty && !status.success() {
-            warning = Some(log.diagnostic.clone().unwrap_or_else(|| format!("The Linux scanner driver stopped ({status}).")));
-        } else if warning.is_none() && !empty {
-            warning = log.diagnostic;
-        }
+                if n.unwrap_or(0) == 0 {
+                    std::thread::sleep(Duration::from_millis(30));
+                }
+            }
+        })();
+        log.line(&String::from_utf8_lossy(&line), &report);
+        let recover_spool = supervision.is_err();
+        let (success, empty) = match supervision {
+            Ok(status) => {
+                let empty = log.empty || status.code() == Some(7);
+                if warning.is_none() && !empty {
+                    warning = log.diagnostic.or_else(|| (!status.success()).then(|| format!("The Linux scanner driver stopped ({status}).")));
+                }
+                (status.success(), empty)
+            }
+            Err(error) => {
+                let _ = kill_process_group(group, Signal::KILL);
+                let _ = child.wait();
+                warning = Some(error.to_string());
+                (false, log.empty)
+            }
+        };
         let mut result = SaneScan { files: Vec::new(), dpi: f64::from(self.dpi), warning };
         let mut remaining = JOB_BYTES;
-        let last = if result.warning.is_some() || !status.success() { log.completed.min(limit) } else { limit };
+        let last = if !recover_spool && (result.warning.is_some() || !success) { log.completed.min(limit) } else { limit };
         for page in 1..=last {
             let name = format!("page-{page:06}.png");
             match read_page(&folder.path().join(&name), remaining.min(PAGE_BYTES)) {
@@ -185,7 +206,10 @@ impl SaneJob {
                     if result.files.is_empty() {
                         return Err(e);
                     }
-                    result.warning = Some(e);
+                    result.warning = Some(match result.warning.take() {
+                        Some(reason) => format!("{reason}. {e}"),
+                        None => e,
+                    });
                     break;
                 }
                 Ok(None) => {
@@ -213,7 +237,8 @@ mod tests {
     fn progress_is_per_page_and_an_interrupted_page_is_not_complete() {
         let input=b"Scanning page 1\nProgress: 22.7%\rProgress: 100.0%\rScanned page 1. (scanner status = 5)\nScanning page 2\nProgress: 12.4%\rscanimage: sane_read: Operation was canceled\n";
         let events = std::cell::RefCell::new(Vec::new());
-        let log = read_log(input.as_slice(), &|event| events.borrow_mut().push(event)).unwrap();
+        let mut log = Log::default();
+        progress_bytes(&mut log, &mut Vec::new(), input, &|event| events.borrow_mut().push(event));
         assert_eq!(log.completed, 1);
         assert!(events.borrow().contains(&ScanEvent::SanePage { page: 2, percent: Some(12) }));
         assert!(log.diagnostic.unwrap().contains("canceled"));

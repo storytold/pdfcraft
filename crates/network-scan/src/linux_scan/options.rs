@@ -17,26 +17,49 @@ impl<'a> Options<'a> {
 
     pub fn choices(&self, key: &str) -> Vec<&'a str> {
         let Some(line) = self.value(key) else { return Vec::new() };
+        if line.contains("[read-only]") {
+            return self.current(key).into_iter().collect();
+        }
         let choices = line.split(" [").next().unwrap_or(line).trim();
         choices.split('|').map(str::trim).filter(|s| !s.is_empty() && !s.starts_with('[')).collect()
     }
 
     pub fn current(&self, key: &str) -> Option<&'a str> {
-        self.value(key)?.rsplit_once(" [")?.1.strip_suffix(']')
+        self.value(key)?.trim_end_matches(" [read-only]").rsplit_once(" [")?.1.strip_suffix(']')
+    }
+
+    pub fn writable(&self, key: &str) -> bool {
+        self.value(key).is_some_and(|line| !line.contains("[read-only]"))
     }
 
     pub fn dpi(&self) -> (Vec<u32>, Vec<&'static str>) {
-        if let Some(line) = self.value("--resolution") {
-            return (resolutions(line), vec!["--resolution"]);
+        let keys: &[&'static str] = if self.value("--resolution").is_some() { &["--resolution"] } else { &["--x-resolution", "--y-resolution"] };
+        let mut domain = Dpi::Range { first: 1, last: i32::MAX as i128, step: 1 };
+        let mut flags = Vec::new();
+        let mut preferred = vec![75, 100, 150, 200, 300, 400, 600, 1200];
+        if keys.iter().all(|key| self.value(key).is_none()) {
+            return (vec![0], flags);
         }
-        match (self.value("--x-resolution"), self.value("--y-resolution")) {
-            (Some(x), Some(y)) => {
-                let ys = resolutions(y);
-                (resolutions(x).into_iter().filter(|v| ys.contains(v)).collect(), vec!["--x-resolution", "--y-resolution"])
+        for &key in keys {
+            let Some(line) = self.value(key) else {
+                return (Vec::new(), Vec::new());
+            };
+            let current = self.current(key).unwrap_or("").trim_end_matches("dpi");
+            if let Ok(v) = current.parse() {
+                preferred.push(v);
             }
-            (None, None) => (vec![0], Vec::new()), // The backend sets its own resolution.
-            _ => (Vec::new(), Vec::new()),
+            let value = if self.writable(key) {
+                flags.push(key);
+                line
+            } else {
+                current
+            };
+            let Some(next) = Dpi::parse(value).and_then(|axis| domain.intersect(axis)) else {
+                return (Vec::new(), Vec::new());
+            };
+            domain = next;
         }
+        (domain.samples(preferred), flags)
     }
 
     pub fn geometry(&self) -> Option<[(f64, f64); 2]> {
@@ -45,7 +68,11 @@ impl<'a> Options<'a> {
             if !line.contains("mm") {
                 return None;
             }
-            let (a, b) = line.split_whitespace().next()?.split_once("..")?;
+            if !self.writable(name) {
+                let v = self.current(name)?.trim_end_matches("mm").parse::<f64>().ok()?;
+                return (v.is_finite() && v > 0.0).then_some((v, v));
+            }
+            let (a, b) = line.trim_start_matches("auto|").split_whitespace().next()?.split_once("..")?;
             let low = a.parse::<f64>().ok()?;
             let high = b.strip_suffix("mm")?.parse::<f64>().ok()?;
             (low.is_finite() && high.is_finite() && low >= 0.0 && high > 0.0 && high >= low).then_some((low, high))
@@ -54,36 +81,99 @@ impl<'a> Options<'a> {
     }
 }
 
-fn resolutions(line: &str) -> Vec<u32> {
-    let Some(token) = line.split_whitespace().next() else { return Vec::new() };
-    let token = token.trim_end_matches("dpi");
-    let mut values = if let Some((low, high)) = token.split_once("..") {
-        let (Ok(low), Ok(high)) = (low.parse::<f64>(), high.parse::<f64>()) else { return Vec::new() };
-        let step = line.split_once("(in steps of ").and_then(|(_, s)| s.split_once(')')).and_then(|(s, _)| s.parse::<f64>().ok()).unwrap_or(0.0);
-        let default = line.rsplit_once('[').and_then(|(_, s)| s.strip_suffix(']')).and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
-        let mut candidates = vec![low.ceil() as u32, 75, 100, 150, 200, 300, 400, 600, 1200, high.floor() as u32, default];
-        if step >= 1.0 && high >= low && (high - low) / step <= 32.0 {
-            candidates.extend((0..=((high - low) / step).floor() as u32).map(|i| (low + f64::from(i) * step).round() as u32));
+enum Dpi {
+    List(Vec<u32>),
+    Range { first: i128, last: i128, step: i128 },
+}
+
+// Intersect two arithmetic progressions. Extended Euclid gives the inverse
+// needed to find the first shared value without enumerating either range.
+fn shared_range(a: i128, b: i128, low: i128, high: i128, m: i128, n: i128) -> Option<(i128, i128, i128)> {
+    let (mut g, mut rem) = (m, n);
+    let (mut inv, mut next) = (1, 0);
+    while rem != 0 {
+        let q = g / rem;
+        (g, rem) = (rem, g % rem);
+        (inv, next) = (next, inv - q * next);
+    }
+    if (b - a) % g != 0 {
+        return None;
+    }
+    let period = m * (n / g);
+    let coincident = a + m * (((b - a) / g * inv).rem_euclid(n / g));
+    let first = low + (coincident - low).rem_euclid(period);
+    (first <= high).then(|| (first, high - (high - first) % period, period))
+}
+
+impl Dpi {
+    fn parse(line: &str) -> Option<Self> {
+        let token = line.trim_start_matches("auto|").split_whitespace().next()?.trim_end_matches("dpi");
+        if let Some((low, high)) = token.split_once("..") {
+            // scanimage prints SANE integer or 16.16 fixed-point values.
+            const UNIT: i128 = 65536;
+            let fixed = |s: &str| {
+                let x = s.parse::<f64>().ok()?;
+                (x.is_finite() && (0.0..=f64::from(i32::MAX)).contains(&x)).then(|| (x * UNIT as f64).round() as i128)
+            };
+            let low = fixed(low)?;
+            let high = fixed(high)?;
+            let step = match line.split_once("(in steps of ") {
+                Some((_, s)) => fixed(s.split_once(')')?.0)?,
+                None => 0,
+            };
+            let (first, last, step) = shared_range(0, low, low.max(UNIT), high, UNIT, step.max(1))?;
+            Some(Self::Range { first: first / UNIT, last: last / UNIT, step: step / UNIT })
+        } else {
+            let mut vals: Vec<_> = token
+                .split('|')
+                .filter_map(|s| s.trim_end_matches("dpi").parse::<f64>().ok())
+                .filter(|v| v.fract() == 0.0 && (1.0..=f64::from(i32::MAX)).contains(v))
+                .map(|v| v as u32)
+                .collect();
+            vals.sort_unstable();
+            vals.dedup();
+            Some(Self::List(vals))
         }
-        candidates
-            .into_iter()
-            .filter(|&n| {
-                let x = f64::from(n);
-                x >= low && x <= high && (step <= 0.0 || (((x - low) / step).round() - (x - low) / step).abs() < 0.0001)
-            })
-            .collect()
-    } else {
-        token
-            .split('|')
-            .filter_map(|s| s.trim_end_matches("dpi").parse::<f64>().ok())
-            .filter(|x| x.fract() == 0.0)
-            .map(|x| x as u32)
-            .collect::<Vec<_>>()
-    };
-    values.retain(|n| *n > 0);
-    values.sort_unstable();
-    values.dedup();
-    values
+    }
+
+    fn contains(&self, n: u32) -> bool {
+        match self {
+            Self::List(list) => list.binary_search(&n).is_ok(),
+            Self::Range { first, last, step } => {
+                let n = i128::from(n);
+                n >= *first && n <= *last && (n - first) % step == 0
+            }
+        }
+    }
+
+    fn intersect(self, other: Self) -> Option<Self> {
+        match (self, other) {
+            (Self::List(mut list), axis) | (axis, Self::List(mut list)) => {
+                list.retain(|n| axis.contains(*n));
+                Some(Self::List(list))
+            }
+            (Self::Range { first: a, last: x, step: m }, Self::Range { first: b, last: y, step: n }) => {
+                let (first, last, step) = shared_range(a, b, a.max(b), x.min(y), m, n)?;
+                Some(Self::Range { first, last, step })
+            }
+        }
+    }
+
+    fn samples(self, mut preferred: Vec<u32>) -> Vec<u32> {
+        match self {
+            Self::List(values) => values,
+            Self::Range { first, last, step } => {
+                if (last - first) / step <= 32 {
+                    return (0..=(last - first) / step).map(|i| (first + i * step) as u32).collect();
+                }
+                preferred.extend([first as u32, last as u32]);
+                preferred.retain(|n| self.contains(*n));
+                preferred.sort_unstable();
+                preferred.dedup();
+                preferred
+            }
+        }
+    }
 }
 
 pub(super) fn source(name: &str) -> Option<Source> {
@@ -139,7 +229,7 @@ mod tests {
     use crate::{Paper, Settings};
     #[test]
     fn advertised_settings_exclude_inactive_options_and_unsupported_dpi() {
-        assert_eq!(resolutions("75..300dpi (in steps of 75) [75]"), [75, 150, 225, 300]);
+        assert_eq!(Options("--resolution 75..300dpi (in steps of 75) [75]").dpi().0, [75, 150, 225, 300]);
         let opts = Options(
             "    --source Flatbed|ADF|ADF Duplex [Flatbed]\n    --mode Color|Gray [Color]\n    --resolution 100|200|300|600dpi [300]\n    --duplex[=(yes|no)] [inactive]\n    -x 0..215.9mm [210]\n    -y 0..355.6mm [297]",
         );
@@ -151,6 +241,15 @@ mod tests {
         assert!(mode.profile.region(Settings { dpi: 150, ..s }).is_none());
     }
 
+    #[test]
+    fn mixed_axes_and_automatic_options() {
+        let opts = Options("--x-resolution 103..503dpi (in steps of 10) [103]\n--y-resolution 104..404dpi (in steps of 3) [104]");
+        assert!(opts.dpi().0.contains(&113));
+        let opts = Options("--resolution auto|75..600dpi (in steps of 75) [300]\n-x auto|0..216mm [210]\n-y 0..300mm [297]");
+        assert!(opts.dpi().0.contains(&450));
+        assert_eq!(opts.geometry().unwrap()[0].1, 216.);
+        assert_eq!(Options("--resolution 300dpi [300] [read-only]").dpi(), (vec![300], vec![]));
+    }
     #[test]
     fn fixed_defaults_do_not_invent_paper_sizes_or_resolution_switches() {
         let mode = Mode::from_options(Source::DeviceDefault, Colour::DeviceDefault, vec![], &Options("")).unwrap();

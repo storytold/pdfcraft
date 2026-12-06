@@ -103,10 +103,13 @@ fn name(bytes: &[u8], start: usize) -> Option<(String, usize)> {
     None
 }
 
-fn properties(mut data: &[u8]) -> BTreeMap<String, String> {
+fn properties(mut data: &[u8]) -> Option<BTreeMap<String, String>> {
+    if data.is_empty() {
+        return None;
+    }
     let mut result = BTreeMap::new();
     while let Some((&len, rest)) = data.split_first() {
-        let Some((field, left)) = rest.split_at_checked(usize::from(len)) else { break };
+        let (field, left) = rest.split_at_checked(usize::from(len))?;
         if let Ok(value) = std::str::from_utf8(field)
             && let Some((key, v)) = value.split_once('=')
         {
@@ -114,7 +117,7 @@ fn properties(mut data: &[u8]) -> BTreeMap<String, String> {
         }
         data = left;
     }
-    result
+    Some(result)
 }
 
 pub(super) fn records(bytes: &[u8]) -> Option<Vec<Record>> {
@@ -158,7 +161,10 @@ pub(super) fn records(bytes: &[u8]) -> Option<Vec<Record>> {
                 }
                 Data::Service { host, port: word(bytes, start + 4)? }
             }
-            TXT => Data::Text(properties(raw)),
+            TXT => match properties(raw) {
+                Some(txt) => Data::Text(txt),
+                None => continue,
+            },
             A if raw.len() == 4 => Data::Address(Ipv4Addr::from(<[u8; 4]>::try_from(raw).ok()?).into()),
             AAAA if raw.len() == 16 => Data::Address(Ipv6Addr::from(<[u8; 16]>::try_from(raw).ok()?).into()),
             _ => continue,

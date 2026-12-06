@@ -22,6 +22,7 @@ pub struct Device {
     pub model: String,
     pub printer: bool,
     pub addresses: Vec<String>,
+    pub services: Vec<Vec<String>>,
     pub windows_id: Option<String>,
     #[cfg(target_os = "linux")]
     pub sane_id: Option<String>,
@@ -46,7 +47,7 @@ struct Service {
     instance: String,
     kind: String,
     withdrawing: [bool; 3],
-    custom_path: bool,
+    received_txt: bool,
     ptr_until: Option<Instant>,
     srv_until: Option<Instant>,
     txt_until: Option<Instant>,
@@ -215,7 +216,7 @@ impl Catalog {
                             service.txt_until = service.txt_until.map(|end| end.min(until));
                         } else {
                             service.txt_until = Some(until);
-                            service.custom_path = txt.get("rs").is_some_and(|rs| !matches!(rs.trim_matches('/'), "" | "eSCL"));
+                            service.received_txt = true;
                             service.txt = Some(txt);
                         }
                     }
@@ -253,9 +254,22 @@ impl Catalog {
     fn devices(&self) -> Vec<Device> {
         #[derive(Default)]
         struct Endpoints {
-            scan: Vec<String>,
-            print_hint: Vec<String>,
+            scan: Vec<Vec<String>>,
+            print_hint: Vec<Vec<String>>,
             has_scanner: bool,
+        }
+        let mut ip_links = BTreeMap::<IpAddr, BTreeSet<u32>>::new();
+        let mut host_links = BTreeMap::<String, BTreeSet<u32>>::new();
+        for ((link, host), ips) in &self.hosts {
+            for ip in ips.keys() {
+                ip_links.entry(*ip).or_default().insert(*link);
+            }
+            host_links.entry(host.clone()).or_default().insert(*link);
+        }
+        for ((link, _), service) in &self.services {
+            if let Some((host, _)) = &service.target {
+                host_links.entry(host.clone()).or_default().insert(*link);
+            }
         }
         let mut groups = BTreeMap::<String, (Device, Endpoints)>::new();
         let mut identities = BTreeMap::<(u32, String, &str), BTreeSet<String>>::new();
@@ -278,7 +292,7 @@ impl Catalog {
             let id = uuid.map_or_else(|| format!("mdns:{link}:{}:{name}@{host}", name.len()), |id| format!("uuid:{id}"));
             let printer = matches!(service.kind.as_str(), "_ipp._tcp.local" | "_ipps._tcp.local");
             let mut addresses = Vec::new();
-            if (!printer && (service.txt.is_some() || (self.settled && !service.custom_path)))
+            if (!printer && (service.txt.is_some() || (self.settled && !service.received_txt)))
                 || (printer && self.settled && txt("scan").eq_ignore_ascii_case("T"))
             {
                 let secure = service.kind == "_uscans._tcp.local";
@@ -286,11 +300,14 @@ impl Catalog {
                 let resource = if printer || txt("rs").trim_matches('/').is_empty() { "eSCL" } else { txt("rs").trim_matches('/') };
                 let port = if printer { 80 } else { *port };
                 let mut names = Vec::new();
-                if secure {
+                let local_ips = self.hosts.get(&(*link, host.clone()));
+                let hostname_usable = host_links.get(host).is_some_and(|links| links.len() == 1)
+                    && local_ips.is_none_or(|ips| ips.keys().all(|ip| ip_links[ip].len() == 1));
+                if secure && hostname_usable {
                     names.push(host.clone());
                 }
                 if let Some(ips) = self.hosts.get(&(*link, host.clone())) {
-                    for ip in ips.keys() {
+                    for ip in ips.keys().filter(|ip| ip_links[*ip].len() == 1) {
                         match ip {
                             IpAddr::V4(v) if v.is_private() || v.is_link_local() || v.is_loopback() => names.push(v.to_string()),
                             IpAddr::V6(v) if v.is_unique_local() || v.is_loopback() => names.push(format!("[{v}]")),
@@ -298,7 +315,7 @@ impl Catalog {
                         }
                     }
                 }
-                if !secure {
+                if !secure && hostname_usable {
                     names.push(host.clone());
                 }
                 for name in names {
@@ -317,6 +334,7 @@ impl Catalog {
                         model: String::new(),
                         printer: false,
                         addresses: Vec::new(),
+                        services: Vec::new(),
                         windows_id: None,
                         #[cfg(target_os = "linux")]
                         sane_id: None,
@@ -329,16 +347,19 @@ impl Catalog {
             }
             device.printer |= printer;
             if printer {
-                endpoints.print_hint.extend(addresses);
+                endpoints.print_hint.push(addresses);
             } else {
                 endpoints.has_scanner = true;
-                endpoints.scan.extend(addresses);
+                endpoints.scan.push(addresses);
             }
         }
         groups
             .into_values()
             .map(|(mut device, endpoints)| {
-                device.addresses = if endpoints.has_scanner { endpoints.scan } else { endpoints.print_hint };
+                device.services = if endpoints.has_scanner { endpoints.scan } else { endpoints.print_hint };
+                device.services.retain(|s| !s.is_empty());
+                device.services.sort_by_key(|s| s[0].starts_with("https:"));
+                device.addresses = device.services.iter().flatten().cloned().collect();
                 device.addresses.sort_by_key(|url| url.starts_with("https:"));
                 let mut seen = BTreeSet::new();
                 device.addresses.retain(|address| seen.insert(address.clone()));
@@ -401,6 +422,7 @@ fn merge_installed(mut devices: Vec<Device>, printers: &[String], scanners: &[(S
                 model: String::new(),
                 printer: false,
                 addresses: Vec::new(),
+                services: Vec::new(),
                 windows_id: None,
                 #[cfg(target_os = "linux")]
                 sane_id: None,
@@ -409,14 +431,25 @@ fn merge_installed(mut devices: Vec<Device>, printers: &[String], scanners: &[(S
             devices.push(d);
         }
     }
+    add_queues(devices, printers.iter().map(|name| (name.as_str(), "")))
+}
+
+/// Keep the spooler name as the key. Its optional description may identify a physical device.
+pub fn add_queues<'a>(mut devices: Vec<Device>, queues: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<Device> {
     let device_count = devices.len();
     let mut seen_queues = BTreeSet::new();
-    for name in printers {
+    let queues: Vec<_> = queues.into_iter().filter(|(name, _)| !name.trim().is_empty() && seen_queues.insert(*name)).collect();
+    let mut label_counts = BTreeMap::new();
+    for (_, description) in &queues {
+        *label_counts.entry(comparable(description)).or_insert(0usize) += 1;
+    }
+    for (name, description) in queues {
         let key = comparable(name);
-        if key.is_empty() || !seen_queues.insert(name) {
-            continue;
-        }
-        let mut candidates = devices[..device_count].iter_mut().filter(|d| matches(d, &key));
+        let label = comparable(description);
+        let matches_alias = |d: &Device, alias: &str| !alias.is_empty() && (comparable(&d.name) == alias || comparable(&d.model) == alias);
+        let unique_description = label_counts[&label] == 1;
+        let mut candidates =
+            devices[..device_count].iter_mut().filter(|d| matches_alias(d, &key) || (unique_description && matches_alias(d, &label)));
         if let Some(candidate) = candidates.next()
             && candidates.next().is_none()
         {
@@ -425,10 +458,11 @@ fn merge_installed(mut devices: Vec<Device>, printers: &[String], scanners: &[(S
         }
         devices.push(Device {
             id: format!("queue:{name}"),
-            name: name.clone(),
-            model: String::new(),
+            name: name.to_owned(),
+            model: description.to_owned(),
             printer: true,
             addresses: Vec::new(),
+            services: Vec::new(),
             windows_id: None,
             #[cfg(target_os = "linux")]
             sane_id: None,
@@ -443,6 +477,7 @@ pub fn browse(cancelled: impl Fn() -> bool, mut changed: impl FnMut(Vec<Device>)
     let mut catalog = Catalog::default();
     let mut last = Vec::new();
     let mut questions = SERVICES.into_iter().map(|s| (s.to_owned(), PTR)).collect::<Vec<_>>();
+    let mut result = Ok(());
     for round in 0..4 {
         if cancelled() {
             break;
@@ -454,7 +489,7 @@ pub fn browse(cancelled: impl Fn() -> bool, mut changed: impl FnMut(Vec<Device>)
             questions = SERVICES.into_iter().map(|s| (s.to_owned(), PTR)).collect();
         }
         let packets = questions.into_iter().filter_map(|(s, k)| dns::question(&s, k)).collect::<Vec<_>>();
-        transport::exchange(&packets, &cancelled, |link, packet| {
+        result = transport::exchange(&packets, &cancelled, |link, packet| {
             let now = Instant::now();
             catalog.expire(now);
             if let Some(records) = dns::records(packet) {
@@ -467,29 +502,38 @@ pub fn browse(cancelled: impl Fn() -> bool, mut changed: impl FnMut(Vec<Device>)
                 last = current.clone();
                 changed(current);
             }
-        })?;
+        });
+        if result.is_err() {
+            break;
+        }
         questions = catalog.missing();
     }
     if !cancelled() {
-        catalog.expire(Instant::now());
-        // At the bounded browse deadline a record already being withdrawn is not a usable endpoint.
-        for ips in catalog.hosts.values_mut() {
-            ips.retain(|_, address| !address.withdrawing);
-        }
-        let now = Instant::now();
-        for svc in catalog.services.values_mut() {
-            for (pending, expiry) in svc.withdrawing.into_iter().zip([&mut svc.ptr_until, &mut svc.srv_until, &mut svc.txt_until]) {
-                if pending {
-                    *expiry = Some(now);
-                }
-            }
-        }
-        catalog.expire(now);
-        catalog.settled = true;
+        catalog.finish_browse(Instant::now(), result.is_ok());
         let current = catalog.devices();
         if current != last {
             changed(current);
         }
     }
-    Ok(())
+    result
+}
+
+impl Catalog {
+    fn finish_browse(&mut self, now: Instant, settled: bool) {
+        if settled {
+            // The bounded browse ended. Do not select a record still being withdrawn.
+            for ips in self.hosts.values_mut() {
+                ips.retain(|_, address| !address.withdrawing);
+            }
+            for svc in self.services.values_mut() {
+                for (pending, expiry) in svc.withdrawing.into_iter().zip([&mut svc.ptr_until, &mut svc.srv_until, &mut svc.txt_until]) {
+                    if pending {
+                        *expiry = Some(now);
+                    }
+                }
+            }
+        }
+        self.expire(now);
+        self.settled = settled;
+    }
 }

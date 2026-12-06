@@ -34,10 +34,13 @@ impl Resolver for LanResolver {
     }
 }
 
+pub type InspectPdf = fn(Vec<u8>) -> Result<(Vec<u8>, usize), String>;
+
 #[derive(Clone, Debug)]
 pub struct Scanner {
     base: Url,
     agent: Agent,
+    inspect_pdf: Option<InspectPdf>,
 }
 
 struct JobLocation {
@@ -81,7 +84,13 @@ impl Scanner {
         if input.is_empty() || input.len() > 512 {
             return Err("Enter the scanner's local network address.".into());
         }
-        let value = if input.contains("://") { input.to_owned() } else { format!("http://{input}") };
+        let value = if input.parse::<std::net::Ipv6Addr>().is_ok() {
+            format!("http://[{input}]")
+        } else if input.contains("://") {
+            input.to_owned()
+        } else {
+            format!("http://{input}")
+        };
         let mut base = Url::parse(&value).map_err(|_| "Invalid scanner address.")?;
         if !matches!(base.scheme(), "http" | "https")
             || base.host().is_none()
@@ -111,7 +120,7 @@ impl Scanner {
             .timeout_resolve(Some(Duration::from_secs(5)))
             .timeout_global(Some(Duration::from_secs(60)))
             .build();
-        Ok(Self { base, agent: Agent::with_parts(config, DefaultConnector::default(), LanResolver) })
+        Ok(Self { base, inspect_pdf: None, agent: Agent::with_parts(config, DefaultConnector::default(), LanResolver) })
     }
 
     fn endpoint(&self, path: &str) -> Result<Url, String> {
@@ -136,6 +145,12 @@ impl Scanner {
         }
         let bytes = response.body_mut().with_config().limit(XML_LIMIT).read_to_vec().map_err(|e| e.to_string())?;
         String::from_utf8(bytes).map_err(|_| "The scanner returned invalid XML text.".into())
+    }
+
+    /// Inspect each delivered document before counting it as complete.
+    pub fn with_pdf_inspector(mut self, inspect: InspectPdf) -> Self {
+        self.inspect_pdf = Some(inspect);
+        self
     }
 
     pub fn capabilities(&self) -> Result<Capabilities, String> {
@@ -228,8 +243,11 @@ impl Scanner {
         let mut output = Acquisition::default();
         // A feeder may wait for a full stack before sending one PDF. Release it even while the worker
         // is blocked inside NextDocument. The monitor exits as soon as this job's receiver finishes.
-        let transfer =
-            Self { base: self.base.clone(), agent: Agent::with_parts(self.agent.config().clone(), DefaultConnector::default(), LanResolver) };
+        let transfer = Self {
+            base: self.base.clone(),
+            inspect_pdf: self.inspect_pdf,
+            agent: Agent::with_parts(self.agent.config().clone(), DefaultConnector::default(), LanResolver),
+        };
         let released = std::sync::OnceLock::new();
         let release = || *released.get_or_init(|| self.release(&job.endpoint));
         let faulty = std::sync::atomic::AtomicBool::new(false);
@@ -343,6 +361,7 @@ impl Scanner {
     ) -> Result<(), String> {
         let next = format!("{}/NextDocument", job.endpoint.as_str());
         let mut bytes: u64 = 0;
+        let mut verified_pages = 0usize;
         let mut retry_until = None::<Instant>;
 
         loop {
@@ -391,7 +410,10 @@ impl Scanner {
                         return Err(error);
                     }
                     if state.completed && !output.documents.is_empty() {
-                        return Ok(());
+                        if verified_pages > 0 && state.images.is_some_and(|n| n as usize == verified_pages) {
+                            return Ok(());
+                        }
+                        return Err("The scanner finished, but the last document request timed out. Verify the received pages.".into());
                     }
                     if !state.processing {
                         return Err("The scanner timed out waiting for a document.".into());
@@ -412,6 +434,7 @@ impl Scanner {
                     let limit = limits.pdf_bytes.min(JOB_LIMIT - bytes);
                     // The header measures wire bytes; the reader may yield decoded bytes.
                     let identity = res.headers().get("Content-Encoding").is_none_or(|v| v.as_bytes().eq_ignore_ascii_case(b"identity"));
+                    let close_delimited = !res.headers().contains_key("Content-Length") && !res.headers().contains_key("Transfer-Encoding");
                     let body = res.body_mut();
                     let length = body.content_length().filter(|n| *n > 0 && identity);
                     let mut reader = body.with_config().limit(limit + 1).reader();
@@ -439,6 +462,14 @@ impl Scanner {
                     if !pdf.starts_with(b"%PDF-") {
                         return Err("The scanner returned a document that is not a PDF.".into());
                     }
+                    if close_delimited && !pdf.trim_ascii_end().ends_with(b"%%EOF") {
+                        return Err("The scanner closed the connection before delivering a complete PDF.".into());
+                    }
+                    if let Some(inspect) = self.inspect_pdf {
+                        let (checked, pages) = inspect(pdf)?;
+                        pdf = checked;
+                        verified_pages = verified_pages.saturating_add(pages);
+                    }
                     bytes += pdf.len() as u64;
                     output.documents.push(pdf);
                     progress(ScanEvent::Received(output.documents.len()));
@@ -458,6 +489,15 @@ impl Scanner {
                     }
                     let have_pages = !output.documents.is_empty();
                     if have_pages && (state.completed || (!feeder && status == 404 && !state.processing)) {
+                        if state.completed
+                            && verified_pages > 0
+                            && let Some(count) = state.images
+                            && count as usize != verified_pages
+                        {
+                            return Err(format!(
+                                "The scanner reported {count} scanned images, but the received PDFs contain {verified_pages} pages."
+                            ));
+                        }
                         return Ok(());
                     }
                     if state.empty && output.documents.is_empty() && !state.processing {
@@ -560,8 +600,21 @@ fn read_status(xml: &str, job: Option<&JobLocation>, feeder: bool) -> State {
         for info in nodes.filter(|n| n.tag_name().name() == "JobInfo") {
             let value = |name: &str| info.children().find(|n| n.tag_name().name() == name).and_then(|n| n.text());
             if !value("JobUri").is_some_and(|u| {
-                job.endpoint.path().rsplit_once("/ScanJobs/").is_some_and(|(_, id)| u.strip_prefix("/ScanJobs/") == Some(id))
-                    || job.endpoint.join(u).is_ok_and(|v| v == job.endpoint || v == job.reported)
+                job.endpoint.join(u).is_ok_and(|v| {
+                    v == job.endpoint
+                        || v == job.reported
+                        || (matches!(v.scheme(), "http" | "https")
+                            && v.username().is_empty()
+                            && v.password().is_none()
+                            && (v.path() == job.endpoint.path()
+                                || job
+                                    .endpoint
+                                    .path()
+                                    .rsplit_once("/ScanJobs/")
+                                    .is_some_and(|(_, id)| v.path().strip_prefix("/ScanJobs/") == Some(id)))
+                            && v.query().is_none()
+                            && v.fragment().is_none())
+                })
             }) {
                 continue;
             }
@@ -659,6 +712,14 @@ mod transfer_tests {
 
     #[test]
     fn hatch_open_and_short_job_uri_refer_to_the_correct_job() {
+        let ipv6 = Scanner::new("fd00::8").unwrap();
+        assert_eq!(ipv6.base.host_str(), Some("[fd00::8]"));
+        let local = Scanner::new("192.168.1.12").unwrap().job_location("one").unwrap();
+        let alias =
+            "<ScannerStatus><JobInfo><JobUri>http://office.local/eSCL/ScanJobs/one</JobUri><JobState>Completed</JobState></JobInfo></ScannerStatus>";
+        assert!(read_status(alias, Some(&local), true).completed);
+        assert!(read_status(&alias.replace("/eSCL/ScanJobs/", "/ScanJobs/"), Some(&local), true).completed);
+        assert!(!read_status(&alias.replace("ScanJobs/one", "ScanJobs/two"), Some(&local), true).completed);
         let job = Scanner::new("http://scanner.local/custom").unwrap().job_location("one").unwrap();
         let xml = "<ScannerStatus><AdfState>ScannerAdfHatchOpen</AdfState><JobInfo><JobUri>/ScanJobs/two</JobUri><ImagesCompleted>77</ImagesCompleted></JobInfo><JobInfo><JobUri>/ScanJobs/one</JobUri><ImagesCompleted>2</ImagesCompleted></JobInfo></ScannerStatus>";
         let status = read_status(xml, Some(&job), true);
@@ -668,6 +729,56 @@ mod transfer_tests {
             let xml = xml.replace("HatchOpen", fault);
             assert!(read_status(&xml, None, true).problem.unwrap().contains(fault));
             assert!(read_status(&xml, None, false).problem.is_none());
+        }
+    }
+
+    #[test]
+    fn a_header_timeout_needs_confirmation_of_every_received_page() {
+        for (images, complete) in [(Some(2), true), (Some(3), false), (None, false)] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let scan = Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap().with_pdf_inspector(|doc| Ok((doc, 2)));
+            let job = scan.job_location("one").unwrap();
+            let worker = std::thread::spawn(move || {
+                let mut held = None;
+                for path in ["page", "wait", "status"] {
+                    let (mut s, _) = listener.accept().unwrap();
+                    s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                    let mut reader = BufReader::new(&s);
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    assert!(line.contains(if path == "status" { "/ScannerStatus " } else { "/NextDocument " }));
+                    loop {
+                        line.clear();
+                        if reader.read_line(&mut line).unwrap() == 0 || line.trim().is_empty() {
+                            break;
+                        }
+                    }
+                    match path {
+                        "page" => s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\n%PDF-A").unwrap(),
+                        "wait" => held = Some(s),
+                        _ => {
+                            let count = images.map(|v| format!("<ImagesCompleted>{v}</ImagesCompleted>")).unwrap_or_default();
+                            let xml = format!(
+                                "<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Completed</JobState>{count}</JobInfo></ScannerStatus>"
+                            );
+                            write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{xml}", xml.len()).unwrap();
+                        }
+                    }
+                }
+                drop(held);
+            });
+            let mut output = Acquisition::default();
+            let result = scan.receive_with_limits(
+                &job,
+                true,
+                &mut output,
+                &|| false,
+                &|_| {},
+                TransferLimits { headers: Duration::from_millis(200), ..TransferLimits::default() },
+            );
+            worker.join().unwrap();
+            assert_eq!(result.is_ok(), complete);
+            assert_eq!(output.documents, [b"%PDF-A"]);
         }
     }
 }

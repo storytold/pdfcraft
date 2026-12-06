@@ -12,7 +12,8 @@ try {
     $udp = [Net.Sockets.UdpClient]::new([Net.Sockets.AddressFamily]::InterNetwork)
     $udp.ExclusiveAddressUse = $false
     $udp.Client.SetSocketOption([Net.Sockets.SocketOptionLevel]::Socket, [Net.Sockets.SocketOptionName]::ReuseAddress, $true)
-    $udp.Client.Bind([Net.IPEndPoint]::new([Net.IPAddress]::Any, 5353))
+    try { $udp.Client.Bind([Net.IPEndPoint]::new([Net.IPAddress]::Any, 5353)) }
+    catch [Net.Sockets.SocketException] { $udp.Client.Bind([Net.IPEndPoint]::new([Net.IPAddress]::Any, 0)) }
     $udp.Client.SetSocketOption([Net.Sockets.SocketOptionLevel]::IP, [Net.Sockets.SocketOptionName]::MulticastTimeToLive, 255)
     $udp.Client.SetSocketOption([Net.Sockets.SocketOptionLevel]::IP, [Net.Sockets.SocketOptionName]::PacketInformation, $true)
     $buffer = [byte[]]::new(9001)
@@ -31,18 +32,22 @@ try {
         if (!$line.Length) { continue }
         $bytes = [byte[]]::new($line.Length / 2)
         for ($i=0; $i -lt $bytes.Length; $i++) { $bytes[$i] = [Convert]::ToByte($line.Substring($i * 2, 2), 16) }
+        if ($udp.Client.LocalEndPoint.Port -ne 5353) {
+            $bytes[$bytes.Length - 2] = $bytes[$bytes.Length - 2] -bor 128
+        }
         $packets.Add($bytes)
     }
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $nextSend = 0
     $nextHeartbeat = 0
     $received = 0
+    $sent = $false
     while ($clock.ElapsedMilliseconds -lt 1700 -and $received -lt 256) {
         if ($clock.ElapsedMilliseconds -ge $nextSend -and $nextSend -lt 1500) {
             foreach ($ip in $interfaces) {
                 try {
                     $udp.Client.SetSocketOption([Net.Sockets.SocketOptionLevel]::IP, [Net.Sockets.SocketOptionName]::MulticastInterface, $ip.GetAddressBytes())
-                    foreach ($packet in $packets) { [void]$udp.Send($packet, $packet.Length, $destination) }
+                    foreach ($packet in $packets) { [void]$udp.Send($packet, $packet.Length, $destination); $sent = $true }
                 } catch [Net.Sockets.SocketException] { continue }
             }
             $nextSend += 1000
@@ -60,6 +65,7 @@ try {
         }
         if ($clock.ElapsedMilliseconds -ge $nextHeartbeat) { [Console]::WriteLine(); $nextHeartbeat += 120 }
     }
+    if (!$sent) { throw "Could not send scanner discovery queries on any interface." }
 } catch {
     [Console]::WriteLine('ERROR ' + $_.Exception.Message)
     exit 1

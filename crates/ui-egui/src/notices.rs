@@ -171,17 +171,21 @@ pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        show_opening(app, ui);
-        crate::workflows::network_scan::show_progress(app, ui);
+        if app.opening_notice.is_some() || crate::workflows::network_scan::progress_visible(app) {
+            job_area(&ctx).show(&ctx, |ui| {
+                show_opening(app, ui);
+                crate::workflows::network_scan::show_progress(app, ui);
+            });
+        }
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn job_area(ctx: &egui::Context, id: &'static str, extra: usize) -> egui::Area {
+fn job_area(ctx: &egui::Context) -> egui::Area {
     let screen = ctx.content_rect();
     let cards = craft::ui::runtime::toast::cards(ctx, &craft::ui::runtime::env::WindowKey::main()).len();
-    let lift = (28.0 + (cards + extra) as f32 * 120.0).min((screen.height() - 72.0).max(28.0));
-    egui::Area::new(egui::Id::unique(id))
+    let lift = (28.0 + cards as f32 * 120.0).min((screen.height() - 72.0).max(28.0));
+    egui::Area::new(egui::Id::unique("pdfcraft-job-notices"))
         .order(egui::Order::Tooltip)
         .pivot(egui::Align2::CENTER_BOTTOM)
         .fixed_pos(screen.center_bottom() - egui::vec2(0.0, lift))
@@ -191,14 +195,12 @@ pub(crate) fn job_area(ctx: &egui::Context, id: &'static str, extra: usize) -> e
 #[cfg(not(target_arch = "wasm32"))]
 fn show_opening(app: &PdfCraftApp, ui: &mut egui::Ui) {
     let Some(notice) = &app.opening_notice else { return };
-    let ctx = ui.ctx().clone();
-    let _ = job_area(&ctx, "opening-notice", 0).show(&ctx, |ui| {
-        Notice::new(Tone::Neutral, notice.label.clone())
-            .layout(NoticeLayout::Toast)
-            .announce(Politeness::Polite)
-            .content(Spinner::new().label(notice.label.clone()), |_| {})
-            .show(ui);
-    });
+
+    Notice::new(Tone::Neutral, notice.label.clone())
+        .layout(NoticeLayout::Toast)
+        .announce(Politeness::Polite)
+        .content(Spinner::new().label(notice.label.clone()), |_| {})
+        .show(ui);
 }
 
 /// The notice an end is about.

@@ -25,4 +25,4 @@ nix = { version = "0.31.3", features = ["net", "uio"] }
 rustix = { version = "1.1.6", features = ["net"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "1.1.6", features = ["process"] }
+rustix = { version = "1.1.6", features = ["process", "fs"] }

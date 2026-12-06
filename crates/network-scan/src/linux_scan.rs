@@ -69,7 +69,7 @@ impl SaneScanner {
         let mut last_error = None;
         let explicit_duplex = sources.iter().any(|(s, _)| *s == Source::Duplex);
         for (source, token) in sources {
-            let args: Vec<String> = token.into_iter().map(|v| format!("--source={v}")).collect();
+            let args: Vec<String> = token.filter(|_| first.writable("--source")).into_iter().map(|v| format!("--source={v}")).collect();
             let source_listing = if token == first.current("--source") || token.is_none() {
                 listing.clone()
             } else {
@@ -82,11 +82,20 @@ impl SaneScanner {
                 }
             };
             let src = Options(&source_listing);
-            let mut variants = vec![(source, args.clone(), source_listing.clone())];
+            let fixed_duplex = (!src.writable("--duplex") && src.current("--duplex").is_some_and(|v| v.eq_ignore_ascii_case("yes")))
+                || (!src.writable("--adf-mode") && src.current("--adf-mode").is_some_and(|v| v.eq_ignore_ascii_case("duplex")));
+            let mode = if source == Source::Feeder && fixed_duplex { Source::Duplex } else { source };
+            let mut variants = vec![(mode, args.clone(), source_listing.clone())];
             if source == Source::Feeder
                 && let Some((off, on)) = duplex_args(&src)
             {
-                variants[0].1.push(off);
+                let mut simplex = args.clone();
+                simplex.push(off);
+                variants.clear();
+                match options(id, &simplex) {
+                    Ok(text) => variants.push((source, simplex, text)),
+                    Err(error) => last_error = Some(error),
+                }
                 if !explicit_duplex {
                     let mut both = args;
                     both.push(on);
@@ -110,7 +119,9 @@ impl SaneScanner {
                 }
                 for (colour, token) in colours {
                     let mut args = base.clone();
-                    if let Some(t) = token {
+                    if let Some(t) = token
+                        && opts.writable("--mode")
+                    {
                         args.push(format!("--mode={t}"));
                     }
                     let other;
@@ -152,7 +163,11 @@ impl SaneScanner {
         if let Some([x, y]) = m.area {
             let (w, h) = settings.paper.dimensions(m.profile.max);
             let mm = |n: u32, range: (f64, f64)| (f64::from(n) * 25.4 / 300.).clamp(range.0, range.1);
-            args.extend(["-x".into(), format!("{:.3}", mm(w, x)), "-y".into(), format!("{:.3}", mm(h, y))]);
+            for (flag, size, range) in [("-x", w, x), ("-y", h, y)] {
+                if range.0 != range.1 {
+                    args.extend([flag.into(), format!("{:.3}", mm(size, range))]);
+                }
+            }
         }
         let mut check = args.clone();
         check.extend(["--dont-scan".into(), "--format=png".into()]);
@@ -162,8 +177,11 @@ impl SaneScanner {
 }
 
 fn duplex_args(opts: &Options<'_>) -> Option<(String, String)> {
-    if opts.value("--duplex").is_some_and(|v| v.contains("yes|no")) {
+    if opts.writable("--duplex") && opts.value("--duplex").is_some_and(|v| v.contains("yes|no")) {
         return Some(("--duplex=no".into(), "--duplex=yes".into()));
+    }
+    if !opts.writable("--adf-mode") {
+        return None;
     }
     let modes = opts.choices("--adf-mode");
     let off = modes.iter().find(|s| s.eq_ignore_ascii_case("simplex"))?;

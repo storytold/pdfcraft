@@ -18,14 +18,26 @@ fn caps() -> String {
 
 struct Reply(&'static str, &'static str, u16, &'static str, Vec<u8>);
 
-fn serve(replies: Vec<Reply>) -> (Scanner, std::thread::JoinHandle<()>) {
+struct Server {
+    stop: std::sync::mpsc::Sender<()>,
+    thread: std::thread::JoinHandle<()>,
+}
+impl Server {
+    fn join(self) -> std::thread::Result<()> {
+        drop(self.stop);
+        self.thread.join()
+    }
+}
+
+fn serve(replies: Vec<Reply>) -> (Scanner, Server) {
     serve_with_cancel(replies, None)
 }
 
-fn serve_with_cancel(replies: Vec<Reply>, cancel_on_transfer: Option<std::sync::Arc<AtomicBool>>) -> (Scanner, std::thread::JoinHandle<()>) {
+fn serve_with_cancel(replies: Vec<Reply>, cancel_on_transfer: Option<std::sync::Arc<AtomicBool>>) -> (Scanner, Server) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let scanner = Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap();
     listener.set_nonblocking(true).unwrap();
+    let (stop, stopped) = std::sync::mpsc::channel();
     let server = std::thread::spawn(move || {
         let mut held_transfer = None;
         let mut last_pdf = None::<Instant>;
@@ -82,6 +94,7 @@ fn serve_with_cancel(replies: Vec<Reply>, cancel_on_transfer: Option<std::sync::
                     ("XResolution", "300"),
                     ("Width", "2550"),
                     ("Height", "3300"),
+                    ("ContentRegionUnits", "escl:ThreeHundredthsOfInches"),
                     ("DocumentFormat", "application/pdf"),
                 ] {
                     assert!(doc.descendants().any(|n| n.tag_name().name() == key && n.text() == Some(value)), "{key}");
@@ -113,13 +126,43 @@ fn serve_with_cancel(replies: Vec<Reply>, cancel_on_transfer: Option<std::sync::
             }
             let hold_for_poll = headers == "hold for status";
             let headers = if hold_for_poll { "" } else { headers };
-            let length = if headers.contains("Transfer-Encoding: chunked") { String::new() } else { format!("Content-Length: {}\r\n", body.len()) };
+            let length = if headers == "close delimited" || headers.contains("Transfer-Encoding: chunked") {
+                String::new()
+            } else {
+                format!("Content-Length: {}\r\n", body.len())
+            };
+            let headers = if headers == "close delimited" { "" } else { headers };
             let mut response = format!("HTTP/1.1 {status} Reply\r\n{headers}{length}Connection: close\r\n\r\n").into_bytes();
+            let terminal = path == "/eSCL/ScannerStatus" && replies.peek().is_none() && body.windows(9).any(|s| s == b"Completed");
             response.extend(body);
             if hold_for_poll {
                 waiting_for_poll = Some((stream, response));
             } else {
                 stream.write_all(&response).unwrap();
+                drop(stream);
+                if terminal {
+                    while matches!(stopped.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)) {
+                        match listener.accept() {
+                            Ok((mut s, _)) => {
+                                s.set_nonblocking(false).unwrap();
+                                s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                                let mut line = String::new();
+                                let mut reader = BufReader::new(&s);
+                                reader.read_line(&mut line).unwrap();
+                                assert!(line.starts_with("GET /eSCL/ScannerStatus "));
+                                loop {
+                                    line.clear();
+                                    if reader.read_line(&mut line).unwrap() == 0 || line.trim().is_empty() {
+                                        break;
+                                    }
+                                }
+                                s.write_all(&response).unwrap();
+                            }
+                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(5)),
+                            Err(e) => panic!("{e}"),
+                        }
+                    }
+                }
             }
         }
         assert!(waiting_for_poll.is_none());
@@ -133,7 +176,7 @@ fn serve_with_cancel(replies: Vec<Reply>, cancel_on_transfer: Option<std::sync::
             }
         }
     });
-    (scanner, server)
+    (scanner, Server { stop, thread: server })
 }
 
 const JOB: &str = "/eSCL/ScanJobs/one";
@@ -143,6 +186,36 @@ fn create() -> Reply {
 }
 fn duplex() -> Settings {
     Settings { source: Source::Duplex, colour: Colour::Gray, paper: Paper::Letter, dpi: 300 }
+}
+
+#[test]
+fn close_delimited_eof_preserves_only_the_finished_pdf() {
+    let front = b"%PDF-first\n%%EOF\n";
+    let (scanner, server) = serve(vec![
+        create(),
+        Reply("GET", NEXT, 200, "close delimited", front.to_vec()),
+        Reply("GET", NEXT, 200, "close delimited", b"%PDF-unfinished".to_vec()),
+        Reply("DELETE", JOB, 204, "", vec![]),
+    ]);
+    let scan = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), || false, |_| {}).unwrap();
+    assert_eq!(scan.documents, [front]);
+    assert!(scan.warning.unwrap().contains("complete PDF"));
+    server.join().unwrap();
+}
+
+#[test]
+fn terminal_job_with_more_images_than_delivered_pages_is_partial() {
+    let (scanner,server)=serve(vec![
+        create(),Reply("GET",NEXT,200,"",b"%PDF-A".to_vec()),
+        Reply("GET",NEXT,410,"",vec![]),
+        Reply("GET","/eSCL/ScannerStatus",200,"",b"<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Completed</JobState><ImagesCompleted>3</ImagesCompleted></JobInfo></ScannerStatus>".to_vec()),
+        Reply("DELETE",JOB,204,"",vec![]),
+    ]);
+    let result =
+        scanner.with_pdf_inspector(|bytes| Ok((bytes, 2))).acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), || false, |_| {}).unwrap();
+    assert_eq!(result.documents, [b"%PDF-A"]);
+    assert!(result.warning.unwrap().contains("3 scanned images"));
+    server.join().unwrap();
 }
 fn status(adf: &str) -> Reply {
     Reply("GET", "/eSCL/ScannerStatus", 200, "", format!("<ScannerStatus><AdfState>{adf}</AdfState></ScannerStatus>").into_bytes())
@@ -404,6 +477,7 @@ fn reports_partial_bytes_for_fixed_and_chunked_transfers_without_guessing_a_job_
         [1, 2]
     );
     assert_eq!(job.documents, [first, second]);
+    assert!(job.warning.is_none());
     server.join().unwrap();
 }
 
