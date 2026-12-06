@@ -694,6 +694,25 @@ fn preferences_keep_the_floating_toolbar_in_the_page_margin() {
     assert_eq!(toolbar(&h), start, "the toolbar did not come back with the rail");
 }
 
+/// The rail moved to the left in Preferences on Home, where neither the rail nor the toolbar shows, leaves the floating
+/// toolbar past the Tools pane once a document opens, not over it.
+#[test]
+fn a_rail_moved_on_home_keeps_the_toolbar_past_the_tools_pane_once_a_document_opens() {
+    use egui::accesskit::Role;
+    let mut h = harness(|_| {});
+    h.set_option("dialog", "preferences").unwrap();
+    h.run_steps(3);
+    pick_preference(&mut h, None, "Navigation rail side", "Left");
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens");
+    h.run_steps(4);
+    let (tools, bar) = (tools_dock_rect(&h), h.get_by_role_and_label(Role::Toolbar, "Toolbar").rect());
+    assert!(tools.right() <= bar.left(), "the toolbar at {bar:?} covers the Tools pane at {tools:?}");
+    assert!(bar.left() - tools.right() < bar.width(), "the toolbar at {bar:?} left the margin beside the Tools pane at {tools:?}");
+}
+
 /// One automation request that closes the Tools pane and moves the rail to the left leaves the floating toolbar just
 /// past the rail, not over it: the Tools pane's rule moves it by the pane's width and the rail's by the rest (#9348).
 #[test]
