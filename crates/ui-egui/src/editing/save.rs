@@ -557,8 +557,8 @@ impl PdfCraftApp {
         let old_path = self.session.get(id).and_then(|d| d.path.clone());
         match self.session.mark_saved(id, bytes, path.clone()) {
             Ok(()) => {
-                if let (Some(old), Some(new)) = (old_path.as_deref(), path) {
-                    self.move_export_folder(Path::new(old), PathBuf::from(new));
+                if let Some(new) = path {
+                    self.move_export_folder(old_path.as_deref().map(Path::new), PathBuf::from(new));
                 }
                 self.forget_recovery(id);
                 self.placed_signatures.remove(&id);

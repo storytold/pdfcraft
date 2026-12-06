@@ -535,9 +535,7 @@ impl PdfCraftApp {
             let old_path = app.session.get(doc_id).and_then(|d| d.path.clone());
             let new_path = path.to_string_lossy().into_owned();
             app.session.mark_signed(doc_id, signed, Some(new_path.clone())).map_err(|e| e.to_string())?;
-            if let Some(old) = old_path {
-                app.move_export_folder(std::path::Path::new(&old), PathBuf::from(new_path));
-            }
+            app.move_export_folder(old_path.as_deref().map(std::path::Path::new), PathBuf::from(new_path));
             // Then its postSign scripts; what they change is a change after signing, to save.
             // What they say shows once signing is done, after the notice that it was saved.
             // The file is signed and saved by now: a postSign step that fails is said, not a failure.

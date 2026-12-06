@@ -309,7 +309,7 @@ fn export_start_folder_with(
             return Some(parent.to_path_buf());
         }
     }
-    fallback.filter(|d| !d.as_os_str().is_empty()).map(Path::to_path_buf)
+    fallback.filter(|d| !d.as_os_str().is_empty() && dir_exists(d)).map(Path::to_path_buf)
 }
 
 impl PdfCraftApp {
@@ -320,13 +320,23 @@ impl PdfCraftApp {
         }
     }
 
-    /// Carry a document's remembered export folder to `new` after Save As or Rename.
-    pub(crate) fn move_export_folder(&mut self, old: &Path, new: PathBuf) {
-        if old == new {
+    /// Remember `dir` for document `id` under its path now, not the one `captured` when its picker
+    /// opened: the panel can be modeless (macOS) and a rename or Save As meanwhile moved the document.
+    pub(crate) fn remember_export_folder_of(&mut self, id: crate::DocId, captured: Option<PathBuf>, dir: PathBuf) {
+        let path = self.session.get(id).and_then(|d| d.path.as_deref().map(PathBuf::from)).or(captured);
+        if let Some(path) = path {
+            self.remember_export_folder(path, dir);
+        }
+    }
+
+    /// Carry a document's remembered export folder to `new` after Save As or Rename. `old` is `None`
+    /// for a document that had no file yet.
+    pub(crate) fn move_export_folder(&mut self, old: Option<&Path>, new: PathBuf) {
+        if old == Some(new.as_path()) {
             return;
         }
         // The file saved over at `new` no longer exists as itself, so its remembered folder goes too.
-        match self.export_folders.remove(old) {
+        match old.and_then(|old| self.export_folders.remove(old)) {
             Some(dir) => {
                 self.export_folders.insert(new, dir);
             }
@@ -368,11 +378,7 @@ impl PdfCraftApp {
                 request = request.directory(dir);
             }
             self.pick_first(request, None, move |app, _, dir| {
-                // The panel can be modeless (macOS): a rename meanwhile moved the document, so ask for its path now.
-                let path = app.session.get(id).and_then(|d| d.path.as_deref().map(PathBuf::from)).or(doc_path);
-                if let Some(path) = path {
-                    app.remember_export_folder(path, dir.clone());
-                }
+                app.remember_export_folder_of(id, doc_path, dir.clone());
                 task(app, dir)
             });
         }
@@ -528,6 +534,9 @@ mod tests {
 
         assert_eq!(export_start_folder(Some(&doc_path), &HashMap::new(), Some(&fallback)), Some(fallback));
         assert_eq!(export_start_folder(Some(&doc_path), &HashMap::new(), None), None);
+        // A last-used folder deleted since is no start either.
+        assert_eq!(export_start_folder(Some(&doc_path), &HashMap::new(), Some(&root.0.join("deleted_fallback"))), None);
+        assert_eq!(export_start_folder(None, &HashMap::new(), Some(&root.0.join("deleted_fallback"))), None);
     }
 
     #[test]
@@ -552,22 +561,27 @@ mod tests {
         let picked = PathBuf::from("/exports");
 
         // No entry -> nothing inserted.
-        app.move_export_folder(&old, new.clone());
+        app.move_export_folder(Some(&old), new.clone());
         assert!(app.export_folders.is_empty());
 
         // Remembered entry moves to the new path.
         app.remember_export_folder(old.clone(), picked.clone());
-        app.move_export_folder(&old, new.clone());
+        app.move_export_folder(Some(&old), new.clone());
         assert_eq!(app.export_folders.get(&old), None);
         assert_eq!(app.export_folders.get(&new), Some(&picked));
 
         // Same path -> kept in place.
-        app.move_export_folder(&new, new.clone());
+        app.move_export_folder(Some(&new), new.clone());
         assert_eq!(app.export_folders.get(&new), Some(&picked));
 
         // Saving a document with no entry over a file that had one drops the replaced file's entry.
         let other = PathBuf::from("/docs/c.pdf");
-        app.move_export_folder(&other, new.clone());
+        app.move_export_folder(Some(&other), new.clone());
+        assert_eq!(app.export_folders.get(&new), None);
+
+        // So does saving or signing a document that had no file yet over it.
+        app.remember_export_folder(new.clone(), picked.clone());
+        app.move_export_folder(None, new.clone());
         assert_eq!(app.export_folders.get(&new), None);
     }
 }

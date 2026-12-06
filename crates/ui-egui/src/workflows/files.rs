@@ -592,7 +592,8 @@ impl PdfCraftApp {
         if !self.plain_file_names(&named) {
             return;
         }
-        let doc_path = self.active_ids().and_then(|(_, id)| self.session.get(id)).and_then(|d| d.path.as_deref()).map(std::path::PathBuf::from);
+        let active = self.active_ids().map(|(_, id)| id);
+        let doc_path = active.and_then(|id| self.session.get(id)).and_then(|d| d.path.as_deref()).map(std::path::PathBuf::from);
         let fallback = self.host.files().last_folder("export.folder");
         let mut request = PickRequest::folder("export.folder").title(title);
         if let Some(dir) = crate::export_ui::export_start_folder(doc_path.as_deref(), &self.export_folders, fallback.as_deref()) {
@@ -601,8 +602,8 @@ impl PdfCraftApp {
         {
             let write = move |app: &mut Self, ctx: &egui::Context, picked: Picked| {
                 let Some(dir) = picked.first_path() else { return };
-                if let Some(path) = doc_path {
-                    app.remember_export_folder(path, dir.clone());
+                if let Some(id) = active {
+                    app.remember_export_folder_of(id, doc_path, dir.clone());
                 }
                 for (name, bytes) in &named {
                     if let Err(e) = app.host.files().write(&dir.join(name), bytes, WriteIntent::SaveAs) {
@@ -834,10 +835,8 @@ impl PdfCraftApp {
         }
         self.pick_file(request, None, move |app, _, picked| {
             let Some(path) = picked.first_path() else { return };
-            if let Some(doc_path) = doc_path
-                && let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty())
-            {
-                app.remember_export_folder(doc_path, dir.to_path_buf());
+            if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+                app.remember_export_folder_of(id, doc_path, dir.to_path_buf());
             }
             match app.host.files().write(&path, &bytes, WriteIntent::SaveAs) {
                 Ok(_) => app.notify_fmt("Exported to {path}", &[("path", &path.display().to_string())]),
@@ -912,10 +911,8 @@ impl PdfCraftApp {
         }
         self.pick_file(request, None, move |app, ctx, picked| {
             let Some(path) = picked.first_path() else { return };
-            if let Some(doc_path) = doc_path
-                && let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty())
-            {
-                app.remember_export_folder(doc_path, dir.to_path_buf());
+            if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+                app.remember_export_folder_of(id, doc_path, dir.to_path_buf());
             }
             // Include what was typed while the save panel was open (#166).
             if !app.commit_typing_in(ctx, id) {
