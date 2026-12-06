@@ -45,6 +45,29 @@ pub fn is_suspect(confidence: Option<f32>) -> bool {
     confidence.is_some_and(|c| band_for(c) == ConfidenceBand::Low)
 }
 
+/// The mark the built-in engine leaves for a letter its alphabet lacks (`á`, `ñ`, `ß`, any
+/// letter outside unaccented Latin): a `?` with a letter or digit straight after it, as in
+/// `formaci?n` or `?Qu?`. A `?` that ends a word is left alone: that is how a question ends.
+pub fn has_stand_in(text: &str) -> bool {
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '?' && chars.peek().is_some_and(|next| next.is_alphanumeric()) {
+            return true;
+        }
+    }
+    false
+}
+
+/// A word to review: its confidence is in the Low band ([`is_suspect`]), or the engine
+/// reported no confidence, so the bands have nothing to say, and its text carries a stand-in
+/// ([`has_stand_in`]). A reported confidence always decides alone.
+pub fn is_suspect_word(text: &str, confidence: Option<f32>) -> bool {
+    match confidence {
+        Some(_) => is_suspect(confidence),
+        None => has_stand_in(text),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,5 +125,20 @@ mod tests {
         assert_eq!(ConfidenceBand::High.legend(), "HIGH (>= 90%)");
         assert_eq!(ConfidenceBand::Medium.legend(), "MEDIUM (70-89%)");
         assert_eq!(ConfidenceBand::Low.legend(), "LOW (< 70%)");
+    }
+
+    /// The built-in engine reports no confidence and writes `?` for a letter it cannot write.
+    /// Such a word is a suspect; a word that only ends in `?` is not, and a reported
+    /// confidence is never overruled by the text.
+    #[test]
+    fn a_stand_in_makes_an_unscored_word_a_suspect() {
+        for text in ["formaci?n", "pr?ctica", "?Qu?", "a?o", "?2"] {
+            assert!(is_suspect_word(text, None), "{text}");
+        }
+        for text in ["why?", "ser?", "?", "??", "(?)", "plain", ""] {
+            assert!(!is_suspect_word(text, None), "{text}");
+        }
+        assert!(!is_suspect_word("formaci?n", Some(95.0)), "a reported confidence decides");
+        assert!(is_suspect_word("plain", Some(10.0)));
     }
 }
