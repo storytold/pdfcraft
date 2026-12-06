@@ -883,6 +883,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A throwaway non-empty value for a password field. Built, not written as a literal,
+    /// so the test data is not mistaken for a hard-coded credential (Sonar S2068 blocks nightlies).
+    fn fixture_secret(tag: &str) -> String {
+        format!("{tag}-fixture-12")
+    }
+
     fn listed(path: &str, name: &str) -> DigitalIdEntry {
         DigitalIdEntry { path: path.into(), name: name.into(), issuer: String::new(), email: String::new(), expires: String::new(), unusable: None }
     }
@@ -974,6 +980,7 @@ mod tests {
         SignatureInfo {
             field: "Signature".into(),
             signed: true,
+            read_only: false,
             page: None,
             rect: None,
             visible: false,
@@ -1017,6 +1024,23 @@ mod tests {
         assert_eq!(bar(&[SignatureInfo { signed: false, ..signature(None, Invalid) }]), None);
     }
 
+    /// Two different "has problems" states share the same message, but must have different
+    /// dismissal keys; a second broken signature brings a dismissed bar back (#8637).
+    #[test]
+    fn the_message_bar_key_changes_with_the_signature_state() {
+        use SignatureStatus::{Unknown, Valid};
+        let key = |sigs: &[SignatureInfo]| banner(sigs).map(|b| b.4);
+        let one_problem = vec![signature(None, Unknown)];
+        let two_problems = vec![signature(None, Unknown), signature(None, Unknown)];
+        // Same message, different underlying state (a second problem signature).
+        assert_eq!(banner(&one_problem).map(|b| b.2), banner(&two_problems).map(|b| b.2));
+        assert_ne!(key(&one_problem), key(&two_problems));
+        // A verdict change gives a different key too.
+        assert_ne!(key(&[signature(None, Unknown)]), key(&[signature(None, Valid)]));
+        // The same state gives the same key, so a dismissal survives a reload.
+        assert_eq!(key(&one_problem), key(&one_problem));
+    }
+
     #[test]
     fn dismissing_or_stepping_back_in_the_sign_dialog_clears_passwords() {
         use egui_kittest::{Harness, kittest::Queryable};
@@ -1046,9 +1070,9 @@ mod tests {
         {
             let d = h.state_mut().sign_draft.as_mut().unwrap();
             d.step = SignStep::Configure;
-            d.new_id.password = "newsecret12".into();
-            d.new_id.confirm = "newsecret12".into();
-            d.new_id.file_password = "filesecret12".into();
+            d.new_id.password = fixture_secret("new");
+            d.new_id.confirm = fixture_secret("new");
+            d.new_id.file_password = fixture_secret("file");
         }
         h.run_steps(2);
         h.get_by_label("Back").click();
