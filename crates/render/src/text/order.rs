@@ -34,6 +34,13 @@ pub(super) struct Seg {
     /// The right edge of its visible glyphs; the box may reach further with trailing spaces.
     /// Negative infinity when every glyph is blank.
     pub(super) ink: f32,
+    /// The left and right edge of its box and of the blank segments joined to it
+    /// ([`Seg::take_blank`]): how far it reaches along its line for [`same_line`], where a blank
+    /// padded cell between two cells of a row bridges their gap as it did standing alone.
+    pub(super) reach: [f32; 2],
+    /// How many blank segments are joined to it ([`Seg::take_blank`]): each counts as a cell of
+    /// its row's chain, as it did standing alone.
+    pub(super) blanks: usize,
     /// A row of a barcode drawn with a font (see [`mark_barcode_rows`]): it joins no other text.
     pub(super) barcode: bool,
 }
@@ -76,7 +83,7 @@ pub(super) fn is_script_on(host_bbox: &[f32; 4], host_h: f32, script_bbox: &[f32
 
 impl Seg {
     pub(super) fn new(first: Run, bbox: [f32; 4], h: f32, ink: f32) -> Self {
-        Seg { first, extra: None, bbox, h, ink, barcode: false }
+        Seg { first, extra: None, bbox, h, ink, reach: [bbox[0], bbox[2]], blanks: 0, barcode: false }
     }
 
     /// Whether this segment is a table cell padded with spaces towards `next`, the next cell on
@@ -109,12 +116,35 @@ impl Seg {
         }
         self.bbox[0] = self.bbox[0].min(bbox[0]);
         self.bbox[2] = self.bbox[2].max(bbox[2]);
+        self.reach = [self.reach[0].min(bbox[0]), self.reach[1].max(bbox[2])];
         self.h = self.h.max(h);
     }
 
     pub(super) fn merge(&mut self, other: Seg) {
         self.extend_box(&other.bbox, other.h);
         self.ink = self.ink.max(other.ink);
+        self.reach = [self.reach[0].min(other.reach[0]), self.reach[1].max(other.reach[1])];
+        self.blanks += other.blanks;
+        self.take_runs(other);
+    }
+
+    /// Join the blank segment `blank` (spaces alone, on this segment's baseline): its spaces are
+    /// placed with this segment's glyphs and its box widens the reach, not the box, so it marks out
+    /// no cell of its own but still bridges the gap to the next cell of the row, and is counted.
+    pub(super) fn take_blank(&mut self, blank: Seg) {
+        self.reach = [self.reach[0].min(blank.bbox[0]), self.reach[1].max(blank.bbox[2])];
+        self.blanks += 1 + blank.blanks;
+        self.take_runs(blank);
+    }
+
+    /// Its runs whose glyphs are all blank: a blank cell joined to it, or a run of spaces merged
+    /// in. Their gaps say nothing about how the line's letters are spaced.
+    pub(super) fn blank_runs(&self, glyphs: &[&TextGlyph]) -> Vec<Run> {
+        self.runs().filter(|r| glyphs.get(r.range()).is_some_and(|run| run.iter().all(|g| g.text.trim().is_empty()))).collect()
+    }
+
+    /// Take `other`'s glyph runs without taking its box.
+    fn take_runs(&mut self, other: Seg) {
         let extra = self.extra.get_or_insert_with(Default::default);
         extra.more.push(other.first);
         if let Some(o) = other.extra {
@@ -950,13 +980,40 @@ pub(super) fn reverse_rtl(glyphs: &[&TextGlyph], anchor: &[usize], idx: &mut [us
 /// a baseline (a single-line paragraph in each column), whose gap spans most of a column.
 pub(super) const SAME_LINE_GAP: f32 = 8.0;
 
+/// The fewest segments on one baseline, each within [`SAME_LINE_GAP`] of the next, that are the
+/// cells of a table row (#8534). Two are a label and its value, or the lines of two columns that
+/// happen to share a baseline, which keep reading as columns (#3658, #4468).
+pub(super) const ROW_CELLS: usize = 3;
+
+/// A table cell is narrower than this many heights of its line; a wider segment is a line of text.
+/// More than half the segments of a row must be cells.
+pub(super) const CELL_WIDTH: f32 = 16.0;
+
+/// A block of two or more lines is a column of prose, none of them a cell however narrow, when its
+/// widest line is at least this many heights and its lines but the last mostly fill the column:
+/// at least [`FULL_LINE`] of the widest. Three-column body text runs 13 to 16 heights a line
+/// (review on #8548), narrower than a cell may be; a table column's cells are ragged or narrower
+/// than this.
+pub(super) const PROSE_WIDTH: f32 = 10.0;
+
+/// The share of a prose block's widest line that a line fills (see [`PROSE_WIDTH`]).
+pub(super) const FULL_LINE: f32 = 0.8;
+
 /// Whether segment `s` continues the line of segment `p` to its right: their baselines (a fifth of
 /// the em box above its bottom, as `draw_glyph` builds it) lie within a fifth of the smaller
 /// height, whatever their sizes, and `s` starts no earlier than `p` ends and less than
-/// [`SAME_LINE_GAP`] heights after it.
+/// [`SAME_LINE_GAP`] heights after it, each measured to where the segment reaches with the blank
+/// cells joined to it ([`Seg::reach`]).
 pub(super) fn same_line(p: &Seg, s: &Seg) -> bool {
     let h = p.h.min(s.h);
+    let gap = s.reach[0] - p.reach[1];
+    same_baseline(p, s) && gap > -WORD_GAP * h && gap < SAME_LINE_GAP * p.h.max(s.h)
+}
+
+/// Whether the baselines of `p` and `s` (a fifth of the em box above its bottom, as `draw_glyph`
+/// builds it) lie within a fifth of the smaller height, whatever their sizes: the one measure of
+/// a line that [`same_line`], the lines of a page and the blank cells joined to a segment share.
+pub(super) fn same_baseline(p: &Seg, s: &Seg) -> bool {
     let baseline = |seg: &Seg| seg.bbox[3] - 0.2 * seg.h;
-    let gap = s.bbox[0] - p.bbox[2];
-    (baseline(p) - baseline(s)).abs() < 0.2 * h && gap > -WORD_GAP * h && gap < SAME_LINE_GAP * p.h.max(s.h)
+    (baseline(p) - baseline(s)).abs() < 0.2 * p.h.min(s.h)
 }
