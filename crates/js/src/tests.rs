@@ -956,8 +956,6 @@ mod xfa_model {
         run_xfa(script, &ev, &doc, &form(), Limits::default())
     }
 
-    /// A calculate script finds its siblings by name and yields its last expression, and a
-    /// value it sets comes back as an effect.
     /// A real child named `variables` is found by `resolveNode`, not taken for the subform's script variables.
     #[test]
     fn resolve_node_finds_a_child_named_variables() {
@@ -978,6 +976,8 @@ mod xfa_model {
         assert_eq!(o.result.as_deref(), Some("border"), "{o:?}");
     }
 
+    /// A calculate script finds its siblings by name and yields its last expression, and a
+    /// value it sets comes back as an effect.
     #[test]
     fn calculate_scripts_see_siblings_by_name_and_yield_their_last_expression() {
         let o = go("qty.rawValue * price.rawValue", "form1[0].page1[0].total[0]", "calculate");
@@ -2515,6 +2515,27 @@ mod session {
         // a name spelled with escapes that is an ordinary name still loads
         let fine = [object("Fine", None, "var \\u0061b = 2;")];
         assert_eq!(with_objects(&mut s, "Fine.ab", &fine).as_deref(), Ok("2"));
+    }
+
+    /// A path through a real child named `variables` stays among nodes: a name that child lacks gives `null`, not the
+    /// subform's script object of that name.
+    #[test]
+    fn resolve_node_through_a_real_variables_child_finds_no_script_object() {
+        let mut s = XfaSession::new(XfaDoc { page_count: 1, ..Default::default() });
+        let calcs = [object("calcs", Some("form1[0].page1[0]"), "var v = 1;")];
+        let through = "xfa.resolveNode('form1.page1.variables.calcs')";
+        assert_eq!(with_objects(&mut s, &format!("{through}.v"), &calcs).as_deref(), Ok("1"));
+        let mut sc = script(&format!("String({through})"), false, "form1[0].page1[0].total[0]", "calculate");
+        let page = &mut std::sync::Arc::make_mut(&mut sc.root).children[0];
+        page.children.push(XfaNode {
+            name: "variables".into(),
+            som: "form1[0].page1[0].variables[0]".into(),
+            kind: Some(XfaKind::Subform),
+            ..Default::default()
+        });
+        sc.objects = calcs.to_vec();
+        let o = s.run(sc);
+        assert_eq!(o.result.as_deref(), Some("null"), "{o:?}");
     }
 
     /// The #5079 reproduction on the XFA-open path: an initialize script of `/'/` followed by

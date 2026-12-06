@@ -407,7 +407,8 @@ pub(super) fn resolver(ctx: &mut Context, from: usize, many: bool) -> JsResult<J
         // for some of the objects it names at least: a child named as the property comes first
         // for each object on its own, in place ((child, "")).
         // a path through a subform's variables names a script object, unless a real child is named `variables`
-        if !many && found.is_empty() && through_variables(&expr) && !names_a_variables_child(&host(ctx)?.borrow(), from, &expr) {
+        let real_variables = through_variables(&expr) && names_a_variables_child(&host(ctx)?.borrow(), from, &expr);
+        if !many && found.is_empty() && through_variables(&expr) && !real_variables {
             return object_by_som(ctx, from, &expr);
         }
         let props = props::resolve_into_props(&host(ctx)?.borrow(), from, &expr);
@@ -429,6 +430,8 @@ pub(super) fn resolver(ctx: &mut Context, from: usize, many: bool) -> JsResult<J
         }
         match found.first() {
             Some(i) => node_object(ctx, *i),
+            // through a real `variables` child the path stays among nodes
+            None if real_variables => Ok(JsValue::null()),
             None => object_by_som(ctx, from, &expr),
         }
     }
