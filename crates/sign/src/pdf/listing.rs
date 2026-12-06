@@ -182,13 +182,15 @@ pub(super) struct Field {
     pub(super) r: Option<ObjRef>,
     pub(super) dict: Dict,
     pub(super) widgets: Vec<(Option<ObjRef>, Dict)>,
-    /// Effective ReadOnly flag (`/Ff` bit 1), carried down the `/Kids` walk from the ancestors it
-    /// visited: no second look at `/Parent`, and no dictionary cloned per field.
+    /// Effective ReadOnly flag (`/Ff` bit 1): the field's own `/Ff`, else the one carried down
+    /// the `/Kids` walk, else (for a field `/Fields` lists itself) the first found up `/Parent`;
+    /// or'ed with the own `/Ff` of its separate widgets. Every field dictionary is cloned by the
+    /// walk.
     pub(super) read_only: bool,
 }
 
 impl Field {
-    /// The field's ReadOnly flag, inherited as the walk that found it inherited it.
+    /// The field's ReadOnly flag, as worked out when the field was listed.
     pub(super) fn read_only(&self) -> bool {
         self.read_only
     }
@@ -206,30 +208,50 @@ impl Field {
     }
 }
 
-/// The `/Ff` a field inherits through `/Parent` when it has none of its own. Parents are read in
-/// place (no dictionary, `/Kids` array included, is copied per step). The whole chain is followed,
-/// each indirect parent once; one that loops back can't be searched to its end, so it reads as
-/// ReadOnly rather than as writable.
-fn parent_flags(doc: &Document, d: &Dict) -> Option<i64> {
+/// A dictionary's own `/Ff`, read as the forms reader reads it: a value that is not a `u32` is
+/// ignored, so the field keeps what it inherits.
+fn own_flags(doc: &Document, d: &Dict) -> Option<u32> {
+    d.get(b"Ff").map(|f| doc.resolve(f)).and_then(|f| f.as_int()).and_then(|f| u32::try_from(f).ok())
+}
+
+/// The `/Ff` a field inherits through `/Parent` when it has none of its own. The whole chain is
+/// followed, each indirect parent once; one that loops back can't be searched to its end, so it
+/// reads as ReadOnly rather than as writable. A direct parent dictionary is copied by
+/// [`Document::resolve`] at its step; an indirect one is shared. `known` remembers what each
+/// indirect parent led to, so fields sharing a chain walk it once between them.
+fn parent_flags(doc: &Document, d: &Dict, known: &mut HashMap<ObjRef, Option<u32>>) -> Option<u32> {
     let mut held: Option<std::sync::Arc<Object>> = None;
+    let mut path = Vec::new();
     let mut seen = HashSet::new();
-    loop {
+    let found = 'walk: loop {
         let cur = match &held {
-            Some(h) => h.as_dict()?,
+            Some(h) => match h.as_dict() {
+                Some(c) => c,
+                None => break 'walk None,
+            },
             None => d,
         };
-        let link = cur.get(b"Parent")?;
-        if let Some(r) = link.as_ref()
-            && !seen.insert(r)
-        {
-            return Some(1);
+        let Some(link) = cur.get(b"Parent") else { break 'walk None };
+        if let Some(r) = link.as_ref() {
+            if let Some(f) = known.get(&r) {
+                break 'walk *f;
+            }
+            if !seen.insert(r) {
+                break 'walk Some(1);
+            }
+            path.push(r);
         }
         let parent = doc.resolve(link);
-        if let Some(f) = parent.as_dict()?.get(b"Ff").map(|f| doc.resolve(f)).and_then(|f| f.as_int()) {
-            return Some(f);
+        let Some(pd) = parent.as_dict() else { break 'walk None };
+        if let Some(f) = own_flags(doc, pd) {
+            break 'walk Some(f);
         }
         held = Some(parent);
+    };
+    for r in path {
+        known.insert(r, found);
     }
+    found
 }
 
 /// Every signature field, depth first in `/Fields` order.
@@ -241,7 +263,11 @@ pub(super) fn sig_fields(doc: &Document) -> Vec<Field> {
     };
     let Some(fields) = af.get(b"Fields").map(|f| doc.resolve(f)).and_then(|f| f.as_array().cloned()) else { return out };
     let mut seen = HashSet::new();
-    let mut stack: Vec<(Object, String, Option<Vec<u8>>, i64)> = fields.into_iter().rev().map(|f| (f, String::new(), None, 0)).collect();
+    let mut known = HashMap::new();
+    // The `/Ff` a `/Kids` ancestor passed down; `None` for a field `/Fields` lists itself.
+    // A field still to read: its object, its parent's name, `/FT` and `/Ff` as passed down.
+    type Pending = (Object, String, Option<Vec<u8>>, Option<u32>);
+    let mut stack: Vec<Pending> = fields.into_iter().rev().map(|f| (f, String::new(), None, None)).collect();
     while let Some((o, prefix, inherited_ft, inherited_ff)) = stack.pop() {
         if let Some(r) = o.as_ref()
             && !seen.insert(r)
@@ -256,23 +282,27 @@ pub(super) fn sig_fields(doc: &Document) -> Vec<Field> {
             (None, _) => prefix.clone(),
         };
         let ft = d.name(b"FT").map(<[u8]>::to_vec).or(inherited_ft);
-        // `/Ff` is inheritable: a field without its own takes its ancestor's, as a reader does.
-        // `/Parent` is followed as well: `/Fields` can list a field whose parent it does not list,
-        // and that parent's flags still govern it.
-        let ff = d.get(b"Ff").map(|f| doc.resolve(f)).and_then(|f| f.as_int()).or_else(|| parent_flags(doc, &d)).unwrap_or(inherited_ff);
+        // `/Ff` is inheritable: a field without its own takes its `/Kids` ancestor's, which
+        // already holds whatever that ancestor inherited. Only a field `/Fields` lists itself
+        // looks up `/Parent`: it can list a field whose parent it does not list, and that
+        // parent's flags still govern it.
+        let ff = own_flags(doc, &d).or(inherited_ff).or_else(|| parent_flags(doc, &d, &mut known)).unwrap_or(0);
         let kids: Vec<Object> = d.get(b"Kids").map(|k| doc.resolve(k)).and_then(|k| k.as_array().cloned()).unwrap_or_default();
         // Kids with a /T are fields; others are this field's widgets.
         let (sub, widgets): (Vec<Object>, Vec<Object>) = kids.into_iter().partition(|k| doc.resolve(k).as_dict().is_some_and(|kd| kd.contains(b"T")));
         for k in sub.into_iter().rev() {
-            stack.push((k, name.clone(), ft.clone(), ff));
+            stack.push((k, name.clone(), ft.clone(), Some(ff)));
         }
         if ft.as_deref() == Some(b"Sig") && part.is_some() {
             let mut ws: Vec<(Option<ObjRef>, Dict)> =
                 widgets.iter().filter_map(|w| doc.resolve(w).as_dict().cloned().map(|wd| (w.as_ref(), wd))).collect();
+            // A separate widget's own `/Ff` counts too, as the forms reader counts it; a field
+            // with a `/Rect` is its own widget and its kids are not read.
+            let widget_ff = if d.contains(b"Rect") { 0 } else { ws.iter().filter_map(|(_, wd)| own_flags(doc, wd)).fold(0, |a, f| a | f) };
             if d.name(b"Subtype") == Some(b"Widget") {
                 ws.insert(0, (o.as_ref(), d.clone()));
             }
-            out.push(Field { name, r: o.as_ref(), dict: d, widgets: ws, read_only: ff & 1 != 0 });
+            out.push(Field { name, r: o.as_ref(), dict: d, widgets: ws, read_only: (ff | widget_ff) & 1 != 0 });
         }
     }
     out
@@ -496,5 +526,98 @@ mod read_only_tests {
         assert!(!leaf(&parent_chain_doc(200, Some(0), false)).read_only());
         assert!(!leaf(&parent_chain_doc(200, None, false)).read_only());
         assert!(leaf(&parent_chain_doc(5, None, true)).read_only(), "a loop can't be searched to its end");
+    }
+
+    fn with_fields(mut doc: Document, listed: Vec<ObjRef>) -> Document {
+        let mut form = Dict::new();
+        form.set(b"Fields".to_vec(), Object::Array(listed.into_iter().map(Object::Ref).collect()));
+        let form_ref = doc.add(Object::Dict(form));
+        let root = doc.root().expect("a catalog");
+        doc.update_dict(root, |d| d.set(b"AcroForm".to_vec(), Object::Ref(form_ref))).expect("catalog");
+        doc
+    }
+
+    fn dict(entries: &[(&str, Object)]) -> Dict {
+        let mut d = Dict::new();
+        for (k, v) in entries {
+            d.set(k.as_bytes().to_vec(), v.clone());
+        }
+        d
+    }
+
+    fn read_only_of(doc: &Document, name: &str) -> bool {
+        sig_fields(doc).into_iter().find(|f| f.name == name).expect("the field").read_only()
+    }
+
+    #[test]
+    fn a_separate_widgets_own_flag_counts() {
+        let build = |widget_ff: i64| {
+            let mut doc = Document::new_empty();
+            let widget = doc.add(Object::Dict(dict(&[("Subtype", Object::name("Widget")), ("Ff", Object::Int(widget_ff))])));
+            let field = doc.add(Object::Dict(dict(&[
+                ("T", Object::Name(b"sig".to_vec())),
+                ("FT", Object::name("Sig")),
+                ("Kids", Object::Array(vec![Object::Ref(widget)])),
+            ])));
+            with_fields(doc, vec![field])
+        };
+        assert!(read_only_of(&build(1), "sig"));
+        assert!(!read_only_of(&build(0), "sig"));
+    }
+
+    #[test]
+    fn a_flag_that_is_not_a_u32_is_ignored_as_the_forms_reader_ignores_it() {
+        let top = |ff: i64| {
+            let mut doc = Document::new_empty();
+            let field = doc.add(Object::Dict(dict(&[("T", Object::Name(b"sig".to_vec())), ("FT", Object::name("Sig")), ("Ff", Object::Int(ff))])));
+            with_fields(doc, vec![field])
+        };
+        assert!(!read_only_of(&top(-1), "sig"), "-1 sets every bit as an i64, and no bit as a u32 flag");
+        // The kid's -2 is dropped, so it keeps the ReadOnly its parent field set.
+        let mut doc = Document::new_empty();
+        let kid = doc.add(Object::Dict(dict(&[("T", Object::Name(b"kid".to_vec())), ("Ff", Object::Int(-2))])));
+        let field = doc.add(Object::Dict(dict(&[
+            ("T", Object::Name(b"sig".to_vec())),
+            ("FT", Object::name("Sig")),
+            ("Ff", Object::Int(1)),
+            ("Kids", Object::Array(vec![Object::Ref(kid)])),
+        ])));
+        assert!(read_only_of(&with_fields(doc, vec![field]), "sig.kid"));
+    }
+
+    #[test]
+    fn a_kids_ancestor_governs_before_parent_does() {
+        let mut doc = Document::new_empty();
+        let parent = doc.add(Object::Dict(dict(&[("Ff", Object::Int(0))])));
+        let kid = doc.add(Object::Dict(dict(&[("T", Object::Name(b"kid".to_vec())), ("Parent", Object::Ref(parent))])));
+        let field = doc.add(Object::Dict(dict(&[
+            ("T", Object::Name(b"sig".to_vec())),
+            ("FT", Object::name("Sig")),
+            ("Ff", Object::Int(1)),
+            ("Kids", Object::Array(vec![Object::Ref(kid)])),
+        ])));
+        assert!(read_only_of(&with_fields(doc, vec![field]), "sig.kid"));
+    }
+
+    #[test]
+    fn fields_sharing_a_long_parent_chain_read_it_correctly() {
+        let mut doc = Document::new_empty();
+        let mut above = doc.add(Object::Dict(dict(&[("Ff", Object::Int(1))])));
+        for _ in 0..300 {
+            above = doc.add(Object::Dict(dict(&[("Parent", Object::Ref(above))])));
+        }
+        let listed: Vec<ObjRef> = (0..50)
+            .map(|i| {
+                doc.add(Object::Dict(dict(&[
+                    ("T", Object::Name(format!("f{i}").into_bytes())),
+                    ("FT", Object::name("Sig")),
+                    ("Parent", Object::Ref(above)),
+                ])))
+            })
+            .collect();
+        let doc = with_fields(doc, listed);
+        let fields = sig_fields(&doc);
+        assert_eq!(fields.len(), 50);
+        assert!(fields.iter().all(Field::read_only));
     }
 }

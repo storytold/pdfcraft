@@ -3320,8 +3320,11 @@ fn finish_sign_requests(app: &mut PdfCraftApp, index: usize, mut tool: QuickTool
         app.start_signing(page, Some(rect), None, certify.then_some(2));
     }
     if let Some(field) = app.views[index].sign.field.take() {
-        let signed = app.session.get(app.views[index].id).is_some_and(|d| d.signatures.iter().any(|s| s.field == field && s.signed));
-        if signed {
+        // A signed field, or a read-only one the signer would refuse, opens its entry in the
+        // Signatures panel instead of asking for a Digital ID first.
+        let show_entry =
+            app.session.get(app.views[index].id).is_some_and(|d| d.signatures.iter().any(|s| s.field == field && (s.signed || s.read_only)));
+        if show_entry {
             app.right = Some(RightPanel::Signatures);
             if !app.sig_expanded.contains(&field) {
                 app.sig_expanded.push(field);
