@@ -5365,6 +5365,80 @@ fn the_format_panel_toggles_superscript_and_subscript_on_selection() {
     assert_eq!(h.state().views[0].session.content.draft.as_ref().map(|d| d.text.as_str()), Some("H2O"));
 }
 
+/// Format text ▸ Numbered list, and Bulleted list, on the paragraph being edited, then only the
+/// keyboard: the button sets the list as one undo step and keeps the caret at the end of the text;
+/// Enter there starts the next item and typing goes after its marker; deleting item 2's row
+/// whole numbers the item below it 2 (the list numbers one after another); Enter in an empty item
+/// ends the list and typing goes where its marker was; Backspace right after a marker takes the
+/// marker off.
+#[test]
+fn a_list_set_in_format_text_goes_on_with_enter_and_stops_with_backspace() {
+    use craft::text::ui::editor::TextSelection;
+    let text = |h: &Harness<'static, PdfCraftApp>| h.state().views[0].session.line_editor.as_ref().map(|e| e.text.clone()).unwrap_or_default();
+    let typed = |h: &mut Harness<'static, PdfCraftApp>, key: Option<Key>, chars: &str| {
+        if let Some(key) = key {
+            h.key_press(key);
+        }
+        if !chars.is_empty() {
+            h.event(egui::Event::Text(chars.into()));
+        }
+        h.run_steps(2);
+    };
+    let select = |h: &mut Harness<'static, PdfCraftApp>, selection: TextSelection| {
+        h.state_mut().views[0].session.line_editor.as_mut().unwrap().selection = Some(selection);
+        h.run_steps(1);
+    };
+    let chars = |s: String| s.chars().count();
+    for (button, first, second, third) in [("Numbered list", "1. ", "2. ", "3. "), ("Bulleted list", "• ", "• ", "• ")] {
+        let mut h = harness(1, |_| {});
+        assert!(h.execute("edit.edit_text"));
+        h.run_steps(2);
+        open_paragraph(&mut h);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::End);
+        h.run_steps(1);
+        h.get_by_role_and_label(Role::Button, button).click();
+        h.run_steps(4);
+        {
+            let s = h.state();
+            let doc = s.session.get(s.views[0].id).unwrap();
+            assert_eq!(doc.can_undo(), Some("Edit text"), "{button}");
+            assert_eq!(doc.text_blocks(0)[0].editor_text, format!("{first}Page 1"), "{button}");
+        }
+        typed(&mut h, Some(Key::Enter), "Two");
+        assert_eq!(text(&h), format!("{first}Page 1\n{second}Two"), "{button}");
+        typed(&mut h, Some(Key::Enter), "Three");
+        assert_eq!(text(&h), format!("{first}Page 1\n{second}Two\n{third}Three"), "{button}");
+        // Item 2's row deleted whole.
+        select(&mut h, TextSelection::new(chars(format!("{first}Page 1\n")), chars(format!("{first}Page 1\n{second}Two\n"))));
+        typed(&mut h, Some(Key::Backspace), "");
+        typed(&mut h, Some(Key::End), "!");
+        assert_eq!(text(&h), format!("{first}Page 1\n{second}Three!"), "{button}");
+        typed(&mut h, Some(Key::Enter), "");
+        typed(&mut h, Some(Key::Enter), "After");
+        assert_eq!(text(&h), format!("{first}Page 1\n{second}Three!\nAfter"), "{button}: the empty item ended the list");
+        // Right after the marker of item 2.
+        select(&mut h, TextSelection::caret_at(chars(format!("{first}Page 1\n{second}"))));
+        typed(&mut h, Some(Key::Backspace), "");
+        assert_eq!(text(&h), format!("{first}Page 1\nThree!\nAfter"), "{button}");
+    }
+}
+
+/// A list set on the rows under a paragraph's first row is read back as a box of its own (an
+/// item joins only a box with items, #2564): the editor goes on with the list's box.
+#[test]
+fn the_editor_follows_a_list_set_under_the_first_row() {
+    let mut h = three_row_paragraph();
+    let caret = "One two\n".chars().count();
+    h.state_mut().views[0].session.line_editor.as_mut().unwrap().selection = Some(craft::text::ui::editor::TextSelection::caret_at(caret));
+    h.run_steps(1);
+    h.get_by_role_and_label(Role::Button, "Numbered list").click();
+    h.run_steps(4);
+    let s = h.state();
+    let ed = s.views[0].session.line_editor.as_ref().expect("still editing");
+    let boxes: Vec<String> = s.session.get(s.views[0].id).unwrap().text_blocks(ed.page).into_iter().map(|block| block.editor_text).collect();
+    assert!(boxes.len() == 2 && ed.text == boxes[ed.block] && ed.text.starts_with("1. three"), "{boxes:?}: editing {:?}", ed.text);
+}
+
 /// Horizontal scale and Character spacing take any value in their ranges, not only the listed
 /// ones: values between the listed ones and beyond them, typed in Format text, reach the saved
 /// file as the engine writes them.

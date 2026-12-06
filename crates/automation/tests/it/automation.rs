@@ -5158,6 +5158,143 @@ fn editing_existing_text_through_tools() {
     assert_eq!(p["lines"].as_array().map(Vec::len), Some(2), "{p}");
 }
 
+/// Format text ▸ Numbered list without the GUI, on a paragraph box with two paragraphs, the first
+/// wrapped onto more rows: each paragraph gets a number and the rows it wraps onto none, the list
+/// survives saving and reopening, taking it off is one Undo step, and centred text is refused
+/// with its text left as it was.
+#[test]
+fn a_list_through_tools_numbers_paragraphs_not_their_wrapped_rows() {
+    use pdfcraft_engine::text_list::{ListMarker, list_marker};
+    let dir = workdir("text-list");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let rows = |a: &mut Automation, doc: u64| -> Vec<String> {
+        let p = ok(a, "text_paragraphs", json!({ "doc": doc, "page": 1 }));
+        p["paragraphs"][0]["editor_text"].as_str().unwrap().split('\n').map(str::to_owned).collect()
+    };
+    let numbers = |rows: &[String]| -> Vec<Option<u32>> {
+        rows.iter()
+            .map(|row| match list_marker(row) {
+                Some((ListMarker::Number(n), _)) => Some(n),
+                _ => None,
+            })
+            .collect()
+    };
+    let text = "Apples, pears and plums from the market on the square\nBread";
+    ok(&mut a, "text_edit", json!({ "doc": doc, "page": 1, "paragraph": 1, "text": text, "width": 120 }));
+    let plain = rows(&mut a, doc);
+    assert!(plain.len() > 2 && plain.last().is_some_and(|row| row == "Bread"), "{plain:?}");
+    let listed = ok(&mut a, "text_list", json!({ "doc": doc, "page": 1, "paragraph": 1, "list": "numbered" }));
+    assert_eq!(listed["list"], "numbered");
+    let numbered = rows(&mut a, doc);
+    let mut expected = vec![None; numbered.len()];
+    expected[0] = Some(1);
+    expected[numbered.len() - 1] = Some(2);
+    assert_eq!(numbers(&numbered), expected, "{numbered:?}");
+    // Saved and reopened, the items are still items: taking the list off finds their markers.
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "listed.pdf" }));
+    let reopened = ok(&mut a, "doc_open", json!({ "path": "listed.pdf" }))["doc"].as_u64().unwrap();
+    assert_eq!(rows(&mut a, reopened), numbered);
+    ok(&mut a, "text_list", json!({ "doc": reopened, "page": 1, "paragraph": 1, "list": "none" }));
+    assert!(numbers(&rows(&mut a, reopened)).iter().all(Option::is_none));
+    ok(&mut a, "edit_undo", json!({ "doc": reopened }));
+    assert_eq!(rows(&mut a, reopened), numbered);
+    // Centred text has no left edge for the hanging indent: one paragraph of several rows of
+    // different widths, so the page shows it centred.
+    ok(&mut a, "text_edit", json!({ "doc": doc, "page": 1, "paragraph": 1, "text": "A much longer row of centred words", "align": "center" }));
+    let centred = rows(&mut a, doc);
+    assert!(centred.len() > 1, "{centred:?}");
+    assert!(a.call("text_list", &json!({ "doc": doc, "page": 1, "paragraph": 1, "list": "bulleted" })).is_err());
+    assert_eq!(rows(&mut a, doc), centred);
+}
+
+/// text_list on the paragraphs under a box's first row: the list reads back as a box of its own
+/// (an item joins only a box with items, #2564), and the result follows that box. Its number
+/// reaches the list in a next call: the listed number with a listing of the page, the box's place
+/// without one.
+#[test]
+fn a_list_set_under_a_first_row_is_followed_by_the_result() {
+    let dir = workdir("text-list-intro");
+    let mut a = auto(&dir);
+    let text = "Intro\nApples\nPears";
+    let start = text.find("Apples").unwrap();
+    for listing in [true, false] {
+        let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+        ok(&mut a, "text_edit", json!({ "doc": doc, "page": 1, "paragraph": 1, "text": text, "paragraph_spacing": 0 }));
+        if listing {
+            let listed = ok(&mut a, "text_paragraphs", json!({ "doc": doc, "page": 1 }));
+            assert_eq!(listed["paragraphs"][0]["editor_text"], text, "{listed}");
+        }
+        let r = ok(&mut a, "text_list", json!({ "doc": doc, "page": 1, "paragraph": 1, "list": "bulleted", "range": [start, text.len()] }));
+        assert_eq!((r["paragraph"]["text"].as_str(), r.get("stale_paragraphs")), (Some("• Apples • Pears"), None), "{r}");
+        // The number the result gives reaches the list.
+        let number = r["paragraph"]["number"].clone();
+        assert_eq!(number, if listing { 1 } else { 2 }, "{r}");
+        ok(&mut a, "text_list", json!({ "doc": doc, "page": 1, "paragraph": number, "list": "numbered" }));
+        let after = ok(&mut a, "text_paragraphs", json!({ "doc": doc, "page": 1 }));
+        let boxes: Vec<&str> = after["paragraphs"].as_array().unwrap().iter().filter_map(|p| p["editor_text"].as_str()).collect();
+        assert_eq!(boxes, ["Intro", "1. Apples\n2. Pears"], "listing: {listing}");
+    }
+}
+
+/// text_edit's list: false, or naming no line, is no list: the page comes out as without it,
+/// byte for byte.
+#[test]
+fn text_edit_with_no_list_line_is_an_edit_without_a_list() {
+    let dir = workdir("text-edit-no-list");
+    let mut a = auto(&dir);
+    let mut bytes = Vec::new();
+    for list in [None, Some(json!(false)), Some(json!([]))] {
+        let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+        ok(&mut a, "text_edit", json!({ "doc": doc, "page": 1, "paragraph": 1, "text": "Apples\nPears", "paragraph_spacing": 0 }));
+        let mut args = json!({ "doc": doc, "page": 1, "paragraph": 1, "text": "Apples\nPears!" });
+        if let Some(list) = list {
+            args["list"] = list;
+        }
+        ok(&mut a, "text_edit", args);
+        bytes.push(a.session().get(pdfcraft_engine::DocId(doc)).unwrap().bytes.clone());
+    }
+    assert!(bytes.windows(2).all(|pair| pair[0] == pair[1]));
+}
+
+/// text_edit's list names lines 1-based, as every position in the tools does: 0 and one past the
+/// last are refused. Without text, the lines are the paragraph's rows (its editor_text), so the
+/// second item can be named, and a style-only edit keeps the items apart.
+#[test]
+fn text_edit_list_positions_are_one_based_and_count_the_rows() {
+    let dir = workdir("text-edit-list-positions");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let rows =
+        |a: &mut Automation| ok(a, "text_paragraphs", json!({ "doc": doc, "page": 1 }))["paragraphs"][0]["editor_text"].as_str().unwrap().to_owned();
+    let items = "• Apples\n• Pears";
+    for wrong in [json!([0]), json!([3])] {
+        let refused = a.call("text_edit", &json!({ "doc": doc, "page": 1, "paragraph": 1, "text": items, "list": wrong }));
+        assert!(refused.is_err(), "{wrong}");
+    }
+    ok(&mut a, "text_edit", json!({ "doc": doc, "page": 1, "paragraph": 1, "text": items, "paragraph_spacing": 0, "list": [1, 2] }));
+    assert_eq!(rows(&mut a), items);
+    ok(&mut a, "text_edit", json!({ "doc": doc, "page": 1, "paragraph": 1, "list": [2], "bold": true }));
+    assert_eq!(rows(&mut a), items);
+    // Both lines are items: taking the list off takes both markers.
+    ok(&mut a, "text_list", json!({ "doc": doc, "page": 1, "paragraph": 1, "list": "none" }));
+    assert_eq!(rows(&mut a), "Apples\nPears");
+    // Naming no line, without text, is an edit without a list: a wrapped paragraph comes out as
+    // when list is left out.
+    let mut bytes = Vec::new();
+    for list in [None, Some(json!([]))] {
+        let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+        ok(&mut a, "text_edit", json!({ "doc": doc, "page": 1, "paragraph": 1, "text": "Apples, pears and plums from the market", "width": 80 }));
+        let mut args = json!({ "doc": doc, "page": 1, "paragraph": 1, "bold": true });
+        if let Some(list) = list {
+            args["list"] = list;
+        }
+        ok(&mut a, "text_edit", args);
+        bytes.push(a.session().get(pdfcraft_engine::DocId(doc)).unwrap().bytes.clone());
+    }
+    assert!(bytes[0] == bytes[1], "list: [] without text changed the page");
+}
+
 /// Format text ▸ Superscript and Subscript without the GUI: a range, then back again over a space
 /// (which has no superscript form), each one undo step; refusals change nothing.
 #[test]

@@ -100,6 +100,8 @@ pub use place::{add_type3_fonts, stamp, stamp_with_fonts, undrawable_message};
 #[cfg(test)]
 mod find_replace_rows_tests;
 #[cfg(test)]
+mod list_tests;
+#[cfg(test)]
 mod marked_isolation_tests;
 #[cfg(test)]
 mod paragraph_spacing_break_tests;
