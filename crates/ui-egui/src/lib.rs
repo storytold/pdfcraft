@@ -476,6 +476,11 @@ pub struct PdfCraftApp {
     /// integrated title bar). Called once per frame, before the frame's input is read.
     #[cfg(target_os = "windows")]
     pub window_frame: Option<Box<dyn FnMut()>>,
+    /// The root window, for a host whose `eframe::Frame` carries no window handle (PdfCraft's
+    /// software renderer): the runtime routes it and native file panels open over it. `None`
+    /// takes the window from the frame, as eframe's own renderers give it.
+    #[cfg(target_os = "windows")]
+    pub root_window: Option<RootWindow>,
     /// Native launch time, consumed after the first UI pass for startup diagnostics.
     pub startup_time: Option<std::time::Instant>,
     #[cfg(target_os = "macos")]
@@ -826,3 +831,28 @@ pub struct PdfCraftApp {
 /// Host hook invoked immediately after eframe writes its native window settings.
 #[cfg(target_os = "windows")]
 pub type WindowPlacementSaver = dyn Fn(&mut dyn eframe::Storage);
+
+/// Something with a native window and display handle (a winit window).
+#[cfg(target_os = "windows")]
+pub trait NativeWindow: raw_window_handle::HasWindowHandle + raw_window_handle::HasDisplayHandle {}
+
+#[cfg(target_os = "windows")]
+impl<T: raw_window_handle::HasWindowHandle + raw_window_handle::HasDisplayHandle> NativeWindow for T {}
+
+/// The root window a host hands the app ([`PdfCraftApp::root_window`]).
+#[cfg(target_os = "windows")]
+pub struct RootWindow(pub Box<dyn NativeWindow>);
+
+#[cfg(target_os = "windows")]
+impl raw_window_handle::HasWindowHandle for RootWindow {
+    fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+        self.0.window_handle()
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl raw_window_handle::HasDisplayHandle for RootWindow {
+    fn display_handle(&self) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
+        self.0.display_handle()
+    }
+}
