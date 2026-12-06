@@ -651,7 +651,8 @@ fn validated_ranges<'a>(draft: &str, style: &'a BlockStyle) -> Result<Vec<&'a Ra
     let invalid_range = ranges.iter().any(|range| {
         range.range.start >= range.range.end
             || draft.get(range.range.clone()).is_none()
-            || [range.size, range.char_spacing, range.scale].iter().flatten().any(|value| !value.is_finite())
+            || [range.size, range.char_spacing, range.scale, range.rise].iter().flatten().any(|value| !value.is_finite())
+            || range.rise.is_some_and(|value| value.abs() > 14_400.0)
             || range.size.is_some_and(|value| value <= 0.0 || value > 14_400.0)
             || range.color.is_some_and(|color| color.iter().any(|value| !value.is_finite() || !(0.0..=1.0).contains(value)))
     });
@@ -886,6 +887,7 @@ fn apply_range_styles<'a>(
                     underline: None,
                     char_spacing: None,
                     scale: None,
+                    rise: None,
                 };
                 let range = selected.unwrap_or(&default_range);
                 let mut line = lines.get(source).unwrap_or(first).clone();
@@ -913,6 +915,13 @@ fn apply_range_styles<'a>(
                 }
                 if let Some(scale) = range.scale {
                     line.origin.state.scale = (scale / 100.0).clamp(0.1, 10.0);
+                }
+                if let Some(rise) = range.rise {
+                    // The baseline read is the raised one; keep the line's own baseline where it was.
+                    let unraised = line.origin.baseline - line.rise();
+                    let per_unit = line.rise_scale();
+                    line.origin.state.rise = if per_unit.abs() > 1e-6 { rise / per_unit } else { 0.0 };
+                    line.origin.baseline = unraised + line.rise();
                 }
                 index = styled_lines.len();
                 styled_lines.push(line);
@@ -2174,8 +2183,10 @@ pub(crate) fn rewrite_styled_block(
                 }
                 let [r, g, b] = overrides.get(&style_index).and_then(|r| r.color).or(style.color).unwrap_or(source.color);
                 let underline_size = size_of(source, style_index) * source.origin.k;
-                let (x0, y0) = back.apply(from - o.ctm[4], baseline - o.ctm[5] - underline_size * 0.12);
-                let (x1, y1) = back.apply(to - o.ctm[4], baseline - o.ctm[5] - underline_size * 0.12);
+                // Under the run where it is drawn: a raised or lowered run's underline moves with it.
+                let y = baseline + source.rise() - o.ctm[5] - underline_size * 0.12;
+                let (x0, y0) = back.apply(from - o.ctm[4], y);
+                let (x1, y1) = back.apply(to - o.ctm[4], y);
                 block_ops.push(Op::new("RG", vec![n(r), n(g), n(b)]));
                 block_ops.push(Op::new("w", vec![n(underline_size * 0.06 / o.ctm[2].hypot(o.ctm[3]).max(1e-6))]));
                 block_ops.push(Op::new("m", vec![n(x0), n(y0)]));

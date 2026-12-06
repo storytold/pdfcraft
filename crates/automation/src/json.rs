@@ -37,9 +37,13 @@ pub(crate) fn text_style_levels(a: &Args) -> Result<Vec<pdfcraft_engine::text_st
         .collect()
 }
 
+/// The most range styles one `text_edit` call takes.
+pub(crate) const MAX_STYLE_RANGES: usize = 1024;
+
 pub(crate) fn parse_style_ranges(value: Option<&Value>) -> Result<Vec<pdfcraft_engine::RangeStyle>> {
     let Some(value) = value else { return Ok(Vec::new()) };
-    let values = value.as_array().filter(|v| v.len() <= 1024).ok_or_else(|| Args::wrong("ranges", "an array of at most 1024 style objects"))?;
+    let values =
+        value.as_array().filter(|v| v.len() <= MAX_STYLE_RANGES).ok_or_else(|| Args::wrong("ranges", "an array of at most 1024 style objects"))?;
     values
         .iter()
         .map(|v| {
@@ -79,6 +83,7 @@ pub(crate) fn parse_style_ranges(value: Option<&Value>) -> Result<Vec<pdfcraft_e
                 underline: a.opt_bool("underline")?,
                 char_spacing: a.opt_num("char_spacing")?,
                 scale: a.opt_num("scale")?,
+                rise: a.opt_num("rise")?,
             })
         })
         .collect()

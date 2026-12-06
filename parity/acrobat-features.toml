@@ -2000,8 +2000,26 @@ evidence = [
   "crates/automation/tests/it/automation.rs::superscript_and_subscript_through_tools",
   "crates/engine/src/text_script.rs::mixed_plain_and_scripted_text_normalizes_instead_of_round_tripping",
   "crates/automation/tests/it/automation.rs::mixed_script_tools_normalize_but_undo_restores_the_exact_mixture",
+  "crates/automation/tests/it/text_rise.rs::superscript_raises_and_shrinks_the_run_and_keeps_its_characters_and_font",
+  "crates/automation/tests/it/text_rise.rs::subscript_lowers_the_run_less_than_superscript_raises_it",
+  "crates/automation/tests/it/text_rise.rs::characters_mode_keeps_the_unicode_conversion",
+  "crates/automation/tests/it/text_rise.rs::a_superscript_from_another_producer_reads_as_raised_and_goes_back_to_the_size_around_it",
+  "crates/edit/src/text_rise_tests.rs::a_raised_range_keeps_the_line_baseline_around_it",
+  "crates/edit/src/text_rise_tests.rs::a_rise_that_is_not_finite_or_too_large_is_refused",
+  "crates/automation/tests/it/text_rise.rs::the_size_and_distance_are_settings",
+  "crates/automation/tests/it/text_rise.rs::a_range_of_only_spaces_is_no_edit",
+  "crates/automation/tests/it/text_rise.rs::superscript_on_hidden_text_leaves_it_hidden_and_searchable_after_save",
+  "crates/automation/tests/it/text_rise.rs::a_paragraph_that_ends_in_hidden_text_is_refused_too",
+  "crates/engine/src/text_script.rs::runs_read_the_script_of_every_run_and_skip_spaces",
+  "crates/engine/src/text_script.rs::rise_ranges_raise_and_lower_plain_text_at_the_ratios",
+  "crates/engine/src/text_script.rs::a_raised_run_goes_back_at_the_size_around_it",
+  "crates/edit/src/text_rise_tests.rs::a_lowered_run_that_abuts_the_text_before_it_stays_in_its_paragraph",
+  "crates/engine/src/text_script.rs::other_ratios_set_the_size_and_distance",
+  "crates/automation/tests/it/text_rise.rs::a_paragraph_of_more_runs_than_one_edit_styles_is_raised",
+  "crates/automation/tests/it/text_rise.rs::a_zero_distance_for_the_script_asked_for_is_refused",
+  "crates/edit/src/text_rise_tests.rs::an_underlined_raised_range_is_underlined_where_it_is_drawn",
 ]
-notes = "Toggled in the Format text panel for the selection, and headlessly with text_script on a paragraph or a byte range of it; each toggle of a paragraph is one undo step. Uses Unicode superscript and subscript forms (2 ↔ ²) rather than text rise (Ts) and font scaling, so the font must provide the corresponding glyphs and extracted text contains the Unicode characters. Characters Unicode has no form for (q, most capitals in subscript) stay unchanged and do not determine script state. Two toggles restore uniformly plain or uniformly scripted inputs. Mixed input normalizes (H₂2 → H₂₂ → H22), so a second toggle does not recover the original mixture; Undo restores the exact prior text. The mathematical minus sign U+2212 has its own script mapping, while ASCII hyphen-minus stays unchanged."
+notes = "Headlessly, text_script on a paragraph or a byte range of it (one undo step per toggle) keeps the selected runs' characters and font and draws them at 0.6 of the size around them on a baseline moved by text rise (Ts): +0.34 of that size for superscript, -0.18 for subscript. The standard sets no size or distance, so text_script takes size_ratio, superscript_rise and subscript_drop to change them. Find, copy and extraction still read the plain characters, the toggle reads back from the runs' rise (also in files from other producers), and the result survives save and reopen. Pressing it on runs already in that script puts them back on the baseline at the size around them. A paragraph with hidden text (rendering mode 3, an OCR layer) in any run is refused and left unchanged rather than drawn over the scan. Partial: the Format text panel's Superscript and Subscript buttons still convert characters to their Unicode superscript and subscript forms (2 ↔ ²), as text_script does with mode characters. In that conversion the font must provide the glyphs and extracted text contains the Unicode characters; characters Unicode has no form for (q, most capitals in subscript) stay unchanged and do not determine script state; mixed input normalizes (H₂2 → H₂₂ → H22), and Undo restores the exact prior text. The mathematical minus sign U+2212 has its own mapping, while ASCII hyphen-minus stays unchanged."
 
 [[feature]]
 id = "edit.paragraph-alignment"

@@ -250,12 +250,13 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 // row as the text around it, raised or lowered by `Ts` from the body baseline
                 // (#3252). That shift is typically up to half the body size, not the marker's own
                 // smaller size — but the wider tolerance only applies between a run and a
-                // distinctly smaller or larger one, with no horizontal overlap (`gap >= 0.0`):
+                // distinctly smaller or larger one, with no horizontal overlap:
                 // two equal-size runs can land within it too, at a baseline shift tight columns
                 // or compressed text (`Tz`) can produce between genuinely separate rows, and the
                 // original 20% tolerance is what keeps those apart.
                 && ((prev.frame_origin().1 - line.frame_origin().1).abs() < prev.size.min(line.size) * 0.2
-                    || (gap >= 0.0
+                    // Runs that abut (one drawn where the last ends) can overlap by rounding error.
+                    || (gap >= -1e-6
                         && prev.size.min(line.size) < prev.size.max(line.size) * 0.9
                         && (prev.frame_origin().1 - line.frame_origin().1).abs() < prev.size.max(line.size) * 0.5))
                 && gap >= -prev.size.min(line.size) * 0.2
