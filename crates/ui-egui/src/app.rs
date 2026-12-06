@@ -333,6 +333,8 @@ impl PdfCraftApp {
             hotbar: Default::default(),
             // A fresh install follows the desktop's appearance (#1248); saved settings override.
             theme_preference: craft::theme::ModeChoice::System,
+            theme_light: None,
+            theme_dark: None,
             suite: craft::theme_store::SuiteClient::memory(),
             reading_colors: Default::default(),
             show_page_edge_shadows: true,
@@ -614,10 +616,14 @@ impl PdfCraftApp {
             .mode(self.theme_preference)
             .density(craft::theme::Size::Comfortable)
             .direction(direction)
-            .scale(Scale::new(crate::ui_scale::zoom(self.ui_scale, system, native)))
-            // Wheel notches scale through the canvas's wheel line; touchpad points through this gain (#1904).
-            .wheel_speed(WheelSpeed::new(1.0, self.scroll_speed.touchpad_gain()));
-        if let Ok(theme) = craft::theme::ThemeId::parse("craft.graphite") {
+            .scale(Scale::new(crate::ui_scale::zoom(self.ui_scale, system, native)));
+        // The theme picked in Appearance for the mode in effect, else PdfCraft's Graphite (#8919).
+        let dark = match self.theme_preference {
+            craft::theme::ModeChoice::Dark => true,
+            craft::theme::ModeChoice::Light => false,
+            craft::theme::ModeChoice::System => craft::ui::runtime::env::system_appearance(ctx).appearance.mode == Some(craft::theme::Mode::Dark),
+        };
+        if let Some(theme) = self.theme_for(dark) {
             root.set_theme(theme);
         }
         root.sizes = Arc::clone(sizes);
