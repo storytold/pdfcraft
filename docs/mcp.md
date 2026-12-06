@@ -47,9 +47,10 @@ itself, once per conversation.
 
 ### In the open window
 
-1. Let agents use PdfCraft. Today that is the suite's AI agents switch, which counts while the
-   suite's `AI-MCP` flag is on; [Agents in the open window](#agents-in-the-open-window) says how
-   the window publishes itself and which folders agents may use (*Preferences › AI Integrations*).
+1. Turn on agents in PdfCraft: in *Preferences › AI Integrations*, check *Let AI agents use
+   this window* (off by default) and keep *Allow Agent Control* on. *Control Port* picks the
+   port; 0 is any free port. [Agents in the open window](#agents-in-the-open-window) says how the
+   window publishes itself and which folders agents may use.
 2. Register plain `pdfcraft-cli mcp` by its absolute path, with no port, token or folders:
 
    ```json
@@ -57,8 +58,9 @@ itself, once per conversation.
    ```
 
 The command finds the open window by itself, through the `agent-connection.json` file the window
-publishes in its settings folder. While agents may not use PdfCraft, the same entry works as a
-session without a window.
+publishes in its settings folder. It checks the setting when the client starts it: turn agents
+on first, or restart the client after. While agents may not use PdfCraft, the same entry works as
+a session without a window.
 
 ### Without a window
 
@@ -149,22 +151,23 @@ software on the computer.
 
 ## Agents in the open window
 
-The ArtCraft Launcher's *Settings › AI agents* switch (*Let AI agents use Craft apps*) lets agents
-into every Craft app; the launcher writes the one `ArtCraft` entry MCP clients use, and PdfCraft
-writes no client configuration of its own. The switch counts while the suite's `AI-MCP` flag is on
-(`ArtCraft/flags.toml` or `CRAFT_FLAGS`).
+*Preferences › AI Integrations › Let AI agents use this window* lets agents into the open window
+(off by default; *Allow Agent Control* off still keeps them out). Only the person changes these
+settings: a click or key an agent sends can't tick it, a change made by an agent's request is
+refused, and while PdfCraft runs with `--control` the settings can't be changed. PdfCraft writes
+no client configuration of its own; you register plain `pdfcraft-cli mcp`
+([In the open window](#in-the-open-window)).
 
-- **The window.** While the switch names PdfCraft, the window serves its control channel to agents
+- **The window.** While agents may use PdfCraft, the window serves its control channel to agents
   on `127.0.0.1` and publishes where in its settings folder: `agent-connection.json` (port, process
   id, the token file's path) and the token file `agent-control.token` (made once, owner-only on
   Unix). The port is the *Control Port* setting (0: any free port); a port that is taken is tried
-  again every 5 seconds. Turning the switch off stops the server and removes the file. A run with
-  `--control` keeps its own channel instead, and a nightly lets no agents in.
-- **Preferences › AI Integrations** shows whether agents can connect and on which port, and holds
-  the agent folders and the closed-app choice. It has no switch of its own: the launcher's decides.
-  Without the `AI-MCP` flag the page says so.
-- **The agent folders.** Agents open files from the *read folder* and save to the *write folder*;
-  an empty setting is `Documents/ArtCraft/Agents/PdfCraft`, made when first used. Every file an
+  again every 5 seconds. Turning agents off stops the server and removes the file, without a
+  restart. A run with `--control` keeps its own channel instead, and a
+  nightly lets no agents in.
+- **The agent folders.** Agents open files from the *read folder* and save to the *write folder*
+  of the agent settings (`agents.json` in the settings folder); an empty one is
+  `Documents/ArtCraft/Agents/PdfCraft`, made when first used. Every file an
   agent's request opens or saves in the window, and every file pick it answers, must lie there:
   `ui.open`, the files a click or key it sent opens, Save and Save As, exports. Outside it the
   request gets the refusal (`automation path rejected: outside the read root …`). Agents can't
@@ -185,8 +188,8 @@ writes no client configuration of its own. The switch counts while the suite's `
     checked against the folders in force then.
   - `agent_folders` tells the agent which folders it may use (`read_folder`, `write_folder`, and
     `confined`).
-  - With the app closed, the closed-app choice decides (`--when-closed` overrides it): **launch**
-    starts PdfCraft and waits for it, **headless** works without a window in the agent folders, and
+  - With the app closed, the closed-app choice decides (`--when-closed` overrides it; the default
+    is launch): **launch** starts PdfCraft and waits for it, **headless** works without a window in the agent folders, and
     **error** says to open PdfCraft.
   - The command's own `--automation-read-root` and `--automation-write-root` replace the agent
     folders as a pair, as given: a root left out grants none of its access, rather than falling
@@ -195,8 +198,8 @@ writes no client configuration of its own. The switch counts while the suite's `
     command's window tools are off and say so; the document tools still work. With the same
     folders, each window request carries them (`agents.call`), and the window runs it only if
     they are still its agent folders when it gets there.
-  - While the switch doesn't name PdfCraft, `mcp` works as before: no window, and only the folders
-    the command was given. `--headless` always works that way.
+  - While agents may not use PdfCraft, `mcp` works as before: no window, and only the folders the
+    command was given. `--headless` always works that way.
 
 ## Tools
 

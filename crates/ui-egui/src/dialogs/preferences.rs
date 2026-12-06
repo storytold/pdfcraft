@@ -51,14 +51,14 @@ struct AgentsPart {
     /// The settings as the page edits them, under [`crate::agents::PAGE`].
     draft: craft::ui::patterns::preferences::SettingsDraft,
     /// The settings last saved.
-    saved: craft::automation::agents::AgentSettings,
+    saved: crate::agents::AgentPrefs,
     status: craft::automation::agents::AgentLinkStatus,
     mcp_flag: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl AgentsPart {
-    fn new((saved, status, mcp_flag): (craft::automation::agents::AgentSettings, craft::automation::agents::AgentLinkStatus, bool)) -> Self {
+    fn new((saved, status, mcp_flag): (crate::agents::AgentPrefs, craft::automation::agents::AgentLinkStatus, bool)) -> Self {
         let mut part = Self { draft: Default::default(), saved, status, mcp_flag };
         part.reset();
         part
@@ -66,12 +66,20 @@ impl AgentsPart {
 
     /// The draft back to the settings last saved.
     fn reset(&mut self) {
-        self.draft.set(crate::agents::PAGE, &self.saved);
+        self.draft.set(crate::agents::PAGE, &crate::agents::prefs_json(&self.saved));
+    }
+
+    /// The draft key of PdfCraft's own consent.
+    fn connect_key() -> String {
+        format!("{}.{}", crate::agents::PAGE, crate::agents::CONNECT_AGENTS)
     }
 
     /// The settings the draft holds.
-    fn edited(&self) -> craft::automation::agents::AgentSettings {
-        self.draft.get(crate::agents::PAGE).unwrap_or_else(|| self.saved.clone())
+    fn edited(&self) -> crate::agents::AgentPrefs {
+        match self.draft.get::<serde_json::Value>(crate::agents::PAGE) {
+            Some(serde_json::Value::Object(saved)) => crate::agents::AgentPrefs::from_json(&saved),
+            _ => self.saved.clone(),
+        }
     }
 
     /// Follows the settings and the link as the window has them now.
@@ -85,19 +93,65 @@ impl AgentsPart {
         self.mcp_flag = mcp_flag;
     }
 
-    /// The page: with the suite's `AI-MCP` flag, the framework's Agents page over the draft (the
-    /// ArtCraft Launcher's switch decides; the page has none of its own); without it, a line that
-    /// says so, as PdfCraft had no agent settings before the switch. Returns whether the draft changed.
+    /// The page: the framework's Agents page over the draft. With the suite's `AI-MCP` flag the
+    /// ArtCraft Launcher's switch decides and the page has none of its own; without it, *Let AI
+    /// agents use this window* is PdfCraft's own consent
+    /// ([`crate::agents::AgentPrefs::connect_agents`], off by default, as in PhotoCraft) above
+    /// Allow Agent Control and Control Port. A tick an agent's input or a `--control` run sends is
+    /// ignored: only the person grants agents consent. Returns whether the draft changed.
     fn show(&mut self, ui: &mut Ui) -> bool {
+        use craft::ui::contract::{Bind, FieldLayout, Props as _, Show as _, ShowContainer as _};
+        let mut changed = false;
         if !self.mcp_flag {
-            craft::ui::display::Text::new(tl!(
-                "Agents use PdfCraft without a window. The ArtCraft Launcher's Settings › AI agents switch lets them into the open window once the suite's AI-MCP flag is on."
-            ))
-            .shade(craft::ui::display::Shade::Muted)
-            .show(ui);
-            return false;
+            let key = Self::connect_key();
+            let on = self.edited().connect_agents;
+            let mut next = None;
+            let label = tl!("Let AI agents use this window");
+            craft::ui::form::Field::new(label).id_salt("connect-agents").layout(FieldLayout::After).show(ui, |ui, _| {
+                next = craft::ui::choice::Checkbox::new(Bind::given(on)).show(ui).events.landed().cloned();
+            });
+            let remote = crate::agent_scope::confined() || self.status.launch_flags;
+            if let Some(next) = next.filter(|next| *next != on && !remote) {
+                self.draft.set(&key, &next);
+                changed = true;
+            }
+            let hint = tl!("Agents reach the open window through pdfcraft-cli mcp, on the Control Port (0: any free port).");
+            craft::ui::display::Text::new(hint).shade(craft::ui::display::Shade::Muted).show(ui);
         }
-        craft::automation::ui::agents::AgentsPage::new(crate::agents::PAGE, &mut self.draft, &self.status).mcp_flag(true).show(ui).changed
+        let page = craft::automation::ui::agents::AgentsPage::new(crate::agents::PAGE, &mut self.draft, &self.status);
+        changed | page.mcp_flag(self.mcp_flag).show(ui).changed
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod agents_tests {
+    use egui_kittest::kittest::Queryable as _;
+
+    use super::*;
+
+    /// Clicks *Let AI agents use this window* on a fresh page, with an agent's folders in force
+    /// (its request or input) or not, and returns whether the draft took the tick.
+    fn ticked(by_agent: bool) -> bool {
+        let part = AgentsPart::new((crate::agents::AgentPrefs::default(), craft::automation::agents::AgentLinkStatus::default(), false));
+        let mut h = egui_kittest::Harness::new_ui_state(
+            move |ui, part: &mut AgentsPart| {
+                let guard = by_agent.then(crate::agent_scope::deny_all);
+                crate::agent_scope::confine(guard.as_ref(), || part.show(ui));
+            },
+            part,
+        );
+        PdfCraftApp::install_runtime(&h.ctx);
+        h.run();
+        h.get_by_label("Let AI agents use this window").click();
+        h.run();
+        h.state().edited().connect_agents
+    }
+
+    // Only the person ticks the consent: the same click sent by an agent leaves it off.
+    #[test]
+    fn an_agents_click_does_not_tick_connect_agents() {
+        assert!(ticked(false), "the person's click ticks it");
+        assert!(!ticked(true), "an agent's click is ignored");
     }
 }
 
@@ -687,7 +741,7 @@ impl PreferencesModel for Prefs<'_> {
         if page == crate::agents::PAGE
             && let Some(agents) = self.agents.as_deref_mut()
         {
-            agents.draft.set(crate::agents::PAGE, &craft::automation::agents::AgentSettings::default());
+            agents.draft.set(crate::agents::PAGE, &crate::agents::prefs_json(&crate::agents::AgentPrefs::default()));
             return;
         }
         let fresh = PrefsDraft::defaults();
