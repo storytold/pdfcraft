@@ -42,6 +42,9 @@ pub(crate) struct Hotbar {
     /// The width offered by the dock for laying out the toolbar on the last pass.
     #[serde(skip)]
     pub(crate) layout_width: Option<f32>,
+    /// The height offered by the dock for laying out the toolbar on the last pass.
+    #[serde(skip)]
+    pub(crate) layout_height: Option<f32>,
     /// The commands the user put on the toolbar, in order.
     pub tools: Vec<String>,
     /// The tool each slot showed last.
