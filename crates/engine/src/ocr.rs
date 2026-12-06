@@ -161,6 +161,12 @@ pub struct OcrSettings {
     /// `engine`'s built-in models. A named add-on that is missing or cannot run is an error,
     /// never replaced. With [`EngineChoice::Auto`] it is the first engine and Tesseract the second.
     pub model: Option<String>,
+    /// The add-on roots this job looks for OCR packs in, when it names its own (an automation
+    /// call's `launcher_packs` and `pack_folder`, through `addons::roots_for`): `None` for the
+    /// app's choice (`set_pack_sources`). It decides the Tesseract language pack each page is read with and,
+    /// when the built-in engine isn't loaded yet, where its models are looked for. Known limit:
+    /// the built-in engine stays loaded once found, wherever it was found.
+    pub pack_roots: Option<Vec<std::path::PathBuf>>,
 }
 
 /// A recognised word whose box is at least this much covered by the page's own text is that
@@ -218,6 +224,7 @@ impl Default for OcrSettings {
             low_confidence_threshold: 60.0,
             tesseract_path: None,
             model: None,
+            pack_roots: None,
         }
     }
 }
@@ -419,12 +426,27 @@ fn cache_lookup(slot: Option<&CachedTesseract>, configured: Option<&str>, now: I
     }
 }
 
+/// The remembered answer of [`models_installed_cached`].
+#[cfg(not(target_arch = "wasm32"))]
+static MODELS_PROBE: Mutex<Option<(bool, Instant)>> = Mutex::new(None);
+
+/// Sets where OCR packs are looked for ([`addons::set_pack_sources`]): a portable copy's own pack
+/// folder, a folder the user chose, and whether to read the shared folder ArtCraft Launcher
+/// installs into. A change forgets the remembered model check, so the engine choice reflects the
+/// new folders at once.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn set_pack_sources(sources: addons::PackSources) {
+    if addons::pack_sources() != sources {
+        addons::set_pack_sources(sources);
+        *MODELS_PROBE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
 /// Whether the ocrs models are installed, remembered like the Tesseract probe (found: for the
 /// session; missing: for [`NEGATIVE_TTL`]), so per-frame UI checks do not search the disk.
 #[cfg(not(target_arch = "wasm32"))]
 fn models_installed_cached() -> bool {
-    static MODELS: Mutex<Option<(bool, Instant)>> = Mutex::new(None);
-    let mut slot = MODELS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut slot = MODELS_PROBE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((found, at)) = *slot
         && probe_fresh(found, at, Instant::now())
     {
@@ -577,7 +599,7 @@ fn built_in_recognizers(settings: &OcrSettings) -> Result<Recognizers, String> {
     let cache = slot.get_or_insert_with(|| EngineCache { ocrs: None });
     if cache.ocrs.is_none() {
         // Cheap to re-attempt while the models are missing; expensive work is cached forever.
-        cache.ocrs = pdfcraft_ocr::OcrsRecognizer::find().ok().map(|r| Arc::new(r) as Arc<dyn Recognizer>);
+        cache.ocrs = pdfcraft_ocr::OcrsRecognizer::find_among(settings.pack_roots.as_deref()).ok().map(|r| Arc::new(r) as Arc<dyn Recognizer>);
     }
     let ocrs = cache.ocrs.clone();
     match settings.engine {
@@ -870,7 +892,7 @@ impl OcrSteps {
             info,
             existing,
             strategy: settings.strategy,
-            options: pdfcraft_ocr::RecognizeOptions { language: settings.language.clone() },
+            options: pdfcraft_ocr::RecognizeOptions { language: settings.language.clone(), pack_roots: settings.pack_roots.clone() },
             output_mode: settings.output_mode,
         })
     }

@@ -72,9 +72,35 @@ impl Models {
     }
 
     /// Look for the models: `$PDFCRAFT_MODELS`, then `models/` beside the executable (and
-    /// `Resources/models` in a macOS bundle), then the source tree's `assets/models/`.
+    /// `Resources/models` in a macOS bundle), then the source tree's `assets/models/`, then a
+    /// verified `ocrs` pack under the add-on roots: a portable copy's own pack folder, a folder
+    /// the user chose, or the shared folder ArtCraft Launcher installs into. A build that ships
+    /// without models can read text once such a pack is installed.
     pub fn find() -> Option<Models> {
-        Self::search_dirs().iter().find_map(|d| Self::in_dir(d))
+        Self::search_dirs().iter().find_map(|d| Self::in_dir(d)).or_else(Self::from_pack)
+    }
+
+    /// The models of the first verified `ocrs` pack ([`Models::pack`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn from_pack() -> Option<Models> {
+        let pack = Self::pack(None)?;
+        Some(Models { detection: pack.file_path(DETECTION_MODEL), recognition: pack.file_path(RECOGNITION_MODEL) })
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn from_pack() -> Option<Models> {
+        None
+    }
+
+    /// The first verified `ocrs` pack that lists both model files: under `roots`, or the default
+    /// add-on roots when `None` ([`crate::addons::verified_for_engine`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn pack(roots: Option<&[PathBuf]>) -> Option<crate::addons::OcrModel> {
+        let required = [DETECTION_MODEL, RECOGNITION_MODEL];
+        match roots {
+            Some(roots) => crate::addons::verified_for_engine_in(roots, "ocrs", &required),
+            None => crate::addons::verified_for_engine("ocrs", &required),
+        }
     }
 
     /// The directories [`Models::find`] looks in, in order.
@@ -180,7 +206,36 @@ impl Ocr {
 
     /// Load the models found by [`Models::find`].
     pub fn find() -> Result<Ocr, OcrError> {
-        Self::load(&Models::find().ok_or(OcrError::NoModels)?)
+        Self::find_among(None)
+    }
+
+    /// Load the models in the model search folders, else those of the first verified `ocrs` pack
+    /// under `roots` (the default add-on roots when `None`; see [`Ocr::load_pack`]).
+    pub fn find_among(roots: Option<&[PathBuf]>) -> Result<Ocr, OcrError> {
+        if let Some(models) = Models::search_dirs().iter().find_map(|d| Models::in_dir(d)) {
+            return Self::load(&models);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            Self::load_pack(&Models::pack(roots).ok_or(OcrError::NoModels)?)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = roots;
+            Err(OcrError::NoModels)
+        }
+    }
+
+    /// Load an `ocrs` pack's models from memory: each file is read once and its SHA-256 compared
+    /// with the manifest's before it is used, so a file changed after the pack was checked is
+    /// refused rather than loaded.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn load_pack(pack: &crate::addons::OcrModel) -> Result<Ocr, OcrError> {
+        let load = |name: &str| {
+            let data = pack.read_verified(name).map_err(|e| OcrError::Load(pack.file_path(name).display().to_string(), e.to_string()))?;
+            rten::Model::load(data).map_err(|e| OcrError::Load(pack.file_path(name).display().to_string(), e.to_string()))
+        };
+        Self::with_models(load(DETECTION_MODEL)?, load(RECOGNITION_MODEL)?)
     }
 
     /// Recognise the text in an RGBA (or RGB, or grey) image, `width` × `height` pixels.
@@ -295,9 +350,14 @@ impl OcrsRecognizer {
         OcrsRecognizer { engine, in_memory: true, languages: languages.iter().map(|l| (l.clone(), l.clone())).collect() }
     }
 
-    /// Load the models found by [`Models::find`].
+    /// Load the models found by [`Models::find`] (a pack's through [`Ocr::load_pack`]).
     pub fn find() -> Result<OcrsRecognizer, OcrError> {
-        Self::load(&Models::find().ok_or(OcrError::NoModels)?)
+        Self::find_among(None)
+    }
+
+    /// [`Ocr::find_among`]: the search folders' models, else a verified pack under `roots`.
+    pub fn find_among(roots: Option<&[PathBuf]>) -> Result<OcrsRecognizer, OcrError> {
+        Ok(OcrsRecognizer { engine: Ocr::find_among(roots)?, in_memory: false })
     }
 }
 
