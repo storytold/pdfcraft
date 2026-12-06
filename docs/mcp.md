@@ -3,7 +3,10 @@
 An MCP client starts `pdfcraft-cli mcp [--root DIR] [--compact] [--automation-read-root DIR] [--automation-write-root DIR] [--headless] [--when-closed launch|headless|error]`
 itself, as the command in its configuration; nothing starts it on its own. The server uses JSON
 lines on stdin/stdout, opens no port of its own, and stops on EOF. `--root` confines all reads and
-writes, including commands invoked through the common tools. Logs stay on stderr. There are two
+writes of the document tools, including commands invoked through the common tools. The window
+tools (`ui_*`, `control_call`) act in the open window, which holds them to the agent folders of its
+own settings, not to `--root` ([Agents in the open window](#agents-in-the-open-window)). Logs stay
+on stderr. There are two
 setups: plain `pdfcraft-cli mcp` also reaches the open PdfCraft window while agents may use it
 ([In the open window](#in-the-open-window)), and `pdfcraft-cli mcp --headless` always works without
 a window, in the folders the command is given ([Without a window](#without-a-window)).
@@ -19,8 +22,9 @@ From the root of a PdfCraft checkout, with Rust 1.95+ and a native linker instal
 
 ```sh
 cargo install --path apps/pdfcraft-cli --locked
-pdfcraft-cli --help
-pdfcraft-cli mcp --help
+# Check it by its path, which works whether or not that directory is on PATH:
+"${CARGO_HOME:-$HOME/.cargo}/bin/pdfcraft-cli" --help
+"${CARGO_HOME:-$HOME/.cargo}/bin/pdfcraft-cli" mcp --help
 ```
 
 The default features include MCP; do not pass `--no-default-features` for this use.
@@ -28,7 +32,8 @@ Cargo installs a binary, not a symlink into `target/`, so it survives `cargo cle
 Re-run the install command after updating the checkout.
 By default the executable goes in `$CARGO_HOME/bin` (`~/.cargo/bin` when unset), or
 `%USERPROFILE%\.cargo\bin` on Windows. If you set `--root`, `CARGO_INSTALL_ROOT`, or
-Cargo's `install.root`, use that installation root's `bin` directory instead.
+Cargo's `install.root`, use that installation root's `bin` directory instead, in the checks
+above and in the client's configuration.
 
 Linux `.deb` and `.rpm` packages already install `/usr/bin/pdfcraft-cli`; those users
 can skip the source install. The [downloads list](../README.md#downloads) also includes
@@ -43,14 +48,19 @@ Give the MCP client the **absolute path** of the installed executable (for examp
 so the client finds it whatever its `PATH` is. Use a real path, not a literal `~` or `$HOME`
 expression, and not a symlink into `target/release`: cleaning the build directory breaks it.
 Restart the client after changing its configuration. The client starts the command below
-itself, once per conversation.
+itself and decides how long it runs: one per conversation, or one for as long as the client runs,
+shared by its conversations, so documents a session opened can stay open from one conversation to
+the next.
 
 ### In the open window
 
 1. Turn on agents in PdfCraft: in *Preferences › AI Integrations*, check *Let AI agents use
    this window* (off by default) and keep *Allow Agent Control* on. *Control Port* picks the
-   port; 0 is any free port. [Agents in the open window](#agents-in-the-open-window) says how the
-   window publishes itself and which folders agents may use.
+   port; 0 is any free port. With the suite's `AI-MCP` flag on (`ArtCraft/flags.toml` or
+   `CRAFT_FLAGS`), that page has no such setting: turn on *Let AI agents use Craft apps* in the
+   ArtCraft Launcher's *Settings › AI agents* instead.
+   [Agents in the open window](#agents-in-the-open-window) says how the window publishes itself
+   and which folders agents may use.
 2. Register plain `pdfcraft-cli mcp` by its absolute path, with no port, token or folders:
 
    ```json
@@ -60,7 +70,8 @@ itself, once per conversation.
 The command finds the open window by itself, through the `agent-connection.json` file the window
 publishes in its settings folder. It checks the setting when the client starts it: turn agents
 on first, or restart the client after. While agents may not use PdfCraft, the same entry works as
-a session without a window.
+a session without a window, confined only by the `--root` or the folders the command is given
+(none in the entry above); [Without a window](#without-a-window) gives it folders.
 
 ### Without a window
 
@@ -152,7 +163,10 @@ software on the computer.
 ## Agents in the open window
 
 *Preferences › AI Integrations › Let AI agents use this window* lets agents into the open window
-(off by default; *Allow Agent Control* off still keeps them out). Only the person changes these
+(off by default; *Allow Agent Control* off still keeps them out). With the suite's `AI-MCP` flag on
+(`ArtCraft/flags.toml` or `CRAFT_FLAGS`), the ArtCraft Launcher's *Settings › AI agents* switch
+(*Let AI agents use Craft apps*) decides instead, and the page has no setting of its own; the agent
+folders and the closed-app choice stay on the page in both cases. Only the person changes these
 settings: a click or key an agent sends can't tick it, a change made by an agent's request is
 refused, and while PdfCraft runs with `--control` the settings can't be changed. PdfCraft writes
 no client configuration of its own; you register plain `pdfcraft-cli mcp`
