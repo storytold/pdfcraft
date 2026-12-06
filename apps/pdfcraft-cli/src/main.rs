@@ -64,6 +64,7 @@ mod check;
 mod commands;
 mod options;
 mod run;
+mod sessions;
 mod ui;
 
 use check::{audit, check, check_one};
