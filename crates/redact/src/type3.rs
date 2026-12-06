@@ -1,6 +1,7 @@
 //! Unlink unused Type 3 font glyph programs and prune exclusive graphical resources (F-011).
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use pdfcraft_content::Pieces;
 use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object};
@@ -294,6 +295,16 @@ struct ScanContext<'a> {
     /// A form scanned with its inherited font and the resources it draws through: the same form
     /// drawn in another context is scanned again.
     seen_forms: &'a mut HashSet<(ObjRef, Option<FontKey>, ObjRef)>,
+    /// The Type 3 fonts without `/Resources` of their own, whose glyph programs look names up in
+    /// the resources of the content that shows them (ISO 32000-2 §9.6.4 d).
+    bare: &'a HashSet<FontKey>,
+    /// Each glyph of a font in `bare` that is shown, with the holders (the page, form or
+    /// appearance whose resources the showing content draws through) it is shown through.
+    shown_in: HashMap<(FontKey, Vec<u8>), HashSet<ObjRef>>,
+    /// The resources each holder in `shown_in` stands for.
+    contexts: HashMap<ObjRef, Rc<Dict>>,
+    /// How many (glyph, holder) pairs `shown_in` holds, capped at [`MAX_HOLDERS`].
+    shown_pairs: usize,
 }
 
 fn scan_content_stream(
@@ -331,7 +342,7 @@ fn scan_content_stream(
                 }
             }
             b"gs" => {
-                apply_text_op(ctx, res, &op, &mut current_font);
+                apply_text_op(ctx, res, holder_ref, &op, &mut current_font);
                 if let Some(name) = op.last_name() {
                     scan_soft_mask(ctx, res, holder_ref, name, depth)?;
                 }
@@ -341,7 +352,7 @@ fn scan_content_stream(
                     scan_pattern(ctx, res, holder_ref, name, depth)?;
                 }
             }
-            _ => apply_text_op(ctx, res, &op, &mut current_font),
+            _ => apply_text_op(ctx, res, holder_ref, &op, &mut current_font),
         }
     }
     if read.skipped() > 0 {
@@ -352,7 +363,7 @@ fn scan_content_stream(
 
 /// Apply an operator that changes or uses the current font: `Tf`, `gs`, and the text-showing
 /// operators, which record the glyphs they draw.
-fn apply_text_op(ctx: &mut ScanContext<'_>, res: &Dict, op: &pdfcraft_content::Op, current_font: &mut Option<FontKey>) {
+fn apply_text_op(ctx: &mut ScanContext<'_>, res: &Dict, holder_ref: ObjRef, op: &pdfcraft_content::Op, current_font: &mut Option<FontKey>) {
     match op.op.as_slice() {
         b"Tf" => {
             if let Some(name) = op.name_back(1) {
@@ -368,14 +379,14 @@ fn apply_text_op(ctx: &mut ScanContext<'_>, res: &Dict, op: &pdfcraft_content::O
         }
         b"Tj" | b"'" | b"\"" => {
             if let Some(s) = op.operands.last().and_then(Object::as_string) {
-                mark_shown(ctx, *current_font, &s.bytes);
+                mark_shown(ctx, *current_font, &s.bytes, holder_ref, res);
             }
         }
         b"TJ" => {
             if let Some(arr) = op.operands.last().and_then(Object::as_array) {
                 for item in arr {
                     if let Some(s) = item.as_string() {
-                        mark_shown(ctx, *current_font, &s.bytes);
+                        mark_shown(ctx, *current_font, &s.bytes, holder_ref, res);
                     }
                 }
             }
@@ -384,13 +395,20 @@ fn apply_text_op(ctx: &mut ScanContext<'_>, res: &Dict, op: &pdfcraft_content::O
     }
 }
 
-/// Record every glyph of `font` that the shown string `bytes` uses.
-fn mark_shown(ctx: &mut ScanContext<'_>, font: Option<FontKey>, bytes: &[u8]) {
+/// Record every glyph of `font` that the shown string `bytes` uses, and, for a font without
+/// `/Resources`, that it is shown through the holder `holder_ref` and its resources `res`.
+fn mark_shown(ctx: &mut ScanContext<'_>, font: Option<FontKey>, bytes: &[u8], holder_ref: ObjRef, res: &Dict) {
     let Some(fk) = font else { return };
     let Some(map) = ctx.font_maps.get(&fk) else { return };
+    let bare = ctx.bare.contains(&fk);
     for b in bytes {
         if let Some(g) = &map[*b as usize] {
             ctx.used_glyphs.entry(fk).or_default().insert(g.clone());
+            if bare && ctx.shown_pairs <= MAX_HOLDERS && ctx.shown_in.entry((fk, g.clone())).or_default().insert(holder_ref) {
+                // Past the cap the scan is refused (in `unlink_type3`), so nothing more is held.
+                ctx.shown_pairs = ctx.shown_pairs.saturating_add(1);
+                ctx.contexts.entry(holder_ref).or_insert_with(|| Rc::new(res.clone()));
+            }
         }
     }
 }
@@ -650,23 +668,61 @@ pub(crate) fn prune_type3_from_resources(
         add_soft_mask_ops(doc, res, &mut ops, known)?;
     }
 
-    let mut drawn_font_names = HashSet::new();
-    for op in &ops {
-        if op.is("Tf") {
-            if let Some(name) = op.name_back(1) {
-                drawn_font_names.insert(name.to_vec());
+    // The font names `ops` select, by `Tf` or by an ExtGState's `/Font`, that `drawn` doesn't hold
+    // yet: they are added to it and returned.
+    let extg = res_dict(doc, res, b"ExtGState");
+    let note_drawn = |ops: &[pdfcraft_content::Op], drawn: &mut HashSet<Vec<u8>>| -> Vec<Vec<u8>> {
+        let mut new = Vec::new();
+        for op in ops {
+            if op.is("Tf") {
+                if let Some(name) = op.name_back(1)
+                    && drawn.insert(name.to_vec())
+                {
+                    new.push(name.to_vec());
+                }
+            } else if op.is("gs")
+                && let Some(name) = op.last_name()
+                && let Some(font_obj) = extg.get(name).and_then(|state_obj| gs_font_object(doc, state_obj))
+            {
+                for (fn_name, fn_obj) in fonts.iter() {
+                    if fn_obj.as_ref().is_some() && fn_obj.as_ref() == font_obj.as_ref() && drawn.insert(fn_name.to_vec()) {
+                        new.push(fn_name.to_vec());
+                    }
+                }
             }
-        } else if op.is("gs")
-            && let Some(name) = op.last_name()
-        {
-            let extg = res_dict(doc, res, b"ExtGState");
-            if let Some(font_obj) = extg.get(name).and_then(|state_obj| gs_font_object(doc, state_obj)) {
-                drawn_font_names.extend(
-                    fonts
-                        .iter()
-                        .filter(|(_, fn_obj)| fn_obj.as_ref().is_some() && fn_obj.as_ref() == font_obj.as_ref())
-                        .map(|(fn_name, _)| fn_name.to_vec()),
-                );
+        }
+        new
+    };
+    let mut drawn_font_names = HashSet::new();
+    let mut pending = note_drawn(&ops, &mut drawn_font_names);
+
+    // A drawn Type 3 font without `/Resources` looks the names its glyph programs use up in these
+    // resources (ISO 32000-2 §9.6.4 d), so a font one of its programs selects is drawn too, and so
+    // on. Each name is followed once, and only while a Type 3 font listed here is not yet known to
+    // be drawn; the programs' decoded bytes are charged to `budget`, as the content's are.
+    let mut undrawn = fonts.iter().filter(|(n, f)| is_type3(doc, f) && !drawn_font_names.contains(*n)).count();
+    while undrawn > 0
+        && let Some(name) = pending.pop()
+    {
+        let Some(font) = fonts.get(&name).and_then(|f| doc.resolve(f).as_dict().cloned()) else { continue };
+        if font.name(b"Subtype") != Some(b"Type3") || font_resources(doc, &font).is_some() {
+            continue;
+        }
+        let Some(procs) = font.get(b"CharProcs").and_then(|cp| doc.resolve(cp).as_dict().cloned()) else { continue };
+        for (_, proc_obj) in procs.iter() {
+            let resolved = doc.resolve(proc_obj);
+            let Object::Stream(s) = &*resolved else { continue };
+            // Past what the page may read where the budget refused it, as in `resource_ops`.
+            let refused = budget.refused();
+            let data = budget
+                .decode(&doc.with_direct_parms(s))
+                .map_err(|e| if budget.refused() > refused { RedactError::past_allowance(e) } else { e.into() })?;
+            let more = crate::interp::resource_ops(doc, budget, res, std::slice::from_ref(&data))?;
+            for found in note_drawn(&more, &mut drawn_font_names) {
+                if fonts.get(&found).is_some_and(|f| is_type3(doc, f)) {
+                    undrawn = undrawn.saturating_sub(1);
+                }
+                pending.push(found);
             }
         }
     }
@@ -746,12 +802,13 @@ pub(crate) fn unlink_type3(doc: &mut Document) -> Result<(), RedactError> {
             collect_type3_fonts(doc, &res, &mut type3_fonts, false, &mut Vec::new())?;
         }
     }
-    // The direct fonts that appearances' own resources hold, each with its appearance.
-    let mut own_fonts: Vec<(ObjRef, Dict)> = Vec::new();
+    // The direct fonts that appearances' own resources hold, each with its appearance and those
+    // resources.
+    let mut own_fonts: Vec<(ObjRef, &Dict, Dict)> = Vec::new();
     for (form, form_res) in &form_holders {
         let mut own = Vec::new();
         collect_type3_fonts(doc, form_res, &mut type3_fonts, inline.contains(form), &mut own)?;
-        own_fonts.extend(own.into_iter().map(|font| (*form, font)));
+        own_fonts.extend(own.into_iter().map(|font| (*form, form_res, font)));
     }
     // A glyph program can select a Type 3 font that only its own font's `/Resources` list (ISO
     // 32000-2 §9.6.4), and such a font keeps every glyph program in it unless it is cleaned too.
@@ -760,7 +817,7 @@ pub(crate) fn unlink_type3(doc: &mut Document) -> Result<(), RedactError> {
     // or a cycle of them, ends, and a `/Resources` object that many fonts share is read once.
     let mut nested_only: HashSet<FontKey> = HashSet::new();
     let mut read_resources: HashSet<ObjRef> = HashSet::new();
-    let mut pending: Vec<Dict> = type3_fonts.values().chain(own_fonts.iter().map(|(_, font)| font)).cloned().collect();
+    let mut pending: Vec<Dict> = type3_fonts.values().chain(own_fonts.iter().map(|(_, _, font)| font)).cloned().collect();
     while let Some(font) = pending.pop() {
         let Some(res_obj) = font.get(b"Resources") else { continue };
         if res_obj.as_ref().is_some_and(|r| !read_resources.insert(r)) {
@@ -797,7 +854,19 @@ pub(crate) fn unlink_type3(doc: &mut Document) -> Result<(), RedactError> {
     let mut used_glyphs: HashMap<FontKey, HashSet<Vec<u8>>> = HashMap::new();
     let mut seen_drawn_forms = HashSet::new();
 
-    let mut ctx = ScanContext { doc, font_maps: &font_maps, used_glyphs: &mut used_glyphs, seen_forms: &mut seen_drawn_forms };
+    // A glyph program of a font whose `/Resources` is absent (or not a dictionary, which reads as
+    // none) looks names up in the resources it is shown through (ISO 32000-2 §9.6.4 d).
+    let bare: HashSet<FontKey> = type3_fonts.iter().filter(|(_, font)| font_resources(doc, font).is_none()).map(|(key, _)| *key).collect();
+    let mut ctx = ScanContext {
+        doc,
+        font_maps: &font_maps,
+        used_glyphs: &mut used_glyphs,
+        seen_forms: &mut seen_drawn_forms,
+        bare: &bare,
+        shown_in: HashMap::new(),
+        contexts: HashMap::new(),
+        shown_pairs: 0,
+    };
 
     for (pi, p) in page_list.iter().enumerate() {
         let (_, content) = page_streams(ctx.doc, &p.dict, pi)?;
@@ -834,35 +903,50 @@ pub(crate) fn unlink_type3(doc: &mut Document) -> Result<(), RedactError> {
 
     // A direct font in a kept appearance's own resources is not cleaned, so every glyph program in
     // it stays, and what those show through the font's `/Resources` is in use. Those resources
-    // are written in the font, so each program is read for that font alone.
-    for (appearance, font) in &own_fonts {
+    // are written in the font, so each program is read for that font alone, as content of a holder
+    // of its own: the shared `/Resources` object, or else the program. A font without them draws
+    // through the resources of the appearance that shows it (ISO 32000-2 §9.6.4 d).
+    for (appearance, appearance_res, font) in &own_fonts {
         let Some(procs) = font.get(b"CharProcs").and_then(|cp| ctx.doc.resolve(cp).as_dict().cloned()) else { continue };
-        let font_res = font.get(b"Resources").and_then(|r| ctx.doc.resolve(r).as_dict().cloned()).unwrap_or_default();
+        let font_res = font_resources(ctx.doc, font);
         for (_, proc_obj) in procs.iter() {
             let resolved = ctx.doc.resolve(proc_obj);
             let Object::Stream(s) = &*resolved else { continue };
             let data = ctx.doc.with_direct_parms(s).decoded().map_err(|e| glyph_error(e.into()))?;
-            scan_content_stream(&mut ctx, std::slice::from_ref(&data), *appearance, &font_res, None, 0).map_err(glyph_error)?;
+            let (holder, res) = match &font_res {
+                None => (*appearance, *appearance_res),
+                // A stream is always an indirect object, so the program has a reference.
+                Some(own) => (font.get(b"Resources").and_then(Object::as_ref).or(proc_obj.as_ref()).unwrap_or(*appearance), own),
+            };
+            scan_content_stream(&mut ctx, std::slice::from_ref(&data), holder, res, None, 0).map_err(glyph_error)?;
         }
+    }
+    if ctx.shown_pairs > MAX_HOLDERS {
+        return Err(too_many_shown());
     }
 
     // A surviving glyph's program can show glyphs of another Type 3 font through its font's
     // `/Resources` (ISO 32000-2 §9.6.4: a glyph description is a content stream), and those glyphs
-    // are in use too. Follow each surviving glyph once, until no new glyph is found; the set of
-    // glyphs is finite, so a glyph that shows itself, or a cycle of them, ends.
-    let mut followed: HashSet<(FontKey, Vec<u8>)> = HashSet::new();
+    // are in use too. A font without `/Resources` looks the names up in the resources of the page
+    // (or form, or appearance) that shows the glyph instead (§9.6.4 d), so its glyph is followed
+    // through each holder it is shown through. Follow each (glyph, holder) once, until no new one
+    // is found; the glyphs and holders are finite (the pairs capped), so a glyph that shows itself,
+    // or a cycle of them, ends.
+    let mut followed: HashSet<(FontKey, Vec<u8>, Option<ObjRef>)> = HashSet::new();
     loop {
-        let pending: Vec<(FontKey, Vec<u8>)> = ctx
+        let mut pending: Vec<(FontKey, Vec<u8>, Option<ObjRef>)> = ctx
             .used_glyphs
             .iter()
-            .flat_map(|(key, glyphs)| glyphs.iter().map(move |g| (*key, g.clone())))
-            .filter(|pair| !followed.contains(pair))
+            .filter(|(key, _)| !bare.contains(key))
+            .flat_map(|(key, glyphs)| glyphs.iter().map(move |g| (*key, g.clone(), None)))
             .collect();
+        pending.extend(ctx.shown_in.iter().flat_map(|((key, glyph), shown)| shown.iter().map(move |holder| (*key, glyph.clone(), Some(*holder)))));
+        pending.retain(|entry| !followed.contains(entry));
         if pending.is_empty() {
             break;
         }
-        for (key, glyph) in pending {
-            followed.insert((key, glyph.clone()));
+        for (key, glyph, via) in pending {
+            followed.insert((key, glyph.clone(), via));
             let Some(font) = type3_fonts.get(&key) else { continue };
             let FontKey::Ref(font_ref) = key;
             let Some(proc_ref) =
@@ -870,16 +954,24 @@ pub(crate) fn unlink_type3(doc: &mut Document) -> Result<(), RedactError> {
             else {
                 continue;
             };
-            let font_res = font.get(b"Resources").and_then(|r| ctx.doc.resolve(r).as_dict().cloned()).unwrap_or_default();
-            // The program draws through its font's resources, so fonts that share one program and
-            // the same resources (none, or one object) see the same glyphs in it: it is read once
-            // for all of them, not once per font.
-            let through = match font.get(b"Resources") {
-                None => proc_ref,
-                Some(Object::Ref(shared)) => *shared,
-                Some(_) => font_ref,
-            };
-            scan_stream_object(&mut ctx, &font_res, through, proc_ref, None, 0).map_err(glyph_error)?;
+            match (via, font_resources(ctx.doc, font)) {
+                // Read once per holder, for every glyph and font shown through it.
+                (Some(holder), _) => {
+                    let Some(res) = ctx.contexts.get(&holder).cloned() else { continue };
+                    scan_stream_object(&mut ctx, &res, holder, proc_ref, None, 0).map_err(glyph_error)?;
+                }
+                // The program draws through its font's resources, so fonts that share one program
+                // and one `/Resources` object see the same glyphs in it: it is read once for all
+                // of them, not once per font.
+                (None, Some(font_res)) => {
+                    let through = font.get(b"Resources").and_then(Object::as_ref).unwrap_or(font_ref);
+                    scan_stream_object(&mut ctx, &font_res, through, proc_ref, None, 0).map_err(glyph_error)?;
+                }
+                (None, None) => {}
+            }
+            if ctx.shown_pairs > MAX_HOLDERS {
+                return Err(too_many_shown());
+            }
         }
     }
 
@@ -892,6 +984,16 @@ pub(crate) fn unlink_type3(doc: &mut Document) -> Result<(), RedactError> {
     }
 
     Ok(())
+}
+
+/// A Type 3 font's `/Resources`, when they are a dictionary.
+fn font_resources(doc: &Document, font: &Dict) -> Option<Dict> {
+    font.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned())
+}
+
+/// Why the cleanup refuses fonts without `/Resources` shown through more holders than it follows.
+fn too_many_shown() -> RedactError {
+    RedactError::Refused("the glyphs of Type 3 fonts without resources are shown in more places than can be followed".into())
 }
 
 /// The appearance streams of the pages' annotations that have resources of their own, each once,
