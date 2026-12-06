@@ -360,6 +360,8 @@ pub struct PageSession {
     /// the page and the point clicked (user space), whose paragraph opens once the page is
     /// prepared, so one click on grouped text starts editing it.
     pub(crate) grouped_text_click: Option<(usize, [f64; 2])>,
+    /// The colours the page shows solid paints in, for what is drawn live over it.
+    pub(crate) shown_colors: pdfcraft_render::ReadingColors,
     pub line_editor: Option<crate::edit_text_ui::LineEditor>,
     /// The paragraph editor whose edit was just queued. It opens again with its typing if the
     /// edit fails, as a refused form field does.
@@ -456,6 +458,7 @@ impl PageSession {
             redaction_refused: false,
             marks_across_pages: None,
             edit_lines: HashMap::new(),
+            shown_colors: Default::default(),
             grouped_text_click: None,
             line_editor: None,
             applied_editor: None,
@@ -1466,7 +1469,7 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
         crate::prepare::tool::show_overlays(ui, body.rect, body.view, session, cx.form, cx.info, body.pages, cx.rotation);
     }
     if cx.editing_content {
-        page_overlays::PageDraft::new(&session.content).show_at(ui, body.rect);
+        page_overlays::PageDraft::new(&session.content, session.shown_colors).show_at(ui, body.rect);
         let geo = cx.geometry(body);
         let added_hovered = match parts_out.hovered {
             Some((Owner::Added { index }, page)) => Some((page, index)),
@@ -1744,14 +1747,13 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let allowed = doc.allows_annotation();
     let can_modify = doc.allows_modification();
     let form = doc.form.clone();
-    let paper = app.session.reading_colors(doc_id).and_then(|c| c.params).map_or(Color32::WHITE, |p| {
-        let [r, g, b] = p.background;
-        Color32::from_rgb(r, g, b)
-    });
+    let shown_colors = app.session.shown_colors(doc_id);
+    let paper = crate::page_colors::paper(shown_colors);
     let table_preview = crate::field_table_ui::preview(&mut app.dialogs, doc_id);
     // Full screen shows the pages on black, as production does.
     let surround = if app.full_screen_document() { PasteboardColor::Black } else { PasteboardColor::Default };
     let view = &mut app.views[index];
+    view.session.shown_colors = shown_colors;
     // PLAN: assumed `page_tools::seen_tool(&PageSession, QuickTool) -> QuickTool`, the placing rule `page_tool`
     // applies (copied comments on the pointer make the page see Select), so the parts gate on the same tool.
     let tool = page_tools::seen_tool(&view.session, chosen);

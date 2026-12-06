@@ -335,6 +335,8 @@ impl PdfCraftApp {
             theme_preference: craft::theme::ModeChoice::System,
             suite: craft::theme_store::SuiteClient::memory(),
             reading_colors: Default::default(),
+            dark_pages: false,
+            dark_style: Default::default(),
             show_page_edge_shadows: true,
             show_rulers: false,
             scroll_speed: scroll_speed::ScrollSpeed::default(),

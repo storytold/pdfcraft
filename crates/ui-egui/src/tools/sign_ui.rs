@@ -673,6 +673,7 @@ impl PdfCraftApp {
             Ok(new) => {
                 // The reading-colours preference is app-wide: the newly opened revision starts with it.
                 self.session.set_reading_colors(new, self.reading_colors);
+                self.session.set_dark_pages(new, self.dark_pages, self.dark_style);
                 let Some(doc) = self.session.get(new) else { return };
                 let mut view = DocView::new(new, &doc.info, self.view_defaults, self.highlight_fields);
                 if self.full_screen() {
@@ -725,6 +726,7 @@ impl PdfCraftApp {
             Ok(new) => {
                 // The reading-colours preference is app-wide: the newly opened copy starts with it.
                 self.session.set_reading_colors(new, self.reading_colors);
+                self.session.set_dark_pages(new, self.dark_pages, self.dark_style);
                 let Some(doc) = self.session.get(new) else { return };
                 let mut view = DocView::new(new, &doc.info, self.view_defaults, self.highlight_fields);
                 if self.full_screen() {

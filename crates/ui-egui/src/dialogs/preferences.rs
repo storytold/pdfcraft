@@ -143,6 +143,8 @@ struct PrefsDraft {
     full_screen_escape_exits: bool,
     show_form_field_reminder: bool,
     highlight_fields: bool,
+    dark_pages: bool,
+    dark_style: pdfcraft_render::DarkPages,
     always_default_view: bool,
     text_links: bool,
     units: Unit,
@@ -182,6 +184,8 @@ impl PrefsDraft {
             full_screen_escape_exits: app.full_screen_escape_exits,
             show_form_field_reminder: app.show_form_field_reminder,
             highlight_fields: app.highlight_fields,
+            dark_pages: app.dark_pages,
+            dark_style: app.dark_style,
             always_default_view: app.always_default_view,
             text_links: app.text_links,
             units: app.units,
@@ -226,6 +230,8 @@ impl PrefsDraft {
             full_screen_escape_exits: true,
             show_form_field_reminder: true,
             highlight_fields: true,
+            dark_pages: false,
+            dark_style: Default::default(),
             always_default_view: false,
             text_links: true,
             units: Unit::default(),
@@ -553,6 +559,13 @@ impl PreferencesModel for Prefs<'_> {
             ("appearance.edge_shadows", PrefValue::Bool(v)) => d.show_page_edge_shadows = v,
             ("view.form_reminder", PrefValue::Bool(v)) => d.show_form_field_reminder = v,
             ("appearance.highlight_fields", PrefValue::Bool(v)) => d.highlight_fields = v,
+            ("appearance.dark.on", PrefValue::Bool(v)) => d.dark_pages = v,
+            ("appearance.dark.palette", PrefValue::Choice(id)) => {
+                d.dark_style.palette = lookup(&crate::page_colors::palettes(), &id).unwrap_or(d.dark_style.palette);
+            }
+            ("appearance.dark.images", PrefValue::Choice(id)) => {
+                d.dark_style.images = lookup(&crate::page_colors::images(), &id).unwrap_or(d.dark_style.images);
+            }
             ("appearance.reading.mode", PrefValue::Choice(id)) => {
                 if id == "custom" {
                     d.custom_reading_colors = true;
@@ -695,6 +708,7 @@ impl PreferencesModel for Prefs<'_> {
                 d.reading_colors = fresh.reading_colors;
                 d.custom_reading_colors = fresh.custom_reading_colors;
                 d.highlight_fields = fresh.highlight_fields;
+                (d.dark_pages, d.dark_style) = (fresh.dark_pages, fresh.dark_style);
             }
             "documents" => {
                 d.default_mode = fresh.default_mode;
@@ -797,6 +811,7 @@ impl PreferencesDraft for Prefs<'_> {
         }
         self.app.show_page_edge_shadows = d.show_page_edge_shadows;
         self.app.set_reading_colors(d.reading_colors);
+        self.app.set_dark_pages(d.dark_pages, d.dark_style);
         self.app.default_mode = d.default_mode;
         self.app.view_defaults = d.view_defaults;
         self.app.full_screen_fill = d.full_screen_fill;
@@ -920,8 +935,14 @@ impl Prefs<'_> {
             RowSpec::new("appearance.edge_shadows", tl!("Show Page Edge Shadows"), RowKind::Bool(d.show_page_edge_shadows)),
             RowSpec::new("appearance.highlight_fields", tl!("Highlight fields"), RowKind::Bool(d.highlight_fields)),
         ];
+        let dark = vec![
+            RowSpec::new("appearance.dark.on", tl!("Dark PDF pages"), RowKind::Bool(d.dark_pages)),
+            choice_row("appearance.dark.palette", tl!("Dark page colours"), d.dark_style.palette, &crate::page_colors::palettes()),
+            choice_row("appearance.dark.images", tl!("Images on dark pages"), d.dark_style.images, &crate::page_colors::images()),
+        ];
         PageSpec::custom("appearance", tl_ctx!("theme", "Appearance"))
             .group(GroupSpec::new(None, display))
+            .group(GroupSpec::new(Some(tl!("Dark PDF pages")), dark))
             .group(GroupSpec::new(Some(tl!("Reading colours")), reading))
             .footnote(tl!("Colours are remapped while rendering; the document itself never changes."))
     }

@@ -616,6 +616,7 @@ impl PdfCraftApp {
             }
             "view.full_screen_with_menu_bar" => self.toggle_full_screen_with_menu_bar(),
             "view.read_mode" => self.switch_mode(ctx, if self.mode == Mode::Read { Mode::AllTools } else { Mode::Read }, false),
+            "view.dark_pages" => self.set_dark_pages(!self.dark_pages, self.dark_style),
             "view.rulers" => self.show_rulers = !self.show_rulers,
             "view.split" => self.toggle_split(ctx),
             crate::viewer_prefs::TOGGLE => self.toggle_interface(),

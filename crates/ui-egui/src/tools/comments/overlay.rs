@@ -68,7 +68,7 @@ pub(crate) fn show(
         let mut settling_ids = Vec::new();
         for (n, s) in session.comments.settling.iter().filter(|s| s.page == page.page).enumerate() {
             let id = bridge::id_of(page.page, u32::MAX as usize - n);
-            if let Some(a) = settling_annotation(s, prefs, id, &map) {
+            if let Some(a) = settling_annotation(s, (prefs, session.shown_colors), id, &map) {
                 settling_ids.push(id);
                 on_page.push(a);
             }
@@ -115,13 +115,18 @@ fn hover_shape(a: &Marked, markers: &[(AnnotationId, DocRect)], icon_side: f64) 
 }
 
 /// A released drawing still waiting for its page raster, as an annotation under `id`.
-fn settling_annotation(s: &Settling, prefs: &CommentPrefs, id: AnnotationId, map: &PageMap<'_>) -> Option<Marked> {
+fn settling_annotation(
+    s: &Settling,
+    (prefs, colors): (&CommentPrefs, pdfcraft_render::ReadingColors),
+    id: AnnotationId,
+    map: &PageMap<'_>,
+) -> Option<Marked> {
     let kind = s.tool.kind()?;
     let style = prefs.style(s.tool);
     let points: Vec<Point> = s.points.iter().map(|p| map.to_doc(s.page, *p)).collect();
     let first = points.first()?;
     let rect = points.iter().fold(DocRect::new(first.x, first.y, first.x, first.y), |r, p| r.union_pt(*p));
-    let c = color32(style.color);
+    let c = crate::page_colors::line_art(colors, color32(style.color));
     let (strokes, points) = match kind {
         AnnotationKind::Ink | AnnotationKind::FreehandHighlight => (vec![points], Vec::new()),
         AnnotationKind::Rectangle | AnnotationKind::Oval => (Vec::new(), Vec::new()),

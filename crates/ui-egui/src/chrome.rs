@@ -115,6 +115,12 @@ fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 let appearance = CommandRef::with_params("app.preferences", serde_json::json!({ "tab": "appearance" }));
                 MenuItem::command(appearance).label(tl!("Appearance settings…")).show(ui);
             });
+            let dark_button = IconButton::command(IconId::new("file-text"), "view.dark_pages").show(ui);
+            let opener = dark_button.response().clone();
+            Menu::context(tl!("Dark PDF pages"), &opener).show(ui, |ui, _| {
+                let appearance = CommandRef::with_params("app.preferences", serde_json::json!({ "tab": "appearance" }));
+                MenuItem::command(appearance).label(tl!("Appearance settings…")).show(ui);
+            });
             IconButton::command(IconId::new("settings"), "app.preferences").show(ui);
         })
         .show(ui, |ui, _| {
