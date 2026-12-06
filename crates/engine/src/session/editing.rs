@@ -245,6 +245,11 @@ impl Session {
             take_xfa_output(doc, cx.xfa_out, cx.xfa_ran_away);
             return Ok(None);
         }
+        // A paragraph edit that changed nothing (its own text, no formatting) wrote nothing:
+        // leave undo history and the dirty flag alone (#6157).
+        if matches!(&edit, Edit::EditTextBlock { .. }) && next.read_state().matches(&editor.cos) {
+            return Ok(None);
+        }
         // Redaction removed what its own interpreter places under the marks. The marks were drawn
         // over the page as the renderer shows it, so the renderer has the last word: on every
         // apply the edit ran, a batch's included.
