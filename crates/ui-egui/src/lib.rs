@@ -43,7 +43,7 @@ pub mod control;
 mod menus;
 mod properties_session;
 #[cfg(not(target_arch = "wasm32"))]
-mod wingman;
+craft_wingman::bind!(pdfcraft);
 /// Header & footer / watermark / background dialog types (tests and automation).
 pub mod marks {
     pub use crate::marks_ui::MarksDraft;
