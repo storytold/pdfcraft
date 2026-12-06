@@ -23,6 +23,8 @@ use crate::PdfCraftApp;
 /// The jobs that hold a progress card, one card each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ProgressKey {
+    #[cfg(not(target_arch = "wasm32"))]
+    NetworkScan,
     /// Optimize or Reduce File Size.
     Optimize,
     /// An export.
@@ -61,6 +63,8 @@ pub enum ProgressRequest {
 pub fn title(key: ProgressKey) -> String {
     match key {
         ProgressKey::Optimize => tl!("Optimizing").to_owned(),
+        #[cfg(not(target_arch = "wasm32"))]
+        ProgressKey::NetworkScan => tl!("Scanning").to_owned(),
         ProgressKey::Export => tl!("Exporting").to_owned(),
         ProgressKey::Action => tl!("Working").to_owned(),
         ProgressKey::Print => tl!("Printing").to_owned(),
@@ -166,7 +170,21 @@ pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         app.script_notice_ended(&ctx, &end);
     }
     #[cfg(not(target_arch = "wasm32"))]
-    show_opening(app, ui);
+    {
+        show_opening(app, ui);
+        crate::workflows::network_scan::show_progress(app, ui);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn job_area(ctx: &egui::Context, id: &'static str, extra: usize) -> egui::Area {
+    let screen = ctx.content_rect();
+    let cards = craft::ui::runtime::toast::cards(ctx, &craft::ui::runtime::env::WindowKey::main()).len();
+    let lift = (28.0 + (cards + extra) as f32 * 120.0).min((screen.height() - 72.0).max(28.0));
+    egui::Area::new(egui::Id::unique(id))
+        .order(egui::Order::Tooltip)
+        .pivot(egui::Align2::CENTER_BOTTOM)
+        .fixed_pos(screen.center_bottom() - egui::vec2(0.0, lift))
 }
 
 /// Shows the pending native document, above the toast stack.
@@ -174,22 +192,13 @@ pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 fn show_opening(app: &PdfCraftApp, ui: &mut egui::Ui) {
     let Some(notice) = &app.opening_notice else { return };
     let ctx = ui.ctx().clone();
-    let screen = ctx.content_rect();
-    let window = craft::ui::runtime::env::WindowKey::main();
-    let toast_count = craft::ui::runtime::toast::cards(&ctx, &window).len();
-    let lift = (28.0 + toast_count as f32 * 120.0).min((screen.height() - 72.0).max(28.0));
-
-    let _ = egui::Area::new(egui::Id::unique("opening-notice"))
-        .order(egui::Order::Tooltip)
-        .pivot(egui::Align2::CENTER_BOTTOM)
-        .fixed_pos(screen.center_bottom() - egui::vec2(0.0, lift))
-        .show(&ctx, |ui| {
-            Notice::new(Tone::Neutral, notice.label.clone())
-                .layout(NoticeLayout::Toast)
-                .announce(Politeness::Polite)
-                .content(Spinner::new().label(notice.label.clone()), |_| {})
-                .show(ui);
-        });
+    let _ = job_area(&ctx, "opening-notice", 0).show(&ctx, |ui| {
+        Notice::new(Tone::Neutral, notice.label.clone())
+            .layout(NoticeLayout::Toast)
+            .announce(Politeness::Polite)
+            .content(Spinner::new().label(notice.label.clone()), |_| {})
+            .show(ui);
+    });
 }
 
 /// The notice an end is about.
@@ -211,6 +220,8 @@ fn route(app: &mut PdfCraftApp, end: &NoticeEnd) {
     }
     match key {
         ProgressKey::Optimize => app.cancel_optimize(),
+        #[cfg(not(target_arch = "wasm32"))]
+        ProgressKey::NetworkScan => crate::workflows::network_scan::cancel(app),
         ProgressKey::ScanClean => app.cancel_scan_clean(),
         ProgressKey::Ocr if app.ocr_batch.is_some() => app.cancel_ocr_batch(),
         ProgressKey::Ocr => app.cancel_ocr(),

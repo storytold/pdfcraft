@@ -1,0 +1,172 @@
+//! SANE acquisition through the system's scanimage frontend.
+mod options;
+mod process;
+mod transfer;
+
+use crate::{Capabilities, Colour, Settings, Source};
+use options::{Mode, Options};
+pub use transfer::{SaneJob, SaneScan};
+
+pub fn installed_until(cancelled: impl Fn() -> bool) -> Result<Vec<(String, String)>, String> {
+    let text = process::query(&["--formatted-device-list=%d\t%v\t%m%n".into()], &cancelled)?;
+    let mut devices: Vec<(String, String)> = Vec::new();
+    for line in text.lines() {
+        let mut fields = line.split('\t');
+        let (Some(id), Some(vendor), Some(model)) = (fields.next(), fields.next(), fields.next()) else { continue };
+        if fields.next().is_some() || id.is_empty() || id.len() > 2048 || devices.iter().any(|(i, _)| i == id) {
+            continue;
+        }
+        let (vendor, model) = (vendor.trim(), model.trim());
+        let name = if vendor.is_empty()
+            || ["escl", "wsd", "noname"].contains(&vendor.to_ascii_lowercase().as_str())
+            || model.to_lowercase().starts_with(&vendor.to_lowercase())
+        {
+            model.to_string()
+        } else {
+            format!("{vendor} {model}").trim().to_owned()
+        };
+        devices.push((id.to_owned(), if name.is_empty() { id.into() } else { name }));
+    }
+    let mut names = std::collections::HashMap::new();
+    for (_, name) in &devices {
+        *names.entry(name.to_lowercase()).or_insert(0usize) += 1;
+    }
+    for (id, name) in &mut devices {
+        if names[&name.to_lowercase()] > 1 {
+            *name = format!("{name} ({id})");
+        }
+    }
+    Ok(devices)
+}
+
+pub struct SaneScanner {
+    id: String,
+    modes: Vec<Mode>,
+}
+
+fn options(id: &str, args: &[String]) -> Result<String, String> {
+    let mut read = vec![format!("--device-name={id}"), "--all-options".into(), "--format=png".into()];
+    read.extend_from_slice(args);
+    process::query(&read, &|| false)
+}
+
+impl SaneScanner {
+    pub fn open(id: &str, name: &str) -> Result<(Self, Capabilities), String> {
+        let listing = options(id, &[])?;
+        let first = Options(&listing);
+        let mut sources = Vec::new();
+        for n in first.choices("--source") {
+            if let Some(source) = options::source(n)
+                && !sources.iter().any(|(s, _)| *s == source)
+            {
+                sources.push((source, Some(n)));
+            }
+        }
+        if sources.is_empty() {
+            sources.push((Source::DeviceDefault, None));
+        }
+        let mut modes = Vec::new();
+        let mut last_error = None;
+        let explicit_duplex = sources.iter().any(|(s, _)| *s == Source::Duplex);
+        for (source, token) in sources {
+            let args: Vec<String> = token.into_iter().map(|v| format!("--source={v}")).collect();
+            let source_listing = if token == first.current("--source") || token.is_none() {
+                listing.clone()
+            } else {
+                match options(id, &args) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        last_error = Some(e);
+                        continue;
+                    }
+                }
+            };
+            let src = Options(&source_listing);
+            let mut variants = vec![(source, args.clone(), source_listing.clone())];
+            if source == Source::Feeder
+                && let Some((off, on)) = duplex_args(&src)
+            {
+                variants[0].1.push(off);
+                if !explicit_duplex {
+                    let mut both = args;
+                    both.push(on);
+                    if let Ok(text) = options(id, &both) {
+                        variants.push((Source::Duplex, both, text));
+                    }
+                }
+            }
+            for (mode, base, description) in variants {
+                let opts = Options(&description);
+                let mut colours = Vec::new();
+                for v in opts.choices("--mode") {
+                    if let Some(colour) = options::colour(v)
+                        && !colours.iter().any(|(c, _)| *c == colour)
+                    {
+                        colours.push((colour, Some(v)));
+                    }
+                }
+                if colours.is_empty() {
+                    colours.push((Colour::DeviceDefault, None));
+                }
+                for (colour, token) in colours {
+                    let mut args = base.clone();
+                    if let Some(t) = token {
+                        args.push(format!("--mode={t}"));
+                    }
+                    let other;
+                    let details = if token.is_none() || token == opts.current("--mode") {
+                        &description
+                    } else {
+                        match options(id, &args) {
+                            Ok(s) => {
+                                other = s;
+                                &other
+                            }
+                            Err(e) => {
+                                last_error = Some(e);
+                                continue;
+                            }
+                        }
+                    };
+                    if let Some(profile) = Mode::from_options(mode, colour, args, &Options(details)) {
+                        modes.push(profile);
+                    }
+                }
+            }
+        }
+        if modes.is_empty() {
+            return Err(last_error.unwrap_or_else(|| "SANE did not report a usable scan configuration.".into()));
+        }
+        let caps = Capabilities { model: name.into(), version: String::new(), profiles: modes.iter().map(|p| p.profile.clone()).collect() };
+        Ok((Self { id: id.into(), modes }, caps))
+    }
+
+    pub fn prepare(&self, settings: Settings) -> Result<SaneJob, String> {
+        let m =
+            self.modes.iter().find(|m| m.profile.region(settings).is_some()).ok_or("The Linux scanner driver does not support these settings.")?;
+        let mut args = vec![format!("--device-name={}", self.id)];
+        args.extend_from_slice(&m.args);
+        for flag in &m.dpi_flags {
+            args.push(format!("{flag}={}", settings.dpi));
+        }
+        if let Some([x, y]) = m.area {
+            let (w, h) = settings.paper.dimensions(m.profile.max);
+            let mm = |n: u32, range: (f64, f64)| (f64::from(n) * 25.4 / 300.).clamp(range.0, range.1);
+            args.extend(["-x".into(), format!("{:.3}", mm(w, x)), "-y".into(), format!("{:.3}", mm(h, y))]);
+        }
+        let mut check = args.clone();
+        check.extend(["--dont-scan".into(), "--format=png".into()]);
+        process::query(&check, &|| false)?;
+        Ok(SaneJob { args, feeder: matches!(settings.source, Source::Feeder | Source::Duplex), dpi: settings.dpi })
+    }
+}
+
+fn duplex_args(opts: &Options<'_>) -> Option<(String, String)> {
+    if opts.value("--duplex").is_some_and(|v| v.contains("yes|no")) {
+        return Some(("--duplex=no".into(), "--duplex=yes".into()));
+    }
+    let modes = opts.choices("--adf-mode");
+    let off = modes.iter().find(|s| s.eq_ignore_ascii_case("simplex"))?;
+    let on = modes.iter().find(|s| s.eq_ignore_ascii_case("duplex"))?;
+    Some((format!("--adf-mode={off}"), format!("--adf-mode={on}")))
+}
