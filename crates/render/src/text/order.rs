@@ -986,6 +986,9 @@ pub(super) const COLUMN_EMS: f32 = 12.0;
 /// text leave under 8 pt, 0.7 line heights, between a line that ends in a hyphen hung in the margin and the next
 /// column. The space of a typewriter face is 0.6 of its size, and less of its line height.
 pub(super) const GUTTER_MIN: f32 = 0.6;
+/// Text whose height is within this share of the height a gutter was found in is set in the text of that gutter's
+/// columns. A heading beside it is taller by more.
+const SAME_TEXT: f32 = 0.2;
 /// Pieces of lines that one page may visit looking for gutters. Past it no gap is a gutter, and text joins as it
 /// did before gutters were looked for.
 const GUTTER_WORK: usize = 1 << 22;
@@ -1111,11 +1114,14 @@ pub(super) struct Gutters {
     /// Each gutter found, as its left and right edges and the top and bottom of the stretch of the page it runs
     /// through: from the line it was found on, up and down as far as the nearest line across it.
     found: Vec<[f32; 4]>,
+    /// The height each gutter in `found` was found with, in the same order: that of the taller text beside the gap
+    /// on the line it was found on, which between two lines of a column's text is the text's.
+    heights: Vec<f32>,
 }
 
 impl Gutters {
     pub(super) fn new() -> Self {
-        Gutters { work: GUTTER_WORK, found: Vec::new() }
+        Gutters { work: GUTTER_WORK, found: Vec::new(), heights: Vec::new() }
     }
 
     /// The gutters found so far: each one's left and right edges, and the top and bottom of its stretch.
@@ -1141,7 +1147,21 @@ impl Gutters {
     /// figure or a heading leaves too little text around the line to show it (an equation number at the edge of
     /// its column, the last word of a column's line beside a caption).
     pub(super) fn between(&mut self, pieces: impl Iterator<Item = Piece> + Clone, gap: Gap, cy: f32, h: f32) -> Option<(f32, f32)> {
-        if let Some(known) = self.known(gap, cy, h) {
+        self.between_heights(pieces, gap, cy, h, h)
+    }
+
+    /// [`Gutters::between`] for a line whose smaller text beside the gap is `lesser` high, where `h` is the taller.
+    /// A gutter known from another line is measured in the height of the text it was found in, when that is the
+    /// smaller text beside the gap: a heading set larger than the column beside it is not a column's line.
+    pub(super) fn between_heights(
+        &mut self,
+        pieces: impl Iterator<Item = Piece> + Clone,
+        gap: Gap,
+        cy: f32,
+        h: f32,
+        lesser: f32,
+    ) -> Option<(f32, f32)> {
+        if let Some(known) = self.known(gap, cy, h, lesser) {
             return Some(known);
         }
         let (lo, hi) = gutter_in(pieces.clone(), gap.start, (gap.from, gap.to), cy, h, &mut self.work)?;
@@ -1156,6 +1176,7 @@ impl Gutters {
                 }
             }
             self.found.push([lo, hi, top, bottom]);
+            self.heights.push(h);
         }
         Some((lo, hi))
     }
@@ -1163,14 +1184,16 @@ impl Gutters {
     /// The part of `gap` that a gutter found on another line runs through, when that gutter reaches the line at
     /// height `cy` with no line across it on the way, the part is at least [`GUTTER_MIN`] heights wide, and the
     /// text on one side of the gap is as wide as running text. Two table cells or a label and its value below
-    /// two columns are narrow, and stay a row.
-    fn known(&self, gap: Gap, cy: f32, h: f32) -> Option<(f32, f32)> {
-        if !(h > 0.0 && (gap.from - gap.start).max(gap.end - gap.to) >= h * COLUMN_EMS) {
-            return None;
-        }
-        self.found.iter().find_map(|&[lo, hi, top, bottom]| {
+    /// two columns are narrow, and stay a row. Where the smaller text beside the gap, `lesser` high, is the text the
+    /// gutter was found in, the widths are measured in that height, and never in more than `h`: a heading in one
+    /// column is taller than the line level with it in the other. Two headings level with each other are both
+    /// taller, and stay one line.
+    fn known(&self, gap: Gap, cy: f32, h: f32, lesser: f32) -> Option<(f32, f32)> {
+        let side = (gap.from - gap.start).max(gap.end - gap.to);
+        self.found.iter().zip(&self.heights).find_map(|(&[lo, hi, top, bottom], &own)| {
+            let m = if lesser < h && own > 0.0 && (lesser / own - 1.0).abs() <= SAME_TEXT { own.min(h) } else { h };
             let (from, to) = (lo.max(gap.from), hi.min(gap.to));
-            (top < cy && cy < bottom && to - from >= h * GUTTER_MIN).then_some((from, to))
+            (m > 0.0 && side >= m * COLUMN_EMS && top < cy && cy < bottom && to - from >= m * GUTTER_MIN).then_some((from, to))
         })
     }
 }
@@ -1184,6 +1207,15 @@ pub(super) fn parted_by_gutter(segs: &[Seg], a: &Seg, b: &Seg, gutters: &mut Gut
     // The visible gap: a line's spaces reach into the gutter. A segment of blanks starts and ends where its box does.
     let (start, from) = if left.ink.is_finite() { (left.ink_start, left.ink) } else { (left.bbox[0], left.bbox[2]) };
     let (to, end) = if right.ink.is_finite() { (right.ink_start, right.ink) } else { (right.bbox[0], right.bbox[2]) };
-    // The taller of the two is the text's height: a superscript or a bullet is smaller than the line it is on.
-    gutters.between(segs.iter().filter_map(Seg::piece), Gap { start, from, to, end }, (left.cy() + right.cy()) / 2.0, left.h.max(right.h)).is_some()
+    // The taller of the two is the text's height: a superscript or a bullet is smaller than the line it is on. A
+    // heading beside a column's line is taller than the text the gutter was found in, so the smaller one is passed too.
+    gutters
+        .between_heights(
+            segs.iter().filter_map(Seg::piece),
+            Gap { start, from, to, end },
+            (left.cy() + right.cy()) / 2.0,
+            left.h.max(right.h),
+            left.h.min(right.h),
+        )
+        .is_some()
 }

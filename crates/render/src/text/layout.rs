@@ -870,7 +870,10 @@ fn split_at_gutters(glyphs: &[&TextGlyph], height: &dyn Fn(usize) -> f32, segs: 
             // face's space is as wide as the narrowest gutter, and a justified line's extra spacing is not part of
             // a space's box). So a space that ends a line and reaches into the gutter of columns drawn row by row
             // in one run narrows it. Measured in the segment's height: a superscript or a bullet is smaller than
-            // the line it is on.
+            // the line it is on. A heading set larger than the text makes that height the heading's: drawn in one
+            // run with the line level with it in the other column, it stays on that line where the gutter is
+            // narrower than `GUTTER_MIN` of the heading's height. A heading drawn as a run of its own is parted
+            // from that line ([`parted_by_gutter`]).
             if let Some(before) = before
                 && g.rect[0] - before.rect[2] >= s.h * GUTTER_MIN
                 && let Some(done) = piece.take()

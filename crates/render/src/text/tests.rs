@@ -2084,6 +2084,63 @@ fn a_short_line_across_a_narrow_gutter_is_no_subscript() {
     assert_eq!(layout(v).plain_text(), [left, right].concat().join("\n"));
 }
 
+/// A page of two columns, drawn row by row: the left column is right-aligned, so its lines are ragged on the left,
+/// and the right column is left-aligned, 9.4 pt past the left one's end. Each entry is a 5 pt label and a 6 pt name
+/// on one baseline. No line may join the two columns, and the left column must be read before the right one.
+/// Review on #7745.
+#[test]
+fn a_right_aligned_column_beside_a_left_aligned_one_reads_by_itself() {
+    // One entry: a 5 pt label, a space, then a 6 pt name. The baseline sits 0.2 of a 6 pt em above the bottom.
+    fn entry(v: &mut Vec<TextGlyph>, label: &str, name: &str, x: f32, y: f32) {
+        let mut x = x;
+        for c in label.chars().chain(std::iter::once(' ')) {
+            v.push(em_box(&c.to_string(), x, y + 0.8, x + 2.5, y + 5.8));
+            x += 2.5;
+        }
+        for c in name.chars() {
+            v.push(em_box(&c.to_string(), x, y, x + 3.0, y + 6.0));
+            x += 3.0;
+        }
+    }
+    // Width of an entry as `entry` draws it.
+    fn width(label: &str, name: &str) -> f32 {
+        (label.chars().count() as f32 + 1.0) * 2.5 + name.chars().count() as f32 * 3.0
+    }
+    // Names of 28 to 34 letters: left ones start with L and have no R, right ones start with R and have no L.
+    let left: Vec<String> = (0..12)
+        .map(|i| {
+            let n = 28 + i % 7;
+            let mut s = String::from("L");
+            s.extend((1..n).map(|k| if k % 2 == 0 { 'a' } else { 'o' }));
+            s
+        })
+        .collect();
+    let right: Vec<String> = (0..12)
+        .map(|i| {
+            let n = 28 + (i + 3) % 7;
+            let mut s = String::from("R");
+            s.extend((1..n).map(|k| if k % 2 == 0 { 'e' } else { 'i' }));
+            s
+        })
+        .collect();
+    let mut v = Vec::new();
+    for row in 0..12 {
+        let y = 10.0 + row as f32 * 7.2;
+        let x = 361.2 - width("Lot", &left[row]);
+        entry(&mut v, "Lot", &left[row], x, y);
+        entry(&mut v, "Row", &right[row], 370.6, y);
+    }
+    let text = layout(v).plain_text();
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert_eq!(lines.len(), 24, "{text:?}");
+    for line in &lines {
+        assert!(!(line.contains('L') && line.contains('R')), "a line joins both columns: {line:?} in {text:?}");
+    }
+    let last_left = lines.iter().rposition(|l| l.contains('L')).expect("no left line");
+    let first_right = lines.iter().position(|l| l.contains('R')).expect("no right line");
+    assert!(last_left < first_right, "the right column is read before the left one: {text:?}");
+}
+
 /// What a narrow gutter is not: a gap between two words of a justified line, even where two lines leave it at the
 /// same place, and the gap between the cells of a table.
 #[test]
@@ -2332,6 +2389,39 @@ fn a_gutter_found_on_other_lines_parts_a_line_without_text_around_it() {
     let expected: Vec<&str> = left[..4].iter().copied().chain(["(1)"]).chain(below).chain(beside.iter().map(String::as_str)).collect();
     assert_eq!(text, expected.join("\n"));
     assert!(!right.is_empty());
+}
+
+/// A heading set larger than the text, level with a line of the other column. The columns are closer together than
+/// 0.6 of the heading's height, and their gutter, found on the lines around, is measured in the height of the text
+/// it was found in: the heading is no part of the other column's line, in whichever column it stands (review on
+/// #7745).
+#[test]
+fn a_heading_taller_than_the_text_is_parted_from_the_column_beside_it() {
+    let (left, right) = NARROW_COLUMNS;
+    // 8.3 pt apart: 0.83 heights of the 10 pt text, and under 0.6 of the heading's 14.2 pt.
+    let gutter = 8.3;
+    for in_left in [false, true] {
+        let mut v = Vec::new();
+        for (column, lines) in [left, right].iter().enumerate() {
+            for (row, s) in lines.iter().enumerate() {
+                let (x, y) = (if column == 0 { 10.0 } else { 160.0 + gutter }, 10.0 + row as f32 * 12.0);
+                if row == 2 && (column == 0) == in_left {
+                    // 14.2 pt high on the text's baseline, a fifth of the height above the bottom of the box. In the
+                    // left column it ends at the column's edge.
+                    let x = if in_left { 160.0 - 9.0 * 8.5 } else { x };
+                    for (i, c) in "A Heading".chars().enumerate() {
+                        let x0 = x + i as f32 * 8.5;
+                        v.push(em_box(&c.to_string(), x0, y - 3.36, x0 + 8.5, y + 10.84));
+                    }
+                } else {
+                    word(&mut v, s, x, y, 6.0);
+                }
+            }
+        }
+        let mut expected: Vec<&str> = [left, right].concat();
+        expected[if in_left { 2 } else { 7 }] = "A Heading";
+        assert_eq!(layout(v).plain_text(), expected.join("\n"), "heading in the left column: {in_left}");
+    }
 }
 
 /// A figure in the left column with the space a word processor draws for an empty paragraph beside it, at the
