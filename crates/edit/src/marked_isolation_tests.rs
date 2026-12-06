@@ -145,6 +145,17 @@ fn a_mark_is_refused_on_top_of_content_too_large_to_read() {
     assert_eq!((*doc.get(page)).clone(), before);
 }
 
+/// The byte limit is inclusive: content of exactly that many decoded bytes, over two streams, is
+/// not too large to read.
+#[test]
+fn content_at_the_isolation_byte_limit_is_read() {
+    let limit = place::ISOLATION_MAX_BYTES;
+    let mut doc = fixture(&[&vec![b' '; limit / 2], &vec![b' '; limit - limit / 2]]);
+    let page = page_list(&doc).remove(0);
+    let list = contents(&mut doc, &page).unwrap();
+    assert!(!matches!(place::isolation(&doc, &list), place::Isolation::TooLarge));
+}
+
 /// Marks refused on top of content nested past the depth budget leave the page as it was: old
 /// marks are not removed and no resources are added before the refusal.
 #[test]

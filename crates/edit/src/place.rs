@@ -199,7 +199,7 @@ pub(crate) enum Isolation {
 
 const ISOLATION_MAX_STREAMS: usize = 100_000;
 
-const ISOLATION_MAX_BYTES: usize = 128 * 1024 * 1024;
+pub(crate) const ISOLATION_MAX_BYTES: usize = 128 * 1024 * 1024;
 
 const ISOLATION_MAX_OPS: usize = 1_000_000;
 
@@ -221,7 +221,9 @@ pub(crate) fn isolation(doc: &Document, list: &[Object]) -> Isolation {
             Err(e) if e.to_string().contains("exceeds the limit") => return Isolation::TooLarge,
             Err(_) => return unknown,
         };
-        let Some(left) = remaining.checked_sub(bytes.len().saturating_add(1)) else { return Isolation::TooLarge };
+        // Only decoded bytes count, so the limit is inclusive; the joins' separators are bounded by
+        // ISOLATION_MAX_STREAMS.
+        let Some(left) = remaining.checked_sub(bytes.len()) else { return Isolation::TooLarge };
         remaining = left;
         data.push(bytes);
     }
