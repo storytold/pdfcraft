@@ -3,20 +3,127 @@
 use winit::raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
 use winsafe::{HMONITOR, HWND, POINT, RECT, WINDOWPLACEMENT, co};
 
-pub(super) fn restore(window: &winit::window::Window) {
+// Win32 keeps the normal outer rectangle in workspace coordinates even while the window is
+// minimized or maximized. Keep the existing storage key so old profiles still restore.
+const RESTORE_KEY: &str = "pdfcraft.win32.minimized_restore";
+type NormalPlacement = ([i32; 4], bool);
+
+pub(super) fn save(window: &winit::window::Window, storage: &mut dyn eframe::Storage) {
+    with_hwnd(window, |hwnd| {
+        let iconic = hwnd.IsIconic();
+        if iconic {
+            // eframe just wrote the iconic window into this slot. A normal first-run window is
+            // preferable even if Windows cannot supply its placement during shutdown.
+            storage.remove_string("window");
+        }
+        if iconic || hwnd.IsZoomed() {
+            // eframe can hold older normal geometry after we restore native placement.
+            let mut placement = WINDOWPLACEMENT::default();
+            hwnd.GetWindowPlacement(&mut placement)?;
+            if let Some(normal) = normal_snapshot(&placement, iconic) {
+                eframe::set_value(storage, RESTORE_KEY, &normal);
+            }
+        } else {
+            storage.remove_string(RESTORE_KEY);
+        }
+        Ok(())
+    });
+}
+
+pub(super) fn restore(window: &winit::window::Window, storage: Option<&dyn eframe::Storage>, zoom: f32) {
     // Presentation belongs to the document session. An OS fullscreen flag restored
     // by eframe while PdfCraft is showing Home otherwise leaves Home without captions.
     if window.fullscreen().is_some() {
         window.set_fullscreen(None);
     }
+    let previous = storage.and_then(|s| eframe::get_value::<NormalPlacement>(s, RESTORE_KEY));
+    with_hwnd(window, |hwnd| {
+        if let Some(([left, top, right, bottom], maximized)) = previous
+            && right > left
+            && bottom > top
+        {
+            let mut p = WINDOWPLACEMENT::default();
+            hwnd.GetWindowPlacement(&mut p)?;
+            p.rcNormalPosition = RECT { left, top, right, bottom };
+            p.showCmd = if maximized { co::SW::SHOWMAXIMIZED } else { co::SW::SHOWNORMAL };
+            hwnd.SetWindowPlacement(&p)?;
+        } else if storage.is_some_and(|s| s.get_string("window").is_some()) && !hwnd.IsIconic() && !hwnd.IsZoomed() {
+            // Releases before this guard can reopen at egui's 64-point floor. At 100% Windows
+            // also imposes a 160px minimum width, so testing for 64 in both axes misses it.
+            let scale = window.scale_factor() * f64::from(zoom);
+            let inner = window.inner_size().to_logical::<f64>(scale);
+            if is_minimized_floor(inner.width, inner.height) {
+                let monitor = hwnd.MonitorFromWindow(co::MONITOR::DEFAULTTONEAREST).GetMonitorInfo()?;
+                let work = monitor.rcWork;
+                let width = (1440.0 * scale).min(0.9 * f64::from(work.right - work.left)).round() as u32;
+                let height = (920.0 * scale).min(0.9 * f64::from(work.bottom - work.top)).round() as u32;
+                let _ = window.request_inner_size(winit::dpi::PhysicalSize::new(width, height));
+            }
+        }
+        if hwnd.IsZoomed() && (previous.is_some() || storage.is_some_and(|s| s.get_string("window").is_some())) {
+            repair_maximized_floor(hwnd, window.scale_factor() * f64::from(zoom))?;
+        }
+        fit_restore_bounds(hwnd)
+    });
+}
+
+fn normal_snapshot(placement: &WINDOWPLACEMENT, iconic: bool) -> Option<NormalPlacement> {
+    let r = placement.rcNormalPosition;
+    (r.right > r.left && r.bottom > r.top).then(|| {
+        let maximized = if iconic { placement.flags.has(co::WPF::RESTORETOMAXIMIZED) } else { placement.showCmd == co::SW::SHOWMAXIMIZED };
+        ([r.left, r.top, r.right, r.bottom], maximized)
+    })
+}
+
+fn repair_maximized_floor(hwnd: &HWND, scale: f64) -> winsafe::SysResult<()> {
+    let mut placement = WINDOWPLACEMENT::default();
+    hwnd.GetWindowPlacement(&mut placement)?;
+    let dpi = hwnd.GetDpiForWindow();
+    if dpi == 0 {
+        return Ok(());
+    }
+
+    // Subtract the normal window's non-client area, not the current maximized frame.
+    let style = hwnd.style() & !co::WS::MAXIMIZE;
+    let frame = winsafe::AdjustWindowRectExForDpi(RECT::default(), style, hwnd.GetMenu().is_some(), hwnd.style_ex(), dpi)?;
+    let work = hwnd.MonitorFromWindow(co::MONITOR::DEFAULTTONEAREST).GetMonitorInfo()?.rcWork;
+    if let Some(normal) = repaired_normal_floor(placement.rcNormalPosition, frame, work, scale) {
+        placement.rcNormalPosition = normal;
+        // Preserve the native show state; only the bounds used by Restore change.
+        hwnd.SetWindowPlacement(&placement)?;
+    }
+    Ok(())
+}
+
+fn repaired_normal_floor(normal: RECT, frame: RECT, work: RECT, scale: f64) -> Option<RECT> {
+    let frame_width = frame.right.saturating_sub(frame.left);
+    let frame_height = frame.bottom.saturating_sub(frame.top);
+    let client_width = normal.right.saturating_sub(normal.left).saturating_sub(frame_width);
+    let client_height = normal.bottom.saturating_sub(normal.top).saturating_sub(frame_height);
+    if client_width <= 0 || client_height <= 0 || !is_minimized_floor(f64::from(client_width) / scale, f64::from(client_height) / scale) {
+        return None;
+    }
+    let width = (1440.0 * scale + f64::from(frame_width)).min(0.9 * f64::from(work.right.saturating_sub(work.left))).round() as i32;
+    let height = (920.0 * scale + f64::from(frame_height)).min(0.9 * f64::from(work.bottom.saturating_sub(work.top))).round() as i32;
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    Some(RECT { right: normal.left.saturating_add(width), bottom: normal.top.saturating_add(height), ..normal })
+}
+
+fn is_minimized_floor(width: f64, height: f64) -> bool {
+    width < f64::from(pdfcraft_ui_egui::MIN_WINDOW_SIZE[0]) && height <= 64.5
+}
+
+fn with_hwnd(window: &winit::window::Window, mut action: impl FnMut(&HWND) -> winsafe::SysResult<()>) {
     let Ok(handle) = window.window_handle() else { return };
     let RawWindowHandle::Win32(raw) = handle.as_raw() else { return };
     // Borrow the matching handle from the window thread using winsafe's safe API.
     if let Err(error) = winsafe::EnumThreadWindows(winsafe::GetCurrentThreadId(), |hwnd| {
         if hwnd.ptr() as isize == raw.hwnd.get()
-            && let Err(error) = fit_restore_bounds(&hwnd)
+            && let Err(error) = action(&hwnd)
         {
-            log::warn!("could not fit the restored PdfCraft window: {error}");
+            log::warn!("could not apply the PdfCraft window placement: {error}");
         }
         true
     }) {
@@ -80,6 +187,35 @@ fn fitted(rect: RECT, work: RECT) -> Option<RECT> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn maximized_save_keeps_native_normal_geometry_after_relaunch() {
+        let mut p = WINDOWPLACEMENT::default();
+        p.showCmd = co::SW::SHOWMAXIMIZED;
+        p.rcNormalPosition = RECT { left: 80, top: 90, right: 880, bottom: 690 };
+        assert_eq!(normal_snapshot(&p, false), Some(([80, 90, 880, 690], true)));
+    }
+
+    #[test]
+    fn maximized_restore_repairs_the_hidden_floor_sized_rectangle_at_high_dpi() {
+        let frame = RECT { left: -12, top: -45, right: 12, bottom: 12 };
+        let work = RECT { left: 0, top: 0, right: 1600, bottom: 1000 };
+        let small = RECT { left: 20, top: 30, right: 284, bottom: 183 };
+        let healthy = RECT { left: 20, top: 30, right: 1100, bottom: 740 };
+        assert_eq!(
+            repaired_normal_floor(small, frame, work, 1.5).map(|rect| [rect.left, rect.top, rect.right, rect.bottom]),
+            Some([20, 30, 1460, 930])
+        );
+        assert!(repaired_normal_floor(healthy, frame, work, 1.5).is_none());
+    }
+
+    #[test]
+    fn detects_the_minimized_floor_after_windows_clamps_the_saved_size() {
+        assert!(is_minimized_floor(160.0, 64.0));
+        assert!(is_minimized_floor(64.0, 64.0));
+        assert!(!is_minimized_floor(860.0, 570.0));
+        assert!(!is_minimized_floor(160.0, 520.0));
+    }
 
     #[test]
     fn restore_after_high_dpi_startup_keeps_the_caption_controls_on_screen() {
