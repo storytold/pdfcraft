@@ -3,6 +3,8 @@
 //! annotations use the measurement intents of line, polygon and polyline annotations (§12.5.6).
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+pub mod circle;
+pub mod length;
 pub mod number_format;
 pub mod snap;
 use number_format::{Formats, NumberFormat};
@@ -12,7 +14,7 @@ use serde::Serialize;
 
 pub type Point = [f64; 2];
 pub const MAX_POINTS: usize = 2048;
-const MAX_COORD: f64 = 1e9;
+pub(crate) const MAX_COORD: f64 = 1e9;
 
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum MeasureError {
@@ -32,6 +34,10 @@ pub enum Kind {
     Distance,
     Perimeter,
     Area,
+    /// Radius of the circle fitted to three or more points on it.
+    Radius,
+    /// Diameter of the circle fitted to three or more points on it.
+    Diameter,
 }
 impl Kind {
     pub fn name(self) -> &'static str {
@@ -39,6 +45,8 @@ impl Kind {
             Self::Distance => "distance",
             Self::Perimeter => "perimeter",
             Self::Area => "area",
+            Self::Radius => "radius",
+            Self::Diameter => "diameter",
         }
     }
     pub fn from_name(s: &str) -> Option<Self> {
@@ -46,12 +54,14 @@ impl Kind {
             "distance" => Some(Self::Distance),
             "perimeter" => Some(Self::Perimeter),
             "area" => Some(Self::Area),
+            "radius" => Some(Self::Radius),
+            "diameter" => Some(Self::Diameter),
             _ => None,
         }
     }
     fn intent(self) -> &'static str {
         match self {
-            Self::Distance => "LineDimension",
+            Self::Distance | Self::Radius | Self::Diameter => "LineDimension",
             Self::Perimeter => "PolyLineDimension",
             Self::Area => "PolygonDimension",
         }
@@ -326,11 +336,17 @@ pub struct Reading {
     pub angle: f64,
     pub length: f64,
     pub area: f64,
+    /// The fitted circle of a radius or diameter.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub circle: Option<circle::Circle>,
 }
 /// Live reading allows incomplete paths; adding a saved annotation validates its vertex count.
 pub fn reading(kind: Kind, points: &[Point], scale: &Scale) -> Result<Reading> {
     check_points(points)?;
     scale.validate()?;
+    if circle::is_circular(kind) {
+        return circle::reading(kind, points, scale);
+    }
     let points = if kind == Kind::Area { open_polygon(points) } else { points };
     let mut length = 0.0;
     for w in points.windows(2) {
@@ -369,11 +385,29 @@ pub fn reading(kind: Kind, points: &[Point], scale: &Scale) -> Result<Reading> {
     if !value.is_finite() {
         return Err(invalid("measurement overflows its scale"));
     }
-    let label = match &scale.formats {
-        Some(f) => number_format::format(value, if kind == Kind::Area { &f.area } else { &f.distance }),
-        None => format!("{value:.precision$} {unit}", precision = usize::from(scale.precision)),
-    };
-    Ok(Reading { kind, value, unit, label, delta_x: delta[0], delta_y: delta[1], angle: delta[1].atan2(delta[0]).to_degrees(), length, area })
+    let label = format_value(scale, value, kind == Kind::Area);
+    Ok(Reading {
+        kind,
+        value,
+        unit,
+        label,
+        delta_x: delta[0],
+        delta_y: delta[1],
+        angle: delta[1].atan2(delta[0]).to_degrees(),
+        length,
+        area,
+        circle: None,
+    })
+}
+/// A value in the scale's distance (or area) format.
+fn format_value(scale: &Scale, value: f64, area: bool) -> String {
+    match &scale.formats {
+        Some(f) => number_format::format(value, if area { &f.area } else { &f.distance }),
+        None => {
+            let unit = if area { &scale.area_unit } else { &scale.unit };
+            format!("{value:.precision$} {unit}", precision = usize::from(scale.precision))
+        }
+    }
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct NewMeasurement {
@@ -395,6 +429,9 @@ pub fn open_polygon(points: &[Point]) -> &[Point] {
 }
 fn validate_geometry(kind: Kind, points: &[Point]) -> Result<()> {
     check_points(points)?;
+    if circle::is_circular(kind) {
+        return circle::fit_or_err(points).map(|_| ());
+    }
     let points = if kind == Kind::Area { open_polygon(points) } else { points };
     match kind {
         Kind::Distance if points.len() != 2 => return Err(invalid("distance needs exactly two points")),
@@ -448,6 +485,10 @@ pub fn add(doc: &mut Document, new: &NewMeasurement, meta: &Meta) -> Result<usiz
         return Err(invalid("measurement label and author must be at most 512 bytes"));
     }
     let shape = match new.kind {
+        Kind::Radius | Kind::Diameter => {
+            let (from, to) = circle::leader(new.kind, &circle::fit_or_err(&new.points)?);
+            Shape::Line { from, to, start: pdfcraft_annot::LineEnding::None, end: pdfcraft_annot::LineEnding::OpenArrow }
+        }
         Kind::Distance => Shape::Line {
             from: new.points.first().copied().ok_or_else(|| invalid("missing start"))?,
             to: new.points.last().copied().ok_or_else(|| invalid("missing end"))?,
@@ -470,10 +511,15 @@ pub fn add(doc: &mut Document, new: &NewMeasurement, meta: &Meta) -> Result<usiz
     d.set(b"Subj".to_vec(), PdfString::text(new.kind.name()));
     d.set(b"PCMeasureLabel".to_vec(), PdfString::text(&new.label));
     d.set(b"PCMeasureValue".to_vec(), PdfString::text(&info.label));
-    if new.kind == Kind::Distance {
-        d.set(b"LE".to_vec(), Object::Array(vec![Object::name("OpenArrow"), Object::name("OpenArrow")]));
+    if matches!(new.kind, Kind::Distance | Kind::Radius | Kind::Diameter) {
+        // A radius points at the rim only; a distance and a diameter at both ends.
+        let start = if new.kind == Kind::Radius { "None" } else { "OpenArrow" };
+        d.set(b"LE".to_vec(), Object::Array(vec![Object::name(start), Object::name("OpenArrow")]));
         d.set(b"Cap".to_vec(), Object::Bool(true));
         d.set(b"CP".to_vec(), Object::name("Top"));
+    }
+    if circle::is_circular(new.kind) {
+        d.set(b"PCMeasurePoints".to_vec(), circle::points_object(&new.points));
     }
     // Leave room for the readable numeric caption above the geometry.
     if let Some(rect) = d.get(b"Rect").and_then(Object::as_array) {
@@ -516,9 +562,10 @@ pub struct Listing {
     pub truncated: bool,
 }
 const MAX_ANNOTATIONS: usize = 100_000;
-/// Vertex pairs one listing compares for self-intersection in all: an area's boundary check
-/// is quadratic in its vertices, and many areas (or many annotations sharing one indirect vertex
-/// array) must not multiply that into a stall.
+/// Work one listing does in all, counted in vertex pairs compared for self-intersection and in
+/// points passed over by circle fits: an area's boundary check is quadratic in its vertices, a fit
+/// makes many passes, and many annotations (or many sharing one indirect array) must not multiply
+/// that into a stall.
 const MAX_LISTED_WORK: usize = 50_000_000;
 /// Scales already read by one listing, by the indirect `/Measure` object: one scale shared by
 /// many annotations is read (and its ratio decoded) once, failures included.
@@ -543,10 +590,17 @@ fn scale_of(doc: &Document, d: &Dict, scales: &mut Scales) -> Result<Scale> {
     }
 }
 
+/// Where a saved measurement keeps the points it measures.
+fn vertex_key(kind: Kind) -> &'static [u8] {
+    match kind {
+        Kind::Distance => b"L",
+        Kind::Radius | Kind::Diameter => b"PCMeasurePoints",
+        Kind::Perimeter | Kind::Area => b"Vertices",
+    }
+}
 fn read_measurement(doc: &Document, d: &Dict, kind: Kind, page: usize, index: usize, scales: &mut Scales) -> Result<Measurement> {
     let scale = scale_of(doc, d, scales)?;
-    let key = if kind == Kind::Distance { &b"L"[..] } else { b"Vertices" };
-    let o = doc.resolve(d.get(key).ok_or_else(|| invalid("measurement has no vertices"))?);
+    let o = doc.resolve(d.get(vertex_key(kind)).ok_or_else(|| invalid("measurement has no vertices"))?);
     let a = o.as_array().ok_or_else(|| invalid("invalid measurement vertices"))?;
     if a.len() % 2 != 0 || a.len() > MAX_POINTS * 2 {
         return Err(invalid("invalid measurement vertex count"));
@@ -575,6 +629,7 @@ pub fn list(doc: &Document) -> Listing {
     let mut work = 0usize;
     let mut seen = std::collections::HashSet::new();
     let mut scales = Scales::new();
+    let mut fits = circle::Fits::new();
     for (page, p) in pdfcraft_model::pages(doc).iter().enumerate() {
         let Some(o) = p.dict.get(b"Annots") else { continue };
         let o = doc.resolve(o);
@@ -595,7 +650,7 @@ pub fn list(doc: &Document) -> Listing {
             let Some(d) = o.as_dict() else { continue };
             let it = d.get(b"IT").map(|o| doc.resolve(o));
             let kind = match it.as_deref().and_then(Object::as_name) {
-                Some(b"LineDimension") => Kind::Distance,
+                Some(b"LineDimension") => circle::saved_kind(doc, d, &mut fits, &mut work, MAX_LISTED_WORK).unwrap_or(Kind::Distance),
                 Some(b"PolyLineDimension") => Kind::Perimeter,
                 Some(b"PolygonDimension") => Kind::Area,
                 _ => continue,
@@ -603,7 +658,7 @@ pub fn list(doc: &Document) -> Listing {
             // An area's boundary check compares every pair of edges: charge it before reading the
             // vertices, so a listing stops at its work bound rather than at a stall. Other kinds
             // read their vertices once.
-            let vertices = d.get(if kind == Kind::Distance { b"L".as_slice() } else { b"Vertices" }).map(|v| doc.resolve(v));
+            let vertices = d.get(vertex_key(kind)).map(|v| doc.resolve(v));
             let n = vertices.as_deref().and_then(Object::as_array).map_or(0, |a| a.len() / 2).min(MAX_POINTS);
             // An area's boundary check compares every pair of edges: charge it before reading the
             // vertices, so a listing stops at its work bound rather than at a stall. The scale is
@@ -615,6 +670,9 @@ pub fn list(doc: &Document) -> Listing {
                     continue;
                 }
                 work = work.saturating_add(n.saturating_mul(n));
+            } else if circle::is_circular(kind) {
+                // Reading a radius or diameter fits its points twice (checking, then measuring).
+                work = work.saturating_add(circle::fit_work(n.max(1)).saturating_mul(2));
             } else {
                 work = work.saturating_add(n.max(1));
             }

@@ -1,10 +1,11 @@
-use super::annotations::{FieldWalk, MAX_LINK_ATTACHMENT_TEXT_BYTES};
+use super::annotations::{FieldWalk, MAX_ANNOTATION_NAME_INDEX_BYTES, MAX_LINK_ATTACHMENT_TEXT_BYTES};
 use super::model::{Attachment, AttachmentSource, PageInfo, Portfolio, PortfolioView, Xfa};
 use super::navigation::text_string;
 use super::{
     Arc, AssertUnwindSafe, Dictionary, DocInfo, Document, HashMap, HashSet, LazyStructure, LoadOptions, Object, ObjectId, OnceCell, OpenError,
     Structure, catch_unwind,
 };
+use std::cell::Cell;
 
 /// lopdf decodes object and cross-reference streams while it loads, with no limit unless one is
 /// set: a few hundred bytes of nested FlateDecode then inflate to gigabytes. Real object and
@@ -120,6 +121,11 @@ pub(super) fn inspect_structure(info: &mut DocInfo, fill: impl FnOnce(&mut DocIn
     }
 }
 
+/// The names are copies (borrowing them would make `Inspector` invariant in its lifetime), each
+/// short, and all of them within [`MAX_ANNOTATION_NAME_INDEX_BYTES`]. `None` when the page's names
+/// did not fit what was left of it: that page is scanned for each name instead.
+pub(super) type AnnotationNames = Option<HashMap<Vec<u8>, usize>>;
+
 pub(super) struct Inspector<'a> {
     pub(super) doc: &'a dyn Structure,
     pub(super) page_ids: Vec<ObjectId>,
@@ -131,6 +137,11 @@ pub(super) struct Inspector<'a> {
     /// has no `/P`. Searching every page's `/Annots` for each such field was O(fields ×
     /// annotations): a second on a form of 8,000 fields.
     pub(super) annotation_pages: OnceCell<HashMap<ObjectId, usize>>,
+    /// Per page, the position in `/Annots` of the first annotation with each `/NM`, built when a
+    /// GoToE target names one. Scanning `/Annots` for each link was O(links × annotations).
+    pub(super) annotation_names: OnceCell<Vec<OnceCell<AnnotationNames>>>,
+    /// What is left of [`MAX_ANNOTATION_NAME_INDEX_BYTES`] for `annotation_names`.
+    pub(super) annotation_name_budget: Cell<usize>,
     /// What is left of [`MAX_FIELD_TEXT_BYTES`]: names, values and tooltips of form fields and
     /// layer names, which many entries can share one string of.
     pub(super) field_text: std::cell::Cell<usize>,
@@ -155,6 +166,8 @@ impl<'a> Inspector<'a> {
             page_index,
             named: HashMap::new(),
             annotation_pages: OnceCell::new(),
+            annotation_names: OnceCell::new(),
+            annotation_name_budget: Cell::new(MAX_ANNOTATION_NAME_INDEX_BYTES),
             field_text: MAX_FIELD_TEXT_BYTES.into(),
             field_actions: false.into(),
             parent_widgets: OnceCell::new(),
@@ -171,8 +184,9 @@ impl<'a> Inspector<'a> {
     }
 
     /// Reads what `info` holds beyond the page list: encryption, document information, tagging,
-    /// page labels, bookmarks, annotations, transitions, form fields, layers, fonts, attachments
-    /// (and, for a PDF portfolio, how it presents them), JavaScript and the opening destination.
+    /// page labels, bookmarks, annotations, transitions, form fields, XFA kind (dynamic when it
+    /// must be laid out from its template, else static), layers, fonts, attachments (and, for a
+    /// PDF portfolio, how it presents them), JavaScript and the opening destination.
     pub(super) fn fill(&self, info: &mut DocInfo) {
         // lopdf drops /Encrypt from the trailer once it has decrypted the file.
         info.encrypted = self.doc.encrypted();
@@ -260,8 +274,24 @@ impl<'a> Inspector<'a> {
             // A form with no fields is taken to be laid out from its template, unless its
             // configuration says it is a static form (#3180): Designer writes
             // `<dynamicRender>forbidden</dynamicRender>` for one, whose pages are the form.
-            let static_form = self.xfa_dynamic_render(xfa).as_deref() == Some("forbidden");
-            info.xfa = Some(if needs_rendering || (info.fields.is_empty() && !static_form) { Xfa::Dynamic } else { Xfa::Static });
+            let render = self.xfa_dynamic_render(xfa);
+            let static_form = render.as_deref() == Some("forbidden");
+            // A form a viewer saved with its pages drawn, whose configuration says it must be
+            // rendered dynamically, is laid out from its template too: its fields live there.
+            // Not once it is signed: the signature covers the pages as saved (the xfa crate's
+            // `is_dynamic` keeps the same rule).
+            let signed = self.signed_form(catalog);
+            let required = render.as_deref() == Some("required") && !signed;
+            // Whether the AcroForm lists any field, as the xfa crate's `has_fields` reads it, so
+            // both call the same forms dynamic: fields nested too deep to read through count.
+            let listed = catalog
+                .get(b"AcroForm")
+                .ok()
+                .and_then(|o| self.dict(o))
+                .and_then(|f| f.get(b"Fields").ok())
+                .and_then(|f| self.resolve(f).as_array().ok())
+                .is_some_and(|a| !a.is_empty());
+            info.xfa = Some(if needs_rendering || required || (!listed && !static_form) { Xfa::Dynamic } else { Xfa::Static });
         }
         self.layers(catalog, &mut info.layers);
         info.layer_groups = self.layer_groups(catalog);
@@ -286,6 +316,40 @@ impl<'a> Inspector<'a> {
             info.has_javascript = true;
         }
         info.open_dest = catalog.get(b"OpenAction").ok().and_then(|o| self.open_dest(o));
+    }
+
+    /// Whether the form holds a signature field with a value, read as the xfa crate's
+    /// `has_signature` reads it so that both say the same of a form: down the field tree from the
+    /// AcroForm's `/Fields`, the field type inherited from the parent, and a tree deeper than 32
+    /// fields or larger than 10,000 taken as signed. A form too big to read through is then left
+    /// as saved rather than laid out again over a signature.
+    pub(super) fn signed_form(&self, catalog: &'a Dictionary) -> bool {
+        let Some(acro) = catalog.get(b"AcroForm").ok().and_then(|o| self.dict(o)) else { return false };
+        let Some(fields) = acro.get(b"Fields").ok().and_then(|f| self.resolve(f).as_array().ok()) else { return false };
+        // (field, signature type inherited, depth)
+        let mut todo: Vec<(&Object, bool, usize)> = fields.iter().map(|f| (f, false, 0)).collect();
+        let mut seen = HashSet::new();
+        let mut budget = 10_000usize;
+        while let Some((f, sig_above, depth)) = todo.pop() {
+            if budget == 0 || depth > 32 {
+                return true;
+            }
+            if let Some(id) = self.resolved_id(f)
+                && !seen.insert(id)
+            {
+                continue;
+            }
+            budget -= 1;
+            let Some(d) = self.dict(f) else { continue };
+            let sig = d.get(b"FT").ok().and_then(|t| self.resolve(t).as_name().ok()).map_or(sig_above, |t| t == b"Sig");
+            if sig && d.get(b"V").ok().is_some_and(|v| !matches!(self.resolve(v), Object::Null)) {
+                return true;
+            }
+            if let Some(kids) = d.get(b"Kids").ok().and_then(|k| self.resolve(k).as_array().ok()) {
+                todo.extend(kids.iter().map(|k| (k, sig, depth + 1)));
+            }
+        }
+        false
     }
 
     /// A portfolio's collection dictionary (Table 153). `/D` names the initial document's key in
