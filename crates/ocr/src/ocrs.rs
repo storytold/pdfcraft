@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rten_imageproc::{RectF, RotatedRect};
+use rten_imageproc::{BoundingRect, RectF, RotatedRect};
 
 use super::{Line, MAX_PIXELS, MAX_SIDE, OcrError, OcrImage, RecognizeOptions, Recognizer, Word};
 
@@ -119,6 +119,78 @@ fn pad_line(line: &mut [RotatedRect]) -> Option<RectF> {
     Some(before)
 }
 
+/// Drop the words a line read in a gap between its own word boxes (`lines`: each line's words and
+/// the boxes it was found from) that words other lines read over their own boxes cover at least
+/// half of. ocrs extends a
+/// line to the nearest word on its right however far away, so a line can reach over another
+/// line's words: a dimension's value and the end of a line of text beside it, with the start of
+/// that text in between. The recogniser reads a line from the strip of page under it, so the words
+/// in between were read twice, once in each line (#8748). Words a line read over its own boxes, or
+/// in a gap that other lines' words leave mostly bare, are kept.
+fn drop_rereads(lines: &mut [(Vec<Word>, Vec<RectF>)]) {
+    let own = |boxes: &[RectF], w: &Word| {
+        let x = (w.rect[0] + w.rect[2]) / 2.0;
+        boxes.iter().any(|b| b.left() <= x && x <= b.right())
+    };
+    // The words read over their own line's boxes, with their line, by left edge.
+    let mut owned: Vec<([f32; 4], usize)> =
+        lines.iter().enumerate().flat_map(|(i, (words, boxes))| words.iter().filter(|w| own(boxes, w)).map(move |w| (w.rect, i))).collect();
+    owned.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]));
+    for (i, (words, boxes)) in lines.iter_mut().enumerate() {
+        words.retain(|w| {
+            if own(boxes, w) {
+                return true;
+            }
+            // Where two other lines' words cover the same part of this one, it counts once.
+            let parts: Vec<[f32; 4]> =
+                owned.iter().take_while(|(r, _)| r[0] < w.rect[2]).filter(|(_, j)| *j != i).filter_map(|(r, _)| clip_to(r, &w.rect)).collect();
+            union_area(&parts) < 0.5 * (w.rect[2] - w.rect[0]) * (w.rect[3] - w.rect[1])
+        });
+    }
+}
+
+/// The area boxes `a` and `b` ([left, top, right, bottom]) share.
+fn overlap(a: &[f32; 4], b: &[f32; 4]) -> f32 {
+    clip_to(a, b).map_or(0.0, |c| (c[2] - c[0]) * (c[3] - c[1]))
+}
+
+/// The part of box `a` inside box `b` ([left, top, right, bottom]), if any.
+fn clip_to(a: &[f32; 4], b: &[f32; 4]) -> Option<[f32; 4]> {
+    let c = [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])];
+    (c[0] < c[2] && c[1] < c[3]).then_some(c)
+}
+
+/// The area the union of `boxes` ([left, top, right, bottom]) covers: slab by slab between the
+/// boxes' left and right edges, the merged extent of the boxes spanning each slab.
+fn union_area(boxes: &[[f32; 4]]) -> f32 {
+    let mut xs: Vec<f32> = boxes.iter().flat_map(|b| [b[0], b[2]]).collect();
+    xs.sort_by(f32::total_cmp);
+    xs.dedup();
+    let mut area = 0.0;
+    for slab in xs.windows(2) {
+        let (x0, x1) = (slab[0], slab[1]);
+        let mut spans: Vec<(f32, f32)> = boxes.iter().filter(|b| b[0] <= x0 && x1 <= b[2]).map(|b| (b[1], b[3])).collect();
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut covered = 0.0;
+        let mut open: Option<(f32, f32)> = None;
+        for (t, b) in spans {
+            open = match open {
+                Some((ot, ob)) if t <= ob => Some((ot, ob.max(b))),
+                Some((ot, ob)) => {
+                    covered += ob - ot;
+                    Some((t, b))
+                }
+                None => Some((t, b)),
+            };
+        }
+        if let Some((ot, ob)) = open {
+            covered += ob - ot;
+        }
+        area += covered * (x1 - x0);
+    }
+    area
+}
+
 /// `rect` ([left, top, right, bottom]) clipped to `to`; unchanged if that leaves nothing: a word
 /// wholly in the padding is a letter the line found had cut off, and keeps its own box.
 fn clip(rect: [f32; 4], to: Option<RectF>) -> [f32; 4] {
@@ -188,25 +260,29 @@ impl Ocr {
         let input = self.engine.prepare_input(source).map_err(|e| err(&e))?;
         let found = self.detect_words(&rgb, width, height, &input)?;
         let mut lines = self.engine.find_text_lines(&input, &found);
+        let boxes: Vec<Vec<RectF>> = lines.iter().map(|l| l.iter().map(BoundingRect::bounding_rect).collect()).collect();
         let before: Vec<Option<RectF>> = lines.iter_mut().map(|l| pad_line(l)).collect();
         let read = self.engine.recognize_text(&input, &lines).map_err(|e| err(&e))?;
         use ocrs::TextItem;
-        Ok(read
+        let mut read: Vec<(Vec<Word>, Vec<RectF>)> = read
             .into_iter()
             .zip(before)
-            .filter_map(|(line, before)| line.map(|l| (l, before)))
-            .map(|(line, before)| Line {
-                words: line
+            .zip(boxes)
+            .filter_map(|((line, before), boxes)| line.map(|l| (l, before, boxes)))
+            .map(|(line, before, boxes)| {
+                let words = line
                     .words()
                     .map(|w| {
                         let r = w.bounding_rect();
                         Word::new(w.to_string(), clip([r.left() as f32, r.top() as f32, r.right() as f32, r.bottom() as f32], before), "ocrs")
                     })
                     .filter(|w| !w.text.trim().is_empty())
-                    .collect(),
+                    .collect();
+                (words, boxes)
             })
-            .filter(|l| !l.words.is_empty())
-            .collect())
+            .collect();
+        drop_rereads(&mut read);
+        Ok(read.into_iter().map(|(words, _)| Line { words }).filter(|l| !l.words.is_empty()).collect())
     }
 
     /// The words in a page, `rgb` (1 or 3 bytes per pixel) prepared as `page`. A page at least
@@ -226,7 +302,7 @@ impl Ocr {
             return self.engine.detect_words(page).map_err(|e| err(&e));
         }
         let mut words = Vec::new();
-        for tile in &tiles {
+        for (t, tile) in tiles.iter().enumerate() {
             let pixels = crate::tiles::crop(rgb, width, channels, tile.crop)
                 .ok_or_else(|| OcrError::Recognize("a detection tile lies outside the page".into()))?;
             let source = ocrs::ImageSource::from_bytes(&pixels, (tile.width(), tile.height())).map_err(|e| err(&e))?;
@@ -236,12 +312,42 @@ impl Ocr {
                 let centre = word.center();
                 let (x, y) = (centre.x + dx, centre.y + dy);
                 if tile.owns(x, y) {
-                    words.push(RotatedRect::new(rten_imageproc::PointF::from_yx(y, x), word.up_axis(), word.width(), word.height()));
+                    words.push((RotatedRect::new(rten_imageproc::PointF::from_yx(y, x), word.up_axis(), word.width(), word.height()), t));
                 }
             }
         }
-        Ok(words)
+        Ok(drop_cut_fragments(words))
     }
+}
+
+/// `words` (each with the tile it was found in) without the pieces of words cut by a tile's edge.
+/// A word across a cut is whole in the tile that reaches past the cut and cut off in the other,
+/// and the piece's centre can lie in the other tile's core: both were kept, and the word was read
+/// twice, whole and as its end (`Abstandsregelungen` and `tandsregelungen`, #8748). A word half of
+/// whose box a larger word from another tile covers is that larger word's piece. The words are
+/// judged largest first, against the words already kept, so a piece goes only for a word that
+/// stays.
+fn drop_cut_fragments(words: Vec<(RotatedRect, usize)>) -> Vec<RotatedRect> {
+    let boxes: Vec<[f32; 4]> = words
+        .iter()
+        .map(|(r, _)| {
+            let b = r.bounding_rect();
+            [b.left(), b.top(), b.right(), b.bottom()]
+        })
+        .collect();
+    let area = |b: &[f32; 4]| (b[2] - b[0]) * (b[3] - b[1]);
+    let mut order: Vec<usize> = (0..words.len()).collect();
+    order.sort_by(|&a, &b| area(&boxes[b]).total_cmp(&area(&boxes[a])));
+    let mut keep = vec![false; words.len()];
+    let mut kept: Vec<usize> = Vec::new();
+    for i in order {
+        let piece = kept.iter().any(|&j| words[j].1 != words[i].1 && overlap(&boxes[j], &boxes[i]) >= 0.5 * area(&boxes[i]));
+        if !piece {
+            keep[i] = true;
+            kept.push(i);
+        }
+    }
+    words.into_iter().zip(keep).filter(|(_, k)| *k).map(|((r, _), _)| r).collect()
 }
 
 /// The detection model's input size, (width, height) pixels, if its input is an NCHW image of a
@@ -323,6 +429,98 @@ mod tests {
         pad_line(&mut side).unwrap();
         assert!((side[0].height() - (80.0 + 2.0 * 0.12 * 80.0)).abs() < 1e-3 && (side[0].width() - (40.0 + 2.0 * 0.1 * 80.0)).abs() < 1e-3);
         assert!(pad_line(&mut []).is_none());
+    }
+
+    /// A word across a tile's cut, whole in one tile and cut off in the other, is kept once,
+    /// whole (#8748). Words of one tile, and words of two tiles that only touch, all stay.
+    #[test]
+    fn a_word_cut_by_a_tiles_edge_is_kept_whole_once() {
+        let word = |l: f32, r: f32| RotatedRect::from_rect(RectF::from_tlbr(1000.0, l, 1040.0, r));
+        let lefts = |words: Vec<RotatedRect>| -> Vec<i32> {
+            let mut l: Vec<i32> = words.iter().map(|r| r.bounding_rect().left() as i32).collect();
+            l.sort_unstable();
+            l
+        };
+        // `Abstandsregelungen` whole from the left tile, `tandsregelungen` from the right one.
+        assert_eq!(
+            lefts(drop_cut_fragments(vec![(word(1060.0, 1460.0), 0), (word(1130.0, 1450.0), 1), (word(1500.0, 1600.0), 1)])),
+            vec![1060, 1500]
+        );
+        // The same two boxes from one tile are two words, as the detector found them.
+        assert_eq!(lefts(drop_cut_fragments(vec![(word(1060.0, 1460.0), 0), (word(1130.0, 1450.0), 0)])), vec![1060, 1130]);
+        // Words of two tiles that only touch at their ends stay.
+        assert_eq!(lefts(drop_cut_fragments(vec![(word(1060.0, 1460.0), 0), (word(1440.0, 1700.0), 1)])), vec![1060, 1440]);
+        assert!(drop_cut_fragments(Vec::new()).is_empty());
+        // A piece goes only for a word that stays (review on #8754): B covers half of A, C half of
+        // B, but C only a fifth of A. B goes for C; A stays, as nothing kept covers half of it.
+        let rect = |l: f32, t: f32, r: f32, b: f32| RotatedRect::from_rect(RectF::from_tlbr(t, l, b, r));
+        let chain =
+            drop_cut_fragments(vec![(rect(0.0, 0.0, 100.0, 100.0), 0), (rect(30.0, 20.0, 230.0, 140.0), 1), (rect(80.0, 0.0, 480.0, 100.0), 0)]);
+        assert_eq!(lefts(chain), vec![0, 80]);
+    }
+
+    /// A line ocrs extended over another line's words read them again; that second reading goes
+    /// (#8748): a dimension's value and the end of a text line beside it, the text's start between
+    /// them read by its own line too. A word a line read in its gap where no other line read
+    /// anything stays, and so does everything read over a line's own boxes.
+    #[test]
+    fn a_word_read_again_by_a_line_reaching_over_it_is_dropped() {
+        let word = |t: &str, l: f32, r: f32| Word::new(t, [l, 1876.0, r, 1928.0], "ocrs");
+        let found = |l: f32, r: f32| RectF::from_tlbr(1876.0, l, 1928.0, r);
+        let reaching = (
+            vec![
+                word("-2.710", 1040.0, 1280.0),
+                word("MATERA", 1880.0, 2184.0),
+                word("1018", 2207.0, 2331.0),
+                word("QTY:", 2521.0, 2649.0),
+                word("4", 2673.0, 2700.0),
+            ],
+            vec![found(1040.0, 1280.0), found(2519.0, 2700.0)],
+        );
+        let between = (vec![word("MATERIAL:", 1880.0, 2186.0), word("1018", 2207.0, 2329.0)], vec![found(1880.0, 2186.0), found(2207.0, 2329.0)]);
+        let texts = |lines: &[(Vec<Word>, Vec<RectF>)]| -> Vec<Vec<String>> {
+            lines.iter().map(|(w, _)| w.iter().map(|w| w.text.clone()).collect()).collect()
+        };
+        let mut lines = vec![reaching.clone(), between];
+        drop_rereads(&mut lines);
+        assert_eq!(texts(&lines), vec![vec!["-2.710", "QTY:", "4"], vec!["MATERIAL:", "1018"]]);
+        // A wide word read across a gap stays when another line's word covers only a corner of it.
+        let mut wide = vec![
+            (
+                vec![word("-2.710", 1040.0, 1280.0), word("WIDE", 1300.0, 2400.0), word("QTY:", 2521.0, 2649.0)],
+                vec![found(1040.0, 1280.0), found(2519.0, 2700.0)],
+            ),
+            (vec![word("A", 1880.0, 1940.0)], vec![found(1880.0, 1940.0)]),
+        ];
+        drop_rereads(&mut wide);
+        assert_eq!(texts(&wide), vec![vec!["-2.710", "WIDE", "QTY:"], vec!["A"]]);
+        // Alone, the reaching line keeps what it read in its gap.
+        let mut alone = vec![reaching];
+        drop_rereads(&mut alone);
+        assert_eq!(texts(&alone), vec![vec!["-2.710", "MATERA", "1018", "QTY:", "4"]]);
+        drop_rereads(&mut []);
+        // Two other lines covering the same 30 % of a gap word cover 30 %, not 60 %: the word stays
+        // (review on #8754).
+        let mut twice = vec![
+            (
+                vec![word("-2.710", 1040.0, 1280.0), word("WIDE", 1300.0, 2300.0), word("QTY:", 2521.0, 2649.0)],
+                vec![found(1040.0, 1280.0), found(2519.0, 2700.0)],
+            ),
+            (vec![word("A", 1300.0, 1600.0)], vec![found(1300.0, 1600.0)]),
+            (vec![word("B", 1300.0, 1600.0)], vec![found(1300.0, 1600.0)]),
+        ];
+        drop_rereads(&mut twice);
+        assert_eq!(texts(&twice), vec![vec!["-2.710", "WIDE", "QTY:"], vec!["A"], vec!["B"]]);
+    }
+
+    /// The union of boxes counts each covered point once.
+    #[test]
+    fn a_union_of_boxes_counts_an_overlap_once() {
+        assert_eq!(union_area(&[]), 0.0);
+        assert_eq!(union_area(&[[0.0, 0.0, 10.0, 10.0]]), 100.0);
+        assert_eq!(union_area(&[[0.0, 0.0, 10.0, 10.0], [0.0, 0.0, 10.0, 10.0]]), 100.0);
+        assert_eq!(union_area(&[[0.0, 0.0, 10.0, 10.0], [5.0, 5.0, 15.0, 15.0]]), 175.0);
+        assert_eq!(union_area(&[[0.0, 0.0, 10.0, 10.0], [20.0, 0.0, 30.0, 10.0]]), 200.0);
     }
 
     #[test]
