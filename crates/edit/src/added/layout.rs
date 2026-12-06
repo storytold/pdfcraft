@@ -189,10 +189,21 @@ pub(super) fn is_hebrew(c: char) -> bool {
     matches!(u32::from(c), 0x0591..=0x05F4 | 0xFB1D..=0xFB4F)
 }
 
+/// Whether `c` is drawn by neither the standard font (WinAnsi) nor the bundled Inter face:
+/// the character the Add-text path can't show. `\n` splits lines; other control characters
+/// (a lone `\r`, `\t`'s non-tab siblings) are drawn as `?` and don't count as face coverage.
+fn undrawable_char(c: char) -> bool {
+    if !pdfcraft_fonts::win_ansi_encodable(c) && (0..=0x1f).contains(&u32::from(c)) && c != '\n' {
+        return true;
+    }
+    !pdfcraft_fonts::win_ansi_encodable(c)
+        && !pdfcraft_fonts::document_latin_fonts(false).into_iter().next().is_some_and(|f| pdfcraft_fonts::embedding::covers(f.bytes, &c.to_string()))
+}
+
 /// The first character of `t` that would be drawn as `?`: outside WinAnsiEncoding and not drawn
-/// with the craft-fonts Arabic (#125) or Hebrew (#128) face, or Arabic or Hebrew that the face can't
-/// draw (or that has no face to draw it). Page-content tools refuse such text; the Add-text editor
-/// keeps it open.
+/// with the bundled Inter face (Greek, Cyrillic), or not drawn with the craft-fonts Arabic (#125)
+/// or Hebrew (#128) face, or Arabic or Hebrew that the face can't draw (or that has no face to
+/// draw it). Page-content tools refuse such text; the Add-text editor keeps it open.
 pub fn first_undrawable(t: &AddedText) -> Option<char> {
     if t.font_resource.is_some() {
         return None;
@@ -211,15 +222,17 @@ pub fn first_undrawable(t: &AddedText) -> Option<char> {
         return Some(c);
     }
     if !shaped_by_a_face(t) {
-        // Drawn line by line in the item's standard font (`\n` splits lines). Without the face
-        // that is also how `draw` redraws an existing item, so it's checked that way.
-        return t.text.split('\n').find_map(pdfcraft_fonts::first_non_win_ansi);
+        // Drawn line by line in the item's standard font or the bundled Inter face (`\n` splits
+        // lines). Without the face that is also how `draw` redraws an existing item, so it's
+        // checked that way.
+        return t.text.split('\n').find_map(|line| line.chars().find(|c| undrawable_char(*c)));
     }
-    // What `shaped_layout` leaves to the standard font, exactly as `draw_shaped` splits it.
+    // What `shaped_layout` leaves to the standard font or the bundled Inter face, exactly as
+    // `draw_shaped` splits it.
     wrapped(t).into_iter().find_map(|(line, rtl, _)| {
         let (pieces, _) = shaped_layout(t, &line, rtl).ok()?;
         pieces.iter().find_map(|p| match p {
-            Piece::Latin(s) => pdfcraft_fonts::first_non_win_ansi(s),
+            Piece::Latin(s) => s.chars().find(|c| undrawable_char(*c)),
             Piece::Shaped(_) => None,
         })
     })

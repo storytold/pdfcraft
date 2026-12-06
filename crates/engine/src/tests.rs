@@ -4534,6 +4534,49 @@ fn update_previews_on_the_page_without_the_marks_it_replaces() {
     assert_eq!((doc.edit_generation(), doc.dirty, doc.can_undo()), (generation, dirty, Some("Add watermark")), "the document is unchanged");
 }
 
+/// A picture behind the page shows only where the page has nothing of its own: the pages on a
+/// transparent sheet are clear where they are bare and opaque where they paint, with the marks an
+/// Update replaces taken away and the others kept.
+#[test]
+fn the_pages_on_glass_are_clear_only_where_they_paint_nothing() {
+    let (mut s, id) = session_with(1);
+    let yellow = Background { color: [1.0, 1.0, 0.0], ..Background::default() };
+    s.apply(id, Edit::AddBackground { pages: vec![0], settings: yellow, replace: false, file: None }).unwrap();
+    let red = Watermark { text: "SECRET".into(), color: [1.0, 0.0, 0.0], opacity: 1.0, ..Watermark::default() };
+    s.apply(id, Edit::AddWatermark { pages: vec![0], settings: red, replace: false, file: None }).unwrap();
+    let doc = s.get(id).unwrap();
+    let alpha = |p: &pdfcraft_render::RenderedPage, x: u32, y: u32| p.rgba[(((300 - y) * p.width + x) * 4 + 3) as usize];
+    let opaque_reds = |p: &pdfcraft_render::RenderedPage| {
+        p.rgba.as_chunks::<4>().0.iter().filter(|[r, g, b, a]| *r > 200 && *g < 80 && *b < 80 && *a == 255).count()
+    };
+
+    let page = doc.pages_on_glass(Some(MarkKind::Background), false).unwrap().render_page(0, 1.0).unwrap();
+    assert_eq!(alpha(&page, 5, 5), 0, "bare paper, the background taken away, is clear");
+    assert!(opaque_reds(&page) > 50, "the watermark stays, opaque");
+
+    let page = doc.pages_on_glass(None, false).unwrap().render_page(0, 1.0).unwrap();
+    assert_eq!(page.rgba[(((300 - 5) * page.width + 5) * 4) as usize..][..4], [255, 255, 0, 255], "kept, the background paints the page");
+}
+
+/// With the white backdrops a background replaces taken away, a page's own white fill goes
+/// clear on the sheet, so the picture behind shows where OK shows it; kept, the fill stays.
+#[test]
+fn the_pages_on_glass_lose_the_white_backdrop_a_background_replaces() {
+    let mut s = Session::new();
+    let id = s.open("a.pdf", None, Arc::new(backdrop_pdf(None)), None).unwrap();
+    let doc = s.get(id).unwrap();
+    let at = |p: &pdfcraft_render::RenderedPage, x: u32, y: u32| {
+        let i = (((p.height - 1 - y) * p.width + x) * 4) as usize;
+        [p.rgba[i], p.rgba[i + 1], p.rgba[i + 2], p.rgba[i + 3]]
+    };
+
+    let page = doc.pages_on_glass(Some(MarkKind::Background), true).unwrap().render_page(0, 1.0).unwrap();
+    assert_eq!(at(&page, 5, 5)[3], 0, "the white backdrop is taken away: bare paper is clear");
+
+    let page = doc.pages_on_glass(Some(MarkKind::Background), false).unwrap().render_page(0, 1.0).unwrap();
+    assert_eq!(at(&page, 5, 5), [255, 255, 255, 255], "kept, the white backdrop paints the page");
+}
+
 /// #5785: Update of one header and footer previews the page without that one alone, so a second
 /// header and footer on the same page, which OK keeps, is still drawn in the preview.
 #[test]
@@ -8058,6 +8101,29 @@ fn comparing_two_versions_of_a_document() {
 /// Built-in and custom actions run their steps on a file (with JavaScript on), report each
 /// step's progress, and fail cleanly on a file that is not a PDF.
 #[test]
+fn marking_a_deletion_on_a_page_the_newer_file_lacks() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let text = |n: usize| {
+        (1..=n).map(|i| format!("Row {i} of the schedule.")).collect::<Vec<_>>().join(
+            "
+
+",
+        )
+    };
+    let v1 = s.create_from_text("t", &text(120)).unwrap();
+    let v2 = s.create_from_text("t", &text(20)).unwrap();
+    let old = s.open("v1.pdf", None, v1, None).unwrap();
+    let new = s.open("v2.pdf", None, v2, None).unwrap();
+    assert!(s.get(old).unwrap().info.pages.len() > 1 && s.get(new).unwrap().info.pages.len() == 1);
+    // Page 2 of the older file has no counterpart in the one-page newer file.
+    let c = s.compare_pages(old, new, &[1]).unwrap();
+    assert!(!c.changes.is_empty() && c.changes.iter().all(|ch| ch.kind == compare::Kind::Deleted), "{:?}", c.changes);
+    assert!(s.mark_differences_of(old, new, &[1]).unwrap() > 0);
+    let marks: Vec<_> = s.get(new).unwrap().info.annotations.iter().filter(|a| a.author.as_deref() == Some("Compare")).map(|a| a.page).collect();
+    assert!(!marks.is_empty() && marks.iter().all(|&p| p == 0), "{marks:?}");
+}
+
+#[test]
 fn actions_run_their_steps_on_files() {
     let s = Session::new();
     let src = s.create_from_text("t", "Quarterly numbers").unwrap();
@@ -9030,6 +9096,96 @@ fn xfa_dates_are_written_and_read_back_in_their_data_picture() {
     assert_eq!(value("when"), vec!["10/18/2026".to_string()]);
 }
 
+/// #8411: an XFA time field is a time, not a date. Its data's canonical `HH:MM:SS` shows in the
+/// field's time picture, a time typed there goes back to the data canonically, and text that
+/// is no time is kept as typed.
+#[test]
+fn xfa_time_fields_show_their_picture_and_keep_canonical_times_in_the_data() {
+    let bytes = Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::time_template(
+        "<form><page><start>14:30:00</start><at>08:15:00</at></page></form>",
+    )));
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("form.pdf", None, bytes, None).expect("opens");
+    let value =
+        |s: &Session, id, n: &str| s.get(id).unwrap().form.iter().find(|f| f.name == n).unwrap_or_else(|| panic!("no field {n}")).value.clone();
+    assert_eq!(value(&s, id, "start"), vec!["2:30 PM".to_string()], "shown in its time picture");
+    assert_eq!(value(&s, id, "at"), vec!["08:15:00".to_string()], "canonical without a picture");
+    let actions = |s: &Session, id, n: &str| s.get(id).unwrap().form.iter().find(|f| f.name == n).unwrap().actions.clone();
+    for name in ["start", "at"] {
+        let a = actions(&s, id, name);
+        assert!(matches!(a.format, pdfcraft_forms::af::Format::Time(_)), "{name} formats a time: {:?}", a.format);
+        assert!(a.xfa_date, "{name} keeps text its pattern doesn't read");
+    }
+    s.apply(id, Edit::SetFieldValue { name: "start".into(), value: FieldValue::Text("9:05 PM".into()) }).unwrap();
+    s.apply(id, Edit::SetFieldValue { name: "at".into(), value: FieldValue::Text("after lunch".into()) }).unwrap();
+    let saved = s.save_bytes(id).unwrap();
+    let cos = pdfcraft_cos::Document::open(saved.clone()).unwrap();
+    let data = pdfcraft_xfa::parse_datasets(&pdfcraft_xfa::read_packets(&cos).unwrap().unwrap().xdp).unwrap();
+    let at = |som: &str| data.text_at(&pdfcraft_xfa::som_to_path(som)).map(str::to_string);
+    assert_eq!(at("form[0].page[0].start[0]").as_deref(), Some("21:05:00"), "canonical in the data");
+    assert_eq!(at("form[0].page[0].at[0]").as_deref(), Some("after lunch"), "no time: kept as typed");
+    let id2 = s.open("again.pdf", None, saved, None).unwrap();
+    assert_eq!(value(&s, id2, "start"), vec!["9:05 PM".to_string()]);
+    assert_eq!(value(&s, id2, "at"), vec!["after lunch".to_string()]);
+}
+
+/// A time widget's appearance and saved XFA data retain text its time picture cannot read.
+#[test]
+fn an_xfa_time_field_draws_unrecognized_text_without_turning_it_into_midnight() {
+    let bytes = Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::time_template("<form><page><start>14:30:00</start></page></form>")));
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("form.pdf", None, bytes, None).expect("opens");
+    for text in ["after lunch", "after 2 hours", "13:30 PM", "2:30"] {
+        s.apply(id, Edit::SetFieldValue { name: "start".into(), value: FieldValue::Text(text.into()) }).unwrap();
+        let saved = s.save_bytes(id).unwrap();
+        let widget = s.get(id).unwrap().form.iter().find(|f| f.name == "start").expect("start").widgets[0].obj;
+        let cos = pdfcraft_cos::Document::open(saved.clone()).unwrap();
+        let drawn = normal_appearance(&cos, widget.num);
+        assert!(drawn.contains(text), "the appearance retains {text:?}: {drawn}");
+        let data = pdfcraft_xfa::parse_datasets(&pdfcraft_xfa::read_packets(&cos).unwrap().unwrap().xdp).unwrap();
+        assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path("form[0].page[0].start[0]")), Some(text));
+    }
+}
+
+/// The page draws an XFA time field's meridiem as its picture's `A` writes it, `PM`, not as
+/// Acrobat's `tt` does (`pm`), so the drawn text matches the field's value (#8607 review).
+#[test]
+fn an_xfa_time_field_draws_its_meridiem_in_upper_case() {
+    let bytes = Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::time_template("<form><page><start>14:30:00</start></page></form>")));
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("form.pdf", None, bytes, None).expect("opens");
+    s.apply(id, Edit::SetFieldValue { name: "start".into(), value: FieldValue::Text("9:05 PM".into()) }).unwrap();
+    let saved = s.save_bytes(id).unwrap();
+    let widget = s.get(id).unwrap().form.iter().find(|f| f.name == "start").expect("start").widgets[0].obj;
+    let cos = pdfcraft_cos::Document::open(saved).unwrap();
+    let drawn = normal_appearance(&cos, widget.num);
+    assert!(drawn.contains("PM"), "the meridiem is drawn as the value shows it: {drawn}");
+    assert!(!drawn.contains("pm"), "not in Acrobat's lower case: {drawn}");
+}
+
+/// A time field nobody changed keeps its data as it is, with the seconds, fraction or zone its
+/// picture doesn't show (#8607 review: `14:30:00Z` was saved as `14:30:00`).
+#[test]
+fn an_xfa_time_nobody_changed_keeps_its_data_as_it_is() {
+    let bytes = Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::time_template(
+        "<form><page><start>14:30:45Z</start><at>08:15:00.250</at></page></form>",
+    )));
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("form.pdf", None, bytes, None).expect("opens");
+    let value =
+        |s: &Session, id, n: &str| s.get(id).unwrap().form.iter().find(|f| f.name == n).unwrap_or_else(|| panic!("no field {n}")).value.clone();
+    assert_eq!(value(&s, id, "start"), vec!["2:30 PM".to_string()]);
+    assert_eq!(value(&s, id, "at"), vec!["08:15:00".to_string()]);
+    s.apply(id, Edit::SetFieldValue { name: "note".into(), value: FieldValue::Text("Tremblay".into()) }).unwrap();
+    let saved = s.save_bytes(id).unwrap();
+    let cos = pdfcraft_cos::Document::open(saved).unwrap();
+    let data = pdfcraft_xfa::parse_datasets(&pdfcraft_xfa::read_packets(&cos).unwrap().unwrap().xdp).unwrap();
+    let at = |som: &str| data.text_at(&pdfcraft_xfa::som_to_path(som)).map(str::to_string);
+    assert_eq!(at("form[0].page[0].note[0]").as_deref(), Some("Tremblay"), "the edit is saved");
+    assert_eq!(at("form[0].page[0].start[0]").as_deref(), Some("14:30:45Z"), "seconds and zone kept");
+    assert_eq!(at("form[0].page[0].at[0]").as_deref(), Some("08:15:00.250"), "fraction kept");
+}
+
 /// Same-named date fields are each written in their own data picture, and a data picture
 /// without a day keeps the ISO date.
 #[test]
@@ -9786,6 +9942,106 @@ fn xfa_text_growth_then_a_script_relayout_both_add_pages() {
     s.apply(id, Edit::SetFieldValue { name: "more".into(), value: FieldValue::Check(true) }).unwrap();
     assert_eq!(s.get(id).unwrap().info.pages.len(), 3, "{:?}", s.take_js_output(id).errors);
     saves_and_reopens(&mut s, id, 3);
+}
+
+/// Bookmarks and named destinations that name a dynamic form's page follow the pages a
+/// re-layout replaces them with: the placeholder page is laid out onto a real one, and
+/// typing into a growable field lays the form out onto a second; each time, the bookmarks
+/// and the named destinations resolve to the first of the pages the layout wrote, not the
+/// page it replaced.
+#[test]
+fn xfa_relayout_keeps_bookmarks_and_named_destinations_on_the_pages_it_writes() {
+    let before = r#"<field name="notes" w="7.5in" minH="0.5in"><ui><textEdit multiLine="1"/></ui></field>"#;
+    let template = pdfcraft_xfa::fixtures::presence_growth_template(false, before, "", "");
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("dests.pdf", None, Arc::new(pdfcraft_xfa::fixtures::dests_shell(&template)), None).unwrap();
+    assert_eq!(s.get(id).unwrap().info.pages.len(), 1, "{:?}", s.take_js_output(id).errors);
+    let pages = dest_pages(&s, id);
+    assert_eq!(pages, vec![Some(0); 4], "the bookmarks and named destinations are on the first page the layout wrote");
+    let notes: String = (1..=60).map(|i| format!("line {i}\n")).collect();
+    s.apply(id, Edit::SetFieldValue { name: "notes".into(), value: FieldValue::Text(notes) }).unwrap();
+    assert_eq!(s.get(id).unwrap().info.pages.len(), 2);
+    let pages = dest_pages(&s, id);
+    assert_eq!(pages, vec![Some(0); 4], "the bookmarks and named destinations follow the first page to the second layout");
+    saves_and_reopens(&mut s, id, 2);
+}
+
+/// The position, in the page tree, of the page each of the document's bookmarks and named
+/// destinations names: the `/Dests` entry, the `/Names` tree entry, and the two `/Outlines`
+/// items (one with a `/Dest`, one with a `GoTo` action). `None` when one names a page the
+/// page tree does not hold.
+fn dest_pages(s: &Session, id: DocId) -> Vec<Option<usize>> {
+    use pdfcraft_cos::{ObjRef, Object};
+    let doc = s.get(id).unwrap();
+    let cos = pdfcraft_cos::Document::open(doc.bytes.clone()).unwrap();
+    let catalog = cos.get(cos.root().unwrap()).as_dict().cloned().unwrap();
+    let pages = catalog
+        .get(b"Pages")
+        .and_then(Object::as_ref)
+        .map(|r| cos.get(r))
+        .and_then(|p| p.as_dict().and_then(|d| d.get(b"Kids")).map(|k| cos.resolve(k)))
+        .and_then(|k| k.as_array().cloned())
+        .unwrap_or_default();
+    let pages: Vec<ObjRef> = pages.iter().filter_map(Object::as_ref).collect();
+    let pos = |v: &Object| {
+        let resolved = cos.resolve(v);
+        let page_ref = match resolved.as_array() {
+            Some(arr) => arr.first().and_then(Object::as_ref),
+            None => Object::as_ref(&resolved),
+        };
+        page_ref.and_then(|p| pages.iter().position(|x| *x == p))
+    };
+    let mut out = Vec::new();
+    if let Some(dests) = catalog.get(b"Dests").map(|d| cos.resolve(d)).and_then(|d| d.as_dict().cloned()) {
+        for (_, v) in dests.iter() {
+            out.push(pos(v));
+        }
+    }
+    if let Some(names) = catalog.get(b"Names").map(|n| cos.resolve(n)).and_then(|n| n.as_dict().cloned()) {
+        for (cat, node) in names.iter() {
+            if cat.as_slice() == b"Dests" || cat.as_slice() == b"Pages" {
+                let Some(entries) =
+                    cos.resolve(node).as_dict().and_then(|d| d.get(b"Names")).map(|n| cos.resolve(n)).and_then(|n| n.as_array().cloned())
+                else {
+                    continue;
+                };
+                for i in (0..entries.len() / 2 * 2).step_by(2) {
+                    if let Some(v) = entries.get(i + 1) {
+                        out.push(pos(v));
+                    }
+                }
+            }
+        }
+    }
+    let Some(first) =
+        catalog.get(b"Outlines").map(|o| cos.resolve(o)).and_then(|o| o.as_dict().and_then(|d| d.get(b"First")).and_then(Object::as_ref))
+    else {
+        return out;
+    };
+    let mut stack = vec![first];
+    while let Some(r) = stack.pop() {
+        let Some(d) = cos.get(r).as_dict().cloned() else {
+            continue;
+        };
+        if let Some(dest) = d.get(b"Dest") {
+            out.push(pos(dest));
+        }
+        if let Some(a) = d.get(b"A")
+            && cos.resolve(a).as_dict().is_some_and(|d| d.name(b"S") == Some(b"GoTo"))
+            && let Some(dest) = cos.resolve(a).as_dict().and_then(|d| d.get(b"D"))
+        {
+            out.push(pos(dest));
+        }
+        if let Some(next) = d.get(b"Next").and_then(Object::as_ref) {
+            stack.push(next);
+        }
+        if let Some(kids) = d.get(b"Kids").map(|k| cos.resolve(k)).and_then(|k| k.as_array().cloned()) {
+            for k in kids.iter().filter_map(Object::as_ref).rev() {
+                stack.push(k);
+            }
+        }
+    }
+    out
 }
 
 #[test]
@@ -16728,6 +16984,21 @@ fn calculate_now_applies_format_script_to_updated_appearance() {
 
     assert_eq!(session.get(id).unwrap().form.iter().find(|field| field.name == "total").unwrap().value, ["6"]);
     assert!(page_texts(&session, id)[0].contains("USD 6.00"), "the appearance uses the Format script");
+}
+
+/// A button script that copies a number into a field with a Format script shows it formatted, as
+/// typing it would: forms copy a looked-up rate into a currency field this way.
+#[test]
+fn a_value_a_script_assigns_is_shown_through_the_fields_format_script() {
+    let mut session = Session::new().with_clock(|| 1_700_000_000);
+    let id = session.open("assign-format.pdf", None, Arc::new(scripted_form()), None).unwrap();
+    let format = Some("event.value = 'USD ' + util.printf('%.2f', event.value);".into());
+    session.apply(id, Edit::SetFieldScript { name: "price".into(), event: "format".into(), script: format }).unwrap();
+    let out = session.run_javascript(id, "getField('price').value = 138;", Some("go")).unwrap();
+
+    assert_eq!(out.error, None);
+    assert_eq!(session.get(id).unwrap().form.iter().find(|field| field.name == "price").unwrap().value, ["138"], "the value stays the number");
+    assert!(page_texts(&session, id)[0].contains("USD 138.00"), "{:?}", page_texts(&session, id));
 }
 
 #[test]
