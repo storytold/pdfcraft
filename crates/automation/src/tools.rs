@@ -85,10 +85,19 @@ fn schema(props: Value, required: &[&str]) -> Value {
     json!({ "type": "object", "properties": props, "required": required, "additionalProperties": false })
 }
 
-/// The language codes the engines read, as the `language` enum — from the engine's own table,
-/// so the schema and the validator can never disagree.
-fn language_enum() -> Value {
-    Value::Array(pdfcraft_engine::ocr::LANGUAGES.iter().map(|(code, _)| json!(code)).collect())
+/// The `language` argument of the recognize tools: one code, or a set joined by `+`.
+fn ocr_language() -> Value {
+    json!({ "type": "string", "description": "Document language (default en): one code, or up to 8 joined by + (en+fr) to read a page that mixes them. The engine must read every code of a set, or nothing is read; ocr_engines lists each engine's languages." })
+}
+
+/// The `engine` argument of the recognize tools: a built-in engine or an add-on's name.
+fn ocr_engine() -> Value {
+    json!({ "type": "string", "description": "Which engine reads the pages (default ocrs): ocrs, tesseract, auto (ocrs first and tesseract as the second engine, combined by strategy; only the engines that can run take part, and it reads the languages of its first engine), or the name of an OCR add-on (ocr_engines). A named add-on that is missing or cannot run is an error; no other engine reads in its place." })
+}
+
+/// The `model` argument of the recognize tools.
+fn ocr_model() -> Value {
+    json!({ "type": "string", "description": "An OCR add-on to read with, by name (ocr_engines). Only ocrs add-ons run in this build. With engine auto it reads first and the installed tesseract program second; the language codes must be ones the add-on states." })
 }
 
 struct T {
@@ -1574,8 +1583,9 @@ pub fn tools() -> Vec<ToolDef> {
                     "doc": doc(),
                     "pages": pages("to recognise (default: all)"),
                     "dpi": { "type": "number", "minimum": 72, "maximum": 600, "description": "Resolution pages are read at (default 300; a scanned page is read at most at its own resolution)." },
-                    "language": { "type": "string", "enum": language_enum(), "description": "Document language (default en)." },
-                    "engine": { "type": "string", "enum": ["auto", "ocrs", "tesseract"], "description": "Which engine reads the pages (default ocrs). auto: ocrs first and tesseract as the second engine, combined by strategy (only the engines that can run take part)." },
+                    "language": ocr_language(),
+                    "engine": ocr_engine(),
+                    "model": ocr_model(),
                     "strategy": { "type": "string", "enum": ["primary", "confidence", "rover"], "description": "How two engines' readings combine: primary = the first engine alone; confidence = the second engine joins when the first reading's mean confidence is under 70 or unknown; rover = both always read, merged. Default: confidence with engine auto, primary otherwise." },
                     "output_mode": { "type": "string", "enum": ["searchable", "editable"], "description": "searchable (default): invisible text over the pages of the open document. editable: a NEW <document>_ocr-style file of visible text written to out; the source is not touched." },
                     "out": { "type": "string", "description": "Where the editable output is written (required with output_mode editable; a new file: never the source path, never an existing file)." },
@@ -1599,8 +1609,9 @@ pub fn tools() -> Vec<ToolDef> {
                     "region": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
                     "pages": pages("to read (default: all)"),
                     "dpi": { "type": "number", "minimum": 72, "maximum": 600 },
-                    "language": { "type": "string", "enum": language_enum() },
-                    "engine": { "type": "string", "enum": ["auto", "ocrs", "tesseract"] },
+                    "language": ocr_language(),
+                    "engine": ocr_engine(),
+                    "model": ocr_model(),
                     "strategy": { "type": "string", "enum": ["primary", "confidence", "rover"] },
                     "auto_rotate": { "type": "boolean" },
                     "deskew": { "type": "boolean" },
@@ -1626,8 +1637,9 @@ pub fn tools() -> Vec<ToolDef> {
                     "paths": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
                     "folder": { "type": "string" },
                     "dpi": { "type": "number", "minimum": 72, "maximum": 600 },
-                    "language": { "type": "string", "enum": language_enum() },
-                    "engine": { "type": "string", "enum": ["auto", "ocrs", "tesseract"] },
+                    "language": ocr_language(),
+                    "engine": ocr_engine(),
+                    "model": ocr_model(),
                     "strategy": { "type": "string", "enum": ["primary", "confidence", "rover"] },
                     "skip_text_pages": { "type": "boolean", "description": "Leave pages that already contain text alone (default true)." },
                     "skip_text_files": { "type": "boolean", "description": "Leave whole files that already contain text alone (default false)." },
@@ -1643,6 +1655,15 @@ pub fn tools() -> Vec<ToolDef> {
             .ro()
             .cmd("ocr.recognize")
             .with(schema(json!({}), &[])),
+        t("ocr_engines", "OCR engines", "List every engine a recognize tool's engine or model may name: ocrs (built in), tesseract (an installed program) and each OCR add-on found in the ocr-addons folder of each model search directory (ocr_models). Returns each engine's name, engine, source (built-in, program or add-on), label, the language codes it reads (an add-on's as its manifest states them; empty when unstated), its folder, and runnable; one that cannot run says why under unavailable (an engine this build lacks, missing model files, no Tesseract program). An add-on runs only when its manifest lists a SHA-256 for both model files; before it is loaded, every file the manifest lists is checked. An add-on named ocrs or tesseract is reached through model, as engine names the built-in one. Add-on folders skipped or shadowed are listed under notes; folders outside the automation read root are counted under outside, not read. Lists only: nothing is installed, downloaded or loaded.")
+            .ro()
+            .cmd("ocr.recognize")
+            .with(schema(json!({}), &[])),
+        #[cfg(not(target_arch = "wasm32"))]
+        t("ocr_models", "OCR model add-ons", "List the OCR model add-ons found in folder, or in the ocr-addons folder of each model search directory (ocr_status) when folder is omitted. An add-on is a folder holding a pdfcraft-ocr-model.txt manifest (name, engine, label, languages, version, licence, SHA-256 per file); a folder named ocrs directly under a root is a bare ocrs model. Up to 3 folder levels are searched; links are not followed. Returns each model's name, engine, label, languages, version, licence and folder, and whether every listed file matches its SHA-256 (verified; unverified says why: a mismatch names the file and both digests; files over 1 GiB, or past 4 GiB in one call, are not checked). On a repeated name the first found wins; the others are listed under shadowed with shadowed_by. Folders skipped for a bad manifest, a link, unknown manifest keys or a limit are listed under notes. Roots and folders outside the automation read root are counted under outside, not read. verify false skips the hashing. Lists only: nothing is installed, downloaded or run; a recognize tool reads with an add-on through its engine or model argument (ocr_engines).")
+            .ro()
+            .cmd("ocr.recognize")
+            .with(schema(json!({ "folder": { "type": "string" }, "verify": { "type": "boolean", "description": "Check each listed file's SHA-256 (default true)." } }), &[])),
         t("doc_export_all_images", "Export all images", "Write the images that pages use into a folder (`<name>_Page_<n>_Image_<k>.jpg|png`, n zero-padded to the page count's digits), each once: JPEG images unchanged, others as PNG with their soft mask as alpha. min_size skips images with fewer pixels on their shorter side. Images that can't be decoded yet (JPEG 2000, separations), or past what one export may decode or hold, are listed under skipped, with the reason. Includes unsaved edits.")
             .cmd("export.all_images")
             .with(schema(
