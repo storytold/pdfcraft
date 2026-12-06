@@ -922,6 +922,10 @@ impl PdfCraftApp {
         display_override: Option<(canvas::PageDisplay, bool)>,
         target_group: Option<(crate::tab_group::TabGroupId, crate::panes::Place)>,
     ) -> OpenOutcome {
+        // An agent in the open window opens only from its read folder (`agent_scope`).
+        if let Err(refused) = crate::agent_scope::check(std::path::Path::new(path), crate::agent_scope::FileUse::Read) {
+            return OpenOutcome::Failed(refused);
+        }
         // One file, one tab (#2166): a file that is open already comes to the front instead,
         // and the tool it was opened for runs on it. One still being opened is left to that.
         if let Some(i) = self.tab_showing(path) {
