@@ -440,6 +440,9 @@ impl PanelSpecs<PanelId> for DockSpecs {
                 let label = SIDE.iter().position(|p| p == side).and_then(|i| self.side_labels.get(i)).cloned().unwrap_or_default();
                 let icon = side.side().map_or("", side_icon);
                 let mut spec = PanelSpec::new(label).icon(IconSpec::svg(IconId::new(icon))).command(command);
+                if *side == PanelId::Pages {
+                    spec = spec.menu_at_start();
+                }
                 if *side == PanelId::Comments {
                     if let Some(count) = self.comments {
                         spec = spec.count(count);
