@@ -1087,14 +1087,29 @@ fn preferences_menu_and_shortcut_allow_switching_interface_languages() {
     h.run_steps(2);
     h.get_by(menu_row(preferences)).click();
     h.run_steps(2);
-    for (current, next, code) in [("日本語", "English", "en"), ("English", "Українська", "uk"), ("Українська", "日本語", "ja")]
-    {
+    let chinese: Vec<_> = pdfcraft_fonts::ui_chinese_fonts().iter().map(|face| face.name()).collect();
+    let mut switches = vec![("日本語", "English", "en"), ("English", "Українська", "uk")];
+    if !chinese.is_empty() && pdfcraft_ui_egui::i18n::Lang::from_code("zh-hans").is_some() {
+        switches.extend([("Українська", "简体中文", "zh-hans"), ("简体中文", "日本語", "ja")]);
+    } else {
+        switches.push(("Українська", "日本語", "ja"));
+    }
+    for (current, next, code) in switches {
         let selector = ok(&mut h, &c, "ui.inspect", json!({ "query": current }));
         let combo = selector["widgets"].as_array().unwrap().iter().find(|w| w["role"] == "ComboBox").expect("language selector");
         click_center(&mut h, &c, combo);
         scroll_list_to(&mut h, next);
         ok(&mut h, &c, "ui.click", json!({ "label": next }));
         assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["language"], code);
+        if code == "zh-hans" {
+            h.run_steps(2);
+            h.ctx.fonts(|fonts| {
+                let stack = &fonts.definitions().families[&egui::FontFamily::Proportional];
+                let hans = stack.iter().position(|name| chinese.contains(name)).expect("Chinese fallback");
+                let jpan = stack.iter().position(|name| name.starts_with("BIZ UDPGothic")).expect("Japanese fallback");
+                assert!(hans < jpan, "the new interface language leads the font fallback order: {stack:?}");
+            });
+        }
     }
     ok(&mut h, &c, "ui.click", json!({ "label": "OK" }));
     ok(&mut h, &c, "ui.key", json!({ "key": ",", "modifiers": {"command": true} }));
