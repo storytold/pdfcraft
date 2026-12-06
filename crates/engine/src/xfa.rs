@@ -287,8 +287,10 @@ fn to_js_with(n: &FormNode, copies: &HashMap<usize, Arc<XfaProps>>, depth: usize
 /// [`pdfcraft_xfa::MAX_FORM_NODES`] nodes, 64 levels deep, without recursion.
 fn to_js_data(d: &pdfcraft_xfa::DataNode) -> pdfcraft_js::xfa::XfaData {
     use pdfcraft_js::xfa::XfaData;
+    // A node with children is a data group even when the caps leave them out of the copy, so a
+    // script can't write text to it.
     fn leaf(d: &pdfcraft_xfa::DataNode) -> XfaData {
-        XfaData { name: d.name.clone(), value: d.text.clone(), children: Vec::new(), group: d.group }
+        XfaData { name: d.name.clone(), value: d.text.clone(), children: Vec::new(), group: d.group || !d.children.is_empty() }
     }
     // Built bottom-up: each node's children are converted before the node is closed. The
     // root is one of the nodes, so its descendants may take one fewer.
@@ -1786,6 +1788,23 @@ mod tests {
         let root =
             pdfcraft_xfa::DataNode { name: "data".into(), children: vec![leaf; pdfcraft_xfa::MAX_FORM_NODES], group: true, ..Default::default() };
         assert_eq!(count(&to_js_data(&root)), pdfcraft_xfa::MAX_FORM_NODES);
+    }
+
+    /// A node whose children the depth cap leaves out is still a data group in the snapshot.
+    #[test]
+    fn a_data_group_cut_at_the_depth_cap_stays_a_group() {
+        let mut d = pdfcraft_xfa::DataNode { name: "leaf".into(), text: "v".into(), ..Default::default() };
+        for _ in 0..70 {
+            d = pdfcraft_xfa::DataNode { name: "g".into(), children: vec![d], ..Default::default() };
+        }
+        let mut at = &to_js_data(&d);
+        let mut depth = 0;
+        while let Some(c) = at.children.first() {
+            at = c;
+            depth += 1;
+        }
+        assert_eq!(depth, 64);
+        assert!(at.group, "the node at the cap has children in the data");
     }
 
     /// A run of resets keeps each name once, in the order first given, and a reset of the whole

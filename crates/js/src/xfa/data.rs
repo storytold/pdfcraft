@@ -293,19 +293,14 @@ fn assign(h: &mut XHost, base: usize, levels: &[Level], value: String, mode: Mod
     Ok(cur)
 }
 
-/// Whether `name` can name an element of the datasets packet: an XML name without a colon
-/// (XML 1.0 fifth edition §2.3 `NameStartChar` then `NameChar`s; Namespaces in XML `NCName`),
-/// so `1st`, `a<b`, `Q&A` and `a:b` are not.
+/// Whether `name` can name an element of the datasets packet as it is spelled: an XML name
+/// without a colon (XML 1.0 fifth edition §2.3, Namespaces in XML `NCName`) made of the ASCII
+/// letters, digits, `_`, `-` and `.` the datasets writer keeps, so `1st`, `a<b`, `Q&A`, `a:b`
+/// are refused, and so is `Größe`, which the writer would save as `Gr__e` (two such names would
+/// become one node).
 fn is_xml_name(name: &str) -> bool {
-    let start = |c: char| {
-        matches!(c,
-            'A'..='Z' | '_' | 'a'..='z' | '\u{C0}'..='\u{D6}' | '\u{D8}'..='\u{F6}' | '\u{F8}'..='\u{2FF}' | '\u{370}'..='\u{37D}'
-            | '\u{37F}'..='\u{1FFF}' | '\u{200C}'..='\u{200D}' | '\u{2070}'..='\u{218F}' | '\u{2C00}'..='\u{2FEF}'
-            | '\u{3001}'..='\u{D7FF}' | '\u{F900}'..='\u{FDCF}' | '\u{FDF0}'..='\u{FFFD}' | '\u{10000}'..='\u{EFFFF}')
-    };
-    let rest = |c: char| start(c) || matches!(c, '-' | '.' | '0'..='9' | '\u{B7}' | '\u{300}'..='\u{36F}' | '\u{203F}'..='\u{2040}');
     let mut chars = name.chars();
-    chars.next().is_some_and(start) && chars.all(rest)
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
 }
 
 /// Give data node `d` the value `value`, recorded for the engine; unchanged when it holds it.

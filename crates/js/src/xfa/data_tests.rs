@@ -261,24 +261,25 @@ fn data_and_field_value_writes_keep_their_order() {
     assert_eq!(order, ["data:1", "field:2", "data:4"]);
 }
 
-/// `assignNode` makes no data node whose name is not an XML element name (the engine writes it
-/// as an element of the datasets packet): a digit first, markup characters, a control
-/// character or a colon is a catchable GeneralError and changes nothing; letters past ASCII,
-/// `_`, `-` and digits after the first character are names.
+/// `assignNode` makes no data node whose name the datasets packet can't hold as it is spelled
+/// (the engine writes it as an element there): a digit first, markup characters, a control
+/// character, a colon or a letter past ASCII (the writer would change it, and two names could
+/// become one) is a catchable GeneralError and changes nothing; `_`, `-` and digits after the
+/// first character are names.
 #[test]
 fn assign_node_makes_no_node_whose_name_xml_does_not_allow() {
     let o = run(
         &form(true),
         r#"var d = xfa.datasets.data.form1, r = [];
-           ["1st", "a<b", "a>b", "Q&A", "a/b", "a=b", "a\u0001b", "a:b", "-a"].forEach(function (n) {
+           ["1st", "a<b", "a>b", "Q&A", "a/b", "a=b", "a\u0001b", "a:b", "-a", "Größe", "é"].forEach(function (n) {
                try { d.assignNode("vars." + n, "x"); r.push("made " + n); } catch (e) { r.push(e.name); }
            });
-           r.push(d.assignNode("vars.Größe_2-b", "y").value);
+           r.push(d.assignNode("vars._Size_2-b", "y").value);
            r.join("|")"#,
     );
     assert_eq!(o.error, None, "{o:?}");
-    assert_eq!(o.result.as_deref(), Some(&*format!("{}y", "GeneralError|".repeat(9))));
-    assert_eq!(assigned(&o), vec![(path(&[("form1", 0), ("vars", 0), ("Größe_2-b", 0)]), "y".to_string())]);
+    assert_eq!(o.result.as_deref(), Some(&*format!("{}y", "GeneralError|".repeat(11))));
+    assert_eq!(assigned(&o), vec![(path(&[("form1", 0), ("vars", 0), ("_Size_2-b", 0)]), "y".to_string())]);
 }
 
 /// `name in node` on a data node is true for its properties, methods and children and false
