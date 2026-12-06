@@ -694,6 +694,22 @@ fn preferences_keep_the_floating_toolbar_in_the_page_margin() {
     assert_eq!(toolbar(&h), start, "the toolbar did not come back with the rail");
 }
 
+/// One automation request that closes the Tools pane and moves the rail to the left leaves the floating toolbar just
+/// past the rail, not over it: the Tools pane's rule moves it by the pane's width and the rail's by the rest (#9348).
+#[test]
+fn closing_tools_and_moving_the_rail_at_once_keeps_the_toolbar_past_the_rail() {
+    use egui::accesskit::Role;
+    let mut h = harness(|app| app.open_bytes(&egui::Context::default(), "fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens"));
+    h.state_mut().choose_right_panel(None);
+    h.run_steps(3);
+    pdfcraft_ui_egui::side_panels::command(h.state_mut(), false, &serde_json::json!({ "panel": "tools", "open": false, "rail_side": "left" }))
+        .expect("the request applies");
+    h.run_steps(4);
+    let (rail, bar) = (h.get_by_role_and_label(Role::Button, "Bookmarks").rect(), h.get_by_role_and_label(Role::Toolbar, "Toolbar").rect());
+    assert!(rail.right() <= bar.left(), "the toolbar at {bar:?} covers the rail at {rail:?}");
+    assert!(bar.left() - rail.right() < bar.width(), "the toolbar at {bar:?} left the margin beside the rail at {rail:?}");
+}
+
 /// Read mode hides the tools, not the navigation panes: the rail's Bookmarks button opens the
 /// bookmarks when Read is the default workspace (#932), and the left tool pane stays hidden.
 #[test]
