@@ -129,6 +129,29 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
                         next.push(p);
                     }
                 }
+                // `#subform`, `#field[1]`: the node's own children of that class, named or not (XFA 3.3 p. 96)
+                _ if !descend && name.strip_prefix('#').is_some_and(is_node_class) => {
+                    let class = name.trim_start_matches('#');
+                    // Like a name, a relative class a node has no child of is looked for among
+                    // its siblings and in each enclosing container, nearest first.
+                    let mut at = Some(c);
+                    let mut guard = 0;
+                    while let Some(p) = at
+                        && depth == 1
+                        && class_children(h, p, class).next().is_none()
+                        && guard < MAX_DEPTH
+                    {
+                        at = h.nodes.get(p).and_then(|n| n.parent);
+                        guard += 1;
+                    }
+                    if let Some(p) = at {
+                        match index.as_deref() {
+                            Some("*") => next.extend(class_children(h, p, class)),
+                            Some(i) => next.extend(i.parse::<usize>().ok().and_then(|i| class_children(h, p, class).nth(i))),
+                            None => next.extend(class_children(h, p, class).next()),
+                        }
+                    }
+                }
                 _ => {
                     let mut found: Vec<usize> = if descend { descendants_named(h, c, name, 0) } else { instances(h, c, name) };
                     // A relative name a node has no child for is looked for among its siblings
@@ -170,6 +193,20 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
         }
     }
     cur
+}
+
+/// The live children of node `parent` of class `class`, in order.
+fn class_children<'a>(h: &'a XHost, parent: usize, class: &'a str) -> impl Iterator<Item = usize> + 'a {
+    h.nodes
+        .get(parent)
+        .into_iter()
+        .flat_map(|n| n.children.iter().copied())
+        .filter(move |&k| h.nodes.get(k).is_some_and(|k| !k.gone && k.kind.class_name() == class))
+}
+
+/// Whether `class` names a class of the live form's nodes, which `#class` selects by.
+fn is_node_class(class: &str) -> bool {
+    matches!(class, "subform" | "field" | "exclGroup" | "draw" | "area")
 }
 
 /// The live descendants of node `from` named `name` (`from..name` in a SOM path), in document
