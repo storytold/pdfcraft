@@ -32,6 +32,8 @@ pub struct Document {
     pub dirty: bool,
     /// Bumped on every change to the working file (edit, undo, redo, save); autosave compares it.
     pub(crate) generation: u64,
+    /// Changes when reload replaces this document while retaining its id.
+    pub(crate) reload_generation: u64,
     /// Why the document cannot be edited (e.g. encryption), if so.
     pub read_only_reason: Option<String>,
     /// Interactive form fields of the current state (empty without a form).
@@ -431,6 +433,16 @@ impl Document {
     /// A counter that changes with every edit (for caches of derived data).
     pub fn edit_generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Identities of redaction edits present in the working state, restored by undo and redo.
+    pub fn redaction_lineage(&self) -> Arc<Vec<u64>> {
+        self.editor.as_ref().map_or_else(|| Arc::new(Vec::new()), |editor| editor.redaction_lineage.clone())
+    }
+
+    /// Identifies the current loaded incarnation of this document id.
+    pub fn reload_generation(&self) -> u64 {
+        self.reload_generation
     }
 
     /// The styles the document's text is set in, the largest first, for bookmarks from text
