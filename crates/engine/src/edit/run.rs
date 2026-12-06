@@ -849,6 +849,8 @@ pub(crate) fn run_edit(
                 let Some(content_type) = image_content_type(image) else {
                     return Err(EditError::Invalid(format!("{name}: an XFA form keeps a PNG, JPEG, GIF, BMP or TIFF picture; choose one of those")));
                 };
+                let locks = locks.filter(|locks| locks.protects_form());
+                let before = locks.map(|_| doc.clone());
                 pdfcraft_forms::set_button_icon_target(doc, name, object, img, px)?;
                 let som = pdfcraft_xfa::fields_by_som(doc).into_iter().find(|(_, n)| n == name).map(|(s, _)| s).unwrap_or_else(|| name.clone());
                 let path = match cx.xfa.as_deref() {
@@ -862,7 +864,7 @@ pub(crate) fn run_edit(
                 }
                 cx.xfa_datasets = r.stream.or(cx.xfa_datasets);
                 cx.xfa_out.errors.extend(r.warnings);
-                xfa_after_data_change(doc, cx, false, None)?;
+                xfa_after_data_change(doc, cx, false, locks.zip(before.as_ref()))?;
             } else {
                 pdfcraft_forms::set_button_icon_target(doc, name, object, img, px)?;
             }

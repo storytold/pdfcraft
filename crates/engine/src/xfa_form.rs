@@ -243,6 +243,7 @@ pub(crate) fn xfa_after_data_change(
     calculate: bool,
     signed: Option<(&SignatureLocks, &pdfcraft_cos::Document)>,
 ) -> Result<(), EditError> {
+    let locks = signed.map(|(locks, _)| locks);
     if let Some(tpl) = cx.xfa.clone() {
         let highlight = cx.highlight();
         let mut run = xfa::XfaRun {
@@ -270,7 +271,7 @@ pub(crate) fn xfa_after_data_change(
             cx.xfa_out.errors.push(e);
         }
     }
-    let taken = xfa_values_from_datasets(doc, None).map_err(EditError::Write)?;
+    let taken = xfa_values_from_datasets(doc, locks).map_err(EditError::Write)?;
     if !taken.is_empty() {
         cx.xfa_out.console.push(format!("{} field value(s) taken from the imported data", taken.len()));
     }
@@ -280,7 +281,7 @@ pub(crate) fn xfa_after_data_change(
         let data = xfa_field_data(doc);
         let present: std::collections::HashSet<String> = pdfcraft_xfa::read_values(doc, &data).into_iter().map(|(n, _)| n).collect();
         for f in pdfcraft_forms::fields(doc) {
-            if present.contains(&f.name) || f.value.is_empty() {
+            if present.contains(&f.name) || f.value.is_empty() || locks.is_some_and(|locks| locks.is_locked(&f.name)) {
                 continue;
             }
             use pdfcraft_forms::FieldKind as K;

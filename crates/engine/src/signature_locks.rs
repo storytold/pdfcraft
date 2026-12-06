@@ -57,7 +57,7 @@ pub(crate) fn signing_policy(doc: &Document, field_name: &str) -> Result<Option<
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SignatureLocks {
     names: HashSet<String>,
-    data_paths: HashSet<(String, DataPath)>,
+    data_paths: HashMap<DataPath, HashSet<String>>,
     /// Calculated fields whose signature lock suppresses the calculation's write.
     calculated_soms: HashMap<String, String>,
     warning: Option<String>,
@@ -72,7 +72,7 @@ impl SignatureLocks {
         self.names.insert(name.to_string());
         if let Some(som) = som {
             let path = template.map_or_else(|| som_to_path(som), |tpl| data_path(tpl, som));
-            self.data_paths.insert((name.to_string(), path));
+            self.data_paths.entry(path).or_default().insert(name.to_string());
             if template.is_some_and(|tpl| pdfcraft_xfa::field_is_calculated(tpl, som)) {
                 self.calculated_soms.insert(canonical_som(som), name.to_string());
             }
@@ -85,6 +85,10 @@ impl SignatureLocks {
 
     pub(crate) fn is_locked(&self, name: &str) -> bool {
         self.names.contains(name)
+    }
+
+    pub(crate) fn data_names(&self, path: &DataPath) -> impl Iterator<Item = &String> {
+        self.data_paths.get(path).into_iter().flatten()
     }
 
     pub(crate) fn blocks_new_signature(&self) -> bool {
@@ -268,11 +272,11 @@ impl SignatureLocks {
         if !self.data_paths.is_empty() {
             let before_data = pdfcraft_xfa::script::data_of(before);
             let after_data = pdfcraft_xfa::script::data_of(after);
-            for (name, path) in &self.data_paths {
+            for (path, names) in &self.data_paths {
                 let old = before_data.as_ref().and_then(|data| data.get(path));
                 let new = after_data.as_ref().and_then(|data| data.get(path));
                 if old != new {
-                    return Some(name.clone());
+                    return names.iter().min().cloned();
                 }
             }
         }

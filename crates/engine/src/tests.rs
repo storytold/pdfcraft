@@ -9011,6 +9011,12 @@ fn opening_a_signed_xfa_form_synchronizes_only_unlocked_fields() {
         let cos = &session.get(id).unwrap().editor.as_ref().unwrap().cos;
         let data = pdfcraft_xfa::data_of(cos).unwrap();
         assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path("form[0].page1[0].total[0]")), Some("44"));
+
+        let data = b"<form><page1><qty>8</qty><total>44</total></page1></form>";
+        let edit = Edit::ImportData { name: "data.xml".into(), bytes: Arc::new(data.to_vec()) };
+        session.apply(id, edit).unwrap_or_else(|e| panic!("import with JavaScript {javascript}: {e}"));
+        assert_eq!(field_text(&session, id, &qty), "8");
+        assert_eq!(field_text(&session, id, &total), "4");
     }
 }
 
@@ -9034,6 +9040,8 @@ fn signed_xfa_data_import_skips_calculations_but_rejects_protected_data_changes(
     assert_eq!(field_text(&session, id, &qty), "7");
     assert_eq!(field_text(&session, id, &total), "4");
     let doc = session.get(id).unwrap();
+    assert!(doc.signature_locks.warning().is_none(), "{:?} {:?}", doc.signature_locks.warning(), doc.signatures);
+    assert!(doc.form.iter().any(|field| field.name == qty && !field.read_only()), "{:?}", doc.signature_locks);
     assert_eq!(doc.edit_notices, [EditNotice::SignedCalculationSkipped { fields: vec![total.clone()] }]);
     let before = doc.bytes.clone();
     for xml in ["<form><page1><qty>5</qty><total>14</total></page1></form>", "<form><page1><qty>5</qty></page1></form>"] {
@@ -10170,24 +10178,31 @@ fn signed_xfa_layout_ready_keeps_the_calculated_value_during_reflow() {
         <pageSet>"#,
         1,
     );
-    let (identity, _) = test_identity();
-    let mut session = Session::new().with_clock(|| 1_800_000_000);
-    let id = session.open("growing.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xdp)), None).unwrap();
-    let doc = session.get(id).unwrap();
-    let pages_before = doc.info.pages.len();
-    let approval = doc.form.iter().find(|f| f.kind == FormFieldKind::Signature).unwrap().name.clone();
-    let signed_pages = field_text(&session, id, "pages");
-    let signed = session.sign(id, &identity, SignOptions { field: Some(approval), ..SignOptions::default() }).unwrap();
-    session.mark_signed(id, signed, None).unwrap();
-
     let text: String = (0..150).map(|i| format!("Row{i:03} {}sample\n", "sample ".repeat(8))).collect();
-    session.apply(id, Edit::SetFieldValue { name: "ACTIVIDADES".into(), value: FieldValue::Text(text.clone()) }).unwrap();
-    let doc = session.get(id).unwrap();
-    assert!(doc.info.pages.len() > pages_before);
-    let data = pdfcraft_xfa::data_of(&doc.editor.as_ref().unwrap().cos).unwrap();
-    assert!(data.text_at(&pdfcraft_xfa::som_to_path("form[0].Page3[0].ACTIVIDADES[0]")) == Some(text.as_str()), "the reflow keeps the input");
-    assert_eq!(field_text(&session, id, "pages"), signed_pages);
-    assert_eq!(doc.edit_notices, [EditNotice::SignedCalculationSkipped { fields: vec!["pages".into()] }]);
+    let without_calculate = xdp.replace(r#"<calculate><script contentType="application/x-javascript">"2"</script></calculate>"#, "");
+    let (identity, _) = test_identity();
+    for template in [&xdp, &without_calculate] {
+        let mut session = Session::new().with_clock(|| 1_800_000_000);
+        let id = session.open("growing.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(template)), None).unwrap();
+        let doc = session.get(id).unwrap();
+        let pages_before = doc.info.pages.len();
+        let approval = doc.form.iter().find(|f| f.kind == FormFieldKind::Signature).unwrap();
+        let (approval, signature_object) = (approval.name.clone(), approval.obj);
+        let signed_pages = field_text(&session, id, "pages");
+        let signed = session.sign(id, &identity, SignOptions { field: Some(approval), ..SignOptions::default() }).unwrap();
+        let signed_len = signed.len();
+        session.mark_signed(id, signed, None).unwrap();
+
+        session.apply(id, Edit::SetFieldValue { name: "ACTIVIDADES".into(), value: FieldValue::Text(text.clone()) }).unwrap();
+        let doc = session.get(id).unwrap();
+        assert!(doc.info.pages.len() > pages_before);
+        let data = pdfcraft_xfa::data_of(&doc.editor.as_ref().unwrap().cos).unwrap();
+        assert!(data.text_at(&pdfcraft_xfa::som_to_path("form[0].Page3[0].ACTIVIDADES[0]")) == Some(text.as_str()), "the reflow keeps the input");
+        assert_eq!(field_text(&session, id, "pages"), signed_pages);
+        assert_eq!(doc.edit_notices, [EditNotice::SignedCalculationSkipped { fields: vec!["pages".into()] }]);
+        assert!(doc.form.iter().any(|field| field.kind == FormFieldKind::Signature && field.obj == signature_object));
+        assert!(doc.signatures.iter().any(|signature| signature.signed_len == signed_len));
+    }
 }
 
 /// An edit whose change script runs away runs no more of the form's scripts, even when its text

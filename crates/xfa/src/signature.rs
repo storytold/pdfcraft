@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use crate::XfaError;
 use crate::data::DataNode;
 use crate::model::Template;
-use crate::script::{FormNode, NodeKind, Overrides, form_tree};
+use crate::script::{FormNode, NodeKind, form_tree_for_manifest};
 use crate::xml::{Document, Node, ParsingOptions};
 
 /// How a signature manifest selects its fields.
@@ -321,7 +321,7 @@ pub fn manifest_candidates(
     data: Option<&DataNode>,
     widget_names: &HashMap<String, String>,
 ) -> Result<ManifestCandidates, XfaError> {
-    let live = form_tree(template, data, &Overrides::default());
+    let live = form_tree_for_manifest(template, data, widget_names);
     if live.truncated {
         return Err(XfaError::TooLarge("the live XFA form is too large to resolve signature references".into()));
     }
@@ -346,7 +346,7 @@ pub fn manifest_candidates(
             }
             _ => {}
         }
-        let page_set = node.children.iter().any(|child| child.som_class == Some("#pageArea")).then(|| {
+        let page_set = (parent.is_none() && template.root.page_set.is_some()).then(|| {
             let page_set = out.class_nodes.len();
             out.class_nodes.push(ManifestNode { parent: Some(index), som: node.som, named: false, class: "#pageSet", occurrence: 0, field: false });
             page_set
@@ -739,6 +739,36 @@ mod tests {
             assert!(signature_manifest_for_field(xml, &template, &names, &som).unwrap().is_none());
             assert_eq!(signature_manifest_for_field(xml, &template, &names, "MappedApproval").unwrap().unwrap().signature_field, som);
         }
+    }
+
+    #[test]
+    fn manifest_page_area_classes_include_each_generated_master() {
+        let xdp = crate::fixtures::repeated_print_button_template();
+        let (template, _) = crate::parse(&xdp).unwrap();
+        let mut pdf = pdfcraft_cos::Document::open(std::sync::Arc::new(crate::fixtures::shell(&xdp))).unwrap();
+        crate::render_into(&mut pdf).unwrap();
+        let names = crate::script::fields_by_som(&pdf);
+        let candidates = manifest_candidates(&template, None, &names).unwrap();
+        let mut manifest = SignatureManifest {
+            signature_field: "form[0].sign[0]".into(),
+            action: ManifestAction::Include,
+            refs: vec!["$form.form[0].#pageSet[0].#pageArea[*].PrintButton1[0]".into()],
+            explicit: true,
+            certify: None,
+            lock_document: None,
+        };
+        let all: Vec<_> = (0..3).map(|page| format!("master[{page}].PrintButton1[0]")).collect();
+        assert!(all.iter().all(|som| names.contains_key(som)));
+        assert_eq!(referenced_field_soms(&manifest, &candidates).unwrap(), all);
+        manifest.refs[0] = "$form.form[0].#pageSet[0].#pageArea[0].PrintButton1[0]".into();
+        assert_eq!(referenced_field_soms(&manifest, &candidates).unwrap(), &all[..1]);
+        manifest.refs[0] = "$form.form[0].#pageSet[0].#pageArea[1].PrintButton1[0]".into();
+        assert_eq!(referenced_field_soms(&manifest, &candidates).unwrap(), &all[1..2]);
+
+        let first_only = HashMap::from([(all[0].clone(), names[&all[0]].clone())]);
+        let candidates = manifest_candidates(&template, None, &first_only).unwrap();
+        manifest.refs[0] = "$form.form[0].#pageSet[0].#pageArea[*].PrintButton1[0]".into();
+        assert_eq!(referenced_field_soms(&manifest, &candidates).unwrap(), &all[..1]);
     }
 
     #[test]
