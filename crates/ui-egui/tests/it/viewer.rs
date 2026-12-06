@@ -127,7 +127,7 @@ fn close_all_asks_only_for_changed_documents() {
     h.run_steps(2);
     assert_eq!(h.state().views.len(), 1, "the clean document closed at once");
     // b.pdf asks to be saved: the close dialog is on screen.
-    assert!(h.query_all_by_label_contains("Save changes to “").next().is_some());
+    assert!(h.query_all_by_label_contains("save the changes you made to “").next().is_some());
 }
 
 #[test]
@@ -142,6 +142,28 @@ fn revert_after_confirming() {
     let s = h.state();
     let d = s.session.get(s.views[1].id).unwrap();
     assert_eq!((d.info.pages.len(), d.dirty), (2, false));
+}
+
+/// Reverting throws the edits away, so no key alone answers it: the question opens on Cancel, and Enter or Space
+/// (pressing the button with the focus) keeps the edits.
+#[test]
+fn revert_is_never_answered_by_enter_or_the_first_focus() {
+    use egui::Key;
+    let mut h = harness();
+    let ctx_h = h.ctx.clone();
+    h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::DeletePages { pages: vec![0] });
+    for key in [Key::Enter, Key::Space] {
+        assert!(h.execute("file.revert"));
+        h.run_steps(3);
+        let on_cancel = h.query_by(|n| n.is_focused() && n.label().as_deref() == Some("Cancel")).is_some();
+        assert!(on_cancel, "the Revert question opens on Cancel");
+        h.key_press(key);
+        h.run_steps(3);
+        let s = h.state();
+        let d = s.session.get(s.views[1].id).unwrap();
+        assert_eq!((d.info.pages.len(), d.dirty), (1, true), "{key:?} kept the edit");
+        assert!(s.dialogs.is_empty(), "{key:?} answered Cancel");
+    }
 }
 
 /// #3632: Alt+← / Alt+→ go back to where a link was followed from and forward again, as in

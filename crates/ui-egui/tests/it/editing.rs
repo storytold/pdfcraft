@@ -57,7 +57,7 @@ fn save_answer() -> &'static str {
 
 /// The unsaved-changes question's Don't Save answer in the platform's words.
 fn dont_save() -> &'static str {
-    "Don't save"
+    "Don't Save"
 }
 
 /// The next Save's picker answers `path`.
@@ -579,7 +579,7 @@ fn closing_a_dirty_tab_asks_and_cancel_keeps_it() {
     h.run_steps(3);
     h.key_press_modifiers(Modifiers::COMMAND, Key::W);
     h.run_steps(3);
-    assert!(h.query_all_by_label_contains("Save changes to “doc.pdf”").next().is_some());
+    assert!(h.query_all_by_label_contains("save the changes you made to “doc.pdf”").next().is_some());
     h.get_by_label("Cancel").click();
     h.run_steps(3);
     assert_eq!(h.state().views.len(), 1, "cancel keeps the document open");
@@ -613,7 +613,7 @@ fn closing_a_dirty_tab_can_save_first() {
 
 #[test]
 fn the_save_prompt_answers_to_the_keyboard() {
-    // Issue #8: Enter saves; ⌘D / Ctrl+D and Alt+D (the Don't save button's letter) don't save;
+    // Issue #8: Enter saves; ⌘D / Ctrl+D and Alt+D (the Don't Save button's letter) don't save;
     // Escape cancels. While the prompt is open, ⌘D is not Document properties.
     for (m, key) in [(Modifiers::COMMAND, Key::D), (Modifiers::ALT, Key::D)] {
         let mut h = organize(2);
@@ -621,7 +621,7 @@ fn the_save_prompt_answers_to_the_keyboard() {
         h.run_steps(3);
         h.key_press_modifiers(Modifiers::COMMAND, Key::W);
         h.run_steps(3);
-        assert!(h.query_all_by_label_contains("Save changes to “doc.pdf”").next().is_some());
+        assert!(h.query_all_by_label_contains("save the changes you made to “doc.pdf”").next().is_some());
         h.key_press_modifiers(m, key);
         h.run_steps(3);
         assert!(h.state().views.is_empty(), "{m:?}+{key:?} doesn't save and closes");
@@ -649,14 +649,34 @@ fn the_save_prompt_answers_to_the_keyboard() {
     let _ = std::fs::remove_file(out);
 }
 
-/// An organize harness with a dirty document and the "Save changes?" prompt open.
+/// Every Craft app asks the same question: Save, Don't Save and Cancel, in the order every Craft dialog uses on the
+/// platform (Save first on Windows; Don't Save, Cancel, Save elsewhere).
+#[test]
+fn the_save_prompt_names_the_actions_in_the_platform_order() {
+    use craft::host::target::Os;
+    // The footer orders by the shell's OS, not the machine running the test, so each OS is set explicitly. The prompt
+    // opens first (the close key follows the OS too); the order is laid out again every frame.
+    let others = [dont_save(), "Cancel", save_answer()];
+    for (os, order) in [(Os::Mac, others), (Os::Linux, others), (Os::Windows, [save_answer(), dont_save(), "Cancel"])] {
+        let mut h = dirty_prompt();
+        craft::ui::testing::windows::set_os(&h.ctx, os);
+        h.run_steps(3);
+        let x = |label: &str| h.query_all_by_label(label).last().unwrap_or_else(|| panic!("no {label} button")).rect().center().x;
+        let mut shown = [dont_save(), "Cancel", save_answer()];
+        shown.sort_by(|a, b| x(a).total_cmp(&x(b)));
+        let (dont, cancel, save) = (x(dont_save()), x("Cancel"), x(save_answer()));
+        assert_eq!(shown, order, "{os:?}: Don't Save {dont}, Cancel {cancel}, Save {save}");
+    }
+}
+
+/// An organize harness with a dirty document and the unsaved-changes prompt open.
 fn dirty_prompt() -> Harness<'static, PdfCraftApp> {
     let mut h = organize(2);
     h.get_by_label("Rotate clockwise").click();
     h.run_steps(3);
     h.key_press_modifiers(Modifiers::COMMAND, Key::W);
     h.run_steps(3);
-    assert!(h.query_all_by_label_contains("Save changes to “doc.pdf”").next().is_some());
+    assert!(h.query_all_by_label_contains("save the changes you made to “doc.pdf”").next().is_some());
     h
 }
 
@@ -675,13 +695,13 @@ fn press_after(keys: &[(Modifiers, Key)], activate: Key) -> Harness<'static, Pdf
 #[test]
 fn the_save_prompt_escape_still_cancels_whatever_is_chosen() {
     let h = press_after(&[(Modifiers::NONE, Key::ArrowLeft), (Modifiers::NONE, Key::ArrowLeft)], Key::Escape);
-    assert_eq!(h.state().views.len(), 1, "Escape cancels even with Don't save chosen");
+    assert_eq!(h.state().views.len(), 1, "Escape cancels even with Don't Save chosen");
     assert!(dirty(&h));
 }
 
 #[test]
 fn the_save_prompt_starts_on_save_every_time_it_opens() {
-    // Move to Don't save, cancel with Escape, and ask again: the choice is back on Save.
+    // Move to Don't Save, cancel with Escape, and ask again: the choice is back on Save.
     let out = temp_path("reopened.pdf");
     let mut h = dirty_prompt();
     queue_save(&out);
@@ -738,7 +758,7 @@ fn keys_leave_the_document_under_a_dialog_alone() {
     assert_eq!(h.state().views[0].target_pages(), [1], "Escape went to the dialog, not the page selection");
     h.key_press_modifiers(Modifiers::COMMAND, Key::W);
     h.run_steps(3);
-    assert!(h.query_all_by_label_contains("Save changes to “doc.pdf”").next().is_some()); // with the dialog closed, ⌘W asks to close the file again
+    assert!(h.query_all_by_label_contains("save the changes you made to “doc.pdf”").next().is_some()); // with the dialog closed, ⌘W asks to close the file again
 }
 
 #[test]
@@ -764,10 +784,10 @@ fn quitting_with_unsaved_changes_asks_for_each_document() {
     }
     h.key_press_modifiers(Modifiers::COMMAND, Key::Q);
     h.run_steps(3);
-    assert!(h.query_all_by_label_contains("Save changes to “doc.pdf”").next().is_some());
+    assert!(h.query_all_by_label_contains("save the changes you made to “doc.pdf”").next().is_some());
     h.get_by_label(dont_save()).click();
     h.run_steps(3);
-    assert!(h.query_all_by_label_contains("Save changes to “second.pdf”").next().is_some());
+    assert!(h.query_all_by_label_contains("save the changes you made to “second.pdf”").next().is_some());
     h.get_by_label(dont_save()).click();
     h.run_steps(3);
     assert!(h.state().views.is_empty());
@@ -1036,7 +1056,7 @@ fn save_prompt_stays_inside_the_screen_for_a_long_filename() {
     h.run_steps(4);
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1365.0, 719.0));
     let inside = |r: egui::Rect| screen.contains(r.min) && screen.contains(r.max);
-    let title = h.query_all_by_label_contains("Save changes to").last().expect("the prompt's title");
+    let title = h.query_all_by_label("Unsaved changes").last().expect("the prompt's title");
     let title_rect = title.rect();
     assert!(inside(title_rect), "the title rect {title_rect:?} leaves the screen");
     for button in [save_answer(), "Cancel", dont_save()] {
@@ -1078,10 +1098,10 @@ fn save_prompt_fits_the_smallest_window_whatever_the_name() {
         h.run_steps(4);
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
         let inside = |r: egui::Rect| screen.contains(r.min) && screen.contains(r.max);
-        let title = h.query_all_by_label_contains("Save changes to").last().expect("the prompt's title");
+        let title = h.query_all_by_label("Unsaved changes").last().expect("the prompt's title");
         let title_rect = title.rect();
         assert!(inside(title_rect), "{start}…: the title rect {title_rect:?} leaves the screen");
-        let opening = format!("Save changes to “{start}");
+        let opening = format!("Do you want to save the changes you made to “{start}");
         assert!(
             h.query_all_by(|n| n
                 .label()
@@ -1089,7 +1109,7 @@ fn save_prompt_fits_the_smallest_window_whatever_the_name() {
                 .is_some_and(|l| l.starts_with(&opening) && l.contains('…') && l.contains(".pdf” before closing?")))
                 .next()
                 .is_some(),
-            "{start}…: the title keeps the start and the extension"
+            "{start}…: the question keeps the start and the extension"
         );
         for button in [save_answer(), "Cancel", dont_save()] {
             let rect = h.query_all_by_label(button).last().unwrap_or_else(|| panic!("no {button} button")).rect();

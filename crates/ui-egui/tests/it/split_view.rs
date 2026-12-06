@@ -24,7 +24,7 @@ fn page_size(s: &PdfCraftApp, i: usize) -> Option<egui::Vec2> {
 /// The label of the unsaved-changes dialog's "don't keep the changes" answer on this OS, as the
 /// framework words it.
 fn dont_save() -> String {
-    "Don't save".to_owned()
+    "Don't Save".to_owned()
 }
 
 /// `pages` portrait pages (300 × 400) with a line of text each.
@@ -246,7 +246,7 @@ fn split_again_or_closing_a_panes_last_tab_ends_split_view() {
     assert_eq!(h.state().views.len(), 1);
     assert!(h.state().session.get(h.state().views[0].id).unwrap().dirty, "its edit is still there");
     // Typing a view holds of its own (not in the document yet) is asked about, even with the
-    // document open in the other pane; Don't save closes that view, not the other.
+    // document open in the other pane; Don't Save closes that view, not the other.
     h.key_press_modifiers(Modifiers::COMMAND, Key::Backslash);
     h.run_steps(3);
     let second = h.state().views.iter().position(|v| v.place() == Place::Second).unwrap();
