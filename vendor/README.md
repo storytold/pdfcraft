@@ -32,7 +32,12 @@ Wayland compositors that offer the pointer-gestures protocol. It does not change
 or touch the retained copies below. The fork's production gesture tests cover scale, phase
 and rotation; the existing PdfCraft UI test covers pointer-anchored zoom. Physical GNOME
 pinch evidence in [the original contribution](https://github.com/storytold/pdfcraft/pull/1580)
-used the earlier pinch-only revision, not this exact resolved stack.
+used the earlier pinch-only revision, not this exact resolved stack. A later physical run
+([#7039](https://github.com/storytold/pdfcraft/pull/7039#issuecomment-7252509430)) used PdfCraft
+`676ef5a2` resolving the pinch-only winit `934cb6a6406c794772c66654742f10445f32d0d9`
+(NixOS, GNOME Shell 51.1, native Wayland): pinch in and out zoomed smoothly, stayed anchored
+under the pointer, zoomed only the page within its limits, and ordinary two-finger scrolling
+worked afterwards. It also predates the current pin and its rotation commits.
 
 The retained winit copy has upstream base `e9809ef54b18499bb4f2cac945719ecc2a61061b`,
 as recorded in `vendor/winit/.cargo_vcs_info.json`. Its thirteen patch rows below
