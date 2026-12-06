@@ -178,7 +178,7 @@ impl Session {
             return Ok(None);
         };
         if let Some(name) = doc.signature_locks.targeted(&edit) {
-            return Err(EditError::Invalid(format!("the signature locks {name}; the document was not changed")));
+            return Err(EditError::Invalid(SignatureLocks::edit_refusal(name)));
         }
         // Nothing to bake: leave undo history and the dirty flag alone.
         if matches!(&edit, Edit::FlattenFillSign) && !pdfcraft_annot::has_visible_fill_sign(&editor.cos) {
@@ -188,6 +188,7 @@ impl Session {
         if !js_off && uses_scripts(&edit) {
             let mut runner = js::JsRunner::new(&next, &name, highlight);
             runner.runtime = doc.js_runtime.clone();
+            runner.signature_locks = Some(doc.signature_locks.clone());
             runner.doc.zoom = doc.js_zoom;
             runner.doc.page = doc.js_page;
             runner.doc.layers = crate::live_scripts::js_layers(&doc.info);
@@ -352,7 +353,7 @@ impl Session {
         }
         if let Some(name) = doc.signature_locks.changed(&editor.cos, &next) {
             discard_edit_callbacks(&cx);
-            return Err(EditError::Invalid(format!("the signature locks {name}; the document was not changed")));
+            return Err(EditError::Invalid(SignatureLocks::edit_refusal(&name)));
         }
         let mut notices = edit_notices(&edit, &editor.cos, &next);
         if !cx.xfa_suppressed_calculations.is_empty() {
@@ -772,7 +773,7 @@ impl Session {
         let mut form = pdfcraft_forms::fields(&editor.cos);
         xfa::mark_script_buttons(&editor.cos, &mut form);
         let signatures = signatures_of(&editor.cos, &bytes, &doc.trust, &doc.sig_cache);
-        doc.signature_locks = SignatureLocks::read(&editor.cos, &bytes, &form, &signatures, doc.xfa_template.as_deref());
+        doc.signature_locks = Arc::new(SignatureLocks::read(&editor.cos, &bytes, &form, &signatures, doc.xfa_template.as_deref()));
         if let Some(warning) = doc.signature_locks.warning() {
             note_warnings(&mut doc.xfa_warnings, &[warning.to_string()]);
             note_warnings(&mut doc.info.warnings, &[warning.to_string()]);

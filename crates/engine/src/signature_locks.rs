@@ -63,6 +63,8 @@ pub(crate) struct SignatureLocks {
     calculated_soms: HashMap<String, String>,
     warning: Option<String>,
     block_new_signatures: bool,
+    /// A signed XFA `lockDocument` covers the whole form, including new fields.
+    xfa_document_locked: bool,
     unknown_scope: bool,
 }
 
@@ -92,6 +94,10 @@ impl SignatureLocks {
         self.block_new_signatures
     }
 
+    pub(crate) fn edit_refusal(name: &str) -> String {
+        format!("the signature locks {name}; the document was not changed")
+    }
+
     /// Structural edits to a protected field are refused even when they leave `/V` unchanged.
     pub(crate) fn targeted<'a>(&self, edit: &'a Edit) -> Option<&'a str> {
         match edit {
@@ -103,7 +109,8 @@ impl SignatureLocks {
             | Edit::DeleteField { name }
             | Edit::DeleteWidget { name, .. }
             | Edit::SetFieldScript { name, .. }
-            | Edit::MoveInTabOrder { name, .. } => self.names.contains(name).then_some(name.as_str()),
+            | Edit::MoveInTabOrder { name, .. } => self.is_locked(name).then_some(name.as_str()),
+            Edit::ApplyScriptChanges { changes } => changes.iter().find_map(|change| self.is_locked(&change.name).then_some(change.name.as_str())),
             Edit::Batch { edits, .. } => edits.iter().find_map(|part| self.targeted(part)),
             _ => None,
         }
@@ -121,7 +128,6 @@ impl SignatureLocks {
         // Adjacent fields may share one signed revision. Release each PDF prefix before reading
         // the next so memory does not grow with the number of signatures in the file.
         let mut current_revision = None;
-        let mut whole_document = false;
         for signature in signed_fields {
             let name = signature.field.as_str();
             let Some(signed_bytes) = bytes.get(..signature.signed_len).filter(|prefix| !prefix.is_empty()) else {
@@ -167,8 +173,8 @@ impl SignatureLocks {
                 }
             });
             if let Some(scope) = &xfa {
-                whole_document |= scope.lock_document;
-                locks.block_new_signatures |= scope.manifest_locks_all || scope.lock_document;
+                locks.xfa_document_locked |= scope.lock_document;
+                locks.block_new_signatures |= scope.manifest_locks_all;
                 for (som, pdf_name, protected) in scope.fields() {
                     if protected || scope.lock_document {
                         locks.add(pdf_name, Some(som), Some(&scope.template));
@@ -183,8 +189,8 @@ impl SignatureLocks {
                 }
             }
         }
-        locks.block_new_signatures |= locks.unknown_scope;
-        if whole_document || locks.unknown_scope {
+        if locks.xfa_document_locked || locks.unknown_scope {
+            locks.block_new_signatures = true;
             for field in form {
                 locks.add(&field.name, by_obj.get(&field.obj).copied(), template);
             }
@@ -216,22 +222,23 @@ impl SignatureLocks {
         !self.calculated_soms.is_empty()
     }
 
-    /// Name the first protected field whose value or widgets changed. Called after XFA calculations and
-    /// dataset sync, while the candidate edit is still an isolated copy.
+    /// Name a changed protected field or a field whose creation is blocked. Called after XFA
+    /// calculations and dataset sync, while the candidate edit is still an isolated copy.
     pub(crate) fn changed(&self, before: &Document, after: &Document) -> Option<String> {
-        if self.names.is_empty() && !self.unknown_scope {
+        let block_new_fields = self.xfa_document_locked || self.unknown_scope;
+        if self.names.is_empty() && !block_new_fields {
             return None;
         }
         let fields = |doc: &Document| {
             pdfcraft_forms::fields(doc)
                 .into_iter()
-                .filter(|f| self.unknown_scope || self.names.contains(&f.name))
+                .filter(|f| block_new_fields || self.names.contains(&f.name))
                 .map(|f| (f.name.clone(), f))
                 .collect::<HashMap<_, _>>()
         };
         let before_fields = fields(before);
         let after_fields = fields(after);
-        if self.unknown_scope
+        if block_new_fields
             && let Some(name) = after_fields.keys().find(|name| !before_fields.contains_key(*name))
         {
             return Some(name.clone());

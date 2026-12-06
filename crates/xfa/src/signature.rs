@@ -59,6 +59,10 @@ fn ref_text(node: Node<'_>) -> Option<String> {
 pub fn canonical_som(path: &str) -> String {
     let path = path.trim();
     let path = path.strip_prefix("xfa[0].template[0].").or_else(|| path.strip_prefix("$template.")).unwrap_or(path);
+    canonical_som_steps(path)
+}
+
+fn canonical_som_steps(path: &str) -> String {
     let mut result = String::new();
     let mut dots = 0usize;
     for step in path.split('.') {
@@ -393,7 +397,7 @@ pub fn referenced_field_soms(manifest: &SignatureManifest, candidates: &Manifest
     for reference in &manifest.refs {
         let raw = reference.trim();
         let absolute = raw.starts_with("xfa[0].template[0].") || raw.starts_with("$template.") || raw.starts_with("$form.");
-        let normalized = if let Some(rest) = raw.strip_prefix("$form.") { rest.to_string() } else { canonical_som(raw) };
+        let normalized = raw.strip_prefix("$form.").map_or_else(|| canonical_som(raw), canonical_som_steps);
         if normalized.len() > MAX_SOM_BYTES || !supported_pattern(&normalized) {
             return Err(XfaError::Malformed(format!("unsupported signature manifest reference {reference:?}")));
         }
@@ -496,6 +500,27 @@ mod tests {
         let first = candidates.fields[0].as_str();
         let second = candidates.fields[1].as_str();
         assert_eq!(selected, [first, second, first, second]);
+    }
+
+    #[test]
+    fn absolute_manifest_references_resolve_through_unnamed_subforms() {
+        let field = "form[0].body[0].amount[0]";
+        let candidates = ManifestCandidates {
+            fields: vec!["form[0].signer[0].form[0].body[0].amount[0]".into(), field.into()],
+            ..Default::default()
+        };
+        let mut manifest = SignatureManifest {
+            signature_field: "form[0].signer[0].sign[0]".into(),
+            action: ManifestAction::Include,
+            refs: Vec::new(),
+            explicit: true,
+            certify: None,
+            lock_document: None,
+        };
+        for root in ["$form", "$template", "xfa[0].template[0]"] {
+            manifest.refs = vec![format!("{root}.form[0].#subform[0].body[0].amount[0]")];
+            assert_eq!(referenced_field_soms(&manifest, &candidates).unwrap(), [field], "{root}");
+        }
     }
 
     #[test]

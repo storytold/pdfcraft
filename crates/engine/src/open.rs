@@ -301,8 +301,13 @@ impl Session {
         // A script that ran away on open turns the form's scripts off for this document.
         document.xfa_template = if ran_away { None } else { xfa_template };
         if let Some(editor) = document.editor.as_ref() {
-            document.signature_locks =
-                SignatureLocks::read(&editor.cos, &document.bytes, &document.form, &document.signatures, document.xfa_template.as_deref());
+            document.signature_locks = Arc::new(SignatureLocks::read(
+                &editor.cos,
+                &document.bytes,
+                &document.form,
+                &document.signatures,
+                document.xfa_template.as_deref(),
+            ));
             document.signature_locks.apply(Arc::make_mut(&mut document.form).as_mut_slice());
             if let Some(warning) = document.signature_locks.warning() {
                 note_warnings(&mut document.xfa_warnings, &[warning.to_string()]);
@@ -392,7 +397,7 @@ impl Session {
             snapshot_generation: 0,
             read_only_reason,
             form: Arc::new(form),
-            signature_locks: SignatureLocks::default(),
+            signature_locks: Arc::default(),
             marker_scan: OnceLock::new(),
             links: OnceLock::new(),
             signatures: Arc::new(signatures),

@@ -8734,6 +8734,35 @@ fn signed_xfa_signature_without_manifest_locks_all_fields() {
     assert!(session.sign(id, &digital_id, SignOptions::default()).is_err(), "the complete field lock also blocks adding a new signature field");
 }
 
+#[test]
+fn signed_xfa_document_lock_rejects_new_fields() {
+    let xdp = pdfcraft_xfa::fixtures::signature_calculation_template().replace(
+        r#"<signature type="PDF1.6">"#,
+        r#"<signature type="PDF1.6"><filter><lockDocument type="required">0</lockDocument></filter>"#,
+    );
+    let (digital_id, _) = test_identity();
+    let mut session = Session::new().with_clock(|| 1_800_000_000);
+    let id = session.open("document-lock.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xdp)), None).unwrap();
+    let field = session.get(id).unwrap().form.iter().find(|field| field.kind == FormFieldKind::Signature).unwrap().name.clone();
+    let signed = session.sign(id, &digital_id, SignOptions { field: Some(field), ..SignOptions::default() }).unwrap();
+    session.mark_signed(id, signed, None).unwrap();
+    let doc = session.get(id).unwrap();
+    assert!(doc.signature_locks.warning().is_none());
+    assert!(doc.form.iter().all(|field| field.read_only()));
+    let before = doc.bytes.clone();
+
+    let add = |name: &str, kind| Edit::AddField { page: 0, rect: [36.0, 100.0, 180.0, 130.0], kind, name: Some(name.into()) };
+    let text = ("ExtraText", add("ExtraText", NewField::Text { multiline: false }));
+    let signature = ("ExtraApproval", Edit::Batch { label: "Add fields".into(), edits: vec![add("ExtraApproval", NewField::Signature)] });
+    for (name, edit) in [text, signature] {
+        let result = session.apply(id, edit);
+        assert!(matches!(&result, Err(EditError::Invalid(message)) if message.contains(&format!("signature locks {name}"))), "{result:?}");
+        let doc = session.get(id).unwrap();
+        assert_eq!(doc.bytes, before);
+        assert!(!doc.dirty);
+    }
+}
+
 /// A different signer can leave only the AcroForm signature widget and a required XFA layout.
 /// Keep the saved pages, since replacing them would invalidate the signature.
 #[test]
@@ -11645,12 +11674,20 @@ fn signed_lock_without_field_mdp_blocks_only_selected_engine_fields() {
         blocked(session.apply(id, Edit::SetFieldValue { name: locked.into(), value: FieldValue::Text("changed".into()) }));
         blocked(session.apply(id, Edit::ResetForm { names: Some(vec![locked.into()]) }));
         blocked(session.apply(id, Edit::SetFieldScript { name: locked.into(), event: "validate".into(), script: Some("event.rc = false;".into()) }));
-        blocked(session.apply(
-            id,
-            Edit::ApplyScriptChanges {
-                changes: vec![pdfcraft_forms::FieldChange { name: locked.into(), rect: Some([30.0, 100.0, 100.0, 120.0]), ..Default::default() }],
-            },
-        ));
+        for change in [
+            pdfcraft_forms::FieldChange { rect: Some([30.0, 100.0, 100.0, 120.0]), ..Default::default() },
+            pdfcraft_forms::FieldChange { required: Some(true), ..Default::default() },
+            pdfcraft_forms::FieldChange { actions: vec![("OnFocus".into(), "event.rc = false;".into())], ..Default::default() },
+        ] {
+            blocked(session.apply(id, Edit::ApplyScriptChanges { changes: vec![pdfcraft_forms::FieldChange { name: locked.into(), ..change }] }));
+        }
+        let set_required = |name: &str| Edit::ApplyScriptChanges {
+            changes: vec![pdfcraft_forms::FieldChange { name: name.into(), required: Some(true), ..Default::default() }],
+        };
+        blocked(session.apply(id, Edit::Batch { label: "Run JavaScript".into(), edits: vec![set_required(free), set_required(locked)] }));
+        assert!(!session.get(id).unwrap().form.iter().find(|field| field.name == free).unwrap().has(pdfcraft_forms::flags::REQUIRED));
+        session.apply(id, set_required(free)).unwrap();
+        assert!(session.get(id).unwrap().form.iter().find(|field| field.name == free).unwrap().has(pdfcraft_forms::flags::REQUIRED));
         session.apply(id, Edit::SetFieldValue { name: free.into(), value: FieldValue::Text("changed".into()) }).unwrap();
         session.apply(id, Edit::SetFieldScript { name: free.into(), event: "validate".into(), script: Some("event.rc = true;".into()) }).unwrap();
     }
@@ -11659,12 +11696,36 @@ fn signed_lock_without_field_mdp_blocks_only_selected_engine_fields() {
     let id = session.open("all-lock.pdf", None, Arc::new(bytes), None).unwrap();
     assert!(session.get(id).unwrap().form.iter().filter(|field| field.name == "A" || field.name == "B").all(|field| field.read_only()));
     blocked(session.apply(id, Edit::SetFieldValue { name: "A".into(), value: FieldValue::Text("changed".into()) }));
+    session
+        .apply(id, Edit::AddField { page: 0, rect: [20.0, 170.0, 100.0, 190.0], kind: NewField::Text { multiline: false }, name: Some("C".into()) })
+        .unwrap();
+    assert!(session.get(id).unwrap().form.iter().any(|field| field.name == "C"));
 
     let bytes = signed_field_with_only_lock("Unknown", "");
     let mut session = Session::new();
     let id = session.open("unreadable-lock.pdf", None, Arc::new(bytes), None).unwrap();
     assert!(session.get(id).unwrap().form.iter().filter(|field| field.name == "A" || field.name == "B").all(|field| field.read_only()));
     assert!(session.get(id).unwrap().info.warnings.iter().any(|warning| warning.contains("/Lock")));
+}
+
+#[test]
+fn signed_lock_rejects_property_writeback_from_field_callbacks() {
+    let bytes = signed_field_with_only_lock("Include", "/Fields [(A)]");
+    let mut session = Session::new();
+    let id = session.open("lock-only.pdf", None, Arc::new(bytes), None).unwrap();
+    session.set_javascript(true);
+    let set_validation = |script: &str| Edit::SetFieldScript { name: "B".into(), event: "validate".into(), script: Some(script.into()) };
+    let fill = || Edit::SetFieldValue { name: "B".into(), value: FieldValue::Text("changed".into()) };
+    session.apply(id, set_validation("getField('A').required = true;")).unwrap();
+    let before = session.get(id).unwrap().bytes.clone();
+    assert!(matches!(session.apply(id, fill()), Err(EditError::Invalid(message)) if message.contains("signature locks A")));
+    assert_eq!(session.get(id).unwrap().bytes, before);
+
+    session.apply(id, set_validation("getField('B').required = true;")).unwrap();
+    session.apply(id, fill()).unwrap();
+    let field = session.get(id).unwrap().form.iter().find(|field| field.name == "B").unwrap();
+    assert_eq!(field.value, ["changed"]);
+    assert!(field.has(pdfcraft_forms::flags::REQUIRED));
 }
 
 #[test]

@@ -40,7 +40,7 @@ pub struct Document {
     /// Interactive form fields of the current state (empty without a form).
     pub form: Arc<Vec<pdfcraft_forms::Field>>,
     /// Session-only restrictions imposed by signed field manifests.
-    pub(crate) signature_locks: crate::signature_locks::SignatureLocks,
+    pub(crate) signature_locks: Arc<crate::signature_locks::SignatureLocks>,
     pub(crate) marker_scan: OnceLock<pdfcraft_edit::MarkerScan>,
     pub(crate) links: OnceLock<Vec<pdfcraft_annot::links::LinkItem>>,
     /// Signature fields, validated against the session's trust store (Signatures panel).
