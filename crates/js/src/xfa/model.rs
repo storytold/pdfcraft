@@ -53,6 +53,21 @@ pub struct XfaNode {
     /// The template's attributes and property elements of the object (border, ui, validate, …),
     /// shared: snapshots taken for each script point at the same tree.
     pub props: std::sync::Arc<super::XfaProps>,
+    /// The root only: the data document (the `xfa:data` element and what it holds), which
+    /// `xfa.datasets.data`, `resolveNode("xfa.datasets.data…")` and `assignNode` reach past the
+    /// form's own objects. `None`: the form has no data yet.
+    pub data: Option<std::sync::Arc<XfaData>>,
+}
+
+/// One element of the data document, as the caller snapshots it: a data group (children) or a
+/// data value (text), XFA 3.3 pp. 137 and 142.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct XfaData {
+    pub name: String,
+    pub value: String,
+    pub children: Vec<XfaData>,
+    /// A data group even with no children (`xfa:dataNode="dataGroup"`).
+    pub group: bool,
 }
 
 /// The event a script runs for.
@@ -105,6 +120,13 @@ pub enum XfaEffect {
     /// The instance at this SOM is removed.
     RemoveInstance {
         som: String,
+    },
+    /// `assignNode(…)`: the data node at `path` (below the `xfa:data` element, each level's
+    /// name and index among same-named siblings) holds `value`, made with the nodes above it
+    /// where missing.
+    AssignData {
+        path: Vec<(String, usize)>,
+        value: String,
     },
     /// `xfa.host.messageBox(…)`, or `app.alert(…)` in an XFA form's script.
     MessageBox(Message),
@@ -223,6 +245,7 @@ pub(super) fn effect_key(e: &XfaEffect) -> Option<(u8, String)> {
         XfaEffect::SetValue { som, .. } => Some((0, som.clone())),
         XfaEffect::SetPresence { som, .. } => Some((1, som.clone())),
         XfaEffect::SetAccess { som, .. } => Some((2, som.clone())),
+        XfaEffect::AssignData { path, .. } => Some((3, super::data::path_text(path))),
         _ => None,
     }
 }
@@ -234,6 +257,9 @@ pub(super) fn payload(e: &XfaEffect) -> usize {
             som.len().saturating_add(s.len())
         }
         XfaEffect::AddInstance { som } | XfaEffect::RemoveInstance { som } => som.len(),
+        XfaEffect::AssignData { path, value } => {
+            path.iter().fold(value.len(), |n, (name, _)| n.saturating_add(name.len()).saturating_add(std::mem::size_of::<usize>()))
+        }
         XfaEffect::OpenAttachment { name, .. } => name.len(),
         XfaEffect::MessageBox(m) => m.bytes(),
         XfaEffect::LaunchUrl(s) | XfaEffect::SetFocus(s) => s.len(),
