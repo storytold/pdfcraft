@@ -2536,3 +2536,73 @@ fn type3_fonts_sharing_glyphs_each_keep_their_own_defaults() {
     assert!(check(&font(""), &covered), "the first font has no default");
     assert!(!check(&covered, &covered), "both have one");
 }
+
+/// Resources are inherited from the page tree (ISO 32000-2 7.7.3.4), so a default colour space in
+/// a `Pages` node's resources covers the device colour of a page that has none of its own.
+#[test]
+fn a_default_in_inherited_page_resources_covers_the_page() {
+    let check = |resources: &str| {
+        let pages = format!("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] /Resources << {resources} >> >>");
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            &pages,
+            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>",
+            &content_stream("1 0 0 rg 0 0 10 10 re f"),
+        ];
+        device_colour_findings(&build(&objs, ""))
+    };
+    assert_eq!(check(""), [("6.2.4.3", NO_INTENT.to_owned())], "inherited resources without a default");
+    assert!(check(&format!("/ColorSpace << /DefaultRGB {CAL_RGB} >>")).is_empty(), "an inherited DefaultRGB");
+}
+
+/// Indirect resources that a Type 3 font written in them names again as its own: the glyphs are
+/// painted through those same resources, so their default covers the glyphs too, even though the
+/// resources are still being read when the glyphs are reached.
+#[test]
+fn resources_reached_again_through_their_own_type3_font_keep_their_defaults() {
+    let check = |spaces: &str| {
+        let resources = format!(
+            "<< {spaces} /Font << /T3 << /Type /Font /Subtype /Type3 /FontBBox [0 0 9 9] /FontMatrix [0.1 0 0 0.1 0 0] /CharProcs << /a 6 0 R >> /Encoding << /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [9] /Resources 5 0 R >> >> >>"
+        );
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources 5 0 R >>",
+            &content_stream("BT /T3 1 Tf (a) Tj ET"),
+            &resources,
+            &content_stream("9 0 d0 1 0 0 rg 0 0 9 9 re f"),
+        ];
+        device_colour_findings(&build(&objs, ""))
+    };
+    assert_eq!(check(""), [("6.2.4.3", NO_INTENT.to_owned())], "no default");
+    assert!(check(&format!("/ColorSpace << /DefaultRGB {CAL_RGB} >>")).is_empty(), "DefaultRGB covers the glyphs");
+}
+
+/// A default colour space covers device colour only when it is not a device space itself (ISO
+/// 32000-2 8.6.5.6 and its NOTE), in name or array form, nor a Lab, Indexed or Pattern space, nor
+/// a separation or DeviceN space whose alternate is a device space; a value that is no colour space
+/// covers nothing.
+#[test]
+fn a_default_covers_only_when_it_is_a_device_independent_space() {
+    let check = |default: &str, content: &str| {
+        let page = format!("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /ColorSpace << {default} >> >> >>");
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            &page,
+            &content_stream(content),
+        ];
+        device_colour_findings(&build(&objs, ""))
+    };
+    let reported = [("6.2.4.3", NO_INTENT.to_owned())];
+    let red = "1 0 0 rg 0 0 10 10 re f";
+    let grey = "0.5 g 0 0 10 10 re f";
+    let tint = "<< /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >>";
+    assert_eq!(check("/DefaultRGB [/DeviceRGB]", red), reported, "DeviceRGB in an array");
+    assert_eq!(check("/DefaultRGB [/Indexed /DeviceRGB 0 <FF0000>]", red), reported, "an indexed space");
+    assert_eq!(check("/DefaultRGB [/Lab << /WhitePoint [0.9505 1 1.089] >>]", red), reported, "a Lab space");
+    assert_eq!(check("/DefaultRGB 3", red), reported, "a number");
+    assert_eq!(check(&format!("/DefaultGray [/Separation /Spot /DeviceGray {tint}]"), grey), reported, "a device alternate");
+    assert!(check(&format!("/DefaultGray [/Separation /Spot {CAL_GRAY} {tint}]"), grey).is_empty(), "a CalGray alternate");
+    assert!(check(&format!("/DefaultGray {CAL_GRAY}"), grey).is_empty(), "CalGray");
+}

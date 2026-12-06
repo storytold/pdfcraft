@@ -573,29 +573,32 @@ fn mark_cs_object(doc: &Document, cs: &Object, used: &mut DeviceColour, depth: u
     match cs {
         Object::Ref(r) => mark_cs_object(doc, &doc.get(*r), used, depth + 1),
         Object::Name(n) => used.mark(n, false),
-        Object::Array(a) => {
-            let mut kind = a.first().map(|o| doc.resolve(o));
-            for _ in 0..MAX_DIRECT_DEPTH {
-                let Some(&Object::Ref(r)) = kind.as_deref() else { break };
-                kind = Some(doc.get(r));
-            }
-            match kind.as_deref().and_then(Object::as_name) {
-                Some(n) if a.len() == 1 => used.mark(n, false),
-                Some(b"I" | b"Indexed" | b"Pattern") => {
-                    if let Some(base) = a.get(1) {
-                        mark_cs_object(doc, base, used, depth + 1);
-                    }
+        Object::Array(a) => match cs_family(doc, a).as_deref() {
+            Some(n) if a.len() == 1 => used.mark(n, false),
+            Some(b"I" | b"Indexed" | b"Pattern") => {
+                if let Some(base) = a.get(1) {
+                    mark_cs_object(doc, base, used, depth + 1);
                 }
-                Some(b"Separation" | b"DeviceN") => {
-                    if let Some(alt) = a.get(2) {
-                        mark_cs_object(doc, alt, used, depth + 1);
-                    }
-                }
-                _ => {}
             }
-        }
+            Some(b"Separation" | b"DeviceN") => {
+                if let Some(alt) = a.get(2) {
+                    mark_cs_object(doc, alt, used, depth + 1);
+                }
+            }
+            _ => {}
+        },
         _ => {}
     }
+}
+
+/// The family name a colour space array starts with, followed through references.
+fn cs_family(doc: &Document, a: &[Object]) -> Option<Vec<u8>> {
+    let mut kind = a.first().map(|o| doc.resolve(o));
+    for _ in 0..MAX_DIRECT_DEPTH {
+        let Some(&Object::Ref(r)) = kind.as_deref() else { break };
+        kind = Some(doc.get(r));
+    }
+    kind.as_deref().and_then(Object::as_name).map(<[u8]>::to_vec)
 }
 
 /// Which device colour spaces the document paints with where no default colour space stands in
@@ -723,8 +726,10 @@ impl ColourWalk {
             Some(Object::Ref(r)) => match self.resources.get(r) {
                 Some(seen) => *seen,
                 None => {
-                    // Marked before it is read, so resources that hold themselves end here.
-                    self.resources.insert(*r, DeviceColour::default());
+                    // Marked with its defaults before the rest is read, so resources that hold
+                    // themselves end here, and what they paint again through themselves (a Type 3
+                    // font written in them that names them as its own) is still covered.
+                    self.resources.insert(*r, defaults(doc, resources));
                     let named = self.resource_colour(doc, resources, depth);
                     self.resources.insert(*r, named);
                     named
@@ -743,19 +748,17 @@ impl ColourWalk {
     /// object of its own, which [`uses_device_colour`] reads as one) is a scope of its own, followed
     /// within [`MAX_DIRECT_DEPTH`].
     fn resource_colour(&mut self, doc: &Document, resources: Option<&Object>, depth: u8) -> DeviceColour {
-        let mut used = DeviceColour::default();
         let resources = resources.map(|r| doc.resolve(r));
-        let Some(res) = resources.as_deref().and_then(Object::as_dict) else { return used };
+        let Some(res_obj) = resources.as_deref() else { return DeviceColour::default() };
+        let Some(res) = res_obj.as_dict() else { return DeviceColour::default() };
         let entries = |key: &[u8]| -> Vec<Object> {
             let category = res.get(key).map(|c| doc.resolve(c));
             category.as_deref().and_then(Object::as_dict).map(|c| c.iter().map(|(_, v)| v.clone()).collect()).unwrap_or_default()
         };
+        let mut used = defaults(doc, Some(res_obj));
         if let Some(spaces) = res.get(b"ColorSpace").map(|c| doc.resolve(c))
             && let Some(spaces) = spaces.as_dict()
         {
-            used.default_gray = covers(doc, spaces.get(b"DefaultGray"));
-            used.default_rgb = covers(doc, spaces.get(b"DefaultRGB"));
-            used.default_cmyk = covers(doc, spaces.get(b"DefaultCMYK"));
             // A named colour space content selects with `cs` or an inline image's `/CS`.
             for (k, entry) in spaces.iter() {
                 if !matches!(k.as_slice(), b"DefaultGray" | b"DefaultRGB" | b"DefaultCMYK") {
@@ -792,12 +795,39 @@ impl ColourWalk {
     }
 }
 
+/// The defaults `resources` sets (`DefaultGray`, `DefaultRGB`, `DefaultCMYK`) that [`covers`]
+/// accepts, with nothing else set.
+fn defaults(doc: &Document, resources: Option<&Object>) -> DeviceColour {
+    let mut set = DeviceColour::default();
+    let resources = resources.map(|r| doc.resolve(r));
+    let spaces = resources.as_deref().and_then(Object::as_dict).and_then(|r| r.get(b"ColorSpace")).map(|c| doc.resolve(c));
+    if let Some(spaces) = spaces.as_deref().and_then(Object::as_dict) {
+        set.default_gray = covers(doc, spaces.get(b"DefaultGray"));
+        set.default_rgb = covers(doc, spaces.get(b"DefaultRGB"));
+        set.default_cmyk = covers(doc, spaces.get(b"DefaultCMYK"));
+    }
+    set
+}
+
 /// Whether a resource dictionary's `DefaultGray`, `DefaultRGB` or `DefaultCMYK` entry stands in
-/// for its device space: present, not null, and not a bare device space itself (ISO 32000-1
-/// 8.6.5.6).
+/// for its device space (ISO 32000-2 8.6.5.6). Only a space that is not a device space does (the
+/// clause's NOTE): a CIE-based or ICCBased space, or a separation or DeviceN space whose alternate
+/// is not a device space either. A device space by name or in an array, the Lab, Indexed and
+/// Pattern spaces the clause rules out, and a value that is no colour space cover nothing. A name
+/// in a `ColorSpace` dictionary is always a colour space family, never another entry (Table 34).
 fn covers(doc: &Document, default: Option<&Object>) -> bool {
     let Some(default) = default else { return false };
-    !matches!(&*doc.resolve(default), Object::Null | Object::Name(_))
+    let default = doc.resolve(default);
+    let Object::Array(a) = &*default else { return false };
+    match cs_family(doc, a).as_deref() {
+        Some(b"CalGray" | b"CalRGB" | b"ICCBased") => a.len() > 1,
+        Some(b"Separation" | b"DeviceN") => {
+            let mut alternate = DeviceColour::default();
+            mark_cs_object(doc, &default, &mut alternate, 0);
+            a.len() > 2 && !alternate.any()
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]
