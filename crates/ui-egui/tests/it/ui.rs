@@ -35,6 +35,80 @@ fn harness(setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, P
     h
 }
 
+/// A toolbar restored from a narrow pixel-width layout still paints a whole button.
+#[test]
+fn quick_toolbar_restored_from_pixel_width_fits_its_controls() {
+    use craft::behavior::Axis;
+    use craft::behavior::dock::{Column, DockEdge, Group, Layout, Node, SplitSize, Workspace};
+    use egui::accesskit::Role;
+    use pdfcraft_ui_egui::side_panels::PanelId;
+    use std::sync::Arc;
+
+    let h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "toolbar.pdf", None, FIXTURE.to_vec()).expect("the test PDF opens");
+        let tools = Column::new(vec![Group::new(vec![PanelId::Tools], 0)]).with_width(53.0);
+        let toolbar = Column::new(vec![Group::new(vec![PanelId::Toolbar], 0)]).with_width(34.0);
+        let root =
+            Node::split(Axis::X, SplitSize::Ratio(0.2), Node::dock(DockEdge::Start, vec![tools, toolbar]), Node::tabs(vec![PanelId::Document], 0));
+        let saved = serde_json::to_string(&Workspace::new(Layout::new(Some(root), Vec::new()))).expect("save the dock");
+        app.dock = Arc::new(serde_json::from_str(&saved).expect("restore the old dock"));
+    });
+    let select = h.get_by_role_and_label(Role::Button, "Select").rect();
+    let plate = h.output().shapes.iter().find(|clipped| {
+        matches!(&clipped.shape, egui::Shape::Rect(shape) if shape.fill.a() == 255 && (shape.rect.min - select.min).length() < 1.0 && (shape.rect.max - select.max).length() < 1.0)
+    });
+    let plate = plate.expect("the selected tool is painted");
+    assert!(plate.clip_rect.expand(0.75).contains_rect(select), "the restored toolbar clips {select:?} to {:?}", plate.clip_rect);
+}
+
+/// A wide saved toolbar fits its rows, then fits a full column when narrowed.
+#[test]
+fn floating_quick_toolbar_refits_when_its_orientation_changes() {
+    use craft::behavior::dock::{Action, Floating, Layout, Node, Permissions, Workspace};
+    use egui::accesskit::Role;
+    use pdfcraft_ui_egui::side_panels::PanelId;
+    use std::sync::Arc;
+
+    let mut h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "toolbar.pdf", None, FIXTURE.to_vec()).expect("the test PDF opens");
+        let rect = egui::Rect::from_min_size(egui::pos2(320.0, 110.0), egui::vec2(264.0, 300.0));
+        let floating = Floating::single(1, vec![PanelId::Toolbar], 0, rect);
+        let layout = Layout::new(Some(Node::tabs(vec![PanelId::Document], 0)), vec![floating]);
+        app.dock = Arc::new(Workspace::new(layout));
+    });
+    let geometry = |h: &Harness<'static, PdfCraftApp>| {
+        let frame = h.get_by_role_and_label(Role::Group, "Toolbar").rect();
+        let select = h.get_by_role_and_label(Role::Button, "Select").rect();
+        let edit = h.get_by_role_and_label(Role::Button, "Edit toolbar").rect();
+        assert!(frame.contains_rect(select) && frame.contains_rect(edit), "the toolbar frame fits the first and last buttons");
+        assert!(frame.bottom() - edit.bottom() < edit.height(), "no empty space under the last button");
+        frame
+    };
+    let wide = geometry(&h);
+    assert!(wide.width() > wide.height(), "the saved toolbar fits a horizontal layout");
+    let resize = |h: &mut Harness<'static, PdfCraftApp>, steps| {
+        Arc::make_mut(&mut h.state_mut().dock)
+            .apply(Action::set_column_steps(PanelId::Toolbar, steps), false, |_| Permissions::ALL)
+            .expect("resize the toolbar");
+        h.run_steps(4);
+    };
+    resize(&mut h, 1);
+    let tall = geometry(&h);
+    assert!(tall.height() > wide.height() && tall.width() < wide.width(), "the toolbar fits a vertical layout");
+    let mut settings = pdfcraft_ui_egui::settings::PdfCraftSettings::default();
+    settings.hotbar.tools = Some(vec!["file.open".into(), "file.save".into()]);
+    h.state_mut().apply_settings(&settings);
+    h.run_steps(4);
+    let with_more_tools = geometry(&h);
+    assert!(with_more_tools.height() > tall.height(), "the panel grows to fit newly added tools");
+    resize(&mut h, u16::MAX);
+    let wide_again = geometry(&h);
+    assert!(
+        wide_again.width() > with_more_tools.width() && wide_again.height() < with_more_tools.height(),
+        "the toolbar fits its horizontal layout again"
+    );
+}
+
 #[test]
 fn home_shows_welcome_and_tools() {
     let h = harness(|_| {});
@@ -42,6 +116,26 @@ fn home_shows_welcome_and_tools() {
     assert!(h.query_all_by_label("Organize pages").count() >= 2, "tool list + home card");
     // Home has no Open button of its own (the title bar's stays), as production's.
     assert!(h.query_all_by_role_and_label(egui::accesskit::Role::Button, "Open…").count() >= 1, "Open stays reachable");
+}
+
+#[test]
+fn open_lines_up_with_the_document_tab_strip() {
+    let h = harness(|_| {});
+    let open = h.get_by_role_and_label(egui::accesskit::Role::Button, "Open…").rect();
+    let strip = h.get_by_label("Documents").rect();
+    assert!((open.center().y - strip.center().y).abs() <= 1.0, "Open {open:?} is off the strip {strip:?}");
+}
+
+#[test]
+fn open_lines_up_with_the_document_tab_when_a_file_is_open() {
+    let h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "fixture.pdf", None, FIXTURE.to_vec()).unwrap();
+    });
+    let open = h.get_by_role_and_label(egui::accesskit::Role::Button, "Open…").rect();
+    let strip = h.get_by_label("Documents").rect();
+    let tab = h.get_by_role_and_label(egui::accesskit::Role::Tab, "fixture.pdf").rect();
+    assert!((open.center().y - strip.center().y).abs() <= 1.0, "Open {open:?} is off the strip {strip:?}");
+    assert!((open.center().y - tab.center().y).abs() <= 1.0, "Open {open:?} is off the tab {tab:?}");
 }
 
 /// Starting the app makes its Home and navigation rail icons available to the renderer.
@@ -200,6 +294,180 @@ fn home_removes_one_recent_file_or_clears_them_all() {
     assert!(h.state().recent.is_empty(), "Clear empties the list");
     h.get_by_label_contains("Files you open in PdfCraft appear here");
     assert!(h.query_by_label("Clear Recent Files").is_none(), "and goes away with nothing left to clear");
+}
+
+fn tools_dock(height: f32) -> Harness<'static, PdfCraftApp> {
+    let mut h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "tools.pdf", None, FIXTURE.to_vec()).unwrap();
+    });
+    h.set_size(egui::vec2(1400.0, height));
+    h.run_steps(4);
+    h
+}
+
+fn tool_row<'a>(h: &'a Harness<'static, PdfCraftApp>, label: &'a str) -> egui_kittest::Node<'a> {
+    h.get_by(move |node| {
+        node.role() == egui::accesskit::Role::ListItem
+            && node.label().is_some_and(|name| name == label || name.strip_prefix(label).is_some_and(|tail| tail.starts_with(',')))
+    })
+}
+
+#[test]
+fn tool_details_return_to_all_tools_by_keyboard_and_accessibility() {
+    use pdfcraft_ui_egui::{LeftPanel, Mode};
+    let mut h = tools_dock(900.0);
+    for accessibility in [false, true] {
+        tool_row(&h, "Add a stamp").click();
+        h.run_steps(4);
+        assert_eq!((h.state().mode, h.state().left), (Mode::AllTools, LeftPanel::Tool("stamp")));
+        assert_eq!(h.query_all_by_label("Back to all tools").count(), 1);
+        let back = h.get_by_label("Back to all tools");
+        if accessibility {
+            back.click_accesskit();
+        } else {
+            back.focus();
+            h.run_steps(2);
+            h.key_press(egui::Key::Enter);
+        }
+        h.run_steps(4);
+        assert_eq!((h.state().mode, h.state().left), (Mode::AllTools, LeftPanel::AllTools));
+        tool_row(&h, "Add a stamp");
+    }
+    // The workspace tabs already provide the route out of their own tool panels.
+    for mode in ["edit", "convert", "sign"] {
+        h.set_option("mode", mode).unwrap();
+        h.run_steps(4);
+        assert_eq!(h.query_all_by_label("Back to all tools").count(), 0, "{mode} workspace");
+    }
+}
+
+fn tools_dock_rect(h: &Harness<'static, PdfCraftApp>) -> egui::Rect {
+    let header = h.get_by_label("Close All tools").rect();
+    let first = tool_row(h, "Export a PDF").rect();
+    h.output()
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Rect(shape) if shape.rect.contains_rect(first) && shape.rect.contains_rect(header) => Some(shape.rect),
+            _ => None,
+        })
+        .min_by(|a, b| a.width().total_cmp(&b.width()))
+        .expect("the Tools dock surface around its header and first row")
+}
+
+/// The framework paints scrollbar parts, so find the narrow, rounded vertical bar on the end of the dock.
+fn tools_scrollbar(h: &Harness<'static, PdfCraftApp>, dock: egui::Rect) -> Option<egui::Rect> {
+    let header = h.get_by_label("Close All tools").rect();
+    h.output()
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Rect(shape)
+                if shape.corner_radius.ne > 0
+                    && shape.rect.height() > shape.rect.width() * 5.0
+                    && shape.rect.width() > 1.0
+                    && shape.rect.left() >= header.right()
+                    && shape.rect.top() >= header.bottom()
+                    && dock.contains_rect(shape.rect) =>
+            {
+                Some(shape.rect)
+            }
+            _ => None,
+        })
+        .max_by(|a, b| a.width().total_cmp(&b.width()))
+}
+
+fn wheel_down_tools(h: &mut Harness<'static, PdfCraftApp>, over: egui::Pos2, distance: f32) {
+    support::input::one_frame(
+        h,
+        [
+            egui::Event::PointerMoved(over),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -distance),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+                source: egui::MouseWheelSource::Unknown,
+            },
+        ],
+    );
+    h.run_steps(3);
+}
+
+#[test]
+fn short_tools_dock_wheel_reaches_view_more_and_the_last_tool() {
+    let mut h = tools_dock(360.0);
+    let dock = tools_dock_rect(&h);
+    let header = h.get_by_label("Close All tools").rect();
+    let row = tool_row(&h, "Export a PDF").rect();
+    let over = row.center();
+    assert!(h.get_by_label("View more").rect().top() >= dock.bottom(), "the collapsed list starts below the fold");
+    wheel_down_tools(&mut h, over, dock.height() * 2.0);
+    assert!(dock.contains_rect(h.get_by_label("View more").rect()), "the wheel reaches View more in the short dock");
+    let collapsed_row = tool_row(&h, "Use a certificate").rect();
+    let collapsed_bar = tools_scrollbar(&h, dock).expect("a scrollbar for the collapsed list's overflow");
+    assert!(collapsed_row.right() <= collapsed_bar.left(), "the collapsed row clears the scrollbar");
+
+    h.get_by_label("View more").click();
+    h.run_steps(4);
+    assert!(h.state().all_tools_expanded);
+    wheel_down_tools(&mut h, over, dock.height() * 2.0);
+    let last_tool = pdfcraft_engine::catalog::TOOL_GROUPS.last().unwrap().label;
+    let last = tool_row(&h, last_tool).rect();
+    assert!(dock.contains_rect(last) && dock.contains_rect(h.get_by_label("View less").rect()), "the wheel reaches the end of the expanded list");
+    let expanded_bar = tools_scrollbar(&h, dock).expect("a scrollbar for the expanded list's overflow");
+    assert!(last.right() <= expanded_bar.left(), "the last row clears the scrollbar");
+    assert_eq!(h.get_by_label("Close All tools").rect(), header, "the dock header stays fixed");
+
+    h.get_by_label("View less").click();
+    h.run_steps(4);
+    assert!(!h.state().all_tools_expanded);
+    assert!(dock.contains_rect(h.get_by_label("View more").rect()), "collapsing clamps the scroll position to the shorter list");
+}
+
+#[test]
+fn short_tools_dock_reveals_the_row_focused_by_the_keyboard() {
+    let mut h = tools_dock(360.0);
+    let dock = tools_dock_rect(&h);
+    let first = pdfcraft_engine::catalog::TOOL_GROUPS.first().unwrap().label;
+    let target = "Redact a PDF";
+    assert!(tool_row(&h, target).rect().top() >= dock.bottom(), "the target starts below the fold");
+    tool_row(&h, first).focus();
+    h.run_steps(2);
+    assert!(tool_row(&h, first).is_focused());
+    let list_focus = h.ctx.memory(|m| m.focused()).expect("the list owns egui keyboard focus");
+    for group in pdfcraft_engine::catalog::TOOL_GROUPS.iter().skip(1) {
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(3);
+        if group.label == target {
+            break;
+        }
+    }
+    // Craft gives keyboard focus to the list and delegates its accessible focus to the current row.
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(list_focus));
+    assert!(tool_row(&h, target).is_focused(), "the keys move focus to the target row");
+    assert!(dock.contains_rect(tool_row(&h, target).rect()), "keyboard focus brings the row into view");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().left, pdfcraft_ui_egui::LeftPanel::Tool("redact"));
+}
+
+#[test]
+fn tall_tools_dock_keeps_even_margins_without_a_scrollbar() {
+    let mut h = tools_dock(1200.0);
+    let dock = tools_dock_rect(&h);
+    let first_row = tool_row(&h, "Export a PDF").rect();
+    let left = first_row.left() - dock.left();
+    let right = dock.right() - first_row.right();
+    assert!((left - right).abs() <= 1.0, "a fitting list has even side margins");
+    assert!(dock.contains_rect(h.get_by_label("View more").rect()));
+    assert!(tools_scrollbar(&h, dock).is_none(), "a fitting collapsed list has no scrollbar");
+    h.get_by_label("View more").click();
+    h.run_steps(4);
+    assert!(h.state().all_tools_expanded);
+    assert!(dock.contains_rect(h.get_by_label("View less").rect()));
+    assert!(tools_scrollbar(&h, dock).is_none(), "a fitting expanded list has no scrollbar");
+    assert_eq!(tool_row(&h, "Export a PDF").rect(), first_row, "expanding a fitting list leaves its first row in place");
 }
 
 #[test]
@@ -471,6 +739,52 @@ fn navigation_rail_toggles_between_right_and_left_and_persists() {
     h2.get_by_label("OK").click();
     h2.run_steps(3);
     assert_eq!(side(&mut h2, "rail_side"), "left");
+}
+
+/// The view controls (page number, page stepping, zoom) can sit in a bar above the document instead of the rail
+/// (#5240): the rail's button and Preferences move them, the choice persists, and the controls stay reachable in
+/// either place.
+#[test]
+fn view_controls_move_to_a_bar_at_the_top_and_persist() {
+    let mut h = harness(|app| app.open_bytes(&egui::Context::default(), "fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens"));
+    assert_eq!(side(&mut h, "rail_controls"), "rail");
+    // In the rail the dock-side buttons are there; the way back is not.
+    assert!(h.query_by_label("Dock navigation rail on Left").is_some());
+    assert!(h.query_by_label("Show navigation controls in the Rail").is_none());
+    h.get_by_label("Show navigation controls at the Top").click();
+    h.run_steps(3);
+    assert_eq!(side(&mut h, "rail_controls"), "top");
+    // In the bar the way back is there, the rail's side buttons are not, and the page controls are still on screen.
+    assert!(h.query_by_label("Show navigation controls in the Rail").is_some());
+    assert!(h.query_by_label("Dock navigation rail on Left").is_none());
+    assert!(h.query_by_label("Current page").is_some(), "the page box is reachable in the top bar");
+    let saved = h.state().settings_snapshot();
+    let mut h2 = harness(move |app| {
+        app.apply_settings(&saved);
+        app.open_bytes(&egui::Context::default(), "fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens");
+    });
+    assert_eq!(side(&mut h2, "rail_controls"), "top", "the placement came back after a restart");
+    h2.get_by_label("Show navigation controls in the Rail").click();
+    h2.run_steps(3);
+    assert_eq!(side(&mut h2, "rail_controls"), "rail");
+    h2.set_option("dialog", "preferences").unwrap();
+    h2.run_steps(3);
+    pick_preference(&mut h2, None, "Page navigation controls", "In a bar at the top");
+    h2.get_by_label("OK").click();
+    h2.run_steps(3);
+    assert_eq!(side(&mut h2, "rail_controls"), "top");
+}
+
+#[test]
+fn external_rail_placement_survives_an_open_preferences_draft() {
+    let mut h = harness(|app| app.open_bytes(&egui::Context::default(), "fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens"));
+    h.set_option("dialog", "preferences").unwrap();
+    h.run_steps(3);
+    for place in ["top", "rail"] {
+        pdfcraft_ui_egui::side_panels::command(h.state_mut(), false, &serde_json::json!({"rail_controls": place})).unwrap();
+        h.run_steps(3);
+        assert_eq!(side(&mut h, "rail_controls"), place, "open Preferences must not undo the external placement");
+    }
 }
 
 /// Read mode hides the tools, not the navigation panes: the rail's Bookmarks button opens the

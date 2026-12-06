@@ -108,6 +108,8 @@ enum SigRow {
 enum Child {
     /// The unsigned field's "Sign this field…" button.
     Sign,
+    /// Says an unsigned field is read-only, in place of the button.
+    ReadOnly,
     /// The verdict sentence.
     Status,
     /// One finding of the validation, already in the panel's language.
@@ -125,7 +127,9 @@ enum Child {
 /// The lines under the head of `s`, in the order they show.
 fn children(s: &SignatureInfo) -> Vec<Child> {
     if !s.signed {
-        return vec![Child::Sign];
+        // The writer refuses a read-only field, so the panel does not offer to sign it, and says
+        // why instead of showing an empty expansion.
+        return vec![if s.read_only { Child::ReadOnly } else { Child::Sign }];
     }
     let mut lines = vec![Child::Status];
     // Each detail is a whole sentence of ours plus what the signature itself says; said in the
@@ -216,6 +220,7 @@ fn line_row<'a>(s: &SignatureInfo, child: &Child, action: &'a RefCell<Option<Pan
                 }
             })
         }
+        Child::ReadOnly => row(tl!("This field is read-only, so it can't be signed.").into()).ink(RowInk::Muted),
         Child::Status => row(match s.status {
             SignatureStatus::Valid => tl!("Signature is valid:"),
             SignatureStatus::Unknown => tl!("Signature validity is UNKNOWN:"),
