@@ -163,7 +163,8 @@ impl AgentsPart {
         let label: Label = words.when_closed.fill(&[("app", app)]).into();
         let mut picked = None;
         craft::ui::form::Field::new(label.clone()).id_salt("closed").show(ui, |ui, _| {
-            picked = craft::ui::pickers::Select::new(label.clone(), Bind::given(current), &choices).id_salt("closed").show(ui).value().copied();
+            picked =
+                craft::ui::pickers::Select::new(label.clone(), Bind::given(current), &choices).id_salt("closed").show(ui).events.landed().copied();
         });
         if let Some(picked) = picked.filter(|picked| *picked != current) {
             self.draft.set(&closed_key, &picked.name());

@@ -27,6 +27,13 @@ cargo install --path apps/pdfcraft-cli --locked
 "${CARGO_HOME:-$HOME/.cargo}/bin/pdfcraft-cli" mcp --help
 ```
 
+In PowerShell on Windows:
+
+```powershell
+& "$env:USERPROFILE\.cargo\bin\pdfcraft-cli.exe" --help
+& "$env:USERPROFILE\.cargo\bin\pdfcraft-cli.exe" mcp --help
+```
+
 The default features include MCP; do not pass `--no-default-features` for this use.
 Cargo installs a binary, not a symlink into `target/`, so it survives `cargo clean`.
 Re-run the install command after updating the checkout.
@@ -165,7 +172,9 @@ software on the computer.
 *Preferences › AI Integrations › Let AI agents use this window* lets agents into the open window
 (off by default; *Allow Agent Control* off still keeps them out). With the suite's `AI-MCP` flag on
 (`ArtCraft/flags.toml` or `CRAFT_FLAGS`), the ArtCraft Launcher's *Settings › AI agents* switch
-(*Let AI agents use Craft apps*) decides instead, and the page has no setting of its own; the agent
+(*Let AI agents use Craft apps*) decides instead, and the page has no setting of its own; *Allow
+Agent Control* still vetoes it but is not on the page then: if it was saved off, turn the flag off,
+tick *Allow Agent Control* in Preferences, then turn the flag back on. The agent
 folders and the closed-app choice stay on the page in both cases. Only the person changes these
 settings: a click or key an agent sends can't tick it, a change made by an agent's request is
 refused, and while PdfCraft runs with `--control` the settings can't be changed. PdfCraft writes
