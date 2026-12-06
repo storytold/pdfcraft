@@ -6527,6 +6527,7 @@ version = "0.23.1"
 dependencies = [
  "craft-image-codecs",
  "craft-jpeg",
+ "hayro-jpeg2000",
  "image",
  "pdfcraft-annot",
  "pdfcraft-content",
