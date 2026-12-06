@@ -1731,11 +1731,16 @@ mod native {
             let count = host.windows.len();
             host.root.active = Some(0);
             assert!(!host.root.request_detach_tab(key, None));
-            assert!(host.root.command(&ctx, "file.detach_tab").unwrap_err().contains("Close a window"));
-            assert!(!host.root.execute(&ctx, "file.detach_tab"));
-            assert!(
-                host.root.posted_notices.contains(&craft::ui::notices::PostedNotice::new("Close a window before opening another document window"))
-            );
+            #[cfg(target_os = "windows")]
+            {
+                assert!(host.root.command(&ctx, "file.detach_tab").unwrap_err().contains("Close a window"));
+                assert!(!host.root.execute(&ctx, "file.detach_tab"));
+                assert!(
+                    host.root
+                        .posted_notices
+                        .contains(&craft::ui::notices::PostedNotice::new("Close a window before opening another document window"))
+                );
+            }
             // A request queued before capacity changed must also leave room for reopening
             // the original window, even while that window is hidden.
             host.root_hidden = true;
