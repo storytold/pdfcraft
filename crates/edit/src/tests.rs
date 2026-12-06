@@ -8225,6 +8225,10 @@ fn a_run_without_a_jump_back_is_measured_from_pen_to_pen() {
     // run is measured as before, to where the pen stopped (a table's cells keep their columns).
     let moved_back = width("BT /F1 12 Tf 300 700 Td [(AB) 611] TJ ET");
     assert!(moved_back < loose - 5.0, "{moved_back} is not narrower than {loose}");
+    // Nor where an earlier glyph was drawn before the ones ahead of it: the box ends at the glyphs.
+    let left = |content: &str| text::text_lines(&hebrew_page(content), 0).unwrap()[0].rect[0];
+    let (drawn, then_back) = (left("BT /F1 12 Tf 300 700 Td [(B) 1020 (A)] TJ ET"), left("BT /F1 12 Tf 300 700 Td [(B) 1020 (A) 10000] TJ ET"));
+    assert!((then_back - drawn).abs() < 0.5, "a pen moved back after the last glyph moved the box from {drawn} to {then_back}");
 }
 
 /// Text the page's own font can show is written back in drawing order, right-aligned to where

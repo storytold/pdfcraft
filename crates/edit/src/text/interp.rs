@@ -825,10 +825,17 @@ impl PenPath {
         self.reach = (self.reach.0.min(x), self.reach.1.max(x));
     }
 
-    /// A `TJ` adjustment moved the pen by `dx` to `x`.
+    /// A `TJ` adjustment moved the pen by `dx` to `x`. Moved forward, the run reaches there; moved
+    /// back, only as far as a glyph drawn there afterwards, so a pen sent back after the last glyph
+    /// widens nothing.
     fn moved(&mut self, dx: f64, x: f64) {
-        self.jumped_back |= dx * self.forwards < 0.0;
-        self.at(x);
+        if dx * self.forwards < 0.0 {
+            self.jumped_back = true;
+        } else if self.forwards > 0.0 {
+            self.reach.1 = self.reach.1.max(x);
+        } else {
+            self.reach.0 = self.reach.0.min(x);
+        }
     }
 
     /// The run's span along its baseline (text space), with the pen stopped at `end`: from where
