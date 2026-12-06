@@ -489,7 +489,7 @@ fn signed_field_mdp_allows_unlisted_values_and_rejects_protected_values() {
         &[b"<< /FT /Tx /T (A) /V (one) >>", b"<< /FT /Tx /T (B) /V (two) >>"],
     );
     let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
-    let trust = TrustStore { certs: vec![id.certificate.clone()] };
+    let trust = TrustStore { certs: vec![id.certificate.clone()], ..TrustStore::default() };
     let policy = pdfcraft_sign::pdf::FieldMdpPolicy { action: pdfcraft_sign::pdf::FieldMdpAction::Include, fields: vec!["A".into()] };
     let signed =
         pdfcraft_sign::sign(&open(&unsigned), &id, &SignOptions { field: Some("Approval".into()), field_mdp: Some(policy), ..opts() }).unwrap();

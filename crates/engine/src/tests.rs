@@ -8808,7 +8808,8 @@ fn signed_xfa_manifest_keeps_calculated_values_and_warns_on_input_changes() {
     pdfcraft_xfa::data::write_data_value(&mut data_only, &pdfcraft_xfa::som_to_path("form1[0].Subform1[0].Sum[0]"), "9").unwrap();
     let changed = Arc::new(pdfcraft_cos::write_incremental(&data_only, &pdfcraft_cos::SaveOptions::default()).unwrap());
     let data_only = pdfcraft_cos::Document::open(changed.clone()).unwrap();
-    let verdicts = pdfcraft_sign::pdf::list(&data_only, &changed, &sign::TrustStore { certs: vec![digital_id.certificate.clone()] });
+    let trust = TrustStore { certs: vec![digital_id.certificate.clone()], ..TrustStore::default() };
+    let verdicts = pdfcraft_sign::pdf::list(&data_only, &changed, &trust);
     assert!(
         verdicts.iter().any(|signature| {
             matches!(&signature.modification, sign::Modification::Disallowed(kinds) if kinds.contains(&sign::kind::LOCKED_FIELD))
@@ -9007,7 +9008,7 @@ fn opening_a_signed_xfa_form_with_required_rendering_keeps_the_signature_valid()
         ..SignOptions::default()
     };
     let signed = Arc::new(sign::sign(&cos, &identity, &opts).unwrap());
-    let trust = TrustStore { certs: vec![identity.certificate.clone()] };
+    let trust = TrustStore { certs: vec![identity.certificate.clone()], ..TrustStore::default() };
     let original = pdfcraft_cos::Document::open(signed.clone()).unwrap();
     assert!(pdfcraft_xfa::existing_layout(&original).is_none());
     assert_eq!(sign::pdf::validate(&original, &signed, &trust, approval).unwrap().status, SignatureStatus::Valid);
