@@ -290,8 +290,10 @@ impl TextDevice {
     }
 
     /// Whether the active clip stack encloses no area: a degenerate clip path whose bounding box
-    /// has zero width or zero height, or an empty intersection of nested clips. A NaN edge (a
-    /// damaged clip) does not count as empty and leaves that edge unclipped.
+    /// has zero width or zero height, or nested clips whose bounding boxes don't intersect. Clips
+    /// are tracked as boxes, as text extraction cuts glyphs everywhere: two shapes whose boxes
+    /// overlap but whose areas don't count as not empty. A NaN edge (a damaged clip) does not
+    /// count as empty and leaves that edge unclipped.
     pub(super) fn clip_empty(&self) -> bool {
         self.clips.last().is_some_and(|c| c.x0 >= c.x1 || c.y0 >= c.y1)
     }
