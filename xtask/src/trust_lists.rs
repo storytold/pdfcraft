@@ -13,6 +13,11 @@
 //! `AdditionalServiceInformation` names `ForWebSiteAuthentication` and neither `ForeSignatures`
 //! nor `ForeSeals`. A service that says nothing about it is kept.
 //!
+//! A service is read through its current entry only (the `ServiceInformation` directly in its
+//! `TSPService`), and its certificates only from that entry's digital identity. A certificate that
+//! one current entry lists as granted and another lists as withdrawn is kept: the granted entry
+//! vouches for it (two certificates on the Romanian list are in that case).
+//!
 //! Not done, and why it matters:
 //! - Only a service's current status is read, not its `ServiceHistory`. Whether a CA vouched is
 //!   judged as of today, not when the document was signed (ETSI TS 119 615 does the latter): a
@@ -211,17 +216,32 @@ fn decode_certificate(text: &str) -> Result<Vec<u8>> {
     Ok(der)
 }
 
+/// The certificates a service's current entry names as its digital identity (ETSI TS 119 612
+/// §5.5.3): `ServiceDigitalIdentity` > `DigitalId` > `X509Certificate`, and nowhere else in it.
+fn identity_certificates<'a, 'input>(svc: roxmltree::Node<'a, 'input>) -> impl Iterator<Item = roxmltree::Node<'a, 'input>> {
+    svc.children()
+        .filter(|n| n.has_tag_name("ServiceDigitalIdentity"))
+        .flat_map(|n| n.children().filter(|d| d.has_tag_name("DigitalId")))
+        .flat_map(|n| n.children().filter(|c| c.has_tag_name("X509Certificate")))
+}
+
 /// DER certificates of the granted qualified CA services of one list. A certificate of such a
 /// service that can't be read fails the list, naming the service.
+///
+/// A service counts only through its current entry: the `ServiceInformation` that is a direct
+/// child of its `TSPService`. What a service was before is `ServiceHistory` (a sequence of
+/// `ServiceHistoryInstance`), and an element of that name found anywhere else is not read.
 fn qualified_cas(list: &str) -> Result<Vec<Vec<u8>>> {
     let doc = roxmltree::Document::parse(list).context("parsing a trusted list")?;
     let mut out = Vec::new();
-    for svc in doc.descendants().filter(|n| n.has_tag_name("ServiceInformation")) {
+    let current =
+        doc.descendants().filter(|n| n.has_tag_name("TSPService")).filter_map(|s| s.children().find(|c| c.has_tag_name("ServiceInformation")));
+    for svc in current {
         let kind = text(svc, "ServiceTypeIdentifier").unwrap_or_default();
         let status = text(svc, "ServiceStatus").unwrap_or_default();
         let granted = status.ends_with("/granted") || status.ends_with("/recognisedatnationallevel");
         if kind.ends_with("/CA/QC") && granted && issues_for_documents(svc) {
-            for c in svc.descendants().filter(|n| n.has_tag_name("X509Certificate")) {
+            for c in identity_certificates(svc) {
                 let der = decode_certificate(c.text().unwrap_or_default())
                     .with_context(|| format!("a certificate of the service \"{}\"", text(svc, "Name").unwrap_or("(unnamed)")))?;
                 out.push(der);
@@ -424,6 +444,40 @@ mod tests {
             service("Withdrawn", "CA/QC", "withdrawn", &[], "A"),
         ]);
         assert_eq!(qualified_cas(&list).unwrap(), Vec::<Vec<u8>>::new());
+    }
+
+    #[test]
+    fn a_service_counts_only_through_its_current_entry() {
+        // The `ServiceInformation` of a service, without the `TSPService` around it.
+        let entry = |name: &str, status: &str, cert: &str| {
+            let s = service(name, "CA/QC", status, &["ForeSignatures"], cert);
+            s.replace("<TSPService>", "").replace("</TSPService>", "")
+        };
+        // Withdrawn today. Its history holds a granted period written the way the lists write it
+        // (a `ServiceHistoryInstance`, which may even carry a certificate), and, as no list does but
+        // the schema doesn't forbid, a whole `ServiceInformation` in `ServiceHistory`.
+        let history = format!(
+            "<ServiceHistory>{}<ServiceHistoryInstance><ServiceTypeIdentifier>http://uri.etsi.org/TrstSvc/Svctype/CA/QC</ServiceTypeIdentifier>\
+             <ServiceDigitalIdentity><DigitalId><X509Certificate>{}</X509Certificate></DigitalId></ServiceDigitalIdentity>\
+             <ServiceStatus>http://uri.etsi.org/TrstSvc/TrustedList/Svcstatus/granted</ServiceStatus></ServiceHistoryInstance></ServiceHistory>",
+            entry("Old period", "granted", &cert(2).0),
+            cert(3).0
+        );
+        let withdrawn = service("Withdrawn CA", "CA/QC", "withdrawn", &["ForeSignatures"], &cert(1).0)
+            .replace("</TSPService>", &format!("{history}</TSPService>"));
+        // Granted today, with a certificate in an extension: only its digital identity names one.
+        let granted = service("Granted CA", "CA/QC", "granted", &["ForeSignatures"], &cert(4).0).replace(
+            "</ServiceInformationExtensions>",
+            &format!("<Extension><X509Certificate>{}</X509Certificate></Extension></ServiceInformationExtensions>", cert(5).0),
+        );
+        // The same certificate under a granted and a withdrawn current entry: the granted one vouches.
+        let list = list_of(&[
+            withdrawn,
+            granted,
+            service("Twice, granted", "CA/QC", "granted", &["ForeSignatures"], &cert(6).0),
+            service("Twice, withdrawn", "CA/QC", "withdrawn", &["ForeSignatures"], &cert(6).0),
+        ]);
+        assert_eq!(qualified_cas(&list).unwrap(), vec![cert(4).1, cert(6).1]);
     }
 
     #[test]
