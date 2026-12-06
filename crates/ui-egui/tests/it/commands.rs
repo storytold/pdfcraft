@@ -723,6 +723,12 @@ fn quit_shortcut_requires_exact_modifiers_and_preserves_unsaved_work() {
                 assert_eq!(h.state().views.len(), 1);
                 assert!(h.state().session.get(h.state().views[0].id).unwrap().dirty);
                 assert!(!close_requested(&h));
+            } else if dirty {
+                // Ctrl+Q does nothing on Windows: no save prompt opens, and the document stays open and unsaved.
+                h.run_steps(2);
+                assert!(h.query_all_by_label_contains("Save changes").next().is_none(), "no save prompt on {os:?}");
+                assert_eq!(h.state().views.len(), 1);
+                assert!(h.state().session.get(h.state().views[0].id).unwrap().dirty);
             }
         }
     }
