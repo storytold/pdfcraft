@@ -26,6 +26,7 @@ use craft::ui::text::TextField;
 use egui::{Color32, CornerRadius, Rect, pos2, vec2};
 use pdfcraft_engine::{Backdrop, Background, DocId, Edit, FontFamily, HeaderFooter, MarkKind, Watermark};
 
+use super::marks_picture::{FileKey, Glass, Layer, PICTURE_SIDE, Picture, PictureMark, Rendered};
 use crate::PdfCraftApp;
 
 /// How far a watermark may be moved from the page centre, in points.
@@ -455,17 +456,21 @@ fn behind(color: [f64; 3], opacity: f64) -> Color32 {
     rgb32(color.map(|c| 1.0 - a * (1.0 - c)))
 }
 
-/// The preview's tint for a background colour on a page whose own backdrop is `found` (`None`
-/// when it has none, or the check hasn't reached it): no colour where the page will still hide
-/// the background after OK, because a picture covers it (a scan) or it keeps its white backdrop
-/// with Replace unticked.
-fn background_tint(d: &MarksDraft, found: Option<Backdrop>) -> Color32 {
-    let hidden = match found {
+/// Whether a page whose own backdrop is `found` (`None` when it has none, or the check hasn't
+/// reached it) will still hide the background after OK: a picture covers it (a scan), or it keeps
+/// its white backdrop with Replace unticked.
+fn backdrop_hides(d: &MarksDraft, found: Option<Backdrop>) -> bool {
+    match found {
         Some(Backdrop::Image) => true,
         Some(Backdrop::Fill) => !d.bg.replace_backdrop,
         None => false,
-    };
-    if hidden { Color32::WHITE } else { behind(d.bg.color, d.bg.opacity) }
+    }
+}
+
+/// The preview's tint for a background colour on a page whose own backdrop is `found`: no colour
+/// where the page will still hide it ([`backdrop_hides`]).
+fn background_tint(d: &MarksDraft, found: Option<Backdrop>) -> Color32 {
+    if backdrop_hides(d, found) { Color32::WHITE } else { behind(d.bg.color, d.bg.opacity) }
 }
 
 /// The page (0-based) the preview shows: `current` when OK applies to it (`pages`), otherwise the
@@ -946,6 +951,12 @@ pub struct MarksPreview {
     unmarked: Option<Layers>,
     pictures: HashMap<RenderKey, egui::TextureHandle>,
     failed: HashSet<RenderKey>,
+    /// Source ▸ File's picture: its render, and the picture of the file and page last rendered
+    /// (or why there is none).
+    files: JobQueue<FileKey, Result<Rendered, String>>,
+    file: Option<(FileKey, Result<Picture, String>)>,
+    /// The page shown on a transparent sheet, drawn over a file's picture behind the page.
+    glass: Glass,
 }
 
 fn queue<K: Clone + Eq + std::hash::Hash + Send + 'static, R: Send + 'static>(
@@ -961,10 +972,13 @@ impl MarksPreview {
         Self {
             kind,
             backdrops: queue(jobs.clone(), wake.clone(), "marks-backdrops"),
-            renders: queue(jobs, wake, "marks-preview"),
+            renders: queue(jobs.clone(), wake.clone(), "marks-preview"),
             unmarked: None,
             pictures: HashMap::new(),
             failed: HashSet::new(),
+            files: queue(jobs.clone(), wake.clone(), "marks-picture"),
+            file: None,
+            glass: Glass::new(queue(jobs, wake, "marks-preview-glass")),
         }
     }
 
@@ -1082,6 +1096,53 @@ impl MarksPreview {
     }
 }
 
+impl MarksPreview {
+    /// `page` on a transparent sheet at the preview's size, without the marks Update replaces and,
+    /// with `replace_backdrops`, its white backdrop: `None` while it renders, or when it can't be.
+    fn glass_page(
+        &mut self,
+        ctx: &egui::Context,
+        doc: &pdfcraft_engine::Document,
+        replace: bool,
+        replace_backdrops: bool,
+        page: usize,
+    ) -> Option<egui::TextureId> {
+        let size = doc.info.pages.get(page)?;
+        let scale = PREVIEW_SIDE * ctx.pixels_per_point() / size.width.max(size.height).max(1.0);
+        self.glass.texture(ctx, doc, replace.then_some(self.kind), replace_backdrops, page, scale)
+    }
+
+    /// Source ▸ File's picture of the draft's file and page, rendered as OK brings it in
+    /// ([`pdfcraft_engine::mark_picture`]): `None` without a file, while it renders, or when it
+    /// can't be drawn.
+    fn file_picture(&mut self, ctx: &egui::Context, d: &MarksDraft) -> Option<Picture> {
+        let file = mark_file(d)?;
+        let want = FileKey { bytes: Arc::clone(&file.bytes), page: file.page };
+        while let Some(done) = self.files.try_recv() {
+            if done.key == want {
+                self.file = Some((done.key, done.result.map(|r| Picture::upload(ctx, r))));
+            }
+        }
+        let shown = self.file.as_ref().is_some_and(|(k, _)| *k == want);
+        if !shown && !self.files.contains(&want) {
+            // Only the file and page shown now is worth rendering.
+            self.files.reprioritize(|_, _| None);
+            self.files.submit(want.clone(), Priority::VISIBLE, move |cancel| {
+                if cancel.is_cancelled() {
+                    return Err("cancelled".to_string());
+                }
+                pdfcraft_engine::mark_picture(&file, PICTURE_SIDE).and_then(Rendered::new)
+            });
+        }
+        #[cfg(target_arch = "wasm32")]
+        self.files.run_inline(1);
+        match &self.file {
+            Some((k, Ok(picture))) if *k == want => Some(picture.clone()),
+            _ => None,
+        }
+    }
+}
+
 /// The picture of `page` from the page thumbnails, with the pages next to it asked for ahead.
 fn thumbnail_picture(ctx: &egui::Context, source: &impl ThumbSource<usize>, page: usize, near: &[usize]) -> PreviewState {
     let ppp = ctx.pixels_per_point();
@@ -1101,10 +1162,26 @@ fn thumbnail_picture(ctx: &egui::Context, source: &impl ThumbSource<usize>, page
     }
 }
 
+/// Where the preview draws Source ▸ File's picture: over the page; behind it, on the page's
+/// transparent sheet from `sheet`; or nowhere, when the page's own backdrop hides it after OK.
+/// `None` while the sheet renders or when it can't be, so the preview shows the file's name
+/// frame instead of nothing.
+fn file_layer(on_top: bool, behind: bool, sheet: impl FnOnce() -> Option<egui::TextureId>) -> Option<Layer> {
+    if on_top {
+        Some(Layer::Over)
+    } else if behind {
+        sheet().map(Layer::Behind)
+    } else {
+        Some(Layer::Hidden)
+    }
+}
+
 /// The marks laid out on the preview's page: what the preview closure drew over the picture, and
 /// `over` over them, the picture of what OK keeps drawn over an updated header and footer.
-fn overlay(kind: MarkKind, d: &MarksDraft, size: (f64, f64), over: Option<egui::TextureId>) -> SharedOverlay {
+/// `file` is Source ▸ File's picture, once rendered, and where it goes.
+fn overlay(kind: MarkKind, d: &MarksDraft, size: (f64, f64), over: Option<egui::TextureId>, file: Option<(Picture, Layer)>) -> SharedOverlay {
     let hf = d.hf.clone();
+    let (bg_scale, bg_opacity) = (d.bg.scale, d.bg.opacity);
     let (wm, fit, use_file) = (d.wm.clone(), d.fit, d.use_file);
     let file_name = d.file.as_ref().map(|f| f.0.clone());
     let (page_w, page_h) = (size.0.max(1.0), size.1.max(1.0));
@@ -1141,6 +1218,16 @@ fn overlay(kind: MarkKind, d: &MarksDraft, size: (f64, f64), over: Option<egui::
                     cx.with_draw(|draw| draw.texture(r, texture, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))));
                 }
             }
+            MarkKind::Watermark | MarkKind::Background if use_file && file.is_some() => {
+                if let Some((picture, layer)) = &file {
+                    let mark = match kind {
+                        MarkKind::Background => PictureMark { picture, scale: bg_scale, rotation: 0.0, offset: [0.0; 2], opacity: bg_opacity },
+                        _ => PictureMark { picture, scale: wm.scale, rotation: wm.rotation, offset: wm.offset, opacity: wm.opacity },
+                    };
+                    mark.paint(p, r, s, *layer);
+                }
+            }
+            // Until the picture arrives, or when the file can't be drawn: a frame with its name.
             MarkKind::Watermark if use_file => {
                 if let Some(name) = &file_name {
                     p.rect_stroke(r.shrink(6.0), CornerRadius::ZERO, egui::Stroke::new(1.0, Color32::GRAY), egui::StrokeKind::Inside);
@@ -1240,6 +1327,10 @@ impl PdfCraftApp {
                         Text::new(tl!("Replaces the existing one on those pages.")).show(ui);
                     }
                 });
+            if kind == MarkKind::HeaderFooter {
+                // Restore a readable page sample without enlarging other document dialogs.
+                dialog = dialog.document_preview_width(142.5);
+            }
             if let Some(reason) = &notes.reason {
                 dialog = dialog.ok_reason(reason.clone().into());
             }
@@ -1371,7 +1462,17 @@ impl PdfCraftApp {
             (kind == MarkKind::Background && !d.use_file).then(|| DataColor::new(background_tint(d, d.backdrops.found(doc, target).flatten())));
 
         let pager = PanePager { shown: target + 1, count, shown_label: None, back: back.is_some(), next: next.is_some(), unit: PagerUnit::Page };
-        let overlay = size.map(|size| overlay(kind, d, size, over));
+        // A background, or a watermark that appears behind the page, shows where the page paints
+        // nothing, unless the page's own backdrop will hide it; a watermark on top covers the page.
+        let behind = if kind == MarkKind::Background { !backdrop_hides(d, d.backdrops.found(doc, target).flatten()) } else { d.wm.behind };
+        let on_top = kind != MarkKind::Background && !d.wm.behind;
+        let replace_backdrops = kind == MarkKind::Background && d.bg.replace_backdrop;
+        // Lazy: no picture, no sheet render.
+        let file = match preview.file_picture(ctx, d) {
+            Some(p) => file_layer(on_top, behind, || preview.glass_page(ctx, doc, d.replace, replace_backdrops, target)).map(|layer| (p, layer)),
+            None => None,
+        };
+        let overlay = size.map(|size| overlay(kind, d, size, over, file));
         if let Some(dialog) = self.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
             for (key, value) in refill.iter().flat_map(DialogFields::iter) {
                 dialog.set_field(key, value.clone());
@@ -1617,6 +1718,22 @@ mod tests {
         d.bg.replace_backdrop = false;
         assert_eq!(background_tint(&d, Some(Backdrop::Fill)), Color32::WHITE, "its white backdrop stays and hides it");
         assert_eq!(background_tint(&d, None), colour, "unticked changes nothing without a backdrop");
+    }
+
+    #[test]
+    fn a_picture_behind_a_page_whose_sheet_is_missing_shows_the_file_name_frame() {
+        let sheet = egui::TextureId::Managed(7);
+        assert!(matches!(file_layer(true, true, || None), Some(Layer::Over)), "a watermark on top needs no sheet");
+        assert!(matches!(file_layer(false, true, || Some(sheet)), Some(Layer::Behind(t)) if t == sheet));
+        assert!(file_layer(false, true, || None).is_none(), "a sheet rendering, or failed, leaves the name frame");
+        let mut asked = false;
+        let hidden = file_layer(false, false, || {
+            asked = true;
+            None
+        });
+        assert!(matches!(hidden, Some(Layer::Hidden)), "the page's own backdrop still hides the picture");
+        assert!(!asked, "a hidden picture renders no sheet");
+        // With no picture to place, `overlay` takes its name-frame arm.
     }
 
     #[test]

@@ -177,9 +177,12 @@ fn corner_path(c: &CornerShape, h: f64) -> ((f64, f64), Vec<Step>) {
     match (c.round, c.inverted) {
         (false, false) => ((h, r), vec![Step::Line((h, h)), Step::Line((r, h))]),
         (false, true) => ((0.0, r), vec![Step::Line((r, r)), Step::Line((r, 0.0))]),
+        // A line at least as wide as twice the radius leaves no curve inside it: it squares off
+        // at the inset point, so a stroke `h` either side of it stays inside the box.
+        (true, false) if h >= r => ((h, r), vec![Step::Line((h, h)), Step::Line((r, h))]),
         (true, false) => {
             // Centred `r` in from both edges; a line inside it curves `h` tighter.
-            let k = (r - h).max(0.0) * K;
+            let k = (r - h) * K;
             ((h, r), vec![Step::Curve((h, r - k), (r - k, h), (r, h))])
         }
         (true, true) => ((0.0, r), vec![Step::Curve((r * K, r), (r, r * K), (r, 0.0))]),
@@ -277,5 +280,41 @@ mod js_string_tests {
         assert_eq!(js_string("yyyy-mm-dd"), "\"yyyy-mm-dd\"");
         assert_eq!(js_string("x\");app.alert(1);//"), "\"x\\\");app.alert(1);//\"");
         assert_eq!(js_string("a\\\nb\u{2028}"), "\"a\\\\\\u000ab\\u2028\"");
+    }
+}
+
+#[cfg(test)]
+mod corner_tests {
+    use super::{Step, placed};
+    use crate::layout::CornerShape;
+    use crate::model::Rect;
+
+    /// A round corner whose line is wider than twice its radius draws no diagonal across the
+    /// corner: every stroke it makes, `h` either side of its path, stays inside the box.
+    #[test]
+    fn a_thick_line_on_a_small_round_corner_stays_in_the_box() {
+        let rect = Rect::new(10.0, 20.0, 40.0, 30.0);
+        for (radius, h) in [(2.0, 5.0), (3.0, 3.0), (1.0, 8.0), (6.0, 2.0)] {
+            let shape = CornerShape { radius, round: true, inverted: false, line: None };
+            for i in 0..4 {
+                let (start, steps) = placed(rect, i, &shape, h, false);
+                let mut from = start;
+                for step in steps {
+                    let to = match step {
+                        Step::Line(p) | Step::Curve(_, _, p) => p,
+                    };
+                    let (lo, hi) = ((from.0.min(to.0), from.1.min(to.1)), (from.0.max(to.0), from.1.max(to.1)));
+                    if h >= radius {
+                        assert!(lo.0 == hi.0 || lo.1 == hi.1, "corner {i} r={radius} h={h}: a diagonal {from:?} to {to:?}");
+                        // Widened by `h` across the segment, as the stroke is.
+                        let (dx, dy) = if lo.0 == hi.0 { (h, 0.0) } else { (0.0, h) };
+                        let (a, b) = ((lo.0 - dx, lo.1 - dy), (hi.0 + dx, hi.1 + dy));
+                        assert!(a.0 >= rect.x - 1e-9 && a.1 >= rect.y - 1e-9, "corner {i} r={radius} h={h}: {a:?} outside");
+                        assert!(b.0 <= rect.right() + 1e-9 && b.1 <= rect.bottom() + 1e-9, "corner {i} r={radius} h={h}: {b:?} outside");
+                    }
+                    from = to;
+                }
+            }
+        }
     }
 }
