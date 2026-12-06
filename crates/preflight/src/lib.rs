@@ -2104,7 +2104,7 @@ fn check_stream(
         issue("6.2.9", "PostScript XObjects aren't allowed", None, None, false);
     }
     if level.part() == 4 {
-        part4::stream(&stream.dict, subtype, issue);
+        part4::stream(doc, &stream.dict, subtype, issue);
     }
 }
 

@@ -138,7 +138,7 @@ fn field_type(doc: &Document, dict: &Dict) -> Option<Vec<u8>> {
 /// a form XObject has no OPI dictionary and refers to no other file (`/Ref`, a reference XObject,
 /// ISO 32000-2 8.10.4). Which filters a stream may use (6.1.6.2) is
 /// [`check_filters`](crate::check_filters)'s, for every part.
-pub(crate) fn stream(dict: &Dict, subtype: Option<&[u8]>, issue: &mut Report<'_>) {
+pub(crate) fn stream(doc: &Document, dict: &Dict, subtype: Option<&[u8]>, issue: &mut Report<'_>) {
     if dict.name(b"Type") == Some(b"3D") && !matches!(subtype, Some(b"U3D" | b"PRC")) {
         issue("6.1.6.1", "A 3D stream's Subtype isn't U3D or PRC", None, None, false);
     }
