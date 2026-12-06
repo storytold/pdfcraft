@@ -126,7 +126,7 @@ impl PdfCraftApp {
 
     /// The system clipboard's text when it has any, else its image: Create ▸ Clipboard takes what the user copied last,
     /// and a cached image never hides newer text.
-    fn read_clipboard(&mut self) -> Option<Clip> {
+    pub(crate) fn read_clipboard(&mut self) -> Option<Clip> {
         if let Ok(Some(flavor)) = self.clipboard.read(&[TEXT])
             && let Ok(text) = String::from_utf8(flavor.data)
             && !text.trim().is_empty()
@@ -137,10 +137,26 @@ impl PdfCraftApp {
         Some(Clip::Image { width: image.width as usize, height: image.height as usize, rgba: image.rgba })
     }
 
-    /// Create ▸ Clipboard: a new document from the image (one page, its size) or the text on
-    /// the clipboard, as Acrobat does.
+    /// Create ▸ Clipboard: a new document from copied pages, or from the image (one page, its
+    /// size) or the text on the clipboard, as Acrobat does.
     pub(crate) fn create_from_clipboard(&mut self) {
-        match self.read_clipboard() {
+        let sys_clip = self.read_clipboard();
+        if let Some(clip) = self.page_clipboard.clone()
+            && clip.superseded_by_clip.is_none()
+            && clip.matches_system_clip(&sys_clip)
+        {
+            let created = self.session.extract_from_bytes(&clip.name, &clip.bytes, clip.password.as_deref(), &clip.pages).map_err(|e| e.to_string());
+            if let Err(e) = created.and_then(|bytes| self.open_new_document("Clipboard.pdf", bytes)) {
+                self.notify_fmt("Couldn't create a PDF: {e}", &[("e", &e.to_string())]);
+            }
+            return;
+        }
+        let clip = if self.page_clipboard.as_ref().is_some_and(|c| c.matches_system_clip(&sys_clip)) {
+            self.page_clipboard.as_ref().and_then(|c| c.superseded_by_clip.clone()).or(sys_clip)
+        } else {
+            sys_clip.or_else(|| self.page_clipboard.as_ref().and_then(|c| c.superseded_by_clip.clone()))
+        };
+        match clip {
             Some(c) => {
                 if let Err(e) = self.create_from_clip(c) {
                     self.notify_fmt("Couldn't create a PDF: {e}", &[("e", &e.to_string())]);
