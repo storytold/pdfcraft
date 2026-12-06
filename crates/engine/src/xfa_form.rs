@@ -138,26 +138,63 @@ fn radio_button(doc: &pdfcraft_cos::Document, f: &pdfcraft_forms::Field, datum: 
 /// dynamic, the fields found on the pages don't count, as the reader would lay it out again from
 /// its template (it reads field trees less deep than [`pdfcraft_forms::fields`] does).
 ///
-/// A signed signature field among the fields found only on the pages keeps the XFA: the
-/// signature walk reads `/Fields`, so the form opens as unsigned and the full rewrite taking the
-/// XFA out needs would break that signature without a word. The form is then left as `main`
-/// leaves it (`has_fields` stays false), and [`FormShape::signed_unlisted`] says why.
-pub(crate) fn xfa_shape(doc: &pdfcraft_cos::Document, reader_dynamic: bool) -> Option<FormShape> {
+/// A signed signature field that `/Fields` doesn't reach keeps the XFA, whether `/Fields` lists
+/// no field or only some, and whether the field is a root `/Fields` leaves out or a kid its
+/// parent's `/Kids` leaves out: `signed` is the signature walk's answer ([`Document::is_signed`]),
+/// and the walk reads `/Fields`, so when it found no signature, a signature widget with a value on
+/// the pages ([`signature_on_pages`]) is one `/Fields` doesn't reach. The document opens as
+/// unsigned, and the full rewrite taking the XFA out needs would break that signature without a
+/// word; the XFA stays, and [`FormShape::signed_unlisted`] says why. (When the walk did find a
+/// signature, the rewrite is refused as for any signed document.)
+pub(crate) fn xfa_shape(doc: &pdfcraft_cos::Document, reader_dynamic: bool, signed: bool) -> Option<FormShape> {
     let mut shape = pdfcraft_xfa::xfa_shape(doc)?;
-    let mut signed_unlisted = false;
     if !shape.has_fields && !reader_dynamic {
-        let fields = pdfcraft_forms::fields(doc);
-        signed_unlisted = fields.iter().any(|f| f.kind == pdfcraft_forms::FieldKind::Signature && has_value(doc, f.obj));
-        shape.has_fields = !signed_unlisted && !fields.is_empty();
+        shape.has_fields = !pdfcraft_forms::fields(doc).is_empty();
     }
+    let signed_unlisted = !signed && shape.strippable() && signature_on_pages(doc);
     Some(FormShape { xfa: shape, signed_unlisted })
+}
+
+/// Most page `/Annots` entries [`signature_on_pages`] reads, over all pages.
+const MAX_SIGNATURE_SCAN: usize = 1_000_000;
+
+/// Whether a page lists a signature widget (`/FT /Sig`, its own or inherited) with a value (`/V`,
+/// its own or inherited): read from the pages' `/Annots`, not from `/Fields`, so a field
+/// `/Fields` doesn't reach is found too. An `/Annots` array several pages share is read once.
+/// Past [`MAX_SIGNATURE_SCAN`] entries the answer is `true`: what wasn't read may be signed, and
+/// keeping the XFA is the side that loses nothing.
+fn signature_on_pages(doc: &pdfcraft_cos::Document) -> bool {
+    let mut read = 0usize;
+    let mut lists = std::collections::HashSet::new();
+    for page in pdfcraft_model::pages(doc) {
+        let Some(annots) = page.dict.get(b"Annots") else { continue };
+        if let Some(r) = annots.as_ref()
+            && !lists.insert(r.num)
+        {
+            continue;
+        }
+        let annots = doc.resolve(annots);
+        for a in annots.as_array().map(Vec::as_slice).unwrap_or_default() {
+            read += 1;
+            if read > MAX_SIGNATURE_SCAN {
+                return true;
+            }
+            let Some(r) = a.as_ref() else { continue };
+            let widget = doc.get(r).as_dict().is_some_and(|d| d.name(b"Subtype") == Some(b"Widget".as_slice()));
+            let sig = inherited(doc, r, b"FT").is_some_and(|ft| ft.as_name() == Some(b"Sig".as_slice()));
+            if widget && sig && has_value(doc, r) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Flatten, once the fields are baked: take the XFA out of a form whose shape (read before the
 /// fields were baked) says it can go, or note why it stays.
 pub(crate) fn after_flatten(doc: &mut pdfcraft_cos::Document, cx: &mut EditCtx, shape: Option<FormShape>) -> Result<(), EditError> {
     match shape {
-        Some(shape) if shape.xfa.strippable() => strip_xfa(doc, cx)?,
+        Some(shape) if shape.strippable() => strip_xfa(doc, cx)?,
         Some(shape) if shape.signed_unlisted => cx.xfa_removed.push(
             "The XFA was kept: a signed signature field on the pages, which the form's /Fields doesn't list, would lose its signature to the rewrite that taking the XFA out needs".into(),
         ),
@@ -171,10 +208,10 @@ pub(crate) fn after_flatten(doc: &mut pdfcraft_cos::Document, cx: &mut EditCtx, 
 /// document without XFA, for a dynamic form never laid out, and for a form whose signed
 /// signature field only a page lists ([`FormShape::signed_unlisted`]).
 pub(crate) fn xfa_to_static(doc: &mut pdfcraft_cos::Document, cx: &mut EditCtx) -> Result<(), EditError> {
-    let Some(shape) = xfa_shape(doc, cx.xfa_dynamic) else {
+    let Some(shape) = xfa_shape(doc, cx.xfa_dynamic, cx.signed) else {
         return Err(EditError::Invalid("this document is not an XFA form".into()));
     };
-    if shape.signed_unlisted && !shape.xfa.strippable() {
+    if shape.signed_unlisted {
         return Err(EditError::Invalid(
             "this form has a signed signature field that its /Fields doesn't list: taking the XFA out rewrites the file and would break the signature".into(),
         ));
@@ -189,25 +226,38 @@ pub(crate) fn xfa_to_static(doc: &mut pdfcraft_cos::Document, cx: &mut EditCtx) 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FormShape {
     pub(crate) xfa: pdfcraft_xfa::XfaShape,
-    /// The form's fields are found only on its pages, and one of them is a signed signature field
-    /// (a `/V`): the XFA stays, so nothing rewrites the file under the signature.
+    /// The XFA could go, but a signed signature field (a `/V`) that `/Fields` doesn't reach is on
+    /// the pages: the XFA stays, so nothing rewrites the file under the signature.
     pub(crate) signed_unlisted: bool,
 }
 
+impl FormShape {
+    /// Whether flattening takes the XFA out: it could go ([`pdfcraft_xfa::XfaShape::strippable`]),
+    /// and no signed signature field that `/Fields` doesn't reach is on the pages.
+    pub(crate) fn strippable(self) -> bool {
+        self.xfa.strippable() && !self.signed_unlisted
+    }
+}
+
 /// Whether the field at `r` has a value (`/V`, not null), its own or the nearest one up its
-/// `/Parent` chain (`/V` is inherited). The walk stops after 64 parents, so a cycle ends.
+/// `/Parent` chain (`/V` is inherited, ISO 32000-2 §12.7.4.1, Table 226).
 fn has_value(doc: &pdfcraft_cos::Document, r: pdfcraft_cos::ObjRef) -> bool {
+    inherited(doc, r, b"V").is_some_and(|v| !matches!(*v, pdfcraft_cos::Object::Null))
+}
+
+/// The field at `r`'s entry `key`, its own or the nearest one up its `/Parent` chain, resolved.
+/// The walk stops after 64 parents, so a cycle ends.
+fn inherited(doc: &pdfcraft_cos::Document, r: pdfcraft_cos::ObjRef, key: &[u8]) -> Option<std::sync::Arc<pdfcraft_cos::Object>> {
     let mut node = r;
     for _ in 0..=64 {
         let obj = doc.get(node);
-        let Some(d) = obj.as_dict() else { return false };
-        if let Some(v) = d.get(b"V") {
-            return !matches!(&*doc.resolve(v), pdfcraft_cos::Object::Null);
+        let d = obj.as_dict()?;
+        if let Some(v) = d.get(key) {
+            return Some(doc.resolve(v));
         }
-        let Some(parent) = d.get(b"Parent").and_then(pdfcraft_cos::Object::as_ref) else { return false };
-        node = parent;
+        node = d.get(b"Parent").and_then(pdfcraft_cos::Object::as_ref)?;
     }
-    false
+    None
 }
 
 /// Take the XFA out of `doc` and note what went with it: the packets, data no field showed,
