@@ -34,6 +34,9 @@ mod imposition;
 mod settings;
 mod sheets;
 
+/// A page or a driver's paper a few points off a paper's size is matched to the nearest paper
+/// (#8620); the tolerance and the search are craft-print's, shared by every Craft app.
+pub use craft_print::{PAPER_SIZE_EPSILON, nearest_paper_size};
 pub use error::{PrintError, WORDINGS, Words, in_english};
 #[cfg(test)]
 use imposition::{PAGES_LISTED, appearance, appearance_matrix, decoded_contents, page_form, prints};

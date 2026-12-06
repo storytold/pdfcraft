@@ -1006,6 +1006,30 @@ mod tests {
         assert_eq!(typed.settings(5, &labels).map(|s| s.pages), Ok(vec![3]));
     }
 
+    /// #8620: a label cropped out of an A4 sheet (150.9 × 101.2 mm, a point or four from 4 × 6 in)
+    /// gets the label stock from Match page at 100%, and a driver's default paper measured in
+    /// millimetres is found among the papers rather than added as a custom size; a page near no
+    /// paper still matches none, and a driver's own paper of the exact size is preferred.
+    #[test]
+    fn a_page_a_few_points_off_a_paper_matches_it() {
+        let mut d = PrintDraft::default();
+        let cropped = (427.7, 286.9);
+        assert_eq!(d.matching_paper(cropped), Some(print::LABEL_PAPER));
+        assert_eq!(d.matching_paper((600.0, 850.0)), None, "near no paper");
+        let before = d.papers.len();
+        let millimetres = (102.0 * 72.0 / 25.4, 152.0 * 72.0 / 25.4);
+        assert_eq!(d.find_or_add_paper(String::new(), millimetres), Some(print::LABEL_PAPER));
+        assert_eq!(d.papers.len(), before, "no custom paper added for it");
+        // The driver's own stock of that size comes first; a page between it and the standard
+        // label gets the nearer, whether or not both are within the tolerance.
+        d.apply_printer_papers(vec![("Phomemo 4x6".into(), (283.5, 425.2))]);
+        let driver = d.papers.iter().position(|(n, _)| n == "Phomemo 4x6").unwrap();
+        assert_eq!(d.matching_paper((283.5, 425.2)), Some(driver));
+        assert_eq!(d.matching_paper((284.0, 426.0)), Some(driver), "the label is past the tolerance");
+        assert_eq!(d.matching_paper((285.0, 428.0)), Some(driver), "the label is within it too, but farther");
+        assert_eq!(d.matching_paper(cropped), Some(print::LABEL_PAPER));
+    }
+
     #[test]
     fn print_preview_rasters_stay_within_the_texture_limit() {
         // Actual size on a 14,400 pt (200 in) page would ask for a raster far past any texture.

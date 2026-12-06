@@ -651,11 +651,11 @@ pub(crate) fn ppd_paper_of_size(papers: &[PpdPaper], (w, h): (f64, f64)) -> Opti
 }
 
 /// How far a side of a PPD paper may be from a standard name's nominal size and still be that
-/// paper: Adobe's 5 points, which CUPS also uses to find the PPD size for a media name. A driver
-/// may measure a stock in millimetres (a "4 × 6 in" label of 102 × 152 mm is 1.1 pt off), and
-/// neighbouring label sizes differ by more.
+/// paper: craft-print's tolerance, Adobe's 5 points, which CUPS also uses to find the PPD size
+/// for a media name. A driver may measure a stock in millimetres (a "4 × 6 in" label of
+/// 102 × 152 mm is 1.1 pt off), and neighbouring label sizes differ by more.
 #[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
-const NOMINAL_SIZE_EPSILON: f64 = 5.0;
+const NOMINAL_SIZE_EPSILON: f64 = crate::PAPER_SIZE_EPSILON;
 
 /// The paper of `papers` nearest a nominal size, within [`NOMINAL_SIZE_EPSILON`] a side, fed
 /// either way round; on a tie the one fed that way round, then the first.
@@ -725,16 +725,26 @@ pub(crate) fn with_ppd_media(job: &Job, papers: impl FnOnce(&str) -> Vec<PpdPape
     job
 }
 
-/// Match `paper_pts` against detected driver `papers` within a 1.0 pt tolerance.
-#[cfg(windows)]
-fn resolve_paper_name(papers: &[Paper], paper_pts: (f64, f64)) -> Paper {
+/// Name `paper_pts` by the detected driver `papers` within 1.0 pt, else by the standard sheet of
+/// its size, else by the driver paper or standard sheet nearest it within
+/// [`crate::PAPER_SIZE_EPSILON`] a side, the driver's papers and the standard sheets searched
+/// together so the nearest of all of them wins, the driver's own name on a tie (a driver's
+/// default measured in millimetres, #8620); a size near none is left unnamed.
+#[cfg(any(test, windows))]
+pub(crate) fn resolve_paper_name(papers: &[Paper], paper_pts: (f64, f64)) -> Paper {
     let w_pts = (paper_pts.0 * 100.0).round() / 100.0;
     let h_pts = (paper_pts.1 * 100.0).round() / 100.0;
+    let nearest = || {
+        let sizes = papers.iter().map(|(_, s)| *s).chain(crate::PAPERS.iter().map(|(_, s)| *s));
+        let i = crate::nearest_paper_size(sizes, paper_pts)?;
+        papers.get(i).map(|(n, _)| n.clone()).or_else(|| crate::PAPERS.get(i - papers.len()).map(|(n, _)| n.to_string()))
+    };
     let name = papers
         .iter()
         .find(|(_, (w, h))| ((*w - w_pts).abs() <= 1.0 && (*h - h_pts).abs() <= 1.0) || ((*w - h_pts).abs() <= 1.0 && (*h - w_pts).abs() <= 1.0))
         .map(|(n, _)| n.clone())
         .or_else(|| crate::matching_paper(paper_pts).and_then(|idx| crate::PAPERS.get(idx).map(|(n, _)| n.to_string())))
+        .or_else(nearest)
         .unwrap_or_default();
     (name, (w_pts, h_pts))
 }
