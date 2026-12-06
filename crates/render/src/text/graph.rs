@@ -190,8 +190,7 @@ impl PageLayout {
         let mut line = 0;
         while line < layout.lines.len() {
             if line >= no_table_before {
-                let fits = |start: usize, l: usize| table_zone(zone(start), zone(l)) && table_zone(zone(l - 1), zone(l));
-                match repeated_cells(&analysed, &layout.lines, line, fits) {
+                match repeated_cells(&analysed, &layout.lines, line, zone) {
                     Scan::Table(kind, rows) => {
                         let end = line + rows.len();
                         let region = layout.append_region(line..end, kind);
@@ -481,10 +480,12 @@ enum Scan {
     None,
 }
 
-/// The table whose first row is line `first`, of rows whose cells `analysed` holds for each line, as far as `fits` lets
-/// each next line be one of the rows of a table that starts at a given line.
-fn repeated_cells(analysed: &[Option<Cells>], lines: &[LayoutLine], first: usize, fits: impl Fn(usize, usize) -> bool) -> Scan {
+/// The table whose first row is line `first`, of rows whose cells `analysed` holds for each line, as far as the lines'
+/// zones (`zone` of each line) let each next line be one of the rows of a table that starts at a given line.
+fn repeated_cells(analysed: &[Option<Cells>], lines: &[LayoutLine], first: usize, zone: impl Fn(usize) -> Option<Zone>) -> Scan {
     let Some(Some(first_cells)) = analysed.get(first) else { return Scan::None };
+    // Whether line `l` may be the next row of a table that starts at line `start`.
+    let fits = |start: usize, l: usize| table_zone(zone(start), zone(l)) && table_zone(zone(l - 1), zone(l));
     let height = |r: &[f32; 4]| (r[3] - r[1]).max(0.1);
     // How far a row's cells may sit from the first row's: it depends only on the row's line and the one above it.
     let tolerance = |index: usize| 0.65 * height(&lines[index - 1].bounds).max(height(&lines[index].bounds));
@@ -551,11 +552,27 @@ fn repeated_cells(analysed: &[Option<Cells>], lines: &[LayoutLine], first: usize
     // A scan from a later row then takes the same rows up to the line that stopped this one, and that line too if it
     // lines up with the later row's cells (and its zone lets it): the scans from the rows before the first such row
     // are this one's tails.
-    let reach = stop.map_or(first + count, |(index, row)| {
-        (first + 1..first + count)
+    let end = first + count;
+    let reach = stop.map_or(end, |(index, row)| {
+        (first + 1..end)
             .find(|&start| analysed.get(start).and_then(Option::as_ref).is_some_and(|c| aligned(index, row, c) && fits(start, index)))
-            .unwrap_or(first + count)
+            .unwrap_or(end)
     });
+    // ... so long as the later row's zone lets it take each row after it in the run as well: `table_zone` is not
+    // transitive, and a row the first row's zone agrees with may stop a scan from a later row, which may then find a
+    // shorter table. A later row in a zone already found to agree with every row after it needs no check; on an
+    // unzoned page none does, so the run is still looked at once.
+    let mut agreeing = vec![zone(first)];
+    let reach = (first + 1..reach)
+        .find(|&start| {
+            let z = zone(start);
+            if agreeing.contains(&z) {
+                return false;
+            }
+            agreeing.push(z);
+            !(start + 1..end).all(|l| table_zone(z, zone(l)))
+        })
+        .unwrap_or(reach);
     // Too few figures or leaders over the whole run: tried from the first tail with enough of them, if any; else from
     // the run's end. A long schedule of figures and then text is scanned once, not once from each of its rows.
     for (k, &(number, leader)) in all.iter().enumerate() {

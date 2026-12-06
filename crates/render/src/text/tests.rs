@@ -5092,6 +5092,38 @@ fn a_model_table_over_some_rows_of_a_native_table_keeps_the_whole_table() {
     assert_eq!(tables, [(3, 3)]);
 }
 
+/// A scan from a row before a model's table, too few figures to be a table, does not skip the scan from the model
+/// table's first row when that row's zone turns away a later row of the run: a model table over rows 1-3 and another
+/// over row 5, the run from row 0 stopped by a row set apart, leave rows 1-4 a table with their cells, and Copy of a
+/// row tab-separates its cells though they are only 20 points apart.
+#[test]
+fn a_model_table_in_a_run_of_too_few_figures_is_scanned_from_its_own_first_row() {
+    let lines = (0..9)
+        .map(|row| {
+            let (x, base) = (if row == 8 { 60.0 } else { 40.0 }, 100.0 + row as f32 * 14.0);
+            let (left, right) =
+                if (1..4).contains(&row) { (format!("{:04}", row), format!("{:04}", row * 7)) } else { ("abcd".into(), "efgh".into()) };
+            let mut line = Vec::new();
+            set(&mut line, &left, x, base, 10.0);
+            set(&mut line, &right, x + 40.0, base, 10.0);
+            line
+        })
+        .collect();
+    let t = page_of(lines);
+    assert!(t.layout_graph().tables().is_empty(), "no table without the model");
+    let table = crate::vision::LayoutClass::Table;
+    let fused = t.layout_graph_with_vision(&[over_rows(table, 1..4), over_rows(table, 5..6)]);
+    let tables: Vec<Vec<usize>> = fused.tables().iter().map(|table| table.rows.iter().map(|row| row.line).collect()).collect();
+    assert_eq!(tables, [vec![1, 2, 3, 4]]);
+    let layout = selection::SelectionLayout::from_graph(&t, fused);
+    let anchor = t.find("0001").first().map(|r| r.start).expect("row 1's first cell");
+    let head = t.find("0007").first().map(|r| r.end - 1).expect("row 1's last cell");
+    let g = &t.glyphs[head];
+    let at = [(g.rect[0] + g.rect[2]) / 2.0, (g.rect[1] + g.rect[3]) / 2.0];
+    let (_, selected) = layout.drag(&t, anchor, at, None).expect("a selection");
+    assert_eq!(layout.text(&t, &selected), "0001\t0007");
+}
+
 /// A long schedule of two columns, figures in its first rows and text in the rest, is too few figures to be a table
 /// from any of its rows: it is found so once, not by a scan from each row of figures to its end. So too when every
 /// other row is set a little to the right, and when a row after it, set apart, ends it.
