@@ -7382,15 +7382,15 @@ fn calculate_now_uses_calculation_order_and_bounds_recursion() {
     assert_eq!(field("qty"), ["11"]);
     assert_eq!(field("total"), ["12"]);
 
+    // A calculate script that calls calculateNow() itself (forms made in Acrobat do) joins the
+    // pass under way instead of starting another, so it neither recurses nor is refused.
     let recursive =
         Edit::SetFieldScript { name: "total".into(), event: "calculate".into(), script: Some("calculateNow(); event.value = 12;".into()) };
-    let refused = s.apply(id, recursive.clone()).unwrap_err();
-    assert!(refused.to_string().contains("calculateNow recursion limit exceeded"), "{refused:?}");
-    s.set_javascript(false);
     s.apply(id, recursive).unwrap();
-    s.set_javascript(true);
-    let error = s.run_javascript(id, "calculateNow();", None).unwrap_err();
-    assert!(error.to_string().contains("calculateNow recursion limit exceeded"), "{error:?}");
+    let out = s.run_javascript(id, "calculateNow(); console.println(getField('total').value);", None).unwrap();
+    assert!(out.error.is_none(), "{out:?}");
+    assert_eq!(out.console, ["12"]);
+    assert_eq!(s.get(id).unwrap().form.iter().find(|f| f.name == "total").unwrap().value, ["12"]);
     s.set_javascript(false);
     assert!(s.run_javascript(id, "calculateNow();", None).is_err());
     s.set_javascript(true);
