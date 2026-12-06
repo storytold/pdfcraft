@@ -519,6 +519,11 @@ impl Walker<'_> {
             (None, None) => f.value.plain().map(|v| f.saved_value(v.trim())).unwrap_or_default(),
         };
         self.push_events(&som, &f.scripts, f.calculate.as_ref(), f.validate.as_ref(), f.validate_message.as_deref());
+        let props = props.unwrap_or_else(|| Arc::clone(&f.common.props));
+        // A field with changes takes its display picture from its tree with them, as
+        // [`refresh_props`] does (a change to `format.picture` is in no other field member); a
+        // tree cut short keeps the template's, as the reader does.
+        let display_picture = if self.ov.props.contains_key(&som) && !props.cut { display_picture_of(&props) } else { f.display_picture.clone() };
         FormNode {
             name: f.common.name.clone().unwrap_or_else(|| "field".into()),
             som: som.clone(),
@@ -532,8 +537,8 @@ impl Walker<'_> {
             occur_max: Some(1),
             index,
             children: Vec::new(),
-            display_picture: f.display_picture.clone(),
-            props: props.unwrap_or_else(|| Arc::clone(&f.common.props)),
+            display_picture,
+            props,
             template_props,
         }
     }
