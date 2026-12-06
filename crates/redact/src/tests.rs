@@ -6683,6 +6683,69 @@ fn removing_actions_clears_a_direct_field_action() {
     assert!(!saved.windows(14).any(|w| w == b"SCRIPT_PAYLOAD"), "the script is still in the file");
 }
 
+/// Field graphs a file can draw in few objects: a field written in place under a `/Kids` array that
+/// holds it again, and a shared `/Kids` array. The walks end, and each action is counted once.
+#[test]
+fn field_walks_end_on_cyclic_and_shared_kids_arrays() {
+    use crate::sanitize::{Hidden, remove_hidden, scan};
+    let page = |fields: &str| {
+        vec![
+            format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields {fields} >> >>").into_bytes(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+            stream("", b""),
+        ]
+    };
+    let mut objs = page("[<< /T (a) /Kids 5 0 R >>]");
+    objs.push(b"[<< /T (b) /Kids 5 0 R /A 6 0 R >>]".to_vec());
+    objs.push(b"<< /S /JavaScript /JS (SCRIPT_PAYLOAD) >>".to_vec());
+    let mut doc = pdf(objs);
+    let counts: HashMap<Hidden, usize> = scan(&doc).into_iter().collect();
+    assert_eq!(counts[&Hidden::LinksActionsScripts], 1, "the cycle's one action");
+    remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap();
+    let saved = write_full(&doc, &SaveOptions::default()).unwrap();
+    assert!(!saved.windows(14).any(|w| w == b"SCRIPT_PAYLOAD"), "the script is still in the file");
+
+    let mut objs = page("[5 0 R 6 0 R]");
+    objs.push(b"<< /T (p) /Kids 7 0 R >>".to_vec());
+    objs.push(b"<< /T (q) /Kids 7 0 R >>".to_vec());
+    objs.push(b"[<< /T (c) /A 8 0 R >>]".to_vec());
+    objs.push(b"<< /S /JavaScript /JS (SCRIPT_PAYLOAD) >>".to_vec());
+    let mut doc = pdf(objs);
+    let counts: HashMap<Hidden, usize> = scan(&doc).into_iter().collect();
+    assert_eq!(counts[&Hidden::LinksActionsScripts], 1, "one field in a shared array, one action");
+    let removed: HashMap<Hidden, usize> = remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap().into_iter().collect();
+    assert_eq!(removed[&Hidden::LinksActionsScripts], 1);
+}
+
+/// A field dictionary with `/Subtype /Link` loses its `/A` in removal, so the scan counts it; a
+/// field that is a stream stays a stream with its data.
+#[test]
+fn field_actions_count_a_link_subtype_and_keep_a_stream_field() {
+    use crate::sanitize::{Hidden, remove_hidden, scan};
+    let base = |field: Vec<u8>| {
+        pdf(vec![
+            b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+            stream("", b""),
+            field,
+            b"<< /S /JavaScript /JS (SCRIPT_PAYLOAD) >>".to_vec(),
+        ])
+    };
+    let mut doc = base(b"<< /Subtype /Link /T (a) /A 6 0 R >>".to_vec());
+    let counts: HashMap<Hidden, usize> = scan(&doc).into_iter().collect();
+    assert_eq!(counts[&Hidden::LinksActionsScripts], 1, "{counts:?}");
+    remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap();
+    assert!(!doc.get(ObjRef::new(5, 0)).as_dict().unwrap().contains(b"A"));
+
+    let mut doc = base(stream("/T (a) /A 6 0 R", b"FIELD_STREAM_DATA"));
+    remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap();
+    let field = doc.get(ObjRef::new(5, 0));
+    assert!(matches!(&*field, Object::Stream(_)), "the field stream became {field:?}");
+    assert!(!field.as_dict().unwrap().contains(b"A"));
+}
+
 /// A direct annotation dictionary in `/Annots` holds its own action: removal clears it there, not
 /// only from annotations that are indirect objects.
 #[test]
