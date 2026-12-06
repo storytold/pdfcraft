@@ -15,6 +15,8 @@ use pdfcraft_render::text::TextFilter;
 use pdfcraft_render::{PageInfo, PageRenderer, RenderConfig, RenderRequest, RequestKind};
 
 #[cfg(not(target_arch = "wasm32"))]
+pub use pdfcraft_ocr::addon_manage;
+#[cfg(not(target_arch = "wasm32"))]
 pub use pdfcraft_ocr::addons;
 pub use pdfcraft_ocr::{
     ConfidenceBand, DETECTION_MODEL, Line, MergeStrategy, Models, Ocr, OcrError, OcrImage, PlacedWord, RECOGNITION_MODEL, Recognizer,
@@ -27,6 +29,7 @@ use crate::{DocId, Edit, EditError, Session};
 pub mod dictionary;
 pub mod engines;
 pub(crate) mod layer;
+pub mod models;
 
 #[cfg(target_arch = "wasm32")]
 pub use pdfcraft_ocr::LANGUAGES;

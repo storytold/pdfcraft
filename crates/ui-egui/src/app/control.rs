@@ -438,6 +438,16 @@ impl PdfCraftApp {
                 };
             }
             ("author", _) => self.comment_prefs.author = value.to_string(),
+            // The default OCR model, as Manage OCR Models' Use by Default sets it; blank for the
+            // built-in engine. A name that isn't installed is kept and named when recognition
+            // stops, never replaced by another model.
+            ("ocr-model", _) => {
+                let name = value.trim();
+                if !name.is_empty() && !crate::workflows::ocr_ui::valid_model_name(name) {
+                    return Err("ocr-model must be an OCR model name (ocr_models lists them), or blank for the built-in engine".into());
+                }
+                self.ocr_draft.model = (!name.is_empty()).then(|| name.to_string());
+            }
             ("folder-collapsed", _) => self.set_folder_collapsed(value)?,
             ("comment-tool-pinned", _) => {
                 self.comment_prefs.pinned = match value {

@@ -20,13 +20,15 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod addon_manage;
 pub mod addon_manifest;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod addons;
 pub mod confidence;
-pub mod languages;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod language_packs;
+pub mod languages;
 pub mod merge;
 mod ocrs;
 mod pitch;
