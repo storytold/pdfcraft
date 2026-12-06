@@ -106,6 +106,8 @@ pub struct Behavior {
     pub fill_text_border_color: Option<[f64; 3]>,
     /// JSON text: the Redact defaults.
     pub redact_prefs: Option<String>,
+    /// Export to Image's remembered resolution, in pixels per inch.
+    pub export_image_dpi: Option<f64>,
 }
 
 impl Behavior {
@@ -682,6 +684,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
             fill_text_border_shape: r.string("fill_text_border_shape"),
             fill_text_border_color: r.typed("fill_text_border_color"),
             redact_prefs: r.text("redact_prefs"),
+            export_image_dpi: r.f64("export_image_dpi"),
         }
     };
 

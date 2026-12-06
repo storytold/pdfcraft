@@ -56,11 +56,14 @@ pub struct ExportDraft {
 
 impl Default for ExportDraft {
     fn default() -> Self {
-        Self { dpi: 150.0, range: PageRange::default(), format: ImageFormat::Png, min_side: 0 }
+        Self { dpi: DEFAULT_DPI, range: PageRange::default(), format: ImageFormat::Png, min_side: 0 }
     }
 }
 
-const DPIS: [u32; 5] = [72, 96, 150, 300, 600];
+/// The default resolution Export to Image proposes before the user exports with another.
+pub(crate) const DEFAULT_DPI: f64 = 150.0;
+/// The resolutions Export to Image offers, in pixels per inch.
+pub(crate) const IMAGE_DPI: [f64; 5] = [72.0, 96.0, 150.0, 300.0, 600.0];
 const MIN_SIDES: [u32; 6] = [0, 16, 32, 64, 128, 256];
 const DEFAULT_QUALITY: u8 = 85;
 
@@ -81,9 +84,14 @@ fn params(kind: ExportKind, count: usize, current: usize) -> Vec<Param> {
     let mut rows = Vec::new();
     match kind {
         ExportKind::Image => {
-            let dpis =
-                DPIS.iter().map(|n| (n.to_string(), Label::from(crate::i18n::fmt(tl!("{dpi} pixels/inch"), &[("dpi", &n.to_string())])))).collect();
-            rows.push(Param::new("dpi", tl!("Resolution"), ParamKind::choice(dpis, Some("150".into()))));
+            let dpis = IMAGE_DPI
+                .iter()
+                .map(|n| {
+                    let s = (*n as u32).to_string();
+                    (s.clone(), Label::from(crate::i18n::fmt(tl!("{dpi} pixels/inch"), &[("dpi", &s)])))
+                })
+                .collect();
+            rows.push(Param::new("dpi", tl!("Resolution"), ParamKind::choice(dpis, Some((DEFAULT_DPI as u32).to_string()))));
             let formats = ["png", "jpeg", "tiff"]
                 .iter()
                 .map(|id| {
@@ -115,7 +123,8 @@ fn params(kind: ExportKind, count: usize, current: usize) -> Vec<Param> {
 /// The dialog's opening values: the last used ones.
 fn fields_of(d: &ExportDraft) -> DialogFields {
     let mut fields = DialogFields::new();
-    fields.set("dpi", FieldValue::Text((d.dpi as u32).to_string()));
+    let dpi = if IMAGE_DPI.contains(&d.dpi) { d.dpi } else { DEFAULT_DPI };
+    fields.set("dpi", FieldValue::Text((dpi.round() as u32).to_string()));
     fields.set("format", FieldValue::Text(format_id(d.format).into()));
     if let ImageFormat::Jpeg { quality } = d.format {
         fields.set("quality", FieldValue::Number(f64::from(quality)));
@@ -173,7 +182,9 @@ pub(crate) fn pass(ctx: &egui::Context, app: &mut PdfCraftApp) {
         if let Some(range) = PageRangeOptions::value(f, "pages") {
             d.range = range;
         }
-        if let Some(dpi) = f.text("dpi").and_then(|t| t.parse::<f64>().ok()) {
+        if kind == ExportKind::Image
+            && let Some(dpi) = f.text("dpi").and_then(|t| t.parse::<f64>().ok()).filter(|v| IMAGE_DPI.contains(v))
+        {
             d.dpi = dpi;
         }
         if let Some(n) = f.text("min").and_then(|t| t.parse::<u32>().ok()) {
