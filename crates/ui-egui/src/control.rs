@@ -1,8 +1,10 @@
 //! The UI control channel: lets an agent see and drive the running app.
 //!
-//! **Opt-in only.** Nothing here runs unless the app is started with `--control <file>` (or a
-//! test attaches a [`ControlChannel`]). The transport is the framework's `server::listen`: loopback
-//! only, a random port, and every connection must first present the random token written to `<file>`.
+//! **Opt-in only.** Nothing here runs unless the app is started with `--control <file>`, the
+//! ArtCraft Launcher's AI agents switch lets agents into the window ([`crate::agents`], whose
+//! requests run held to the agent folders), or a test attaches a [`ControlChannel`]. The transport
+//! is the framework's `server::listen`: loopback only, and every connection must first prove it
+//! holds the token.
 //!
 //! The channel, the injected-input queue, the screenshot queue and the access tree belong to the
 //! framework (`craft::automation`). This module is the app's method table over it: the framework's
@@ -37,6 +39,7 @@
 //!   reports the choice and `ui.state.theme` reports the resolved light/dark colours.
 //!   `form-reminder=on|off` persists ordinary form reminders. `ui.state.show_form_field_reminder` reports the setting.
 //!   `show_page_edge_shadows=true|false` controls page decoration app-wide.
+//!   `rulers=on|off` shows or hides horizontal and vertical canvas rulers; `ui.state.rulers` reports it.
 //!   `comment-tool-pinned=true|false` remembers the annotation quick bar's pin across restarts.
 //!   `folder-collapsed=<folder>=on|off` folds a pinned folder on Home down to its heading or
 //!   opens it again; `ui.state.pinned_folders` lists each pinned folder and whether it is.
@@ -73,6 +76,8 @@ impl PdfCraftApp {
     /// Answers the control requests of this frame and finishes the screenshots that are due. Runs in the
     /// logic phase; the runtime and fonts are installed at creation (L-227), so every frame can answer.
     pub(crate) fn control_logic(&mut self, ctx: &egui::Context) {
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::agents::sync(self, ctx);
         let Some(mut channel) = self.control.take() else { return };
         let host = WindowHost::of(ctx);
         let document = Some(self.capture_document());
@@ -80,8 +85,15 @@ impl PdfCraftApp {
         let finished = channel.captures.drain(motion::now(), document);
         channel.finish_captures(finished, &mut |_path, _png| Err("ui.screenshot writes no files; omit path".to_string()));
         channel.poll_input(&host);
+        // The agents link's requests run held to the agent folders; the launch options' as before.
+        let guard = self.agent_guard.clone();
         while let Some(req) = channel.next_request() {
-            let reply = self.answer(ctx, &req);
+            let reply = crate::agent_scope::confine(guard.as_ref(), || self.answer(ctx, &req));
+            if let Some(guard) = &guard
+                && matches!(reply, Reply::AfterInput)
+            {
+                self.hold_agent_input(guard.clone());
+            }
             let settle = settle_ms(ctx.global_style().animation_time);
             channel.settle(req, reply, document, settle);
         }
@@ -119,6 +131,14 @@ impl PdfCraftApp {
     /// The reply to one request: the framework's methods, then the app's.
     fn answer(&mut self, ctx: &egui::Context, req: &ControlRequest) -> Reply {
         let (method, params) = (req.method.as_str(), &req.params);
+        // An agent's request bound to the agent folders it was checked against (`crate::agents`).
+        #[cfg(not(target_arch = "wasm32"))]
+        if method == crate::agents::BOUND_CALL {
+            return match crate::agents::bound_request(self, params) {
+                Ok((method, params)) => self.answer(ctx, &ControlRequest::new(method, params).0),
+                Err(e) => Reply::from_result(Err(e)),
+            };
+        }
         let host = WindowHost::of(ctx);
         if let Some(queued) = input_method(method, params, &host, ViewportId::ROOT, &|_, _| None) {
             return match queued {

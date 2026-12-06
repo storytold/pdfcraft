@@ -9,7 +9,7 @@ use craft::ui::list::{ListRow, RowInk, ThumbAspect};
 use craft::ui::menu::Menu;
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::Label;
-use craft::ui::sections::{HeaderAction, HeaderCommand, Panel, Section};
+use craft::ui::sections::{HeaderAction, Panel, Section};
 use craft::ui::tile_grid::{CaptionPlace, Tile, TileGrid, TileGroup};
 
 use super::{Availability, PdfCraftApp, ToolGroup, ToolItem, catalog};
@@ -23,7 +23,7 @@ const EDIT_CONTENT_SHOWN: usize = 5;
 /// Other options: the tools Acrobat's Edit panel links to.
 const EDIT_OTHER_TOOLS: [&str; 3] = ["combine", "redact", "form"];
 
-/// Edit a PDF, laid out as Acrobat's Edit panel: the title with Preferences and Close; Format text
+/// Edit a PDF, laid out as Acrobat's Edit panel under the dock's header (its title, Back and Close): Format text
 /// while text is being edited or added; Modify page as a row of icon buttons and Organize pages;
 /// Add content with the rarer items under More; and Other options, the neighbouring tools.
 /// Edit text & images itself is on the floating toolbar, and on from the moment Edit opens.
@@ -33,16 +33,7 @@ pub(super) fn edit_panel(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static T
     let item = |command: &str| items().find(|i| i.command == command);
     let mut run = None;
     let mut tool = None;
-    // Back to All tools only when Edit was opened from there; the Edit tab is its own way back.
-    let from_all_tools = app.mode != crate::Mode::Edit;
-    // "Edit" under the Edit tab, as Acrobat titles it; the tool's own name from All tools.
-    let title = if from_all_tools { tl!(g.label) } else { tl!("Edit") }.to_string();
-    let mut commands = Vec::new();
-    if from_all_tools {
-        commands.push(HeaderCommand::new(IconId::new("chevron_left"), "tools.all"));
-    }
-    commands.push(HeaderCommand::new(IconId::new("settings"), "app.preferences"));
-    let shown = Panel::new(title).titled().commands(commands).actions([HeaderAction::Close]).show(ui, |ui, _| {
+    Panel::new(tl!(g.label).to_string()).show(ui, |ui, _| {
         // Several objects selected: how many, and how to move them. Acrobat's panel has no idle hint.
         let count =
             app.active_ids().filter(|_| app.quick_tool == crate::QuickTool::EditText).map_or(0, |(i, _)| app.views[i].session.objects.count());
@@ -51,9 +42,12 @@ pub(super) fn edit_panel(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static T
             Text::new(tl!("Drag the selection to move it. Esc clears the selection.").to_string()).show(ui);
         }
         // Format text at the top while text is selected or being added.
-        format_section(app, ui);
+        let formatting = format_section(app, ui);
 
-        Section::fixed(tl!("Modify page").to_string()).show(ui, |ui, _| {
+        // The first section under the header needs no rule above it: the header already ends there.
+        let modify = Section::fixed(tl!("Modify page").to_string());
+        let modify = if formatting { modify } else { modify.quiet_header() };
+        modify.show(ui, |ui, _| {
             Row::new().show(ui, |ui, _| {
                 for i in EDIT_PAGE_BUTTONS.iter().filter_map(|c| item(c)) {
                     // Enabled as the command itself is: a document that forbids page assembly refuses these.
@@ -109,9 +103,6 @@ pub(super) fn edit_panel(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static T
             }
         });
     });
-    if shown.output.closed.is_some() || shown.output.action == Some(HeaderAction::Close) {
-        app.set_left_open(false);
-    }
     if let Some(id) = tool {
         app.select_tool(ui.ctx(), id);
     }
@@ -286,7 +277,8 @@ fn centred_text(cx: &craft::ui::primitives::ContentPainterCx<'_>, at: egui::Pos2
 
 /// Edit a PDF ▸ Format text: for the selected added text (one undoable change), or the style
 /// new text gets.
-fn format_section(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+/// Whether it showed anything.
+fn format_section(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
     use crate::format_text_ui::{Target, panel};
     let page_fonts = |app: &PdfCraftApp, view: usize, page: usize, include_choice_only: bool| -> Vec<(String, String)> {
         app.views
@@ -308,7 +300,7 @@ fn format_section(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         let fmt = ed.selection_formatting(&sources);
         ed.sync_selection_look(&fmt);
         panel(app, ui, i, Target::Paragraph(Box::new(ed)), Some(&fmt), &sources);
-        return;
+        return true;
     }
     // Typing added text: the box's formatting, and alignment for the lines a selection touches.
     if let Some(i) = app.active_ids().map(|(i, _)| i)
@@ -319,7 +311,7 @@ fn format_section(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         }
         let sources = page_fonts(app, i, draft.page, false);
         panel(app, ui, i, Target::Draft(Box::new(draft)), None, &sources);
-        return;
+        return true;
     }
     let image = app.active_ids().and_then(|(i, id)| {
         let (page, index) = app.views.get(i)?.session.content.selected?;
@@ -337,7 +329,7 @@ fn format_section(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             Some(crate::content_ui::ImageAction::Replace) => app.replace_image_dialog(page, index),
             None => {}
         }
-        return;
+        return true;
     }
     let selected = app.active_ids().and_then(|(i, id)| {
         let (page, index) = app.views.get(i)?.session.content.selected?;
@@ -352,6 +344,7 @@ fn format_section(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         Some((i, page, index, text)) => {
             let sources = page_fonts(app, i, page, false);
             panel(app, ui, i, Target::Added { page, index, text }, None, &sources);
+            true
         }
         None if app.quick_tool == crate::QuickTool::AddText => {
             crate::content_ui::hint(ui);
@@ -365,8 +358,9 @@ fn format_section(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 None => (0, Vec::new()),
             };
             panel(app, ui, view, Target::Armed(armed), None, &sources);
+            true
         }
-        None => {}
+        None => false,
     }
 }
 
