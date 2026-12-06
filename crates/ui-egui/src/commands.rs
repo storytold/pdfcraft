@@ -134,7 +134,7 @@ impl PdfCraftApp {
             crate::menus::PASTE => Some("page.paste"),
             _ => None,
         };
-        if !organize && !self.is_preparing() && id == crate::menus::PASTE && fired.pasted.is_some() {
+        if !organize && id == crate::menus::PASTE && fired.pasted.is_some() {
             if let Some(i) = self.active.filter(|&i| i < self.views.len()) {
                 self.paste_from_clipboard_at(ctx, i, fired.pasted.as_ref(), fired.paste_at);
             }
@@ -316,7 +316,8 @@ impl PdfCraftApp {
                 || self.active.and_then(|i| self.views.get(i)).is_some_and(|v| {
                     // Selected text, or a picked picture, which Copy takes in its original format.
                     !v.organize
-                        && (v.session.all_text
+                        && (self.is_preparing() && v.session.prepare.selected.is_some()
+                            || v.session.all_text
                             || v.selection_waits_for_text().is_some()
                             || v.selected_text().is_some_and(|t| !t.is_empty())
                             || v.session.picked_image.is_some()
@@ -613,7 +614,9 @@ impl PdfCraftApp {
                 let on = !self.full_screen();
                 self.set_full_screen(on);
             }
+            "view.full_screen_with_menu_bar" => self.toggle_full_screen_with_menu_bar(),
             "view.read_mode" => self.switch_mode(ctx, if self.mode == Mode::Read { Mode::AllTools } else { Mode::Read }, false),
+            "view.rulers" => self.show_rulers = !self.show_rulers,
             "view.split" => self.toggle_split(ctx),
             crate::viewer_prefs::TOGGLE => self.toggle_interface(),
             "view.previous_view" | "view.next_view" => {
@@ -791,6 +794,7 @@ impl PdfCraftApp {
                 self.marks_draft.focused_box = 5;
                 self.open_marks(ctx, pdfcraft_engine::MarkKind::HeaderFooter, false);
             }
+            "edit.bates_files" => self.open_bates_files(ctx),
             "prepress.marks" => self.open_printer_marks(ctx),
             "edit.header_footer.remove" | "edit.watermark.remove" | "edit.background.remove" | "prepress.marks.remove" => {
                 use pdfcraft_engine::MarkKind as K;
