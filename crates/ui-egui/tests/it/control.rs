@@ -1627,6 +1627,7 @@ fn a_toolbar_dropped_beside_the_page_stands_in_a_column() {
         ok(&mut h, &c, "ui.set", json!({"key":"mode","value":"edit"}));
         h.run_steps(3);
         ok(&mut h, &c, "ui.dock.apply", json!({"action":{"Move":{"panel":"toolbar","anchor":"document","placement":{"Edge":edge}}}}));
+        let mut tall: Option<(usize, f32)> = None;
         for height in [900.0, 360.0] {
             h.set_size(egui::vec2(1400.0, height));
             h.run_steps(6);
@@ -1637,12 +1638,20 @@ fn a_toolbar_dropped_beside_the_page_stands_in_a_column() {
                 h.query_all_by_role(Role::Button).map(|node| node.rect()).filter(|r| rail.contains(r.center()) && r.width() > 8.0).collect();
             assert!(tools.len() > 2, "{edge}, height {height}: {} tools on the toolbar", tools.len());
             assert!(tools.iter().all(|r| r.bottom() <= pages.bottom() + 1.0), "{edge}, height {height}: a tool below the page area");
-            if height > 800.0 {
-                let column = tools[0].center().x;
-                assert!(
-                    tools.iter().all(|r| (r.center().x - column).abs() < r.width() / 2.0),
-                    "{edge}: the tools stand in more than one column: {tools:?}"
-                );
+            match tall {
+                None => {
+                    let column = tools[0].center().x;
+                    assert!(
+                        tools.iter().all(|r| (r.center().x - column).abs() < r.width() / 2.0),
+                        "{edge}: the tools stand in more than one column: {tools:?}"
+                    );
+                    tall = Some((tools.len(), rail.width()));
+                }
+                // The short window shows every tool the tall one did, in more columns.
+                Some((count, width)) => {
+                    assert_eq!(tools.len(), count, "{edge}: the short window shows fewer tools");
+                    assert!(rail.width() > width, "{edge}: the short window keeps one column: {} points", rail.width());
+                }
             }
         }
     }
