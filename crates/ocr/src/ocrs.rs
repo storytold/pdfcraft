@@ -3,6 +3,7 @@
 //! confidence, so its words have `confidence: None`.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use rten_imageproc::{RectF, RotatedRect};
 
@@ -28,8 +29,51 @@ fn checked_len(width: u32, height: u32) -> Result<usize, OcrError> {
     pixels.checked_mul(4).ok_or(OcrError::ImageTooLarge)
 }
 
-/// The languages the models read (ISO 639-1); all use the Latin alphabet without accents.
-pub const LANGUAGES: &[(&str, &str)] = &[("en", "English")];
+/// The languages recognition offers. English uses the ocrs model. Chinese and the accented
+/// Latin languages use a PP-OCR model on the same detector when that model is installed.
+pub const LANGUAGES: &[(&str, &str)] = &[
+    ("en", "English"),
+    ("zh", "Chinese (Simplified) and English"),
+    ("la", "Latin (accented)"),
+    ("fr", "French"),
+    ("de", "German"),
+    ("es", "Spanish"),
+    ("pt", "Portuguese"),
+    ("it", "Italian"),
+    ("nl", "Dutch"),
+    ("da", "Danish"),
+    ("no", "Norwegian"),
+    ("sv", "Swedish"),
+    ("is", "Icelandic"),
+    ("fi", "Finnish"),
+    ("cs", "Czech"),
+    ("pl", "Polish"),
+];
+
+pub const CHINESE_MODEL: &str = "chinese-recognition.onnx";
+pub const CHINESE_DICTIONARY: &str = "chinese-keys.txt";
+pub const LATIN_MODEL: &str = "latin-recognition.onnx";
+pub const LATIN_DICTIONARY: &str = "latin-keys.txt";
+
+/// `(code, model file, dictionary file, output classes)`. The class count is CTC blank plus
+/// one dictionary line plus the appended space, so a truncated dictionary fails at load.
+const PP_OCR: &[(&str, &str, &str, usize)] = &[
+    ("zh", CHINESE_MODEL, CHINESE_DICTIONARY, 6625),
+    ("la", LATIN_MODEL, LATIN_DICTIONARY, 504),
+    ("fr", LATIN_MODEL, LATIN_DICTIONARY, 504),
+    ("de", LATIN_MODEL, LATIN_DICTIONARY, 504),
+    ("es", LATIN_MODEL, LATIN_DICTIONARY, 504),
+    ("pt", LATIN_MODEL, LATIN_DICTIONARY, 504),
+    ("it", LATIN_MODEL, LATIN_DICTIONARY, 504),
+    ("nl", LATIN_MODEL, LATIN_DICTIONARY, 504),
+    ("da", LATIN_MODEL, LATIN_DICTIONARY, 504),
+    ("no", LATIN_MODEL, LATIN_DICTIONARY, 504),
+    ("sv", LATIN_MODEL, LATIN_DICTIONARY, 504),
+    ("is", LATIN_MODEL, LATIN_DICTIONARY, 504),
+    ("fi", LATIN_MODEL, LATIN_DICTIONARY, 504),
+    ("cs", LATIN_MODEL, LATIN_DICTIONARY, 504),
+    ("pl", LATIN_MODEL, LATIN_DICTIONARY, 504),
+];
 
 /// The model files, as named in ATTRIBUTION.toml.
 pub const DETECTION_MODEL: &str = "text-detection.onnx";
@@ -70,7 +114,27 @@ impl Models {
     /// Look for the models: `$PDFCRAFT_MODELS`, then `models/` beside the executable (and
     /// `Resources/models` in a macOS bundle), then the source tree's `assets/models/`.
     pub fn find() -> Option<Models> {
-        Self::search_dirs().iter().find_map(|d| Self::in_dir(d))
+        Self::find_for("en")
+    }
+
+    /// English is the ocrs pair. Another offered language is that detector plus its own
+    /// recognition model (the dictionary sits beside it).
+    pub fn find_for(language: &str) -> Option<Models> {
+        Self::find_for_in(&Self::search_dirs(), language)
+    }
+
+    /// [`Models::find_for`] over `dirs`: the one rule both reading and availability use.
+    fn find_for_in(dirs: &[PathBuf], language: &str) -> Option<Models> {
+        let Some((model, dictionary, _)) = pp_ocr_spec(language) else {
+            return dirs.iter().find_map(|d| Self::in_dir(d));
+        };
+        dirs.iter().find_map(|dir| {
+            let detection = [DETECTION_MODEL, "text-detection.rten"].into_iter().map(|name| dir.join(name)).find(|path| path.is_file())?;
+            if !dir.join(model).is_file() || dictionary_file(dir, dictionary).is_none() {
+                return None;
+            }
+            Some(Models { detection, recognition: dir.join(model) })
+        })
     }
 
     /// The directories [`Models::find`] looks in, in order.
@@ -154,11 +218,22 @@ impl Ocr {
         Self::with_models(load(DETECTION_MODEL, DETECTION_MODEL_SHA256, detection)?, load(RECOGNITION_MODEL, RECOGNITION_MODEL_SHA256, recognition)?)
     }
 
+    /// The detector alone, for a language another model reads (PP-OCR): English recognition
+    /// is then not available from this engine.
+    fn load_detector(detection: &Path) -> Result<Ocr, OcrError> {
+        let model = rten::Model::load_file(detection).map_err(|e| OcrError::Load(detection.display().to_string(), e.to_string()))?;
+        Self::with_engine(model, None)
+    }
+
     fn with_models(detection: rten::Model, recognition: rten::Model) -> Result<Ocr, OcrError> {
+        Self::with_engine(detection, Some(recognition))
+    }
+
+    fn with_engine(detection: rten::Model, recognition: Option<rten::Model>) -> Result<Ocr, OcrError> {
         let detector_input = detector_input(&detection);
         let params = ocrs::OcrEngineParams {
             detection_model: Some(detection),
-            recognition_model: Some(recognition),
+            recognition_model: recognition,
             alphabet: Some(ALPHABET.into()),
             ..Default::default()
         };
@@ -173,21 +248,59 @@ impl Ocr {
 
     /// Recognise the text in an RGBA (or RGB, or grey) image, `width` × `height` pixels.
     pub fn recognize(&self, pixels: &[u8], width: u32, height: u32) -> Result<Vec<Line>, OcrError> {
+        self.recognize_reading(pixels, width, height, None, "")
+    }
+
+    /// The same as [`Self::recognize`]. When `ppocr` is set, detection still uses this engine
+    /// and each line is read by that model instead of the English recogniser.
+    fn recognize_reading(
+        &self,
+        pixels: &[u8],
+        width: u32,
+        height: u32,
+        ppocr: Option<&crate::ppocr::PpOcr>,
+        preferred: &str,
+    ) -> Result<Vec<Line>, OcrError> {
         if pixels.is_empty() {
             return Err(OcrError::EmptyImage);
         }
         let want = checked_len(width, height)?;
-        // ocrs wants 1 or 3 channels.
-        let rgb: std::borrow::Cow<[u8]> = if pixels.len() == want {
+        // ocrs wants 1 or 3 channels. PP-OCR wants three.
+        let mut rgb: std::borrow::Cow<[u8]> = if pixels.len() == want {
             pixels.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect::<Vec<u8>>().into()
         } else {
             pixels.into()
         };
+        let count = (width as usize).saturating_mul(height as usize).max(1);
+        if ppocr.is_some() && rgb.len() / count == 1 {
+            rgb = rgb.iter().flat_map(|p| [*p, *p, *p]).collect::<Vec<_>>().into();
+        }
         let err = |e: &dyn std::fmt::Display| OcrError::Recognize(e.to_string());
         let source = ocrs::ImageSource::from_bytes(&rgb, (width, height)).map_err(|e| err(&e))?;
         let input = self.engine.prepare_input(source).map_err(|e| err(&e))?;
         let found = self.detect_words(&rgb, width, height, &input)?;
         let mut lines = self.engine.find_text_lines(&input, &found);
+        if let Some(ppocr) = ppocr {
+            let mut result = Vec::new();
+            for line in lines {
+                // The line is cut out along its own direction, so a slanted line reaches the model
+                // level; its word boxes are measured in that frame and come back as page boxes.
+                let frame = crate::ppocr::Frame::from_up_axes(line.iter().map(|r| [r.up_axis().x, r.up_axis().y]));
+                let words: Vec<[f32; 4]> = line.iter().map(|r| frame.bounds(r.corners().map(|c| [c.x, c.y]))).collect();
+                let word_height = median_height(&words);
+                let mut read = Vec::new();
+                for piece in line_pieces(&words) {
+                    let crop = pad_piece(piece, word_height);
+                    for (text, rect) in ppocr.words(&rgb, width, height, frame, crop, preferred)? {
+                        read.push(Word::new(text, frame.page_bounds(fit_to_found(rect, &words, piece)), "ppocr"));
+                    }
+                }
+                if !read.is_empty() {
+                    result.push(Line { words: read });
+                }
+            }
+            return Ok(result);
+        }
         let before: Vec<Option<RectF>> = lines.iter_mut().map(|l| pad_line(l)).collect();
         let read = self.engine.recognize_text(&input, &lines).map_err(|e| err(&e))?;
         use ocrs::TextItem;
@@ -261,23 +374,60 @@ pub struct OcrsRecognizer {
     /// Loaded from bytes ([`OcrsRecognizer::from_ocr`]), not from model files: it stays
     /// available without them.
     in_memory: bool,
+    /// Loaded with the English recognition model; without it the engine only detects, for the
+    /// languages a PP-OCR model reads.
+    reads_english: bool,
+    /// Where the PP-OCR models are looked for ([`Models::search_dirs`] when it was loaded).
+    dirs: Vec<PathBuf>,
+    /// PP-OCR models loaded on first use, keyed by model file name so French and German share one.
+    extra: Mutex<Vec<(&'static str, Arc<crate::ppocr::PpOcr>)>>,
 }
 
 impl OcrsRecognizer {
+    fn new(engine: Ocr, in_memory: bool, reads_english: bool, dirs: Vec<PathBuf>) -> OcrsRecognizer {
+        OcrsRecognizer { engine, in_memory, reads_english, dirs, extra: Mutex::new(Vec::new()) }
+    }
+
     /// Load the models from `models`.
     pub fn load(models: &Models) -> Result<OcrsRecognizer, OcrError> {
-        Ok(OcrsRecognizer { engine: Ocr::load(models)?, in_memory: false })
+        Ok(Self::new(Ocr::load(models)?, false, true, Models::search_dirs()))
     }
 
     /// A recogniser loaded some other way than from model files: the web build downloads the
     /// models and loads them with [`Ocr::from_bytes`].
     pub fn from_ocr(engine: Ocr) -> OcrsRecognizer {
-        OcrsRecognizer { engine, in_memory: true }
+        Self::new(engine, true, true, Models::search_dirs())
     }
 
     /// Load the models found by [`Models::find`].
     pub fn find() -> Result<OcrsRecognizer, OcrError> {
         Self::load(&Models::find().ok_or(OcrError::NoModels)?)
+    }
+
+    /// A recogniser that reads `language`, from the same files [`models_installed`] counts: the
+    /// English pair when it is installed (its detector serves every language), otherwise, for a
+    /// language a PP-OCR model reads, the detector beside that model.
+    pub fn find_for(language: &str) -> Result<OcrsRecognizer, OcrError> {
+        Self::find_for_in(Models::search_dirs(), language)
+    }
+
+    fn find_for_in(dirs: Vec<PathBuf>, language: &str) -> Result<OcrsRecognizer, OcrError> {
+        if let Some(pair) = Models::find_for_in(&dirs, "en") {
+            return Ok(Self::new(Ocr::load(&pair)?, false, true, dirs));
+        }
+        if pp_ocr_spec(language).is_none() {
+            return Err(OcrError::NoModels);
+        }
+        let models = Models::find_for_in(&dirs, language).ok_or(OcrError::NoModels)?;
+        Ok(Self::new(Ocr::load_detector(&models.detection)?, false, false, dirs))
+    }
+
+    /// Whether this recogniser can read `language` with the files it has now.
+    pub fn reads(&self, language: &str) -> bool {
+        match pp_ocr_spec(language) {
+            Some(_) => Models::find_for_in(&self.dirs, language).is_some(),
+            None => self.reads_english && LANGUAGES.iter().any(|(code, _)| *code == language),
+        }
     }
 }
 
@@ -294,9 +444,158 @@ impl Recognizer for OcrsRecognizer {
         LANGUAGES.iter().map(|(c, n)| ((*c).to_string(), (*n).to_string())).collect()
     }
 
-    fn recognize(&self, image: &OcrImage, _options: &RecognizeOptions) -> Result<Vec<Line>, OcrError> {
-        self.engine.recognize(image.rgba(), image.width(), image.height())
+    fn recognize(&self, image: &OcrImage, options: &RecognizeOptions) -> Result<Vec<Line>, OcrError> {
+        if pp_ocr_spec(&options.language).is_none() {
+            if !self.reads_english {
+                return Err(OcrError::NoModels);
+            }
+            return self.engine.recognize(image.rgba(), image.width(), image.height());
+        }
+        let reader = self.ppocr_for(&options.language)?;
+        self.engine.recognize_reading(image.rgba(), image.width(), image.height(), Some(&reader), preferred_letters(&options.language))
     }
+}
+
+impl OcrsRecognizer {
+    /// The PP-OCR model for `language`, found by the same rule as [`models_installed`] and
+    /// loaded once. The load runs outside the lock, so another language's reading is not held up.
+    fn ppocr_for(&self, language: &str) -> Result<Arc<crate::ppocr::PpOcr>, OcrError> {
+        let (model, dictionary, classes) = pp_ocr_spec(language).ok_or(OcrError::NoModels)?;
+        let cached = |slot: &[(&'static str, Arc<crate::ppocr::PpOcr>)]| slot.iter().find(|(name, _)| *name == model).map(|(_, m)| Arc::clone(m));
+        if let Some(loaded) = cached(&self.extra.lock().unwrap_or_else(|e| e.into_inner())) {
+            return Ok(loaded);
+        }
+        let models = Models::find_for_in(&self.dirs, language).ok_or(OcrError::NoModels)?;
+        let dict = dictionary_beside(&models.recognition, dictionary).ok_or(OcrError::NoModels)?;
+        let loaded = Arc::new(crate::ppocr::PpOcr::load(&models.recognition, &dict, classes)?);
+        let mut slot = self.extra.lock().unwrap_or_else(|e| e.into_inner());
+        // Another thread may have loaded the same model meanwhile; keep the first.
+        if let Some(first) = cached(&slot) {
+            return Ok(first);
+        }
+        slot.push((model, Arc::clone(&loaded)));
+        Ok(loaded)
+    }
+}
+
+fn pp_ocr_spec(language: &str) -> Option<(&'static str, &'static str, usize)> {
+    PP_OCR.iter().find(|(code, ..)| *code == language).map(|(_, model, dictionary, classes)| (*model, *dictionary, *classes))
+}
+
+/// Letters a document language prefers when two readings are close. Empty means no preference.
+pub fn preferred_letters(language: &str) -> &'static str {
+    match language {
+        "fr" => "àâæçéèêëîïôœùûüÿÀÂÆÇÉÈÊËÎÏÔŒÙÛÜŸ",
+        "de" => "äöüßÄÖÜẞ",
+        "es" => "áéíñóúü¿¡ÁÉÍÑÓÚÜ",
+        "pt" => "áàâãçéêíóôõúÁÀÂÃÇÉÊÍÓÔÕÚ",
+        "it" => "àèéìíîòóùÀÈÉÌÍÎÒÓÙ",
+        "nl" => "áéíóúëïöüÁÉÍÓÚËÏÖÜ",
+        "da" | "no" => "åæøÅÆØ",
+        "sv" | "fi" => "åäöÅÄÖ",
+        "is" => "áðéíóúýþæöÁÐÉÍÓÚÝÞÆÖ",
+        "cs" => "áčďéěíňóřšťúůýžÁČĎÉĚÍŇÓŘŠŤÚŮÝŽ",
+        "pl" => "ąćęłńóśźżĄĆĘŁŃÓŚŹŻ",
+        _ => "",
+    }
+}
+
+/// Whether `language` can be read from the installed model files. English is the ocrs pair.
+/// The other offered languages need the detector plus their recognition model and dictionary.
+pub fn models_installed(language: &str) -> bool {
+    LANGUAGES.iter().any(|(code, _)| *code == language) && Models::find_for(language).is_some()
+}
+
+/// Whether a PP-OCR model reads `language` (every offered language but English).
+pub fn reads_with_ppocr(language: &str) -> bool {
+    pp_ocr_spec(language).is_some()
+}
+
+/// `latin-keys.txt` is the attributed name. A checkout that still has `latin-dict.txt` (the
+/// same one-character-per-line dictionary) is accepted so recognition can start.
+pub(crate) fn dictionary_beside(model: &Path, name: &str) -> Option<PathBuf> {
+    dictionary_file(model.parent()?, name)
+}
+
+fn dictionary_file(dir: &Path, name: &str) -> Option<PathBuf> {
+    let primary = dir.join(name);
+    if primary.is_file() {
+        return Some(primary);
+    }
+    if name == LATIN_DICTIONARY {
+        let alt = dir.join("latin-dict.txt");
+        if alt.is_file() {
+            return Some(alt);
+        }
+    }
+    None
+}
+
+const PIECE_ASPECT: f32 = 40.0;
+
+/// How far a PP-OCR crop reaches past the piece of a line the detector found, as fractions of
+/// the line's median word height: above and below, and before and after. The found boxes clip
+/// the first and last letters and the dots of a capital umlaut, as [`LINE_PAD_ACROSS`] describes
+/// for English; PaddleOCR, too, cuts its line images from widened detector boxes. Chosen on the
+/// generated German letter scans (200 and 300 dpi, rotated, blurred, noised, JPEG) and the
+/// named-language tests (`latin_ocr_keeps_*`): more padding reads some German scans a little
+/// better but flips letters in the single-line Polish, Czech or Icelandic tests; of the values
+/// tried, these kept every one of those tests and read the German scans best.
+const PIECE_PAD_ACROSS: f32 = 0.03;
+const PIECE_PAD_ALONG: f32 = 0.1;
+
+/// A word's box from the recogniser's columns (`rect`) fitted to the boxes the detector found on
+/// its line (`found`), all in the line's frame: its height is theirs where it overlaps them, so it
+/// is as tall as its own ink, not as the whole piece; along the line it stays within them. A word
+/// over no found box keeps `rect` within `piece`.
+fn fit_to_found(rect: [f32; 4], found: &[[f32; 4]], piece: [f32; 4]) -> [f32; 4] {
+    let [l, _, r, _] = rect;
+    let over = found
+        .iter()
+        .filter(|f| f[2].min(r) - f[0].max(l) > 0.0)
+        .copied()
+        .reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]);
+    let Some(ink) = over else {
+        return clip(rect, Some(RectF::from_tlbr(piece[1], piece[0], piece[3], piece[2])));
+    };
+    let (x0, x1) = (l.max(ink[0]), r.min(ink[2]));
+    if x0 < x1 { [x0, ink[1], x1, ink[3]] } else { [l, ink[1], r, ink[3]] }
+}
+
+/// The median height of a line's word boxes ([left, top, right, bottom]).
+fn median_height(words: &[[f32; 4]]) -> f32 {
+    let mut heights: Vec<f32> = words.iter().map(|w| w[3] - w[1]).filter(|h| h.is_finite() && *h > 0.0).collect();
+    heights.sort_by(f32::total_cmp);
+    heights.get(heights.len() / 2).copied().unwrap_or(0.0)
+}
+
+/// The crop a piece of a line is read from: the piece widened by [`PIECE_PAD_ACROSS`] and
+/// [`PIECE_PAD_ALONG`] of `height`, the line's word height.
+fn pad_piece(piece: [f32; 4], height: f32) -> [f32; 4] {
+    let (across, along) = (PIECE_PAD_ACROSS * height, PIECE_PAD_ALONG * height);
+    let [l, t, r, b] = piece;
+    [l - along, t - across, r + along, b + across]
+}
+
+/// Gather word boxes into pieces no wider than [`PIECE_ASPECT`] heights. A single word that is
+/// already wider stays one piece, so one long line cannot fail the page.
+fn line_pieces(words: &[[f32; 4]]) -> Vec<[f32; 4]> {
+    let union = |a: [f32; 4], b: [f32; 4]| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])];
+    let aspect = |r: [f32; 4]| (r[2] - r[0]) / (r[3] - r[1]).max(1.0);
+    let mut pieces = Vec::new();
+    let mut current: Option<[f32; 4]> = None;
+    for w in words.iter().copied().filter(|w| w.iter().all(|v| v.is_finite())) {
+        current = Some(match current {
+            Some(c) if aspect(union(c, w)) > PIECE_ASPECT => {
+                pieces.push(c);
+                w
+            }
+            Some(c) => union(c, w),
+            None => w,
+        });
+    }
+    pieces.extend(current);
+    pieces
 }
 
 #[cfg(test)]
@@ -304,6 +603,54 @@ mod tests {
     use rten_imageproc::{PointF, Vec2};
 
     use super::*;
+
+    /// A language counts as installed exactly when a recogniser for it loads from the same
+    /// folders: the English pair, or the detector beside a PP-OCR model and its dictionary, even
+    /// without English's recognition model. Skipped without the installed models to copy.
+    #[test]
+    fn a_language_is_available_exactly_when_it_can_be_read() {
+        // The installed files, wherever and under whichever names they were found: the detector and
+        // Latin model with its dictionary, and English's recognition model when there is one.
+        let latin = Models::find_for("de");
+        let dictionary = latin.as_ref().and_then(|m| dictionary_beside(&m.recognition, LATIN_DICTIONARY));
+        let english = Models::find().map(|m| m.recognition);
+        let Some((latin, dictionary)) = latin.zip(dictionary) else {
+            eprintln!("skipped: Latin OCR models not installed");
+            return;
+        };
+        let (detector, latin_model) = (Some(latin.detection), Some(latin.recognition));
+        let layouts: [&[&Option<PathBuf>]; 5] = [
+            &[&detector],
+            &[&detector, &latin_model],
+            &[&latin_model, &Some(dictionary.clone())],
+            &[&detector, &latin_model, &Some(dictionary.clone())],
+            &[&detector, &english],
+        ];
+        for files in layouts {
+            let Some(files) = files.iter().map(|f| (*f).clone()).collect::<Option<Vec<PathBuf>>>() else {
+                eprintln!("skipped a layout: English's recognition model is not installed");
+                continue;
+            };
+            let dir = tempfile::tempdir().unwrap();
+            for from in &files {
+                let to = dir.path().join(from.file_name().unwrap());
+                std::fs::hard_link(from, &to).or_else(|_| std::fs::copy(from, &to).map(|_| ())).unwrap();
+            }
+            let dirs = vec![dir.path().to_path_buf()];
+            for language in ["en", "de"] {
+                let available = Models::find_for_in(&dirs, language).is_some();
+                let reader = OcrsRecognizer::find_for_in(dirs.clone(), language);
+                let reads = reader.as_ref().is_ok_and(|r| r.reads(language));
+                assert_eq!(available, reads, "{files:?}, {language}: available {available}, reads {reads}");
+                if reads {
+                    let blank = OcrImage::new(64, 32, vec![255; 64 * 32 * 4]).unwrap();
+                    let options = RecognizeOptions { language: language.into() };
+                    let read = reader.unwrap().recognize(&blank, &options);
+                    assert!(read.is_ok(), "{files:?}, {language}: {read:?}");
+                }
+            }
+        }
+    }
 
     /// A found line is widened by fractions of its word height: every word above and below, the
     /// first and the last word along the line; the box returned is the line's before.
