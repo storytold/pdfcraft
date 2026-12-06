@@ -1,7 +1,8 @@
 //! Export a PDF ▸ Image and Text from the real shell (egui_kittest).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::support::AppHarness as _;
 use craft::host::{ManualJobs, Picked, ScriptedFiles};
@@ -58,4 +59,106 @@ fn export_dialogs_write_images_and_text() {
     jobs.run_all();
     h.run_steps(4);
     h.get_by_label_contains("Exported 0 images");
+}
+
+static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        let n = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("pdfcraft-it-export-{tag}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create test folder");
+        Self(dir)
+    }
+
+    fn subdir(&self, name: &str) -> PathBuf {
+        let dir = self.0.join(name);
+        std::fs::create_dir_all(&dir).expect("create test subfolder");
+        dir
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn export_to_image_proposes_the_documents_folder_and_remembers_per_document_in_session() {
+    let root = TempDir::new("propose-folder");
+    let doc_a_dir = root.subdir("doc_a");
+    let doc_a_moved_dir = root.subdir("doc_a_moved");
+    let doc_b_dir = root.subdir("doc_b");
+    let picked_dir = root.subdir("picked");
+    let doc_a_path = doc_a_dir.join("a.pdf").to_string_lossy().into_owned();
+    let doc_a_moved_path = doc_a_moved_dir.join("a_copy.pdf");
+    let doc_a_moved_path_str = doc_a_moved_path.to_string_lossy().into_owned();
+    let doc_b_path = doc_b_dir.join("b.pdf").to_string_lossy().into_owned();
+
+    let files = Arc::new(ScriptedFiles::answering([
+        Picked::Paths(vec![picked_dir.clone()]),
+        Picked::Paths(vec![picked_dir.clone()]),
+        Picked::Paths(vec![doc_a_moved_path.clone()]),
+        Picked::Paths(vec![picked_dir.clone()]),
+        Picked::Paths(vec![doc_b_dir.clone()]),
+    ]));
+    let jobs = Arc::new(ManualJobs::new());
+    let host = crate::support::host_with(jobs.clone(), files.clone());
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::support::test_app(host);
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "a.pdf", Some(doc_a_path), FIXTURE.to_vec()).unwrap();
+        app
+    });
+    h.run_steps(4);
+
+    // First export of doc A proposes doc A's folder; user picks `picked_dir`.
+    assert!(h.execute("export.image"));
+    h.run_steps(2);
+    h.get_by_label("Export").click();
+    h.run_steps(4);
+    jobs.run_all();
+    h.run_steps(4);
+    assert_eq!(files.requests()[0].directory, Some(doc_a_dir));
+
+    // Second export of doc A in the same run proposes the folder picked for doc A.
+    assert!(h.execute("export.image"));
+    h.run_steps(2);
+    h.get_by_label("Export").click();
+    h.run_steps(4);
+    jobs.run_all();
+    h.run_steps(4);
+    assert_eq!(files.requests()[1].directory, Some(picked_dir.clone()));
+
+    // Save As moves doc A to another folder; exporting again still proposes `picked_dir`.
+    assert!(h.execute("file.save_as"));
+    h.run_steps(4);
+    jobs.run_all();
+    h.run_steps(4);
+    assert!(files.file(&doc_a_moved_path).is_some(), "Save As wrote the moved file");
+    assert_eq!(h.state().session.get(h.state().views[0].id).and_then(|d| d.path.as_deref()), Some(doc_a_moved_path_str.as_str()));
+    assert!(h.execute("export.image"));
+    h.run_steps(2);
+    h.get_by_label("Export").click();
+    h.run_steps(4);
+    jobs.run_all();
+    h.run_steps(4);
+    assert_eq!(files.requests()[3].directory, Some(picked_dir));
+
+    // Opening doc B and exporting proposes doc B's folder, not doc A's session pick.
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "b.pdf", Some(doc_b_path), FIXTURE.to_vec()).unwrap();
+    h.run_steps(4);
+    assert!(h.execute("export.image"));
+    h.run_steps(2);
+    h.get_by_label("Export").click();
+    h.run_steps(4);
+    jobs.run_all();
+    h.run_steps(4);
+    assert_eq!(files.requests()[4].directory, Some(doc_b_dir));
 }
