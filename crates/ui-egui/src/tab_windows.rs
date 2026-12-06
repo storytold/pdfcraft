@@ -567,8 +567,8 @@ mod native {
             }
             requests.sort_by_key(|(_, request)| request.order);
             for (source, mut request) in requests {
-                if let super::WindowOpenTarget::Attachment { doc, identity } = &request.target {
-                    if let Some(id) = std::iter::once(&self.root)
+                if let super::WindowOpenTarget::Attachment { doc, identity } = &request.target
+                    && let Some(id) = std::iter::once(&self.root)
                         .chain(self.windows.iter().map(|window| &window.app))
                         .flat_map(|app| &app.views)
                         .find(|view| {
@@ -576,9 +576,8 @@ mod native {
                                 && self.root.session.get(view.id).is_some()
                         })
                         .map(|view| view.id)
-                    {
-                        request.target = super::WindowOpenTarget::Document(id);
-                    }
+                {
+                    request.target = super::WindowOpenTarget::Document(id);
                 }
                 if let super::WindowOpenTarget::Pending { path } = &request.target
                     && let Some(doc) =
@@ -1405,8 +1404,7 @@ mod native {
             }
         }
 
-        #[test]
-        fn direct_attachment_comments_sharing_a_stream_keep_separate_live_documents() {
+        fn shared_attachment_stream_fixture(session: &pdfcraft_engine::Session, parent: pdfcraft_engine::DocId) -> std::sync::Arc<Vec<u8>> {
             use pdfcraft_cos::{Dict, Object, PdfString, Stream};
 
             fn dict<const N: usize>(entries: [(&str, Object); N]) -> Dict {
@@ -1417,13 +1415,10 @@ mod native {
                 out
             }
 
-            let ctx = egui::Context::default();
-            let mut host = NativeWindows::new(app());
-            let parent = host.root.views[0].id;
             // Original synthetic fixture: two identical direct annotation dictionaries
             // owning the SAME embedded PDF stream, rather than two copies of that stream.
-            let mut pdf = pdfcraft_cos::Document::open(host.root.session.get(parent).unwrap().bytes.clone()).unwrap();
-            let bytes = host.root.session.create_blank(300.0, 400.0, 1).unwrap();
+            let mut pdf = pdfcraft_cos::Document::open(session.get(parent).unwrap().bytes.clone()).unwrap();
+            let bytes = session.create_blank(300.0, 400.0, 1).unwrap();
             let file = pdf.add(Object::Stream(Stream::from_raw(dict([("Type", Object::name("EmbeddedFile"))]), bytes.as_ref().clone())));
             let annotation = Object::Dict(dict([
                 ("Type", Object::name("Annot")),
@@ -1441,7 +1436,41 @@ mod native {
             let pages = pdf.get(pdf.root().unwrap()).as_dict().unwrap().reference(b"Pages").unwrap();
             let page = pdf.get(pages).as_dict().unwrap().get(b"Kids").unwrap().as_array().unwrap()[0].as_ref().unwrap();
             pdf.update_dict(page, |page| page.set(b"Annots".to_vec(), Object::Array(vec![annotation.clone(), annotation]))).unwrap();
-            let original = std::sync::Arc::new(pdfcraft_cos::write_full(&pdf, &Default::default()).unwrap());
+            std::sync::Arc::new(pdfcraft_cos::write_full(&pdf, &Default::default()).unwrap())
+        }
+
+        fn open_and_edit_shared_stream_attachments(
+            host: &mut NativeWindows,
+            ctx: &egui::Context,
+            parent: pdfcraft_engine::DocId,
+        ) -> (pdfcraft_engine::DocId, pdfcraft_engine::DocId) {
+            host.root.attachment_action(ctx, parent, 0, true);
+            host.route_opens(ctx);
+            let first = host.root.active_ids().unwrap().1;
+            host.root.attachment_action(ctx, parent, 1, true);
+            host.route_opens(ctx);
+            let second = host.root.active_ids().unwrap().1;
+            assert_ne!(first, second, "identical direct annotations must open independent documents");
+            let key = host.root.views.iter().find(|view| view.id == second).unwrap().view_key();
+            assert!(host.root.request_detach_tab(key, None));
+            host.collect(ctx);
+            for (id, degrees) in [(first, 90), (second, 180)] {
+                host.root.session.apply(id, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees }).unwrap();
+            }
+            assert_ne!(
+                host.root.session.get(first).unwrap().info.pages[0].rotation,
+                host.root.session.get(second).unwrap().info.pages[0].rotation,
+                "the two live attachments retain independent edits"
+            );
+            (first, second)
+        }
+
+        #[test]
+        fn direct_attachment_comments_sharing_a_stream_keep_separate_live_documents() {
+            let ctx = egui::Context::default();
+            let mut host = NativeWindows::new(app());
+            let parent = host.root.views[0].id;
+            let original = shared_attachment_stream_fixture(&host.root.session, parent);
             host.root.session.reload(parent, original.clone()).unwrap();
             let identities = {
                 let doc = host.root.session.get(parent).unwrap();
@@ -1454,24 +1483,7 @@ mod native {
             assert!(host.root.session.apply(parent, pdfcraft_engine::Edit::DeleteAnnotation { page: 0, index: identities.len() }).is_err());
             assert!(!host.root.session.get(parent).unwrap().dirty, "a failed edit must not retain its tentative promotion");
             assert_eq!(host.root.session.save_bytes(parent).unwrap(), original, "a failed edit leaves the original saved bytes intact");
-            host.root.attachment_action(&ctx, parent, 0, true);
-            host.route_opens(&ctx);
-            let first = host.root.active_ids().unwrap().1;
-            host.root.attachment_action(&ctx, parent, 1, true);
-            host.route_opens(&ctx);
-            let second = host.root.active_ids().unwrap().1;
-            assert_ne!(first, second, "identical direct annotations must open independent documents");
-            let key = host.root.views.iter().find(|view| view.id == second).unwrap().view_key();
-            assert!(host.root.request_detach_tab(key, None));
-            host.collect(&ctx);
-            for (id, degrees) in [(first, 90), (second, 180)] {
-                host.root.session.apply(id, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees }).unwrap();
-            }
-            assert_ne!(
-                host.root.session.get(first).unwrap().info.pages[0].rotation,
-                host.root.session.get(second).unwrap().info.pages[0].rotation,
-                "the two live attachments retain independent edits"
-            );
+            let (first, second) = open_and_edit_shared_stream_attachments(&mut host, &ctx, parent);
             host.root.session.apply(parent, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
             let objects = host.root.session.get(parent).unwrap().info.attachments.iter().map(|a| a.object).collect::<Vec<_>>();
             assert!(objects.iter().all(Option::is_some));
@@ -1516,10 +1528,8 @@ mod native {
             assert!(host.root.session.get(second).unwrap().dirty);
         }
 
-        #[test]
-        fn attachment_live_documents_and_pending_opens_survive_full_save_and_history() {
+        fn sparse_attachment_rewrite_fixture(session: &pdfcraft_engine::Session, parent: pdfcraft_engine::DocId) -> std::sync::Arc<Vec<u8>> {
             use pdfcraft_cos::{Dict, Object, PdfString, Stream};
-            use pdfcraft_render::AttachmentSource;
 
             fn dict<const N: usize>(entries: [(&str, Object); N]) -> Dict {
                 let mut out = Dict::new();
@@ -1529,18 +1539,15 @@ mod native {
                 out
             }
 
-            let ctx = egui::Context::default();
-            let mut host = NativeWindows::new(app());
-            let parent = host.root.views[0].id;
             // Original generated PDFs; unreachable objects force a real renumbering on
             // Full Save instead of accidentally exercising an unchanged object namespace.
-            let mut pdf = pdfcraft_cos::Document::open(host.root.session.get(parent).unwrap().bytes.clone()).unwrap();
+            let mut pdf = pdfcraft_cos::Document::open(session.get(parent).unwrap().bytes.clone()).unwrap();
             for _ in 0..64 {
                 pdf.add(Object::Null);
             }
             let mut annotations = Vec::new();
             for pages in 1..=3 {
-                let bytes = host.root.session.create_blank(300.0, 400.0, pages).unwrap();
+                let bytes = session.create_blank(300.0, 400.0, pages).unwrap();
                 let file = pdf.add(Object::Stream(Stream::from_raw(dict([("Type", Object::name("EmbeddedFile"))]), bytes.as_ref().clone())));
                 let spec = pdf.add(Object::Dict(dict([
                     ("Type", Object::name("Filespec")),
@@ -1567,7 +1574,68 @@ mod native {
                 pdf.update_dict(page.as_ref().unwrap(), |page| page.set(b"Annots".to_vec(), Object::Array(vec![annotation]))).unwrap();
             }
             // Incremental writing preserves the intentionally sparse object numbers.
-            let bytes = std::sync::Arc::new(pdfcraft_cos::write_incremental(&pdf, &Default::default()).unwrap());
+            std::sync::Arc::new(pdfcraft_cos::write_incremental(&pdf, &Default::default()).unwrap())
+        }
+
+        type AttachmentOrigin = (pdfcraft_render::AttachmentSource, pdfcraft_engine::AttachmentIdentity, Option<(u32, u16)>);
+
+        fn check_attachment_rewrite_history(
+            host: &mut NativeWindows,
+            ctx: &egui::Context,
+            parent: pdfcraft_engine::DocId,
+            origins: &[AttachmentOrigin],
+            rewritten: &[(pdfcraft_render::AttachmentSource, Option<(u32, u16)>)],
+            live: &[(pdfcraft_render::AttachmentSource, pdfcraft_engine::DocId)],
+            count: usize,
+        ) {
+            for step in 0..6 {
+                match step {
+                    1 => {
+                        host.root
+                            .session
+                            .apply(parent, pdfcraft_engine::Edit::SetInfo { key: "Author".into(), value: "After rewrite".into() })
+                            .unwrap();
+                    }
+                    2 | 3 => {
+                        host.root.session.undo(parent).unwrap();
+                    }
+                    4 | 5 => {
+                        host.root.session.redo(parent).unwrap();
+                    }
+                    _ => {}
+                }
+                for (source, identity, old_object) in origins {
+                    let doc = host.root.session.get(parent).unwrap();
+                    let index = doc.info.attachments.iter().position(|a| a.source == *source).unwrap();
+                    let attachment = &doc.info.attachments[index];
+                    let expected_object =
+                        if step == 3 { *old_object } else { rewritten.iter().find(|(candidate, _)| candidate == source).unwrap().1 };
+                    assert_eq!(attachment.object, expected_object, "step {step}: attachment cache follows the restored COS base");
+                    assert!(doc.attachment_identity(attachment).matches(identity), "step {step}: identity survives rewrite and history");
+                    let id = live.iter().find(|(candidate, _)| candidate == source).unwrap().1;
+                    for window in &mut host.windows {
+                        window.focus_requested = false;
+                    }
+                    host.root.attachment_action(ctx, parent, index, true);
+                    host.route_opens(ctx);
+                    assert_eq!(host.root.session.docs().len(), count, "step {step}: reopening must reuse the live attachment");
+                    assert!(host.windows.iter().any(|window| window.focus_requested && window.app.views.iter().any(|view| view.id == id)));
+                    assert!(
+                        host.windows.iter().filter(|window| window.focus_requested).all(|window| window.app.views.iter().any(|view| view.id == id))
+                    );
+                    assert!(host.root.session.get(id).unwrap().dirty, "step {step}: reopening retains live edits");
+                }
+            }
+        }
+
+        #[test]
+        fn attachment_live_documents_and_pending_opens_survive_full_save_and_history() {
+            use pdfcraft_render::AttachmentSource;
+
+            let ctx = egui::Context::default();
+            let mut host = NativeWindows::new(app());
+            let parent = host.root.views[0].id;
+            let bytes = sparse_attachment_rewrite_fixture(&host.root.session, parent);
             host.root.session.reload(parent, bytes).unwrap();
             let origins = {
                 let doc = host.root.session.get(parent).unwrap();
@@ -1635,44 +1703,7 @@ mod native {
             host.root.session.apply(id, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
             live.push((source, id));
             let count = host.root.session.docs().len();
-            for step in 0..6 {
-                match step {
-                    1 => {
-                        host.root
-                            .session
-                            .apply(parent, pdfcraft_engine::Edit::SetInfo { key: "Author".into(), value: "After rewrite".into() })
-                            .unwrap();
-                    }
-                    2 | 3 => {
-                        host.root.session.undo(parent).unwrap();
-                    }
-                    4 | 5 => {
-                        host.root.session.redo(parent).unwrap();
-                    }
-                    _ => {}
-                }
-                for (source, identity, old_object) in &origins {
-                    let doc = host.root.session.get(parent).unwrap();
-                    let index = doc.info.attachments.iter().position(|a| a.source == *source).unwrap();
-                    let attachment = &doc.info.attachments[index];
-                    let expected_object =
-                        if step == 3 { *old_object } else { rewritten.iter().find(|(candidate, _)| candidate == source).unwrap().1 };
-                    assert_eq!(attachment.object, expected_object, "step {step}: attachment cache follows the restored COS base");
-                    assert!(doc.attachment_identity(attachment).matches(identity), "step {step}: identity survives rewrite and history");
-                    let id = live.iter().find(|(candidate, _)| candidate == source).unwrap().1;
-                    for window in &mut host.windows {
-                        window.focus_requested = false;
-                    }
-                    host.root.attachment_action(&ctx, parent, index, true);
-                    host.route_opens(&ctx);
-                    assert_eq!(host.root.session.docs().len(), count, "step {step}: reopening must reuse the live attachment");
-                    assert!(host.windows.iter().any(|window| window.focus_requested && window.app.views.iter().any(|view| view.id == id)));
-                    assert!(
-                        host.windows.iter().filter(|window| window.focus_requested).all(|window| window.app.views.iter().any(|view| view.id == id))
-                    );
-                    assert!(host.root.session.get(id).unwrap().dirty, "step {step}: reopening retains live edits");
-                }
-            }
+            check_attachment_rewrite_history(&mut host, &ctx, parent, &origins, &rewritten, &live, count);
             // Delete the first annotation's page. The surviving annotation moves into
             // its old source slot, and inspection rewrites bytes BEFORE mark_saved.
             let survivor_source = AttachmentSource::Annotation { page: 1, index: 0 };
@@ -2320,91 +2351,99 @@ mod native {
             assert_eq!(host.windows[0].app.open_document_window_count, 2);
         }
 
+        fn answer_child_close_during_reopened_root_quit(host: &mut NativeWindows, ctx: &egui::Context, cancel_child: bool) {
+            assert!(!host.root.window_close_requested, "the root waits while another window owns the quit stage");
+            let child = host.windows[0].app.views[0].id;
+            if cancel_child {
+                host.root.session.apply(child, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+            }
+            assert!(with_shared(&mut host.root, &mut host.windows[0].app, |app| {
+                app.run_close_path(ctx);
+                if cancel_child {
+                    assert!(app.quitting(), "the other window has a real unsaved-changes question");
+                    let dialog = app.close_guard_dialog.unwrap();
+                    assert!(app.dialogs.cancel_by_id(ctx, dialog));
+                    app.close_guard_pass(ctx);
+                }
+            }));
+            host.advance_application_quit(ctx);
+            if cancel_child {
+                assert!(!host.quitting);
+                assert!(host.root.session.get(child).unwrap().dirty, "Cancel preserves the other window's work");
+            }
+        }
+
+        fn check_reopened_root_close(application_quit_pending: bool, root_is_current: bool, cancel_child: bool) {
+            use craft::quit::{CloseAnswer, CloseGuard, CloseScope, GuardStep};
+            let ctx = egui::Context::default();
+            let mut root = PdfCraftApp::for_unit_tests();
+            root.reopen_last_session = true;
+            let bytes = root.session.create_blank(300.0, 400.0, 1).unwrap();
+            root.open_bytes(&ctx, "detached.pdf", Some("/tmp/detached.pdf".to_owned()), bytes.as_ref().clone()).unwrap();
+            root.open_bytes(&ctx, "original.pdf", Some("/tmp/original.pdf".to_owned()), bytes.as_ref().clone()).unwrap();
+            let mut host = NativeWindows::new(root);
+            let key = host.root.views[0].view_key();
+            assert!(host.root.request_detach_tab(key, None));
+            host.collect(&ctx);
+            let old = host.root.views[0].id;
+            let snapshot = host.root.open_session();
+            host.root.session_keeper.quit_started(|| snapshot);
+            let mut guard = CloseGuard::new(CloseScope::Quit, [old]);
+            assert_eq!(guard.answer(CloseAnswer::DontSave), GuardStep::Discard(old));
+            host.root.close_tab(0);
+            assert_eq!(guard.discarded(), GuardStep::Finished);
+            host.root.close_guard = Some(guard);
+            let first_close = host.combined_settings();
+            assert!(first_close.session.last_session.as_deref().is_some_and(|session| session.contains("original.pdf")));
+            host.root_hidden = true;
+            host.quitting = application_quit_pending;
+            host.quit_window = application_quit_pending.then_some(if root_is_current { 0 } else { host.windows[0].key });
+            host.closing_settings = Some(first_close.clone());
+            host.release_finished_root_quit();
+            assert!(host.root.close_guard.is_some(), "the hidden root keeps its first close's session snapshot");
+            assert!(host.root.session_to_save().documents.iter().any(|doc| doc.path.ends_with("original.pdf")));
+            host.root.open_bytes(&ctx, "new.pdf", None, bytes.as_ref().clone()).unwrap();
+            let new = host.root.views[0].id;
+            host.root.session.apply(new, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+            if application_quit_pending && !root_is_current {
+                host.windows[0].app.window_close_requested = true;
+            }
+            host.reveal_root(&ctx);
+            if application_quit_pending {
+                assert!(!host.root_hidden, "new work remains visible to the application quit orchestrator");
+                assert!(host.root.close_guard.is_none(), "the reopened root needs a fresh guard for its new work");
+                assert_eq!(host.closing_settings.as_ref().unwrap().session.last_session, first_close.session.last_session);
+                host.advance_application_quit(&ctx);
+                assert!(host.quitting, "a fresh root close is not mistaken for cancellation");
+                if !root_is_current {
+                    answer_child_close_during_reopened_root_quit(&mut host, &ctx, cancel_child);
+                }
+                if !cancel_child {
+                    assert!(host.quitting);
+                    assert!(host.root.window_close_requested, "the orchestrator starts the root's fresh close at its turn");
+                    host.root.run_close_path(&ctx);
+                    host.advance_application_quit(&ctx);
+                    assert!(host.quitting, "the new unsaved-changes question keeps application Quit pending");
+                    assert_eq!(host.root.close_guard.as_ref().unwrap().current(), Some(&new));
+                    assert!(host.root.dialogs.is_open::<craft::ui::dialog::UnsavedChangesDialog>());
+                    assert_eq!(host.closing_settings.as_ref().unwrap().session.last_session, first_close.session.last_session);
+                    return;
+                }
+            }
+            assert!(!host.root_hidden);
+            assert!(host.root.close_guard.is_none());
+            assert!(!host.root.session_to_save().documents.iter().any(|doc| doc.path.ends_with("original.pdf")));
+            assert_eq!(host.root.close_requested(&ctx), craft::ui::shell::embed::CloseDecision::Hold);
+            assert_eq!(host.root.close_guard.as_ref().unwrap().current(), Some(&new));
+            assert!(host.root.dialogs.is_open::<craft::ui::dialog::UnsavedChangesDialog>(), "the new edits get a save question");
+        }
+
         #[test]
         fn a_reopened_root_asks_about_new_edits_after_its_first_close_finished() {
-            use craft::quit::{CloseAnswer, CloseGuard, CloseScope, GuardStep};
             for (application_quit_pending, root_is_current, cancel_child) in
                 [(false, false, false), (true, true, false), (true, false, false), (true, false, true)]
             {
-                let ctx = egui::Context::default();
-                let mut root = PdfCraftApp::for_unit_tests();
-                root.reopen_last_session = true;
-                let bytes = root.session.create_blank(300.0, 400.0, 1).unwrap();
-                root.open_bytes(&ctx, "detached.pdf", Some("/tmp/detached.pdf".to_owned()), bytes.as_ref().clone()).unwrap();
-                root.open_bytes(&ctx, "original.pdf", Some("/tmp/original.pdf".to_owned()), bytes.as_ref().clone()).unwrap();
-                let mut host = NativeWindows::new(root);
-                let key = host.root.views[0].view_key();
-                assert!(host.root.request_detach_tab(key, None));
-                host.collect(&ctx);
-                let old = host.root.views[0].id;
-                let snapshot = host.root.open_session();
-                host.root.session_keeper.quit_started(|| snapshot);
-                let mut guard = CloseGuard::new(CloseScope::Quit, [old]);
-                assert_eq!(guard.answer(CloseAnswer::DontSave), GuardStep::Discard(old));
-                host.root.close_tab(0);
-                assert_eq!(guard.discarded(), GuardStep::Finished);
-                host.root.close_guard = Some(guard);
-                let first_close = host.combined_settings();
-                assert!(first_close.session.last_session.as_deref().is_some_and(|session| session.contains("original.pdf")));
-                host.root_hidden = true;
-                host.quitting = application_quit_pending;
-                host.quit_window = application_quit_pending.then_some(if root_is_current { 0 } else { host.windows[0].key });
-                host.closing_settings = Some(first_close.clone());
-                host.release_finished_root_quit();
-                assert!(host.root.close_guard.is_some(), "the hidden root keeps its first close's session snapshot");
-                assert!(host.root.session_to_save().documents.iter().any(|doc| doc.path.ends_with("original.pdf")));
-                host.root.open_bytes(&ctx, "new.pdf", None, bytes.as_ref().clone()).unwrap();
-                let new = host.root.views[0].id;
-                host.root.session.apply(new, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
-                if application_quit_pending && !root_is_current {
-                    host.windows[0].app.window_close_requested = true;
-                }
-                host.reveal_root(&ctx);
-                if application_quit_pending {
-                    assert!(!host.root_hidden, "new work remains visible to the application quit orchestrator");
-                    assert!(host.root.close_guard.is_none(), "the reopened root needs a fresh guard for its new work");
-                    assert_eq!(host.closing_settings.as_ref().unwrap().session.last_session, first_close.session.last_session);
-                    host.advance_application_quit(&ctx);
-                    assert!(host.quitting, "a fresh root close is not mistaken for cancellation");
-                    if !root_is_current {
-                        assert!(!host.root.window_close_requested, "the root waits while another window owns the quit stage");
-                        let child = host.windows[0].app.views[0].id;
-                        if cancel_child {
-                            host.root.session.apply(child, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
-                        }
-                        assert!(with_shared(&mut host.root, &mut host.windows[0].app, |app| {
-                            app.run_close_path(&ctx);
-                            if cancel_child {
-                                assert!(app.quitting(), "the other window has a real unsaved-changes question");
-                                let dialog = app.close_guard_dialog.unwrap();
-                                assert!(app.dialogs.cancel_by_id(&ctx, dialog));
-                                app.close_guard_pass(&ctx);
-                            }
-                        }));
-                        host.advance_application_quit(&ctx);
-                        if cancel_child {
-                            assert!(!host.quitting);
-                            assert!(host.root.session.get(child).unwrap().dirty, "Cancel preserves the other window's work");
-                        }
-                    }
-                    if !cancel_child {
-                        assert!(host.quitting);
-                        assert!(host.root.window_close_requested, "the orchestrator starts the root's fresh close at its turn");
-                        host.root.run_close_path(&ctx);
-                        host.advance_application_quit(&ctx);
-                        assert!(host.quitting, "the new unsaved-changes question keeps application Quit pending");
-                        assert_eq!(host.root.close_guard.as_ref().unwrap().current(), Some(&new));
-                        assert!(host.root.dialogs.is_open::<craft::ui::dialog::UnsavedChangesDialog>());
-                        assert_eq!(host.closing_settings.as_ref().unwrap().session.last_session, first_close.session.last_session);
-                        continue;
-                    }
-                }
-                assert!(!host.root_hidden);
-                assert!(host.root.close_guard.is_none());
-                assert!(!host.root.session_to_save().documents.iter().any(|doc| doc.path.ends_with("original.pdf")));
-                assert_eq!(host.root.close_requested(&ctx), craft::ui::shell::embed::CloseDecision::Hold);
-                assert_eq!(host.root.close_guard.as_ref().unwrap().current(), Some(&new));
-                assert!(host.root.dialogs.is_open::<craft::ui::dialog::UnsavedChangesDialog>(), "the new edits get a save question");
+                check_reopened_root_close(application_quit_pending, root_is_current, cancel_child);
             }
         }
 
