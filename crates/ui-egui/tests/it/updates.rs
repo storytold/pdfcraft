@@ -46,6 +46,8 @@ fn counting_source(calls: &Arc<AtomicUsize>) -> CheckSource {
 fn app_asking(source: CheckSource) -> PdfCraftApp {
     let host = Arc::new(Host::builder(info()).build());
     let mut app = PdfCraftApp::with_host(host, services_asking(Some(source)));
+    // The fixtures run the same whatever update policy the machine running them sets.
+    app.update_policy_disabled = false;
     app.set_option(&egui::Context::default(), "language", "en").unwrap();
     app
 }
