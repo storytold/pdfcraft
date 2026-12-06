@@ -238,9 +238,7 @@ impl SignatureLocks {
         };
         let before_fields = fields(before);
         let after_fields = fields(after);
-        if block_new_fields
-            && let Some(name) = after_fields.keys().find(|name| !before_fields.contains_key(*name))
-        {
+        if block_new_fields && let Some(name) = after_fields.keys().find(|name| !before_fields.contains_key(*name)) {
             return Some(name.clone());
         }
         for name in &self.names {

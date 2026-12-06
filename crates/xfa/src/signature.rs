@@ -505,10 +505,8 @@ mod tests {
     #[test]
     fn absolute_manifest_references_resolve_through_unnamed_subforms() {
         let field = "form[0].body[0].amount[0]";
-        let candidates = ManifestCandidates {
-            fields: vec!["form[0].signer[0].form[0].body[0].amount[0]".into(), field.into()],
-            ..Default::default()
-        };
+        let candidates =
+            ManifestCandidates { fields: vec!["form[0].signer[0].form[0].body[0].amount[0]".into(), field.into()], ..Default::default() };
         let mut manifest = SignatureManifest {
             signature_field: "form[0].signer[0].sign[0]".into(),
             action: ManifestAction::Include,
