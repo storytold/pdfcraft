@@ -58,9 +58,13 @@ fn refresh_open_form_drafts(
     use crate::forms_ui::{draft_text, focused_field, refresh_draft};
     for focus in views.iter_mut().filter(|v| v.id == id).filter_map(|v| v.session.forms.focus.as_mut()) {
         if let (Some(old), Some(new)) = (focused_field(focus, before), focused_field(focus, after))
-            && old.value != new.value
+            && (old.value != new.value || old.options != new.options)
         {
-            refresh_draft(focus, (&draft_text(old), &old.value), (draft_text(new), &new.value));
+            let old_text = draft_text(old);
+            let new_text = draft_text(new);
+            if old.value != new.value || old_text != new_text {
+                refresh_draft(focus, (&old_text, &old.value), (new_text, &new.value));
+            }
         }
     }
 }
@@ -584,9 +588,11 @@ impl PdfCraftApp {
         let Some(i) = self.active else { return true };
         // Split view: the other pane's tab can hold an edit too (its field committed when the
         // click that brought this pane forward took the focus). It goes in first, as it came first.
-        let (other_applied, stay) = self.apply_other_pane_edit(ctx, i);
-        let modal = self.modal_open();
         let queued = self.views.get(i).is_some_and(|v| v.session.pending_edit.is_some());
+        let options = self.queued_choice_form(i);
+        let (other_applied, stay) = self.apply_other_pane_edit(ctx, i);
+        self.remap_queued_choice(i, options.as_deref().map(Vec::as_slice));
+        let modal = self.modal_open();
         let (own, landed, scroll_refused) = self.apply_queued_edit(ctx, i);
         let applied = own && !scroll_refused && other_applied;
         // A click's Mouse Up waits on the edit it queued (a check box's toggle, a list's pick):
@@ -1115,23 +1121,30 @@ impl PdfCraftApp {
 
     /// Preserve what the user clicked before running the older scroll commit and its scripts.
     fn scroll_before_pass(&mut self, ctx: &egui::Context, i: usize, reopen: bool) -> ScrollCommit {
-        use pdfcraft_engine::FieldValue::ChoiceIndices;
-        let old_form = self.views.get(i).and_then(|view| {
-            if view.session.forms.scroll_commit.is_some()
-                && matches!(view.session.pending_edit, Some(Edit::SetFieldValue { value: ChoiceIndices(_), .. }))
-            {
-                Some(self.session.get(view.id)?.form.clone())
-            } else {
-                None
-            }
-        });
+        let options = self.views.get(i).filter(|view| view.session.forms.scroll_commit.is_some()).and_then(|_| self.queued_choice_form(i));
         let scroll = self.apply_scroll_commit(ctx, i, reopen);
+        self.remap_queued_choice(i, options.as_deref().map(Vec::as_slice));
+        scroll
+    }
+
+    fn queued_choice_form(&self, i: usize) -> Option<std::sync::Arc<Vec<pdfcraft_engine::FormField>>> {
+        use pdfcraft_engine::FieldValue::ChoiceIndices;
+        let view = self.views.get(i)?;
+        if matches!(view.session.pending_edit, Some(Edit::SetFieldValue { value: ChoiceIndices(_), .. })) {
+            Some(self.session.get(view.id)?.form.clone())
+        } else {
+            None
+        }
+    }
+
+    fn remap_queued_choice(&mut self, i: usize, old_form: Option<&[pdfcraft_engine::FormField]>) {
+        use pdfcraft_engine::FieldValue::ChoiceIndices;
         if let Some(old_form) = old_form
             && let Some(view) = self.views.get_mut(i)
             && let Some(Edit::SetFieldValue { name, value: ChoiceIndices(picked) }) = view.session.pending_edit.as_mut()
         {
             let field = |form: &[pdfcraft_engine::FormField]| form.iter().position(|field| field.name == *name);
-            let indices = field(&old_form).and_then(|old| {
+            let indices = field(old_form).and_then(|old| {
                 let new_form = &self.session.get(view.id)?.form;
                 let new = field(new_form)?;
                 let (old, new) = (&old_form[old], &new_form[new]);
@@ -1148,7 +1161,30 @@ impl PdfCraftApp {
                 self.notify_tr("The selected list option is no longer available");
             }
         }
-        scroll
+    }
+
+    /// A button reset or Clear discards the drafts it covers in every view of this document.
+    pub(crate) fn discard_form_typing(&mut self, id: pdfcraft_engine::DocId, names: Option<&[String]>) {
+        let covers = |name: &str| names.is_none_or(|names| names.iter().any(|field| field == name));
+        for view in self.views.iter_mut().filter(|view| view.id == id) {
+            let session = &mut view.session;
+            session.forms.discard_typing(covers);
+            if let Some(draft) = session.forms.committed.take_if(|draft| covers(&draft.name))
+                && matches!(&session.pending_edit, Some(Edit::SetFieldValue { name, .. }) if *name == draft.name)
+            {
+                session.pending_edit = None;
+            }
+        }
+    }
+
+    /// A field tool keeps queued typing on the normal commit path, with no editor reopened on refusal.
+    pub(crate) fn settle_for_field_tool(&mut self, i: Option<usize>) {
+        let Some(i) = i else { return };
+        if let Some(forms) = self.views.get_mut(i).map(|v| &mut v.session.forms) {
+            forms.focus = None;
+            forms.refused_off_screen = None;
+        }
+        self.settle_typing_quietly(i);
     }
 
     /// Choosing a form-field tool: the typing queued on tab `i` (its scroll commit or pending edit) and on the other
@@ -1302,14 +1338,15 @@ impl PdfCraftApp {
     /// A commit whose field no longer exists (a page edit of the pass took it) is dropped without a word. With
     /// `reopen` false (the user chose another tool) a refusal is said once and dropped: no draft, hold or scrolling.
     fn apply_scroll_commit(&mut self, ctx: &egui::Context, i: usize, reopen: bool) -> ScrollCommit {
-        let Some((edit, draft)) = self.views.get_mut(i).and_then(|v| v.session.forms.scroll_commit.take()) else {
+        let Some((edit, mut draft)) = self.views.get_mut(i).and_then(|v| v.session.forms.scroll_commit.take()) else {
             return ScrollCommit::Settled;
         };
-        let exists =
-            self.views.get(i).and_then(|v| self.session.get(v.id)).is_some_and(|d| crate::forms_ui::focused_field(&draft, &d.form).is_some());
-        if !exists {
+        let Some(obj) =
+            self.views.get(i).and_then(|v| self.session.get(v.id)).and_then(|d| crate::forms_ui::focused_field(&draft, &d.form).map(|f| f.obj))
+        else {
             return ScrollCommit::Settled;
-        }
+        };
+        draft.obj = Some(obj);
         // Set the pass's one-shot state aside: the scroll commit's own follow-ups must not consume it.
         let aside = self.views.get_mut(i).map(|v| {
             (
@@ -1337,19 +1374,19 @@ impl PdfCraftApp {
 
     /// Restore a rejected draft after the pass edit and its scripts can no longer change widget eligibility.
     fn reopen_scroll_draft(&mut self, i: usize, mut draft: crate::forms_ui::Focus) {
-        // The field is found as the editor finds it (its object may have changed since the draft opened): the draft
-        // takes that object, so it opens on the field and the reveal below shows the same widget.
+        // Use the field object captured before committing. It survives a rename, and a deleted
+        // field must not reopen a different field with the same name.
         let found = self.views.get(i).and_then(|v| self.session.get(v.id)).and_then(|d| {
-            let f = crate::forms_ui::focused_field(&draft, &d.form)?;
+            let f = d.form.iter().find(|f| Some(f.obj) == draft.obj)?;
             let widget = reopen_widget(&d.form, &d.info, f.obj, draft.widget)?;
             let w = f.widgets.get(widget)?;
-            Some((f.obj, widget, crate::forms_ui::reveal_target(w.page?, w.rect)))
+            Some((f.name.clone(), widget, crate::forms_ui::reveal_target(w.page?, w.rect)))
         });
-        let Some((obj, widget, target)) = found else {
+        let Some((name, widget, target)) = found else {
             self.notify_tr("The rejected field value cannot be reopened because the field has no editable widget");
             return;
         };
-        draft.obj = Some(obj);
+        draft.name = name;
         draft.widget = widget;
         if let Some(view) = self.views.get_mut(i) {
             view.session.forms.refused_off_screen = Some((draft.name.clone(), draft.obj, draft.widget, draft.text.clone()));
@@ -1982,6 +2019,37 @@ mod revert_draft_tests {
     }
 
     #[test]
+    fn changing_a_combo_label_refreshes_the_draft_without_replacing_its_export_value() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        assert!(app.apply_edit(
+            &ctx,
+            Edit::AddField {
+                page: 0,
+                rect: [20.0, 50.0, 200.0, 100.0],
+                kind: pdfcraft_engine::NewField::Combo { options: vec!["Oslo".into()], editable: true },
+                name: Some("place".into()),
+            }
+        ));
+        assert!(app.apply_edit(&ctx, Edit::SetFieldValue { name: "place".into(), value: FieldValue::Choice(vec!["Oslo".into()]) }));
+        assert!(app.apply_edit(
+            &ctx,
+            Edit::SetFieldScript {
+                name: "name".into(),
+                event: "validate".into(),
+                script: Some("getField('place').setItems([['Oslo, Norway', 'Oslo']]);".into()),
+            }
+        ));
+        app.session.set_javascript(true);
+        scroll_commit_and_edit(&mut app, "Queued");
+        app.views[0].session.forms.focus = Some(Focus { name: "place".into(), picked: vec!["Oslo".into()], ..focus("Oslo") });
+        assert!(app.process_pending_edits(&ctx));
+        assert_eq!(app.views[0].session.forms.focus.as_ref().unwrap().text, "Oslo, Norway");
+        assert!(app.commit_form_typing(&ctx));
+        assert_eq!(value_of(&app, "place"), ["Oslo"]);
+    }
+
+    #[test]
     fn a_scroll_commit_rejected_by_validation_blocks_save_without_reopening() {
         let mut app = app();
         let ctx = egui::Context::default();
@@ -2107,33 +2175,46 @@ mod revert_draft_tests {
 
     #[test]
     fn a_list_pick_keeps_the_option_the_user_saw_before_a_scroll_commit() {
-        let mut app = app();
-        let ctx = egui::Context::default();
-        assert!(app.apply_edit(
-            &ctx,
-            Edit::AddField {
-                page: 0,
-                rect: [20.0, 50.0, 200.0, 100.0],
-                kind: pdfcraft_engine::NewField::List { options: vec!["Red".into(), "Blue".into()], multi: false },
-                name: Some("colour".into()),
-            },
-        ));
-        assert!(app.apply_edit(
-            &ctx,
-            Edit::SetFieldScript {
-                name: "name".into(),
-                event: "validate".into(),
-                script: Some("getField('colour').setItems(['Blue', 'Red']);".into()),
-            },
-        ));
-        app.session.set_javascript(true);
-        scroll_commit_and_edit(&mut app, "Queued");
-        app.views[0].session.pending_edit = Some(Edit::SetFieldValue { name: "colour".into(), value: FieldValue::ChoiceIndices(vec![0]) });
-        assert!(app.process_pending_edits(&ctx));
-        assert_eq!(value_of(&app, "name"), ["Queued"]);
-        assert_eq!(value_of(&app, "colour"), ["Red"], "the clicked option survives the reorder");
-        app.undo(&ctx);
-        assert_eq!(value_of(&app, "name"), ["Queued"], "the earlier typing survives undoing the selection");
+        for split in [false, true] {
+            let mut app = app();
+            let ctx = egui::Context::default();
+            assert!(app.apply_edit(
+                &ctx,
+                Edit::AddField {
+                    page: 0,
+                    rect: [20.0, 50.0, 200.0, 100.0],
+                    kind: pdfcraft_engine::NewField::List { options: vec!["Red".into(), "Blue".into()], multi: false },
+                    name: Some("colour".into()),
+                },
+            ));
+            assert!(app.apply_edit(
+                &ctx,
+                Edit::SetFieldScript {
+                    name: "name".into(),
+                    event: "validate".into(),
+                    script: Some("getField('colour').setItems(['Blue', 'Red']);".into()),
+                },
+            ));
+            app.session.set_javascript(true);
+            let id = app.views[0].id;
+            let (main, other) = if split {
+                app.split_tab(&ctx, 0, false);
+                let other = app.views.iter().position(|v| v.place() == crate::panes::Place::Second).unwrap();
+                (1 - other, other)
+            } else {
+                (0, 0)
+            };
+            app.active = Some(main);
+            app.views[other].session.forms.focus = Some(focus("Queued"));
+            let form = app.session.get(id).unwrap().form.clone();
+            crate::forms_ui::commit_off_screen(&mut app.views[other].session, &form);
+            app.views[main].session.pending_edit = Some(Edit::SetFieldValue { name: "colour".into(), value: FieldValue::ChoiceIndices(vec![0]) });
+            assert!(app.process_pending_edits(&ctx));
+            assert_eq!(value_of(&app, "name"), ["Queued"]);
+            assert_eq!(value_of(&app, "colour"), ["Red"], "the clicked option survives the reorder");
+            app.undo(&ctx);
+            assert_eq!(value_of(&app, "name"), ["Queued"], "the earlier typing survives undoing the selection");
+        }
     }
 
     #[test]
@@ -2149,6 +2230,21 @@ mod revert_draft_tests {
         assert_eq!(app.apply_queued_edit(&ctx, 0), (true, true, true));
         let session = &app.views[0].session;
         assert!(session.forms.focus.is_none() && session.forms.refused_off_screen.is_none() && session.pending_page.is_none());
+    }
+
+    #[test]
+    fn a_refused_scroll_draft_reopens_after_the_pass_renames_its_field() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        date_format_on_name(&mut app, &ctx);
+        scroll_commit_and_edit(&mut app, "12/");
+        app.views[0].session.pending_edit = Some(Edit::SetFieldProps {
+            name: "name".into(),
+            props: Box::new(pdfcraft_engine::FieldProps { name: Some("deadline".into()), ..Default::default() }),
+        });
+        assert_eq!(app.apply_queued_edit(&ctx, 0), (true, true, true));
+        let draft = app.views[0].session.forms.focus.as_ref().unwrap();
+        assert_eq!((draft.name.as_str(), draft.text.as_str()), ("deadline", "12/"));
     }
 
     /// Save, Print and the like (`commit_form_typing`) stop on a refused scroll commit and say it once: the
@@ -2928,6 +3024,18 @@ mod revert_draft_tests {
         assert!(value_of(&app, "name").is_empty());
         let said = crate::notices::texts(&mut app, &ctx);
         assert_eq!(said.iter().filter(|t| t.contains("failed")).count(), 1, "{said:?}");
+    }
+
+    #[test]
+    fn choosing_a_field_tool_through_control_keeps_a_refused_scroll_draft_closed() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        date_format_on_name(&mut app, &ctx);
+        scroll_commit_and_edit(&mut app, "12/");
+        app.set_option(&ctx, "quick", "field-text").unwrap();
+        assert!(!app.process_pending_edits(&ctx));
+        let session = &app.views[0].session;
+        assert!(session.forms.focus.is_none() && session.forms.refused_off_screen.is_none() && session.pending_page.is_none());
     }
 
     #[test]

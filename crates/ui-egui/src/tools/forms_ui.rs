@@ -110,10 +110,10 @@ pub struct FormView {
 impl FormView {
     /// Throw the typing away on purpose (Form ▸ Clear, a reset button, a new field tool): the open draft, and the
     /// scroll-out commit and refusal hold that belong to it, so nothing queued is written back over the reset.
-    pub(crate) fn discard_typing(&mut self) {
-        self.focus = None;
-        self.scroll_commit = None;
-        self.refused_off_screen = None;
+    pub(crate) fn discard_typing(&mut self, covers: impl Fn(&str) -> bool) {
+        let _ = self.focus.take_if(|f| covers(&f.name));
+        let _ = self.scroll_commit.take_if(|(_, draft)| covers(&draft.name));
+        let _ = self.refused_off_screen.take_if(|(name, ..)| covers(name));
     }
 }
 

@@ -914,14 +914,7 @@ impl PdfCraftApp {
             }
             "form.clear" => {
                 if let Some(doc) = active.and_then(|i| self.views.get(i)).map(|view| view.id) {
-                    for view in self.views.iter_mut().filter(|view| view.id == doc) {
-                        view.session.forms.discard_typing();
-                        if let Some(draft) = view.session.forms.committed.take()
-                            && matches!(&view.session.pending_edit, Some(Edit::SetFieldValue { name, .. }) if *name == draft.name)
-                        {
-                            view.session.pending_edit = None;
-                        }
-                    }
+                    self.discard_form_typing(doc, None);
                 }
                 self.apply_edit(ctx, Edit::ResetForm { names: None });
             }
@@ -976,14 +969,7 @@ impl PdfCraftApp {
                 // Choosing a tool drops the open draft (not yet queued, so not finished) and applies a queued scroll commit:
                 // the user finished that typing. A refusal is said once and dropped, so the old editor does not reopen
                 // and the view does not move while the user places a field.
-                if let Some(i) = active {
-                    if let Some(forms) = self.views.get_mut(i).map(|v| &mut v.session.forms) {
-                        forms.focus = None;
-                        forms.refused_off_screen = None;
-                    }
-                    // The frame's normal edit path applies the queued commit (and keeps its follow-ups), quietly.
-                    self.settle_typing_quietly(i);
-                }
+                self.settle_for_field_tool(active);
                 self.notify_fmt(
                     "Click on the page to add a {tool}, or drag to set its size",
                     &[("tool", &crate::i18n::in_sentence(tl!(tool.label())))],
