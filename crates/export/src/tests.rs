@@ -781,6 +781,22 @@ fn a_band_under_a_tall_cell_that_reaches_past_the_last_row_joins_the_table() {
     assert!(h.contains("<td colspan=\"2\">Totals</td>") && !h.contains("<p>Totals</p>"), "{h}");
 }
 
+/// #7305: when every row has a tall cell reaching past the next row's top, the rows' gap is
+/// measured from the cells that end above it, so a band at the rows' pitch still joins.
+#[test]
+fn a_band_joins_a_table_whose_rows_all_overlap() {
+    let mut p = table_page();
+    p.blocks.retain(|b| b.text != "Totals" && !b.text.starts_with("Notes"));
+    // The header's "Reading" runs down past A1's top (602), A1's reading past A2's top (572).
+    for (text, bottom) in [("Reading", 580.0), ("37414.00", 550.0)] {
+        p.blocks.iter_mut().find(|b| b.text == text).expect("a tall cell").rect[1] = bottom;
+    }
+    // 20 points under the lowest cell, as close as the rows' cells that end above the next row.
+    p.blocks.push(Block { text: "Totals".into(), rect: [72.0, 518.0, 312.0, 530.0], ..p.blocks[0].clone() });
+    let h = html(std::slice::from_ref(&p), "Bill");
+    assert!(h.contains("<td colspan=\"2\">Totals</td>") && !h.contains("<p>Totals</p>"), "{h}");
+}
+
 /// A continuation can drift into a grid column covered by the preceding cell's span.
 /// It must remain available as paragraph text if that slot never becomes an output cell.
 #[test]

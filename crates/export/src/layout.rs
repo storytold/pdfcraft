@@ -554,13 +554,22 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
     };
     // A run's top (its first row's top: rows are in order of their tops), bottom (the lowest of its
     // rows' bottoms, as a tall cell in an earlier row can reach past the last row) and widest gap
-    // between neighbouring rows, in one pass over its rows.
+    // between neighbouring rows, in one pass over its rows. A gap is measured from the cells of
+    // the row above that end above the next row's top: a tall cell reaching past it would make
+    // the gap negative, and a run whose rows all overlap that way would measure none (#7305).
     let run_spacing = |run: &[Vec<(usize, usize)>]| -> Option<[f64; 3]> {
-        let mut spans = run.iter().map(|row| row_span(row));
-        let first = spans.next()?;
-        let (_, bottom, widest) =
-            spans.fold((first, first[0], 0.0_f64), |(prev, bottom, widest), span| (span, bottom.min(span[0]), widest.max(prev[0] - span[1])));
-        Some([first[1], bottom, widest])
+        let (first, rest) = run.split_first()?;
+        let [mut bottom, top] = row_span(first);
+        let mut widest = 0.0_f64;
+        for (prev, row) in run.iter().zip(rest) {
+            let [low, high] = row_span(row);
+            bottom = bottom.min(low);
+            let above = prev.iter().filter_map(|(_, i)| blocks.get(*i)).map(|b| b.rect[1]).filter(|&y| y >= high).fold(f64::INFINITY, f64::min);
+            if above.is_finite() {
+                widest = widest.max(above - high);
+            }
+        }
+        Some([top, bottom, widest])
     };
     // Whether a band row `band` (above the run, or under it) is as close to the run as its rows
     // are to each other, up to half a line more: a paragraph a paragraph gap away is not a band
