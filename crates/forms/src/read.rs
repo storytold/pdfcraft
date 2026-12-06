@@ -198,6 +198,11 @@ fn actions_of(doc: &Document, d: &Dict, widgets: &[ObjRef], scripts: &mut Decode
     {
         out.edit_date = k.as_deref().and_then(af::parse_date_keystroke).filter(|edit| edit != shown);
     }
+    if out.xfa_date
+        && let af::Format::Time(shown) = &out.format
+    {
+        out.edit_time = k.as_deref().and_then(af::parse_time_keystroke).filter(|edit| edit != shown);
+    }
     if let Some(k) = k
         && out.format == af::Format::None
     {
