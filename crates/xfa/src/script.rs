@@ -2,7 +2,7 @@
 //! events a template declares, the presence overrides scripts make (kept in the PDF so they
 //! survive undo and reopening), and laying the form out again after scripts changed it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use pdfcraft_cos::{Dict, Document, Object, PdfString};
@@ -1310,7 +1310,9 @@ pub struct Applied {
 /// property changes, which are kept only for objects the template makes once
 /// ([`crate::som_made_once`]: outside any subform that may repeat), so each is the template
 /// object's. One whose object isn't found there is counted ([`Applied::unplaced`]) and left
-/// out, not applied to another. Page-master content is left as it is: a page area makes many
+/// out, not applied to another, and so is one whose path several template objects share (unnamed
+/// fields or exclusion groups of one scope are all `field[0]` or `group[0]`, XFA 3.3 p. 94): the
+/// change can't be told to be any one of theirs. Page-master content is left as it is: a page area makes many
 /// pages, each with its own SOM path, so its presence and access are applied page by page as
 /// the pages are laid out ([`crate::layout::layout_with_overrides`]), and no property change is
 /// kept for it.
@@ -1320,10 +1322,60 @@ pub fn apply_overrides_split(tpl: &Template, ov: &Overrides) -> Applied {
         /// The paths whose property changes were applied.
         placed: std::collections::BTreeSet<String>,
         cut: usize,
+        /// The paths that would take property changes and that more than one template object
+        /// has ([`shared_paths`]): their changes are left unplaced.
+        shared: HashSet<String>,
+    }
+    /// The paths of `nodes` (children of `parent_som`) and their descendants, down to
+    /// [`MAX_DEPTH`], that [`W::walk`] would apply property changes to, counted into `seen`;
+    /// those met more than once go into `shared`.
+    fn shared_paths(nodes: &[Node], parent_som: &str, in_repeat: bool, depth: usize, seen: &mut HashSet<String>, shared: &mut HashSet<String>) {
+        if depth > MAX_DEPTH {
+            return;
+        }
+        let sibs = SomIndices::of(nodes);
+        for (i, n) in nodes.iter().enumerate() {
+            let name_default = match n {
+                Node::Field(_) => Some("field"),
+                Node::ExclGroup(_) => Some("group"),
+                _ => None,
+            };
+            let name = n.common().name.as_deref().or(name_default);
+            let som = child_som(parent_som, name, sibs.at(i));
+            let repeats = match n {
+                Node::Subform(s) => match s.common.name {
+                    Some(_) => s.occur.max != Some(1),
+                    None => crate::layout::instance_count(&s.occur, 0) > 1,
+                },
+                _ => false,
+            };
+            let inner = in_repeat || repeats;
+            if name.is_some() && !inner && !seen.insert(som.clone()) {
+                shared.insert(som.clone());
+            }
+            match n {
+                Node::Subform(s) => shared_paths(&s.children, &som, inner, depth + 1, seen, shared),
+                Node::Area(a) => shared_paths(&a.children, &som, inner, depth + 1, seen, shared),
+                Node::ExclGroup(g) if !inner => {
+                    let fsibs = SomIndices::of_fields(&g.fields);
+                    for (fi, f) in g.fields.iter().enumerate() {
+                        let fsom = child_som(&som, f.common.name.as_deref().or(Some("field")), fsibs.at(fi));
+                        if !seen.insert(fsom.clone()) {
+                            shared.insert(fsom);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
     }
     impl W<'_> {
-        /// Apply the property changes of the object at `som` to `n`.
+        /// Apply the property changes of the object at `som` to `n`, unless other objects share
+        /// its path.
         fn props(&mut self, n: &mut Node, som: &str) {
+            if self.shared.contains(som) {
+                return;
+            }
             let Some(sets) = self.ov.props.get(som) else { return };
             if crate::restyle::restyle(n, sets) {
                 self.cut = self.cut.saturating_add(1);
@@ -1409,6 +1461,7 @@ pub fn apply_overrides_split(tpl: &Template, ov: &Overrides) -> Applied {
                             }
                             if props
                                 && !inner
+                                && !self.shared.contains(&fsom)
                                 && let Some(sets) = ov.props.get(&fsom)
                             {
                                 let mut node = Node::Field(Box::new(std::mem::take(f)));
@@ -1426,11 +1479,14 @@ pub fn apply_overrides_split(tpl: &Template, ov: &Overrides) -> Applied {
             }
         }
     }
-    let mut w = W { ov, placed: Default::default(), cut: 0 };
+    let mut w = W { ov, placed: Default::default(), cut: 0, shared: HashSet::new() };
     let mut t = tpl.clone();
     if !ov.is_empty() {
         let props = !ov.props.is_empty();
         let mut root = vec![Node::Subform(Box::new(t.root.clone()))];
+        if props {
+            shared_paths(&root, "", false, 0, &mut HashSet::new(), &mut w.shared);
+        }
         w.walk(&mut root, "", props, true, false, 0);
         if let Some(Node::Subform(r)) = root.pop() {
             t.root = *r;

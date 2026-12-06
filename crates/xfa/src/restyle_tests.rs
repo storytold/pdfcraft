@@ -756,6 +756,27 @@ fn a_change_is_applied_where_the_template_makes_the_object_once() {
     assert!(crate::script::property_notes(&ov, &applied).is_empty());
 }
 
+/// Unnamed fields of one scope share the path `field[0]`, and unnamed buttons of an exclusion
+/// group theirs (XFA 3.3 p. 94): a change kept for such a path can't be told to be any one
+/// object's, so it is drawn on none of them and counted as unplaced. A lone unnamed field still
+/// takes the change kept for its path.
+#[test]
+fn a_change_kept_for_a_path_several_objects_share_is_left_unplaced() {
+    let tpl = TEMPLATE.replace(
+        r#"<draw name="label""#,
+        r#"<field w="2in" h="0.3in"><ui><textEdit/></ui></field><field w="2in" h="0.3in"><ui><textEdit/></ui></field><exclGroup name="pair" layout="lr-tb"><field w="1in" h="0.3in"><ui><checkButton shape="round"/></ui><items><text>A</text></items></field><field w="1in" h="0.3in"><ui><checkButton shape="round"/></ui><items><text>B</text></items></field></exclGroup><subform name="alone" layout="tb"><field w="2in" h="0.3in"><ui><textEdit/></ui></field></subform><draw name="label""#,
+    );
+    let t = crate::parse(&tpl).unwrap().0;
+    let mut ov = overrides("form[0].field[0]", &[("assist#0/toolTip#0", None, "Shared")]);
+    ov.set_prop("form[0].pair[0].field[0]", "assist#0/toolTip#0", None, "Button").unwrap();
+    ov.set_prop("form[0].alone[0].field[0]", "assist#0/toolTip#0", None, "Alone").unwrap();
+    let applied = crate::apply_overrides_split(&t, &ov);
+    let form = crate::layout::layout_with_overrides(&applied.template, None, &ov).unwrap();
+    let count = |tip: &str| items(&form).iter().filter(|i| matches!(i, Item::Widget(w) if w.tooltip.as_deref() == Some(tip))).count();
+    assert_eq!((count("Shared"), count("Button"), count("Alone")), (0, 0, 1));
+    assert_eq!(applied.unplaced, 2);
+}
+
 fn items(form: &crate::Form) -> Vec<&Item> {
     form.pages.iter().flat_map(|p| p.items.iter()).collect()
 }
