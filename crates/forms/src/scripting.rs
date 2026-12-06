@@ -256,6 +256,27 @@ pub(crate) fn formatted_in_english(doc: &Document, f: &Field, value: &str, scrip
     scripts.rerun_with_english_dates(FieldEvent::Format, js, f, value, &fields(doc), doc).map(|r| r.value)
 }
 
+// Preflight unsupported hover edits across the entire script batch, before any earlier
+// field's flags, value or options are changed.
+fn check_hover_changes(doc: &Document, all: &[Field], changes: &[FieldChange]) -> Result<(), FormError> {
+    for c in changes.iter().filter(|c| c.user_name.is_some()) {
+        if let Some(tip) = &c.user_name
+            && let Some(f) = all.iter().find(|f| f.name == c.name && c.object.is_none_or(|obj| f.obj == obj))
+        {
+            f.check_hover_edit(doc, tip)?;
+        }
+    }
+    crate::read::check_hover_budget(
+        doc,
+        all,
+        changes.iter().filter_map(|c| {
+            let tip = c.user_name.as_deref()?;
+            let field = all.iter().find(|f| f.name == c.name && c.object.is_none_or(|obj| f.obj == obj))?;
+            Some((field, tip))
+        }),
+    )
+}
+
 /// Apply script changes to other fields (values written without re-running their scripts;
 /// read-only, required and visibility as flags; button captions). `except` is the event's own
 /// field, whose value the event sets.
@@ -276,6 +297,7 @@ pub(crate) fn apply_changes(
         }
     }
     let all = fields(doc);
+    check_hover_changes(doc, &all, changes)?;
     let mut mk_owners: std::collections::HashMap<ObjRef, Vec<ObjRef>> = std::collections::HashMap::new();
     if changes.iter().any(|c| c.fill_color.is_some() || c.stroke_color.is_some()) {
         for field in &all {

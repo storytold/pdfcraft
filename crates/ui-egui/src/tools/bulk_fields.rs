@@ -187,7 +187,7 @@ impl Draft {
             doc: doc.id,
             names,
             tab: Tab::General,
-            tooltip: Change::from_values(fields.iter().map(|f| f.tooltip.clone().unwrap_or_default()))?,
+            tooltip: Change::from_values(fields.iter().map(|f| f.hover_tooltip(None).unwrap_or_default().to_owned()))?,
             read_only: Change::from_values(fields.iter().map(|f| f.read_only()))?,
             required: Change::from_values(fields.iter().map(|f| f.has(field_flags::REQUIRED)))?,
             locked: Change::from_values(fields.iter().map(|f| f.locked()))?,
@@ -233,7 +233,7 @@ impl Draft {
                 font: (self.text_appearance && self.font.apply).then_some(self.font.value),
             };
             let props = FieldProps {
-                tooltip: self.tooltip.changed(&f.tooltip.clone().unwrap_or_default()),
+                tooltip: self.tooltip.changed(&f.hover_tooltip(None).unwrap_or_default().to_owned()),
                 read_only: self.read_only.changed(&f.read_only()),
                 required: self.required.changed(&f.has(field_flags::REQUIRED)),
                 locked: self.locked.changed(&f.locked()),
@@ -627,5 +627,31 @@ fn options(ui: &mut Ui, d: &mut Draft) {
     }
     if d.text_fields {
         note(ui, "Character limit 0 means no limit. A comb of characters needs a limit.");
+    }
+}
+
+#[cfg(test)]
+mod xfa_assist_tests {
+    use super::*;
+
+    #[test]
+    fn xfa_tooltip_drafts_show_hover_help_and_do_not_patch_an_unchanged_value() {
+        let xml = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform layout="tb"><pageSet><pageArea><contentArea w="8in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+<field name="first" w="3in" h="0.3in"><ui><textEdit/></ui><assist><speak>First prompt</speak><toolTip>Shared help</toolTip></assist></field>
+<field name="second" w="3in" h="0.3in"><ui><textEdit/></ui><assist><speak>Second prompt</speak><toolTip>Shared help</toolTip></assist></field>
+</subform></template></xdp:xdp>"#;
+        let mut session = pdfcraft_engine::Session::new();
+        let id = session.open("form.pdf", None, std::sync::Arc::new(pdfcraft_xfa::fixtures::shell(xml)), None).unwrap();
+        let doc = session.get(id).unwrap();
+        let first = doc.form.iter().find(|f| f.name == "first").unwrap();
+        let single = crate::prepare::FieldDraft::new(first, 0);
+        assert_eq!(single.tooltip, "Shared help");
+        assert!(single.props().is_none());
+        let mut bulk = Draft::new(doc, vec!["first".into(), "second".into()]).unwrap();
+        assert_eq!(bulk.tooltip.value, "Shared help");
+        assert!(!bulk.tooltip.mixed);
+        bulk.tooltip.apply = true;
+        assert!(bulk.edits(doc).unwrap().is_empty());
     }
 }

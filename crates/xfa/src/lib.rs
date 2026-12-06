@@ -200,3 +200,6 @@ mod table_repeat_tests;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod accessible_names_tests;

@@ -360,7 +360,13 @@ pub(crate) fn page_rule(doc: &Document, rule: Rule, pages: &[Page], list: &[usiz
                         continue;
                     }
                     let fd = doc.get(field).as_dict().cloned().unwrap_or_default();
-                    if text_of(doc, &fd, b"TU").is_none() {
+                    // A generated identifier is a speech fallback, not an authored description.
+                    // Disabled speech can still have useful authored pointer help.
+                    let xfa = fd.contains(b"PCXfaToolTip");
+                    let identifier = xfa && matches!(fd.get(b"PCXfaNameIsIdentifier").map(|v| doc.resolve(v)).as_deref(), Some(Object::Bool(true)));
+                    let description = if xfa { text_of(doc, &fd, b"PCXfaToolTip") } else { None }
+                        .or_else(|| (!identifier).then(|| text_of(doc, &fd, b"TU")).flatten());
+                    if description.is_none() {
                         let mut finding = Finding::worded(
                             Some(p),
                             "Field \"{}\" on page {p} has no description (tooltip)",

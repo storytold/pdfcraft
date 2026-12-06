@@ -29,3 +29,4 @@ mod suggest_outline;
 mod text_copy;
 mod timesheet_compat;
 mod unreadable_objects;
+mod xfa_accessible_names;

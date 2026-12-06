@@ -250,6 +250,21 @@ impl FieldQueue {
     }
 }
 
+/// /TU is the alternate field name (ISO 32000-1 Table 220); XFA hover help is independent.
+/// Always write the hover key, even empty, to prevent readers falling back to speech on hover.
+fn write_assist(dict: &mut Dict, name: &crate::model::SpokenName, tooltip: Option<&str>) {
+    if let Some(text) = &name.text {
+        dict.set(b"TU".to_vec(), Object::String(PdfString::text(text)));
+    }
+    dict.set(b"PCXfaToolTip".to_vec(), Object::String(PdfString::text(tooltip.unwrap_or(""))));
+    if name.identifier {
+        dict.set(b"PCXfaNameIsIdentifier".to_vec(), Object::Bool(true));
+    }
+    if name.disabled {
+        dict.set(b"PCXfaSpeakDisabled".to_vec(), Object::Bool(true));
+    }
+}
+
 impl Emitter<'_> {
     fn da(face: &Face) -> Vec<u8> {
         format!("/{} {} Tf {} rg", face.resource_name(), n(face.size), rgb(face.color)).into_bytes()
@@ -271,6 +286,9 @@ impl Emitter<'_> {
             return Ok(p);
         }
         let mut g = Dict::new();
+        if let Some((name, tip)) = &w.group_assist {
+            write_assist(&mut g, name, tip.as_deref());
+        }
         g.set(b"FT".to_vec(), Object::name("Btn"));
         let required = if w.required { 1 << 1 } else { 0 };
         g.set(b"Ff".to_vec(), Object::Int((1 << 15) | (1 << 14) | required));
@@ -504,9 +522,7 @@ impl Emitter<'_> {
         d.set(b"P".to_vec(), Object::Ref(page_ref));
         d.set(b"Rect".to_vec(), Object::Array([x0, y0, x1, y1].iter().map(|v| Object::Real(*v)).collect()));
         d.set(b"DA".to_vec(), Object::String(PdfString::literal(Self::da(&w.face))));
-        if let Some(t) = &w.tooltip {
-            d.set(b"TU".to_vec(), Object::String(PdfString::text(t)));
-        }
+        write_assist(&mut d, &w.spoken_name, w.tooltip.as_deref());
         d.set(SOM_KEY.to_vec(), Object::String(PdfString::text(&w.som)));
         let mut mk = Dict::new();
         if let Some(c) = w.border.color

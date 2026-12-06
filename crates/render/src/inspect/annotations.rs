@@ -947,7 +947,14 @@ impl<'a> Inspector<'a> {
             || widget.is_some_and(|w| self.carries_action(w))
             || kids.iter().any(|k| self.dict(k).is_some_and(|w| self.carries_action(w)));
         let rect = widget.and_then(|w| w.get(b"Rect").ok()).map(|r| rect4(self.resolve(r)));
-        out.push(Field { name: full, kind, value, page, tooltip: self.field_text(d, b"TU"), has_actions, rect });
+        // The hover marker identifies our XFA metadata, just as in the forms reader.
+        let xfa = d.get(b"PCXfaToolTip").is_ok();
+        let speech_disabled = xfa && matches!(d.get(b"PCXfaSpeakDisabled").map(|o| self.resolve(o)), Ok(Object::Boolean(true)));
+        let name = self.field_text(d, b"TU");
+        // Decode/spend once; the two owned output strings have a constant factor of two.
+        let tooltip = if xfa { self.field_text(d, b"PCXfaToolTip") } else { name.clone() };
+        let accessible_name = if speech_disabled { Some(String::new()) } else { name };
+        out.push(Field { name: full, kind, value, page, tooltip, accessible_name, speech_disabled, has_actions, rect });
     }
 
     /// Whether `k`, listed in the `/Kids` of field `o`, is not a child of `o` after all: `o` itself

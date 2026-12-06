@@ -1940,6 +1940,7 @@ mod tests {
             da: String::new(),
             quadding: 0,
             tooltip: None,
+            xfa_assist: None,
             widgets: Vec::new(),
             actions: pdfcraft_forms::af::Actions::default(),
             button: None,

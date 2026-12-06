@@ -25,6 +25,20 @@ fn repoint_selection(d: &mut Dict, values: &[String], exports: &[String], kept: 
     indices
 }
 
+/// Preflight has already established that marked option copies are empty or match the group.
+fn set_widget_hover_help(doc: &mut Document, field: &Field, tip: Option<&str>) -> Result<(), FormError> {
+    let Some(tip) = tip else { return Ok(()) };
+    // Direct values preserve ordinary /TU storage and leave no orphan string objects on edits.
+    // XFA option copies were bounded by check_hover_edit before any mutation.
+    let value = PdfString::text(tip);
+    for w in &field.widgets {
+        if w.obj != field.obj && doc.get(w.obj).as_dict().is_some_and(|d| d.contains(b"PCXfaToolTip")) {
+            doc.update_dict(w.obj, |d| d.set(b"PCXfaToolTip".to_vec(), value.clone()))?;
+        }
+    }
+    Ok(())
+}
+
 /// The positions in `/Opt` that a choice field's `/I` holds, those below `count`.
 fn selected_indices(doc: &Document, field: ObjRef, count: usize) -> Vec<usize> {
     let Some(i) = doc.get(field).as_dict().and_then(|d| d.get(b"I").cloned()) else {
@@ -119,7 +133,8 @@ pub(crate) fn set_props_object(doc: &mut Document, name: &str, object: ObjRef, p
     set_props_target(doc, name, Some(object), props)
 }
 
-fn set_props_target(doc: &mut Document, name: &str, object: Option<ObjRef>, props: &FieldProps) -> Result<String, FormError> {
+/// Validate the property values before reading or mutating the target field.
+fn validate_props(props: &FieldProps) -> Result<(), FormError> {
     if props.font_size.is_some_and(|size| !size.is_finite() || size < 0.0) {
         return invalid("font size must be a finite, non-negative number");
     }
@@ -135,6 +150,11 @@ fn set_props_target(doc: &mut Document, name: &str, object: Option<ObjRef>, prop
     {
         return invalid(crate::af::NOTATION_NOT_STORABLE);
     }
+    Ok(())
+}
+
+fn set_props_target(doc: &mut Document, name: &str, object: Option<ObjRef>, props: &FieldProps) -> Result<String, FormError> {
+    validate_props(props)?;
     let all = fields(doc);
     let f = all.iter().find(|f| f.name == name && object.is_none_or(|obj| f.obj == obj)).ok_or_else(|| FormError::NoSuchField(name.into()))?.clone();
     let export_options = props.export_value.as_ref().map(|(index, value)| button_export_options(&f, *index, value)).transpose()?;
@@ -162,6 +182,10 @@ fn set_props_target(doc: &mut Document, name: &str, object: Option<ObjRef>, prop
     // Validated before anything is written, so a refused rotation leaves the document unchanged.
     if let Some(rotation) = props.rotation {
         check_rotation(&f, name, rotation)?;
+    }
+    if let Some(tip) = &props.tooltip {
+        f.check_hover_edit(doc, tip)?;
+        crate::read::check_hover_budget(doc, &all, std::iter::once((&f, tip.as_str())))?;
     }
     // A locked field only takes unlocking (Acrobat greys its properties out).
     if f.locked() && props.locked != Some(false) && *props != (FieldProps { locked: props.locked, ..FieldProps::default() }) {
@@ -245,11 +269,15 @@ fn set_props_target(doc: &mut Document, name: &str, object: Option<ObjRef>, prop
     let parent_limit = ancestor_sets(doc, f.obj, b"MaxLen");
     doc.update_dict(f.obj, |d| {
         d.set(b"Ff".to_vec(), Object::Int(ff as i64));
-        if let Some(t) = &props.tooltip {
-            if t.is_empty() {
+        if let Some(tip) = &props.tooltip {
+            if d.contains(b"PCXfaToolTip") {
+                // Retain an empty XFA marker instead of hovering the selected prompt.
+                d.set(b"PCXfaToolTip".to_vec(), PdfString::text(tip));
+            } else if tip.is_empty() {
                 d.remove(b"TU");
             } else {
-                d.set(b"TU".to_vec(), PdfString::text(t));
+                // Keep ordinary /TU direct, at its original position in this ordered dictionary.
+                d.set(b"TU".to_vec(), PdfString::text(tip));
             }
         }
         if let Some(m) = props.max_len {
@@ -305,6 +333,7 @@ fn set_props_target(doc: &mut Document, name: &str, object: Option<ObjRef>, prop
             d.set(b"DA".to_vec(), PdfString::literal(new_da.clone().into_bytes()));
         }
     })?;
+    set_widget_hover_help(doc, &f, props.tooltip.as_deref())?;
     if props.appearance.is_some() || (props.font_size.is_some() && props.look.is_none()) {
         let patch = &props.appearance.unwrap_or_default();
         for w in &f.widgets {

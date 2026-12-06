@@ -572,13 +572,24 @@ pub struct Area {
     pub children: Vec<Node>,
 }
 
+/// The prompt selected from XFA 3.3 `assist/speak` (pp. 837–838), separately from hover help.
+/// Shared across repeated widgets; layout charges every serialized copy to its text budget.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SpokenName {
+    /// The selected text is the template identifier, not an authored description.
+    pub identifier: bool,
+    pub text: Option<std::sync::Arc<str>>,
+    pub disabled: bool,
+}
+
 /// A radio button group.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ExclGroup {
     pub common: Common,
     pub layout: Layout,
     pub fields: Vec<Field>,
-    pub tooltip: Option<String>,
+    pub tooltip: Option<std::sync::Arc<str>>,
+    pub spoken_name: SpokenName,
     pub scripts: Vec<Script>,
     /// One of the buttons must be chosen (`<validate nullTest="error">` on the group).
     pub required: bool,
@@ -655,6 +666,7 @@ pub struct Field {
     pub choice: ChoiceList,
     pub max_chars: Option<usize>,
     pub tooltip: Option<String>,
+    pub spoken_name: SpokenName,
     pub access: Access,
     /// The edit picture clause (`<ui>…<picture>`), e.g. `date{YYYY-MM-DD}`.
     pub picture: Option<String>,

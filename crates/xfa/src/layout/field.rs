@@ -14,7 +14,7 @@ impl Layouter<'_> {
         f: &Field,
         rect: Rect,
         ctx: &Ctx,
-        radio: Option<(&str, &str, Option<String>, bool)>,
+        radio: Option<(&str, &str, Option<String>, bool, &super::ExclGroup)>,
         sib: usize,
     ) -> Result<(), XfaError> {
         if let Some(b) = &f.common.border
@@ -166,6 +166,7 @@ impl Layouter<'_> {
         // A choice list's default is a saved value too.
         let template_default = f.value.plain().map(|v| f.saved_value(v.trim())).filter(|v| !v.is_empty());
         let plain_value = data_value.clone().or_else(|| template_default.clone());
+        let group_assist = radio.as_ref().map(|(_, _, _, _, g)| (g.spoken_name.clone(), g.tooltip.clone()));
         let (kind, rect, border, value, tooltip) = match f.ui {
             Ui::CheckButton => {
                 let s = f.check_size.unwrap_or(10.0).min(ui.w.max(1.0)).min(ui.h.max(1.0));
@@ -186,7 +187,7 @@ impl Layouter<'_> {
                 let r = Rect::new(x, y, s, s);
                 let on = f.items.first().cloned().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "1".into());
                 let (kind, tip, checked) = match radio {
-                    Some((group, on_value, tip, chosen)) => (
+                    Some((group, on_value, tip, chosen, _)) => (
                         WidgetKind::Radio { group: group.to_string(), on: on_value.to_string(), round: f.check_round },
                         tip.or_else(|| f.tooltip.clone()),
                         chosen,
@@ -277,6 +278,8 @@ impl Layouter<'_> {
             name,
             som,
             tooltip,
+            spoken_name: f.spoken_name.clone(),
+            group_assist,
             face,
             h_align,
             multiline: f.multiline,

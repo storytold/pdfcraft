@@ -161,6 +161,7 @@ pub fn add_field(doc: &mut Document, page: usize, rect: [f64; 4], kind: &NewFiel
                 d.set(b"Kids".to_vec(), Object::Array(kids));
             })?;
             let w = Widget {
+                xfa_assist: None,
                 obj: widget,
                 page: Some(page),
                 rect,

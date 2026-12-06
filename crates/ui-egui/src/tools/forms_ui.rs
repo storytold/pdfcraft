@@ -374,8 +374,8 @@ pub(crate) fn hover_moved(session: &mut PageSession, now: Option<WidgetRef>) {
 
 /// The parts of the form widgets on `page`, one per shown widget (as the document's page actions and timers show
 /// them, [`pdfcraft_engine::Document::shown_by_scripts`]), hit over its turned rectangle. Each has the cursor a press
-/// would earn, its tooltip (`/TU`, the name the user interface identifies the field by, ISO 32000-2 Table 226, as
-/// Acrobat shows it on hover, #3854) and, when it can be filled, a focus stop. The stops come first in the document's
+/// would earn, its hover help (XFA toolTip, or `/TU` for an ordinary PDF field, #3854) and, when it can be
+/// filled, a focus stop. The stops come first in the document's
 /// tab order (each page's `/Tabs`), so the framework's Tab and Shift+Tab follow it. Over the page's text too: a check
 /// box drawn with a glyph, or set on printed text, is a button, not text to select.
 pub(crate) fn field_parts(
@@ -416,7 +416,7 @@ pub(crate) fn field_parts(
             .flatten();
         if let Some(tip) = badge_tip {
             part = part.tip_now(tip);
-        } else if let Some(tip) = f.tooltip.as_deref().filter(|t| !t.trim().is_empty()) {
+        } else if let Some(tip) = f.hover_tooltip(Some(w)).filter(|t| !t.trim().is_empty()) {
             part = part.tip(tip.to_owned());
         }
         let is_focused = session.forms.focus.as_ref().is_some_and(|x| x.is_on(f, wi));

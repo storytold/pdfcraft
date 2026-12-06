@@ -2785,3 +2785,20 @@ fn an_auto_sized_drop_downs_list_shows_its_items_at_the_fields_text_size() {
     let item = text_rect(&h, long).expect("the long item in the open list");
     assert!(item.width() <= field.width(), "the item fits as the field's value does: {} wide in a {} field", item.width(), field.width());
 }
+
+/// XFA's spoken prompt must not replace its independent pointer help.
+#[test]
+fn xfa_hover_preserves_tooltip_when_speech_differs_or_is_disabled() {
+    let xml = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb"><pageSet><pageArea><contentArea x="0.5in" y="0.5in" w="7in" h="9in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+<field name="entry" w="3in" h="0.4in"><ui><textEdit/></ui><assist><toolTip>Pointer help</toolTip><speak>Spoken prompt</speak></assist></field>
+<field name="silent" w="3in" h="0.4in"><ui><textEdit/></ui><assist><toolTip>Silent pointer help</toolTip><speak disable="1">Suppressed prompt</speak></assist></field>
+</subform></template></xdp:xdp>"#;
+    let mut h = harness_with_bytes("xfa-hover.pdf", pdfcraft_xfa::fixtures::shell(xml));
+    for (name, tip) in [("entry", "Pointer help"), ("silent", "Silent pointer help")] {
+        rest_on_field(&mut h, name);
+        assert!(h.query_by_label(tip).is_some(), "hover help for {name}");
+        assert!(h.query_by_label("Spoken prompt").is_none());
+        assert!(h.query_by_label("Suppressed prompt").is_none());
+    }
+}

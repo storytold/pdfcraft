@@ -116,6 +116,11 @@ pub(crate) fn finish(ctx: &egui::Context, app: &mut PdfCraftApp) {
     // The widget being edited, by object: a radio button that joins a group by its new name
     // is appended after the group's own buttons, so its index changes.
     let object = before.as_ref().and_then(|all| all.iter().find(|f| f.name == field)?.widgets.get(widget).map(|w| w.obj));
+    let xfa = app
+        .active_ids()
+        .and_then(|(_, id)| app.session.get(id))
+        .is_some_and(|doc| doc.form.iter().any(|f| f.name == field && (f.xfa_assist.is_some() || f.widgets.iter().any(|w| w.xfa_assist.is_some()))));
+    app.last_edit_refusal = None;
     let applied = app.apply_edit(ctx, Edit::SetFieldProps { name: field.clone(), props: Box::new(props) });
     // A refused edit (its reason is in the notice) keeps the dialog open with what was typed, as the
     // several-fields dialog does, so nothing is lost meanwhile.
@@ -143,7 +148,12 @@ pub(crate) fn finish(ctx: &egui::Context, app: &mut PdfCraftApp) {
             view.session.prepare.selected = Some((name, index));
         }
     }
-    let answer = if refused { Err(Label::from(tl!("The field properties could not be changed."))) } else { Ok(()) };
+    let answer = if refused {
+        let reason = app.last_edit_refusal.take().filter(|_| xfa);
+        Err(reason.map_or_else(|| Label::from(tl!("The field properties could not be changed.")), Label::from))
+    } else {
+        Ok(())
+    };
     if let Some(dialog) = app.dialogs.get_mut::<FieldPropsDialog>() {
         dialog.held.answer(answer);
     }
