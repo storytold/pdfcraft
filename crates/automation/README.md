@@ -91,6 +91,13 @@ semantics; they never silently act on partial text.
 
 ## Shared field properties
 
+`form_add_field_table` accepts `source_field` and the optional 1-based `source_widget` to create
+independent copies of an existing text field or check box instead of blank text fields. Each copy
+starts with the source's value and properties but has its own name and can be filled independently.
+Radio groups, signatures, choice fields, buttons and check boxes whose widgets export different
+values are not supported by this option yet. The grid is one undoable edit and any invalid cell or
+name refuses the entire operation.
+
 For an individual push button, `form_set_props` also edits its visible normal label:
 
 ```json
@@ -312,9 +319,9 @@ with an error, and the annotation's own views, lighting and render modes are not
 
 ## Viewer navigation history
 
-A running PdfCraft instance launched with `--control FILE` exposes its per-tab history through
-`pdfcraft-cli ui --control FILE command id=view.previous_view` and
-`pdfcraft-cli ui --control FILE command id=view.next_view`. `commands` reports whether each action
+A running PdfCraft instance launched with `--control PORT` exposes its per-tab history through
+`pdfcraft-cli ui --control PORT --control-token-file FILE command id=view.previous_view` and
+`pdfcraft-cli ui --control PORT --control-token-file FILE command id=view.next_view`. `commands` reports whether each action
 is enabled for the active document. These are the same actions as the rail buttons, View → Page
 navigation, and Ctrl+[ / Ctrl+] (⌘[ / ⌘] on macOS).
 
