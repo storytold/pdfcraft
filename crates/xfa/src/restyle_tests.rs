@@ -787,6 +787,26 @@ fn a_write_past_the_listed_edges_copies_the_drawn_edge_as_written() {
     assert_eq!(edges[2].color.0, [0.0; 3], "the copy's black, as copied");
 }
 
+/// A script's change to a field's display picture (`format.picture`) is what `formattedValue`
+/// reads whether the change is refreshed in place or the form is built again (as after a
+/// reopen): both give the new picture.
+#[test]
+fn a_display_picture_change_survives_building_the_form_again() {
+    let tpl = TEMPLATE.replace(
+        r#"<draw name="label""#,
+        r#"<field name="amount" w="2in" h="0.3in"><format><picture>num{z9}</picture></format></field><draw name="label""#,
+    );
+    let t = crate::parse(&tpl).unwrap().0;
+    let amount = |f: &crate::LiveForm| f.root.children.iter().find(|n| n.name == "amount").unwrap().display_picture.clone();
+    let mut live = crate::form_tree(&t, None, &Overrides::default());
+    assert_eq!(amount(&live).as_deref(), Some("num{z9}"));
+    let ov = overrides("form[0].amount[0]", &[("format#0/picture#0", None, "num{z9.99}")]);
+    assert!(crate::refresh_props(&mut live.root, &ov, "form[0].amount[0]"));
+    assert_eq!(amount(&live).as_deref(), Some("num{z9.99}"), "refreshed in place");
+    let fresh = crate::form_tree(&t, None, &ov);
+    assert_eq!(amount(&fresh).as_deref(), Some("num{z9.99}"), "built again");
+}
+
 /// A hostile file (or script) can't make laying the form out slow: a change past
 /// [`MAX_PROP_CHANGES_PER_OBJECT`] on one object, an occurrence past `prop_rules::MAX_INDEX` or a
 /// path deeper than the reader keeps is refused, an object's tree stays within the template's
