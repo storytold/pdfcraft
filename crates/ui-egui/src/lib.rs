@@ -340,8 +340,11 @@ pub struct PdfCraftApp {
     pub quick_tool: QuickTool,
     /// Add text or Edit text as last seen up, for [`Self::apply_text_of_put_down_tool`].
     text_tool_up: Option<QuickTool>,
-    /// The tool before full screen, given back on leaving it (see [`Self::apply_full_screen`]).
+    /// The tool before full screen, given back on leaving it (see [`Self::follow_screen_mode`]).
     full_screen_tool: Option<QuickTool>,
+    /// Whether [`Self::follow_screen_mode`] last saw the window in full screen, so entering switches
+    /// the tool once rather than undoing a Select or Hand choice made inside full screen.
+    full_screen_followed: bool,
     /// Comment author, per-tool colours and widths, pin.
     pub comment_prefs: comments::CommentPrefs,
     /// The colours picked last in the comment tools' colour pickers.
