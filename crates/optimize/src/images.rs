@@ -790,6 +790,22 @@ fn image_stream(old: &Dict, px: &[u8], n: usize, w: u32, h: u32, compression: Co
     }
 }
 
+/// The decode array a soft mask resampled with its image keeps: `Some(None)` for none or the
+/// default one, `Some([1 0])` for the inverted one LibreOffice writes on its masks (#9366), and
+/// `None`, leaving the image alone, for any other. Decoding maps samples linearly (ISO 32000-2
+/// §8.9.5.2), and inverting the whole range commutes with averaging and with clipping to the
+/// sample range, so the resampled samples mean under it what the old ones did.
+fn mask_decode(doc: &Document, d: &Dict) -> Option<Option<Object>> {
+    let Some(decode) = d.get(b"Decode") else { return Some(None) };
+    if is_identity_decode(doc, decode, 1) {
+        return Some(None);
+    }
+    let decode = doc.resolve(decode);
+    let [lo, hi] = decode.as_array()?.as_slice() else { return None };
+    let ends = (doc.resolve(lo).as_f64()?, doc.resolve(hi).as_f64()?);
+    (ends == (1.0, 0.0)).then_some(Some(Object::Array(vec![Object::Int(1), Object::Int(0)])))
+}
+
 /// Whether a `/Mask` value is a stencil mask: an image that says `/ImageMask true`.
 fn is_stencil(doc: &Document, mask: &Object) -> bool {
     matches!(&*doc.resolve(mask), Object::Stream(s) if matches!(s.dict.get(b"ImageMask"), Some(Object::Bool(true))))
@@ -852,13 +868,18 @@ fn process(
         let mobj = doc.get(mr);
         let Object::Stream(m) = &*mobj else { return None };
         if (nw, nh) != (w, h) {
-            if m.dict.int(b"BitsPerComponent") != Some(8) || m.dict.contains(b"Matte") || m.dict.contains(b"Decode") {
+            if m.dict.int(b"BitsPerComponent") != Some(8) || m.dict.contains(b"Matte") {
                 return None;
             }
+            let decode = mask_decode(doc, &m.dict)?;
             let (mw, mh) = (u32::try_from(m.dict.int(b"Width")?).ok()?, u32::try_from(m.dict.int(b"Height")?).ok()?);
             let mpx = pixels(doc, m, 1, budget)?;
             let mpx = resample(&mpx, 1, mw, mh, nw, nh)?;
-            smask = Some((mr, image_stream(&m.dict, &mpx, 1, nw, nh, Compression::Flate, false)?));
+            let mut new_mask = image_stream(&m.dict, &mpx, 1, nw, nh, Compression::Flate, false)?;
+            if let Some(decode) = decode {
+                new_mask.dict.set(b"Decode".to_vec(), decode);
+            }
+            smask = Some((mr, new_mask));
         }
     }
     let before = s.raw.len()
