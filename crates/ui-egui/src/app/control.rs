@@ -100,6 +100,9 @@ impl PdfCraftApp {
                 };
             }
             ("update_check_at_start", _) => {
+                if self.update_policy_disabled {
+                    return Err("update_check_at_start is disabled by administrator policy".into());
+                }
                 self.update_check_at_start = value.parse::<bool>().map_err(|_| "update_check_at_start must be true or false")?;
             }
             ("scroll_speed", _) => {

@@ -3,6 +3,7 @@ pub(super) mod macos_association;
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) mod open_worker;
 pub mod ui_scale;
+pub mod update_policy;
 pub mod updates;
 
 /// Wall time for comparing PDF and filesystem timestamps on desktop and in the browser.

@@ -185,6 +185,10 @@ impl PdfCraftApp {
         let host = Host::builder(APP_INFO).files(Arc::new(files)).i18n(i18n::host_catalogs()).build();
         let mut app = Self::with_host(Arc::new(host), services);
         app.file_panels = Some(panels);
+        app.update_policy_disabled = crate::platform::update_policy::updates_disabled_by_policy();
+        if app.update_policy_disabled {
+            log::info!("update checks disabled by administrator policy");
+        }
         app
     }
 
@@ -383,6 +387,7 @@ impl PdfCraftApp {
             session_keeper: Default::default(),
             reload_changed_files: true,
             update_check_at_start: true,
+            update_policy_disabled: false,
             at_exit: None,
             #[cfg(target_os = "windows")]
             save_window_placement: None,
