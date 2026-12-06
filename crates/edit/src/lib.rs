@@ -51,7 +51,7 @@ pub use objects::{
 };
 
 mod flatten;
-pub use flatten::{flatten, flatten_fill_sign};
+pub use flatten::{flatten, flatten_fill_sign, flatten_marked_widgets};
 pub mod images;
 mod ungroup;
 pub use images::{ArrangeOrder, ImageChange, PageImage, change_image, page_images, reading_images, rect_to_rect, turn_about_centre, turn_by_degrees};
