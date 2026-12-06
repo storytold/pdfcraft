@@ -100,6 +100,7 @@ pub fn english_name_for_code(code: &str) -> &str {
         "lo" => "Lao",
         "hi" => "Hindi",
         "ko" => "Korean",
+        "he" => "Hebrew",
         other => other,
     }
 }
@@ -119,7 +120,7 @@ pub struct LangInfo {
 }
 
 /// How many languages [`LANGUAGES`] lists.
-const LANGUAGE_COUNT: usize = 36;
+const LANGUAGE_COUNT: usize = 37;
 
 /// The languages PdfCraft offers. English first: it is the fallback and the source language.
 pub static LANGUAGES: [LangInfo; LANGUAGE_COUNT] = [
@@ -206,6 +207,9 @@ pub static LANGUAGES: [LangInfo; LANGUAGE_COUNT] = [
     // Norwegian Bokmål; every `nb-*` locale resolves here, and so do general Norwegian (`no-*`) and
     // Nynorsk (`nn-*`), which have no catalog of their own (see `candidates`).
     LangInfo { code: "nb", rtl: false },
+    // Hebrew; every `he-*` and legacy `iw-*` locale (`he-IL`, `iw_IL.UTF-8`) resolves here.
+    // Right to left: see `LangInfo::rtl`.
+    LangInfo { code: "he", rtl: true },
 ];
 
 /// Per language of [`LANGUAGES`], the (context, source) keys of PdfCraft's own catalog as written
@@ -385,6 +389,10 @@ fn candidates(tag: &str) -> Vec<String> {
         // The only Norwegian catalog is Bokmål. `no` (Norwegian in general) and Nynorsk readers use
         // it rather than English; last, so a catalog of their own would win.
         out.push("nb".to_string());
+    }
+    if primary == "iw" {
+        // Legacy ISO 639-1 Hebrew tag (`iw`, `iw_IL.UTF-8`) maps to `he`.
+        out.push("he".to_string());
     }
     out
 }
