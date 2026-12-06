@@ -422,61 +422,172 @@ impl Automation {
         let doc = self.doc(a)?;
         let id = doc.id;
         let stem = Path::new(&doc.name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "part".into());
-        let bookmarks = a.opt_bool("bookmarks")?.unwrap_or(false);
-        let max_mb = a.opt_num("max_mb")?;
-        let chosen = [a.get("every").is_some(), a.get("before").is_some(), bookmarks, max_mb.is_some()].iter().filter(|x| **x).count();
-        if chosen != 1 {
-            return Err(ToolError::InvalidArgs(
-                "pass exactly one of every (pages per file), before (page numbers), bookmarks: true, or max_mb".into(),
-            ));
-        }
-        let mut titles: Vec<(usize, String)> = Vec::new();
-        let parts = if let Some(mb) = max_mb {
-            if !mb.is_finite() || mb <= 0.0 {
-                return Err(ToolError::InvalidArgs("max_mb must be positive".into()));
-            }
-            self.session.split_by_size(id, (mb * 1_048_576.0) as usize).map_err(failed)?
-        } else {
-            let by = match (a.opt_int("every")?, a.opt_ints("before")?) {
-                (Some(n), None) if n > 0 => pdfcraft_organize::SplitBy::PageCount(n as usize),
-                (None, Some(b)) => pdfcraft_organize::SplitBy::Before(one_based(&b)?),
-                _ if bookmarks => {
-                    titles = self.session.bookmark_splits(id);
-                    if titles.is_empty() {
-                        return Err(failed("the document has no top-level bookmarks"));
-                    }
-                    pdfcraft_organize::SplitBy::Before(titles.iter().map(|t| t.0).collect())
-                }
-                _ => return Err(ToolError::InvalidArgs("every must be a positive page count".into())),
-            };
-            self.session.split(id, &by).map_err(failed)?
-        };
+        let choice = split_choice(a)?;
+        let (parts, titles) = self.split_parts(id, &choice)?;
         let dir = self.resolve(a.str("out_dir")?, true)?;
         std::fs::create_dir_all(&dir).map_err(|e| failed(format!("{}: {e}", dir.display())))?;
-        let mut files = Vec::new();
-        let mut used = std::collections::HashSet::new();
-        for (i, (first, last, bytes)) in parts.iter().enumerate() {
-            let safe = |t: &str| t.chars().map(|c| if c.is_alphanumeric() || " -_.,()".contains(c) { c } else { '_' }).collect::<String>();
-            let mut base = match titles.iter().find(|t| t.0 + 1 == *first) {
-                Some((_, t)) => format!("{stem}-{}", safe(t)),
-                None => format!("{stem}-part{}", i + 1),
-            };
-            // A file name is at most 255 bytes: keep the base to 200, cut between characters, which leaves room for ".pdf" and a -N suffix.
-            if let Some((end, _)) = base.char_indices().find(|(at, c)| at + c.len_utf8() > 200) {
-                base.truncate(end);
-            }
-            let file = format!("{base}.pdf");
-            // Equal titles (or titles that sanitize alike) get -2, -3, ... so no part overwrites another; compared case-insensitively.
-            let mut unique = file;
-            let mut n = 1;
-            while !used.insert(unique.to_lowercase()) {
-                n += 1;
-                unique = format!("{base}-{n}.pdf");
-            }
-            let path = child(&dir, &unique);
-            write_atomic(&path, bytes)?;
-            files.push(json!({ "path": path.to_string_lossy(), "first_page": first, "last_page": last }));
-        }
+        let files = write_parts(&dir, &stem, &parts, &titles, &mut std::collections::HashSet::new())?;
         Ok(json!({ "files": files }))
     }
+
+    /// Splits each file in `paths` with `doc_split`'s rules into `out_dir`, one file at a time: each is opened,
+    /// split and closed before the next. A file that fails is reported and the others still run.
+    pub(crate) fn doc_split_files(&mut self, a: &Args) -> Result<Value> {
+        let paths = a.strs("paths")?;
+        if paths.is_empty() {
+            return Err(ToolError::InvalidArgs("paths must name at least one file".into()));
+        }
+        let passwords: Vec<Option<String>> = match a.get("passwords") {
+            None | Some(Value::Null) => vec![None; paths.len()],
+            Some(Value::Array(v)) if v.len() == paths.len() && v.iter().all(|x| x.is_string() || x.is_null()) => {
+                v.iter().map(|x| x.as_str().map(str::to_owned)).collect()
+            }
+            Some(_) => return Err(ToolError::InvalidArgs("passwords must list a password (or null) for each path".into())),
+        };
+        let choice = split_choice(a)?;
+        let dir = self.resolve(a.str("out_dir")?, true)?;
+        std::fs::create_dir_all(&dir).map_err(|e| failed(format!("{}: {e}", dir.display())))?;
+        let mut stems = std::collections::HashSet::new();
+        // Inputs that sit in out_dir are reserved, so a part never takes the name of a file this run has yet to read:
+        // both the file read (a link's target) and the entry named (the link itself, which a part would replace).
+        let same_dir = |p: &Path| p.parent().and_then(|d| d.canonicalize().ok()) == dir.canonicalize().ok();
+        let entry = |p: &str| {
+            let p = Path::new(p);
+            let parent = p.parent().map(|d| d.to_string_lossy().into_owned()).filter(|d| !d.is_empty()).unwrap_or_else(|| ".".into());
+            Some(self.resolve(&parent, false).ok()?.join(p.file_name()?))
+        };
+        let mut used: std::collections::HashSet<String> = paths
+            .iter()
+            .flat_map(|p| [self.resolve(p, false).ok(), entry(p)])
+            .flatten()
+            .filter(|p| same_dir(p))
+            .filter_map(|p| p.file_name().map(|n| disk_key(&dir, &n.to_string_lossy())))
+            .collect();
+        let mut results = Vec::new();
+        let mut split = 0;
+        for (path, password) in paths.iter().zip(&passwords) {
+            let outcome = self.split_one_file(path, password.as_deref(), &choice, &dir, &mut stems, &mut used);
+            results.push(match outcome {
+                Ok(files) => {
+                    split += 1;
+                    json!({ "path": path, "files": files })
+                }
+                Err(e) => json!({ "path": path, "error": e.to_string() }),
+            });
+        }
+        Ok(json!({ "results": results, "split": split, "failed": paths.len() - split }))
+    }
+
+    fn split_one_file(
+        &mut self,
+        requested: &str,
+        password: Option<&str>,
+        choice: &SplitChoice,
+        dir: &Path,
+        stems: &mut std::collections::HashSet<String>,
+        used: &mut std::collections::HashSet<String>,
+    ) -> Result<Vec<Value>> {
+        let path = self.resolve(requested, false)?;
+        let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "part".into());
+        // Parts are named after the file, so a second file of the same name would write over the first one's parts.
+        if !stems.insert(disk_key(dir, &stem)) {
+            return Err(failed(format!("another file named {stem:?} is already in this split")));
+        }
+        let bytes = read_input(&path)?;
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let id = self.session.open(name, Some(path.to_string_lossy().into_owned()), Arc::new(bytes), password).map_err(failed)?;
+        let parts = self.split_parts(id, choice);
+        self.session.close(id);
+        let (parts, titles) = parts?;
+        write_parts(dir, &stem, &parts, &titles, used)
+    }
+
+    /// The parts of the open document `id` as (first page, last page, bytes), and the bookmark titles they start at.
+    fn split_parts(&mut self, id: super::DocId, choice: &SplitChoice) -> Result<SplitParts> {
+        let mut titles: Vec<(usize, String)> = Vec::new();
+        let parts = match choice {
+            SplitChoice::Size(bytes) => self.session.split_by_size(id, *bytes).map_err(failed)?,
+            SplitChoice::By(by) => self.session.split(id, by).map_err(failed)?,
+            SplitChoice::Bookmarks => {
+                titles = self.session.bookmark_splits(id);
+                if titles.is_empty() {
+                    return Err(failed("the document has no top-level bookmarks"));
+                }
+                self.session.split(id, &pdfcraft_organize::SplitBy::Before(titles.iter().map(|t| t.0).collect())).map_err(failed)?
+            }
+        };
+        Ok((parts, titles))
+    }
+}
+
+type SplitParts = (Vec<pdfcraft_engine::SplitPart>, Vec<(usize, String)>);
+
+/// How `doc_split` and `doc_split_files` cut a document.
+enum SplitChoice {
+    Size(usize),
+    By(pdfcraft_organize::SplitBy),
+    Bookmarks,
+}
+
+fn split_choice(a: &Args) -> Result<SplitChoice> {
+    let bookmarks = a.opt_bool("bookmarks")?.unwrap_or(false);
+    let max_mb = a.opt_num("max_mb")?;
+    let chosen = [a.get("every").is_some(), a.get("before").is_some(), bookmarks, max_mb.is_some()].iter().filter(|x| **x).count();
+    if chosen != 1 {
+        return Err(ToolError::InvalidArgs("pass exactly one of every (pages per file), before (page numbers), bookmarks: true, or max_mb".into()));
+    }
+    if let Some(mb) = max_mb {
+        if !mb.is_finite() || mb <= 0.0 {
+            return Err(ToolError::InvalidArgs("max_mb must be positive".into()));
+        }
+        return Ok(SplitChoice::Size((mb * 1_048_576.0) as usize));
+    }
+    Ok(match (a.opt_int("every")?, a.opt_ints("before")?) {
+        (Some(n), None) if n > 0 => SplitChoice::By(pdfcraft_organize::SplitBy::PageCount(n as usize)),
+        (None, Some(b)) if b.is_empty() => return Err(ToolError::InvalidArgs("before must list at least one page number".into())),
+        (None, Some(b)) => SplitChoice::By(pdfcraft_organize::SplitBy::Before(one_based(&b)?)),
+        _ if bookmarks => SplitChoice::Bookmarks,
+        _ => return Err(ToolError::InvalidArgs("every must be a positive page count".into())),
+    })
+}
+
+/// Writes the parts into `dir` as `<stem>-partK.pdf` (or `<stem>-<bookmark title>.pdf`); `used` holds the names
+/// already written in this run, compared case-insensitively, so a repeated name gets -2, -3, ...
+fn write_parts(
+    dir: &Path,
+    stem: &str,
+    parts: &[pdfcraft_engine::SplitPart],
+    titles: &[(usize, String)],
+    used: &mut std::collections::HashSet<String>,
+) -> Result<Vec<Value>> {
+    let mut files = Vec::new();
+    for (i, (first, last, bytes)) in parts.iter().enumerate() {
+        let safe = |t: &str| t.chars().map(|c| if c.is_alphanumeric() || " -_.,()".contains(c) { c } else { '_' }).collect::<String>();
+        let mut base = match titles.iter().find(|t| t.0 + 1 == *first) {
+            Some((_, t)) => format!("{stem}-{}", safe(t)),
+            None => format!("{stem}-part{}", i + 1),
+        };
+        // A file name is at most 255 bytes: keep the base to 200, cut between characters, which leaves room for ".pdf" and a -N suffix.
+        if let Some((end, _)) = base.char_indices().find(|(at, c)| at + c.len_utf8() > 200) {
+            base.truncate(end);
+        }
+        let file = format!("{base}.pdf");
+        // Equal titles (or titles that sanitize alike) get -2, -3, ... so no part overwrites another; compared case-insensitively.
+        // Compared as written to disk, after `child` sanitizes, so `a:b` and `a_b` count as the same name.
+        let mut unique = file;
+        let mut n = 1;
+        while !used.insert(disk_key(dir, &unique)) {
+            n += 1;
+            unique = format!("{base}-{n}.pdf");
+        }
+        let path = child(dir, &unique);
+        write_atomic(&path, bytes)?;
+        files.push(json!({ "path": path.to_string_lossy(), "first_page": first, "last_page": last }));
+    }
+    Ok(files)
+}
+
+/// The name `child` writes `name` as inside `dir`, lowercased, so names that land on the same file compare equal.
+fn disk_key(dir: &Path, name: &str) -> String {
+    child(dir, name).file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default()
 }

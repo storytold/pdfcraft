@@ -390,6 +390,12 @@ pub fn tools() -> Vec<ToolDef> {
                 json!({ "doc": doc(), "every": { "type": "integer", "minimum": 1 }, "before": pages("that start a new part"), "bookmarks": { "type": "boolean" }, "max_mb": { "type": "number", "exclusiveMinimum": 0 }, "out_dir": { "type": "string" } }),
                 &["doc", "out_dir"],
             )),
+        t("doc_split_files", "Split multiple files", "Split each PDF in paths (files, not open documents) into out_dir with doc_split's rules and names: exactly one of every, before, bookmarks: true or max_mb applies to every file. Files are opened, split and closed one at a time. passwords, in step with paths, opens encrypted files (null for none); passwords are never echoed back. A file that fails (unreadable, wrong password, no top-level bookmarks, a page past its end) does not stop the others: results lists, per path, its files or its error, with split and failed counts. Two paths with the same file name (from different folders) would write the same part names, so the second is reported as an error.")
+            .destructive()
+            .with(schema(
+                json!({ "paths": { "type": "array", "items": { "type": "string" }, "minItems": 1 }, "passwords": { "type": "array", "items": { "type": ["string", "null"] } }, "every": { "type": "integer", "minimum": 1 }, "before": pages("that start a new part"), "bookmarks": { "type": "boolean" }, "max_mb": { "type": "number", "exclusiveMinimum": 0 }, "out_dir": { "type": "string" } }),
+                &["paths", "out_dir"],
+            )),
         t(
             "bookmark_list",
             "List bookmarks",

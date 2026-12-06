@@ -183,6 +183,10 @@ fn tools_that_read_a_path_are_held_to_the_read_root() {
     let (_, text) = call(&mut server, "doc_create_multiple", json!({"paths": [secret], "mode": "separate", "out_dir": s(&base.join("out/sep"))}));
     assert!(text.contains("outside the read root") && !text.contains("TOP SECRET"), "{text}");
     assert!(names(&base.join("out/sep")).is_empty());
+    let (_, text) = call(&mut server, "doc_split_files", json!({"paths": [secret], "every": 1, "out_dir": s(&base.join("out/split"))}));
+    assert!(text.contains("outside the read root") && !text.contains("TOP SECRET"), "{text}");
+    assert!(names(&base.join("out/split")).is_empty());
+    std::fs::remove_dir_all(base.join("out/split")).unwrap();
     let (_, text) = call(&mut server, "action_run", json!({"paths": [secret], "folder": s(&base.join("out/act")), "action": "Add Page Numbers"}));
     assert!(text.contains("outside the read root") && !text.contains("TOP SECRET"), "{text}");
     assert!(names(&base.join("out/act")).is_empty());
@@ -240,6 +244,7 @@ fn tools_that_write_a_path_are_held_to_the_write_root() {
             ("doc_create_multiple", json!({"paths": [input("a.pdf")], "mode": "combine", "out": file("multiple.pdf")})),
             ("doc_create_multiple", json!({"paths": [input("a.pdf")], "mode": "separate", "out_dir": file("separate")})),
             ("doc_split", json!({"doc": 1, "every": 1, "out_dir": file("parts")})),
+            ("doc_split_files", json!({"paths": [input("a.pdf")], "every": 1, "out_dir": file("split-files")})),
             ("doc_reduce", json!({"doc": 1, "path": file("reduced.pdf")})),
             ("doc_optimize", json!({"doc": 1, "path": file("optimized.pdf")})),
             ("doc_print", json!({"doc": 1, "path": file("printed.pdf")})),
@@ -336,6 +341,12 @@ fn a_root_left_out_grants_none_of_its_access() {
     refused(&mut server, "doc_export_text", json!({"doc": 1, "path": s(&base.join("out/t.txt"))}), "write authority is absent");
     refused(&mut server, "page_extract", json!({"doc": 1, "pages": [1], "out": s(&base.join("out/e.pdf"))}), "write authority is absent");
     refused(&mut server, "doc_split", json!({"doc": 1, "every": 1, "out_dir": s(&base.join("out/parts"))}), "write authority is absent");
+    refused(
+        &mut server,
+        "doc_split_files",
+        json!({"paths": [s(&base.join("in/a.pdf"))], "every": 1, "out_dir": s(&base.join("out/split"))}),
+        "write authority is absent",
+    );
     assert!(names(&base.join("out")).is_empty() && names(&base.join("in")) == ["a.pdf", "b.pdf", "pic.png"]);
     // A tool that gives its result back instead of writing it still can.
     ok(&mut server, "page_extract", json!({"doc": 1, "pages": [1]}));
