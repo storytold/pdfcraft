@@ -108,10 +108,31 @@ pub(super) fn join_grid_rows(segs: Vec<Seg>) -> Vec<Seg> {
             let end = sized.partition_point(|&i| segs[i].h <= segs[first].h * 1.08);
             let mut family = sized[..end].to_vec();
             sized = &sized[end..];
-            let rows = grid_baselines(&segs, &mut family, true);
+            let mut rows = grid_baselines(&segs, &mut family, true);
             // Several aligned rows of like-sized text establish a grid even when the map or
             // sidebar beside it has unrelated text on the same baseline.
-            collect_grid_rows(&segs, &rows, 5, &mut used, &mut joined);
+            // Check each horizontal lane in baseline order. A pair of distant
+            // labels on alternating rows must not interrupt a table beside it.
+            rows.sort_by(|a, b| segs[a[0]].bbox[0].total_cmp(&segs[b[0]].bbox[0]));
+            let mut pending = rows.as_mut_slice();
+            while let Some(first) = pending.first() {
+                let mut right = segs[first[0]].bbox[2];
+                let count = pending
+                    .iter()
+                    .take_while(|row| {
+                        if segs[row[0]].bbox[0] > right {
+                            return false;
+                        }
+                        right = right.max(segs[row[row.len() - 1]].bbox[2]);
+                        true
+                    })
+                    .count()
+                    .max(1);
+                let (lane, rest) = pending.split_at_mut(count);
+                lane.sort_by(|a, b| baseline(&segs[a[0]]).total_cmp(&baseline(&segs[b[0]])));
+                collect_grid_rows(&segs, lane, 5, &mut used, &mut joined);
+                pending = rest;
+            }
         }
         let mut remaining: Vec<_> = ids.iter().copied().filter(|&i| !used[i]).collect();
         let rows = grid_baselines(&segs, &mut remaining, false);

@@ -53,6 +53,66 @@ impl PageText {
             .all(|(a, b)| self.glyphs[a].text == other.glyphs[b].text && identity(&self.glyphs[a]) == identity(&other.glyphs[b]))
     }
 
+    /// Before adopting a model order, preserve native words and the order of
+    /// consecutive numbered rows. A region boundary can cut through either.
+    pub fn preserves_native_reading(&self, native: &Self) -> bool {
+        if self.line_of.len() != self.glyphs.len() || native.line_of.len() != native.glyphs.len() {
+            return false;
+        }
+        let identity = |g: &super::TextGlyph| g.quad.map(|p| p.map(f32::to_bits));
+        let mut positions = std::collections::HashMap::new();
+        for (i, g) in self.glyphs.iter().enumerate() {
+            // Coincident copies cannot be mapped to a unique position.
+            positions.entry((g.text.as_str(), identity(g))).and_modify(|p| *p = None).or_insert(Some(i));
+        }
+        let position = |i: usize| {
+            let g = &native.glyphs[i];
+            positions.get(&(g.text.as_str(), identity(g))).copied().flatten()
+        };
+        let mut run = 0;
+        let mut previous: Option<(u32, usize)> = None;
+        let mut reversed = false;
+        let mut start = 0;
+        for line in native.line_of.chunk_by(|a, b| a == b) {
+            let end = start + line.len();
+            for i in start + 1..end {
+                if !native.space_before.get(i).copied().unwrap_or(true)
+                    && native.glyphs[i - 1].text.ends_with(char::is_alphanumeric)
+                    && native.glyphs[i].text.starts_with(char::is_alphanumeric)
+                    && let (Some(a), Some(b)) = (position(i - 1), position(i))
+                    && (b != a + 1 || self.line_of[a] != self.line_of[b] || self.space_before.get(b) == Some(&true))
+                {
+                    return false;
+                }
+            }
+            let label = (start..end).find(|&i| !native.glyphs[i].text.trim().is_empty()).and_then(|i| {
+                if !native.glyphs[i].text.starts_with(|c: char| c.is_ascii_digit()) {
+                    return None;
+                }
+                let text = native.text_of(i..end);
+                let mut words = text.split_whitespace();
+                let n = words.next()?.trim_end_matches(['.', ')']).parse::<u32>().ok()?;
+                words.next()?;
+                Some((n, position(i)?))
+            });
+            if let Some((n, pos)) = label {
+                if let Some((_, prior)) = previous.filter(|(last, _)| last.checked_add(1) == Some(n)) {
+                    run += 1;
+                    reversed |= pos <= prior;
+                } else {
+                    run = 1;
+                    reversed = false;
+                }
+                if run >= 3 && reversed {
+                    return false;
+                }
+            }
+            previous = label;
+            start = end;
+        }
+        true
+    }
+
     /// The page's layout graph with a layout model's regions, in displayed page points, as evidence: a table the model
     /// sees reads by rows, a caption, a footnote, a heading or a header is a region of its own, and body text keeps
     /// its native regions. Overlapping, unsure, malformed or too many predictions leave lines to the native graph,

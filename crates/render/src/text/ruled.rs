@@ -254,6 +254,9 @@ pub(super) fn assign_recognized(glyphs: &[Drawn], tables: &[VisionTable], tags: 
 /// goes whole to the cell it overlaps most, so a column boundary the model drew through a word cannot part it. At least
 /// four cells must hold text, over two rows and two columns.
 fn recognized_cells(glyphs: &[Drawn], table: &VisionTable, tags: &[Option<Tag>]) -> Option<Vec<(usize, CellAddress)>> {
+    if !table.valid_grid() {
+        return None;
+    }
     let (xs, ys) = (&table.columns, &table.rows);
     // At least one row and one column, so every boundary lookup below has a band to land in.
     let [rows, columns] = [ys.len().checked_sub(1).filter(|&n| n > 0)?, xs.len().checked_sub(1).filter(|&n| n > 0)?];
@@ -289,6 +292,8 @@ fn recognized_cells(glyphs: &[Drawn], table: &VisionTable, tags: &[Option<Tag>])
                 || !inside(next)
                 || tags.get(end).is_some_and(Option::is_some)
                 || !level
+                || next.text.starts_with(char::is_whitespace)
+                || previous.text.ends_with(char::is_whitespace)
                 || !(-0.5 * h..WORD_JOIN * h).contains(&gap)
             {
                 break;

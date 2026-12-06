@@ -51,13 +51,13 @@ mod semantic {
             crate::settings::cache_dir("Layout")
         }
 
-        pub(super) fn key(document: &[u8], page: usize, config: &RenderConfig, layout: &str, tables: Option<&str>) -> String {
+        pub(super) fn key(digest: &[u8; 32], page: usize, config: &RenderConfig, layout: &str, tables: Option<&str>) -> String {
             // What is drawn on the analyzed raster; reading colours are off for analysis, and the password is no part.
             let context = format!(
                 "{layout}\u{1f}{tables:?}\u{1f}{:?}\u{1f}{}\u{1f}{:?}\u{1f}{:?}\u{1f}{}",
                 config.layers, config.hide_comments, config.annotations, config.appearances, config.system_fonts
             );
-            cache_key(document, page, &context)
+            cache_key(digest, page, &context)
         }
 
         pub(super) fn read(key: &str) -> Option<VisionLayout> {
@@ -69,11 +69,9 @@ mod semantic {
             if std::fs::create_dir_all(&dir).is_err() {
                 return;
             }
-            let part = dir.join(format!("{key}.part"));
-            if std::fs::write(&part, layout.to_bytes()).is_err() || std::fs::rename(&part, dir.join(key)).is_err() {
-                let _ = std::fs::remove_file(&part);
+            if craft::atomic::atomic_write(&dir.join(key), &layout.to_bytes()).is_ok() {
+                prune(&dir);
             }
-            prune(&dir);
         }
 
         fn prune(dir: &Path) {
@@ -94,10 +92,28 @@ mod semantic {
     use super::{Arc, DocView, HashSet, PageText, Priority, SelectionLayout};
 
     #[derive(Default)]
+    struct DocumentDigest {
+        bytes: std::sync::Weak<Vec<u8>>,
+        value: Arc<OnceLock<[u8; 32]>>,
+    }
+
+    impl DocumentDigest {
+        fn for_document(&mut self, bytes: &Arc<Vec<u8>>) -> Arc<OnceLock<[u8; 32]>> {
+            let current = Arc::downgrade(bytes);
+            if !self.bytes.ptr_eq(&current) {
+                self.bytes = current;
+                self.value = Arc::default();
+            }
+            self.value.clone()
+        }
+    }
+
+    #[derive(Default)]
     pub(crate) struct SemanticText {
         pub(crate) queue: Option<JobQueue<usize, Outcome>>,
         pub(super) analyzed: HashSet<usize>,
         ready: HashMap<usize, (Arc<PageText>, Arc<PageText>, SelectionLayout)>,
+        digest: DocumentDigest,
     }
 
     pub(crate) enum Outcome {
@@ -159,6 +175,7 @@ mod semantic {
         /// Analyze visible, native text in a separate worker. A ready layer can only replace the
         /// exact native layer it was derived from, outside pointer gestures and selection use.
         pub(crate) fn want_semantic_text(&mut self, session: &pdfcraft_engine::Session, visible: &[usize], pointer_down: bool) {
+            let find_page = self.find.as_ref().and_then(|f| f.matches.current_match()).map(|m| m.page);
             let semantic = &mut self.session.semantic_text;
             let Some(queue) = semantic.queue.as_ref() else { return };
             let _ = queue.reprioritize(|p, priority| visible.contains(p).then_some(priority));
@@ -182,7 +199,7 @@ mod semantic {
             let mut promoted = Vec::new();
             if !pointer_down && !self.session.all_text {
                 for &page in visible {
-                    if protected.as_ref().is_some_and(|pages| pages.contains(&page)) {
+                    if find_page == Some(page) || protected.as_ref().is_some_and(|pages| pages.contains(&page)) {
                         continue;
                     }
                     if let Some((_, text, layout)) = semantic.ready.remove(&page) {
@@ -215,6 +232,7 @@ mod semantic {
                         continue;
                     }
                     let (native, bytes, config) = (native.clone(), doc.display.clone(), config.clone());
+                    let digest = semantic.digest.for_document(&bytes);
                     queue.submit(page, Priority::BACKGROUND, move |cancel| {
                         if cancel.is_cancelled() {
                             return Outcome::Retry;
@@ -224,7 +242,8 @@ mod semantic {
                             return Outcome::Retry;
                         }
                         let tables = table_model();
-                        let key = store::key(&bytes, page, &config, provider.revision(), tables.map(|t| t.revision()));
+                        let digest = digest.get_or_init(|| pdfcraft_render::vision::document_digest(&bytes));
+                        let key = store::key(digest, page, &config, provider.revision(), tables.map(|t| t.revision()));
                         let mut renderer = PageRenderer::new(bytes, config);
                         let vision = match store::read(&key) {
                             Some(vision) => vision,
@@ -259,7 +278,7 @@ mod semantic {
                             }
                         };
                         let Ok((text, graph)) = renderer.selection_page(page, Some(&vision)) else { return Outcome::Native(native) };
-                        if text.truncated || !native.has_same_glyphs(&text) {
+                        if text.truncated || !native.has_same_glyphs(&text) || !text.preserves_native_reading(&native) {
                             return Outcome::Native(native);
                         }
                         let text = Arc::new(text);
@@ -271,6 +290,23 @@ mod semantic {
             for page in promoted {
                 self.refresh_find_page(page);
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn page_jobs_share_a_digest_until_the_document_changes() {
+            let mut digest = DocumentDigest::default();
+            let first = Arc::new(vec![1]);
+            let pending = digest.for_document(&first);
+            pending.set([1; 32]).unwrap();
+            assert!(Arc::ptr_eq(&pending, &digest.for_document(&first.clone())));
+            let edited = Arc::new(vec![2]);
+            assert!(digest.for_document(&edited).get().is_none());
+            assert_eq!(pending.get(), Some(&[1; 32]));
         }
     }
 }

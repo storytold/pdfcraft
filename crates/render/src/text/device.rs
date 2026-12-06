@@ -744,11 +744,15 @@ fn extract(
     }
     let mut timer = crate::raster::SelectionTimer::start();
     let mut zones = vision.map_or_else(Vec::new, |vision| super::fusion::glyph_zones(&glyphs, vision));
+    // Logical tags can cover part of a word, or omit the numbers beside code.
+    // On partially tagged pages, assemble native lines before applying their
+    // logical roles. Rulings and recognized grids already have physical bounds.
     if tagged.iter().any(Option::is_some) {
+        let complete = glyphs.iter().zip(&tagged).all(|(g, tag)| tag.is_some() || g.2.text.trim().is_empty());
         zones.resize(glyphs.len(), None);
         for (zone, tagged) in zones.iter_mut().zip(&tagged) {
             if let Some(tag) = tagged {
-                *zone = Some(tag.zone.id);
+                *zone = (tag.cell.is_some() && (complete || tag.zone.id >= super::structure::RULE_ZONE_BASE)).then_some(tag.zone.id);
             }
         }
     }
