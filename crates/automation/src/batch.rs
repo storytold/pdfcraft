@@ -423,7 +423,12 @@ mod tests {
         let Some(log) = result.get("log").and_then(|value| value.as_str()) else {
             panic!("batch result should carry a plain-text per-file log: {result}");
         };
-        let out_escaped = out_str.replace('\\', "\\\\");
+        // The log names the output as published, under the output folder as the batch resolved it:
+        // the real path, links followed. Where the temp folder is handed out by an alias (an 8.3
+        // name such as `RUNNER~1`, another letter case, macOS's `/tmp` link) the two differ, so the
+        // expected path is resolved the same way.
+        let published = out_dir.path().canonicalize().expect("out dir resolves").join("good.pdf");
+        let out_escaped = published.to_str().expect("output path is UTF-8").replace('\\', "\\\\");
         assert!(log.contains(&out_escaped), "log should name the published output: {log}");
         assert!(log.contains("optimize"), "log should report the successful step result: {log}");
         assert!(log.contains("ok"), "log should mark the successful file: {log}");
