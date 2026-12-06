@@ -160,6 +160,16 @@ impl Session {
             (Some(_), Ok(Ok(c))) => Some(AsOpened { cos: c.clone(), bytes: bytes.clone() }),
             _ => None,
         };
+        let sig_cache = Arc::new(pdfcraft_sign::DigestCache::default());
+        let opening_signatures =
+            as_read.as_ref().map_or_else(Vec::new, |original| signatures_of(&original.cos, &original.bytes, &context.trust, &sig_cache));
+        let read_open_locks = |cos: &pdfcraft_cos::Document, bytes: &[u8], tpl| {
+            if opening_signatures.iter().any(|signature| signature.signed && !signature.doc_timestamp) {
+                SignatureLocks::read(cos, bytes, &pdfcraft_forms::fields(cos), &opening_signatures, tpl)
+            } else {
+                SignatureLocks::default()
+            }
+        };
         let (bytes, info, cos, xfa) = match (info.xfa, cos) {
             (Some(pdfcraft_render::Xfa::Dynamic), Ok(Ok(cos))) if pdfcraft_xfa::existing_layout(&cos).is_none() => {
                 let mut work = cos.clone();
@@ -179,9 +189,10 @@ impl Session {
             // filled in by another viewer since; give the fields those values.
             (Some(_), Ok(Ok(cos))) => {
                 let report = pdfcraft_xfa::existing_layout(&cos);
+                let locks = read_open_locks(&cos, &bytes, None);
                 let mut work = cos.clone();
-                let synced =
-                    guard(|| xfa_values_from_datasets(&mut work)).unwrap_or_else(|m| Err(format!("reading its data failed unexpectedly ({m})")));
+                let synced = guard(|| xfa_values_from_datasets(&mut work, Some(&locks)))
+                    .unwrap_or_else(|m| Err(format!("reading its data failed unexpectedly ({m})")));
                 match synced {
                     Ok(names) if names.is_empty() => (bytes, info, Ok(Ok(cos)), report),
                     Ok(names) => match rebase(&work) {
@@ -214,7 +225,6 @@ impl Session {
         };
         // A laid-out XFA form: its initialize and calculate scripts run now, as on opening in
         // Acrobat; what they change is one more revision, still nothing to save.
-        let sig_cache = Arc::new(pdfcraft_sign::DigestCache::default());
         let mut script_output = js::JsOutput::default();
         let mut ran_away = false;
         let xfa_template = match (&xfa, &cos) {
@@ -224,15 +234,7 @@ impl Session {
         let (bytes, info, cos) = match (&xfa, cos) {
             (Some(_), Ok(Ok(cos))) if !context.js_off => match xfa_template.clone() {
                 Some(tpl) => {
-                    let signatures = match &as_read {
-                        Some(original) => signatures_of(&original.cos, &original.bytes, &context.trust, &sig_cache),
-                        None => signatures_of(&cos, &bytes, &context.trust, &sig_cache),
-                    };
-                    let locks = if signatures.iter().any(|signature| signature.signed && !signature.doc_timestamp) {
-                        SignatureLocks::read(&cos, &bytes, &pdfcraft_forms::fields(&cos), &signatures, Some(&tpl))
-                    } else {
-                        SignatureLocks::default()
-                    };
+                    let locks = read_open_locks(&cos, &bytes, Some(tpl.as_ref()));
                     let mut work = cos.clone();
                     let pages = info.pages.len();
                     let ran = guard(|| {

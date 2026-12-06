@@ -8986,6 +8986,86 @@ fn opening_a_signed_xfa_form_discards_initialization_that_changes_a_locked_field
     assert!(output.errors.iter().any(|error| error.contains(&total) && error.contains("opening scripts would change")), "{output:?}");
 }
 
+#[test]
+fn opening_a_signed_xfa_form_synchronizes_only_unlocked_fields() {
+    let (identity, _) = test_identity();
+    let mut session = Session::new().with_clock(|| 1_800_000_000);
+    let xdp = pdfcraft_xfa::fixtures::signature_calculation_template();
+    let id = session.open("form.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).unwrap();
+    let doc = session.get(id).unwrap();
+    let name = |leaf: &str| doc.form.iter().find(|f| f.name == leaf || f.name.ends_with(&format!(".{leaf}[0]"))).unwrap().name.clone();
+    let (qty, total, approval) = (name("qty"), name("total"), name("approval"));
+    let mut cos = doc.editor.as_ref().unwrap().cos.clone();
+    // Simulate a signer whose PDF field values and XFA data differ in the signed revision.
+    pdfcraft_xfa::import_data(&mut cos, "<form><page1><qty>12</qty><total>44</total></page1></form>", Some("form"), None).unwrap();
+    let opts = SignOptions { field: Some(approval), ..SignOptions::default() };
+    let signed = Arc::new(sign::sign(&cos, &identity, &opts).unwrap());
+    for javascript in [false, true] {
+        session.set_javascript(javascript);
+        let id = session.open("signed.pdf", None, signed.clone(), None).unwrap();
+        assert_eq!(field_text(&session, id, &qty), "12");
+        assert_eq!(field_text(&session, id, &total), "4");
+        session.apply(id, Edit::SetFieldValue { name: qty.clone(), value: FieldValue::Text("7".into()) }).unwrap();
+        assert_eq!(field_text(&session, id, &qty), "7");
+        assert_eq!(field_text(&session, id, &total), "4");
+        let cos = &session.get(id).unwrap().editor.as_ref().unwrap().cos;
+        let data = pdfcraft_xfa::data_of(cos).unwrap();
+        assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path("form[0].page1[0].total[0]")), Some("44"));
+    }
+}
+
+#[test]
+fn signed_xfa_data_import_skips_calculations_but_rejects_protected_data_changes() {
+    let (identity, _) = test_identity();
+    let mut session = Session::new().with_clock(|| 1_800_000_000);
+    let xdp = pdfcraft_xfa::fixtures::signature_calculation_template().replace(
+        "</xdp:xdp>",
+        r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data>
+        <form><page1><qty>2</qty><total>4</total></page1></form></xfa:data></xfa:datasets></xdp:xdp>"#,
+    );
+    let id = session.open("form.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xdp)), None).unwrap();
+    let doc = session.get(id).unwrap();
+    let name = |leaf: &str| doc.form.iter().find(|f| f.name == leaf || f.name.ends_with(&format!(".{leaf}[0]"))).unwrap().name.clone();
+    let (qty, total, approval) = (name("qty"), name("total"), name("approval"));
+    let signed = session.sign(id, &identity, SignOptions { field: Some(approval), ..SignOptions::default() }).unwrap();
+    session.mark_signed(id, signed, None).unwrap();
+    let import = |xml: &str| Edit::ImportData { name: "data.xml".into(), bytes: Arc::new(xml.as_bytes().to_vec()) };
+    session.apply(id, import("<form><page1><qty>7</qty><total>4</total></page1></form>")).unwrap();
+    assert_eq!(field_text(&session, id, &qty), "7");
+    assert_eq!(field_text(&session, id, &total), "4");
+    let doc = session.get(id).unwrap();
+    assert_eq!(doc.edit_notices, [EditNotice::SignedCalculationSkipped { fields: vec![total.clone()] }]);
+    let before = doc.bytes.clone();
+    for xml in ["<form><page1><qty>5</qty><total>14</total></page1></form>", "<form><page1><qty>5</qty></page1></form>"] {
+        let result = session.apply(id, import(xml));
+        assert!(matches!(&result, Err(EditError::Invalid(message)) if message.contains(&total)), "{xml}: {result:?}");
+        assert_eq!(session.get(id).unwrap().bytes, before);
+    }
+}
+
+#[test]
+fn signed_xfa_manifest_locks_a_radio_buttons_pdf_group() {
+    let (identity, _) = test_identity();
+    let xdp = pdfcraft_xfa::fixtures::toggle_template().replacen(
+        "<exclGroup name=\"answer\"",
+        r#"<field name="approval" w="2in" h="0.5in"><ui><signature type="PDF1.6"><manifest action="include">
+          <ref>answer.yes</ref></manifest></signature></ui></field><exclGroup name="answer""#,
+        1,
+    );
+    let mut session = Session::new().with_clock(|| 1_800_000_000);
+    let id = session.open("form.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xdp)), None).unwrap();
+    let doc = session.get(id).unwrap();
+    let approval = doc.form.iter().find(|f| f.kind == FormFieldKind::Signature).unwrap().name.clone();
+    let answer = doc.form.iter().find(|f| f.kind == FormFieldKind::Radio).unwrap().name.clone();
+    let signed = session.sign(id, &identity, SignOptions { field: Some(approval.clone()), ..SignOptions::default() }).unwrap();
+    let cos = pdfcraft_cos::Document::open(signed.clone()).unwrap();
+    let policies = sign::pdf::signed_field_policies(&cos, &approval).unwrap();
+    assert_eq!(policies[0].fields, [answer.clone()]);
+    session.mark_signed(id, signed, None).unwrap();
+    assert!(matches!(session.apply(id, Edit::SetFieldValue { name: answer.clone(), value: FieldValue::Radio(Some("Y".into())) }),
+        Err(EditError::Invalid(message)) if message.contains(&answer)));
+}
+
 /// A different signer can leave only the AcroForm signature widget and a required XFA layout.
 /// Keep the saved pages, since replacing them would invalidate the signature.
 #[test]
@@ -10077,6 +10157,37 @@ fn layout_ready_scripts_run_again_after_text_grows_the_form() {
     let after = s.get(id).unwrap().info.pages.len();
     assert_eq!(after, before + 1, "the text takes another page");
     assert_eq!(pages(&s), vec![after.to_string()], "layout:ready read the new page count");
+}
+
+#[test]
+fn signed_xfa_layout_ready_keeps_the_calculated_value_during_reflow() {
+    let xdp = pdfcraft_xfa::fixtures::growable_text_template(false).replacen(
+        "<pageSet>",
+        r#"<event activity="ready" ref="$layout"><script contentType="application/x-javascript">xfa.form.form.pages.rawValue = String(xfa.layout.pageCount());</script></event>
+        <field name="pages" w="1in" h="0.3in"><ui><textEdit/></ui><value><text>2</text></value>
+          <calculate><script contentType="application/x-javascript">"2"</script></calculate>
+        </field><field name="approval" w="2in" h="0.4in"><ui><signature type="PDF1.6"><manifest action="include"><ref>pages</ref></manifest></signature></ui></field>
+        <pageSet>"#,
+        1,
+    );
+    let (identity, _) = test_identity();
+    let mut session = Session::new().with_clock(|| 1_800_000_000);
+    let id = session.open("growing.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xdp)), None).unwrap();
+    let doc = session.get(id).unwrap();
+    let pages_before = doc.info.pages.len();
+    let approval = doc.form.iter().find(|f| f.kind == FormFieldKind::Signature).unwrap().name.clone();
+    let signed_pages = field_text(&session, id, "pages");
+    let signed = session.sign(id, &identity, SignOptions { field: Some(approval), ..SignOptions::default() }).unwrap();
+    session.mark_signed(id, signed, None).unwrap();
+
+    let text: String = (0..150).map(|i| format!("Row{i:03} {}sample\n", "sample ".repeat(8))).collect();
+    session.apply(id, Edit::SetFieldValue { name: "ACTIVIDADES".into(), value: FieldValue::Text(text.clone()) }).unwrap();
+    let doc = session.get(id).unwrap();
+    assert!(doc.info.pages.len() > pages_before);
+    let data = pdfcraft_xfa::data_of(&doc.editor.as_ref().unwrap().cos).unwrap();
+    assert!(data.text_at(&pdfcraft_xfa::som_to_path("form[0].Page3[0].ACTIVIDADES[0]")) == Some(text.as_str()), "the reflow keeps the input");
+    assert_eq!(field_text(&session, id, "pages"), signed_pages);
+    assert_eq!(doc.edit_notices, [EditNotice::SignedCalculationSkipped { fields: vec!["pages".into()] }]);
 }
 
 /// An edit whose change script runs away runs no more of the form's scripts, even when its text
@@ -12671,7 +12782,11 @@ fn signed_lock_without_field_mdp_blocks_only_selected_engine_fields() {
     session
         .apply(id, Edit::AddField { page: 0, rect: [20.0, 170.0, 100.0, 190.0], kind: NewField::Text { multiline: false }, name: Some("C".into()) })
         .unwrap();
-    assert!(session.get(id).unwrap().form.iter().any(|field| field.name == "C"));
+    assert!(session.get(id).unwrap().form.iter().any(|field| field.name == "C" && !field.read_only()));
+    let saved = session.save_bytes(id).unwrap();
+    let reopened = session.open("all-lock-reopened.pdf", None, saved, None).unwrap();
+    session.apply(reopened, Edit::SetFieldValue { name: "C".into(), value: FieldValue::Text("editable".into()) }).unwrap();
+    assert_eq!(field_text(&session, reopened, "C"), "editable");
 
     let bytes = signed_field_with_only_lock("Unknown", "");
     let mut session = Session::new();
@@ -12693,11 +12808,41 @@ fn signed_lock_rejects_property_writeback_from_field_callbacks() {
     assert!(matches!(session.apply(id, fill()), Err(EditError::Invalid(message)) if message.contains("signature locks A")));
     assert_eq!(session.get(id).unwrap().bytes, before);
 
+    session.apply(id, set_validation("getField('A').required = true; app.alert('Value refused'); event.rc = false;")).unwrap();
+    let before = session.get(id).unwrap().bytes.clone();
+    let err = session.apply(id, fill()).unwrap_err();
+    assert!(err.is_rejected_value());
+    assert!(err.to_string().contains("Value refused"));
+    assert_eq!(session.get(id).unwrap().bytes, before);
+
     session.apply(id, set_validation("getField('B').required = true;")).unwrap();
     session.apply(id, fill()).unwrap();
     let field = session.get(id).unwrap().form.iter().find(|field| field.name == "B").unwrap();
     assert_eq!(field.value, ["changed"]);
     assert!(field.has(pdfcraft_forms::flags::REQUIRED));
+}
+
+#[test]
+fn signed_lock_keeps_both_same_named_fields_when_deleting_pages() {
+    let bytes = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R 7 0 R] >> >>")
+        .obj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [5 0 R] >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [6 0 R 7 0 R] >>")
+        .obj("<< /Subtype /Widget /FT /Tx /T (A) /V (first) /P 3 0 R /Rect [20 20 100 40] >>")
+        .obj("<< /Subtype /Widget /FT /Tx /T (A) /V (second) /P 4 0 R /Rect [20 20 100 40] >>")
+        .obj("<< /Subtype /Widget /FT /Sig /T (Approval) /P 4 0 R /Rect [20 80 100 100] /Lock << /Action /Include /Fields [(A)] >> >>")
+        .build();
+    let (identity, _) = test_identity();
+    let mut session = Session::new().with_clock(|| 1_800_000_000);
+    let id = session.open("form.pdf", None, Arc::new(bytes), None).unwrap();
+    let signed = session.sign(id, &identity, SignOptions { field: Some("Approval".into()), ..SignOptions::default() }).unwrap();
+    session.mark_signed(id, signed.clone(), None).unwrap();
+    let doc = session.get(id).unwrap();
+    assert_eq!(doc.form.iter().filter(|f| f.name == "A" && f.read_only()).count(), 2);
+    let result = session.apply(id, Edit::DeletePages { pages: vec![0] });
+    assert!(matches!(result, Err(EditError::Invalid(message)) if message.contains("signature locks A")));
+    assert_eq!(session.get(id).unwrap().bytes, signed);
 }
 
 #[test]

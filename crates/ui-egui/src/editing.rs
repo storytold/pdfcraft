@@ -924,6 +924,16 @@ impl PdfCraftApp {
                             crate::forms_ui::refresh_draft(draft, (&before.0, &before.1), (crate::forms_ui::draft_text(f), &f.value));
                         }
                     }
+                    if changed
+                        && let Some(message) = self.session.get(id).and_then(|doc| {
+                            doc.edit_notices.iter().find_map(|notice| match notice {
+                                pdfcraft_engine::EditNotice::SignedCalculationSkipped { fields } => Some(signed_calculation_message(fields)),
+                                _ => None,
+                            })
+                        })
+                    {
+                        self.notify(message);
+                    }
                     let out = self.session.take_js_output(id);
                     self.handle_js(ctx, id, out);
                 }

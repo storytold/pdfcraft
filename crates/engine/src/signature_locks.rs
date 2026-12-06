@@ -57,8 +57,7 @@ pub(crate) fn signing_policy(doc: &Document, field_name: &str) -> Result<Option<
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SignatureLocks {
     names: HashSet<String>,
-    data_paths: Vec<(String, DataPath)>,
-    data_path_names: HashSet<String>,
+    data_paths: HashSet<(String, DataPath)>,
     /// Calculated fields whose signature lock suppresses the calculation's write.
     calculated_soms: HashMap<String, String>,
     warning: Option<String>,
@@ -72,10 +71,8 @@ impl SignatureLocks {
     fn add(&mut self, name: &str, som: Option<&str>, template: Option<&Template>) {
         self.names.insert(name.to_string());
         if let Some(som) = som {
-            if self.data_path_names.insert(name.to_string()) {
-                let path = template.map_or_else(|| som_to_path(som), |tpl| data_path(tpl, som));
-                self.data_paths.push((name.to_string(), path));
-            }
+            let path = template.map_or_else(|| som_to_path(som), |tpl| data_path(tpl, som));
+            self.data_paths.insert((name.to_string(), path));
             if template.is_some_and(|tpl| pdfcraft_xfa::field_is_calculated(tpl, som)) {
                 self.calculated_soms.insert(canonical_som(som), name.to_string());
             }
@@ -182,8 +179,12 @@ impl SignatureLocks {
                 }
             }
             let field_template = xfa.as_ref().map(|scope| &scope.template).or(template);
-            for field in form {
-                let som = by_obj.get(&field.obj).copied();
+            // Policy selection belongs to the revision the signer saw. A later field must
+            // not acquire a lock merely because the editor refreshed its form cache.
+            let signed_soms = pdfcraft_xfa::script::field_objects_by_som(revision);
+            let signed_by_obj: HashMap<_, _> = signed_soms.iter().map(|(som, (_, obj))| (*obj, som.as_str())).collect();
+            for field in pdfcraft_forms::fields(revision) {
+                let som = signed_by_obj.get(&field.obj).copied();
                 if pdf_rules.locks(&field.name, som) || field.name == name {
                     locks.add(&field.name, som, field_template);
                 }
@@ -222,6 +223,10 @@ impl SignatureLocks {
         !self.calculated_soms.is_empty()
     }
 
+    pub(crate) fn protects_form(&self) -> bool {
+        !self.names.is_empty() || self.xfa_document_locked || self.unknown_scope
+    }
+
     /// Name a changed protected field or a field whose creation is blocked. Called after XFA
     /// calculations and dataset sync, while the candidate edit is still an isolated copy.
     pub(crate) fn changed(&self, before: &Document, after: &Document) -> Option<String> {
@@ -230,24 +235,29 @@ impl SignatureLocks {
             return None;
         }
         let fields = |doc: &Document| {
-            pdfcraft_forms::fields(doc)
-                .into_iter()
-                .filter(|f| block_new_fields || self.names.contains(&f.name))
-                .map(|f| (f.name.clone(), f))
-                .collect::<HashMap<_, _>>()
+            let mut by_name: HashMap<String, Vec<Field>> = HashMap::new();
+            for field in pdfcraft_forms::fields(doc).into_iter().filter(|f| block_new_fields || self.names.contains(&f.name)) {
+                by_name.entry(field.name.clone()).or_default().push(field);
+            }
+            by_name
         };
         let before_fields = fields(before);
         let after_fields = fields(after);
-        if block_new_fields && let Some(name) = after_fields.keys().find(|name| !before_fields.contains_key(*name)) {
+        if block_new_fields
+            && let Some((name, _)) = after_fields.iter().find(|(name, after)| before_fields.get(*name).map_or(0, Vec::len) < after.len())
+        {
             return Some(name.clone());
         }
         for name in &self.names {
             let changed = match (before_fields.get(name), after_fields.get(name)) {
                 (Some(old), Some(new)) if self.unknown_scope => old != new,
                 (Some(old), Some(new)) => {
-                    old.value != new.value
-                        || old.selected != new.selected
-                        || old.widgets.iter().map(|widget| widget.rect).ne(new.widgets.iter().map(|widget| widget.rect))
+                    old.len() != new.len()
+                        || old.iter().zip(new).any(|(old, new)| {
+                            old.value != new.value
+                                || old.selected != new.selected
+                                || old.widgets.iter().map(|widget| widget.rect).ne(new.widgets.iter().map(|widget| widget.rect))
+                        })
                 }
                 (old, new) => old.is_some() != new.is_some(),
             };

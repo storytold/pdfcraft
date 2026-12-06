@@ -306,7 +306,7 @@ impl Session {
         if let Some(tpl) = cx.xfa.clone() {
             if is_xfa && matches!(scope_of(&edit), Scope::Form | Scope::Full | Scope::Content) {
                 let datasets = &mut cx.xfa_datasets;
-                let notes = guard(|| xfa_sync_datasets(&mut next, Some(&tpl), datasets))
+                let notes = guard(|| xfa_sync_datasets(&mut next, Some(&tpl), datasets, &doc.signature_locks))
                     .unwrap_or_else(|m| Err(format!("writing the XFA data failed unexpectedly ({m})")))
                     .map_err(EditError::Write)?;
                 cx.xfa_out.errors.extend(notes);
@@ -380,7 +380,7 @@ impl Session {
         let mut xfa_notes = Vec::new();
         if is_xfa && matches!(scope_of(&edit), Scope::Form | Scope::Full | Scope::Content) {
             let (tpl, datasets) = (cx.xfa.as_deref(), &mut cx.xfa_datasets);
-            xfa_notes = guard(|| xfa_sync_datasets(&mut next, tpl, datasets))
+            xfa_notes = guard(|| xfa_sync_datasets(&mut next, tpl, datasets, &doc.signature_locks))
                 .unwrap_or_else(|m| Err(format!("writing the XFA data failed unexpectedly ({m})")))
                 .map_err(EditError::Write)
                 .inspect_err(|_| discard_edit_callbacks(&cx))?;
@@ -395,7 +395,7 @@ impl Session {
                     // Layout replaces pages and widgets, even if the page count is unchanged.
                     // Undo/redo must rebuild these too instead of refreshing only field values.
                     scope = Scope::Full;
-                    rerun_layout_ready(&mut next, &mut cx);
+                    rerun_layout_ready(&mut next, &mut cx, &doc.signature_locks);
                 }
             }
         }
@@ -859,7 +859,7 @@ impl Session {
 /// After a new layout: the form's `layout:ready` scripts run again, reading its page count, as
 /// after a layout its scripts asked for. Not after a script of this edit ran away: the form's
 /// scripts turn off once it is done.
-fn rerun_layout_ready(next: &mut pdfcraft_cos::Document, cx: &mut EditCtx) {
+fn rerun_layout_ready(next: &mut pdfcraft_cos::Document, cx: &mut EditCtx, locks: &SignatureLocks) {
     if cx.xfa_ran_away {
         return;
     }
@@ -876,7 +876,8 @@ fn rerun_layout_ready(next: &mut pdfcraft_cos::Document, cx: &mut EditCtx) {
         answers: Default::default(),
         relaid: false,
     };
-    let ran = guard(|| xfa::on_layout(next, &tpl, &mut run)).unwrap_or_else(|m| Err(format!("the form's scripts failed unexpectedly ({m})")));
+    let ran = guard(|| xfa::on_layout(next, &tpl, &mut run, locks, &mut cx.xfa_suppressed_calculations))
+        .unwrap_or_else(|m| Err(format!("the form's scripts failed unexpectedly ({m})")));
     cx.xfa_datasets = run.datasets;
     cx.xfa_ran_away |= run.ran_away;
     cx.xfa_relaid |= run.relaid;

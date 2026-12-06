@@ -862,7 +862,7 @@ pub(crate) fn run_edit(
                 }
                 cx.xfa_datasets = r.stream.or(cx.xfa_datasets);
                 cx.xfa_out.errors.extend(r.warnings);
-                xfa_after_data_change(doc, cx, false)?;
+                xfa_after_data_change(doc, cx, false, None)?;
             } else {
                 pdfcraft_forms::set_button_icon_target(doc, name, object, img, px)?;
             }
@@ -1105,13 +1105,21 @@ pub(crate) fn run_edit(
             let text = (pdfcraft_xfa::read_packets(doc).ok().flatten().is_some()).then(|| decode_data_file(bytes)).flatten();
             match text {
                 Some(Ok(text)) if is_xfa_data_file(&text) => {
+                    let locks = locks.filter(|locks| locks.protects_form());
+                    let before = locks.map(|_| doc.clone());
                     let expect_root = cx.xfa.as_ref().and_then(|t| t.root.common.name.clone());
                     let r = pdfcraft_xfa::import_data(doc, &text, expect_root.as_deref(), cx.xfa_datasets)
                         .map_err(|e| EditError::Write(e.to_string()))?;
                     cx.xfa_datasets = r.stream.or(cx.xfa_datasets);
                     cx.xfa_out.errors.extend(r.warnings);
                     cx.xfa_out.console.push(format!("Imported XFA data: {} node(s)", r.nodes));
-                    xfa_after_data_change(doc, cx, true)?;
+                    let signed = locks.zip(before.as_ref());
+                    if let Some((locks, before)) = signed
+                        && let Some(name) = locks.changed(before, doc)
+                    {
+                        return Err(EditError::Invalid(crate::signature_locks::SignatureLocks::edit_refusal(&name)));
+                    }
+                    xfa_after_data_change(doc, cx, true, signed)?;
                 }
                 Some(Err(why)) if !bytes[..bytes.len().min(1024)].windows(5).any(|w| w == b"%PDF-") => return Err(EditError::Invalid(why)),
                 _ => {

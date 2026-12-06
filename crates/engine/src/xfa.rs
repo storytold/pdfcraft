@@ -525,6 +525,7 @@ struct Runner<'a, 'b> {
     tpl: &'a Template,
     run: &'a mut XfaRun<'b>,
     signature_locks: Option<&'a SignatureLocks>,
+    protect_layout_calculations: bool,
     attempted_calculations: AttemptedCalculations,
     clock: Clock,
     runs: usize,
@@ -583,6 +584,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             tpl,
             run,
             signature_locks: None,
+            protect_layout_calculations: false,
             attempted_calculations: Default::default(),
             clock: Clock::start(budget_ms),
             runs: 0,
@@ -984,7 +986,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             match e {
                 XfaEffect::SetValue { som, value } => {
                     if !self.numbered.contains(som) {
-                        if ev.activity == "calculate" {
+                        if ev.activity == "calculate" || (ev.activity == "layoutReady" && self.protect_layout_calculations) {
                             self.set_calculated_value(som, value);
                         } else {
                             self.set_value(som, value);
@@ -1154,6 +1156,11 @@ impl<'a, 'b> Runner<'a, 'b> {
 
     fn calculates_for_edit(&mut self, before: Option<&AttemptedCalculations>, suppressed: &mut Vec<String>) -> Result<(), String> {
         self.calculates()?;
+        self.note_skipped_calculations(before, suppressed);
+        Ok(())
+    }
+
+    fn note_skipped_calculations(&mut self, before: Option<&AttemptedCalculations>, suppressed: &mut Vec<String>) {
         for (name, attempted) in std::mem::take(&mut self.attempted_calculations) {
             let changed = match before {
                 // An individual calculation that didn't finish in the preview has no result
@@ -1165,7 +1172,6 @@ impl<'a, 'b> Runner<'a, 'b> {
                 suppressed.push(name);
             }
         }
-        Ok(())
     }
 
     /// The SOM path of what a click on field `name` (at `som`) turned on or off, when it is a
@@ -1238,7 +1244,7 @@ impl<'a, 'b> Runner<'a, 'b> {
     /// End the event: lay the form out if a capped relayout is owed, run the layout:ready scripts
     /// again if the form was laid out again (once: what they lay out doesn't run them a third
     /// time), write what is left, and report what the limits cut.
-    fn finish(mut self) -> Result<Changes, String> {
+    fn finish(mut self, suppressed: Option<&mut Vec<String>>) -> Result<Changes, String> {
         #[cfg(test)]
         self.check_live();
         self.owed_relayout()?;
@@ -1247,6 +1253,9 @@ impl<'a, 'b> Runner<'a, 'b> {
             self.owed_relayout()?;
         }
         self.flush()?;
+        if let Some(suppressed) = suppressed {
+            self.note_skipped_calculations(None, suppressed);
+        }
         if !self.focus_requests.is_empty() {
             self.by_som();
             for (index, som) in self.focus_requests.into_iter().rev() {
@@ -1454,7 +1463,7 @@ pub(crate) fn on_open(doc: &mut pdfcraft_cos::Document, tpl: &Template, run: &mu
     if r.field_changes != calculated {
         r.calculates()?;
     }
-    r.finish()
+    r.finish(None)
 }
 
 type AttemptedCalculations = std::collections::BTreeMap<String, Vec<String>>;
@@ -1566,6 +1575,7 @@ pub(crate) fn on_changes(
     let calculation_before = signed.as_ref().and_then(|signed| calculated_values_before(signed.before, tpl, signed.locks, run));
     let mut r = Runner::new(doc, tpl, run, OPEN_BUDGET_MS);
     r.signature_locks = signed.as_ref().map(|signed| signed.locks);
+    r.protect_layout_calculations = signed.is_some();
     // Each field's value once its scripts have run, for a later mention of the same field.
     let mut done: HashMap<String, Vec<String>> = HashMap::new();
     for name in names {
@@ -1615,31 +1625,54 @@ pub(crate) fn on_changes(
             done.insert(name.clone(), f.value.clone());
         }
     }
-    if let Some(signed) = signed {
+    let suppressed = if let Some(signed) = signed {
         r.calculates_for_edit(calculation_before.as_ref(), signed.suppressed)?;
+        Some(signed.suppressed)
     } else {
         r.calculates()?;
-    }
-    r.finish().map(|_| ())
+        None
+    };
+    r.finish(suppressed).map(|_| ())
 }
 
 /// The form was laid out again outside its scripts (a field's text grew or shrank): its
 /// layout:ready scripts run, as after any new layout, and what they change is written.
-pub(crate) fn on_layout(doc: &mut pdfcraft_cos::Document, tpl: &Template, run: &mut XfaRun) -> Result<(), String> {
+pub(crate) fn on_layout(
+    doc: &mut pdfcraft_cos::Document,
+    tpl: &Template,
+    run: &mut XfaRun,
+    locks: &SignatureLocks,
+    suppressed: &mut Vec<String>,
+) -> Result<(), String> {
     let mut r = Runner::new(doc, tpl, run, OPEN_BUDGET_MS);
+    r.signature_locks = Some(locks);
+    r.protect_layout_calculations = true;
     r.layout_ready()?;
-    r.finish().map(|_| ())
+    r.finish(Some(suppressed)).map(|_| ())
 }
 
 /// The form's data changed outside its scripts (a data file imported, a picture chosen): lay
 /// the form out again from the data, then, when `calculate`, run every calculation.
-pub(crate) fn on_data_replaced(doc: &mut pdfcraft_cos::Document, tpl: &Template, calculate: bool, run: &mut XfaRun) -> Result<(), String> {
+pub(crate) fn on_data_replaced(
+    doc: &mut pdfcraft_cos::Document,
+    tpl: &Template,
+    calculate: bool,
+    run: &mut XfaRun,
+    mut signed: Option<SignedCalculation<'_>>,
+) -> Result<(), String> {
+    let calculation_before = signed.as_ref().filter(|_| calculate).and_then(|signed| calculated_values_before(signed.before, tpl, signed.locks, run));
     let mut r = Runner::new(doc, tpl, run, OPEN_BUDGET_MS);
+    r.signature_locks = signed.as_ref().map(|signed| signed.locks);
+    r.protect_layout_calculations = signed.is_some();
     r.relayout()?;
     if calculate {
-        r.calculates()?;
+        if let Some(signed) = signed.as_mut() {
+            r.calculates_for_edit(calculation_before.as_ref(), signed.suppressed)?;
+        } else {
+            r.calculates()?;
+        }
     }
-    r.finish().map(|_| ())
+    r.finish(signed.map(|signed| signed.suppressed)).map(|_| ())
 }
 
 /// A text value typed into the laid-out XFA date field `name` by another of its edit picture's
@@ -1672,10 +1705,12 @@ pub(crate) fn on_event(
     som: &str,
     activity: &str,
     run: &mut XfaRun,
-    signed: Option<(&SignatureLocks, &mut Vec<String>)>,
+    mut signed: Option<(&SignatureLocks, &mut Vec<String>)>,
 ) -> Result<bool, String> {
     let focus = matches!(activity, "enter" | "exit");
     let mut r = Runner::new(doc, tpl, run, EVENT_BUDGET_MS);
+    r.signature_locks = signed.as_ref().map(|(locks, _)| *locks);
+    r.protect_layout_calculations = signed.is_some();
     let events = r.events_of(som, activity);
     if events.is_empty() {
         return if focus { Ok(true) } else { Err(format!("{som} has no {activity} script")) };
@@ -1699,14 +1734,13 @@ pub(crate) fn on_event(
     if !focus || !r.changes.is_empty() {
         // The calculations that follow get a budget of their own.
         r.clock = Clock::start(OPEN_BUDGET_MS.saturating_mul(u64::from(r.run.time_scale)));
-        if let Some((locks, suppressed)) = signed {
-            r.signature_locks = Some(locks);
+        if let Some((_, suppressed)) = signed.as_mut() {
             r.calculates_for_edit(before.as_ref(), suppressed)?;
         } else {
             r.calculates()?;
         }
     }
-    r.finish().map(|changes| focus && changes.is_empty())
+    r.finish(signed.map(|(_, suppressed)| suppressed)).map(|changes| focus && changes.is_empty())
 }
 
 /// The SOM path of widget `widget` of field `field`: each radio button of a group has its own,

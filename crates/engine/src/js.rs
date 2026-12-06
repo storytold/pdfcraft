@@ -735,7 +735,9 @@ impl Scripts for JsRunner {
         };
         // Format callbacks return display text only. Other callbacks can write properties
         // directly, while the session's final lock check covers their resulting values.
-        if event != FieldEvent::Format
+        let rejected = event == FieldEvent::Validate && !o.rc;
+        if !rejected
+            && event != FieldEvent::Format
             && let Some(locks) = &self.signature_locks
             && let Some(change) = changes.iter().find(|change| locks.is_locked(&change.name) && changes_field_properties(change))
         {
@@ -749,7 +751,9 @@ impl Scripts for JsRunner {
             rc: o.rc,
             value: o.value.clone(),
             value_set: o.value_set,
-            changes,
+            // Validate's veto rolls the entire edit back. Returning the veto with no
+            // writeback preserves its message and the caller's rejected-value recovery.
+            changes: if rejected { Vec::new() } else { changes },
             message: (!o.rc).then(|| o.alerts.last().map(|m| m.text.clone())).flatten(),
         }
     }
