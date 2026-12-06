@@ -792,6 +792,10 @@ fn turned_lines_in_place(glyphs: &[Drawn], flows: &mut [Flow]) -> (Option<usize>
     if flows.iter().enumerate().any(|(i, f)| i != main && f.ids.len() >= size) {
         return nothing();
     }
+    // A page with no text turned a quarter has nothing to put in place, so the running text is not measured.
+    if !flows.iter().enumerate().any(|(i, f)| i != main && matches!(f.quarter, Some(1 | 3)) && !f.ids.is_empty()) {
+        return nothing();
+    }
     let rect = |i: usize| glyphs.get(i).map_or([0.0; 4], |g| g.2.rect);
     let bounds = |ids: &[usize]| {
         let mut b = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
@@ -808,16 +812,16 @@ fn turned_lines_in_place(glyphs: &[Drawn], flows: &mut [Flow]) -> (Option<usize>
         let mut k = 0;
         while let Some(&line) = flow.line_of.get(k) {
             let end = flow.line_of.get(k..).and_then(|rest| rest.iter().position(|l| *l != line)).map_or(flow.line_of.len(), |n| k + n);
-            let visible: Vec<usize> = flow
-                .ids
-                .get(k..end)
-                .unwrap_or_default()
-                .iter()
-                .copied()
-                .filter(|&i| glyphs.get(i).is_some_and(|g| !g.2.text.trim().is_empty()))
-                .collect();
-            let b = bounds(&visible);
-            if !visible.is_empty() && b[2] - b[0] >= (b[3] - b[1]) * COLUMN_EMS {
+            // The box of the line's visible glyphs, folded in place: no list of them is kept.
+            let mut b = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+            let mut visible = false;
+            for &i in flow.ids.get(k..end).unwrap_or_default() {
+                if glyphs.get(i).is_some_and(|g| !g.2.text.trim().is_empty()) {
+                    union(&mut b, &rect(i));
+                    visible = true;
+                }
+            }
+            if visible && b[2] - b[0] >= (b[3] - b[1]) * COLUMN_EMS {
                 running.push(b);
             }
             k = end;

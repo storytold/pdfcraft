@@ -3523,6 +3523,25 @@ fn a_stamp_up_the_gutter_is_read_after_the_columns() {
     assert_eq!(text.lines().last(), Some("Revised."), "{text:?}");
 }
 
+/// A chart's axis label set upwards between a legend and the axis values: four short lines stand level with it,
+/// none as wide as running text, so the label is no stamp up the side of a column and is read where it stands,
+/// before the caption below the chart (review on #7745).
+#[test]
+fn a_turned_label_between_short_lines_keeps_its_place() {
+    let lines = |x: u32, lines: &[&str]| {
+        let lines: String = lines.iter().map(|line| format!("({line}) Tj T* ")).collect();
+        format!("BT /F2 10 Tf 12 TL {x} 350 Td {lines}ET ")
+    };
+    let legend = lines(40, &["Ser A", "Ser B", "Ser C", "Ser D"]);
+    let values = lines(110, &["40,000", "39,000", "38,000", "37,000"]);
+    // Eight glyphs of 7.2 pt up from 300: level with all four lines.
+    let axis = "BT /F2 12 Tf 0 1 -1 0 100 300 Tm (Quantity) Tj ET ";
+    let caption = "BT /F2 10 Tf 20 280 Td (Figure 2: quantities by series) Tj ET ";
+    let text = page_text(&(legend + &values + axis + caption));
+    let place = |line: &str| text.lines().position(|l| l == line);
+    assert!(place("Quantity").zip(place("Figure 2: quantities by series")).is_some_and(|(label, caption)| label < caption), "{text:?}");
+}
+
 #[test]
 fn turned_glyphs_keep_their_shape_and_direction() {
     // 30° counter-clockwise on the page is 30° up from the x axis in view space (y down).
