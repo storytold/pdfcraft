@@ -236,6 +236,8 @@ fn starts_list_item(row: &[usize], lines: &[TextLine]) -> bool {
 }
 
 fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
+    // Counted once for the page (see [`right_to_left_row`]).
+    let latin_page = crate::bidi::mostly_left_to_right(lines.iter().map(|line| line.text.as_str()));
     let mut rows: Vec<Vec<usize>> = Vec::new();
     for (i, line) in lines.iter().enumerate() {
         let joins = rows.last().and_then(|r| r.last()).and_then(|i| lines.get(*i)).is_some_and(|prev| {
@@ -382,7 +384,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
         // A right-to-left row of several runs is read as one line, from its drawing order: joining
         // runs that are each already in reading order, left to right, would put the row's leftmost
         // word first, and split a number drawn in two fonts.
-        let reordered = right_to_left_row(row, lines);
+        let reordered = right_to_left_row(row, lines, latin_page);
         let in_turn: &[usize] = if reordered.is_some() { &[] } else { row };
         if let Some(pieces) = reordered {
             for (piece, owner) in pieces {
@@ -456,8 +458,10 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
 /// is on the page, the runs side by side from left to right (with a space where producers leave a
 /// gap but encode none), and that whole line put in reading order (UAX #9). Each piece is a
 /// character with its marks and the run it came from, `None` for a space put between runs.
-/// `None` when the row is a single run or reads left to right, which join in turn.
-fn right_to_left_row(row: &[usize], lines: &[TextLine]) -> Option<Vec<(String, Option<usize>)>> {
+/// `None` when the row is a single run or reads left to right, which join in turn. On a
+/// `latin_page` (one that reads left to right as a whole) the row is put in reading order left to
+/// right: a footnote of a German article that cites a Hebrew title reads from its left.
+fn right_to_left_row(row: &[usize], lines: &[TextLine], latin_page: bool) -> Option<Vec<(String, Option<usize>)>> {
     if row.len() < 2 {
         return None;
     }
@@ -481,7 +485,7 @@ fn right_to_left_row(row: &[usize], lines: &[TextLine]) -> Option<Vec<(String, O
         visual.extend(drawn.chars().map(|c| (c, Some(index))));
         prev = Some(line);
     }
-    Some(crate::bidi::to_logical_owned(&visual))
+    Some(crate::bidi::to_logical_owned(&visual, !latin_page))
 }
 
 /// The text a width change should reflow. A `/PCSoft` line is a wrap and rejoins. A `/PCHard`

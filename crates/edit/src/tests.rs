@@ -8188,6 +8188,20 @@ fn a_hebrew_row_drawn_in_several_fonts_reads_right_to_left() {
     }
 }
 
+/// The same kind of row on a page that reads left to right (a German article's footnote that
+/// cites a Hebrew title) reads from its left, though it holds more Hebrew letters than Latin.
+#[test]
+fn a_row_citing_hebrew_on_a_latin_page_reads_left_to_right() {
+    let doc = hebrew_page_with(
+        "BT /F1 12 Tf 72 700 Td (EDCBA HDGF) Tj ET BT /F2 12 Tf 129 700 Td (, Megillot 1 \\(2003\\).) Tj ET \
+         BT /F2 12 Tf 72 600 Td (Ein Artikel ueber Woerter und ihre Bedeutung in alten Texten) Tj ET",
+        "/F2 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    );
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    let texts: Vec<&str> = blocks.iter().map(|b| b.text.as_str()).collect();
+    assert!(texts.contains(&"שלום בדיוק, Megillot 1 (2003)."), "{texts:?}");
+}
+
 /// Text the page's own font can show is written back in drawing order, right-aligned to where
 /// the line ended, and reads back as typed.
 #[test]
