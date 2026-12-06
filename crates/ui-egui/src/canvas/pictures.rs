@@ -217,7 +217,8 @@ impl<'a> DocPages<'a> {
                     reports.cut(page);
                 }
                 // Every other warning is named too (#4340): a colour painted in a fallback colour,
-                // a malformed indexed image, or a Type 3 font whose spacing came from its procedures.
+                // a malformed indexed image, a Type 3 font whose spacing came from its procedures, or
+                // an image that couldn't be decoded.
                 // The whole-page raster speaks for the page; a tile's warnings are not the page's.
                 if whole_page {
                     for warning in out.warnings.iter().copied().filter(|w| *w != RenderWarning::ContentTruncated) {
