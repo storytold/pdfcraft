@@ -114,7 +114,11 @@ mod tests {
         assert!(in_order(&text, &["(", ")", "\nOS: linux x86_64"]), "{text}");
         assert!(!first_line.contains("c8cf30aa1"), "8-character commit: {text}");
         let label_only = about_text("0.7.1", Some("titlebar"), None, None, "linux", "x86_64", None);
-        assert!(label_only.lines().next().is_some_and(|l| l.contains("(titlebar)") && l.matches('(').count() == 1), "{label_only}");
+        let line = label_only.lines().next().unwrap_or_default();
+        assert!(line.starts_with("PdfCraft 0.7.1"), "{label_only}");
+        let group = line.strip_prefix("PdfCraft 0.7.1").unwrap_or_default().trim();
+        assert!(group.starts_with('(') && group.ends_with(')') && group.matches('(').count() == 1, "{label_only}");
+        assert_eq!(group.trim_matches(|c| c == '(' || c == ')'), "titlebar", "the group holds only the label: {label_only}");
     }
 
     #[test]
