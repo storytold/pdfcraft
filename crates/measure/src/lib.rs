@@ -257,12 +257,9 @@ impl Scale {
         };
         // The unit and factor a number format array converts to first.
         let first = |a: &[NumberFormat]| a.first().map(|f| (f.unit.clone(), f.factor)).ok_or_else(|| invalid("empty number format"));
-        // CAD exports often write a blank unit label; keep the factor and name the unit generically.
-        let named = |unit: String| if unit.trim().is_empty() { blank_unit.to_owned() } else { unit };
-        let xs = format(b"X")?;
-        let (unit, x) = first(&xs)?;
-        let unit = named(unit);
-        let ys = if d.contains(b"Y") { Some(format(b"Y")?) } else { None };
+        let mut xs = format(b"X")?;
+        let (x_unit, x) = first(&xs)?;
+        let mut ys = if d.contains(b"Y") { Some(format(b"Y")?) } else { None };
         let (y, cyx) = match &ys {
             Some(ys) => {
                 let cyx = d.get(b"CYX").and_then(|o| doc.resolve(o).as_f64()).ok_or_else(|| invalid("Y scale requires CYX for lengths and areas"))?;
@@ -270,16 +267,41 @@ impl Scale {
             }
             None => (x, 1.0),
         };
-        let distances = format(b"D")?;
+        let mut distances = format(b"D")?;
         let (distance_unit, distance_factor) = first(&distances)?;
-        if unit != named(distance_unit) {
+        // CAD exports often write a blank unit label; keep the factor and name the unit. Where
+        // distances are in the coordinate unit (a factor of 1), the other label names it;
+        // otherwise, or when both are blank, it is `blank_unit`.
+        let blank = |u: &str| u.trim().is_empty();
+        let unit = match (blank(&x_unit), blank(&distance_unit)) {
+            (false, _) => x_unit,
+            (true, false) if distance_factor == 1.0 => distance_unit.clone(),
+            _ => blank_unit.to_owned(),
+        };
+        let distance_unit = match (blank(&distance_unit), distance_factor == 1.0) {
+            (false, _) => distance_unit,
+            (true, true) => unit.clone(),
+            (true, false) => blank_unit.to_owned(),
+        };
+        if unit != distance_unit {
             return Err(invalid("different coordinate and distance units are not supported yet"));
         }
-        let areas = format(b"A")?;
+        let mut areas = format(b"A")?;
         let (area_unit, area_factor) = first(&areas)?;
         // Areas convert from squared X units (ISO 32000-1 table 262), so a blank area label is
         // the coordinate unit squared, never the linear display unit.
-        let area_unit = if area_unit.trim().is_empty() { format!("{unit}^2") } else { area_unit };
+        let area_unit = if blank(&area_unit) { format!("{unit}^2") } else { area_unit };
+        // Readings in a kept number format array show its labels, so the names given to blank
+        // labels go there too, and are written back with the scale.
+        let y_unit = if cyx == 1.0 { unit.as_str() } else { blank_unit };
+        for (formats, name) in [(&mut xs, unit.as_str()), (&mut distances, unit.as_str()), (&mut areas, area_unit.as_str())]
+            .into_iter()
+            .chain(ys.as_mut().map(|ys| (ys, y_unit)))
+        {
+            if let Some(f) = formats.first_mut().filter(|f| blank(&f.unit)) {
+                f.unit = name.to_owned();
+            }
+        }
         // A decimal mark other than the point is kept with the formats, so readings and angles show it.
         let plain = [&xs, &distances, &areas]
             .into_iter()

@@ -876,6 +876,39 @@ fn blank_unit_labels_from_cad_exports_are_readable() {
     assert_eq!((scale.unit.as_str(), scale.area_unit.as_str()), ("mm", "mm^2"));
     close(scale.x, 0.5);
 }
+/// A CAD export may blank only one of the coordinate and distance labels; the other names the
+/// unit when distances are in coordinate units.
+#[test]
+fn one_blank_unit_label_is_named_by_the_other() {
+    let at = |x: &str, d: &str| {
+        let measure = format!("<< /Type /Measure /Subtype /RL /R (1:1) /X [<< /C 1 /U ({x}) >>] /D [<< /C 1 /U ({d}) >>] /A [<< /C 1 /U () >>] >>");
+        let viewport = format!("<< /Type /Viewport /BBox [0 0 100 100] /Measure {measure} >>");
+        scale_at_or(&fixture("", "/VP [6 0 R]", &["[]", &viewport]), 0, [50.0, 50.0], 25.4 / 72.0, "mm")
+    };
+    for (x, d) in [("m", " "), (" ", "m")] {
+        let scale = at(x, d).unwrap_or_else(|e| panic!("X ({x}) D ({d}): {e}"));
+        assert_eq!((scale.unit.as_str(), scale.area_unit.as_str()), ("m", "m^2"), "X ({x}) D ({d})");
+    }
+    assert!(at("m", "ft").is_err());
+}
+/// A blank label in a fraction format is shown with its name, not with no unit at all.
+#[test]
+fn a_blank_label_in_a_fraction_format_reads_with_its_name() {
+    let x = "[<< /U () /C 0.0138888888888889 /F /F /D 16 >>]";
+    let measure =
+        format!("<< /Type /Measure /Subtype /RL /R (1 in = 1 ft) /X {x} /D [<< /U () /C 1 /F /F /D 16 >>] /A [<< /U () /C 1 /F /F /D 16 >>] >>");
+    let viewport = format!("<< /Type /Viewport /BBox [0 0 1000 1000] /Measure {measure} >>");
+    let d = fixture("", "/VP [6 0 R]", &["[]", &viewport]);
+    let scale = scale_at(&d, 0, [50.0, 50.0]).expect("a blank label must not make a fraction format unreadable");
+    assert!(scale.formats.is_some());
+    let line = reading(Kind::Distance, &[[0.0, 0.0], [108.0, 0.0]], &scale).unwrap();
+    assert!(line.label.contains(&scale.unit), "{line:?}");
+    let area = reading(Kind::Area, &[[0.0, 0.0], [144.0, 0.0], [144.0, 144.0], [0.0, 144.0]], &scale).unwrap();
+    assert!(area.label.contains(&scale.area_unit), "{area:?}");
+    // Written back, the scale reads the same.
+    let again = Scale::read(&d, &Object::Dict(scale.dictionary().unwrap())).unwrap();
+    assert_eq!((again.unit, again.area_unit), (scale.unit, scale.area_unit));
+}
 /// A blank area label is the coordinate unit squared, not the linear display unit: with metres
 /// on both axes a 3-by-4 rectangle is 12 square metres, whatever unit the viewer displays.
 #[test]
