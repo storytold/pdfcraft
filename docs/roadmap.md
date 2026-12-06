@@ -383,6 +383,7 @@ Estimates unchanged.
 |---|---|---|
 | 2026-11-04 | minor | M7: row typography and page-wide filled panels define paragraph boundaries across content streams and transformed forms; compatible multiline/inline styles, isolated-panel edits and delayed-background rewriting remain covered. Estimates unchanged. |
 | 2026-11-18 | patch | M7 #7687: PDF-page watermarks clip source crops to MediaBox before sizing and rotation; synthetic geometry and save/reopen render coverage. Estimates unchanged. |
+| 2026-10-11 | minor | M10: include staged OCR models and notices in standalone CLI archives. Estimates unchanged. |
 
 | 2026-10-16 | patch | M4: Insert from File retains catalog attachments with native undo/redo; existing name trees and encoded duplicate keys survive. Estimates unchanged. |
 | 2026-11-16 | patch | M5 #3741: Ctrl+M opens Comments on Windows/Linux without toggling it closed; macOS leaves Command+M for Minimize; platform-specific shortcut surfaces and regressions retained; estimates unchanged. |
