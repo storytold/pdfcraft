@@ -96,6 +96,41 @@ pub fn inspect(bytes: Arc<Vec<u8>>, password: Option<&str>) -> Result<DocInfo, O
     Ok(info)
 }
 
+/// Refresh only fields and layer names, using the full inspection traversal and its shared
+/// text allowance. Layer visibility is viewer state and survives this metadata refresh.
+/// Parser failures leave the previous inspection intact.
+pub fn refresh_form_info(bytes: Arc<Vec<u8>>, password: Option<&str>, info: &mut DocInfo) -> Result<(), OpenError> {
+    let read = |doc: &dyn Structure| -> Result<DocInfo, String> {
+        let inspector = Inspector::new(doc);
+        let catalog = doc.catalog().map_err(|e| e.to_string())?;
+        let mut next = DocInfo::default();
+        inspector.fields(catalog, &mut next.fields);
+        inspector.layers(catalog, &mut next.layers);
+        Ok(next)
+    };
+    let next = catch_unwind(AssertUnwindSafe(|| {
+        if let Ok(doc) = LazyStructure::new(bytes.clone(), password)
+            && let Ok(next) = read(&doc)
+            && !doc.failed()
+        {
+            return Ok(next);
+        }
+        let doc = Document::load_mem_with_options(&bytes, load_options(password)).map_err(|e| e.to_string())?;
+        read(&doc)
+    }))
+    .map_err(|p| OpenError::Invalid(format!("form inspection crashed: {}", crate::raster::panic_message(&p))))?
+    .map_err(OpenError::Invalid)?;
+    info.fields = next.fields;
+    // Fields spend first, so growing help can reduce the allowance left for layer names.
+    let mut names: HashMap<_, _> = next.layers.into_iter().map(|l| (l.id, l.name)).collect();
+    for layer in &mut info.layers {
+        if let Some(name) = names.remove(&layer.id) {
+            layer.name = name;
+        }
+    }
+    Ok(())
+}
+
 /// The warning for a file whose pages were found by rebuilding its cross-reference data because its
 /// last update has no `/Prev` (ISO 32000-2 §7.5.6, §7.5.8.2).
 const UNLINKED_UPDATE: &str =
@@ -240,34 +275,7 @@ impl<'a> Inspector<'a> {
         }
         self.annotations(info, &mut text_budget);
         self.transitions(info);
-        let mut walk = FieldWalk::default();
-        if let Some(form) = catalog.get(b"AcroForm").ok().and_then(|o| self.dict(o))
-            && let Ok(fields) = form.get(b"Fields").and_then(|o| self.resolve(o).as_array())
-        {
-            walk.roots = fields.iter().filter_map(|f| if let Object::Reference(id) = f { Some(*id) } else { None }).collect();
-            for f in fields {
-                self.field(f, None, &mut info.fields, &mut walk, 0);
-            }
-        }
-        // Widgets no `/Fields` entry reaches are fields too (Acrobat and the browsers fill them);
-        // each is adopted through its topmost unlisted `/Parent`, so a split field stays one.
-        for &pid in &self.page_ids {
-            let Ok(page_dict) = self.doc.get_dictionary(pid) else { continue };
-            let Ok(Object::Array(annots)) = page_dict.get(b"Annots").map(|o| self.resolve(o)) else { continue };
-            for a in annots {
-                let Some(d) = self.dict(a) else { continue };
-                if self.name(d, b"Subtype").as_deref() != Some("Widget")
-                    || (d.get(b"FT").is_err() && d.get(b"T").is_err() && d.get(b"Parent").is_err())
-                {
-                    continue;
-                }
-                if let Object::Reference(id) = a
-                    && let Some(root) = self.unlisted_field(*id, &walk.seen)
-                {
-                    self.field(&Object::Reference(root), None, &mut info.fields, &mut walk, 0);
-                }
-            }
-        }
+        self.fields(catalog, &mut info.fields);
         info.has_javascript |= info.fields.iter().any(|f| f.has_actions) || self.field_actions.get();
         let needs_rendering = catalog.get(b"NeedsRendering").ok().and_then(|o| self.resolve(o).as_bool().ok()).unwrap_or(false);
         if let Some(xfa) = catalog.get(b"AcroForm").ok().and_then(|o| self.dict(o)).and_then(|form| form.get(b"XFA").ok()) {
@@ -405,6 +413,38 @@ impl<'a> Inspector<'a> {
             trimmed_text(self.resolve(d.get(key).ok()?))?
         };
         (!s.trim().is_empty()).then_some(s)
+    }
+
+    /// The same traversal and shared text charges serve initial inspection and form edits.
+    fn fields(&self, catalog: &Dictionary, out: &mut Vec<super::Field>) {
+        let mut walk = FieldWalk::default();
+        if let Some(form) = catalog.get(b"AcroForm").ok().and_then(|o| self.dict(o))
+            && let Ok(fields) = form.get(b"Fields").and_then(|o| self.resolve(o).as_array())
+        {
+            walk.roots = fields.iter().filter_map(|f| if let Object::Reference(id) = f { Some(*id) } else { None }).collect();
+            for f in fields {
+                self.field(f, None, out, &mut walk, 0);
+            }
+        }
+        // Widgets no `/Fields` entry reaches are fields too (Acrobat and the browsers fill them);
+        // each is adopted through its topmost unlisted `/Parent`, so a split field stays one.
+        for &pid in &self.page_ids {
+            let Ok(page_dict) = self.doc.get_dictionary(pid) else { continue };
+            let Ok(Object::Array(annots)) = page_dict.get(b"Annots").map(|o| self.resolve(o)) else { continue };
+            for a in annots {
+                let Some(d) = self.dict(a) else { continue };
+                if self.name(d, b"Subtype").as_deref() != Some("Widget")
+                    || (d.get(b"FT").is_err() && d.get(b"T").is_err() && d.get(b"Parent").is_err())
+                {
+                    continue;
+                }
+                if let Object::Reference(id) = a
+                    && let Some(root) = self.unlisted_field(*id, &walk.seen)
+                {
+                    self.field(&Object::Reference(root), None, out, &mut walk, 0);
+                }
+            }
+        }
     }
 
     /// Whitespace-trimmed metadata, spent from `budget` as [`spend`] does, so text that trims

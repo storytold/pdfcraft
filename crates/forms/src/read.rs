@@ -897,13 +897,21 @@ fn assist_text(doc: &Document, d: &Dict, key: &[u8], left: &mut usize) -> Option
         return None;
     }
     *left -= cost;
-    text_of(&object)
+    help_text(&object)
+}
+
+/// Help is display text; unlike field values, it does not round-trip through name_bytes.
+fn help_text(object: &Object) -> Option<String> {
+    match object {
+        Object::Name(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
+        _ => text_of(object),
+    }
 }
 
 fn read_assist(doc: &Document, d: &Dict, left: &mut usize) -> (Option<String>, Option<super::XfaAssist>) {
     if !d.contains(b"PCXfaToolTip") {
-        // Preserve ordinary /TU reading exactly; the new allowance is only for XFA metadata.
-        return (d.get(b"TU").and_then(|o| text_of(&doc.resolve(o))), None);
+        // The shared allowance applies only to marked XFA metadata.
+        return (d.get(b"TU").and_then(|o| help_text(&doc.resolve(o))), None);
     }
     let name = assist_text(doc, d, b"TU", left);
     let assist = Some(super::XfaAssist {
