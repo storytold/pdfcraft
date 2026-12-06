@@ -208,7 +208,10 @@ impl PdfCraftApp {
             FileIntake::new(Wake::none()).0,
             craft::platform::watch::FileWatch::new(Wake::none()).inline(),
         );
-        Self::with_host(host, services)
+        let mut app = Self::with_host(host, services);
+        // Unit tests run the same on every machine, whatever policy the one running them sets.
+        app.update_policy_disabled = false;
+        app
     }
 
     /// Installs the framework runtime on a unit test harness's context, as the app's window does,
@@ -251,6 +254,15 @@ impl PdfCraftApp {
             let _ = recovery_dir;
             (Vec::new(), Autosave::new(None))
         };
+        // Every native app reads the administrator's update policy, whichever constructor built it;
+        // the browser has no updater to turn off.
+        #[cfg(not(target_arch = "wasm32"))]
+        let update_policy_disabled = crate::platform::update_policy::updates_disabled_by_policy();
+        #[cfg(target_arch = "wasm32")]
+        let update_policy_disabled = false;
+        if update_policy_disabled {
+            log::info!("update checks disabled by administrator policy");
+        }
         Self {
             #[cfg(not(target_arch = "wasm32"))]
             // PLAN: assumed open_worker::queue(&Host, Wake) -> JobQueue<u64, ResultKind> (pdf-shell-w13).
@@ -383,6 +395,7 @@ impl PdfCraftApp {
             session_keeper: Default::default(),
             reload_changed_files: true,
             update_check_at_start: true,
+            update_policy_disabled,
             at_exit: None,
             #[cfg(target_os = "windows")]
             save_window_placement: None,

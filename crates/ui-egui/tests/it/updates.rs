@@ -10,7 +10,7 @@ use craft::ui::dialog::StackDialog;
 use craft::update::stack_dialogs::{CheckChoice, UpdateCheckDialog, UpdatePromptDialog};
 use craft::update::updater::CheckSource;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use pdfcraft_engine::{Edit, FieldValue};
 use pdfcraft_ui_egui::PdfCraftApp;
 use pdfcraft_ui_egui::settings::import_json;
@@ -46,6 +46,8 @@ fn counting_source(calls: &Arc<AtomicUsize>) -> CheckSource {
 fn app_asking(source: CheckSource) -> PdfCraftApp {
     let host = Arc::new(Host::builder(info()).build());
     let mut app = PdfCraftApp::with_host(host, services_asking(Some(source)));
+    // The fixtures run the same whatever update policy the machine running them sets.
+    app.update_policy_disabled = false;
     app.set_option(&egui::Context::default(), "language", "en").unwrap();
     app
 }
@@ -196,6 +198,7 @@ fn app_with_unsaved_file(test: &str) -> (Harness<'static, PdfCraftApp>, PathBuf)
         let updater = craft::update::updater::Updater::ready_for_tests(&pdfcraft_ui_egui::UPDATE_APP, "0.1.0", release("v99.0.0"), || Ok(()));
         let host = Arc::new(Host::builder(info()).build());
         let mut app = PdfCraftApp::with_host(host, services_asking(None).with_updater(updater));
+        app.update_policy_disabled = false;
         app.set_option(&egui::Context::default(), "language", "en").unwrap();
         app
     });
@@ -262,4 +265,64 @@ fn saving_at_the_restart_question_writes_the_file_and_quits() {
     let name = doc.form.iter().find(|f| f.name == "name").and_then(|f| f.value.first().cloned());
     assert_eq!(name.as_deref(), Some("Changed"), "the change is in the file");
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+/// An app started with the machine-wide administrator update policy enabled, counting any requests
+/// that reach the update source.
+fn started_under_admin_policy() -> (Harness<'static, PdfCraftApp>, Arc<AtomicUsize>) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let source = counting_source(&calls);
+    let h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = app_asking(source);
+        app.update_policy_disabled = true;
+        app.set_startup_update_check(true);
+        app
+    });
+    (h, calls)
+}
+
+#[test]
+fn admin_policy_blocks_startup_and_manual_checks_and_control_setter() {
+    let (mut h, calls) = started_under_admin_policy();
+    // Startup check must not contact the source or open a prompt.
+    run_until_asked(&mut h, &calls, std::time::Duration::from_millis(500));
+    assert_eq!(calls.load(SeqCst), 0, "startup check does not run under admin policy");
+    assert!(!update_dialog_open(&h), "no update prompt opens under admin policy");
+    assert!(check_at_start_saved(h.state()), "user preference stays untouched");
+
+    // Help ▸ Check for updates must not contact the source and must inform the user.
+    assert!(h.execute("help.check_updates"));
+    h.run_steps(4);
+    assert_eq!(calls.load(SeqCst), 0, "manual check does not contact the server under admin policy");
+    assert!(!update_dialog_open(&h), "no update dialog opens under admin policy");
+    let notice = crate::support::shown_notice(&h).unwrap_or_default();
+    assert!(notice.contains("administrator"), "manual check tells the user updates are managed by the administrator: {notice:?}");
+
+    // Control setter refuses to change update_check_at_start and leaves the saved preference intact.
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().set_option(&ctx, "update_check_at_start", "false").is_err(), "control setter refuses false under admin policy");
+    assert!(h.state_mut().set_option(&ctx, "update_check_at_start", "true").is_err(), "control setter refuses true under admin policy");
+    assert!(check_at_start_saved(h.state()), "refused control setter leaves the user's saved preference untouched");
+}
+
+#[test]
+fn admin_policy_disables_preferences_updates_row_and_keeps_saved_pref() {
+    let (mut h, _calls) = started_under_admin_policy();
+    h.run_steps(3);
+    assert!(check_at_start_saved(h.state()), "user preference starts on");
+
+    h.state_mut().open_preferences();
+    h.run_steps(4);
+    let checkbox = h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Check for updates when PdfCraft starts");
+    assert!(checkbox.accesskit_node().is_disabled(), "general.updates is not editable under admin policy");
+    assert_eq!(checkbox.accesskit_node().toggled(), Some(egui::accesskit::Toggled::False), "general.updates is shown off under admin policy");
+    assert!(
+        h.query_by_label_contains("Turned off by your administrator").is_some(),
+        "Preferences explains that updates were turned off by the administrator"
+    );
+
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(check_at_start_saved(h.state()), "opening and closing Preferences leaves the user's saved preference untouched");
 }

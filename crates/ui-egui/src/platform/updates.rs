@@ -25,6 +25,10 @@ impl PdfCraftApp {
     /// Help ▸ Check for updates: ask for the latest release. The result dialog opens while the
     /// updater's status is not idle ([`Self::update_logic`]).
     pub fn check_for_updates(&mut self) {
+        if self.update_policy_disabled {
+            self.notify_tr("Updates are managed by your administrator");
+            return;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         self.updater.check_now();
         #[cfg(target_arch = "wasm32")]
@@ -37,7 +41,7 @@ impl PdfCraftApp {
     pub(crate) fn update_logic(&mut self, ctx: &egui::Context) {
         self.updater.tick(ctx);
         // Settled on the first frame: a preference turned on later waits for the next start.
-        if std::mem::take(&mut self.startup_check) && self.update_check_at_start {
+        if std::mem::take(&mut self.startup_check) && self.update_check_at_start && !self.update_policy_disabled {
             self.updater.check_at_start();
         }
         // Answer any closed check-result dialog before `show_update_check`, so dismissing or
@@ -117,7 +121,7 @@ impl PdfCraftApp {
         };
         match choice {
             CheckChoice::Close => self.updater.dismiss_status(),
-            CheckChoice::CheckNow | CheckChoice::CheckAgain => self.updater.check_now(),
+            CheckChoice::CheckNow | CheckChoice::CheckAgain if !self.update_policy_disabled => self.updater.check_now(),
             CheckChoice::Update => {
                 self.updater.request_install(clean);
             }
