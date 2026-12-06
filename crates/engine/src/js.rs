@@ -11,6 +11,17 @@ pub use pdfcraft_js::{Limits, Message, MessageButtons, MessageIcon, Outcome, Pan
 
 use crate::{DocId, Edit, EditError, Session};
 
+/// At most this many pages a script adds or shows from templates in one run: each one copies
+/// the document, so a script looping over `spawn` must not hold the app on a large file (#1429).
+const MAX_TEMPLATE_PAGES: usize = 100;
+
+/// Whether a script run for `target` may add or show pages from templates (#1429): only a push
+/// button's may, as for field scripts (`JsOutput`), and a document-level script with no target;
+/// a target naming another field is refused that (CodeRabbit on #5332).
+fn may_change_pages(target: Option<&str>, fields: &[pdfcraft_forms::Field]) -> bool {
+    target.is_none_or(|t| fields.iter().any(|f| f.name == t && f.kind == pdfcraft_forms::FieldKind::PushButton))
+}
+
 /// Reset writeback does two full passes (preview and commit); reject amplification before either.
 const MAX_SCRIPT_RESETS: usize = pdfcraft_js::MAX_RESET_CALLS;
 const MAX_SCRIPT_RESET_SELECTORS: usize = 4096;
@@ -154,7 +165,7 @@ impl JsOutput {
     /// Adds what a field's own script produced: its alerts, console lines, errors and requests,
     /// except a request to print, show a side panel, open Save As, or open or save an attached
     /// file, which is noted on the console and dropped.
-    fn absorb(&mut self, o: &Outcome) {
+    pub(crate) fn absorb(&mut self, o: &Outcome) {
         self.alert(o.alerts.iter().cloned());
         self.say(o.console.iter().cloned());
         // A field's own scripts (keystroke, format, validate, calculate) run unasked: only a
@@ -172,6 +183,12 @@ impl JsOutput {
                 Request::OpenAttachment { name, .. } => {
                     notes.push(format!("A field script asked to open the attached file {name}; only a button may open an attached file"))
                 }
+                Request::SpawnTemplate { .. } | Request::SetTemplateHidden { .. } => {
+                    self.console.push("A field script asked to add or show a page from a template; only a button may change the pages".into())
+                }
+                Request::OpenDoc(path) => notes.push(format!(
+                    "A field script asked to open the document {path}; only a button, a link or the console may open another document"
+                )),
                 r => self.requests.push(r.clone()),
             }
         }
@@ -187,7 +204,8 @@ impl JsOutput {
         }
     }
 
-    pub(crate) fn append(&mut self, other: JsOutput) {
+    /// Adds what other scripts produced, telling a document script's error once.
+    pub fn append(&mut self, other: JsOutput) {
         self.alert(other.alerts);
         self.say(other.console);
         self.requests.extend(other.requests);
@@ -535,6 +553,7 @@ impl JsRunner {
         let mut current = Self::new(cos, &self.doc.file_name, self.doc.runtime_highlight);
         current.doc.zoom = self.doc.zoom;
         current.doc.page = self.doc.page;
+        current.doc.layers = std::mem::take(&mut self.doc.layers);
         self.doc = current.doc;
         self.doc_scripts = current.doc_scripts;
         self.calculations = None;
@@ -552,6 +571,8 @@ impl JsRunner {
             c.set((g + 1, p));
         });
         let pages = pdfcraft_model::pages(cos);
+        // The page templates a script can show or add a page from (#1429).
+        let templates = pdfcraft_organize::templates(cos).into_iter().map(|t| (t.name, t.hidden)).collect();
         let doc = pdfcraft_js::DocInfo {
             file_name: file_name.to_string(),
             num_pages: pages.len(),
@@ -560,10 +581,12 @@ impl JsRunner {
             page_boxes: pdfcraft_organize::page_boxes(cos).unwrap_or_default(),
             page_rotations: pages.iter().map(|page| page.rotation(cos)).collect(),
             xfa,
+            templates,
             zoom: 100.0,
             runtime_highlight: highlight,
             icon_epoch: 0,
             icon_versions: Default::default(),
+            layers: Vec::new(),
         };
         // Once XFA owns the form, the PDF container's scripts belong to its fallback view.
         // Keep them in the file and in Document JavaScripts, but do not initialize an
@@ -593,7 +616,7 @@ impl JsRunner {
 }
 
 /// Index calculation sources by PDF object identity, retaining their matching snapshot positions.
-fn calculation_scripts(cos: &pdfcraft_cos::Document, fields: &[Field]) -> Vec<(usize, String)> {
+pub(crate) fn calculation_scripts(cos: &pdfcraft_cos::Document, fields: &[Field]) -> Vec<(usize, String)> {
     #[cfg(test)]
     SNAPSHOT_WORK.with(|c| {
         let (g, p) = c.get();
@@ -664,6 +687,7 @@ impl Scripts for JsRunner {
             fields: states,
             doc_scripts: self.doc_scripts.clone(),
             calculations,
+            timer: None,
         };
         #[cfg(not(target_arch = "wasm32"))]
         let remaining = self.callback_time_left();
@@ -752,6 +776,7 @@ impl Scripts for JsRunner {
                 fields: states,
                 doc_scripts: self.doc_scripts.clone(),
                 calculations: calculations.clone(),
+                timer: None,
             };
             let remaining = self.callback_time_left();
             let outcome = if remaining.is_zero() {
@@ -1168,30 +1193,25 @@ impl Session {
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
         let cos = doc.editor.as_ref().map(|e| e.cos.clone()).ok_or_else(|| EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()))?;
         validate_script_target(target, target_id, &doc.form)?;
-        // A button PdfCraft generated from an XFA template runs its XFA click script.
-        if let Some(t) = target
-            && event_name.is_none_or(|n| n == "Mouse Up")
-            && let Some(tpl) = doc.xfa_template.clone()
-            && let Some(field) = doc.form.iter().find(|f| f.name == t && target_id.is_none_or(|id| field_object_id(f.obj) == id))
-            && field.kind == crate::FormFieldKind::PushButton
-            && let Some(som) = crate::xfa::clickable_som(&cos, &tpl, field)
+        // A button PdfCraft generated from an XFA template runs its XFA click script, its
+        // message boxes taking `answers` (then their buttons' safe default: nobody is asked).
+        if event_name.is_none_or(|n| n == "Mouse Up")
+            && let Some(som) = xfa_click_som(doc, &cos, target, target_id)
         {
+            self.xfa_answers = Some(crate::xfa::XfaAnswers { given: answers.to_vec(), ..Default::default() });
             // The click returns only the output of its own edit; output from opening or from earlier edits stays.
-            let ((), out) = self.with_own_js_output(id, |s| s.apply(id, Edit::XfaEvent { som, activity: "click".into() }))?;
-            return Ok(Outcome {
-                rc: true,
-                alerts: out.alerts,
-                console: out.console,
-                requests: out.requests,
-                error: out.errors.first().cloned(),
-                ..Default::default()
-            });
+            let ran = self.with_own_js_output(id, |s| s.apply(id, Edit::XfaEvent { som, activity: "click".into() }));
+            // Not taken when the edit stopped before it ran the event: no later edit takes it.
+            self.xfa_answers = None;
+            let ((), out) = ran?;
+            return Ok(xfa_click_outcome(out));
         }
         let mut runner = JsRunner::new(&cos, &doc.name, self.field_highlight);
         runner.doc.zoom = doc.js_zoom;
         runner.doc.page = doc.js_page;
+        runner.doc.layers = crate::live_scripts::js_layers(&doc.info);
         let fields = pdfcraft_forms::fields(&cos);
-        let states = std::sync::Arc::new(fields.iter().map(|f| field_state(&cos, f, &runner.doc)).collect::<Vec<_>>());
+        let states = std::sync::Arc::new(fields.iter().map(|f| crate::live_scripts::live_state(doc, &cos, f, &runner.doc)).collect::<Vec<_>>());
         let event = match target {
             Some(t) => pdfcraft_js::Event { will_commit: false, target_id, ..pdfcraft_js::Event::field(event_name.unwrap_or("Mouse Up"), t, "") },
             None => pdfcraft_js::Event::doc(event_name.unwrap_or("Console")),
@@ -1206,11 +1226,12 @@ impl Session {
                 fields: states.clone(),
                 doc_scripts: runner.doc_scripts,
                 calculations,
+                timer: None,
             },
             answers,
         );
         let discard = o.execution_refused && !o.realm_untouched;
-        let result = self.apply_script_outcome(id, &states, o, opening);
+        let result = self.apply_script_outcome(id, &states, o, opening, may_change_pages(target, &fields));
         if discard || result.is_err() {
             self.invalidate_javascript(id);
         }
@@ -1218,7 +1239,14 @@ impl Session {
     }
 
     /// Convert the worker snapshot delta and reset requests into permission-checked atomic document edits.
-    fn apply_script_outcome(&mut self, id: DocId, states: &[pdfcraft_js::FieldState], mut o: Outcome, opening: bool) -> Result<Outcome, EditError> {
+    pub(crate) fn apply_script_outcome(
+        &mut self,
+        id: DocId,
+        states: &[pdfcraft_js::FieldState],
+        mut o: Outcome,
+        opening: bool,
+        may_change_pages: bool,
+    ) -> Result<Outcome, EditError> {
         if o.execution_refused {
             o.changed.clear();
             o.requests.clear();
@@ -1253,6 +1281,32 @@ impl Session {
             let editor = doc.editor.as_ref().ok_or_else(|| EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()))?;
             Some(editor.cos.clone())
         };
+        // Pages from templates go in the same undo step, after the field changes (#1429). Only a
+        // push button may change the pages, as for field scripts (`JsOutput`); a target that
+        // names another field is refused that (CodeRabbit on #5332, [`may_change_pages`]).
+        let button = may_change_pages;
+        let mut pages = Vec::new();
+        let (mut over, mut overlaid, mut not_button) = (false, None, false);
+        for r in std::mem::take(&mut o.requests) {
+            match r {
+                Request::SpawnTemplate { .. } | Request::SetTemplateHidden { .. } if !button => not_button = true,
+                Request::SpawnTemplate { .. } | Request::SetTemplateHidden { .. } if pages.len() >= MAX_TEMPLATE_PAGES => over = true,
+                Request::SpawnTemplate { overlay: true, name, .. } => overlaid = overlaid.or(Some(name)),
+                Request::SpawnTemplate { name, page, rename, overlay: false } => pages.push(Edit::SpawnTemplate { name, at: page, rename }),
+                Request::SetTemplateHidden { name, hidden } => pages.push(Edit::SetTemplateHidden { name, hidden }),
+                r => o.requests.push(r),
+            }
+        }
+        // Said once, however many overlays the script asked for.
+        if let Some(name) = overlaid {
+            o.console.push(format!("Laying template {name} over an existing page isn't supported yet; ask for a new page (bOverlay false)"));
+        }
+        if not_button {
+            o.console.push("A field script asked to add or show a page from a template; only a button may change the pages".into());
+        }
+        if over {
+            o.console.push(format!("A script may add or show at most {MAX_TEMPLATE_PAGES} pages from templates at a time; the rest were left out"));
+        }
         // The calculations the script's changes set off read the field highlight it asked for.
         if let Some(on) = last_highlight(&o.requests) {
             self.field_highlight = on;
@@ -1281,13 +1335,26 @@ impl Session {
             }
         }
         let changes = changes(&baseline, &o.changed, &o.formatted);
+        let written: Vec<String> = changes.iter().filter(|c| c.display.is_some() || c.icon.is_some()).map(|c| c.name.clone()).collect();
         if !changes.is_empty() {
             edits.push(Edit::ApplyScriptChanges { changes });
         }
+        edits.extend(pages);
         if !edits.is_empty() {
             self.apply(id, Edit::Batch { label: "Run JavaScript".into(), edits })?;
         }
+        // The timers the script left, the layers it turned, and how fields show (#169).
+        self.after_script(id, &o, &written);
         Ok(o)
+    }
+
+    /// The script errors not taken yet, out of what [`Session::take_js_output`] returns; the
+    /// alerts, console lines and requests stay for that call. A document script's error taken
+    /// here is reported again when the document scripts fail again on a later edit.
+    pub fn take_js_errors(&mut self, id: DocId) -> Vec<String> {
+        let Some(d) = self.docs.iter_mut().find(|d| d.id == id) else { return Vec::new() };
+        d.js_output.doc_errors.clear();
+        std::mem::take(&mut d.js_output.errors)
     }
 }
 
@@ -1591,7 +1658,7 @@ mod review_tests {
         assert_eq!(outcome.changed.len(), 1);
         assert_eq!(
             changes(&before, &outcome.changed, &outcome.formatted),
-            vec![FieldChange { name: "duplicate".into(), value: Some(vec!["updated".into()]), ..Default::default() }]
+            vec![FieldChange { name: "duplicate".into(), value: Some(vec!["updated".into()]), formatted: true, ..Default::default() }]
         );
         assert!(changes(&before, &[], &formatted).is_empty());
         let mut missing = first;
@@ -1626,13 +1693,165 @@ mod caption_tests {
     }
 }
 
+/// The SOM path of the XFA click script button `target` runs, when it is a push button PdfCraft
+/// generated from a laid-out XFA form's template.
+fn xfa_click_som(doc: &crate::Document, cos: &pdfcraft_cos::Document, target: Option<&str>, target_id: Option<u64>) -> Option<String> {
+    let t = target?;
+    let tpl = doc.xfa_template.as_ref()?;
+    let field = doc.form.iter().find(|f| f.name == t && target_id.is_none_or(|id| field_object_id(f.obj) == id))?;
+    if field.kind != crate::FormFieldKind::PushButton {
+        return None;
+    }
+    crate::xfa::clickable_som(cos, tpl, field)
+}
+
+/// What an XFA button click did, as a button script's outcome.
+fn xfa_click_outcome(out: JsOutput) -> Outcome {
+    Outcome { rc: true, alerts: out.alerts, console: out.console, requests: out.requests, error: out.errors.first().cloned(), ..Default::default() }
+}
+
+/// Stack for the thread an XFA button click runs on in the app: it lays the form out again, as
+/// the app's main thread does for other edits.
+#[cfg(not(target_arch = "wasm32"))]
+const XFA_CLICK_STACK: usize = 8 << 20;
+
+/// An XFA button click's edit, once its worker has run it ([`Session::start_javascript_target`]).
+#[cfg(not(target_arch = "wasm32"))]
+type XfaClick = std::sync::Arc<std::sync::Mutex<Option<(crate::session::BegunEdit, Result<(), EditError>)>>>;
+
+/// A failed link action commits nothing: its field changes, requests and layer changes are
+/// dropped (the realm put its timers back), its alerts, console lines and error kept (#2081).
+fn drop_failed_link_effects(o: &mut Outcome) {
+    if o.error.is_some() {
+        o.changed.clear();
+        o.formatted.clear();
+        o.requests.clear();
+        o.layers.clear();
+    }
+}
+
+impl Session {
+    /// A read-only document takes none of a link's field changes or resets, but its other
+    /// requests (go to a page, say) still apply: the changes are dropped and, if there were any,
+    /// the outcome says why, as an edit there would (#2081).
+    fn keep_read_only_link_requests(&self, id: DocId, states: &[pdfcraft_js::FieldState], o: &mut Outcome) {
+        let Some(doc) = self.get(id).filter(|d| d.editor.is_none()) else { return };
+        let resets = o.requests.iter().any(|r| matches!(r, Request::Reset(_)));
+        let edited = resets || !changes(states, &o.changed, &o.formatted).is_empty();
+        o.changed.clear();
+        o.formatted.clear();
+        o.requests.retain(|r| !matches!(r, Request::Reset(_)));
+        if edited && o.error.is_none() {
+            o.error = Some(EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()).to_string());
+        }
+    }
+
+    /// The job for link `index` (its raw annotation index) on page `page` (both 0-based) when
+    /// its action is JavaScript: event "Link"/"Mouse Up" with the document as its target, on
+    /// the link's page.
+    fn link_job(
+        &self,
+        id: DocId,
+        page: usize,
+        index: usize,
+    ) -> Result<(pdfcraft_js::session::Job, std::sync::Arc<Vec<pdfcraft_js::FieldState>>), EditError> {
+        if self.js_off {
+            return Err(EditError::Invalid("JavaScript is turned off (Preferences ▸ JavaScript)".into()));
+        }
+        let doc = self.get(id).ok_or(EditError::NoDocument)?;
+        let link = doc.info.links.iter().find(|l| l.page == page && l.index == index).ok_or_else(|| EditError::Invalid("link not found".into()))?;
+        let pdfcraft_render::LinkTarget::JavaScript(script) = &link.target else {
+            return Err(EditError::Invalid("the link has no JavaScript action".into()));
+        };
+        // A read-only document's links run too (#2081): a script that changes a field then fails
+        // to commit, as an edit there does, while its requests (go to a page, say) still apply.
+        let cos = match &doc.editor {
+            Some(editor) => editor.cos.clone(),
+            None => pdfcraft_cos::Document::open_with_password(doc.bytes.clone(), doc.password.as_deref())
+                .map_err(|e| EditError::Invalid(e.to_string()))?,
+        };
+        let cos = &cos;
+        let mut runner = JsRunner::new(cos, &doc.name, self.field_highlight);
+        runner.doc.zoom = doc.js_zoom;
+        runner.doc.page = page;
+        // As a button's script: the document's layers, and the fields as page actions and timers
+        // show them (#169).
+        runner.doc.layers = crate::live_scripts::js_layers(&doc.info);
+        let fields = pdfcraft_forms::fields(cos);
+        let states = std::sync::Arc::new(fields.iter().map(|f| crate::live_scripts::live_state(doc, cos, f, &runner.doc)).collect::<Vec<_>>());
+        let job = pdfcraft_js::session::Job {
+            script: script.clone(),
+            event: pdfcraft_js::Event { kind: "Link".into(), ..pdfcraft_js::Event::doc("Mouse Up") },
+            doc: runner.doc,
+            fields: states.clone(),
+            doc_scripts: runner.doc_scripts,
+            calculations: calculation_scripts(cos, &fields),
+            timer: None,
+        };
+        Ok((job, states))
+    }
+
+    /// Run link `index` on page `page` (0-based; the index is the link's place in the page's
+    /// annotations) in the document's script realm, answering its prompts from `answers` in
+    /// order (none: cancelled). Field changes and `resetForm` are applied as one undoable step,
+    /// unless the script failed: then nothing is committed and its requests are dropped. In a
+    /// read-only document the requests apply and the changes are refused.
+    pub fn run_link_javascript(&mut self, id: DocId, page: usize, index: usize, answers: &[Option<String>]) -> Result<Outcome, EditError> {
+        let (job, states) = self.link_job(id, page, index)?;
+        let runtime = self.get(id).ok_or(EditError::NoDocument)?.js_runtime.clone();
+        let mut o = runtime.lock().map_err(|_| EditError::Invalid("document script runtime is unavailable".into()))?.run(job, answers);
+        drop_failed_link_effects(&mut o);
+        self.keep_read_only_link_requests(id, &states, &mut o);
+        let discard = o.execution_refused && !o.realm_untouched;
+        // A link's script has the document as its target, as a document script does.
+        let result = self.apply_script_outcome(id, &states, o, false, may_change_pages(None, &[]));
+        if discard || result.is_err() {
+            self.invalidate_javascript(id);
+        }
+        result
+    }
+}
+
+/// The local file `app.openDoc` names, resolved as a link to another PDF is
+/// ([`crate::resolve_remote_document_path`], relative to the document `source`'s folder). No
+/// file is touched. On Windows, Acrobat's device-independent `/C/dir/file.pdf` (and `/C:/…`)
+/// reads as `C:/dir/file.pdf` (#2081).
+pub fn resolve_javascript_document_path(source: Option<&std::path::Path>, raw: &str) -> Result<std::path::PathBuf, crate::RemoteDocumentPathError> {
+    #[cfg(windows)]
+    let normalized = {
+        let b = raw.as_bytes();
+        match (b.first(), b.get(1), b.get(2), b.get(3)) {
+            (Some(b'/'), Some(d), Some(b'/'), _) if d.is_ascii_alphabetic() => raw.get(2..).map(|rest| format!("{}:{rest}", char::from(*d))),
+            (Some(b'/'), Some(d), Some(b':'), Some(b'/')) if d.is_ascii_alphabetic() => raw.get(1..).map(str::to_string),
+            _ => None,
+        }
+    };
+    #[cfg(windows)]
+    let raw = normalized.as_deref().unwrap_or(raw);
+    crate::resolve_remote_document_path(source, raw)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub struct PendingScript {
     pub id: DocId,
+    /// A link action's: a failed one commits nothing.
+    link: bool,
     generation: u64,
     runtime: Runtime,
     states: std::sync::Arc<Vec<pdfcraft_js::FieldState>>,
+    /// Whether the script may add or show pages from templates ([`may_change_pages`]).
+    may_change_pages: bool,
     pub receiver: std::sync::mpsc::Receiver<pdfcraft_js::interaction::InteractiveEvent>,
+    /// An XFA button click: its edit, filled in by its worker before it completes.
+    xfa: Option<XfaClick>,
+}
+#[cfg(not(target_arch = "wasm32"))]
+impl PendingScript {
+    /// Whether this is an XFA button's click ([`Session::start_javascript_target`]). It reads
+    /// no view state (zoom, page) the way an AcroForm script does, and its own limits bound it.
+    pub fn is_xfa(&self) -> bool {
+        self.xfa.is_some()
+    }
 }
 #[cfg(not(target_arch = "wasm32"))]
 impl Session {
@@ -1657,12 +1876,16 @@ impl Session {
         }
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
         let cos = &doc.editor.as_ref().ok_or_else(|| EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()))?.cos;
+        let fields = pdfcraft_forms::fields(cos);
+        validate_script_target(target, target_id, &fields)?;
+        if let Some(som) = xfa_click_som(doc, cos, target, target_id) {
+            return self.start_xfa_click(id, som);
+        }
         let mut runner = JsRunner::new(cos, &doc.name, self.field_highlight);
         runner.doc.zoom = doc.js_zoom;
         runner.doc.page = doc.js_page;
-        let fields = pdfcraft_forms::fields(cos);
-        validate_script_target(target, target_id, &fields)?;
-        let states = std::sync::Arc::new(fields.iter().map(|f| field_state(cos, f, &runner.doc)).collect::<Vec<_>>());
+        runner.doc.layers = crate::live_scripts::js_layers(&doc.info);
+        let states = std::sync::Arc::new(fields.iter().map(|f| crate::live_scripts::live_state(doc, cos, f, &runner.doc)).collect::<Vec<_>>());
         let job = pdfcraft_js::session::Job {
             script: script.into(),
             event: target.map_or_else(
@@ -1673,13 +1896,97 @@ impl Session {
             fields: states.clone(),
             doc_scripts: runner.doc_scripts,
             calculations: calculation_scripts(cos, &fields),
+            timer: None,
         };
         let receiver =
             doc.js_runtime.lock().map_err(|_| EditError::Invalid("script runtime unavailable".into()))?.start(job).map_err(EditError::Invalid)?;
-        Ok(PendingScript { id, generation: doc.generation, runtime: doc.js_runtime.clone(), states, receiver })
+        let may_change_pages = may_change_pages(target, &fields);
+        Ok(PendingScript {
+            id,
+            link: false,
+            generation: doc.generation,
+            runtime: doc.js_runtime.clone(),
+            states,
+            may_change_pages,
+            receiver,
+            xfa: None,
+        })
+    }
+
+    /// Start XFA button `som`'s click on a worker, so the app goes on drawing while it runs and
+    /// can ask its message boxes' questions: each comes through the pending script's receiver
+    /// as a prompt, and the script waits for the answer with its clock stopped. Once the worker
+    /// is done, [`Session::finish_javascript`] keeps the click as one undo step, as
+    /// [`Session::apply`] would, unless the document changed meanwhile.
+    fn start_xfa_click(&mut self, id: DocId, som: String) -> Result<PendingScript, EditError> {
+        let (prompts, receiver) = std::sync::mpsc::channel();
+        self.xfa_answers = Some(crate::xfa::XfaAnswers { prompts: Some(prompts.clone()), ..Default::default() });
+        let begun = self.begin_edit(id, Edit::XfaEvent { som, activity: "click".into() });
+        // Not taken when the edit stopped before it began.
+        self.xfa_answers = None;
+        let begun = begun?;
+        let doc = self.get(id).ok_or(EditError::NoDocument)?;
+        let click: XfaClick = Default::default();
+        let pending = PendingScript {
+            id,
+            link: false,
+            generation: doc.generation,
+            runtime: doc.js_runtime.clone(),
+            states: Default::default(),
+            // Its edit is kept as an undo step of its own (`finish_javascript`), never applied as a
+            // script outcome, so it adds no pages from templates.
+            may_change_pages: false,
+            receiver,
+            xfa: Some(click.clone()),
+        };
+        let Some(mut begun) = begun else {
+            // Nothing to run: done at once.
+            let _ = prompts.send(InteractiveEvent::Complete(Outcome::default()));
+            return Ok(pending);
+        };
+        let ran_away = std::sync::Arc::clone(&doc.xfa_ran_away);
+        std::thread::Builder::new()
+            .name("pdfcraft-xfa-click".into())
+            .stack_size(XFA_CLICK_STACK)
+            .spawn(move || {
+                let checked = crate::session::run_checked_edit(&mut begun.next, &begun.edit, &mut begun.cx);
+                if begun.cx.xfa_ran_away {
+                    ran_away.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                // A poisoned lock only means a panic elsewhere while it was held: the slot is still ours.
+                *click.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((begun, checked));
+                // The app may have stopped waiting: then nobody takes the click.
+                let _ = prompts.send(InteractiveEvent::Complete(Outcome::default()));
+            })
+            .map_err(|e| EditError::Invalid(format!("the form script could not start: {e}")))?;
+        Ok(pending)
+    }
+    /// Start link `index` on page `page` as [`Session::run_link_javascript`] runs it, without
+    /// blocking on its prompts; [`Session::finish_javascript`] commits nothing if it failed.
+    pub fn start_link_javascript(&mut self, id: DocId, page: usize, index: usize) -> Result<PendingScript, EditError> {
+        let (job, states) = self.link_job(id, page, index)?;
+        let doc = self.get(id).ok_or(EditError::NoDocument)?;
+        let receiver =
+            doc.js_runtime.lock().map_err(|_| EditError::Invalid("script runtime unavailable".into()))?.start(job).map_err(EditError::Invalid)?;
+        // A link's script has the document as its target, as a document script does.
+        let may_change_pages = may_change_pages(None, &[]);
+        Ok(PendingScript {
+            id,
+            link: true,
+            generation: doc.generation,
+            runtime: doc.js_runtime.clone(),
+            states,
+            may_change_pages,
+            receiver,
+            xfa: None,
+        })
     }
     /// Discard only the captured runtime, preserving a newer realm created by an intervening edit.
     pub fn discard_javascript(&mut self, p: &PendingScript) {
+        // An XFA click's worker holds no realm: what it did is dropped with the pending script.
+        if p.xfa.is_some() {
+            return;
+        }
         if let Some(doc) = self.docs.iter_mut().find(|d| d.id == p.id)
             && std::sync::Arc::ptr_eq(&doc.js_runtime, &p.runtime)
         {
@@ -1688,6 +1995,10 @@ impl Session {
     }
     /// Discard a timed-out invocation and retain the worker slot until its thread exits.
     pub fn timeout_javascript(&mut self, p: PendingScript) {
+        // An XFA click's scripts are bounded on its worker; what it did is dropped.
+        if p.xfa.is_some() {
+            return;
+        }
         if self.script_pending_current(&p)
             && let Ok(mut runtime) = p.runtime.lock()
         {
@@ -1698,14 +2009,35 @@ impl Session {
     }
 
     /// Apply a current worker result, or discard it and reset the realm when the document changed.
-    pub fn finish_javascript(&mut self, p: PendingScript, out: Outcome) -> Result<Outcome, EditError> {
+    pub fn finish_javascript(&mut self, p: PendingScript, mut out: Outcome) -> Result<Outcome, EditError> {
+        if let Some(click) = &p.xfa {
+            if !self.script_pending_current(&p) {
+                return Err(EditError::Invalid("document changed while the script was running".into()));
+            }
+            let ran = click.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+            let Some((begun, checked)) = ran else { return Ok(Outcome { rc: true, ..Default::default() }) };
+            let ran_away = begun.cx.xfa_ran_away;
+            let ((), out) = self.with_own_js_output(p.id, |s| s.finish_edit(p.id, begun, checked).map(|_| ()))?;
+            // Kept, a click that ran away turned the scripts off itself: not again. A flag another
+            // click set (one this commit makes stale) stays for the next edit.
+            if ran_away && let Some(d) = self.get(p.id) {
+                d.xfa_ran_away.store(false, std::sync::atomic::Ordering::Relaxed);
+            }
+            return Ok(xfa_click_outcome(out));
+        }
+        if p.link {
+            drop_failed_link_effects(&mut out);
+        }
         if !self.script_pending_current(&p) {
             self.discard_javascript(&p);
             return Err(EditError::Invalid("document changed while the script was running".into()));
         }
         p.runtime.lock().map_err(|_| EditError::Invalid("script runtime unavailable".into()))?.acknowledge_completion();
+        if p.link {
+            self.keep_read_only_link_requests(p.id, &p.states, &mut out);
+        }
         let discard = out.execution_refused && !out.realm_untouched;
-        let result = self.apply_script_outcome(p.id, &p.states, out, false);
+        let result = self.apply_script_outcome(p.id, &p.states, out, false, p.may_change_pages);
         if discard || result.is_err() {
             self.invalidate_javascript(p.id);
         }
@@ -2008,6 +2340,7 @@ mod widget_budget_review_tests {
             rotation: 0,
             caption: None,
             mouse_up_script: None,
+            mouse_down: false,
             list: None,
             round: false,
         };
