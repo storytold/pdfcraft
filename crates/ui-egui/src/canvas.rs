@@ -2406,8 +2406,8 @@ fn apply_frame_requests(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize
             crate::forms_ui::FormNotice::NoAction(name) => app.notify_fmt("{name} has no action", &[("name", &name)]),
         }
     }
-    if let Some((name, identity, action)) = app.views[index].session.forms.button.take() {
-        run_button(app, ctx, index, &name, identity, action);
+    if let Some((name, identity, action, keys)) = app.views[index].session.forms.button.take() {
+        run_button(app, ctx, index, &name, identity, action, keys);
     }
     if copy_selected {
         app.execute(ctx, "edit.copy");

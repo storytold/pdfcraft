@@ -311,8 +311,8 @@ fn reply_to_prompt(ctx: &egui::Context, pending: &mut Pending, answer: Option<St
 
 impl PdfCraftApp {
     /// Start one explicit button interaction with captured document/view state and leave egui responsive.
-    pub(crate) fn start_ui_script(&mut self, id: DocId, script: &str, field: Option<&str>, identity: Option<u64>) {
-        self.start_script_with(id, |s| s.start_javascript_target(id, script, field, identity));
+    pub(crate) fn start_ui_script(&mut self, id: DocId, script: &str, field: Option<&str>, identity: Option<u64>, keys: pdfcraft_engine::js::Keys) {
+        self.start_script_with(id, |s| s.start_javascript_click(id, script, field, identity, keys));
     }
     /// Start link `index` on page `page`'s JavaScript action (0-based) as a button's runs: its
     /// menus and questions are asked without blocking the window (#2081).
@@ -480,7 +480,7 @@ mod review_tests {
         let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
         app.open_bytes(ctx, "synthetic.pdf", None, bytes.to_vec()).unwrap();
         let id = app.active_ids().unwrap().1;
-        app.start_ui_script(id, "app.response({cQuestion:'Wait'});", None, None);
+        app.start_ui_script(id, "app.response({cQuestion:'Wait'});", None, None, Default::default());
         let ctx = egui::Context::default();
         for _ in 0..300 {
             app.poll_script_dialog(&ctx);
@@ -538,8 +538,8 @@ mod review13_ui_tests {
         let ctx = egui::Context::default();
         for (timeout, prompt) in [(true, false), (true, true), (false, false)] {
             let (mut app, id) = app(&ctx);
-            app.start_ui_script(id, "app.response({cQuestion:'Wait'});", None, None);
-            app.start_ui_script(id, "var shouldNotRun=1;", None, None);
+            app.start_ui_script(id, "app.response({cQuestion:'Wait'});", None, None, Default::default());
+            app.start_ui_script(id, "var shouldNotRun=1;", None, None, Default::default());
             assert!(app.posted_notices.contains(&PostedNotice::new("Another form script is active; this click was not run")));
             app.posted_notices.clear();
             if prompt {
@@ -582,7 +582,7 @@ mod review13_ui_tests {
             app.run_compare(&egui::Context::default());
             assert!(app.compare.as_ref().unwrap().side_by_side);
             app.printer_source = Some(std::sync::Arc::new(Vec::new));
-            app.start_ui_script(old, &format!("var comparisonKept=42;{request}"), None, None);
+            app.start_ui_script(old, &format!("var comparisonKept=42;{request}"), None, None, Default::default());
             let ctx = egui::Context::default();
             let deadline = Instant::now() + Duration::from_secs(12);
             while app.script_pending.is_some() && Instant::now() < deadline {
