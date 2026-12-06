@@ -290,3 +290,47 @@ fn load_xml_past_the_runs_effects_throws_and_changes_nothing() {
     assert!(o.result.as_deref().is_some_and(|r| r.starts_with("GeneralError|") && !r.ends_with("|-1")), "{:?}", o.result);
     assert!(loaded(&o).is_empty());
 }
+
+/// `loadXML` with `ignoreRoot` copies the root's namespace declarations onto each element taken
+/// from inside it, and counts those copies before making any: a long URI on a root over many
+/// elements is refused, not copied until memory runs out.
+#[test]
+fn load_xml_counts_the_roots_namespaces_before_copying_them() {
+    // A 1 MB URI used by 20 elements: 20 MB of copies, past the 16 MB the data may hold.
+    let script = "var u = 'u'; for (var i = 0; i < 20; i++) u += u; \
+        var xml = '<x xmlns:p=\"urn:' + u + '\">' + new Array(21).join('<p:a/>') + '</x>'; \
+        var why = ''; try { xfa.datasets.data.loadXML(xml, true, true); } catch (e) { why = e.message; } \
+        why + '|' + xfa.record.saveXML().indexOf('Ann')";
+    let o = go(script, Some(DATASETS));
+    assert_eq!(o.error, None);
+    let result = o.result.clone().unwrap_or_default();
+    assert!(result.contains("the namespaces the root declares would make the data longer than 16 MB"), "{result}");
+    assert!(!result.ends_with("|-1"), "{result}");
+    assert!(loaded(&o).is_empty());
+}
+
+/// Many namespace declarations over a large data tree cost one walk of the tree, not one walk
+/// per declaration: reading the packet (with many siblings named `data` in another namespace)
+/// and saving the data finish quickly, and the save declares only what the data uses.
+#[test]
+fn save_xml_with_many_namespaces_over_large_data_walks_it_once() {
+    const DECLS: usize = 1000;
+    const NODES: usize = 200_000;
+    let mut packet = format!("<xfa:datasets {NS} xmlns:q=\"urn:other\"");
+    for i in 0..DECLS {
+        packet.push_str(&format!(" xmlns:p{i}=\"urn:n\""));
+    }
+    packet.push('>');
+    packet.push_str(&"<q:data/>".repeat(NODES));
+    packet.push_str("<xfa:data><rec>");
+    packet.push_str(&"<a/>".repeat(NODES));
+    packet.push_str("</rec></xfa:data></xfa:datasets>");
+    let start = std::time::Instant::now();
+    let o = go("var s = xfa.datasets.data.saveXML(); s.length + '|' + s.indexOf('urn:n') + '|' + s.indexOf('urn:other')", Some(&packet));
+    let took = start.elapsed();
+    assert_eq!(o.error, None);
+    let result = o.result.unwrap_or_default();
+    assert!(result.ends_with("|-1|-1") && !result.starts_with("0|"), "{result}");
+    // Locally well under a second; a walk per declaration took half a minute.
+    assert!(took < std::time::Duration::from_secs(10), "{took:?}");
+}

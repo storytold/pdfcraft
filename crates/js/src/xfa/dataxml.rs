@@ -7,6 +7,7 @@
 //! `saveXML` in the same script sees the loaded data. The change itself goes back to the caller
 //! as [`XfaEffect::LoadData`], which holds the whole new data element.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use boa_engine::{Context, JsResult, JsValue, NativeFunction};
@@ -72,17 +73,59 @@ fn ns_decls(el: &El) -> impl Iterator<Item = (String, String)> + '_ {
     el.attrs.iter().filter(|(k, _)| k == "xmlns" || k.starts_with("xmlns:")).map(|(k, v)| (k.clone(), v.clone()))
 }
 
+/// The namespace declarations in scope, by the prefix each binds (empty: the default namespace),
+/// the innermost winning, so a lookup costs the same however many there are.
+struct Scope<'a> {
+    /// prefix -> (place in the scope counted from the innermost, the attribute name, the URI).
+    by_prefix: HashMap<&'a str, (usize, &'a str, &'a str)>,
+}
+
+impl<'a> Scope<'a> {
+    fn new(scope: &'a [(String, String)]) -> Scope<'a> {
+        let mut by_prefix = HashMap::new();
+        for (i, (k, v)) in scope.iter().rev().enumerate() {
+            // `xmlns:` with no prefix declares nothing (Namespaces in XML, 3), so it can't be
+            // taken for the default namespace.
+            let prefix = match k.strip_prefix("xmlns:") {
+                Some("") => continue,
+                Some(p) => p,
+                None => "",
+            };
+            by_prefix.entry(prefix).or_insert((i, k.as_str(), v.as_str()));
+        }
+        Scope { by_prefix }
+    }
+
+    /// The URI `prefix` is bound to, if it is.
+    fn uri(&self, prefix: &str) -> Option<&'a str> {
+        self.by_prefix.get(prefix).map(|&(_, _, uri)| uri)
+    }
+
+    /// The declarations here that `el` uses and doesn't make itself, innermost first: what it
+    /// needs to read the same when written out alone. One walk of `el`, whatever the scope holds.
+    fn needed(&self, el: &El) -> Vec<(&'a str, &'a str)> {
+        let mut used = HashSet::new();
+        used_prefixes(el, &mut used, 0);
+        let own: HashSet<&str> = el.attrs.iter().map(|(a, _)| a.as_str()).collect();
+        let mut out: Vec<(usize, &'a str, &'a str)> =
+            used.into_iter().filter_map(|p| self.by_prefix.get(p).copied()).filter(|&(_, k, _)| !own.contains(k)).collect();
+        out.sort_unstable_by_key(|&(i, _, _)| i);
+        out.into_iter().map(|(_, k, v)| (k, v)).collect()
+    }
+}
+
 /// Whether `el` is an element named `local` in the XFA data namespace, given the declarations in
 /// scope at its parent.
-fn is_xfa(el: &El, local: &str, scope: &[(String, String)]) -> bool {
+fn is_xfa(el: &El, local: &str, scope: &Scope<'_>) -> bool {
     if el.local() != local {
         return false;
     }
-    let mut scope = scope.to_vec();
-    scope.extend(ns_decls(el));
-    let want = if el.prefix().is_empty() { "xmlns".to_string() } else { format!("xmlns:{}", el.prefix()) };
+    let prefix = el.prefix();
+    let want = if prefix.is_empty() { "xmlns".to_string() } else { format!("xmlns:{prefix}") };
+    // The element's own declaration first, then the one in scope above it.
+    let uri = el.attrs.iter().rev().find(|(k, _)| *k == want).map(|(_, v)| v.as_str()).or_else(|| scope.uri(prefix));
     // An unprefixed element outside any namespace is taken too, as the data reader takes it.
-    scope.iter().rev().find(|(k, _)| *k == want).map_or(el.prefix().is_empty(), |(_, uri)| uri == XFA_DATA_NS)
+    uri.map_or(prefix.is_empty(), |uri| uri == XFA_DATA_NS)
 }
 
 impl DataXml {
@@ -111,11 +154,15 @@ impl DataXml {
                 .as_deref()
                 .filter(|s| s.len() <= MAX_DATA_XML)
                 .and_then(|s| options(false).parse(s.as_bytes()).ok())
-                .filter(|el| is_xfa(el, "datasets", &[]));
+                .filter(|el| is_xfa(el, "datasets", &Scope::new(&[])));
             self.unreadable = self.source.is_some() && read.is_none();
             let mut el = read.unwrap_or_else(fresh);
             let scope: Vec<(String, String)> = ns_decls(&el).collect();
-            if !el.elements().any(|c| is_xfa(c, "data", &scope)) {
+            let has_data = {
+                let map = Scope::new(&scope);
+                el.elements().any(|c| is_xfa(c, "data", &map))
+            };
+            if !has_data {
                 let prefix = data_prefix(&scope).unwrap_or_default();
                 let name = if prefix.is_empty() { "data".to_string() } else { format!("{prefix}:data") };
                 let mut data = El::new(name);
@@ -135,7 +182,8 @@ impl DataXml {
     fn data(&mut self) -> Option<(&mut El, Vec<(String, String)>)> {
         let ds = self.datasets();
         let scope: Vec<(String, String)> = ns_decls(ds).collect();
-        let at = ds.children.iter().position(|c| matches!(c, Node::El(e) if is_xfa(e, "data", &scope)))?;
+        let map = Scope::new(&scope);
+        let at = ds.children.iter().position(|c| matches!(c, Node::El(e) if is_xfa(e, "data", &map)))?;
         match ds.children.get_mut(at) {
             Some(Node::El(e)) => Some((e, scope)),
             _ => None,
@@ -191,15 +239,25 @@ impl DataXml {
         }
         let root = options(true).parse(xml.as_bytes()).map_err(|e| format!("the XML could not be read: {e}"))?;
         let loaded: Vec<Node> = if ignore_root {
-            // The namespaces the root declares go with each element taken from inside it.
+            // The namespaces the root declares go with each element taken from inside it. The
+            // copies are counted before any is made: past the size cap the data could never be
+            // written out, and a long URI copied onto many elements would not fit in memory.
             let decls: Vec<(String, String)> = ns_decls(&root).collect();
-            root.children
-                .into_iter()
-                .filter_map(|c| match c {
-                    Node::El(e) => Some(Node::El(with_scope(e, &decls))),
-                    _ => None,
-                })
-                .collect()
+            let map = Scope::new(&decls);
+            let mut copied = 0usize;
+            let mut out = Vec::new();
+            for c in root.children {
+                let Node::El(mut e) = c else { continue };
+                let needed = map.needed(&e);
+                // ` k="v"` at the least, so this never refuses data that would fit.
+                copied = needed.iter().fold(copied, |n, (k, v)| n.saturating_add(k.len()).saturating_add(v.len()).saturating_add(4));
+                if copied > MAX_DATA_XML {
+                    return Err(format!("the namespaces the root declares would make the data longer than {} MB", MAX_DATA_XML >> 20));
+                }
+                e.attrs.extend(needed.into_iter().map(|(k, v)| (k.to_string(), v.to_string())));
+                out.push(Node::El(e));
+            }
+            out
         } else {
             vec![Node::El(root)]
         };
@@ -248,31 +306,27 @@ fn depth_past(el: &El, max: usize, level: usize) -> bool {
 /// `el` with the namespace declarations in `scope` that it uses and doesn't make itself, so it
 /// reads the same when written out alone.
 fn with_scope(mut el: El, scope: &[(String, String)]) -> El {
-    let mut seen: Vec<String> = Vec::new();
-    for (k, v) in scope.iter().rev() {
-        if seen.contains(k) || el.attrs.iter().any(|(a, _)| a == k) {
-            continue;
-        }
-        seen.push(k.clone());
-        let prefix = k.strip_prefix("xmlns:").unwrap_or("");
-        if uses_prefix(&el, prefix, 0) {
-            el.attrs.push((k.clone(), v.clone()));
-        }
-    }
+    let needed: Vec<(String, String)> = Scope::new(scope).needed(&el).into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    el.attrs.extend(needed);
     el
 }
 
-/// Whether an element in `el` is named with `prefix` (empty: an unprefixed element, which the
-/// default namespace applies to), or an attribute with a non-empty one. `depth` bounds the
-/// recursion, as for [`write_compact`].
-fn uses_prefix(el: &El, prefix: &str, depth: usize) -> bool {
+/// Add to `out` the prefixes `el` uses: those its elements are named with (empty: an unprefixed
+/// element, which the default namespace applies to) and its attributes' non-empty ones. `depth`
+/// bounds the recursion, as for [`write_compact`].
+fn used_prefixes<'e>(el: &'e El, out: &mut HashSet<&'e str>, depth: usize) {
     if depth > MAX_DATA_DEPTH.saturating_add(2) {
-        return false;
+        return;
     }
-    let named = |name: &str| name.split_once(':').map_or("", |(p, _)| p) == prefix;
-    named(&el.name)
-        || (!prefix.is_empty() && el.attrs.iter().any(|(k, _)| !k.starts_with("xmlns") && named(k)))
-        || el.elements().any(|c| uses_prefix(c, prefix, depth.saturating_add(1)))
+    out.insert(el.name.split_once(':').map_or("", |(p, _)| p));
+    for (k, _) in el.attrs.iter().filter(|(k, _)| !k.starts_with("xmlns")) {
+        if let Some((p, _)) = k.split_once(':') {
+            out.insert(p);
+        }
+    }
+    for c in el.elements() {
+        used_prefixes(c, out, depth.saturating_add(1));
+    }
 }
 
 /// `el` as the spec's Example 12.7 writes it (XFA 3.3 p. 424): every tag's closing `>` begins a
