@@ -197,7 +197,19 @@ enum Replacing<'a> {
 fn add_header_footer_in_place(doc: &mut Document, pages: &[usize], hf: &HeaderFooter, replacing: Replacing, cx: &Context) -> Result<(), EditError> {
     let all = page_list(doc);
     check(pages, all.len())?;
-    if let Some(why) = hf.text.iter().find_map(|t| thai_refusal(t)) {
+    if hf.text.iter().all(|t| t.trim().is_empty()) {
+        return Err(EditError::Invalid("type the header or footer text first".into()));
+    }
+    // Thai has its own message, so it is reported before the generic character gate; the check
+    // runs on the lines applying draws, not on the templates, or a token field the parser drops
+    // would be refused though nothing draws it.
+    let drawn: Vec<String> = hf
+        .text
+        .iter()
+        .filter(|t| !t.trim().is_empty())
+        .flat_map(|t| expand(t, hf.start_number, pages.len().max(1), 1, cx).lines().map(str::to_owned).collect::<Vec<_>>())
+        .collect();
+    if let Some(why) = drawn.iter().find_map(|line| thai_refusal(line)) {
         return Err(EditError::Invalid(why));
     }
     hf.check()?;
