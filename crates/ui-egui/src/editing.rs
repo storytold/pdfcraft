@@ -1087,6 +1087,7 @@ impl PdfCraftApp {
                 ),
             }
         });
+        let renamed = (!scroll_first).then(|| self.scroll_rename_target(i)).flatten();
         let mut scroll = if scroll_first { self.scroll_before_pass(ctx, i, reopen) } else { ScrollCommit::Settled };
         let generation = |app: &Self| app.views.get(i).and_then(|v| app.session.get(v.id)).map(|d| d.edit_generation());
         let before = generation(self);
@@ -1098,6 +1099,7 @@ impl PdfCraftApp {
             self.apply_widget_follow(i, follow);
         }
         if !scroll_first {
+            self.follow_scroll_rename(i, renamed);
             scroll = self.apply_scroll_commit(ctx, i, reopen);
         }
         // The older, refused draft wins over one the pass opened or refused itself.
@@ -1117,6 +1119,32 @@ impl PdfCraftApp {
             }
         }
         (applied, landed, scroll_refused)
+    }
+
+    /// Capture the queued draft's identity before an indexed property edit can rename its field.
+    fn scroll_rename_target(&self, i: usize) -> Option<pdfcraft_cos::ObjRef> {
+        let view = self.views.get(i)?;
+        let Edit::SetFieldProps { name, props } = view.session.pending_edit.as_ref()? else { return None };
+        props.name.as_ref()?;
+        let (_, draft) = view.session.forms.scroll_commit.as_ref()?;
+        let form = &self.session.get(view.id)?.form;
+        let renamed = form.iter().find(|field| field.name == *name)?;
+        let field = crate::forms_ui::focused_field(draft, form)?;
+        (field.obj == renamed.obj).then_some(field.obj)
+    }
+
+    fn follow_scroll_rename(&mut self, i: usize, target: Option<pdfcraft_cos::ObjRef>) {
+        let (Some(target), Some(view)) = (target, self.views.get_mut(i)) else { return };
+        let field = self.session.get(view.id).and_then(|doc| doc.form.iter().find(|field| field.obj == target));
+        let Some(field) = field else {
+            view.session.forms.scroll_commit = None;
+            return;
+        };
+        if let Some((Edit::SetFieldValue { name, .. }, draft)) = view.session.forms.scroll_commit.as_mut() {
+            name.clone_from(&field.name);
+            draft.name.clone_from(&field.name);
+            draft.obj = Some(target);
+        }
     }
 
     /// Preserve what the user clicked before running the older scroll commit and its scripts.
@@ -2572,6 +2600,25 @@ mod revert_draft_tests {
         assert!(value_of(&app, "name").is_empty());
         let doc = app.session.get(app.views[0].id).unwrap();
         let field = doc.form.iter().find(|f| f.name == "name").unwrap();
+        assert_eq!(field.widgets[1].rect, rect);
+    }
+
+    #[test]
+    fn a_scroll_commit_keeps_typing_when_the_pass_renames_and_moves_the_field() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        two_widgets_with_commit(&mut app, &ctx, "Typed", 0);
+        let rect = [30.0, 40.0, 160.0, 62.0];
+        app.views[0].session.pending_edit = Some(Edit::SetFieldProps {
+            name: "name".into(),
+            props: Box::new(pdfcraft_engine::FieldProps { name: Some("deadline".into()), rect: Some((1, rect)), ..Default::default() }),
+        });
+        assert_eq!(app.apply_queued_edit(&ctx, 0), (true, true, false));
+        assert_eq!(value_of(&app, "deadline"), ["Typed"]);
+        app.undo(&ctx);
+        assert!(value_of(&app, "deadline").is_empty(), "Undo only reverted the queued typing");
+        let doc = app.session.get(app.views[0].id).unwrap();
+        let field = doc.form.iter().find(|f| f.name == "deadline").unwrap();
         assert_eq!(field.widgets[1].rect, rect);
     }
 
