@@ -99,6 +99,7 @@ pub struct Behavior {
     pub fill_text_size: Option<f64>,
     pub fill_text_color: Option<[f64; 3]>,
     pub show_page_edge_shadows: Option<bool>,
+    pub show_rulers: Option<bool>,
     pub fill_text_border: Option<f64>,
     pub fill_text_border_shape: Option<String>,
     /// Absent is "the text's colour": TOML has no null.
@@ -192,6 +193,9 @@ pub struct Dock {
     /// JSON text: the dock workspace.
     pub dock: Option<String>,
     pub rail_side: Option<String>,
+    /// Whether the rail's view controls (page number, page stepping, zoom, page display) sit in a bar above the
+    /// document instead of in the rail.
+    pub rail_controls_top: Option<bool>,
 }
 
 impl Dock {
@@ -676,6 +680,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
             fill_text_size: r.f64("fill_text_size"),
             fill_text_color: r.typed("fill_text_color"),
             show_page_edge_shadows: r.bool("show_page_edge_shadows"),
+            show_rulers: r.bool("show_rulers"),
             fill_text_border: r.f64("fill_text_border"),
             fill_text_border_shape: r.string("fill_text_border_shape"),
             fill_text_border_color: r.typed("fill_text_border_color"),
@@ -729,17 +734,19 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
     let hotbar = Hotbar { tools: hotbar_tools };
 
     let dock = {
-        let r = Reader::new(&root, Dock::KEY, &mut errors);
+        let mut r = Reader::new(&root, Dock::KEY, &mut errors);
         let saved_side = r.text("rail_side").and_then(|t| serde_json::from_str::<String>(&t).ok());
+        let controls_top = r.bool("rail_controls_top");
         match r.text("dock") {
-            Some(workspace) => Dock { dock: Some(workspace), rail_side: saved_side },
+            Some(workspace) => Dock { dock: Some(workspace), rail_side: saved_side, rail_controls_top: controls_top },
             // Settings from before the dock keep their panels in `side_panels` or `docking`.
             None => match crate::side_panels::migrate(&Value::Object(root.clone())) {
                 Some(m) => Dock {
                     dock: serde_json::to_string(&m.workspace).ok(),
                     rail_side: serde_json::to_value(m.rail_side).ok().and_then(|v| v.as_str().map(str::to_string)),
+                    rail_controls_top: controls_top,
                 },
-                None => Dock { dock: None, rail_side: saved_side },
+                None => Dock { dock: None, rail_side: saved_side, rail_controls_top: controls_top },
             },
         }
     };
