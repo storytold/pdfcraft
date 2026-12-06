@@ -19,9 +19,11 @@ fn gpu() -> std::sync::MutexGuard<'static, ()> {
 
 mod accessibility;
 mod actions;
+mod agents;
 mod animate;
 mod attach_picker_target;
 mod attachment_row;
+mod bates_files;
 mod bookmark_position;
 mod bookmarks;
 mod bulk_fields;
@@ -87,7 +89,9 @@ mod redact;
 mod reload;
 mod scan_clean;
 mod script_noop;
+mod scrollbars;
 mod search_position;
+mod show_boxes;
 mod side_panels;
 mod signing;
 mod snapshot_tabs;

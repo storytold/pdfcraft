@@ -60,7 +60,8 @@ skrifa = "0.44"
 # Help ▸ Check for updates: the facade's update crate builds only natively. The file service and the save flow
 # (`dialogs`) sit on rfd's blocking panels and threads, so they are native too; the web saves through the
 # platform's BrowserFiles (`editing/save.rs`).
-craft = { workspace = true, features = ["update", "platform-clipboard-system", "dialogs"] }
+# Agents in the open window (`agents.rs`): the ArtCraft Launcher's switch, the link host and the Agents page.
+craft = { workspace = true, features = ["update", "platform-clipboard-system", "dialogs", "automation-agents", "control-agents"] }
 # Control-channel tokens.
 getrandom = "0.4"
 # Create ▸ Clipboard (images; already in the tree through egui-winit).
