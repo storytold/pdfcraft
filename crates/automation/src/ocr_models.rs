@@ -1,5 +1,6 @@
 //! `ocr_models`: list the OCR model add-ons found under a folder or the default roots.
 
+use pdfcraft_engine::ocr::addon_manage;
 use pdfcraft_engine::ocr::addons::{
     DiscoveryNote, OcrModel, PackSources, VerifyBudget, default_roots, discover_ocr_models_within, pack_sources, roots_for,
 };
@@ -64,8 +65,10 @@ impl Automation {
             }
         }
         let searched: Vec<_> = roots.iter().filter(|r| self.readable(r)).map(|r| r.to_string_lossy()).collect();
+        let folders: Vec<Value> = roots.iter().filter(|r| self.readable(r)).map(|r| self.pack_folder_json(r)).collect();
         Ok(json!({
             "roots": searched,
+            "folders": folders,
             "models": models,
             "shadowed": shadowed,
             "notes": notes,
@@ -89,9 +92,24 @@ impl Automation {
         (resolved, refused)
     }
 
+    /// A pack folder: whether it exists and whether `ocr_model_install` and `ocr_model_remove`
+    /// may write to it (this app can, and it is inside the automation write root), and why not.
+    fn pack_folder_json(&self, folder: &Path) -> Value {
+        let writable = match self.resolve_for(&folder.to_string_lossy(), file_access::Access::Write, true) {
+            Ok(_) => addon_manage::writable(folder),
+            Err(_) => Err("it is outside the automation write root".to_string()),
+        };
+        let mut v = json!({ "folder": folder.to_string_lossy(), "exists": folder.is_dir(), "writable": writable.is_ok() });
+        if let Err(why) = writable {
+            v["read_only"] = json!(why);
+        }
+        v
+    }
+
     fn model_json(&self, model: &OcrModel, budget: Option<&mut VerifyBudget>) -> Value {
         let listed = model.listed_files().count();
         let mut v = json!({
+            "bytes": addon_manage::size_on_disk(&model.folder),
             "name": model.name,
             "engine": model.engine,
             "label": model.label(),

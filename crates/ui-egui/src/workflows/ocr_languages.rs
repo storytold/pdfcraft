@@ -1,3 +1,4 @@
+use super::ocr_models_ui::{Models, Pick};
 use super::ocr_ui::OcrDraft;
 use craft::ui::contract::{Bind, Entry, Show as _, ShowContainer as _};
 use craft::ui::dialog::{Dialog, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
@@ -126,15 +127,29 @@ fn picker(ui: &mut egui::Ui, label: &'static str, id: &mut String) {
     Select::new(tl!(label), Bind::bound(id), &entries).searchable().show(ui);
 }
 
+/// Manage OCR Models: the OCR models ([`super::ocr_models_ui`]) above the Tesseract languages.
 pub(super) struct LanguageDialog {
     manager: Manager,
+    models: Models,
     draft: OcrDraft,
 }
 impl LanguageDialog {
     pub(super) fn new(draft: OcrDraft) -> Self {
         let mut manager = Manager::default();
         manager.open();
-        Self { manager, draft }
+        let mut models = Models::default();
+        models.refresh(&draft);
+        Self { manager, models, draft }
+    }
+
+    /// The pack pick Install from Folder… or Install from ZIP File… asked for, once.
+    pub(super) fn take_pick(&mut self) -> Option<Pick> {
+        self.models.take_pick()
+    }
+
+    /// Install the pack the user picked.
+    pub(super) fn install_from(&mut self, source: std::path::PathBuf) {
+        self.models.install_from(source);
     }
 }
 impl StackDialog for LanguageDialog {
@@ -144,10 +159,15 @@ impl StackDialog for LanguageDialog {
     }
     fn show(&mut self, ui: &mut egui::Ui, _: &DialogStack) -> Option<DialogResult<OcrDraft>> {
         let mut done = false;
-        let shown = Dialog::new(tl!("Manage Languages")).show(ui, |ui, _| {
+        let shown = Dialog::new(tl!("Manage OCR Models")).show(ui, |ui, _| {
+            let half = (ui.ctx().content_rect().height() * 0.45).max(80.);
+            egui::ScrollArea::vertical().id_salt("ocr-models").max_height(half).show(ui, |ui| self.models.section(ui, &mut self.draft));
+            ui.separator();
+            ui.heading(tl!("Tesseract languages"));
             done = body(ui, &mut self.manager, &mut self.draft);
         });
-        if !self.manager.busy() && (done || shown.output.result(|| ()).is_some()) { Some(DialogResult::Ok(self.draft.clone())) } else { None }
+        let busy = self.manager.busy() || self.models.busy();
+        if !busy && (done || shown.output.result(|| ()).is_some()) { Some(DialogResult::Ok(self.draft.clone())) } else { None }
     }
 }
 fn body(ui: &mut egui::Ui, m: &mut Manager, d: &mut OcrDraft) -> bool {

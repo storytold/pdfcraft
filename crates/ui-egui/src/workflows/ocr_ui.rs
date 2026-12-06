@@ -68,6 +68,10 @@ pub struct OcrDraft {
     /// Another folder of OCR packs, read before the shared one: how a portable copy, or anyone
     /// without the launcher, points PdfCraft at the engines and languages they have.
     pub pack_folder: Option<String>,
+    /// The default OCR model: an add-on read in place of the built-in engine's models, by name
+    /// (Manage OCR Models). `None` reads with the built-in models. A default that is gone or
+    /// can't run stops recognition with its reason; no other model reads in its place.
+    pub model: Option<String>,
 }
 
 impl Default for OcrDraft {
@@ -93,6 +97,7 @@ impl Default for OcrDraft {
             output_folder: None,
             launcher_packs: true,
             pack_folder: None,
+            model: None,
         }
     }
 }
@@ -139,6 +144,9 @@ impl OcrDraft {
             skip_text_files: self.skip_text_files,
             skip_text_pages: self.skip_text_pages && !self.text_pages,
             force_ocr: self.force_ocr,
+            // Tesseract reads with its own language data; the default model stands in for the
+            // built-in engine's models only.
+            model: self.model.clone().filter(|_| self.engine != EngineChoice::Tesseract),
             ..Default::default()
         }
     }
@@ -197,6 +205,9 @@ impl OcrDraft {
         if let Some(f) = v["pack_folder"].as_str().filter(|f| std::path::Path::new(f).is_absolute()) {
             self.pack_folder = Some(f.to_string());
         }
+        if let Some(m) = v["model"].as_str().filter(|m| valid_model_name(m)) {
+            self.model = Some(m.to_string());
+        }
     }
 
     /// Where OCR packs are looked for, from these choices: a portable copy's own `ocr-addons`
@@ -233,6 +244,7 @@ impl OcrDraft {
             "output_folder": self.output_folder,
             "launcher_packs": self.launcher_packs,
             "pack_folder": self.pack_folder,
+            "model": self.model,
         })
     }
 }
@@ -407,6 +419,7 @@ fn fields_from(d: &OcrDraft, count: usize) -> DialogFields {
     f.set("output_folder", d.output_folder.clone().unwrap_or_default());
     f.set("launcher_packs", d.launcher_packs);
     f.set("pack_folder", d.pack_folder.clone().unwrap_or_default());
+    f.set("model", d.model.clone().unwrap_or_default());
     f
 }
 
@@ -464,6 +477,14 @@ fn draft_from(d: &mut OcrDraft, fields: &DialogFields, count: usize) {
     if let Some(folder) = fields.text("pack_folder") {
         d.pack_folder = (!folder.is_empty()).then(|| folder.to_string());
     }
+    if let Some(model) = fields.text("model") {
+        d.model = valid_model_name(model).then(|| model.to_string());
+    }
+}
+
+/// Whether `name` may be a saved default model: an add-on name as a manifest may give it.
+pub(crate) fn valid_model_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 64 && !name.chars().any(char::is_control)
 }
 
 /// The Recognize Text dialog over `fields`, in a document of `count` pages whose current page is
@@ -481,6 +502,11 @@ fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> 
     }
     let engine = EngineChoice::parse(fields.text("engine").unwrap_or_default());
     let reason = engine_unavailable_text(engine);
+    #[cfg(not(target_arch = "wasm32"))]
+    let model_shown = match fields.text("model").filter(|m| !m.is_empty()) {
+        Some(m) => m.to_string(),
+        None => tl!("Built-in engine").to_string(),
+    };
 
     let choices = fields.list("language_choices").unwrap_or_default();
     let languages = choices
@@ -613,6 +639,14 @@ fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> 
                 "Engines and language packs from the launcher's OCR page, shared by every Craft app. A portable copy reads them too while this is on."
             )),
         ),
+        Param::read_only_text("model_shown", tl!("OCR model"), model_shown),
+        Param::custom("model_manager", tl!("Manage OCR Models…"), |ui, _, cx| {
+            let out = Button::new(tl!("Manage OCR Models…")).show(ui);
+            if clicked(&out) {
+                cx.request_action("ocr.manage_languages");
+            }
+            out.response
+        }),
         Param::custom("pack_folder", tl!("OCR pack folder"), |ui, fields, cx| {
             let folder = fields.text("pack_folder").unwrap_or_default().to_string();
             ui.horizontal(|ui| {
@@ -707,8 +741,10 @@ impl PdfCraftApp {
             use super::ocr_languages::LanguageDialog;
             if let Some(result) = self.dialogs.take::<LanguageDialog>().and_then(|r| r.ok()) {
                 self.ocr_draft.languages = result.languages;
+                self.ocr_draft.model = result.model;
                 self.ocr_draft.reconcile_language();
                 if let Some(parent) = self.dialogs.get_mut_by_id::<HostedParamDialog>(dialog_id) {
+                    parent.set_field("model", self.ocr_draft.model.clone().unwrap_or_default().into());
                     parent.set_field("language_choices", language_options(&self.ocr_draft));
                     if !self.ocr_draft.choices().iter().any(|code| Some(code.as_str()) == parent.fields().text("language")) {
                         parent.set_field("language", self.ocr_draft.language.clone().into());
@@ -723,7 +759,13 @@ impl PdfCraftApp {
             // Choose… ask for a folder, and the answer fills the row.
             let pick = match self.dialogs.get_mut_by_id::<HostedParamDialog>(dialog_id).and_then(|d| d.take_action()).as_deref() {
                 Some("ocr.manage_languages") => {
-                    let child = LanguageDialog::new(self.ocr_draft.clone());
+                    // Manage OCR Models lists the pack folders the dialog's rows name now.
+                    let mut draft = self.ocr_draft.clone();
+                    if let Some(parent) = self.dialogs.get_by_id::<HostedParamDialog>(dialog_id) {
+                        draft.launcher_packs = parent.fields().bool("launcher_packs").unwrap_or(draft.launcher_packs);
+                        draft.pack_folder = parent.fields().text("pack_folder").filter(|f| !f.is_empty()).map(str::to_string);
+                    }
+                    let child = LanguageDialog::new(draft);
                     crate::dialogs::host::open_over(self, child);
                     None
                 }
@@ -731,6 +773,23 @@ impl PdfCraftApp {
                 Some(CHOOSE_PACK_FOLDER) => Some((pack_folder_request(), "pack_folder")),
                 _ => None,
             };
+            // Manage OCR Models' Install from Folder… and Install from ZIP File… ask for the pack.
+            if let Some(pick) = self.dialogs.get_mut::<LanguageDialog>().and_then(LanguageDialog::take_pick) {
+                use super::ocr_models_ui::Pick;
+                let request = match pick {
+                    Pick::Folder => {
+                        craft::host::PickRequest::folder("ocr-pack-source").title(tl!("Choose an OCR pack folder to install").to_string())
+                    }
+                    Pick::Zip => craft::host::PickRequest::open("ocr-pack-zip")
+                        .title(tl!("Choose an OCR pack ZIP file to install").to_string())
+                        .filter(tl!("ZIP file"), &["zip"]),
+                };
+                self.pick_first(request, None, |app, _, path| {
+                    if let Some(dialog) = app.dialogs.get_mut::<LanguageDialog>() {
+                        dialog.install_from(path);
+                    }
+                });
+            }
             if let Some((request, key)) = pick {
                 self.pick_first(request, None, move |app, _, dir| {
                     if let Some(dialog) = app.dialogs.get_mut_by_id::<HostedParamDialog>(craft::ui::dialog::dialog_id("ocr.recognize")) {
@@ -1504,8 +1563,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn managed_language_fallback_sets_automatic_ocr_engine_before_confirmation() {
-        let mut draft = OcrDraft::default();
-        draft.languages = vec![("en".into(), false), ("de".into(), true)];
+        let mut draft = OcrDraft { languages: vec![("en".into(), false), ("de".into(), true)], ..Default::default() };
         draft.reconcile_language();
         let settings = draft.settings();
         assert_eq!(settings.language, "de");

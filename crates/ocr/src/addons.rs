@@ -1,9 +1,10 @@
 //! OCR model add-ons: discovery and verification. No network, no settings file.
 //!
 //! An add-on is a folder holding one engine's model files plus a [`MANIFEST_FILE`]. Installing is
-//! dropping the folder under a search root; uninstalling is deleting it. The caller supplies the
-//! roots in priority order and may limit which folders and files are read. Discovery reads folder
-//! listings and manifests only; model bytes are read only by [`OcrModel::verify_within`].
+//! dropping the folder under a search root ([`crate::addon_manage`] checks it first); uninstalling
+//! is deleting it. Hidden folders are passed over. The caller supplies the roots in priority order
+//! and may limit which folders and files are read. Discovery reads folder listings and manifests
+//! only; model bytes are read only by [`OcrModel::verify_within`].
 //!
 //! Links are not followed below a root: a linked folder, manifest or model file (a symbolic link,
 //! or a junction on Windows) is skipped with a note or refused, so an add-on cannot reach outside
@@ -890,7 +891,9 @@ impl<F: FnMut(&Path) -> bool> Walk<F> {
             let Ok(kind) = entry.file_type() else { continue };
             if kind.is_symlink() {
                 self.out.notes.push(DiscoveryNote::Link(entry.path()));
-            } else if kind.is_dir() {
+            } else if kind.is_dir() && !entry.file_name().as_encoded_bytes().starts_with(b".") {
+                // A hidden folder is never a pack: it is a pack being installed or removed (here
+                // or by ArtCraft Launcher), whose name would otherwise sort first and win.
                 subdirs.push(entry.path());
             }
         }
@@ -1189,6 +1192,18 @@ engine = ocrs
         assert_eq!(found.models.len(), 1);
         assert_eq!(found.models[0].folder, a.join("ocrs"));
         assert_eq!(found.notes, [DiscoveryNote::Shadowed { name: "ocrs".into(), kept: a.join("ocrs"), ignored: b.join("mine") }]);
+    }
+
+    #[test]
+    fn a_hidden_folder_is_never_read_as_a_pack() {
+        let r = scratch();
+        let r = r.path().to_path_buf();
+        addon(&r.join(".tess.old"), "name = tess\nengine = tesseract\nversion = 1\n");
+        addon(&r.join("tess"), "name = tess\nengine = tesseract\nversion = 2\n");
+        let found = discover_ocr_models(std::slice::from_ref(&r));
+        assert_eq!(found.models.len(), 1);
+        assert_eq!(found.models[0].folder, r.join("tess"), "the copy being swapped out does not win the name");
+        assert!(found.notes.is_empty(), "{:?}", found.notes);
     }
 
     #[test]

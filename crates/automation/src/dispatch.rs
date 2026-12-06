@@ -903,6 +903,10 @@ impl Automation {
             "ocr_engines" => self.ocr_engines()?,
             #[cfg(not(target_arch = "wasm32"))]
             "ocr_models" => self.ocr_models(&a)?,
+            #[cfg(not(target_arch = "wasm32"))]
+            "ocr_model_install" => self.ocr_model_install(&a)?,
+            #[cfg(not(target_arch = "wasm32"))]
+            "ocr_model_remove" => self.ocr_model_remove(&a)?,
             "ocr_recognize_files" => self.ocr_recognize_files(&a)?,
             "ocr_words" => self.ocr_words(&a)?,
             "ocr_review_apply" => self.ocr_review_apply(&a)?,

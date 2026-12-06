@@ -782,7 +782,7 @@ mod tests {
         let without = RecognizeOptions { language: "fr".into(), pack_roots: Some(Vec::new()) };
         t.recognize(&blot(8, 8, 0, 0, 4, 4), &without).unwrap();
         assert_eq!(args(), ["stdout", "-l", "fra", "tsv"]);
-        let langs = t.list_langs_with(&crate::addons::verified_tesseract_languages(Some(&[root.clone()]))).unwrap();
+        let langs = t.list_langs_with(&crate::addons::verified_tesseract_languages(Some(std::slice::from_ref(&root)))).unwrap();
         assert_eq!(langs.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>(), ["fra"]);
         assert!(t.list_langs_with(&[]).is_err(), "without a pack the failing program has no languages");
     }
