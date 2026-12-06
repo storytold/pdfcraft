@@ -65,8 +65,38 @@ pub const COMPACT_CORE_TOOLS: &[&str] = &[
 const TOOL_SEARCH: &str = "tool_search";
 const TOOL_CALL: &str = "tool_call";
 
-pub struct McpServer {
-    automation: Automation,
+/// Where a server's calls run. A plain [`Automation`] runs them all in its one session; plain
+/// `pdfcraft-cli mcp` routes them to the open window or a session without one (the CLI's `agents`
+/// module), and adds the tools that reach the window.
+pub trait Sessions {
+    /// The session the next document call (a tool or a resource) runs in. `Err` is that call's error.
+    fn session(&mut self) -> Result<&mut Automation, String>;
+
+    /// The tools this router adds, listed after the automation tools (MCP tool objects).
+    fn extra_tools(&self) -> Vec<Value> {
+        Vec::new()
+    }
+
+    /// Runs an added tool; `None` for a name it doesn't add.
+    fn call_extra(&mut self, name: &str, args: &Value) -> Option<Result<Vec<Content>, String>> {
+        let _ = (name, args);
+        None
+    }
+
+    /// A sentence the server's instructions end with.
+    fn instructions(&self) -> Option<&str> {
+        None
+    }
+}
+
+impl Sessions for Automation {
+    fn session(&mut self) -> Result<&mut Automation, String> {
+        Ok(self)
+    }
+}
+
+pub struct McpServer<S: Sessions = Automation> {
+    automation: S,
     compact: bool,
 }
 
@@ -75,16 +105,23 @@ impl McpServer {
         Self { automation, compact: false }
     }
 
+    pub fn automation(&self) -> &Automation {
+        &self.automation
+    }
+}
+
+impl<S: Sessions> McpServer<S> {
+    /// A server whose calls `sessions` routes.
+    pub fn routed(sessions: S) -> Self {
+        Self { automation: sessions, compact: false }
+    }
+
     /// In compact mode `tools/list` returns only [`COMPACT_CORE_TOOLS`] plus `tool_search` and
     /// `tool_call`, which find and run any other tool. `tools/call` accepts every tool by name
     /// either way. Off by default.
     pub fn with_compact(mut self, on: bool) -> Self {
         self.compact = on;
         self
-    }
-
-    pub fn automation(&self) -> &Automation {
-        &self.automation
     }
 
     /// Serve until `input` reaches end of file.
@@ -137,7 +174,11 @@ impl McpServer {
                     "protocolVersion": version,
                     "capabilities": { "tools": { "listChanged": false }, "resources": { "listChanged": false, "subscribe": false } },
                     "serverInfo": { "name": "pdfcraft", "title": "PdfCraft", "version": env!("CARGO_PKG_VERSION"), "websiteUrl": pdfcraft_engine::links::APP_PAGE },
-                    "instructions": if self.compact { format!("{INSTRUCTIONS}{COMPACT_INSTRUCTIONS}") } else { INSTRUCTIONS.to_string() },
+                    "instructions": format!(
+                        "{INSTRUCTIONS}{}{}",
+                        if self.compact { COMPACT_INSTRUCTIONS } else { "" },
+                        self.automation.instructions().map(|more| format!(" {more}")).unwrap_or_default()
+                    ),
                 }))
             }
             "ping" => Ok(json!({})),
@@ -158,7 +199,14 @@ impl McpServer {
                         Ok(pair) => pair,
                         Err(message) => return Ok(tool_error(&message)),
                     };
-                    return Ok(match self.automation.call(&inner, &inner_args) {
+                    if let Some(result) = self.automation.call_extra(&inner, &inner_args) {
+                        return Ok(extra_result(&inner, result));
+                    }
+                    let session = match self.automation.session() {
+                        Ok(session) => session,
+                        Err(message) => return Ok(tool_error(&message)),
+                    };
+                    return Ok(match session.call(&inner, &inner_args) {
                         Ok(content) => tool_content(&inner, content),
                         Err(ToolError::UnknownTool(t)) => tool_error(&format!("unknown tool {t:?}; use tool_search to find the right name")),
                         Err(e) => tool_error(&e.to_string()),
@@ -173,13 +221,20 @@ impl McpServer {
                         .unwrap_or_default();
                     check_keys(name, &args, &keys).map_err(|e| (INVALID_PARAMS, e))?;
                 }
-                match self.automation.call(name, &args) {
+                if let Some(result) = self.automation.call_extra(name, &args) {
+                    return Ok(extra_result(name, result));
+                }
+                let session = match self.automation.session() {
+                    Ok(session) => session,
+                    Err(message) => return Ok(tool_error(&message)),
+                };
+                match session.call(name, &args) {
                     Ok(content) => Ok(tool_content(name, content)),
                     Err(ToolError::UnknownTool(t)) => Err((INVALID_PARAMS, format!("unknown tool {t:?}"))),
                     Err(e) => Ok(tool_error(&e.to_string())),
                 }
             }
-            "resources/list" => Ok(json!({ "resources": self.resource_list() })),
+            "resources/list" => Ok(json!({ "resources": self.resource_list()? })),
             "resources/templates/list" => Ok(json!({ "resourceTemplates": resource_templates() })),
             "resources/read" => {
                 let uri = params.get("uri").and_then(Value::as_str).ok_or((INVALID_PARAMS, "resources/read needs a uri".to_string()))?;
@@ -190,16 +245,28 @@ impl McpServer {
     }
 }
 
-impl McpServer {
-    /// What `tools/list` returns: every tool, or in compact mode the core set and the meta tools.
+impl<S: Sessions> McpServer<S> {
+    /// What `tools/list` returns: every tool, or in compact mode the core set and the meta tools;
+    /// then the router's own tools.
     fn tool_list(&self) -> Vec<Value> {
         let all = crate::tools();
-        if !self.compact {
-            return all.iter().map(tool_json).collect();
-        }
-        let mut out: Vec<Value> = COMPACT_CORE_TOOLS.iter().filter_map(|n| all.iter().find(|t| t.name == *n)).map(tool_json).collect();
-        out.extend(meta_tools());
+        let mut out: Vec<Value> = if self.compact {
+            let mut out: Vec<Value> = COMPACT_CORE_TOOLS.iter().filter_map(|n| all.iter().find(|t| t.name == *n)).map(tool_json).collect();
+            out.extend(meta_tools());
+            out
+        } else {
+            all.iter().map(tool_json).collect()
+        };
+        out.extend(self.automation.extra_tools());
         out
+    }
+}
+
+/// A router tool's result, as the agent reads it.
+fn extra_result(name: &str, result: Result<Vec<Content>, String>) -> Value {
+    match result {
+        Ok(content) => tool_content(name, content),
+        Err(message) => tool_error(&message),
     }
 }
 
@@ -397,9 +464,11 @@ fn resource_templates() -> Value {
     ])
 }
 
-impl McpServer {
-    fn resource_list(&mut self) -> Vec<Value> {
-        let docs = self.automation.call("doc_list", &json!({})).ok().and_then(|c| match c.into_iter().next() {
+impl<S: Sessions> McpServer<S> {
+    fn resource_list(&mut self) -> Result<Vec<Value>, (i64, String)> {
+        // A route that can't be used is the call's error, not an empty session.
+        let session = self.automation.session().map_err(|e| (INVALID_PARAMS, e))?;
+        let docs = session.call("doc_list", &json!({})).ok().and_then(|c| match c.into_iter().next() {
             Some(Content::Json(v)) => v["documents"].as_array().cloned(),
             _ => None,
         });
@@ -422,7 +491,7 @@ impl McpServer {
             json!({"uri":"pdfcraft://document","name":"Open documents","mimeType":"application/json","description":"Session document state, as doc_inspect without arguments."}),
             json!({"uri":"pdfcraft://commands","name":"Command catalog","mimeType":"application/json","description":"Commands and mapped tool schemas, as command_list without arguments."}),
         ]);
-        out
+        Ok(out)
     }
 
     fn read_resource(&mut self, uri: &str) -> Result<Value, (i64, String)> {
@@ -431,7 +500,8 @@ impl McpServer {
             "pdfcraft://commands" => Some("command_list"),
             _ => None,
         } {
-            let content = self.automation.call(tool, &json!({})).map_err(|e| (INVALID_PARAMS, e.to_string()))?;
+            let content =
+                self.automation.session().map_err(|e| (INVALID_PARAMS, e))?.call(tool, &json!({})).map_err(|e| (INVALID_PARAMS, e.to_string()))?;
             let value = content
                 .into_iter()
                 .find_map(|c| match c {
@@ -442,6 +512,7 @@ impl McpServer {
             return Ok(json!({"uri":uri,"mimeType":"application/json","text":value.to_string()}));
         }
         let r = parse_uri(uri).ok_or((INVALID_PARAMS, format!("unknown resource {uri:?}")))?;
+        let session = self.automation.session().map_err(|e| (INVALID_PARAMS, e))?;
         let call = |a: &mut Automation, tool: &str, args: Value| a.call(tool, &args).map_err(|e| (INVALID_PARAMS, e.to_string()));
         let json_of = |c: Vec<Content>| c.into_iter().find_map(|c| if let Content::Json(v) = c { Some(v) } else { None }).unwrap_or(Value::Null);
         let text_of = |v: &Value, headings: bool| {
@@ -457,15 +528,15 @@ impl McpServer {
         };
         Ok(match r {
             Resource::Info(doc) => {
-                let v = json_of(call(&mut self.automation, "doc_info", json!({ "doc": doc }))?);
+                let v = json_of(call(session, "doc_info", json!({ "doc": doc }))?);
                 json!({ "uri": uri, "mimeType": "application/json", "text": serde_json::to_string_pretty(&v).unwrap_or_default() })
             }
             Resource::Text(doc) => {
-                let v = json_of(call(&mut self.automation, "text_extract", json!({ "doc": doc }))?);
+                let v = json_of(call(session, "text_extract", json!({ "doc": doc }))?);
                 json!({ "uri": uri, "mimeType": "text/plain", "text": text_of(&v, true) })
             }
             Resource::PageText(doc, page) => {
-                let v = json_of(call(&mut self.automation, "text_extract", json!({ "doc": doc, "pages": [page] }))?);
+                let v = json_of(call(session, "text_extract", json!({ "doc": doc, "pages": [page] }))?);
                 json!({ "uri": uri, "mimeType": "text/plain", "text": text_of(&v, false) })
             }
             Resource::PageImage(doc, page, dpi) => {
@@ -473,9 +544,8 @@ impl McpServer {
                 if let Some(d) = dpi {
                     args["dpi"] = json!(d);
                 }
-                let png = call(&mut self.automation, "page_render", args)?
-                    .into_iter()
-                    .find_map(|c| if let Content::Png { data, .. } = c { Some(data) } else { None });
+                let png =
+                    call(session, "page_render", args)?.into_iter().find_map(|c| if let Content::Png { data, .. } = c { Some(data) } else { None });
                 let png = png.ok_or((INVALID_PARAMS, "the page could not be rendered".to_string()))?;
                 json!({ "uri": uri, "mimeType": "image/png", "blob": base64::engine::general_purpose::STANDARD.encode(png) })
             }
