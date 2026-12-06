@@ -4426,3 +4426,14 @@ fn actual_text_losing_a_glyph_to_an_empty_clip_keeps_only_what_shows() {
     assert_eq!(marked_text(&pdf, 1).plain_text(), "AB");
     assert_eq!(marked_text(&pdf, 2).plain_text(), "c");
 }
+
+#[test]
+fn actual_text_over_paint_partly_under_an_empty_clip_reads_nowhere() {
+    // As with paint partly outside the crop box, the hidden part may hold some of its words.
+    let pdf = marked_pages(&[
+        "/Span <</ActualText (part)>> BDC 100 100 60 20 re f q 0 0 0 0 re W n 100 140 60 20 re f Q EMC",
+        "/Span <</ActualText (whole)>> BDC 100 100 60 20 re f EMC",
+    ]);
+    assert_eq!(marked_text(&pdf, 0).plain_text(), "");
+    assert_eq!(marked_text(&pdf, 1).plain_text(), "whole");
+}

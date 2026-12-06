@@ -301,7 +301,10 @@ impl TextDevice {
     /// outside the crop box, or that an exclusion leaves out (`excluded`), only marks the
     /// replacement.
     fn paint(&mut self, b: Rect, transform: Affine, excluded: bool) {
+        // Under a clip that encloses no area nothing shows, as off the crop box: it only marks
+        // the replacement, whose words may be among what the clip hides.
         if self.clip_empty() {
+            self.paint_cropped = true;
             return;
         }
         // Wholly outside the crop box, as a glyph dropped there is: the replacement can't be read.
