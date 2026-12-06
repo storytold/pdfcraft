@@ -1106,6 +1106,65 @@ fn a_link_whose_picture_failed_shows_its_tip() {
     assert!(h.query_by_label("Go to page 3").is_some(), "the tip shows instead");
 }
 
+/// [`LINKS`] with page 3 painted black: the same pages, sizes and links, but another destination picture.
+fn links_with_a_black_page_3() -> Vec<u8> {
+    let s = std::str::from_utf8(LINKS).expect("ascii");
+    s.replace(
+        "5 0 obj << /Type /Page /Parent 2 0 R >> endobj",
+        "5 0 obj << /Type /Page /Parent 2 0 R /Contents 9 0 R >> endobj\n9 0 obj << /Length 16 >> stream\n0 0 300 400 re f\nendstream endobj",
+    )
+    .into_bytes()
+}
+
+/// The texture the link preview drew in the last pass, found by its rect.
+fn preview_texture(h: &Harness<'static, PdfCraftApp>, rect: egui::Rect) -> Option<egui::TextureId> {
+    fn find(shape: &egui::Shape, rect: egui::Rect) -> Option<egui::TextureId> {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| find(s, rect)),
+            egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() && mesh.calc_bounds() == rect => Some(mesh.texture_id),
+            _ => None,
+        }
+    }
+    h.output().shapes.iter().find_map(|c| find(&c.shape, rect))
+}
+
+/// Two documents alike but for the destination page show each their own page in the preview, not the picture the
+/// other one made first (both pictures share page, size and edit count).
+#[test]
+fn each_document_previews_its_own_page() {
+    let other = links_with_a_black_page_3();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "a.pdf", None, LINKS.to_vec()).expect("opens");
+        app.open_bytes(&egui::Context::default(), "b.pdf", None, other.clone()).expect("opens");
+        app.active = Some(0);
+        app.set_option(&egui::Context::default(), "left", "closed").unwrap();
+        app.set_option(&egui::Context::default(), "panel", "none").unwrap();
+        app
+    });
+    h.run_steps(8);
+    let drawn = |h: &mut Harness<'static, PdfCraftApp>, view: usize| {
+        h.hover_at(egui::pos2(0.0, 0.0));
+        h.run_steps(2);
+        h.hover_at(on_links_page(h, 100.0, 295.0));
+        for _ in 0..600 {
+            h.run_steps(1);
+            if let Some((_, rect)) = h.state().views[view].session.link_preview {
+                return preview_texture(h, rect).expect("the preview's texture");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("no preview in view {view}");
+    };
+    let first = drawn(&mut h, 0);
+    h.state_mut().active = Some(1);
+    h.run_steps(8);
+    let second = drawn(&mut h, 1);
+    assert_ne!(first, second, "b.pdf shows its own page 3");
+}
+
 /// Bookmarks and a link with positioned destinations (ISO 32000-2 §12.3.2.2). Page 2's crop box
 /// is away from the origin (x 50..350, y 100..500), so its user-space y 420 is 20% down the page.
 const DESTS: &[u8] = b"%PDF-1.7

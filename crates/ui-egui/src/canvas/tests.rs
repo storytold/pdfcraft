@@ -676,3 +676,27 @@ fn replace_all_is_one_undo_step_and_counts_pages_whose_matches_had_no_paragraph(
     let doc = h.state().session.get(id).unwrap();
     assert_eq!((doc.undo_depth(), &doc.bytes), (depth, &before), "one undo puts both pages back");
 }
+
+/// A link whose preview picture failed asks for one more pass, which draws its tip, and then no more while it stays
+/// failed: the pointer may be resting, and nothing else would draw the tip.
+#[test]
+fn a_failed_preview_asks_for_one_more_pass() {
+    let ctx = egui::Context::default();
+    let mut slot = None;
+    let mut pass = |failed| {
+        let mut out = ctx.run_pass(egui::RawInput::default(), |ctx| keep_failed_preview(ctx, &mut slot, failed));
+        // No renderer here to upload textures: drop the frame's texture changes.
+        out.textures_delta.clear();
+        out.viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|o| o.repaint_delay.is_zero())
+    };
+    for _ in 0..3 {
+        pass(None);
+    }
+    assert!(!pass(None), "settled");
+    for (failed, what) in [(Some((0, 0)), "the link failed"), (Some((0, 1)), "another link failed"), (None, "no link failed")] {
+        assert!(pass(failed), "{what}: one more pass");
+        // egui runs one pass past a request.
+        pass(failed);
+        assert!(!pass(failed), "{what}: no more while it stays");
+    }
+}

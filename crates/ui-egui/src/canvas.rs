@@ -1977,7 +1977,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     if ui.is_visible() {
         let shown = link_preview::show(ui, &app.session, doc_id, view, info, body_out.hovered_link);
         view.session.link_preview = shown.ok().flatten();
-        view.session.link_preview_failed = shown.err();
+        keep_failed_preview(ui.ctx(), &mut view.session.link_preview_failed, shown.err());
     }
     let popups = crate::comments::note_popups(ui, view, info, &app.comment_prefs, doc.comments_hidden(), allowed, body_out.hovered_comment);
     if let Some(e) = popups {
@@ -2359,6 +2359,16 @@ fn apply_frame_requests(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize
 pub(crate) mod page_box_drag;
 #[cfg(test)]
 mod sign_tab_tests;
+/// Keeps `failed` in `slot`: the link (page, annotation index) whose preview picture could not be made. The pass that
+/// finds the failure has already drawn that link without its tip and a resting pointer brings no other pass, so a
+/// change asks for one; the same link staying failed asks for none.
+fn keep_failed_preview(ctx: &egui::Context, slot: &mut Option<(usize, usize)>, failed: Option<(usize, usize)>) {
+    if *slot != failed {
+        ctx.request_repaint();
+    }
+    *slot = failed;
+}
+
 #[cfg(test)]
 mod tests;
 pub(crate) use page_box_drag::PageBoxDrag;

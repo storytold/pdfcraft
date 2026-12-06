@@ -167,7 +167,9 @@ pub(crate) fn show(
     let side = (width.max(height) * ppp).round().max(1.0) as u32;
     let mut request = ThumbRequest::for_cell(width.max(height), ppp).region(region);
     request.side = side;
-    let store = Thumbnails::<usize>::in_context(ctx, "link-preview", ThumbnailOptions::new().max_side(4096));
+    // A store for each view: a picture is keyed by page, size and edit count, which a page of another document of the
+    // same size can share.
+    let store = Thumbnails::<usize>::in_context(ctx, ("link-preview", doc_view.view_key()), ThumbnailOptions::new().max_side(4096));
     let source = DocPages::new(session, doc).rotated(rotation).revisions(&doc_view.revisions);
     let texture = match store.state(ctx, &source, target, &request, Priority::VISIBLE) {
         TextureState::Ready(texture) => texture,
