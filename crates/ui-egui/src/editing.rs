@@ -965,6 +965,9 @@ impl PdfCraftApp {
     /// instead, as other readers do: the field keeps the value it had, and the editor Tab or a
     /// click opened on the next field stays open, so the user can go on filling the form.
     fn apply_queued_edit(&mut self, ctx: &egui::Context, i: usize) -> bool {
+        if let Some(why) = self.views.get_mut(i).and_then(|v| v.session.content.notice.take()) {
+            self.notify(why);
+        }
         let Some(edit) = self.views.get_mut(i).and_then(|v| v.session.pending_edit.take()) else { return true };
         let signature_page = self.views.get_mut(i).and_then(|v| v.session.fill_signature.take());
         let doc_id = self.views.get(i).map(|v| v.id);
