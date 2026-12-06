@@ -44,6 +44,11 @@ pub fn confine<R>(guard: Option<&Guard>, f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// Capture the folders for work that will run after this UI pass.
+pub(crate) fn current() -> Option<Guard> {
+    CURRENT.with(|current| current.borrow().clone())
+}
+
 /// Whether an agent's folders are in force on this thread.
 pub fn confined() -> bool {
     CURRENT.with(|current| current.borrow().is_some())
@@ -51,7 +56,7 @@ pub fn confined() -> bool {
 
 /// `Err` when the folders in force refuse `use_` of `path`; `Ok` with none in force.
 pub fn check(path: &Path, use_: FileUse) -> Result<(), String> {
-    let guard = CURRENT.with(|current| current.borrow().clone());
+    let guard = current();
     match guard {
         Some(guard) => guard(path, use_),
         None => Ok(()),
