@@ -320,6 +320,16 @@ impl PdfCraftApp {
         }
     }
 
+    /// Carry a document's remembered export folder to `new` after Save As or Rename.
+    pub(crate) fn move_export_folder(&mut self, old: &Path, new: PathBuf) {
+        if old == new {
+            return;
+        }
+        if let Some(dir) = self.export_folders.remove(old) {
+            self.export_folders.insert(new, dir);
+        }
+    }
+
     /// Start exporting the active document with the dialog's settings.
     pub(crate) fn start_export(&mut self, ctx: &egui::Context, kind: ExportKind) {
         // What's typed in a form field is part of the document (#166).
@@ -523,5 +533,28 @@ mod tests {
         session.insert(doc_path.clone(), vanished_pick);
 
         assert_eq!(export_start_folder(Some(&doc_path), &session, Some(Path::new("/unused"))), Some(doc_dir));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn move_export_folder_carries_entry_to_new_path() {
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        let old = PathBuf::from("/docs/a.pdf");
+        let new = PathBuf::from("/docs/b.pdf");
+        let picked = PathBuf::from("/exports");
+
+        // No entry -> nothing inserted.
+        app.move_export_folder(&old, new.clone());
+        assert!(app.export_folders.is_empty());
+
+        // Remembered entry moves to the new path.
+        app.remember_export_folder(old.clone(), picked.clone());
+        app.move_export_folder(&old, new.clone());
+        assert_eq!(app.export_folders.get(&old), None);
+        assert_eq!(app.export_folders.get(&new), Some(&picked));
+
+        // Same path -> kept in place.
+        app.move_export_folder(&new, new.clone());
+        assert_eq!(app.export_folders.get(&new), Some(&picked));
     }
 }

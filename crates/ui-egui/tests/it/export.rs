@@ -91,13 +91,18 @@ impl Drop for TempDir {
 fn export_to_image_proposes_the_documents_folder_and_remembers_per_document_in_session() {
     let root = TempDir::new("propose-folder");
     let doc_a_dir = root.subdir("doc_a");
+    let doc_a_moved_dir = root.subdir("doc_a_moved");
     let doc_b_dir = root.subdir("doc_b");
     let picked_dir = root.subdir("picked");
     let doc_a_path = doc_a_dir.join("a.pdf").to_string_lossy().into_owned();
+    let doc_a_moved_path = doc_a_moved_dir.join("a_copy.pdf");
+    let doc_a_moved_path_str = doc_a_moved_path.to_string_lossy().into_owned();
     let doc_b_path = doc_b_dir.join("b.pdf").to_string_lossy().into_owned();
 
     let files = Arc::new(ScriptedFiles::answering([
         Picked::Paths(vec![picked_dir.clone()]),
+        Picked::Paths(vec![picked_dir.clone()]),
+        Picked::Paths(vec![doc_a_moved_path.clone()]),
         Picked::Paths(vec![picked_dir.clone()]),
         Picked::Paths(vec![doc_b_dir.clone()]),
     ]));
@@ -128,7 +133,22 @@ fn export_to_image_proposes_the_documents_folder_and_remembers_per_document_in_s
     h.run_steps(4);
     jobs.run_all();
     h.run_steps(4);
-    assert_eq!(files.requests()[1].directory, Some(picked_dir));
+    assert_eq!(files.requests()[1].directory, Some(picked_dir.clone()));
+
+    // Save As moves doc A to another folder; exporting again still proposes `picked_dir`.
+    assert!(h.execute("file.save_as"));
+    h.run_steps(4);
+    jobs.run_all();
+    h.run_steps(4);
+    assert!(files.file(&doc_a_moved_path).is_some(), "Save As wrote the moved file");
+    assert_eq!(h.state().session.get(h.state().views[0].id).and_then(|d| d.path.as_deref()), Some(doc_a_moved_path_str.as_str()));
+    assert!(h.execute("export.image"));
+    h.run_steps(2);
+    h.get_by_label("Export").click();
+    h.run_steps(4);
+    jobs.run_all();
+    h.run_steps(4);
+    assert_eq!(files.requests()[3].directory, Some(picked_dir));
 
     // Opening doc B and exporting proposes doc B's folder, not doc A's session pick.
     let ctx = h.ctx.clone();
@@ -140,5 +160,5 @@ fn export_to_image_proposes_the_documents_folder_and_remembers_per_document_in_s
     h.run_steps(4);
     jobs.run_all();
     h.run_steps(4);
-    assert_eq!(files.requests()[2].directory, Some(doc_b_dir));
+    assert_eq!(files.requests()[4].directory, Some(doc_b_dir));
 }
