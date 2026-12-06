@@ -160,15 +160,17 @@ reports the persistent choice even with no document open.
 ## Turning off update checks for all users
 
 On managed machines (RDS servers, domain-joined PCs, centrally deployed workstations), an
-administrator can disable update checks and startup update prompts machine-wide so standard users
-cannot re-enable them:
+administrator can disable update checks and startup update prompts machine-wide. Only the Windows
+registry value keeps standard users from re-enabling them; the environment variable is a per-process
+setting that a user who starts PdfCraft with a different environment can override:
 
 - **Windows policy registry:** create `REG_DWORD` value `DisableUpdateCheck` set to a non-zero
   value (for example `1`) under `HKEY_LOCAL_MACHINE\SOFTWARE\Policies\PdfCraft`. A
   missing key, read error or `0` leaves the policy unset.
-- **All platforms (environment variable):** set `PDFCRAFT_DISABLE_UPDATE_CHECK` to `1` or `true`
-  (case-insensitive) machine-wide (for example via Group Policy, Intune, `/etc/environment` or
-  `launchd`). `0`, empty or unrecognised values leave the policy unset.
+- **All native platforms (environment variable):** set `PDFCRAFT_DISABLE_UPDATE_CHECK` to `1` or `true`
+  (case-insensitive) for every user (for example via Group Policy, Intune, `/etc/environment` or
+  `launchd`). `0`, empty or unrecognised values leave the policy unset. PdfCraft reads it from its own
+  process environment, so it is a default rather than a lock. The browser build does not read it.
 
 PdfCraft reads the policy once at startup. While it is active, no startup update check or prompt
 runs, **Preferences ▸ General & Interface ▸ Check for updates when PdfCraft starts** is shown off
