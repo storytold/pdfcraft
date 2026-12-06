@@ -794,8 +794,10 @@ struct PenPath {
     reach: (f64, f64),
     stretches: Vec<Stretch>,
     jumped_back: bool,
-    /// Whether an adjustment took the pen back by more than tracking or kerning does. Only then
-    /// can a glyph lie outside the span from where the pen started to where it stopped.
+    /// Whether a glyph was drawn before everything drawn ahead of it (a new stretch opened). Only
+    /// then is the run measured by where its glyphs lie rather than from where the pen started to
+    /// where it stopped: a pen that only moves back after its last glyph, as Ghostscript ends each
+    /// run, keeps the run's box as it was.
     far_back: bool,
     /// 1, or -1 when a negative size or `Tz` runs the glyphs backwards.
     forwards: f64,
@@ -826,13 +828,11 @@ impl PenPath {
     /// A `TJ` adjustment moved the pen by `dx` to `x`.
     fn moved(&mut self, dx: f64, x: f64) {
         self.jumped_back |= dx * self.forwards < 0.0;
-        // The same reach that ends a word in `show_text`.
-        self.far_back |= dx * self.forwards < -self.slack * 4.0;
         self.at(x);
     }
 
     /// The run's span along its baseline (text space), with the pen stopped at `end`: from where
-    /// the pen started to there, as far as it went to either side once it has jumped back.
+    /// the pen started to there, as far as it went to either side once a glyph opened a stretch.
     fn span(&self, end: f64) -> (f64, f64) {
         if self.far_back { self.reach } else { (0.0, end) }
     }

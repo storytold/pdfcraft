@@ -8185,6 +8185,32 @@ fn a_row_one_operator_draws_from_its_far_end_reads_and_measures_as_drawn_in_one_
     assert!(pieces[0].rect.iter().zip(plain[0].rect).all(|(a, b)| (a - b).abs() < 0.01), "{:?} is not {:?}", pieces[0].rect, plain[0].rect);
 }
 
+/// A row drawn from its far end is rewritten where the same row drawn in one go is: the edit is
+/// laid out from where the row's glyphs begin, not from where its pen started (its far end).
+#[test]
+fn a_row_drawn_from_its_far_end_is_edited_in_place() {
+    let edited = |content: &str| {
+        let mut doc = hebrew_page(content);
+        let before = text::text_lines(&doc, 0).unwrap()[0].rect;
+        text::replace_block(&mut doc, 0, 0, "דוב").unwrap();
+        (before, text::text_lines(&reopen(&doc), 0).unwrap()[0].rect)
+    };
+    let (plain_before, plain) = edited("BT /F1 12 Tf 294 700 Td (EDCBA HDGF) Tj ET");
+    let (pieces_before, pieces) = edited("BT /F1 12 Tf 327 700 Td [(HDGF) 2250 ( ) 2750 (EDCBA)] TJ ET");
+    assert!((plain_before[2] - pieces_before[2]).abs() < 0.01, "{plain_before:?} vs {pieces_before:?}");
+    assert!((plain[2] - plain_before[2]).abs() < 0.5, "the plain row moved: {plain_before:?} → {plain:?}");
+    assert!((pieces[2] - pieces_before[2]).abs() < 0.5, "the row drawn from its far end moved: {pieces_before:?} → {pieces:?}");
+    // Left to right, the same: the edit starts where the row's first glyph was drawn.
+    let edited_ltr = |content: &str| {
+        let mut doc = text_page(content);
+        let before = text::text_lines(&doc, 0).unwrap()[0].rect;
+        text::replace_block(&mut doc, 0, 0, "Hi").unwrap();
+        (before, text::text_lines(&reopen(&doc), 0).unwrap()[0].rect)
+    };
+    let (before, after) = edited_ltr("BT /F1 12 Tf 330 700 Td [(world) 5500 (Hello )] TJ ET");
+    assert!((after[0] - before[0]).abs() < 0.5, "the row drawn from its far end moved: {before:?} → {after:?}");
+}
+
 /// A run whose pen never jumps back is measured as before, from where the pen starts to where it
 /// stops: character spacing that pulls the glyphs together makes its box narrower.
 #[test]
@@ -8195,6 +8221,10 @@ fn a_run_without_a_jump_back_is_measured_from_pen_to_pen() {
     };
     let (loose, tight) = (width("BT /F1 12 Tf 300 700 Td (AB) Tj ET"), width("BT /F1 12 Tf -3 Tc 300 700 Td (AB) Tj ET"));
     assert!(tight < loose - 5.0, "{tight} is not narrower than {loose}");
+    // Ghostscript ends each run by moving the pen back for the next one; no glyph follows, so the
+    // run is measured as before, to where the pen stopped (a table's cells keep their columns).
+    let moved_back = width("BT /F1 12 Tf 300 700 Td [(AB) 611] TJ ET");
+    assert!(moved_back < loose - 5.0, "{moved_back} is not narrower than {loose}");
 }
 
 /// Text the page's own font can show is written back in drawing order, right-aligned to where

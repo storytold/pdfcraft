@@ -643,6 +643,22 @@ fn drawn_movement(ctm: [f64; 6], dx: f64, dy: f64) -> Result<Option<(f64, f64)>,
 }
 
 /// The paragraph's first text matrix, taken from where its text starts to where it is written.
+/// `tm`, the paragraph's text matrix as its first run started, moved to where that run's glyphs
+/// begin when it was drawn from its far end: its pen started right of its first glyph, and laid
+/// out from there an edited row would land past where the row was. Only upright, unslanted text
+/// drawn forwards and across the page: otherwise a run's box doesn't begin where its baseline does.
+fn from_first_glyph(tm: [f64; 6], emit: &Origin, first: &TextLine) -> [f64; 6] {
+    match Matrix(tm).then(&Matrix(emit.ctm)).0 {
+        [a, b, c, _, _, _]
+            if first.upright() && b.abs() < 1e-9 && c.abs() < 1e-9 && a > 1e-9 && first.origin.state.scale > 0.0 && first.size > 0.0 =>
+        {
+            let back = first.frame_rect()[0] - first.frame_origin().0;
+            if back < -0.01 { Matrix([1.0, 0.0, 0.0, 1.0, back / a, 0.0]).then(&Matrix(tm)).0 } else { tm }
+        }
+        _ => tm,
+    }
+}
+
 fn emit_text_matrix(first: &Origin, emit: &Origin) -> Result<[f64; 6], EditError> {
     if first.ctm == emit.ctm {
         return Ok(first.tm);
@@ -1159,6 +1175,10 @@ pub(crate) fn rewrite_block_from(
     let right_edge = if anchored_right { (b.rect[2] - b.rect[0]).max(0.0) } else { width };
     let movement = drawn_movement(emit.ctm, dx, dy)?;
     let tm = emit_text_matrix(o, emit)?;
+    // A font that writes vertically (or whose writing mode can't be read) draws down a column.
+    let first_font = fonts_res.get(first.font.as_bytes()).and_then(|f| doc.resolve(f).as_dict().cloned());
+    let across = first_font.is_none_or(|font| matches!(vertical_encoding(doc, &font), Ok(false)));
+    let tm = if across { from_first_glyph(tm, emit, first) } else { tm };
     let type3 = if !reuse && needs_type3(&flat) {
         let missing: String = flat.chars().filter(|ch| !source_chars.contains(ch)).collect();
         Some(type3_font(doc, &mut fonts_res, &missing, family, bold, max_glyphs)?)
