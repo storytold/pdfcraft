@@ -288,13 +288,14 @@ fn write_new(path: &Path, data: &[u8]) -> std::io::Result<()> {
 }
 
 /// A ZIP entry's name as a relative path inside the pack, refused when it could reach outside it.
+/// `\` separates folders too: some Windows tools write it in place of `/`.
 fn safe_entry_path(name: &str) -> Result<PathBuf, String> {
     let refuse = || format!("the entry `{name}` names a place outside the pack");
-    if name.is_empty() || name.starts_with('/') || name.contains('\\') || name.contains(':') {
+    if name.is_empty() || name.starts_with(['/', '\\']) || name.contains(':') {
         return Err(refuse());
     }
     let mut rel = PathBuf::new();
-    for part in name.split('/').filter(|p| !p.is_empty()) {
+    for part in name.split(['/', '\\']).filter(|p| !p.is_empty()) {
         if part == "." || part == ".." || is_device_name(part) {
             return Err(refuse());
         }
@@ -422,6 +423,12 @@ mod tests {
             .unwrap();
         let dest = t.path().join("packs");
         assert_eq!(install(&good, &dest, false).unwrap().folder, dest.join("tess-fra"));
+        let windows = t.path().join("windows.zip");
+        std::fs::write(&windows, zip_of(&[("tess-fra\\fra.traineddata", data), ("tess-fra\\pdfcraft-ocr-model.txt", m.as_bytes())])).unwrap();
+        assert!(install(&windows, &t.path().join("win"), false).is_ok(), "a ZIP written with \\ between folders installs");
+        for bad in ["\\abs.traineddata", "..\\up.traineddata", "C:\\x.traineddata"] {
+            assert!(safe_entry_path(bad).is_err(), "{bad}");
+        }
         let evil = t.path().join("evil.zip");
         std::fs::write(&evil, zip_of(&[("../escaped.traineddata", data), ("pdfcraft-ocr-model.txt", m.as_bytes())])).unwrap();
         let err = install(&evil, &t.path().join("other"), false).unwrap_err().to_string();
