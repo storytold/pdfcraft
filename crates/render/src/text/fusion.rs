@@ -1,13 +1,14 @@
-//! Semantic fusion: layout-model regions as evidence over the native lines, never as their replacement.
+//! Match layout boundaries and roles against native glyph quadrilaterals.
 //!
-//! Each native line is put in the model region that covers its glyphs' own quads (by clipped area, not by centre
-//! points), when one does so clearly; the graph is then rebuilt with those regions as boundaries and kinds
-//! ([`PageLayout::build`]). No glyph moves, joins another line or is dropped: lines, their order and their text are the
-//! native ones, and a line no region claims keeps its native region.
+//! Confident, distinct regions can part native fragments before they merge. Independent
+//! geometry still determines the native bands and columns. A direct successor chain
+//! can put complete, assigned blocks in order within one native region.
 
 use super::graph::Zone;
-use super::{LayoutLine, PageLayout, PageText, RegionKind};
-use crate::vision::{LayoutClass, VisionRegion};
+use super::{LayoutLine, NativePageText, PageLayout, PageText, RegionKind};
+use crate::vision::{LayoutClass, STRUCTURAL_CONFIDENCE, VisionLayout, VisionRegion};
+
+use super::device::Drawn;
 
 /// Predictions looked at, at most (the model's own output limit).
 const MAX_PREDICTIONS: usize = 300;
@@ -17,29 +18,89 @@ const MAX_COMPARISONS: usize = 100_000;
 const SAMPLES: usize = 24;
 /// The share of a line's sampled glyph area a region must cover to hold the line.
 const COVERED: f64 = 0.8;
-/// Confidence a structural region (a table, a caption, a heading...) needs to part native regions; body text, which
-/// parts nothing, is taken from the model's own threshold.
-const STRUCTURAL_CONFIDENCE: f32 = 0.8;
 /// How much better, in coverage × confidence, the best region must score than the best one of another kind.
 const MARGIN: f64 = 0.12;
 type Point = [f64; 2];
 
+impl NativePageText {
+    /// Build the graph with page-local PDF roles ahead of model classification.
+    pub fn layout_graph(&self, regions: &[VisionRegion]) -> PageLayout {
+        self.text.layout_graph_with_zones(regions, &self.tag_zones)
+    }
+}
+
 impl PageText {
+    /// Whether both snapshots retain exactly the same glyph text and native quadrilaterals.
+    pub fn has_same_glyphs(&self, other: &Self) -> bool {
+        if self.truncated != other.truncated || self.glyphs.len() != other.glyphs.len() {
+            return false;
+        }
+        let identity = |glyph: &super::TextGlyph| glyph.quad.map(|p| p.map(f32::to_bits));
+        if self.glyphs.iter().zip(&other.glyphs).all(|(a, b)| a.text == b.text && identity(a) == identity(b)) {
+            return true;
+        }
+        let sorted = |page: &Self| {
+            let mut ids: Vec<_> = (0..page.glyphs.len()).collect();
+            ids.sort_unstable_by(|&a, &b| {
+                let (a, b) = (&page.glyphs[a], &page.glyphs[b]);
+                a.text.cmp(&b.text).then_with(|| identity(a).cmp(&identity(b)))
+            });
+            ids
+        };
+        sorted(self)
+            .into_iter()
+            .zip(sorted(other))
+            .all(|(a, b)| self.glyphs[a].text == other.glyphs[b].text && identity(&self.glyphs[a]) == identity(&other.glyphs[b]))
+    }
+
     /// The page's layout graph with a layout model's regions, in displayed page points, as evidence: a table the model
     /// sees reads by rows, a caption, a footnote, a heading or a header is a region of its own, and body text keeps
     /// its native regions. Overlapping, unsure, malformed or too many predictions leave lines to the native graph,
     /// which is also what an empty `evidence` gives.
     pub fn layout_graph_with_vision(&self, evidence: &[VisionRegion]) -> PageLayout {
-        let native = self.layout_graph();
-        if evidence.is_empty() || evidence.len() > MAX_PREDICTIONS || native.lines().len().saturating_mul(evidence.len()) > MAX_COMPARISONS {
-            return native;
+        self.layout_graph_with_zones(evidence, &[])
+    }
+
+    fn layout_graph_with_zones(&self, evidence: &[VisionRegion], tags: &[Option<super::structure::Tag>]) -> PageLayout {
+        let lines = PageLayout::native_lines(self);
+        let candidates: Vec<_> = if evidence.len() <= MAX_PREDICTIONS && lines.len().saturating_mul(evidence.len()) <= MAX_COMPARISONS {
+            evidence.iter().enumerate().filter_map(|(id, region)| Candidate::new(id, region)).collect()
+        } else {
+            Vec::new()
+        };
+        if candidates.is_empty() && tags.is_empty() {
+            return PageLayout::build(self, lines, &[], &[]);
         }
-        let candidates: Vec<Candidate> = evidence.iter().enumerate().filter_map(|(id, region)| Candidate::new(id, region)).collect();
-        let zones: Vec<Option<Zone>> = native.lines().iter().map(|line| self.zone_of(line, &candidates)).collect();
-        if zones.iter().all(|zone| zone.is_none_or(|z| z.body)) {
-            return native;
-        }
-        PageLayout::build(self, &zones)
+        let zones: Vec<Option<Zone>> = lines
+            .iter()
+            .map(|line| {
+                let tag = tags.get(line.glyphs.clone()).and_then(|membership| {
+                    let mut relevant = membership
+                        .iter()
+                        .zip(&self.glyphs[line.glyphs.clone()])
+                        .filter(|(_, glyph)| !glyph.text.trim().is_empty())
+                        .map(|(tag, _)| tag.map(|tag| tag.zone));
+                    let mut assigned = 0;
+                    let mut missing = 0;
+                    let first = relevant.find_map(|zone| {
+                        missing += usize::from(zone.is_none());
+                        zone
+                    })?;
+                    assigned += 1;
+                    for zone in relevant {
+                        match zone {
+                            Some(zone) if zone == first => assigned += 1,
+                            Some(_) => return None,
+                            None => missing += 1,
+                        }
+                    }
+                    (assigned >= 4 * missing).then_some(first)
+                });
+                tag.or_else(|| if candidates.is_empty() { None } else { self.zone_of(line, &candidates) })
+            })
+            .collect();
+        let effective = if zones.iter().all(|zone| zone.is_none_or(|z| z.body)) { &[][..] } else { &zones };
+        PageLayout::build(self, lines, effective, tags)
     }
 
     /// The region that clearly holds `line`: covering [`COVERED`] of its sampled glyphs' area, and scoring [`MARGIN`]
@@ -74,6 +135,53 @@ impl PageText {
         }
         best.filter(|&(_, top)| top - rival > MARGIN).map(|(candidate, _)| candidate.zone)
     }
+}
+
+/// Region membership in native draw order. Only unambiguous, confident glyph assignments
+/// participate in reconstruction. Model indices remain the endpoints for direct successors.
+pub(super) fn glyph_zones(glyphs: &[Drawn], vision: &VisionLayout) -> Vec<Option<usize>> {
+    const GLYPH_COMPARISONS: usize = 4_000_000;
+    if vision.regions.len() < 2 || vision.regions.len() > MAX_PREDICTIONS || glyphs.len().saturating_mul(vision.regions.len()) > GLYPH_COMPARISONS {
+        return Vec::new();
+    }
+    let candidates: Vec<_> = vision
+        .regions
+        .iter()
+        .enumerate()
+        .filter(|(_, region)| region.confidence >= STRUCTURAL_CONFIDENCE)
+        .filter_map(|(id, region)| Candidate::new(id, region))
+        .collect();
+    if candidates.len() < 2 {
+        return Vec::new();
+    }
+    let zones: Vec<_> = glyphs
+        .iter()
+        .map(|(_, _, glyph, _)| {
+            if glyph.text.trim().is_empty() {
+                return None;
+            }
+            let quad = glyph.quad.map(|p| p.map(f64::from));
+            let mut best = None;
+            let mut high = 0.0;
+            let mut rival: f64 = 0.0;
+            for candidate in candidates.iter().filter(|candidate| intersection(glyph.rect, candidate.bounds) > 0.0) {
+                let cover = coverage(&quad, &candidate.quad);
+                if cover >= COVERED {
+                    let score = cover * f64::from(candidate.confidence);
+                    if score > high {
+                        rival = high;
+                        (high, best) = (score, Some(candidate.zone.id));
+                    } else {
+                        rival = rival.max(score);
+                    }
+                }
+            }
+            best.filter(|_| high - rival > MARGIN)
+        })
+        .collect();
+    let mut matched = zones.iter().flatten();
+    let multiple = matched.next().is_some_and(|first| matched.any(|other| other != first));
+    if multiple { zones } else { Vec::new() }
 }
 
 struct Candidate {

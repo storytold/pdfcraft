@@ -51,6 +51,8 @@ pub(super) struct TextDevice {
     actual_cropped: bool,
     partial_replacement: bool,
     evidence: Option<Evidence>,
+    rules: Option<super::ruled::Rules>,
+    annotations: bool,
 }
 
 /// An `/ActualText` replacement: the glyph standing for it in `TextDevice::glyphs` (none for an
@@ -236,6 +238,8 @@ impl TextDevice {
             actual_cropped: false,
             partial_replacement: false,
             evidence: None,
+            rules: None,
+            annotations: false,
         }
     }
 
@@ -448,6 +452,14 @@ impl<'a> Device<'a> for TextDevice {
     fn set_soft_mask(&mut self, _: Option<SoftMask<'a>>) {}
     fn set_blend_mode(&mut self, _: BlendMode) {}
     fn draw_path(&mut self, path: &BezPath, transform: Affine, _: &Paint<'a>, mode: &PathDrawMode) {
+        if let (Some(rules), PathDrawMode::Stroke(stroke)) = (&mut self.rules, mode)
+            && !self.annotations
+            && stroke.dash_array.is_empty()
+            && f64::from(stroke.line_width) * transform.as_coeffs()[..4].iter().copied().map(f64::abs).fold(0.0, f64::max) <= 3.0
+            && let Some(clip) = self.clips.last().map_or(Some(self.page), |clip| cut(self.page, *clip))
+        {
+            rules.stroke(path, transform, clip);
+        }
         // A path is no text, but it places an `/ActualText` replacement that marks no glyph.
         if (self.actual.is_some() || self.evidence.is_some())
             && let Some(b) = control_box(path, transform)
@@ -626,6 +638,7 @@ impl<'a> Device<'a> for TextDevice {
         self.depth = self.depth.saturating_sub(1);
     }
     fn begin_annotations(&mut self) {
+        self.annotations = true;
         // A replacement the page content never closed ends with it: the annotations drawn next
         // are not part of it.
         self.end_actual_text();
@@ -641,14 +654,45 @@ pub(crate) fn extract_page(pdf: &Pdf, page: usize, settings: &InterpreterSetting
 }
 
 pub(crate) fn extract_page_filtered(pdf: &Pdf, page: usize, settings: &InterpreterSettings, filter: TextFilter) -> Result<PageText, String> {
-    extract(pdf, page, settings, filter, false).map(|p| p.text)
+    extract(pdf, page, settings, filter, false, false, None).map(|p| p.text)
+}
+
+pub(crate) fn extract_selection_page(
+    pdf: &Pdf,
+    page: usize,
+    settings: &InterpreterSettings,
+    vision: Option<&crate::vision::VisionLayout>,
+) -> Result<(PageText, super::PageLayout), String> {
+    let mut timer = crate::raster::SelectionTimer::start();
+    let snapshot = extract(pdf, page, settings, TextFilter::default(), false, true, vision)?;
+    timer.phase(if vision.is_some() { "hybrid-native-text" } else { "native-text" });
+    let graph = snapshot.layout_graph(vision.map_or(&[][..], |prediction| prediction.regions.as_slice()));
+    timer.phase(if vision.is_some() { "hybrid-graph" } else { "native-graph" });
+    Ok((snapshot.text, graph))
 }
 
 pub(crate) fn extract_page_snapshot(pdf: &Pdf, page: usize, settings: &InterpreterSettings) -> Result<NativePageText, String> {
-    extract(pdf, page, settings, TextFilter::default(), true)
+    extract(pdf, page, settings, TextFilter::default(), true, true, None)
 }
 
-fn extract(pdf: &Pdf, page: usize, settings: &InterpreterSettings, filter: TextFilter, record_evidence: bool) -> Result<NativePageText, String> {
+pub(crate) fn extract_page_with_layout(
+    pdf: &Pdf,
+    page: usize,
+    settings: &InterpreterSettings,
+    vision: &crate::vision::VisionLayout,
+) -> Result<NativePageText, String> {
+    extract(pdf, page, settings, TextFilter::default(), true, true, Some(vision))
+}
+
+fn extract(
+    pdf: &Pdf,
+    page: usize,
+    settings: &InterpreterSettings,
+    filter: TextFilter,
+    record_evidence: bool,
+    detect_rules: bool,
+    vision: Option<&crate::vision::VisionLayout>,
+) -> Result<NativePageText, String> {
     let pages = pdf.pages();
     let p = pages.get(page).ok_or("the page could not be read")?;
     let (w, h) = p.render_dimensions();
@@ -675,7 +719,9 @@ fn extract(pdf: &Pdf, page: usize, settings: &InterpreterSettings, filter: TextF
     let c = p.intersected_crop_box();
     let mut ctx = Context::new(initial, Rect::new(0.0, 0.0, f64::from(w), f64::from(h)), &cache, p.xref(), settings);
     let mut dev = TextDevice::new();
-    dev.evidence = record_evidence.then(Evidence::default);
+    let tags = super::structure::page_zones(pdf, p);
+    dev.evidence = (record_evidence || !tags.is_empty()).then(Evidence::default);
+    dev.rules = detect_rules.then(super::ruled::Rules::default);
     dev.page = initial.transform_rect_bbox(Rect::new(c.x0, c.y0, c.x1, c.y1));
     dev.filter = filter;
     interpret_page(p, &mut ctx, &mut dev);
@@ -685,6 +731,31 @@ fn extract(pdf: &Pdf, page: usize, settings: &InterpreterSettings, filter: TextF
         return Err("a replacement text span mixes included and excluded content; disable the exclusions to count this page".into());
     }
     let glyphs = dev.glyphs;
+    let mut tagged: Vec<_> = dev
+        .evidence
+        .as_ref()
+        .filter(|_| !tags.is_empty())
+        .map_or_else(Vec::new, |evidence| glyphs.iter().map(|(_, _, _, source)| evidence.zone(source, &tags)).collect());
+    if let Some(rules) = dev.rules.take() {
+        rules.assign(&glyphs, &mut tagged);
+    }
+    if let Some(vision) = vision {
+        super::ruled::assign_recognized(&glyphs, &vision.tables, &mut tagged);
+    }
+    let mut timer = crate::raster::SelectionTimer::start();
+    let mut zones = vision.map_or_else(Vec::new, |vision| super::fusion::glyph_zones(&glyphs, vision));
+    if tagged.iter().any(Option::is_some) {
+        zones.resize(glyphs.len(), None);
+        for (zone, tagged) in zones.iter_mut().zip(&tagged) {
+            if let Some(tag) = tagged {
+                *zone = Some(tag.zone.id);
+            }
+        }
+    }
+    if vision.is_some() {
+        timer.phase("early-semantic-fusion");
+    }
+    let successors = vision.map_or(&[][..], |prediction| prediction.successors.as_slice());
     // Text on a curved path: glyphs that each continue the previous one's line while the
     // direction turns. Each such run is one line.
     let turned = |u: [f64; 2]| u[0].abs().min(u[1].abs()) > DIRECTION_TOLERANCE;
@@ -730,7 +801,7 @@ fn extract(pdf: &Pdf, page: usize, settings: &InterpreterSettings, filter: TextF
             .filter(|(_, ids)| !ids.is_empty())
             .map(|(quarter, ids)| {
                 let rects = ids.iter().map(|&i| to_upright(glyphs[i].2.rect, quarter as u8, w, h)).collect();
-                arrange_flow(&glyphs, ids, rects, Some(quarter as u8))
+                arrange_flow(&glyphs, ids, rects, Some(quarter as u8), &zones, successors)
             })
             .collect();
         flows.sort_by(|a, b| a.top.total_cmp(&b.top));
@@ -748,7 +819,7 @@ fn extract(pdf: &Pdf, page: usize, settings: &InterpreterSettings, filter: TextF
                 Some(u) => ids.iter().map(|&i| along_baseline(&glyphs[i].2.quad, u).map(|c| c as f32)).collect(),
                 None => unrolled(ids.iter().map(|&i| &glyphs[i])),
             };
-            arrange_flow(&glyphs, ids, rects, None)
+            arrange_flow(&glyphs, ids, rects, None, &[], &[])
         })
         .collect();
     // Turned text takes the place in the reading order where laying it out among the nearest
@@ -771,6 +842,7 @@ fn extract(pdf: &Pdf, page: usize, settings: &InterpreterSettings, filter: TextF
     let mut extra = extra.into_iter().peekable();
     let mut slots: Vec<_> = glyphs.into_iter().map(|(_, _, glyph, source)| Some((glyph, source))).collect();
     let mut sources = Vec::new();
+    let mut tag_zones = Vec::new();
     let mut text = PageText::default();
     let mut emit = |text: &mut PageText, ids: &[usize], line_of: &[u32], space_before: &[bool], quarter: Option<u8>| {
         let offset = text.line_of.last().map_or(0, |line| line.saturating_add(1));
@@ -782,6 +854,9 @@ fn extract(pdf: &Pdf, page: usize, settings: &InterpreterSettings, filter: TextF
             text.glyphs.push(g);
             if record_evidence {
                 sources.push(source);
+            }
+            if !tagged.is_empty() {
+                tag_zones.push(tagged[i]);
             }
             text.line_of.push(line.saturating_add(offset));
             text.space_before.push(space);
@@ -816,7 +891,7 @@ fn extract(pdf: &Pdf, page: usize, settings: &InterpreterSettings, filter: TextF
         emit(&mut text, &f.ids, &f.line_of, &f.space_before, None);
     }
     text.truncated = cut.load(std::sync::atomic::Ordering::Relaxed);
-    Ok(dev.evidence.unwrap_or_default().finish(text, sources))
+    Ok(dev.evidence.unwrap_or_default().finish(text, sources, tag_zones))
 }
 
 /// A line turned a quarter from the page's main text, read in place among it.
@@ -882,7 +957,7 @@ fn turned_lines_in_place(glyphs: &[Drawn], flows: &mut [Flow]) -> (Option<usize>
         flows.get(main).map_or(&[][..], |f| &f.ids[..]).iter().copied().chain(lines.iter().flat_map(|l| l.ids.iter().copied())).collect();
     let rects = ids.iter().map(|&i| rect(i)).collect();
     let mut place = vec![usize::MAX; glyphs.len()];
-    for (r, i) in arrange_flow(glyphs, ids, rects, Some(0)).ids.into_iter().enumerate() {
+    for (r, i) in arrange_flow(glyphs, ids, rects, Some(0), &[], &[]).ids.into_iter().enumerate() {
         if let Some(p) = place.get_mut(i) {
             *p = r;
         }

@@ -40,6 +40,7 @@ use std::cell::Cell;
 use super::taix;
 
 /// A box to place: a piece of a line and its line height.
+#[derive(Clone, Copy)]
 pub(super) struct Item {
     pub(super) bbox: [f32; 4],
     pub(super) h: f32,
@@ -333,8 +334,8 @@ struct Column {
     fill: f32,
     /// The top and bottom of its rows of running text.
     span: (f32, f32),
-    /// The middle of each of its rows of running text, top to bottom.
-    middles: Vec<f32>,
+    /// Vertical spans of its rows of running text, top to bottom.
+    rows: Vec<(f32, f32)>,
 }
 
 struct Cutter<'a> {
@@ -392,11 +393,11 @@ impl Cutter<'_> {
             return None;
         }
         let span = prose.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), r| (lo.min(r[1]), hi.max(r[3])));
-        let middles = prose.iter().map(|r| (r[1] + r[3]) / 2.0).collect();
+        let prose_rows = prose.iter().map(|r| (r[1], r[3])).collect();
         let mut widths: Vec<f32> = rows.iter().map(|(r, _)| r[2] - r[0]).collect();
         let width = widths.iter().copied().fold(0.0, f32::max);
         let fill = median(&mut widths).unwrap_or(0.0) / width.max(f32::MIN_POSITIVE);
-        Some(Column { width, fill, span, middles })
+        Some(Column { width, fill, span, rows: prose_rows })
     }
 
     /// Whether the vertical valley `(a, b)` among the items `ids` of size `h`, top to bottom, is a gutter: two columns of
@@ -407,7 +408,8 @@ impl Cutter<'_> {
         // Level: running text on both sides along the same stretch, [`PROSE_LINES`] rows of each in it. A form's
         // labels joined into rows above a table touch the rows of its cells beside them, but do not run on with them.
         let (top, bottom) = (l.span.0.max(r.span.0), l.span.1.min(r.span.1));
-        let beside = |c: &Column| c.middles.iter().filter(|&&m| (top..=bottom).contains(&m)).count() >= PROSE_LINES;
+        let beside =
+            |c: &Column| c.rows.iter().filter(|&&(a, b)| b.min(bottom) - a.max(top) >= (b - a) * 0.25).take(PROSE_LINES).count() >= PROSE_LINES;
         let level = beside(&l) && beside(&r);
         let ratio = l.width.min(r.width) / l.width.max(r.width).max(f32::MIN_POSITIVE);
         let fill = l.fill.min(r.fill);
@@ -456,8 +458,11 @@ impl Cutter<'_> {
     /// another size stands there (a contents list in smaller print between two columns of body text), and a cut there
     /// would part its lines by where their middles fall.
     fn occupied(&self, ink: &[usize], (a, b): (f32, f32), h: f32) -> bool {
-        let mut inside: Vec<[f32; 4]> =
-            ink.iter().map(|&i| self.items[i].bbox).filter(|r| r[0] >= a - GUTTER * h && r[2] <= b + GUTTER * h && r[2] - r[0] > 0.0).collect();
+        let mut inside: Vec<[f32; 4]> = ink
+            .iter()
+            .map(|&i| self.items[i].bbox)
+            .filter(|r| r[0] >= a - GUTTER * h && r[2] <= b + GUTTER * h && r[2].min(b) > r[0].max(a))
+            .collect();
         if inside.len() < PROSE_LINES {
             return false;
         }

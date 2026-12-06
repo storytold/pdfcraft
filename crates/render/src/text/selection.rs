@@ -1,7 +1,7 @@
 //! Spatial queries and native glyph geometry for pointer selection.
 
 use super::{PageLayout, PageText, RegionKind, TextGlyph, quad_contains};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 /// A quadrilateral in page view space, winding around its perimeter like a glyph quad.
@@ -24,6 +24,14 @@ pub enum Selected {
     Flow(Vec<Range<usize>>),
     /// Visual rows, as a drag across a table's cells takes them ([`PageText::visual_between`]).
     Rows(Vec<usize>),
+    /// Cells in their structure order. Each cell can have several native glyph runs.
+    Table(Vec<SelectedTableRow>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SelectedTableRow {
+    /// Each selected cell's first grid column and its glyph runs.
+    cells: Vec<(usize, Vec<Range<usize>>)>,
 }
 
 impl Selected {
@@ -33,15 +41,49 @@ impl Selected {
             Self::Range(range) => range.clone().collect(),
             Self::Flow(parts) => parts.iter().cloned().flatten().collect(),
             Self::Rows(glyphs) => glyphs.clone(),
+            Self::Table(rows) => rows.iter().flat_map(|row| row.cells.iter().flat_map(|(_, runs)| runs.iter().cloned().flatten())).collect(),
         }
     }
 
-    /// The text Copy gives for the selection: rows with their cells tab-separated.
+    /// The same glyphs as oriented pieces of ink for painting and PDF markup.
+    pub fn quads(&self, text: &PageText) -> Vec<TextQuad> {
+        match self {
+            Self::Range(range) => text.selection_quads(range.clone()),
+            Self::Flow(parts) => text.selection_quads(parts.iter().cloned().flatten()),
+            Self::Rows(glyphs) => text.selection_quads(glyphs.iter().copied()),
+            Self::Table(_) => {
+                let mut glyphs = self.glyphs();
+                glyphs.sort_unstable();
+                text.selection_quads(glyphs)
+            }
+        }
+    }
+
+    /// The text Copy gives for the selection: rows with their cells tab-separated. A merged cell is followed by an
+    /// empty field for each further column it covers, and a row continuing below a merged cell starts at its column,
+    /// so a pasted table keeps its columns.
     pub fn text(&self, text: &PageText) -> String {
         match self {
             Self::Range(range) => text.text_of(range.clone()),
             Self::Flow(parts) => parts.iter().cloned().map(|part| text.text_of(part)).collect::<Vec<_>>().join("\n"),
             Self::Rows(glyphs) => text.column_text(glyphs),
+            Self::Table(rows) => rows
+                .iter()
+                .enumerate()
+                .map(|(index, row)| {
+                    let mut line = String::new();
+                    // The first row starts where the selection does; the others at the table's first column.
+                    let mut column = if index == 0 { row.cells.first().map_or(0, |(c, _)| *c) } else { 0 };
+                    for (k, (at, runs)) in row.cells.iter().enumerate() {
+                        let fields = at.saturating_sub(column) + usize::from(k > 0 && *at <= column);
+                        line.extend(std::iter::repeat_n('\t', fields));
+                        line.push_str(&runs.iter().cloned().map(|part| text.text_of(part)).collect::<Vec<_>>().join(" "));
+                        column = *at;
+                    }
+                    line
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
         }
     }
 }
@@ -52,6 +94,15 @@ pub struct SelectionLayout {
     glyphs: Vec<usize>,
     tree: Option<Box<Node>>,
     flows: HashMap<usize, Flow>,
+    joined_clusters: Vec<Range<usize>>,
+    cells: Vec<CellRun>,
+}
+
+struct CellRun {
+    glyphs: Range<usize>,
+    table: usize,
+    row: usize,
+    cell: usize,
 }
 
 struct Flow {
@@ -144,6 +195,15 @@ impl Node {
 }
 
 impl SelectionLayout {
+    pub fn preserves_native_tables(&self, native: &Self) -> bool {
+        self.graph.preserves_native_tables(&native.graph)
+    }
+
+    /// Whether a layout model could change how the page `text` of this index reads ([`PageLayout::needs_layout_evidence`]).
+    pub fn needs_layout_evidence(&self, text: &PageText) -> bool {
+        self.graph.needs_layout_evidence(text)
+    }
+
     pub fn new(text: &PageText) -> Self {
         Self::from_graph(text, text.layout_graph())
     }
@@ -171,7 +231,7 @@ impl SelectionLayout {
                 _ => flow.runs.push(line.glyphs.clone()),
             }
         }
-        let tabular: Vec<usize> = graph
+        let tabular: HashSet<usize> = graph
             .lines()
             .iter()
             .filter(|line| matches!(graph.regions().get(line.region).map(|r| r.kind), Some(RegionKind::Table | RegionKind::Contents)))
@@ -184,7 +244,75 @@ impl SelectionLayout {
         }
         let mut glyphs: Vec<_> = (0..text.glyphs.len()).filter(|&i| text.glyphs[i].rect.iter().all(|v| v.is_finite())).collect();
         let tree = Node::build(text, &mut glyphs, 0);
-        Self { graph, glyphs, tree, flows }
+        let mut joined_clusters: Vec<Range<usize>> = Vec::new();
+        for cluster in text.text_clusters().into_iter().map(|cluster| cluster.glyphs).filter(|glyphs| glyphs.len() > 1) {
+            match joined_clusters.last_mut() {
+                Some(previous) if cluster.start < previous.end => previous.end = previous.end.max(cluster.end),
+                _ => joined_clusters.push(cluster),
+            }
+        }
+        let mut cells = Vec::new();
+        for (table, body) in graph.tables().iter().enumerate().filter(|(_, table)| table.ordered_cells) {
+            let first = cells.len();
+            for (row, body) in body.rows.iter().enumerate() {
+                for (cell, body) in body.cells.iter().enumerate() {
+                    cells.extend(body.glyphs.iter().cloned().map(|glyphs| CellRun { glyphs, table, row, cell }));
+                }
+            }
+            // Malformed tags may put parts of a grapheme in different cells. Keep
+            // the table region and use its visual rows for selection in that case.
+            if !joined_clusters.is_empty()
+                && cells[first..].iter().any(|run| {
+                    [run.glyphs.start, run.glyphs.end].into_iter().any(|boundary| {
+                        let i = joined_clusters.partition_point(|cluster| cluster.end <= boundary);
+                        joined_clusters.get(i).is_some_and(|cluster| cluster.start < boundary && boundary < cluster.end)
+                    })
+                })
+            {
+                cells.truncate(first);
+            }
+        }
+        cells.sort_unstable_by_key(|run| run.glyphs.start);
+        Self { graph, glyphs, tree, flows, joined_clusters, cells }
+    }
+
+    /// Keep a glyph range's endpoints on whole grapheme clusters.
+    pub fn whole_clusters(&self, range: Range<usize>) -> Range<usize> {
+        if range.is_empty() {
+            return range;
+        }
+        let start = self.cluster_at(range.start).map_or(range.start, |cluster| cluster.start);
+        let end = self.cluster_at(range.end - 1).map_or(range.end, |cluster| cluster.end);
+        start..end
+    }
+
+    fn cluster_at(&self, glyph: usize) -> Option<&Range<usize>> {
+        let next = self.joined_clusters.partition_point(|cluster| cluster.end <= glyph);
+        self.joined_clusters.get(next).filter(|cluster| cluster.contains(&glyph))
+    }
+
+    /// Resolve sorted visual-row glyphs to include every touched grapheme.
+    pub fn whole_cluster_rows(&self, mut glyphs: Vec<usize>) -> Selected {
+        if self.joined_clusters.is_empty() || glyphs.is_empty() {
+            return Selected::Rows(glyphs);
+        }
+        let mut extra = Vec::new();
+        let first = self.joined_clusters.partition_point(|cluster| cluster.end <= glyphs[0]);
+        let last = *glyphs.last().unwrap_or(&glyphs[0]);
+        for cluster in self.joined_clusters[first..].iter().take_while(|cluster| cluster.start <= last) {
+            let at = glyphs.partition_point(|&glyph| glyph < cluster.start);
+            if glyphs.get(at).is_some_and(|glyph| cluster.contains(glyph))
+                && glyphs.get(at..at + cluster.len()).is_none_or(|present| !present.iter().copied().eq(cluster.clone()))
+            {
+                extra.extend(cluster.clone());
+            }
+        }
+        if !extra.is_empty() {
+            glyphs.extend(extra);
+            glyphs.sort_unstable();
+            glyphs.dedup();
+        }
+        Selected::Rows(glyphs)
     }
 
     /// Hit actual glyph shapes, even when rotated glyphs' bounding boxes overlap.
@@ -228,12 +356,24 @@ impl SelectionLayout {
     /// order would not follow them, as their cells are read column by column.
     pub fn drag(&self, text: &PageText, anchor: usize, at: [f32; 2], active: Option<usize>) -> Option<(DragHit, Selected)> {
         let anchor_flow = self.flow_of(anchor)?;
-        let range = |head: usize| anchor.min(head)..anchor.max(head).saturating_add(1);
-        // In a table, reading order is row by row and its glyphs are still rows: Copy tab-separates their cells.
-        let table = self.is_table_at(anchor);
+        let range = |head: usize| self.whole_clusters(anchor.min(head)..anchor.max(head).saturating_add(1));
+        let anchor_table = self.graph.table_region(anchor);
         let by_rows = |head: usize| {
-            let rows = if table { text.table_rows(anchor, head, Some(at[0])) } else { text.visual_between(anchor, head, Some(at[0])) };
-            rows.map_or_else(|| if table { Selected::Rows(range(head).collect()) } else { Selected::Range(range(head)) }, Selected::Rows)
+            let head_table = self.graph.table_region(head);
+            if let Some(region) = anchor_table.filter(|&region| head_table == Some(region)) {
+                return self.table_cells(anchor, head).unwrap_or_else(|| self.whole_cluster_rows(self.table_selection(text, region, anchor, head)));
+            }
+            if anchor_table.is_some() || head_table.is_some() {
+                // Incomplete native tables can leave one of their cells outside the
+                // inferred region. A drag along that baseline can still enter the row.
+                let a = &text.glyphs[anchor];
+                let b = &text.glyphs[head];
+                let same_baseline = (center(a)[1] - center(b)[1]).abs() <= 0.5 * (a.rect[3] - a.rect[1]).min(b.rect[3] - b.rect[1]);
+                if !same_baseline || anchor_table.is_some() && head_table.is_some() {
+                    return Selected::Range(range(head));
+                }
+            }
+            text.visual_between(anchor, head, Some(at[0])).map_or_else(|| Selected::Range(range(head)), |rows| self.whole_cluster_rows(rows))
         };
         if !self.flows.get(&anchor_flow).is_some_and(|flow| flow.prose) {
             let glyph = self.press(text, at)?;
@@ -246,9 +386,90 @@ impl SelectionLayout {
             let selected = if parts.as_slice() == [whole.clone()] { Selected::Range(whole) } else { Selected::Flow(parts) };
             return Some((hit, selected));
         }
-        // Into another flow: on through reading order into running text, by rows into a table.
+        // Across flows, preserve reading order unless the endpoint belongs to the same physical table row.
         let prose = self.flows.get(&hit.flow).is_some_and(|flow| flow.prose);
         Some((hit, if prose { Selected::Range(range(hit.glyph)) } else { by_rows(hit.glyph) }))
+    }
+
+    fn cell_at(&self, glyph: usize) -> Option<&CellRun> {
+        let next = self.cells.partition_point(|run| run.glyphs.end <= glyph);
+        self.cells.get(next).filter(|run| run.glyphs.contains(&glyph))
+    }
+
+    fn table_cells(&self, anchor: usize, head: usize) -> Option<Selected> {
+        let a = self.cell_at(anchor)?;
+        let b = self.cell_at(head)?;
+        if a.table != b.table {
+            return None;
+        }
+        let (start, end) = if (a.row, a.cell, anchor) <= (b.row, b.cell, head) { (anchor, head) } else { (head, anchor) };
+        let (first, last) = (self.cell_at(start)?, self.cell_at(end)?);
+        let rows = &self.graph.tables()[a.table].rows;
+        let mut selected = Vec::new();
+        let endpoints = self.whole_clusters(start.min(end)..start.max(end) + 1);
+        // An endpoint can be shared by multiple Unicode graphemes painted by one glyph.
+        // The global glyph order need not match the structural order of the cells.
+        let cluster_start = self.cluster_at(start).map_or(start, |cluster| cluster.start);
+        let cluster_end = self.cluster_at(end).map_or(end + 1, |cluster| cluster.end);
+        if first.row == last.row && first.cell == last.cell {
+            let cell = &rows[first.row].cells[first.cell];
+            let runs: Vec<_> = cell
+                .glyphs
+                .iter()
+                .filter_map(|run| {
+                    let span = run.start.max(endpoints.start)..run.end.min(endpoints.end);
+                    (!span.is_empty()).then_some(span)
+                })
+                .collect();
+            return Some(Selected::Table(vec![SelectedTableRow { cells: vec![(cell.column, runs)] }]));
+        }
+        for (row, body) in rows.iter().enumerate().take(last.row + 1).skip(first.row) {
+            let from = if row == first.row { first.cell } else { 0 };
+            let to = if row == last.row { last.cell + 1 } else { body.cells.len() };
+            let mut cells = Vec::new();
+            for (cell, body) in body.cells.iter().enumerate().take(to).skip(from) {
+                let runs = body
+                    .glyphs
+                    .iter()
+                    .filter_map(|run| {
+                        let mut span = run.clone();
+                        if (row, cell) == (first.row, first.cell) {
+                            span.start = span.start.max(cluster_start);
+                        }
+                        if (row, cell) == (last.row, last.cell) {
+                            span.end = span.end.min(cluster_end);
+                        }
+                        (!span.is_empty()).then_some(span)
+                    })
+                    .collect();
+                cells.push((body.column, runs));
+            }
+            selected.push(SelectedTableRow { cells });
+        }
+        Some(Selected::Table(selected))
+    }
+
+    fn table_selection(&self, text: &PageText, region: usize, anchor: usize, head: usize) -> Vec<usize> {
+        let range = anchor.min(head)..=anchor.max(head);
+        let (a, b) = (&text.glyphs[anchor], &text.glyphs[head]);
+        if self.graph.row_of(anchor) == self.graph.row_of(head) || a.direction[0] < 0.9 || b.direction[0] < 0.9 {
+            return range.collect();
+        }
+        let [ax, ay] = center(a);
+        let [bx, by] = center(b);
+        let same_row = (ay - by).abs() <= 0.5 * (a.rect[3] - a.rect[1]).min(b.rect[3] - b.rect[1]);
+        let (upper, lower) = if (same_row && ax > bx) || (!same_row && ay > by) { (b, a) } else { (a, b) };
+        let [x0, top, _, top_end] = upper.rect;
+        let [_, bottom_start, x1, bottom] = lower.rect;
+        self.graph
+            .region_lines(region)
+            .iter()
+            .flat_map(|line| line.glyphs.clone())
+            .filter(|&i| {
+                let [x, y] = center(&text.glyphs[i]);
+                (top..=bottom).contains(&y) && (y > top_end || x >= x0) && (y < bottom_start || x <= x1)
+            })
+            .collect()
     }
 
     /// Resolve within a flow in nearby whitespace. A parallel neighbour takes focus only after

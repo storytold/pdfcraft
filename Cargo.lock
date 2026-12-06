@@ -6610,6 +6610,7 @@ dependencies = [
  "getrandom 0.4.3",
  "hayro",
  "hayro-syntax",
+ "icu_segmenter",
  "kurbo 0.13.1",
  "log",
  "lopdf",

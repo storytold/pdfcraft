@@ -9,6 +9,8 @@ use craft::ui::contract::{Access, Common, Component, Cx, MeasureCx, PaintUi, Pro
 use craft::ui::primitives::{Draw, PaintShape};
 use craft::ui::style::{ComponentStyle, Metrics, StyleColor, StyleCx};
 use pdfcraft_render::text::selection::{Selected, SelectionLayout, TextQuad};
+use pdfcraft_render::text::{FURNITURE_REACH, furniture, without_furniture};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 /// The text layer of a page that could not be read: a page with nothing to select, which a selection across
@@ -25,12 +27,17 @@ pub(crate) struct AppText<'a> {
     rotation: i32,
     /// The page's size in view space.
     size: (f64, f64),
+    /// The pages read so far up to [`FURNITURE_REACH`] either side, with their sizes: what tells this page's furniture.
+    neighbors: Vec<(&'a PageText, [f32; 2])>,
+    /// The page furniture a selection across pages leaves out, found at most once per pass.
+    furniture: std::cell::OnceCell<Vec<Range<usize>>>,
 }
 
 impl<'a> AppText<'a> {
     /// The layer `text` of a page `size` points large in view space, shown turned by `rotation` degrees.
     pub(crate) fn new(text: &'a PageText, rotation: i32, size: (f32, f32)) -> Self {
-        Self { text, layout: None, rotation: rotation.rem_euclid(360), size: (f64::from(size.0), f64::from(size.1)) }
+        let size = (f64::from(size.0), f64::from(size.1));
+        Self { text, layout: None, rotation: rotation.rem_euclid(360), size, neighbors: Vec::new(), furniture: std::cell::OnceCell::new() }
     }
 
     /// A point of the page as shown, in view space.
@@ -67,31 +74,50 @@ impl<'a> AppText<'a> {
         [a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)]
     }
 
-    fn selected_quads(&self, selection: &TextSelection, page: usize, pieces: Option<&Selected>) -> Vec<TextQuad> {
-        if let Some(pieces) = pieces {
-            return self.text.selection_quads(pieces.glyphs());
-        }
-        match selection.span {
-            FwSpan::Column { from, to, .. } if page == selection.page => {
-                self.text.selection_quads(self.glyphs_in(kurbo::Rect::from_points(from, to)))
-            }
+    fn resolve(&self, selection: &TextSelection, page: usize) -> Option<Selected> {
+        let rows = match selection.span {
+            FwSpan::Column { from, to, .. } if page == selection.page => Some(self.glyphs_in(kurbo::Rect::from_points(from, to))),
             FwSpan::Run { anchor, head, head_page, end_x: Some(x), .. } if page == selection.page && page == head_page => {
-                if let Some(rows) = self.rows_between(anchor, head, x) {
-                    return self.text.selection_quads(rows);
-                }
-                self.text.selection_quads(selection.glyphs_on(page, self).into_iter().flatten())
+                self.rows_between(anchor, head, x)
             }
-            _ => self.text.selection_quads(selection.glyphs_on(page, self).into_iter().flatten()),
+            _ => None,
+        };
+        if let Some(rows) = rows {
+            return Some(match self.layout {
+                Some(layout) => layout.whole_cluster_rows(rows),
+                None => Selected::Rows(rows),
+            });
+        }
+        let range = self.whole_clusters(selection.glyphs_on(page, self)?);
+        // Across pages, the text carried on from page to page is read without the running heads, folios and notices of
+        // the pages it passes; a furniture line the selection starts or ends on stays.
+        if let FwSpan::Run { anchor, head, head_page, .. } = selection.span
+            && head_page != selection.page
+        {
+            let kept: Vec<usize> = [(selection.page, anchor), (head_page, head)].into_iter().filter(|&(p, _)| p == page).map(|(_, g)| g).collect();
+            let size = [self.size.0 as f32, self.size.1 as f32];
+            let furniture = self.furniture.get_or_init(|| furniture(self.text, size, &self.neighbors));
+            let pieces = without_furniture(range.clone(), furniture, &kept);
+            if pieces.len() != 1 || pieces.first() != Some(&range) {
+                return Some(Selected::Flow(pieces));
+            }
+        }
+        Some(Selected::Range(range))
+    }
+
+    fn whole_clusters(&self, range: Range<usize>) -> Range<usize> {
+        match self.layout {
+            Some(layout) => layout.whole_clusters(range),
+            None => range,
         }
     }
 
-    /// Where a drag from glyph `anchor` reaches at `at`, the flow it is in and, where they are not the reading-order
-    /// range from the anchor, the glyphs it selects ([`SelectionLayout::drag`]).
+    /// The focus, reading flow and resolved glyphs of a same-page drag.
     pub(crate) fn focus(&self, at: Point, anchor: usize, active: Option<usize>) -> Option<(usize, Option<usize>, Option<Selected>)> {
         let (x, y) = self.to_view(at);
         let Some(layout) = self.layout else { return Some((self.text.nearest(x, y)?, None, None)) };
         let (hit, selected) = layout.drag(self.text, anchor, [x, y], active)?;
-        Some((hit.glyph, Some(hit.flow), Some(selected).filter(|s| !matches!(s, Selected::Range(_)))))
+        Some((hit.glyph, Some(hit.flow), Some(selected)))
     }
 }
 
@@ -114,7 +140,7 @@ impl PageTextSource for AppText<'_> {
     }
 
     fn line_rects(&self, glyphs: Range<usize>) -> Vec<kurbo::Rect> {
-        self.text.line_rects(glyphs).into_iter().map(|r| self.shown_rect(r)).collect()
+        self.text.line_rects(self.whole_clusters(glyphs)).into_iter().map(|r| self.shown_rect(r)).collect()
     }
 
     fn glyphs_in(&self, rect: kurbo::Rect) -> Vec<usize> {
@@ -122,7 +148,9 @@ impl PageTextSource for AppText<'_> {
     }
 
     fn word_at(&self, glyph: usize) -> Option<Range<usize>> {
-        self.text.word_at(glyph).map(|(first, last)| first..last.saturating_add(1))
+        let (first, last) = self.text.word_at(glyph)?;
+        let range = first..last.saturating_add(1);
+        Some(self.whole_clusters(range))
     }
 
     fn line_at(&self, glyph: usize) -> Option<Range<usize>> {
@@ -163,6 +191,12 @@ impl<'a> DocTexts<'a> {
         let rotation = rotation.into();
         let size = |page: usize| sizes.get(page).copied().unwrap_or_default();
         let mut pages: HashMap<usize, AppText<'a>> = texts.iter().map(|(&p, t)| (p, AppText::new(t, rotation, size(p)))).collect();
+        for (&p, layer) in &mut pages {
+            layer.neighbors = (p.saturating_sub(FURNITURE_REACH)..=p.saturating_add(FURNITURE_REACH))
+                .filter(|&q| q != p)
+                .filter_map(|q| texts.get(&q).map(|t| (&**t, [size(q).0, size(q).1])))
+                .collect();
+        }
         for &p in failed {
             pages.entry(p).or_insert_with(|| AppText::new(&NO_TEXT, rotation, size(p)));
         }
@@ -197,6 +231,17 @@ impl PointerSelection {
         (key == selection && selection.page == page).then_some(pieces)
     }
 
+    fn resolved_on(&self, selection: &TextSelection, page: usize, app: &AppText<'_>) -> Option<Cow<'_, Selected>> {
+        match self.pieces(selection, page) {
+            Some(pieces) => Some(Cow::Borrowed(pieces)),
+            None => app.resolve(selection, page).map(Cow::Owned),
+        }
+    }
+
+    fn quads_on(&self, selection: &TextSelection, page: usize, app: &AppText<'_>) -> Vec<TextQuad> {
+        self.resolved_on(selection, page, app).map(|pieces| pieces.quads(app.text)).unwrap_or_default()
+    }
+
     pub(crate) fn paint(&self, draw: &Draw<'_>, fill: StyleColor, pages: &[PlacedPage], texts: &DocTexts<'_>, selection: &TextSelection) {
         for placed in pages {
             if !selection.pages().contains(&placed.page) {
@@ -209,7 +254,7 @@ impl PointerSelection {
                 Pos2::new(placed.rect.max.x, placed.rect.min.y + bottom),
             );
             draw.clipped(band, |draw| {
-                for quad in app.selected_quads(selection, placed.page, self.pieces(selection, placed.page)) {
+                for quad in self.quads_on(selection, placed.page, app) {
                     let screen = quad.map(|[x, y]| placed.to_screen(app.to_shown(x, y)));
                     draw.fill(&PaintShape::Polygon(screen.to_vec()), fill);
                 }
@@ -218,14 +263,23 @@ impl PointerSelection {
     }
 
     fn text(&self, selection: &TextSelection, texts: &DocTexts<'_>) -> Option<String> {
-        match self.pieces(selection, selection.page) {
-            Some(pieces) => Some(pieces.text(texts.app(selection.page)?.text)),
-            None => selection.text(texts),
+        let mut out = String::new();
+        for page in selection.pages() {
+            let app = texts.app(page)?;
+            let Some(pieces) = self.resolved_on(selection, page, app) else { continue };
+            let part = pieces.text(app.text);
+            if !part.is_empty() {
+                if !out.is_empty() {
+                    out.push('\n');
+                }
+                out.push_str(&part);
+            }
         }
+        Some(out)
     }
 
     pub(crate) fn rects_on(&self, selection: &TextSelection, page: usize, app: &AppText<'_>) -> Vec<kurbo::Rect> {
-        app.selected_quads(selection, page, self.pieces(selection, page))
+        self.quads_on(selection, page, app)
             .into_iter()
             .map(|quad| {
                 let [first, rest @ ..] = quad.map(|[x, y]| app.to_shown(x, y));
@@ -330,9 +384,9 @@ impl TextSpan {
         if page < self.start.0 || page > self.end.0 {
             return None;
         }
-        let from = if page == self.start.0 { self.start.1 } else { 0 };
-        let to = if page == self.end.0 { self.end.1.saturating_add(1) } else { len };
-        Some(from..to.max(from))
+        let from = if page == self.start.0 { self.start.1.min(len) } else { 0 };
+        let to = if page == self.end.0 { self.end.1.saturating_add(1).min(len) } else { len };
+        (from < to).then_some(from..to)
     }
 }
 
@@ -383,8 +437,9 @@ impl PageSession {
             .filter_map(|p| {
                 let page = info.pages.get(p)?;
                 let app = texts.app(p)?;
-                let quads: Vec<[f64; 8]> = app
-                    .selected_quads(&s, p, self.pointer_selection.pieces(&s, p))
+                let quads: Vec<[f64; 8]> = self
+                    .pointer_selection
+                    .quads_on(&s, p, app)
                     .into_iter()
                     .map(|q| {
                         // Glyphs wind round their perimeter, from the leading corner of the edge
@@ -561,22 +616,12 @@ impl DocView {
         }
         let s = self.session.text.selection.filter(|s| s.pages().start() == s.pages().end())?;
         let t = self.session.texts.get(&s.page)?;
-        if let Some(pieces) = self.session.pointer_selection.pieces(&s, s.page) {
-            return match pieces {
-                Selected::Rows(_) => None,
-                pieces => Some((s.page, t.clone(), pieces.glyphs())),
-            };
-        }
         let texts = self.doc_texts();
-        let source = texts.page(s.page)?;
-        let FwSpan::Run { anchor, head, end_x, .. } = s.span else { return None };
-        // A table's rows, like a column, are tab-separated cells.
-        if end_x.and_then(|x| source.rows_between(anchor, head, x)).is_some() {
-            return None;
+        let pieces = self.session.pointer_selection.resolved_on(&s, s.page, texts.app(s.page)?)?;
+        match pieces.as_ref() {
+            Selected::Rows(_) | Selected::Table(_) => None,
+            pieces => Some((s.page, t.clone(), pieces.glyphs())),
         }
-        let from = anchor.min(head);
-        let to = anchor.max(head).saturating_add(1).min(t.glyphs.len());
-        Some((s.page, t.clone(), (from..to).collect()))
     }
 
     /// Select every page without navigating; shared by Organize and the Pages sidebar.
@@ -791,6 +836,36 @@ pub(super) fn selection_bar(
 mod tests {
     use super::*;
 
+    /// A page of lines `(text, y)` at the left margin, one 6-point glyph per character on a 10-point em.
+    fn lines(rows: &[(&str, f32)]) -> PageText {
+        let mut text = PageText::default();
+        for (n, (line, y)) in rows.iter().enumerate() {
+            for (k, c) in line.chars().enumerate() {
+                let x = 60.0 + 6.0 * k as f32;
+                let rect = [x, *y, x + 6.0, y + 10.0];
+                let quad = [[x, y + 10.0], [x + 6.0, y + 10.0], [x + 6.0, *y], [x, *y]];
+                text.glyphs.push(pdfcraft_render::TextGlyph { text: c.to_string(), rect, quad, direction: [1.0, 0.0] });
+                text.line_of.push(n as u32);
+                text.space_before.push(false);
+            }
+        }
+        text
+    }
+
+    /// A selection across pages reads the text carried on from one page to the next without the running head and folio
+    /// of the pages it passes; a selection on one page keeps them.
+    #[test]
+    fn a_selection_across_pages_leaves_out_their_furniture() {
+        let page = |body: &str, folio: &str| Arc::new(lines(&[("RUNNING HEAD", 30.0), (body, 300.0), (folio, 750.0)]));
+        let texts = HashMap::from([(0, page("First page", "1 MAGAZINE")), (1, page("Second page", "2 MAGAZINE")), (2, page("Third", "3 MAGAZINE"))]);
+        let doc = DocTexts::new(&texts, &HashSet::new(), 0, &[(600.0, 800.0); 3]);
+        let body = "RUNNING HEAD".len();
+        let across = TextSelection::new(0, FwSpan::run(body, 1, body + "Second page".len() - 1));
+        assert_eq!(PointerSelection::default().text(&across, &doc).as_deref(), Some("First page\nSecond page"));
+        let within = TextSelection::new(0, FwSpan::run(0, 0, texts[&0].glyphs.len() - 1));
+        assert_eq!(PointerSelection::default().text(&within, &doc).as_deref(), Some("RUNNING HEAD\nFirst page\n1 MAGAZINE"));
+    }
+
     /// A selection that covers a page whose text is not read yet gives no text: a copy waits instead of copying short.
     #[test]
     fn selected_text_is_none_while_a_covered_page_is_unread() {
@@ -800,7 +875,7 @@ mod tests {
         let selection = TextSelection::new(0, FwSpan::run(0, 1, 0));
         let doc = DocTexts::new(&texts, &HashSet::new(), 0, &sizes);
         assert_eq!(selection.unread_pages(&doc), vec![1]);
-        assert_eq!(selection.text(&doc), None);
+        assert_eq!(PointerSelection::default().text(&selection, &doc), None);
         let failed = HashSet::from([1]);
         let doc = DocTexts::new(&texts, &failed, 0, &sizes);
         assert!(selection.unread_pages(&doc).is_empty(), "a page that failed is not waited for");

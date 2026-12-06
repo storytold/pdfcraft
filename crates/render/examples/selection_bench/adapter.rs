@@ -6,7 +6,6 @@
 //! holds every drag to its flow and takes rows only inside a table region (the first redesign).
 use super::{PageText, Point};
 use pdfcraft_render::text::selection::{self, SelectionLayout};
-use pdfcraft_render::vision::VisionRegion;
 use std::cell::Cell;
 
 pub(super) struct Selection<'a> {
@@ -30,6 +29,19 @@ impl Selected {
     pub(super) fn contents(self, layer: &PageText) -> (Vec<usize>, String) {
         (self.0.glyphs(), self.0.text(layer))
     }
+
+    pub(super) fn validate(&self, layer: &PageText, seen: &mut [usize], step: usize, anchor: usize) -> bool {
+        let glyphs = self.0.glyphs();
+        glyphs.contains(&anchor)
+            && glyphs.iter().all(|&id| {
+                let Some(seen) = seen.get_mut(id) else { return false };
+                if *seen == step || !layer.glyphs[id].quad.iter().flatten().all(|v| v.is_finite()) {
+                    return false;
+                }
+                *seen = step;
+                true
+            })
+    }
 }
 
 impl<'a> Selection<'a> {
@@ -37,14 +49,7 @@ impl<'a> Selection<'a> {
         Self::with_layout(layer, SelectionLayout::new(layer))
     }
 
-    pub(super) fn with_evidence(layer: &'a PageText, evidence: &[VisionRegion]) -> Self {
-        if evidence.is_empty() {
-            return Self::new(layer);
-        }
-        Self::with_layout(layer, SelectionLayout::from_graph(layer, layer.layout_graph_with_vision(evidence)))
-    }
-
-    fn with_layout(layer: &'a PageText, layout: SelectionLayout) -> Self {
+    pub(super) fn with_layout(layer: &'a PageText, layout: SelectionLayout) -> Self {
         let policy = match std::env::var("SELECTION_BENCH_POLICY").as_deref() {
             Ok("rows") => Policy::Rows,
             Ok("flow") => Policy::Flow,

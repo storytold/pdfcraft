@@ -714,3 +714,96 @@ fn a_shift_click_in_the_gutter_extends_to_the_nearest_text() {
     h.run_steps(1);
     assert_eq!(text(&h), Some([NARROW_LEFT[3], NARROW_LEFT[4], &NARROW_RIGHT[0][..1]].join("\n")));
 }
+
+/// Run as an ignored test in a fresh process for each model setting. The runner steps the
+/// application, including pointer dispatch, selection overlay construction and Copy.
+#[test]
+#[ignore = "requires PDFCRAFT_SELECTION_BENCH_PDF pointing to the original 101-page PDF"]
+fn selection_frames_on_the_original_magazine() {
+    use std::time::Instant;
+
+    let path = std::env::var_os("PDFCRAFT_SELECTION_BENCH_PDF").expect("benchmark PDF path");
+    let data = std::fs::read(path).expect("benchmark PDF");
+    let clipboard = crate::support::RecordingClipboard::default();
+    let backend = clipboard.clone();
+    let mut h = Harness::builder().with_size(vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::support::app_with_clipboard(backend);
+        app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+        app.set_option(&cc.egui_ctx, "left", "closed").unwrap();
+        app.open_bytes(&cc.egui_ctx, "benchmark.pdf", None, data).unwrap();
+        let document = app.session.get(app.views[0].id).unwrap();
+        assert_eq!(document.info.pages.len(), 101);
+        assert!(document.allows_copying());
+        app.quick_tool = pdfcraft_ui_egui::QuickTool::Select;
+        let view = &mut app.views[0].view;
+        view.fit = pdfcraft_ui_egui::canvas::Fit::Page;
+        view.continuous = false;
+        app
+    });
+    let mut frames = Vec::new();
+    let mut copies = Vec::new();
+    for (page, first, last) in [(9, 157, 313), (20, 71, 194), (42, 16, 137)] {
+        h.state_mut().views[0].go_to_page(page);
+        crate::support::wait_until(&mut h, "visible magazine text", |app| {
+            let view = &app.views[0];
+            !app.render_pending()
+                && [first, last].into_iter().all(|glyph| view.glyph_screen_pos(page, glyph).is_some_and(|p| view.viewport_rect().contains(p)))
+        });
+        let endpoint = |h: &Harness<'static, PdfCraftApp>, glyph| h.state().views[0].glyph_screen_pos(page, glyph).expect("drag endpoint");
+        let to = endpoint(&h, last);
+        // A glyph center can be covered by an interactive PDF link or another page part.
+        // Find an unobstructed start point in the currently displayed text.
+        let start = (first..last).find(|&glyph| {
+            let from = endpoint(&h, glyph);
+            if from.distance(to) < 24.0 {
+                return false;
+            }
+            h.hover_at(from);
+            h.run_steps(1);
+            h.output().platform_output.cursor_icon == egui::CursorIcon::Text
+        });
+        let start =
+            start.unwrap_or_else(|| panic!("no selectable start on page {}, last cursor {:?}", page + 1, h.output().platform_output.cursor_icon));
+        for attempt in 0..8 {
+            let view = &h.state().views[0];
+            let from = view.glyph_screen_pos(page, start).expect("drag start");
+            let to = view.glyph_screen_pos(page, last).expect("drag end");
+            h.event(Event::ModifiersChanged(Modifiers::NONE));
+            h.hover_at(from);
+            h.run_steps(1);
+            h.event(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+            h.run_steps(1);
+            let pressed = text(&h).is_some();
+            for step in 1..=16 {
+                let begin = Instant::now();
+                h.hover_at(from.lerp(to, step as f32 / 16.0));
+                h.run_steps(1);
+                frames.push(begin.elapsed());
+            }
+            let dragged = text(&h).is_some();
+            h.event(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+            h.run_steps(1);
+            let expected = text(&h).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| {
+                panic!(
+                    "pointer selected no text on page {} in trial {} from {from:?} to {to:?} (press={pressed}, drag={dragged})",
+                    page + 1,
+                    attempt + 1
+                )
+            });
+            let begin = Instant::now();
+            assert!(h.execute("edit.copy"));
+            h.step();
+            copies.push(begin.elapsed());
+            assert_eq!(clipboard.copied().as_deref(), Some(expected.as_str()));
+            // Clear between trials so the next press starts an ordinary drag.
+            h.key_press(egui::Key::Escape);
+            h.run_steps(30);
+        }
+    }
+    for (name, samples) in [("pointer-frame", &mut frames), ("copy-frame", &mut copies)] {
+        samples.sort_unstable();
+        let ms = |p: usize| samples[(p * samples.len()).div_ceil(100) - 1].as_secs_f64() * 1000.0;
+        println!("ui-selection-benchmark\t{name}\t{}\t{:.3}\t{:.3}\t{:.3}", samples.len(), ms(50), ms(95), ms(100));
+    }
+}

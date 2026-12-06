@@ -26,7 +26,7 @@ use craft::ui::style::DataColor;
 use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 use pdfcraft_engine::text_links::TextLink;
 use pdfcraft_engine::{DocId, Edit};
-use pdfcraft_render::{DestView, DocInfo, LayerOp, LinkTarget, PageText, RenderRequest, RequestKind};
+use pdfcraft_render::{DestView, DocInfo, LayerOp, LinkTarget, PageText};
 
 use crate::{PdfCraftApp, QuickTool, RightPanel, comments};
 
@@ -323,6 +323,8 @@ pub struct PageSession {
     // PLAN: pdf-canvas-w10's `want_text` and `cache.rs` read `text_queue` as a `JobQueue`; they take this `Option`
     // (`as_mut()`), since a `JobQueue` needs the host's jobs and `DocView::new` has none.
     pub(crate) text_queue: Option<JobQueue<usize, cache::TextOutcome>>,
+    #[cfg(all(feature = "layout-model", not(target_arch = "wasm32")))]
+    semantic_text: cache::SemanticText,
     /// Highlight existing fields: the app's preference when the view was opened.
     pub highlight_fields: bool,
     /// Briefly outline an annotation after navigating to it from a panel.
@@ -447,6 +449,8 @@ impl PageSession {
             text_links: HashMap::new(),
             text_failed: HashSet::new(),
             text_queue: None,
+            #[cfg(all(feature = "layout-model", not(target_arch = "wasm32")))]
+            semantic_text: cache::SemanticText::default(),
             highlight_fields,
             flash: None,
             compare_marks: Vec::new(),
@@ -1589,7 +1593,10 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
         selection::SelectionOverlay::new(body.pages, &texts, &session.pointer_selection, selected).show_at(ui, body.rect);
     }
     image_pick::drop_stale(cx.doc, session);
-    image_pick::resolve_pending(session, cx.geometry(body), cx.doc, cx.info, cx.tools.host.jobs_shared(), cx.tools.wake);
+    // A held press can still become a text drag. Resolving a picture would clear its anchor.
+    if !ui.input(|i| i.pointer.primary_down()) {
+        image_pick::resolve_pending(session, cx.geometry(body), cx.doc, cx.info, cx.tools.host.jobs_shared(), cx.tools.wake);
+    }
     image_pick::show_picked(ui, body, session, cx.rotation, cx.info);
     if let Some(at) = cx.present_at {
         let (now, pointer) = ui.input(|i| (i.time, i.pointer.hover_pos()));
@@ -1968,11 +1975,21 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     if view.session.text_queue.is_none() {
         let ctx = ui.ctx().clone();
         let wake = craft::host::Wake::new(move || ctx.request_repaint());
+        #[cfg(all(feature = "layout-model", not(target_arch = "wasm32")))]
+        if cache::model_path().is_some() {
+            view.session.semantic_text.queue = Some(JobQueue::new(
+                app.host.jobs_shared().clone(),
+                wake.clone(),
+                QueueOptions { name: "semantic-text", lanes: 1, ..QueueOptions::default() },
+            ));
+        }
         view.session.text_queue =
             Some(JobQueue::new(app.host.jobs_shared().clone(), wake, QueueOptions { name: "text-layers", ..QueueOptions::default() }));
     }
     let (visible_pages, rest_pages) = text_demand(view, out.visible.clone(), chosen == QuickTool::Hand);
     view.want_text(&app.session, &visible_pages, &rest_pages);
+    #[cfg(all(feature = "layout-model", not(target_arch = "wasm32")))]
+    view.want_semantic_text(&app.session, &visible_pages, ui.input(|input| input.pointer.any_down()));
 
     find_bar(view, info.pages.len(), rect, tool == QuickTool::EditText && can_modify, ui);
     // The clipboard is read when Paste is invoked, so its menu stays enabled while the document is open.

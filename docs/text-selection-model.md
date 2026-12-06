@@ -12,7 +12,34 @@ cargo run --release --locked -p pdfcraft-render --features layout-model --exampl
 
 The sample generates a one-page two-column PDF in memory. To check a local document, replace `--synthetic` with its path and give a zero-based page index. The final argument is the number of repeated measurements.
 
-The model is deliberately user-supplied. Keep one loaded session, prepare only needed pages on a background worker, and consume results from the same document revision as the native glyphs. A provider and any owning page cache should distinguish document revisions and provider revisions. Preserve the active selection snapshot through the end of its gesture. Model initialization and inference have no network calls. Standard builds and wasm32 builds retain the native layout path. The browser does not instantiate this Rust provider.
+The model is user-supplied and runs on a background worker. To enable it in the desktop app, compile with the app feature and set the local ONNX path before launch.
+
+```powershell
+$env:PDFCRAFT_LAYOUT_MODEL = 'C:/models/inference.onnx'
+cargo run --release --locked -p pdfcraft --features layout-model
+```
+
+One process-wide session is reused across visible pages. The viewer starts with native layout and keeps it when model loading, inference or fusion fails, or when the hybrid graph would lose a native table. Standard and wasm32 builds retain the native path. Model initialization and inference have no network calls.
+
+The queue analyzes a page only when its native layout leaves a question the model can answer: several flows, a table or contents region, a turned line, or a line with a gap of 1.8 line heights or more. Finished analyses are cached in the per-user `Layout` cache folder (`%LOCALAPPDATA%\PdfCraft\Layout` on Windows), keyed by SHA-256 of the document bytes, the page, the drawing settings and the model revisions. The entries hold region geometry, reading-order edges and table grids, never text.
+
+## Optional table structure model
+
+A second, optional model reads each table region PP-DocLayoutV4 finds at confidence 0.8 or more. It is the Table Transformer v1.1 structure checkpoint (`microsoft/table-transformer-structure-recognition-v1.1-all`, MIT) in its published ONNX conversion. Download [onnx/model.onnx at revision 76c3afa1](https://huggingface.co/Xenova/table-transformer-structure-recognition-v1.1-all/resolve/76c3afa174a0f36bafa9438934f57dcdb6e486a5/onnx/model.onnx), 115,819,060 bytes, SHA-256 `72cc56f6db91132df16fb7f99b2b7033a287948d6c5656ecbbec195db0caad03`, and set its path before launch.
+
+```powershell
+$env:PDFCRAFT_TABLE_MODEL = 'C:/models/table-structure.onnx'
+```
+
+| Name | Type and shape | Meaning |
+|---|---|---|
+| `pixel_values` | `f32[1,3,H,W]`, longer side 800 | RGB scaled to [0, 1], normalized with mean (0.485, 0.456, 0.406) and deviation (0.229, 0.224, 0.225) |
+| `logits` | `f32[1,125,7]` | Table, column, row, column header, projected row header, spanning cell, no object |
+| `pred_boxes` | `f32[1,125,4]` | Centre x, centre y, width, height as fractions of the crop |
+
+The renderer crops the region with a 5-point margin and renders it straight at the input size, so no resampling step is needed. Objects at softmax confidence 0.5 or more are kept. Rows and columns become a partition, overlapping duplicates dropped, boundaries at the middle of each gap. Spanning cells and projected row headers snap to the rows and columns they cover by half or more, and a column header marks its rows. The glyphs are placed by `text/ruled.rs` as for a ruled grid, one word at a time.
+
+On random inputs the fp32 graph matched the PyTorch checkpoint within 3·10⁻⁵ in probability and 1.4·10⁻⁵ in box coordinates under ONNX Runtime 1.32.0. RTen took 148 ms for one crop, ONNX Runtime 115–141 ms. The published dynamic INT8 variant (30 MB) differed by up to 0.16 in class probability and 0.40 in box coordinates and ran slower on this CPU, 188–220 ms. The FP16 variant halves the file but runs no faster on CPU. Only the fp32 graph is accepted.
 
 ## Model contract
 
@@ -30,44 +57,21 @@ The [configuration](https://huggingface.co/PaddlePaddle/PP-DocLayoutV4_onnx/blob
 | `fetch_name_4` | `f32[1,300,300]` | Direct-successor logits in original query space |
 | `fetch_name_5` | `f32[1,5]` | Predicted roll, confidence, shear and two warp parameters |
 
-The provider decodes the first two outputs and retains finite, convex detections at or above 0.5 confidence. Order and warp outputs are documented for future validation. A layout-level `Table` detection gives the region outline. Rows, columns, and cells require independent native or dedicated table evidence. The fixed graph, tensor sizes and one-page limit are part of the provider's resource bounds. [Upstream tensor and postprocess contract](https://github.com/PaddlePaddle/PaddleX/blob/3ea596013bb90ae001ee4aa706814559a3432e3e/paddlex/inference/models/object_detection/modeling/pp_doclayout_v4.py#L621).
+RTen reads all six tensors. Its ONNX loader represents the query IDs as i32 values. The provider keeps the strongest finite convex detection per query at confidence 0.5 or greater, then decodes D²RO in the original query space. It builds direct-successor edges from positive logits, removes the weakest edge of each detected cycle, and ranks the weak components and their topological choices with the relative logits. Deformation values are recorded for diagnostics. [D²RO decoding specification](https://arxiv.org/html/2612.04209v1)
 
 ## Fusion with native text
 
-`PageText::layout_graph_with_vision` treats detections as evidence about native lines.
+`PageRenderer::selection_page` combines native structure tags with model evidence. Confident polygons can assign glyphs to semantic zones before baseline joining. Quad overlap and a margin over competing candidates reduce ambiguous assignment. Native lanes remain separate, and D²RO can reorder fragments only where a complete confident chain exists inside one lane. Native table structure can supply cells and spans. A model table polygon contributes region membership.
 
-1. Each detection becomes a candidate region. Only finite, convex, consistently wound detections qualify. Body classes (`Text`, `Abstract`, `Reference`, `ReferenceContent`) are accepted from 0.5 confidence. Structural classes need 0.8: `Table`, `Content` (a contents list), `FigureTitle` (a caption), `ParagraphTitle`, `DocumentTitle`, `Header`, `Footer`, `Footnote`, `DisplayFormula` and `AsideText`. Pictures, charts, seals and formula numbers name no text region and are ignored.
-2. Each native line is measured against every candidate whose box meets the line's. Up to 24 of the line's glyphs are sampled along it. The share of each glyph quad's area inside the candidate polygon is computed by convex clipping, not centre points. A candidate holds the line when it covers at least 0.8 of that area and scores, as coverage times confidence, 0.12 above the best candidate of another kind. An overlapping or unsure line is left to the native graph. Equal scores go to the earlier detection.
-3. The graph is rebuilt over the same lines in the same order. A region ends wherever the holding candidate changes, except between body-text candidates and lines no candidate holds: the model often splits one paragraph into several boxes. A structural candidate gives its region its kind. A table candidate makes its lines a table region even when the lines show no cells. The selection then takes rows inside it (`PageText::table_rows`) even when the cells read like running text.
-
-No line, glyph or reading-order position changes, so Copy, Find and highlights keep the native text and geometry. More than 300 detections, or more than 100,000 line × detection pairs, leave the native graph unchanged. So does evidence in which no structural region holds a line. `a_table_the_model_sees_selects_by_rows` covers the table case with simulated detections. `hostile_layout_evidence_keeps_every_native_line` covers malformed, conflicting and excessive detections.
-
-Not used yet: the successor and relative-order logits, the warp parameters, and the model's own boundaries between body-text boxes. Using them would mean reordering native text from evidence nobody has validated on these documents.
+The later graph stage also has a line-level assignment using sampled native glyph quads. This path supplies role and region evidence when early fusion cannot reliably distinguish multiple zones. The harness records a late-fusion-only comparison alongside viewer processing.
 
 ## Measured compatibility
 
-On Windows x86-64, AMD Ryzen 7 PRO 4750G and about 15.4 GiB physical RAM, the Rust release example loaded the model in 381 ms (including file read and SHA-256), then took 3,284 ms to render and detect page 0 on its first call. Seven warm render-and-detect calls took 3,101–4,986 ms with a median of 3,910 ms. The example's peak working set sampled via the Windows process counter was about 494 MiB. This is one synthetic document under ordinary workstation load. The model found the title (0.971 confidence) and proposed one text region (0.540) spanning both columns. This is direct evidence for retaining native column boundaries.
+With identical 800 × 800 RGB inputs on a fixed 18-image subset, RTen and ONNX Runtime 1.32.0 agreed on all 280 retained detections. The maximum quad difference was 0.000396 px. Against the official Transformers 5.24.1 postprocessor using the ONNX relative and successor tensors, all 3,218 comparable rank pairs agreed. The check used query IDs to compare ranks and matched actual geometry separately. [Official postprocessor interface](https://huggingface.co/docs/transformers/v5.24.1/en/model_doc/pp_doclayout_v4)
 
-The unmodified V4 and V3 ONNX exports also ran with ONNX Runtime 1.32.0 CPU on a separately generated raster. V4 (ONNX opset 16 including `GridSample`, `Einsum`, `NonZero` and `EyeLike`) returned polygons and the six tensors above. V3 (opset 17) returned 300 detections with seven fields, a row count, and up to 48 MB of i32 masks for a single page. V4 was selected for the native provider because it exposes quadrilaterals directly, and the RTen version already present in the workspace executed that pinned graph. ONNX Runtime is independent compatibility evidence. No comparative selection accuracy claim is inferred from this smoke test. FP16, quantized variants, held-out accuracy and browser execution remain unmeasured.
+On the original magazine, two Windows release runs took 236–465 ms to read, verify and initialize the model. In the guarded run, median analysis including rasterization, inference and D²RO was 1,103 ms per page (p95 1,405 ms). Median RTen inference was 1,045 ms and D²RO decoding was 0.031 ms. Peak process working set measured in a separate run of the same benchmark was 529 MiB with the model and 22 MiB for native. [Benchmark scope and results](text-selection-benchmark.md)
 
-The browser route would require a separately validated ORT Web worker and backend tests. WASM is broadly supported, while WebGPU availability and operator coverage depend on the browser and backend. Keep the 137 MB model, runtime allocations and resource contention in that decision. [ONNX Runtime Web provider support](https://onnxruntime.ai/docs/get-started/with-javascript/web.html).
-
-### Hybrid arm on the mandatory fixtures
-
-The same machine ran `selection_bench hybrid` over the eight fixture pages with the release build. Loading and checking the model took 325 ms. Rendering and detection took 795–1,393 ms a page, median about 805 ms, on a background thread. The pointer p95 over 192 moves a page was 0.145 ms or less, as no inference runs during a drag. All six checks pass, as they do without the model.
-
-| Page | Detections | Region kinds, native graph | Region kinds, with evidence |
-|---|---:|---|---|
-| PDFBOX-1049 p3 | 71 | | Header, Heading |
-| PDFBOX-1118 p1 | 25 | | Footer |
-| PDFBOX-2000 p1 | 11 | | Heading, Title |
-| PDFBOX-2000 p2 | 10 | | Heading |
-| PDFBOX-2000 p3 | 9 | | Caption, Heading |
-| PDFBOX-2043 p1 | 19 | | Caption, Footer, Table |
-| PDFBOX-398 p1 | 42 | | Title |
-| PDFBOX-980 p3 | 12 | Table | Caption, Header, Table |
-
-These kinds come from the model and were not annotated independently. The table on PDFBOX-2043 changes how a drag inside it selects: by rows, even across cells that read like running text. None of the six checks measures that, so the model's contribution to selection accuracy on real documents remains unmeasured. Keep the model opt-in until an annotated set shows a gain.
+CPU inference uses the pinned FP32 export. An ONNX Runtime dynamic INT8 trial targeting constant-weight MatMul/Gemm left the operator inventory unchanged and produced a slightly larger file. It supplied no quantized-kernel result. FP16, GPU execution and browser inference remain unmeasured.
 
 ## Model and dependency inventory
 
@@ -77,7 +81,11 @@ These kinds come from the model and were not annotated independently. The table 
 | [PaddlePaddle PP-DocLayoutV4 safetensors](https://huggingface.co/PaddlePaddle/PP-DocLayoutV4_safetensors) | Apache-2.0 | `129c3f7aa406953441d56d443ac6883733d69f24` | Publisher's alternative source, API lists 137,713,624 bytes and SHA-256 `93a2f6c7a0bdfe5c1d362d8494f042529fe62418967adeaa9126450a48cc38ee`; bytes unmeasured |
 | [PaddlePaddle PP-DocLayoutV3 ONNX](https://huggingface.co/PaddlePaddle/PP-DocLayoutV3_onnx) | Apache-2.0 | `46bbdf188bb0a772c08aed74882ce7e51a8f1ea6` | Verified 130,502,049 bytes, SHA-256 `45bf71750b00739a41fc209f132eb104a4d6b5bb29483c9078164d8b87cf28ba`; comparison only |
 | [PaddleX](https://github.com/PaddlePaddle/PaddleX) and [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) | Apache-2.0 | PaddleX `3ea596013bb90ae001ee4aa706814559a3432e3e` for the export contract | Documentation and specification only |
+| [Table Transformer v1.1 structure weights](https://huggingface.co/microsoft/table-transformer-structure-recognition-v1.1-all) | MIT | `7587a7ef111d9dcbf8ac695f1376ab7014340a0c` | Source of the optional table model |
+| [Table Transformer ONNX conversion](https://huggingface.co/Xenova/table-transformer-structure-recognition-v1.1-all) | Conversion of the MIT weights | `76c3afa174a0f36bafa9438934f57dcdb6e486a5` | User-installed, verified fp32 graph |
+| [TableFormer V2](https://huggingface.co/docling-project/TableFormerV2) | Apache-2.0 | `e41ba5da7ef69004f4b329168791c2987abf917c` | Preview release, not evaluated |
 | [RTen](https://crates.io/crates/rten), [rten-onnx](https://crates.io/crates/rten-onnx) | MIT OR Apache-2.0 | `0.26.0` | Existing workspace runtime, optional native inference |
+| [icu_segmenter](https://crates.io/crates/icu_segmenter) | Unicode-3.0 | `2.3.0` in Cargo.lock | Existing workspace dependency, word boundaries for double-click on native targets |
 | [sha2](https://crates.io/crates/sha2) | MIT OR Apache-2.0 | `0.11.1` in Cargo.lock | Existing workspace dependency, optional integrity checks |
 | [ONNX Runtime](https://github.com/microsoft/onnxruntime/blob/main/LICENSE) | MIT | `1.32.0` for the CPU smoke | Independent evaluation |
 

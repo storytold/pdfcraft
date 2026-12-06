@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use super::{GlyphDrawMode, PageText, PathDrawMode, Rect};
+use super::{GlyphDrawMode, PageText, PathDrawMode, Rect, structure::Tag};
 
 const MAX_DRAW_RECORDS: usize = 200_000;
 const MAX_RULINGS: usize = 8_192;
@@ -15,6 +15,7 @@ pub struct NativePageText {
     pub draws: Vec<NativeGlyph>,
     pub rulings: Vec<Ruling>,
     pub evidence_truncated: bool,
+    pub(super) tag_zones: Vec<Option<Tag>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -122,7 +123,14 @@ impl Evidence {
         self.rulings.push(Ruling { bounds: bounds(rect), stroked: matches!(mode, PathDrawMode::Stroke(_)) });
     }
 
-    pub(super) fn finish(self, text: PageText, sources: Vec<GlyphSource>) -> NativePageText {
-        NativePageText { text, sources, draws: self.draws, rulings: self.rulings, evidence_truncated: self.truncated }
+    pub(super) fn zone(&self, source: &GlyphSource, tagged: &super::HashMap<i32, Tag>) -> Option<Tag> {
+        let draws = self.draws.get(source.draws.start as usize..source.draws.end as usize)?;
+        let zone = |draw: &NativeGlyph| (!draw.annotation).then(|| tagged.get(&draw.mcid?).copied()).flatten();
+        let first = zone(draws.first()?)?;
+        draws.iter().all(|draw| zone(draw) == Some(first)).then_some(first)
+    }
+
+    pub(super) fn finish(self, text: PageText, sources: Vec<GlyphSource>, tag_zones: Vec<Option<Tag>>) -> NativePageText {
+        NativePageText { text, sources, draws: self.draws, rulings: self.rulings, evidence_truncated: self.truncated, tag_zones }
     }
 }

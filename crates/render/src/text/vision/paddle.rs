@@ -9,9 +9,8 @@ use std::sync::{Arc, Mutex};
 use rten::{Model, NodeId, RunOptions, ThreadPool, Value};
 use sha2::{Digest, Sha256};
 
-use super::{LayoutClass, LayoutProvider, MAX_REGIONS, VisionError, VisionImage, VisionRegion, raster_pixels};
+use super::{LayoutClass, LayoutProvider, MAX_REGIONS, VisionError, VisionImage, VisionLayout, VisionRegion, raster_pixels, reading_order};
 
-const MODEL_REVISION: &str = "70eac53301e3c064b848e7c9ec89b30a6f8d65ff";
 const MODEL_SHA256: [u8; 32] = [
     0x88, 0x72, 0x90, 0x81, 0xd0, 0x54, 0x08, 0xc7, 0x43, 0x5a, 0x0c, 0x87, 0x66, 0xdc, 0x62, 0xf0, 0x3d, 0x65, 0x57, 0x67, 0xcc, 0xa2, 0x20, 0xba,
     0xe0, 0x07, 0x42, 0xe7, 0xa0, 0xcd, 0xf4, 0x9a,
@@ -21,40 +20,12 @@ const EDGE: usize = 800;
 const FIELDS_PER_DETECTION: usize = 10;
 const MIN_CONFIDENCE: f32 = 0.5;
 
-const CLASSES: [LayoutClass; 25] = [
-    LayoutClass::Abstract,
-    LayoutClass::Algorithm,
-    LayoutClass::AsideText,
-    LayoutClass::Chart,
-    LayoutClass::Content,
-    LayoutClass::DisplayFormula,
-    LayoutClass::DocumentTitle,
-    LayoutClass::FigureTitle,
-    LayoutClass::Footer,
-    LayoutClass::FooterImage,
-    LayoutClass::Footnote,
-    LayoutClass::FormulaNumber,
-    LayoutClass::Header,
-    LayoutClass::HeaderImage,
-    LayoutClass::Image,
-    LayoutClass::InlineFormula,
-    LayoutClass::Number,
-    LayoutClass::ParagraphTitle,
-    LayoutClass::Reference,
-    LayoutClass::ReferenceContent,
-    LayoutClass::Seal,
-    LayoutClass::Table,
-    LayoutClass::Text,
-    LayoutClass::VerticalText,
-    LayoutClass::VisionFootnote,
-];
-
 /// The supported PP-DocLayoutV4 model in a local RTen session. Keep one session per process
 /// and share it across background jobs. One inference at a time bounds scratch memory.
 pub struct PpDocLayoutV4 {
     model: Model,
     input: [NodeId; 3],
-    output: [NodeId; 2],
+    output: [NodeId; 6],
     thread_pool: Arc<ThreadPool>,
     active: Mutex<()>,
 }
@@ -63,6 +34,7 @@ impl PpDocLayoutV4 {
     /// Load only the pinned release. Check the exact bytes before passing the model to RTen.
     /// This does filesystem and model initialization work and belongs on a background worker.
     pub fn load(path: &Path) -> Result<Self, VisionError> {
+        let mut timer = crate::raster::SelectionTimer::start();
         if !path.metadata()?.is_file() {
             return Err(VisionError::Integrity);
         }
@@ -73,36 +45,55 @@ impl PpDocLayoutV4 {
         }
         let mut bytes = Vec::with_capacity(MODEL_BYTES + 1);
         file.take(MODEL_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+        timer.phase("model-read");
         if bytes.len() != MODEL_BYTES || Sha256::digest(&bytes).as_slice() != MODEL_SHA256 {
             return Err(VisionError::Integrity);
         }
+        timer.phase("model-sha256");
         let model = Model::load(bytes).map_err(runtime_error)?;
         let input = [
             model.node_id("im_shape").map_err(runtime_error)?,
             model.node_id("image").map_err(runtime_error)?,
             model.node_id("scale_factor").map_err(runtime_error)?,
         ];
-        let output = [model.node_id("fetch_name_0").map_err(runtime_error)?, model.node_id("fetch_name_1").map_err(runtime_error)?];
+        let output = [
+            model.node_id("fetch_name_0").map_err(runtime_error)?,
+            model.node_id("fetch_name_1").map_err(runtime_error)?,
+            model.node_id("fetch_name_2").map_err(runtime_error)?,
+            model.node_id("fetch_name_3").map_err(runtime_error)?,
+            model.node_id("fetch_name_4").map_err(runtime_error)?,
+            model.node_id("fetch_name_5").map_err(runtime_error)?,
+        ];
         let threads = std::thread::available_parallelism().map_or(1, |count| count.get().min(4));
-        Ok(Self { model, input, output, thread_pool: Arc::new(ThreadPool::with_num_threads(threads)), active: Mutex::new(()) })
+        let thread_pool = Arc::new(ThreadPool::with_num_threads(threads));
+        timer.phase("rten-load");
+        Ok(Self { model, input, output, thread_pool, active: Mutex::new(()) })
     }
 }
 
 impl LayoutProvider for PpDocLayoutV4 {
     fn revision(&self) -> &'static str {
-        MODEL_REVISION
+        "70eac53301e3c064b848e7c9ec89b30a6f8d65ff+d2ro-1"
     }
 
     fn detect(&self, image: VisionImage<'_>) -> Result<Vec<VisionRegion>, VisionError> {
+        Ok(self.analyze(image)?.regions)
+    }
+
+    fn analyze(&self, image: VisionImage<'_>) -> Result<VisionLayout, VisionError> {
         let pixels = raster_pixels(image.width, image.height)?;
         if image.rgb.len() != 3 * pixels {
             return Err(VisionError::Raster);
         }
         let _active = self.active.try_lock().map_err(|_| VisionError::Busy)?;
+        let mut timer = crate::raster::SelectionTimer::start();
+        let pixels = resize_rgb(&image);
+        timer.phase("image-preprocess");
         let im_shape = Value::from_shape([1, 2], vec![EDGE as f32; 2]).map_err(runtime_error)?;
         let scale = Value::from_shape([1, 2], vec![EDGE as f32 / image.height as f32, EDGE as f32 / image.width as f32]).map_err(runtime_error)?;
-        let tensor = Value::from_shape([1, 3, EDGE, EDGE], resize_rgb(&image)).map_err(runtime_error)?;
-        let [boxes, count] = self
+        let tensor = Value::from_shape([1, 3, EDGE, EDGE], pixels).map_err(runtime_error)?;
+        timer.phase("input-tensor-wrap");
+        let [boxes, count, queries, relative, successor, deform] = self
             .model
             .run_n(
                 self.input.into_iter().zip([im_shape.into(), tensor.into(), scale.into()]).collect(),
@@ -110,12 +101,54 @@ impl LayoutProvider for PpDocLayoutV4 {
                 Some(RunOptions::default().with_thread_pool(Some(self.thread_pool.clone()))),
             )
             .map_err(runtime_error)?;
+        timer.phase("rten-inference");
         let ([rows, fields], boxes) = boxes.into_shape_vec::<f32, 2>().map_err(|_| VisionError::Output)?;
         let ([count_shape], count) = count.into_shape_vec::<i32, 1>().map_err(|_| VisionError::Output)?;
-        if rows != MAX_REGIONS || fields != FIELDS_PER_DETECTION || count_shape != 1 || count.as_slice() != [MAX_REGIONS as i32] {
+        // RTen represents integral ONNX tensors as i32. Query IDs are in 0..300.
+        let (query_shape, queries) = queries.into_shape_vec::<i32, 2>().map_err(|_| VisionError::Output)?;
+        let (relative_shape, relative) = relative.into_shape_vec::<f32, 3>().map_err(|_| VisionError::Output)?;
+        let (successor_shape, successor) = successor.into_shape_vec::<f32, 3>().map_err(|_| VisionError::Output)?;
+        let (deform_shape, deform) = deform.into_shape_vec::<f32, 2>().map_err(|_| VisionError::Output)?;
+        if rows != MAX_REGIONS
+            || fields != FIELDS_PER_DETECTION
+            || count_shape != 1
+            || count.as_slice() != [MAX_REGIONS as i32]
+            || query_shape != [1, rows]
+            || relative_shape != [1, MAX_REGIONS, MAX_REGIONS]
+            || successor_shape != relative_shape
+            || deform_shape != [1, 5]
+        {
             return Err(VisionError::Output);
         }
-        Ok(boxes.as_chunks::<FIELDS_PER_DETECTION>().0.iter().filter_map(|row| detection(row, image.width, image.height)).collect())
+        let deformation: [f32; 5] = deform.try_into().map_err(|_| VisionError::Output)?;
+        if !deformation.iter().all(|n| n.is_finite()) {
+            return Err(VisionError::Output);
+        }
+        let mut selected: [Option<usize>; MAX_REGIONS] = [None; MAX_REGIONS];
+        let mut regions: Vec<VisionRegion> = Vec::new();
+        let mut ids = Vec::new();
+        for (row, query) in boxes.as_chunks::<FIELDS_PER_DETECTION>().0.iter().zip(queries) {
+            let query = usize::try_from(query).map_err(|_| VisionError::Output)?;
+            let slot = selected.get_mut(query).ok_or(VisionError::Output)?;
+            let Some(region) = detection(row, image.width, image.height) else { continue };
+            // Multiple labels can be proposed for the same query. Keep the highest-confidence
+            // valid one so query-level relations have a single endpoint.
+            if let Some(index) = *slot {
+                if region.confidence > regions[index].confidence {
+                    regions[index] = region;
+                }
+            } else {
+                *slot = Some(regions.len());
+                regions.push(region);
+                ids.push(query);
+            }
+        }
+        timer.phase("detector-postprocess");
+        let (order, successors) = reading_order::decode(&ids, &relative, &successor)?;
+        let mut detected: Vec<_> = regions.into_iter().map(Some).collect();
+        let regions = order.into_iter().filter_map(|i| detected[i].take()).collect();
+        timer.phase("d2ro-decode");
+        Ok(VisionLayout { regions, successors, deformation: Some(deformation), tables: Vec::new() })
     }
 }
 
@@ -125,7 +158,7 @@ fn runtime_error(error: impl std::fmt::Display) -> VisionError {
 
 fn detection(row: &[f32; FIELDS_PER_DETECTION], width: u32, height: u32) -> Option<VisionRegion> {
     let &[label, confidence, x0, y0, x1, y1, x2, y2, x3, y3] = row;
-    if !(MIN_CONFIDENCE..=1.0).contains(&confidence) || !(0.0..CLASSES.len() as f32).contains(&label) || label.fract() != 0.0 {
+    if !(MIN_CONFIDENCE..=1.0).contains(&confidence) || !(0.0..LayoutClass::ALL.len() as f32).contains(&label) || label.fract() != 0.0 {
         return None;
     }
     let quad = [[x0, y0], [x1, y1], [x2, y2], [x3, y3]];
@@ -144,7 +177,7 @@ fn detection(row: &[f32; FIELDS_PER_DETECTION], width: u32, height: u32) -> Opti
     if !turns.iter().all(|turn| *turn > 0.0) && !turns.iter().all(|turn| *turn < 0.0) {
         return None;
     }
-    Some(VisionRegion { class: *CLASSES.get(label as usize)?, confidence, quad })
+    Some(VisionRegion { class: *LayoutClass::ALL.get(label as usize)?, confidence, quad })
 }
 
 /// The export uses an 800×800 bicubic resize, regardless of the raster's aspect ratio.

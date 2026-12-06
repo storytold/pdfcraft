@@ -37,6 +37,9 @@ unicode-bidi = "0.3"
 unicode-segmentation = "1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Word boundaries for double-click selection (UAX #29 with dictionaries for scripts written without spaces); the
+# version and data pdfcraft-edit already uses for line breaking.
+icu_segmenter = { version = "2.3", default-features = false, features = ["compiled_data"] }
 # Reuse the OCR runtime and checksum dependency for an explicitly installed layout model.
 rten = { version = "0.26.0", default-features = false, features = ["onnx_format"], optional = true }
 sha2 = { version = "0.11", optional = true }
@@ -46,6 +49,7 @@ sha2 = { version = "0.11", optional = true }
 getrandom = { version = "0.4", features = ["wasm_js"] }
 
 [dev-dependencies]
+sha2 = "0.11"
 # Existing backend-level regressions use the same pinned sources as the shared facade.
 hayro = { workspace = true }
 hayro-syntax = { workspace = true }

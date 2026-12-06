@@ -167,12 +167,18 @@ impl DocumentCopyJob {
 
     /// A copy of the reading-order text `span` covers: its pages as [`Self::of`] takes them, every
     /// other page skipped.
-    pub(crate) fn of_selection(v: &DocView, doc: &pdfcraft_engine::Document, span: crate::canvas::TextSpan) -> DocumentCopyJob {
+    pub(crate) fn of_selection(v: &DocView, doc: &pdfcraft_engine::Document, mut span: crate::canvas::TextSpan) -> DocumentCopyJob {
         let mut job = DocumentCopyJob::of(v, doc);
         for (page, p) in job.pages.iter_mut().enumerate() {
             if page < span.start.0 || page > span.end.0 {
                 *p = CopyPage::Skip;
             }
+        }
+        // Store the visible endpoint clusters before leaving the UI's text snapshot.
+        for (is_start, endpoint) in [(true, &mut span.start), (false, &mut span.end)] {
+            let Some(index) = v.session.selection_layouts.get(&endpoint.0) else { continue };
+            let range = index.whole_clusters(endpoint.1..endpoint.1.saturating_add(1));
+            endpoint.1 = if is_start { range.start } else { range.end.saturating_sub(1) };
         }
         job.span = Some(span);
         job
@@ -209,16 +215,19 @@ impl DocumentCopyJob {
                         let config = pdfcraft_render::RenderConfig { password: self.password.clone(), ..Default::default() };
                         pdfcraft_render::PageRenderer::new(self.bytes.clone(), config)
                     });
-                    let req = pdfcraft_render::RenderRequest {
-                        page,
-                        kind: pdfcraft_render::RequestKind::Text,
-                        tile: None,
-                        scale: 1.0,
-                        tag: 0,
-                        preview: false,
-                    };
-                    if let Some(t) = r.render(req).text {
-                        push(part(page, &t));
+                    if let Ok((text, graph)) = r.selection_page(page, None) {
+                        if let Some(span) = span {
+                            if let Some(range) = span.on(page, text.glyphs.len()) {
+                                let range = if range.len() == text.glyphs.len() {
+                                    range
+                                } else {
+                                    pdfcraft_render::text::selection::SelectionLayout::from_graph(&text, graph).whole_clusters(range)
+                                };
+                                push(text.text_of(range));
+                            }
+                        } else {
+                            push(part(page, &text));
+                        }
                     }
                 }
                 CopyPage::Skip => {}

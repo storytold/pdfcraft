@@ -2,6 +2,8 @@
 
 use std::collections::{BTreeSet, VecDeque};
 
+use crate::vision::VisionSuccessor;
+
 use super::{
     HashMap,
     layout::union,
@@ -14,9 +16,9 @@ const FRAGMENT_NEIGHBORS: usize = 48;
 const BLOCK_NEIGHBORS: usize = 96;
 
 pub(super) fn join_fragments(segs: Vec<Seg>) -> Vec<Seg> {
-    let mut groups: HashMap<u32, Vec<usize>> = HashMap::new();
+    let mut groups: HashMap<(u32, Option<usize>), Vec<usize>> = HashMap::new();
     for (i, seg) in segs.iter().enumerate() {
-        groups.entry(seg.region).or_default().push(i);
+        groups.entry((seg.region, seg.zone)).or_default().push(i);
     }
     let mut slots: Vec<Option<Seg>> = segs.into_iter().map(Some).collect();
     for mut group in groups.into_values() {
@@ -93,42 +95,27 @@ const GRID_SEGMENTS: usize = 50_000;
 /// running text (columns of prose the cut did not part), and rows beside lines of a running-text column that goes on
 /// above or below them (notes in the margin of a column).
 pub(super) fn join_grid_rows(segs: Vec<Seg>) -> Vec<Seg> {
-    let mut regions: HashMap<u32, Vec<usize>> = HashMap::new();
+    let mut regions: HashMap<(u32, Option<usize>), Vec<usize>> = HashMap::new();
     for (i, seg) in segs.iter().enumerate().filter(|(_, s)| !s.barcode) {
-        regions.entry(seg.region).or_default().push(i);
+        regions.entry((seg.region, seg.zone)).or_default().push(i);
     }
     let mut joined: Vec<Vec<usize>> = Vec::new();
+    let mut used = vec![false; segs.len()];
     for ids in regions.values_mut().filter(|ids| ids.len() <= GRID_SEGMENTS) {
-        ids.sort_by(|&a, &b| baseline(&segs[a]).total_cmp(&baseline(&segs[b])).then(segs[a].bbox[0].total_cmp(&segs[b].bbox[0])));
-        let mut rows: Vec<Vec<usize>> = Vec::new();
-        let mut start = 0;
-        while let Some(&first) = ids.get(start) {
-            let h0 = segs[first].h.max(0.1);
-            let level =
-                |&&i: &&usize| (baseline(&segs[i]) - baseline(&segs[first])).abs() < 0.2 * h0.min(segs[i].h) && (segs[i].h / h0 - 1.0).abs() < 0.35;
-            let end = start + ids[start..].iter().take_while(level).count().max(1);
-            let mut row = ids[start..end].to_vec();
-            row.sort_by(|&a, &b| segs[a].bbox[0].total_cmp(&segs[b].bbox[0]));
-            rows.push(row);
-            start = end;
+        ids.sort_by(|&a, &b| segs[a].h.total_cmp(&segs[b].h));
+        let mut sized = ids.as_slice();
+        while let Some(&first) = sized.first() {
+            let end = sized.partition_point(|&i| segs[i].h <= segs[first].h * 1.08);
+            let mut family = sized[..end].to_vec();
+            sized = &sized[end..];
+            let rows = grid_baselines(&segs, &mut family, true);
+            // Several aligned rows of like-sized text establish a grid even when the map or
+            // sidebar beside it has unrelated text on the same baseline.
+            collect_grid_rows(&segs, &rows, 5, &mut used, &mut joined);
         }
-        let mut k = 0;
-        while k < rows.len() {
-            let mut end = k + 1;
-            let mut pitch: Option<f32> = None;
-            while let Some(next) = rows.get(end).filter(|next| lined_up(&segs, &rows[end - 1], next)) {
-                let step = baseline(&segs[next[0]]) - baseline(&segs[rows[end - 1][0]]);
-                if pitch.is_some_and(|p| (step - p).abs() > GRID_EVEN * p) {
-                    break;
-                }
-                pitch = Some(step);
-                end += 1;
-            }
-            if end - k >= GRID_ROWS && rows[k].len() >= GRID_COLUMNS && !running_text(&segs, &rows, k..end) {
-                joined.extend(rows[k..end].iter().cloned());
-            }
-            k = end;
-        }
+        let mut remaining: Vec<_> = ids.iter().copied().filter(|&i| !used[i]).collect();
+        let rows = grid_baselines(&segs, &mut remaining, false);
+        collect_grid_rows(&segs, &rows, GRID_ROWS, &mut used, &mut joined);
     }
     let mut slots: Vec<Option<Seg>> = segs.into_iter().map(Some).collect();
     for row in joined {
@@ -139,6 +126,83 @@ pub(super) fn join_grid_rows(segs: Vec<Seg>) -> Vec<Seg> {
         }
     }
     slots.into_iter().flatten().collect()
+}
+
+fn grid_baselines(segs: &[Seg], ids: &mut [usize], separate_lanes: bool) -> Vec<Vec<usize>> {
+    ids.sort_by(|&a, &b| baseline(&segs[a]).total_cmp(&baseline(&segs[b])).then(segs[a].bbox[0].total_cmp(&segs[b].bbox[0])));
+    let mut rows = Vec::new();
+    let mut start = 0;
+    while let Some(&first) = ids.get(start) {
+        let h0 = segs[first].h.max(0.1);
+        let same =
+            |&&i: &&usize| (baseline(&segs[i]) - baseline(&segs[first])).abs() < 0.2 * h0.min(segs[i].h) && (segs[i].h / h0 - 1.0).abs() < 0.35;
+        let end = start + ids[start..].iter().take_while(same).count().max(1);
+        let mut row = ids[start..end].to_vec();
+        row.sort_by(|&a, &b| segs[a].bbox[0].total_cmp(&segs[b].bbox[0]));
+        if separate_lanes {
+            // A gap larger than a prose line separates distant objects on the same baseline.
+            rows.extend(row.chunk_by(|&a, &b| horizontal_gap(&segs[a], &segs[b]) <= 12.0 * h0).filter(|r| r.len() >= 2).map(<[_]>::to_vec));
+        } else {
+            rows.push(row);
+        }
+        start = end;
+    }
+    rows
+}
+
+fn collect_grid_rows(segs: &[Seg], rows: &[Vec<usize>], min_rows: usize, used: &mut [bool], joined: &mut Vec<Vec<usize>>) {
+    let mut k = 0;
+    while k < rows.len() {
+        let mut end = k + 1;
+        let mut pitch: Option<f32> = None;
+        while let Some(next) = rows.get(end).filter(|next| lined_up(segs, &rows[end - 1], next)) {
+            let step = baseline(&segs[next[0]]) - baseline(&segs[rows[end - 1][0]]);
+            if pitch.is_some_and(|p| (step - p).abs() > GRID_EVEN * p) {
+                break;
+            }
+            pitch = Some(step);
+            end += 1;
+        }
+        if end - k >= min_rows && rows[k].len() >= GRID_COLUMNS && !running_text(segs, rows, k..end) {
+            let mut top = k;
+            // A multiline header can occupy fewer columns than the body. Project nearby
+            // lines onto the body columns before they get ordered as independent blocks.
+            if let Some(pitch) = pitch.filter(|_| min_rows > GRID_ROWS) {
+                let body = &rows[k..end];
+                let lane: Vec<_> = (0..rows[k].len())
+                    .filter_map(|column| {
+                        body.iter().map(|row| segs[row[column]].bbox).reduce(|mut bounds, other| {
+                            union(&mut bounds, &other);
+                            bounds
+                        })
+                    })
+                    .collect();
+                for before in (k.saturating_sub(4)..k).rev() {
+                    let cells = &rows[before];
+                    let step = baseline(&segs[rows[top][0]]) - baseline(&segs[cells[0]]);
+                    let mut columns = lane.iter();
+                    let aligned = cells.iter().all(|&id| {
+                        let s = &segs[id];
+                        columns.any(|&bounds| {
+                            let mid = (s.bbox[0] + s.bbox[2]) * 0.5;
+                            (bounds[0] - s.h..=bounds[2] + s.h).contains(&mid)
+                        })
+                    });
+                    if !aligned || !(0.5 * pitch..=2.1 * pitch).contains(&step) || cells.iter().any(|&i| used[i]) {
+                        break;
+                    }
+                    top = before;
+                }
+            }
+            for row in &rows[top..end] {
+                for &i in row {
+                    used[i] = true;
+                }
+                joined.push(row.clone());
+            }
+        }
+        k = end;
+    }
 }
 
 /// A segment's baseline, a fifth of its em box above its bottom, as [`super::order::same_line`] takes it.
@@ -221,10 +285,10 @@ pub(super) fn group_blocks(segs: &[Seg]) -> Vec<Block> {
     let mut by_top: Vec<usize> = (0..segs.len()).collect();
     by_top.sort_by(|&a, &b| segs[a].bbox[1].total_cmp(&segs[b].bbox[1]));
     let mut blocks: Vec<Block> = Vec::new();
-    let mut active: HashMap<u32, VecDeque<usize>> = HashMap::new();
+    let mut active: HashMap<(u32, Option<usize>), VecDeque<usize>> = HashMap::new();
     for i in by_top {
         let seg = &segs[i];
-        let nearby = active.entry(seg.region).or_default();
+        let nearby = active.entry((seg.region, seg.zone)).or_default();
         let target = nearby
             .iter()
             .copied()
@@ -273,7 +337,7 @@ fn beside_left(a: &[f32; 4], b: &[f32; 4]) -> bool {
 /// Resolve conflicting row and column continuations inside each region. Candidate
 /// edges are generated within a bounded frontier in stable top order. Once a block
 /// is emitted, it is removed from the frontier, so cycles cannot force a retry.
-pub(super) fn order_blocks(segs: &[Seg], blocks: &[Block]) -> Vec<usize> {
+pub(super) fn order_blocks(segs: &[Seg], blocks: &[Block], successors: &[VisionSuccessor]) -> Vec<usize> {
     let first = |b: usize| blocks[b].lines.first().and_then(|&s| segs.get(s));
     let (mut text, barcodes): (Vec<usize>, Vec<usize>) = (0..blocks.len()).partition(|&b| first(b).is_none_or(|s| !s.barcode));
     let region_of = |b: usize| first(b).map_or(0, |s| s.region);
@@ -282,6 +346,7 @@ pub(super) fn order_blocks(segs: &[Seg], blocks: &[Block]) -> Vec<usize> {
     let first_line = |b: usize| first(b).map_or(blocks[b].bounds, |s| s.bbox);
     let top_index = |y: f32| blocks.partition_point(|block| block.bounds[1] < y);
     for region in text.chunk_by(|&a, &b| region_of(a) == region_of(b)) {
+        let from = order.len();
         // Blocks have already been created in stable top order.
         let mut remaining: BTreeSet<usize> = region.iter().copied().collect();
         let mut previous: Option<usize> = None;
@@ -320,6 +385,21 @@ pub(super) fn order_blocks(segs: &[Seg], blocks: &[Block]) -> Vec<usize> {
             remaining.remove(&pick);
             order.push(pick);
             previous = Some(pick);
+        }
+        if !successors.is_empty() {
+            let zone = |b| first(b).and_then(|s| s.zone);
+            let ids: Option<BTreeSet<_>> = order[from..].iter().map(|&b| zone(b)).collect();
+            // The vision head can keep column blocks together within one native region
+            // when every block is assigned and each consecutive zone has a direct edge.
+            if ids.is_some_and(|ids| {
+                ids.len() >= 2
+                    && ids
+                        .iter()
+                        .zip(ids.iter().skip(1))
+                        .all(|(&from, &to)| successors.iter().any(|edge| edge.from == from && edge.to == to && edge.probability >= 0.8))
+            }) {
+                order[from..].sort_by_key(|&b| zone(b));
+            }
         }
     }
     order.extend(barcodes);

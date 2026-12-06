@@ -2898,6 +2898,26 @@ fn rtl_line_with_number_and_punctuation_reads_in_logical_order() {
     assert_eq!(line(&["Total", "םולש", "price"]), "Total שלום price");
 }
 
+/// Within a run of glyphs set without word gaps, a double click takes one word by Unicode word boundaries: a word
+/// leaves the comma set against it, and a Chinese phrase gives one of its words, not the whole run.
+#[test]
+fn a_double_click_takes_one_word_of_a_run_without_gaps() {
+    let run = |chars: &[&str]| PageText {
+        glyphs: chars.iter().map(|s| TextGlyph { text: (*s).into(), rect: [0.0; 4], quad: [[0.0; 2]; 4], direction: [1.0, 0.0] }).collect(),
+        line_of: vec![0; chars.len()],
+        space_before: vec![false; chars.len()],
+        truncated: false,
+    };
+    let latin = run(&["w", "o", "r", "d", ","]);
+    assert_eq!(latin.word_at(1), Some((0, 3)));
+    assert_eq!(latin.word_at(4), Some((4, 4)));
+    let chinese = run(&["我", "们", "在", "学", "习", "中", "文"]);
+    let (from, to) = chinese.word_at(0).expect("a word");
+    assert!(from == 0 && to < chinese.glyphs.len() - 1, "{from}..={to}");
+    let (from, to) = chinese.word_at(4).expect("a word");
+    assert!(from > 0 && from <= 4 && to >= 4, "{from}..={to}");
+}
+
 /// Two lines, "ab cd" and "e fg": words stop at blank glyphs, word gaps and line ends.
 #[test]
 fn words_and_lines_around_a_glyph() {
@@ -4916,6 +4936,226 @@ fn a_text_snapshot_ties_glyphs_to_their_draws() {
     assert!(snapshot.rulings.iter().any(|r| r.stroked && r.bounds[2] - r.bounds[0] > 150.0), "the rule under the text");
 }
 
+/// A page that draws a Form XObject keeps its tags when the form marks no content of its own (a logo, a rule): the
+/// interpreter cannot tell which stream a marked sequence came from only when a form or pattern carries MCIDs.
+#[test]
+fn a_form_without_marked_content_keeps_the_page_tags() {
+    use lopdf::{Document, Object, Stream, dictionary};
+
+    let mut doc = Document::with_version("1.7");
+    let font = doc.add_object(dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica" });
+    let pages = doc.new_object_id();
+    let root = doc.new_object_id();
+    let form = |doc: &mut Document, content: &str| {
+        doc.add_object(Stream::new(
+            dictionary! { "Type" => "XObject", "Subtype" => "Form", "BBox" => vec![0.into(), 0.into(), 50.into(), 50.into()] },
+            content.as_bytes().to_vec(),
+        ))
+    };
+    let plain = form(&mut doc, "0 0 10 10 re f");
+    let marked = form(&mut doc, "/P <</MCID 0>> BDC 0 0 10 10 re f EMC");
+    let mut kids = Vec::new();
+    let mut nums = Vec::new();
+    let mut elements = Vec::new();
+    for (number, drawn) in [plain, marked].into_iter().enumerate() {
+        let page = doc.new_object_id();
+        let heading = doc.add_object(dictionary! { "Type" => "StructElem", "S" => "H1", "P" => root, "Pg" => page, "K" => 0 });
+        elements.push(Object::Reference(heading));
+        nums.extend([Object::Integer(number as i64), Object::Array(vec![heading.into()])]);
+        let content = doc.add_object(Stream::new(dictionary! {}, b"/H1 <</MCID 0>> BDC BT /F1 12 Tf 25 250 Td (Heading) Tj ET EMC /Fm1 Do".to_vec()));
+        doc.objects.insert(
+            page,
+            dictionary! {
+                "Type" => "Page", "Parent" => pages, "MediaBox" => vec![0.into(), 0.into(), 300.into(), 300.into()],
+                "Contents" => content, "StructParents" => number as i64,
+                "Resources" => dictionary! {"Font" => dictionary! {"F1" => font}, "XObject" => dictionary! {"Fm1" => drawn}}
+            }
+            .into(),
+        );
+        kids.push(Object::Reference(page));
+    }
+    let tree = doc.add_object(dictionary! {"Nums" => nums});
+    doc.objects.insert(root, dictionary! {"Type" => "StructTreeRoot", "K" => elements, "ParentTree" => tree}.into());
+    doc.objects.insert(pages, dictionary! {"Type" => "Pages", "Kids" => kids, "Count" => 2}.into());
+    let catalog = doc.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages, "StructTreeRoot" => root});
+    doc.trailer.set("Root", catalog);
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).unwrap();
+    let pdf = Pdf::new(std::sync::Arc::new(bytes)).unwrap();
+    let settings = InterpreterSettings::default();
+    let (_, plain_page) = extract_selection_page(&pdf, 0, &settings, None).unwrap();
+    assert_eq!(plain_page.regions()[0].kind, RegionKind::Heading);
+    let (_, marked_page) = extract_selection_page(&pdf, 1, &settings, None).unwrap();
+    assert_eq!(marked_page.regions()[0].kind, RegionKind::Text);
+}
+
+#[test]
+fn tagged_table_recovers_cells_with_a_spanning_header_and_scoped_mcid() {
+    use lopdf::{Document, Object, Stream, dictionary};
+
+    let mut doc = Document::with_version("1.7");
+    let font = doc.add_object(dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica" });
+    let pages = doc.new_object_id();
+    let page = doc.new_object_id();
+    let other_page = doc.new_object_id();
+    let root = doc.new_object_id();
+    let table = doc.new_object_id();
+    let header_row = doc.new_object_id();
+    let body_row = doc.new_object_id();
+    let header = doc.add_object(dictionary! {
+        "Type" => "StructElem", "S" => "TH", "P" => header_row, "Pg" => page, "K" => 0,
+        "A" => dictionary! { "O" => "Table", "ColSpan" => 2 }
+    });
+    let a = doc.add_object(dictionary! { "Type" => "StructElem", "S" => "TD", "P" => body_row, "Pg" => page, "K" => 1 });
+    let b = doc.add_object(dictionary! { "Type" => "StructElem", "S" => "TD", "P" => body_row, "Pg" => page, "K" => 2 });
+    let title = doc.add_object(dictionary! { "Type" => "StructElem", "S" => "MyTitle", "P" => root, "Pg" => other_page, "K" => 0 });
+    doc.objects.insert(header_row, dictionary! {"Type" => "StructElem", "S" => "TR", "P" => table, "K" => header}.into());
+    doc.objects.insert(body_row, dictionary! {"Type" => "StructElem", "S" => "TR", "P" => table, "K" => vec![a.into(), b.into()]}.into());
+    doc.objects
+        .insert(table, dictionary! {"Type" => "StructElem", "S" => "Table", "P" => root, "K" => vec![header_row.into(), body_row.into()]}.into());
+    let table_parents = doc.add_object(Object::Array(vec![header.into(), a.into(), b.into()]));
+    let table_key = doc.add_object(dictionary! {"Limits" => vec![0.into(), 0.into()], "Nums" => vec![0.into(), table_parents.into()]});
+    let title_key = doc.add_object(dictionary! {"Limits" => vec![1.into(), 1.into()], "Nums" => vec![1.into(), Object::Array(vec![title.into()])]});
+    let keys = doc.add_object(dictionary! {"Kids" => vec![table_key.into(), title_key.into()]});
+    doc.objects.insert(
+        root,
+        dictionary! {
+            "Type" => "StructTreeRoot", "K" => vec![table.into(), title.into()], "ParentTree" => keys, "RoleMap" => dictionary! {"MyTitle" => "H1"}
+        }
+        .into(),
+    );
+    for (number, page, instructions) in [
+        (
+            0,
+            page,
+            "/TH <</MCID 0>> BDC BT /F1 12 Tf 25 250 Td (Spanning heading) Tj ET EMC             /TD <</MCID 1>> BDC BT /F1 12 Tf 25 210 Td (Alpha) Tj 0 -18 Td (continued) Tj ET EMC             /TD <</MCID 2>> BDC BT /F1 12 Tf 155 210 Td (Bravo) Tj ET EMC",
+        ),
+        (1, other_page, "/H1 <</MCID 0>> BDC BT /F1 12 Tf 25 250 Td (Scoped heading) Tj ET EMC"),
+    ] {
+        let content = doc.add_object(Stream::new(dictionary! {}, instructions.as_bytes().to_vec()));
+        doc.objects.insert(
+            page,
+            dictionary! {
+                "Type" => "Page", "Parent" => pages, "MediaBox" => vec![0.into(), 0.into(), 300.into(), 300.into()],
+                "Contents" => content, "StructParents" => number,
+                "Resources" => dictionary! {"Font" => dictionary! {"F1" => font}}
+            }
+            .into(),
+        );
+    }
+    doc.objects.insert(pages, dictionary! {"Type" => "Pages", "Kids" => vec![page.into(), other_page.into()], "Count" => 2}.into());
+    let catalog = doc.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages, "StructTreeRoot" => root});
+    doc.trailer.set("Root", catalog);
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).unwrap();
+    let pdf = Pdf::new(std::sync::Arc::new(bytes)).unwrap();
+    let settings = InterpreterSettings::default();
+
+    let (text, graph) = extract_selection_page(&pdf, 0, &settings, None).unwrap();
+    let [table] = graph.tables() else { panic!("tagged table missing: {:?}", graph.regions()) };
+    assert_eq!((table.rows.len(), table.columns), (2, 2));
+    assert_eq!(table.rows[0].cells[0].column_span, 2);
+    assert!(table.rows[0].cells[0].header);
+    assert_eq!(table.rows[1].cells[0].glyphs.len(), 2);
+    let a = text.find("Alpha")[0].start;
+    let b = text.find("Bravo")[0].end - 1;
+    let at = |i: usize| {
+        let [x0, y0, x1, y1] = text.glyphs[i].rect;
+        [(x0 + x1) / 2.0, (y0 + y1) / 2.0]
+    };
+    let index = selection::SelectionLayout::from_graph(&text, graph);
+    let (_, forward) = index.drag(&text, a, at(b), None).unwrap();
+    let (_, reverse) = index.drag(&text, b, at(a), None).unwrap();
+    assert_eq!(forward, reverse);
+    assert_eq!(forward.text(&text), "Alpha continued\tBravo");
+    let (_, second) = extract_selection_page(&pdf, 1, &settings, None).unwrap();
+    assert_eq!(second.regions()[0].kind, RegionKind::Heading);
+    assert!(second.tables().is_empty());
+}
+
+#[test]
+fn closed_vector_rulings_recover_a_sparse_untagged_table() {
+    let grid = "20 120 210 120 re 90 120 m 90 240 l 160 120 m 160 240 l
+                20 160 m 230 160 l 20 200 m 230 200 l S";
+    let labels = "BT /F1 12 Tf
+                  1 0 0 1 30 215 Tm (Alpha) Tj 1 0 0 1 176 215 Tm (Bravo) Tj
+                  1 0 0 1 30 175 Tm (Charlie) Tj 1 0 0 1 176 175 Tm (Delta) Tj
+                  1 0 0 1 30 135 Tm (Echo) Tj 1 0 0 1 176 135 Tm (Foxtrot) Tj ET";
+    let ruled = format!("{grid} {labels}");
+    let pdf = marked_pages(&[&ruled, labels]);
+    let settings = InterpreterSettings::default();
+    let (text, graph) = extract_selection_page(&pdf, 0, &settings, None).unwrap();
+    let (control, no_rulings) = extract_selection_page(&pdf, 1, &settings, None).unwrap();
+    assert!(text.has_same_glyphs(&control));
+    assert!(no_rulings.tables().iter().all(|table| !table.ordered_cells));
+    let [table] = graph.tables() else { panic!("ruled table missing: {:?}", graph.regions()) };
+    assert_eq!((table.rows.len(), table.columns), (3, 3));
+    assert!(table.rows.iter().all(|row| row.cells[1].glyphs.is_empty()));
+    let a = text.find("Alpha")[0].start;
+    let b = text.find("Foxtrot")[0].end - 1;
+    let at = |i: usize| {
+        let [x0, y0, x1, y1] = text.glyphs[i].rect;
+        [(x0 + x1) / 2.0, (y0 + y1) / 2.0]
+    };
+    let index = selection::SelectionLayout::from_graph(&text, graph);
+    let (_, forward) = index.drag(&text, a, at(b), None).unwrap();
+    let (_, reverse) = index.drag(&text, b, at(a), None).unwrap();
+    assert_eq!(forward, reverse);
+    assert_eq!(forward.text(&text), "Alpha\t\tBravo\nCharlie\t\tDelta\nEcho\t\tFoxtrot");
+}
+
+/// A grid a table model recognized places a borderless table's glyphs into cells, as tags and rulings do: a header
+/// merged across two columns, a cell of two lines and an empty cell. Copy keeps the columns, the native glyphs and
+/// their quads are untouched, and the table only inferred from aligned lines gives way to the addressed one.
+#[test]
+fn a_recognized_grid_addresses_a_borderless_table() {
+    use crate::vision::{TableSpan, VisionLayout, VisionTable};
+    let content = "BT /F1 12 Tf
+                   1 0 0 1 20 250 Tm (Name) Tj 1 0 0 1 120 250 Tm (Results) Tj
+                   1 0 0 1 20 225 Tm (Alpha) Tj 1 0 0 1 120 225 Tm (12) Tj 1 0 0 1 200 225 Tm (34) Tj
+                   1 0 0 1 20 200 Tm (Bravo) Tj 1 0 0 1 120 200 Tm (56) Tj 1 0 0 1 200 200 Tm (78) Tj
+                   1 0 0 1 20 175 Tm (Charlie) Tj 1 0 0 1 120 175 Tm (90) Tj 1 0 0 1 200 175 Tm (11) Tj
+                   1 0 0 1 20 163 Tm (second) Tj
+                   1 0 0 1 20 140 Tm (Delta) Tj 1 0 0 1 200 140 Tm (22) Tj ET";
+    let pdf = marked_pages(&[content]);
+    let settings = InterpreterSettings::default();
+    let (native, native_graph) = extract_selection_page(&pdf, 0, &settings, None).unwrap();
+    assert!(native_graph.tables().iter().all(|table| !table.ordered_cells), "{:?}", native_graph.tables());
+    let grid = VisionTable {
+        region: 0,
+        rows: vec![38.0, 63.0, 88.0, 112.0, 145.0, 170.0],
+        columns: vec![15.0, 110.0, 190.0, 240.0],
+        spans: vec![TableSpan { rows: 0..1, columns: 1..3 }],
+        header: vec![true, false, false, false, false],
+    };
+    let vision = VisionLayout { tables: vec![grid], ..VisionLayout::default() };
+    let (text, graph) = extract_selection_page(&pdf, 0, &settings, Some(&vision)).unwrap();
+    assert!(text.has_same_glyphs(&native));
+    assert!(graph.preserves_native_tables(&native_graph));
+    let [table] = graph.tables() else { panic!("recognized table missing: {:?}", graph.tables()) };
+    assert!(table.ordered_cells);
+    assert_eq!((table.rows.len(), table.columns), (5, 3));
+    assert_eq!(table.rows[0].cells.len(), 2, "the merged header covers the last column");
+    assert!(table.rows[0].cells.iter().all(|cell| cell.header) && table.rows[0].cells[1].column_span == 2);
+    assert_eq!(table.rows[3].cells[0].glyphs.len(), 2, "one cell of two lines");
+    assert!(table.rows[4].cells[1].glyphs.is_empty());
+    let start = text.find("Name")[0].start;
+    let end = text.find("22")[0].end - 1;
+    let at = |i: usize| {
+        let [x0, y0, x1, y1] = text.glyphs[i].rect;
+        [(x0 + x1) / 2.0, (y0 + y1) / 2.0]
+    };
+    let index = selection::SelectionLayout::from_graph(&text, graph);
+    let (_, forward) = index.drag(&text, start, at(end), None).unwrap();
+    let (_, reverse) = index.drag(&text, end, at(start), None).unwrap();
+    assert_eq!(forward, reverse);
+    assert_eq!(forward.text(&text), "Name\tResults\nAlpha\t12\t34\nBravo\t56\t78\nCharlie second\t90\t11\nDelta\t\t22");
+    // A grid whose text falls in a single column is no table.
+    let thin = VisionTable { columns: vec![15.0, 110.0, 112.0], spans: Vec::new(), ..vision.tables[0].clone() };
+    let (_, unused) = extract_selection_page(&pdf, 0, &settings, Some(&VisionLayout { tables: vec![thin], ..VisionLayout::default() })).unwrap();
+    assert!(unused.tables().iter().all(|table| !table.ordered_cells));
+}
+
 /// Logical text maps back to glyphs through grapheme clusters, many to many: a ligature glyph holds two clusters, a
 /// letter and the combining mark drawn after it are one cluster of two glyphs, and the space a word gap puts between
 /// glyphs belongs to none.
@@ -4930,6 +5170,12 @@ fn text_clusters_map_ligatures_and_combining_marks_to_their_glyphs() {
     assert_eq!(of("ﬁ").map(|g| g.len()), Some(1));
     assert_eq!(of("e\u{301}").map(|g| g.len()), Some(2));
     assert!(clusters.iter().all(|c| !text[c.bytes.clone()].trim().is_empty()), "no cluster for a word gap: {clusters:?}");
+    let accent = of("e\u{301}").unwrap();
+    let index = selection::SelectionLayout::new(&t);
+    assert_eq!(index.whole_clusters(accent.end - 1..accent.end), accent);
+    let rows = index.whole_cluster_rows(vec![accent.end - 1]);
+    assert_eq!(rows.glyphs(), accent.collect::<Vec<_>>());
+    assert_eq!(rows.text(&t), "e\u{301}");
 }
 
 /// A two-column table of long cells: the native layout takes its columns for two columns of running text.
@@ -4961,6 +5207,62 @@ fn a_table_the_model_sees_selects_by_rows() {
     assert!(fused.is_table_at(first));
     let (_, selected) = fused.drag(&t, first, at, None).expect("a selection");
     assert_eq!(row_of(selected.text(&t)), (false, true), "{:?}", selected.text(&t));
+}
+
+#[test]
+fn an_interleaved_margin_note_does_not_interrupt_a_body_selection() {
+    let mut t = PageText::default();
+    for (line, (label, x, y)) in [
+        ("The paragraph begins on this line", 10.0, 10.0),
+        ("and runs through the next line,", 10.0, 24.0),
+        ("A note", 250.0, 34.0),
+        ("then continues below the margin", 10.0, 38.0),
+        ("and finishes on its fourth line.", 10.0, 52.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        word(&mut t.glyphs, label, x, y, 6.0);
+        t.line_of.resize(t.glyphs.len(), line as u32);
+    }
+    t.space_before.resize(t.glyphs.len(), false);
+    let index = selection::SelectionLayout::new(&t);
+    let note = t.find("A note")[0].start;
+    let end = t.glyphs.last().unwrap().rect;
+    assert_ne!(index.flow_of(note), index.flow_of(0));
+    assert_eq!(index.flow_of(0), index.flow_of(t.glyphs.len() - 1));
+    let (_, selected) = index.drag(&t, 0, [end[0] + 1.0, end[1] + 1.0], None).unwrap();
+    assert!(matches!(selected, selection::Selected::Flow(_)));
+    assert_eq!(
+        selected.text(&t),
+        "The paragraph begins on this line\nand runs through the next line,\nthen continues below the margin\nand finishes on its fourth line."
+    );
+}
+
+#[test]
+fn a_table_drag_omits_the_neighboring_table_at_the_same_height() {
+    let mut t = PageText::default();
+    for (table, x) in [(0, 10.0), (1, 270.0)] {
+        for row in 0..3 {
+            let y = 10.0 + row as f32 * 14.0;
+            let name = if table == 0 { "Cell" } else { "Other" };
+            for (shift, label) in [(0.0, name), (80.0, "Count"), (160.0, "12")] {
+                word(&mut t.glyphs, label, x + shift, y, 6.0);
+            }
+            t.line_of.resize(t.glyphs.len(), table * 3 + row);
+        }
+    }
+    t.space_before.resize(t.glyphs.len(), false);
+    let graph = t.layout_graph();
+    assert_eq!(graph.tables().len(), 2);
+    assert!(graph.preserves_native_tables(&graph));
+    assert!(!PageLayout::default().preserves_native_tables(&graph));
+    assert!(graph.preserves_native_tables(&PageLayout::default()));
+    let index = selection::SelectionLayout::from_graph(&t, graph);
+    let (_, selected) = index.drag(&t, 0, [174.0, 43.0], None).unwrap();
+    let glyphs = selected.glyphs();
+    assert!(glyphs.len() > 2 * "CellCount12".len());
+    assert!(glyphs.iter().all(|&id| t.glyphs[id].rect[0] < 270.0));
 }
 
 /// Model output is untrusted: degenerate, self-crossing, non-finite, low-confidence, conflicting or too many regions
