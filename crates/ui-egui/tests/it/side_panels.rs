@@ -145,6 +145,47 @@ fn the_open_button_on_the_tab_strip_is_in_the_interface_language() {
     assert!(h.query_by_label("Open…").is_none(), "the Open… button is not in English when the translation exists");
 }
 
+/// Controls bound to a command show its name in the interface language, as its menu row does: a toolbar tool, a
+/// navigation rail button and the All tools header's Collapse, a command only the app's catalog knows.
+#[test]
+fn command_bound_controls_are_in_the_interface_language() {
+    use pdfcraft_ui_egui::i18n::{Lang, menu_label, set_current};
+    if crate::support::skip_without_catalogs("command_bound_controls_are_in_the_interface_language") {
+        return;
+    }
+    let german = |id: &str, english: &str| {
+        set_current(Lang::from_code("de").unwrap());
+        let label = menu_label(id, english);
+        set_current(Lang::EN);
+        label
+    };
+    let controls = [
+        ("view.select_tool", "Select"),
+        ("view.next_page", "Next page"),
+        ("tools.expand", "Expand all tools"),
+        ("tools.collapse", "Collapse all tools"),
+    ];
+    // A missing translation shows in English and is no failure.
+    if let Some((_, english)) = controls.iter().find(|(id, english)| german(id, english) == *english) {
+        eprintln!("skipping: German has no row for {english:?}");
+        return;
+    }
+    let in_german = |h: &Harness<'static, PdfCraftApp>, id: &str, english: &str| {
+        let label = german(id, english);
+        assert!(h.query_all_by_role_and_label(Role::Button, &label).next().is_some(), "a {label:?} button");
+        assert!(h.query_all_by_role_and_label(Role::Button, english).next().is_none(), "the {english:?} button is in English");
+    };
+    let mut h = harness(|_| {});
+    h.set_option("language", "de").unwrap();
+    h.run_steps(4);
+    in_german(&h, "view.select_tool", "Select");
+    in_german(&h, "view.next_page", "Next page");
+    // Collapse shows in the expanded All tools view, which hides the toolbar.
+    h.get_by_label(&german("tools.expand", "Expand all tools")).click();
+    h.run_steps(3);
+    in_german(&h, "tools.collapse", "Collapse all tools");
+}
+
 /// Clicks the mode bar's tab for a workspace.
 fn click_mode_tab(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
     h.get_all_by_role_and_label(Role::Tab, label).find(|n| n.rect().bottom() < 120.0).expect("a mode tab").click();
