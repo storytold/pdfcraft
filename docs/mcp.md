@@ -1,24 +1,24 @@
 # MCP conventions
 
-Start explicitly with `pdfcraft-cli mcp [--root DIR] [--compact] [--automation-read-root DIR] [--automation-write-root DIR] [--headless] [--when-closed launch|headless|error]`. The server uses JSON lines on
-stdin/stdout, opens no port, and stops on EOF. `--root` confines all reads and writes, including
-commands invoked through the common tools. Logs stay on stderr. With the ArtCraft Launcher's AI
-agents switch, the same command also reaches the open PdfCraft window
-([Agents in the open window](#agents-in-the-open-window)).
+An MCP client starts `pdfcraft-cli mcp [--root DIR] [--compact] [--automation-read-root DIR] [--automation-write-root DIR] [--headless] [--when-closed launch|headless|error]`
+itself, as the command in its configuration; nothing starts it on its own. The server uses JSON
+lines on stdin/stdout, opens no port of its own, and stops on EOF. `--root` confines all reads and
+writes, including commands invoked through the common tools. Logs stay on stderr. There are two
+setups: plain `pdfcraft-cli mcp` also reaches the open PdfCraft window while agents may use it
+([In the open window](#in-the-open-window)), and `pdfcraft-cli mcp --headless` always works without
+a window, in the folders the command is given ([Without a window](#without-a-window)).
 
 Supply `--root` at most once, followed by a nonempty directory path. Missing operands,
 repeated roots and another long option in place of the directory are refused before any
 script is read or server is started. Prefix a directory name beginning with `--` with `./`.
 
-## Install and register
+## Install
 
-From the repository root, with Rust 1.95+ and a native linker installed
+From the root of a PdfCraft checkout, with Rust 1.95+ and a native linker installed
 (see [development](development.md) for build and environment notes):
 
 ```sh
 cargo install --path apps/pdfcraft-cli --locked
-# POSIX shells, for Cargo's default install location:
-export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
 pdfcraft-cli --help
 pdfcraft-cli mcp --help
 ```
@@ -28,34 +28,60 @@ Cargo installs a binary, not a symlink into `target/`, so it survives `cargo cle
 Re-run the install command after updating the checkout.
 By default the executable goes in `$CARGO_HOME/bin` (`~/.cargo/bin` when unset), or
 `%USERPROFILE%\.cargo\bin` on Windows. If you set `--root`, `CARGO_INSTALL_ROOT`, or
-Cargo's `install.root`, use that installation root's `bin` directory instead. Add it
-to the `PATH` inherited by the MCP client, not just an interactive shell, and restart
-the client after changing its environment.
-
-Register the installed command explicitly (replace `/work/project` with an existing folder):
-
-```sh
-claude mcp add pdfcraft -- pdfcraft-cli mcp --root /work/project
-```
-
-Other MCP clients can use this bare-name configuration:
-
-```json
-{"mcpServers":{"pdfcraft":{"command":"pdfcraft-cli","args":["mcp","--root","/work/project"]}}}
-```
+Cargo's `install.root`, use that installation root's `bin` directory instead.
 
 Linux `.deb` and `.rpm` packages already install `/usr/bin/pdfcraft-cli`; those users
 can skip the source install. The [downloads list](../README.md#downloads) also includes
-standalone Linux CLI tarballs and a macOS CLI zip; unpack and copy the executable into
-a directory on the client's `PATH`. Installing does not start or register a server:
+standalone Linux CLI tarballs and a macOS CLI zip; a release build's `pdfcraft-cli` works
+the same from wherever you unpack it. Installing does not start or register a server:
 MCP remains opt-in and uses stdio only.
 
-If a client reports `ENOENT` or "Executable not found in $PATH", verify the install with
-`command -v pdfcraft-cli` (PowerShell: `Get-Command pdfcraft-cli`) in the client's
-environment. If that environment cannot be changed, set JSON `command` to the absolute
-installed binary path, not a literal `~` or `$HOME` expression. Avoid symlinks into
-`target/release`: cleaning the build directory breaks them. A source build alone does
-not put the CLI on `PATH`.
+## Register
+
+Give the MCP client the **absolute path** of the installed executable (for example
+`/home/me/.cargo/bin/pdfcraft-cli`, or `C:\Users\me\.cargo\bin\pdfcraft-cli.exe` on Windows),
+so the client finds it whatever its `PATH` is. Use a real path, not a literal `~` or `$HOME`
+expression, and not a symlink into `target/release`: cleaning the build directory breaks it.
+Restart the client after changing its configuration. The client starts the command below
+itself, once per conversation.
+
+### In the open window
+
+1. Let agents use PdfCraft. Today that is the suite's AI agents switch, which counts while the
+   suite's `AI-MCP` flag is on; [Agents in the open window](#agents-in-the-open-window) says how
+   the window publishes itself and which folders agents may use (*Preferences › AI Integrations*).
+2. Register plain `pdfcraft-cli mcp` by its absolute path, with no port, token or folders:
+
+   ```json
+   {"mcpServers":{"pdfcraft":{"command":"/home/me/.cargo/bin/pdfcraft-cli","args":["mcp"]}}}
+   ```
+
+The command finds the open window by itself, through the `agent-connection.json` file the window
+publishes in its settings folder. While agents may not use PdfCraft, the same entry works as a
+session without a window.
+
+### Without a window
+
+For servers, CI and agents that should never touch an open window, add `--headless` and the
+folders the agent may read from and write to. Both must be existing folders, given as absolute
+paths (give the same folder twice for both):
+
+```json
+{"mcpServers":{"pdfcraft":{"command":"/home/me/.cargo/bin/pdfcraft-cli",
+  "args":["mcp","--headless","--automation-read-root","/work/project","--automation-write-root","/work/project/out"]}}}
+```
+
+The same entry as a command line, as the client runs it:
+
+```sh
+/home/me/.cargo/bin/pdfcraft-cli mcp --headless --automation-read-root /work/project --automation-write-root /work/project/out
+```
+
+[Confining file access](#confining-file-access) lists what the two folders cover.
+
+If a client reports `ENOENT` or "Executable not found", check the path in its configuration
+(`ls -l /home/me/.cargo/bin/pdfcraft-cli`; PowerShell: `Get-Item C:\Users\me\.cargo\bin\pdfcraft-cli.exe`).
+A source build alone does not install the CLI; run the install command above.
 
 ## Confining file access
 
