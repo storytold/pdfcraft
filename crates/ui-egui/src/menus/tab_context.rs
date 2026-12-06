@@ -78,10 +78,7 @@ impl crate::PdfCraftApp {
     pub(crate) fn tab_action(&mut self, ctx: &egui::Context, action: Action) {
         match action {
             Action::Detach(tab) => {
-                if let Some(index) = self.tab_with_key(tab) {
-                    self.active = Some(index);
-                    self.execute(ctx, "file.detach_tab");
-                }
+                self.execute_detach_tab(tab);
             }
             Action::Close(tab) => {
                 if let Some(i) = self.tab_with_key(tab) {
