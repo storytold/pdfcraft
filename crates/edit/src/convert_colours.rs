@@ -105,15 +105,22 @@ fn op_for(target: ColourTarget, stroke: bool) -> &'static str {
 /// Whether a `cs` operand names DeviceCMYK itself (directly or through a `/ColorSpace`
 /// resource), whose initial colour is black, unlike an ICC CMYK space's all-zero white.
 fn device_cmyk(doc: &Document, operand: &Object, cs_res: &Dict) -> bool {
-    let is_device = |o: &Object| match &*doc.resolve(o) {
-        Object::Name(n) => matches!(n.as_slice(), b"DeviceCMYK" | b"CMYK"),
-        Object::Array(a) => a.len() == 1 && a.first().and_then(Object::as_name).is_some_and(|n| matches!(n, b"DeviceCMYK" | b"CMYK")),
-        _ => false,
-    };
-    match operand.as_name() {
-        Some(n) => is_device(operand) || cs_res.get(n).is_some_and(is_device),
-        None => is_device(operand),
+    let mut current = operand.clone();
+    for _ in 0..=8 {
+        match &*doc.resolve(&current) {
+            Object::Name(n) if matches!(n.as_slice(), b"DeviceCMYK" | b"CMYK") => return true,
+            Object::Name(n) => match cs_res.get(n) {
+                Some(next) => current = next.clone(),
+                None => return false,
+            },
+            Object::Array(a) if a.len() == 1 => match a.first() {
+                Some(inner) => current = inner.clone(),
+                None => return false,
+            },
+            _ => return false,
+        }
     }
+    false
 }
 
 fn r3(v: f64) -> Object {
@@ -489,4 +496,37 @@ pub fn convert_colours(
         }
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use pdfcraft_cos::{Dict, Document, Object, Stream};
+
+    use super::{ColourTarget, ConvertColours, State, device_cmyk, rewrite};
+
+    #[test]
+    fn nested_device_cmyk_resource_chain_keeps_black_initial_colour() {
+        let mut doc = Document::new_empty();
+        let mut icc_dict = Dict::new();
+        icc_dict.set(b"N".to_vec(), Object::Int(4));
+        let icc_ref = doc.add(Object::Stream(Stream::from_raw(icc_dict, Vec::new())));
+
+        let mut cs_res = Dict::new();
+        cs_res.set(b"A".to_vec(), Object::name("B"));
+        cs_res.set(b"B".to_vec(), Object::name("DeviceCMYK"));
+        cs_res.set(b"C1".to_vec(), Object::name("C2"));
+        cs_res.set(b"C2".to_vec(), Object::name("C1"));
+        cs_res.set(b"Icc".to_vec(), Object::Array(vec![Object::name("ICCBased"), Object::Ref(icc_ref)]));
+
+        assert!(device_cmyk(&doc, &Object::name("A"), &cs_res));
+        assert!(!device_cmyk(&doc, &Object::name("C1"), &cs_res));
+        assert!(!device_cmyk(&doc, &Object::name("Icc"), &cs_res));
+
+        let settings = ConvertColours { target: ColourTarget::Gray, preserve_black: false, ..ConvertColours::default() };
+        let mut state = State::default();
+        let (rewritten, count) = rewrite(b"/A cs 0 0 10 10 re f", &mut state, &doc, &cs_res, &settings);
+        assert_eq!(count, 1);
+        let text = String::from_utf8_lossy(rewritten.as_deref().unwrap_or_default());
+        assert!(text.contains("0 g"), "expected black (0 g) initial colour for chained DeviceCMYK: {text}");
+    }
 }
