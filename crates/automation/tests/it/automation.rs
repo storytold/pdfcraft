@@ -8287,6 +8287,36 @@ fn local_gotor_link_open_refuses_directories_devices_and_non_pdf_targets() {
 }
 
 #[test]
+fn dest_list_lists_every_named_destination_with_its_page_and_view() {
+    // #9155: the names `#nameddest=` takes, from the /Names /Dests tree and the catalog /Dests, each with the page and
+    // view doc_open reports for it; one that leads to no page is listed with page and view null.
+    let (_base, root) = sandbox("dest-list");
+    let catalog = "/Dests << /chapter [6 0 R /Fit] /gone [99 0 R /Fit] >> /Names << /Dests << /Names [(Load Flow) [8 0 R /XYZ 0 300 0]] >> >>";
+    std::fs::write(root.join("manual.pdf"), fixture_with(3, catalog)).unwrap();
+    std::fs::write(root.join("plain.pdf"), fixture(1)).unwrap();
+    let mut a = auto(&root);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "manual.pdf" }))["doc"].clone();
+    let listed = ok(&mut a, "dest_list", json!({ "doc": doc }));
+    assert_eq!((&listed["count"], &listed["complete"]), (&json!(3), &json!(true)), "{listed}");
+    assert_eq!(
+        listed["destinations"],
+        json!([
+            { "name": "Load Flow", "page": 3, "view": { "kind": "xyz", "left": 0.0, "top": 300.0, "zoom": null } },
+            { "name": "chapter", "page": 2, "view": { "kind": "fit" } },
+            { "name": "gone", "page": null, "view": null },
+        ]),
+        "{listed}"
+    );
+    // Each listed name opens where dest_list says it leads.
+    let opened = ok(&mut a, "doc_open", json!({ "path": "manual.pdf#nameddest=Load Flow" }));
+    assert_eq!(opened["destination"]["page"], listed["destinations"][0]["page"], "{opened}");
+    assert_eq!(opened["destination"]["view"], listed["destinations"][0]["view"], "{opened}");
+    // A document without names lists none.
+    let plain = ok(&mut a, "doc_open", json!({ "path": "plain.pdf" }))["doc"].clone();
+    assert_eq!(ok(&mut a, "dest_list", json!({ "doc": plain })), json!({ "count": 0, "destinations": [], "complete": true }));
+}
+
+#[test]
 fn doc_open_reads_open_parameters_after_the_file_name() {
     // #3425: help systems start a PDF reader with `manual.pdf#nameddest=…` or `#page=…`.
     let (_base, root) = sandbox("open-parameters");
