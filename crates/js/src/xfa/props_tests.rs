@@ -1548,6 +1548,20 @@ fn formcalc_indexes_a_list_of_property_objects_by_place() {
         ("xfa.resolveNode(\"$.font\")[0].typeface", "Arial"),
         ("Count(xfa.resolveNodes(\"$.font\")[*])", "1"),
         ("HasValue(xfa.resolveNodes(\"$.font\")[1])", "0"),
+        // `resolveNode` gives the first of the property objects an expression runs into, as
+        // JavaScript's does, so a write through it reaches that one only; `resolveNodes` gives
+        // all of them.
+        (
+            "xfa.resolveNode(\"$.border.edge[*]\").color.value = \"7,7,7\"
+xfa.resolveNode(\"$.border.edge[1]\").color.value",
+            "0,0,255",
+        ),
+        (
+            "xfa.resolveNode(\"$.border.edge[*]\").color.value = \"7,7,7\"
+xfa.resolveNode(\"$.border.edge[0]\").color.value",
+            "7,7,7",
+        ),
+        ("Count(xfa.resolveNodes(\"$.border.edge[*]\")[*])", "2"),
     ] {
         let o = run(script);
         assert_eq!((o.error.as_deref(), o.result.as_deref()), (None, Some(want)), "{script}");
