@@ -8,8 +8,8 @@ use pdfcraft_render::{DocInfo, RenderConfig, RenderPool};
 use crate::history::Editor;
 use crate::{
     CalculationOrder, CheckStyle, DocId, Edit, EditError, EditableObject, FormFieldKind, Hidden, InitialView, Label, MarkKind, SecuritySummary,
-    SignatureInfo, StatusCaptions, TabOrder, TrustStore, XfaLayout, a11y, form_appearance, guard, js, measure, optimize, renderer_password,
-    signatures_of, unrestricted,
+    SignatureInfo, StatusCaptions, TabOrder, TrustStore, XfaLayout, a11y, form_appearance, js, measure, optimize, renderer_password, signatures_of,
+    unrestricted,
 };
 #[cfg(test)]
 use crate::{record_link_scan, record_marker_scan};
@@ -977,7 +977,7 @@ pub(crate) fn info_fields<'a>(info: &'a mut DocInfo, cos: &pdfcraft_cos::Documen
 /// and independent viewers. It never changes the source document: a file with nothing to draw, an
 /// unparseable file, a write failure or a parser panic gives back the original bytes.
 pub fn display_bytes_for(bytes: Arc<Vec<u8>>, password: Option<&str>) -> Arc<Vec<u8>> {
-    guard(|| {
+    crate::doc_state::guard_logged("drawing the display copy", || {
         let cos = pdfcraft_cos::Document::open_with_password(bytes.clone(), password).ok()?;
         let mut signatures = signatures_of(&cos, &bytes, &TrustStore::default(), &pdfcraft_sign::DigestCache::default());
         let layered = pdfcraft_sign::has_status_layers(&cos, &signatures);
@@ -993,7 +993,6 @@ pub fn display_bytes_for(bytes: Arc<Vec<u8>>, password: Option<&str>) -> Arc<Vec
         }
         write_incremental(&display, &SaveOptions::default()).ok().map(Arc::new)
     })
-    .ok()
     .flatten()
     .unwrap_or(bytes)
 }
@@ -1006,8 +1005,10 @@ pub fn display_bytes_for(bytes: Arc<Vec<u8>>, password: Option<&str>) -> Arc<Vec
 /// it, so the renderer reports the same error it always did.
 pub fn render_password_for(bytes: Arc<Vec<u8>>, password: Option<&str>) -> Option<String> {
     let password = password?;
-    let recovered =
-        guard(|| pdfcraft_cos::Document::open_with_password(bytes, Some(password)).ok().and_then(|d| recovered_render_password(&d))).ok().flatten();
+    let recovered = crate::doc_state::guard_logged("recovering the render password", || {
+        pdfcraft_cos::Document::open_with_password(bytes, Some(password)).ok().and_then(|d| recovered_render_password(&d))
+    })
+    .flatten();
     Some(recovered.unwrap_or_else(|| password.to_owned()))
 }
 

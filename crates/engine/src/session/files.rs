@@ -222,7 +222,10 @@ impl Session {
         };
         // The preview runs the image decoders over the document's own bytes; a panic in one is
         // a count of nothing, not a crash.
-        guard(|| pdfcraft_edit::convert_colours(&mut cos, pages, settings, &mut recolour).unwrap_or_default()).unwrap_or_default()
+        crate::doc_state::guard_logged("previewing the colour conversion", || {
+            pdfcraft_edit::convert_colours(&mut cos, pages, settings, &mut recolour).unwrap_or_default()
+        })
+        .unwrap_or_default()
     }
 
     /// How many hairlines [`Edit::FixHairlines`] would change on `pages` of `id`, and on how many
@@ -324,7 +327,7 @@ impl Session {
         // as Image already printed them): the vector print drew only appearance streams, so a
         // text box without one was on screen but not on paper. ISO 32000-2 §12.5.3: an
         // annotation with the Print flag is printed.
-        if let Some(displayed) = guard(|| crate::document::as_displayed(&cos)).ok().flatten() {
+        if let Some(displayed) = crate::doc_state::guard_logged("drawing the print copy", || crate::document::as_displayed(&cos)).flatten() {
             cos = displayed;
         }
         // #3046: the layers print as they are shown. Once the Layers panel (or a set-layer

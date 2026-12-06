@@ -111,6 +111,17 @@ pub fn guard<T>(f: impl FnOnce() -> T) -> Result<T, String> {
     })
 }
 
+/// [`guard`], reporting a caught panic on stderr and answering `None` for it.
+pub(crate) fn guard_logged<T>(what: &str, f: impl FnOnce() -> T) -> Option<T> {
+    match guard(f) {
+        Ok(v) => Some(v),
+        Err(e) => {
+            eprintln!("{what} failed: {e}");
+            None
+        }
+    }
+}
+
 /// Validate the signature fields of `cos` (written as `bytes`).
 pub(crate) fn signatures_of(
     cos: &pdfcraft_cos::Document,

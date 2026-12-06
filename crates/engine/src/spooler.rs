@@ -5,8 +5,6 @@ use std::sync::Arc;
 use pdfcraft_cos::{Dict, Object, SaveOptions, Stream, write_full};
 use pdfcraft_render::{PRINT_TAG, PageRenderer, RenderConfig, RenderRequest, Tile};
 
-use crate::guard;
-
 /// The resolution [`spooler_copy`] flattens a sheet at, unless the sheet is too large for it
 /// ([`MAX_FLATTENED_PIXELS`], [`MAX_FLATTENED_SIDE`]).
 pub const FLATTEN_DPI: f64 = 300.0;
@@ -76,7 +74,7 @@ pub fn spooler_copy(bytes: Vec<u8>, job: &mut crate::print::spool::Job, flatten_
 /// (indexed, CMYK, JPEG 2000 …) as they are; the driver is still asked for grey, so a driver with a
 /// grey option makes those grey too, and one without prints them as they are.
 pub fn greyed(bytes: Arc<Vec<u8>>) -> Option<Option<Vec<u8>>> {
-    guard(|| {
+    crate::doc_state::guard_logged("converting to grey", || {
         let mut doc = pdfcraft_cos::Document::open(bytes).ok()?;
         let pages: Vec<usize> = (0..pdfcraft_model::pages(&doc).len()).collect();
         let settings =
@@ -90,19 +88,17 @@ pub fn greyed(bytes: Arc<Vec<u8>>) -> Option<Option<Vec<u8>>> {
         }
         write_full(&doc, &SaveOptions::default()).ok().map(Some)
     })
-    .ok()
     .flatten()
 }
 
 /// `bytes` with their large images drawn as tiles, or `None` when there is none, or the copy
 /// can't be read or written.
 pub fn tiled(bytes: Arc<Vec<u8>>) -> Option<Vec<u8>> {
-    guard(|| {
+    crate::doc_state::guard_logged("tiling large images", || {
         let mut doc = pdfcraft_cos::Document::open(bytes).ok()?;
         let report = pdfcraft_optimize::tile_large_images(&mut doc);
         (report.tiled > 0).then(|| write_full(&doc, &SaveOptions::default()).ok()).flatten()
     })
-    .ok()
     .flatten()
 }
 
@@ -121,7 +117,7 @@ pub fn tiled(bytes: Arc<Vec<u8>>) -> Option<Vec<u8>> {
 /// A page whose picture can't be rendered keeps its vectors, as does one whose picture would take
 /// the pictures past 512 MB encoded.
 pub fn flattened(bytes: Arc<Vec<u8>>, dpi: f64) -> Option<Vec<u8>> {
-    guard(|| {
+    crate::doc_state::guard_logged("making transparent pages opaque", || {
         let mut doc = pdfcraft_cos::Document::open(bytes.clone()).ok()?;
         let pages = pdfcraft_model::pages(&doc);
         let transparent: Vec<usize> =
@@ -163,7 +159,6 @@ pub fn flattened(bytes: Arc<Vec<u8>>, dpi: f64) -> Option<Vec<u8>> {
         }
         (done > 0).then(|| write_full(&doc, &SaveOptions::default()).ok()).flatten()
     })
-    .ok()
     .flatten()
 }
 

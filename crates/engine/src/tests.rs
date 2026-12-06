@@ -4901,10 +4901,12 @@ fn an_optimize_job_reports_its_stages_and_can_be_cancelled() {
     // Discarding says so when something is. This document has no metadata, which only stops it after
     // the stage is reported.
     let mut with_discard = Vec::new();
-    let _ = s.optimize_job(id, &settings, &[crate::Hidden::Metadata]).unwrap().run(|st| {
+    let discarded = s.optimize_job(id, &settings, &[crate::Hidden::Metadata]).unwrap().run(|st| {
         with_discard.push(st);
         true
     });
+    let (_, report) = discarded.unwrap();
+    assert!(report.discarded.is_empty(), "no metadata to discard: {report:?}");
     assert_eq!(with_discard.first(), Some(&OptimizeStage::Discarding));
 
     // Cancelled at the merge: nothing is written, the open document is untouched.
