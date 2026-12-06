@@ -331,8 +331,8 @@ fn catalog_entries(doc: &Document, catalog: &Dict, issue: &mut Report<'_>) {
     if dict_of(b"AcroForm").is_some_and(|form| present(doc, &form, b"XFA")) {
         issue("6.4.2", "The form has an XFA form (XFA)", None, None, false);
     }
-    // `/NeedsRendering false` asks for nothing: it is the default (ISO 32000-2 Table 29).
-    if crate::entry(doc, catalog, b"NeedsRendering").is_some_and(|v| !matches!(*doc.resolve(v), Object::Bool(false))) {
+    // ISO 19005-4 6.4.2 forbids the key whatever its value, `false` too; a null one is none.
+    if present(doc, catalog, b"NeedsRendering") {
         issue("6.4.2", "The catalog asks for its XFA form to be rendered (NeedsRendering)", None, None, false);
     }
     if dict_of(b"Names").is_some_and(|names| present(doc, &names, b"AlternatePresentations")) {
