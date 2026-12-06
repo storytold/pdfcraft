@@ -241,6 +241,17 @@ fn trust_signer_and_inspect_certificate(h: &mut Harness<'static, PdfCraftApp>) {
     h.get_by_label("OK").click();
     h.run_steps(2);
     assert!(h.state().dialogs.open_dialogs().is_empty());
+    assert!(h.state().cert_viewer.is_none(), "OK dismisses the viewer");
+    // Show certificate opens the viewer every time, not only the first (#9187).
+    for _ in 0..2 {
+        h.get_by_label("Show certificate…").click();
+        h.run_steps(3);
+        assert!(h.state().cert_viewer.is_some());
+        h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Certificate Viewer");
+        h.get_by_label("OK").click();
+        h.run_steps(2);
+        assert!(h.state().cert_viewer.is_none());
+    }
 }
 
 fn verify_signed_snapshot_reuse(h: &mut Harness<'static, PdfCraftApp>) {
