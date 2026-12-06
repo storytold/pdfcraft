@@ -621,6 +621,10 @@ impl Session {
                 }
                 for f in &mut doc.info.fields {
                     if let Some(ff) = by_name.get(f.name.as_str()) {
+                        let (name, disabled) = ff.accessible_prompt(None);
+                        f.accessible_name = Some(name.to_owned());
+                        f.speech_disabled = disabled;
+                        f.tooltip = ff.hover_tooltip(None).map(str::to_owned);
                         f.value = match ff.kind {
                             pdfcraft_forms::FieldKind::CheckBox | pdfcraft_forms::FieldKind::Radio => {
                                 Some(ff.value.first().cloned().unwrap_or_else(|| "Off".into()))

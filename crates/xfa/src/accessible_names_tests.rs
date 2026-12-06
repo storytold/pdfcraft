@@ -233,3 +233,27 @@ fn accessible_name_split_undo_restores_metadata_budget() {
     assert_eq!(widgets.len(), 1, "the unsplittable remainder is moved whole");
     assert_eq!(widgets[0].spoken_name.text.as_deref(), Some(speech.as_str()));
 }
+
+#[test]
+fn accessible_name_replaced_master_releases_only_discarded_metadata() {
+    let speech = "p".repeat(600_000);
+    let master = |name| {
+        format!(
+            r#"<pageArea name="{name}"><contentArea w="8in" h="10in"/><medium short="8.5in" long="11in"/>
+<field name="header" w="2in" h="0.3in"><ui><textEdit/></ui><assist><speak>{speech}</speak></assist></field></pageArea>"#
+        )
+    };
+    let xml = format!(
+        r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform layout="tb">
+<pageSet>{}{}</pageSet><breakBefore targetType="pageArea" target="B"/>
+<field name="body" w="2in" h="0.3in"><ui><textEdit/></ui></field></subform></template>"#,
+        master("A"),
+        master("B")
+    );
+    let form = layout_xml(&xml).unwrap();
+    assert_eq!(form.pages.len(), 1);
+    assert_eq!(form.pages[0].area.as_deref(), Some("B"));
+    let retained = xml.replace("<breakBefore targetType=\"pageArea\" target=\"B\"/>", "")
+        .replace("</subform></template>", r#"<subform><breakBefore targetType="pageArea" target="B"/><field name="next" w="2in" h="0.3in"><ui><textEdit/></ui></field></subform></subform></template>"#);
+    assert!(matches!(layout_xml(&retained), Err(crate::XfaError::TooLarge(_))));
+}

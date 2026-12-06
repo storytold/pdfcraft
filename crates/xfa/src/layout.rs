@@ -188,6 +188,7 @@ struct Layouter<'t> {
     names: HashMap<String, usize>,
     /// State before the current master was drawn, for replacing an otherwise empty page.
     page_fields: usize,
+    page_assist_bytes: usize,
     /// Only names touched on this page, including reservations that emitted no widget.
     page_names: HashMap<String, Option<usize>>,
     /// PDF field names added to [`Self::taken`] on the current page.
@@ -299,6 +300,7 @@ fn layout_inner(tpl: &Template, data: Option<&DataNode>, overrides: Option<&crat
         cur: None,
         names: HashMap::new(),
         page_fields: 0,
+        page_assist_bytes: 0,
         page_names: HashMap::new(),
         page_taken: Vec::new(),
         taken: HashSet::new(),

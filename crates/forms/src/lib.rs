@@ -219,6 +219,9 @@ impl Field {
 
     /// Selected prompt and the suppression that produced it, including parent fallback.
     pub fn accessible_prompt<'a>(&'a self, widget: Option<&'a Widget>) -> (&'a str, bool) {
+        if self.xfa_assist.as_ref().is_some_and(|assist| assist.speech_disabled) {
+            return ("", true);
+        }
         for assist in [widget.and_then(|w| w.xfa_assist.as_ref()), self.xfa_assist.as_ref()].into_iter().flatten() {
             if assist.speech_disabled {
                 return ("", true);

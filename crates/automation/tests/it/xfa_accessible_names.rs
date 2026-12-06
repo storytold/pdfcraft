@@ -32,6 +32,21 @@ fn xfa_accessible_names_and_hover_help_reopen_through_tools() {
     assert_eq!(after["result"], "Script hover");
     call(&mut a, "form_set_props", json!({"doc":id,"field":"method","tooltip":"Choose delivery"}));
     call(&mut a, "js_run", json!({"doc":id,"script":"this.getField('method').userName = 'Group help'"}));
+    call(&mut a, "form_add_field", json!({"doc":id,"page":1,"type":"text","rect":[20,200,120,220],"name":"ordinary"}));
+    call(&mut a, "form_set_props", json!({"doc":id,"field":"ordinary","tooltip":"Old"}));
+    call(
+        &mut a,
+        "js_run",
+        json!({"doc":id,"script":"this.getField('ordinary').userName = 'New'; this.getField('silent').userName = 'Updated silent help'; this.getField('entry').userName = 'Updated hover'"}),
+    );
+    let form = call(&mut a, "form_fields", json!({"doc":id}));
+    let info = call(&mut a, "doc_info", json!({"doc":id}));
+    for f in form["fields"].as_array().unwrap() {
+        let cached = info["fields"].as_array().unwrap().iter().find(|i| i["name"] == f["name"]).unwrap();
+        for key in ["accessible_name", "tooltip", "speech_disabled"] {
+            assert_eq!(cached[key], f[key], "{} {key} before saving", f["name"]);
+        }
+    }
     call(&mut a, "doc_save", json!({"doc":id,"path":"saved.pdf"}));
     let reopened = call(&mut a, "doc_open", json!({"path":"saved.pdf"}))["doc"].as_u64().unwrap();
     for id in [id, reopened] {
@@ -40,10 +55,10 @@ fn xfa_accessible_names_and_hover_help_reopen_through_tools() {
         let find = |name: &str| fields.iter().find(|f| f["name"] == name).unwrap();
         assert_eq!(find("entry")["accessible_name"], "Spoken prompt");
         assert_eq!(find("entry")["speech_disabled"], false);
-        assert_eq!(find("entry")["tooltip"], "Script hover");
+        assert_eq!(find("entry")["tooltip"], "Updated hover");
         assert_eq!(find("silent")["accessible_name"], "");
         assert_eq!(find("silent")["speech_disabled"], true);
-        assert_eq!(find("silent")["tooltip"], "Silent field help");
+        assert_eq!(find("silent")["tooltip"], "Updated silent help");
         assert_eq!(find("caption")["accessible_name"], "Caption prompt");
         assert!(find("caption")["tooltip"].is_null());
         assert_eq!(find("method")["accessible_name"], "Delivery method");
@@ -55,10 +70,10 @@ fn xfa_accessible_names_and_hover_help_reopen_through_tools() {
         let find = |name: &str| fields.iter().find(|f| f["name"] == name).unwrap();
         assert_eq!(find("entry")["accessible_name"], "Spoken prompt");
         assert_eq!(find("entry")["speech_disabled"], false);
-        assert_eq!(find("entry")["tooltip"], "Script hover");
+        assert_eq!(find("entry")["tooltip"], "Updated hover");
         assert_eq!(find("silent")["accessible_name"], "");
         assert_eq!(find("silent")["speech_disabled"], true);
-        assert_eq!(find("silent")["tooltip"], "Silent field help");
+        assert_eq!(find("silent")["tooltip"], "Updated silent help");
         assert_eq!(find("caption")["accessible_name"], "Caption prompt");
         assert!(find("caption")["tooltip"].is_null());
         assert_eq!(find("method")["accessible_name"], "Delivery method");
@@ -101,8 +116,8 @@ fn xfa_accessible_names_missing_sources_and_partial_metadata_match_tools() {
             assert_eq!(f["speech_disabled"], i["speech_disabled"]);
             if f["name"] == "silentGroup" {
                 assert_eq!(f["speech_disabled"], true);
-                assert_eq!(f["widget_names"][0]["accessible_name"], "choice");
-                assert_eq!(f["widget_names"][0]["speech_disabled"], false);
+                assert_eq!(f["widget_names"][0]["accessible_name"], "");
+                assert_eq!(f["widget_names"][0]["speech_disabled"], true);
                 assert_eq!(f["widget_names"][1]["accessible_name"], "");
                 assert_eq!(f["widget_names"][1]["speech_disabled"], true);
             } else {

@@ -231,7 +231,8 @@ pointer help separate. `/PCXfaToolTip` preserves independent hover help (includi
 an empty value), and `/PCXfaSpeakDisabled` preserves suppression so inspection does not fall back to an
 internal field identifier. Radio parents and their buttons retain independent prompts.
 The existing `form_fields` and `doc_info` tools expose names and hover help separately. Missing,
-unsuppressed names fall back to the field identifier; radio options first try their group prompt.
+unsuppressed names fall back to the field identifier. Radio options use their own prompt first,
+then the group prompt; parent speech suppression takes precedence over either prompt.
 `widget_names` is emitted only for XFA radio fields. Tooltip properties and AcroForm `userName`
 read/write pointer help without replacing the selected prompt. Radio-group edits update the group
 and options with empty or identical stored help. Distinct option help causes a refusal naming the

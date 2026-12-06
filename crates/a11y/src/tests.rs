@@ -2203,6 +2203,8 @@ fn checker_reports_each_untagged_annotation_without_copying_shared_dictionaries(
 fn xfa_identifier_prompts_are_not_descriptions_but_disabled_hover_help_is() {
     for (keys, missing) in [
         ("/TU (name) /PCXfaNameIsIdentifier true /PCXfaToolTip ()", true),
+        ("/TU (name) /PCXfaNameIsIdentifier true /PCXfaToolTip /HumanHelp", false),
+        ("/TU /HumanHelp", true),
         ("/TU (Spoken description) /PCXfaToolTip ()", false),
         ("/PCXfaSpeakDisabled true /PCXfaToolTip (Hover description)", false),
     ] {

@@ -168,7 +168,15 @@ fn resolved(doc: &Document, o: &Object) -> std::sync::Arc<Object> {
 }
 
 fn text_of(doc: &Document, d: &Dict, key: &[u8]) -> Option<String> {
-    d.get(key).map(|o| doc.resolve(o)).and_then(|o| o.as_string().map(|s| s.to_text())).map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
+    d.get(key)
+        .map(|o| doc.resolve(o))
+        .and_then(|o| match &*o {
+            Object::String(s) => Some(s.to_text()),
+            Object::Name(n) if key == b"PCXfaToolTip" => Some(String::from_utf8_lossy(n).into_owned()),
+            _ => None,
+        })
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
 }
 
 fn doc_finding(sentence: &'static str) -> Vec<Finding> {
