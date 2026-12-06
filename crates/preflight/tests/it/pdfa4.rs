@@ -966,6 +966,8 @@ fn form_xobjects_and_3d_streams_are_checked() {
     reports(&drawn("/Type /XObject /Subtype /Form /BBox [0 0 1 1] /OPI << >>"), Level::A4, "6.2.8.1", "OPI information");
     reports(&drawn("/Type /3D /Subtype /Foo"), Level::A4, "6.1.6.1", "isn't U3D or PRC");
     passes(&drawn("/Type /3D /Subtype /PRC"), Level::A4);
+    // A /Subtype given by reference is the name it refers to (ISO 32000-2 7.3.10).
+    passes(&File { more: vec![stream("/Type /3D /Subtype 7 0 R", b""), o("/U3D")], ..drawn("") }, Level::A4);
     // PDF 2.0 doesn't define PostScript XObjects, and PDF/A-4 says nothing of them.
     passes(&drawn("/Type /XObject /Subtype /PS"), Level::A4);
     passes(&drawn("/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Subtype2 /PS"), Level::A4);

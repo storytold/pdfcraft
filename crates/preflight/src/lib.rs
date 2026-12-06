@@ -2099,7 +2099,7 @@ fn check_stream(
         }
     }
     // An XObject's /Subtype may be given by reference, as any value may (ISO 32000-2 7.3.10): it is
-    // resolved once for the PostScript and form XObject checks.
+    // resolved once for the PostScript, form XObject and PDF/A-4 stream checks.
     let resolved = stream.dict.get(b"Subtype").map(|s| doc.resolve(s));
     let xobject = resolved.as_deref().and_then(Object::as_name);
     // ISO 32000-2 no longer defines PostScript XObjects, and PDF/A-4 says nothing of them.
@@ -2110,7 +2110,7 @@ fn check_stream(
         check_form_xobject(doc, &stream.dict, level.part() == 4, issue);
     }
     if level.part() == 4 {
-        part4::stream(doc, &stream.dict, subtype, &filters, issue);
+        part4::stream(doc, &stream.dict, xobject, &filters, issue);
     }
 }
 
