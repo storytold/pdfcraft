@@ -17,9 +17,11 @@ use pdfcraft_engine::ocr::engines::EntrySource;
 use pdfcraft_engine::ocr::models::{FolderKind, ModelRow, ModelsOverview, PackFolder, models_overview_within};
 
 use craft::theme::variant::Tone;
-use craft::ui::contract::{Bind, Entry, Politeness, Show as _};
+use craft::ui::buttons::Button;
+use craft::ui::contract::{Bind, Entry, Outcome as _, Politeness, Props as _, Show as _};
 use craft::ui::notices::Notice;
 use craft::ui::pickers::Select;
+use craft::ui::runtime::focus::FocusRequest;
 
 use super::ocr_ui::OcrDraft;
 
@@ -57,6 +59,8 @@ pub(crate) struct Models {
     /// The pack folder installs go into.
     target: Option<PathBuf>,
     pick: Option<Pick>,
+    /// The question just appeared: give its first button the keyboard focus once.
+    focus_prompt: bool,
 }
 
 impl Models {
@@ -134,6 +138,7 @@ impl Models {
             Done::Installed { result: Err(InstallError::Taken { name, .. }), source, folder } => {
                 self.message.clear();
                 self.confirm = Some(Confirm::Replace { name, source, folder });
+                self.focus_prompt = true;
             }
             Done::Installed { result: Err(e), .. } => {
                 self.message = crate::i18n::fmt(tl!("Nothing was installed: {reason}"), &[("reason", &e.to_string())]);
@@ -161,7 +166,8 @@ impl Models {
         }
     }
 
-    /// The models section; `d.model` is the default model it sets.
+    /// The models list and the folders it is read from; `d.model` is the default model it sets.
+    /// The install controls, the prompts and the message are in [`Self::actions`], below it.
     pub(crate) fn section(&mut self, ui: &mut egui::Ui, d: &mut OcrDraft) {
         self.poll(d);
         if self.busy() {
@@ -199,20 +205,57 @@ impl Models {
             ui.separator();
             self.folders(ui, &overview);
         });
+    }
+
+    /// Below the models list: where installs go and the install buttons, the question an install or
+    /// a removal waits on, what is happening, and what the last action did. It is drawn outside the
+    /// list's scroll area, so none of it is ever below the area's edge (storytold/pdfcraft#9450).
+    pub(crate) fn actions(&mut self, ui: &mut egui::Ui) {
+        let busy = self.busy();
+        if busy {
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+        }
+        if let Some(overview) = self.overview.clone() {
+            ui.add_enabled_ui(!busy, |ui| self.install_controls(ui, &overview));
+        }
         if let Some(Confirm::Replace { name, source, folder }) = self.confirm.clone() {
             ui.label(crate::i18n::fmt(
                 tl!("{name} is already installed in {folder}. Replace it?"),
                 &[("name", &name), ("folder", &folder.display().to_string())],
             ));
             ui.horizontal(|ui| {
-                if ui.button(tl!("Replace")).clicked() {
+                let mut replace = Button::new(tl!("Replace"));
+                if self.focus_prompt {
+                    replace = replace.request_focus(FocusRequest::Take);
+                }
+                if replace.show(ui).response().clicked() {
                     self.install(source, folder, true);
                 }
-                if ui.button(tl!("Keep the Installed One")).clicked() {
+                if Button::new(tl!("Keep the Installed One")).show(ui).response().clicked() {
                     self.confirm = None;
                 }
             });
         }
+        if let Some(Confirm::Remove { name, pack, root, bytes }) = self.confirm.clone() {
+            let freed = bytes.map(size).unwrap_or_default();
+            ui.label(crate::i18n::fmt(
+                tl!("Delete {name} ({size}) from {folder}? This can't be undone, and other apps reading this folder, such as ArtCraft Launcher, lose it too."),
+                &[("name", &name), ("size", &freed), ("folder", &root.display().to_string())],
+            ));
+            ui.horizontal(|ui| {
+                let mut remove = Button::new(tl!("Remove"));
+                if self.focus_prompt {
+                    remove = remove.request_focus(FocusRequest::Take);
+                }
+                if remove.show(ui).response().clicked() {
+                    self.remove(name, pack, root);
+                }
+                if Button::new(tl!("Keep It")).show(ui).response().clicked() {
+                    self.confirm = None;
+                }
+            });
+        }
+        self.focus_prompt = false;
         if busy {
             ui.horizontal(|ui| {
                 ui.spinner();
@@ -279,31 +322,17 @@ impl Models {
                     let writable = overview.folder_of(row).map_or(Err(String::new()), |f| f.writable.clone());
                     let remove = ui.add_enabled(writable.is_ok(), egui::Button::new(tl!("Remove…")));
                     let remove = match &writable {
-                        Err(why) => remove.on_disabled_hover_text(crate::i18n::fmt(tl!("This app can't write to its folder: {reason}"), &[("reason", why)])),
+                        Err(why) => {
+                            remove.on_disabled_hover_text(crate::i18n::fmt(tl!("This app can't write to its folder: {reason}"), &[("reason", why)]))
+                        }
                         Ok(()) => remove,
                     };
                     if remove.clicked() {
                         self.confirm = Some(Confirm::Remove { name: e.name.clone(), pack: pack.clone(), root: root.clone(), bytes: row.bytes });
+                        self.focus_prompt = true;
                     }
                 }
             });
-            if let Some(Confirm::Remove { name, pack, root, bytes }) = self.confirm.clone()
-                && name == e.name
-            {
-                let freed = bytes.map(size).unwrap_or_default();
-                ui.label(crate::i18n::fmt(
-                    tl!("Delete {name} ({size}) from {folder}? This can't be undone, and other apps reading this folder, such as ArtCraft Launcher, lose it too."),
-                    &[("name", &name), ("size", &freed), ("folder", &root.display().to_string())],
-                ));
-                ui.horizontal(|ui| {
-                    if ui.button(tl!("Remove")).clicked() {
-                        self.remove(name, pack, root);
-                    }
-                    if ui.button(tl!("Keep It")).clicked() {
-                        self.confirm = None;
-                    }
-                });
-            }
         });
     }
 
@@ -328,6 +357,10 @@ impl Models {
                 ));
             }
         }
+    }
+
+    /// Where a pack installs into, and the buttons that pick one.
+    fn install_controls(&mut self, ui: &mut egui::Ui, overview: &ModelsOverview) {
         let writable: Vec<&PackFolder> = overview.folders.iter().filter(|f| f.writable.is_ok()).collect();
         if writable.is_empty() {
             ui.label(tl!("No pack folder can be written, so nothing can be installed. Choose an OCR pack folder in Recognize Text."));
