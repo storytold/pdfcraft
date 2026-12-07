@@ -2,10 +2,26 @@
 
 use std::path::PathBuf;
 
+#[cfg(not(target_arch = "wasm32"))]
 use pdfcraft_engine::ocr::addons::default_roots;
 use pdfcraft_engine::ocr::{EngineChoice, OcrSettings, addon_manifest, engines, languages};
 
 use super::{Args, Automation, Path, Result, ToolError, Value, file_access, json};
+
+/// The web build reads no add-on folders.
+#[cfg(target_arch = "wasm32")]
+fn default_roots() -> Vec<PathBuf> {
+    Vec::new()
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Automation {
+    /// The web build has no add-on roots to resolve (`ocr_models`, which resolves them, is
+    /// native only).
+    pub(crate) fn resolve_roots(&self, roots: Vec<PathBuf>) -> (Vec<PathBuf>, usize) {
+        (Vec::new(), roots.len())
+    }
+}
 
 impl Automation {
     /// Every engine a recognize tool may name: ocrs, tesseract and each OCR add-on found under
