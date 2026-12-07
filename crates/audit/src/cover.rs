@@ -316,11 +316,31 @@ fn lines_rect(pts: &[[f64; 2]]) -> Option<([f64; 4], i8)> {
 /// the region is worked out on the grid the rectangles' edges make, charging the cells examined
 /// to `work`.
 pub(crate) fn painted(rects: Vec<([f64; 4], i8)>, even_odd: bool, work: &mut usize) -> Result<Vec<[f64; 4]>, AuditError> {
+    painted_by(rects, if even_odd { Rule::EvenOdd } else { Rule::NonZero }, work)
+}
+
+/// How a fill decides which parts of its rectangles it paints.
+#[derive(Clone, Copy, PartialEq)]
+enum Rule {
+    EvenOdd,
+    NonZero,
+    /// Every part any rectangle covers, with no hole: for a fill that also paints a subpath the
+    /// audit cannot read, which may cover any hole the rectangles leave (#9421).
+    Union,
+}
+
+/// [`painted`] for a fill that paints every part of its rectangles, holes included: their union,
+/// so rectangles of different heights side by side still cover a word together.
+pub(crate) fn painted_whole(rects: Vec<([f64; 4], i8)>, work: &mut usize) -> Result<Vec<[f64; 4]>, AuditError> {
+    painted_by(rects, Rule::Union, work)
+}
+
+fn painted_by(rects: Vec<([f64; 4], i8)>, rule: Rule, work: &mut usize) -> Result<Vec<[f64; 4]>, AuditError> {
     let same_winding = rects.windows(2).all(|w| w[0].1 == w[1].1);
     if rects.len() <= 1 || rects.len() > MAX_EXACT_SUBPATHS {
         return Ok(rects.into_iter().map(|(r, _)| r).collect());
     }
-    if !even_odd && same_winding {
+    if rule == Rule::NonZero && same_winding {
         // The union: a rectangle inside another (or the same one again) adds nothing to it, and
         // would only report the same cover twice.
         let inside = |a: &[f64; 4], b: &[f64; 4]| b[0] <= a[0] && b[1] <= a[1] && a[2] <= b[2] && a[3] <= b[3];
@@ -344,7 +364,11 @@ pub(crate) fn painted(rects: Vec<([f64; 4], i8)>, even_odd: bool, work: &mut usi
     }
     let filled = |cx: f64, cy: f64| {
         let inside = rects.iter().filter(|(r, _)| r[0] < cx && cx < r[2] && r[1] < cy && cy < r[3]);
-        if even_odd { inside.count() % 2 == 1 } else { inside.map(|(_, w)| i64::from(*w)).sum::<i64>() != 0 }
+        match rule {
+            Rule::EvenOdd => inside.count() % 2 == 1,
+            Rule::NonZero => inside.map(|(_, w)| i64::from(*w)).sum::<i64>() != 0,
+            Rule::Union => inside.count() > 0,
+        }
     };
     // Filled cells, merged into horizontal runs per grid row, and runs with the same span in
     // adjacent rows merged into one rectangle.
@@ -443,9 +467,9 @@ impl<'a> Walker<'a> {
             let even_odd = operator.ends_with(b"*");
             let (rects, whole) = path.finish()?;
             // A skewed rectangle's box overstates any hole it cuts, and a subpath that is no
-            // rectangle paints over holes unseen (#9421): count every rectangle as painted, as
-            // past `MAX_EXACT_SUBPATHS`.
-            let painted = if whole { rects.into_iter().map(|(r, _)| r).collect() } else { painted(rects, even_odd, &mut self.path_work)? };
+            // rectangle paints over holes unseen (#9421): the fill paints the union of its
+            // rectangles, holes and all.
+            let painted = if whole { painted_whole(rects, &mut self.path_work)? } else { painted(rects, even_odd, &mut self.path_work)? };
             let painted = join_touching(painted);
             if self.out.len().saturating_add(painted.len()) > MAX_PAGE_RECTS {
                 return Err(AuditError::TooManyComparisons);

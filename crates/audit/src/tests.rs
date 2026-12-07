@@ -148,6 +148,14 @@ fn a_hole_painted_over_by_a_subpath_that_is_no_rectangle_still_hides_the_text() 
             assert!(findings.iter().any(|f| f.covered_text.contains("SECRET")), "{content}: {findings:?}");
         }
     }
+    // Three rectangles of different heights side by side cover a word together, though each
+    // covers a third of it: a triangle elsewhere in the fill must not keep them apart.
+    let side_by_side = "100 688 34 32 re 134 686 34 36 re 168 690 34 30 re";
+    for shape in ["", "400 400 m 450 400 l 425 450 l h\n"] {
+        let content = format!("{text}{side_by_side}\n{shape}f*\n");
+        let findings = audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run");
+        assert!(findings.iter().any(|f| f.covered_text.contains("SECRET")), "{content}: {findings:?}");
+    }
     // The same rectangles alone still leave the text in their hole.
     let content = format!("{text}90 680 240 50 re 100 688 220 32 re f*\n");
     assert!(audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run").is_empty());
