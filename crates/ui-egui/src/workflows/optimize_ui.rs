@@ -21,7 +21,7 @@ use pdfcraft_engine::optimize::{
     Compatibility, Compression, ImageSettings, MonoCompression, MonoSettings, Preset, QUALITIES, Settings, SpaceCategory, SpaceUse,
 };
 use pdfcraft_engine::optimizer::{OptimizeStage, Optimized};
-use pdfcraft_engine::{DocId, EditError, Hidden, OptimizeReport};
+use pdfcraft_engine::{CopyOf, DocId, EditError, Hidden, OptimizeReport};
 
 // PLAN: assumed `crate::JobCount` (pdf-print-ocr-w6), `crate::notices::{ProgressKey, ProgressNotice, set_progress, end_progress}` (pdf-chrome-w19),
 // `crate::dialogs::host::{open, open_over}(app, dialog[, parent])` (pdf-hub-w2) and the facade paths above (`craft::ui::patterns::form_dialogs`, `craft::ui::table`,
@@ -623,6 +623,10 @@ pub struct OptimizeRun {
     pub progress: Arc<JobCount>,
     /// The stage the job is in, which names the card's text (`JobCount` carries a count only).
     pub stage: Arc<Mutex<OptimizeStage>>,
+    /// The size of the file the job started from. The job checks a Reduce File Size copy only
+    /// when it is smaller than this, so a copy that isn't is never saved, whatever the document
+    /// has become since.
+    pub source_len: usize,
 }
 
 /// The queue of optimization runs, keyed by document: one run per document, and one at a time by the app's own rule.
@@ -735,20 +739,38 @@ impl PdfCraftApp {
             Ok(job) => job,
             Err(e) => return self.save_optimized(id, kind, Err(e), destination),
         };
+        let check = job.copy_check();
+        let source_len = self.session.get(id).map_or(0, |d| d.bytes.len());
+        let of = match kind {
+            OptimizeKind::Reduce => CopyOf::Reduce,
+            OptimizeKind::Advanced => CopyOf::Optimize,
+        };
         let progress = Arc::new(JobCount::default());
         let stage = Arc::new(Mutex::new(OptimizeStage::default()));
         let (count, shown) = (progress.clone(), stage.clone());
         self.optimize_jobs.submit(id, Priority::BACKGROUND, move |cancel| {
             #[cfg(not(target_arch = "wasm32"))]
             pdfcraft_engine::optimize::give_way_to_other_programs();
-            job.run(|now| {
+            let going = || !cancel.is_cancelled() && !count.cancelled();
+            let (bytes, report) = job.run(|now| {
                 *shown.lock().unwrap_or_else(PoisonError::into_inner) = now;
                 let (done, total) = stage_counts(now);
                 count.set(done, total);
-                !cancel.is_cancelled() && !count.cancelled()
-            })
+                going()
+            })?;
+            // Checked like a save before it can be saved, here off the UI thread. Reduce File Size
+            // saves no copy that isn't smaller than the file it started from (#490), so that one
+            // isn't checked: it is reported as not smaller, as before.
+            if kind == OptimizeKind::Advanced || bytes.len() < source_len {
+                check.check(&bytes, of)?;
+            }
+            // Cancel pressed while the copy was checked still saves nothing.
+            if !going() {
+                return Err(EditError::Cancelled);
+            }
+            Ok((bytes, report))
         });
-        self.optimize_run = Some(OptimizeRun { doc: id, kind, destination, progress, stage });
+        self.optimize_run = Some(OptimizeRun { doc: id, kind, destination, progress, stage, source_len });
         self.show_optimize_stage();
     }
 
@@ -779,11 +801,17 @@ impl PdfCraftApp {
         self.optimize_jobs.run_inline(1);
         while let Some(done) = self.optimize_jobs.try_recv() {
             let Some(run) = self.optimize_run.as_ref().filter(|run| run.doc == done.key) else { continue };
-            let (doc, kind, destination) = (run.doc, run.kind, run.destination.clone());
+            let (doc, kind, destination, source_len) = (run.doc, run.kind, run.destination.clone(), run.source_len);
+            let cancelled = run.progress.cancelled();
             self.optimize_run = None;
             notices::end_progress(self, ProgressKey::Optimize);
             match done.result {
                 Err(EditError::Cancelled) => self.notify_tr("Optimization cancelled"),
+                // Cancel pressed after the job's last look (once the copy was checked) still
+                // writes nothing.
+                Ok(_) if cancelled => self.notify_tr("Optimization cancelled"),
+                // The job did not check this copy, as Reduce File Size doesn't save it.
+                Ok((bytes, _)) if kind == OptimizeKind::Reduce && bytes.len() >= source_len => self.notify_not_smaller(source_len),
                 result => {
                     let result = result.map(|(b, r)| {
                         let detail = if kind == OptimizeKind::Advanced { summary(&r) } else { String::new() };
@@ -824,6 +852,84 @@ mod tests {
         assert!(matches!(done.result, Err(EditError::Cancelled)), "the worker must observe the cancellation");
     }
 
+    /// Runs an optimization of `pdf` to `dest` on `jobs`, pressing Cancel once the job has made and
+    /// checked its copy when `cancel` is set, and returns what the app said.
+    fn optimize_to(
+        app: &mut PdfCraftApp,
+        jobs: &craft::host::ManualJobs,
+        pdf: Vec<u8>,
+        kind: OptimizeKind,
+        cancel: bool,
+        dest: &std::path::Path,
+    ) -> String {
+        let ctx = egui::Context::default();
+        app.open_bytes(&ctx, "doc.pdf", None, pdf).unwrap();
+        let (_, id) = app.active_ids().unwrap();
+        app.posted_notices.clear();
+        app.run_optimize(&ctx, id, kind, &Settings::default(), &[], Some(dest.to_string_lossy().into_owned()));
+        jobs.run_all();
+        if cancel {
+            app.cancel_optimize();
+        }
+        app.poll_optimize();
+        assert!(app.optimize_run.is_none(), "the run ended");
+        format!("{:?}", app.posted_notices)
+    }
+
+    /// Encrypted with revision 4 and an AESV3 crypt filter (empty user password): it opens, but its
+    /// rewrite does not. `pad` zeros on the page make the file larger than the rewrite.
+    fn r4_aesv3(pad: usize) -> Vec<u8> {
+        pdfcraft_testkit::Pdf::new()
+            .version("1.6")
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+            .obj(format!("<< /Type /Page /Parent 2 0 R /Pad [{}] >>", "0 ".repeat(pad)))
+            .obj(concat!(
+                "<< /Filter /Standard /V 4 /R 4 /Length 128 /P -4 ",
+                "/O <77b8fb098022d3ab34237ea5643c08710ea5123fc5f88bf993a68cca5f12b40f> ",
+                "/U <217a5274f4997a9a14068dc1a7a60fb300000000000000000000000000000000> ",
+                "/CF << /StdCF << /CFM /AESV3 /Length 16 /AuthEvent /DocOpen >> >> /StmF /StdCF /StrF /StdCF >>"
+            ))
+            .trailer_entry("/Encrypt 4 0 R /ID [<00112233445566778899aabbccddeeff> <00112233445566778899aabbccddeeff>]")
+            .build()
+    }
+
+    /// The app writes a copy only once the job has checked it, and only if Cancel wasn't pressed
+    /// meanwhile: Cancel pressed after the check, before the app writes, writes nothing; a copy
+    /// that does not reopen is never written; Reduce File Size's copy that isn't smaller is
+    /// reported as not smaller, as before.
+    #[test]
+    fn an_optimized_copy_is_written_only_when_it_reopens_and_was_not_cancelled() {
+        let dir = tempfile::tempdir().unwrap();
+        let jobs = Arc::new(craft::host::ManualJobs::new());
+        let host = craft::host::Host::builder(craft::host::AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).jobs(jobs.clone()).build();
+        let mut app = PdfCraftApp::for_unit_tests_on(Arc::new(host));
+        let plain = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+            .obj(format!("<< /Type /Page /Parent 2 0 R /Pad [{}] >>", "0 ".repeat(20_000)))
+            .build();
+
+        let cancelled = dir.path().join("cancelled.pdf");
+        let said = optimize_to(&mut app, &jobs, plain.clone(), OptimizeKind::Reduce, true, &cancelled);
+        assert!(!cancelled.exists(), "{said}");
+        assert!(said.contains("Optimization cancelled"), "{said}");
+        let saved = dir.path().join("saved.pdf");
+        let said = optimize_to(&mut app, &jobs, plain, OptimizeKind::Reduce, false, &saved);
+        assert!(saved.exists(), "the same copy, not cancelled, is written: {said}");
+
+        for (kind, copy) in [(OptimizeKind::Reduce, "reduced copy"), (OptimizeKind::Advanced, "optimized copy")] {
+            let unusable = dir.path().join(format!("unusable-{}.pdf", kind.suffix()));
+            let said = optimize_to(&mut app, &jobs, r4_aesv3(20_000), kind, false, &unusable);
+            assert!(!unusable.exists(), "{said}");
+            assert!(said.contains(&format!("the {copy} could not be reopened")), "{said}");
+        }
+        let small = dir.path().join("small.pdf");
+        let said = optimize_to(&mut app, &jobs, r4_aesv3(0), OptimizeKind::Reduce, false, &small);
+        assert!(!small.exists(), "{said}");
+        assert!(said.contains("already as small as it can be made"), "{said}");
+    }
+
     #[test]
     fn the_progress_card_shows_the_stage_and_cancels() {
         let progress = Arc::new(JobCount::default());
@@ -843,7 +949,7 @@ mod tests {
                 app.open_bytes(&egui::Context::default(), "notes.txt", None, b"hello".to_vec()).unwrap();
                 let (_, doc) = app.active_ids().unwrap();
                 app.optimize_jobs.submit(doc, Priority::BACKGROUND, |_| Err(EditError::Cancelled));
-                app.optimize_run = Some(OptimizeRun { doc, kind: OptimizeKind::Advanced, destination: None, progress: p, stage: s });
+                app.optimize_run = Some(OptimizeRun { doc, kind: OptimizeKind::Advanced, destination: None, progress: p, stage: s, source_len: 0 });
                 app
             }
         });

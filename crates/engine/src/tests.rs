@@ -17176,14 +17176,15 @@ fn inline_conversions_refuse_office_documents_without_running_libreoffice() {
 
 /// A file encrypted with revision 4 whose crypt filter names AESV3 (AES-256) with a 16-byte
 /// key: PdfCraft opens it, but a rewrite puts its objects in an object stream encrypted in a
-/// way no reader can open again. Optimize checks its copy like a save, so it refuses rather
-/// than write a file that doesn't reopen. User password empty, owner password "o".
-fn r4_aesv3_encrypted() -> Vec<u8> {
+/// way no reader can open again. User password empty, owner password "o". `pad` zeros in an
+/// array on the page make the file larger than its rewrite, which packs the page into a
+/// compressed object stream, so Reduce File Size would keep the copy.
+fn r4_aesv3_encrypted(pad: usize) -> Vec<u8> {
     pdfcraft_testkit::Pdf::new()
         .version("1.6")
         .obj("<< /Type /Catalog /Pages 2 0 R >>")
         .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
-        .obj("<< /Type /Page /Parent 2 0 R >>")
+        .obj(format!("<< /Type /Page /Parent 2 0 R /Pad [{}] >>", "0 ".repeat(pad)))
         .obj(concat!(
             "<< /Filter /Standard /V 4 /R 4 /Length 128 /P -4 ",
             "/O <77b8fb098022d3ab34237ea5643c08710ea5123fc5f88bf993a68cca5f12b40f> ",
@@ -17194,19 +17195,62 @@ fn r4_aesv3_encrypted() -> Vec<u8> {
         .build()
 }
 
+/// A copy Optimize PDF or Reduce File Size would write is checked like a save, and one that
+/// does not reopen is refused, naming the tool's copy. Reduce File Size writes no copy that
+/// isn't smaller (#490), so that one is not checked and is still reported as not smaller.
 #[test]
 fn optimize_refuses_a_copy_that_does_not_reopen() {
     let mut s = Session::new();
-    let id = s.open("r4-aesv3.pdf", None, Arc::new(r4_aesv3_encrypted()), None).unwrap();
+    let id = s.open("r4-aesv3.pdf", None, Arc::new(r4_aesv3_encrypted(20_000)), None).unwrap();
     assert_eq!(s.get(id).unwrap().info.pages.len(), 1, "the original opens");
+    let before = s.get(id).unwrap().bytes.len();
+    let (candidate, _, check) = s.optimized_candidate(id, &optimize::Settings::default(), &[]).unwrap();
+    assert!(candidate.len() < before, "the copy is smaller, so Reduce would write it: {} >= {before}", candidate.len());
+    assert!(matches!(check.check(&candidate, CopyOf::Optimize), Err(EditError::UnusableCopy(CopyOf::Optimize, _))));
     let optimized = s.optimized_bytes(id, &optimize::Settings::default(), &[]);
-    assert!(matches!(optimized, Err(EditError::Reopen(_))), "{:?}", optimized.map(|(b, _)| b.len()));
-    assert!(matches!(s.reduced_bytes(id), Err(EditError::Reopen(_))));
-    // A save of the same document is refused the same way.
+    assert!(matches!(optimized, Err(EditError::UnusableCopy(CopyOf::Optimize, _))), "{:?}", optimized.map(|(b, _)| b.len()));
+    let reduced = s.reduced_bytes(id).map(|(b, ..)| b.len()).unwrap_err();
+    assert!(matches!(reduced, EditError::UnusableCopy(CopyOf::Reduce, _)), "{reduced:?}");
+    let message = reduced.to_string();
+    assert!(message.starts_with("the reduced copy could not be reopened"), "{message}");
+    assert!(!message.contains("edited document"), "the refusal names the copy, not an edit: {message}");
+    // A save of the same document is refused as it always was.
     let full = s.save_full_bytes(id).unwrap();
     assert!(matches!(s.check_save(id, &full), Err(EditError::Reopen(_))));
+
+    // Without the padding the copy is larger than the file: Reduce File Size returns it, for the
+    // caller to report as not smaller and not write, while Optimize PDF, which writes it anyway,
+    // still refuses it.
+    let small = s.open("r4-aesv3-small.pdf", None, Arc::new(r4_aesv3_encrypted(0)), None).unwrap();
+    let (bytes, ..) = s.reduced_bytes(small).unwrap();
+    assert!(bytes.len() >= s.get(small).unwrap().bytes.len(), "{} bytes", bytes.len());
+    assert!(matches!(s.optimized_bytes(small, &optimize::Settings::default(), &[]), Err(EditError::UnusableCopy(CopyOf::Optimize, _))));
     // Printing it to a PDF is a new, unencrypted file, which reopens.
     let settings = print::Settings { pages: vec![0], ..Default::default() };
-    let printed = s.print_pdf(id, &settings).unwrap();
+    let printed = s.print_pdf(small, &settings).unwrap();
     assert_eq!(pdfcraft_organize::page_count(&pdfcraft_cos::Document::open(Arc::new(printed)).unwrap()).unwrap(), 1);
+}
+
+/// The check passes a copy that reopens with the document's pages, and refuses one that shows a
+/// different number of pages.
+#[test]
+fn an_optimized_copy_that_reopens_passes_its_check() {
+    let padded = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>")
+        .obj(format!("<< /Type /Page /Parent 2 0 R /Pad [{}] >>", "0 ".repeat(20_000)))
+        .obj("<< /Type /Page /Parent 2 0 R >>")
+        .build();
+    let mut s = Session::new();
+    let id = s.open("padded.pdf", None, Arc::new(padded), None).unwrap();
+    let before = s.get(id).unwrap().bytes.len();
+    let (reduced, ..) = s.reduced_bytes(id).unwrap();
+    assert!(reduced.len() < before, "Reduce File Size kept a smaller copy, which passed its check");
+    let (optimized, _, check) = s.optimized_candidate(id, &optimize::Settings::default(), &[]).unwrap();
+    check.check(&optimized, CopyOf::Optimize).unwrap();
+    assert_eq!(s.optimized_bytes(id, &optimize::Settings::default(), &[]).unwrap().0.len(), optimized.len());
+    let (other, other_id) = session_with(3);
+    let three = other.get(other_id).unwrap().bytes.clone();
+    let e = check.check(&three, CopyOf::Optimize).unwrap_err().to_string();
+    assert!(e.contains("3 pages") && e.contains("has 2"), "{e}");
 }
