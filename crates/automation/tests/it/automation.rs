@@ -10922,6 +10922,23 @@ fn action_run_never_replaces_an_entry_that_exists_check_misses() {
     assert!(dir.join("results/report.pdf").symlink_metadata().unwrap().file_type().is_symlink(), "the existing entry must stay");
 }
 
+#[cfg(unix)]
+#[test]
+fn action_run_numbers_a_taken_name_once() {
+    let dir = workdir("action-number-once");
+    std::fs::create_dir_all(dir.join("results")).unwrap();
+    std::fs::write(dir.join("report.pdf"), fixture(1)).unwrap();
+    std::fs::write(dir.join("results/report.pdf"), fixture(1)).unwrap();
+    // The next numbered name is a dangling link: taken, though `exists()` says it is free.
+    std::os::unix::fs::symlink(dir.join("nowhere.pdf"), dir.join("results/report (2).pdf")).unwrap();
+    let mut a = auto(&dir);
+    let args = json!({ "steps": [{ "step": "set_title", "arg": "Processed" }], "paths": ["report.pdf"], "folder": "results" });
+    let result = ok(&mut a, "action_run", args);
+    let output = result["files"][0]["output"].as_str().unwrap();
+    assert!(output.ends_with("report (3).pdf"), "{output}");
+    assert!(dir.join("results/report (2).pdf").symlink_metadata().unwrap().file_type().is_symlink(), "the existing entry must stay");
+}
+
 #[test]
 fn pdfa_through_tools() {
     let dir = workdir("pdfa");
