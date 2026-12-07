@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use crate::EditError;
+use crate::sources::{copies_pages, is_pdf_page_source};
 
 /// A picture for a watermark or background (Acrobat: Source ▸ File): an image, or `page`
 /// (0-based) of a PDF.
@@ -47,13 +48,12 @@ pub(crate) fn fit_picture(rect: [f64; 4], w: f64, h: f64) -> [f64; 4] {
 
 /// Bring a mark's picture into `doc`: a PDF page as a form XObject, or an image.
 pub(crate) fn mark_source(doc: &mut pdfcraft_cos::Document, f: &MarkFile) -> Result<pdfcraft_edit::MarkSource, EditError> {
-    let head = &f.bytes[..f.bytes.len().min(1024)];
-    if head.windows(5).any(|w| w == b"%PDF-") {
+    if is_pdf_page_source(&f.bytes) {
         let src = pdfcraft_cos::Document::open(f.bytes.clone()).map_err(|e| EditError::Source(format!("{}: {e}", f.name)))?;
         // The page's content is copied into another document, which its security settings may
         // withhold, so it is checked as Combine's and Extract's sources are, by
         // `Permissions::extract_pages`.
-        if src.permissions().is_some_and(|p| !p.extract_pages()) {
+        if !copies_pages(&src) {
             return Err(EditError::Source(format!("{}: {}", f.name, crate::SourceProblem::NotPermitted)));
         }
         let (xobject, size) = pdfcraft_organize::page_as_form(doc, &src, f.page)?;
