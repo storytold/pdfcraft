@@ -190,8 +190,8 @@ impl Path {
         if let Some((pts, _)) = self.lines.take() {
             match lines_rect(&pts) {
                 Some(r) => self.keep(r),
-                // Fewer than three corners enclose nothing.
-                None => self.unread_area |= pts.len() >= 3,
+                // Corners on one line, or fewer than three, enclose nothing.
+                None => self.unread_area |= encloses_area(&pts),
             }
         }
     }
@@ -282,6 +282,20 @@ impl Path {
 /// The bounding box of a closed polygon that is an axis-aligned rectangle, with its winding
 /// direction, or `None`. A repeated start point is dropped first; the remaining four corners
 /// must alternate horizontal and vertical edges.
+/// Most corners of one `m`/`l` subpath kept to tell whether it encloses an area.
+const MAX_POLYGON_CORNERS: usize = 4096;
+
+/// Whether the closed polygon through `pts` encloses an area: three or more corners not all on
+/// one line, by the shoelace sum (in square points, with room for CTM rounding).
+fn encloses_area(pts: &[[f64; 2]]) -> bool {
+    if pts.len() < 3 {
+        return false;
+    }
+    let twice: f64 = pts.iter().zip(pts.iter().cycle().skip(1)).map(|(a, b)| a[0] * b[1] - b[0] * a[1]).sum();
+    // A sum that is not a number counts as an area: the audit would rather report than miss.
+    twice.is_nan() || twice.abs() > 1e-6
+}
+
 fn lines_rect(pts: &[[f64; 2]]) -> Option<([f64; 4], i8)> {
     // CTM products leave rounding noise, so corners compare with a tolerance (in points).
     const EPS: f64 = 1e-6;
@@ -332,7 +346,15 @@ enum Rule {
 /// [`painted`] for a fill that paints every part of its rectangles, holes included: their union,
 /// so rectangles of different heights side by side still cover a word together.
 pub(crate) fn painted_whole(rects: Vec<([f64; 4], i8)>, work: &mut usize) -> Result<Vec<[f64; 4]>, AuditError> {
-    painted_by(rects, Rule::Union, work)
+    let own: Vec<[f64; 4]> = rects.iter().map(|(r, _)| *r).collect();
+    // The union's pieces can cut a rectangle into bands, each too thin for a word it covers whole;
+    // every rectangle is painted whole, so each stays a cover too, and a piece of the union is
+    // added only where no rectangle holds it.
+    let inside = |a: &[f64; 4], b: &[f64; 4]| b[0] <= a[0] && b[1] <= a[1] && a[2] <= b[2] && a[3] <= b[3];
+    let pieces = painted_by(rects, Rule::Union, work)?;
+    let mut out = own.clone();
+    out.extend(pieces.into_iter().filter(|p| !own.iter().any(|r| inside(p, r))));
+    Ok(out)
 }
 
 fn painted_by(rects: Vec<([f64; 4], i8)>, rule: Rule, work: &mut usize) -> Result<Vec<[f64; 4]>, AuditError> {
@@ -603,15 +625,16 @@ impl<'a> Walker<'a> {
                         path.close_lines();
                     }
                     path.lines = match (path.lines.take(), user_point(gs, op)) {
-                        // Past a repeated start point it can no longer be a rectangle.
-                        (Some((mut pts, false)), Some(p)) if pts.len() < 5 => {
+                        // Corners are kept past the five a rectangle can have, so a polygon's
+                        // area can be told from a line drawn back and forth (#9421).
+                        (Some((mut pts, false)), Some(p)) if pts.len() < MAX_POLYGON_CORNERS => {
                             pts.push(p);
                             Some((pts, false))
                         }
-                        // A subpath of segments that can be no rectangle (a sixth corner, a
-                        // corner the audit cannot place) still encloses whatever it reaches.
-                        (Some((pts, false)), _) => {
-                            path.unread_area |= pts.len() >= 2;
+                        // A corner the audit cannot place, or more than it keeps: the subpath
+                        // may enclose anything it reaches.
+                        (Some((_, false)), _) => {
+                            path.unread_area = true;
                             None
                         }
                         _ => None,

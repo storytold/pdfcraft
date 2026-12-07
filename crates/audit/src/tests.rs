@@ -156,6 +156,17 @@ fn a_hole_painted_over_by_a_subpath_that_is_no_rectangle_still_hides_the_text() 
         let findings = audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run");
         assert!(findings.iter().any(|f| f.covered_text.contains("SECRET")), "{content}: {findings:?}");
     }
+    // A big cover with a small box jutting out of its side: their union is cut into bands, each
+    // too thin for the words the big one covers whole. Each rectangle still counts by itself.
+    let content = format!("{text}100 688 220 32 re 90 700 20 10 re\n400 400 m 450 400 l 425 450 l h\nf\n");
+    let findings = audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run");
+    assert!(findings.iter().any(|f| f.covered_text.contains("SECRET")), "{content}: {findings:?}");
+    // Corners on one line enclose nothing, so they leave the hole as it is (mtlcl410's PDFBOX-770
+    // page): a line drawn out and back, or three corners in a row.
+    for flat in ["400 400 m 450 400 l 425 400 l h\n", "400 400 m 450 450 l 500 500 l h\n"] {
+        let content = format!("{text}90 680 240 50 re 100 688 220 32 re\n{flat}f*\n");
+        assert!(audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run").is_empty(), "{content}");
+    }
     // The same rectangles alone still leave the text in their hole.
     let content = format!("{text}90 680 240 50 re 100 688 220 32 re f*\n");
     assert!(audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run").is_empty());
