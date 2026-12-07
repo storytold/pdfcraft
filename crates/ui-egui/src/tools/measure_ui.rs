@@ -97,7 +97,8 @@ pub struct MeasureView {
     /// The edit generation `seeded_scale` was read at.
     seeded_generation: u64,
     /// The panel queued a scale edit: the next change of generation is its own, and the scale
-    /// it stored becomes `seeded_scale` without refilling the fields.
+    /// it stored becomes `seeded_scale` without refilling the fields. An edit refused instead
+    /// changes nothing, and the next change is not the panel's.
     own_edit: bool,
     /// Snapping geometry (or why it failed) per (page, edit generation): extraction is not
     /// repeated on every hover frame.
@@ -625,11 +626,12 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let units = app.units;
     let page = app.views[index].current();
     let info = doc.info.pages.get(page).cloned();
+    let queued = app.views[index].session.pending_edit.is_some();
     let state = &mut app.views[index].session.measure;
     if state.listing.as_ref().is_none_or(|(g, _)| *g != doc.edit_generation()) {
         state.listing = Some((doc.edit_generation(), doc.measurements()));
     }
-    let carried = follow_page(doc, page, state, units);
+    let carried = follow_page(doc, page, state, units, queued);
     Notice::new(Tone::Neutral, tl!("Click vertices. Enter or double-click finishes a perimeter or area. Click the first point to close an area."))
         .lines([tl!("Shift constrains to 45 degrees. Backspace removes a vertex. Escape cancels.")])
         .show(ui);
@@ -842,9 +844,16 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 /// Keeps the fields on the page shown: when the page changes, an edit not stored yet is returned
 /// for the page it was made on and the fields are filled from the new page. The panel's own
 /// edit stored what the fields show; another change of the page's scale (an Undo, an edit
-/// elsewhere) refills fields nobody is editing, and edited fields stay for Apply.
-fn follow_page(doc: &Document, page: usize, state: &mut MeasureView, units: crate::units::Unit) -> Option<Result<Edit, String>> {
+/// elsewhere) refills fields nobody is editing, and edited fields stay for Apply. `queued`: an
+/// edit still waits to be applied.
+fn follow_page(doc: &Document, page: usize, state: &mut MeasureView, units: crate::units::Unit, queued: bool) -> Option<Result<Edit, String>> {
     let generation = doc.edit_generation();
+    // The panel's edit was applied or refused, and the generation didn't move: it was refused.
+    // Its fields stay as typed, to correct and store again or Apply.
+    if state.own_edit && !queued && state.seeded_generation == generation {
+        state.own_edit = false;
+        state.scale_dirty = true;
+    }
     if state.seeded_page != Some(page) {
         let carried = carried_edit(doc, state, units);
         state.seeded_page = Some(page);
@@ -875,11 +884,12 @@ fn queue_scale_edits(app: &mut PdfCraftApp, index: usize, stored: Option<Edit>, 
     };
     let Some(edit) = edit else { return };
     let slot = &mut app.views[index].session.pending_edit;
-    if applying {
-        *slot = Some(edit);
-    } else {
-        slot.get_or_insert(edit);
+    // Another edit holds the slot this pass: the fields stay edited, to store on the next release.
+    if !applying && slot.is_some() {
+        app.views[index].session.measure.scale_dirty = true;
+        return;
     }
+    *slot = Some(edit);
     app.views[index].session.measure.own_edit = true;
 }
 /// The scale at the page's origin, which the fields show, and that point in user space.
@@ -927,7 +937,12 @@ fn released_edit(
 ) -> Option<Edit> {
     let (edit, here) = match carried {
         Some(edit) => (Some(edit), false),
-        None if released && std::mem::take(&mut state.scale_dirty) => (field_edit(doc, page, state, units), true),
+        None if released && std::mem::take(&mut state.scale_dirty) => {
+            let edit = field_edit(doc, page, state, units);
+            // Only Apply may store these fields: they stay edited until it does.
+            state.scale_dirty |= edit.is_none();
+            (edit, true)
+        }
         None => (None, false),
     };
     match edit? {
@@ -946,10 +961,12 @@ fn field_edit(doc: &Document, page: usize, state: &MeasureView, units: crate::un
     if !doc.allows_annotation() {
         return None;
     }
-    let bbox = auto_store_box(doc, page, units)?;
+    // Before asking whether the scale may be stored: a scale changed to one only Apply replaces
+    // still says why the edit isn't stored.
     if page_scale(doc, page, units).map(|(_, s)| s) != state.seeded_scale {
         return Some(Err(tl!("The page's scale changed after these fields were filled. Press Apply scale to replace it.").into()));
     }
+    let bbox = auto_store_box(doc, page, units)?;
     let scale =
         doc.measurement_to_user(page, [0.0, 0.0]).and_then(|a| doc.measurement_to_user(page, [1.0, 0.0]).map(|b| (a, b))).and_then(|(a, b)| {
             let page_unit = page_unit_of(state.page_unit, &state.unit, units);
@@ -985,13 +1002,11 @@ fn auto_store_box(doc: &Document, page: usize, units: crate::units::Unit) -> Opt
     }
 }
 /// Opening Measure picks Distance, so a click on the page measures straight away. A tool the
-/// user already chose (Perimeter, Area) stays, and a paragraph still open in the text editor is
-/// applied first, as leaving Edit does.
-pub(crate) fn default_tool(app: &mut PdfCraftApp, ctx: &egui::Context) {
+/// user already chose (Perimeter, Area) stays. Text still open in Edit text or Add text is
+/// applied as any put-down text tool's is ([`PdfCraftApp::apply_text_of_put_down_tool`]): text
+/// that can't be applied keeps its tool up and stays open.
+pub(crate) fn default_tool(app: &mut PdfCraftApp) {
     if !matches!(app.quick_tool, QuickTool::Measure(_)) {
-        if matches!(app.quick_tool, QuickTool::EditText | QuickTool::AddText) {
-            app.put_down_edit_text(ctx);
-        }
         app.quick_tool = QuickTool::Measure(Tool::Distance);
     }
 }
@@ -1010,18 +1025,20 @@ impl DisplayOrder<usize> for MeasurementRows {
 
 impl ItemSource<usize> for MeasurementRows {}
 
-pub(crate) fn command(app: &mut PdfCraftApp, ctx: &egui::Context, id: &str) {
+pub(crate) fn command(app: &mut PdfCraftApp, id: &str) {
     app.left = LeftPanel::Tool("measure");
     app.set_left_open(true);
-    default_tool(app, ctx);
+    // Export reads the saved measurements: it leaves the tool, and any text open, as they are.
+    if id == "measure.export" {
+        export_csv(app);
+        return;
+    }
+    default_tool(app);
     if let Some((index, _)) = app.active_ids()
         && let Some(tool) = id.strip_prefix("measure.").and_then(Tool::from_name)
     {
         app.views[index].session.measure.cancel();
         app.quick_tool = QuickTool::Measure(tool);
-    }
-    if id == "measure.export" {
-        export_csv(app);
     }
 }
 fn export_csv(app: &mut PdfCraftApp) {

@@ -4493,6 +4493,23 @@ fn opening_measure_applies_an_open_paragraph() {
     assert_eq!(doc.text_lines(0)[0].text, "Chapter One");
 }
 
+/// A paragraph that can't be applied keeps Edit text up and its editor open when Measure is
+/// opened, as any tool put down with it does, instead of the typing being lost.
+#[test]
+fn opening_measure_keeps_a_paragraph_that_cannot_be_applied() {
+    use pdfcraft_ui_egui::QuickTool;
+    let mut h = harness(1, |_| {});
+    edit_tab_with_an_open_paragraph(&mut h);
+    // A paragraph the page no longer has: applying it is refused.
+    h.state_mut().views[0].session.line_editor.as_mut().unwrap().block = 999;
+    assert!(h.execute("measure.scale"));
+    h.run_steps(3);
+    let s = h.state();
+    assert_eq!(s.quick_tool, QuickTool::EditText, "Edit text stays up");
+    assert_eq!(s.views[0].session.line_editor.as_ref().map(|e| e.text.as_str()), Some("Chapter One"), "the typing stays open");
+    assert_eq!(s.session.get(s.views[0].id).unwrap().can_undo(), None, "nothing is applied");
+}
+
 #[test]
 fn text_tool_clicking_source_text_edits_instead_of_adding_a_copy() {
     let mut h = harness(1, |_| {});

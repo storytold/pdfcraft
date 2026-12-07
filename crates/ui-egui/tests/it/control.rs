@@ -2359,3 +2359,55 @@ fn a_viewport_added_while_the_panel_is_open_is_not_hidden_by_a_field_edit() {
     h.run_steps(4);
     assert_eq!(scale_at(&h, 0, [120.0, 120.0]), plan, "the drawing added after the panel opened keeps its scale");
 }
+
+/// A field edit the page refuses (a viewport name longer than a PDF name may be) changes
+/// nothing, so the next change of the page's scale is not taken for it: the refused fields are
+/// not written over that change once corrected.
+#[test]
+fn a_refused_field_edit_does_not_take_the_next_scale_change_for_its_own() {
+    use pdfcraft_engine::{Edit, measure::Scale};
+    let whole = [0.0, 0.0, 1000.0, 1000.0];
+    let (mut h, c) = harness_pages(1);
+    let ctx = h.ctx.clone();
+    let first = Scale::new(2.0, "m", 2).unwrap();
+    h.state_mut().apply_edit(&ctx, Edit::SetMeasurementScale { page: 0, bbox: whole, name: "plan".into(), scale: first.clone() });
+    ok(&mut h, &c, "ui.command", json!({"id":"measure.scale"}));
+    h.run_steps(3);
+    retype_measure_field(&mut h, "Viewport", &"x".repeat(300));
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(scale_at(&h, 0, [20.0, 20.0]), first, "the over-long name is refused");
+    let larger = Scale::new(50.0, "m", 2).unwrap();
+    h.state_mut().apply_edit(&ctx, Edit::SetMeasurementScale { page: 0, bbox: whole, name: "plan".into(), scale: larger.clone() });
+    h.run_steps(2);
+    retype_measure_field(&mut h, "Viewport", "Renamed");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    let now = scale_at(&h, 0, [20.0, 20.0]);
+    assert!((now.x - larger.x).abs() < 1e-9 * larger.x, "the scale changed after the refusal is kept: {now:?}");
+}
+
+/// A field edit released after the page's scale changed to one only Apply replaces is not
+/// stored, says why, and stays in the fields for Apply instead of being refilled away.
+#[test]
+fn a_field_edit_over_a_scale_changed_to_one_only_apply_replaces_stays_for_apply() {
+    use pdfcraft_engine::{Edit, measure::Scale};
+    let whole = [0.0, 0.0, 1000.0, 1000.0];
+    let (mut h, c) = harness_pages(1);
+    let ctx = h.ctx.clone();
+    h.state_mut().apply_edit(&ctx, Edit::SetMeasurementScale { page: 0, bbox: whole, name: "plan".into(), scale: Scale::new(2.0, "m", 2).unwrap() });
+    ok(&mut h, &c, "ui.command", json!({"id":"measure.scale"}));
+    h.run_steps(3);
+    retype_measure_field(&mut h, "Unit", "ft");
+    let ctx = h.ctx.clone();
+    let imported = Scale { area_factor: 2.0, ..Scale::new(50.0, "m", 2).unwrap() };
+    h.state_mut().apply_edit(&ctx, Edit::SetMeasurementScale { page: 0, bbox: whole, name: "plan".into(), scale: imported.clone() });
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(scale_at(&h, 0, [20.0, 20.0]), imported, "the field edit is not stored");
+    assert!(h.state().views[0].session.measure.error.is_some(), "the panel says why");
+    assert_eq!(h.state().views[0].session.measure.unit, "ft", "the edit stays in the fields");
+    h.get_by_label("Apply scale").click_accesskit();
+    h.run_steps(4);
+    assert_eq!(scale_at(&h, 0, [20.0, 20.0]).unit, "ft", "Apply stores it");
+}

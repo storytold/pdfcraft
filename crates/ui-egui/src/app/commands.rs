@@ -76,7 +76,7 @@ impl PdfCraftApp {
             }
         }
         if id == "measure" {
-            crate::measure_ui::default_tool(self, ctx);
+            crate::measure_ui::default_tool(self);
         }
     }
 
