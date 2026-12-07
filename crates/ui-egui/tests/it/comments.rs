@@ -5283,6 +5283,58 @@ fn cut_copies_a_file_attachment_comment_and_leaves_it_on_the_page() {
     assert_eq!(h.state().comment_clipboard.as_ref().map(|c| c.count), Some(1), "it was copied");
 }
 
+/// A note with a file attachment that replies to it, and a plain second note: a Cut of the first
+/// would delete the attached file along with it (CodeRabbit's review on #8162).
+fn note_with_attachment_reply_fixture() -> Vec<u8> {
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [4 0 R 5 0 R 8 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Text /Rect [20 150 40 170] /Contents (Note) /NM (note) /T (Ada) >>".into(),
+        "<< /Type /Annot /Subtype /FileAttachment /Rect [100 100 120 124] /Name /Paperclip /IRT 4 0 R /RT /R /NM (file) /T (Bob) /FS 6 0 R >>".into(),
+        "<< /Type /Filespec /F (inner.txt) /UF (inner.txt) /EF << /F 7 0 R >> >>".into(),
+        "<< /Type /EmbeddedFile /Length 8 >>\nstream\nremember\nendstream".into(),
+        "<< /Type /Annot /Subtype /Text /Rect [200 150 220 170] /Contents (Plain) /NM (plain) /T (Cy) >>".into(),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offs = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offs.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let x = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offs {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
+    out
+}
+
+/// Cut leaves a comment that a file attachment replies to on the page, with the attachment, as it
+/// does an attachment comment itself; the other selected comment is cut, and all are copied.
+#[test]
+fn cut_leaves_a_comment_with_a_file_attachment_reply_on_the_page() {
+    let mut h = harness_with_bytes(note_with_attachment_reply_fixture(), |_| {});
+    let id = h.state().views[0].id;
+    let names = |h: &Harness<'static, PdfCraftApp>| -> Vec<String> {
+        h.state().session.get(id).unwrap().info.annotations.iter().filter_map(|a| a.contents.clone()).collect()
+    };
+    assert_eq!(h.state().session.get(id).unwrap().info.annotations.len(), 3);
+    {
+        let cv = &mut h.state_mut().views[0].session.comments;
+        cv.select_only((0, 0));
+        cv.toggle((0, 2));
+    }
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::X);
+    h.run_steps(4);
+    assert_eq!(h.state().session.get(id).unwrap().info.annotations.len(), 2, "only the plain note went: {:?}", names(&h));
+    assert!(names(&h).iter().any(|c| c == "Note"), "the note with the attachment reply stays");
+    assert!(!names(&h).iter().any(|c| c == "Plain"), "the plain note was cut");
+    assert_eq!(h.state().comment_clipboard.as_ref().map(|c| c.count), Some(2), "both were copied");
+}
+
 /// Prepare Form keeps ⌘C off the selected comments, so Edit ▸ Copy, which sends the same Copy, is
 /// greyed out there too rather than enabled and doing nothing (#7123).
 #[test]

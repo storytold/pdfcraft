@@ -558,6 +558,18 @@ impl Document {
         edits
     }
 
+    /// The file-attachment comment (page and `/Annots` index) that deleting the comment at
+    /// `target` would take, if any: the comment itself, or a reply or pop-up that goes with it,
+    /// wherever it sits in the array. Its embedded file goes with it, which a copy can't carry.
+    /// `None` when none would go, and when the deletion is refused (a locked comment).
+    pub fn attachment_taken_by(&self, (page, index): (usize, usize)) -> Option<(usize, usize)> {
+        let taken = self.editor.as_ref().and_then(|e| pdfcraft_annot::deleted_entries(&e.cos, page, index).ok()).unwrap_or_else(|| vec![index]);
+        taken
+            .into_iter()
+            .find(|&i| self.info.annotations.iter().any(|a| a.page == page && a.index == i && a.subtype == "FileAttachment"))
+            .map(|i| (page, i))
+    }
+
     /// `targets` (page and `/Annots` index), each Replace Text strikeout among them followed by
     /// the caret it is grouped under, which holds the replacement and is deleted with it: what a
     /// copy of the strikeout has to carry for a paste to bring the replacement back. Anything

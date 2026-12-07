@@ -854,12 +854,16 @@ impl Automation {
     /// strikeout also carries the caret that holds its replacement, which goes with it), and the
     /// comments deleted with their pop-ups and replies, as one undo step (#8153). A refused
     /// deletion (a locked comment, a document that doesn't allow changes) deletes none of them,
-    /// and neither does a listed file attachment: its embedded file would go with it and a paste
-    /// can't bring it back.
+    /// and neither does a file attachment, listed or a reply to a listed comment: its embedded
+    /// file would go with it and a paste can't bring it back. A document that doesn't allow
+    /// copying refuses too.
     pub(crate) fn comments_cut(&mut self, a: &Args) -> Result<Value> {
+        // Cut copies, so the document must allow copying, before anything is exported or edited.
+        self.doc_to_copy(a)?;
         let which = self.listed_comments(a)?;
-        let all = self.comments(a)?;
-        if let Some(&(page, index)) = which.iter().find(|(p, i)| all.iter().any(|c| c.page == *p && c.index == *i && c.subtype == "FileAttachment")) {
+        // A file attachment among them, or one that is a reply to one of them, would take its
+        // file with it.
+        if let Some((page, index)) = which.iter().find_map(|&t| self.doc(a).ok()?.attachment_taken_by(t)) {
             return Err(failed(format!(
                 "comment {} on page {} is a file attachment: cutting it would delete the attached file, which a paste can't bring back (comments_copy copies it, comment_delete deletes it)",
                 index + 1,

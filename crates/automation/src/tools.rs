@@ -1180,7 +1180,7 @@ pub fn tools() -> Vec<ToolDef> {
         t(
             "comments_cut",
             "Cut comments",
-            "Copy these comments as comments_copy does and delete them, each with its pop-up and replies, as one undo step: what Cut does. Returns the XFDF to paste with comments_paste. `comments`: [[page, index], …], 1-based as comment_list reports them. A locked comment, a file attachment (its file can't be pasted back; comments_copy copies it, comment_delete deletes it), or a document that doesn't allow changes, refuses the cut and nothing is deleted.",
+            "Copy these comments as comments_copy does and delete them, each with its pop-up and replies, as one undo step: what Cut does. Returns the XFDF to paste with comments_paste. `comments`: [[page, index], …], 1-based as comment_list reports them. A locked comment, a file attachment (listed, or a reply to a listed comment; its file can't be pasted back, comments_copy copies it and comment_delete deletes it), a document that doesn't allow changes, or one that doesn't allow copying, refuses the cut and nothing is deleted.",
         )
         .destructive()
         .with(schema(

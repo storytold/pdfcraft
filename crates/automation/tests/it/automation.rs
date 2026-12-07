@@ -16066,6 +16066,66 @@ fn comments_cut_refuses_a_file_attachment_and_deletes_nothing() {
     assert_eq!(ok(&mut a, "comment_list", json!({ "doc": src }))["comments"].as_array().unwrap().len(), 1, "the attachment stays");
 }
 
+/// A file attachment that is a reply to a listed comment would go with it and take its file along,
+/// so the cut is refused and nothing is deleted, as for a listed attachment (CodeRabbit's review
+/// on #8162).
+#[test]
+fn comments_cut_refuses_a_comment_with_a_file_attachment_reply() {
+    let dir = workdir("comments-cut-attachment-reply");
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [4 0 R 5 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Text /Rect [20 20 40 40] /Contents (Note) /NM (note) /T (Ada) >>".into(),
+        "<< /Type /Annot /Subtype /FileAttachment /Rect [100 100 120 124] /Name /Paperclip /IRT 4 0 R /RT /R /NM (file) /T (Bob) /FS 6 0 R >>".into(),
+        "<< /Type /Filespec /F (inner.txt) /UF (inner.txt) /EF << /F 7 0 R >> >>".into(),
+        "<< /Type /EmbeddedFile /Length 8 >>\nstream\nremember\nendstream".into(),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offs = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offs.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let x = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offs {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
+    std::fs::write(dir.join("reply.pdf"), out).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "reply.pdf" }))["doc"].as_u64().unwrap();
+    let before = ok(&mut a, "comment_list", json!({ "doc": doc }));
+    assert!(
+        before["comments"].as_array().unwrap().len() == 1 && before.to_string().contains("Bob"),
+        "the note, with its attachment reply in its thread: {before}"
+    );
+    let err = a.call("comments_cut", &json!({ "doc": doc, "comments": [[1, 1]] })).unwrap_err().to_string();
+    assert!(err.contains("comment 2 on page 1 is a file attachment"), "names the attachment: {err}");
+    let after = ok(&mut a, "comment_list", json!({ "doc": doc }));
+    assert!(after["comments"].as_array().unwrap().len() == 1 && after.to_string().contains("Bob"), "nothing was deleted: {after}");
+}
+
+/// Cut copies, so a document that doesn't allow copying refuses it before anything is exported or
+/// deleted (CodeRabbit's review on #8162).
+#[test]
+fn comments_cut_refuses_a_document_that_forbids_copying() {
+    let dir = workdir("comments-cut-no-copy");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "comment_add", json!({ "doc": doc, "page": 1, "type": "rectangle", "rect": [20, 20, 80, 60], "contents": "Box" }));
+    ok(&mut a, "doc_protect", json!({ "doc": doc, "open_password": "open", "permissions_password": "boss", "changes": "any-except-extract" }));
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "no-copy.pdf" }));
+    let re = ok(&mut a, "doc_open", json!({ "path": "no-copy.pdf", "password": "open" }))["doc"].as_u64().unwrap();
+    assert_eq!(ok(&mut a, "comment_list", json!({ "doc": re }))["comments"].as_array().unwrap().len(), 1);
+    match a.call("comments_cut", &json!({ "doc": re, "comments": [[1, 1]] })) {
+        Err(ToolError::Failed(m)) => assert!(m.contains("don't allow copying"), "{m}"),
+        other => panic!("the cut is refused: {other:?}"),
+    }
+    assert_eq!(ok(&mut a, "comment_list", json!({ "doc": re }))["comments"].as_array().unwrap().len(), 1, "nothing was deleted");
+}
+
 /// A bitmap Type 3 font drawn with a flipped font matrix under a flipped text matrix (as TeX's
 /// bitmap fonts are): `text_lines` boxes a line by its glyphs' `d1` boxes (ISO 32000-2 §9.6.4),
 /// as high as the ink, not a 0.09-point sliver.
