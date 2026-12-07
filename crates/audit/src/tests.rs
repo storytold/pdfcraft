@@ -1287,6 +1287,18 @@ fn an_even_odd_frame_paints_four_strips() {
     assert!(work > 0);
 }
 
+/// The infinite strips beside an even-odd hole are kept.
+#[test]
+fn an_even_odd_hole_in_an_infinite_strip_keeps_the_infinite_sides() {
+    let mut work = 0;
+    let rects = vec![([f64::NEG_INFINITY, 600.0, f64::INFINITY, 800.0], 1), ([100.0, 688.0, 320.0, 720.0], 1)];
+    let strips = crate::cover::painted(rects, true, &mut work).expect("within the bound");
+    for side in [[f64::NEG_INFINITY, 688.0, 100.0, 720.0], [320.0, 688.0, f64::INFINITY, 720.0]] {
+        assert!(strips.contains(&side), "{side:?} missing from {strips:?}");
+    }
+    assert!(!strips.iter().any(|r| r[0] < 200.0 && 200.0 < r[2] && r[1] < 700.0 && 700.0 < r[3]), "the hole is painted: {strips:?}");
+}
+
 /// A `gs` whose dictionary has no `/ca` leaves the fill alpha as it was: a translucent box drawn
 /// after it is no cover.
 #[test]
