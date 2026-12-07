@@ -326,36 +326,47 @@ impl Layouter<'_> {
         (mut cur_rect, mut inner_x, mut inner_w): (Rect, f64, f64),
         framed: bool,
     ) -> Result<(), XfaError> {
-        match sf.layout {
-            Layout::Table => self.flow_table(sf, inner_x, inner_w, ctx, depth)?,
-            _ => {
-                self.lay_bookend(sf.bookend_leader.as_deref(), (inner_x, inner_w), ctx, depth + 1)?;
-                let sibs = SomIndices::of(&sf.children);
-                for (ci, child) in sf.children.iter().enumerate() {
-                    if !child.common().presence.occupies() {
-                        continue;
-                    }
-                    let (r, _, _) = self.cursor();
-                    if r != cur_rect && sf.common.w.is_none() {
-                        cur_rect = r;
-                        if framed && let Some(f) = self.frames.last() {
-                            (inner_x, inner_w) = f.inner_width();
-                        }
-                    }
-                    let csib = sibs.at(ci);
-                    if flows_as_subform(child) {
-                        self.flow_subform(child, Some((inner_x, inner_w)), ctx, depth + 1, csib)?;
-                        continue;
-                    }
-                    self.flow_instances(child, inner_x, inner_w, ctx, depth + 1, csib)?;
+        self.lay_bookend(sf.bookend_leader.as_deref(), (inner_x, inner_w), ctx, depth + 1)?;
+        if sf.layout == Layout::Table {
+            // The leader may have moved the table to a content area of another width.
+            let (r, _, _) = self.cursor();
+            if r != cur_rect
+                && sf.common.w.is_none()
+                && framed
+                && let Some(f) = self.frames.last()
+            {
+                (inner_x, inner_w) = f.inner_width();
+                // Its overflow leader and trailer rows take the columns at that width too.
+                let cols = self.columns(sf, inner_w);
+                self.set_level_cols(cols);
+            }
+            self.flow_table(sf, inner_x, inner_w, ctx, depth)?;
+        } else {
+            let sibs = SomIndices::of(&sf.children);
+            for (ci, child) in sf.children.iter().enumerate() {
+                if !child.common().presence.occupies() {
+                    continue;
                 }
-                if framed && let Some(f) = self.frames.last() {
-                    (inner_x, inner_w) = f.inner_width();
+                let (r, _, _) = self.cursor();
+                if r != cur_rect && sf.common.w.is_none() {
+                    cur_rect = r;
+                    if framed && let Some(f) = self.frames.last() {
+                        (inner_x, inner_w) = f.inner_width();
+                    }
                 }
-                self.lay_bookend(sf.bookend_trailer.as_deref(), (inner_x, inner_w), ctx, depth + 1)?;
+                let csib = sibs.at(ci);
+                if flows_as_subform(child) {
+                    self.flow_subform(child, Some((inner_x, inner_w)), ctx, depth + 1, csib)?;
+                    continue;
+                }
+                self.flow_instances(child, inner_x, inner_w, ctx, depth + 1, csib)?;
             }
         }
-        Ok(())
+        // The trailer goes across the subform where it ends, which a move may have changed.
+        if framed && let Some(f) = self.frames.last() {
+            (inner_x, inner_w) = f.inner_width();
+        }
+        self.lay_bookend(sf.bookend_trailer.as_deref(), (inner_x, inner_w), ctx, depth + 1)
     }
 
     pub(super) fn columns(&self, sf: &Subform, inner_w: f64) -> Vec<f64> {

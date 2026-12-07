@@ -14,10 +14,12 @@ const MAX_WALK: usize = 1_000_000;
 /// Most names a leader or trailer list is read for.
 const MAX_LIST: usize = 64;
 
-/// One subform of a leader or trailer list: the most times it is used and its height.
+/// One subform of a leader or trailer list: the most times it is used, and its height laid out
+/// `w` wide.
 pub(super) struct Target<'t> {
     node: &'t Node,
     max: usize,
+    w: f64,
     h: f64,
 }
 
@@ -64,7 +66,10 @@ fn addr(n: &Node) -> usize {
 impl<'t> Layouter<'t> {
     /// The one subform or subform set of the template (its `<proto>` subforms included) whose
     /// `id` (for `#id`) or `name` is `spec`. Of a SOM expression only the last name is looked up.
-    /// `None` when none or several match.
+    /// `None` when none or several different subforms match. A subform a `use` copies keeps its
+    /// `id` and name, so the prototype and each copy of it match: when the template declares the
+    /// key once, matches equal in content are that one declaration and count once. Separate
+    /// declarations stay ambiguous even when equal.
     pub(super) fn find_subform(&mut self, spec: &str) -> Option<&'t Node> {
         if let Some(found) = self.found.get(spec) {
             return *found;
@@ -77,6 +82,7 @@ impl<'t> Layouter<'t> {
             }
         };
         let tpl = self.tpl;
+        let declared_twice = tpl.declared_twice.contains(if by_id { spec } else { want });
         let mut stack: Vec<&'t Node> = tpl.root.children.iter().chain(&tpl.root.protos).collect();
         let (mut found, mut count, mut seen) = (None, 0usize, 0usize);
         while let Some(n) = stack.pop() {
@@ -87,7 +93,7 @@ impl<'t> Layouter<'t> {
             match n {
                 Node::Subform(s) => {
                     let key = if by_id { s.common.id.as_deref() } else { s.common.name.as_deref() };
-                    if key == Some(want) {
+                    if key == Some(want) && (declared_twice || found.is_none_or(|f| f != n)) {
                         count += 1;
                         found = Some(n);
                     }
@@ -125,8 +131,8 @@ impl<'t> Layouter<'t> {
     /// and move past it. It is not counted as placed, so a leader that leaves too little room
     /// for what follows does not make another break.
     fn lay_leader(&mut self, node: &Node, ctx: &Ctx, depth: usize, cols: Option<&[f64]>) -> Result<(), XfaError> {
-        let (rect, y, _) = self.cursor();
-        let (x, w) = self.frames.last().map_or((rect.x, rect.w), |f| f.inner_width());
+        let (_, y, _) = self.cursor();
+        let (x, w) = self.leader_span();
         let (lw, h) = self.leader_size(node, w, ctx, depth, cols);
         let at = Rect::new(x, y, lw, h);
         match (node, cols) {
@@ -135,6 +141,13 @@ impl<'t> Layouter<'t> {
         }
         self.advance(h);
         Ok(())
+    }
+
+    /// Where a leader or trailer goes across: the innermost flowed subform's inner width, or the
+    /// content area's.
+    fn leader_span(&self) -> (f64, f64) {
+        let rect = self.cur.as_ref().map_or_else(super::no_page_rect, |c| c.rect);
+        self.frames.last().map_or((rect.x, rect.w), |f| f.inner_width())
     }
 
     /// Start the overflow level of flowed subform `sf`, the innermost of [`Self::frames`], whose
@@ -155,6 +168,22 @@ impl<'t> Layouter<'t> {
         true
     }
 
+    /// Give the overflow level of the innermost of [`Self::frames`], if it has one, table columns
+    /// `cols`. Its trailers' first heights are measured again with them, at the width they were
+    /// measured at, so [`Self::trailer_reserve`] keeps what [`Self::lay_leader`] draws.
+    pub(super) fn set_level_cols(&mut self, cols: Vec<f64>) {
+        let frame = self.frames.len().saturating_sub(1);
+        let Some(level) = self.levels.last().filter(|l| l.frame == frame && l.cols.as_deref() != Some(&cols[..])) else { return };
+        let heights: Vec<f64> =
+            level.trailers.iter().flatten().map(|t| self.leader_size(t.node, t.w, &level.ctx, level.depth, Some(&cols)).1).collect();
+        if let Some(level) = self.levels.last_mut() {
+            for (t, h) in level.trailers.iter_mut().flatten().zip(heights) {
+                t.h = h;
+            }
+            level.cols = Some(cols);
+        }
+    }
+
     /// A leader or trailer list: names or `#id`s separated by spaces (p. 322). One that names no
     /// single subform is skipped with a warning (p. 323).
     fn targets(&mut self, list: &str, ctx: &Ctx, depth: usize, w: f64, cols: Option<&[f64]>) -> Vec<Target<'t>> {
@@ -169,7 +198,7 @@ impl<'t> Layouter<'t> {
                 },
             };
             let h = self.leader_size(node, w, ctx, depth, cols).1;
-            out.push(Target { node, max, h });
+            out.push(Target { node, max, w, h });
         }
         out
     }
@@ -215,23 +244,38 @@ impl<'t> Layouter<'t> {
     }
 
     /// The room kept at the bottom of the content area for the trailers the next overflow lays
-    /// out, so they fit (p. 320).
+    /// out, so they fit (p. 320). Which frames that overflow splits ([`Self::overflow_cut`]) is
+    /// known only when it comes, after more content or after inner subforms have ended, so the
+    /// most any cut can lay is kept: measured at the width drawn at now, and, for an enclosing
+    /// frame, at its own width once the frames inside it have ended. Counted whether or not room
+    /// is being kept now; [`Self::kept_rect`] applies it.
     pub(super) fn trailer_reserve(&self) -> f64 {
-        if !self.reserving {
-            return 0.0;
-        }
-        self.trailer_room()
-    }
-
-    /// [`Self::trailer_reserve`] whether or not room is being kept now.
-    pub(super) fn trailer_room(&self) -> f64 {
         if self.levels.is_empty() {
             return 0.0;
         }
-        // The trailers [`Self::due`] picks, summed without building its list: this runs for every
-        // placement.
-        let cut = self.frames.len().saturating_sub(1);
-        let height = |l: &Level<'_>| l.next(false).and_then(|t| l.trailers.as_ref()?.get(t)).map_or(0.0, |t| t.h);
+        let inner = self.frames.len().saturating_sub(1);
+        let w = self.leader_span().1;
+        let mut most = 0.0_f64;
+        for cut in 0..=inner {
+            most = most.max(self.reserve_at(cut, w));
+            if cut < inner
+                && let Some(f) = self.frames.get(cut)
+            {
+                most = most.max(self.reserve_at(cut, f.inner_width().1));
+            }
+        }
+        most
+    }
+
+    /// The height of the trailers [`Self::due`] picks for an overflow splitting the frames up to
+    /// `cut`, drawn `w` wide, summed without building its list: this runs for every placement.
+    /// A trailer's first height is kept only at the width it was measured at; any other can
+    /// wrap a row differently.
+    fn reserve_at(&self, cut: usize, w: f64) -> f64 {
+        let height = |l: &Level<'_>| {
+            let Some(t) = l.next(false).and_then(|t| l.trailers.as_ref()?.get(t)) else { return 0.0 };
+            if t.w.total_cmp(&w).is_eq() { t.h } else { self.leader_size(t.node, w, &l.ctx, l.depth, l.cols.as_deref()).1 }
+        };
         let mut sum = 0.0;
         let mut first = None;
         for (li, l) in self.levels.iter().enumerate().rev() {

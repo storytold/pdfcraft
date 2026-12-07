@@ -78,6 +78,11 @@ const MAX_IMAGE_BYTES: usize = 256 << 20;
 /// Placeholder for the page count in text laid out before the count is known.
 const PAGE_COUNT_MARK: char = '\u{E000}';
 
+/// The area content goes in before the first page is made: a US Letter page, 612 by 792 points.
+fn no_page_rect() -> Rect {
+    Rect::new(0.0, 0.0, 612.0, 792.0)
+}
+
 /// Inherited text defaults and the SOM path of the enclosing containers.
 #[derive(Clone)]
 struct Ctx {

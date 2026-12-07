@@ -191,7 +191,8 @@ impl Layouter<'_> {
 
     /// Replace the current page when nothing from the flow has been placed on it yet and a
     /// subform's `breakBefore` targets a different `pageArea` `idx`, entering its content area
-    /// `content` before the open subforms take their top margins there.
+    /// `content` before the open subforms take their top margins there, then laying the break's
+    /// incoming leader or trailer.
     pub(super) fn switch_empty_page(&mut self, idx: usize, content: usize) -> Result<(), XfaError> {
         if let Some(c) = &self.cur
             && let Some(u) = self.uses.get_mut(c.area)
@@ -226,7 +227,12 @@ impl Layouter<'_> {
             room = (room - top).max(0.0);
             self.advance(top);
         }
-        Ok(())
+        // The page left held nothing and is gone, so only the half of a break's leader and
+        // trailer that goes on the new page is laid ([`Self::lay_break_extras`]).
+        match self.break_extras.take() {
+            Some(e) => self.lay_break_extras(&e, false),
+            None => Ok(()),
+        }
     }
 
     /// Once the body has been laid out, give every page area that has been used fewer times than
@@ -324,20 +330,22 @@ impl Layouter<'_> {
         }
     }
 
+    /// `rect` less the room kept at its bottom for the next overflow's trailers
+    /// ([`Self::trailer_reserve`]) when `reserving`, unless they would take it all.
+    fn kept_rect(&self, mut rect: Rect, reserving: bool) -> Rect {
+        let reserve = if reserving { self.trailer_reserve() } else { 0.0 };
+        if reserve > 0.0 && reserve < rect.h {
+            rect.h -= reserve;
+        }
+        rect
+    }
+
     /// The current content area, how far down it the flow is, and whether anything has been
     /// placed in it; before the first page, an empty letter-size page from its top.
     pub(super) fn cursor(&self) -> (Rect, f64, bool) {
         match &self.cur {
-            Some(c) => {
-                // Room kept for the next overflow's trailers, unless they would take it all.
-                let mut rect = c.rect;
-                let reserve = self.trailer_reserve();
-                if reserve > 0.0 && reserve < rect.h {
-                    rect.h -= reserve;
-                }
-                (rect, c.y, c.placed)
-            }
-            None => (Rect::new(0.0, 0.0, 612.0, 792.0), 0.0, false),
+            Some(c) => (self.kept_rect(c.rect, self.reserving), c.y, c.placed),
+            None => (super::no_page_rect(), 0.0, false),
         }
     }
 
@@ -431,9 +439,7 @@ impl Layouter<'_> {
         self.move_to(dest)?;
         let (rect, y, _) = self.cursor();
         // What comes next must fit above the room [`Self::cursor`] will keep for trailers.
-        let reserve = if reserving { self.trailer_room() } else { 0.0 };
-        let bottom = if reserve > 0.0 && reserve < rect.h { rect.bottom() - reserve } else { rect.bottom() };
-        let mut room = (bottom - y - need).max(0.0);
+        let mut room = (self.kept_rect(rect, reserving).bottom() - y - need).max(0.0);
         for i in 0..self.frames.len() {
             let Some(mark) = self.flow_mark() else { break };
             let Some(f) = self.frames.get_mut(i) else { break };

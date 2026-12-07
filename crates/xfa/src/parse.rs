@@ -270,6 +270,22 @@ fn quarter_turns(rotate: Option<&str>) -> u8 {
     turns.filter(|t| t.fract() == 0.0).map_or(0, |t| t as u8 % 4)
 }
 
+/// The `#id`s and names that more than one subform or subform set of `template` declares,
+/// before prototype references copy any (see [`Template::declared_twice`]).
+fn declared_twice(template: XmlNode) -> std::collections::BTreeSet<String> {
+    let mut once = std::collections::BTreeSet::new();
+    let mut twice = std::collections::BTreeSet::new();
+    for n in template.descendants().filter(|n| matches!(n.tag_name().name(), "subform" | "subformSet")) {
+        let keys = n.attribute("id").map(|id| format!("#{id}")).into_iter().chain(n.attribute("name").map(str::to_string));
+        for k in keys {
+            if !once.insert(k.clone()) {
+                twice.insert(k);
+            }
+        }
+    }
+    twice
+}
+
 /// What element `n` shares with every container and leaf ([`Common`]).
 fn parse_common(n: XmlNode, warnings: &mut Vec<String>) -> Common {
     let (relevant, relevant_other) = parse_relevant(n.attribute("relevant"));
@@ -1073,8 +1089,9 @@ fn breaks_to_page(n: XmlNode, name: &str, legacy: &str) -> bool {
         || child(n, "break").is_some_and(|b| b.attribute(legacy).is_some_and(|v| v == "pageArea" || v == "contentArea"))
 }
 
-/// The break element of kind `name` that applies: the first to a page or content area. Its target
-/// and its mode are read from it together, so neither comes from another element.
+/// The break element of kind `name` that applies: the first to a page or content area. Its
+/// target ([`break_target`]) and its mode ([`break_mode`]) are read from it together, so neither
+/// comes from another element.
 fn break_el<'a>(n: XmlNode<'a>, name: &'a str) -> Option<XmlNode<'a>> {
     children(n, name).find(|b| match b.attribute("targetType") {
         Some(t) => t == "pageArea" || t == "contentArea",
@@ -1082,7 +1099,7 @@ fn break_el<'a>(n: XmlNode<'a>, name: &'a str) -> Option<XmlNode<'a>> {
     })
 }
 
-/// The `target` of break element `name`, or of the legacy `break`'s `target_attr`.
+/// The `target` of break element `name` ([`break_el`]), or of the legacy `break`'s `target_attr`.
 fn break_target(n: XmlNode, name: &str, break_attr: &str, target_attr: &str) -> Option<String> {
     match break_el(n, name) {
         Some(b) => non_empty(b.attribute("target")),
@@ -1090,20 +1107,23 @@ fn break_target(n: XmlNode, name: &str, break_attr: &str, target_attr: &str) -> 
     }
 }
 
-/// How break element `name` (or the legacy `break`'s `legacy` attribute) moves on, and its leader
-/// and trailer. The legacy `break` has no break leader or trailer (XFA 3.3 p. 632).
+/// How break element `name` ([`break_el`], or the legacy `break`'s `legacy` attribute) moves on,
+/// and its leader and trailer, read from the same element as its target. The legacy `break` has
+/// no break leader or trailer (XFA 3.3 p. 632).
 fn break_mode(n: XmlNode, name: &str, legacy: &str) -> BreakMode {
-    let el = break_el(n, name);
     let start_new = |b: XmlNode| b.attribute("startNew").map(str::trim) == Some("1");
-    // Leaders and trailers are read from any break element of that kind.
-    let leader = children(n, name).find_map(|b| non_empty(b.attribute("leader")));
-    let trailer = children(n, name).find_map(|b| non_empty(b.attribute("trailer")));
-    match el {
-        Some(b) => BreakMode { content_area: b.attribute("targetType") == Some("contentArea"), start_new: start_new(b), leader, trailer },
-        None => match child(n, "break") {
-            Some(b) => BreakMode { content_area: b.attribute(legacy) == Some("contentArea"), start_new: start_new(b), leader, trailer },
-            None => BreakMode { leader, trailer, ..BreakMode::default() },
+    match break_el(n, name) {
+        Some(b) => BreakMode {
+            content_area: b.attribute("targetType") == Some("contentArea"),
+            start_new: start_new(b),
+            leader: non_empty(b.attribute("leader")),
+            trailer: non_empty(b.attribute("trailer")),
         },
+        None => child(n, "break").map_or_else(BreakMode::default, |b| BreakMode {
+            content_area: b.attribute(legacy) == Some("contentArea"),
+            start_new: start_new(b),
+            ..BreakMode::default()
+        }),
     }
 }
 
@@ -1408,6 +1428,7 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     };
     // Prototype references (`use`, `usehref`) are resolved first: the parser reads the template
     // written again with them merged in. The saved state below still comes from `doc`.
+    let declared_twice = declared_twice(template);
     let (expanded, mut warnings) = crate::proto::expand(template);
     let expanded_doc;
     let template = match expanded.as_deref().map(|x| crate::xml::Document::parse_with_options(x, opts())) {
@@ -1442,7 +1463,7 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     collect_page_roles(&root_node, &mut page_roles, 0);
     let mut embedded = std::collections::BTreeSet::new();
     collect_embedded(&root_node, &mut embedded, 0);
-    let mut tpl = Template { root: root_sf, page_roles, embedded, embedded_paths: Default::default(), cache: Default::default() };
+    let mut tpl = Template { root: root_sf, page_roles, embedded, embedded_paths: Default::default(), declared_twice, cache: Default::default() };
     let paths = crate::data::fields_with_ids(&tpl)
         .into_iter()
         .filter(|(id, _, _)| tpl.embedded.contains(*id))
