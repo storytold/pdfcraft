@@ -309,7 +309,7 @@ impl PageAppearance {
             Self::WarmPaperContrast => AppearancePreset {
                 name: "warm-paper-contrast",
                 command_id: "view.page_appearance.warm_paper_contrast",
-                palette: Some(([0x14, 0x14, 0x17], [0xE8, 0xE0, 0xCE])),
+                palette: Some(([0x00, 0x00, 0x00], [0xE8, 0xE0, 0xCE])),
             },
             Self::WarmPaperDark => AppearancePreset {
                 name: "warm-paper-dark",
