@@ -2184,6 +2184,8 @@ mod revert_draft_tests {
         app.active = Some(main);
         let form = app.session.get(id).unwrap().form.clone();
         let field = form.iter().find(|f| f.name == "ACTIVIDADES").unwrap();
+        let doc = app.session.get(id).unwrap();
+        let som = doc.xfa_field_objects().into_iter().find_map(|(som, (_, object))| (object == field.obj).then_some(som)).unwrap();
         let long: String = (0..150).map(|i| format!("Row{i:03} {}sample\n", "sample ".repeat(8))).collect();
         for (pane, text) in [(main, "Kept draft".to_string()), (other, long)] {
             app.views[pane].session.forms.focus = Some(Focus { name: field.name.clone(), obj: Some(field.obj), ..focus(&text) });
@@ -2192,7 +2194,10 @@ mod revert_draft_tests {
         }
 
         assert!(app.process_pending_edits(&ctx));
-        assert_eq!(value_of(&app, "ACTIVIDADES"), ["Kept draft"]);
+        let doc = app.session.get(id).unwrap();
+        let (_, object) = doc.xfa_field_objects().remove(&som).expect("the same template field after relayout");
+        let field = doc.form.iter().find(|field| field.obj == object).expect("the regenerated AcroForm field");
+        assert_eq!(field.value, ["Kept draft"]);
     }
 
     #[test]
