@@ -91,11 +91,13 @@ pub fn language_arg(language: &str) -> Result<String, OcrError> {
     Ok(out.join("+"))
 }
 
-/// The packs in a `-l` value that `installed` (the program's `--list-langs` codes) lacks.
-/// Tesseract given a set with a pack missing reads with the rest, so a set is run only when
-/// this is empty.
+/// The packs in a `-l` value that `installed` (the program's languages) lacks. An installed
+/// code counts as its pack whether it is the pack name (`eng`) or a settings code that maps to
+/// it (`en`), so the check holds whichever form [`Recognizer::languages`] reports. Tesseract
+/// given a set with a pack missing reads with the rest, so a set is run only when this is empty.
 pub fn missing_packs(arg: &str, installed: &[(String, String)]) -> Vec<String> {
-    arg.split('+').filter(|code| !installed.iter().any(|(have, _)| have == code)).map(str::to_string).collect()
+    let has = |pack: &str| installed.iter().any(|(have, _)| have == pack || LANGUAGE_CODES.iter().any(|(k, v)| k == have && *v == pack));
+    arg.split('+').filter(|pack| !has(pack)).map(str::to_string).collect()
 }
 
 /// The user-configured program location, when valid: `$PDFCRAFT_TESSERACT` (a user
@@ -754,6 +756,16 @@ mod tests {
         assert!(missing_packs("eng+fra", &installed(&["eng", "fra", "osd"])).is_empty());
         assert_eq!(missing_packs("eng+fra+deu", &installed(&["eng"])), ["fra", "deu"]);
         assert_eq!(missing_packs("eng+fra", &[]).len(), 2, "a program that reported nothing has no pack");
+    }
+
+    /// `languages()` may report settings codes (`en`) rather than pack names (`eng`); a pack
+    /// is installed either way, and an unmapped code never stands in for a pack.
+    #[test]
+    fn a_set_is_checked_against_settings_codes_too() {
+        let installed = |codes: &[&str]| codes.iter().map(|c| ((*c).to_string(), (*c).to_string())).collect::<Vec<_>>();
+        assert!(missing_packs("eng+fra", &installed(&["en", "fr"])).is_empty());
+        assert!(missing_packs("chi_sim+eng", &installed(&["zh", "eng"])).is_empty(), "the two forms mix");
+        assert_eq!(missing_packs("eng+deu", &installed(&["en", "osd", "klingon"])), ["deu"]);
     }
 
     #[test]
