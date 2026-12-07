@@ -25,9 +25,10 @@
 //! their `/IT`, or an angle's marker, so one [`crate::list`] can't read is still listed in a group.
 //!
 //! A stored record this build can't read whole (a `/Version` or `/NextGroup` that is not a
-//! number, a `/Groups` or `/Dimensions` that is not a list, or an item in them it can't read) is
-//! damaged: it is listed as far as it reads and never rewritten, as a newer one is, so an edit
-//! can't drop what it holds. No record yet, or a `/Private` that is not a dictionary, starts a new
+//! number, a `/Groups` or `/Dimensions` that is not a list, an item in them it can't read, a
+//! `/Group` that is not a group number, or a group id or annotation listed twice) is damaged: it
+//! is listed as far as it reads and never rewritten, as a newer one is, so an edit can't drop what
+//! it holds. No record yet, or a `/Private` that is not a dictionary, starts a new
 //! one at the first edit.
 //!
 //! One edit adds at most [`MAX_NEW_COORDINATES`] of new geometry. Measurements the edit moves are
@@ -238,10 +239,17 @@ pub fn read(doc: &Document) -> Record {
             };
             let annot = d.get(b"Annot").and_then(Object::as_ref);
             if annot.is_some_and(|a| record.by_annot.contains_key(&a)) {
+                record.damaged = true;
                 continue;
             }
-            let group = d.get(b"Group").and_then(|v| doc.resolve(v).as_int()).and_then(|v| u32::try_from(v).ok());
-            record.push(Entry { dict: d.clone(), annot, group: group.unwrap_or(DEFAULT_GROUP) });
+            let group = match d.get(b"Group") {
+                None => DEFAULT_GROUP,
+                Some(v) => doc.resolve(v).as_int().and_then(|v| u32::try_from(v).ok()).unwrap_or_else(|| {
+                    record.damaged = true;
+                    DEFAULT_GROUP
+                }),
+            };
+            record.push(Entry { dict: d.clone(), annot, group });
         }
     }
     record
@@ -270,18 +278,20 @@ fn read_group(doc: &Document, o: &Object) -> Option<(Group, Dict)> {
 
 fn add_read_group(record: &mut Record, group: Group, dict: Dict) {
     let id = group.id;
+    if record.group_dicts.contains_key(&id) {
+        record.damaged = true;
+        return;
+    }
     if id == DEFAULT_GROUP {
         if let Some(default) = record.groups.first_mut()
             && !group.name.trim().is_empty()
         {
             default.name = group.name;
         }
-    } else if record.group(id).is_none() {
-        record.groups.push(group);
     } else {
-        return;
+        record.groups.push(group);
     }
-    record.group_dicts.entry(id).or_insert(dict);
+    record.group_dicts.insert(id, dict);
 }
 
 /// A stored name past [`MAX_NAME_BYTES`] is cut at a character boundary.
