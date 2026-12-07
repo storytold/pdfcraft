@@ -17,7 +17,7 @@ use craft::behavior::{Axis, DockSide, IconId};
 use craft::keymap::CommandRef;
 use craft::ui::buttons::IconButton;
 use craft::ui::contract::{Bind, BodyCx, PlainData, Props as _, Show as _, SizeLimits};
-use craft::ui::docking::{DockConfig, DockPanels, DockSizes, GroupAt, HidePanels, IconicMode, PanelKey, PanelSpec, PanelSpecs};
+use craft::ui::docking::{DockConfig, DockGrid, DockPanels, DockSizes, GroupAt, HidePanels, IconicMode, PanelKey, PanelSpec, PanelSpecs};
 use craft::ui::menu::PanelRow;
 use craft::ui::patterns::dock::DockArea;
 use craft::ui::primitives::IconSpec;
@@ -224,6 +224,20 @@ fn toolbar_rect(workspace: &Workspace<PanelId>) -> Option<egui::Rect> {
 /// Moves the floating toolbar's window to `rect`. A refused move (a locked layout) leaves it where it is.
 fn move_toolbar(app: &mut PdfCraftApp, rect: egui::Rect) {
     drop(Arc::make_mut(&mut app.dock).apply(Action::move_floating(PanelId::Toolbar, rect), false, permissions));
+}
+
+/// Older workspaces stored a width in points. Fit it to whole toolbar cells, including the one-cell minimum.
+fn restore_toolbar_steps(app: &mut PdfCraftApp, ui: &Ui) {
+    let layout = app.dock.layout();
+    let Some(place) = layout.place(&PanelId::Toolbar) else { return };
+    let Some(column) = layout.column(&place).filter(|column| column.steps.is_none()) else { return };
+    let width = match place {
+        PanelPlace::Floating { window, .. } => layout.floating.get(window).map(|window| window.rect.width()),
+        _ => column.width,
+    };
+    let grid = DockGrid::rail(crate::hotbar::rail_cells(app)).resolved(&DockSizes::of_scope(ui));
+    let steps = grid.steps_within(width.unwrap_or_default());
+    drop(Arc::make_mut(&mut app.dock).apply(Action::set_column_steps(PanelId::Toolbar, steps), false, permissions));
 }
 
 /// Home fits the localized tool list. An open document also needs room for the editing controls
@@ -624,6 +638,9 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
     let anchor = rail_anchor(app);
     keep_toolbar_in_the_margin(app);
     fit_tools_to_window(app, ui);
+    if toolbar {
+        restore_toolbar_steps(app, ui);
+    }
     refresh_specs(app, ui);
     let workspace = Arc::clone(&app.dock);
     // The rail lists the Accessibility Checker once the document has a report, and Search and Compare only while
@@ -707,6 +724,7 @@ pub fn state(app: &PdfCraftApp) -> Value {
         "tools_side": edge_name(edge_of(&app.dock, PanelId::Tools)),
         "tools_open": app.dock.layout().contains(&PanelId::Tools),
         "rail_side": edge_name(Some(rail_edge(app.rail_side))),
+        "rail_controls": if app.rail_controls_top { "top" } else { "rail" },
         "side_open": side.is_some(),
         "side_panel": side.and_then(PanelId::side).map(|r| format!("{r:?}")),
     })
@@ -806,7 +824,8 @@ fn edge_param(value: &str, key: &str) -> Result<DockEdge, String> {
     }
 }
 
-/// `ui.panel {panel, open?, edge?}`, `ui.panel {rail_side}` and `ui.dock.reset` (`reset`).
+/// `ui.panel {panel, open?, edge?}`, `ui.panel {rail_side}`, `ui.panel {rail_controls: "rail" | "top"}` (the view
+/// controls in the rail or in a bar above the document) and `ui.dock.reset` (`reset`).
 ///
 /// A request is checked whole before anything changes. Panel sizes are not parameters: they are the dock's, set by
 /// dragging a divider or by `ui.dock.apply`.
@@ -828,8 +847,13 @@ pub fn command(app: &mut PdfCraftApp, reset: bool, params: &Value) -> Result<Val
             Some(if edge == DockEdge::Start { DockSide::Start } else { DockSide::End })
         }
     };
+    let controls = match params.get("rail_controls") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(place)) if place == "top" || place == "rail" => Some(place == "top"),
+        Some(_) => return Err("rail_controls must be \"rail\" or \"top\"".into()),
+    };
     let panel = match params.get("panel") {
-        None | Some(Value::Null) if rail.is_some() => None,
+        None | Some(Value::Null) if rail.is_some() || controls.is_some() => None,
         value => {
             let name = value.and_then(Value::as_str).ok_or("panel must be \"tools\", \"toolbar\", \"side\" or a side panel's name")?;
             Some(if name == "side" {
@@ -857,6 +881,9 @@ pub fn command(app: &mut PdfCraftApp, reset: bool, params: &Value) -> Result<Val
     }
     if let Some(side) = rail {
         set_rail_side(app, side)?;
+    }
+    if let Some(top) = controls {
+        app.set_live_rail_controls_top(top);
     }
     Ok(json!({ "side_panels": state(app) }))
 }

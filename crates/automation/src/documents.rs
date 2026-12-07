@@ -549,6 +549,12 @@ impl Automation {
                 })
                 .collect::<Result<_>>()?,
         };
+        // Discarding is Remove Hidden Information on the copy: the same permission as the edit.
+        // Only the permission is tested here; signed and read-only documents are left to the
+        // optimizer, which names their own causes.
+        if !discard.is_empty() && self.doc(a)?.permissions().is_some_and(|p| !p.modify()) {
+            return Err(failed(pdfcraft_engine::EditError::NotPermitted("changes to the document")));
+        }
         let target = match a.opt_int("target_bytes")? {
             None => None,
             Some(t) if t >= 1 => Some(usize::try_from(t).map_err(|_| ToolError::InvalidArgs(format!("target_bytes {t} is too large")))?),
