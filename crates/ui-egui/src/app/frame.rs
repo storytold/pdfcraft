@@ -26,10 +26,14 @@ impl PdfCraftApp {
                 system = desktop.get().map(|appearance| appearance == pdfcraft_platform::desktop_theme::DesktopAppearance::Dark);
             }
         }
-        let kind = self.theme_preference.resolve(system, ThemeKind::Light);
+        // A drawn theme file decides light or dark styling by its base.
+        let kind = match self.theme_file.as_ref().and_then(|f| f.theme.as_ref()) {
+            Some(file) => theme::kind_of(file.spec.base),
+            None => self.theme_preference.resolve(system, ThemeKind::Light),
+        };
         if kind != self.theme {
             self.theme = kind;
-            theme::apply(ctx, kind);
+            self.apply_theme(ctx);
         }
     }
 }

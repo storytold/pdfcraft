@@ -38,11 +38,13 @@ fn rgb_triple(v: &serde_json::Value) -> Option<[f64; 3]> {
 
 impl PdfCraftApp {
     /// Sets the user's interface theme preference (Light, Dark, or System).
+    /// Choosing one goes back from a theme file to the built-in theme.
     pub fn set_theme_preference(&mut self, preference: ThemePreference) {
         self.theme_preference = preference;
+        self.theme_file = None;
         if let Some(ctx) = self.ctx.clone() {
             self.sync_theme(&ctx);
-            theme::apply(&ctx, self.theme);
+            self.apply_theme(&ctx);
         } else {
             self.theme = preference.resolve(None, ThemeKind::Light);
         }
@@ -228,6 +230,8 @@ impl PdfCraftApp {
         v["print"] = print;
         // Each printer's paper, sizing and two-sided choice, the one printed to last first (#2001).
         v["print_printers"] = crate::print_ui::setups_to_json(&self.print_draft.setups);
+        // The theme file's path only (`app/customize.rs`); a path that isn't Unicode isn't kept.
+        v["theme_file"] = self.theme_file.as_ref().and_then(|f| f.path.to_str()).map_or(serde_json::Value::Null, Into::into);
         v.to_string()
     }
 
@@ -269,6 +273,15 @@ impl PdfCraftApp {
         self.restore_view_prefs(&v);
         self.restore_comment_prefs(&v);
         self.restore_signature_prefs(&v);
+        // Last: restoring the theme preference goes back to the built-in theme. A theme file that
+        // doesn't load now is kept undrawn with its error, so fixing it brings it back.
+        if let Some(path) = v["theme_file"].as_str().filter(|p| !p.is_empty() && p.len() <= 4096) {
+            let file = crate::theme_file::ThemeFile::remembered(std::path::Path::new(path));
+            if let Some(theme) = &file.theme {
+                self.theme = theme::kind_of(theme.spec.base);
+            }
+            self.theme_file = Some(file);
+        }
     }
 
     /// The panels, combine view, zoom and recent files.

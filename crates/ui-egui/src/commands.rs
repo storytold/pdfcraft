@@ -103,6 +103,7 @@ impl PdfCraftApp {
                 "comment.paste" => self.comment_clipboard.is_some(),
                 "view.previous_view" => self.active.and_then(|i| self.views.get(i)).is_some_and(|v| !v.back.is_empty()),
                 "view.next_view" => self.active.and_then(|i| self.views.get(i)).is_some_and(|v| !v.forward.is_empty()),
+                "view.layout_preset.undo" => self.preset_undo.is_some(),
                 _ => true,
             }
     }
@@ -164,6 +165,7 @@ impl PdfCraftApp {
             commands::Needs::Copying if self.active.is_some() => crate::copy_refused().to_string(),
             commands::Needs::Printing if self.active.is_some() => crate::print_refused().to_string(),
             commands::Needs::TwoPageView if self.active.is_some() => tl!("Switch to two-page view first to show the cover page").to_string(),
+            _ if spec.id == "view.layout_preset.undo" => tl!("No layout preset has been applied").to_string(),
             _ => tl!("Open a document first").to_string(),
         }
     }
@@ -365,6 +367,13 @@ impl PdfCraftApp {
             "view.theme.system" => self.set_theme_preference(ThemePreference::System),
             "view.theme.light" => self.set_theme_preference(ThemePreference::Light),
             "view.theme.dark" => self.set_theme_preference(ThemePreference::Dark),
+            "view.layout_preset.undo" => {
+                if let Some(name) = self.preset_undo.as_ref().map(|u| u.name.clone())
+                    && self.undo_preset()
+                {
+                    self.notify_fmt("Put back the layout from before {name}", &[("name", &name)]);
+                }
+            }
             "view.fit_visible" => {
                 if let Some(i) = self.active
                     && let Err(e) = self.fit_visible(i)

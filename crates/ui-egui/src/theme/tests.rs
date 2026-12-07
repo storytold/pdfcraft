@@ -364,3 +364,107 @@ fn the_interface_font_leads_every_text_stack_with_inter_behind_it() {
         }
     }
 }
+
+/// The palettes moved to `pdfcraft_ui_common::palette`; the tokens must be the very colours the
+/// literals here gave before the move.
+#[test]
+fn built_in_tokens_are_the_colours_they_always_were() {
+    let rgb = Color32::from_rgb;
+    let light = Tokens::for_kind(ThemeKind::Light);
+    let dark = Tokens::for_kind(ThemeKind::Dark);
+    let expect = |t: Tokens| {
+        [
+            t.titlebar,
+            t.chrome,
+            t.panel,
+            t.pasteboard,
+            t.card,
+            t.border,
+            t.divider,
+            t.text,
+            t.text_muted,
+            t.text_faint,
+            t.icon,
+            t.hover,
+            t.pressed,
+            t.selected,
+            t.accent,
+            t.accent_text,
+            t.accent_soft,
+            t.field,
+            t.badge_new,
+            t.page_shadow,
+        ]
+    };
+    assert_eq!(
+        expect(light),
+        [
+            rgb(0xE9, 0xE9, 0xEB),
+            rgb(0xFF, 0xFF, 0xFF),
+            rgb(0xFF, 0xFF, 0xFF),
+            rgb(0xF1, 0xF1, 0xF3),
+            rgb(0xFF, 0xFF, 0xFF),
+            rgb(0xDA, 0xDA, 0xDE),
+            rgb(0xE8, 0xE8, 0xEB),
+            rgb(0x22, 0x22, 0x26),
+            rgb(0x5E, 0x5E, 0x66),
+            rgb(0x6B, 0x6B, 0x73),
+            rgb(0x44, 0x44, 0x4B),
+            rgb(0xF0, 0xF0, 0xF3),
+            rgb(0xE4, 0xE4, 0xE9),
+            rgb(0xE6, 0xEE, 0xFD),
+            rgb(0x1B, 0x63, 0xE0),
+            rgb(0x17, 0x55, 0xC4),
+            rgb(0xE3, 0xEC, 0xFD),
+            rgb(0xFF, 0xFF, 0xFF),
+            rgb(0x1B, 0x63, 0xE0),
+            Color32::from_black_alpha(34),
+        ]
+    );
+    assert_eq!(
+        expect(dark),
+        [
+            rgb(0x1B, 0x1B, 0x1E),
+            rgb(0x26, 0x26, 0x2A),
+            rgb(0x26, 0x26, 0x2A),
+            rgb(0x19, 0x19, 0x1C),
+            rgb(0x2E, 0x2E, 0x33),
+            rgb(0x3C, 0x3C, 0x43),
+            rgb(0x33, 0x33, 0x39),
+            rgb(0xEC, 0xEC, 0xEF),
+            rgb(0xAE, 0xAE, 0xB6),
+            rgb(0x97, 0x97, 0x9E),
+            rgb(0xD4, 0xD4, 0xDA),
+            rgb(0x34, 0x34, 0x3A),
+            rgb(0x3E, 0x3E, 0x45),
+            rgb(0x23, 0x3A, 0x63),
+            rgb(0x4B, 0x8B, 0xF5),
+            rgb(0x8C, 0xB6, 0xFA),
+            rgb(0x24, 0x36, 0x57),
+            rgb(0x1E, 0x1E, 0x22),
+            rgb(0x3D, 0x7D, 0xEE),
+            Color32::from_black_alpha(120),
+        ]
+    );
+    assert_eq!((light.radius, dark.radius), (6, 6));
+    assert_eq!((light.kind, dark.kind), (ThemeKind::Light, ThemeKind::Dark));
+}
+
+/// Tokens from a theme file reach `Tokens::get` and the egui visuals.
+#[test]
+fn theme_file_tokens_reach_the_context() {
+    let theme = pdfcraft_ui_common::theme::parse(
+        "version = 1\nname = \"Plum\"\nbase = \"dark\"\nradius = 2\n[colors]\npanel = \"#2A1F2D\"\naccent = \"#7A3E9D\"\n",
+    )
+    .unwrap()
+    .resolve()
+    .unwrap();
+    let ctx = egui::Context::default();
+    apply_tokens(&ctx, Tokens::from_theme(&theme));
+    let t = Tokens::get(&ctx);
+    assert_eq!(t.kind, ThemeKind::Dark);
+    assert_eq!(t.panel, Color32::from_rgb(0x2A, 0x1F, 0x2D));
+    assert_eq!(t.radius, 2);
+    assert_eq!(ctx.global_style().visuals.panel_fill, t.panel);
+    assert_eq!(ctx.global_style().visuals.selection.stroke.color, t.accent);
+}

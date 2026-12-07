@@ -11,7 +11,9 @@
 //!  --organize on  --fields on  --dialog properties|shortcuts|about  --palette <query>  --home on
 //!  --cover on|off  --default-layout single|continuous|two-up|two-page  --default-continuous on|off  --default-zoom fit-width|fit-page|<percent>  --always-default-view on|off
 //!  --page-gaps on|off  --default-page-gaps on|off  --recent-files 0..50
-//!  --combine-view grid|list  --combine-zoom 60..200`
+//!  --combine-view grid|list  --combine-zoom 60..200
+//!  --theme-file <theme.toml>  --preset <preset.toml or saved preset name>  --tools-width N  --side-width N`
+//! (theme files and layout presets: docs/themes.md)
 //! `--combine files…` adds the files to the Combine files tab (File Explorer's "Combine files in
 //! PdfCraft", #585), of the PdfCraft already running when there is one.
 //!
@@ -457,6 +459,8 @@ fn app_creator<'a>(
         app.enable_desktop_theme();
         // The system's reopen-windows choice (macOS) starts the preference; a saved choice replaces it.
         app.reopen_last_session = reopen::system_default();
+        // Where Preferences keeps theme files and layout presets (`themes/`, `presets/`).
+        app.settings_dir = settings_dir();
         if let Some(json) = cc.storage.and_then(|s| s.get_string("pdfcraft").or_else(|| s.get_string(LEGACY_STORAGE_KEY))) {
             app.restore(&json);
         }

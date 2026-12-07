@@ -165,6 +165,11 @@ fn every_registered_command_is_implemented() {
             let p = pdfcraft_engine::Protection { open_password: Some("pw".into()), ..Default::default() };
             app.apply_edit(pdfcraft_engine::Edit::Protect(p));
         }
+        // Undo layout preset needs a preset applied first (it is disabled otherwise).
+        if spec.id == "view.layout_preset.undo" {
+            let preset = pdfcraft_ui_common::preset::Preset { name: "Test".into(), settings: vec![("tools-side", "right".into())] };
+            app.apply_preset(&preset).unwrap();
+        }
         // The cover toggle needs two-page view first (it is disabled elsewhere).
         if spec.id == "view.layout.cover" {
             app.set_option("layout", "two-up").unwrap();

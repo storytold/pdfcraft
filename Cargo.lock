@@ -4808,6 +4808,7 @@ dependencies = [
  "pdfcraft-ocr",
  "pdfcraft-platform",
  "pdfcraft-render",
+ "pdfcraft-ui-common",
  "pdfcraft-xfa",
  "plist",
  "png 0.18.1",

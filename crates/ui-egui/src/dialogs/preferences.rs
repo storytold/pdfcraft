@@ -688,6 +688,10 @@ fn card_appearance(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, ctx: &m
     ui.add_space(4.0);
     crate::appearance::preferences_section_with_context(ui, app, t, ctx);
     ui.add_space(8.0);
+    super::customize_section::theme_file_section(ui, app, t, ctx);
+    ui.add_space(8.0);
+    super::customize_section::presets_section(ui, app, t, ctx);
+    ui.add_space(8.0);
     reading_colours_section(ui, app, t, ctx);
 }
 

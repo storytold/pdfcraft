@@ -10,6 +10,7 @@ use super::*;
 mod clipboard;
 mod commands;
 mod control;
+pub mod customize;
 mod files;
 mod frame;
 mod input;
@@ -100,6 +101,9 @@ impl PdfCraftApp {
             theme: ThemeKind::Light,
             // A fresh install follows the desktop's appearance (#1248); saved settings override.
             theme_preference: ThemePreference::System,
+            theme_file: None,
+            preset_undo: None,
+            settings_dir: None,
             reading_colors: Default::default(),
             dark_gamma: pdfcraft_render::DARK_GAMMA_DEFAULT,
             show_page_edge_shadows: true,
@@ -619,7 +623,7 @@ impl PdfCraftApp {
             egui_extras::install_image_loaders(ctx);
             theme::install_fonts_for(ctx, cjk, self.ui_font);
             (self.fonts_cjk, self.fonts_ui) = (cjk, self.ui_font);
-            theme::apply(ctx, self.theme);
+            self.apply_theme(ctx);
             self.styled = true;
         } else {
             self.fonts_ready = true;
@@ -630,9 +634,10 @@ impl PdfCraftApp {
             }
         }
         self.sync_theme(ctx);
+        self.poll_theme_file(ctx);
         // A new interface text size lays the styles out again at it.
         if theme::set_text_scale(self.text_size) {
-            theme::apply(ctx, self.theme);
+            self.apply_theme(ctx);
         }
         let native = ctx.native_pixels_per_point().unwrap_or(1.0);
         ui_scale::sync(ctx, ui_scale::zoom(self.ui_scale, self.system_text_scale, native), &mut self.ui_scale_applied);

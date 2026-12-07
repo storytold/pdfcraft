@@ -67,6 +67,7 @@ pub use print_ui::{
 pub use redact_ui::{HiddenDraft, PagesDraft as RedactPagesDraft, RedactPrefs, SearchDraft as RedactSearchDraft, SearchMode as RedactSearchMode};
 pub mod i18n;
 pub mod theme;
+pub mod theme_file;
 pub mod viewer_prefs;
 mod widgets;
 
@@ -372,6 +373,13 @@ pub struct PdfCraftApp {
     /// Resolved colours, including the current OS theme when following the system.
     pub theme: ThemeKind,
     pub theme_preference: ThemePreference,
+    /// A theme file drawn over Light or Dark (`app/customize.rs`); `None` for the built-in theme.
+    pub theme_file: Option<theme_file::ThemeFile>,
+    /// The last layout preset applied and the layout it replaced (Undo layout preset, `view.layout_preset.undo`).
+    pub preset_undo: Option<app::customize::PresetUndo>,
+    /// The settings folder (`app.ron`, `themes/`, `presets/`), set by the desktop app; `None` in
+    /// the web build and in tests.
+    pub settings_dir: Option<std::path::PathBuf>,
     /// The reading-colours preference (Preferences ▸ Reading colours): applied to every open
     /// document, and documents open with it (Acrobat's Replace Document Colors).
     pub reading_colors: pdfcraft_render::ReadingColors,
