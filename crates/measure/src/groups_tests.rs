@@ -191,19 +191,90 @@ fn a_newer_record_is_read_but_not_rewritten() {
 }
 
 #[test]
-fn a_damaged_record_reads_as_the_default_group() {
+fn a_private_record_that_is_not_a_dictionary_is_replaced_at_the_first_edit() {
+    let mut d = doc("/PieceInfo << /PCft_Measure << /Private 7 >> >>", &[]);
+    let a = measure(&mut d, 10.0);
+    assert!(!groups(&d).read_only);
+    let g = add_group(&mut d, "Plan");
+    let d = reopen(&d);
+    assert!(groups(&d).groups.iter().any(|x| x.id == g && x.name == "Plan"));
+    assert_eq!(members(&d, DEFAULT_GROUP), vec![a]);
+}
+
+#[test]
+fn a_damaged_record_is_listed_but_not_rewritten() {
     for private in [
-        "/Private 7",
-        "/Private << /Groups 5 /Dimensions (x) >>",
-        "/Private << /Groups [<< /Id -1 >> 3 << /Name (No id) >>] /Dimensions [<< /Annot 1 /Group 99 >> 4] >>",
+        "/Version /three",
+        "/NextGroup (x)",
+        "/Groups 5",
+        "/Dimensions (x)",
+        "/Groups [<< /Id -1 >> 3 << /Name (No id) >>]",
+        "/Dimensions [<< /Annot 1 /Group 99 >> 4]",
     ] {
-        let mut d = doc(&format!("/PieceInfo << /PCft_Measure << {private} >> >>"), &[]);
+        let mut d = doc(&format!("/PieceInfo << /PCft_Measure << /Private << {private} >> >> >>"), &[]);
         let a = measure(&mut d, 10.0);
         let listed = groups(&d);
         assert_eq!(listed.groups.len(), 1, "{private}");
+        assert!(listed.read_only, "{private}");
         assert_eq!(members(&d, DEFAULT_GROUP), vec![a]);
-        add_group(&mut d, "Plan");
+        let before = d.get(d.root().unwrap());
+        assert!(apply(&mut d, &GroupEdit::Add { name: "Plan".into() }, &meta()).is_err(), "{private}");
+        assert_eq!(d.get(d.root().unwrap()), before, "{private}");
     }
+}
+
+fn annot(d: &Document, index: usize) -> ObjRef {
+    let page = d.get(ObjRef::new(3, 0));
+    let annots = d.resolve(page.as_dict().unwrap().get(b"Annots").unwrap());
+    annots.as_array().unwrap()[index].as_ref().unwrap()
+}
+
+#[test]
+fn an_area_whose_subtype_is_held_as_its_own_object_is_stored_closed() {
+    for indirect in [false, true] {
+        let mut d = doc("", &[]);
+        shape(&mut d, Kind::Area, vec![[0.0, 0.0], [50.0, 0.0], [50.0, 40.0]]);
+        let r = annot(&d, 0);
+        let subtype = if indirect { Object::Ref(d.add(Object::name("Polygon"))) } else { Object::name("Polygon") };
+        d.update_dict(r, |a| a.set(b"Subtype".to_vec(), subtype)).unwrap();
+        add_group(&mut d, "Plan");
+        let dims = stored(&reopen(&d), b"Dimensions");
+        assert_eq!(dims.len(), 1);
+        assert!(matches!(dims[0].get(b"Closed"), Some(Object::Bool(true))), "indirect {indirect}: {:?}", dims[0]);
+        assert!(matches!(dims[0].get(b"Area"), Some(Object::Bool(true))), "indirect {indirect}");
+    }
+}
+
+#[test]
+fn a_name_that_would_not_read_back_as_typed_is_refused() {
+    let mut d = doc("", &[]);
+    assert!(apply(&mut d, &GroupEdit::Add { name: "\u{FEFF}Plan".into() }, &meta()).is_err());
+    let g = add_group(&mut d, "Ébauche 平面");
+    let plan = add_group(&mut d, "Plan");
+    assert!(apply(&mut d, &GroupEdit::Rename { group: g, name: "\u{FEFF}Plan".into() }, &meta()).is_err());
+    let d = reopen(&d);
+    let names: Vec<String> = groups(&d).groups.into_iter().filter(|x| x.id == g || x.id == plan).map(|x| x.name).collect();
+    assert_eq!(names, ["Ébauche 平面", "Plan"]);
+}
+
+#[test]
+fn a_new_group_does_not_adopt_measurements_of_a_missing_group() {
+    let mut d = doc("", &[]);
+    let a = measure(&mut d, 10.0);
+    let mut entry = Dict::new();
+    entry.set(b"Id".to_vec(), Object::Int(0));
+    entry.set(b"Group".to_vec(), Object::Int(1));
+    entry.set(b"Annot".to_vec(), Object::Ref(annot(&d, 0)));
+    let mut private = Dict::new();
+    private.set(b"Version".to_vec(), Object::Int(3));
+    private.set(b"Dimensions".to_vec(), Object::Array(vec![Object::Dict(entry)]));
+    set_private(&mut d, private);
+    assert_eq!(members(&d, DEFAULT_GROUP), vec![a]);
+    let g = add_group(&mut d, "Plan");
+    assert_eq!(g, 1, "the new group takes the id the stored entry names");
+    let d = reopen(&d);
+    assert!(members(&d, g).is_empty());
+    assert_eq!(members(&d, DEFAULT_GROUP), vec![a]);
 }
 
 fn stored(d: &Document, key: &[u8]) -> Vec<Dict> {
@@ -639,10 +710,15 @@ fn a_stored_entry_without_a_kind_keeps_the_shape_it_holds() {
 
 #[test]
 fn a_stored_fraction_group_is_written_without_decimal_places() {
-    let catalog = "/PieceInfo << /PCft_Measure << /LastModified (D:2026) /Private << /Version 3 /Groups [<< /Id 3 /Name (Plan) /Frac /fraction /Denom 16 >>] >> >> >>";
-    let mut d = doc(catalog, &[]);
-    add_group(&mut d, "Site");
-    let groups = stored(&reopen(&d), b"Groups");
-    let plan = groups.iter().find(|g| int(g, b"Id") == Some(3)).unwrap();
-    assert!(plan.get(b"Denom").is_some() && plan.get(b"Places").is_none(), "{plan:?}");
+    for (frac, extra) in [("/fraction", &[][..]), ("5 0 R", &["/fraction"][..])] {
+        let catalog = format!(
+            "/PieceInfo << /PCft_Measure << /LastModified (D:2026) /Private << /Version 3 /Groups [<< /Id 3 /Name (Plan) /Frac {frac} /Denom 16 >>] >> >> >>"
+        );
+        let mut d = doc(&catalog, extra);
+        add_group(&mut d, "Site");
+        let groups = stored(&reopen(&d), b"Groups");
+        let plan = groups.iter().find(|g| int(g, b"Id") == Some(3)).unwrap();
+        assert!(plan.get(b"Denom").is_some() && plan.get(b"Places").is_none(), "{frac}: {plan:?}");
+        assert_eq!(matches!(plan.get(b"Frac"), Some(Object::Ref(_))), !extra.is_empty(), "the stored reference is kept");
+    }
 }

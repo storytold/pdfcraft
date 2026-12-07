@@ -47,7 +47,10 @@ pub(super) fn geometry(doc: &Document, r: ObjRef, fitting: &mut Fitting) -> Opti
         (_, Some((kind, c))) => Some(circular(kind, &c)),
         (Kind::Angle, _) => angular(&numbers(b"Vertices")),
         (Kind::Distance | Kind::Radius | Kind::Diameter, None) => linear(&numbers(b"L")),
-        (Kind::Perimeter | Kind::Area, None) => perimeter(numbers(b"Vertices"), a.name(b"Subtype") == Some(&b"Polygon"[..])),
+        (Kind::Perimeter | Kind::Area, None) => {
+            let subtype = a.get(b"Subtype").map(|s| doc.resolve(s));
+            perimeter(numbers(b"Vertices"), subtype.as_deref().and_then(Object::as_name) == Some(&b"Polygon"[..]))
+        }
     }
 }
 
