@@ -409,6 +409,35 @@ fn column_by_column<'a>(runs: &[(&'a str, f32, f32, f32)], by_column: bool) -> V
     runs
 }
 
+/// A list item set solid under a block whose short last line stands clear of the item's marker, between the marker and
+/// its text, over the text's right end or centred. The line under the marker reaches the block above only across the
+/// item's row, so it is read after the item, not with the block before it. Each drawn line by line and with the item's
+/// text first.
+#[test]
+fn a_line_under_a_list_item_set_solid_stays_with_it_past_a_short_last_line_above() {
+    // Each run drawn as glyphs 5 pt wide and 10 pt high from `x`, its top at `top`.
+    let draw = |text: &str, x: f32, top: f32| -> Vec<TextGlyph> {
+        text.chars().enumerate().map(|(i, c)| super::g(&c.to_string(), x + 5.0 * i as f32, top, x + 5.0 * (i + 1) as f32)).collect()
+    };
+    let (above, row) = ("The rules below apply to all claims.", "Each claim is read alone");
+    let mut failures = Vec::new();
+    for last_x in [70.0, 190.0, 122.5] {
+        for text_first in [false, true] {
+            let mut runs =
+                vec![draw(above, 40.0, 80.0), draw("it.", last_x, 90.0), draw("1", 40.0, 100.0), draw(row, 100.0, 100.0), draw("here.", 40.0, 110.0)];
+            if text_first {
+                let text = runs.remove(3);
+                runs.insert(0, text);
+            }
+            let text = layout(runs.concat()).plain_text();
+            if !reads_in_turn(&text, &[above, "it.", &format!("1 {row}"), "here."]) {
+                failures.push(format!("last line at x {last_x}, text first: {text_first}\n{text}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "a line left its list item:\n{}", failures.join("\n"));
+}
+
 /// Three short cells on a line are a table row, not a label and its value: the top lines of three phone entries stay
 /// apart even when the numbers under the last two nearly touch and run together into one line under both.
 #[test]

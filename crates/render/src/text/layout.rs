@@ -462,10 +462,16 @@ fn list_item_rows(segs: &[Seg], glyphs: &[&TextGlyph]) -> ListRows {
 /// Whether the block rule would put segment `lower` under `upper`: less than 1.1 heights apart, overlapping horizontally
 /// by 30% of the narrower, of nearly one height.
 fn stacked(upper: &Seg, lower: &Seg) -> bool {
-    let vgap = lower.bbox[1] - upper.bbox[3];
-    let overlap = lower.bbox[2].min(upper.bbox[2]) - lower.bbox[0].max(upper.bbox[0]);
-    let minw = (lower.bbox[2] - lower.bbox[0]).min(upper.bbox[2] - upper.bbox[0]).max(1.0);
-    vgap > -upper.h * 0.5 && vgap < upper.h.max(lower.h) * 1.1 && overlap > minw * 0.3 && (upper.h / lower.h - 1.0).abs() < 0.6
+    under_block(upper, &upper.bbox, lower)
+}
+
+/// [`stacked`] under a block spanning `bb` whose last line is `last`, as the block rule joins a line to a block: the gap
+/// and the heights are the last line's, the overlap is across the whole block.
+fn under_block(last: &Seg, bb: &[f32; 4], lower: &Seg) -> bool {
+    let vgap = lower.bbox[1] - last.bbox[3];
+    let overlap = lower.bbox[2].min(bb[2]) - lower.bbox[0].max(bb[0]);
+    let minw = (lower.bbox[2] - lower.bbox[0]).min(bb[2] - bb[0]).max(1.0);
+    vgap > -last.h * 0.5 && vgap < last.h.max(lower.h) * 1.1 && overlap > minw * 0.3 && (last.h / lower.h - 1.0).abs() < 0.6
 }
 
 /// [`layout`] as the reading order of indices into `glyphs`, with each one's line and word gap.
@@ -627,13 +633,14 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
     let rtl_segments: Vec<bool> = segs.iter().map(|segment| segment.has_rtl(&glyphs)).collect();
     let rows = list_item_rows(&segs, &glyphs);
     let (row_value, in_row) = (&rows.text_of, &rows.in_row);
-    // The segments of list items' first rows by top, and whether one of them is stacked under `upper` and over `lower`.
+    // The segments of list items' first rows by top, and whether one of them is under the block spanning `bb` whose last
+    // line is `last`, as a line joins that block, and stacked over `lower`.
     let mut row_segs: Vec<usize> = (0..segs.len()).filter(|&i| in_row[i]).collect();
     row_segs.sort_by(|a, b| segs[*a].bbox[1].total_cmp(&segs[*b].bbox[1]));
-    let across_row = |upper: &Seg, lower: &Seg| {
-        let from = row_segs.partition_point(|&x| segs[x].bbox[1] <= upper.bbox[1]);
+    let across_row = |last: &Seg, bb: &[f32; 4], lower: &Seg| {
+        let from = row_segs.partition_point(|&x| segs[x].bbox[1] <= last.bbox[1]);
         let to = row_segs.partition_point(|&x| segs[x].bbox[1] < lower.bbox[1]);
-        row_segs.get(from..to).unwrap_or_default().iter().any(|&x| stacked(upper, &segs[x]) && stacked(&segs[x], lower))
+        row_segs.get(from..to).unwrap_or_default().iter().any(|&x| under_block(last, bb, &segs[x]) && stacked(&segs[x], lower))
     };
     let mut blocks: Vec<(Vec<usize>, [f32; 4])> = Vec::new();
     // The block each segment is in.
@@ -662,7 +669,7 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
                 && row_value[m].is_none()
                 // Nor does a line join a block across a list item's row, as lines set solid can: under that row it is
                 // that item's line, and read in the block above it would come before the item.
-                && !across_row(last, s)
+                && !across_row(last, bb, s)
                 })
             })
             .flatten();
