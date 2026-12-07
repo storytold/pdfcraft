@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -74,6 +74,8 @@ pub struct BatchPrintDraft {
     pub session_id: u64,
     next_item_id: u64,
     pub folder_scan_id: u64,
+    /// Folder scans still out; a result whose id is not here (list cleared, dialog moved on) is dropped.
+    pending_folder_scans: HashSet<u64>,
     pub scanning_folder: bool,
     pub step: BatchPrintStep,
     pub items: Vec<BatchPrintItem>,
@@ -104,7 +106,31 @@ impl BatchPrintDraft {
         self.clear_previews();
         self.preview_sheet = 0;
         self.settings_initialized = false;
+        self.cancel_folder_scans();
+    }
+
+    /// Drop every folder scan still running so its results never reach the list.
+    pub fn cancel_folder_scans(&mut self) {
+        self.pending_folder_scans.clear();
         self.scanning_folder = false;
+    }
+
+    /// Note a folder scan that was just submitted under `scan_id`.
+    pub(crate) fn begin_folder_scan(&mut self, scan_id: u64) {
+        self.pending_folder_scans.insert(scan_id);
+        self.scanning_folder = true;
+    }
+
+    /// Take a finished folder scan: its PDFs join the list only while the scan is still wanted
+    /// and the user is still choosing documents, so a cleared list stays cleared and nothing
+    /// reaches the print job without being seen in the selection step.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn finish_folder_scan(&mut self, scan_id: u64, scanned: Vec<ScannedPdf>) {
+        let wanted = self.pending_folder_scans.remove(&scan_id);
+        self.scanning_folder = !self.pending_folder_scans.is_empty();
+        if wanted && self.step == BatchPrintStep::SelectFiles {
+            self.append_scanned_pdfs(scanned);
+        }
     }
 
     pub fn select_all(&mut self, select: bool) {
@@ -306,7 +332,7 @@ impl PdfCraftApp {
                 if app.batch_print.open && app.batch_print.session_id == session_id {
                     app.batch_print.folder_scan_id = app.batch_print.folder_scan_id.wrapping_add(1);
                     let scan_id = app.batch_print.folder_scan_id;
-                    app.batch_print.scanning_folder = true;
+                    app.batch_print.begin_folder_scan(scan_id);
                     app.print_tasks.batch_folders.submit(scan_id, Priority::VISIBLE, move |_| {
                         let scanned = pdfcraft_engine::guard(|| BatchPrintDraft::scan_folder_pdfs(&dir)).unwrap_or_default();
                         (session_id, scanned)
@@ -320,10 +346,10 @@ impl PdfCraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn poll_batch_print(&mut self) {
         while let Some(done) = self.print_tasks.batch_folders.try_recv() {
+            let scan_id = done.key;
             let (session_id, scanned) = done.result;
             if self.batch_print.open && self.batch_print.session_id == session_id {
-                self.batch_print.scanning_folder = false;
-                self.batch_print.append_scanned_pdfs(scanned);
+                self.batch_print.finish_folder_scan(scan_id, scanned);
             }
         }
         while let Some(done) = self.print_tasks.batch_previews.try_recv() {
@@ -370,6 +396,22 @@ impl PdfCraftApp {
         self.send_to_printer(printer.to_string(), bytes, job, Some(target)).is_ok()
     }
 
+    /// Whether the background two-sided read for `printer` is still due: a source exists, the
+    /// printer is one `poll_two_sided` asks about, and no answer has arrived yet.
+    fn batch_two_sided_pending(&self, printer: &str) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.two_sided_source.is_some()
+                && !self.print_draft.two_sided.contains_key(printer)
+                && self.print_tasks.listed.iter().any(|p| p.name == printer)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = printer;
+            false
+        }
+    }
+
     /// Print each selected document with the current print settings.
     pub fn print_batch_now(&mut self, ctx: &egui::Context) -> bool {
         if !self.commit_form_typing(ctx) {
@@ -391,12 +433,12 @@ impl PdfCraftApp {
             return false;
         }
 
-        // Ensure printer's two-sided support is obtained/cached if unknown before building jobs.
-        if !self.print_draft.two_sided.contains_key(&printer)
-            && let Some(ref source) = self.two_sided_source
-        {
-            let support = pdfcraft_engine::guard(|| source(&printer)).unwrap_or(None);
-            self.print_draft.two_sided.insert(printer.clone(), support);
+        // Two-sided support is read off the UI thread (`poll_two_sided` runs while this dialog is
+        // open); a slow or network driver must not freeze the dialog, so wait for that answer
+        // rather than asking the driver here.
+        if self.batch_two_sided_pending(&printer) {
+            self.notify_tr("Checking whether the printer can print two-sided");
+            return false;
         }
 
         let session_id = self.batch_print.session_id;
@@ -497,6 +539,7 @@ fn show_file_selection(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                     d.select_all(false);
                 }
                 if Button::new(tl!("Clear list")).show(ui).clicked() {
+                    d.cancel_folder_scans();
                     d.clear_previews();
                     d.items.clear();
                 }
@@ -577,6 +620,8 @@ fn show_file_selection(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     }
 
     if shown.accepted.is_some() || shown.picked == Some(0) {
+        // A scan still running would add files the user never reviewed here.
+        app.batch_print.cancel_folder_scans();
         app.batch_print.clear_previews();
         app.batch_print.step = BatchPrintStep::Settings;
         app.prepare_batch_print_settings();
@@ -939,6 +984,96 @@ mod tests {
         assert_eq!(names.len(), 2);
         assert!(names.contains(&"a.PDF") && names.contains(&"b.pdf"));
         assert!(draft.items.iter().all(|i| i.selected && !i.is_tab && i.page_count > 0));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn scanned(name: &str) -> ScannedPdf {
+        ScannedPdf {
+            name: name.to_string(),
+            path: PathBuf::from(name),
+            bytes: Arc::new(Vec::new()),
+            page_sizes: vec![(595.0, 842.0)],
+            page_labels: vec!["1".to_string()],
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn folder_scan_results_are_dropped_after_clear_list_or_leaving_selection() {
+        let mut draft = BatchPrintDraft::default();
+
+        // Clear list while a scan is out: its result must not bring the files back.
+        draft.begin_folder_scan(1);
+        draft.cancel_folder_scans();
+        assert!(!draft.scanning_folder);
+        draft.finish_folder_scan(1, vec![scanned("cleared.pdf")]);
+        assert!(draft.items.is_empty(), "a cancelled scan leaves the cleared list empty");
+
+        // Two scans out: the first to finish keeps the indicator on until the last one does.
+        draft.begin_folder_scan(2);
+        draft.begin_folder_scan(3);
+        draft.finish_folder_scan(2, vec![scanned("a.pdf")]);
+        assert!(draft.scanning_folder, "another scan is still running");
+        assert_eq!(draft.items.len(), 1);
+        draft.finish_folder_scan(3, vec![scanned("b.pdf")]);
+        assert!(!draft.scanning_folder);
+        assert_eq!(draft.items.len(), 2);
+
+        // A scan that finishes after the user moved on to settings never joins the print job.
+        draft.begin_folder_scan(4);
+        draft.step = BatchPrintStep::Settings;
+        draft.finish_folder_scan(4, vec![scanned("late.pdf")]);
+        assert_eq!(draft.items.len(), 2, "an unreviewed file is not added in the settings step");
+        assert!(!draft.scanning_folder);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn batch_print_reads_two_sided_support_off_the_ui_thread() {
+        let jobs = Arc::new(ManualJobs::new());
+        let mut app = PdfCraftApp::for_unit_tests();
+        let ctx = egui::Context::default();
+        app.set_option(&ctx, "language", "en").unwrap();
+        app.print_tasks = PrintTasks::new(jobs.clone(), craft::host::Wake::none());
+        app.printer_source =
+            Some(Arc::new(|| vec![spool::Printer { name: "Network".into(), default: true, two_sided: None, description: String::new() }]));
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = asked.clone();
+        app.two_sided_source = Some(Arc::new(move |_| {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Some(true)
+        }));
+        let spooled = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let sent = spooled.clone();
+        app.spooler = Some(Arc::new(move |_pdf, _job| {
+            sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(String::new())
+        }));
+
+        let pdf = include_bytes!("../../tests/data/form.pdf").to_vec();
+        app.open_bytes(&ctx, "one.pdf", None, pdf).unwrap();
+        app.open_batch_print(&ctx);
+        app.prepare_batch_print_settings();
+        jobs.run_all();
+        app.poll_print();
+        app.print_draft.printer = Some("Network".into());
+        app.print_draft.papers_loading = None;
+        app.print_draft.two_sided.remove("Network");
+
+        // The answer has not arrived: printing waits instead of asking the driver on this thread.
+        assert!(!app.print_batch_now(&ctx));
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0, "no driver query on the UI thread");
+        assert_eq!(spooled.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        // The background read answers; then the batch goes out.
+        app.poll_print();
+        jobs.run_all();
+        app.poll_print();
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(app.print_batch_now(&ctx));
+        jobs.run_all();
+        app.poll_print();
+        assert_eq!(spooled.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
