@@ -176,10 +176,29 @@ fn build_strip_entries(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place) -> (V
     (entries, seen_groups, has_combine)
 }
 
-/// The strip's Open button drops the menu item's ellipsis and reads "Open"; the menu item, which opens a dialog,
-/// keeps "Open…" (#9220). It goes through `tl!`, so the interface language applies.
+/// The strip's Open button shares the menu item's translation and drops its trailing ellipsis (#9220).
 fn open_button_label() -> String {
-    tl!("Open").to_string()
+    let label = crate::commands::control_label("file.open");
+    match label.strip_suffix('…') {
+        Some(text) => text.trim_end().to_owned(),
+        None => label,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::open_button_label;
+    use crate::i18n;
+
+    #[test]
+    fn open_button_uses_the_translated_command_label_without_its_ellipsis() {
+        let fixture = i18n::fixture_lang("x-open-strip", "@id\tfile.open\tÖffnen…\n");
+        i18n::set_current(fixture);
+        assert_eq!(crate::commands::control_label("file.open"), "Öffnen…");
+        assert_eq!(open_button_label(), "Öffnen");
+        i18n::set_current(i18n::Lang::EN);
+        assert_eq!(open_button_label(), "Open");
+    }
 }
 
 fn show_strip_row<'a>(
