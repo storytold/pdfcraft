@@ -979,6 +979,7 @@ mod tests {
     fn signature(certify: Option<u8>, status: SignatureStatus) -> SignatureInfo {
         SignatureInfo {
             field: "Signature".into(),
+            field_ref: None,
             signed: true,
             read_only: false,
             page: None,

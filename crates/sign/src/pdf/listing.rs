@@ -523,13 +523,15 @@ pub fn list_cached(doc: &Document, bytes: &[u8], trust: &TrustStore, cache: &Dig
         // A repeat of a judged value reads nothing of it: the signature dictionary is not copied.
         let shared = f.dict.get(b"V").and_then(Object::as_ref).filter(|_| f.dict.get(b"V").is_some_and(|v| doc.resolve(v).as_dict().is_some()));
         if let Some(first) = shared.and_then(|r| judged.get(&r)).and_then(|&i| out.get(i)) {
-            let own = SignatureInfo { field: f.name.clone(), signed: true, read_only: f.read_only(), page, rect, visible, ..first.clone() };
+            let own =
+                SignatureInfo { field: f.name.clone(), field_ref: f.r, signed: true, read_only: f.read_only(), page, rect, visible, ..first.clone() };
             out.push(own);
             continue;
         }
         let v = f.signature(doc);
         let mut info = SignatureInfo {
             field: f.name.clone(),
+            field_ref: f.r,
             signed: v.is_some(),
             read_only: f.read_only(),
             page,
@@ -578,6 +580,7 @@ pub fn list_cached(doc: &Document, bytes: &[u8], trust: &TrustStore, cache: &Dig
         }
         let mut info = SignatureInfo {
             field: "DocumentTimestamp".to_string(),
+            field_ref: None,
             signed: true,
             read_only: false,
             page: None,
@@ -620,6 +623,7 @@ pub fn list_cached(doc: &Document, bytes: &[u8], trust: &TrustStore, cache: &Dig
 fn unread_fields() -> SignatureInfo {
     SignatureInfo {
         field: "UnreadFields".to_string(),
+        field_ref: None,
         signed: true,
         read_only: false,
         page: None,

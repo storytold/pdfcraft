@@ -348,7 +348,9 @@ impl Automation {
                 // A signature field's value is null signed or not (#9476): whether it is signed, and
                 // by whom, when and why, as sign_list reads them from its /Sig dictionary.
                 if f.kind == FormFieldKind::Signature {
-                    let sig = doc.signatures.iter().find(|s| !s.doc_timestamp && s.field == f.name);
+                    // By the field dictionary, not the name: a name can carry white space the
+                    // signature list trims, or repeat across fields.
+                    let sig = doc.signatures.iter().find(|s| !s.doc_timestamp && s.field_ref == Some(f.obj));
                     let signed = sig.is_some_and(|s| s.signed);
                     o.insert("signed".into(), json!(signed));
                     if let Some(s) = sig.filter(|_| signed) {

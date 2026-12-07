@@ -3669,6 +3669,28 @@ fn form_fields_tell_a_signed_signature_field_from_an_empty_one() {
         "as sign_list has them: {signed}"
     );
     assert_eq!(signed["reason"], json!("Approved"), "{signed}");
+
+    // A field name with a trailing space: the signature list trims it, the form keeps it. The
+    // field is matched by its dictionary, so it still reads as signed.
+    {
+        use pdfcraft_cos::{Document, Object, PdfString, SaveOptions, write_full};
+        let mut d = Document::open(std::sync::Arc::new(std::fs::read(dir.join("signed.pdf")).unwrap())).unwrap();
+        let root = d.root().unwrap();
+        let acro = d.get(root).as_dict().unwrap().get(b"AcroForm").cloned().unwrap();
+        let acro = d.resolve(&acro).as_dict().cloned().unwrap();
+        let fields = d.resolve(acro.get(b"Fields").unwrap()).as_array().cloned().unwrap();
+        let sig_field = fields
+            .iter()
+            .filter_map(Object::as_ref)
+            .find(|r| d.get(*r).as_dict().is_some_and(|f| f.name(b"FT") == Some(b"Sig")))
+            .expect("signature field");
+        d.update_dict(sig_field, |f| f.set(b"T".to_vec(), Object::String(PdfString::text(&format!("{field} "))))).unwrap();
+        std::fs::write(dir.join("spaced.pdf"), write_full(&d, &SaveOptions::default()).unwrap()).unwrap();
+    }
+    let spaced_doc = ok(&mut a, "doc_open", json!({ "path": "spaced.pdf" }))["doc"].as_u64().unwrap();
+    let spaced = signature(&mut a, spaced_doc);
+    assert_eq!(spaced["name"], json!(format!("{field} ")), "the form keeps the space: {spaced}");
+    assert_eq!((spaced["signed"].clone(), spaced["signer"].clone()), (json!(true), json!("Ada Lovelace")), "{spaced}");
     let _ = std::fs::remove_dir_all(dir);
 }
 

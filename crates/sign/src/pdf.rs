@@ -61,6 +61,9 @@ mod revision_classification_tests;
 pub struct SignatureInfo {
     /// Fully qualified field name.
     pub field: String,
+    /// The field dictionary, when the signature is a field's (not a document timestamp): what a
+    /// form reader matches on, as names can differ in white space or repeat.
+    pub field_ref: Option<ObjRef>,
     pub signed: bool,
     /// The field's effective ReadOnly flag (`/Ff` bit 1, inherited through `/Parent`): the
     /// writer refuses to sign it, so the panel must not offer to.
