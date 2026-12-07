@@ -1,6 +1,7 @@
 use super::ocr_models_ui::{Models, Pick};
 use super::ocr_ui::OcrDraft;
-use craft::ui::contract::{Bind, Entry, Show as _, ShowContainer as _};
+use craft::ui::buttons::Button;
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, TooltipSpec};
 use craft::ui::dialog::{Dialog, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft::ui::pickers::Select;
 use pdfcraft_ocr::{language_packs as packs, tesseract::TesseractCli};
@@ -190,27 +191,28 @@ fn body(ui: &mut egui::Ui, m: &mut Manager, d: &mut OcrDraft) -> bool {
                 let enabled = d.languages.iter().any(|(s, on)| s == &id && *on);
                 ui.horizontal(|ui| {
                     if !installed {
-                        if id == "en" && !enabled && ui.button(tl!("Enable built-in English")).clicked() {
+                        if id == "en" && !enabled && Button::new(tl!("Enable built-in English")).show(ui).clicked() {
                             set_enabled(d, &id, true);
                         }
-                        if ui.button(tl!("Download and install")).clicked() {
+                        if Button::new(tl!("Download and install")).show(ui).clicked() {
                             m.enable(dir.clone(), id.clone());
                         }
                     } else {
-                        if !enabled && ui.button(tl!("Enable")).clicked() {
+                        if !enabled && Button::new(tl!("Enable")).show(ui).clicked() {
                             set_enabled(d, &id, true);
                         }
-                        if ui.button(tl!("Delete pack…")).clicked() {
+                        if Button::new(tl!("Delete pack…")).show(ui).clicked() {
                             m.confirm = Some(id.clone());
                         }
                     }
                     if enabled {
                         let others = d.choices().iter().any(|s| !s.contains('+') && s != &id);
-                        if ui
-                            .add_enabled(others, egui::Button::new(tl!("Disable")))
-                            .on_disabled_hover_text("Keep at least one document language enabled.")
-                            .clicked()
-                        {
+                        let mut disable = Button::new(tl!("Disable")).enabled(others);
+                        if !others {
+                            let why = tl!("Keep at least one document language enabled.");
+                            disable = disable.tooltip(TooltipSpec::new(why).disabled_text(why));
+                        }
+                        if disable.show(ui).clicked() {
                             set_enabled(d, &id, false);
                             d.reconcile_language();
                         }
@@ -219,7 +221,7 @@ fn body(ui: &mut egui::Ui, m: &mut Manager, d: &mut OcrDraft) -> bool {
                 if m.confirm.as_ref() == Some(&id) {
                     ui.label(format!("Delete {}.traineddata from Tesseract? Other apps using this pack will also lose access.", pack.model));
                     ui.horizontal(|ui| {
-                        if ui.button(tl!("Confirm deletion")).clicked() {
+                        if Button::new(tl!("Confirm deletion")).show(ui).clicked() {
                             m.confirm = None;
                             let dir = dir.clone();
                             let id = id.clone();
@@ -229,7 +231,7 @@ fn body(ui: &mut egui::Ui, m: &mut Manager, d: &mut OcrDraft) -> bool {
                                 Ok(Change::Removed(id))
                             });
                         }
-                        if ui.button(tl!("Keep pack")).clicked() {
+                        if Button::new(tl!("Keep pack")).show(ui).clicked() {
                             m.confirm = None;
                         }
                     });
@@ -244,7 +246,7 @@ fn body(ui: &mut egui::Ui, m: &mut Manager, d: &mut OcrDraft) -> bool {
                 let pair = format!("{}+{}", m.selected, m.second);
                 ui.label(format!("{} + {}. Adding a pair downloads any missing packs.", pack.name, packs::label(&m.second)));
                 let pair_ready = installed && packs::pack(&m.second).is_some_and(|p| packs::installed(&dir, p)) && d.choices().contains(&pair);
-                if ui.add_enabled(m.selected != m.second && !pair_ready, egui::Button::new(tl!("Add or enable pair"))).clicked() {
+                if Button::new(tl!("Add or enable pair")).enabled(m.selected != m.second && !pair_ready).show(ui).clicked() {
                     m.enable(dir.clone(), pair);
                 }
                 for (id, on) in d.languages.clone().into_iter().filter(|(s, _)| s.contains('+')) {
@@ -252,13 +254,13 @@ fn body(ui: &mut egui::Ui, m: &mut Manager, d: &mut OcrDraft) -> bool {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(packs::label(&id));
                             if on && d.choices().contains(&id) {
-                                if ui.button(tl!("Disable pair")).clicked() {
+                                if Button::new(tl!("Disable pair")).show(ui).clicked() {
                                     set_enabled(d, &id, false);
                                 }
-                            } else if ui.button(tl!("Enable pair")).clicked() {
+                            } else if Button::new(tl!("Enable pair")).show(ui).clicked() {
                                 m.enable(dir.clone(), id.clone());
                             }
-                            if ui.button(tl!("Remove pair")).clicked() {
+                            if Button::new(tl!("Remove pair")).show(ui).clicked() {
                                 d.languages.retain(|(s, _)| s != &id);
                             }
                         })
@@ -271,7 +273,7 @@ fn body(ui: &mut egui::Ui, m: &mut Manager, d: &mut OcrDraft) -> bool {
     if !m.message.is_empty() {
         ui.label(&m.message);
     }
-    ui.add_enabled(!busy && m.work.is_none(), egui::Button::new(tl!("Done"))).clicked()
+    Button::new(tl!("Done")).enabled(!busy && m.work.is_none()).show(ui).clicked()
 }
 
 #[cfg(test)]

@@ -17,7 +17,10 @@ use pdfcraft_engine::ocr::engines::EntrySource;
 use pdfcraft_engine::ocr::models::{FolderKind, ModelRow, ModelsOverview, PackFolder, models_overview_within};
 
 use craft::theme::variant::Tone;
-use craft::ui::contract::{Bind, Entry, Politeness, Show as _};
+use craft::ui::buttons::Button;
+use craft::ui::contract::{Bind, Entry, Politeness, Props as _, Show as _, TooltipSpec};
+use craft::ui::controls::disclosure::Disclosure;
+use craft::ui::display::Text;
 use craft::ui::notices::Notice;
 use craft::ui::pickers::Select;
 
@@ -57,6 +60,8 @@ pub(crate) struct Models {
     /// The pack folder installs go into.
     target: Option<PathBuf>,
     pick: Option<Pick>,
+    /// Whether "Folders that were passed over" is open.
+    notes_open: bool,
 }
 
 impl Models {
@@ -190,11 +195,16 @@ impl Models {
                 ui.push_id(&row.entry.name, |ui| self.model_row(ui, &overview, row, d));
             }
             if !overview.notes.is_empty() {
-                ui.collapsing(tl!("Folders that were passed over"), |ui| {
+                let title = tl!("Folders that were passed over");
+                ui.horizontal(|ui| {
+                    Disclosure::new(Bind::bound(&mut self.notes_open)).label(title).show(ui);
+                    Text::new(title).show(ui);
+                });
+                if self.notes_open {
                     for note in &overview.notes {
                         ui.label(note);
                     }
-                });
+                }
             }
             ui.separator();
             self.folders(ui, &overview);
@@ -205,10 +215,10 @@ impl Models {
                 &[("name", &name), ("folder", &folder.display().to_string())],
             ));
             ui.horizontal(|ui| {
-                if ui.button(tl!("Replace")).clicked() {
+                if Button::new(tl!("Replace")).show(ui).clicked() {
                     self.install(source, folder, true);
                 }
-                if ui.button(tl!("Keep the Installed One")).clicked() {
+                if Button::new(tl!("Keep the Installed One")).show(ui).clicked() {
                     self.confirm = None;
                 }
             });
@@ -271,18 +281,18 @@ impl Models {
                 };
                 if is_default {
                     ui.label(tl!("Default model"));
-                } else if may_default && ui.button(tl!("Use by Default")).clicked() {
+                } else if may_default && Button::new(tl!("Use by Default")).show(ui).clicked() {
                     d.model = (e.source == EntrySource::AddOn).then(|| e.name.clone());
                     self.message = crate::i18n::fmt(tl!("{name} is the default model."), &[("name", &e.name)]);
                 }
                 if let (EntrySource::AddOn, Some(pack), Some(root)) = (e.source, &e.folder, &row.root) {
                     let writable = overview.folder_of(row).map_or(Err(String::new()), |f| f.writable.clone());
-                    let remove = ui.add_enabled(writable.is_ok(), egui::Button::new(tl!("Remove…")));
-                    let remove = match &writable {
-                        Err(why) => remove.on_disabled_hover_text(crate::i18n::fmt(tl!("This app can't write to its folder: {reason}"), &[("reason", why)])),
-                        Ok(()) => remove,
-                    };
-                    if remove.clicked() {
+                    let mut remove = Button::new(tl!("Remove…")).enabled(writable.is_ok());
+                    if let Err(why) = &writable {
+                        let why = crate::i18n::fmt(tl!("This app can't write to its folder: {reason}"), &[("reason", why)]);
+                        remove = remove.tooltip(TooltipSpec::new(why.clone()).disabled_text(why));
+                    }
+                    if remove.show(ui).clicked() {
                         self.confirm = Some(Confirm::Remove { name: e.name.clone(), pack: pack.clone(), root: root.clone(), bytes: row.bytes });
                     }
                 }
@@ -296,10 +306,10 @@ impl Models {
                     &[("name", &name), ("size", &freed), ("folder", &root.display().to_string())],
                 ));
                 ui.horizontal(|ui| {
-                    if ui.button(tl!("Remove")).clicked() {
+                    if Button::new(tl!("Remove")).show(ui).clicked() {
                         self.remove(name, pack, root);
                     }
-                    if ui.button(tl!("Keep It")).clicked() {
+                    if Button::new(tl!("Keep It")).show(ui).clicked() {
                         self.confirm = None;
                     }
                 });
@@ -341,10 +351,10 @@ impl Models {
         }
         ui.horizontal(|ui| {
             let can = self.target.is_some();
-            if ui.add_enabled(can, egui::Button::new(tl!("Install from Folder…"))).clicked() {
+            if Button::new(tl!("Install from Folder…")).enabled(can).show(ui).clicked() {
                 self.pick = Some(Pick::Folder);
             }
-            if ui.add_enabled(can, egui::Button::new(tl!("Install from ZIP File…"))).clicked() {
+            if Button::new(tl!("Install from ZIP File…")).enabled(can).show(ui).clicked() {
                 self.pick = Some(Pick::Zip);
             }
         });
