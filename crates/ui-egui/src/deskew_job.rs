@@ -18,6 +18,10 @@ enum Phase {
 pub struct Job {
     id: DocId,
     total: usize,
+    /// The document's edit generation as this run last left it: a page is only put back while the
+    /// document is still the one that was measured, so an insert, a delete or an edit made while
+    /// the run is going stops it instead of being overwritten.
+    expected: u64,
     phase: Phase,
     applied: usize,
     fixed: Vec<(usize, f64)>,
@@ -29,7 +33,7 @@ pub struct Job {
 
 impl Job {
     /// Start measuring `inputs` on a worker thread, so the window keeps painting while it runs.
-    pub fn new(id: DocId, inputs: DeskewInputs, total: usize) -> Self {
+    pub fn new(id: DocId, inputs: DeskewInputs, total: usize, expected: u64) -> Self {
         // `std::thread::spawn` is not available on the web: measure here instead, and let the
         // dialog apply the pages one per frame as usual.
         #[cfg(target_arch = "wasm32")]
@@ -50,6 +54,7 @@ impl Job {
         Self {
             id,
             total,
+            expected,
             phase: Phase::Measuring(rx),
             applied: 0,
             fixed: Vec::new(),
@@ -79,6 +84,25 @@ impl Job {
             }
         }
         let Phase::Applying(ready) = &mut self.phase else { return };
+        if ready.is_empty() {
+            return;
+        }
+        // The document may have been edited or closed while the pages were measured: putting a
+        // page back then would overwrite an edit, or land on whatever page now holds that index.
+        let generation = session.get(self.id).map(|d| d.edit_generation());
+        if generation != Some(self.expected) {
+            let why = if generation.is_none() {
+                "the document was closed while the pages were being straightened"
+            } else {
+                "the document changed while the pages were being straightened"
+            };
+            for page in self.applied..self.total {
+                self.failed.push((page + 1, why.to_owned()));
+            }
+            self.applied = self.total;
+            self.phase = Phase::Applying(VecDeque::new());
+            return;
+        }
         let Some(prepared) = ready.pop_front() else { return };
         let page = prepared.page;
         let error = prepared.error.clone();
@@ -92,6 +116,7 @@ impl Job {
             Err(e) => self.failed.push((page + 1, e.to_string())),
         }
         self.applied += 1;
+        self.expected = session.get(self.id).map(|d| d.edit_generation()).unwrap_or(self.expected);
     }
 
     pub fn done(&self) -> bool {
@@ -138,5 +163,44 @@ impl Job {
             }
         }
         text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+
+    /// Two blank pages: nothing to straighten, so the run spends its time in the states the test
+    /// cares about rather than in the measuring.
+    const FIXTURE: &[u8] = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 400] >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R >> endobj
+4 0 obj << /Type /Page /Parent 2 0 R >> endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+
+    #[test]
+    fn a_document_edited_since_it_was_measured_is_left_alone() {
+        let mut session = Session::new();
+        let id = session.open("a.pdf", None, Arc::new(FIXTURE.to_vec()), None).expect("opens");
+        let inputs = session.deskew_inputs(id, &[0, 1], 0.15).expect("inputs");
+        // The generation the run was started at, one edit ahead: as if something changed the
+        // document after its pages were measured.
+        let changed = session.get(id).expect("open").edit_generation() + 1;
+        let mut job = Job::new(id, inputs, 2, changed);
+        // The pages are measured on a worker thread: step until it has answered.
+        for _ in 0..400 {
+            job.step(&mut session);
+            if job.done() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(job.done(), "the run ends rather than waiting for a document that moved");
+        assert!(job.text().contains("changed while the pages were being straightened"), "{}", job.text());
+        assert_eq!(session.get(id).expect("open").can_undo(), None, "nothing was put back");
     }
 }
