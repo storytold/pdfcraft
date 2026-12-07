@@ -60,6 +60,12 @@ impl PdfCraftApp {
     /// One step of the straighten run: the batch puts one measured page back, the single-page report does
     /// nothing. The dialog redraws as the text changes, and the run ends when every page has had its turn.
     pub(crate) fn deskew_pass(&mut self, ctx: &egui::Context) {
+        if self.deskew_job.is_some() && !self.dialogs.is_open::<DeskewReport>() {
+            // The report was dismissed: stop putting pages back rather than edit behind the
+            // person's back.
+            self.deskew_job = None;
+            return;
+        }
         let Some(job) = self.deskew_job.as_mut() else { return };
         job.step(&mut self.session);
         let text = job.text();

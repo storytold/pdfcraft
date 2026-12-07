@@ -35,6 +35,21 @@ pub enum Deskewed {
 }
 
 
+/// The best angle within ±0.25° of `coarse`, scoring every offset from `coarse` itself: the
+/// search base never moves, so a step that wins cannot shift the offsets still to be tried.
+fn refine_angle(coarse: f64, coarse_score: f64, score: impl Fn(f64) -> f64) -> (f64, f64) {
+    let mut best = (coarse, coarse_score);
+    let mut d = -0.25;
+    while d <= 0.25 + 1e-9 {
+        let v = score(coarse + d);
+        if v > best.1 {
+            best = (coarse + d, v);
+        }
+        d += 0.05;
+    }
+    best
+}
+
 /// Skew from the page's long straight rules (table borders, frames), for pages where the text
 /// lines are too sparse to judge (a photo page with a caption frame): only pixels that belong to
 /// a long horizontal run are scored, so photographs contribute nothing. Returns the angle in the
@@ -119,16 +134,7 @@ fn estimate_skew_by_rules(rgba: &[u8], w: u32, h: u32) -> Option<f64> {
         }
         phi += 0.25;
     }
-    let (mut angle, mut best_score) = best;
-    let mut d = -0.25;
-    while d <= 0.25 + 1e-9 {
-        let v = score(angle + d);
-        if v > best_score {
-            best_score = v;
-            angle += d;
-        }
-        d += 0.05;
-    }
+    let (angle, best_score) = refine_angle(best.0, best.1, score);
     // Rules are unambiguous evidence (a photograph cannot make a long horizontal run), so the
     // bar is lower than the text estimator's.
     if best_score < 1.005 * flat || angle.abs() < 0.1 {
@@ -308,11 +314,17 @@ impl DeskewInputs {
     }
 }
 
+/// How a page is rasterised for straightening: comments are left out, so a markup annotation is
+/// not baked into the picture that replaces the page and then drawn again over it, in the wrong
+/// place. Anything else about the render is the default.
+fn deskew_render_config(password: &Option<std::sync::Arc<str>>) -> RenderConfig {
+    RenderConfig { password: password.clone(), hide_comments: true, ..Default::default() }
+}
+
 /// Measure one page and, when it needs it, rotate and encode it. Touches nothing, so two threads
 /// can run this on different pages of the same document.
 fn prepare_page(input: &PageInputs, min_angle: f64) -> Prepared {
-    let config = RenderConfig { password: input.password.clone(), hide_comments: false, ..Default::default() };
-    let mut r = pdfcraft_render::PageRenderer::new(input.bytes.clone(), config);
+    let mut r = pdfcraft_render::PageRenderer::new(input.bytes.clone(), deskew_render_config(&input.password));
     let shot = r.render(RenderRequest { page: input.page, scale: input.scale, ..Default::default() });
     if let Some(e) = shot.error {
         return Prepared { page: input.page, outcome: Deskewed::Unmeasured, error: Some(format!("the page could not be rendered: {e}")), raster: None };
@@ -376,10 +388,19 @@ fn prepare_page(input: &PageInputs, min_angle: f64) -> Prepared {
 
 /// The angle an estimator would act on if it were sure, for a page it cannot judge.
 fn hint_of_tilt(image: &pdfcraft_ocr::OcrImage) -> Option<f64> {
-    if let Some(skew) = pdfcraft_ocr::preprocess::estimate_skew_detail(image) {
-        return Some(skew.angle);
+    let text = pdfcraft_ocr::preprocess::estimate_skew_detail(image).map(|s| s.angle);
+    let edges = estimate_skew_by_edges(image.rgba(), image.width(), image.height()).map(|(a, _)| a);
+    hint_of(text, edges)
+}
+
+/// The stronger hint of the two: a flat text angle (the estimator answers 0 when it has nothing
+/// to go on) must not hide a rule that is visibly turned.
+fn hint_of(text: Option<f64>, edges: Option<f64>) -> Option<f64> {
+    match (text, edges) {
+        (Some(t), Some(e)) if t.abs() >= e.abs() => Some(t),
+        (_, Some(e)) => Some(e),
+        (t, None) => t,
     }
-    estimate_skew_by_edges(image.rgba(), image.width(), image.height()).map(|(a, _)| a)
 }
 
 impl Session {
@@ -470,5 +491,38 @@ impl Session {
     pub fn deskew_page_report(&mut self, id: DocId, page: usize, min_angle: f64) -> Result<(Deskewed, Option<String>), EditError> {
         let mut done = self.deskew_pages(id, &[page], min_angle, 1)?;
         Ok(done.pop().map_or((Deskewed::AlreadyStraight, None), |(_, d, why)| (d, why)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refinement_scores_the_window_around_the_coarse_angle() {
+        let seen = std::cell::RefCell::new(Vec::new());
+        let (angle, _) = refine_angle(1.0, 9.0, |a| {
+            seen.borrow_mut().push(a);
+            10.0 - (a - 1.2).abs()
+        });
+        let seen = seen.into_inner();
+        assert_eq!(seen.len(), 11, "every offset in the window is scored once: {seen:?}");
+        assert!(seen.iter().all(|a| (*a - 1.0).abs() <= 0.25 + 1e-9), "the base does not drift: {seen:?}");
+        assert!((angle - 1.2).abs() < 0.06, "{angle}");
+    }
+
+    #[test]
+    fn the_page_is_rasterised_without_its_comments() {
+        let config = deskew_render_config(&None);
+        assert!(config.hide_comments, "a comment must not be baked into the picture that replaces the page");
+    }
+
+    #[test]
+    fn a_flat_text_angle_does_not_hide_the_rules() {
+        assert_eq!(hint_of(Some(0.0), Some(2.0)), Some(2.0));
+        assert_eq!(hint_of(Some(1.5), Some(0.4)), Some(1.5));
+        assert_eq!(hint_of(None, Some(2.0)), Some(2.0));
+        assert_eq!(hint_of(Some(0.0), None), Some(0.0));
+        assert_eq!(hint_of(None, None), None);
     }
 }

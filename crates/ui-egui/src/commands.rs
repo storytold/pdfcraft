@@ -920,7 +920,8 @@ impl PdfCraftApp {
                     // so the window keeps painting while it happens.
                     match self.session.deskew_inputs(id, &pages, 0.15) {
                         Ok(inputs) => {
-                            let job = crate::deskew_job::Job::new(id, inputs, count);
+                            let generation = self.session.get(id).map(|d| d.edit_generation()).unwrap_or(0);
+                            let job = crate::deskew_job::Job::new(id, inputs, count, generation);
                             let text = job.text();
                             self.deskew_job = Some(job);
                             self.open_deskew_report(text);
