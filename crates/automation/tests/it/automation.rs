@@ -10111,7 +10111,67 @@ fn a_page_printed_in_strips_gets_small_through_tools() {
     // The merged page opens and renders.
     let mobile = ok(&mut a, "doc_open", json!({ "path": "mobile.pdf" }))["doc"].as_u64().unwrap();
     assert!(a.call("page_render", &json!({ "doc": mobile, "page": 1, "dpi": 72 })).is_ok());
+    let pres = ok(&mut a, "doc_optimize", json!({ "doc": doc, "path": "presentation.pdf", "preset": "presentation" }));
+    assert!(pres["bytes_after"].as_u64().unwrap() < pres["bytes_before"].as_u64().unwrap(), "{pres}");
+    assert!(pres["tiled_pages"].is_u64() && pres["pages_flattened"].is_u64() && pres["images_capped"].is_u64(), "{pres}");
+    // The flatten, cap, extended-format and target_mb settings are reachable headlessly.
+    let tuned = ok(
+        &mut a,
+        "doc_optimize",
+        json!({
+            "doc": doc,
+            "path": "tuned.pdf",
+            "flatten_tiles": { "enabled": true, "min_images": 4, "max_dimension": 1440, "quality": 60 },
+            "max_image_dimension": 1440,
+            "extended_formats": true,
+        }),
+    );
+    assert!(tuned["bytes_after"].as_u64().unwrap() < tuned["bytes_before"].as_u64().unwrap(), "{tuned}");
+    for (key, value) in [
+        ("flatten_tiles", json!({ "quality": 0 })),
+        ("flatten_tiles", json!({ "max_dimension": 9000 })),
+        ("flatten_tiles", json!({ "min_images": 1 })),
+        ("flatten_tiles", json!({ "unknown": true })),
+        ("max_image_dimension", json!(0)),
+    ] {
+        let mut args = json!({ "doc": doc, "path": "x.pdf" });
+        args[key] = value;
+        assert!(matches!(a.call("doc_optimize", &args), Err(ToolError::InvalidArgs(_))), "{key} {args}");
+    }
+    assert!(matches!(a.call("doc_optimize", &json!({ "doc": doc, "path": "x.pdf", "target_mb": 0.0 })), Err(ToolError::InvalidArgs(_))));
+    assert!(matches!(
+        a.call("doc_optimize", &json!({ "doc": doc, "path": "x.pdf", "target_bytes": 1000, "target_mb": 1.0 })),
+        Err(ToolError::InvalidArgs(_))
+    ));
     assert!(matches!(a.call("doc_optimize", &json!({ "doc": doc, "path": "x.pdf", "preset": "tiny" })), Err(ToolError::InvalidArgs(_))));
+}
+
+#[test]
+fn optimizing_presentation_with_target_mb_preserves_text_and_meets_budget() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let dir = tmp.path().to_path_buf();
+    let (w, h) = (1600u32, 1200u32);
+    let px: Vec<u8> = (0..w * h)
+        .flat_map(|i| {
+            let (x, y) = (i % w, i / w);
+            [((x * 255 / w) as u8).wrapping_add(((x ^ y) & 15) as u8), (y * 255 / h) as u8, (((x + y) & 255) as u16 * 3 / 4) as u8]
+        })
+        .collect();
+    let jpeg = encode_jpeg_dpi(w, h, craft_image_codecs::ChannelLayout::Rgb, px, 95, 72.0);
+    std::fs::write(dir.join("slide.jpg"), &jpeg).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_create", json!({ "from": "images", "paths": ["slide.jpg"] }))["doc"].as_u64().unwrap();
+    let pres = ok(&mut a, "doc_optimize", json!({ "doc": doc, "path": "presentation.pdf", "preset": "presentation" }));
+    let pres_bytes = pres["bytes_after"].as_u64().unwrap();
+    let target_mb = (pres_bytes as f64 * 0.65) / (1024.0 * 1024.0);
+    let target_bytes = (target_mb * 1024.0 * 1024.0).round() as u64;
+    let r = ok(&mut a, "doc_optimize", json!({ "doc": doc, "path": "target.pdf", "preset": "presentation", "target_mb": target_mb }));
+    assert_eq!(r["target_reached"], true, "{r}");
+    assert!(r["bytes_after"].as_u64().unwrap() <= target_bytes, "{r}");
+    assert!(r["bytes_after"].as_u64().unwrap() < pres_bytes, "{r}");
+    assert!(r["target_settings"]["max_dimension"].is_u64(), "{r}");
+    let out = ok(&mut a, "doc_open", json!({ "path": "target.pdf" }))["doc"].as_u64().unwrap();
+    assert!(a.call("page_render", &json!({ "doc": out, "page": 1, "dpi": 72 })).is_ok());
 }
 
 #[test]

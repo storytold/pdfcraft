@@ -54,6 +54,19 @@ pub(crate) const MERGE_FRAGMENTS: &str = "merge_fragments";
 pub(crate) const COMPATIBILITY: &str = "compatibility";
 pub(crate) const PRESET: &str = "preset";
 pub(crate) const OBJECT_STREAMS: &str = "object_streams";
+pub(crate) const TARGET_ENABLED: &str = "target.enabled";
+pub(crate) const TARGET_MB: &str = "target.mb";
+pub(crate) const FLATTEN_ENABLED: &str = "flatten.enabled";
+pub(crate) const FLATTEN_MIN_IMAGES: &str = "flatten.min_images";
+pub(crate) const FLATTEN_MAX_DIM: &str = "flatten.max_dimension";
+pub(crate) const FLATTEN_QUALITY: &str = "flatten.quality";
+pub(crate) const CAP_ENABLED: &str = "cap.enabled";
+pub(crate) const CAP_DIM: &str = "cap.max_dimension";
+pub(crate) const EXTENDED_FORMATS: &str = "extended_formats";
+/// Default target file size in MB when the user ticks the target budget check box.
+const DEFAULT_TARGET_MB: f64 = 20.0;
+/// Default pixel cap along an image's longer side when the user ticks the dimension cap check box.
+const DEFAULT_MAX_IMAGE_DIM: i64 = 1920;
 /// The preset the settings match none of.
 const CUSTOM: &str = "custom";
 /// Remove unused objects: always on, shown disabled.
@@ -264,6 +277,19 @@ impl OptimizeDraft {
         set_image(&mut fields, COLOR, &s.color);
         set_image(&mut fields, GRAY, &s.gray);
         set_mono(&mut fields, &s.mono);
+        fields.set(TARGET_ENABLED, s.target_bytes.is_some());
+        let target_mb = s
+            .target_bytes
+            .map_or(DEFAULT_TARGET_MB, |b| ((b as f64 / (1024.0 * 1024.0)) * 10.0).round() / 10.0)
+            .clamp(0.5, 500.0);
+        fields.set(TARGET_MB, target_mb);
+        fields.set(FLATTEN_ENABLED, s.flatten_tiles.enabled);
+        fields.set(FLATTEN_MIN_IMAGES, s.flatten_tiles.min_images as i64);
+        fields.set(FLATTEN_MAX_DIM, i64::from(s.flatten_tiles.max_dimension));
+        fields.set(FLATTEN_QUALITY, i64::from(s.flatten_tiles.quality));
+        fields.set(CAP_ENABLED, s.max_image_dimension.is_some());
+        fields.set(CAP_DIM, s.max_image_dimension.map_or(DEFAULT_MAX_IMAGE_DIM, i64::from));
+        fields.set(EXTENDED_FORMATS, s.extended_formats);
         for toggle in toggles() {
             let on = match &toggle.effect {
                 Effect::Setting(get, _) => get(s),
@@ -286,6 +312,33 @@ impl OptimizeDraft {
         read_image(fields, COLOR, &mut s.color);
         read_image(fields, GRAY, &mut s.gray);
         read_mono(fields, &mut s.mono);
+        if fields.bool(TARGET_ENABLED).unwrap_or(false) {
+            let mb = fields.number(TARGET_MB).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(DEFAULT_TARGET_MB).clamp(0.5, 500.0);
+            s.target_bytes = Some((mb * 1024.0 * 1024.0).round().max(1.0) as u64);
+        } else {
+            s.target_bytes = None;
+        }
+        if let Some(on) = fields.bool(FLATTEN_ENABLED) {
+            s.flatten_tiles.enabled = on;
+        }
+        if let Some(v) = fields.int(FLATTEN_MIN_IMAGES) {
+            s.flatten_tiles.min_images = v.clamp(2, 200) as usize;
+        }
+        if let Some(v) = fields.int(FLATTEN_MAX_DIM) {
+            s.flatten_tiles.max_dimension = v.clamp(640, 7680) as u32;
+        }
+        if let Some(v) = fields.int(FLATTEN_QUALITY) {
+            s.flatten_tiles.quality = v.clamp(10, 100) as u8;
+        }
+        if fields.bool(CAP_ENABLED).unwrap_or(false) {
+            let dim = fields.int(CAP_DIM).unwrap_or(DEFAULT_MAX_IMAGE_DIM).clamp(480, 7680) as u32;
+            s.max_image_dimension = Some(dim);
+        } else {
+            s.max_image_dimension = None;
+        }
+        if let Some(on) = fields.bool(EXTENDED_FORMATS) {
+            s.extended_formats = on;
+        }
         let mut discard = Vec::new();
         for toggle in toggles() {
             let Some(on) = fields.bool(toggle.key) else { continue };
@@ -402,10 +455,43 @@ fn toggle_rows(tab: usize) -> Vec<Param> {
     rows
 }
 
-/// The Optimizer's dialog over its values: Preset and Compatibility above four tabs.
+/// The Target File Size block on the Images tab.
+fn target_rows() -> Vec<Param> {
+    vec![
+        Param::section(tl!("Target File Size")),
+        bool_row(TARGET_ENABLED, "Optimize to target file size budget", false)
+            .hint(tl!("Searches image resolution and JPEG quality settings for the sharpest copy that fits.")),
+        Param::new(TARGET_MB, tl!("Target file size (MB)"), ParamKind::number(Some(0.5), Some(500.0), DEFAULT_TARGET_MB, 0.5, 1))
+            .enabled_when(TARGET_ENABLED, true),
+    ]
+}
+
+/// The Presentations tab: tiled slide flattening, longest-side pixel cap and extended image formats.
+fn presentation_rows(defaults: &Settings) -> Vec<Param> {
+    let f = &defaults.flatten_tiles;
+    vec![
+        Param::section(tl!("Tiled Slides")),
+        bool_row(FLATTEN_ENABLED, "Flatten tiled presentation slides", f.enabled).hint(tl!(
+            "Renders tiled slide backgrounds into one JPEG while keeping selectable text on top. Vector art on flattened slides becomes rasterized and text is drawn above artwork."
+        )),
+        Param::new(FLATTEN_MIN_IMAGES, tl!("Fewest images to count as tiled"), ParamKind::int(Some(2), Some(200), f.min_images as i64))
+            .enabled_when(FLATTEN_ENABLED, true),
+        Param::new(FLATTEN_MAX_DIM, tl!("Max slide picture dimension (px)"), ParamKind::int(Some(640), Some(7680), i64::from(f.max_dimension)))
+            .enabled_when(FLATTEN_ENABLED, true),
+        Param::new(FLATTEN_QUALITY, tl!("Flatten JPEG quality"), ParamKind::int(Some(10), Some(100), i64::from(f.quality)))
+            .enabled_when(FLATTEN_ENABLED, true),
+        Param::section(tl!("Resolution & Format Limits")),
+        bool_row(CAP_ENABLED, "Cap max image dimension", defaults.max_image_dimension.is_some()),
+        Param::new(CAP_DIM, tl!("Max pixel dimension (px)"), ParamKind::int(Some(480), Some(7680), DEFAULT_MAX_IMAGE_DIM))
+            .enabled_when(CAP_ENABLED, true),
+        bool_row(EXTENDED_FORMATS, "Recompress JPEG 2000 and palette images", defaults.extended_formats),
+    ]
+}
+
+/// The Optimizer's dialog over its values: Preset and Compatibility above five tabs.
 fn build_optimizer(fields: &mut DialogFields) -> ParamDialog<'_> {
     let defaults = Settings::default();
-    let preset = [("standard", tl!("Standard")), ("mobile", tl!("Mobile")), (CUSTOM, tl!("Custom"))];
+    let preset = [("standard", tl!("Standard")), ("mobile", tl!("Mobile")), ("presentation", tl!("Presentation")), (CUSTOM, tl!("Custom"))];
     let compatibility: Vec<(String, String)> = Compatibility::ALL
         .into_iter()
         .map(|c| (c.name().to_string(), if c == Compatibility::Retain { tl!("Retain existing").to_string() } else { format!("PDF {}", c.name()) }))
@@ -415,11 +501,13 @@ fn build_optimizer(fields: &mut DialogFields) -> ParamDialog<'_> {
         Param::new(COMPATIBILITY, tl!("Compatibility"), choice(compatibility, Compatibility::Retain.name())),
     ];
     let mut images = vec![bool_row(MERGE_FRAGMENTS, "Merge image fragments", defaults.merge_fragments)];
+    images.extend(target_rows());
     images.extend(image_rows(COLOR, "Color Images", &defaults.color));
     images.extend(image_rows(GRAY, "Grayscale Images", &defaults.gray));
     images.extend(mono_rows(&defaults.mono));
     let tabs = vec![
         ParamTab::new(tl!("Images"), images),
+        ParamTab::new(tl!("Presentations"), presentation_rows(&defaults)),
         ParamTab::new(tl!("Discard Objects"), toggle_rows(1)),
         ParamTab::new(tl!("Discard User Data"), toggle_rows(2)),
         ParamTab::new(tl!("Clean Up"), toggle_rows(3)),
@@ -641,9 +729,17 @@ fn stage_label(stage: OptimizeStage) -> String {
             &[("d", &(done + 1).min(total.max(1)).to_string()), ("t", &total.max(1).to_string())],
         ),
         OptimizeStage::Fragments => tl!("Optimizing… merging image fragments").to_string(),
+        OptimizeStage::Flattening { done, total } => crate::i18n::fmt(
+            tl!("Optimizing… flattening slide {d} of {t}"),
+            &[("d", &(done + 1).min(total.max(1)).to_string()), ("t", &total.max(1).to_string())],
+        ),
         OptimizeStage::Images { done, total } => crate::i18n::fmt(
             tl!("Optimizing… image {d} of {t}"),
             &[("d", &(done + 1).min(total.max(1)).to_string()), ("t", &total.max(1).to_string())],
+        ),
+        OptimizeStage::Trial { step, total } => crate::i18n::fmt(
+            tl!("Optimizing… trial {d} of at most {t} to fit the target size"),
+            &[("d", &step.min(total.max(1)).to_string()), ("t", &total.max(1).to_string())],
         ),
         OptimizeStage::CleaningUp => tl!("Optimizing… cleaning up").to_string(),
         OptimizeStage::Merging => tl!("Optimizing… merging identical objects").to_string(),
@@ -654,16 +750,21 @@ fn stage_label(stage: OptimizeStage) -> String {
 /// The count a stage has reached, for the run's `JobCount`.
 fn stage_counts(stage: OptimizeStage) -> (usize, usize) {
     match stage {
-        OptimizeStage::Reading { done, total } | OptimizeStage::Images { done, total } => (done, total),
+        OptimizeStage::Reading { done, total } | OptimizeStage::Flattening { done, total } | OptimizeStage::Images { done, total } => (done, total),
+        OptimizeStage::Trial { step, total } => (step, total),
         _ => (0, 0),
     }
 }
 
-/// What the saved notice adds after the size: images optimized and items discarded.
+/// What the saved notice adds after the size: flattened slides, images optimized, items discarded
+/// and whether a target size was reached.
 fn summary(r: &OptimizeReport) -> String {
     let o = &r.optimize;
     let lang = crate::i18n::current();
     let mut parts = Vec::new();
+    if o.pages_flattened > 0 {
+        parts.push(crate::i18n::trn(lang, o.pages_flattened as u64, "{n} slide flattened", "{n} slides flattened"));
+    }
     let images = o.images_resampled + o.images_recompressed;
     if images > 0 {
         parts.push(crate::i18n::trn(lang, images as u64, "{n} image optimized", "{n} images optimized"));
@@ -671,6 +772,9 @@ fn summary(r: &OptimizeReport) -> String {
     let discarded: usize = r.discarded.iter().map(|(_, n)| n).sum();
     if discarded > 0 {
         parts.push(crate::i18n::trn(lang, discarded as u64, "{n} item discarded", "{n} items discarded"));
+    }
+    if let Some(t) = o.target {
+        parts.push(if t.reached { tl!("target size met").to_string() } else { tl!("target size not reached").to_string() });
     }
     if parts.is_empty() { String::new() } else { format!("; {}", parts.join(", ")) }
 }

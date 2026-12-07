@@ -2,13 +2,193 @@ use super::error::{Result, ToolError, failed};
 use super::json::{Args, nest_rows, security, summary};
 use super::paths::{child, read_input, write_atomic};
 use super::{Arc, Automation, BlockKey, DocId, Document, Edit, Path, PathBuf, TextBlock, Value, comments, file_access, json};
+use pdfcraft_engine::optimize::FlattenSettings;
 
 /// How far a watermark may be moved from the page centre, in points (a page is at most 14,400).
 const WATERMARK_MAX_OFFSET: f64 = 20_000.0;
 
-/// `doc_optimize` with `target_bytes`: (max target ppi, max JPEG quality) per extra attempt, mildest first.
-/// The quality applies only to images the caller left on JPEG; zip and retain keep their encoding.
-const TARGET_LADDER: [(f64, u8); 5] = [(110.0, 45), (96.0, 35), (72.0, 28), (54.0, 20), (36.0, 12)];
+/// Most pixels along an image's longer side `doc_optimize` accepts as a cap: past this the
+/// setting cannot save anything a viewer could show, and an absurd value only wastes memory.
+const MAX_IMAGE_DIMENSION: u32 = 65_536;
+
+/// The longest side `doc_optimize` keeps an image at, when `max_image_dimension` is given.
+fn image_dimension_arg(a: &Args) -> Result<Option<u32>> {
+    let Some(d) = a.opt_int("max_image_dimension")? else { return Ok(None) };
+    let cap = u32::try_from(d).ok().filter(|d| (16..=MAX_IMAGE_DIMENSION).contains(d));
+    cap.map(Some).ok_or_else(|| Args::wrong("max_image_dimension", &format!("between 16 and {MAX_IMAGE_DIMENSION} pixels")))
+}
+
+/// The tile-flattening settings `doc_optimize` was given, starting from `base`.
+fn flatten_tiles_arg(a: &Args, base: FlattenSettings) -> Result<FlattenSettings> {
+    const KEYS: [&str; 4] = ["enabled", "min_images", "max_dimension", "quality"];
+    let Some(v) = a.get("flatten_tiles") else { return Ok(base) };
+    let object = v.as_object().ok_or_else(|| Args::wrong("flatten_tiles", "an object"))?;
+    if let Some(key) = object.keys().find(|k| !KEYS.contains(&k.as_str())) {
+        return Err(ToolError::InvalidArgs(format!("unknown flatten_tiles key {key:?} ({})", KEYS.join(", "))));
+    }
+    let field = |key: &str| object.get(key).filter(|x| !x.is_null());
+    let mut f = base;
+    if let Some(e) = field("enabled") {
+        f.enabled = e.as_bool().ok_or_else(|| Args::wrong("flatten_tiles.enabled", "true or false"))?;
+    }
+    if let Some(m) = field("min_images") {
+        f.min_images = m
+            .as_i64()
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|n| (2..=10_000).contains(n))
+            .ok_or_else(|| Args::wrong("flatten_tiles.min_images", "an integer between 2 and 10000"))?;
+    }
+    if let Some(m) = field("max_dimension") {
+        f.max_dimension = m
+            .as_i64()
+            .and_then(|d| u32::try_from(d).ok())
+            .filter(|d| (64..=8192).contains(d))
+            .ok_or_else(|| Args::wrong("flatten_tiles.max_dimension", "an integer between 64 and 8192 pixels"))?;
+    }
+    if let Some(q) = field("quality") {
+        f.quality = q
+            .as_i64()
+            .and_then(|q| u8::try_from(q).ok())
+            .filter(|q| (1..=100).contains(q))
+            .ok_or_else(|| Args::wrong("flatten_tiles.quality", "an integer between 1 and 100"))?;
+    }
+    Ok(f)
+}
+
+/// Colour or grayscale image settings for `doc_optimize`, starting from `base`.
+fn parse_image_arg(a: &Args, key: &str, base: pdfcraft_engine::optimize::ImageSettings) -> Result<pdfcraft_engine::optimize::ImageSettings> {
+    use pdfcraft_engine::optimize::Compression;
+    let Some(v) = a.get(key) else { return Ok(base) };
+    let mut s = base;
+    if let Some(d) = v.get("downsample").and_then(Value::as_bool) {
+        s.downsample = d;
+    }
+    if let Some(p) = v.get("ppi").and_then(Value::as_f64) {
+        s.target_ppi = p.clamp(9.0, 2400.0);
+    }
+    if let Some(p) = v.get("above_ppi").and_then(Value::as_f64) {
+        s.above_ppi = p.clamp(9.0, 2400.0);
+    }
+    s.above_ppi = s.above_ppi.max(s.target_ppi);
+    if let Some(c) = v.get("compression").and_then(Value::as_str) {
+        let q = v.get("quality").and_then(Value::as_u64).unwrap_or(60).clamp(1, 100) as u8;
+        s.compression = match c {
+            "jpeg" => Compression::Jpeg(q),
+            "zip" | "flate" => Compression::Flate,
+            "retain" => Compression::Retain,
+            other => return Err(ToolError::InvalidArgs(format!("unknown compression {other:?} (jpeg, zip, retain)"))),
+        };
+    }
+    Ok(s)
+}
+
+/// Monochrome image settings for `doc_optimize`, starting from `base`.
+fn parse_mono_arg(a: &Args, base: pdfcraft_engine::optimize::MonoSettings) -> Result<pdfcraft_engine::optimize::MonoSettings> {
+    use pdfcraft_engine::optimize::MonoCompression;
+    const MONO_KEYS: [&str; 4] = ["downsample", "ppi", "above_ppi", "compression"];
+    let Some(mono) = a.get("mono") else { return Ok(base) };
+    let unknown = |c: &Value| ToolError::InvalidArgs(format!("unknown mono compression {c} (ccitt_g4, jbig2, retain)"));
+    let mono = mono
+        .as_object()
+        .ok_or_else(|| ToolError::InvalidArgs("mono must be an object: { downsample, ppi, above_ppi, compression: ccitt_g4|jbig2|retain }".into()))?;
+    // A misspelled key would otherwise leave the preset's setting in place unnoticed.
+    if let Some(key) = mono.keys().find(|k| !MONO_KEYS.contains(&k.as_str())) {
+        return Err(ToolError::InvalidArgs(format!("unknown mono key {key:?} ({})", MONO_KEYS.join(", "))));
+    }
+    let mut m = base;
+    if let Some(d) = mono.get("downsample") {
+        m.downsample = d.as_bool().ok_or_else(|| ToolError::InvalidArgs(format!("mono downsample must be true or false, not {d}")))?;
+    }
+    for (key, ppi) in [("ppi", &mut m.target_ppi), ("above_ppi", &mut m.above_ppi)] {
+        if let Some(p) = mono.get(key) {
+            *ppi = p
+                .as_f64()
+                .filter(|p| p.is_finite())
+                .ok_or_else(|| ToolError::InvalidArgs(format!("mono {key} must be a number, not {p}")))?
+                .clamp(9.0, 2400.0);
+        }
+    }
+    m.above_ppi = m.above_ppi.max(m.target_ppi);
+    if let Some(c) = mono.get("compression") {
+        m.compression = match c.as_str() {
+            Some("ccitt_g4" | "ccitt" | "g4") => MonoCompression::CcittG4,
+            Some("jbig2") => MonoCompression::Jbig2,
+            Some("retain") => MonoCompression::Retain,
+            _ => return Err(unknown(c)),
+        };
+    }
+    Ok(m)
+}
+
+/// The target size budget `doc_optimize` was given (`target_bytes` or `target_mb`, mutually exclusive).
+fn target_bytes_arg(a: &Args) -> Result<Option<u64>> {
+    let target_bytes = match a.opt_int("target_bytes")? {
+        None => None,
+        Some(t) if t >= 1 => Some(u64::try_from(t).map_err(|_| ToolError::InvalidArgs(format!("target_bytes {t} is too large")))?),
+        Some(t) => return Err(ToolError::InvalidArgs(format!("target_bytes must be at least 1, not {t}"))),
+    };
+    let target_mb = match a.get("target_mb") {
+        None => None,
+        Some(v) => {
+            let mb = v.as_f64().ok_or_else(|| ToolError::InvalidArgs("target_mb must be a number".into()))?;
+            let bytes_f = mb * 1024.0 * 1024.0;
+            if !mb.is_finite() || mb <= 0.0 || !bytes_f.is_finite() || bytes_f < 1.0 {
+                return Err(ToolError::InvalidArgs(format!("target_mb must be a positive finite number, got {mb}")));
+            }
+            Some(bytes_f.round().clamp(1.0, u64::MAX as f64) as u64)
+        }
+    };
+    if target_bytes.is_some() && target_mb.is_some() {
+        return Err(ToolError::InvalidArgs("specify either target_bytes or target_mb, not both".into()));
+    }
+    Ok(target_bytes.or(target_mb))
+}
+
+/// Build `pdfcraft_engine::optimize::Settings` from `doc_optimize` arguments.
+fn parse_optimize_settings(a: &Args) -> Result<pdfcraft_engine::optimize::Settings> {
+    use pdfcraft_engine::optimize::{Compatibility, Preset};
+    let mut settings = match a.opt_str("preset")? {
+        None => Preset::Standard.settings(),
+        Some(p) => Preset::from_name(p)
+            .ok_or_else(|| ToolError::InvalidArgs(format!("unknown preset {p:?} (standard, mobile, presentation)")))?
+            .settings(),
+    };
+    if let Some(cap) = image_dimension_arg(a)? {
+        settings.max_image_dimension = Some(cap);
+    }
+    if let Some(b) = a.opt_bool("extended_formats")? {
+        settings.extended_formats = b;
+    }
+    settings.flatten_tiles = flatten_tiles_arg(a, settings.flatten_tiles)?;
+    if let Some(c) = a.opt_str("compatibility")? {
+        settings.compatibility = Compatibility::from_name(c)
+            .ok_or_else(|| ToolError::InvalidArgs(format!("unknown compatibility {c:?} (retain, 1.4, 1.5, 1.6, 1.7, 2.0)")))?;
+    }
+    settings.color = parse_image_arg(a, "color", settings.color)?;
+    settings.gray = parse_image_arg(a, "gray", settings.gray)?;
+    settings.mono = parse_mono_arg(a, settings.mono)?;
+    for (key, flag) in [
+        ("merge_fragments", &mut settings.merge_fragments),
+        ("discard_thumbnails", &mut settings.discard_thumbnails),
+        ("discard_alternate_images", &mut settings.discard_alternate_images),
+        ("discard_tags", &mut settings.discard_tags),
+        ("discard_search_index", &mut settings.discard_search_index),
+        ("discard_print_settings", &mut settings.discard_print_settings),
+        ("discard_form_actions", &mut settings.discard_form_actions),
+        ("flate_unencoded", &mut settings.flate_unencoded),
+        ("object_streams", &mut settings.object_streams),
+        ("lzw_to_flate", &mut settings.lzw_to_flate),
+        ("remove_invalid_links", &mut settings.remove_invalid_links),
+        ("remove_unreferenced_dests", &mut settings.remove_unreferenced_dests),
+        ("discard_external_refs", &mut settings.discard_external_refs),
+    ] {
+        if let Some(b) = a.opt_bool(key)? {
+            *flag = b;
+        }
+    }
+    settings.target_bytes = target_bytes_arg(a)?;
+    Ok(settings)
+}
 
 /// Bookmarks in one page of the bookmark list, by default and at most.
 const BOOKMARK_PAGE: usize = 100;
@@ -446,96 +626,11 @@ impl Automation {
     }
 
     pub(crate) fn doc_optimize(&mut self, a: &Args) -> Result<Value> {
-        use pdfcraft_engine::optimize::{Compatibility, Compression, ImageSettings, MonoCompression, Preset};
-        const MONO_KEYS: [&str; 4] = ["downsample", "ppi", "above_ppi", "compression"];
+        use pdfcraft_engine::optimize::Compatibility;
         let id = self.doc(a)?.id;
         let before = self.doc(a)?.bytes.len();
         let path = self.resolve(a.str("path")?, true)?;
-        let mut settings = match a.opt_str("preset")? {
-            None => Preset::Standard.settings(),
-            Some(p) => Preset::from_name(p).ok_or_else(|| ToolError::InvalidArgs(format!("unknown preset {p:?} (standard, mobile)")))?.settings(),
-        };
-        if let Some(c) = a.opt_str("compatibility")? {
-            settings.compatibility = Compatibility::from_name(c)
-                .ok_or_else(|| ToolError::InvalidArgs(format!("unknown compatibility {c:?} (retain, 1.4, 1.5, 1.6, 1.7, 2.0)")))?;
-        }
-        let images = |key: &str, base: ImageSettings| -> Result<ImageSettings> {
-            let Some(v) = a.get(key) else { return Ok(base) };
-            let mut s = base;
-            if let Some(d) = v.get("downsample").and_then(Value::as_bool) {
-                s.downsample = d;
-            }
-            if let Some(p) = v.get("ppi").and_then(Value::as_f64) {
-                s.target_ppi = p.clamp(9.0, 2400.0);
-            }
-            if let Some(p) = v.get("above_ppi").and_then(Value::as_f64) {
-                s.above_ppi = p.clamp(9.0, 2400.0);
-            }
-            s.above_ppi = s.above_ppi.max(s.target_ppi);
-            if let Some(c) = v.get("compression").and_then(Value::as_str) {
-                let q = v.get("quality").and_then(Value::as_u64).unwrap_or(60).clamp(1, 100) as u8;
-                s.compression = match c {
-                    "jpeg" => Compression::Jpeg(q),
-                    "zip" | "flate" => Compression::Flate,
-                    "retain" => Compression::Retain,
-                    other => return Err(ToolError::InvalidArgs(format!("unknown compression {other:?} (jpeg, zip, retain)"))),
-                };
-            }
-            Ok(s)
-        };
-        settings.color = images("color", settings.color)?;
-        settings.gray = images("gray", settings.gray)?;
-        if let Some(mono) = a.get("mono") {
-            let unknown = |c: &Value| ToolError::InvalidArgs(format!("unknown mono compression {c} (ccitt_g4, jbig2, retain)"));
-            let mono = mono.as_object().ok_or_else(|| {
-                ToolError::InvalidArgs("mono must be an object: { downsample, ppi, above_ppi, compression: ccitt_g4|jbig2|retain }".into())
-            })?;
-            // A misspelled key would otherwise leave the preset's setting in place unnoticed.
-            if let Some(key) = mono.keys().find(|k| !MONO_KEYS.contains(&k.as_str())) {
-                return Err(ToolError::InvalidArgs(format!("unknown mono key {key:?} ({})", MONO_KEYS.join(", "))));
-            }
-            let m = &mut settings.mono;
-            if let Some(d) = mono.get("downsample") {
-                m.downsample = d.as_bool().ok_or_else(|| ToolError::InvalidArgs(format!("mono downsample must be true or false, not {d}")))?;
-            }
-            for (key, ppi) in [("ppi", &mut m.target_ppi), ("above_ppi", &mut m.above_ppi)] {
-                if let Some(p) = mono.get(key) {
-                    *ppi = p
-                        .as_f64()
-                        .filter(|p| p.is_finite())
-                        .ok_or_else(|| ToolError::InvalidArgs(format!("mono {key} must be a number, not {p}")))?
-                        .clamp(9.0, 2400.0);
-                }
-            }
-            m.above_ppi = m.above_ppi.max(m.target_ppi);
-            if let Some(c) = mono.get("compression") {
-                m.compression = match c.as_str() {
-                    Some("ccitt_g4" | "ccitt" | "g4") => MonoCompression::CcittG4,
-                    Some("jbig2") => MonoCompression::Jbig2,
-                    Some("retain") => MonoCompression::Retain,
-                    _ => return Err(unknown(c)),
-                };
-            }
-        }
-        for (key, flag) in [
-            ("merge_fragments", &mut settings.merge_fragments),
-            ("discard_thumbnails", &mut settings.discard_thumbnails),
-            ("discard_alternate_images", &mut settings.discard_alternate_images),
-            ("discard_tags", &mut settings.discard_tags),
-            ("discard_search_index", &mut settings.discard_search_index),
-            ("discard_print_settings", &mut settings.discard_print_settings),
-            ("discard_form_actions", &mut settings.discard_form_actions),
-            ("flate_unencoded", &mut settings.flate_unencoded),
-            ("object_streams", &mut settings.object_streams),
-            ("lzw_to_flate", &mut settings.lzw_to_flate),
-            ("remove_invalid_links", &mut settings.remove_invalid_links),
-            ("remove_unreferenced_dests", &mut settings.remove_unreferenced_dests),
-            ("discard_external_refs", &mut settings.discard_external_refs),
-        ] {
-            if let Some(b) = a.opt_bool(key)? {
-                *flag = b;
-            }
-        }
+        let settings = parse_optimize_settings(a)?;
         let discard: Vec<pdfcraft_engine::Hidden> = match a.get("discard") {
             None => Vec::new(),
             Some(v) => v
@@ -555,45 +650,7 @@ impl Automation {
         if !discard.is_empty() && self.doc(a)?.permissions().is_some_and(|p| !p.modify()) {
             return Err(failed(pdfcraft_engine::EditError::NotPermitted("changes to the document")));
         }
-        let target = match a.opt_int("target_bytes")? {
-            None => None,
-            Some(t) if t >= 1 => Some(usize::try_from(t).map_err(|_| ToolError::InvalidArgs(format!("target_bytes {t} is too large")))?),
-            Some(t) => return Err(ToolError::InvalidArgs(format!("target_bytes must be at least 1, not {t}"))),
-        };
-        let (mut bytes, mut r) = self.session.optimized_bytes(id, &settings, &discard).map_err(failed)?;
-        let mut attempts = 1;
-        let mut step_used = 0;
-        // Settings already optimized with; a rung that changes nothing is not run again.
-        let mut tried = vec![settings.clone()];
-        if let Some(t) = target {
-            // Stronger image settings, one rung per attempt, until the copy fits. Every attempt
-            // starts from the open document, so a failed one changes nothing; the number of
-            // attempts is fixed. The smallest copy is kept if none fits.
-            for (k, &(ppi, quality)) in TARGET_LADDER.iter().enumerate() {
-                if bytes.len() <= t {
-                    break;
-                }
-                let mut s = settings.clone();
-                for img in [&mut s.color, &mut s.gray] {
-                    img.downsample = true;
-                    img.target_ppi = img.target_ppi.min(ppi);
-                    img.above_ppi = img.above_ppi.min(ppi * 1.5).max(img.target_ppi);
-                    // Only a caller who chose JPEG gets a lower quality; zip and retain stay as asked.
-                    if let Compression::Jpeg(q) = img.compression {
-                        img.compression = Compression::Jpeg(q.min(quality));
-                    }
-                }
-                if tried.contains(&s) {
-                    continue;
-                }
-                let (b2, r2) = self.session.optimized_bytes(id, &s, &discard).map_err(failed)?;
-                tried.push(s);
-                attempts += 1;
-                if b2.len() < bytes.len() {
-                    (bytes, r, step_used) = (b2, r2, k + 1);
-                }
-            }
-        }
+        let (bytes, r) = self.session.optimized_bytes(id, &settings, &discard).map_err(failed)?;
         write_atomic(&path, &bytes)?;
         fn valid_version(v: &[u8]) -> Option<&str> {
             if matches!(v, [b'1'..=b'9', b'.', b'0'..=b'9']) { std::str::from_utf8(v).ok() } else { None }
@@ -614,15 +671,17 @@ impl Automation {
         let pdf_version = catalog_version.as_deref().into_iter().chain(header_version).max();
         let o = &r.optimize;
         let mut extra = json!({});
-        if let Some(t) = target {
-            let (ppi, quality) = step_used.checked_sub(1).and_then(|k| TARGET_LADDER.get(k)).copied().unzip();
-            let lossy = matches!(settings.color.compression, Compression::Jpeg(_)) || matches!(settings.gray.compression, Compression::Jpeg(_));
-            let quality = quality.filter(|_| lossy);
+        if let Some(t) = o.target {
             extra = json!({
-                "target_bytes": t,
-                "target_reached": bytes.len() <= t,
-                "attempts": attempts,
-                "target_settings": { "step": step_used, "max_ppi": ppi, "max_jpeg_quality": quality },
+                "target_bytes": t.target_bytes,
+                "target_reached": t.reached,
+                "attempts": t.attempts,
+                "target_settings": {
+                    "step": t.step,
+                    "max_dimension": t.max_dimension,
+                    "max_ppi": t.max_ppi,
+                    "max_jpeg_quality": t.max_jpeg_quality,
+                },
             });
         }
         let mut out = json!({
@@ -633,9 +692,16 @@ impl Automation {
             "bytes_after": bytes.len(),
             "merged_images": o.merged_images,
             "fragments_merged": o.fragments_merged,
+            "tiled_pages": o.tiled_pages,
+            "pages_flattened": o.pages_flattened,
+            "pages_not_flattened": o.pages_not_flattened,
+            "tiles_flattened": o.tiles_flattened,
             "images": o.images,
             "images_resampled": o.images_resampled,
             "images_recompressed": o.images_recompressed,
+            "images_capped": o.images_capped,
+            "jpx_images": o.jpx_images,
+            "palette_images": o.palette_images,
             "images_refused": o.images_refused,
             "image_bytes_before": o.image_bytes_before,
             "image_bytes_after": o.image_bytes_after,

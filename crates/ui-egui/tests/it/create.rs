@@ -232,6 +232,27 @@ fn the_pdf_optimizer_dialog_picks_a_preset() {
     h.get_by_label("PDF 2.0").click();
     h.run_steps(2);
     assert!(!h.get_by_label("Compress document structure (object streams)").accesskit_node().is_disabled());
+
+    // Picking Presentation switches the preset and turns on slide flattening and the pixel cap.
+    h.get_by_value("Custom").click();
+    h.run_steps(4);
+    h.get_by_label("Presentation").click();
+    h.run_steps(2);
+    h.get_by_value("Presentation");
+    h.get_by_label("Presentations").click();
+    h.run_steps(2);
+    assert_eq!(h.get_by_label("Flatten tiled presentation slides").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+    assert_eq!(h.get_by_label("Cap max image dimension").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+    assert_eq!(h.get_by_label("Recompress JPEG 2000 and palette images").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+
+    // Target file size budget lives on Images and enables its MB input when ticked.
+    h.get_by_label("Images").click();
+    h.run_steps(2);
+    assert!(h.get_by_label("Target file size (MB)").accesskit_node().is_disabled());
+    h.get_by_label("Optimize to target file size budget").click();
+    h.run_steps(2);
+    assert_eq!(h.get_by_label("Optimize to target file size budget").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+    assert!(!h.get_by_label("Target file size (MB)").accesskit_node().is_disabled());
 }
 
 fn mixed_files(app: &PdfCraftApp) -> Vec<(String, Vec<u8>)> {

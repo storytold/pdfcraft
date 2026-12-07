@@ -6,14 +6,29 @@ Advanced optimization).
 ```rust
 let report = optimize(&mut doc, &Settings::default())?;   // Reduce File Size's choices
 let report = optimize(&mut doc, &Preset::Mobile.settings())?; // smaller, for screens
-// Or with progress: called before each image and the clean-up; `false` cancels.
+let report = optimize(&mut doc, &Preset::Presentation.settings())?; // slide decks
+// Or with progress: called before each slide, each image and the clean-up; `false` cancels.
 let report = optimize_with_progress(&mut doc, &settings, &mut |stage| keep_going)?;
 ```
 
 - **Presets:** Standard (Reduce File Size's choices: images above 225 ppi to 150 ppi, JPEG
-  medium) and Mobile (above 144 ppi to 96 ppi, JPEG high), as in Acrobat's Settings menu. In
-  both, black-and-white images are averaged down to 300 ppi above 450 ppi, and stored as CCITT
+  medium), Mobile (above 144 ppi to 96 ppi, JPEG high) and Presentation (flatten tiled slides,
+  no image longer than 1920 px, JPEG 2000 and palette images decoded, JPEG medium), as in
+  Acrobat's Settings menu; the Presentation preset is PdfCraft's own. In Standard and Mobile,
+  black-and-white images are averaged down to 300 ppi above 450 ppi, and stored as CCITT
   Group 4 whenever that is smaller.
+- **Flatten tiled slides** (`flatten`, off unless the Presentation preset is chosen): a page that
+  draws many small clipped image tiles — a slide exported from InDesign, Illustrator, Canva or
+  Keynote, whose transparency was flattened into a tile grid — becomes one picture. The page is
+  rendered without its text at `max_dimension` pixels into a JPEG, its text objects are drawn over
+  it again (still text: searchable, selectable, sharp at any zoom), and the tiles are detached.
+  Page `/XObject`s that Type 3 glyph procedures draw are kept, as is every other page resource.
+  Shared tiles are checked at a fixed point after rendering so a failed or non-shrinking sibling
+  page never causes another page sharing its tiles to bloat the file. Left as it is: rotated and
+  `/UserUnit` pages, pages with drawn annotations (other than links and popups), pages whose form
+  XObjects hold text, unreadable or unbalanced content, encrypted documents, and pages where the
+  picture would not be smaller. Known limits: text is drawn last, and a clip that clipping text
+  (`Tr` 4–7) put on later text is not repeated in the overlay.
 - **Merge image fragments** (`fragments`, on by default): some PDF printers draw a page picture
   as thousands of images one pixel row high. Runs of upright 8-bit grey or RGB images in one
   colour space, sharing their left and right edges and stacked edge to edge (at least four,
@@ -27,6 +42,9 @@ let report = optimize_with_progress(&mut doc, &settings, &mut |stage| keep_going
 - **Images:** the effective resolution of each image is measured where pages draw it (the CTM
   through form XObjects, up to 12 deep; the smallest over all uses).
   Page-local `/UserUnit` scaling is included, so large-format pages are measured in physical inches.
+  `max_image_dimension` caps an image's longer side in pixels whatever size the page draws it at
+  (for colour, grey and monochrome images alike), which is how a slide defined as 3840 points
+  stops carrying 8K pictures that measure 144 ppi.
   If a use can't be
   measured (forms nested deeper or drawn too many times, or content that doesn't decode or is
   damaged partway, which may draw an image larger past the damage), no image is resampled. Colour and grayscale images above a
@@ -34,20 +52,29 @@ let report = optimize_with_progress(&mut doc, &settings, &mut |stage| keep_going
   stored as JPEG (Acrobat's quality steps) or ZIP; soft masks are resampled with their image. A
   stencil `/Mask` has its own resolution, so the picture changes under it and it keeps its size and
   its bits (stored again as a picture's mask, below).
-  An image is replaced only if the result is smaller. Images over 80 million pixels are left alone
+  An image is replaced only if the result is smaller. With `extended_formats` on (the Presentation
+  preset), JPEG 2000 (`/JPXDecode`, decoded through `craft-image-codecs` with pre-allocation
+  limits and `ImageBudget` accounting) and palette (`/Indexed`, palette bounded to 4 KiB and
+  decoded to its base colour space) images are optimized too. Images over 80 million pixels are left alone
   by the image steps, here and below, whatever their settings (memory), except that the monochrome
   step below takes an image already of one bit a pixel, a mask included, while its rows hold no more
   bytes than 80 million pixels of eight bits (each row starts on a new byte: a byte for each 8
   samples and one for any left over): up to 640 million pixels when it is wide, and a strip one
   sample wide no taller than one of eight bits. Clean Up may still Flate an unfiltered or LZW one.
   Left alone by these colour and grey
-  settings: CMYK and other colour spaces, image masks, colour-key masks, decode arrays, more than 8 bits, JPEG 2000,
+  settings: CMYK and other colour spaces, image masks, colour-key masks, decode arrays, more than 8 bits,
   JBIG2 and CCITT (black-and-white images, CCITT and JBIG2 among them, are below). A JPEG is read with
   its colour transform (an Adobe marker's, else `/ColorTransform`, ISO 32000-2 §7.4.8), so one
   stored untransformed keeps its colours; one whose marker and `/ColorTransform` disagree is left
   alone, since readers differ on which wins. Samples are read with `/DecodeParms` given by
   reference too, the numbers inside included (`Document::with_direct_parms`), here and below:
   without them a predictor's tag bytes would shift every row of an image written back.
+- **Target file size** (`target`): with `Settings::target_bytes` set, `optimize_to_target` checks
+  compatibility and runs all rung-independent clean-ups once, runs the caller's base settings
+  first, and if the copy is still above the budget bisects a strictly component-wise monotonic
+  18-rung ladder of `(max_dimension, max_ppi, quality)` (at most 5 extra trials, reusing cached
+  slide renders across trials and keeping lossless Flate/Retain images lossless). Returns the
+  sharpest rung that fits, or the smallest result tried when none does.
 - **Monochrome images** (`Settings::mono`, `MonoSettings::REDUCE` by default: to 300 ppi above
   450 ppi, CCITT Group 4). Black-and-white images are a 1-bit image with one colour component
   (grey, indexed, a separation) or an image mask, stored with no filter, with general-purpose ones
@@ -174,8 +201,9 @@ another size and images over 80 million pixels are left whole.
 The engine runs Remove Hidden Information (`pdfcraft-redact`) for the user-data categories,
 then this, then merges identical objects and writes a full, compressed save
 (`pdfcraft_engine::optimizer::OptimizeJob`, which the UI runs on a worker thread with a
-progress bar). JPEG decoding comes from `zune-jpeg` (the decoder behind `image` and the
-renderer), JPEG encoding and resampling from the `image` crate.
+progress bar). JPEG decoding comes from `craft-jpeg`, JPEG encoding and JPEG 2000 decoding from
+`craft-image-codecs`, resampling from the `image` crate, and slide flattening renders pages
+through `pdfcraft-render`.
 
 Discard embedded search index (`discard_search_index`, off by default) removes the entries of
 the catalog's `/PieceInfo` whose application name contains "index" in any letter case, such as
