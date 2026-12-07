@@ -245,6 +245,8 @@ impl PdfCraftApp {
                 let one_page = comment_page(&edit).or_else(|| content_page(&edit));
                 if signatures_before.is_some_and(|before| crate::canvas::signature_states_changed(&before, &doc.signatures)) {
                     signatures_changed_after_edit(ctx, view, &edit, info, &annots_before, form_edit.map(|(_, u)| u), one_page);
+                    // Every page redrew above; a moved item still stays selected where it now is.
+                    content_moved(view, &edit, doc);
                 } else if content_moved(view, &edit, doc) {
                     // The moved item's two pages were redrawn and it stays selected on the one it joined.
                 } else if let Some(page) = one_page {
