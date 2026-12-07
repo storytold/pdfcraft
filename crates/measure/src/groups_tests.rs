@@ -516,6 +516,20 @@ fn a_line_whose_ends_are_indirect_numbers_can_be_moved() {
     assert_eq!(members(&reopen(&d), g), vec![At { page: 0, index: 0 }]);
 }
 
+#[test]
+fn other_keys_of_the_stored_entry_are_kept() {
+    let catalog = "/PieceInfo << /PCft_Measure << /LastModified (D:2026) /Note (kept) /Private << /Version 3 >> >> >>";
+    let mut d = doc(catalog, &[]);
+    add_group(&mut d, "Plan");
+    let d = reopen(&d);
+    let catalog = d.get(d.root().unwrap());
+    let pieces = d.resolve(catalog.as_dict().unwrap().get(b"PieceInfo").unwrap());
+    let entry = d.resolve(pieces.as_dict().unwrap().get(PIECE).unwrap());
+    let note = entry.as_dict().unwrap().get(b"Note").map(|n| d.resolve(n).as_string().unwrap().to_text());
+    assert_eq!(note.as_deref(), Some("kept"));
+    assert_eq!(groups(&d).groups.len(), 2);
+}
+
 fn pt(e: &Dict, key: &[u8]) -> [f64; 2] {
     let a: Vec<f64> = e.get(key).and_then(Object::as_array).unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
     [a[0], a[1]]

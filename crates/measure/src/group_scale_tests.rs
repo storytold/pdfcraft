@@ -202,6 +202,51 @@ fn text_a_user_wrote_in_the_note_is_kept() {
 }
 
 #[test]
+fn an_empty_note_shows_the_new_value() {
+    let mut d = doc("");
+    let a = measure(&mut d, 10.0);
+    let r = annot(&d, a).0;
+    d.update_dict(r, |x| x.set(b"Contents".to_vec(), PdfString::text(""))).unwrap();
+    let g = group(&mut d, "Plan", vec![a]);
+    set(&mut d, g, calibrated(0.5, Unit::Metre));
+    assert_eq!(text(&d, a, b"Contents"), text(&d, a, b"PCMeasureValue"));
+}
+
+#[test]
+fn a_rectangle_held_as_its_own_object_still_widens_for_a_longer_value() {
+    let mut d = doc("");
+    let a = measure(&mut d, 10.0);
+    let r = annot(&d, a).0;
+    let rect = annot(&d, a).1.get(b"Rect").cloned().unwrap();
+    let held = d.add(rect.clone());
+    d.update_dict(r, |x| x.set(b"Rect".to_vec(), Object::Ref(held))).unwrap();
+    let g = group(&mut d, "Plan", vec![a]);
+    set(&mut d, g, calibrated(1234.5678, Unit::Kilometre));
+    let width = |o: &Object| o.as_array().map(|v| v[2].as_f64().unwrap() - v[0].as_f64().unwrap()).unwrap();
+    let after = d.resolve(annot(&d, a).1.get(b"Rect").unwrap());
+    assert!(width(&after) > width(&rect), "the longer value gets a wider box");
+}
+
+#[test]
+fn a_fraction_group_is_written_without_decimal_places() {
+    let mut d = doc("");
+    let a = measure(&mut d, 10.0);
+    let g = group(&mut d, "Plan", vec![a]);
+    set(&mut d, g, GroupScale { fraction: Fraction::Fraction { denominator: 16, reduce: true }, ..calibrated(0.25, Unit::Inch) });
+    // Any later edit rewrites every group's entry.
+    apply(&mut d, &GroupEdit::Add { name: "Site".into() }, &meta()).unwrap();
+    let d = reopen(&d);
+    let catalog = d.get(d.root().unwrap());
+    let pieces = d.resolve(catalog.as_dict().unwrap().get(b"PieceInfo").unwrap());
+    let piece = d.resolve(pieces.as_dict().unwrap().get(crate::groups::PIECE).unwrap());
+    let private = d.resolve(piece.as_dict().unwrap().get(b"Private").unwrap());
+    let list = d.resolve(private.as_dict().unwrap().get(b"Groups").unwrap());
+    let entries = list.as_array().unwrap().iter().map(|o| d.resolve(o).as_dict().unwrap().clone());
+    let entry = entries.into_iter().find(|e| e.get(b"Id").and_then(Object::as_int) == Some(i64::from(g))).unwrap();
+    assert!(entry.get(b"Denom").is_some() && entry.get(b"Places").is_none(), "{entry:?}");
+}
+
+#[test]
 fn fractions_feet_and_inches_and_a_decimal_comma_show_in_the_value() {
     let mut d = doc("");
     let a = measure(&mut d, 10.0);
@@ -313,7 +358,11 @@ fn a_stored_setting_of_the_wrong_type_is_unreadable_not_defaulted() {
     let mut denominator_as_text = Dict::new();
     denominator_as_text.set(b"Frac".to_vec(), Object::name("fraction"));
     denominator_as_text.set(b"Denom".to_vec(), PdfString::text("8"));
-    for stored in [places_as_name, denominator_as_text] {
+    let mut format_as_text = Dict::new();
+    format_as_text.set(b"Frac".to_vec(), PdfString::text("fraction"));
+    let mut state_as_number = Dict::new();
+    state_as_number.set(b"Scale".to_vec(), Object::Int(1));
+    for stored in [places_as_name, denominator_as_text, format_as_text, state_as_number] {
         assert_eq!(GroupScale::read(&d, &stored), None, "{stored:?}");
     }
     let mut absent = Dict::new();

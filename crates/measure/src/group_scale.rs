@@ -143,20 +143,20 @@ impl GroupScale {
     /// a guess.
     pub fn read(doc: &Document, d: &Dict) -> Option<Self> {
         let get = |k: &[u8]| d.get(k).map(|v| doc.resolve(v));
-        let name = |k: &[u8]| get(k).and_then(|v| v.as_name().map(<[u8]>::to_vec));
-        // An absent setting takes its default; one that is there but not an integer is unreadable.
+        // An absent setting takes its default; one that is there but of the wrong type is unreadable.
+        let name = |k: &[u8]| get(k).map_or(Some(None), |v| v.as_name().map(|n| Some(n.to_vec())));
         let int = |k: &[u8], default: i64| get(k).map_or(Some(default), |v| v.as_int());
         let mut out = Self::default();
         if let Some(u) = get(b"Unit") {
             out.unit = Unit::from_token(&u.as_string()?.to_text())?;
         }
-        out.state = match name(b"Scale").as_deref() {
+        out.state = match name(b"Scale")?.as_deref() {
             None | Some(b"never") => ScaleState::Never,
             Some(b"one") => ScaleState::One,
             Some(b"calibrated") => ScaleState::Calibrated { per_point: get(b"ScaleValue")?.as_f64().filter(|v| usable(*v))? },
             Some(_) => return None,
         };
-        out.fraction = match name(b"Frac").as_deref() {
+        out.fraction = match name(b"Frac")?.as_deref() {
             None | Some(b"decimal") => Fraction::Decimal { places: u8::try_from(int(b"Places", 2)?).ok().filter(|p| *p <= MAX_PLACES)? },
             Some(b"fraction") => {
                 let denominator = u32::try_from(int(b"Denom", 16)?).ok().filter(|v| (1..=MAX_DENOMINATOR).contains(v))?;
@@ -164,7 +164,7 @@ impl GroupScale {
             }
             Some(_) => return None,
         };
-        out.comma = name(b"DecimalMarker").as_deref() == Some(b"comma");
+        out.comma = name(b"DecimalMarker")?.as_deref() == Some(b"comma");
         Some(out)
     }
 
@@ -428,7 +428,8 @@ pub(crate) fn remeasure(doc: &mut Document, r: ObjRef, (kind, points): (Kind, &[
     let label = reading(kind, points, scale)?.label;
     let old = d.get(b"PCMeasureValue").map(|v| doc.resolve(v));
     let contents = d.get(b"Contents").map(|v| doc.resolve(v));
-    if contents.is_none() || contents == old {
+    let empty = contents.as_deref().and_then(Object::as_string).is_some_and(|s| s.to_text().is_empty());
+    if contents.is_none() || empty || contents == old {
         d.set(b"Contents".to_vec(), PdfString::text(&label));
     }
     d.set(b"Measure".to_vec(), Object::Dict(scale.dictionary()?));
@@ -436,15 +437,17 @@ pub(crate) fn remeasure(doc: &mut Document, r: ObjRef, (kind, points): (Kind, &[
     if let Some(date) = &meta.date {
         d.set(b"M".to_vec(), PdfString::text(date));
     }
-    widen_for(&mut d, &label);
+    widen_for(doc, &mut d, &label);
     doc.update_dict(r, |target| *target = d).map_err(|e| invalid(&e.to_string()))?;
     pdfcraft_annot::set_appearance(doc, r).map_err(MeasureError::from)?;
     Ok(Remeasured::Done)
 }
 
 /// Widen `/Rect` so a longer value still fits above the geometry, as [`crate::add`] sizes it.
-fn widen_for(d: &mut Dict, label: &str) {
-    let Some(v) = d.get(b"Rect").and_then(Object::as_array).and_then(|r| r.iter().map(Object::as_f64).collect::<Option<Vec<f64>>>()) else {
+fn widen_for(doc: &Document, d: &mut Dict, label: &str) {
+    let rect = d.get(b"Rect").map(|r| doc.resolve(r));
+    let Some(v) = rect.as_deref().and_then(Object::as_array).and_then(|r| r.iter().map(|n| doc.resolve(n).as_f64()).collect::<Option<Vec<f64>>>())
+    else {
         return;
     };
     let [x0, y0, x1, y1] = v.as_slice() else { return };

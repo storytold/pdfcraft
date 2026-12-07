@@ -227,12 +227,16 @@ pub fn read(doc: &Document) -> Record {
     record
 }
 
-fn private_dict(doc: &Document) -> Option<Dict> {
-    let root = doc.root()?;
-    let catalog = doc.get(root);
+/// The stored `/PieceInfo` entry under [`PIECE`].
+fn piece(doc: &Document) -> Option<Dict> {
+    let catalog = doc.get(doc.root()?);
     let pieces = doc.resolve(catalog.as_dict()?.get(b"PieceInfo")?);
     let data = doc.resolve(pieces.as_dict()?.get(PIECE)?);
-    let private = doc.resolve(data.as_dict()?.get(b"Private")?);
+    data.as_dict().cloned()
+}
+
+fn private_dict(doc: &Document) -> Option<Dict> {
+    let private = doc.resolve(piece(doc)?.get(b"Private")?);
     private.as_dict().cloned()
 }
 
@@ -563,7 +567,8 @@ fn member_ref(doc: &Document, record: &Record, (at_pages, direct): (&HashMap<At,
 fn write(doc: &mut Document, record: &Record, meta: &Meta) -> Result<()> {
     let root = doc.root().ok_or_else(|| invalid("the document has no catalog"))?;
     let private = private_object(doc, record)?;
-    let mut data = Dict::new();
+    // Keys of the stored entry other than these two are kept.
+    let mut data = piece(doc).unwrap_or_default();
     // §14.5: the date this data was last changed; equal to the document's /ModDate when the
     // caller stamps both from the same clock. Without a date the stored one is kept.
     // A host without a clock falls back to the document's own dates; with none at all the
@@ -580,10 +585,7 @@ fn write(doc: &mut Document, record: &Record, meta: &Meta) -> Result<()> {
 }
 
 fn stored_date(doc: &Document) -> Option<Object> {
-    let catalog = doc.get(doc.root()?);
-    let pieces = doc.resolve(catalog.as_dict()?.get(b"PieceInfo")?);
-    let piece = doc.resolve(pieces.as_dict()?.get(PIECE)?);
-    let date = doc.resolve(piece.as_dict()?.get(b"LastModified")?);
+    let date = doc.resolve(piece(doc)?.get(b"LastModified")?);
     date.as_string().map(|s| Object::String(s.clone()))
 }
 
@@ -618,7 +620,8 @@ fn private_object(doc: &Document, record: &Record) -> Result<Object> {
 }
 
 /// A group's stored dictionary with its id and name set. A group new to the record gets the keys
-/// the layout requires: no scale set yet, millimetres, two decimal places, shown.
+/// the layout requires: no scale set yet, millimetres, two decimal places (not for a fraction
+/// group), shown.
 fn group_dict(record: &Record, g: &Group) -> Dict {
     let mut d = record.group_dicts.get(&g.id).cloned().unwrap_or_default();
     d.set(b"Id".to_vec(), Object::Int(i64::from(g.id)));
@@ -630,8 +633,9 @@ fn group_dict(record: &Record, g: &Group) -> Dict {
         (b"Places", Object::Int(2)),
         (b"Visible", Object::Bool(true)),
     ];
+    let fraction = d.name(b"Frac") == Some(&b"fraction"[..]);
     for (key, value) in defaults {
-        if d.get(key).is_none() {
+        if d.get(key).is_none() && !(fraction && key == b"Places") {
             d.set(key.to_vec(), value);
         }
     }
