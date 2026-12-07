@@ -73,8 +73,9 @@ pub struct Step {
 pub struct Set {
     pub key: String,
     pub value: String,
-    /// When the app refuses the value, skip the rest of the scenario with this reason instead of
-    /// failing (a language a build without translations doesn't offer).
+    /// When the app refuses the value as one it doesn't offer ("… must be one of …", as a build
+    /// without translations answers `language`), skip the rest of the scenario with this reason
+    /// instead of failing. Any other error still fails.
     pub or_skip: Option<String>,
 }
 

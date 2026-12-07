@@ -36,12 +36,35 @@ pub struct LayoutSnapshot {
     always_default_view: bool,
 }
 
-/// The presets folder as Preferences last read it, and when it last changed.
+/// The presets folder as Preferences last read it, and each `.toml` file's size and time then.
 #[derive(Clone, Debug, Default)]
 pub struct PresetsCache {
     dir: PathBuf,
-    changed: Option<std::time::SystemTime>,
+    stamps: Vec<FileStamp>,
     list: Vec<(PathBuf, Result<Preset, String>)>,
+}
+
+/// A file told apart without reading it.
+type FileStamp = (PathBuf, u64, Option<std::time::SystemTime>);
+
+/// The `.toml` files in `dir` with their size and modification time, sorted, at most
+/// [`preset::MAX_LIST`] (looked at, not read).
+fn preset_stamps(dir: &Path) -> Vec<FileStamp> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut stamps: Vec<FileStamp> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+        .take(4096)
+        .map(|p| {
+            let meta = std::fs::metadata(&p).ok();
+            let (len, modified) = (meta.as_ref().map_or(0, std::fs::Metadata::len), meta.and_then(|m| m.modified().ok()));
+            (p, len, modified)
+        })
+        .collect();
+    stamps.sort();
+    stamps.truncate(preset::MAX_LIST);
+    stamps
 }
 
 /// The last preset applied, the settings it holds and their values before it.
@@ -289,15 +312,16 @@ impl PdfCraftApp {
         }
     }
 
-    /// The presets in `dir`, read again only when the folder changed (a preset saved, imported,
-    /// renamed or removed), not on every frame Preferences is drawn.
+    /// The presets in `dir`, read and parsed again only when a preset file was added, removed or
+    /// changed (its size or time), not on every frame Preferences is drawn. Each frame looks at
+    /// the files' metadata only.
     pub(crate) fn cached_presets(&mut self, dir: &Path) -> Vec<(PathBuf, Result<Preset, String>)> {
-        let changed = std::fs::metadata(dir).and_then(|m| m.modified()).ok();
+        let stamps = preset_stamps(dir);
         match &self.presets_cache {
-            Some(c) if c.dir == dir && c.changed == changed && changed.is_some() => c.list.clone(),
+            Some(c) if c.dir == dir && c.stamps == stamps => c.list.clone(),
             _ => {
                 let list = list_presets(dir);
-                self.presets_cache = Some(PresetsCache { dir: dir.to_path_buf(), changed, list: list.clone() });
+                self.presets_cache = Some(PresetsCache { dir: dir.to_path_buf(), stamps, list: list.clone() });
                 list
             }
         }

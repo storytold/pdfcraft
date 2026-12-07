@@ -9,9 +9,10 @@ Both are TOML, versioned, and data only. No field holds a path, a URL, a command
 PdfCraft never fetches anything for them. The rules for both live in
 `crates/ui-common` (`pdfcraft-ui-common`), which the desktop app and the automation tools share.
 
-A theme file is drawn over the built-in Light or Dark theme, which are chosen in Preferences ▸
-Appearance. It doesn't change the reading colours of documents: only PdfCraft's own interface
-colours, and presets only its layout.
+A theme file is drawn over the built-in Light or Dark theme named by its `base`. Choosing System,
+Light or Dark in Preferences ▸ Appearance goes back to the built-in theme. Neither kind of file
+changes the reading colours of documents: theme files change PdfCraft's own interface colours,
+presets only its layout.
 
 ## Theme files (format 1)
 

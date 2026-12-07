@@ -316,5 +316,13 @@ fn preferences_save_list_and_apply_presets_and_show_the_theme_file() {
     h.get_by_label("Undo My layout").click();
     h.run_steps(2);
     assert_eq!(h.state().layout_state()["tools-side"], "right");
+    // Edited in place (the folder itself doesn't change): the list shows the new version, and
+    // Apply applies it.
+    std::fs::write(&saved, "version = 1\nname = \"Edited in place\"\n[settings]\ntools-side = \"left\"\nrail-side = \"left\"\n").unwrap();
+    h.run_steps(2);
+    h.get_by_label("Edited in place");
+    h.get_by_label("Apply").click();
+    h.run_steps(2);
+    assert_eq!(h.state().layout_state()["rail-side"], "left");
     std::fs::remove_dir_all(&dir).unwrap();
 }

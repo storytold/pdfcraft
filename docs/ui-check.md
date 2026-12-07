@@ -51,7 +51,7 @@ fixture = "text"                # or "none" to start at Home
 theme_file = "../themes/x.toml" # optional, relative to the scenario; drawn before the steps
 
 [[step]]
-set = { key = "theme", value = "dark" }                  # ui.set; or_skip = "why" skips the rest if refused
+set = { key = "theme", value = "dark" }                  # ui.set; or_skip = "why" skips the rest only if the app doesn't offer the value
 [[step]]
 command = "app.preferences"                               # ui.command
 [[step]]

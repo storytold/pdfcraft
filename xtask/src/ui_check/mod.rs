@@ -98,6 +98,13 @@ fn parse(args: &[String]) -> Result<Options> {
     Ok(o)
 }
 
+/// Whether a `ui.set` error is the app refusing a value it doesn't offer (`… must be one of …`,
+/// as a build without translations answers `language`), the one error `or_skip` skips. Any
+/// other error, a crash or a timeout included, fails the step.
+fn is_refused_value(error: &str) -> bool {
+    error.contains(" must be one of ")
+}
+
 /// Whether this runs under CI: `CI` set to anything but empty, `false` or `0`.
 fn under_ci() -> bool {
     std::env::var("CI").is_ok_and(|v| !v.is_empty() && v != "false" && v != "0")
@@ -407,7 +414,7 @@ fn run_step(
             (Ok(_), _) => {}
             // Only the app refusing the value is a reason to skip; an app that died or stopped
             // answering is a failure, whatever the step says.
-            (Err(e), Some(reason)) if app.alive() && format!("{e:#}").contains("must be one of") => {
+            (Err(e), Some(reason)) if app.alive() && is_refused_value(&format!("{e:#}")) => {
                 return Ok(StepOutcome::Skip(format!("{reason} ({e:#})")));
             }
             (Err(e), _) => return Err(e),
@@ -637,6 +644,14 @@ mod tests {
         let rule = |v: &str| !v.is_empty() && v != "false" && v != "0";
         assert!(rule("true") && rule("1"));
         assert!(!rule("") && !rule("false") && !rule("0"));
+    }
+
+    #[test]
+    fn only_a_value_the_app_does_not_offer_is_skipped() {
+        assert!(is_refused_value("ui.set key=language value=de: pdfcraft-cli: language must be one of auto, en"));
+        assert!(!is_refused_value("ui.set key=language value=de: pdfcraft-cli: connection refused"));
+        assert!(!is_refused_value("ui.set: the app didn't answer within 40 s"));
+        assert!(!is_refused_value("pdfcraft-cli: ui.set: the reply isn't JSON"));
     }
 
     #[test]
