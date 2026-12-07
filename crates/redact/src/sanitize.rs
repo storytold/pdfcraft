@@ -640,7 +640,14 @@ fn strip_field_array(
 /// Whether an annotation holds a primary action (`/A`) that only action removal takes out:
 /// links go whole, and one with `/AA` is counted through it.
 fn primary_action_only(d: &Dict) -> bool {
-    d.contains(b"A") && !d.contains(b"AA") && d.name(b"Subtype") != Some(b"Link")
+    has_primary_action(d) && !d.contains(b"AA") && d.name(b"Subtype") != Some(b"Link")
+}
+
+/// Whether an annotation's `/A` is an action. A Movie annotation's is not: it says whether and how
+/// its movie plays, and playing is the default (ISO 32000, movie annotations), so taking out `/A false`
+/// would turn playback on (#9437).
+fn has_primary_action(d: &Dict) -> bool {
+    d.contains(b"A") && d.name(b"Subtype") != Some(b"Movie")
 }
 
 /// A comment as the comments list sees it, less file attachments (removed with Attachments) and
@@ -1105,8 +1112,10 @@ fn drop_page_annotations(doc: &mut Document, which: &[Hidden], fields: bool) -> 
                 if which.contains(&Hidden::LinksActionsScripts)
                     && let Object::Dict(d) = &mut a
                 {
+                    if has_primary_action(d) {
+                        d.remove(b"A");
+                    }
                     d.remove(b"AA");
-                    d.remove(b"A");
                 }
                 kept.push(a);
                 continue;
@@ -1116,11 +1125,13 @@ fn drop_page_annotations(doc: &mut Document, which: &[Hidden], fields: bool) -> 
             if removed.contains(&r) || (d.name(b"Subtype") == Some(b"Popup") && parent_gone) {
                 continue;
             }
-            // Any annotation's `/A` is an action (a Screen's as much as a widget's).
-            if which.contains(&Hidden::LinksActionsScripts) && (d.contains(b"AA") || d.contains(b"A")) {
+            // An annotation's `/A` is an action (a Screen's as much as a widget's), but for a Movie's.
+            if which.contains(&Hidden::LinksActionsScripts) && (d.contains(b"AA") || has_primary_action(&d)) {
                 doc.update_dict(r, |d| {
+                    if has_primary_action(d) {
+                        d.remove(b"A");
+                    }
                     d.remove(b"AA");
-                    d.remove(b"A");
                 })?;
             }
             kept.push(a);
