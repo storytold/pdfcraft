@@ -49,6 +49,7 @@ fn scan() -> Vec<u8> {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn manage_languages_keeps_search_open_and_returns_to_the_pending_recognition() {
+    let _packs = crate::ocr_packs();
     use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
@@ -116,6 +117,7 @@ fn ocrs_pack(dir: &std::path::Path, name: &str) {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn manage_ocr_models_installs_a_pack_makes_it_the_default_and_removes_it() {
+    let _packs = crate::own_ocr_packs();
     use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;
     let base = std::env::temp_dir().join(format!("pdfcraft-ui-ocr-manage-{}", std::process::id()));
@@ -185,6 +187,7 @@ fn manage_ocr_models_installs_a_pack_makes_it_the_default_and_removes_it() {
 #[cfg(unix)]
 #[test]
 fn a_pack_folder_that_cannot_be_written_greys_out_remove_and_says_why() {
+    let _packs = crate::own_ocr_packs();
     use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;
     use std::os::unix::fs::PermissionsExt as _;
@@ -226,6 +229,7 @@ fn a_pack_folder_that_cannot_be_written_greys_out_remove_and_says_why() {
 
 #[test]
 fn recognize_text_dialog_adds_searchable_text() {
+    let _packs = crate::ocr_packs();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
@@ -256,6 +260,7 @@ fn recognize_text_dialog_adds_searchable_text() {
 
 #[test]
 fn recognize_text_in_multiple_files_writes_searchable_copies() {
+    let _packs = crate::ocr_packs();
     if !pdfcraft_engine::ocr::available() {
         eprintln!("skipped: OCR models not installed");
         return;
@@ -291,6 +296,7 @@ fn recognize_text_in_multiple_files_writes_searchable_copies() {
 /// text, without adding that text a second time.
 #[test]
 fn recognize_text_can_read_pictures_on_pages_with_text() {
+    let _packs = crate::ocr_packs();
     let hybrid = {
         let mut s = Session::new();
         let id = s.open("scan.pdf", None, std::sync::Arc::new(scan()), None).unwrap();
@@ -343,6 +349,7 @@ fn recognize_text_can_read_pictures_on_pages_with_text() {
 /// word instead of showing it through.
 #[test]
 fn an_ocr_word_opens_for_editing_and_stays_open() {
+    let _packs = crate::ocr_packs();
     use pdfcraft_engine::ocr::PlacedWord;
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
         crate::support::install_runtime(&cc.egui_ctx);
@@ -409,6 +416,7 @@ fn edit_harness(pdf: Vec<u8>) -> Harness<'static, PdfCraftApp> {
 /// is not undone again by the next frame.
 #[test]
 fn editing_a_scanned_page_recognizes_its_text_first_and_only_once() {
+    let _packs = crate::ocr_packs();
     if !pdfcraft_engine::ocr::available() {
         eprintln!("skipped: OCR models not installed");
         return;
@@ -433,6 +441,7 @@ fn editing_a_scanned_page_recognizes_its_text_first_and_only_once() {
 /// conversion happens there too.
 #[test]
 fn the_edit_panel_recognizes_a_scanned_page_too() {
+    let _packs = crate::ocr_packs();
     if !pdfcraft_engine::ocr::available() {
         eprintln!("skipped: OCR models not installed");
         return;
@@ -450,6 +459,7 @@ fn the_edit_panel_recognizes_a_scanned_page_too() {
 /// comment's own words are not read into the layer, and it counts as no page text.
 #[test]
 fn editing_a_scan_with_a_comment_over_it_recognizes_the_picture() {
+    let _packs = crate::ocr_packs();
     if !pdfcraft_engine::ocr::available() {
         eprintln!("skipped: OCR models not installed");
         return;
@@ -478,6 +488,7 @@ fn editing_a_scan_with_a_comment_over_it_recognizes_the_picture() {
 /// export) must not change just because Edit is turned on (maintainer review of #1609).
 #[test]
 fn editing_a_page_with_text_over_a_background_picture_changes_nothing() {
+    let _packs = crate::ocr_packs();
     let hybrid = {
         let mut s = Session::new();
         let id = s.open("scan.pdf", None, std::sync::Arc::new(scan()), None).unwrap();
@@ -507,6 +518,7 @@ fn editing_a_page_with_text_over_a_background_picture_changes_nothing() {
 /// so once).
 #[test]
 fn a_page_that_becomes_a_scan_while_edit_is_on_is_recognized() {
+    let _packs = crate::ocr_packs();
     if !pdfcraft_engine::ocr::available() {
         eprintln!("skipped: OCR models not installed");
         return;
@@ -537,6 +549,7 @@ fn a_page_that_becomes_a_scan_while_edit_is_on_is_recognized() {
 /// tool picked), and not beneath a dialog. The page is recognized once those are gone.
 #[test]
 fn edit_recognizes_a_scan_only_outside_read_mode_and_beneath_no_dialog() {
+    let _packs = crate::ocr_packs();
     if !pdfcraft_engine::ocr::available() {
         eprintln!("skipped: OCR models not installed");
         return;
