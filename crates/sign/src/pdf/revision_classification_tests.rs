@@ -612,43 +612,53 @@ fn a_fields_array_of_its_own_only_accepts_new_signature_fields_appended() {
     assert_eq!(verdict(&later.open(), old.open(), Some(1)), Modification::Allowed(vec![kind::SIGNATURE]));
 }
 
-/// A `/Fields` array that a signed page also draws as its `/Contents` is page content, not a
-/// form listing: reordering it reorders what the page draws, and a hostile file must not pass
-/// that off as signing (review of #4817).
-#[test]
-fn a_fields_array_that_is_also_page_contents_is_judged_as_page_content() {
-    let stream = |data: &str| format!("<< /Length {} >>\nstream\n{data}\nendstream", data.len());
-    let (red, blue) = (stream("1 0 0 rg 0 0 100 100 re f"), stream("0 0 1 rg 0 0 100 100 re f"));
-    let signed = File::new().revision(&[
+/// The verdict on a form whose `/Fields` is array 8 holding `listed`, with page 3 written as
+/// `page3`, against a later revision that only appends an invisible document timestamp to it:
+/// what a signer does to a `/Fields` array of its own.
+fn timestamp_appended(page3: &str, listed: &str, extra: &[(u32, &str)]) -> Modification {
+    const TIMESTAMP: &str = "<< /Type /DocTimeStamp /Filter /Adobe.PPKLite /SubFilter /ETSI.RFC3161 /ByteRange [0 0 0 0] /Contents <00> >>";
+    const FIELD: &str = "<< /Type /Annot /Subtype /Widget /FT /Sig /T (ts) /V 12 0 R /P 4 0 R /Rect [0 0 0 0] /F 2 >>";
+    let mut rows = vec![
         (1, Row::Obj(0, 0, "<< /Type /Catalog /Pages 2 0 R /AcroForm 5 0 R >>")),
         (2, Row::Obj(0, 0, PAGES)),
-        (3, Row::Obj(0, 0, &page("/Contents 8 0 R"))),
-        (4, Row::Obj(0, 0, &page(""))),
+        (3, Row::Obj(0, 0, page3)),
+        (4, Row::Obj(0, 0, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] >>")),
         (5, Row::Obj(0, 0, "<< /Fields 8 0 R /SigFlags 3 >>")),
-        (6, Row::Obj(0, 0, &red)),
-        (7, Row::Obj(0, 0, &blue)),
-        (8, Row::Obj(0, 0, "[6 0 R 7 0 R]")),
-    ]);
-    let reordered = signed.clone().revision(&[(8, Row::Obj(0, 0, "[7 0 R 6 0 R]"))]);
-    let verdict = verdict(&reordered.open(), signed.open(), None);
-    assert!(matches!(&verdict, Modification::Disallowed(_)), "{verdict:?}");
+        (8, Row::Obj(0, 0, listed)),
+    ];
+    rows.extend(extra.iter().map(|(n, body)| (*n, Row::Obj(0, 0, body))));
+    let signed = File::new().revision(&rows);
+    let appended = format!("{} 11 0 R]", listed.trim_end_matches(']'));
+    let later = signed.clone().revision(&[(8, Row::Obj(0, 0, &appended)), (11, Row::Obj(0, 0, FIELD)), (12, Row::Obj(0, 0, TIMESTAMP))]);
+    verdict(&later.open(), signed.open(), Some(1))
+}
+
+/// A `/Fields` array that a signed page also draws as its `/Contents` is not judged as a form
+/// listing: a field appended to it is drawn by the page, and a hostile file must not pass that
+/// off as signing (review of #4817). The same append to an array only the form lists is
+/// signing, so the refusal comes from the page's use alone.
+#[test]
+fn a_fields_array_that_is_also_page_contents_is_not_judged_as_fields() {
+    let stream = |data: &str| format!("<< /Length {} >>\nstream\n{data}\nendstream", data.len());
+    let (red, blue) = (stream("1 0 0 rg 0 0 100 100 re f"), stream("0 0 1 rg 0 0 100 100 re f"));
+    let streams = [(6, red.as_str()), (7, blue.as_str())];
+    let page3 = |extra: &str| format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] {extra} >>");
+    let listed_only = timestamp_appended(&page3(""), "[6 0 R 7 0 R]", &streams);
+    assert_eq!(listed_only, Modification::Allowed(vec![kind::SIGNATURE]));
+    let drawn = timestamp_appended(&page3("/Contents 8 0 R"), "[6 0 R 7 0 R]", &streams);
+    assert!(matches!(&drawn, Modification::Disallowed(_)), "{drawn:?}");
 }
 
 /// A `/Fields` array that a signed page also uses as its `/MediaBox` is the page's geometry: a
-/// later revision rewriting it resizes the page, which no signing permits (review of #4817).
+/// later revision writing to it changes the page, which no signing permits, even when what it
+/// writes is a signature field appended (review of #4817). The same append to an array only the
+/// form lists is signing.
 #[test]
 fn a_fields_array_that_is_also_a_page_box_is_not_judged_as_fields() {
-    let signed = File::new().revision(&[
-        (1, Row::Obj(0, 0, "<< /Type /Catalog /Pages 2 0 R /AcroForm 5 0 R >>")),
-        (2, Row::Obj(0, 0, PAGES)),
-        (3, Row::Obj(0, 0, "<< /Type /Page /Parent 2 0 R /MediaBox 8 0 R >>")),
-        (4, Row::Obj(0, 0, &page(""))),
-        (5, Row::Obj(0, 0, "<< /Fields 8 0 R /SigFlags 3 >>")),
-        (8, Row::Obj(0, 0, "[0 0 300 300]")),
-    ]);
-    let resized = signed.clone().revision(&[(8, Row::Obj(0, 0, "[0 0 30 30]"))]);
-    let verdict = verdict(&resized.open(), signed.open(), None);
-    assert!(matches!(&verdict, Modification::Disallowed(_)), "{verdict:?}");
+    let listed_only = timestamp_appended("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] >>", "[0 0 300 300]", &[]);
+    assert_eq!(listed_only, Modification::Allowed(vec![kind::SIGNATURE]));
+    let boxed = timestamp_appended("<< /Type /Page /Parent 2 0 R /MediaBox 8 0 R >>", "[0 0 300 300]", &[]);
+    assert!(matches!(&boxed, Modification::Disallowed(_)), "{boxed:?}");
 }
 
 /// The signed form's `/Fields` array moved to another role in the later revision is not judged
