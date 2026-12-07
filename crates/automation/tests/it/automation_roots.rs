@@ -438,7 +438,7 @@ fn a_folder_swapped_for_a_link_after_the_check_is_not_read_through() {
         let gate = root.join("gate.pdf");
         mknodat(CWD, &gate, FileType::Fifo, Mode::RUSR | Mode::WUSR, 0).unwrap();
         let files = [(&gate, "1.pdf"), (&root.join("sub/secret.pdf"), "2.pdf")].map(|(i, o)| json!({"input": s(i), "output": s(&root.join(o))}));
-        let (error, text) = std::thread::scope(|scope| {
+        let ((error, text), _reader) = std::thread::scope(|scope| {
             scope.spawn(|| {
                 // Returns once the tool opens the FIFO too.
                 let mut gate = std::fs::OpenOptions::new().write(true).open(&gate).unwrap();
@@ -447,9 +447,9 @@ fn a_folder_swapped_for_a_link_after_the_check_is_not_read_through() {
                 gate.write_all(&pdf("Gate")).unwrap();
             });
             let reply = call(&mut server, "doc_bates_multi", json!({"files": files, "dry_run": true}));
-            // A tool that never opened the FIFO would leave the thread waiting: let it go.
-            let _ = open(&gate, OFlags::RDONLY | OFlags::NONBLOCK, Mode::empty());
-            reply
+            // A tool that never opened the FIFO would leave the thread waiting: a reader, held until
+            // the thread is done, lets it go.
+            (reply, open(&gate, OFlags::RDONLY | OFlags::NONBLOCK, Mode::empty()))
         });
         assert!(error && text.contains("no longer leads inside the allowed folder"), "{tag}: outside/secret.pdf was read: {text}");
     }

@@ -19,11 +19,11 @@
 //!   inside `/work`), with the drive letter compared without regard to case on Windows.
 //! - Read and write access are separate: a root given alone grants only its own kind of access.
 //!
-//! Without roots nothing is checked. On Linux a tool opens the file it reads below the root with no
-//! link followed (`Automation::open_confined`), so a link swapped in after the check is refused.
-//! `doc_rename` moves a file the same way. Everything else is checked, then opened: other writes,
-//! the folders searched for fonts and colour profiles, the open window's files, and all access on
-//! macOS and Windows. A process that can change the folders in between can still win that race. The
+//! Without roots nothing is checked. On Linux a tool opens the file it reads from the root down
+//! (`Automation::open_confined`), so a link put inside the root after the check can't lead it out.
+//! This doesn't cover writes, the folders searched for fonts, colour profiles and batch inputs,
+//! checks of whether a file exists and how large it is, the open window's files, or macOS and
+//! Windows: there a process that can change the folders after the check can still win that race. The
 //! roots keep an agent to the files it was given; they don't guard against other programs on the
 //! computer.
 
@@ -517,6 +517,7 @@ mod tests {
         const RESOLVED_BY_CALLER: &[&str] = &[
             "open_input",
             "open_confined",
+            "open_real",
             "open_below",
             "write_atomic",
             "read_input",
@@ -566,6 +567,7 @@ mod tests {
                     || trimmed.starts_with("use ")
                     || (trimmed.starts_with("pub") && trimmed.contains(" use "))
                     || !(trimmed.contains("std::fs")
+                        || trimmed.contains("fs::read")
                         || trimmed.contains("File::open")
                         || trimmed.contains("File::create")
                         || trimmed.contains("OpenOptions")
