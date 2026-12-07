@@ -1167,6 +1167,54 @@ mod xfa_model {
         assert_eq!(o.effects.iter().filter(|e| matches!(e, XfaEffect::AddInstance { .. })).count(), count - 2);
     }
 
+    /// A field or repeating subform whose name has letters outside ASCII (`Prénom`, as French
+    /// forms name them) is reached by its bare name, and its instance manager as `_name`, as a
+    /// FormCalc script reaches it.
+    #[test]
+    fn bare_names_with_accented_letters_reach_their_nodes() {
+        let mut f = form();
+        let page = &mut f.children[0];
+        page.children.push(field("Prénom", "form1[0].page1[0].Prénom[0]", "Élodie", false));
+        page.children.push(XfaNode {
+            name: "Bénéficiaire".into(),
+            som: "form1[0].page1[0].Bénéficiaire[0]".into(),
+            kind: Some(XfaKind::Subform),
+            repeatable: true,
+            occur_min: 1,
+            children: vec![field("nom", "form1[0].page1[0].Bénéficiaire[0].nom[0]", "", false)],
+            ..Default::default()
+        });
+        let ev = XfaEvent { activity: "click".into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+        let o = run_xfa("Prénom.rawValue + '|' + _Bénéficiaire.count", &ev, &XfaDoc::default(), &f, Limits::default());
+        assert_eq!(o.error, None, "{o:?}");
+        assert_eq!(o.result.as_deref(), Some("Élodie|1"));
+    }
+
+    /// `_name` is resolved nearest first like any bare name: a nearer field called `_item` is
+    /// not replaced by a farther repeating subform's instance manager, nor a nearer instance
+    /// manager by a farther field called `_entry`.
+    #[test]
+    fn an_instance_manager_name_resolves_to_the_nearest_match() {
+        let repeating = |name: &str, som: &str| XfaNode {
+            name: name.into(),
+            som: som.into(),
+            kind: Some(XfaKind::Subform),
+            repeatable: true,
+            occur_min: 1,
+            ..Default::default()
+        };
+        let mut f = form();
+        f.children.push(repeating("item", "form1[0].item[0]"));
+        f.children.push(field("_entry", "form1[0]._entry[0]", "far", false));
+        let page = &mut f.children[0];
+        page.children.push(field("_item", "form1[0].page1[0]._item[0]", "near", false));
+        page.children.push(repeating("entry", "form1[0].page1[0].entry[0]"));
+        let ev = XfaEvent { activity: "click".into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+        let o = run_xfa("_item.className + '|' + _entry.className", &ev, &XfaDoc::default(), &f, Limits::default());
+        assert_eq!(o.error, None, "{o:?}");
+        assert_eq!(o.result.as_deref(), Some("field|instanceManager"));
+    }
+
     /// On screen every page is a sheet of its own: `xfa.layout.sheet` counts it from 0, as
     /// `absPage` does (forms show `sheet(this) + 1`), and `sheetCount` is the page count.
     #[test]

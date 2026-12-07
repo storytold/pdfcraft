@@ -142,11 +142,19 @@ pub(crate) fn run(args: &[String]) -> Result<(), CliError> {
     print_output(&auto, content, flag(args, "--out"))
 }
 
+/// The automation roots a command was given, opened, and the folders as given.
+#[cfg(feature = "mcp")]
+pub(crate) struct GivenRoots {
+    pub roots: Option<Arc<pdfcraft_automation::file_access::AutomationRoots>>,
+    pub read: Option<std::path::PathBuf>,
+    pub write: Option<std::path::PathBuf>,
+}
+
 /// Take `--automation-read-root` / `--automation-write-root` (each `--flag DIR` or `--flag=DIR`,
 /// once) out of `args`, and open the roots, which must be existing folders. Returns the arguments
 /// that are left. A malformed root flag is an error, never a root silently left out.
 #[cfg(feature = "mcp")]
-fn automation_roots(command: &str, args: &[String]) -> Result<(Option<Arc<pdfcraft_automation::file_access::AutomationRoots>>, Vec<String>), String> {
+fn automation_roots(command: &str, args: &[String]) -> Result<(GivenRoots, Vec<String>), String> {
     let mut found = automation_args::AutomationArgs::new(None, None);
     let mut left = Vec::new();
     let mut it = args.iter().cloned();
@@ -157,17 +165,30 @@ fn automation_roots(command: &str, args: &[String]) -> Result<(Option<Arc<pdfcra
     }
     let roots = pdfcraft_automation::file_access::AutomationRoots::new(found.read_root.as_deref(), found.write_root.as_deref())
         .map_err(|e| format!("{command}: {e}"))?;
-    Ok((roots, left))
+    Ok((GivenRoots { roots, read: found.read_root, write: found.write_root }, left))
 }
 
 #[cfg(feature = "mcp")]
 pub(crate) fn mcp(args: &[String]) -> Result<(), CliError> {
-    let (roots, args) = automation_roots("mcp", args)?;
+    let (given, args) = automation_roots("mcp", args)?;
     let args = args.as_slice();
     validate_options("mcp", args, MCP_OPTIONS)?;
     let compact = args.iter().any(|a| a == "--compact");
+    // `value_of_flag` refuses `--when-closed` given without a value.
+    let when_closed = match super::options::value_of_flag("mcp", args, MCP_OPTIONS, "--when-closed")? {
+        Some(name) => Some(
+            craft::control::agents::WhenAppClosed::parse(name).ok_or(format!("mcp: --when-closed takes launch, headless or error, not {name:?}"))?,
+        ),
+        None => None,
+    };
     let mut auto = automation(args)?;
-    if let Some(roots) = roots {
+    // Plain `mcp` follows the open window while the suite's AI-MCP flag is on, unless `--headless`
+    // says otherwise or there is no settings folder to find the window by.
+    let live_dir = if args.iter().any(|a| a == "--headless") || !craft::control::agents::mcp_flag() { None } else { super::agents::settings_dir() };
+    if let Some(dir) = live_dir {
+        return mcp_live(dir, given, when_closed, flag(args, "--root").map(std::path::PathBuf::from), compact);
+    }
+    if let Some(roots) = given.roots {
         let show = |root: Option<&Path>| root.map_or_else(|| "none".to_string(), |r| r.display().to_string());
         let _ = writeln!(
             std::io::stderr().lock(),
@@ -181,6 +202,40 @@ pub(crate) fn mcp(args: &[String]) -> Result<(), CliError> {
     let _ = writeln!(
         std::io::stderr().lock(),
         "pdfcraft-cli: MCP server on stdio (protocol {}{}); close stdin to stop",
+        pdfcraft_automation::mcp::PROTOCOL_VERSIONS[0],
+        if compact { ", compact tool list" } else { "" }
+    );
+    server.serve(std::io::stdin().lock(), std::io::stdout().lock()).map_err(|e| CliError::Message(e.to_string()))
+}
+
+/// Plain `mcp` with the launcher's switch in play: the open window while the person lets agents
+/// use PdfCraft, otherwise a session without a window ([`super::agents`]).
+#[cfg(feature = "mcp")]
+fn mcp_live(
+    dir: std::path::PathBuf,
+    given: GivenRoots,
+    when_closed: Option<craft::control::agents::WhenAppClosed>,
+    root: Option<std::path::PathBuf>,
+    compact: bool,
+) -> Result<(), CliError> {
+    use super::agents::{APP_EXE, LiveConfig, LiveSessions};
+    let mut cfg = LiveConfig::new(dir);
+    cfg.when_closed = when_closed;
+    cfg.read_root = given.read;
+    cfg.write_root = given.write;
+    cfg.launch = std::env::current_exe().ok().and_then(|exe| craft::control::agents::launcher(&exe, APP_EXE));
+    let make = Box::new(move |roots| {
+        let a = pdfcraft_automation::Automation::new();
+        let a = match &root {
+            Some(root) => a.with_root(root).map_err(|e| format!("--root {}: {e}", root.display()))?,
+            None => a,
+        };
+        Ok(a.with_automation_roots(roots))
+    });
+    let mut server = pdfcraft_automation::mcp::McpServer::routed(LiveSessions::new(cfg, make)).with_compact(compact);
+    let _ = writeln!(
+        std::io::stderr().lock(),
+        "pdfcraft-cli: MCP server on stdio (protocol {}{}); the open PdfCraft window while AI agents may use it (ArtCraft Launcher › Settings › AI agents), otherwise a session without a window; close stdin to stop",
         pdfcraft_automation::mcp::PROTOCOL_VERSIONS[0],
         if compact { ", compact tool list" } else { "" }
     );
