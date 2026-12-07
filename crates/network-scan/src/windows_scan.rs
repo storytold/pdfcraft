@@ -62,7 +62,7 @@ fn extent(size: Size) -> (u32, u32) {
     ((300.0 * size.Width).round() as u32, (300.0 * size.Height).round() as u32)
 }
 
-fn format(config: &IImageScannerSourceConfiguration) -> Option<ImageScannerFormat> {
+fn format_for(colour: Colour, supported: impl Fn(ImageScannerFormat) -> bool) -> Option<ImageScannerFormat> {
     [
         ImageScannerFormat::Png,
         ImageScannerFormat::Jpeg,
@@ -71,7 +71,16 @@ fn format(config: &IImageScannerSourceConfiguration) -> Option<ImageScannerForma
         ImageScannerFormat::DeviceIndependentBitmap,
     ]
     .into_iter()
-    .find(|f| config.IsFormatSupported(*f).unwrap_or(false))
+    .find(|&f| (colour != Colour::Mono || f != ImageScannerFormat::Jpeg) && supported(f))
+}
+
+fn set_format_and_colour(cfg: &IImageScannerSourceConfiguration, colour: Colour) -> Option<ImageScannerFormat> {
+    format_for(colour, |fmt| {
+        cfg.IsFormatSupported(fmt).unwrap_or(false)
+            && cfg.SetFormat(fmt).is_ok()
+            && cfg.IsColorModeSupported(color(colour)).unwrap_or(false)
+            && cfg.SetColorMode(color(colour)).is_ok()
+    })
 }
 
 #[derive(Clone, Debug)]
@@ -88,10 +97,14 @@ pub struct WindowsScan {
 
 impl WindowsScanner {
     pub fn open(id: &str, name: &str) -> Result<(Self, Capabilities), String> {
+        Self::open_until(id, name, || false)
+    }
+
+    pub fn open_until(id: &str, name: &str, cancelled: impl Fn() -> bool) -> Result<(Self, Capabilities), String> {
         let op = ImageScanner::FromIdAsync(&HSTRING::from(id)).map_err(|e| e.to_string())?;
         let deadline = Instant::now() + Duration::from_secs(10);
         while op.Status().map_err(|e| e.to_string())? == AsyncStatus::Started {
-            if Instant::now() >= deadline {
+            if cancelled() || Instant::now() >= deadline {
                 let _ = op.Cancel();
                 return Err("Windows timed out opening the selected scanner.".into());
             }
@@ -101,8 +114,11 @@ impl WindowsScanner {
         let scanner = Self { device };
         let mut caps = Capabilities { model: name.to_owned(), version: String::new(), profiles: Vec::new() };
         for mode in [Source::Glass, Source::Feeder, Source::Duplex] {
-            if let Ok(Some(profile)) = scanner.profile(mode) {
-                caps.profiles.push(profile);
+            if cancelled() {
+                break;
+            }
+            if let Ok(profiles) = scanner.profiles(mode, &cancelled) {
+                caps.profiles.extend(profiles);
             }
         }
         if caps.profiles.is_empty() {
@@ -118,42 +134,65 @@ impl WindowsScanner {
         }
     }
 
-    fn profile(&self, mode: Source) -> windows::core::Result<Option<Profile>> {
+    fn profiles(&self, mode: Source, cancelled: &impl Fn() -> bool) -> windows::core::Result<Vec<Profile>> {
         let source = if mode == Source::Glass { ImageScannerScanSource::Flatbed } else { ImageScannerScanSource::Feeder };
         if !self.device.IsScanSourceSupported(source)? || (mode == Source::Duplex && !self.device.FeederConfiguration()?.CanScanDuplex()?) {
-            return Ok(None);
+            return Ok(Vec::new());
         }
+        if mode != Source::Glass {
+            let feeder = self.device.FeederConfiguration()?;
+            if feeder.CanScanDuplex()? && feeder.Duplex()? != (mode == Source::Duplex) {
+                feeder.SetDuplex(mode == Source::Duplex)?;
+                let result = self.source_profiles(mode, cancelled);
+                feeder.SetDuplex(mode != Source::Duplex)?;
+                return result;
+            }
+        }
+        self.source_profiles(mode, cancelled)
+    }
+
+    fn source_profiles(&self, mode: Source, cancelled: &impl Fn() -> bool) -> windows::core::Result<Vec<Profile>> {
         let cfg = self.config(mode)?;
-        if format(&cfg).is_none() {
-            return Ok(None);
-        }
         let low = cfg.MinResolution()?;
         let high = cfg.MaxResolution()?;
         let min_dpi = low.DpiX.max(low.DpiY).ceil() as u32;
         let max_dpi = high.DpiX.min(high.DpiY).floor() as u32;
-        let mut resolutions = vec![min_dpi, 75, 100, 150, 200, 300, 400, 600, 1200, max_dpi];
-        if let Ok(dpi) = cfg.DesiredResolution() {
-            resolutions.push(dpi.DpiX.round() as u32);
+        let desired = cfg.DesiredResolution()?;
+        let mut candidates = vec![min_dpi, 75, 100, 150, 200, 300, 400, 450, 600, 1200, max_dpi];
+        for dpi in [Ok(desired), cfg.ActualResolution(), cfg.OpticalResolution()].into_iter().flatten() {
+            candidates.extend([dpi.DpiX.round() as u32, dpi.DpiY.round() as u32]);
         }
-        resolutions.retain(|dpi| *dpi > 0 && *dpi >= min_dpi && *dpi <= max_dpi);
-        resolutions.sort_unstable();
-        resolutions.dedup();
-        let colours: Vec<_> =
-            [Colour::Colour, Colour::Gray, Colour::Mono].into_iter().filter(|c| cfg.IsColorModeSupported(color(*c)).unwrap_or(false)).collect();
+        candidates.retain(|&dpi| dpi > 0 && dpi >= min_dpi && dpi <= max_dpi);
+        candidates.sort_unstable();
+        candidates.dedup();
         let min = extent(cfg.MinScanArea()?);
         let max = extent(cfg.MaxScanArea()?);
-        Ok((!colours.is_empty() && !resolutions.is_empty() && max.0 > 0 && max.1 > 0).then_some(Profile {
-            mode,
-            min,
-            max,
-            colours,
-            resolutions: resolutions.into(),
-        }))
+        let mut profiles = Vec::new();
+        if max.0 == 0 || max.1 == 0 {
+            return Ok(profiles);
+        }
+        let original_format = cfg.Format()?;
+        let original_colour = cfg.ColorMode()?;
+        for colour in [Colour::Colour, Colour::Gray, Colour::Mono] {
+            if set_format_and_colour(&cfg, colour).is_none() {
+                continue;
+            }
+            let resolutions = confirmed_resolutions(candidates.iter().copied().take_while(|_| !cancelled()), |dpi| {
+                cfg.SetDesiredResolution(ImageScannerResolution { DpiX: dpi as f32, DpiY: dpi as f32 }).and_then(|()| cfg.ActualResolution()).ok()
+            });
+            if !resolutions.is_empty() {
+                profiles.push(Profile { mode, min, max, colours: vec![colour], resolutions: resolutions.into() });
+            }
+        }
+        cfg.SetFormat(original_format)?;
+        cfg.SetColorMode(original_colour)?;
+        cfg.SetDesiredResolution(desired)?;
+        Ok(profiles)
     }
 
     fn configure(&self, s: Settings) -> Result<(ImageScannerScanSource, ImageScannerFormat, f64), String> {
         let cfg = self.config(s.source).map_err(|e| e.to_string())?;
-        let fmt = format(&cfg).ok_or("No supported Windows scan format.")?;
+
         let configure = || -> windows::core::Result<_> {
             let source = if s.source == Source::Glass {
                 ImageScannerScanSource::Flatbed
@@ -165,8 +204,12 @@ impl WindowsScanner {
                 feeder.SetMaxNumberOfPages(0)?;
                 ImageScannerScanSource::Feeder
             };
-            cfg.SetFormat(fmt)?;
-            cfg.SetColorMode(color(s.colour))?;
+            let fmt = set_format_and_colour(&cfg, s.colour).ok_or_else(|| {
+                windows::core::Error::new(
+                    windows::core::HRESULT(0x80070057u32 as i32),
+                    "No compatible Windows scan format for the selected colour mode.",
+                )
+            })?;
             cfg.SetDesiredResolution(ImageScannerResolution { DpiX: s.dpi as f32, DpiY: s.dpi as f32 })?;
             if cfg.IsAutoCroppingModeSupported(ImageScannerAutoCroppingMode::Disabled)? {
                 cfg.SetAutoCroppingMode(ImageScannerAutoCroppingMode::Disabled)?;
@@ -182,7 +225,7 @@ impl WindowsScanner {
             Ok((source, fmt, cfg.ActualResolution()?))
         };
         let (source, fmt, actual) = configure().map_err(|e| e.to_string())?;
-        if (actual.DpiX - s.dpi as f32).abs() > 0.5 || (actual.DpiY - s.dpi as f32).abs() > 0.5 {
+        if !matches_dpi(actual, s.dpi) {
             return Err(format!("The Windows driver selected {} by {} dpi for the requested {} dpi.", actual.DpiX, actual.DpiY, s.dpi));
         }
         Ok((source, fmt, actual.DpiX as f64))
@@ -193,6 +236,26 @@ impl WindowsScanner {
         let (source, format, dpi) = self.configure(settings)?;
         Ok(WindowsJob { device: self.device.clone(), source, format, dpi })
     }
+}
+
+fn confirmed_resolutions(candidates: impl Iterator<Item = u32>, set: impl Fn(u32) -> Option<ImageScannerResolution>) -> Vec<u32> {
+    let mut values = std::collections::BTreeSet::new();
+    for dpi in candidates {
+        let Some(actual) = set(dpi) else { continue };
+        let delivered = actual.DpiX.round() as u32;
+        if delivered > 0
+            && matches_dpi(actual, delivered)
+            && !values.contains(&delivered)
+            && (delivered == dpi || set(delivered).is_some_and(|v| matches_dpi(v, delivered)))
+        {
+            values.insert(delivered);
+        }
+    }
+    values.into_iter().collect()
+}
+
+fn matches_dpi(actual: ImageScannerResolution, dpi: u32) -> bool {
+    (actual.DpiX - dpi as f32).abs() <= 0.5 && (actual.DpiY - dpi as f32).abs() <= 0.5
 }
 
 pub struct WindowsJob {
@@ -269,12 +332,53 @@ fn read_files(paths: impl IntoIterator<Item = Result<std::path::PathBuf, String>
         }
         Ok(())
     })();
-    if result.is_err() && !saved.is_empty() {
+    if result.is_err() && !order.is_empty() {
         // A partially readable list cannot supersede the original completed prefix.
-        saved.extend(std::mem::take(&mut scan.files));
+        for (name, data) in std::mem::take(&mut scan.files) {
+            saved.entry(name).or_insert(data);
+        }
         scan.files = order.into_iter().filter_map(|name| saved.remove(&name).map(|data| (name, data))).collect();
     }
     result
+}
+
+impl WindowsScan {
+    fn warn(&mut self, message: &str) {
+        if let Some(warning) = &mut self.warning {
+            warning.push(' ');
+            warning.push_str(message);
+        } else {
+            self.warning = Some(message.to_owned());
+        }
+    }
+
+    fn all_files_arrived(&self, names: &[String]) -> bool {
+        let mut pending: std::collections::BTreeSet<_> = names.iter().collect();
+        self.files.len() == names.len() && self.files.iter().all(|(name, _)| pending.remove(name))
+    }
+
+    fn finish(self) -> Result<Self, String> {
+        if self.files.is_empty() {
+            Err(self.warning.unwrap_or_else(|| "Windows returned no scanned files. Check the selected source and the feeder.".into()))
+        } else {
+            Ok(self)
+        }
+    }
+}
+
+fn wait_for_stop(deadline: Instant, mut status: impl FnMut() -> windows::core::Result<AsyncStatus>) -> Option<AsyncStatus> {
+    loop {
+        if let Ok(state) = status()
+            && state != AsyncStatus::Started
+        {
+            return Some(state);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return None;
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(60)));
+    }
 }
 
 impl WindowsJob {
@@ -293,23 +397,52 @@ impl WindowsJob {
         let handler = file_counter(files.clone());
         let _ = job.SetProgress(&handler);
         report(ScanEvent::Scanning);
-        let mut stopping = false;
+
+        let mut arrived_before_cancel = None;
         let mut last = (0, 0);
         let mut over_limit = false;
         let mut checked = Instant::now();
-        loop {
-            if job.Status().map_err(|e| e.to_string())? != AsyncStatus::Started {
-                break;
+        let status = loop {
+            let status = job.Status().map_err(|e| e.to_string())?;
+            if status != AsyncStatus::Started {
+                break status;
             }
-            if (cancelled() || over_limit) && !stopping {
-                // Completion can race Cancel. Keep the folder alive until Windows has finished with it.
-                let saved =
-                    completed_paths(&root, files.load(Ordering::Acquire)).and_then(|paths| read_files(paths.into_iter().map(Ok), &root, &mut scan));
-                scan.warning = Some(saved.err().unwrap_or_else(|| {
-                    if over_limit { "The scan reached the file or data limit." } else { "Windows cancelled the scan." }.to_owned()
-                }));
-                let _ = job.Cancel();
-                stopping = true;
+            if cancelled() || over_limit {
+                let completed = files.load(Ordering::Acquire);
+                let saved = completed_paths(&root, completed).and_then(|paths| read_files(paths.into_iter().map(Ok), &root, &mut scan));
+                scan.warn(if over_limit { "The scan reached the file or data limit." } else { "Scan cancelled." });
+                if let Err(e) = saved {
+                    scan.warn(&e);
+                } else if !over_limit && completed > 0 {
+                    // Equal creation timestamps can make the provisional order ambiguous.
+                    // The final list supplies that order; retain the filenames for comparison.
+                    arrived_before_cancel = fs::read_dir(&root)
+                        .ok()
+                        .and_then(|entries| entries.map(|entry| entry.ok()?.file_name().into_string().ok()).collect::<Option<Vec<_>>>())
+                        .filter(|names| names.len() == completed as usize);
+                }
+                if let Err(e) = job.Cancel() {
+                    arrived_before_cancel = None;
+                    scan.warn(&format!("Windows could not cancel the job: {e}"));
+                }
+                if let Some(status) = wait_for_stop(Instant::now() + Duration::from_secs(3), || job.Status()) {
+                    break status;
+                }
+                scan.warn("Windows did not confirm that the scanner stopped in time.");
+                // The driver may still be writing. Let completion release the spool even
+                // though the caller can already open the saved pages.
+                let pending = Arc::new(std::sync::Mutex::new(Some(folder)));
+                let cleanup = pending.clone();
+                let handler = windows_future::AsyncOperationWithProgressCompletedHandler::new(move |_, _| {
+                    cleanup.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+                    Ok(())
+                });
+                if job.SetCompleted(&handler).is_err()
+                    && let Some(dir) = pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+                {
+                    scan.warn(&format!("Windows could not schedule cleanup of the active scan folder: {}", dir.keep().display()));
+                }
+                return scan.finish();
             }
             if checked.elapsed() >= Duration::from_millis(250) {
                 // Windows does not promise a final length for a file still being spooled.
@@ -322,24 +455,28 @@ impl WindowsJob {
                 checked = Instant::now();
             }
             std::thread::sleep(Duration::from_millis(60));
-        }
+        };
         match job.GetResults().and_then(|r| r.ScannedFiles()).and_then(|list| Ok((list.Size()?, list))) {
             Ok((count, ordered)) => {
                 report(ScanEvent::WindowsTransfer { files: count, bytes: last.1 });
                 if count > 0 {
-                    // Windows completed before cancellation. Replace the provisional snapshot in driver order.
-                    scan.warning = None;
                     if count > 512 {
-                        scan.warning = Some("The scan reached the file limit.".into());
+                        scan.warn("The scan reached the file limit.");
                     }
                     let paths = (0..count.min(512))
                         .map(|i| ordered.GetAt(i).and_then(|f| f.Path()).map(|p| p.to_os_string().into()).map_err(|e| e.to_string()));
                     if let Err(error) = read_files(paths, &root, &mut scan) {
-                        scan.warning = Some(error);
+                        scan.warn(&error);
+                    } else if count <= 512
+                        && status == AsyncStatus::Completed
+                        && arrived_before_cancel.as_ref().is_some_and(|names| scan.all_files_arrived(names))
+                    {
+                        // The complete driver list contains only files already delivered before Cancel.
+                        scan.warning = None;
                     }
                 }
             }
-            Err(error) if !stopping => {
+            Err(error) if scan.warning.is_none() => {
                 let recovery =
                     completed_paths(&root, files.load(Ordering::Acquire)).and_then(|paths| read_files(paths.into_iter().map(Ok), &root, &mut scan));
                 scan.warning = Some(match recovery {
@@ -349,16 +486,39 @@ impl WindowsJob {
             }
             Err(_) => {}
         }
-        if scan.files.is_empty() {
-            return Err(scan.warning.unwrap_or_else(|| "Windows returned no scanned files. Check the selected source and the feeder.".into()));
-        }
-        Ok(scan)
+        scan.finish()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_driver_that_ignores_cancel_cannot_keep_the_result_waiting() {
+        let deadline = Instant::now();
+        assert_eq!(wait_for_stop(deadline, || Ok(AsyncStatus::Started)), None);
+        assert_eq!(wait_for_stop(deadline, || Ok(AsyncStatus::Completed)), Some(AsyncStatus::Completed));
+    }
+    #[test]
+    fn resolution_choices_follow_what_the_driver_delivers_on_both_axes() {
+        let offered = confirmed_resolutions([200, 300, 400, 500].into_iter(), |dpi| {
+            let (x, y) = match dpi {
+                200 | 150 => (150., 150.),
+                300 => (300., 300.),
+                400 | 450 => (450., 450.),
+                _ => (600., 300.),
+            };
+            Some(ImageScannerResolution { DpiX: x, DpiY: y })
+        });
+        assert_eq!(offered, [150, 300, 450]);
+    }
+    #[test]
+    fn monochrome_uses_a_lossless_format_when_jpeg_is_also_available() {
+        let supported = |f| f == ImageScannerFormat::Jpeg || f == ImageScannerFormat::Tiff;
+        assert_eq!(format_for(Colour::Mono, supported), Some(ImageScannerFormat::Tiff));
+        assert_eq!(format_for(Colour::Gray, supported), Some(ImageScannerFormat::Jpeg));
+        assert_eq!(format_for(Colour::Mono, |f| f == ImageScannerFormat::Jpeg), None);
+    }
     #[test]
     fn final_list_reuses_saved_bytes_and_a_partial_list_preserves_the_snapshot() {
         let dir = tempfile::tempdir().unwrap();
@@ -368,6 +528,12 @@ mod tests {
         assert_eq!(scan.files, [("front.png".to_owned(), vec![1])]);
         fs::write(root.join("back.png"), [2]).unwrap();
         read_files([Ok(root.join("back.png")), Ok(root.join("front.png"))], &root, &mut scan).unwrap();
+        assert_eq!(scan.files, [("back.png".to_owned(), vec![2]), ("front.png".to_owned(), vec![1])]);
+        assert!(scan.all_files_arrived(&["front.png".into(), "back.png".into()]));
+        assert!(!scan.all_files_arrived(&["front.png".into()]));
+        fs::write(root.join("front.png"), [9]).unwrap();
+        let failed = [Ok(root.join("front.png")), Ok(root.join("back.png")), Ok(root.join("front.png")), Err("last file unavailable".into())];
+        assert!(read_files(failed, &root, &mut scan).is_err());
         assert_eq!(scan.files, [("back.png".to_owned(), vec![2]), ("front.png".to_owned(), vec![1])]);
     }
     #[test]

@@ -44,15 +44,25 @@ pub struct SaneScanner {
     modes: Vec<Mode>,
 }
 
-fn options(id: &str, args: &[String]) -> Result<String, String> {
+fn options(id: &str, args: &[String], cancelled: &impl Fn() -> bool) -> Result<String, String> {
     let mut read = vec![format!("--device-name={id}"), "--all-options".into(), "--format=png".into()];
     read.extend_from_slice(args);
-    process::query(&read, &|| false)
+    process::query(&read, cancelled)
 }
 
 impl SaneScanner {
     pub fn open(id: &str, name: &str) -> Result<(Self, Capabilities), String> {
-        let listing = options(id, &[])?;
+        Self::open_until(id, name, || false)
+    }
+
+    pub fn open_until(id: &str, name: &str, cancelled: impl Fn() -> bool) -> Result<(Self, Capabilities), String> {
+        let inspect = |args: &[String]| {
+            if cancelled() {
+                return Err("Scanner inspection timed out.".into());
+            }
+            options(id, args, &cancelled)
+        };
+        let listing = inspect(&[])?;
         let first = Options(&listing);
         let mut sources = Vec::new();
         for n in first.choices("--source") {
@@ -73,7 +83,7 @@ impl SaneScanner {
             let source_listing = if token == first.current("--source") || token.is_none() {
                 listing.clone()
             } else {
-                match options(id, &args) {
+                match inspect(&args) {
                     Ok(s) => s,
                     Err(e) => {
                         last_error = Some(e);
@@ -92,14 +102,14 @@ impl SaneScanner {
                 let mut simplex = args.clone();
                 simplex.push(off);
                 variants.clear();
-                match options(id, &simplex) {
+                match inspect(&simplex) {
                     Ok(text) => variants.push((source, simplex, text)),
                     Err(error) => last_error = Some(error),
                 }
                 if !explicit_duplex {
                     let mut both = args;
                     both.push(on);
-                    if let Ok(text) = options(id, &both) {
+                    if let Ok(text) = inspect(&both) {
                         variants.push((Source::Duplex, both, text));
                     }
                 }
@@ -128,7 +138,7 @@ impl SaneScanner {
                     let details = if token.is_none() || token == opts.current("--mode") {
                         &description
                     } else {
-                        match options(id, &args) {
+                        match inspect(&args) {
                             Ok(s) => {
                                 other = s;
                                 &other
@@ -153,6 +163,10 @@ impl SaneScanner {
     }
 
     pub fn prepare(&self, settings: Settings) -> Result<SaneJob, String> {
+        self.prepare_with(settings, |args| process::query(args, &|| false))
+    }
+
+    fn prepare_with(&self, settings: Settings, validate: impl Fn(&[String]) -> Result<String, String>) -> Result<SaneJob, String> {
         let m =
             self.modes.iter().find(|m| m.profile.region(settings).is_some()).ok_or("The Linux scanner driver does not support these settings.")?;
         let mut args = vec![format!("--device-name={}", self.id)];
@@ -160,19 +174,68 @@ impl SaneScanner {
         for flag in &m.dpi_flags {
             args.push(format!("{flag}={}", settings.dpi));
         }
+        let mut integer_alternatives = Vec::new();
         if let Some([x, y]) = m.area {
             let (w, h) = settings.paper.dimensions(m.profile.max);
             let mm = |n: u32, range: (f64, f64)| (f64::from(n) * 25.4 / 300.).clamp(range.0, range.1);
             for (flag, size, range) in [("-x", w, x), ("-y", h, y)] {
                 if range.0 != range.1 {
-                    args.extend([flag.into(), format!("{:.3}", mm(size, range))]);
+                    let value = mm(size, range);
+                    let decimal = format!("{value:.3}");
+                    let operand = decimal.trim_end_matches('0').trim_end_matches('.');
+                    args.extend([flag.into(), operand.to_owned()]);
+                    if operand.contains('.') && range.0.ceil() <= range.1.floor() {
+                        integer_alternatives.push((args.len() - 1, value.round().clamp(range.0.ceil(), range.1.floor()).to_string()));
+                    }
                 }
             }
         }
-        let mut check = args.clone();
-        check.extend(["--dont-scan".into(), "--format=png".into()]);
-        process::query(&check, &|| false)?;
-        Ok(SaneJob { args, feeder: matches!(settings.source, Source::Feeder | Source::Duplex), dpi: settings.dpi })
+        // scanimage prints integer and fixed millimetre ranges alike. Validate the exact
+        // operands first, then try integer operands only on the axes that need them.
+        let mut first_error = None;
+        for mask in 0..1 << integer_alternatives.len() {
+            let mut check = args.clone();
+            for (bit, (index, integer)) in integer_alternatives.iter().enumerate() {
+                if mask & (1 << bit) != 0 {
+                    check[*index].clone_from(integer);
+                }
+            }
+            check.extend(["--dont-scan".into(), "--format=png".into()]);
+            match validate(&check) {
+                Ok(_) => {
+                    check.truncate(args.len());
+                    return Ok(SaneJob { args: check, feeder: matches!(settings.source, Source::Feeder | Source::Duplex), dpi: settings.dpi });
+                }
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
+        Err(first_error.unwrap_or_else(|| "Invalid scan geometry.".into()))
+    }
+}
+
+#[cfg(test)]
+mod geometry_tests {
+    use super::*;
+    #[test]
+    fn integer_width_and_fractional_height_survive_driver_validation() {
+        let opts = Options("--source FB|ADF [FB]\n-x 0..216mm [210]\n-y 0..350.5mm [297.5]");
+        let fb = opts.choices("--source")[0];
+        assert_eq!(options::source(fb), Some(Source::Glass));
+        assert_eq!(options::source("FB2"), None);
+        let mode = Mode::from_options(Source::Glass, Colour::DeviceDefault, vec![format!("--source={fb}")], &opts).unwrap();
+        let scanner = SaneScanner { id: "test".into(), modes: vec![mode] };
+        let settings = Settings { source: Source::Glass, colour: Colour::DeviceDefault, dpi: 0, paper: crate::Paper::Letter };
+        let job = scanner
+            .prepare_with(settings, |args| {
+                let value = |flag| &args[args.iter().position(|a| a == flag).unwrap() + 1];
+                value("-x").parse::<u32>().map_err(|_| "width requires an integer".to_owned())?;
+                assert_eq!(value("-y"), "279.4");
+                Ok(String::new())
+            })
+            .unwrap();
+        assert!(job.args.iter().any(|arg| arg == "--source=FB"));
     }
 }
 

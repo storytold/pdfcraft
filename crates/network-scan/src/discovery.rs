@@ -379,7 +379,7 @@ fn comparable(name: &str) -> String {
     name.strip_suffix(" series").unwrap_or(&name).to_owned()
 }
 
-/// Match by name only when both inventories identify exactly one device with that name.
+/// Attach a native route only when its device identity matches the advertised scanner.
 pub fn with_installed(devices: Vec<Device>, printers: &[String], scanners: &[(String, String)]) -> Vec<Device> {
     merge_installed(devices, printers, scanners, |d, id| {
         d.id = format!("wia:{id}");
@@ -396,10 +396,27 @@ pub fn with_sane(devices: Vec<Device>, printers: &[String], scanners: &[(String,
 }
 
 fn merge_installed(mut devices: Vec<Device>, printers: &[String], scanners: &[(String, String)], assign: impl Fn(&mut Device, &str)) -> Vec<Device> {
-    let matches = |d: &Device, key: &str| comparable(&d.name) == key || (!d.model.is_empty() && comparable(&d.model) == key);
-    let aliases: Vec<_> = scanners.iter().map(|(_, name)| comparable(name)).collect();
-    let candidates: Vec<Vec<_>> =
-        aliases.iter().map(|key| devices.iter().enumerate().filter(|(_, d)| !key.is_empty() && matches(d, key)).map(|(i, _)| i).collect()).collect();
+    let candidates: Vec<Vec<_>> = scanners
+        .iter()
+        .map(|(id, _)| {
+            let normalized = id.to_ascii_lowercase();
+            let uuid = normalized.split(['#', '\\', '/']).find_map(|s| s.strip_prefix("urn:uuid:").or_else(|| s.strip_prefix("uuid:"))).filter(|u| {
+                u.len() == 36 && u.bytes().enumerate().all(|(i, b)| if matches!(i, 8 | 13 | 18 | 23) { b == b'-' } else { b.is_ascii_hexdigit() })
+            });
+            let endpoint = id.strip_prefix("escl:").and_then(|url| Url::parse(url).ok());
+            devices
+                .iter()
+                .enumerate()
+                .filter(|(_, d)| {
+                    uuid.is_some_and(|u| d.id.strip_prefix("uuid:") == Some(u))
+                        || endpoint
+                            .as_ref()
+                            .is_some_and(|url| d.addresses.iter().any(|s| s.trim_end_matches('/') == url.as_str().trim_end_matches('/')))
+                })
+                .map(|(i, _)| i)
+                .collect()
+        })
+        .collect();
     let mut owners = vec![BTreeSet::new(); devices.len()];
     for ((id, _), matches) in scanners.iter().zip(&candidates) {
         for &index in matches {
@@ -473,23 +490,31 @@ pub fn add_queues<'a>(mut devices: Vec<Device>, queues: impl IntoIterator<Item =
 }
 
 /// Publish resolved devices as replies arrive, including details sent in separate datagrams.
-pub fn browse(cancelled: impl Fn() -> bool, mut changed: impl FnMut(Vec<Device>)) -> Result<(), String> {
+pub fn browse(cancelled: impl Fn() -> bool, changed: impl FnMut(Vec<Device>)) -> Result<(), String> {
+    browse_with(&cancelled, changed, |packets, receive| transport::exchange(packets, &cancelled, receive))
+}
+
+fn browse_with(
+    cancelled: &impl Fn() -> bool,
+    mut changed: impl FnMut(Vec<Device>),
+    mut exchange: impl FnMut(&[Vec<u8>], &mut dyn FnMut(u32, &[u8])) -> Result<(), String>,
+) -> Result<(), String> {
     let mut catalog = Catalog::default();
     let mut last = Vec::new();
     let mut questions = SERVICES.into_iter().map(|s| (s.to_owned(), PTR)).collect::<Vec<_>>();
     let mut result = Ok(());
-    for round in 0..4 {
+    for _ in 0..4 {
         if cancelled() {
             break;
         }
-        if round == 3 || questions.is_empty() {
+        if questions.is_empty() {
             if !catalog.withdrawals_pending() {
                 break;
             }
             questions = SERVICES.into_iter().map(|s| (s.to_owned(), PTR)).collect();
         }
         let packets = questions.into_iter().filter_map(|(s, k)| dns::question(&s, k)).collect::<Vec<_>>();
-        result = transport::exchange(&packets, &cancelled, |link, packet| {
+        result = exchange(&packets, &mut |link, packet| {
             let now = Instant::now();
             catalog.expire(now);
             if let Some(records) = dns::records(packet) {

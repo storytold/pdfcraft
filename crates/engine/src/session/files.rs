@@ -36,6 +36,21 @@ impl Session {
         self.create_from_images_with(images, resolution, ImagePage::Image)
     }
 
+    /// Assemble a native scan under the same byte budget used for acquisition.
+    pub fn create_from_scanned_images(
+        &self,
+        images: &[(String, Vec<u8>)],
+        resolution: ImageResolution,
+        limit: usize,
+    ) -> Result<Arc<Vec<u8>>, EditError> {
+        let doc = pdfcraft_create::from_images_with_budget(images, resolution, ImagePage::Image, limit)?;
+        let pdf = self.write_new(&doc)?;
+        if pdf.len() > limit {
+            return Err(EditError::Source("The scan exceeds the PDF size limit.".into()));
+        }
+        Ok(pdf)
+    }
+
     /// Create image pages at a resolution, each on its own size or on one fixed sheet (scaled to
     /// fit and centred). Pixels are never resampled either way.
     pub fn create_from_images_with(

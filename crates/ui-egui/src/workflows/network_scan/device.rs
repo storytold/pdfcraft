@@ -44,40 +44,58 @@ fn after_prepare<J, T>(
     }
 }
 
-impl Connection {
-    pub(super) fn open(choice: Choice) -> Outcome {
-        let mut reason = tl!("No scan service available").to_string();
-        let mut network = Vec::new();
-        let mut saved = String::new();
-        for aliases in &choice.services {
-            for address in aliases {
-                match Scanner::new(address).and_then(|s| s.capabilities().map(|caps| (s, caps))) {
-                    Ok(device) => {
-                        network.push(device);
-                        if saved.is_empty() {
-                            saved = address.clone();
-                        }
-                        break;
+fn inspect_network(services: &[Vec<String>], deadline: std::time::Instant) -> (Vec<(Scanner, Capabilities)>, String, String) {
+    let mut reason = tl!("No scan service available").to_string();
+    let mut network = Vec::new();
+    let mut saved = String::new();
+    for (index, aliases) in services.iter().enumerate() {
+        let now = std::time::Instant::now();
+        let service_deadline = now + deadline.saturating_duration_since(now) / (services.len() - index) as u32;
+        for (i, address) in aliases.iter().enumerate() {
+            let timeout = service_deadline.saturating_duration_since(std::time::Instant::now()) / (aliases.len() - i) as u32;
+            if timeout.is_zero() {
+                break;
+            }
+            match Scanner::new(address).and_then(|s| s.capabilities_with_timeout(timeout).map(|caps| (s, caps))) {
+                Ok(device) => {
+                    network.push(device);
+                    if saved.is_empty() {
+                        saved = address.clone();
                     }
-                    Err(error) => reason = error,
+                    break;
                 }
+                Err(error) => reason = error,
             }
         }
+    }
+    (network, saved, reason)
+}
+
+impl Connection {
+    pub(super) fn open(choice: Choice) -> Outcome {
+        Self::open_until(choice, std::time::Instant::now() + std::time::Duration::from_secs(10))
+    }
+
+    fn open_until(choice: Choice, deadline: std::time::Instant) -> Outcome {
         #[cfg(any(windows, target_os = "linux"))]
-        let native = choice.driver_device.as_ref().and_then(|(id, name, key)| match Driver::open(id, name) {
-            Ok(device) => {
-                if saved.is_empty() {
-                    saved = key.clone();
-                }
-                Some(device)
-            }
-            Err(error) => {
-                reason = error;
-                None
-            }
+        let (network_result, native_result) = std::thread::scope(|scope| {
+            let probing = scope.spawn(|| inspect_network(&choice.services, deadline));
+            let native = choice.driver_device.as_ref().map(|(id, name, _)| Driver::open_until(id, name, || std::time::Instant::now() >= deadline));
+            let network = probing.join().unwrap_or_else(|_| (Vec::new(), String::new(), tl!("Could not read network scanner settings").to_string()));
+            (network, native)
         });
         #[cfg(not(any(windows, target_os = "linux")))]
-        let _ = &choice.driver_device;
+        let network_result = inspect_network(&choice.services, deadline);
+        let (network, saved, reason) = network_result;
+        #[cfg(any(windows, target_os = "linux"))]
+        let (native, saved, reason) = match native_result {
+            Some(Ok(driver)) => {
+                let saved = if saved.is_empty() { choice.driver_device.as_ref().map(|(_, _, key)| key.clone()).unwrap_or_default() } else { saved };
+                (Some(driver), saved, reason)
+            }
+            Some(Err(error)) => (None, saved, error),
+            None => (None, saved, reason),
+        };
         let connection = Self {
             network,
             #[cfg(any(windows, target_os = "linux"))]
@@ -161,7 +179,7 @@ impl Connection {
                         pdfcraft_engine::ImageResolution::Embedded
                     };
                     let pdf = pdfcraft_engine::Session::default()
-                        .create_from_images_with_resolution(&result.files, resolution)
+                        .create_from_scanned_images(&result.files, resolution, 512 * 1024 * 1024)
                         .map_err(|e| e.to_string())?;
                     Ok(Outcome::Scanned(pdf, result.warning))
                 },
@@ -188,7 +206,19 @@ mod tests {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let address = format!("http://{}", listener.local_addr().unwrap());
             let worker = std::thread::spawn(move || {
-                let (mut stream, _) = listener.accept().unwrap();
+                listener.set_nonblocking(true).unwrap();
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && std::time::Instant::now() < deadline => {
+                            std::thread::sleep(std::time::Duration::from_millis(5))
+                        }
+                        Err(e) => panic!("missing capability request for {source}: {e}"),
+                    }
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
                 for line in BufReader::new(&stream).lines() {
                     if line.unwrap().is_empty() {
                         break;
@@ -203,14 +233,17 @@ mod tests {
         }
         let (simplex, first) = service("AdfSimplexInputCaps");
         let (duplex, second) = service("AdfDuplexInputCaps");
-        let Outcome::Connected(_, connection, caps) =
-            Connection::open(Choice { services: vec![vec![simplex], vec![duplex]], manual: false, driver_device: None })
+        // The first alias accepts connections but never sends capabilities.
+        let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+        let slow = format!("http://{}", silent.local_addr().unwrap());
+        let choice = Choice { services: vec![vec![slow, simplex], vec![duplex]], manual: false, driver_device: None };
+        let Outcome::Connected(_, connection, caps) = Connection::open_until(choice, std::time::Instant::now() + std::time::Duration::from_secs(2))
         else {
             panic!("expected both advertised services")
         };
+        assert_eq!(connection.network.len(), 2);
         first.join().unwrap();
         second.join().unwrap();
-        assert_eq!(connection.network.len(), 2);
         for source in [pdfcraft_network_scan::Source::Feeder, pdfcraft_network_scan::Source::Duplex] {
             assert!(caps.supports(Settings {
                 source,

@@ -132,21 +132,55 @@ fn truncated_txt_does_not_replace_an_advertised_scan_path() {
 }
 
 #[test]
-fn registered_scanners_include_usb_and_merge_only_unique_network_names() {
+fn registered_scanners_merge_only_with_device_identity() {
     let mut c = Catalog::default();
-    add_service(&mut c, SERVICES[0], "Office MFP series", "office.local", 80, &[]);
+    add_service(&mut c, SERVICES[0], "Office MFP series", "office.local", 80, &["UUID=12345678-aaaa-bbbb-cccc-111111111111"]);
     let queues = ["Office MFP".into(), "PDF writer".into()];
-    let installed = [("id1".into(), "Office MFP".into()), ("usb1".into(), "Desk scanner".into())];
+    let installed = [("WSD#urn:uuid:12345678-AAAA-BBBB-CCCC-111111111111".into(), "Office MFP".into()), ("usb1".into(), "Desk scanner".into())];
     let result = with_installed(c.devices(), &queues, &installed);
     assert_eq!(result.len(), 3);
-    let wifi = result.iter().find(|d| d.windows_id.as_deref() == Some("id1")).unwrap();
+    let wifi = result.iter().find(|d| d.windows_id.as_deref() == Some(installed[0].0.as_str())).unwrap();
     assert!(wifi.printer && !wifi.addresses.is_empty());
     assert!(result.iter().any(|d| d.windows_id.as_deref() == Some("usb1") && d.can_scan() && !d.printer));
     assert!(result.iter().any(|d| d.name == "PDF writer" && !d.can_scan()));
+    let single = with_installed(c.devices(), &[], &[("usb".into(), "Office MFP".into())]);
+    assert_eq!(single.len(), 2);
+    assert!(single.iter().all(|d| d.installed_id().is_none() || d.addresses.is_empty()));
     let same_name = [("id1".into(), "Office MFP".into()), ("id2".into(), "Office MFP".into())];
     let ambiguous = with_installed(c.devices(), &[], &same_name);
     assert_eq!(ambiguous.iter().filter(|d| d.windows_id.is_some()).count(), 2);
     assert!(ambiguous.iter().all(|d| d.windows_id.is_none() || d.addresses.is_empty()));
+}
+
+#[test]
+fn fourth_browse_round_requests_the_missing_address() {
+    let ty = SERVICES[0];
+    let full = format!("Office.{ty}");
+    let mut srv = vec![0, 0, 0, 0, 0, 80];
+    srv.extend(wire_name("unit.local"));
+    let messages = [
+        answer(ty, PTR, &wire_name(&full)),
+        answer(&full, TXT, b"\x07rs=eSCL"),
+        answer(&full, SRV, &srv),
+        answer("unit.local", A, &[192, 168, 1, 3]),
+    ];
+    let mut round = 0;
+    let mut rows = Vec::new();
+    browse_with(
+        &|| false,
+        |devices| rows = devices,
+        |questions, receive| {
+            if round == 3 {
+                assert!(questions.contains(&dns::question("unit.local", A).unwrap()));
+            }
+            receive(1, &messages[round]);
+            round += 1;
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(round, 4);
+    assert!(rows[0].addresses.iter().any(|s| s == "http://192.168.1.3/eSCL"));
 }
 
 #[test]

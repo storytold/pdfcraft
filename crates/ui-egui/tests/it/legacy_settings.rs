@@ -68,7 +68,7 @@ fn scanner_address_survives_import_apply_and_reload() {
     let mut app = crate::control::new_app();
     let dir = tempfile::tempdir().unwrap();
     let options = || OpenOptions::<PdfCraftSettings>::new(Location::Dir(dir.path().into()));
-    for value in ["http://scanner.local:8080/custom", "wia:usb-id", "sane:airscan:e0:Office \"A\""] {
+    for value in ["http://scanner.local:8080/custom", "https://scanner.local/eSCL", "wia:usb-id", "sane:airscan:e0:Office \"A\""] {
         let input = serde_json::json!({"scanner_address":value}).to_string();
         let (mut imported, errors) = import_json(&input);
         assert!(errors.is_empty());

@@ -105,12 +105,21 @@ fn read_page(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
 
 impl SaneJob {
     pub fn acquire(self, cancelled: impl Fn() -> bool, report: impl Fn(ScanEvent) + Sync) -> Result<SaneScan, String> {
+        self.acquire_with(command(), cancelled, report)
+    }
+
+    fn acquire_with(
+        self,
+        mut cmd: std::process::Command,
+        cancelled: impl Fn() -> bool,
+        report: impl Fn(ScanEvent) + Sync,
+    ) -> Result<SaneScan, String> {
         if cancelled() {
             return Err("Scan cancelled.".into());
         }
         let folder = tempfile::Builder::new().prefix("pdfcraft-scan-").tempdir().map_err(|e| e.to_string())?;
         let limit = if self.feeder { PAGE_LIMIT } else { 1 };
-        let mut child = command()
+        let mut child = cmd
             .process_group(0)
             .current_dir(folder.path())
             .args(&self.args)
@@ -145,7 +154,7 @@ impl SaneJob {
                     continue; // Drain again after observing exit, including a final short write.
                 }
                 if let Some((status, at)) = exited {
-                    if n.unwrap_or(0) == 0 {
+                    if n == Some(0) {
                         return Ok(status);
                     }
                     if now.duration_since(at) > Duration::from_secs(2) {
@@ -233,6 +242,14 @@ impl SaneJob {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn inherited_stderr_drains_after_the_driver_exits() {
+        let job = SaneJob { args: vec![], feeder: false, dpi: 300 };
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args(["-c", "(sleep 0.25; echo 'scanimage: feeder fault' >&2) & exit 0"]);
+        assert!(job.acquire_with(cmd, || false, |_| {}).err().unwrap().contains("feeder fault"));
+    }
+
     #[test]
     fn progress_is_per_page_and_an_interrupted_page_is_not_complete() {
         let input=b"Scanning page 1\nProgress: 22.7%\rProgress: 100.0%\rScanned page 1. (scanner status = 5)\nScanning page 2\nProgress: 12.4%\rscanimage: sane_read: Operation was canceled\n";

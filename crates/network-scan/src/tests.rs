@@ -33,6 +33,30 @@ fn serve(replies: Vec<Reply>) -> (Scanner, Server) {
     serve_with_cancel(replies, None)
 }
 
+fn serve_terminal_status(listener: &TcpListener, stopped: &std::sync::mpsc::Receiver<()>, response: &[u8]) {
+    while matches!(stopped.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)) {
+        match listener.accept() {
+            Ok((mut s, _)) => {
+                s.set_nonblocking(false).unwrap();
+                s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let mut line = String::new();
+                let mut reader = BufReader::new(&s);
+                reader.read_line(&mut line).unwrap();
+                assert!(line.starts_with("GET /eSCL/ScannerStatus "));
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap() == 0 || line.trim().is_empty() {
+                        break;
+                    }
+                }
+                s.write_all(response).unwrap();
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(5)),
+            Err(e) => panic!("{e}"),
+        }
+    }
+}
+
 fn serve_with_cancel(replies: Vec<Reply>, cancel_on_transfer: Option<std::sync::Arc<AtomicBool>>) -> (Scanner, Server) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let scanner = Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap();
@@ -101,9 +125,7 @@ fn serve_with_cancel(replies: Vec<Reply>, cancel_on_transfer: Option<std::sync::
                 }
             }
             let mut stream = request.into_inner();
-            if method == "GET"
-                && path == NEXT
-                && headers == "hold for cancel"
+            if headers == "hold for cancel"
                 && let Some(stop) = &cancel_on_transfer
             {
                 held_transfer = Some(stream);
@@ -141,27 +163,7 @@ fn serve_with_cancel(replies: Vec<Reply>, cancel_on_transfer: Option<std::sync::
                 stream.write_all(&response).unwrap();
                 drop(stream);
                 if terminal {
-                    while matches!(stopped.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)) {
-                        match listener.accept() {
-                            Ok((mut s, _)) => {
-                                s.set_nonblocking(false).unwrap();
-                                s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-                                let mut line = String::new();
-                                let mut reader = BufReader::new(&s);
-                                reader.read_line(&mut line).unwrap();
-                                assert!(line.starts_with("GET /eSCL/ScannerStatus "));
-                                loop {
-                                    line.clear();
-                                    if reader.read_line(&mut line).unwrap() == 0 || line.trim().is_empty() {
-                                        break;
-                                    }
-                                }
-                                s.write_all(&response).unwrap();
-                            }
-                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(5)),
-                            Err(e) => panic!("{e}"),
-                        }
-                    }
+                    serve_terminal_status(&listener, &stopped, &response);
                 }
             }
         }
@@ -186,6 +188,15 @@ fn create() -> Reply {
 }
 fn duplex() -> Settings {
     Settings { source: Source::Duplex, colour: Colour::Gray, paper: Paper::Letter, dpi: 300 }
+}
+
+#[test]
+fn cancelling_an_unconfirmed_creation_interrupts_the_single_post() {
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let (scanner, server) = serve_with_cancel(vec![Reply("POST", "/eSCL/ScanJobs", 201, "hold for cancel", Vec::new())], Some(stop.clone()));
+    let error = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), || stop.load(Ordering::Acquire), |_| {}).unwrap_err();
+    assert!(error.contains("creation could be confirmed"), "{error}");
+    server.join().unwrap();
 }
 
 #[test]

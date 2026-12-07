@@ -180,7 +180,7 @@ pub(super) fn source(name: &str) -> Option<Source> {
     let n = name.to_ascii_lowercase();
     if n.contains("duplex") || n.contains("both sides") || n.contains("double-sided") {
         Some(Source::Duplex)
-    } else if n.contains("flatbed") || n.contains("platen") || n == "glass" {
+    } else if n.contains("flatbed") || n.contains("platen") || matches!(n.as_str(), "glass" | "fb") {
         Some(Source::Glass)
     } else if (n.contains("feeder") || n.contains("adf")) && !n.contains("back") && !n.contains("rear") {
         Some(Source::Feeder)

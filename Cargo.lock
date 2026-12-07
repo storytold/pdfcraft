@@ -6474,6 +6474,7 @@ dependencies = [
 name = "pdfcraft-network-scan"
 version = "0.23.1"
 dependencies = [
+ "chrono",
  "nix",
  "roxmltree 0.21.2",
  "rustix 1.1.6",

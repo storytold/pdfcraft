@@ -366,7 +366,10 @@ impl PdfCraftApp {
             let value = serde_json::from_str::<String>(raw).unwrap_or_else(|_| raw.to_owned());
             let driver_id = value.strip_prefix("wia:").or_else(|| value.strip_prefix("sane:"));
             if driver_id.is_some_and(|id| !id.is_empty() && !id.chars().any(char::is_control))
-                || (driver_id.is_none() && value.trim() == value && !value.contains('"') && pdfcraft_network_scan::Scanner::new(&value).is_ok())
+                || (driver_id.is_none()
+                    && value.trim() == value
+                    && !value.contains('"')
+                    && pdfcraft_network_scan::Scanner::parse_address(&value).is_ok())
             {
                 self.scanner_address = Some(value);
             }
