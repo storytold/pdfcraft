@@ -309,3 +309,12 @@ fn a_table_of_two_long_text_cells_stays_inside_the_content_area() {
     assert!(near(a.w, b.w), "the columns share the room in proportion to their fitted widths: {a:?} {b:?}");
     assert!(a.h > alone.h, "the text wraps to the narrower column: {a:?} vs {alone:?}");
 }
+
+#[test]
+fn a_caption_above_a_field_without_a_width_widens_it() {
+    let caption = r#"<caption placement="top"><value><text>Name of the account holder as it appears on the statement</text></value></caption>"#;
+    let bare = find(&boxes(&form(&cell("f", "", "x"))), "f");
+    let captioned =
+        find(&boxes(&form(&format!(r#"<field name="f" h="30pt"><ui><textEdit/></ui>{caption}<value><text>x</text></value></field>"#))), "f");
+    assert!(captioned.w > bare.w + 100.0, "the field is as wide as its caption above, not its short value: {captioned:?} vs {bare:?}");
+}

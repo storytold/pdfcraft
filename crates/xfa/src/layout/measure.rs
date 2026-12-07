@@ -205,9 +205,18 @@ impl Layouter<'_> {
         // The 2pt matches `caption_reserve`'s room for a caption without a reserve.
         let text = || self.natural_width(&cap.value, &ctx.font.apply(&cap.font), &ctx.para.apply(&cap.para)).map_or(0.0, |t| t + 2.0);
         match cap.placement {
-            Placement::Top | Placement::Bottom => check.max(text()),
+            Placement::Top | Placement::Bottom => check.max(self.caption_above_width(f, ctx)),
             _ => check + cap.reserve.unwrap_or_else(text),
         }
+    }
+
+    /// How wide field `f`'s caption above or below it is unwrapped, with the 2pt
+    /// [`Self::caption_reserve`] gives a caption without a reserve; 0 for any other caption.
+    fn caption_above_width(&self, f: &Field, ctx: &Ctx) -> f64 {
+        let Some(cap) = f.caption.as_ref().filter(|c| c.presence.occupies() && matches!(c.placement, Placement::Top | Placement::Bottom)) else {
+            return 0.0;
+        };
+        self.natural_width(&cap.value, &ctx.font.apply(&cap.font), &ctx.para.apply(&cap.para)).map_or(0.0, |t| t + 2.0)
     }
 
     /// How wide text `v` is unwrapped, in `font` and `para`, with a hair to spare so that laying
@@ -360,6 +369,9 @@ impl Layouter<'_> {
         let padding = if f.access == Access::NonInteractive { 0.0 } else { 4.0 };
         // 0.01pt over the measured line, so rounding never wraps its last character.
         let fitted = line + 0.01 + padding + f.ui_margin.horizontal() + beside;
+        // A caption above or below is as wide as the field: the wider of it and the value, as
+        // for a check box ([`Self::check_width`]).
+        let fitted = fitted.max(self.caption_above_width(f, ctx));
         // An automatic caption reserve is held to a share of the width it is measured in
         // ([`Self::caption_reserve`]): wide enough that at the fitted width it is the same again.
         let automatic = f.caption.as_ref().is_some_and(|c| c.reserve.is_none());
