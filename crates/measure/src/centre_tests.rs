@@ -331,3 +331,26 @@ fn on_a_user_unit_page_the_ansi_dash_and_its_minimum_stay_in_points() {
     // A 0.9-point cycle is refused, though it is 1.8 units on a /UserUnit 0.5 page.
     assert_eq!(add(&mut d, &on(0.5, 0.9 / 81.0), &Meta::default()), Err(Refusal::DashTooFine.into()));
 }
+
+#[test]
+fn a_pick_off_line_b_does_not_move_a_parallel_centre_line() {
+    let a = line(100.0, 100.0, 300.0, 100.0);
+    // Picked 3 points off line B, as a click usually lands.
+    let b = PickedLine::new([150.0, 140.0], [350.0, 140.0], Some([250.0, 143.0]));
+    let fit = centre_line(&a, &b, ParallelPolicy::default(), DEFAULT_OVERSHOOT).unwrap();
+    assert!(close(fit.from, [150.0 - DEFAULT_OVERSHOOT, 120.0]) && close(fit.to, [300.0 + DEFAULT_OVERSHOOT, 120.0]), "{fit:?}");
+    assert!(matches!(fit.relation, Relation::Parallel { distance } if (distance - 40.0).abs() < 1e-9), "{fit:?}");
+    // Nor does it make collinear lines look parallel.
+    let b = PickedLine::new([150.0, 0.0], [250.0, 0.0], Some([200.0, 2.0]));
+    assert_eq!(centre_line(&line(0.0, 0.0, 100.0, 0.0), &b, ParallelPolicy::default(), 9.0), Err(Refusal::Collinear));
+}
+
+#[test]
+fn a_fine_dash_is_not_refused_on_a_mark_whose_extension_lines_are_left_out() {
+    let mut d = doc();
+    // The gap reaches past the rim plus the extension, so no extension line, and no dash, is drawn.
+    let crowded = Mark { extension_lines: true, line_font: true, gap: Some(MarkSize::Fixed(100.0)), ..Mark::new([200.0, 200.0], 50.0) };
+    let new = NewCentre { line_type_scale: 0.01, ..NewCentre::new(0, Geometry::Mark(crowded)) };
+    add(&mut d, &new, &Meta::default()).unwrap();
+    assert_eq!(strokes(&d, &annot_dict(&d, 0)).len(), 2);
+}

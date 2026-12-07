@@ -11,7 +11,7 @@ use pdfcraft_cos::{Dict, Document, Object};
 use serde::Serialize;
 
 /// The private key that marks an annotation as centre geometry, and its values.
-pub const KIND_KEY: &[u8] = b"PCMeasureKind";
+pub const KIND_KEY: &[u8] = crate::angle::KIND_KEY;
 pub const LINE_KIND: &str = "CentreLine";
 pub const MARK_KIND: &str = "CentreMark";
 /// `/Contents`, the annotation's alternate description (§12.5.2).
@@ -123,6 +123,13 @@ impl PickedLine {
     fn length(&self) -> f64 {
         distance(self.start, self.end)
     }
+    /// The point on this line (extended) nearest `p`: where a pick off the line meant.
+    fn foot(&self, p: Point) -> Point {
+        let v = sub(self.end, self.start);
+        let len_sq = dot(v, v);
+        let t = if len_sq <= f64::EPSILON { 0.0 } else { dot(sub(p, self.start), v) / len_sq };
+        [v[0].mul_add(t, self.start[0]), v[1].mul_add(t, self.start[1])]
+    }
     /// Unit direction start→end, `None` for a line with no length.
     fn direction(&self) -> Option<Point> {
         let len = self.length();
@@ -204,7 +211,8 @@ pub fn classify(a: &PickedLine, b: &PickedLine, policy: ParallelPolicy) -> Optio
     let between = measured_angle_degrees(a, b)?;
     // An explicit choice outranks the measurement, whatever the threshold.
     if policy.force_parallel || between <= policy.epsilon_degrees {
-        let d = sub(b.pick, a.start);
+        // Measured from line B itself: a pick a little off it must not move the result.
+        let d = sub(b.foot(b.pick), a.start);
         let distance = d[0].mul_add(u[1], -(d[1] * u[0])).abs();
         // "Apart" is relative to the lines, not a fixed length.
         if distance <= a.length().max(b.length()).max(1.0) * 1e-6 {
@@ -277,7 +285,7 @@ pub fn centre_line(a: &PickedLine, b: &PickedLine, policy: ParallelPolicy, overs
         Relation::Collinear => return Err(Refusal::Collinear),
         Relation::Parallel { .. } => {
             let n = [-u[1], u[0]];
-            let half = dot(sub(b.pick, a.start), n) / 2.0;
+            let half = dot(sub(b.foot(b.pick), a.start), n) / 2.0;
             ([n[0].mul_add(half, a.start[0]), n[1].mul_add(half, a.start[1])], u)
         }
         Relation::Angled { apex, .. } => (apex, bisector(apex, a, b).ok_or(Refusal::Degenerate)?),
@@ -404,6 +412,14 @@ impl Mark {
     pub fn turned(self, degrees: f64) -> Self {
         Self { angle: (self.angle + degrees).rem_euclid(360.0), ..self }
     }
+    /// How far from the centre each extension line starts and ends; `None` when they are not
+    /// asked for or there is no room for them.
+    fn extension_span(&self, text_height: f64) -> Option<(f64, f64)> {
+        let arm = self.size.arm(text_height);
+        let from = arm + self.gap.map_or(arm, |g| g.arm(text_height));
+        let to = self.radius + self.extension.map_or(arm, |g| g.arm(text_height));
+        (self.extension_lines && to > from).then_some((from, to))
+    }
     /// The cross's two arms, then, when asked for and when there is room between the gap and
     /// the rim plus extension, the four extension lines.
     pub fn segments(&self, text_height: f64) -> Vec<(Point, Point)> {
@@ -415,9 +431,7 @@ impl Mark {
         };
         let a = self.angle;
         let mut out = vec![(ray(a, arm), ray(a + 180.0, arm)), (ray(a + 90.0, arm), ray(a + 270.0, arm))];
-        let from = arm + self.gap.map_or(arm, |g| g.arm(text_height));
-        let to = self.radius + self.extension.map_or(arm, |g| g.arm(text_height));
-        if self.extension_lines && to > from {
+        if let Some((from, to)) = self.extension_span(text_height) {
             for q in [0.0, 90.0, 180.0, 270.0] {
                 out.push((ray(a + q, from), ray(a + q, to)));
             }
@@ -543,7 +557,8 @@ fn check(new: &NewCentre) -> Result<()> {
     }
     let dashed = match &new.geometry {
         Geometry::Line { .. } => true,
-        Geometry::Mark(m) => m.line_font && m.extension_lines,
+        // Only extension lines that will be drawn carry the dash.
+        Geometry::Mark(m) => m.line_font && m.extension_span(new.text_height).is_some(),
     };
     if dashed && new.nominal_dash().iter().sum::<f64>() * new.user_unit < MIN_DASH_CYCLE {
         return Err(Refusal::DashTooFine.into());
