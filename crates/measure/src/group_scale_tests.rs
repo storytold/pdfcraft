@@ -497,3 +497,25 @@ fn a_radius_and_a_diameter_take_the_group_scale_and_an_angle_keeps_its_value() {
     let d = reopen(&d);
     assert!((value(&d, radius).0 - r.0).abs() < 1e-9 && (value(&d, angle).0 - a_before).abs() < 1e-9);
 }
+
+#[test]
+fn a_damaged_group_record_refuses_a_scale_and_changes_nothing() {
+    let mut d = doc("");
+    let a = measure(&mut d, 10.0);
+    let mut private = Dict::new();
+    private.set(b"Groups".to_vec(), Object::Int(5));
+    let mut piece = Dict::new();
+    piece.set(b"LastModified".to_vec(), Object::String(PdfString::text("D:2026")));
+    piece.set(b"Private".to_vec(), Object::Dict(private));
+    let mut pieces = Dict::new();
+    pieces.set(crate::groups::PIECE.to_vec(), Object::Dict(piece));
+    let root = d.root().unwrap();
+    d.update_dict(root, |c| c.set(b"PieceInfo".to_vec(), Object::Dict(pieces))).unwrap();
+    assert!(groups(&d).read_only);
+    let before = (d.get(root), annot(&d, a).1, value(&d, a));
+    let scale = apply(&mut d, &GroupEdit::SetScale { group: DEFAULT_GROUP, scale: calibrated(4.0, Unit::Metre) }, &meta());
+    assert!(scale.is_err());
+    let ratio = ScaleEntry::Ratio { paper: 1.0, real: 50.0, unit: Unit::Millimetre };
+    assert!(apply(&mut d, &GroupEdit::Calibrate { group: DEFAULT_GROUP, entry: ratio }, &meta()).is_err());
+    assert_eq!((d.get(root), annot(&d, a).1, value(&d, a)), before, "the record and the measurement are as they were");
+}
