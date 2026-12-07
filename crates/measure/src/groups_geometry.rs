@@ -51,6 +51,29 @@ pub(super) fn geometry(doc: &Document, r: ObjRef, fitting: &mut Fitting) -> Opti
     }
 }
 
+/// Every key the builders below write besides `/Kind`.
+const SHAPE_KEYS: [&[u8]; 14] = [
+    b"A",
+    b"B",
+    b"Constraint",
+    b"Points",
+    b"Closed",
+    b"Area",
+    b"Center",
+    b"Radius",
+    b"Residual",
+    b"Diameter",
+    b"Apex",
+    b"DirA",
+    b"DirB",
+    b"ArcRadius",
+];
+
+/// Whether a stored entry already holds any part of a shape.
+pub(super) fn has_shape(d: &Dict) -> bool {
+    SHAPE_KEYS.iter().any(|k| d.get(k).is_some())
+}
+
 fn pair(p: Point) -> Object {
     Object::Array(vec![Object::Real(p[0]), Object::Real(p[1])])
 }

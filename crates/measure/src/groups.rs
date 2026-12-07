@@ -185,6 +185,8 @@ pub fn read(doc: &Document) -> Record {
                 add_read_group(&mut record, group, dict);
             }
         }
+        // The default group is listed and written even when the stored list lacks it.
+        record.capped |= record.groups.len() > MAX_GROUPS;
     }
     if let Some(list) = private.get(b"Dimensions").map(|m| doc.resolve(m)) {
         let list = list.as_array().map(Vec::as_slice).unwrap_or_default();
@@ -531,15 +533,17 @@ fn dimension_dicts(doc: &Document, record: &Record) -> Result<(Vec<Object>, bool
         .map(|(r, _)| (Entry { dict: Dict::new(), annot: Some(*r), group: DEFAULT_GROUP }, true));
     let entries: Vec<(Entry, bool)> = stored.chain(unlisted).collect();
     // Past every stored id, dropped entries' too, so a stale reference elsewhere can't match a new entry.
-    let mut next = record.entries.iter().filter_map(|e| e.dict.get(b"Id").and_then(Object::as_int)).max().unwrap_or(-1);
+    let mut next = record.entries.iter().filter_map(|e| entry_id(doc, &e.dict)).max().unwrap_or(-1);
     let known_ids: HashSet<u32> = record.groups.iter().map(|g| g.id).collect();
     let mut out = Vec::with_capacity(entries.len());
     let (mut area, mut added, mut fitting) = (false, 0usize, Fitting::new());
     for (e, optional) in entries {
         let mut d = e.dict;
         let new = d.is_empty();
+        // A stored entry without `/Kind` that holds a shape of its own keeps it.
         if let Some(r) = e.annot
             && d.get(b"Kind").is_none()
+            && !has_shape(&d)
         {
             let g = geometry(doc, r, &mut fitting);
             if fitting.spent() && !optional {
@@ -564,7 +568,7 @@ fn dimension_dicts(doc: &Document, record: &Record) -> Result<(Vec<Object>, bool
                 None => {}
             }
         }
-        if d.get(b"Id").and_then(Object::as_int).is_none() {
+        if entry_id(doc, &d).is_none() {
             next = next.checked_add(1).ok_or_else(|| invalid("no measurement ids are left"))?;
             d.set(b"Id".to_vec(), Object::Int(next));
         }
@@ -579,6 +583,10 @@ fn dimension_dicts(doc: &Document, record: &Record) -> Result<(Vec<Object>, bool
     Ok((out, area))
 }
 
+fn entry_id(doc: &Document, d: &Dict) -> Option<i64> {
+    doc.resolve(d.get(b"Id")?).as_int()
+}
+
 /// The coordinates a new entry's geometry holds: a path's points, or a line's two ends.
 fn coordinates(g: &Dict) -> usize {
     g.get(b"Points").and_then(Object::as_array).map_or(4, Vec::len)
@@ -586,7 +594,7 @@ fn coordinates(g: &Dict) -> usize {
 
 #[path = "groups_geometry.rs"]
 mod geometry;
-use geometry::{Fitting, geometry};
+use geometry::{Fitting, geometry, has_shape};
 
 #[cfg(test)]
 #[path = "groups_tests.rs"]
