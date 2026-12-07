@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Kind, NewMeasurement, Scale, add};
+use crate::{Kind, NewMeasurement, Scale, add, distance};
 use pdfcraft_annot::Style;
 use pdfcraft_cos::{SaveOptions, write_full};
 use pdfcraft_testkit::Pdf;
@@ -502,4 +502,60 @@ fn a_line_whose_ends_are_indirect_numbers_can_be_moved() {
     let g = add_group(&mut d, "Plan");
     apply(&mut d, &GroupEdit::Assign { group: g, members: vec![At { page: 0, index: 0 }] }, &meta()).unwrap();
     assert_eq!(members(&reopen(&d), g), vec![At { page: 0, index: 0 }]);
+}
+
+#[test]
+fn other_keys_of_the_stored_entry_are_kept() {
+    let catalog = "/PieceInfo << /PCft_Measure << /LastModified (D:2026) /Note (kept) /Private << /Version 3 >> >> >>";
+    let mut d = doc(catalog, &[]);
+    add_group(&mut d, "Plan");
+    let d = reopen(&d);
+    let catalog = d.get(d.root().unwrap());
+    let pieces = d.resolve(catalog.as_dict().unwrap().get(b"PieceInfo").unwrap());
+    let entry = d.resolve(pieces.as_dict().unwrap().get(PIECE).unwrap());
+    let note = entry.as_dict().unwrap().get(b"Note").map(|n| d.resolve(n).as_string().unwrap().to_text());
+    assert_eq!(note.as_deref(), Some("kept"));
+    assert_eq!(groups(&d).groups.len(), 2);
+}
+
+fn pt(e: &Dict, key: &[u8]) -> [f64; 2] {
+    let a: Vec<f64> = e.get(key).and_then(Object::as_array).unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
+    [a[0], a[1]]
+}
+fn real(e: &Dict, key: &[u8]) -> f64 {
+    e.get(key).and_then(Object::as_f64).unwrap()
+}
+
+#[test]
+fn the_record_holds_a_radius_as_its_circle_and_an_angle_as_its_arms() {
+    let mut d = doc("", &[]);
+    let rim = vec![[350.0, 400.0], [300.0, 450.0], [250.0, 400.0]];
+    let radius = shape(&mut d, Kind::Radius, rim.clone());
+    let diameter = shape(&mut d, Kind::Diameter, rim.clone());
+    let moved = shape(&mut d, Kind::Radius, rim);
+    let angle = shape(&mut d, Kind::Angle, vec![[100.0, 100.0], [50.0, 50.0], [150.0, 50.0]]);
+    let r = crate::annot(&d, moved.page, moved.index).unwrap().0;
+    d.update_dict(r, |x| x.set(b"L".to_vec(), Object::Array([0, 0, 10, 0].map(Object::Int).to_vec()))).unwrap();
+    let g = add_group(&mut d, "Plan");
+    apply(&mut d, &GroupEdit::Assign { group: g, members: vec![angle] }, &meta()).unwrap();
+    assert_eq!(members(&d, g), vec![angle], "an angle is a measurement a group can hold");
+    let d = reopen(&d);
+    assert_eq!(members(&d, DEFAULT_GROUP), vec![radius, diameter, moved]);
+    let dims = stored(&d, b"Dimensions");
+    let kinds: Vec<_> = dims.iter().map(|e| e.name(b"Kind").unwrap().to_vec()).collect();
+    assert_eq!(kinds.iter().filter(|k| k.as_slice() == b"circular").count(), 2);
+    assert_eq!(kinds.iter().filter(|k| k.as_slice() == b"linear").count(), 1, "a radius whose line was moved off its circle is a line");
+    for e in dims.iter().filter(|e| e.name(b"Kind") == Some(&b"circular"[..])) {
+        let c = pt(e, b"Center");
+        assert!(distance(c, [300.0, 400.0]) < 1e-6 && (real(e, b"Radius") - 50.0).abs() < 1e-6 && real(e, b"Residual") >= 0.0);
+        assert!(matches!(e.get(b"Diameter"), Some(Object::Bool(_))));
+    }
+    assert_eq!(dims.iter().filter(|e| matches!(e.get(b"Diameter"), Some(Object::Bool(true)))).count(), 1);
+    let a = dims.iter().find(|e| e.name(b"Kind") == Some(&b"angular"[..])).unwrap();
+    assert_eq!(int(a, b"Group"), Some(i64::from(g)));
+    assert!(distance(pt(a, b"Apex"), [50.0, 50.0]) < 1e-9);
+    let (da, db) = (pt(a, b"DirA"), pt(a, b"DirB"));
+    assert!((da[0] - da[1]).abs() < 1e-9 && (da[0].hypot(da[1]) - 1.0).abs() < 1e-9, "arm a points up and right from the apex");
+    assert!(distance(db, [1.0, 0.0]) < 1e-9, "arm b points right");
+    assert!(real(a, b"ArcRadius") > 0.0);
 }
