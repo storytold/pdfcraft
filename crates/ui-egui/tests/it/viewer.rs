@@ -3083,9 +3083,12 @@ fn select_all_while_scrolling_continuously_paints_the_selection() {
     h.event(egui::Event::PointerMoved(at));
     h.run_steps(1);
     h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
-    h.run_steps(1);
+    h.step();
+    assert!(!h.state().views[0].all_text_active(), "a press on the page ends Select All");
+    // The press starts the Select tool's own selection under it; Select All's whole lines must be gone already.
+    let shown = fills_on(&h, page);
+    assert!(selected.iter().all(|line| !shown.contains(line)), "the press's own frame paints no line of Select All: {shown:?}");
     h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
     h.run_steps(2);
-    assert!(!h.state().views[0].all_text_active(), "a press on the page ends Select All");
     assert!(fills_on(&h, page).iter().all(|(c, _)| *c != color), "no selection is painted after the press");
 }

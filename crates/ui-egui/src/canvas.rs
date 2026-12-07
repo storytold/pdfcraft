@@ -1595,7 +1595,8 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
     let texts = selection::DocTexts::new(&session.texts, &session.text_failed, cx.rotation, cx.sizes);
     let paints_selection = !page_tools::tool_selects_text(cx.tool, cx.preparing);
     // Select All of the document holds no page selection: each placed page's text is painted as selected (#9397).
-    let all_text: Vec<MarkArea> = if cx.all_text { all_text_areas(body.pages, &texts) } else { Vec::new() };
+    // `session.all_text` is read too, since a press this pass may already have ended it.
+    let all_text: Vec<MarkArea> = if cx.all_text && session.all_text { all_text_areas(body.pages, &texts) } else { Vec::new() };
     let marks = TextMarks::new(body.pages, &texts, cx.find_marks).areas(&all_text);
     let marks = match session.text.selection.filter(|_| paints_selection) {
         Some(selection) => marks.selection(selection),
