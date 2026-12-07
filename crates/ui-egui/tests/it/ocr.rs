@@ -301,6 +301,80 @@ fn a_pack_folder_that_cannot_be_written_greys_out_remove_and_says_why() {
     assert!(stated, "the folder is said to be read-only");
 }
 
+/// Manage OCR Models by keyboard (#9447): opened with the keyboard, Tab reaches every action in it,
+/// those in a pack's row inside the models' scroll area too, without leaving it; Space presses the
+/// focused button; and Escape gives focus back to Manage OCR Models….
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn manage_ocr_models_works_by_keyboard() {
+    let _packs = crate::own_ocr_packs();
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    let base = std::env::temp_dir().join(format!("pdfcraft-ui-ocr-keyboard-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let packs = base.join("packs");
+    ocrs_pack(&packs.join("latin"), "latin");
+    let before = pdfcraft_engine::ocr::addons::pack_sources();
+    let pack_folder = packs.to_string_lossy().into_owned();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 2400.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = app_on(Arc::new(ScriptedFiles::new()));
+        app.ocr_draft.launcher_packs = false;
+        app.ocr_draft.pack_folder = Some(pack_folder);
+        app.open_bytes(&cc.egui_ctx, "scan.pdf", None, scan()).unwrap();
+        app
+    });
+    h.run_steps(4);
+    assert!(h.execute("ocr.recognize"));
+    h.run_steps(2);
+    let focused = |h: &Harness<'_, PdfCraftApp>| h.query_by(|n| n.is_focused()).and_then(|n| n.accesskit_node().label());
+    let tab = |h: &mut Harness<'_, PdfCraftApp>, back: bool| {
+        h.key_press_modifiers(if back { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE }, egui::Key::Tab);
+        h.run_steps(2);
+    };
+    h.get_by_role_and_label(Role::Button, "Manage OCR Models…").focus();
+    h.run_steps(2);
+    assert_eq!(focused(&h).as_deref(), Some("Manage OCR Models…"));
+    h.key_press(egui::Key::Space);
+    h.run_steps(3);
+    wait_for(&mut h, "listing the models", |h| h.query_by_label("Remove…").is_some());
+    wait_for(&mut h, "the languages part to finish", |h| h.query_by_label("Done").is_some_and(|b| !b.accesskit_node().is_disabled()));
+
+    let actions = ["Use by Default", "Remove…", "Install from Folder…", "Install from ZIP File…", "Done"];
+    for back in [false, true] {
+        let mut reached = Vec::new();
+        for _ in 0..40 {
+            if actions.iter().all(|a| reached.iter().any(|l| l == a)) {
+                break;
+            }
+            tab(&mut h, back);
+            let Some(label) = focused(&h) else { continue };
+            assert_ne!(label, "Recognize text", "Tab stays in Manage OCR Models (Shift+Tab: {back})");
+            reached.push(label);
+        }
+        for action in actions {
+            assert!(reached.iter().any(|l| l == action), "{action} takes Tab focus (Shift+Tab: {back}); reached {reached:?}");
+        }
+    }
+
+    for _ in 0..40 {
+        if focused(&h).as_deref() == Some("Use by Default") {
+            break;
+        }
+        tab(&mut h, false);
+    }
+    h.key_press(egui::Key::Space);
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("latin is the default model").is_some(), "Space presses the focused button");
+
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(h.query_by_label("Install from Folder…").is_none(), "Escape closes Manage OCR Models");
+    assert_eq!(focused(&h).as_deref(), Some("Manage OCR Models…"), "focus goes back to the button that opened it");
+    pdfcraft_engine::ocr::set_pack_sources(before);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 #[test]
 fn recognize_text_dialog_adds_searchable_text() {
     let _packs = crate::ocr_packs();
