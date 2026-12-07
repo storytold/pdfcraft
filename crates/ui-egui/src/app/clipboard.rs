@@ -6,6 +6,7 @@ use craft::platform::clipboard::{ClipboardImage, Flavor, HTML, RGBA8, TEXT};
 mod wayland;
 
 use super::{CommentClip, DocId, DocView, DocumentCopyJob, PdfCraftApp, QuickTool, comments};
+use crate::state::CopyStep;
 
 /// The browser's clipboard: a page can't read it outside a paste event, so pastes arrive as events
 /// ([`PdfCraftApp::offer_clip_content`]) and copies go out through egui's platform output, which
@@ -120,15 +121,33 @@ impl PdfCraftApp {
         self.text_copies.reprioritize(|_, _| None);
     }
 
+    /// Queues `job`, the copy of document `id`'s text: run whole on a lane, or a page read at a
+    /// time when the app runs it itself ([`Self::drain_text_copies`]).
+    fn submit_text_copy(&self, id: DocId, job: DocumentCopyJob) {
+        let reads = if self.text_copies_inline { 1 } else { usize::MAX };
+        self.text_copies.submit(id, Priority::BACKGROUND, move |cancel| job.run(cancel, reads).unwrap_or(CopyStep::Done(String::new())));
+    }
+
     /// Takes the whole-document copies whose pages are read and puts their text on the clipboard.
     /// A text field's or an image's copy this frame, and the document closing, drop it instead
-    /// (called at the end of the frame, so it sees this frame's copies).
+    /// (called at the end of the frame, so it sees this frame's copies). Without lanes (the web)
+    /// it first runs the waiting copy for one page read; a copy with pages left goes on in the next
+    /// pass, which the finished run's wake asks for. So a copy that reads one page at most
+    /// reaches the clipboard in the pass of the Copy itself.
     pub(crate) fn drain_text_copies(&mut self, ctx: &egui::Context) {
         let copied = ctx.output(|o| o.commands.iter().any(|c| matches!(c, egui::OutputCommand::CopyText(_) | egui::OutputCommand::CopyImage(_))));
         let open = |views: &[crate::DocView], doc: &DocId| views.iter().any(|v| v.id == *doc);
+        if self.text_copies_inline && !copied {
+            self.text_copies.run_inline(1);
+        }
         while let Some(done) = self.text_copies.try_recv() {
-            if !copied && open(&self.views, &done.key) && !done.result.is_empty() {
-                self.put_text(&done.result);
+            let wanted = !copied && open(&self.views, &done.key);
+            match done.result {
+                CopyStep::Done(text) if wanted && !text.is_empty() => {
+                    self.put_text(&text);
+                }
+                CopyStep::More(job) if wanted => self.submit_text_copy(done.key, *job),
+                CopyStep::Done(_) | CopyStep::More(_) => {}
             }
         }
         let views = &self.views;
@@ -468,7 +487,7 @@ impl PdfCraftApp {
                 _ => DocumentCopyJob::of(v, doc),
             };
             let Some(job) = self.views.get(i).and_then(|v| Some(job(v, self.session.get(id)?))) else { return false };
-            self.text_copies.submit(id, Priority::BACKGROUND, move |cancel| job.text(cancel).unwrap_or_default());
+            self.submit_text_copy(id, job);
             return true;
         }
         let Some(text) = v.selected_text().filter(|text| !text.is_empty()) else { return false };

@@ -322,6 +322,8 @@ pub struct PageSession {
     // PLAN: pdf-canvas-w10's `want_text` and `cache.rs` read `text_queue` as a `JobQueue`; they take this `Option`
     // (`as_mut()`), since a `JobQueue` needs the host's jobs and `DocView::new` has none.
     pub(crate) text_queue: Option<JobQueue<usize, cache::TextOutcome>>,
+    /// The renderer the text layers read on the UI thread share (the web).
+    pub(crate) text_renderer: cache::InlineTextRenderer,
     /// Highlight existing fields: the app's preference when the view was opened.
     pub highlight_fields: bool,
     /// Briefly outline an annotation after navigating to it from a panel.
@@ -445,6 +447,7 @@ impl PageSession {
             text_links: HashMap::new(),
             text_failed: HashSet::new(),
             text_queue: None,
+            text_renderer: Default::default(),
             highlight_fields,
             flash: None,
             compare_marks: Vec::new(),

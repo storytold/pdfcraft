@@ -2,6 +2,8 @@
 use craft::host::queue::{Priority, QueueCounts};
 use craft::text::find::FindMatches;
 use craft::ui::primitives::textures::TextureState;
+use pdfcraft_render::{PageRenderer, RenderConfig, RenderedPage};
+use std::sync::{Mutex, PoisonError};
 
 use super::{Arc, Color32, DocView, HashSet, PT, PageText, RenderRequest, RequestKind, TextLink};
 
@@ -14,6 +16,32 @@ pub(crate) const TILE_THRESHOLD: f32 = 4096.0;
 
 /// Longest side of the backdrop drawn under tiles, and of a live page preview (signature drag).
 pub(crate) const BASE_SIDE: f32 = 2048.0;
+
+/// The renderer a view's inline text reads share (the web reads a layer per pass on the UI thread), so a page's read
+/// does not parse the whole document again. It is made again when the document's bytes or the view's render settings
+/// differ from the ones it was made with.
+#[derive(Clone, Default)]
+pub(crate) struct InlineTextRenderer(Arc<Mutex<Option<OpenDocument>>>);
+
+/// A renderer with the bytes and settings it was made with.
+struct OpenDocument {
+    bytes: Arc<Vec<u8>>,
+    config: RenderConfig,
+    renderer: PageRenderer,
+}
+
+impl InlineTextRenderer {
+    fn render(&self, bytes: Arc<Vec<u8>>, config: RenderConfig, request: RenderRequest) -> RenderedPage {
+        let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if slot.as_ref().is_some_and(|open| !Arc::ptr_eq(&open.bytes, &bytes) || open.config != config) {
+            // Let the outdated document go before opening the current one.
+            *slot = None;
+        }
+        let open =
+            slot.get_or_insert_with(|| OpenDocument { bytes: bytes.clone(), config: config.clone(), renderer: PageRenderer::new(bytes, config) });
+        open.renderer.render(request)
+    }
+}
 
 /// What a text-layer job found: the layer, or why there is none.
 #[derive(Default)]
@@ -142,25 +170,36 @@ impl DocView {
     /// pass needs: the `visible` pages first, then `rest` in the order given (the selection's pages, and while a search
     /// runs every page from the current one on). Pages whose layer is held, failed or already on its way are not asked
     /// again, so calling it every pass submits nothing new. The queue's own wake asks for the pass a result needs.
+    ///
+    /// With `run_inline` (the web, whose queue has no lanes) the pass reads one layer itself instead: it asks for the
+    /// first page the demand still lacks, nothing behind it, so a page scrolled into view goes before a search's older
+    /// demand; reads it on the calling thread with the view's [`InlineTextRenderer`]; and installs it before returning,
+    /// so an edit later in the pass drops it like any held layer. The read's wake asks for the next pass while demand
+    /// is left. Without it the pages go to the queue's lanes, as many as the pass asks for.
     pub(super) fn want_text(&mut self, session: &pdfcraft_engine::Session, visible: &[usize], rest: &[usize], run_inline: bool) {
         self.drain_text_results();
         self.retain_text_layers(visible);
         let Some(doc) = session.get(self.id) else { return };
         let Some(queue) = self.session.text_queue.as_ref() else { return };
         let config = session.render_config(self.id).unwrap_or_default();
+        // A lane's job opens the document for its page; inline reads share the view's renderer.
+        let shared = run_inline.then(|| self.session.text_renderer.clone());
         let ranked = visible.iter().map(|p| (*p, Priority::VISIBLE)).chain(rest.iter().map(|p| (*p, Priority::BACKGROUND)));
         for (page, priority) in ranked {
             if page >= self.page_count || self.session.texts.contains_key(&page) || self.session.text_failed.contains(&page) || queue.contains(&page)
             {
                 continue;
             }
-            let (bytes, config) = (doc.display.clone(), config.clone());
+            let (bytes, config, shared) = (doc.display.clone(), config.clone(), shared.clone());
             queue.submit(page, priority, move |cancel| {
                 if cancel.is_cancelled() {
                     return TextOutcome::default();
                 }
-                let mut renderer = pdfcraft_render::PageRenderer::new(bytes, config);
-                let out = renderer.render(RenderRequest { page, kind: RequestKind::Text, scale: 1.0, ..Default::default() });
+                let request = RenderRequest { page, kind: RequestKind::Text, scale: 1.0, ..Default::default() };
+                let out = match shared {
+                    Some(shared) => shared.render(bytes, config, request),
+                    None => pdfcraft_render::PageRenderer::new(bytes, config).render(request),
+                };
                 TextOutcome { cut: out.warnings.contains(&pdfcraft_render::RenderWarning::ContentTruncated), text: out.text, error: out.error }
             });
             // No lane will pick up a second web request. Let fresh visible demand lead next pass.
