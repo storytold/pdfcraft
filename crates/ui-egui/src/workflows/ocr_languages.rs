@@ -162,6 +162,7 @@ impl StackDialog for LanguageDialog {
         let shown = Dialog::new(tl!("Manage OCR Models")).show(ui, |ui, _| {
             let half = (ui.ctx().content_rect().height() * 0.45).max(80.);
             egui::ScrollArea::vertical().id_salt("ocr-models").max_height(half).show(ui, |ui| self.models.section(ui, &mut self.draft));
+            self.models.actions(ui);
             ui.separator();
             ui.heading(tl!("Tesseract languages"));
             done = body(ui, &mut self.manager, &mut self.draft);

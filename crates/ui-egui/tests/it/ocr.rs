@@ -181,6 +181,80 @@ fn manage_ocr_models_installs_a_pack_makes_it_the_default_and_removes_it() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// The install buttons, the result of an action and the Replace/Remove questions stay above the
+/// models scroll area's edge (where the Tesseract languages start), and a question takes the
+/// keyboard focus (storytold/pdfcraft#9450).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn manage_ocr_models_keeps_install_controls_results_and_prompts_above_the_scroll_area() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    let base = std::env::temp_dir().join(format!("pdfcraft-ui-ocr-reveal-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (source, packs) = (base.join("download").join("latin"), base.join("packs"));
+    ocrs_pack(&source, "latin");
+    // More packs than the scroll area shows at this window size, so the list surely scrolls.
+    for name in ["alpha", "beta", "gamma", "delta"] {
+        ocrs_pack(&packs.join(name), name);
+    }
+    let before = pdfcraft_engine::ocr::addons::pack_sources();
+    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![source.clone()]), Picked::Paths(vec![source.clone()])]));
+    let pack_folder = packs.to_string_lossy().into_owned();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 1400.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = app_on(files);
+        app.ocr_draft.launcher_packs = false;
+        app.ocr_draft.pack_folder = Some(pack_folder);
+        app.open_bytes(&cc.egui_ctx, "scan.pdf", None, scan()).unwrap();
+        app
+    });
+    h.run_steps(4);
+    assert!(h.execute("ocr.recognize"));
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Manage OCR Models…").click();
+    h.run_steps(3);
+    wait_for(&mut h, "listing the models", |h| h.query_by_label("Install from Folder…").is_some_and(|b| !b.accesskit_node().is_disabled()));
+    // The languages heading is the first thing under the models area: anything above it is in view.
+    let edge = h.get_by_label("Tesseract languages").rect();
+    let install = h.get_by_label("Install from Folder…").rect();
+    assert!(install.bottom() < edge.top(), "the install buttons are not cut off by the scroll area: {install:?} is above {edge:?}");
+
+    // A finished install leaves its result where it can be read.
+    h.get_by_label("Install from Folder…").click();
+    h.run_steps(3);
+    wait_for(&mut h, "the install", |h| h.query_by_label_contains("Installed latin").is_some());
+    let edge = h.get_by_label("Tesseract languages").rect();
+    let message = h.query_by_label_contains("Installed latin").unwrap().rect();
+    assert!(message.bottom() < edge.top(), "the install result is not below the scroll area's edge: {message:?} is above {edge:?}");
+
+    // Installing a name that is taken asks to replace, in view and with the button focused.
+    wait_for(&mut h, "the list again", |h| h.query_by_label("Install from Folder…").is_some_and(|b| !b.accesskit_node().is_disabled()));
+    h.get_by_label("Install from Folder…").click();
+    h.run_steps(3);
+    wait_for(&mut h, "the replace question", |h| h.query_by_label("Replace").is_some());
+    h.run_steps(2);
+    let edge = h.get_by_label("Tesseract languages").rect();
+    let replace = h.get_by_role_and_label(Role::Button, "Replace");
+    assert!(replace.rect().bottom() < edge.top(), "the replace question is in view: {:?} is above {edge:?}", replace.rect());
+    assert!(replace.is_focused(), "Replace takes the keyboard focus");
+    h.get_by_label("Keep the Installed One").click();
+    h.run_steps(2);
+
+    // Remove asks first, in view and with its button focused too.
+    wait_for(&mut h, "the remove buttons", |h| h.query_all_by_label("Remove…").next().is_some_and(|b| !b.accesskit_node().is_disabled()));
+    h.query_all_by_label("Remove…").next().expect("a removable pack").click();
+    h.run_steps(2);
+    let edge = h.get_by_label("Tesseract languages").rect();
+    let remove = h.get_by_role_and_label(Role::Button, "Remove");
+    assert!(remove.rect().bottom() < edge.top(), "the remove question is in view: {:?} is above {edge:?}", remove.rect());
+    assert!(remove.is_focused(), "Remove takes the keyboard focus");
+    h.get_by_label("Keep It").click();
+    h.run_steps(2);
+
+    pdfcraft_engine::ocr::set_pack_sources(before);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// A pack folder this app can't write to is stated, and its Remove is greyed out with the reason.
 #[cfg(unix)]
 #[test]
