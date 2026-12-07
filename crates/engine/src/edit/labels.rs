@@ -51,6 +51,8 @@ pub const EDIT_LABELS: &[&str] = &[
     "Measure area",
     "Measure radius",
     "Measure diameter",
+    "Add centre line",
+    "Add centre mark",
     "Set measurement scale",
     "Add sticky note",
     "Add highlight",
