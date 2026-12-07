@@ -19,7 +19,8 @@ pub struct JpxSamples {
 /// size or component count, or alpha; the decoder panicking is `None` too. `space_given`: the image
 /// dictionary names a colour space, so a page ignores the file's colour data and draws a palette's
 /// raw indices (ISO 32000-2 §8.9.5.1); an image with a palette (`pclr`) is then `None`, since the
-/// samples here are the palette's colours.
+/// samples here are the palette's colours, and so is one whose colour box (`colr`) names sYCC or
+/// CIELab, since the decoder converts those samples.
 pub fn decode_jpx(data: &[u8], w: usize, h: usize, space_given: bool) -> Option<JpxSamples> {
     catch_unwind(AssertUnwindSafe(|| {
         let img = Image::new(data, &DecodeSettings::default()).ok()?;
@@ -53,7 +54,7 @@ pub fn decode_jpx(data: &[u8], w: usize, h: usize, space_given: bool) -> Option<
 /// decoder makes a whole component for each before the output's size is checked. The boxes are read
 /// by the decoder's rules: it reads them until one it can't and decodes the last `jp2c`, so all of
 /// those are checked. `Some(palette)` when they fit, `palette` telling whether a `jp2h` box holds
-/// a palette (`pclr`).
+/// a palette (`pclr`) or a colour box the decoder converts, so its samples aren't the coded ones.
 fn header_fits(data: &[u8]) -> Option<bool> {
     // SOC, then SIZ: its marker, Lsiz, Rsiz and eight 32-bit sizes before Csiz.
     let fits = |c: &[u8]| c.starts_with(&[0xFF, 0x4F, 0xFF, 0x51]) && matches!(c.get(40..42), Some([0, 1 | 3 | 4]));
@@ -78,7 +79,8 @@ fn header_fits(data: &[u8]) -> Option<bool> {
 
 /// The boxes in a `jp2h` box: `Some(palette)` when each component mapping (`cmap`, four bytes an
 /// entry, ISO 15444-1 I.5.3.5) and each palette (`pclr`, I.5.3.4) at most four entries or columns,
-/// `palette` telling whether one is a `pclr`.
+/// `palette` telling whether one is a `pclr`, or a `colr` naming sYCC (18) or CIELab (14) by
+/// number (method 1, I.5.3.3): the decoder converts those two, with no setting to leave them.
 fn header_box(mut rest: &[u8]) -> Option<bool> {
     let mut palette = false;
     while !rest.is_empty() {
@@ -87,7 +89,7 @@ fn header_box(mut rest: &[u8]) -> Option<bool> {
         if (kind == b"cmap" && body.len() / 4 > 4) || (kind == b"pclr" && body.get(2).is_none_or(|&n| n > 4)) {
             return None;
         }
-        palette |= kind == b"pclr";
+        palette |= kind == b"pclr" || (kind == b"colr" && matches!(body, [1, _, _, 0, 0, 0, 14 | 18, ..]));
         rest = next;
     }
     Some(palette)
@@ -145,7 +147,8 @@ mod tests {
     }
 
     /// A component mapping of more than four entries is refused before decoding, since the decoder
-    /// makes a whole component for each; a palette in the header is reported.
+    /// makes a whole component for each; a palette in the header is reported, and so is a colour
+    /// box of sYCC or CIELab, whose samples the decoder converts.
     #[test]
     fn a_component_mapping_past_four_entries_is_refused_and_a_palette_found() {
         let mut three = vec![0, 0, 0, 50, b'j', b'p', b'2', b'c', 0xFF, 0x4F, 0xFF, 0x51];
@@ -160,5 +163,9 @@ mod tests {
         assert_eq!(super::header_fits(&with(jp2h(b"cmap", &[0; 20]))), None, "five don't");
         assert_eq!(super::header_fits(&with(jp2h(b"pclr", &[0; 3]))), Some(true), "a palette is found");
         assert_eq!(super::header_fits(&with(jp2h(b"pclr", &[0, 1, 5]))), None, "a palette of five columns isn't");
+        assert_eq!(super::header_fits(&with(jp2h(b"colr", &[1, 0, 0, 0, 0, 0, 16]))), Some(false), "sRGB samples are the coded ones");
+        for converted in [14, 18] {
+            assert_eq!(super::header_fits(&with(jp2h(b"colr", &[1, 0, 0, 0, 0, 0, converted]))), Some(true), "colour space {converted}");
+        }
     }
 }

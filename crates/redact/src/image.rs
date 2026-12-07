@@ -116,7 +116,7 @@ fn filters(s: &Stream) -> Option<Codec> {
 /// The 8-bit samples of a JPEG or JPEG 2000 image `s` (`codec`), paid for first, with their
 /// component count and, for a JPEG 2000 image whose dictionary names no colour space, the device
 /// space its file states (its cleared copy has to name one). `None` for what isn't cleared in
-/// place: an image mask, another colour space than a device one (Indexed, ICCBased), a JPEG of
+/// place: an image mask, data in another file (`/F`), another colour space than a device one (Indexed, ICCBased), a JPEG of
 /// another depth than 8 bits or with a `/ColorTransform` of its own, a JPEG 2000 image with alpha
 /// or of another component count than its colour space, data that doesn't decode to its
 /// dictionary's size, and a decode past what is left of `budget` (which refuses the run).
@@ -128,7 +128,9 @@ fn coded_samples(
     h: usize,
     budget: &mut ImageBudget,
 ) -> Option<(Vec<u8>, usize, Option<&'static str>)> {
-    if matches!(s.dict.get(b"ImageMask"), Some(Object::Bool(true))) {
+    // Data in another file: a reader may draw it instead of the copy cleared here, so the covered
+    // pixels would stay on the page.
+    if matches!(s.dict.get(b"ImageMask"), Some(Object::Bool(true))) || data_elsewhere(doc, s) {
         return None;
     }
     let pixels = (w as u64).saturating_mul(h as u64);

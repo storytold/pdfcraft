@@ -6513,6 +6513,20 @@ fn a_jpeg_2000_image_that_cannot_be_cleared_is_removed_whole() {
         let report = apply(&mut doc, None).unwrap();
         assert_eq!((report.images_removed, report.images_cleared), (1, 0), "{dict}: {report:?}");
     }
+    // A file that says its samples are sYCC: the decoder converts them, but under a colour space
+    // of the dictionary's a page draws them as coded, so a copy would change the rest of the image.
+    // With no colour space there the file's applies, and the converted samples are what a page draws.
+    let mut sycc = jp2.to_vec();
+    let colr = sycc.windows(4).position(|w| w == b"colr").unwrap();
+    assert_eq!(sycc[colr + 10], 16, "the fixture says sRGB");
+    sycc[colr + 10] = 18;
+    for (space, counts) in [("/ColorSpace /DeviceRGB", (1, 0)), ("", (0, 1))] {
+        let full = format!("/Type /XObject /Subtype /Image /Width 16 /Height 16 {space} /Filter /JPXDecode");
+        let mut doc = one_page(b"q 300 0 0 300 0 0 cm /Im0 Do Q", "/XObject << /Im0 7 0 R >>", vec![stream(&full, &sycc)]);
+        mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
+        let report = apply(&mut doc, None).unwrap();
+        assert_eq!((report.images_removed, report.images_cleared), counts, "sYCC, {space:?}: {report:?}");
+    }
     // One in a colour space that isn't a device one is removed before it pays: with nothing left
     // to spend, the run goes on.
     let dict = "/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace [/Indexed /DeviceRGB 0 <ff0000>] /Filter /JPXDecode";
@@ -6520,6 +6534,26 @@ fn a_jpeg_2000_image_that_cannot_be_cleared_is_removed_whole() {
     mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
     let report = crate::apply_within(&mut doc, None, pdfcraft_cos::ImageBudget::with_work(0)).unwrap();
     assert_eq!((report.images_removed, report.images_cleared), (1, 0), "{report:?}");
+}
+
+/// A JPEG or JPEG 2000 image whose data is in another file (`/F`) is removed whole as before: a
+/// reader may draw that file instead of the cleared copy, which would leave the covered pixels on
+/// the page. A `/F` that is null is no file, and the image is cleared.
+#[test]
+fn a_jpeg_or_jpeg_2000_image_with_data_in_another_file_is_removed_whole() {
+    let images: [(&str, &[u8]); 2] = [
+        ("/ColorSpace /DeviceCMYK /BitsPerComponent 8 /Filter /DCTDecode", include_bytes!("../tests/data/cmyk.jpg")),
+        ("/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /JPXDecode", include_bytes!("../tests/data/rgb.jp2")),
+    ];
+    for (dict, data) in images {
+        for (f, counts) in [("/F (scan.bin)", (1, 0)), ("/F null", (0, 1))] {
+            let full = format!("/Type /XObject /Subtype /Image /Width 16 /Height 16 {dict} {f}");
+            let mut doc = one_page(b"q 300 0 0 300 0 0 cm /Im0 Do Q", "/XObject << /Im0 7 0 R >>", vec![stream(&full, data)]);
+            mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
+            let report = apply(&mut doc, None).unwrap();
+            assert_eq!((report.images_removed, report.images_cleared), counts, "{dict} {f}: {report:?}");
+        }
+    }
 }
 
 #[test]
