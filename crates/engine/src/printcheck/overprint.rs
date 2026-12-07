@@ -280,7 +280,7 @@ impl<'a> Walk<'a> {
         let mut reader = pdfcraft_content::ops(data);
         // Only the glyph procedure itself may declare its colour the text's; what it draws may not.
         let glyph = std::mem::take(&mut entered.glyph);
-        let at = Here { resources, holder, start: entered.clone(), id, glyph };
+        let mut at = Here { resources, holder, start: entered.clone(), id, glyph, first: true };
         let mut state = entered;
         let mut saved: Vec<Painting> = Vec::new();
         while let Some(op) = reader.next() {
@@ -293,6 +293,7 @@ impl<'a> Walk<'a> {
             if !self.operator(&op, &mut state, &mut saved, &at) {
                 break;
             }
+            at.first = false;
         }
         self.doubt = was;
         if !self.done() && reader.ambiguous_images() > 0 {
@@ -317,8 +318,14 @@ impl<'a> Walk<'a> {
             b"Tf" => state.font = op.name(0).and_then(|n| entry(self.doc, at.resources, b"Font", n)),
             b"Tr" => state.render = render_mode(op),
             // A glyph procedure begun with `d1` paints in the text's colour, whatever colour it
-            // sets (§9.6.5, Table 113).
-            b"d1" if at.glyph => state.shape_only = true,
+            // sets (§9.6.5, Table 113). A `d1` must come first; one later may or may not be
+            // honoured, so what the procedure paints after it is a doubt.
+            b"d1" if at.glyph && at.first => state.shape_only = true,
+            b"d1" if at.glyph => {
+                let why = format!("a glyph procedure on page {} has d1 after its first operator", self.page);
+                self.short(why.clone());
+                self.doubt.get_or_insert(why);
+            }
             b"cs" | b"sc" | b"scn" | b"g" | b"rg" | b"k" | b"CS" | b"SC" | b"SCN" | b"G" | b"RG" | b"K" if state.shape_only => {}
             b"scn" => state.fill = op.last_name().map(|n| Selected::Named(n.to_vec())),
             b"SCN" => state.stroke = op.last_name().map(|n| Selected::Named(n.to_vec())),
@@ -485,7 +492,14 @@ impl<'a> Walk<'a> {
             match selected {
                 Some(Selected::Named(name)) if used => self.pattern(name, at, None),
                 Some(Selected::Inherited(from)) if used => {
-                    let there = Here { resources: &from.resources, holder: from.holder, start: from.start.clone(), id: from.start_id, glyph: false };
+                    let there = Here {
+                        resources: &from.resources,
+                        holder: from.holder,
+                        start: from.start.clone(),
+                        id: from.start_id,
+                        glyph: false,
+                        first: false,
+                    };
                     self.pattern(&from.name, &there, Some(&at.start.font));
                 }
                 _ => {}
@@ -633,13 +647,14 @@ fn hand_on<'a>(selected: &Option<Selected<'a>>, at: &Here<'_, 'a>) -> Option<Sel
 }
 
 /// The stream being read: its resources, the object they come from, how it started, with that
-/// start's number, and whether it is a glyph procedure.
+/// start's number, whether it is a glyph procedure, and whether no operator has been read yet.
 struct Here<'r, 'a> {
     resources: &'r Held<'a>,
     holder: Option<ObjRef>,
     start: Painting<'a>,
     id: Option<u32>,
     glyph: bool,
+    first: bool,
 }
 
 /// What a walk of a stream is remembered by: the stream, the object its resources come from,

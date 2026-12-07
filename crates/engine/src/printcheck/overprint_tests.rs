@@ -880,3 +880,43 @@ fn a_type3_font_held_directly_is_read_where_it_is_held() {
     let second = overprint_use(&doc, &pdfcraft_model::pages(&doc)[1..]);
     assert!(second.asks(), "{second:?}");
 }
+
+#[test]
+fn a_d1_after_a_glyph_s_first_operator_leaves_the_walk_unproven() {
+    let fill = "/Pattern cs /T scn";
+    // A reader that honoured these would fill with `T`; one that didn't would not.
+    for glyph in ["1 0 0 rg 0 0 0 0 1 1 d1 0 0 1 1 re f", "0 0 d0 1 0 0 rg 0 0 0 0 1 1 d1 0 0 1 1 re f"] {
+        let found = glyph_painted(glyph, fill);
+        assert!(!found.asks() && !found.proven(), "{glyph}: {found:?}");
+    }
+    // Painting after one is a doubt, not a hit.
+    let after = glyph_painted("0 0 d0 0 0 0 0 1 1 d1 0 0 1 1 re f", fill);
+    assert!(!after.asks() && !after.proven(), "{after:?}");
+}
+
+#[test]
+fn a_glyph_paints_with_the_colour_in_force_when_it_paints() {
+    let fill = "/Pattern cs /T scn";
+    // A colour set only after the paint, or set inside `q` and `Q`, leaves the paint inherited.
+    for glyph in ["0 0 d0 0 0 1 1 re f 1 0 0 rg", "0 0 d0 q 1 0 0 rg Q 0 0 1 1 re f"] {
+        assert!(glyph_painted(glyph, fill).asks(), "{glyph}");
+    }
+}
+
+#[test]
+fn what_a_glyph_draws_paints_with_the_colour_the_glyph_inherits() {
+    let fill = "/Pattern cs /T scn";
+    // A stencil mask drawn inline in the glyph fills with the inherited pattern.
+    let mask = glyph_painted("0 0 d0 BI /W 1 /H 1 /BPC 1 /IM true ID \u{1} EI", fill);
+    assert!(mask.asks(), "{mask:?}");
+
+    // So does a form the glyph draws that fills without setting a colour.
+    let mut doc = Document::new_empty();
+    let tile = stream(&mut doc, dict(&[("PatternType", Object::Int(1)), ("Resources", Object::Dict(dict(&[("ExtGState", over())])))]), "/Over gs");
+    let f = form(&mut doc, Dict::new(), "0 0 1 1 re f");
+    let a = stream(&mut doc, Dict::new(), "0 0 d0 /F Do");
+    let t3 = type3(&mut doc, &[("a", a)], Some(dict(&[("XObject", xobjects(&[("F", f)]))])));
+    add_page(&mut doc, dict(&[("Pattern", xobjects(&[("T", tile)])), ("Font", xobjects(&[("T3", t3)]))]), &format!("{fill} BT /T3 1 Tf (a) Tj ET"));
+    let drawn = walk(&doc);
+    assert!(drawn.asks() && drawn.object == Some(tile.to_string()), "{drawn:?}");
+}
