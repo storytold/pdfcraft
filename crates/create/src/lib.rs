@@ -7,6 +7,7 @@ use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString, Stream, serialize}
 mod extract;
 mod text_font;
 mod upright_image;
+mod xps;
 #[cfg(test)]
 use craft_image_codecs::jp2_probe::JP2_SIGNATURE;
 use craft_image_codecs::jp2_probe::{is_jpx, probe_jpx};
@@ -19,6 +20,7 @@ pub use office::libreoffice;
 pub use office::{OFFICE_EXTENSIONS, is_office, office_to_pdf};
 use pdfcraft_fonts::wrap_with;
 use text_font::TextFont;
+pub use xps::{XPS_EXTENSIONS, is_xps, xps_to_pdf};
 
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum CreateError {
@@ -29,6 +31,9 @@ pub enum CreateError {
     /// An Office document LibreOffice couldn't convert, or LibreOffice isn't installed.
     #[error("{0}")]
     Office(String),
+    /// An OpenXPS document that could not be read or converted.
+    #[error("{0}")]
+    Xps(String),
 }
 
 /// US Letter in points.
@@ -591,6 +596,8 @@ pub enum SourceKind {
     Text,
     /// A Word, Excel, PowerPoint or OpenDocument file, converted through LibreOffice.
     Office,
+    /// An OpenXPS (`.xps`/`.oxps`) document, converted by [`xps_to_pdf`].
+    Xps,
 }
 
 /// File extensions of the images Create converts to PDF.
@@ -599,9 +606,9 @@ pub const IMAGE_EXTENSIONS: [&str; 11] = ["png", "jpg", "jpeg", "tif", "tiff", "
 /// File extensions of the plain-text files Create converts to PDF.
 pub const TEXT_EXTENSIONS: [&str; 2] = ["txt", "text"];
 
-/// File extensions Create converts to PDF itself: [`IMAGE_EXTENSIONS`] and [`TEXT_EXTENSIONS`]
-/// (Office documents go through LibreOffice, [`OFFICE_EXTENSIONS`]).
-pub const CONVERTIBLE: [&str; 13] = ["png", "jpg", "jpeg", "tif", "tiff", "gif", "bmp", "jp2", "j2k", "jpx", "pcx", "txt", "text"];
+/// File extensions Create converts to PDF itself: [`IMAGE_EXTENSIONS`], [`TEXT_EXTENSIONS`] and
+/// [`XPS_EXTENSIONS`] (Office documents go through LibreOffice, [`OFFICE_EXTENSIONS`]).
+pub const CONVERTIBLE: [&str; 15] = ["png", "jpg", "jpeg", "tif", "tiff", "gif", "bmp", "jp2", "j2k", "jpx", "pcx", "txt", "text", "xps", "oxps"];
 
 /// A PCX file: its manufacturer byte, a version (1 was never used), run-length coding and 1 or 8
 /// bits per plane. `pcx` says when the rest of the header isn't one it can read.
@@ -633,7 +640,8 @@ fn is_image(bytes: &[u8]) -> bool {
 }
 
 /// Whether `bytes` named `name` is a PDF, an image Create can embed, plain text (a `.txt` or
-/// `.text` file) or an Office document ([`is_office`]). `None` for anything else.
+/// `.text` file), an OpenXPS document or an Office document ([`is_office`]). `None` for
+/// anything else.
 pub fn source_kind(name: &str, bytes: &[u8]) -> Option<SourceKind> {
     let head = bytes.get(..bytes.len().min(1024)).unwrap_or_default();
     if head.windows(5).any(|w| w == b"%PDF-") {
@@ -641,6 +649,9 @@ pub fn source_kind(name: &str, bytes: &[u8]) -> Option<SourceKind> {
     }
     if is_image(bytes) {
         return Some(SourceKind::Image);
+    }
+    if is_xps(name, bytes) {
+        return Some(SourceKind::Xps);
     }
     if is_office(name, bytes) {
         return Some(SourceKind::Office);

@@ -1066,6 +1066,7 @@ impl PdfCraftApp {
         let mut filters = vec![FileFilter::new("PDF", &["pdf"]), FileFilter::new(tl!("Images").to_string(), &pdfcraft_engine::IMAGE_EXTENSIONS)];
         #[cfg(not(target_arch = "wasm32"))]
         filters.push(FileFilter::new(tl!("Office documents").to_string(), pdfcraft_engine::OFFICE_EXTENSIONS));
+        filters.push(FileFilter::new(tl!("XPS documents").to_string(), &pdfcraft_engine::XPS_EXTENSIONS));
         filters.push(FileFilter::new(tl!("Text").to_string(), &pdfcraft_engine::TEXT_EXTENSIONS));
         #[cfg(not(any(target_arch = "wasm32", target_os = "macos")))]
         filters.push(FileFilter::new(tl!("All files").to_string(), &["*"]));
