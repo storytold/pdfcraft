@@ -11836,6 +11836,9 @@ fn measurement_groups_are_saved_with_their_members() {
     assert_eq!(after["groups"][0]["count"], 1);
     ok(&mut a, "measure_group_delete", json!({"doc":reopened,"group":group,"move_to":0}));
     assert_eq!(ok(&mut a, "measure_groups", json!({"doc":reopened}))["groups"][0]["count"], 2);
+    let tools = pdfcraft_automation::tools();
+    let delete = tools.iter().find(|t| t.name == "measure_group_delete").unwrap();
+    assert!(delete.destructive && !delete.read_only, "deleting a group removes it");
     let _ = std::fs::remove_dir_all(dir);
 }
 

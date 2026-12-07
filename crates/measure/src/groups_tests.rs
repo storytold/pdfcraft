@@ -223,6 +223,73 @@ fn a_damaged_record_is_listed_but_not_rewritten() {
     }
 }
 
+fn assert_not_rewritten(d: &mut Document, case: &str) {
+    assert!(groups(d).read_only, "{case}");
+    let before = d.get(d.root().unwrap());
+    assert!(apply(d, &GroupEdit::Add { name: "Plan".into() }, &meta()).is_err(), "{case}");
+    assert_eq!(d.get(d.root().unwrap()), before, "{case}");
+}
+
+#[test]
+fn a_group_id_listed_twice_is_damaged_so_the_second_is_not_dropped() {
+    for (private, listed) in [
+        ("/Groups [<< /Id 3 /Name (Site) >> << /Id 3 /Name (Copy) /Unit (ft) >>]", 2),
+        ("/Groups [<< /Id 0 /Name (Plan) >> << /Id 0 /Name (Copy) /Unit (ft) >>]", 1),
+    ] {
+        let mut d = doc(&format!("/PieceInfo << /PCft_Measure << /Private << {private} >> >> >>"), &[]);
+        let a = measure(&mut d, 10.0);
+        let read = groups(&d);
+        assert_eq!(read.groups.len(), listed, "{private}");
+        assert_ne!(read.groups.iter().map(|g| g.name.as_str()).next_back(), Some("Copy"), "the first entry is the one listed");
+        assert_eq!(members(&d, DEFAULT_GROUP), vec![a]);
+        assert_not_rewritten(&mut d, private);
+    }
+}
+
+fn entry(a: ObjRef, group: Option<Object>, id: i64) -> Object {
+    let mut e = Dict::new();
+    e.set(b"Id".to_vec(), Object::Int(id));
+    e.set(b"Annot".to_vec(), Object::Ref(a));
+    if let Some(g) = group {
+        e.set(b"Group".to_vec(), g);
+    }
+    Object::Dict(e)
+}
+fn private_with_dimensions(d: &mut Document, dimensions: Vec<Object>) {
+    let mut private = Dict::new();
+    private.set(b"Version".to_vec(), Object::Int(1));
+    private.set(b"Dimensions".to_vec(), Object::Array(dimensions));
+    set_private(d, private);
+}
+
+#[test]
+fn an_annotation_listed_twice_is_damaged_so_the_second_entry_is_not_dropped() {
+    let mut d = doc("", &[]);
+    let a = measure(&mut d, 10.0);
+    let r = annot(&d, 0);
+    private_with_dimensions(&mut d, vec![entry(r, Some(Object::Int(0)), 1), entry(r, Some(Object::Int(0)), 2)]);
+    assert_eq!(members(&d, DEFAULT_GROUP), vec![a]);
+    assert_not_rewritten(&mut d, "duplicate /Annot");
+}
+
+#[test]
+fn a_group_that_is_not_a_group_number_is_damaged_not_rewritten_as_the_default() {
+    for group in [Object::String(PdfString::text("3")), Object::Int(-1), Object::Real(2.5)] {
+        let mut d = doc("", &[]);
+        let a = measure(&mut d, 10.0);
+        let r = annot(&d, 0);
+        let case = format!("{group:?}");
+        private_with_dimensions(&mut d, vec![entry(r, Some(group), 1)]);
+        assert_eq!(members(&d, DEFAULT_GROUP), vec![a], "{case}");
+        assert_not_rewritten(&mut d, &case);
+    }
+    let mut d = doc("", &[]);
+    measure(&mut d, 10.0);
+    let r = annot(&d, 0);
+    private_with_dimensions(&mut d, vec![entry(r, None, 1)]);
+    assert!(!groups(&d).read_only, "an entry without /Group is in the default group, not damaged");
+}
+
 fn annot(d: &Document, index: usize) -> ObjRef {
     let page = d.get(ObjRef::new(3, 0));
     let annots = d.resolve(page.as_dict().unwrap().get(b"Annots").unwrap());
