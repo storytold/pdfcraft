@@ -148,9 +148,11 @@ impl<'a> Renderer<'a> {
         let Some(bounds) = geometry.bounds() else {
             return Ok(());
         };
-        // Solid fill and stroke of one path paint together, unless their alphas differ or a
-        // figure is excluded from the fill (it would disappear from the stroke).
-        let both_solid = matches!(&fill, Some(Brush::Solid(_))) && matches!(&stroke, Some(Brush::Solid(_))) && geometry.all_filled();
+        // Solid fill and stroke of one path paint together, unless their alphas differ, a
+        // figure is excluded from the fill (it would disappear from the stroke), or a segment
+        // is unstroked (the fill path would stroke it anyway).
+        let both_solid =
+            matches!(&fill, Some(Brush::Solid(_))) && matches!(&stroke, Some(Brush::Solid(_))) && geometry.all_filled() && geometry.all_stroked();
         let alphas = match (&fill, &stroke) {
             (Some(Brush::Solid(f)), Some(Brush::Solid(s))) => Some((f.alpha, s.alpha)),
             _ => None,
@@ -259,7 +261,7 @@ impl<'a> Renderer<'a> {
             self.content.extend_from_slice(b"0 0 0 0 re W n\n");
             return;
         }
-        self.content.extend_from_slice(geometry.path_ops(false).as_bytes());
+        self.content.extend_from_slice(geometry.clip_ops().as_bytes());
         self.content.extend_from_slice(format!("{} n\n", if geometry.fill_rule == FillRule::EvenOdd { "W*" } else { "W" }).as_bytes());
     }
 

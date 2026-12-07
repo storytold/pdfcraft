@@ -90,19 +90,29 @@ pub struct Figure {
     pub filled: bool,
 }
 
+/// How a figure's operators are emitted: as a fill, as a stroke (broken at unstroked
+/// segments), or as a clip boundary (continuous, like a fill, but keeping every figure).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Emit {
+    Fill,
+    Stroke,
+    Clip,
+}
+
 impl Figure {
     fn end(&self) -> Point {
         self.segments.last().map(|segment| segment.end()).unwrap_or(self.start)
     }
 
     /// The path operators for this figure. For a stroke, an `IsStroked="false"` segment breaks
-    /// the subpath (a move to its end) instead of drawing it; for a fill it is kept.
-    fn emit(&self, out: &mut String, for_fill: bool) {
+    /// the subpath (a move to its end) instead of drawing it; for a fill or a clip it is kept.
+    fn emit(&self, out: &mut String, mode: Emit) {
+        let continuous = mode != Emit::Stroke;
         out.push_str(&format!("{} {} m\n", num(self.start.x), num(self.start.y)));
         for segment in &self.segments {
             match segment {
-                Segment::Line(p, _) if for_fill || segment.stroked() => out.push_str(&format!("{} {} l\n", num(p.x), num(p.y))),
-                Segment::Cubic([c1, c2, p], _) if for_fill || segment.stroked() => {
+                Segment::Line(p, _) if continuous || segment.stroked() => out.push_str(&format!("{} {} l\n", num(p.x), num(p.y))),
+                Segment::Cubic([c1, c2, p], _) if continuous || segment.stroked() => {
                     out.push_str(&format!("{} {} {} {} {} {} c\n", num(c1.x), num(c1.y), num(c2.x), num(c2.y), num(p.x), num(p.y)))
                 }
                 Segment::Line(p, _) => out.push_str(&format!("{} {} m\n", num(p.x), num(p.y))),
@@ -112,8 +122,14 @@ impl Figure {
                 }
             }
         }
-        if self.closed && (for_fill || self.segments.last().is_none_or(|segment| segment.stroked())) {
-            out.push_str("h\n");
+        if self.closed && (continuous || self.segments.last().is_none_or(|segment| segment.stroked())) {
+            // A stroke broken by an unstroked segment is no longer one subpath: `h` would close
+            // it to the break, not to the figure's start, so draw the closing edge explicitly.
+            if mode == Emit::Stroke && self.segments.iter().any(|segment| !segment.stroked()) {
+                out.push_str(&format!("{} {} l\n", num(self.start.x), num(self.start.y)));
+            } else {
+                out.push_str("h\n");
+            }
         }
     }
 }
@@ -181,7 +197,17 @@ impl Geometry {
     pub fn path_ops(&self, for_fill: bool) -> String {
         let mut out = String::new();
         for figure in self.figures.iter().filter(|f| !for_fill || f.filled) {
-            figure.emit(&mut out, for_fill);
+            figure.emit(&mut out, if for_fill { Emit::Fill } else { Emit::Stroke });
+        }
+        out
+    }
+
+    /// The path operators for these figures as a clip boundary: every figure and every
+    /// segment, continuous — an unstroked segment still bounds the clip.
+    pub fn clip_ops(&self) -> String {
+        let mut out = String::new();
+        for figure in &self.figures {
+            figure.emit(&mut out, Emit::Clip);
         }
         out
     }
@@ -189,6 +215,11 @@ impl Geometry {
     /// Whether every figure takes part in filling (so one path can fill and stroke).
     pub fn all_filled(&self) -> bool {
         self.figures.iter().all(|f| f.filled)
+    }
+
+    /// Whether every segment is stroked (so one path can fill and stroke at once).
+    pub fn all_stroked(&self) -> bool {
+        self.figures.iter().all(|figure| figure.segments.iter().all(|segment| segment.stroked()))
     }
 
     /// The tight bounds of the geometry `(x0, y0, x1, y1)`, if it has any drawing.

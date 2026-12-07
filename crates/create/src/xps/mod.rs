@@ -31,6 +31,11 @@ pub const XPS_EXTENSIONS: [&str; 2] = ["xps", "oxps"];
 /// A page, its images and its fonts are parts; a hostile package is bounded like any other input.
 const LIMITS: Limits = Limits::new(16_384, 64 << 20, 512 << 20);
 
+/// The most fixed pages one package may collect, however often a FixedDocument is referenced:
+/// re-reading one document per reference must not expand a small package without bound. This is
+/// the page count the rest of Create allows a made document (`blank`, `from_contents`).
+const MAX_PAGES: usize = 10_000;
+
 /// Whether `bytes` named `name` is an OpenXPS document: an `.xps` or `.oxps` name and a ZIP
 /// package. The package itself names its fixed representation; a ZIP that is not one is
 /// refused when it is read, not here.
@@ -87,6 +92,9 @@ fn fixed_pages(package: &Package) -> Result<Vec<String>, String> {
         }
         for content in xml.children("PageContent") {
             let source = content.attr("Source").ok_or_else(|| format!("{document}: a PageContent has no Source"))?;
+            if pages.len() >= MAX_PAGES {
+                return Err(format!("{sequence}: too many fixed pages (over {MAX_PAGES})"));
+            }
             pages.push(resolve_part(package, &document, source));
         }
     }

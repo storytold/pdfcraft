@@ -323,6 +323,72 @@ fn a_dash_and_a_line_cap_that_one_pdf_cap_cannot_show_are_refused() {
 }
 
 #[test]
+fn a_closed_stroke_closes_to_the_figure_start_across_an_unstroked_segment() {
+    let el = craft_xml::parse(
+        br##"<PathGeometry xmlns="http://schemas.microsoft.com/xps/2005/06"><PathFigure StartPoint="0,0" IsClosed="true"><LineSegment Point="10,0" /><LineSegment Point="10,10" IsStroked="false" /><LineSegment Point="0,10" /></PathFigure></PathGeometry>"##,
+    )
+    .unwrap();
+    let mut resolve = |_: &str| None;
+    let geometry = Geometry::from_data(Some(&el), None, &mut resolve).unwrap();
+    let stroke = geometry.path_ops(false);
+    // The closing edge runs from (0,10) back to the figure's start (0,0), not to the break.
+    assert!(stroke.contains("0 10 l\n0 0 l"), "the closing edge targets the figure start: {stroke}");
+    assert!(!stroke.trim_end().ends_with('h'), "no closepath to the break: {stroke}");
+    assert!(geometry.path_ops(true).trim_end().ends_with('h'), "the fill still closes the figure");
+    // Without a gap the closure and its joins are kept as `h`.
+    let el = craft_xml::parse(
+        br##"<PathGeometry xmlns="http://schemas.microsoft.com/xps/2005/06"><PathFigure StartPoint="0,0" IsClosed="true"><LineSegment Point="10,0" /><LineSegment Point="10,10" /><LineSegment Point="0,10" /></PathFigure></PathGeometry>"##,
+    )
+    .unwrap();
+    let joined = Geometry::from_data(Some(&el), None, &mut resolve).unwrap();
+    assert!(joined.path_ops(false).trim_end().ends_with('h'), "an ungapped closed stroke keeps h");
+}
+
+#[test]
+fn an_unstroked_segment_is_not_painted_by_the_combined_fill_and_stroke() {
+    let content = r##"<Path Fill="#FF0000" Stroke="#0000FF"><Path.Data><PathGeometry><PathFigure StartPoint="0,0" IsClosed="true"><LineSegment Point="10,0" /><LineSegment Point="10,10" IsStroked="false" /><LineSegment Point="0,10" /></PathFigure></PathGeometry></Path.Data></Path>"##;
+    let doc = xps_to_pdf("unstroked.oxps", &package(content, &[])).unwrap();
+    let content = contents(&doc);
+    assert!(!content.contains("B*") && !content.contains("\nB\n"), "fill and stroke are separate: {content}");
+    assert!(content.contains("f*"), "the fill paints: {content}");
+    assert!(content.contains("\nS\n"), "the stroke paints separately: {content}");
+}
+
+#[test]
+fn a_clip_keeps_an_unstroked_segment_in_its_boundary() {
+    let content = r##"<Canvas><Canvas.Clip><PathGeometry><PathFigure StartPoint="0,0" IsClosed="true"><LineSegment Point="10,0" /><LineSegment Point="10,10" IsStroked="false" /><LineSegment Point="0,10" /></PathFigure></PathGeometry></Canvas.Clip><Path Fill="#000000" Data="M 0,0 L 10,0 10,10 0,10 z" /></Canvas>"##;
+    let doc = xps_to_pdf("clip.oxps", &package(content, &[])).unwrap();
+    let content = contents(&doc);
+    assert!(content.contains("10 0 l\n10 10 l\n0 10 l\nh\n"), "the clip boundary is the whole square: {content}");
+    assert!(!content.contains("10 10 m"), "the clip does not break at the unstroked segment: {content}");
+}
+
+#[test]
+fn repeated_document_references_cannot_expand_past_the_page_limit() {
+    let mut out = PackageOut::default();
+    let mut root = RelsOut::default();
+    root.add("fixedrepresentation", "FixedDocumentSequence.fdseq", false);
+    out.rels("", &root);
+    // One small document, referenced often enough to collect over the limit of pages.
+    let references = "<DocumentReference Source=\"/Documents/1/FixedDocument.fdoc\"/>".repeat(4_000);
+    out.xml_part(
+        "FixedDocumentSequence.fdseq",
+        SEQUENCE,
+        format!(r##"<FixedDocumentSequence xmlns="http://schemas.microsoft.com/xps/2005/06">{references}</FixedDocumentSequence>"##).into_bytes(),
+    );
+    out.xml_part(
+        "Documents/1/FixedDocument.fdoc",
+        DOCUMENT,
+        br##"<FixedDocument xmlns="http://schemas.microsoft.com/xps/2005/06"><PageContent Source="Pages/1.fpage"/><PageContent Source="Pages/2.fpage"/><PageContent Source="Pages/3.fpage"/></FixedDocument>"##
+            .to_vec(),
+    );
+    let bytes = out.finish().unwrap();
+    let error = xps_to_pdf("expansion.oxps", &bytes).unwrap_err().to_string();
+    assert!(error.contains("FixedDocumentSequence.fdseq"), "the sequence is named: {error}");
+    assert!(error.contains("too many fixed pages"), "{error}");
+}
+
+#[test]
 fn an_image_brush_transform_property_element_is_applied() {
     let mut img = craft_image_codecs::Image::from_u8(4, 2, craft_image_codecs::ChannelLayout::Rgb, vec![200; 24]).unwrap();
     img.meta.dpi = Some((144.0, 144.0));
