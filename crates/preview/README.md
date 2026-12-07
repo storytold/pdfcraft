@@ -32,5 +32,16 @@ First-page preview of PDF files in the Windows File Explorer preview pane (#3207
 macOS Quick Look and Linux file managers use their own preview mechanisms; there the crate is only
 linked for shared tests of the rendering helper.
 
+Outlook lists only preview handlers registered per machine (`HKLM\Software\Microsoft\WindowsCurrentVersion\PreviewHandlers`): with a per-user install the handler works in File Explorer but
+Outlook's attachment preview does not offer it.
+
+The page is shown in a window of the handler's own (class `PdfCraft.PreviewPane`), a child of the
+host's window, owned by one preview thread per process with its own message loop. The COM calls
+only queue work for that thread and return at once, so rendering never blocks the host, and the
+window paints itself from `WM_PAINT`, so the page survives the host's repaints. File Explorer
+passes an empty rectangle to `SetWindow` and sizes its pane only after `DoPreview`; the window then
+takes the host's size, or waits for `SetRect`. `SetRect` moves and re-renders the window, a new
+`SetWindow` moves it into the new host, and `Unload` or the last release destroys it.
+
 This is the one crate where `unsafe` is allowed, and only in `src/windows.rs`: a COM server's
-exported entry points take raw pointers, and the preview bitmap is painted through GDI.
+exported entry points take raw pointers, and the page is painted through GDI.
