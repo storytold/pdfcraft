@@ -5135,6 +5135,34 @@ fn replacing_text_through_tools() {
 }
 
 #[test]
+fn emptying_a_text_line_does_not_report_its_neighbour() {
+    let dir = workdir("empty-text-line");
+    let mut source = pdfcraft_cos::Document::open(std::sync::Arc::new(fixture(1))).unwrap();
+    let marks = b"BT /F1 12 Tf 20 200 Td (Erase this line) Tj 0 -26 Td (Keep this line) Tj ET";
+    source.set(pdfcraft_cos::ObjRef::new(5, 0), pdfcraft_cos::Object::Stream(pdfcraft_cos::Stream::flate(pdfcraft_cos::Dict::new(), marks)));
+    std::fs::write(dir.join("lines.pdf"), pdfcraft_cos::write_full(&source, &Default::default()).unwrap()).unwrap();
+
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "lines.pdf" }))["doc"].as_u64().unwrap();
+    let before = ok(&mut a, "text_lines", json!({ "doc": doc, "page": 1 }));
+    assert_eq!(before["count"], 2);
+    assert_eq!(before["lines"][0]["text"], "Erase this line");
+    assert_eq!(before["lines"][1]["text"], "Keep this line");
+
+    let edited = ok(&mut a, "text_edit", json!({ "doc": doc, "page": 1, "line": 1, "text": "" }));
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "after.pdf" }));
+    let reopened = ok(&mut a, "doc_open", json!({ "path": "after.pdf" }))["doc"].as_u64().unwrap();
+    assert_eq!(page_text(&mut a, reopened), ["Keep this line"]);
+    assert!(edited.get("line").is_none(), "there is no edited line to report after removal: {edited}");
+
+    std::fs::write(dir.join("whitespace.pdf"), pdfcraft_cos::write_full(&source, &Default::default()).unwrap()).unwrap();
+    let whitespace_doc = ok(&mut a, "doc_open", json!({ "path": "whitespace.pdf" }))["doc"].as_u64().unwrap();
+    let whitespace = ok(&mut a, "text_edit", json!({ "doc": whitespace_doc, "page": 1, "line": 1, "text": "   " }));
+    assert!(whitespace.get("line").is_none(), "whitespace-only text removes the line: {whitespace}");
+    assert_eq!(page_text(&mut a, whitespace_doc), ["Keep this line"]);
+}
+
+#[test]
 fn editing_existing_text_through_tools() {
     let dir = workdir("edit-text");
     let mut a = auto(&dir);
