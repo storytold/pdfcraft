@@ -591,10 +591,13 @@ impl PdfCraftApp {
         let queued = self.views.get(i).is_some_and(|v| v.session.pending_edit.is_some());
         let options = self.queued_choice_form(i);
         let scroll_field = self.queued_draft_object(i, true);
+        let scroll_som = scroll_field.and_then(|object| {
+            self.session.get(self.views[i].id)?.xfa_field_objects().into_iter().find_map(|(som, (_, field))| (object == field).then_some(som))
+        });
         let committed_field = self.queued_draft_object(i, false);
         let paragraph_page = self.queued_paragraph_page(i);
         let (other_applied, stay, scroll_generation) = self.apply_other_pane_edit(ctx, i);
-        self.follow_scroll_field(i, scroll_field);
+        self.follow_scroll_field(i, scroll_field, scroll_som.as_deref());
         let stale = !self.scroll_precedes_pending_edit(i) && self.discard_stale_split_edit(i, scroll_generation, committed_field, paragraph_page);
         self.remap_queued_choice(i, options.as_deref().map(Vec::as_slice));
         let modal = self.modal_open();
@@ -1083,7 +1086,7 @@ impl PdfCraftApp {
             self.apply_widget_follow(i, follow);
         }
         if !scroll_first {
-            self.follow_scroll_field(i, renamed);
+            self.follow_scroll_field(i, renamed, None);
             scroll = self.apply_scroll_commit(ctx, i, reopen);
         }
         // The older, refused draft wins over one the pass opened or refused itself.
@@ -1091,7 +1094,7 @@ impl PdfCraftApp {
             ScrollCommit::Settled => false,
             ScrollCommit::Refused => true,
             ScrollCommit::Reopen(draft) => {
-                self.reopen_scroll_draft(i, draft);
+                self.reopen_scroll_draft(i, draft, true);
                 true
             }
         };
@@ -1177,7 +1180,7 @@ impl PdfCraftApp {
             && !view.session.forms.settle_quietly
         {
             draft.obj = Some(object);
-            self.reopen_scroll_draft(i, draft);
+            self.reopen_scroll_draft(i, draft, false);
         }
         self.notify_tr("The document changed before this edit could be applied");
         true
@@ -1195,9 +1198,16 @@ impl PdfCraftApp {
         (field.obj == renamed.obj).then_some(field.obj)
     }
 
-    fn follow_scroll_field(&mut self, i: usize, target: Option<pdfcraft_cos::ObjRef>) {
+    fn follow_scroll_field(&mut self, i: usize, target: Option<pdfcraft_cos::ObjRef>, som: Option<&str>) {
         let (Some(target), Some(view)) = (target, self.views.get_mut(i)) else { return };
-        let field = self.session.get(view.id).and_then(|doc| doc.form.iter().find(|field| field.obj == target));
+        let field = self.session.get(view.id).and_then(|doc| {
+            doc.form.iter().find(|field| field.obj == target).or_else(|| {
+                // Relayout can replace an XFA field dictionary. Only its SOM path can
+                // distinguish the replacement from an unrelated field with the same name.
+                let (_, replacement) = doc.xfa_field_objects().remove(som?)?;
+                doc.form.iter().find(|field| field.obj == replacement)
+            })
+        });
         let Some(field) = field else {
             view.session.forms.scroll_commit = None;
             return;
@@ -1205,7 +1215,7 @@ impl PdfCraftApp {
         if let Some((Edit::SetFieldValue { name, .. }, draft)) = view.session.forms.scroll_commit.as_mut() {
             name.clone_from(&field.name);
             draft.name.clone_from(&field.name);
-            draft.obj = Some(target);
+            draft.obj = Some(field.obj);
         }
     }
 
@@ -1463,7 +1473,7 @@ impl PdfCraftApp {
     }
 
     /// Restore a rejected draft after the pass edit and its scripts can no longer change widget eligibility.
-    fn reopen_scroll_draft(&mut self, i: usize, mut draft: crate::forms_ui::Focus) {
+    fn reopen_scroll_draft(&mut self, i: usize, mut draft: crate::forms_ui::Focus, refused: bool) {
         // Use the field object captured before committing. It survives a rename, and a deleted
         // field must not reopen a different field with the same name.
         let found = self.views.get(i).and_then(|v| self.session.get(v.id)).and_then(|d| {
@@ -1479,7 +1489,7 @@ impl PdfCraftApp {
         draft.name = name;
         draft.widget = widget;
         if let Some(view) = self.views.get_mut(i) {
-            view.session.forms.refused_off_screen = Some((draft.name.clone(), draft.obj, draft.widget, draft.text.clone()));
+            view.session.forms.refused_off_screen = refused.then(|| (draft.name.clone(), draft.obj, draft.widget, draft.text.clone()));
             view.session.forms.focus = Some(draft);
             view.session.pending_page = Some(target);
         }
@@ -2128,6 +2138,11 @@ mod revert_draft_tests {
         assert_eq!(value_of(&app, "name"), ["Other pane"]);
         assert!(value_of(&app, "city").is_empty());
         assert_eq!(app.views[main].session.forms.focus.as_ref().unwrap().text, "Keep my typing");
+        assert!(app.views[main].session.forms.refused_off_screen.is_none());
+        let form = app.session.get(id).unwrap().form.clone();
+        crate::forms_ui::commit_off_screen(&mut app.views[main].session, &form);
+        assert!(app.process_pending_edits(&ctx));
+        assert_eq!(value_of(&app, "name"), ["Keep my typing"]);
     }
 
     #[test]
@@ -2154,6 +2169,30 @@ mod revert_draft_tests {
         let form = &app.session.get(id).unwrap().form;
         assert_eq!(form.len(), 1);
         assert_eq!(form[0].value, ["02/03/2026"]);
+    }
+
+    #[test]
+    fn a_split_scroll_draft_follows_a_relaid_out_xfa_field() {
+        let ctx = egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        let xml = pdfcraft_xfa::fixtures::growable_text_template(false);
+        app.open_bytes(&ctx, "growing.pdf", None, pdfcraft_xfa::fixtures::shell(&xml)).unwrap();
+        let id = app.views[0].id;
+        app.split_tab(&ctx, 0, false);
+        let other = app.views.iter().position(|v| v.place() == crate::panes::Place::Second).unwrap();
+        let main = 1 - other;
+        app.active = Some(main);
+        let form = app.session.get(id).unwrap().form.clone();
+        let field = form.iter().find(|f| f.name == "ACTIVIDADES").unwrap();
+        let long: String = (0..150).map(|i| format!("Row{i:03} {}sample\n", "sample ".repeat(8))).collect();
+        for (pane, text) in [(main, "Kept draft".to_string()), (other, long)] {
+            app.views[pane].session.forms.focus = Some(Focus { name: field.name.clone(), obj: Some(field.obj), ..focus(&text) });
+            crate::forms_ui::commit_off_screen(&mut app.views[pane].session, &form);
+            assert!(app.views[pane].session.forms.scroll_commit.is_some());
+        }
+
+        assert!(app.process_pending_edits(&ctx));
+        assert_eq!(value_of(&app, "ACTIVIDADES"), ["Kept draft"]);
     }
 
     #[test]
