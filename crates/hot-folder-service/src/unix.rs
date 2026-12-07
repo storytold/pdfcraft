@@ -85,7 +85,7 @@ pub fn status(executable: &Path, config: &Path) -> Result<Status, String> {
         }
         let enabled = crate::definitions::launchd_enabled(&String::from_utf8_lossy(&disabled.stdout))?;
         let state = command("/bin/launchctl", &["print", &format!("system/{}", crate::UNIX_LABEL)])?;
-        (enabled, state.status.success() && String::from_utf8_lossy(&state.stdout).contains("state = running"))
+        (enabled, state.status.success() && crate::definitions::launchd_running(&String::from_utf8_lossy(&state.stdout)))
     };
     #[cfg(not(target_os = "macos"))]
     let (enabled, running) = {
@@ -114,6 +114,9 @@ pub fn start() -> Result<(), String> {
     {
         let loaded = command("/bin/launchctl", &["print", &format!("system/{}", crate::UNIX_LABEL)])?;
         if loaded.status.success() {
+            if crate::definitions::launchd_running(&String::from_utf8_lossy(&loaded.stdout)) {
+                return Ok(());
+            }
             checked("/bin/launchctl", &["kickstart", &format!("system/{}", crate::UNIX_LABEL)])
         } else {
             checked("/bin/launchctl", &["bootstrap", "system", DEFINITION])
@@ -135,6 +138,30 @@ pub fn stop() -> Result<(), String> {
     }
 }
 
+fn verify_task_parent_dirs(config: &Path, uid: u32) -> Result<(), String> {
+    let parent = config.parent().ok_or("The task file has no parent directory")?;
+    for ancestor in parent.ancestors() {
+        let sym = std::fs::symlink_metadata(ancestor).map_err(|e| e.to_string())?;
+        if sym.file_type().is_symlink() && sym.uid() != 0 && sym.uid() != uid {
+            return Err(format!(
+                "Store the task file in directories owned by root or the service account without untrusted symlinks: {}",
+                ancestor.display()
+            ));
+        }
+    }
+    let canonical_parent = std::fs::canonicalize(parent).map_err(|e| e.to_string())?;
+    for ancestor in canonical_parent.ancestors() {
+        let meta = std::fs::metadata(ancestor).map_err(|e| e.to_string())?;
+        if !crate::definitions::task_parent_safe(meta.uid(), meta.gid(), meta.mode(), uid, cfg!(target_os = "macos")) {
+            return Err(format!(
+                "Store the task file in directories owned by root or the service account without group/other write access (unless sticky): {}",
+                ancestor.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn install(executable: &Path, config: &Path, account: &str) -> Result<(), String> {
     let uid = account_uid(account)?;
     // System startup must never execute a binary replaceable by a less-privileged user.
@@ -153,6 +180,7 @@ pub fn install(executable: &Path, config: &Path, account: &str) -> Result<(), St
     if !config_meta.is_file() || config_meta.uid() != uid || config_meta.mode() & 0o077 != 0 {
         return Err("The task file must be owned by the selected service account with owner-only permissions (chmod 600)".into());
     }
+    verify_task_parent_dirs(config, uid)?;
     let text = contents(&executable, config, account)?;
     if let Some(previous) = read_definition()? {
         if previous != text {
@@ -200,4 +228,37 @@ pub fn run(config: &Path, worker: Worker) -> Result<(), String> {
     let signal = stopping.clone();
     ctrlc::set_handler(move || signal.store(true, Ordering::SeqCst)).map_err(|e| e.to_string())?;
     worker(config, &stopping)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::verify_task_parent_dirs;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    #[test]
+    fn task_parent_dir_check_rejects_non_sticky_world_writable_parents() -> Result<(), String> {
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let parent = dir.path().join("config");
+        std::fs::create_dir(&parent).map_err(|e| e.to_string())?;
+        let task = parent.join("tasks.json");
+        std::fs::write(&task, "{}").map_err(|e| e.to_string())?;
+        let uid = std::fs::metadata(&parent).map_err(|e| e.to_string())?.uid();
+
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+        verify_task_parent_dirs(&task, uid)?;
+
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o777)).map_err(|e| e.to_string())?;
+        if verify_task_parent_dirs(&task, uid).is_ok() {
+            return Err("non-sticky world-writable parent directory must be rejected".into());
+        }
+
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o770)).map_err(|e| e.to_string())?;
+        if verify_task_parent_dirs(&task, uid).is_ok() {
+            return Err("non-sticky group-writable parent directory must be rejected".into());
+        }
+
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o1777)).map_err(|e| e.to_string())?;
+        verify_task_parent_dirs(&task, uid)?;
+        Ok(())
+    }
 }

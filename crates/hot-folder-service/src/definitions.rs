@@ -4,14 +4,30 @@
 pub fn account(value: &str) -> Result<(), String> {
     if value.is_empty()
         || value.len() > 64
-        || value == "root"
-        || value == "0"
+        || value.eq_ignore_ascii_case("root")
+        || value.bytes().all(|b| b == b'0')
         || value.starts_with('-')
         || !value.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
     {
         return Err("Choose an existing, non-root service account".into());
     }
     Ok(())
+}
+
+/// A task-file parent directory must not let another unprivileged account unlink or replace the
+/// mode-600 task file inside it. Sticky directories (such as `/tmp`) protect entries owned by the
+/// service account; non-sticky directories must be owned by root or the service account without
+/// group/other write access (except macOS's `root:admin` system folders).
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+pub fn task_parent_safe(owner_uid: u32, gid: u32, mode: u32, service_uid: u32, macos: bool) -> bool {
+    if owner_uid != 0 && owner_uid != service_uid {
+        return false;
+    }
+    if mode & 0o1000 != 0 {
+        return true;
+    }
+    let trusted_admin_group = macos && owner_uid == 0 && gid == 80;
+    mode & 0o002 == 0 && (mode & 0o020 == 0 || trusted_admin_group)
 }
 
 #[cfg(any(windows, test))]
@@ -49,6 +65,11 @@ pub fn systemd(executable: &str, config: &str, user: &str) -> Result<String, Str
         unit_argument(executable),
         unit_argument(config)
     ))
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub fn launchd_running(output: &str) -> bool {
+    output.lines().any(|line| line.trim() == "state = running")
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -106,11 +127,40 @@ mod tests {
         assert!(text.contains("\"/home/test/A%%$$B/tasks.json\""));
         assert!(text.contains("WantedBy=multi-user.target"));
         assert!(systemd("/bin/worker", "/tasks.json", "root").is_err());
+        assert!(systemd("/bin/worker", "/tasks.json", "ROOT").is_err());
+        assert!(systemd("/bin/worker", "/tasks.json", "0").is_err());
+        assert!(systemd("/bin/worker", "/tasks.json", "00").is_err());
+        assert!(systemd("/bin/worker", "/tasks.json", "000").is_err());
+        assert!(launchd("/bin/worker", "/tasks.json", "00").is_err());
+        assert!(systemd("/bin/worker", "/tasks.json", "1000").is_ok());
         assert!(systemd("/bin/worker", "/tasks.json", "user\nExecStart=bad").is_err());
         let plist = launchd("/Applications/PdfCraft Hot Folder.app/Contents/MacOS/worker", "/Users/A & B/<tasks>.json", "test").unwrap();
         assert!(plist.contains("A &amp; B/&lt;tasks&gt;.json"));
         assert!(plist.contains("<key>UserName</key><string>test</string>"));
         assert!(!plist.contains("/bin/sh"));
+    }
+
+    #[test]
+    fn launchd_running_matches_running_state_line() {
+        assert!(launchd_running("system/ai.storyteller.pdfcraft.hot-folder = {\n\tstate = running\n}"));
+        assert!(!launchd_running("system/ai.storyteller.pdfcraft.hot-folder = {\n\tstate = not running\n}"));
+        assert!(!launchd_running("system/ai.storyteller.pdfcraft.hot-folder = {\n\tstate = waiting\n}"));
+    }
+
+    #[test]
+    fn task_parent_directories_reject_untrusted_owners_and_non_sticky_writable_modes() {
+        assert!(task_parent_safe(0, 0, 0o40755, 1000, false));
+        assert!(task_parent_safe(1000, 1000, 0o40700, 1000, false));
+        assert!(task_parent_safe(1000, 1000, 0o40755, 1000, false));
+        assert!(task_parent_safe(0, 0, 0o41777, 1000, false));
+        assert!(task_parent_safe(0, 80, 0o40775, 1000, true));
+
+        assert!(!task_parent_safe(0, 80, 0o40775, 1000, false));
+        assert!(!task_parent_safe(1000, 80, 0o40775, 1000, true));
+        assert!(!task_parent_safe(1000, 1000, 0o40770, 1000, false));
+        assert!(!task_parent_safe(0, 0, 0o40777, 1000, false));
+        assert!(!task_parent_safe(1000, 1000, 0o40757, 1000, false));
+        assert!(!task_parent_safe(2000, 2000, 0o40755, 1000, false));
     }
     #[test]
     fn windows_binary_and_config_are_separate_quoted_arguments() {
