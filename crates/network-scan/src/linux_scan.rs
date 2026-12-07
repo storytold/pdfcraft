@@ -191,21 +191,22 @@ impl SaneScanner {
     }
 
     pub fn prepare_until(&self, settings: Settings, cancelled: impl Fn() -> bool) -> Result<SaneJob, String> {
-        self.prepare_with(settings, cancelled, Instant::now() + process::QUERY_TIMEOUT, process::query)
+        self.prepare_with(settings, cancelled, Instant::now, process::query)
     }
 
     fn prepare_with(
         &self,
         settings: Settings,
         cancelled: impl Fn() -> bool,
-        deadline: Instant,
+        now: impl Fn() -> Instant,
         validate: impl Fn(&[String], &dyn Fn() -> bool) -> Result<String, String>,
     ) -> Result<SaneJob, String> {
+        let deadline = now() + process::QUERY_TIMEOUT;
         let cancelled = latched_cancel(cancelled);
         let check_stop = || {
             if cancelled() {
                 Err("Scan cancelled.")
-            } else if Instant::now() >= deadline {
+            } else if now() >= deadline {
                 Err("The Linux scanner driver timed out validating the scan settings.")
             } else {
                 Ok(())
@@ -297,7 +298,7 @@ mod geometry_tests {
             .prepare_with(
                 settings,
                 || false,
-                Instant::now() + process::QUERY_TIMEOUT,
+                Instant::now,
                 |args, _| {
                     let value = |flag| &args[args.iter().position(|a| a == flag).unwrap() + 1];
                     value("-x").parse::<u32>().map_err(|_| "width requires an integer".to_owned())?;
@@ -319,7 +320,7 @@ mod geometry_tests {
         let result = scanner.prepare_with(
             settings,
             || cancel.get(),
-            Instant::now() + process::QUERY_TIMEOUT,
+            Instant::now,
             |_, stopped| {
                 calls.set(calls.get() + 1);
                 cancel.set(true);
@@ -335,18 +336,21 @@ mod geometry_tests {
     #[test]
     fn geometry_alternatives_share_one_deadline() {
         let (scanner, settings) = geometry_fixture();
-        let deadline = Instant::now() + std::time::Duration::from_millis(100);
+        let now = Cell::new(Instant::now());
+        let first_probe_time = process::QUERY_TIMEOUT / 2;
         let calls = Cell::new(0);
         let result = scanner.prepare_with(
             settings,
             || false,
-            deadline,
+            || now.get(),
             |_, stopped| {
+                assert!(!stopped());
                 calls.set(calls.get() + 1);
                 if calls.get() == 1 {
+                    now.set(now.get() + first_probe_time);
                     return Err("width requires an integer".into());
                 }
-                std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                now.set(now.get() + (process::QUERY_TIMEOUT - first_probe_time));
                 assert!(stopped());
                 Ok(String::new())
             },
