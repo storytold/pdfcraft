@@ -1903,13 +1903,15 @@ fn an_added_item_moves_between_pages() {
 /// names another font `/F1`, instead of failing or drawing in the target's face.
 #[test]
 fn a_moved_text_item_keeps_its_page_local_font() {
+    let native = "BT /PCAr1 9 Tf (Native) Tj ET";
     let objs = [
-        "<< /Type /Catalog /Pages 2 0 R >>",
-        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 600 800] >>",
-        "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
-        "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 6 0 R >> >> >>",
-        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>",
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 600 800] >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /Resources << /Font << /PCAr1 5 0 R >> >> /Contents 7 0 R >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /Resources << /Font << /PCAr1 6 0 R >> >> >>".to_string(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>".to_string(),
+        format!("<< /Length {} >>\nstream\n{native}\nendstream", native.len()),
     ];
     let mut bytes = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
@@ -1929,7 +1931,7 @@ fn a_moved_text_item_keeps_its_page_local_font() {
         rect: [72.0, 600.0, 300.0, 700.0],
         text: "Kept face".into(),
         size: 14.0,
-        font_resource: Some("F1".into()),
+        font_resource: Some("PCAr1".into()),
         ..AddedText::default()
     };
     add_content(&mut doc, 0, &Content::Text(text.clone())).unwrap();
@@ -1938,15 +1940,18 @@ fn a_moved_text_item_keeps_its_page_local_font() {
 
     let drawn = streams(&doc, 1).join("");
     assert!(drawn.contains("/PCA1 14 Tf"), "the source font is carried under a free name: {drawn}");
-    assert!(!drawn.contains("/F1 14 Tf"), "not the target's own /F1 (Courier): {drawn}");
+    assert!(!drawn.contains("/PCAr1 14 Tf"), "not the target's own /PCAr1 (Courier): {drawn}");
     let font = |page: usize, name: &str| {
         let p = &pdfcraft_model::pages(&doc)[page];
         let res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned())?;
         let fonts = res.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned())?;
         fonts.get(name.as_bytes()).and_then(Object::as_ref)
     };
-    assert_eq!(font(1, "PCA1"), font(0, "F1"), "the target draws the source page's font object");
-    assert_eq!(font(1, "F1").map(|r| r.num), Some(6), "the target keeps its own /F1");
+    assert_eq!(font(1, "PCA1"), font(0, "PCAr1"), "the target draws the source page's font object");
+    assert_eq!(font(1, "PCAr1").map(|r| r.num), Some(6), "the target keeps its own /PCAr1");
+    // The source page keeps the font its native text uses: the item only selected it.
+    assert_eq!(font(0, "PCAr1").map(|r| r.num), Some(5), "the source page keeps its own font");
+    assert!(streams(&doc, 0).join("").contains("/PCAr1 9 Tf (Native) Tj"), "its native text still draws");
     let all = list_added(&doc);
     let Content::Text(t) = &all.iter().find(|a| a.page == 1).unwrap().content else { panic!("still text") };
     assert_eq!(t.font_resource.as_deref(), Some("PCA1"), "the item reads back with the name it drew");
