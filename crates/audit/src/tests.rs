@@ -127,6 +127,30 @@ fn identity_matrix_between_rectangle_and_fill_still_covers_text() {
     }
 }
 
+/// #9421: a subpath the audit cannot read as a rectangle still paints. Here a polygon with an
+/// extra corner on its bottom edge, or a curved shape, lies over the text, and two rectangles
+/// would cut a hole over it on their own. The text is painted over an odd number of times
+/// (even-odd), or with a winding of one (nonzero), so it is hidden and must be found.
+#[test]
+fn a_hole_painted_over_by_a_subpath_that_is_no_rectangle_still_hides_the_text() {
+    let text = "BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\n0 g\n";
+    let polygon = "100 688 m 210 688 l 320 688 l 320 720 l 100 720 l h\n";
+    let curve = "100 688 m 320 688 l 320 720 l 100 720 l 100 700 100 690 100 688 c h\n";
+    for (shape, rects, fill) in [
+        (polygon, "90 680 240 50 re 100 688 220 32 re", "f*"),
+        (polygon, "90 680 240 50 re 320 688 -220 32 re", "f"),
+        (curve, "90 680 240 50 re 100 688 220 32 re", "f*"),
+    ] {
+        let content = format!("{text}{shape}{rects} {fill}\n");
+        let findings = audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run");
+        // Both rectangles now count as painted, and each lies over the text.
+        assert!(findings.iter().any(|f| f.covered_text.contains("SECRET")), "{content}: {findings:?}");
+    }
+    // The same rectangles alone still leave the text in their hole.
+    let content = format!("{text}90 680 240 50 re 100 688 220 32 re f*\n");
+    assert!(audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run").is_empty());
+}
+
 #[test]
 fn clean_document_has_no_findings() {
     let content = b"BT /F1 24 Tf 100 700 Td (nothing hidden here) Tj ET\n";

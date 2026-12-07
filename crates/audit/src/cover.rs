@@ -164,6 +164,9 @@ struct Path {
     /// A `re` drawn under a CTM that is not axis-aligned: it is kept as its bounding box, so a
     /// hole cut from that box can reach past the real inner shape.
     skewed: bool,
+    /// A subpath that encloses an area but is no rectangle (a polygon with an extra corner, a
+    /// curve): it is not kept, yet a fill paints it, over any hole the rectangles leave (#9421).
+    unread_area: bool,
 }
 
 impl Path {
@@ -181,10 +184,12 @@ impl Path {
 
     /// Ends the `m`/`l` subpath being built, keeping it when it is a rectangle.
     fn close_lines(&mut self) {
-        if let Some((pts, _)) = self.lines.take()
-            && let Some(r) = lines_rect(&pts)
-        {
-            self.keep(r);
+        if let Some((pts, _)) = self.lines.take() {
+            match lines_rect(&pts) {
+                Some(r) => self.keep(r),
+                // Fewer than three corners enclose nothing.
+                None => self.unread_area |= pts.len() >= 3,
+            }
         }
     }
 
@@ -204,6 +209,7 @@ impl Path {
             self.close_lines();
         }
         self.lines = None;
+        self.unread_area = true;
     }
 
     /// The rectangular subpaths a fill of this path paints, in user space. A path with more of
@@ -427,11 +433,12 @@ impl<'a> Walker<'a> {
             self.push_cover(path.stroked_rect(gs), gs, true, pos);
         }
         if !matches!(operator, b"S" | b"s" | b"n") && gs.alpha >= 1.0 {
-            let (even_odd, skewed) = (operator.ends_with(b"*"), path.skewed);
+            let (even_odd, whole) = (operator.ends_with(b"*"), path.skewed || path.unread_area);
             let rects = path.finish()?;
-            // A skewed rectangle's box overstates any hole it cuts: count every rectangle as
-            // painted, as past `MAX_EXACT_SUBPATHS`.
-            let painted = if skewed { rects.into_iter().map(|(r, _)| r).collect() } else { painted(rects, even_odd, &mut self.path_work)? };
+            // A skewed rectangle's box overstates any hole it cuts, and a subpath that is no
+            // rectangle paints over holes unseen (#9421): count every rectangle as painted, as
+            // past `MAX_EXACT_SUBPATHS`.
+            let painted = if whole { rects.into_iter().map(|(r, _)| r).collect() } else { painted(rects, even_odd, &mut self.path_work)? };
             let painted = join_touching(painted);
             if self.out.len().saturating_add(painted.len()) > MAX_PAGE_RECTS {
                 return Err(AuditError::TooManyComparisons);
@@ -569,6 +576,12 @@ impl<'a> Walker<'a> {
                         (Some((mut pts, false)), Some(p)) if pts.len() < 5 => {
                             pts.push(p);
                             Some((pts, false))
+                        }
+                        // A subpath of segments that can be no rectangle (a sixth corner, a
+                        // corner the audit cannot place) still encloses whatever it reaches.
+                        (Some((pts, false)), _) => {
+                            path.unread_area |= pts.len() >= 2;
+                            None
                         }
                         _ => None,
                     };
