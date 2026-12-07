@@ -1,6 +1,6 @@
 use super::common::{WidgetRest, clamp_opt, divide, flows_as_subform, is_row, moved, solid_extent, split_line, split_widget, widget_box};
 use super::items::Item;
-use super::keep::{self, Scope};
+use super::keep::{self, Run, Scope};
 use super::{
     Ctx, Frame, Hold, Layout, Layouter, MAX_DEPTH, MAX_INSTANCES, MAX_MEASURES, Node, Rect, SomIndices, Splitting, Subform, XfaError, data_path,
     subform_instances,
@@ -300,7 +300,7 @@ impl Layouter<'_> {
         }
     }
 
-    fn page_has_flow(&self) -> bool {
+    pub(super) fn page_has_flow(&self) -> bool {
         self.cur.as_ref().is_some_and(|c| c.placed || c.content > 0)
     }
 
@@ -327,28 +327,6 @@ impl Layouter<'_> {
         let Node::Subform(sf) = node else { return Ok(()) };
         self.check_measures()?;
         let prev_rect = self.cursor().0;
-        let before_target = sf.break_before_target.as_deref().and_then(|t| self.find_page_area(t));
-        if let Some(idx) = before_target {
-            self.select_break_area(idx);
-        }
-        if sf.break_before_page {
-            if self.page_has_flow() {
-                self.break_frames_to(0.0, true, before_target)?;
-            } else if let Some(idx) = before_target
-                && self.cur.as_ref().is_some_and(|c| c.area != idx)
-            {
-                self.switch_empty_page(idx)?;
-            }
-        }
-        // Overflow steers pages created while this subform (and its descendants) are open.
-        // Putting the previous selection back afterwards keeps a later sibling's untargeted
-        // break off this master. A descendant's explicit break bumps `preferred_epoch` and stays.
-        let overflow_area = sf.overflow_target.as_deref().and_then(|t| self.find_page_area(t));
-        let preferred_before_overflow = self.preferred_area;
-        let epoch_at_overflow = self.preferred_epoch;
-        if let Some(idx) = overflow_area {
-            self.preferred_area = Some(idx);
-        }
         // Data adds instances of a repeating subform (rows added in another viewer).
         let instances = self.laid_out_instances(node, &ctx.som);
         let ctx_parent = ctx;
@@ -356,91 +334,112 @@ impl Layouter<'_> {
             // Every instance spends budget, so nested repeats that place nothing still stop.
             self.measures.set(self.measures.get().saturating_add(1));
             self.check_measures()?;
-            let ctx = ctx_parent.with_som(&sf.common, sib + i);
-            let intact = sf.common.keep.intact;
+            // Each instance breaks on its own.
+            self.break_before(sf, depth == 0)?;
+            // Overflow steers pages created while this instance (and its descendants) is open.
+            // Putting the previous selection back afterwards keeps a later sibling's untargeted
+            // break off this master. A descendant's explicit break bumps `preferred_epoch` and
+            // stays.
+            let overflow_area = sf.overflow_target.as_deref().and_then(|t| self.find_page_area(t));
+            let preferred_before_overflow = self.preferred_area;
+            let epoch_at_overflow = self.preferred_epoch;
+            if let Some(idx) = overflow_area {
+                self.preferred_area = Some(idx);
+            }
             self.keep_before(node, avail.map_or(self.cursor().0.w, |a| a.1), ctx_parent, (depth, sib, i), (lead, tail))?;
-            let (rect, _, _) = self.cursor();
-            // When a break moved to a content area of a different width (such as switching from a
-            // portrait master to a landscape master), a width from the old content area no longer
-            // bounds this subform.
-            let (x, w) = match avail {
-                Some(av) if rect == prev_rect => av,
-                _ => self.frames.last().map_or((rect.x, rect.w), Frame::inner_width),
-            };
-            let w = clamp_opt(sf.common.w.unwrap_or(w), sf.common.min_w, sf.common.max_w).min(w.max(1.0));
-            let whole = intact == Some(Hold::ContentArea) && !self.breaks_intact(sf)?;
-            if !matches!(sf.layout, Layout::Tb | Layout::Table) || sf.common.h.is_some() || whole {
-                // Not splittable: one block.
-                let (_, h) = self.size_at(node, w, ctx_parent, depth, sib + i);
-                self.flow_block(node, x, (w, h), ctx_parent, depth, sib + i)?;
-                continue;
+            // A set's members are tied to what lies round the set (it is looked through).
+            let set_ties = (if i == 0 { lead } else { keep::tie(node, node) }, if i + 1 == instances { tail } else { None });
+            self.flow_instance(node, sf, (avail, prev_rect), ctx_parent, (depth, sib + i), set_ties)?;
+            if overflow_area.is_some() && self.preferred_epoch == epoch_at_overflow {
+                self.preferred_area = preferred_before_overflow;
             }
-            let m = sf.common.margin;
-            // Its border and fill go round what it takes from here, a part on each content area.
-            let framed = match self.flow_mark() {
-                Some(part) => {
-                    self.frames.push(Frame {
-                        x,
-                        w,
-                        margin: m,
-                        border: sf.common.border.clone(),
-                        width_limits: sf.common.w.is_none().then_some((sf.common.min_w, sf.common.max_w)),
-                        part,
-                        parts: Vec::new(),
-                        lost: false,
-                        held: false,
-                    });
-                    true
-                }
-                None => false,
-            };
-            self.advance(m.top);
-            let mut cur_rect = rect;
-            let mut inner_x = x + m.left;
-            let mut inner_w = (w - m.horizontal()).max(1.0);
-            match sf.layout {
-                Layout::Table => self.flow_table(sf, inner_x, inner_w, &ctx, depth)?,
-                _ => {
-                    // A set's members are tied to what lies round the set (it is looked through).
-                    let mut scope = Scope::new(&sf.children, &ctx, depth + 1);
-                    if sf.set {
-                        scope.lead = if i == 0 { lead } else { keep::tie(node, node) };
-                        scope.tail = if i + 1 == instances { tail } else { None };
-                    }
-                    for (ci, child) in sf.children.iter().enumerate() {
-                        if !child.common().presence.occupies() {
-                            continue;
-                        }
-                        let (r, _, _) = self.cursor();
-                        if r != cur_rect && sf.common.w.is_none() {
-                            cur_rect = r;
-                            if framed && let Some(f) = self.frames.last() {
-                                (inner_x, inner_w) = f.inner_width();
-                            }
-                        }
-                        if flows_as_subform(child) {
-                            self.pass_ties(&scope, ci, inner_w);
-                            self.flow_subform(child, Some((inner_x, inner_w)), &ctx, depth + 1, scope.sib(ci, 0))?;
-                            continue;
-                        }
-                        self.flow_instances(&scope, ci, inner_x, inner_w)?;
-                    }
-                }
+            self.break_after(sf)?;
+        }
+        Ok(())
+    }
+
+    /// One instance of flowed subform `sf` (`node`), at SOM sibling index `sib`. `avail`: the
+    /// room the parent gave, which holds while the flow is still in `prev_rect`. `set_ties`: what
+    /// a set's members are tied to before and after it ([`keep::Scope`]).
+    fn flow_instance(
+        &mut self,
+        node: &Node,
+        sf: &Subform,
+        (avail, prev_rect): (Option<(f64, f64)>, Rect),
+        ctx_parent: &Ctx,
+        (depth, sib): (usize, usize),
+        (lead, tail): (Hold, Option<Run>),
+    ) -> Result<(), XfaError> {
+        let ctx = ctx_parent.with_som(&sf.common, sib);
+        let (rect, _, _) = self.cursor();
+        // When a break moved to a content area of a different width (such as switching from a
+        // portrait master to a landscape master), a width from the old content area no longer
+        // bounds this subform.
+        let (x, w) = match avail {
+            Some(av) if rect == prev_rect => av,
+            _ => self.frames.last().map_or((rect.x, rect.w), Frame::inner_width),
+        };
+        let w = clamp_opt(sf.common.w.unwrap_or(w), sf.common.min_w, sf.common.max_w).min(w.max(1.0));
+        let whole = sf.common.keep.intact == Some(Hold::ContentArea) && !self.breaks_intact(sf)?;
+        if !matches!(sf.layout, Layout::Tb | Layout::Table) || sf.common.h.is_some() || whole {
+            // Not splittable: one block.
+            let (_, h) = self.size_at(node, w, ctx_parent, depth, sib);
+            return self.flow_block(node, x, (w, h), ctx_parent, depth, sib);
+        }
+        let m = sf.common.margin;
+        // Its border and fill go round what it takes from here, a part on each content area.
+        let framed = match self.flow_mark() {
+            Some(part) => {
+                self.frames.push(Frame {
+                    x,
+                    w,
+                    margin: m,
+                    border: sf.common.border.clone(),
+                    width_limits: sf.common.w.is_none().then_some((sf.common.min_w, sf.common.max_w)),
+                    part,
+                    parts: Vec::new(),
+                    lost: false,
+                    held: false,
+                });
+                true
             }
-            self.advance(m.bottom);
-            if framed && let Some(frame) = self.frames.pop() {
-                self.finish_frame(frame)?;
+            None => false,
+        };
+        self.advance(m.top);
+        let mut cur_rect = rect;
+        let mut inner_x = x + m.left;
+        let mut inner_w = (w - m.horizontal()).max(1.0);
+        match sf.layout {
+            Layout::Table => self.flow_table(sf, inner_x, inner_w, &ctx, depth)?,
+            _ => {
+                let mut scope = Scope::new(&sf.children, &ctx, depth + 1);
+                if sf.set {
+                    scope.lead = lead;
+                    scope.tail = tail;
+                }
+                for (ci, child) in sf.children.iter().enumerate() {
+                    if !child.common().presence.occupies() {
+                        continue;
+                    }
+                    let (r, _, _) = self.cursor();
+                    if r != cur_rect && sf.common.w.is_none() {
+                        cur_rect = r;
+                        if framed && let Some(f) = self.frames.last() {
+                            (inner_x, inner_w) = f.inner_width();
+                        }
+                    }
+                    if flows_as_subform(child) {
+                        self.pass_ties(&scope, ci, inner_w);
+                        self.flow_subform(child, Some((inner_x, inner_w)), &ctx, depth + 1, scope.sib(ci, 0))?;
+                        continue;
+                    }
+                    self.flow_instances(&scope, ci, inner_x, inner_w)?;
+                }
             }
         }
-        if overflow_area.is_some() && self.preferred_epoch == epoch_at_overflow {
-            self.preferred_area = preferred_before_overflow;
-        }
-        if sf.break_after_page {
-            let after_target = sf.break_after_target.as_deref().and_then(|t| self.find_page_area(t));
-            if let Some(idx) = after_target {
-                self.select_break_area(idx);
-            }
-            self.break_frames_to(0.0, true, after_target)?;
+        self.advance(m.bottom);
+        if framed && let Some(frame) = self.frames.pop() {
+            self.finish_frame(frame)?;
         }
         Ok(())
     }

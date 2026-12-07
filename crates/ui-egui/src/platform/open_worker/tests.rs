@@ -178,7 +178,11 @@ impl Rig {
     /// Whether a notice on screen says `text`.
     fn notice_says(&self, text: &str) -> bool {
         use egui_kittest::kittest::NodeT as _;
-        self.h.query_all_by_label_contains(text).any(|node| node.accesskit_node().role() == egui::accesskit::Role::Status)
+        self.h.query_all_by_label_contains(text).any(|node| {
+            let card = node.accesskit_node();
+            matches!(card.role(), egui::accesskit::Role::Label | egui::accesskit::Role::Status | egui::accesskit::Role::Alert)
+                && card.children().next().is_some()
+        })
     }
 
     fn password_dialog(&self) -> bool {

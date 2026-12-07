@@ -10,6 +10,21 @@ impl TextLine {
         self.origin.baseline
     }
 
+    /// The text rise (`Ts`, §9.3.7) the line starts drawn with, as the height it moves the
+    /// baseline in user space: positive is raised (a superscript), negative lowered (a
+    /// subscript), zero on the baseline. On upright text, `origin_baseline() - rise()` is the
+    /// unraised baseline.
+    pub fn rise(&self) -> f64 {
+        self.origin.state.rise * self.rise_scale()
+    }
+
+    /// How far one unit of `Ts` moves the baseline across itself in user space: the text space y
+    /// axis's part square to the baseline, so a slanted y axis counts only its height.
+    pub(crate) fn rise_scale(&self) -> f64 {
+        let m = Matrix(self.origin.tm).then(&Matrix(self.origin.ctm));
+        to_frame(direction(&m), (m.0[2], m.0[3])).1
+    }
+
     /// Paint position of the line's first operator: `(content-stream index, operator index in
     /// the page's joined stream)`. A line joins runs painted at different times, so anything
     /// painted after this position may lie on top of part of it.
