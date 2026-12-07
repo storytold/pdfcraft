@@ -286,14 +286,19 @@ impl Path {
 const MAX_POLYGON_CORNERS: usize = 4096;
 
 /// Whether the closed polygon through `pts` encloses an area: three or more corners not all on
-/// one line, by the shoelace sum (in square points, with room for CTM rounding).
-fn encloses_area(pts: &[[f64; 2]]) -> bool {
-    if pts.len() < 3 {
-        return false;
-    }
-    let twice: f64 = pts.iter().zip(pts.iter().cycle().skip(1)).map(|(a, b)| a[0] * b[1] - b[0] * a[1]).sum();
-    // A sum that is not a number counts as an area: the audit would rather report than miss.
-    twice.is_nan() || twice.abs() > 1e-6
+/// one line (within a millionth of a point, for CTM rounding). A signed area would not do: the
+/// two lobes of a figure eight cancel, though both are painted.
+pub(crate) fn encloses_area(pts: &[[f64; 2]]) -> bool {
+    const EPS: f64 = 1e-6;
+    let Some(&a) = pts.first() else { return false };
+    let Some(&b) = pts.iter().find(|p| (p[0] - a[0]).hypot(p[1] - a[1]) > EPS) else { return false };
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let len = dx.hypot(dy);
+    // A distance that is not a number counts as off the line: the audit would rather report than miss.
+    pts.iter().any(|p| {
+        let off = ((p[0] - a[0]) * dy - (p[1] - a[1]) * dx).abs() / len;
+        off.is_nan() || off > EPS
+    })
 }
 
 fn lines_rect(pts: &[[f64; 2]]) -> Option<([f64; 4], i8)> {
@@ -347,6 +352,10 @@ enum Rule {
 /// so rectangles of different heights side by side still cover a word together.
 pub(crate) fn painted_whole(rects: Vec<([f64; 4], i8)>, work: &mut usize) -> Result<Vec<[f64; 4]>, AuditError> {
     let own: Vec<[f64; 4]> = rects.iter().map(|(r, _)| *r).collect();
+    // Past the subpaths whose region is worked out, the union is the rectangles themselves.
+    if own.len() <= 1 || own.len() > MAX_EXACT_SUBPATHS {
+        return Ok(own);
+    }
     // The union's pieces can cut a rectangle into bands, each too thin for a word it covers whole;
     // every rectangle is painted whole, so each stays a cover too, and a piece of the union is
     // added only where no rectangle holds it.
