@@ -382,17 +382,26 @@ fn fitted_box(doc: &Document, r: ObjRef, text: &str) -> Option<[f64; 4]> {
     let w = if w.is_finite() && w >= 1.0 {
         w
     } else {
-        // No usable old width: fall back to the creation-time width (at most 300 pt).
-        let longest = text.lines().map(|l| measure(l, size)).fold(0.0, f64::max);
+        // No usable old width: fall back to the creation-time width (at most 300 pt). Arabic and
+        // Hebrew are measured as the shaped writer draws them, not as placeholder widths.
+        let longest = shaped_text_box(text)
+            .then(|| pdfcraft_fonts::appearance_text::wrap_with_latin(text, size, f64::MAX, face).ok())
+            .flatten()
+            .map_or_else(|| text.lines().map(|l| measure(l, size)).fold(0.0, f64::max), |lines| lines.iter().map(|l| l.width).fold(0.0, f64::max));
         (longest + 2.0 * pad + 4.0).clamp(40.0, 300.0)
     };
     let width = (w - 2.0 * pad).max(1.0);
-    let text_height = if pdfcraft_fonts::appearance_text::has_shaped_text(text) && pdfcraft_fonts::appearance_text::can_shape(text) {
+    let text_height = if shaped_text_box(text) {
         pdfcraft_fonts::appearance_text::height(&pdfcraft_fonts::appearance_text::wrap_with_latin(text, size, width, face).ok()?, size)
     } else {
         appearance::text_lines_height(&pdfcraft_fonts::wrap_with(text, size, width, measure), size)
     };
     Some([x0, top - text_height - 2.0 * pad - 2.0, x0 + w, top])
+}
+
+/// Whether a text box's appearance draws `text` with the Arabic and Hebrew writer.
+fn shaped_text_box(text: &str) -> bool {
+    pdfcraft_fonts::appearance_text::has_shaped_text(text) && pdfcraft_fonts::appearance_text::can_shape(text)
 }
 
 /// Reply to a comment; returns the reply's index in the page's `/Annots`.

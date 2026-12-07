@@ -6313,6 +6313,28 @@ fn marked_hebrew_and_arabic_text_boxes_use_shaped_width_and_wrap_count() {
     assert_eq!(appearance::wrap(plain, 12.0, 35.0), pdfcraft_fonts::wrap(plain, 12.0, 35.0));
 }
 
+/// A text box with no usable width takes its creation-time width again when its text is edited:
+/// vocalized Arabic and Hebrew are measured as they are drawn, not one placeholder per letter and mark.
+#[test]
+fn a_text_box_without_a_width_is_refitted_to_its_shaped_text() {
+    if pdfcraft_fonts::document_hebrew_font(false).is_none() || pdfcraft_fonts::document_arabic_font().is_none() {
+        return;
+    }
+    for typed in ["\u{5e9}\u{5c1}\u{5b8}\u{5dc}\u{5d5}\u{5b9}\u{5dd}", "\u{627}\u{644}\u{633}\u{651}\u{64e}\u{644}\u{64e}\u{627}\u{645}\u{64f}"] {
+        let mut doc = fixture();
+        let t = add_annotation(&mut doc, &new(0, Shape::TextBox { rect: [100.0, 680.0, 304.0, 712.0], font_size: 24.0 }), &meta("t")).unwrap();
+        let (_, r) = annot_ref(&mut doc, 0, t).unwrap();
+        doc.update_dict(r, |d| d.set(b"Rect".to_vec(), num_array(&[100.0, 680.0, 100.0, 712.0]))).unwrap();
+        set_contents(&mut doc, 0, t, typed, &meta("")).unwrap();
+        let fitted = rect(&list(&doc, 0)[t]);
+        let shaped = appearance::shaped_width(typed, 24.0).unwrap();
+        let placeholders = appearance::text_width(typed, 24.0);
+        assert!(placeholders > shaped + 10.0, "the fixture's marks would widen a placeholder measure: {placeholders} vs {shaped}");
+        let width = fitted[2] - fitted[0];
+        assert!(width > shaped && width < placeholders, "{typed:?}: box {width} for {shaped} pt of drawn text");
+    }
+}
+
 /// Line captions still draw Helvetica placeholders for unsupported script characters. Their
 /// origin and stroke gap must measure those placeholders, even when a script face is available.
 #[test]
