@@ -301,6 +301,114 @@ fn a_short_last_line_under_its_number_comes_after_its_sentence() {
     assert!(in_turn, "a clause came apart:\n{text}");
 }
 
+/// The clauses above set solid, 10 pt type on 10 pt lines: two lines apart, each number stacks with the next one as the
+/// block rule stacks lines, so the clauses are items of one list. Each short last line under its number is still read
+/// after its own sentence and before the next number. Two and three clauses, drawn clause by clause and with the
+/// sentences first.
+#[test]
+fn a_short_last_line_under_its_number_comes_before_the_next_number_when_set_solid() {
+    let sentences =
+        ["Clause one has a value sentence that wraps", "Clause two has a value sentence that wraps", "Clause three has a value sentence that wraps"];
+    let mut failures = Vec::new();
+    for count in [2, 3] {
+        for sentences_first in [false, true] {
+            let clause = |i: usize| {
+                let y = 300.0 - 20.0 * i as f32;
+                [(["1", "2", "3"][i], 40.0, y, 10.0), (sentences[i], 100.0, y, 10.0), ("here.", 40.0, y - 10.0, 10.0)]
+            };
+            let runs: Vec<_> = if sentences_first {
+                (0..count).map(|i| clause(i)[1]).chain((0..count).flat_map(|i| [clause(i)[0], clause(i)[2]])).collect()
+            } else {
+                (0..count).flat_map(clause).collect()
+            };
+            let text = extract(&runs);
+            let rows: Vec<String> = sentences.iter().take(count).enumerate().map(|(i, sentence)| format!("{} {sentence}", i + 1)).collect();
+            let want: Vec<&str> = rows.iter().flat_map(|row| [row.as_str(), "here."]).collect();
+            if !reads_in_turn(&text, &want) {
+                failures.push(format!("{count} clauses, sentences first: {sentences_first}\n{text}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "a clause's last line left it:\n{}", failures.join("\n"));
+}
+
+/// Lists set solid, so that the line under an item's marker comes between two items of one list: after a row of short
+/// cells, the line under its code; a clause whose last line is two short lines, before a clause with one; and a clause
+/// under a heading set close above it. Each such line is read after its own item's row and before the next item, and
+/// never with the line above the item. Each drawn line by line and column by column; the schedule's cells are more than
+/// three heights apart, so drawn line by line they stay segments of their own, and one name runs into its finish.
+#[test]
+fn a_line_under_a_list_item_set_solid_stays_with_its_item() {
+    let sentence = |text: &'static str, y: f32| (text, 100.0, y, 10.0);
+    let schedule = (
+        "Courier",
+        vec![
+            ("1.01", 130.0, 312.0, 10.0),
+            ("Bedroom 1", 190.0, 312.0, 10.0),
+            ("Carpet", 305.0, 312.0, 10.0),
+            ("(en)", 130.0, 302.0, 10.0),
+            ("1.02", 130.0, 292.0, 10.0),
+            ("Wardrobe and linen", 190.0, 292.0, 10.0),
+            ("Carpet", 305.0, 292.0, 10.0),
+            ("1.03", 130.0, 282.0, 10.0),
+            ("Hallway", 190.0, 282.0, 10.0),
+            ("Carpet", 305.0, 282.0, 10.0),
+        ],
+        vec!["1.01 Bedroom 1 Carpet", "(en)", "1.02 Wardrobe and linen Carpet", "1.03 Hallway Carpet"],
+    );
+    let two_lines = (
+        "Helvetica",
+        vec![
+            ("1", 40.0, 300.0, 10.0),
+            sentence("Clause one has a value sentence that wraps", 300.0),
+            ("here and", 40.0, 290.0, 10.0),
+            ("there.", 40.0, 280.0, 10.0),
+            ("2", 40.0, 270.0, 10.0),
+            sentence("Clause two has a value sentence that wraps", 270.0),
+            ("here.", 40.0, 260.0, 10.0),
+            ("3", 40.0, 250.0, 10.0),
+            sentence("Clause three has a value sentence that wraps", 250.0),
+        ],
+        vec![
+            "1 Clause one has a value sentence that wraps",
+            "here and",
+            "there.",
+            "2 Clause two has a value sentence that wraps",
+            "here.",
+            "3 Clause three has a value sentence that wraps",
+        ],
+    );
+    let heading = (
+        "Helvetica",
+        vec![
+            ("Notes to the rules", 40.0, 310.0, 10.0),
+            ("1", 40.0, 300.0, 10.0),
+            sentence("Clause one has a value sentence that wraps", 300.0),
+            ("here.", 40.0, 290.0, 10.0),
+        ],
+        vec!["Notes to the rules", "1 Clause one has a value sentence that wraps", "here."],
+    );
+    let mut failures = Vec::new();
+    for (layout, (font, runs, want)) in [("cells", schedule), ("two short lines", two_lines), ("heading", heading)] {
+        for by_column in [false, true] {
+            let text = extract_in(font, &column_by_column(&runs, by_column));
+            if !reads_in_turn(&text, &want) {
+                failures.push(format!("{layout}, drawn column by column: {by_column}\n{text}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "a line left its list item:\n{}", failures.join("\n"));
+}
+
+/// `runs` as drawn, or column by column: the left-most first, each from its top line down.
+fn column_by_column<'a>(runs: &[(&'a str, f32, f32, f32)], by_column: bool) -> Vec<(&'a str, f32, f32, f32)> {
+    let mut runs = runs.to_vec();
+    if by_column {
+        runs.sort_by(|a, b| a.1.total_cmp(&b.1).then(b.2.total_cmp(&a.2)));
+    }
+    runs
+}
+
 /// Three short cells on a line are a table row, not a label and its value: the top lines of three phone entries stay
 /// apart even when the numbers under the last two nearly touch and run together into one line under both.
 #[test]

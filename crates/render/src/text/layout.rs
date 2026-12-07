@@ -218,11 +218,12 @@ pub(super) fn union(a: &mut [f32; 4], b: &[f32; 4]) {
 ///    is a table cell padded with spaces with the next cell of its row (`PADDED_FIELD`).
 /// 2. *Blocks:* segments stacked with line-sized gaps and overlapping horizontally. In a list item's
 ///    first row ([`list_item_rows`]) the marker, its text and the row's further cells each start a
-///    block of its own, and nothing joins the marker's block (#9144).
+///    block of its own, and nothing joins the marker's block (#9144). An item's lines run down to
+///    the next item's row: no line joins a block across a list item's row.
 /// 3. *Block order:* repeatedly take the top-most remaining block, preferring a block to its left
 ///    that overlaps it vertically (so columns read left, then right). A list item's row is read
-///    across, marker, text and cells, and then comes the next item of its list on the line under
-///    it. A column goes on first (#3658):
+///    across, marker, text and cells, then the item's own lines (under its marker or text, above the
+///    next item's marker), and then comes the next item of its list. A column goes on first (#3658):
 ///    the nearest block below the last one, overlapping it horizontally and at most 2.5 heights of
 ///    its last line below it, comes next, unless an unread block sits above it in its own span, sits
 ///    beside it on its left, or shares its first line (the first lines overlap by at least 30% of the
@@ -373,7 +374,7 @@ struct ListRows {
     /// Whether a segment is in a list item's first row: its marker, the start of its text or a further cell. Each starts a
     /// block of its own.
     in_row: Vec<bool>,
-    /// For a list item's marker, the marker of the next item of its list, on the line under it.
+    /// For a list item's marker, the marker of the next item of its list, stacked under it.
     next_item: Vec<Option<usize>>,
     /// For the start of a list item's text and for each further cell of its row, the item's marker.
     marker_of: Vec<Option<usize>>,
@@ -417,17 +418,9 @@ fn list_item_rows(segs: &[Seg], glyphs: &[&TextGlyph]) -> ListRows {
     for &m in &queue {
         rows.text_of[m] = next_on_line[m];
     }
-    // The markers by top, for the ones stacked with a list's marker. Two segments are stacked when the block rule would
-    // put the lower one under the upper one: less than 1.1 heights apart, overlapping horizontally by 30% of the
-    // narrower, of nearly one height.
+    // The markers by top, for the ones stacked with a list's marker.
     let mut markers: Vec<usize> = (0..n).filter(|&m| marker[m]).collect();
     markers.sort_by(|a, b| segs[*a].bbox[1].total_cmp(&segs[*b].bbox[1]));
-    let stacked = |upper: &Seg, lower: &Seg| {
-        let vgap = lower.bbox[1] - upper.bbox[3];
-        let overlap = lower.bbox[2].min(upper.bbox[2]) - lower.bbox[0].max(upper.bbox[0]);
-        let minw = (lower.bbox[2] - lower.bbox[0]).min(upper.bbox[2] - upper.bbox[0]).max(1.0);
-        vgap > -upper.h * 0.5 && vgap < upper.h.max(lower.h) * 1.1 && overlap > minw * 0.3 && (upper.h / lower.h - 1.0).abs() < 0.6
-    };
     while let Some(m) = queue.pop() {
         let sm = &segs[m];
         // Heights differ by less than 60%, so a stacked marker's top is within four heights of this one's.
@@ -464,6 +457,15 @@ fn list_item_rows(segs: &[Seg], glyphs: &[&TextGlyph]) -> ListRows {
         }
     }
     rows
+}
+
+/// Whether the block rule would put segment `lower` under `upper`: less than 1.1 heights apart, overlapping horizontally
+/// by 30% of the narrower, of nearly one height.
+fn stacked(upper: &Seg, lower: &Seg) -> bool {
+    let vgap = lower.bbox[1] - upper.bbox[3];
+    let overlap = lower.bbox[2].min(upper.bbox[2]) - lower.bbox[0].max(upper.bbox[0]);
+    let minw = (lower.bbox[2] - lower.bbox[0]).min(upper.bbox[2] - upper.bbox[0]).max(1.0);
+    vgap > -upper.h * 0.5 && vgap < upper.h.max(lower.h) * 1.1 && overlap > minw * 0.3 && (upper.h / lower.h - 1.0).abs() < 0.6
 }
 
 /// [`layout`] as the reading order of indices into `glyphs`, with each one's line and word gap.
@@ -625,6 +627,14 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
     let rtl_segments: Vec<bool> = segs.iter().map(|segment| segment.has_rtl(&glyphs)).collect();
     let rows = list_item_rows(&segs, &glyphs);
     let (row_value, in_row) = (&rows.text_of, &rows.in_row);
+    // The segments of list items' first rows by top, and whether one of them is stacked under `upper` and over `lower`.
+    let mut row_segs: Vec<usize> = (0..segs.len()).filter(|&i| in_row[i]).collect();
+    row_segs.sort_by(|a, b| segs[*a].bbox[1].total_cmp(&segs[*b].bbox[1]));
+    let across_row = |upper: &Seg, lower: &Seg| {
+        let from = row_segs.partition_point(|&x| segs[x].bbox[1] <= upper.bbox[1]);
+        let to = row_segs.partition_point(|&x| segs[x].bbox[1] < lower.bbox[1]);
+        row_segs.get(from..to).unwrap_or_default().iter().any(|&x| stacked(upper, &segs[x]) && stacked(&segs[x], lower))
+    };
     let mut blocks: Vec<(Vec<usize>, [f32; 4])> = Vec::new();
     // The block each segment is in.
     let mut block_of = vec![0; segs.len()];
@@ -650,6 +660,9 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
                 // marker's edge, or a blank line, and read in the marker's block it would come between the marker
                 // and its text.
                 && row_value[m].is_none()
+                // Nor does a line join a block across a list item's row, as lines set solid can: under that row it is
+                // that item's line, and read in the block above it would come before the item.
+                && !across_row(last, s)
                 })
             })
             .flatten();
@@ -663,6 +676,22 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
             None => {
                 block_of[si] = blocks.len();
                 blocks.push((vec![si], s.bbox));
+            }
+        }
+    }
+    // A list item's own lines: the blocks whose first line is stacked under its marker or its text and starts above the
+    // next item's marker. Blocks are made in order of their first line's top.
+    let mut item_of_line: Vec<Option<usize>> = vec![None; blocks.len()];
+    let first_top = |(members, bb): &(Vec<usize>, [f32; 4])| members.first().map_or(bb[1], |&f| segs[f].bbox[1]);
+    for m in 0..segs.len() {
+        let Some(k) = rows.next_item[m] else { continue };
+        let from = blocks.partition_point(|b| first_top(b) <= segs[m].bbox[1]);
+        let to = blocks.partition_point(|b| first_top(b) < segs[k].bbox[1]);
+        for b in from..to {
+            let Some(&f) = blocks[b].0.first() else { continue };
+            let under = |r: usize| stacked(&segs[r], &segs[f]);
+            if item_of_line[b].is_none() && !in_row[f] && (under(m) || row_value[m].is_some_and(under)) {
+                item_of_line[b] = Some(m);
             }
         }
     }
@@ -744,13 +773,18 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
             })
             .map(|v| block_of[v])
             .filter(|b| remaining.contains(b));
-        // A list item's text or cell read, the next cell of its row comes next, and after the row the next item of its list.
+        // A list item's text or cell read, the next cell of its row comes next, and after the row the next item of its list,
+        // unless one of the item's own lines is still unread: the top one of those comes first.
         let next_item = block_order
             .last()
             .and_then(|&prev| blocks[prev].0.first())
             .and_then(|&t| {
                 let m = rows.marker_of[t]?;
-                rows.next_cell[t].map(|c| block_of[c]).filter(|b| remaining.contains(b)).or_else(|| rows.next_item[m].map(|k| block_of[k]))
+                rows.next_cell[t]
+                    .map(|c| block_of[c])
+                    .filter(|b| remaining.contains(b))
+                    .or_else(|| remaining.iter().copied().filter(|&b| item_of_line[b] == Some(m)).min())
+                    .or_else(|| rows.next_item[m].map(|k| block_of[k]))
             })
             .filter(|b| remaining.contains(b));
         let pick = marker_text.or(next_item).or(next_in_column).unwrap_or_else(|| {
