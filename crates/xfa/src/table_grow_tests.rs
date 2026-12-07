@@ -296,3 +296,16 @@ fn a_caption_beside_a_field_without_a_width_keeps_the_room_it_was_fitted_with() 
     assert!(grown.w < fixed.w, "the field is fitted, not given the whole line: {grown:?}");
     assert!(near(grown.x, fixed.x), "its caption keeps all the room it takes in a wide field: {grown:?} vs {fixed:?}");
 }
+
+#[test]
+fn a_table_of_two_long_text_cells_stays_inside_the_content_area() {
+    let long = "a value far longer than the content area is wide, so that its column, fitted to it, would be \
+                as wide as the whole table and push the next column off the page";
+    let text = |name: &str| format!(r#"<field name="{name}"><ui><textEdit multiLine="1"/></ui><value><text>{long}</text></value></field>"#);
+    let alone = find(&boxes(&table("", &[row("row", &[text("a")])])), "a");
+    let all = boxes(&table("", &[row("row", &[text("a"), text("b")])]));
+    let (a, b) = (find(&all, "a"), find(&all, "b"));
+    assert!(b.x + b.w <= 36.0 + 540.0 + 0.01, "the second column ends inside the content area: {a:?} {b:?}");
+    assert!(near(a.w, b.w), "the columns share the room in proportion to their fitted widths: {a:?} {b:?}");
+    assert!(a.h > alone.h, "the text wraps to the narrower column: {a:?} vs {alone:?}");
+}

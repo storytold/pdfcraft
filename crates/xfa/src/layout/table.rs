@@ -121,6 +121,23 @@ fn row_columns(row: &Subform) -> usize {
     spans(row, 0).iter().map(|&(_, _, n)| n).fold(0usize, usize::saturating_add)
 }
 
+/// Narrow the fitted columns (those `widths` leaves open) to what the listed ones leave of
+/// `inner_w`, in proportion to their `fitted` widths, when together they are wider.
+fn share_what_is_left(widths: &[Option<f64>], fitted: &mut [f64], inner_w: f64) {
+    let listed: f64 = widths.iter().flatten().map(|w| w.max(0.0)).sum();
+    let left = (inner_w - listed).max(0.0);
+    let open: f64 = widths.iter().zip(fitted.iter()).filter(|(w, _)| w.is_none()).map(|(_, f)| f.max(0.0)).sum();
+    if !(open > left && open.is_finite() && left.is_finite()) {
+        return;
+    }
+    let share = left / open;
+    for (w, f) in widths.iter().zip(fitted.iter_mut()) {
+        if w.is_none() {
+            *f = f.max(0.0) * share;
+        }
+    }
+}
+
 /// The rows of table `sf`: each one's index among `sf`'s children, its node and its subform.
 fn rows(sf: &Subform) -> impl Iterator<Item = (usize, &Node, &Subform)> {
     sf.children.iter().enumerate().filter_map(|(i, c)| match c {
@@ -153,8 +170,10 @@ impl Layouter<'_> {
     /// The widths of table `sf`'s columns within `inner_w`; `ctx` is the table's own. There are
     /// as many columns as `columnWidths` lists or the longest row's cells cover, whichever is
     /// more. A listed width is kept; a column listed as `-1`, or not listed at all, is as wide as
-    /// the widest cell in it that covers that column alone (XFA 3.3 p. 328). A row outside a
-    /// table has one column, all of `inner_w`.
+    /// the widest cell in it that covers that column alone (XFA 3.3 p. 328), as long as the
+    /// fitted columns fit what the listed ones leave of `inner_w`; when they don't, that room is
+    /// shared among them in proportion to their fitted widths, and their cells wrap to it. A row
+    /// outside a table has one column, all of `inner_w`.
     pub(super) fn columns(&self, sf: &Subform, inner_w: f64, ctx: &Ctx, depth: usize) -> Vec<f64> {
         if sf.layout.is_row() {
             return vec![inner_w];
@@ -181,6 +200,7 @@ impl Layouter<'_> {
         if self.table.spanning_cells == SpanningCells::Widen {
             self.widen_for_spans(sf, &widths, &mut fitted, inner_w, ctx, depth);
         }
+        share_what_is_left(&widths, &mut fitted, inner_w);
         for (w, f) in widths.iter_mut().zip(fitted) {
             w.get_or_insert(f);
         }
