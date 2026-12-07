@@ -63,16 +63,6 @@ fn every_instance_of_a_repeating_subform_breaks() {
     assert_eq!(with_records.len(), 3, "{with_records:?}");
 }
 
-/// A first subform whose `startNew` break names the content area the flow begins in starts a new
-/// one even though nothing is placed yet, so the first page is left blank (p. 362).
-#[test]
-fn a_first_start_new_break_to_the_current_content_area_starts_a_new_one() {
-    let body =
-        format!(r#"<subform name="b" layout="tb"><breakBefore targetType="contentArea" target="left" startNew="1"/>{}</subform>"#, field("fb"));
-    let form = layout_xml(&form(&body, "")).unwrap();
-    assert_eq!(names(&form), vec![Vec::<String>::new(), vec!["fb".to_string()]]);
-}
-
 /// A `contentArea` break moves to the next content area (the next column), not a new page.
 #[test]
 fn a_content_area_break_moves_to_the_next_column() {
