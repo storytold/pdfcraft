@@ -56,7 +56,7 @@ fn pair(p: Point) -> Object {
 }
 
 fn linear(l: &[f64]) -> Option<Dict> {
-    let [x1, y1, x2, y2] = l else { return None };
+    let [x1, y1, x2, y2, ..] = l else { return None };
     let mut d = Dict::new();
     d.set(b"Kind".to_vec(), Object::name("linear"));
     d.set(b"A".to_vec(), pair([*x1, *y1]));

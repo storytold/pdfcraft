@@ -357,9 +357,10 @@ fn trimmed(v: f64) -> String {
     if v.fract().abs() < 1e-9 { format!("{v:.0}") } else { format!("{v:.2}") }
 }
 
-/// The work [`redrawable`] and then [`remeasure`] do on `r`, an upper bound charged before they
-/// run (see [`crate::geometry_work`]): telling a radius or diameter from a distance fits its points
-/// once more. An angle is never measured with a group's scale, so it costs one check.
+/// An upper bound on the work [`redrawable`] and then [`remeasure`] do on `r`, charged before they
+/// run (see [`crate::geometry_work`]). It over-charges rather than matching the work done: a radius
+/// or diameter is charged a second fit for telling it from a distance. An angle is never measured
+/// with a group's scale, so it costs one check.
 pub(crate) fn redraw_work(doc: &Document, r: ObjRef) -> usize {
     let o = doc.get(r);
     let Some(d) = o.as_dict().filter(|d| d.contains(b"PCMeasureValue")) else { return 1 };
@@ -399,7 +400,7 @@ pub(crate) fn redrawable(doc: &Document, r: ObjRef) -> Member {
         Some(_) if d.contains(b"PCMeasureValue") => {}
         _ => return Member::Kept,
     }
-    // The fit that tells a radius from a distance is charged by [`redraw_work`].
+    // Unbounded here is safe only because every caller charges [`redraw_work`] for `r` first.
     let kind = crate::saved_kind(doc, d, &mut circle::Fits::new(), &mut 0, usize::MAX);
     kind.and_then(|kind| Some(Member::Redraw(kind, vertices(doc, d, kind).ok()?))).unwrap_or(Member::Kept)
 }
