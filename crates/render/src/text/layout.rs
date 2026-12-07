@@ -99,6 +99,40 @@ pub(super) fn is_rtl(c: char) -> bool {
     matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF)
 }
 
+/// Bullets and dashes that open a list item, with the Symbol and Wingdings bullets Word writes (U+F0B7, U+F0A7). The
+/// exporters count the same characters, and take a dash or a middle dot only when it opens its line; the first marker of a
+/// list opens its line too ([`list_item_rows`]).
+const LIST_BULLETS: [char; 16] = ['•', '◦', '▪', '‣', '⁃', '●', '○', '■', '□', '\u{F0B7}', '\u{F0A7}', '-', '\u{2013}', '\u{2014}', '·', '*'];
+
+/// Whether `text`, the whole of a segment, is a list marker: a bullet or a dash; a number of one or two digits, or a
+/// dotted number of such numbers such as `2.3`, bare, followed by `.` or `)`, or in parentheses; or one letter or a
+/// roman numeral from `i` to `xxxix` in one case, followed by `.` or `)` or in parentheses, so a single initial with a
+/// stop such as `J.` is one. A bare letter, a number of three digits or more such as an area code in brackets, a word, a
+/// name, initials of two or more letters or an address line is not one. The editor and the exporters count list markers
+/// the same way at the start of a line, where they want the `.` or `)` after a number too, since a bare number there can
+/// start prose; here the marker is a segment of its own.
+pub(super) fn is_list_marker(text: &str) -> bool {
+    let t = text.trim();
+    let mut chars = t.chars();
+    if let (Some(c), None) = (chars.next(), chars.next())
+        && LIST_BULLETS.contains(&c)
+    {
+        return true;
+    }
+    let core = t.strip_prefix('(').and_then(|r| r.strip_suffix(')')).or_else(|| t.strip_suffix(['.', ')'])).unwrap_or(t);
+    let number = |group: &str| (1..=2).contains(&group.len()) && group.bytes().all(|b| b.is_ascii_digit());
+    let mut letters = core.chars();
+    let one_letter = matches!((letters.next(), letters.next()), (Some(c), None) if c.is_alphabetic());
+    let lower = core.to_ascii_lowercase();
+    let tens = lower.bytes().take_while(|&b| b == b'x').count();
+    let roman = (core == lower || core == core.to_ascii_uppercase())
+        && tens <= 3
+        && lower
+            .get(tens..)
+            .is_some_and(|units| ["i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix"].contains(&units) || (units.is_empty() && tens > 0));
+    (core.split('.').count() <= 3 && core.split('.').all(number)) || (core.len() < t.len() && (one_letter || roman))
+}
+
 /// Scripts written with explicit spaces whose combining signs can sit apart from their base
 /// (Indic, Thai, Lao, Myanmar, Khmer): never infer a space next to such a sign in a tight cluster.
 fn is_complex(c: char) -> bool {
@@ -182,17 +216,19 @@ pub(super) fn union(a: &mut [f32; 4], b: &[f32; 4]) {
 ///    A smaller glyph right next to the previous one (a sub- or superscript) stays in the segment.
 ///    Segments on the same baseline that nearly touch are merged (text drawn out of order), and so
 ///    is a table cell padded with spaces with the next cell of its row (`PADDED_FIELD`).
-/// 2. *Blocks:* segments stacked with line-sized gaps and overlapping horizontally. A line under a label
-///    that stands alone in its block, narrower than [`SAME_LINE_GAP`] heights with a value on its
-///    baseline to its right, does not join it (#9144): the two are a row, and the line is the row's
-///    continuation or a new paragraph.
+/// 2. *Blocks:* segments stacked with line-sized gaps and overlapping horizontally. In a list item's
+///    first row ([`list_item_rows`]) the marker, its text and the row's further cells each start a
+///    block of its own, and nothing joins the marker's block (#9144).
 /// 3. *Block order:* repeatedly take the top-most remaining block, preferring a block to its left
-///    that overlaps it vertically (so columns read left, then right). A column goes on first (#3658):
+///    that overlaps it vertically (so columns read left, then right). A list item's row is read
+///    across, marker, text and cells, and then comes the next item of its list on the line under
+///    it. A column goes on first (#3658):
 ///    the nearest block below the last one, overlapping it horizontally and at most 2.5 heights of
 ///    its last line below it, comes next, unless an unread block sits above it in its own span, sits
 ///    beside it on its left, or shares its first line (the first lines overlap by at least 30% of the
 ///    taller one: a table or form row, which reads across, even with labels and values in different
-///    sizes or on shifted baselines).
+///    sizes or on shifted baselines; a list item's row beside it does not count, as it is read with
+///    its list).
 ///    Known limit: when a paragraph in the next column starts on the same line as the continuation
 ///    (text on a baseline grid), it counts as a row and the top-most rule applies, so the column
 ///    order of #3658 is lost there. Telling prose from a row in that case needs more evidence.
@@ -328,6 +364,106 @@ fn glyphs_without_redraws(glyphs: &[TextGlyph]) -> Vec<bool> {
         }
     }
     keep
+}
+
+/// The first rows of list items ([`list_item_rows`]).
+struct ListRows {
+    /// For a list item's marker, the segment its text starts with.
+    text_of: Vec<Option<usize>>,
+    /// Whether a segment is in a list item's first row: its marker, the start of its text or a further cell. Each starts a
+    /// block of its own.
+    in_row: Vec<bool>,
+    /// For a list item's marker, the marker of the next item of its list, on the line under it.
+    next_item: Vec<Option<usize>>,
+    /// For the start of a list item's text and for each further cell of its row, the item's marker.
+    marker_of: Vec<Option<usize>>,
+    /// For the start of a list item's text and each further cell of its row, the next cell of the row.
+    next_cell: Vec<Option<usize>>,
+}
+
+/// The first rows of list items. An item's marker ([`is_list_marker`]) is followed by its text, the nearest segment
+/// continuing the marker's baseline to its right ([`same_line`]), as [`joins_line`] takes a label. A marker starts a list
+/// when it opens its line (no segment with visible glyphs on its baseline starts left of it, as the exporters require of
+/// a dash) and its text is a line, at least [`SAME_LINE_GAP`] heights wide, as the sentence after a paragraph number's
+/// tab is (#9144), not a short cell. The markers stacked with it in its column, line under line as the block rule stacks
+/// lines, are items of the same list whatever their text's width: a list treats its items alike. They need not open their
+/// line: stacked under or over a marker that does, they stand at their column's edge, and what is left of them on the line
+/// is another column. A row whose text is a short cell is a table's row: its further cells, each the next segment
+/// continuing the line and also short, are read with it.
+fn list_item_rows(segs: &[Seg], glyphs: &[&TextGlyph]) -> ListRows {
+    let n = segs.len();
+    // Segments on one baseline are next to each other by baseline, so each is compared only with those less than a
+    // fifth of its height away.
+    let baseline = |s: &Seg| s.bbox[3] - 0.2 * s.h;
+    let mut by_baseline: Vec<usize> = (0..n).collect();
+    by_baseline.sort_by(|a, b| baseline(&segs[*a]).total_cmp(&baseline(&segs[*b])));
+    // The nearest segment continuing each segment's line; whether each segment with one is a marker; and whether it
+    // opens its line.
+    let mut next_on_line = vec![None; n];
+    let mut marker = vec![false; n];
+    let mut opens = vec![false; n];
+    for (k, &si) in by_baseline.iter().enumerate() {
+        let s = &segs[si];
+        let near = |j: usize| by_baseline.get(j).is_some_and(|&sj| (baseline(&segs[sj]) - baseline(s)).abs() < 0.2 * s.h);
+        let line = || (k + 1..).take_while(|&j| near(j)).chain((0..k).rev().take_while(|&j| near(j))).map(|j| by_baseline[j]);
+        next_on_line[si] = line().filter(|&v| same_line(s, &segs[v])).min_by(|&a, &b| segs[a].bbox[0].total_cmp(&segs[b].bbox[0]));
+        marker[si] = next_on_line[si].is_some() && is_list_marker(&s.text(glyphs));
+        opens[si] = marker[si] && !line().any(|j| segs[j].ink.is_finite() && segs[j].bbox[0] < s.bbox[0]);
+    }
+    let mut rows =
+        ListRows { text_of: vec![None; n], in_row: vec![false; n], next_item: vec![None; n], marker_of: vec![None; n], next_cell: vec![None; n] };
+    let wide = |v: usize| segs[v].bbox[2] - segs[v].bbox[0] >= SAME_LINE_GAP * segs[v].h;
+    let mut queue: Vec<usize> = (0..n).filter(|&m| opens[m] && next_on_line[m].is_some_and(wide)).collect();
+    for &m in &queue {
+        rows.text_of[m] = next_on_line[m];
+    }
+    // The markers by top, for the ones stacked with a list's marker. Two segments are stacked when the block rule would
+    // put the lower one under the upper one: less than 1.1 heights apart, overlapping horizontally by 30% of the
+    // narrower, of nearly one height.
+    let mut markers: Vec<usize> = (0..n).filter(|&m| marker[m]).collect();
+    markers.sort_by(|a, b| segs[*a].bbox[1].total_cmp(&segs[*b].bbox[1]));
+    let stacked = |upper: &Seg, lower: &Seg| {
+        let vgap = lower.bbox[1] - upper.bbox[3];
+        let overlap = lower.bbox[2].min(upper.bbox[2]) - lower.bbox[0].max(upper.bbox[0]);
+        let minw = (lower.bbox[2] - lower.bbox[0]).min(upper.bbox[2] - upper.bbox[0]).max(1.0);
+        vgap > -upper.h * 0.5 && vgap < upper.h.max(lower.h) * 1.1 && overlap > minw * 0.3 && (upper.h / lower.h - 1.0).abs() < 0.6
+    };
+    while let Some(m) = queue.pop() {
+        let sm = &segs[m];
+        // Heights differ by less than 60%, so a stacked marker's top is within four heights of this one's.
+        let from = markers.partition_point(|&c| segs[c].bbox[1] < sm.bbox[1] - 4.0 * sm.h);
+        let to = markers.partition_point(|&c| segs[c].bbox[1] <= sm.bbox[3] + 4.0 * sm.h);
+        for &c in markers.get(from..to).unwrap_or_default() {
+            let sc = &segs[c];
+            let below = sc.bbox[1] > sm.bbox[1];
+            if c == m || !(if below { stacked(sm, sc) } else { stacked(sc, sm) }) {
+                continue;
+            }
+            if below && rows.next_item[m].is_none_or(|k| sc.bbox[1] < segs[k].bbox[1]) {
+                rows.next_item[m] = Some(c);
+            }
+            if rows.text_of[c].is_none() {
+                rows.text_of[c] = next_on_line[c];
+                queue.push(c);
+            }
+        }
+    }
+    for m in 0..n {
+        let Some(v) = rows.text_of[m] else { continue };
+        rows.in_row[m] = true;
+        rows.in_row[v] = true;
+        rows.marker_of[v] = Some(m);
+    }
+    for m in 0..n {
+        let Some(mut cell) = rows.text_of[m].filter(|&v| !wide(v)) else { continue };
+        while let Some(next) = next_on_line[cell].filter(|&x| !wide(x) && !rows.in_row[x] && segs[x].bbox[0] > segs[cell].bbox[0]) {
+            rows.next_cell[cell] = Some(next);
+            rows.in_row[next] = true;
+            rows.marker_of[next] = Some(m);
+            cell = next;
+        }
+    }
+    rows
 }
 
 /// [`layout`] as the reading order of indices into `glyphs`, with each one's line and word gap.
@@ -486,48 +622,48 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
     // 2. Blocks.
     let mut by_top: Vec<usize> = (0..segs.len()).collect();
     by_top.sort_by(|a, b| segs[*a].bbox[1].total_cmp(&segs[*b].bbox[1]));
-    // Whether a segment is the label of a row: narrower than [`SAME_LINE_GAP`] heights, with a value continuing
-    // its baseline to its right ([`same_line`]), as [`joins_line`] takes a label. A lone clause number with its
-    // sentence after a tab gap is one (#9144). Segments on one baseline are next to each other by baseline, so
-    // each is compared only with those less than a fifth of its height away.
-    let baseline = |s: &Seg| s.bbox[3] - 0.2 * s.h;
-    let mut by_baseline: Vec<usize> = (0..segs.len()).collect();
-    by_baseline.sort_by(|a, b| baseline(&segs[*a]).total_cmp(&baseline(&segs[*b])));
-    let mut labels_row = vec![false; segs.len()];
-    for (k, &si) in by_baseline.iter().enumerate() {
-        let s = &segs[si];
-        let near = |j: usize| by_baseline.get(j).is_some_and(|&sj| (baseline(&segs[sj]) - baseline(s)).abs() < 0.2 * s.h);
-        labels_row[si] = s.bbox[2] - s.bbox[0] < SAME_LINE_GAP * s.h
-            && (k + 1..).take_while(|&j| near(j)).chain((0..k).rev().take_while(|&j| near(j))).any(|j| same_line(s, &segs[by_baseline[j]]));
-    }
+    let rtl_segments: Vec<bool> = segs.iter().map(|segment| segment.has_rtl(&glyphs)).collect();
+    let rows = list_item_rows(&segs, &glyphs);
+    let (row_value, in_row) = (&rows.text_of, &rows.in_row);
     let mut blocks: Vec<(Vec<usize>, [f32; 4])> = Vec::new();
+    // The block each segment is in.
+    let mut block_of = vec![0; segs.len()];
     for si in by_top {
         let s = &segs[si];
-        let target = blocks.iter().position(|(members, bb)| {
-            let Some(&m) = members.last() else { return false };
-            let last = &segs[m];
-            // The line under a label that stands alone in its block, at the label's left edge, is not the label's
-            // next line but the row's continuation or a new paragraph: read in the label's block, it comes between
-            // the label and its value.
-            if members.len() == 1 && labels_row[m] {
-                return false;
-            }
-            let vgap = s.bbox[1] - last.bbox[3];
-            let overlap = s.bbox[2].min(bb[2]) - s.bbox[0].max(bb[0]);
-            let minw = (s.bbox[2] - s.bbox[0]).min(bb[2] - bb[0]).max(1.0);
-            vgap > -last.h * 0.5
+        // A list item's first row starts blocks of its own, one for the marker and one for its text, as a list item opens
+        // a block of its own in text editing (#2564): joined to the block above, the marker came out with the text above
+        // it and its sentence only after that whole block (#9144).
+        let target = (!in_row[si])
+            .then(|| {
+                blocks.iter().position(|(members, bb)| {
+                    let Some(&m) = members.last() else { return false };
+                    let last = &segs[m];
+                    let vgap = s.bbox[1] - last.bbox[3];
+                    let overlap = s.bbox[2].min(bb[2]) - s.bbox[0].max(bb[0]);
+                    let minw = (s.bbox[2] - s.bbox[0]).min(bb[2] - bb[0]).max(1.0);
+                    vgap > -last.h * 0.5
                 && vgap < last.h.max(s.h) * 1.1
                 && overlap > minw * 0.3
                 && (last.h / s.h - 1.0).abs() < 0.6
                 && last.barcode == s.barcode
-        });
+                // Nothing joins a marker's block: the line under it is its text's continuation, set back at the
+                // marker's edge, or a blank line, and read in the marker's block it would come between the marker
+                // and its text.
+                && row_value[m].is_none()
+                })
+            })
+            .flatten();
         match target {
             Some(b) => {
                 blocks[b].0.push(si);
                 let bb = s.bbox;
                 union(&mut blocks[b].1, &bb);
+                block_of[si] = b;
             }
-            None => blocks.push((vec![si], s.bbox)),
+            None => {
+                block_of[si] = blocks.len();
+                blocks.push((vec![si], s.bbox));
+            }
         }
     }
 
@@ -548,12 +684,11 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
     // A value's continuation can extend underneath its label, so the whole block no longer
     // appears to the label's right. Prefer that lone label only when the existing LTR line-join
     // rule pairs it with the multiline block's first line; other column precedence is unchanged.
-    let rtl_segments: Vec<bool> = segs.iter().map(|segment| segment.has_rtl(&glyphs)).collect();
     let labels_first_line = |label: usize, value: usize| {
         let Some((&label_line, rest)) = blocks[label].0.split_first() else { return false };
         let Some(&value_line) = blocks[value].0.first() else { return false };
         rest.is_empty()
-            && labels_row[label_line]
+            && row_value[label_line].is_some()
             && blocks[value].0.len() > 1
             && joins_line(&segs, Some((label_line, rtl_segments[label_line], true)), value_line, true, true, rtl_segments[value_line]).is_some()
     };
@@ -586,6 +721,7 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
                 return None;
             }
             let cl = first_line(c);
+            let list_block = |b: usize| blocks[b].0.first().is_some_and(|&f| in_row[f]);
             let blocked = remaining.iter().any(|&r| {
                 if r == c {
                     return false;
@@ -593,12 +729,31 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
                 let rb = blocks[r].1;
                 let rl = first_line(r);
                 let shared = rl[3].min(cl[3]) - rl[1].max(cl[1]);
-                let row = shared > 0.3 * (rl[3] - rl[1]).max(cl[3] - cl[1]);
+                // A list item's row is read with its list, so beside a column it is not a row that column reads across.
+                let row = shared > 0.3 * (rl[3] - rl[1]).max(cl[3] - cl[1]) && (list_block(c) || !list_block(r));
                 (rb[1] < cb[1] && rb[2].min(cb[2]) > rb[0].max(cb[0])) || beside_left(&cb, &rb) || row
             });
             (!blocked).then_some(c)
         });
-        let pick = next_in_column.unwrap_or_else(|| {
+        // A marker read on its own is followed by the block its text starts: the two are one row.
+        let marker_text = block_order
+            .last()
+            .and_then(|&prev| match blocks[prev].0.as_slice() {
+                [m] => row_value[*m],
+                _ => None,
+            })
+            .map(|v| block_of[v])
+            .filter(|b| remaining.contains(b));
+        // A list item's text or cell read, the next cell of its row comes next, and after the row the next item of its list.
+        let next_item = block_order
+            .last()
+            .and_then(|&prev| blocks[prev].0.first())
+            .and_then(|&t| {
+                let m = rows.marker_of[t]?;
+                rows.next_cell[t].map(|c| block_of[c]).filter(|b| remaining.contains(b)).or_else(|| rows.next_item[m].map(|k| block_of[k]))
+            })
+            .filter(|b| remaining.contains(b));
+        let pick = marker_text.or(next_item).or(next_in_column).unwrap_or_else(|| {
             let tb = blocks[top].1;
             remaining
                 .iter()
