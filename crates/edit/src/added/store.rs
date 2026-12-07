@@ -143,11 +143,7 @@ pub fn scan_markers(doc: &Document) -> MarkerScan {
                         // Display points depend on the page's /UserUnit. An item records the one it was
                         // written for; none means 1, as for items written before display space followed
                         // /UserUnit.
-                        let written = params
-                            .get(b"UserUnit")
-                            .and_then(Object::as_f64)
-                            .filter(|u| u.is_finite() && *u >= 1.0)
-                            .map_or(1.0, |u| u.min(pdfcraft_model::MAX_USER_UNIT));
+                        let written = written_user_unit(params);
                         let now = page.user_unit(doc);
                         let mut content = content.scaled(now / written);
                         // Drawn for a view the page has since left (rotated, cropped, #7248): its box
@@ -266,6 +262,13 @@ fn validate(c: &Content) -> Result<(), EditError> {
     Ok(())
 }
 
+/// The /UserUnit an item records it was written for, read as a page's own is: a number from 1 up,
+/// at most [`pdfcraft_model::MAX_USER_UNIT`]; none (or anything else) is 1. The list and a restyle
+/// both read it here, so they agree on whether the page's /UserUnit changed since.
+fn written_user_unit(params: &Dict) -> f64 {
+    params.get(b"UserUnit").and_then(Object::as_f64).filter(|u| u.is_finite() && *u >= 1.0).map_or(1.0, |u| u.min(pdfcraft_model::MAX_USER_UNIT))
+}
+
 /// Write an item's stream (new, or replacing `obj`) and make its resources available to the page.
 fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> Result<ObjRef, EditError> {
     validate(c)?;
@@ -280,7 +283,7 @@ fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> R
     let now = p.view_matrix(doc);
     let kept = obj.and_then(|r| {
         let params = doc.get(r).as_dict().and_then(|d| d.get(b"PCAdded")).map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned())?;
-        let written = params.get(b"UserUnit").and_then(Object::as_f64).filter(|u| u.is_finite() && *u >= 1.0).unwrap_or(1.0);
+        let written = written_user_unit(&params);
         (written == user_unit).then(|| basis(doc, r, &params)).flatten()
     });
     let back = kept.and_then(|b| Matrix(now).then_into(&b, user_unit));

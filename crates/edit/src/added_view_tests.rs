@@ -89,6 +89,26 @@ fn a_tiny_crop_under_a_large_user_unit_moves_the_listed_box() {
     assert!((before[0] - after[0] - 5.0).abs() < 0.01 && (before[2] - after[2] - 5.0).abs() < 0.01, "listed at {before:?}, then at {after:?}");
 }
 
+/// eliets2 on #7278: an item that records a /UserUnit above the largest one a page can have is read
+/// at that largest one, by the list and by a restyle alike, so a restyle after the page is turned
+/// keeps it where the list shows it.
+#[test]
+fn a_recorded_user_unit_above_the_largest_is_read_alike_by_the_list_and_a_restyle() {
+    let (_, before, after) = restyled_after(|doc| {
+        let huge = pdfcraft_model::MAX_USER_UNIT * 2.0;
+        set_on_page(doc, 2, b"UserUnit", Object::Real(huge));
+        let obj = list_added(doc).into_iter().find(|a| a.page == 2).unwrap().obj;
+        let Object::Stream(s) = &*doc.get(obj) else { panic!("a stream") };
+        let mut s = s.clone();
+        let mut params = s.dict.get(b"PCAdded").and_then(Object::as_dict).cloned().unwrap();
+        params.set(b"UserUnit".to_vec(), Object::Real(huge));
+        s.dict.set(b"PCAdded".to_vec(), Object::Dict(params));
+        doc.set(obj, Object::Stream(s));
+        set_on_page(doc, 2, b"Rotate", Object::Int(90));
+    });
+    assert!(close(before, after), "drawn at {before:?}, then at {after:?}");
+}
+
 /// Adds a word to page 3 and turns the page. `old_item` drops the recorded `/DrawBasis` (as an
 /// item written before it was recorded); `opaque_stream` rewrites the stream so it no longer starts
 /// with its `q … cm` (so only the metadata tells the view). Returns where the item is listed.
