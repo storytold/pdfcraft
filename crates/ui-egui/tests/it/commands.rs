@@ -116,6 +116,7 @@ const PICKERS: &[&str] = &[
 
 #[test]
 fn every_registered_command_is_implemented() {
+    let _packs = crate::ocr_packs(); // opens Recognize Text, which applies its pack rows
     for spec in COMMANDS {
         // Page-text Copy needs a loaded view and egui context, covered by text_select.
         if PICKERS.contains(&spec.id) || spec.id == "edit.copy" {
