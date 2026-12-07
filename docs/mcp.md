@@ -117,9 +117,12 @@ to a printer is not a file write. Every path a tool reads or writes goes through
 `Automation::resolve`, and a unit test keeps the tool modules from touching the file system
 without it.
 
-A path is checked, then opened: another program that swaps a link in between can still win that
-race, so the roots keep an agent to the files it was given rather than guarding against other
-software on the computer.
+On Linux, tools open the files they read, and `doc_rename` moves a file, below the root (`--root` or
+an automation root) with no link followed: a link another program swaps in after the check is
+refused. Everything else is checked, then opened: other writes, the folders searched for fonts and
+colour profiles, files the open window opens, and all access on macOS and Windows. Another program
+that swaps a link in between can still win that race, so the roots keep an agent to the files it was
+given rather than guarding against other software on the computer.
 
 ## Agents in the open window
 

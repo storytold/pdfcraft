@@ -149,7 +149,7 @@ impl Automation {
             let result = self
                 .resolve(p, false)
                 .map_err(|e| e.to_string())
-                .and_then(|src| crate::read_input_bytes(&src).map_err(|e| e.to_string()))
+                .and_then(|src| crate::read_input_bytes(self, &src).map_err(|e| e.to_string()))
                 .and_then(|bytes| run_on(&action, &name, std::sync::Arc::new(bytes), javascript, |_, _| {}));
             out.push(match result {
                 Ok(r) => {

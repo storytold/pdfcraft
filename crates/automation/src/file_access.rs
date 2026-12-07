@@ -19,9 +19,13 @@
 //!   inside `/work`), with the drive letter compared without regard to case on Windows.
 //! - Read and write access are separate: a root given alone grants only its own kind of access.
 //!
-//! Without roots nothing is checked. A path is checked, then opened: a process that can change the
-//! folders in between (swapping in a link) can still win that race. The roots keep an agent to the
-//! files it was given; they don't guard against other programs on the computer.
+//! Without roots nothing is checked. On Linux a tool opens the file it reads below the root with no
+//! link followed (`Automation::open_confined`), so a link swapped in after the check is refused.
+//! `doc_rename` moves a file the same way. Everything else is checked, then opened: other writes,
+//! the folders searched for fonts and colour profiles, the open window's files, and all access on
+//! macOS and Windows. A process that can change the folders in between can still win that race. The
+//! roots keep an agent to the files it was given; they don't guard against other programs on the
+//! computer.
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -501,7 +505,9 @@ mod tests {
     /// Every file a tool reads or writes goes through `Automation::resolve`, which holds it to the
     /// roots. A function that reaches for the file system without resolving a path first would
     /// bypass them, so each use of `std::fs` or `File::open` must come after a `resolve` call in
-    /// the same function (or be one of the helpers that only ever get a resolved path).
+    /// the same function (or be one of the helpers that only ever get a resolved path). Files are
+    /// read through `open_input`: opened by path anywhere else, a resolved path leads through any
+    /// link swapped in since (#1114).
     #[test]
     fn tools_do_not_touch_the_file_system_without_resolving_the_path() {
         // Helpers that are only called with a resolved path. `doc_batch` (batch.rs) resolves its
@@ -509,6 +515,9 @@ mod tests {
         // discovered file again before `process` reads it or `publish` writes it. `doc_bates_multi`
         // resolves its paths before checking output collisions and using the probe helpers.
         const RESOLVED_BY_CALLER: &[&str] = &[
+            "open_input",
+            "open_confined",
+            "open_below",
             "write_atomic",
             "read_input",
             "read_input_bytes",
@@ -560,17 +569,21 @@ mod tests {
                         || trimmed.contains("File::open")
                         || trimmed.contains("File::create")
                         || trimmed.contains("OpenOptions")
-                        || trimmed.contains("read_input"))
+                        || trimmed.contains("read_input")
+                        || trimmed.contains("open_input")
+                        || trimmed.contains("open_confined"))
                 {
                     continue;
                 }
                 let start = (0..=n).rev().find(|&i| lines[i].trim_start().contains("fn ") && lines[i].trim_start().ends_with('{')).unwrap_or(0);
                 let name = lines[start].split("fn ").nth(1).and_then(|r| r.split(['(', '<']).next()).unwrap_or("");
-                if !RESOLVED_BY_CALLER.contains(&name) && !lines[start..=n].iter().any(|l| l.contains("resolve")) {
+                let unresolved = !RESOLVED_BY_CALLER.contains(&name) && !lines[start..=n].iter().any(|l| l.contains("resolve"));
+                let by_path = ["File::open", "fs::read(", "fs::read_to_string("].iter().any(|read| trimmed.contains(read));
+                if unresolved || (by_path && name != "open_input") {
                     offenders.push(format!("{}:{}: in `{name}`: {}", path.display(), n + 1, trimmed));
                 }
             }
         }
-        assert!(offenders.is_empty(), "resolve the path with `self.resolve` first: {offenders:#?}");
+        assert!(offenders.is_empty(), "resolve the path with `self.resolve` first, then read the file with `self.open_input`: {offenders:#?}");
     }
 }

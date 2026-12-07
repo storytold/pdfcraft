@@ -115,10 +115,10 @@ const MAX_REVIEW_SIDECAR_BYTES: u64 = 1 << 20;
 /// Read a review sidecar without trusting its size: the path is the caller's
 /// and may name any file, so the read stops past `MAX_REVIEW_SIDECAR_BYTES` and
 /// an oversized file is refused as not being a sidecar.
-fn read_review_sidecar(path: &std::path::Path) -> Result<Vec<u8>> {
+fn read_review_sidecar(auto: &Automation, path: &std::path::Path, access: crate::file_access::Access) -> Result<Vec<u8>> {
     use std::io::Read;
     let mut bytes = Vec::new();
-    std::fs::File::open(path).and_then(|file| file.take(MAX_REVIEW_SIDECAR_BYTES.saturating_add(1)).read_to_end(&mut bytes)).map_err(failed)?;
+    auto.open_input(path, access).and_then(|file| file.take(MAX_REVIEW_SIDECAR_BYTES.saturating_add(1)).read_to_end(&mut bytes)).map_err(failed)?;
     if bytes.len() as u64 > MAX_REVIEW_SIDECAR_BYTES {
         return Err(failed("file is not an accessibility review sidecar"));
     }
@@ -408,7 +408,7 @@ impl Automation {
         let hash = review_hash(doc.bytes.as_slice());
         let path = self.resolve(a.str("path")?, true)?;
         if path.exists() {
-            let prior = read_review_sidecar(&path)?;
+            let prior = read_review_sidecar(self, &path, crate::file_access::Access::Write)?;
             let prior = parse_review_sidecar(&prior)?;
             if prior["sha256"] != hash && !a.opt_bool("replace")?.unwrap_or(false) {
                 return Err(failed("review sidecar belongs to a different PDF revision; pass replace: true to replace it"));
@@ -424,7 +424,7 @@ impl Automation {
     pub(crate) fn a11y_review_load(&self, a: &Args) -> Result<Value> {
         let doc = self.doc(a)?;
         let path = self.resolve(a.str("path")?, false)?;
-        let review = parse_review_sidecar(&read_review_sidecar(&path)?)?;
+        let review = parse_review_sidecar(&read_review_sidecar(self, &path, crate::file_access::Access::Read)?)?;
         if review["sha256"] != review_hash(doc.bytes.as_slice()) {
             return Err(failed("review sidecar belongs to a different PDF revision"));
         }

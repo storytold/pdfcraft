@@ -416,3 +416,41 @@ fn the_roots_apply_on_top_of_a_root() {
     // The write root alone is not enough: the other root still has its say.
     refused(&mut server, "doc_save", json!({"doc": 1, "path": "../out/copy.pdf"}), "outside the allowed directory");
 }
+
+/// #1114: a path is checked, then opened, and a folder on it that another program swaps in between
+/// for a link out of the root is not read through. The first input is a FIFO, so the tool waits to
+/// open it, with every path already checked, until the folder is swapped.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_swapped_for_a_link_after_the_check_is_not_read_through() {
+    use rustix::fs::{CWD, FileType, Mode, OFlags, mknodat, open};
+    use std::io::Write as _;
+    for tag in ["swap-root", "swap-roots"] {
+        let base = folders(tag);
+        let root = base.join("in");
+        let automation = match tag {
+            "swap-root" => Automation::new().with_root(&root).unwrap(),
+            _ => Automation::new().with_automation_roots(AutomationRoots::new(Some(&root), Some(&root)).unwrap()),
+        };
+        let mut server = McpServer::new(automation);
+        std::fs::create_dir(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub/secret.pdf"), pdf("Inside page")).unwrap();
+        let gate = root.join("gate.pdf");
+        mknodat(CWD, &gate, FileType::Fifo, Mode::RUSR | Mode::WUSR, 0).unwrap();
+        let files = [(&gate, "1.pdf"), (&root.join("sub/secret.pdf"), "2.pdf")].map(|(i, o)| json!({"input": s(i), "output": s(&root.join(o))}));
+        let (error, text) = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                // Returns once the tool opens the FIFO too.
+                let mut gate = std::fs::OpenOptions::new().write(true).open(&gate).unwrap();
+                std::fs::rename(root.join("sub"), root.join("was")).unwrap();
+                std::os::unix::fs::symlink(base.join("outside"), root.join("sub")).unwrap();
+                gate.write_all(&pdf("Gate")).unwrap();
+            });
+            let reply = call(&mut server, "doc_bates_multi", json!({"files": files, "dry_run": true}));
+            // A tool that never opened the FIFO would leave the thread waiting: let it go.
+            let _ = open(&gate, OFlags::RDONLY | OFlags::NONBLOCK, Mode::empty());
+            reply
+        });
+        assert!(error && text.contains("no longer leads inside the allowed folder"), "{tag}: outside/secret.pdf was read: {text}");
+    }
+}

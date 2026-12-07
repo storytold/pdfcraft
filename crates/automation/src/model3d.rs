@@ -33,14 +33,14 @@ impl Automation {
                 .ok_or_else(|| ToolError::InvalidArgs(format!("activation must be one of: {}", Activation3d::ALL.map(|(_, w)| w).join(", "))))?,
         };
         let path = self.resolve(a.str("path")?, false)?;
-        let model = read_model(&path, MAX_3D_MODEL_BYTES)?;
+        let model = read_model(self, &path, MAX_3D_MODEL_BYTES)?;
         let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let name = a.opt_str("name")?.map(str::to_owned).unwrap_or_else(|| file.rsplit_once('.').map_or(file.clone(), |(s, _)| s.to_owned()));
         let poster = match a.opt_str("poster")? {
             None => None,
             Some(p) => {
                 let path = self.resolve(p, false)?;
-                let bytes = crate::read_input(&path)?;
+                let bytes = crate::read_input(self, &path)?;
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let page = usize::try_from(a.opt_int("poster_page")?.unwrap_or(1).max(1)).unwrap_or(1).saturating_sub(1);
                 Some(MarkFile { name, bytes: std::sync::Arc::new(bytes), page })
@@ -53,12 +53,12 @@ impl Automation {
 
 /// Read a resolved model file of at most `max` bytes. Its size (from the file system) and its first
 /// bytes are checked before the rest is read, so a large file that is not a model is never loaded.
-fn read_model(path: &Path, max: usize) -> Result<Vec<u8>> {
+fn read_model(auto: &Automation, path: &Path, max: usize) -> Result<Vec<u8>> {
     use std::io::Read as _;
     let io = |e: std::io::Error| failed(format!("{}: {e}", path.display()));
     let too_large = |size: u64| failed(format!("the 3D model is {size} bytes; the largest accepted is {max}"));
     let cap = u64::try_from(max).unwrap_or(u64::MAX);
-    let mut file = std::fs::File::open(path).map_err(io)?;
+    let mut file = auto.open_input(path, crate::file_access::Access::Read).map_err(io)?;
     if let Ok(meta) = file.metadata()
         && meta.is_file()
         && meta.len() > cap
@@ -91,15 +91,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut prc = b"PRC".to_vec();
         prc.extend_from_slice(&[7; 40]);
-        assert_eq!(read_model(&file(dir.path(), "m.prc", &prc), 64).unwrap(), prc);
-        assert_eq!(read_model(&file(dir.path(), "m.u3d", b"U3D\0x"), 6).unwrap(), b"U3D\0x");
+        assert_eq!(read_model(&Automation::new(), &file(dir.path(), "m.prc", &prc), 64).unwrap(), prc);
+        assert_eq!(read_model(&Automation::new(), &file(dir.path(), "m.u3d", b"U3D\0x"), 6).unwrap(), b"U3D\0x");
     }
 
     #[test]
     fn a_model_past_the_cap_is_refused_by_its_size_before_it_is_read() {
         let dir = tempfile::tempdir().unwrap();
         let path = file(dir.path(), "big.prc", &[b'P', b'R', b'C', 0, 0, 0, 0, 0, 0, 0]);
-        let err = read_model(&path, 4).unwrap_err().to_string();
+        let err = read_model(&Automation::new(), &path, 4).unwrap_err().to_string();
         assert!(err.contains("is 10 bytes") && err.contains("largest accepted is 4"), "the file's own size, from the file system: {err}");
     }
 
@@ -107,7 +107,7 @@ mod tests {
     fn a_file_that_is_not_a_model_is_refused_by_its_header() {
         let dir = tempfile::tempdir().unwrap();
         for junk in [&b"%PDF-1.7 a page"[..], b"PR", b"", b"U3DX and more"] {
-            let err = read_model(&file(dir.path(), "junk.bin", junk), 64).unwrap_err().to_string();
+            let err = read_model(&Automation::new(), &file(dir.path(), "junk.bin", junk), 64).unwrap_err().to_string();
             assert!(err.contains("not a 3D model"), "{junk:?}: {err}");
         }
     }

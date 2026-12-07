@@ -74,13 +74,13 @@ impl<'a> Recipe<'a> {
 
     /// Run the recipe's steps on the file at `path` in a fresh session; returns the output bytes
     /// and a report entry per step.
-    fn process(&self, path: &Path) -> Result<(Arc<Vec<u8>>, Vec<Value>)> {
+    fn process(&self, auto: &Automation, path: &Path) -> Result<(Arc<Vec<u8>>, Vec<Value>)> {
         // A fresh session per file bounds retained document state and never touches caller tabs.
         // It keeps the caller's JavaScript preference, set before any open runs open-time scripts.
         let mut session = Session::new();
         session.set_javascript(self.javascript);
         let mut input = Vec::new();
-        std::fs::File::open(path).map_err(failed)?.take(MAX_INPUT + 1).read_to_end(&mut input).map_err(failed)?;
+        auto.open_input(path, crate::file_access::Access::Read).map_err(failed)?.take(MAX_INPUT + 1).read_to_end(&mut input).map_err(failed)?;
         if input.len() as u64 > MAX_INPUT {
             return Err(failed("input exceeds 512 MiB"));
         }
@@ -262,7 +262,7 @@ impl Automation {
                 if linked(&path.symlink_metadata().map_err(failed)?) || absolute(&current)? != path {
                     return Err(failed("input path changed after discovery"));
                 }
-                let (bytes, log) = recipe.process(&current)?;
+                let (bytes, log) = recipe.process(self, &current)?;
                 let target = out.join(relative).with_extension("pdf");
                 let target = self.resolve(target.to_str().ok_or_else(|| failed("output path is not UTF-8"))?, true)?;
                 if !target.starts_with(&out) {
@@ -388,7 +388,7 @@ mod tests {
         let input_str = input.to_str().expect("input path is UTF-8");
         let out_str = out_dir.path().to_str().expect("out path is UTF-8");
 
-        let process_result = recipe.process(&input);
+        let process_result = recipe.process(&Automation::new(), &input);
         let process_error = match process_result {
             Ok(_) => String::new(),
             Err(error) => error.to_string(),

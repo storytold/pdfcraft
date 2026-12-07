@@ -34,6 +34,42 @@ impl Automation {
         }
     }
 
+    /// Open `path`, which [`resolve`](Self::resolve) allowed for `access`, to read it. With a root
+    /// on Linux that is [`open_confined`](Self::open_confined); otherwise it is opened by path.
+    pub(crate) fn open_input(&self, path: &Path, access: file_access::Access) -> std::io::Result<std::fs::File> {
+        self.open_confined(path, access, false).unwrap_or_else(|| std::fs::File::open(path))
+    }
+
+    /// Open `path` below the root that confines `access`, with no link followed from there on: one
+    /// that another program swapped in since `path` was checked is refused, not read through
+    /// (#1114). Links already in `path` are resolved first, so one that stays inside the root works.
+    /// `nonblocking` opens a FIFO without waiting for its writer. `None` without a root, and on
+    /// systems other than Linux, which check a path and then open it.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn open_confined(&self, path: &Path, access: file_access::Access, nonblocking: bool) -> Option<std::io::Result<std::fs::File>> {
+        let mut roots: Vec<&Path> = self.root.as_deref().into_iter().collect();
+        if let Some(granted) = &self.roots {
+            let folder = match access {
+                file_access::Access::Read => granted.read_root(),
+                file_access::Access::Write => granted.write_root(),
+            };
+            let Some(folder) = folder else { return Some(Err(left_the_root())) };
+            roots.push(folder);
+        }
+        // Two roots are nested, or no file is inside both. From the outer one, no link is followed to
+        // the inner.
+        let outer = roots.iter().min_by_key(|root| root.as_os_str().len())?;
+        Some(path.canonicalize().and_then(|real| match real.strip_prefix(outer) {
+            Ok(below) if roots.iter().all(|root| real.starts_with(root)) => open_below(outer, below, nonblocking),
+            _ => Err(left_the_root()),
+        }))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub(crate) fn open_confined(&self, _: &Path, _: file_access::Access, _: bool) -> Option<std::io::Result<std::fs::File>> {
+        None
+    }
+
     fn resolve_in_root(&self, path: &str, for_write: bool) -> Result<PathBuf> {
         let p = Path::new(path);
         let Some(root) = &self.root else { return Ok(p.to_path_buf()) };
@@ -88,6 +124,37 @@ impl Automation {
     }
 }
 
+/// The refusal for a path that was inside its root when it was checked and isn't when it is opened.
+#[cfg(target_os = "linux")]
+fn left_the_root() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::PermissionDenied, "automation path rejected: it no longer leads inside the allowed folder")
+}
+
+/// Open the file at `below` (plain names only) in the folder `root` for reading. Each folder is
+/// opened from the one before it without following a link, as `pdfcraft_engine`'s confined rename
+/// does, so nothing another program swaps in meanwhile leads out of `root`.
+#[cfg(target_os = "linux")]
+fn open_below(root: &Path, below: &Path, nonblocking: bool) -> std::io::Result<std::fs::File> {
+    use rustix::fs::{CWD, Mode, OFlags, openat};
+    use rustix::io::Errno;
+    use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+    let open = |at: BorrowedFd, name: &std::ffi::OsStr, flags: OFlags| -> std::io::Result<OwnedFd> {
+        openat(at, name, flags | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty()).map_err(|e| match e {
+            Errno::LOOP | Errno::NOTDIR => left_the_root(),
+            e => e.into(),
+        })
+    };
+    // The root itself is a folder, not a file to read.
+    let (Some(folders), Some(file)) = (below.parent(), below.file_name()) else { return Err(Errno::ISDIR.into()) };
+    // O_PATH: going through a folder takes no permission to list it.
+    let mut at = open(CWD, root.as_os_str(), OFlags::PATH | OFlags::DIRECTORY)?;
+    for folder in folders {
+        at = open(at.as_fd(), folder, OFlags::PATH | OFlags::DIRECTORY)?;
+    }
+    let wait = if nonblocking { OFlags::NONBLOCK } else { OFlags::empty() };
+    open(at.as_fd(), file, OFlags::RDONLY | wait).map(std::fs::File::from)
+}
+
 /// `path` with `.` and `..` resolved by name, before the filesystem is consulted (Windows does
 /// the same, and so does joining onto a canonical root there). `None` if a `..` would climb
 /// above the start of the path.
@@ -133,9 +200,9 @@ pub(crate) fn unused(dir: &Path, stem: &str) -> Result<PathBuf> {
 pub(crate) const MAX_INPUT: u64 = 512 * 1024 * 1024;
 
 /// Read a resolved input file of at most [`MAX_INPUT`] bytes without buffering past the cap.
-pub(crate) fn read_input_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
+pub(crate) fn read_input_bytes(auto: &Automation, path: &Path) -> std::io::Result<Vec<u8>> {
     use std::io::Read as _;
-    let file = std::fs::File::open(path)?;
+    let file = auto.open_input(path, file_access::Access::Read)?;
     if file.metadata().is_ok_and(|m| m.is_file() && m.len() > MAX_INPUT) {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "input exceeds 512 MiB"));
     }
@@ -147,8 +214,8 @@ pub(crate) fn read_input_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(crate) fn read_input(path: &Path) -> Result<Vec<u8>> {
-    read_input_bytes(path).map_err(|e| failed(format!("{}: {e}", path.display())))
+pub(crate) fn read_input(auto: &Automation, path: &Path) -> Result<Vec<u8>> {
+    read_input_bytes(auto, path).map_err(|e| failed(format!("{}: {e}", path.display())))
 }
 
 /// Write and sync a temporary file in the same directory, then rename over the target.
@@ -168,6 +235,80 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     // destination is replaced or a document marked clean), closed and renamed; a failure at any
     // step removes it and leaves the destination as it was.
     craft::atomic::atomic_write(path, bytes).map_err(|e| failed(format!("{}: {e}", path.display())))
+}
+
+#[cfg(target_os = "linux")]
+#[cfg(test)]
+mod open_confined_tests {
+    use super::{Automation, open_below};
+    use crate::file_access::{Access, AutomationRoots};
+    use std::io::{ErrorKind, Read as _};
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+    use std::path::Path;
+
+    /// `root/sub/a` and `outside/a`, in a fresh folder.
+    fn folders() -> tempfile::TempDir {
+        let base = tempfile::tempdir().unwrap();
+        for dir in ["root/sub", "outside"] {
+            std::fs::create_dir_all(base.path().join(dir)).unwrap();
+            std::fs::write(base.path().join(dir).join("a"), dir).unwrap();
+        }
+        base
+    }
+
+    fn text(mut file: std::fs::File) -> String {
+        let mut text = String::new();
+        file.read_to_string(&mut text).unwrap();
+        text
+    }
+
+    /// The path is resolved before it is opened, so a link can still be swapped in after that: the
+    /// open itself follows none, neither a folder's nor the file's, wherever it leads.
+    #[test]
+    fn the_open_itself_follows_no_link() {
+        let base = folders();
+        let root = base.path().join("root");
+        symlink(base.path().join("outside"), root.join("away")).unwrap();
+        symlink(base.path().join("outside/a"), root.join("sub/leak")).unwrap();
+        assert_eq!(text(open_below(&root, Path::new("sub/a"), false).unwrap()), "root/sub");
+        for link in ["away/a", "sub/leak"] {
+            assert_eq!(open_below(&root, Path::new(link), false).unwrap_err().kind(), ErrorKind::PermissionDenied, "{link}");
+        }
+        assert_eq!(open_below(&root, Path::new("sub/none"), false).unwrap_err().kind(), ErrorKind::NotFound, "no link, just no file");
+        symlink(&root, base.path().join("to-root")).unwrap();
+        assert!(open_below(&base.path().join("to-root"), Path::new("sub/a"), false).is_err(), "the root became a link");
+    }
+
+    /// What opened before still does: a link that stays inside the root, and a file in a folder
+    /// that can be entered but not listed. The root itself is a folder, not a file.
+    #[test]
+    fn paths_that_stay_inside_the_root_open() {
+        let base = folders();
+        let root = base.path().join("root").canonicalize().unwrap();
+        symlink("sub", root.join("alias")).unwrap();
+        std::fs::set_permissions(root.join("sub"), std::fs::Permissions::from_mode(0o311)).unwrap();
+        let auto = Automation::new().with_root(&root).unwrap();
+        assert_eq!(text(auto.open_input(&root.join("alias/a"), Access::Read).unwrap()), "root/sub");
+        assert_eq!(auto.open_input(&root, Access::Read).unwrap_err().kind(), ErrorKind::IsADirectory);
+        std::fs::set_permissions(root.join("sub"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// With `--root` and the automation roots both set, a file must be inside both, whichever is
+    /// the inner one; a root that was left out opens nothing.
+    #[test]
+    fn a_file_opens_only_inside_every_root() {
+        let base = folders();
+        let (root, sub) = (base.path().join("root"), base.path().join("root/sub"));
+        std::fs::write(root.join("b"), "root").unwrap();
+        for (cli_root, read_root) in [(&root, &sub), (&sub, &root)] {
+            let roots = AutomationRoots::new(Some(read_root), None).unwrap();
+            let auto = Automation::new().with_root(cli_root).unwrap().with_automation_roots(roots);
+            assert_eq!(text(auto.open_input(&sub.join("a"), Access::Read).unwrap()), "root/sub");
+            for (file, access) in [("b", Access::Read), ("sub/a", Access::Write)] {
+                assert_eq!(auto.open_input(&root.join(file), access).unwrap_err().kind(), ErrorKind::PermissionDenied, "{file}");
+            }
+        }
+    }
 }
 
 #[cfg(test)]
