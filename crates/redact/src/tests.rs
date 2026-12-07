@@ -7451,6 +7451,34 @@ fn removing_actions_clears_a_direct_annotation_action() {
     assert!(!bytes.windows(10).any(|w| w == b"JavaScript"), "the direct annotation's action survived the save");
 }
 
+/// A widget and a Screen that no page lists and that `/AcroForm /Fields` doesn't reach, named only
+/// by the structure tree, are still kept by a full save: their actions are counted and removed,
+/// so the script leaves the file (#9438).
+#[test]
+fn actions_of_annotations_reached_only_another_way_are_removed() {
+    use crate::sanitize::{Hidden, remove_hidden, scan};
+    let doc_with = |a: &str| {
+        pdf(vec![
+            b"<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R /AcroForm << /Fields [] >> >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+            stream("", b""),
+            b"<< /Type /StructTreeRoot /K << /S /Form /K [<< /Type /OBJR /Obj 6 0 R >> << /Type /OBJR /Obj 7 0 R >>] >> >>".to_vec(),
+            format!("<< /Type /Annot /Subtype /Widget /FT /Btn /T (b) /Rect [0 0 10 10] {a} >>").into_bytes(),
+            format!("<< /Type /Annot /Subtype /Screen /Rect [0 0 10 10] {a} >>").into_bytes(),
+        ])
+    };
+    let count = |doc: &Document| scan(doc).into_iter().find(|(h, _)| *h == Hidden::LinksActionsScripts).map_or(0, |(_, n)| n);
+    let mut doc = doc_with("/A << /S /JavaScript /JS (SCRIPT_PAYLOAD) >>");
+    assert_eq!(count(&doc), count(&doc_with("")) + 2, "both actions are counted");
+    remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap();
+    for r in [6, 7] {
+        assert!(!doc.get(ObjRef::new(r, 0)).as_dict().unwrap().contains(b"A"), "object {r} keeps its action");
+    }
+    let saved = write_full(&doc, &SaveOptions::default()).unwrap();
+    assert!(!saved.windows(14).any(|w| w == b"SCRIPT_PAYLOAD"), "the script is still in the file");
+}
+
 /// A widget field no page lists, with `/Subtype`, still counts for the actions scan when it holds
 /// an action, as removal clears it.
 #[test]
