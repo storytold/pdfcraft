@@ -45,6 +45,9 @@ pub struct ThemeFile {
     /// made before the watcher starts is still seen.
     #[cfg(not(target_arch = "wasm32"))]
     read_as: Option<watch::Stamp>,
+    /// The watcher couldn't start: not tried again on every frame.
+    #[cfg(not(target_arch = "wasm32"))]
+    watch_failed: bool,
 }
 
 impl std::fmt::Debug for ThemeFile {
@@ -94,6 +97,8 @@ impl ThemeFile {
             watch: None,
             #[cfg(not(target_arch = "wasm32"))]
             read_as: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            watch_failed: false,
         }
     }
 
@@ -117,8 +122,9 @@ impl ThemeFile {
     /// A new version from the watcher, if there is one. Starts the watcher on first use.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn poll(&mut self, ctx: &egui::Context) -> Option<Reload> {
-        if self.watch.is_none() {
+        if self.watch.is_none() && !self.watch_failed {
             self.watch = watch::Watch::start(self.path.clone(), self.read_as, ctx.clone());
+            self.watch_failed = self.watch.is_none();
         }
         let bytes = self.watch.as_ref()?.latest()?;
         Some(self.reload(bytes))

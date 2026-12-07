@@ -371,7 +371,7 @@ impl PdfCraftApp {
                 if let Some(name) = self.preset_undo.as_ref().map(|u| u.name.clone())
                     && self.undo_preset()
                 {
-                    self.notify_fmt("Put back the layout from before {name}", &[("name", &name)]);
+                    self.notify_fmt("Put back the settings {name} changed", &[("name", &name)]);
                 }
             }
             "view.fit_visible" => {

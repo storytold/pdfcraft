@@ -30,13 +30,15 @@ pub fn env(scratch: &Path) -> Vec<(&'static str, PathBuf)> {
 
 /// The settings a run starts from: no update check (it would reach the network and put a dialog
 /// over the screenshots), a neutral author (a fresh install takes the system user's name), and
-/// English with the light theme unless a step says otherwise.
+/// English with the light theme unless a step says otherwise, and no animations (a fade caught
+/// half way would make screenshots differ from run to run).
 pub fn seed_settings() -> String {
     serde_json::json!({
         "update_check_at_start": false,
         "author": "UI check",
         "language": "en",
         "theme": "Light",
+        "animation_effects": "off",
         "recent": [],
     })
     .to_string()
@@ -48,8 +50,12 @@ pub fn app_ron(settings_json: &str) -> String {
     format!("{{\n    \"pdfcraft\": {},\n}}\n", serde_json::Value::String(settings_json.to_owned()))
 }
 
-/// Make the folders and seed `app.ron` in `scratch`.
+/// Make the folders and seed `app.ron` in `scratch`, which must be absolute: the app ignores a
+/// relative `XDG_CONFIG_HOME` and would use the user's own settings folder.
 pub fn prepare(scratch: &Path) -> Result<()> {
+    if !scratch.is_absolute() {
+        bail!("the scratch folder {} must be an absolute path", scratch.display());
+    }
     if !XDG_PLATFORM {
         bail!(
             "ui-check needs the XDG settings folders to keep a run away from your own settings, and this platform doesn't use them \
@@ -146,6 +152,7 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&inner).unwrap();
         assert_eq!(v["update_check_at_start"], false);
         assert_eq!(v["author"], "UI check");
+        assert_eq!(v["animation_effects"], "off");
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -157,6 +164,13 @@ mod tests {
         assert!(scratch.join("config/pdfcraft/app.ron").is_file());
         assert_eq!(real_settings().and_then(|p| stamp(&p)), real, "the user's own settings are untouched");
         std::fs::remove_dir_all(&scratch).unwrap();
+    }
+
+    #[test]
+    fn a_relative_scratch_folder_is_refused() {
+        let e = prepare(Path::new("relative/run")).unwrap_err().to_string();
+        assert!(e.contains("absolute") || !XDG_PLATFORM, "{e}");
+        assert!(!Path::new("relative/run").exists());
     }
 
     #[test]

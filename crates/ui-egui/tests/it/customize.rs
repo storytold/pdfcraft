@@ -134,7 +134,7 @@ fn a_layout_preset_applies_as_one_step_undoes_and_never_touches_the_document() {
     std::fs::create_dir_all(&presets).unwrap();
     write(
         &presets.join("wide.toml"),
-        "version = 1\nname = \"Wide reading\"\n[settings]\ntools-side = \"right\"\nrail-side = \"left\"\npanel = \"bookmarks\"\nleft = \"closed\"\ntools-width = 400\ntext-size = 120\ndefault-zoom = \"fit-page\"\ndefault-layout = \"two-up\"\n",
+        "version = 1\nname = \"Wide reading\"\n[settings]\ntools-side = \"right\"\nrail-side = \"left\"\npanel = \"bookmarks\"\nleft = \"closed\"\ntools-width = 400\ndefault-mode = \"edit\"\ndefault-zoom = \"fit-page\"\ndefault-layout = \"two-up\"\n",
     );
     let settings = dir.clone();
     let mut h = harness(move |app| {
@@ -163,7 +163,7 @@ fn a_layout_preset_applies_as_one_step_undoes_and_never_touches_the_document() {
         ("rail-side", "left"),
         ("panel", "bookmarks"),
         ("left", "closed"),
-        ("text-size", "120"),
+        ("default-mode", "edit"),
         ("default-zoom", "fit-page"),
         ("default-layout", "two-up"),
     ] {
@@ -299,12 +299,13 @@ fn preferences_save_list_and_apply_presets_and_show_the_theme_file() {
     let text = std::fs::read_to_string(&saved).unwrap();
     assert!(text.contains("name = \"My layout\"") && text.contains("tools-side = \"left\""), "{text}");
     // Saving again under the same name never replaces it.
-    h.state_mut().set_option("text-size", "130").unwrap();
+    // (Not the text size: that is process-wide and would reach other tests drawing meanwhile.)
+    h.state_mut().set_option("default-mode", "edit").unwrap();
     h.run_steps(1);
     h.get_by_label("Save current layout").click();
     h.run_steps(2);
     assert_eq!(std::fs::read_to_string(&saved).unwrap(), text, "an existing preset was replaced");
-    h.state_mut().set_option("text-size", "100").unwrap();
+    h.state_mut().set_option("default-mode", "all").unwrap();
     // Listed, and applying it from there is undoable.
     h.state_mut().set_option("tools-side", "right").unwrap();
     h.run_steps(2);

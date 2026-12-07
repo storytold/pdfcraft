@@ -53,7 +53,7 @@ fn repo_root() -> PathBuf {
 fn parse(args: &[String]) -> Result<Options> {
     let root = repo_root();
     let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| root.join("target"));
-    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
     let mut o = Options {
         scenarios: Vec::new(),
         update_baselines: false,
@@ -78,6 +78,10 @@ fn parse(args: &[String]) -> Result<Options> {
             path => o.scenarios.push(PathBuf::from(path)),
         }
     }
+    // Absolute, always: the app ignores a relative XDG_CONFIG_HOME (as the XDG rules say) and
+    // would use the user's own settings folder instead of the scratch one.
+    o.out = std::path::absolute(&o.out).with_context(|| format!("making {} absolute", o.out.display()))?;
+    o.baselines = std::path::absolute(&o.baselines).with_context(|| format!("making {} absolute", o.baselines.display()))?;
     if o.update_baselines && under_ci() {
         bail!("--update-baselines never runs under CI (CI is set): record baselines on a workstation and review them");
     }
@@ -202,6 +206,12 @@ impl App {
             }
             std::thread::sleep(Duration::from_millis(200));
         }
+    }
+
+    /// Whether the app is still running.
+    fn alive(&self) -> bool {
+        // `try_wait` needs `&mut`; a quick state call answers the same question without it.
+        self.call("state", &[]).is_ok()
     }
 
     /// One `pdfcraft-cli ui` call; its JSON reply.
@@ -395,8 +405,12 @@ fn run_step(
         let done = app.call("set", &[kv("key", &set.key), text_arg("value", &set.value)]);
         match (done, &set.or_skip) {
             (Ok(_), _) => {}
-            (Err(e), Some(reason)) => return Ok(StepOutcome::Skip(format!("{reason} ({e:#})"))),
-            (Err(e), None) => return Err(e),
+            // Only the app refusing the value is a reason to skip; an app that died or stopped
+            // answering is a failure, whatever the step says.
+            (Err(e), Some(reason)) if app.alive() && format!("{e:#}").contains("must be one of") => {
+                return Ok(StepOutcome::Skip(format!("{reason} ({e:#})")));
+            }
+            (Err(e), _) => return Err(e),
         }
         // A language, theme or size change lays out on the next frames.
         std::thread::sleep(Duration::from_millis(300));
@@ -501,19 +515,58 @@ fn setup_of(app: &App) -> Result<Value> {
     Ok(json!({ "os": std::env::consts::OS, "arch": std::env::consts::ARCH, "pixels_per_point": state["window"]["pixels_per_point"] }))
 }
 
+/// One screenshot, retried when the app couldn't draw it in time: a window another one covers
+/// isn't drawn until something wakes it, and the state call does.
+fn capture(app: &App, out: &Path) -> Result<()> {
+    let mut last = None;
+    for _ in 0..3 {
+        match app.call_out("screenshot", &[], Some(out)) {
+            Ok(_) => return Ok(()),
+            Err(e) => last = Some(e),
+        }
+        std::thread::sleep(Duration::from_millis(1000));
+        let _ = app.call("state", &[]);
+    }
+    Err(last.unwrap_or_else(|| anyhow!("ui.screenshot failed")))
+}
+
+/// A screenshot of a settled window: taken again until two in a row are the same (a scroll bar
+/// fading out or a notice timing out would otherwise make runs differ), at most five times.
+fn settled_capture(app: &App, out: &Path) -> Result<u32> {
+    let previous = out.with_extension("previous.png");
+    capture(app, &previous)?;
+    for attempt in 1..5 {
+        std::thread::sleep(Duration::from_millis(500));
+        capture(app, out)?;
+        let same = matches!((image::read_png(out), image::read_png(&previous)), (Ok(a), Ok(b)) if image::compare(&a, &b, None).different == 0);
+        if same {
+            let _ = std::fs::remove_file(&previous);
+            return Ok(attempt);
+        }
+        std::fs::rename(out, &previous)?;
+    }
+    std::fs::rename(&previous, out)?;
+    Ok(5)
+}
+
 fn screenshot(o: &Options, s: &Scenario, dir: &Path, app: &App, name: &str, shots: &mut Vec<Value>) -> Result<StepOutcome> {
     // Two frames for anything a previous step started.
     std::thread::sleep(Duration::from_millis(300));
     let shot = dir.join(format!("{name}.png"));
-    app.call_out("screenshot", &[], Some(&shot))?;
+    let captures = settled_capture(app, &shot)?;
     let inspect = app.call("inspect", &[kv("limit", 5000)])?;
     std::fs::write(dir.join(format!("{name}.inspect.json")), serde_json::to_string_pretty(&inspect)?)?;
     let baselines = o.baselines.join(&s.name);
     let baseline = baselines.join(format!("{name}.png"));
     let manifest = baselines.join("setup.json");
     let setup = setup_of(app)?;
-    let mut entry =
-        json!({ "name": name, "path": shot.display().to_string(), "inspect": dir.join(format!("{name}.inspect.json")).display().to_string() });
+    // Five captures with no two alike: the window never settled; say so beside the result.
+    let mut entry = json!({
+        "name": name,
+        "path": shot.display().to_string(),
+        "inspect": dir.join(format!("{name}.inspect.json")).display().to_string(),
+        "settled": captures < 5,
+    });
     if o.update_baselines {
         std::fs::create_dir_all(&baselines)?;
         std::fs::copy(&shot, &baseline)?;
@@ -584,6 +637,12 @@ mod tests {
         let rule = |v: &str| !v.is_empty() && v != "false" && v != "0";
         assert!(rule("true") && rule("1"));
         assert!(!rule("") && !rule("false") && !rule("0"));
+    }
+
+    #[test]
+    fn output_folders_are_made_absolute() {
+        let o = parse(&["--out".into(), "rel-out".into(), "--baselines".into(), "rel-base".into(), "x.toml".into()]).unwrap();
+        assert!(o.out.is_absolute() && o.baselines.is_absolute());
     }
 
     #[test]

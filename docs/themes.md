@@ -9,8 +9,9 @@ Both are TOML, versioned, and data only. No field holds a path, a URL, a command
 PdfCraft never fetches anything for them. The rules for both live in
 `crates/ui-common` (`pdfcraft-ui-common`), which the desktop app and the automation tools share.
 
-They are not the same as the suite themes under Preferences ▸ Appearance or the reading colours
-of documents; they change only PdfCraft's own interface colours and layout.
+A theme file is drawn over the built-in Light or Dark theme, which are chosen in Preferences ▸
+Appearance. It doesn't change the reading colours of documents: only PdfCraft's own interface
+colours, and presets only its layout.
 
 ## Theme files (format 1)
 
@@ -81,7 +82,7 @@ After the overrides are applied, these must hold. The ratios are WCAG 2 contrast
 | `text_faint` | `chrome`, `panel`, `card`, `pasteboard` | 4.5:1 |
 | `accent_text` | `chrome`, `panel`, `card` | 4.5:1 |
 | `accent_text` | `selected`, `accent_soft` | 3:1 |
-| `icon` | `chrome`, `panel`, `card`, `titlebar` | 3:1 |
+| `icon` | `chrome`, `panel`, `card`, `titlebar`, `accent_soft` | 3:1 |
 | white button labels | `accent` | 3:1 |
 
 Both built-in themes meet every rule unchanged.

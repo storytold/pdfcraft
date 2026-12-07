@@ -221,6 +221,8 @@ fn json_themes_follow_the_file_rules() {
     f.sort_unstable();
     assert_eq!(f, ["colors.nope", "colors.text", "exec", "radius"]);
     assert!(from_json(&serde_json::json!([1, 2])).is_err());
+    let nulls = from_json(&serde_json::json!({ "version": 1, "name": "x", "base": "dark", "colors": { "text": null } })).unwrap_err();
+    assert_eq!(fields(&nulls), ["colors.text"]);
     let mut deep = serde_json::json!(1);
     for _ in 0..20 {
         deep = serde_json::json!({ "a": deep });

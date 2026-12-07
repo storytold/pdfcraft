@@ -380,11 +380,10 @@ pub fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    /// Undo can put back every key a preset may hold.
+    /// Undo can put back every key a preset may hold, each on its own: a key changed alone and
+    /// put back alone gives the layout from before.
     #[test]
     fn every_preset_key_can_be_put_back() {
-        let mut app = PdfCraftApp::new();
-        let before = app.layout_snapshot();
         let changed = [
             ("tools-side", "right"),
             ("rail-side", "left"),
@@ -399,15 +398,16 @@ mod tests {
             ("default-continuous", "off"),
             ("default-zoom", "fit-page"),
             ("default-page-gaps", "off"),
-            ("always-default-view", "on"),
+            ("always-default-view", "off"),
         ];
         assert_eq!(changed.len(), preset::KEYS.len());
         for (k, v) in changed {
+            let mut app = PdfCraftApp::new();
+            let before = app.layout_snapshot();
             app.set_option(k, v).unwrap();
+            assert_ne!(app.layout_snapshot(), before, "{k}={v} changes something");
+            app.restore_layout_keys(before, &[k]);
+            assert_eq!(app.layout_snapshot(), before, "{k} is put back");
         }
-        assert_ne!(app.layout_snapshot(), before);
-        let keys: Vec<&str> = preset::KEYS.iter().map(|k| k.name).collect();
-        app.restore_layout_keys(before, &keys);
-        assert_eq!(app.layout_snapshot(), before);
     }
 }

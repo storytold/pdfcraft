@@ -176,6 +176,11 @@ pub struct Preset {
 impl Preset {
     /// Build a preset from a name and settings, checking every one.
     pub fn new<'a>(name: &str, settings: impl IntoIterator<Item = (&'a str, Value)>) -> Result<Self, Problems> {
+        Self::checked(name, settings).map_err(Problems::new)
+    }
+
+    /// [`Self::new`] with every problem, uncapped: callers that add their own cap once.
+    fn checked<'a>(name: &str, settings: impl IntoIterator<Item = (&'a str, Value)>) -> Result<Self, Vec<Issue>> {
         let mut issues = Vec::new();
         if let Err(e) = check_name(name) {
             issues.push(Issue::new("name", e));
@@ -193,7 +198,7 @@ impl Preset {
             issues.push(Issue::new("settings", format!("holds no settings; set at least one of {}", key_names())));
         }
         out.sort_by_key(|(k, _)| KEYS.iter().position(|x| x.name == *k));
-        if issues.is_empty() { Ok(Self { name: name.to_owned(), settings: out }) } else { Err(Problems::new(issues)) }
+        if issues.is_empty() { Ok(Self { name: name.to_owned(), settings: out }) } else { Err(issues) }
     }
 
     /// Build a preset from JSON settings (`{"tools-side": "right", "text-size": 110}`), as the
@@ -208,10 +213,10 @@ impl Preset {
                     .push(Issue::new(format!("settings.{}", key.chars().take(32).collect::<String>()), "must be text, a whole number or true/false")),
             }
         }
-        match Self::new(name, values) {
+        match Self::checked(name, values) {
             Ok(p) if issues.is_empty() => Ok(p),
             Ok(_) => Err(Problems::new(issues)),
-            Err(Problems(more)) => {
+            Err(more) => {
                 issues.extend(more);
                 Err(Problems::new(issues))
             }
@@ -306,10 +311,10 @@ pub fn parse(text: &str) -> Result<Preset, Problems> {
         None => issues.push(Issue::new("settings", "is missing; add a [settings] table")),
     }
     let name_ok = !issues.iter().any(|i| i.field == "name");
-    match Preset::new(if name_ok { &name } else { "unnamed" }, values) {
+    match Preset::checked(if name_ok { &name } else { "unnamed" }, values) {
         Ok(p) if issues.is_empty() => Ok(p),
         Ok(_) => Err(Problems::new(issues)),
-        Err(Problems(more)) => {
+        Err(more) => {
             // "holds no settings" adds nothing when the settings it held were already refused.
             let refused = issues.iter().any(|i| i.field.starts_with("settings."));
             issues.extend(more.into_iter().filter(|i| !(refused && i.field == "settings")));
@@ -389,6 +394,18 @@ mod tests {
         let settings = serde_json::json!({ "text-size": 1.5, "x": null, "panel": "pages" });
         let e = Preset::from_json("Wide", settings.as_object().unwrap()).unwrap_err();
         assert_eq!(fields(&e).len(), 2, "{e}");
+    }
+
+    #[test]
+    fn hidden_problems_are_counted_once() {
+        let mut text = String::from("version = 1\nname = \"x\"\nextra = 1\n[settings]\n");
+        for n in 0..100 {
+            text.push_str(&format!("k{n} = 1\n"));
+        }
+        let p = parse(&text).unwrap_err();
+        assert_eq!(p.0.len(), crate::MAX_ISSUES + 1);
+        // 1 unknown field and 100 unknown settings: 20 shown, 81 counted.
+        assert_eq!(p.0.last().unwrap().message, "and 81 more problems");
     }
 
     #[test]

@@ -72,13 +72,18 @@ pub(super) fn presets_section(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Toke
         ui.horizontal(|ui| match preset {
             Ok(preset) => {
                 ctx.label_primary(ui, &preset.name, t);
+                // The list is cached; the file is read again when it is used, so an edit to it in
+                // place (which a folder's time stamp doesn't show) is never missed.
                 if widgets::pill_button(ui, tl!("Apply"), false).on_hover_text(preset_summary(preset)).clicked()
-                    && let Err(e) = app.apply_preset(preset)
+                    && let Err(e) = customize::read_preset(file).and_then(|fresh| app.apply_preset(&fresh))
                 {
                     app.notify_fmt("The preset wasn't applied: {e}", &[("e", &e)]);
                 }
                 if widgets::pill_button(ui, tl!("Export…"), false).clicked() {
-                    export_preset(app, preset.clone());
+                    match customize::read_preset(file) {
+                        Ok(fresh) => export_preset(app, fresh),
+                        Err(e) => app.notify_error(e),
+                    }
                 }
             }
             Err(e) => {

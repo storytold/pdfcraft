@@ -117,6 +117,11 @@ found, rather than allow-listing them.
 
 ### Screenshots
 
+Each screenshot is taken again until two captures in a row are identical, at most five times, so a
+scroll bar fading out or a notice timing out isn't caught half way (`settled: false` in the report
+if it never settles). A run also starts with animations off. A capture the app couldn't draw in
+time (a covered window) is retried.
+
 A pixel differs when a channel differs by more than **8** (of 255). A screenshot matches its
 baseline when it has the same size and at most **0.2 %** of its pixels differ. That absorbs
 antialiasing and GPU rounding, but not a moved or recoloured widget.
@@ -144,6 +149,18 @@ add them.
 
 The app needs a display (Wayland or X11). A sandbox without one, or without loopback
 networking, can't run it.
+
+The window opens on your desktop and must stay visible while a run goes on:
+
+- **A covered window isn't drawn.** On Wayland, a window that is fully covered gets no frames,
+  so `ui.screenshot` times out ("the window is not being drawn"). The runner retries, but a
+  window that stays covered fails the step.
+- **Typing reaches it.** Keys you type while the test window has focus reach the app and can
+  open things a scenario didn't (the command palette, say), which then shows in the layout
+  check.
+
+Running under a separate display (a nested compositor, or `xvfb-run` on X11) avoids both. The
+runner doesn't set one up.
 
 If no other PdfCraft is running when a scenario starts, the test instance becomes the one that
 listens for launches on this display (`apps/pdfcraft/src/single_instance.rs`). A file opened in

@@ -81,6 +81,7 @@ pub const RULES: &[Rule] = &[
     r("icon", "panel", ICON_RATIO),
     r("icon", "card", ICON_RATIO),
     r("icon", "titlebar", ICON_RATIO),
+    r("icon", "accent_soft", ICON_RATIO),
     r("white", "accent", ICON_RATIO),
 ];
 
@@ -202,6 +203,23 @@ pub fn parse(text: &str) -> Result<ThemeSpec, Problems> {
 /// A theme from JSON (`{"version": 1, "name": …, "base": …, "colors": {…}}`), as the automation
 /// tools receive one inline. Checked by exactly the rules a file is.
 pub fn from_json(value: &serde_json::Value) -> Result<ThemeSpec, Problems> {
+    // JSON null has no TOML form; say so rather than drop the field.
+    let nulls: Vec<Issue> = value
+        .as_object()
+        .into_iter()
+        .flatten()
+        .flat_map(|(k, v)| match v {
+            serde_json::Value::Null => vec![short_key(k)],
+            serde_json::Value::Object(o) if k == "colors" => {
+                o.iter().filter(|(_, c)| c.is_null()).map(|(c, _)| format!("colors.{}", short_key(c))).collect()
+            }
+            _ => Vec::new(),
+        })
+        .map(|field| Issue::new(field, "must not be null; leave the field out instead"))
+        .collect();
+    if !nulls.is_empty() {
+        return Err(Problems::new(nulls));
+    }
     match json_to_toml(value, 0) {
         Some(toml::Value::Table(table)) => from_table(&table),
         _ => Err(Problems::one("", "a theme must be a JSON object of version, name, base, radius and colors, nested at most 8 deep")),
