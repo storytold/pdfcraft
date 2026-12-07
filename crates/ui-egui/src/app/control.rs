@@ -3,7 +3,54 @@ use super::{
     prepare, scroll_speed, ui_scale,
 };
 
+/// The agent folders an agent's request leaves in force while the input it queued is handled.
+pub(crate) struct AgentInput {
+    guard: crate::agent_scope::Guard,
+    /// The frame the window host was first seen with no queued input left, once it was.
+    idle_since: Option<u64>,
+}
+
 impl PdfCraftApp {
+    /// The agent folders in force for this pass: those of an agent whose queued input is still to
+    /// be handled, otherwise none (the person's own input).
+    pub(crate) fn agent_scope(&self) -> Option<crate::agent_scope::Guard> {
+        self.agent_input.as_ref().map(|input| input.guard.clone())
+    }
+
+    /// `ui.state`'s `agents`: the link's status and the launcher's switch; `null` where agents
+    /// can't use the window.
+    pub(crate) fn agents_ui_state(&self) -> serde_json::Value {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.agents_state();
+        #[cfg(target_arch = "wasm32")]
+        serde_json::Value::Null
+    }
+
+    /// An agent's request queued input: its folders stay in force until that input is handled.
+    pub(crate) fn hold_agent_input(&mut self, guard: crate::agent_scope::Guard) {
+        self.agent_input = Some(AgentInput { guard, idle_since: None });
+    }
+
+    /// After a UI pass: once the window host has handled all the queued input, and one more frame
+    /// has passed (a shortcut fires its command in the next frame's input), the agent folders are
+    /// no longer in force.
+    pub(crate) fn settle_agent_input(&mut self, ctx: &egui::Context) {
+        let Some(input) = self.agent_input.as_mut() else { return };
+        if !craft::ui::runtime::windows::WindowHost::of(ctx).injected_idle() {
+            input.idle_since = None;
+            return;
+        }
+        let frame = ctx.cumulative_frame_nr();
+        match input.idle_since {
+            None => {
+                input.idle_since = Some(frame);
+                ctx.request_repaint();
+            }
+            Some(since) if frame > since => self.agent_input = None,
+            Some(_) => {}
+        }
+    }
+
     /// Enable the UI control channel (opt-in; see [`control`]): `channel` receives the requests,
     /// and `listening` is the loopback server that feeds it (`None` when something else feeds it).
     #[cfg(not(target_arch = "wasm32"))]
@@ -44,6 +91,13 @@ impl PdfCraftApp {
             }
             ("show_page_edge_shadows", _) => {
                 self.show_page_edge_shadows = value.parse::<bool>().map_err(|_| "show_page_edge_shadows must be true or false")?;
+            }
+            ("rulers", _) => {
+                self.show_rulers = match value {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err("rulers must be on or off".into()),
+                };
             }
             ("update_check_at_start", _) => {
                 self.update_check_at_start = value.parse::<bool>().map_err(|_| "update_check_at_start must be true or false")?;
@@ -328,6 +382,13 @@ impl PdfCraftApp {
                 }
             }
             ("notice", Some(v)) => v.notice_dismissed = value == "off",
+            ("embedded", _) => {
+                self.embedded = match value {
+                    "true" | "on" | "1" => true,
+                    "false" | "off" | "0" => false,
+                    _ => return Err("embedded must be true or false".into()),
+                };
+            }
             ("quick", _) => {
                 // `--quick select|hand|note|freetext|highlight|underline|strikeout|ink|line|arrow|square|circle`
                 self.quick_tool = match value {
@@ -391,6 +452,14 @@ impl PdfCraftApp {
                     "false" => false,
                     _ => return Err("hide-empty-highlight-hover must be true or false".into()),
                 };
+            }
+            ("page-boxes", _) => {
+                self.show_page_boxes = match value {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err("page-boxes must be on or off".into()),
+                };
+                self.sync_open_show_page_boxes();
             }
             ("text-links", _) => {
                 self.text_links = match value {
