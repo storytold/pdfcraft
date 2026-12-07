@@ -108,7 +108,13 @@ pub const SIDEWAYS: &[(&str, &str)] = &[
     ("ui-egui", "ui-common"),
     ("ui-egui", "platform"),
     ("automation", "platform"),
+    ("automation", "ui-common"),
 ];
+
+/// L7 crates that must stay free of any UI toolkit even though L7 allows one. `ui-common` holds
+/// theme files and layout presets for the automation tools, `pdfcraft-cli` and the web build; a
+/// toolkit there would pull a GUI into the headless CLI and the MCP server.
+pub const GUI_FREE: &[&str] = &["ui-common"];
 
 /// External crates that constitute a UI toolkit / windowing dependency (prefix match with `*`).
 pub const UI_CRATES: &[&str] = &["egui", "eframe", "winit", "egui_kittest", "craft-ui", "egui_extras", "egui_dock", "egui_tiles", "rfd", "wgpu*"];
@@ -165,6 +171,7 @@ pub enum Violation {
     StandaloneHasWorkspaceDep { krate: String, dep: String },
     TestkitAsNormalDep { krate: String, dep: String },
     UiBelowL7 { krate: String, dep: String, layer: u8 },
+    UiInGuiFree { krate: String, dep: String },
 }
 
 impl std::fmt::Display for Violation {
@@ -180,6 +187,9 @@ impl std::fmt::Display for Violation {
             Violation::TestkitAsNormalDep { krate, dep } => write!(f, "{krate}: {dep} may only be a dev-dependency"),
             Violation::UiBelowL7 { krate, dep, layer } => {
                 write!(f, "{krate} (L{layer}) depends on UI crate `{dep}`; UI toolkits are only allowed in L7+")
+            }
+            Violation::UiInGuiFree { krate, dep } => {
+                write!(f, "{krate} depends on UI crate `{dep}`; it is GUI-free (layers.rs GUI_FREE) because headless tools use it")
             }
         }
     }
@@ -233,6 +243,8 @@ pub fn check(crates: &[Crate]) -> Vec<Violation> {
             } else if layer < UI_MIN_LAYER && is_ui_crate(&d.name) && !(class == Class::Testkit || d.kind == DepKind::Dev && d.name == "egui_kittest")
             {
                 out.push(Violation::UiBelowL7 { krate: c.name.clone(), dep: d.name.clone(), layer });
+            } else if GUI_FREE.contains(&short_name(&c.name)) && d.kind != DepKind::Dev && is_ui_crate(&d.name) {
+                out.push(Violation::UiInGuiFree { krate: c.name.clone(), dep: d.name.clone() });
             }
         }
     }
@@ -327,6 +339,18 @@ mod tests {
         }
         assert!(check(&[c("pdfcraft-platform", &[("winit", Normal, false)])]).is_empty());
         assert!(check(&[c("pdfcraft-ui-egui", &[("craft-ui", Normal, false)])]).is_empty());
+    }
+
+    #[test]
+    fn gui_free_crates_take_no_ui_toolkit() {
+        for dep in ["egui", "eframe", "winit", "wgpu", "craft-ui"] {
+            let v = check(&[c("pdfcraft-ui-common", &[(dep, Normal, false)])]);
+            assert!(matches!(v[..], [Violation::UiInGuiFree { .. }]), "{dep}: {v:?}");
+        }
+        assert!(check(&[c("pdfcraft-ui-common", &[("toml", Normal, false), ("serde_json", Normal, false)])]).is_empty());
+        // The automation tools use it; the app's UI crate may too.
+        assert!(check(&[c("pdfcraft-automation", &[("pdfcraft-ui-common", Normal, true)])]).is_empty());
+        assert!(check(&[c("pdfcraft-ui-egui", &[("pdfcraft-ui-common", Normal, true)])]).is_empty());
     }
 
     #[test]

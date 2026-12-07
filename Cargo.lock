@@ -4764,6 +4764,14 @@ name = "pdfcraft-testkit"
 version = "0.21.1"
 
 [[package]]
+name = "pdfcraft-ui-common"
+version = "0.21.1"
+dependencies = [
+ "serde_json",
+ "toml",
+]
+
+[[package]]
 name = "pdfcraft-ui-egui"
 version = "0.21.1"
 dependencies = [

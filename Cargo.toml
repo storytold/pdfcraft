@@ -52,6 +52,7 @@ pdfcraft-sign = { path = "crates/sign", version = "0.21.0" }
 pdfcraft-optimize = { path = "crates/optimize", version = "0.21.0" }
 pdfcraft-a11y = { path = "crates/a11y", version = "0.21.0" }
 pdfcraft-oracle = { path = "crates/oracle", version = "0.21.0" }
+pdfcraft-ui-common = { path = "crates/ui-common", version = "0.21.0" }
 pdfcraft-testkit = { path = "crates/testkit", version = "0.21.0" }
 pdfcraft-ocr = { path = "crates/ocr", version = "0.21.0" }
 pdfcraft-js = { path = "crates/js", version = "0.21.0" }
