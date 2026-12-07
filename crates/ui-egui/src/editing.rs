@@ -590,8 +590,12 @@ impl PdfCraftApp {
         // click that brought this pane forward took the focus). It goes in first, as it came first.
         let queued = self.views.get(i).is_some_and(|v| v.session.pending_edit.is_some());
         let options = self.queued_choice_form(i);
+        let scroll_field = self.queued_draft_object(i, true);
+        let committed_field = self.queued_draft_object(i, false);
+        let paragraph_page = self.queued_paragraph_page(i);
         let (other_applied, stay, scroll_generation) = self.apply_other_pane_edit(ctx, i);
-        let stale = !self.scroll_precedes_pending_edit(i) && self.discard_stale_split_edit(i, scroll_generation);
+        self.follow_scroll_field(i, scroll_field);
+        let stale = !self.scroll_precedes_pending_edit(i) && self.discard_stale_split_edit(i, scroll_generation, committed_field, paragraph_page);
         self.remap_queued_choice(i, options.as_deref().map(Vec::as_slice));
         let modal = self.modal_open();
         let (own, landed, scroll_refused) = self.apply_queued_edit(ctx, i);
@@ -1079,7 +1083,7 @@ impl PdfCraftApp {
             self.apply_widget_follow(i, follow);
         }
         if !scroll_first {
-            self.follow_scroll_rename(i, renamed);
+            self.follow_scroll_field(i, renamed);
             scroll = self.apply_scroll_commit(ctx, i, reopen);
         }
         // The older, refused draft wins over one the pass opened or refused itself.
@@ -1127,21 +1131,54 @@ impl PdfCraftApp {
         })
     }
 
+    fn queued_draft_object(&self, i: usize, scroll: bool) -> Option<pdfcraft_cos::ObjRef> {
+        let view = self.views.get(i)?;
+        let forms = &view.session.forms;
+        let draft = if scroll { &forms.scroll_commit.as_ref()?.1 } else { forms.committed.as_ref()? };
+        let form = &self.session.get(view.id)?.form;
+        crate::forms_ui::focused_field(draft, form).map(|field| field.obj)
+    }
+
+    fn queued_paragraph_page(&self, i: usize) -> Option<pdfcraft_cos::ObjRef> {
+        let view = self.views.get(i)?;
+        let Edit::EditTextBlock { page, .. } = view.session.pending_edit.as_ref()? else { return None };
+        self.session.get(view.id)?.page_objects()?.get(*page).copied()
+    }
+
     /// Preserve the other pane's earlier typing without applying a position-bound edit to a
-    /// document that may have changed under it.
-    fn discard_stale_split_edit(&mut self, i: usize, before: Option<u64>) -> bool {
+    /// document that may have changed under it. Let the user retry drafts with surviving targets.
+    fn discard_stale_split_edit(
+        &mut self,
+        i: usize,
+        before: Option<u64>,
+        committed_field: Option<pdfcraft_cos::ObjRef>,
+        paragraph_page: Option<pdfcraft_cos::ObjRef>,
+    ) -> bool {
         let Some(before) = before else { return false };
         let Some(view) = self.views.get_mut(i) else { return false };
-        if self.session.get(view.id).is_none_or(|doc| doc.edit_generation() == before) {
-            return false;
+        let Some(doc) = self.session.get(view.id).filter(|doc| doc.edit_generation() != before) else { return false };
+        if let Some(mut editor) = view.session.applied_editor.take()
+            && let Some(object) = paragraph_page
+            && let Some(page) = doc.page_objects().and_then(|objects| objects.iter().position(|&candidate| candidate == object))
+            && editor.matches_current_paragraph(doc, page)
+        {
+            editor.page = page;
+            editor.focus = true;
+            view.session.line_editor = Some(editor);
+            view.session.pending_text_open = None;
         }
         view.session.pending_edit = None;
         view.session.fill_signature = None;
-        view.session.forms.committed = None;
+        let draft = view.session.forms.committed.take();
         view.session.marks_across_pages = None;
         view.session.comments.tool_done = false;
-        view.session.applied_editor = None;
         view.session.picked_image = None;
+        if let (Some(mut draft), Some(object)) = (draft, committed_field)
+            && !view.session.forms.settle_quietly
+        {
+            draft.obj = Some(object);
+            self.reopen_scroll_draft(i, draft);
+        }
         self.notify_tr("The document changed before this edit could be applied");
         true
     }
@@ -1158,7 +1195,7 @@ impl PdfCraftApp {
         (field.obj == renamed.obj).then_some(field.obj)
     }
 
-    fn follow_scroll_rename(&mut self, i: usize, target: Option<pdfcraft_cos::ObjRef>) {
+    fn follow_scroll_field(&mut self, i: usize, target: Option<pdfcraft_cos::ObjRef>) {
         let (Some(target), Some(view)) = (target, self.views.get_mut(i)) else { return };
         let field = self.session.get(view.id).and_then(|doc| doc.form.iter().find(|field| field.obj == target));
         let Some(field) = field else {
@@ -2066,6 +2103,57 @@ mod revert_draft_tests {
         app.views[main].session.pending_edit = Some(Edit::RotatePages { pages: vec![0], degrees: 90 });
         assert!(app.process_pending_edits(&ctx));
         assert_eq!(app.session.get(id).unwrap().info.pages[0].rotation, 90);
+    }
+
+    #[test]
+    fn a_stale_split_batch_reopens_the_field_draft_without_toggling() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        let id = app.views[0].id;
+        app.split_tab(&ctx, 0, false);
+        let other = app.views.iter().position(|v| v.place() == crate::panes::Place::Second).unwrap();
+        let main = 1 - other;
+        app.active = Some(main);
+        queue_draft(&mut app, main, "Keep my typing");
+        let typed = app.views[main].session.pending_edit.take().unwrap();
+        app.views[main].session.pending_edit = Some(Edit::Batch {
+            label: "Edit field".into(),
+            edits: vec![typed, Edit::SetFieldValue { name: "city".into(), value: FieldValue::Text("Changed by batch".into()) }],
+        });
+        app.views[other].session.forms.focus = Some(focus("Other pane"));
+        let form = app.session.get(id).unwrap().form.clone();
+        crate::forms_ui::commit_off_screen(&mut app.views[other].session, &form);
+
+        assert!(!app.process_pending_edits(&ctx));
+        assert_eq!(value_of(&app, "name"), ["Other pane"]);
+        assert!(value_of(&app, "city").is_empty());
+        assert_eq!(app.views[main].session.forms.focus.as_ref().unwrap().text, "Keep my typing");
+    }
+
+    #[test]
+    fn dropping_a_split_draft_cannot_write_to_its_deleted_fields_twin() {
+        let mut app = PdfCraftApp::for_unit_tests();
+        let ctx = egui::Context::default();
+        app.open_bytes(&ctx, "twins.pdf", None, twins_pdf()).unwrap();
+        app.try_apply_edit(&ctx, Edit::DeleteWidget { name: "dup".into(), widget: 0 }).unwrap();
+        let id = app.views[0].id;
+        let form = app.session.get(id).unwrap().form.clone();
+        assert_eq!(form[0].widgets.len(), 1);
+        app.split_tab(&ctx, 0, false);
+        let other = app.views.iter().position(|v| v.place() == crate::panes::Place::Second).unwrap();
+        let main = 1 - other;
+        app.active = Some(main);
+        app.views[main].session.forms.focus = Some(Focus { name: "dup".into(), obj: Some(form[0].obj), ..focus("Do not put this on B") });
+        crate::forms_ui::commit_off_screen(&mut app.views[main].session, &form);
+        app.views[main].session.pending_edit = Some(Edit::RotatePages { pages: vec![0], degrees: 90 });
+        app.views[other].session.forms.focus = Some(Focus { name: "dup".into(), obj: Some(form[1].obj), ..focus("02/03/2026") });
+        crate::forms_ui::commit_off_screen(&mut app.views[other].session, &form);
+        app.views[other].session.pending_edit = Some(Edit::DeleteWidget { name: "dup".into(), widget: 0 });
+
+        assert!(!app.process_pending_edits(&ctx));
+        let form = &app.session.get(id).unwrap().form;
+        assert_eq!(form.len(), 1);
+        assert_eq!(form[0].value, ["02/03/2026"]);
     }
 
     #[test]

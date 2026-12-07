@@ -378,6 +378,12 @@ impl Document {
         crate::guard(|| pdfcraft_edit::text::forms::grouped_text_at(&editor.cos, page, index)).is_ok_and(|r| r.is_ok_and(|yes| yes))
     }
 
+    /// The page objects in document order, for checking edit targets across page-tree changes.
+    pub fn page_objects(&self) -> Option<Vec<pdfcraft_cos::ObjRef>> {
+        let editor = self.editor.as_ref()?;
+        crate::guard(|| pdfcraft_annot::page_refs(&editor.cos)).ok()?.ok()
+    }
+
     /// Edit a PDF ▸ Edit text: the paragraphs on `page` (0-based).
     pub fn text_blocks(&self, page: usize) -> Vec<pdfcraft_edit::TextBlock> {
         self.editor.as_ref().and_then(|e| e.text_blocks(page).ok()).map(|b| b.as_ref().clone()).unwrap_or_default()
