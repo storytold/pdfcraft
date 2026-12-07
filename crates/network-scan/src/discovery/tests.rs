@@ -152,6 +152,23 @@ fn registered_scanners_merge_only_with_device_identity() {
     assert!(ambiguous.iter().all(|d| d.windows_id.is_none() || d.addresses.is_empty()));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn sane_root_service_matches_only_the_default_endpoint_on_that_device() {
+    let mut c = Catalog::default();
+    add_service(&mut c, SERVICES[0], "Default", "desk.local", 80, &["rs=eSCL"]);
+    add_service(&mut c, SERVICES[0], "Custom", "desk.local", 80, &["rs=custom"]);
+    for (suffix, expected) in [("", "Default"), ("/", "Default"), ("/custom/", "Custom")] {
+        let id = format!("escl:http://desk.local{suffix}");
+        let rows = with_sane(c.devices(), &[], &[(id.clone(), "Same model".into())]);
+        let matched = rows.iter().find(|row| row.sane_id.as_ref() == Some(&id)).unwrap();
+        assert_eq!(matched.name, expected);
+    }
+    add_service(&mut c, SERVICES[0], "Second", "desk.local", 80, &["rs=eSCL"]);
+    let rows = with_sane(c.devices(), &[], &[("escl:http://desk.local/".into(), "Default".into())]);
+    assert!(rows.iter().all(|row| row.sane_id.is_none() || row.addresses.is_empty()));
+}
+
 #[test]
 fn fourth_browse_round_requests_the_missing_address() {
     let ty = SERVICES[0];

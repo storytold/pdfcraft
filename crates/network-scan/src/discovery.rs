@@ -403,7 +403,13 @@ fn merge_installed(mut devices: Vec<Device>, printers: &[String], scanners: &[(S
             let uuid = normalized.split(['#', '\\', '/']).find_map(|s| s.strip_prefix("urn:uuid:").or_else(|| s.strip_prefix("uuid:"))).filter(|u| {
                 u.len() == 36 && u.bytes().enumerate().all(|(i, b)| if matches!(i, 8 | 13 | 18 | 23) { b == b'-' } else { b.is_ascii_hexdigit() })
             });
-            let endpoint = id.strip_prefix("escl:").and_then(|url| Url::parse(url).ok());
+            let endpoint = id.strip_prefix("escl:").and_then(|value| {
+                let mut url = Url::parse(value).ok()?;
+                if url.path() == "/" {
+                    url.set_path("/eSCL");
+                }
+                Some(url)
+            });
             devices
                 .iter()
                 .enumerate()

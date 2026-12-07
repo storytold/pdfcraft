@@ -24,6 +24,15 @@ pub struct SaneScan {
     pub warning: Option<String>,
 }
 
+impl SaneScan {
+    fn warn(&mut self, message: String) {
+        self.warning = Some(match self.warning.take() {
+            Some(reason) => format!("{reason}. {message}"),
+            None => message,
+        });
+    }
+}
+
 #[derive(Default)]
 struct Log {
     page: usize,
@@ -154,6 +163,9 @@ impl SaneJob {
                     continue; // Drain again after observing exit, including a final short write.
                 }
                 if let Some((status, at)) = exited {
+                    if cancelled() {
+                        return Err(io::Error::new(io::ErrorKind::Interrupted, "Scan cancelled."));
+                    }
                     if n == Some(0) {
                         return Ok(status);
                     }
@@ -212,17 +224,11 @@ impl SaneJob {
                 }
                 Ok(None) if page > log.completed => break,
                 Err(e) => {
-                    if result.files.is_empty() {
-                        return Err(e);
-                    }
-                    result.warning = Some(match result.warning.take() {
-                        Some(reason) => format!("{reason}. {e}"),
-                        None => e,
-                    });
+                    result.warn(e);
                     break;
                 }
                 Ok(None) => {
-                    result.warning = Some("A completed scan page was missing.".into());
+                    result.warn("A completed scan page was missing.".into());
                     break;
                 }
             }
@@ -233,7 +239,7 @@ impl SaneJob {
             }));
         }
         if result.files.len() == PAGE_LIMIT {
-            result.warning = Some("The scan reached the page limit.".into());
+            result.warn("The scan reached the page limit.".into());
         }
         Ok(result)
     }
@@ -248,6 +254,37 @@ mod tests {
         let mut cmd = std::process::Command::new("/bin/sh");
         cmd.args(["-c", "(sleep 0.25; echo 'scanimage: feeder fault' >&2) & exit 0"]);
         assert!(job.acquire_with(cmd, || false, |_| {}).err().unwrap().contains("feeder fault"));
+    }
+
+    #[test]
+    fn cancelling_after_driver_exit_keeps_the_completed_page() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let stop = AtomicBool::new(false);
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args([
+            "-c",
+            r#"
+            printf '\211PNG\r\n\032\n\000\000\000\000IEND\256B\140\202' > page-000001.png
+            echo 'Scanned page 1. (scanner status = 0)' >&2
+            (while kill -0 "$$" 2>/dev/null; do sleep 0.01; done
+             echo 'Scanning page 2' >&2; exec sleep 8) &
+        "#,
+        ]);
+        let job = SaneJob { args: vec![], feeder: true, dpi: 300 };
+        let scan = job
+            .acquire_with(
+                cmd,
+                || stop.load(Ordering::Acquire),
+                |event| {
+                    if matches!(event, ScanEvent::SanePage { page: 2, .. }) {
+                        stop.store(true, Ordering::Release);
+                    }
+                },
+            )
+            .unwrap();
+        assert_eq!(scan.files.len(), 1);
+        assert_eq!(scan.files[0].0, "page-000001.png");
+        assert_eq!(scan.warning.as_deref(), Some("Scan cancelled."));
     }
 
     #[test]

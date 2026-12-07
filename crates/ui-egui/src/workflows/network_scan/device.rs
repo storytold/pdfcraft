@@ -163,8 +163,15 @@ impl Connection {
         if route == Some(Route::Driver)
             && let Some((driver, _)) = self.native
         {
+            #[cfg(target_os = "linux")]
+            let prepared = driver.prepare_until(settings, &cancelled);
+            #[cfg(windows)]
+            let prepared = driver.prepare(settings);
+            if cancelled() {
+                return Err("Scan cancelled.".into());
+            }
             return after_prepare(
-                driver.prepare(settings),
+                prepared,
                 |job| {
                     // After submission an error must never cause a second physical scan.
                     let result = job.acquire(&cancelled, &report)?;

@@ -30,12 +30,14 @@ pub(super) fn chunk(pipe: &mut impl Read, buf: &mut [u8]) -> io::Result<Option<u
     }
 }
 
+pub(super) const QUERY_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// Discovery and option inspection never feed paper. Drain both pipes while waiting for the driver.
-pub(super) fn query(args: &[String], cancelled: &impl Fn() -> bool) -> Result<String, String> {
-    query_command(command().args(args), cancelled, Duration::from_secs(15))
+pub(super) fn query(args: &[String], cancelled: &dyn Fn() -> bool) -> Result<String, String> {
+    query_command(command().args(args), cancelled, QUERY_TIMEOUT)
 }
 
-fn query_command(cmd: &mut Command, cancelled: &impl Fn() -> bool, timeout: Duration) -> Result<String, String> {
+fn query_command(cmd: &mut Command, cancelled: &dyn Fn() -> bool, timeout: Duration) -> Result<String, String> {
     let mut child = cmd.process_group(0).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(launch_error)?;
     let group = Pid::from_child(&child);
     let result = (|| {
