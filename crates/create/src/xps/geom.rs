@@ -57,11 +57,27 @@ impl FillRule {
     }
 }
 
-/// One segment of a figure, in XPS coordinates.
+/// One segment of a figure, in XPS coordinates. The flag is `IsStroked`: a segment with it
+/// false still bounds the fill and clip, but breaks the stroke.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Segment {
-    Line(Point),
-    Cubic([Point; 3]),
+    Line(Point, bool),
+    Cubic([Point; 3], bool),
+}
+
+impl Segment {
+    fn stroked(self) -> bool {
+        match self {
+            Segment::Line(_, stroked) | Segment::Cubic(_, stroked) => stroked,
+        }
+    }
+
+    fn end(self) -> Point {
+        match self {
+            Segment::Line(p, _) => p,
+            Segment::Cubic(controls, _) => controls.get(2).copied().unwrap_or_default(),
+        }
+    }
 }
 
 /// One path figure.
@@ -76,24 +92,27 @@ pub struct Figure {
 
 impl Figure {
     fn end(&self) -> Point {
-        match self.segments.last() {
-            Some(Segment::Line(p)) => *p,
-            Some(Segment::Cubic(controls)) => controls.get(2).copied().unwrap_or(self.start),
-            None => self.start,
-        }
+        self.segments.last().map(|segment| segment.end()).unwrap_or(self.start)
     }
 
-    fn emit(&self, out: &mut String) {
+    /// The path operators for this figure. For a stroke, an `IsStroked="false"` segment breaks
+    /// the subpath (a move to its end) instead of drawing it; for a fill it is kept.
+    fn emit(&self, out: &mut String, for_fill: bool) {
         out.push_str(&format!("{} {} m\n", num(self.start.x), num(self.start.y)));
         for segment in &self.segments {
             match segment {
-                Segment::Line(p) => out.push_str(&format!("{} {} l\n", num(p.x), num(p.y))),
-                Segment::Cubic([c1, c2, p]) => {
+                Segment::Line(p, _) if for_fill || segment.stroked() => out.push_str(&format!("{} {} l\n", num(p.x), num(p.y))),
+                Segment::Cubic([c1, c2, p], _) if for_fill || segment.stroked() => {
                     out.push_str(&format!("{} {} {} {} {} {} c\n", num(c1.x), num(c1.y), num(c2.x), num(c2.y), num(p.x), num(p.y)))
+                }
+                Segment::Line(p, _) => out.push_str(&format!("{} {} m\n", num(p.x), num(p.y))),
+                Segment::Cubic(controls, _) => {
+                    let p = controls.get(2).copied().unwrap_or_default();
+                    out.push_str(&format!("{} {} m\n", num(p.x), num(p.y)));
                 }
             }
         }
-        if self.closed {
+        if self.closed && (for_fill || self.segments.last().is_none_or(|segment| segment.stroked())) {
             out.push_str("h\n");
         }
     }
@@ -137,14 +156,14 @@ impl Geometry {
                 let start = el.attr("StartPoint").map(Point::parse).transpose()?.unwrap_or_default();
                 let end = el.attr("EndPoint").map(Point::parse).transpose()?.unwrap_or_default();
                 Ok(Geometry {
-                    figures: vec![Figure { start, segments: vec![Segment::Line(end)], closed: false, filled: true }],
+                    figures: vec![Figure { start, segments: vec![Segment::Line(end, true)], closed: false, filled: true }],
                     fill_rule: FillRule::EvenOdd,
                 })
             }
             "GeometryGroup" => {
                 let fill_rule = el.attr("FillRule").map(FillRule::parse).transpose()?.unwrap_or_default();
                 let mut figures = Vec::new();
-                for child in el.elements().filter(|e| e.local().ends_with("Geometry")) {
+                for child in el.elements().filter(|e| e.local().ends_with("Geometry") || e.local() == "GeometryGroup") {
                     figures.extend(Geometry::from_data(Some(child), None, resolve)?.figures);
                 }
                 let mut geometry = Geometry { figures, fill_rule };
@@ -162,14 +181,14 @@ impl Geometry {
     pub fn path_ops(&self, for_fill: bool) -> String {
         let mut out = String::new();
         for figure in self.figures.iter().filter(|f| !for_fill || f.filled) {
-            figure.emit(&mut out);
+            figure.emit(&mut out, for_fill);
         }
         out
     }
 
-    /// Whether any figure takes part in filling.
-    pub fn has_filled(&self) -> bool {
-        self.figures.iter().any(|f| f.filled)
+    /// Whether every figure takes part in filling (so one path can fill and stroke).
+    pub fn all_filled(&self) -> bool {
+        self.figures.iter().all(|f| f.filled)
     }
 
     /// The tight bounds of the geometry `(x0, y0, x1, y1)`, if it has any drawing.
@@ -186,18 +205,15 @@ impl Geometry {
             let mut from = figure.start;
             for segment in &figure.segments {
                 match segment {
-                    Segment::Line(p) => include(*p),
-                    Segment::Cubic([c1, c2, p]) => {
+                    Segment::Line(p, _) => include(*p),
+                    Segment::Cubic([c1, c2, p], _) => {
                         for t in extrema(from, *c1, *c2, *p) {
                             include(cubic_at(from, *c1, *c2, *p, t));
                         }
                         include(*p);
                     }
                 }
-                from = match segment {
-                    Segment::Line(p) => *p,
-                    Segment::Cubic(controls) => controls.get(2).copied().unwrap_or(from),
-                };
+                from = segment.end();
             }
         }
         bounds
@@ -209,8 +225,8 @@ impl Geometry {
             figure.start = figure.start.apply(m);
             for segment in &mut figure.segments {
                 match segment {
-                    Segment::Line(p) => *p = p.apply(m),
-                    Segment::Cubic(points) => {
+                    Segment::Line(p, _) => *p = p.apply(m),
+                    Segment::Cubic(points, _) => {
                         for p in points {
                             *p = p.apply(m);
                         }
@@ -292,6 +308,13 @@ fn parse_path_geometry(el: &El, resolve: &mut dyn FnMut(&str) -> Option<El>) -> 
     if let Some(transform) = el.attr("Transform") {
         geometry.transform(Matrix::parse(transform)?);
     }
+    if let Some(transform) = super::property(el, "Transform") {
+        let matrix = transform.elements().next().ok_or("a PathGeometry.Transform has no transform")?;
+        if matrix.local() != "MatrixTransform" {
+            return Err(format!("<{}> is not a matrix", matrix.local()));
+        }
+        geometry.transform(Matrix::parse(matrix.attr("Matrix").unwrap_or("1,0,0,1,0,0"))?);
+    }
     Ok(geometry)
 }
 
@@ -315,9 +338,14 @@ fn parse_segment(el: &El, figure: &mut Figure) -> Result<(), String> {
         let text = el.attr(attr).ok_or_else(|| format!("<{}> has no {attr}", el.local()))?;
         points(text)
     };
+    // IsStroked affects only the stroke; a false segment stays in the fill and clip.
+    let stroked = el.attr_bool("IsStroked").unwrap_or(true);
     match el.local() {
-        "LineSegment" => figure.segments.push(Segment::Line(points("Point")?.first().copied().ok_or("a LineSegment has no Point")?)),
-        "PolyLineSegment" => figure.segments.extend(points("Points")?.into_iter().map(Segment::Line)),
+        "LineSegment" => {
+            let p = points("Point")?.first().copied().ok_or("a LineSegment has no Point")?;
+            figure.segments.push(Segment::Line(p, stroked));
+        }
+        "PolyLineSegment" => figure.segments.extend(points("Points")?.into_iter().map(|p| Segment::Line(p, stroked))),
         "BezierSegment" => {
             let p = points("Point1")?;
             let q = points("Point2")?;
@@ -325,12 +353,12 @@ fn parse_segment(el: &El, figure: &mut Figure) -> Result<(), String> {
             let (Some(p), Some(q), Some(r)) = (p.first(), q.first(), r.first()) else {
                 return Err("a BezierSegment needs Point1, Point2 and Point3".into());
             };
-            figure.segments.push(Segment::Cubic([*p, *q, *r]));
+            figure.segments.push(Segment::Cubic([*p, *q, *r], stroked));
         }
         "PolyBezierSegment" => {
             let values = points("Points")?;
             for [p, q, r] in values.as_chunks::<3>().0 {
-                figure.segments.push(Segment::Cubic([*p, *q, *r]));
+                figure.segments.push(Segment::Cubic([*p, *q, *r], stroked));
             }
         }
         "QuadraticBezierSegment" => {
@@ -340,13 +368,13 @@ fn parse_segment(el: &El, figure: &mut Figure) -> Result<(), String> {
                 return Err("a QuadraticBezierSegment needs Point1 and Point2".into());
             };
             let from = figure.end();
-            figure.segments.push(quadratic(from, *p, *q));
+            figure.segments.push(quadratic(from, *p, *q, stroked));
         }
         "PolyQuadraticBezierSegment" => {
             let values = points("Points")?;
             for [p, q] in values.as_chunks::<2>().0 {
                 let from = figure.end();
-                figure.segments.push(quadratic(from, *p, *q));
+                figure.segments.push(quadratic(from, *p, *q, stroked));
             }
         }
         "ArcSegment" => {
@@ -359,7 +387,7 @@ fn parse_segment(el: &El, figure: &mut Figure) -> Result<(), String> {
                 other => return Err(format!("unknown SweepDirection {other:?}")),
             };
             let to = el.attr("Point").map(Point::parse).transpose()?.ok_or("an ArcSegment has no Point")?;
-            arc(figure, size, rotation, large, sweep, to);
+            arc(figure, size, rotation, large, sweep, to, stroked);
         }
         other => return Err(format!("<{other}> is not a segment")),
     }
@@ -367,21 +395,21 @@ fn parse_segment(el: &El, figure: &mut Figure) -> Result<(), String> {
 }
 
 /// A quadratic Bézier as the equivalent cubic from `from`.
-fn quadratic(from: Point, control: Point, to: Point) -> Segment {
+fn quadratic(from: Point, control: Point, to: Point, stroked: bool) -> Segment {
     let c1 = Point::new(from.x + 2.0 / 3.0 * (control.x - from.x), from.y + 2.0 / 3.0 * (control.y - from.y));
     let c2 = Point::new(to.x + 2.0 / 3.0 * (control.x - to.x), to.y + 2.0 / 3.0 * (control.y - to.y));
-    Segment::Cubic([c1, c2, to])
+    Segment::Cubic([c1, c2, to], stroked)
 }
 
 /// Append an elliptical arc from the figure's current point to `to`, as cubic segments
 /// (§11.2.2.2). The endpoint parameterization is the one SVG uses, with the same sweep
 /// meaning (positive angle in a y-down space, so visually clockwise for `sweep`).
-fn arc(figure: &mut Figure, size: Point, rotation_degrees: f64, large: bool, sweep: bool, to: Point) {
+fn arc(figure: &mut Figure, size: Point, rotation_degrees: f64, large: bool, sweep: bool, to: Point, stroked: bool) {
     let from = figure.end();
     let (mut rx, mut ry) = (size.x.abs(), size.y.abs());
     if rx == 0.0 || ry == 0.0 || from == to {
         if from != to {
-            figure.segments.push(Segment::Line(to));
+            figure.segments.push(Segment::Line(to, stroked));
         }
         return;
     }
@@ -425,7 +453,9 @@ fn arc(figure: &mut Figure, size: Point, rotation_degrees: f64, large: bool, swe
         let next = t + delta;
         let (p0, p1) = (point(t), point(next));
         let (d0, d1) = (derivative(t), derivative(next));
-        figure.segments.push(Segment::Cubic([Point::new(p0.x + k * d0.x, p0.y + k * d0.y), Point::new(p1.x - k * d1.x, p1.y - k * d1.y), p1]));
+        figure
+            .segments
+            .push(Segment::Cubic([Point::new(p0.x + k * d0.x, p0.y + k * d0.y), Point::new(p1.x - k * d1.x, p1.y - k * d1.y), p1], stroked));
         t = next;
     }
 }
@@ -441,30 +471,33 @@ fn parse_rectangle(el: &El) -> Result<Geometry, String> {
     let ry = number_attr(el, "RadiusY")?.unwrap_or(0.0).abs().min(h / 2.0);
     let mut figure = Figure { start: Point::new(x, y), segments: Vec::new(), closed: true, filled: true };
     if rx == 0.0 || ry == 0.0 {
-        figure.segments.push(Segment::Line(Point::new(x + w, y)));
-        figure.segments.push(Segment::Line(Point::new(x + w, y + h)));
-        figure.segments.push(Segment::Line(Point::new(x, y + h)));
+        figure.segments.push(Segment::Line(Point::new(x + w, y), true));
+        figure.segments.push(Segment::Line(Point::new(x + w, y + h), true));
+        figure.segments.push(Segment::Line(Point::new(x, y + h), true));
     } else {
-        let k = 0.552_284_749_830_793_4;
+        use std::f64::consts::{FRAC_PI_2, PI};
         figure.start = Point::new(x + rx, y);
-        figure.segments.push(Segment::Line(Point::new(x + w - rx, y)));
-        figure.segments.push(rounded(x + w - rx, y, x + w, y + ry, k));
-        figure.segments.push(Segment::Line(Point::new(x + w, y + h - ry)));
-        figure.segments.push(rounded(x + w, y + h - ry, x + w - rx, y + h, k));
-        figure.segments.push(Segment::Line(Point::new(x + rx, y + h)));
-        figure.segments.push(rounded(x + rx, y + h, x, y + h - ry, k));
-        figure.segments.push(Segment::Line(Point::new(x, y + ry)));
-        figure.segments.push(rounded(x, y + ry, x + rx, y, k));
+        figure.segments.push(Segment::Line(Point::new(x + w - rx, y), true));
+        figure.segments.push(quarter(Point::new(x + w - rx, y + ry), rx, ry, -FRAC_PI_2, 0.0));
+        figure.segments.push(Segment::Line(Point::new(x + w, y + h - ry), true));
+        figure.segments.push(quarter(Point::new(x + w - rx, y + h - ry), rx, ry, 0.0, FRAC_PI_2));
+        figure.segments.push(Segment::Line(Point::new(x + rx, y + h), true));
+        figure.segments.push(quarter(Point::new(x + rx, y + h - ry), rx, ry, FRAC_PI_2, PI));
+        figure.segments.push(Segment::Line(Point::new(x, y + ry), true));
+        figure.segments.push(quarter(Point::new(x + rx, y + ry), rx, ry, PI, PI + FRAC_PI_2));
     }
     Ok(Geometry { figures: vec![figure], fill_rule: FillRule::EvenOdd })
 }
 
-/// A quarter ellipse from `from` to `to` around the corner `(cx, cy)` the two points share an
-/// axis with.
-fn rounded(cx: f64, cy: f64, to_x: f64, to_y: f64, k: f64) -> Segment {
-    let from = Point::new(cx, cy);
-    let (dx, dy) = ((to_x - cx) * k, (to_y - cy) * k);
-    Segment::Cubic([Point::new(from.x + dx, from.y + dy), Point::new(to_x - dx, to_y - dy), Point::new(to_x, to_y)])
+/// A quarter of an ellipse around `center`, from angle `from` to `to`, as one cubic segment
+/// with its controls on the tangents at each end.
+fn quarter(center: Point, rx: f64, ry: f64, from: f64, to: f64) -> Segment {
+    let k = 4.0 / 3.0 * ((to - from) / 4.0).tan();
+    let point = |angle: f64| Point::new(center.x + rx * angle.cos(), center.y + ry * angle.sin());
+    let derivative = |angle: f64| Point::new(-rx * angle.sin(), ry * angle.cos());
+    let (p0, p1) = (point(from), point(to));
+    let (d0, d1) = (derivative(from), derivative(to));
+    Segment::Cubic([Point::new(p0.x + k * d0.x, p0.y + k * d0.y), Point::new(p1.x - k * d1.x, p1.y - k * d1.y), p1], true)
 }
 
 /// An ellipse as four cubic segments.
@@ -482,10 +515,10 @@ fn ellipse(center: Point, rx: f64, ry: f64) -> Geometry {
     let figure = Figure {
         start: right,
         segments: vec![
-            Segment::Cubic([Point::new(cx + rx, cy + ky), Point::new(cx + kx, cy + ry), bottom]),
-            Segment::Cubic([Point::new(cx - kx, cy + ry), Point::new(cx - rx, cy + ky), left]),
-            Segment::Cubic([Point::new(cx - rx, cy - ky), Point::new(cx - kx, cy - ry), top]),
-            Segment::Cubic([Point::new(cx + kx, cy - ry), Point::new(cx + rx, cy - ky), right]),
+            Segment::Cubic([Point::new(cx + rx, cy + ky), Point::new(cx + kx, cy + ry), bottom], true),
+            Segment::Cubic([Point::new(cx - kx, cy + ry), Point::new(cx - rx, cy + ky), left], true),
+            Segment::Cubic([Point::new(cx - rx, cy - ky), Point::new(cx - kx, cy - ry), top], true),
+            Segment::Cubic([Point::new(cx + kx, cy - ry), Point::new(cx + rx, cy - ky), right], true),
         ],
         closed: true,
         filled: true,
@@ -604,7 +637,7 @@ pub fn parse_abbreviated(text: &str) -> Result<Geometry, String> {
                         p = Point::new(current.x + p.x, current.y + p.y);
                     }
                     let from = builder.current_point().unwrap_or_default();
-                    if let Segment::Cubic(points) = quadratic(from, control, p) {
+                    if let Segment::Cubic(points, _) = quadratic(from, control, p, true) {
                         builder.cubic_to(points[0], points[1], points[2]);
                     }
                     previous = Some(('Q', control));
@@ -660,12 +693,12 @@ impl Builder {
     }
 
     fn line_to(&mut self, p: Point) {
-        self.ensure().segments.push(Segment::Line(p));
+        self.ensure().segments.push(Segment::Line(p, true));
         self.point = Some(p);
     }
 
     fn cubic_to(&mut self, c1: Point, c2: Point, p: Point) {
-        self.ensure().segments.push(Segment::Cubic([c1, c2, p]));
+        self.ensure().segments.push(Segment::Cubic([c1, c2, p], true));
         self.point = Some(p);
     }
 
@@ -675,7 +708,7 @@ impl Builder {
             self.move_to(from);
         }
         if let Some(figure) = &mut self.current {
-            arc(figure, size, rotation, large, sweep, to);
+            arc(figure, size, rotation, large, sweep, to, true);
         }
         self.point = Some(to);
     }
@@ -830,13 +863,24 @@ fn number_attr(el: &El, name: &str) -> Result<Option<f64>, String> {
     }
 }
 
-/// A number as a PDF operand: trimmed, never `-0`, never `NaN` or infinite.
+/// A number as a PDF operand: trimmed, never `-0`, never `NaN` or infinite. A small nonzero
+/// value keeps enough decimals to stay nonzero (PDF numbers have no exponent notation).
 pub fn num(value: f64) -> String {
-    if !value.is_finite() {
+    if !value.is_finite() || value == 0.0 {
         return "0".into();
     }
-    let value = if value == 0.0 { 0.0 } else { value };
-    let mut text = format!("{value:.4}");
+    let mut precision = 4;
+    loop {
+        let text = format!("{value:.precision$}");
+        if text.parse::<f64>().is_ok_and(|parsed| parsed != 0.0) || precision >= 40 {
+            return trim(text);
+        }
+        precision += 4;
+    }
+}
+
+/// `text` without trailing zeros after the decimal point.
+fn trim(mut text: String) -> String {
     while text.ends_with('0') && text.contains('.') {
         text.pop();
     }

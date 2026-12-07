@@ -77,7 +77,7 @@ fn fixed_pages(package: &Package) -> Result<Vec<String>, String> {
     let mut pages = Vec::new();
     for reference in xml.children("DocumentReference") {
         let source = reference.attr("Source").ok_or_else(|| format!("{sequence}: a DocumentReference has no Source"))?;
-        let document = resolve_part(&sequence, source);
+        let document = resolve_part(package, &sequence, source);
         let xml = package
             .xml(&document, &Options::local())
             .map_err(|e| format!("{document}: {e}"))?
@@ -87,7 +87,7 @@ fn fixed_pages(package: &Package) -> Result<Vec<String>, String> {
         }
         for content in xml.children("PageContent") {
             let source = content.attr("Source").ok_or_else(|| format!("{document}: a PageContent has no Source"))?;
-            pages.push(resolve_part(&document, source));
+            pages.push(resolve_part(package, &document, source));
         }
     }
     Ok(pages)
@@ -115,9 +115,15 @@ fn fixed_representation(package: &Package) -> Result<String, String> {
         .ok_or_else(|| "the package has no FixedDocumentSequence".to_string())
 }
 
-/// Part name `target` resolved against the directory of the part `from` (§9.1.1).
-fn resolve_part(from: &str, target: &str) -> String {
+/// Part name `target` resolved against the directory of the part `from` (§9.1.1). The escaped
+/// spelling is tried first (a package may store `Pages/1%20cover.fpage` as written), then the
+/// percent-decoded one, as `craft-opc`'s relationship reader does.
+fn resolve_part(package: &Package, from: &str, target: &str) -> String {
     let dir = craft_opc::dir_of(from);
+    let escaped = craft_opc::resolve(dir, target);
+    if package.canonical(&escaped).is_some() {
+        return escaped;
+    }
     craft_opc::resolve(dir, &craft_opc::percent_decode(target))
 }
 

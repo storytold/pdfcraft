@@ -68,8 +68,7 @@ impl<'a> Renderer<'a> {
         self.content.extend_from_slice(format!("q\n{} 0 0 {} 0 {} cm\n", num(SCALE), num(-SCALE), num(height * SCALE)).as_bytes());
         let pushed = property(xml, "Resources").is_some_and(|resources| self.push_resources(resources));
         let result = (|| {
-            if let Some(transform) = xml.attr("RenderTransform") {
-                let m = self.matrix(transform)?;
+            if let Some(m) = self.render_transform(xml)? {
                 self.content.extend_from_slice(m.pdf().as_bytes());
                 self.content.push(b'\n');
             }
@@ -149,8 +148,9 @@ impl<'a> Renderer<'a> {
         let Some(bounds) = geometry.bounds() else {
             return Ok(());
         };
-        // Solid fill and stroke of one path paint together, unless their alphas differ.
-        let both_solid = matches!(&fill, Some(Brush::Solid(_))) && matches!(&stroke, Some(Brush::Solid(_))) && geometry.has_filled();
+        // Solid fill and stroke of one path paint together, unless their alphas differ or a
+        // figure is excluded from the fill (it would disappear from the stroke).
+        let both_solid = matches!(&fill, Some(Brush::Solid(_))) && matches!(&stroke, Some(Brush::Solid(_))) && geometry.all_filled();
         let alphas = match (&fill, &stroke) {
             (Some(Brush::Solid(f)), Some(Brush::Solid(s))) => Some((f.alpha, s.alpha)),
             _ => None,
@@ -229,12 +229,11 @@ impl<'a> Renderer<'a> {
         }
         let pushed = property(el, "Resources").is_some_and(|resources| self.push_resources(resources));
         self.content.extend_from_slice(b"q\n");
-        if let Some(transform) = el.attr("RenderTransform") {
-            let m = self.matrix(transform)?;
-            if !m.is_identity() {
-                self.content.extend_from_slice(m.pdf().as_bytes());
-                self.content.push(b'\n');
-            }
+        if let Some(m) = self.render_transform(el)?
+            && !m.is_identity()
+        {
+            self.content.extend_from_slice(m.pdf().as_bytes());
+            self.content.push(b'\n');
         }
         if let Some(clip) = el.attr("Clip") {
             let geometry = self.geometry(Some(clip), None)?;
@@ -254,9 +253,10 @@ impl<'a> Renderer<'a> {
         }
     }
 
-    /// Emit `geometry` as a clip path.
+    /// Emit `geometry` as a clip path. An empty geometry clips everything away.
     fn clip_path(&mut self, geometry: &Geometry) {
         if geometry.figures.is_empty() {
+            self.content.extend_from_slice(b"0 0 0 0 re W n\n");
             return;
         }
         self.content.extend_from_slice(geometry.path_ops(false).as_bytes());
@@ -295,6 +295,24 @@ impl<'a> Renderer<'a> {
             };
         }
         Matrix::parse(text)
+    }
+
+    /// The `RenderTransform` of `el`: its attribute, or a `<…RenderTransform>` property element
+    /// holding a `MatrixTransform`.
+    fn render_transform(&self, el: &El) -> Result<Option<Matrix>, String> {
+        if let Some(text) = el.attr("RenderTransform") {
+            return self.matrix(text).map(Some);
+        }
+        let Some(property) = property(el, "RenderTransform") else {
+            return Ok(None);
+        };
+        let Some(matrix) = property.elements().next() else {
+            return Ok(None);
+        };
+        match matrix.local() {
+            "MatrixTransform" => Matrix::parse(matrix.attr("Matrix").unwrap_or("1,0,0,1,0,0")).map(Some),
+            other => Err(format!("<{other}> is not a matrix")),
+        }
     }
 
     /// Push a `<ResourceDictionary>` (inside a `…Resources` property element) into scope.
@@ -356,15 +374,26 @@ impl<'a> Renderer<'a> {
             other => return Err(format!("unknown StrokeLineJoin {other:?}")),
         };
         let miter = self.number(el, "StrokeMiterLimit")?.unwrap_or(10.0);
-        let dash = match el.attr("StrokeDashArray") {
+        let mut dash = match el.attr("StrokeDashArray") {
             Some(text) => super::geom::numbers(text).into_iter().map(|n| n * thickness).collect::<Vec<_>>(),
             None => Vec::new(),
         };
-        if !dash.is_empty() && el.attr("StrokeDashCap").is_some_and(|cap| cap != "Flat") {
-            return Err("a dash cap other than Flat isn't supported (PDF has one cap per path)".into());
+        // An all-zero dash array is solid in XPS but invalid in PDF.
+        if dash.iter().all(|n| *n == 0.0) {
+            dash.clear();
         }
+        // PDF has one cap for both the ends of a path and of each dash.
+        let line_cap = if dash.is_empty() {
+            end
+        } else {
+            let dash_cap = cap(el.attr("StrokeDashCap"), "Flat")?;
+            if dash_cap != end {
+                return Err("different dash and line caps aren't supported (PDF has one cap per path)".into());
+            }
+            dash_cap
+        };
         let offset = self.number(el, "StrokeDashOffset")?.unwrap_or(0.0) * thickness;
-        self.content.extend_from_slice(format!("{} w\n{} J\n{} j\n{} M\n", num(thickness), start, join, num(miter)).as_bytes());
+        self.content.extend_from_slice(format!("{} w\n{} J\n{} j\n{} M\n", num(thickness), line_cap, join, num(miter)).as_bytes());
         if dash.is_empty() {
             self.content.extend_from_slice(b"[] 0 d\n");
         } else {
@@ -423,7 +452,7 @@ impl<'a> Renderer<'a> {
 
     /// The image part `uri` (relative to the page part) as a PDF image XObject.
     fn image(&mut self, doc: &mut Document, uri: &str) -> Result<Image, String> {
-        let part = resolve_part(self.part, uri);
+        let part = resolve_part(self.package, self.part, uri);
         if let Some(image) = self.images.get(&part) {
             return Ok(image.clone());
         }

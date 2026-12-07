@@ -643,15 +643,18 @@ fn is_image(bytes: &[u8]) -> bool {
 /// `.text` file), an OpenXPS document or an Office document ([`is_office`]). `None` for
 /// anything else.
 pub fn source_kind(name: &str, bytes: &[u8]) -> Option<SourceKind> {
+    // An OpenXPS package is a ZIP, and a ZIP's early bytes can hold a PDF marker: check the
+    // name and ZIP signature before the loose PDF scan. A PDF named .oxps has no ZIP
+    // signature, so it still takes the PDF route below.
+    if is_xps(name, bytes) {
+        return Some(SourceKind::Xps);
+    }
     let head = bytes.get(..bytes.len().min(1024)).unwrap_or_default();
     if head.windows(5).any(|w| w == b"%PDF-") {
         return Some(SourceKind::Pdf);
     }
     if is_image(bytes) {
         return Some(SourceKind::Image);
-    }
-    if is_xps(name, bytes) {
-        return Some(SourceKind::Xps);
     }
     if is_office(name, bytes) {
         return Some(SourceKind::Office);

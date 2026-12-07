@@ -43,6 +43,9 @@ struct Placed {
     v_offset: f64,
 }
 
+/// A glyph run embeds at most this many glyphs (the PDF font mapping limit).
+const MAX_GLYPHS: usize = 65_534;
+
 /// Draw the `<Glyphs>` element `el` with the fill `brush`, appending to `content`.
 pub fn draw(el: &El, brush: Option<&Brush>, ctx: &mut Context<'_>, content: &mut String) -> Result<(), String> {
     let Some(fill) = brush else {
@@ -69,7 +72,7 @@ pub fn draw(el: &El, brush: Option<&Brush>, ctx: &mut Context<'_>, content: &mut
         Some((target, face)) => (target, Some(face)),
         None => (uri, None),
     };
-    let part = resolve_part(ctx.page, target);
+    let part = resolve_part(ctx.package, ctx.page, target);
     let bytes = ctx.package.get(&part).ok_or_else(|| format!("the font part {part} is missing"))?;
     if face.is_some() {
         return Err(format!("{part}: TrueType collection fonts aren't supported yet"));
@@ -98,6 +101,9 @@ pub fn draw(el: &El, brush: Option<&Brush>, ctx: &mut Context<'_>, content: &mut
     let mut cursor = 0usize;
     if entries.is_empty() {
         for (at, c) in text.iter() {
+            if placed.len() >= MAX_GLYPHS {
+                return Err("too many glyphs in one run".into());
+            }
             let gid = charmap.map(c).unwrap_or_default();
             let advance = advance_of(&advances, gid, upem) + if bold { 2.0 } else { 0.0 };
             placed.push(Placed { gid, text: text.cluster(at, c.len_utf16()), advance, u_offset: 0.0, v_offset: 0.0 });
@@ -106,26 +112,35 @@ pub fn draw(el: &El, brush: Option<&Brush>, ctx: &mut Context<'_>, content: &mut
         let mut cluster_left = 0usize;
         let mut cluster_text = String::new();
         for entry in &entries {
+            if placed.len() >= MAX_GLYPHS {
+                return Err("too many glyphs in one run".into());
+            }
             // The glyphs after the first of a cluster share its code units and text.
-            let cluster = if cluster_left > 0 {
+            let (cluster, first) = if cluster_left > 0 {
                 cluster_left -= 1;
-                cluster_text.clone()
+                (cluster_text.clone(), false)
             } else {
                 let units = entry.code_units.max(1);
                 let cluster = text.cluster(cursor, units);
                 cursor = cursor.saturating_add(units);
                 cluster_left = entry.glyph_count.saturating_sub(1);
                 cluster_text = cluster.clone();
-                cluster
+                (cluster, true)
             };
             let gid = match entry.gid {
                 Some(gid) => skrifa::GlyphId::new(u32::from(gid)),
                 None => cluster.chars().next().and_then(|c| charmap.map(c)).unwrap_or_default(),
             };
             let advance = entry.advance.unwrap_or_else(|| advance_of(&advances, gid, upem) + if bold { 2.0 } else { 0.0 });
-            placed.push(Placed { gid, text: cluster, advance, u_offset: entry.u_offset, v_offset: entry.v_offset });
+            // The cluster's text is mapped once: the further glyphs of a many-to-one cluster
+            // map to an empty string, so extraction does not repeat it.
+            let mapped = if first { cluster } else { String::new() };
+            placed.push(Placed { gid, text: mapped, advance, u_offset: entry.u_offset, v_offset: entry.v_offset });
         }
         for (at, c) in text.iter().skip_while(|(at, _)| *at < cursor) {
+            if placed.len() >= MAX_GLYPHS {
+                return Err("too many glyphs in one run".into());
+            }
             let gid = charmap.map(c).unwrap_or_default();
             let advance = advance_of(&advances, gid, upem) + if bold { 2.0 } else { 0.0 };
             placed.push(Placed { gid, text: text.cluster(at, c.len_utf16()), advance, u_offset: 0.0, v_offset: 0.0 });
@@ -198,7 +213,9 @@ impl Text {
     /// The characters covering `len` UTF-16 code units from `start`.
     fn cluster(&self, start: usize, len: usize) -> String {
         let end = start.saturating_add(len);
-        self.chars.iter().filter(|(at, _)| *at >= start && *at < end).map(|(_, c)| *c).collect()
+        // The offsets are sorted, so only the cluster's own characters are visited.
+        let first = self.chars.partition_point(|(at, _)| *at < start);
+        self.chars.iter().skip(first).take_while(|(at, _)| *at < end).map(|(_, c)| *c).collect()
     }
 }
 
@@ -248,7 +265,7 @@ fn parse_entry(entry: &str) -> Result<Entry, String> {
 
 /// Undo the embedded-font obfuscation of §9.1.7.3: the first 32 bytes are XORed with the
 /// part-name GUID's bytes in reverse order, twice.
-fn deobfuscate(part: &str, bytes: &[u8]) -> Result<Vec<u8>, String> {
+pub(super) fn deobfuscate(part: &str, bytes: &[u8]) -> Result<Vec<u8>, String> {
     let file = part.rsplit('/').next().unwrap_or(part);
     let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
     let digits: Vec<u8> = stem.chars().filter(|c| c.is_ascii_hexdigit()).map(|c| c.to_digit(16).unwrap_or(0) as u8).collect();

@@ -107,18 +107,24 @@ fn an_obfuscated_font_is_deobfuscated() {
     // B03B02B01B00-B11B10-B21B20-B30B31-B32B33B34B35B36B37; the XOR key is its bytes reversed.
     let guid = [0x11u8, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x00];
     let name = "44332211-6655-8877-99AA-BBCCDDEEFF00.odttf";
-    let mut key = guid;
-    key.reverse();
-    let mut font = inter();
+    // §9.1.7.3's XOR array: B37..B30, B20, B21, B10, B11, B00..B03.
+    let key = [
+        guid[15], guid[14], guid[13], guid[12], guid[11], guid[10], guid[9], guid[8], guid[6], guid[7], guid[4], guid[5], guid[0], guid[1], guid[2],
+        guid[3],
+    ];
+    let original = inter();
+    let mut font = original.clone();
     for (index, byte) in font.iter_mut().take(32).enumerate() {
         *byte ^= key[index % key.len()];
     }
     let content = format!(
         r##"<Glyphs FontUri="../Resources/Fonts/{name}" FontRenderingEmSize="20" OriginX="50" OriginY="50" UnicodeString="Hi" Fill="#000000" />"##
     );
-    let bytes = package(&content, &[(format!("Documents/1/Resources/Fonts/{name}"), OBFUSCATED, font)]);
+    let bytes = package(&content, &[(format!("Documents/1/Resources/Fonts/{name}"), OBFUSCATED, font.clone())]);
     let doc = xps_to_pdf("obfuscated.oxps", &bytes).unwrap();
     assert!(contents(&doc).contains("Tj"));
+    // The fixture's key comes from the name as the spec writes it: the GUID bytes reversed.
+    assert_eq!(super::glyphs::deobfuscate(&format!("Documents/1/Resources/Fonts/{name}"), &font).unwrap(), original);
 }
 
 #[test]
@@ -207,7 +213,7 @@ fn the_abbreviated_geometry_syntax_is_read() {
     assert_eq!(smooth.figures[0].segments.len(), 2);
     // An arc becomes cubic segments.
     let arc = parse_abbreviated("M 0,0 A 10,10 0 0 1 20,0").unwrap();
-    assert!(matches!(arc.figures[0].segments.first(), Some(super::geom::Segment::Cubic(_))));
+    assert!(matches!(arc.figures[0].segments.first(), Some(super::geom::Segment::Cubic(..))));
     assert!(parse_abbreviated("M 0,0 K 1,2").is_err(), "an unknown command is an error");
     assert!(parse_abbreviated("M 0").is_err(), "a half point is an error");
 }
@@ -235,4 +241,94 @@ fn an_image_brush_paints_an_image_xobject() {
     let doc = xps_to_pdf("image.oxps", &bytes).unwrap();
     assert!(contents(&doc).contains("Do"), "the image is painted");
     assert!(!resource(&doc, b"XObject").is_empty(), "the image is a page resource");
+}
+
+#[test]
+fn a_nested_geometry_group_is_read() {
+    let el = craft_xml::parse(
+        br##"<GeometryGroup xmlns="http://schemas.microsoft.com/xps/2005/06"><GeometryGroup><RectangleGeometry Rect="0,0,10,20" /></GeometryGroup></GeometryGroup>"##,
+    )
+    .unwrap();
+    let mut resolve = |_: &str| None;
+    let geometry = Geometry::from_data(Some(&el), None, &mut resolve).unwrap();
+    assert_eq!(geometry.bounds(), Some((0.0, 0.0, 10.0, 20.0)), "the rectangle inside the nested group is kept");
+}
+
+#[test]
+fn an_unstroked_segment_is_not_stroked_but_still_fills() {
+    let el = craft_xml::parse(
+        br##"<PathGeometry xmlns="http://schemas.microsoft.com/xps/2005/06"><PathFigure StartPoint="0,0"><PolyLineSegment Points="10,0" IsStroked="false" /><LineSegment Point="20,0" /></PathFigure></PathGeometry>"##,
+    )
+    .unwrap();
+    let mut resolve = |_: &str| None;
+    let geometry = Geometry::from_data(Some(&el), None, &mut resolve).unwrap();
+    let stroke = geometry.path_ops(false);
+    assert!(!stroke.contains("10 0 l"), "the unstroked segment is not stroked: {stroke}");
+    assert!(stroke.contains("10 0 m"), "the stroke path breaks at it: {stroke}");
+    assert!(stroke.contains("20 0 l"), "the next segment strokes: {stroke}");
+    let fill = geometry.path_ops(true);
+    assert!(fill.contains("10 0 l"), "the fill keeps it: {fill}");
+}
+
+#[test]
+fn a_rounded_rectangle_leaves_its_corners_on_the_edges() {
+    let el =
+        craft_xml::parse(br##"<RectangleGeometry xmlns="http://schemas.microsoft.com/xps/2005/06" Rect="0,0,100,100" RadiusX="10" RadiusY="10" />"##)
+            .unwrap();
+    let mut resolve = |_: &str| None;
+    let geometry = Geometry::from_data(Some(&el), None, &mut resolve).unwrap();
+    let corner = geometry
+        .figures
+        .first()
+        .and_then(|figure| {
+            figure.segments.iter().find_map(|segment| match segment {
+                super::geom::Segment::Cubic(points, _) => Some(*points),
+                _ => None,
+            })
+        })
+        .unwrap();
+    // From (90,0) to (100,10): the first control leaves along y=0, the second arrives along x=100.
+    assert!(corner[0].y.abs() < 1e-9, "the first control stays on the incoming edge: {corner:?}");
+    assert!((corner[2].x - 100.0).abs() < 1e-9, "the second control stays on the outgoing edge: {corner:?}");
+}
+
+#[test]
+fn a_render_transform_property_element_is_applied() {
+    let content = r##"<Canvas>
+        <Canvas.RenderTransform><MatrixTransform Matrix="2,0,0,2,0,0" /></Canvas.RenderTransform>
+        <Path Fill="#000000" Data="M 0,0 L 10,0 10,10 z" />
+    </Canvas>"##;
+    let bytes = package(content, &[]);
+    let doc = xps_to_pdf("transform.oxps", &bytes).unwrap();
+    assert!(contents(&doc).contains("2 0 0 2 0 0 cm"));
+}
+
+#[test]
+fn an_empty_clip_hides_its_content() {
+    let content = r##"<Path Fill="#000000" Clip="F0" Data="M 0,0 L 10,0 10,10 z" />"##;
+    let bytes = package(content, &[]);
+    let doc = xps_to_pdf("clip.oxps", &bytes).unwrap();
+    assert!(contents(&doc).contains("0 0 0 0 re W n"), "nothing can be inside an empty clip: {}", contents(&doc));
+}
+
+#[test]
+fn a_dash_and_a_line_cap_that_one_pdf_cap_cannot_show_are_refused() {
+    let content = r##"<Path Stroke="#000000" StrokeDashArray="2 2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M 0,0 L 10,10" />"##;
+    let bytes = package(content, &[]);
+    let error = xps_to_pdf("caps.oxps", &bytes).unwrap_err().to_string();
+    assert!(error.contains("caps"), "{error}");
+    // An undashed round stroke is fine.
+    let content = r##"<Path Stroke="#000000" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M 0,0 L 10,10" />"##;
+    assert!(xps_to_pdf("caps.oxps", &package(content, &[])).is_ok());
+}
+
+#[test]
+fn an_image_brush_transform_property_element_is_applied() {
+    let mut img = craft_image_codecs::Image::from_u8(4, 2, craft_image_codecs::ChannelLayout::Rgb, vec![200; 24]).unwrap();
+    img.meta.dpi = Some((144.0, 144.0));
+    let png = craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap();
+    let content = r##"<Path Data="M 0,0 L 100,0 100,100 0,100 z"><Path.Fill><ImageBrush ImageSource="../Resources/Images/dot.png" Viewbox="0,0,2,1" ViewboxUnits="Absolute" Viewport="0,0,100,100" ViewportUnits="Absolute"><ImageBrush.Transform><MatrixTransform Matrix="1,0,0,1,5,5" /></ImageBrush.Transform></ImageBrush></Path.Fill></Path>"##;
+    let bytes = package(content, &[("Documents/1/Resources/Images/dot.png".to_string(), "image/png", png)]);
+    let doc = xps_to_pdf("image-transform.oxps", &bytes).unwrap();
+    assert!(contents(&doc).contains("5 138.3333 cm"), "the brush transform moved the image by 5,5: {}", contents(&doc));
 }

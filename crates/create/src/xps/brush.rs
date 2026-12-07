@@ -167,6 +167,19 @@ impl ImageBrush {
                 _ => Err(format!("{name} needs 4 numbers, found {} in {text:?}", values.len())),
             }
         };
+        let transform = match el.attr("Transform") {
+            Some(text) => Matrix::parse(text)?,
+            None => match super::property(el, "Transform") {
+                Some(property) => {
+                    let matrix = property.elements().next().ok_or("an ImageBrush.Transform has no transform")?;
+                    if matrix.local() != "MatrixTransform" {
+                        return Err(format!("<{}> is not a matrix", matrix.local()));
+                    }
+                    Matrix::parse(matrix.attr("Matrix").unwrap_or("1,0,0,1,0,0"))?
+                }
+                None => Matrix::IDENTITY,
+            },
+        };
         Ok(ImageBrush {
             source: el.attr("ImageSource").ok_or("an ImageBrush has no ImageSource")?.to_string(),
             viewbox: rect("Viewbox")?,
@@ -174,10 +187,7 @@ impl ImageBrush {
             viewbox_units: Units::parse(el.attr("ViewboxUnits"))?,
             viewport_units: Units::parse(el.attr("ViewportUnits"))?,
             tile_mode: TileMode::parse(el.attr("TileMode"))?,
-            transform: match el.attr("Transform") {
-                Some(text) => Matrix::parse(text)?,
-                None => Matrix::IDENTITY,
-            },
+            transform,
             opacity: number(el, "Opacity")?.unwrap_or(1.0).clamp(0.0, 1.0),
         })
     }
