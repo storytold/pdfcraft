@@ -193,7 +193,7 @@ impl Preset {
             issues.push(Issue::new("settings", format!("holds no settings; set at least one of {}", key_names())));
         }
         out.sort_by_key(|(k, _)| KEYS.iter().position(|x| x.name == *k));
-        if issues.is_empty() { Ok(Self { name: name.to_owned(), settings: out }) } else { Err(Problems(issues)) }
+        if issues.is_empty() { Ok(Self { name: name.to_owned(), settings: out }) } else { Err(Problems::new(issues)) }
     }
 
     /// Build a preset from JSON settings (`{"tools-side": "right", "text-size": 110}`), as the
@@ -210,10 +210,10 @@ impl Preset {
         }
         match Self::new(name, values) {
             Ok(p) if issues.is_empty() => Ok(p),
-            Ok(_) => Err(Problems(issues)),
+            Ok(_) => Err(Problems::new(issues)),
             Err(Problems(more)) => {
                 issues.extend(more);
-                Err(Problems(issues))
+                Err(Problems::new(issues))
             }
         }
     }
@@ -308,12 +308,12 @@ pub fn parse(text: &str) -> Result<Preset, Problems> {
     let name_ok = !issues.iter().any(|i| i.field == "name");
     match Preset::new(if name_ok { &name } else { "unnamed" }, values) {
         Ok(p) if issues.is_empty() => Ok(p),
-        Ok(_) => Err(Problems(issues)),
+        Ok(_) => Err(Problems::new(issues)),
         Err(Problems(more)) => {
             // "holds no settings" adds nothing when the settings it held were already refused.
             let refused = issues.iter().any(|i| i.field.starts_with("settings."));
             issues.extend(more.into_iter().filter(|i| !(refused && i.field == "settings")));
-            Err(Problems(issues))
+            Err(Problems::new(issues))
         }
     }
 }

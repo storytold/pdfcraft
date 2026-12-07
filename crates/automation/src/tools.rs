@@ -1974,7 +1974,7 @@ pub fn tools() -> Vec<ToolDef> {
                 "autocorrect": { "type": "boolean" },
                 "overwrite": { "type": "boolean" }
             }), &["path"])),
-        t("ui_preset_save", "Save a layout preset", "Write a layout preset to path: a name and settings, each an interface layout key the app's ui.set takes (tools-side, rail-side, left, panel, tools-width, side-width, ui-scale, text-size, default-mode, default-layout, default-continuous, default-zoom, default-page-gaps, always-default-view). A running app's ui.state.layout can be passed as settings. Refused when path exists unless overwrite: true.")
+        t("ui_preset_save", "Save a layout preset", "Write a layout preset to path: a name and settings, each an interface layout key the app's ui.set takes (tools-side, rail-side, left, panel, tools-width, side-width, ui-scale, text-size, default-mode, default-layout, default-continuous, default-zoom, default-page-gaps, always-default-view). A running app's ui.state.layout can be passed as settings, except a default-zoom of fit-height, which presets don't offer. Refused when path exists unless overwrite: true.")
             .destructive()
             .with(schema(json!({
                 "path": path_arg(),
@@ -1985,7 +1985,7 @@ pub fn tools() -> Vec<ToolDef> {
         t("ui_preset_list", "List layout presets", "The layout presets (.toml) in a folder, sorted by file name, at most 64: each with its name and settings, or the error that keeps it from loading.")
             .ro()
             .with(schema(json!({ "dir": path_arg() }), &["dir"])),
-        t("ui_preset_apply", "Plan a layout preset", "Read a layout preset and return the ui.set steps that apply it, in order, and with current (a running app's ui.state.layout) the settings that would change. Changes nothing: a running app applies a preset as one undoable step through its control channel (ui.set preset), which this result spells out.")
+        t("ui_preset_apply", "Plan a layout preset", "Read a layout preset and return the ui.set steps that apply it, in order, and with current (a running app's ui.state.layout) the settings whose values differ (widths as written; the app keeps them within what each pane allows). Changes nothing: a running app applies a preset as one undoable step through its control channel (ui.set preset), which this result spells out.")
             .ro()
             .with(schema(json!({ "path": path_arg(), "current": { "type": "object", "description": "ui.state.layout from a running app." } }), &["path"])),
     ]

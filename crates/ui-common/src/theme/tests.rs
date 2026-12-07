@@ -227,3 +227,27 @@ fn json_themes_follow_the_file_rules() {
     }
     assert!(from_json(&serde_json::json!({ "version": 1, "name": "x", "base": "dark", "colors": deep })).is_err());
 }
+
+#[test]
+fn a_flood_of_bad_keys_is_reported_briefly() {
+    let mut text = String::from(MINIMAL);
+    text.push_str("[colors]\n");
+    let mut n = 0;
+    while text.len() < MAX_BYTES - 16 {
+        text.push_str(&format!("k{n} = 1\n"));
+        n += 1;
+    }
+    let p = parse(&text).unwrap_err();
+    assert_eq!(p.0.len(), crate::MAX_ISSUES + 1);
+    assert!(p.0.last().unwrap().message.contains(&format!("and {} more", n - crate::MAX_ISSUES)));
+    assert!(p.to_string().len() < 8 * 1024, "{} bytes", p.to_string().len());
+}
+
+#[test]
+fn text_on_the_soft_accent_must_read() {
+    let theme = parse(&format!("{MINIMAL}[colors]\naccent_soft = \"#1A1A1A\"\n")).unwrap().resolve();
+    // Dark text on a near-black notice bar, while the panels stay white: no shade of text fits both.
+    assert!(theme.is_err(), "{theme:?}");
+    let p = theme.unwrap_err();
+    assert!(p.0.iter().any(|i| i.message.contains("accent_soft")), "{p}");
+}

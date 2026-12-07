@@ -31,7 +31,8 @@ Windows implementation outside the repository. This one is Linux-first; see "Pla
 5. **Write artifacts:** screenshots, every `ui.inspect` tree, diff images and a JSON report per
    scenario, plus `target/ui-check/<run>/report.json` for the run.
 6. **Check your settings.** The report says whether your own `~/.config/pdfcraft/app.ron` kept
-   its size and modification time. A run that changed it fails.
+   its size and modification time. A run that changed it fails. A PdfCraft of your own that
+   saves its settings during the run trips this check too: close it first.
 
 The control channel stays as it always is: the runner starts the app with `--control`, the app
 listens on loopback with a fresh token, and the token is in an owner-only file in the scratch
@@ -50,7 +51,7 @@ fixture = "text"                # or "none" to start at Home
 theme_file = "../themes/x.toml" # optional, relative to the scenario; drawn before the steps
 
 [[step]]
-set = { key = "theme", value = "dark" }                  # ui.set
+set = { key = "theme", value = "dark" }                  # ui.set; or_skip = "why" skips the rest if refused
 [[step]]
 command = "app.preferences"                               # ui.command
 [[step]]
@@ -87,8 +88,13 @@ skip_if = { label = "Find tools and commands", reason = "no translations in this
 | `custom-theme` | a theme file (`themes/ocean-ink.toml`) over Dark, then back to Light |
 
 `german` and `rtl` need a build with translations (`CRAFT_I18N_DIR` set to a craft-i18n
-checkout). Without them the interface stays English and these scenarios report **skipped**, not
+checkout). Without them the app offers only English, so these scenarios report **skipped**, not
 passed.
+
+`min-window` fails on the current interface. The Preferences dialog is 610 pt wide
+(`crates/ui-egui/src/dialogs.rs`), so in the 480 pt window it is cut off on the left, and
+the navigation bar's Zoom in button hangs past the right edge. The scenario reports these as
+found, rather than allow-listing them.
 
 ## Checks
 
@@ -102,6 +108,10 @@ passed.
     2 square units and more than 10 % of the smaller one.
   - **Off screen:** widgets entirely outside the window (scrolled away) are counted but are not
     problems.
+  - **Dialogs:** while a dialog is open, only the widgets inside it are checked. The tree has no
+    stacking order, and what a modal dialog covers isn't on show.
+  - **Named widgets only:** static text is named by its value. Unnamed nodes (window-resize
+    edges, scroll contents, containers) and the text runs inside a label are left out.
   - It can't see text cut short inside its own widget: AccessKit carries the whole label, not
     what was drawn.
 
@@ -114,11 +124,13 @@ antialiasing and GPU rounding, but not a moved or recoloured widget.
 A failing comparison writes `<name>.diff.png` with the differing pixels in red.
 
 Baselines live in `target/ui-check/baselines/<scenario>/` (or `--baselines DIR`), with
-`setup.json` recording the system and the display scale. A baseline recorded on a different
-setup is reported as skipped, not as a pass. They are local by default, because they depend on
+`setup.json` recording the system and the display scale. A screenshot with no baseline for this
+setup (none recorded, or recorded on another system or scale) isn't compared: the scenario then
+reports **unverified**, not passed, with the number of screenshots it couldn't compare. They are local by default, because they depend on
 the GPU, the scale and the fonts.
 
-`--update-baselines` records them and refuses to run when `CI` is set. Baselines show only
+`--update-baselines` records them and refuses to run when `CI` is set (to anything but empty,
+`false` or `0`). Baselines show only
 PdfCraft's interface, Lucide icons, its OFL fonts and the generated fixture, so they contain
 only allowed assets (AGENTS.md §1.2). Committing any would still need `ATTRIBUTION.toml`
 entries.

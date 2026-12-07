@@ -67,7 +67,7 @@ pub(super) fn presets_section(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Toke
         ctx.label_secondary(ui, tl!("There is no settings folder to keep presets in."), t);
         return;
     };
-    let presets = customize::list_presets(&dir);
+    let presets = app.cached_presets(&dir);
     for (file, preset) in &presets {
         ui.horizontal(|ui| match preset {
             Ok(preset) => {

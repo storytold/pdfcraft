@@ -36,10 +36,19 @@ pub struct LayoutSnapshot {
     always_default_view: bool,
 }
 
-/// The last preset applied and the layout before it.
+/// The presets folder as Preferences last read it, and when it last changed.
+#[derive(Clone, Debug, Default)]
+pub struct PresetsCache {
+    dir: PathBuf,
+    changed: Option<std::time::SystemTime>,
+    list: Vec<(PathBuf, Result<Preset, String>)>,
+}
+
+/// The last preset applied, the settings it holds and their values before it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PresetUndo {
     pub name: String,
+    keys: Vec<&'static str>,
     before: LayoutSnapshot,
 }
 
@@ -144,7 +153,7 @@ impl PdfCraftApp {
                 self.restyle();
             }
             Reload::Kept { error } => {
-                self.notify_fmt("The theme file wasn't applied: {error}", &[("error", &error)]);
+                self.notify_fmt("The theme file wasn't applied: {e}", &[("e", &error)]);
             }
         }
     }
@@ -174,6 +183,30 @@ impl PdfCraftApp {
             default_mode: self.default_mode,
             view_defaults: self.view_defaults,
             always_default_view: self.always_default_view,
+        }
+    }
+
+    /// Put back, from `s`, only the settings named by `keys` (preset keys): what a preset changed,
+    /// leaving everything else as it is now.
+    fn restore_layout_keys(&mut self, s: LayoutSnapshot, keys: &[&str]) {
+        for key in keys {
+            match *key {
+                "tools-side" => self.side_panels.tools_side = s.side_panels.tools_side,
+                "rail-side" => self.side_panels.rail_side = s.side_panels.rail_side,
+                "tools-width" => self.side_panels.tools_width = s.side_panels.tools_width,
+                "side-width" => self.side_panels.side_width = s.side_panels.side_width,
+                "left" => self.left_open = s.left_open,
+                "panel" => self.right = s.right,
+                "ui-scale" => self.ui_scale = s.ui_scale,
+                "text-size" => self.text_size = s.text_size,
+                "default-mode" => self.default_mode = s.default_mode,
+                "default-layout" => (self.view_defaults.layout, self.view_defaults.continuous) = (s.view_defaults.layout, s.view_defaults.continuous),
+                "default-continuous" => self.view_defaults.continuous = s.view_defaults.continuous,
+                "default-zoom" => (self.view_defaults.fit, self.view_defaults.zoom) = (s.view_defaults.fit, s.view_defaults.zoom),
+                "default-page-gaps" => self.view_defaults.show_page_gaps = s.view_defaults.show_page_gaps,
+                "always-default-view" => self.always_default_view = s.always_default_view,
+                _ => {}
+            }
         }
     }
 
@@ -239,18 +272,34 @@ impl PdfCraftApp {
                 return Err(format!("{key}: {e}"));
             }
         }
-        self.preset_undo = Some(PresetUndo { name: preset.name.clone(), before });
+        let keys = preset.settings.iter().map(|(k, _)| *k).collect();
+        self.preset_undo = Some(PresetUndo { name: preset.name.clone(), keys, before });
         Ok(())
     }
 
-    /// Put back the layout from before the last preset; false when there is none to undo.
+    /// Put back the settings the last preset holds, as they were before it; false when there is
+    /// none to undo. Settings outside the preset keep their current values.
     pub fn undo_preset(&mut self) -> bool {
         match self.preset_undo.take() {
             Some(undo) => {
-                self.restore_layout(undo.before);
+                self.restore_layout_keys(undo.before, &undo.keys);
                 true
             }
             None => false,
+        }
+    }
+
+    /// The presets in `dir`, read again only when the folder changed (a preset saved, imported,
+    /// renamed or removed), not on every frame Preferences is drawn.
+    pub(crate) fn cached_presets(&mut self, dir: &Path) -> Vec<(PathBuf, Result<Preset, String>)> {
+        let changed = std::fs::metadata(dir).and_then(|m| m.modified()).ok();
+        match &self.presets_cache {
+            Some(c) if c.dir == dir && c.changed == changed && changed.is_some() => c.list.clone(),
+            _ => {
+                let list = list_presets(dir);
+                self.presets_cache = Some(PresetsCache { dir: dir.to_path_buf(), changed, list: list.clone() });
+                list
+            }
         }
     }
 
@@ -295,10 +344,14 @@ pub fn list_presets(dir: &Path) -> Vec<(PathBuf, Result<Preset, String>)> {
 }
 
 /// Save `preset` as `<dir>/<file>.toml` atomically, the folder made if needed. The file name is
-/// the preset name made safe (letters, digits, `-` and `_`).
+/// the preset name made safe (letters, digits, `-` and `_`). A preset already saved under that
+/// file name is never replaced: the name must differ.
 pub fn save_preset(dir: &Path, preset: &Preset) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
     let path = dir.join(format!("{}.toml", file_stem(&preset.name)));
+    if std::fs::symlink_metadata(&path).is_ok() {
+        return Err(format!("{} already holds a preset; choose another name", path.display()));
+    }
     write_file(&path, preset.to_toml().as_bytes())?;
     Ok(path)
 }
@@ -321,4 +374,40 @@ pub fn file_stem(name: &str) -> String {
 pub fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     pdfcraft_platform::staging::write_atomically(path, bytes, pdfcraft_platform::staging::StagingName::TagThenSuffix)
         .map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Undo can put back every key a preset may hold.
+    #[test]
+    fn every_preset_key_can_be_put_back() {
+        let mut app = PdfCraftApp::new();
+        let before = app.layout_snapshot();
+        let changed = [
+            ("tools-side", "right"),
+            ("rail-side", "left"),
+            ("tools-width", "400"),
+            ("side-width", "400"),
+            ("left", "closed"),
+            ("panel", "pages"),
+            ("ui-scale", "150"),
+            ("text-size", "120"),
+            ("default-mode", "edit"),
+            ("default-layout", "two-up"),
+            ("default-continuous", "off"),
+            ("default-zoom", "fit-page"),
+            ("default-page-gaps", "off"),
+            ("always-default-view", "on"),
+        ];
+        assert_eq!(changed.len(), preset::KEYS.len());
+        for (k, v) in changed {
+            app.set_option(k, v).unwrap();
+        }
+        assert_ne!(app.layout_snapshot(), before);
+        let keys: Vec<&str> = preset::KEYS.iter().map(|k| k.name).collect();
+        app.restore_layout_keys(before, &keys);
+        assert_eq!(app.layout_snapshot(), before);
+    }
 }

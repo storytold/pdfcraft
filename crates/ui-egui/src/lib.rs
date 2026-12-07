@@ -377,6 +377,8 @@ pub struct PdfCraftApp {
     pub theme_file: Option<theme_file::ThemeFile>,
     /// The last layout preset applied and the layout it replaced (Undo layout preset, `view.layout_preset.undo`).
     pub preset_undo: Option<app::customize::PresetUndo>,
+    /// The presets folder as Preferences last listed it.
+    pub(crate) presets_cache: Option<app::customize::PresetsCache>,
     /// The settings folder (`app.ron`, `themes/`, `presets/`), set by the desktop app; `None` in
     /// the web build and in tests.
     pub settings_dir: Option<std::path::PathBuf>,

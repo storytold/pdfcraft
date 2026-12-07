@@ -41,6 +41,10 @@ pub struct ThemeFile {
     pub error: Option<String>,
     #[cfg(not(target_arch = "wasm32"))]
     watch: Option<watch::Watch>,
+    /// The file as it was just before it was read: the watcher's starting point, so an edit
+    /// made before the watcher starts is still seen.
+    #[cfg(not(target_arch = "wasm32"))]
+    read_as: Option<watch::Stamp>,
 }
 
 impl std::fmt::Debug for ThemeFile {
@@ -52,17 +56,33 @@ impl std::fmt::Debug for ThemeFile {
 impl ThemeFile {
     /// A theme file chosen now: refused (and nothing changes) unless it loads.
     pub fn open(path: &Path) -> Result<Self, String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        let read_as = watch::stamp(path);
         let theme = read(path)?;
-        Ok(Self::with(path, Some(theme), None))
+        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+        let mut file = Self::with(path, Some(theme), None);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            file.read_as = read_as;
+        }
+        Ok(file)
     }
 
     /// A theme file remembered from the last run: kept even if it doesn't load now, so that
     /// fixing the file brings it back while the app runs.
     pub fn remembered(path: &Path) -> Self {
-        match read(path) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let read_as = watch::stamp(path);
+        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+        let mut file = match read(path) {
             Ok(theme) => Self::with(path, Some(theme), None),
             Err(e) => Self::with(path, None, Some(e)),
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            file.read_as = read_as;
         }
+        file
     }
 
     fn with(path: &Path, theme: Option<Theme>, error: Option<String>) -> Self {
@@ -72,6 +92,8 @@ impl ThemeFile {
             error,
             #[cfg(not(target_arch = "wasm32"))]
             watch: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            read_as: None,
         }
     }
 
@@ -96,7 +118,7 @@ impl ThemeFile {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn poll(&mut self, ctx: &egui::Context) -> Option<Reload> {
         if self.watch.is_none() {
-            self.watch = watch::Watch::start(self.path.clone(), ctx.clone());
+            self.watch = watch::Watch::start(self.path.clone(), self.read_as, ctx.clone());
         }
         let bytes = self.watch.as_ref()?.latest()?;
         Some(self.reload(bytes))
@@ -137,12 +159,12 @@ mod watch {
 
     /// A version of the file, told apart without reading it.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    struct Stamp {
+    pub(super) struct Stamp {
         len: u64,
         modified: Option<SystemTime>,
     }
 
-    fn stamp(path: &Path) -> Option<Stamp> {
+    pub(super) fn stamp(path: &Path) -> Option<Stamp> {
         let meta = std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file)?;
         Some(Stamp { len: meta.len(), modified: meta.modified().ok() })
     }
@@ -154,12 +176,13 @@ mod watch {
 
     impl Watch {
         /// `None` when the thread can't start: the theme stays as loaded, just not watched.
-        pub(super) fn start(path: PathBuf, ctx: egui::Context) -> Option<Self> {
+        /// `read_as`: the file's stamp when the version drawn was read; a different one is news.
+        pub(super) fn start(path: PathBuf, read_as: Option<Stamp>, ctx: egui::Context) -> Option<Self> {
             let stop = Arc::new(AtomicBool::new(false));
             let (tx, rx) = mpsc::channel();
             let flag = Arc::clone(&stop);
             let spawned = std::thread::Builder::new().name("theme-file-watch".into()).spawn(move || {
-                let mut last = stamp(&path);
+                let mut last = read_as;
                 loop {
                     std::thread::sleep(POLL);
                     if flag.load(Ordering::Relaxed) {
@@ -258,8 +281,8 @@ mod tests {
         std::fs::write(&path, GOOD).unwrap();
         let mut file = ThemeFile::open(&path).unwrap();
         let ctx = egui::Context::default();
-        assert!(file.poll(&ctx).is_none());
-        // A different length, so the change shows even where modification times are coarse.
+        // Edited before the watcher has started (it starts on the first poll): still seen. A
+        // different length, so the change shows even where modification times are coarse.
         std::fs::write(&path, GOOD.replace("Plum", "Plum two")).unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let reload = loop {

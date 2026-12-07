@@ -78,7 +78,7 @@ fn parse(args: &[String]) -> Result<Options> {
             path => o.scenarios.push(PathBuf::from(path)),
         }
     }
-    if o.update_baselines && std::env::var_os("CI").is_some() {
+    if o.update_baselines && under_ci() {
         bail!("--update-baselines never runs under CI (CI is set): record baselines on a workstation and review them");
     }
     if o.scenarios.is_empty() {
@@ -94,6 +94,11 @@ fn parse(args: &[String]) -> Result<Options> {
     Ok(o)
 }
 
+/// Whether this runs under CI: `CI` set to anything but empty, `false` or `0`.
+fn under_ci() -> bool {
+    std::env::var("CI").is_ok_and(|v| !v.is_empty() && v != "false" && v != "0")
+}
+
 pub fn run(args: &[String]) -> Result<()> {
     let o = parse(args)?;
     if !isolate::XDG_PLATFORM {
@@ -101,6 +106,12 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     // Every scenario is read before anything runs, so a typo fails at once.
     let scenarios: Vec<(PathBuf, Scenario)> = o.scenarios.iter().map(|p| Scenario::load(p).map(|s| (p.clone(), s))).collect::<Result<_>>()?;
+    // A name is a folder for the run's files and the baselines: two would overwrite each other.
+    for (i, (path, s)) in scenarios.iter().enumerate() {
+        if let Some((other, _)) = scenarios[..i].iter().find(|(_, t)| t.name == s.name) {
+            bail!("{} and {} are both named {:?}; scenario names must differ", other.display(), path.display(), s.name);
+        }
+    }
     if o.build {
         let jobs = std::env::var("CARGO_BUILD_JOBS").unwrap_or_else(|_| "2".into());
         let status = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
@@ -128,7 +139,7 @@ pub fn run(args: &[String]) -> Result<()> {
         let report = report.unwrap_or_else(|e| json!({ "scenario": s.name, "status": "error", "error": format!("{e:#}") }));
         let status = report["status"].as_str().unwrap_or("error").to_owned();
         println!("  {status}{}", report["error"].as_str().map(|e| format!(": {e}")).unwrap_or_default());
-        if status != "passed" && status != "skipped" {
+        if !["passed", "unverified", "skipped"].contains(&status.as_str()) {
             failed += 1;
         }
         reports.push(report);
@@ -336,14 +347,22 @@ fn run_steps(o: &Options, path: &Path, s: &Scenario, dir: &Path, app: &App) -> S
         }
         steps.push(entry);
     }
+    // Screenshots with no baseline to compare (none recorded, or recorded on another setup):
+    // the scenario's other checks passed, but these weren't verified.
+    let unverified = shots.iter().filter(|s| s["baseline"].as_str().is_some_and(|b| b.starts_with("missing") || b.starts_with("skipped"))).count();
     let mut report = wrap(&steps, &shots, &layouts);
     report["status"] = json!(if !failures.is_empty() {
         "failed"
     } else if skipped.is_some() {
         "skipped"
+    } else if unverified > 0 {
+        "unverified"
     } else {
         "passed"
     });
+    if unverified > 0 && failures.is_empty() {
+        report["error"] = json!(format!("{unverified} screenshot(s) not compared: no baseline for this setup (record with --update-baselines)"));
+    }
     if let Some(why) = skipped {
         report["skipped"] = json!(why);
     }
@@ -373,7 +392,12 @@ fn run_step(
     layouts: &mut Vec<Value>,
 ) -> Result<StepOutcome> {
     if let Some(set) = &step.set {
-        app.call("set", &[kv("key", &set.key), text_arg("value", &set.value)])?;
+        let done = app.call("set", &[kv("key", &set.key), text_arg("value", &set.value)]);
+        match (done, &set.or_skip) {
+            (Ok(_), _) => {}
+            (Err(e), Some(reason)) => return Ok(StepOutcome::Skip(format!("{reason} ({e:#})"))),
+            (Err(e), None) => return Err(e),
+        }
         // A language, theme or size change lays out on the next frames.
         std::thread::sleep(Duration::from_millis(300));
     } else if let Some(id) = &step.command {
@@ -547,11 +571,19 @@ mod tests {
     fn update_baselines_is_refused_under_ci() {
         // Only checked when CI is set; set it for this parse alone would race other tests, so
         // test the rule through the same condition `parse` uses.
-        let ci = std::env::var_os("CI").is_some();
+        let ci = under_ci();
         let r = parse(&["--update-baselines".into(), "x.toml".into()]);
         assert_eq!(r.is_err(), ci);
         assert!(parse(&["--nope".into()]).is_err());
         assert!(parse(&["--out".into()]).is_err());
+    }
+
+    #[test]
+    fn ci_counts_only_when_set_to_something_true() {
+        // The rule itself, without touching the process environment other tests read.
+        let rule = |v: &str| !v.is_empty() && v != "false" && v != "0";
+        assert!(rule("true") && rule("1"));
+        assert!(!rule("") && !rule("false") && !rule("0"));
     }
 
     #[test]

@@ -9,7 +9,9 @@ use crate::Problems;
 pub const NAME_MAX: usize = 64;
 
 /// Deepest bracket nesting a theme or preset may have. Both formats need two (`[colors]`,
-/// `[settings]`); the cap keeps a hostile file from driving the TOML parser into deep recursion.
+/// `[settings]`). The TOML parser has its own limit (80 levels in toml 1.2); this stricter one
+/// refuses a file of nested brackets with a clear message before it is parsed. Dotted keys
+/// (`a.b.c`) aren't brackets and aren't counted here: the parser's limit holds them.
 const MAX_NESTING: usize = 8;
 
 /// A display name: 1 to [`NAME_MAX`] characters, no control characters and no bidirectional

@@ -58,7 +58,7 @@ pub fn kind_of(base: Base) -> ThemeKind {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tokens {
     pub kind: ThemeKind,
     /// Title/tab strip.

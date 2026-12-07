@@ -239,9 +239,9 @@ opt-in control channel (`pdfcraft-cli ui --control F set key=theme-file value=<p
 | `ui_theme_get` (read-only) | `path?` (a theme file) or `base?` (`light`/`dark`, default `light`) | `{name, base, radius, colors{20}, overrides[], corrections[]}` |
 | `ui_theme_validate` (read-only) | exactly one of `path` or `text` (≤ 16 KiB), `strict?` | `{ok, errors[{field, message}], corrections[], theme?}`; a bad theme is `ok: false`, not a tool error; `strict` fails on any correction |
 | `ui_theme_set` | `path`, then `from` (a theme file) or `name`, `base`, `colors?`, `radius?`; `autocorrect?`, `overwrite?` | writes the canonical file atomically; refuses text that would be hard to read unless `autocorrect` (which writes the corrected colours), and an existing file unless `overwrite` |
-| `ui_preset_save` | `path`, `name`, `settings{ui.set key: value}`, `overwrite?` | writes the preset; `settings` may be a running app's `ui.state.layout` |
+| `ui_preset_save` | `path`, `name`, `settings{ui.set key: value}`, `overwrite?` | writes the preset; `settings` may be a running app's `ui.state.layout`, except a `default-zoom` of `fit-height`, which presets don't offer |
 | `ui_preset_list` (read-only) | `dir` | `{presets[{file, name, settings} or {file, error}], truncated}`, at most 64; every file is held to the root again |
-| `ui_preset_apply` (read-only) | `path`, `current?` (`ui.state.layout`) | `{steps[{key, value}], changes[{key, from, to}], applied: false}`: a plan; the app applies it with `ui.set key=preset` as one undoable step |
+| `ui_preset_apply` (read-only) | `path`, `current?` (`ui.state.layout`) | `{steps[{key, value}], changes[{key, from, to}], applied: false}`: a plan (widths as written; the app keeps them within what each pane allows); the app applies it with `ui.set key=preset` as one undoable step |
 
 Every error names the field and what is allowed (`colors.txt: is not a theme colour; allowed: …`,
 `settings.zoom: is not a preset setting; allowed: …`). Tests: `tests/it/ui_customization.rs`.

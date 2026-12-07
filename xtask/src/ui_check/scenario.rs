@@ -73,6 +73,9 @@ pub struct Step {
 pub struct Set {
     pub key: String,
     pub value: String,
+    /// When the app refuses the value, skip the rest of the scenario with this reason instead of
+    /// failing (a language a build without translations doesn't offer).
+    pub or_skip: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

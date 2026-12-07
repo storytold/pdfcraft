@@ -194,6 +194,20 @@ fn a_layout_preset_applies_as_one_step_undoes_and_never_touches_the_document() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Undo puts back only what the preset holds: a setting changed by hand since, that the preset
+/// doesn't hold, stays.
+#[test]
+fn undo_puts_back_only_the_presets_own_settings() {
+    let mut app = PdfCraftApp::new();
+    let preset = pdfcraft_ui_common::preset::Preset { name: "Bookmarks".into(), settings: vec![("panel", "bookmarks".into())] };
+    let before = app.layout_state()["panel"].clone();
+    app.apply_preset(&preset).unwrap();
+    app.set_option("text-size", "130").unwrap();
+    assert!(app.undo_preset());
+    assert_eq!(app.layout_state()["panel"], before);
+    assert_eq!(app.layout_state()["text-size"], "130", "a setting the preset doesn't hold stays as set");
+}
+
 #[test]
 fn a_refused_setting_rolls_the_whole_preset_back() {
     let mut app = PdfCraftApp::new();
@@ -284,6 +298,13 @@ fn preferences_save_list_and_apply_presets_and_show_the_theme_file() {
     let saved = dir.join("presets").join("my-layout.toml");
     let text = std::fs::read_to_string(&saved).unwrap();
     assert!(text.contains("name = \"My layout\"") && text.contains("tools-side = \"left\""), "{text}");
+    // Saving again under the same name never replaces it.
+    h.state_mut().set_option("text-size", "130").unwrap();
+    h.run_steps(1);
+    h.get_by_label("Save current layout").click();
+    h.run_steps(2);
+    assert_eq!(std::fs::read_to_string(&saved).unwrap(), text, "an existing preset was replaced");
+    h.state_mut().set_option("text-size", "100").unwrap();
     // Listed, and applying it from there is undoable.
     h.state_mut().set_option("tools-side", "right").unwrap();
     h.run_steps(2);

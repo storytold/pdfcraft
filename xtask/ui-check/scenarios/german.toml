@@ -3,7 +3,7 @@ name = "german"
 description = "German, whose words run long: the main window and Preferences, with layout checks. Needs a build with translations (CRAFT_I18N_DIR); without them the scenario is skipped."
 
 [[step]]
-set = { key = "language", value = "de" }
+set = { key = "language", value = "de", or_skip = "this build has no translations (build with CRAFT_I18N_DIR set to a craft-i18n checkout)" }
 
 [[step]]
 skip_if = { label = "Find tools and commands", reason = "this build has no translations (build with CRAFT_I18N_DIR set to a craft-i18n checkout)" }

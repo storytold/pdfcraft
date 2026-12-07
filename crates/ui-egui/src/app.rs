@@ -103,6 +103,7 @@ impl PdfCraftApp {
             theme_preference: ThemePreference::System,
             theme_file: None,
             preset_undo: None,
+            presets_cache: None,
             settings_dir: None,
             reading_colors: Default::default(),
             dark_gamma: pdfcraft_render::DARK_GAMMA_DEFAULT,

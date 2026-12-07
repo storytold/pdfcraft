@@ -46,7 +46,21 @@ impl std::fmt::Display for Issue {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Problems(pub Vec<Issue>);
 
+/// Most problems reported for one file. A hostile file can hold thousands of bad keys; the
+/// first ones say what to fix, the rest are counted.
+pub const MAX_ISSUES: usize = 20;
+
 impl Problems {
+    /// The problems found, at most [`MAX_ISSUES`] of them and then how many more there are.
+    pub fn new(mut issues: Vec<Issue>) -> Self {
+        if issues.len() > MAX_ISSUES {
+            let more = issues.len() - MAX_ISSUES;
+            issues.truncate(MAX_ISSUES);
+            issues.push(Issue::new("", format!("and {more} more problems")));
+        }
+        Self(issues)
+    }
+
     pub fn one(field: impl Into<String>, message: impl Into<String>) -> Self {
         Self(vec![Issue::new(field, message)])
     }

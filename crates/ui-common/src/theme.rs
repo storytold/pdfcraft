@@ -48,7 +48,9 @@ const fn r(fg: &'static str, bg: &'static str, min: f32) -> Rule {
     Rule { fg, bg, min }
 }
 
-/// The pairs the interface draws, and the contrast each needs. Both built-in palettes meet all of
+/// The pairs the interface draws through its tokens, and the contrast each needs. `accent_soft`
+/// is a background too: notice bars (`canvas/bars.rs`) and the Tools pane's planned-tool note
+/// put text and accent icons on it. Both built-in palettes meet all of
 /// them (`builtins_need_no_correction`).
 pub const RULES: &[Rule] = &[
     r("text", "chrome", TEXT_RATIO),
@@ -60,10 +62,12 @@ pub const RULES: &[Rule] = &[
     r("text", "hover", TEXT_RATIO),
     r("text", "pressed", TEXT_RATIO),
     r("text", "selected", TEXT_RATIO),
+    r("text", "accent_soft", TEXT_RATIO),
     r("text_muted", "chrome", TEXT_RATIO),
     r("text_muted", "panel", TEXT_RATIO),
     r("text_muted", "card", TEXT_RATIO),
     r("text_muted", "pasteboard", TEXT_RATIO),
+    r("text_muted", "selected", TEXT_RATIO),
     r("text_faint", "chrome", TEXT_RATIO),
     r("text_faint", "panel", TEXT_RATIO),
     r("text_faint", "card", TEXT_RATIO),
@@ -72,6 +76,7 @@ pub const RULES: &[Rule] = &[
     r("accent_text", "panel", TEXT_RATIO),
     r("accent_text", "card", TEXT_RATIO),
     r("accent_text", "selected", ICON_RATIO),
+    r("accent_text", "accent_soft", ICON_RATIO),
     r("icon", "chrome", ICON_RATIO),
     r("icon", "panel", ICON_RATIO),
     r("icon", "card", ICON_RATIO),
@@ -309,7 +314,7 @@ fn from_table(table: &toml::Table) -> Result<ThemeSpec, Problems> {
     colors.sort_by_key(|(k, _)| palette::KEYS.iter().position(|x| x == k));
     match (name, base) {
         (Some(name), Some(base)) if issues.is_empty() => Ok(ThemeSpec { name, base, radius, colors }),
-        _ => Err(Problems(issues)),
+        _ => Err(Problems::new(issues)),
     }
 }
 
@@ -435,7 +440,7 @@ fn correct(palette: &mut Palette) -> Result<Vec<Correction>, Problems> {
             }
         }
     }
-    if issues.is_empty() { Ok(corrections) } else { Err(Problems(issues)) }
+    if issues.is_empty() { Ok(corrections) } else { Err(Problems::new(issues)) }
 }
 
 #[cfg(test)]

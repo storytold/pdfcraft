@@ -54,8 +54,8 @@ every colour of the theme in use, as a starting point.
 
 ### What is refused
 
-The whole file is refused, and the theme drawn before stays, when any of these is true. Every
-problem is reported at once, with its field.
+The whole file is refused, and the theme drawn before stays, when any of these is true. The
+problems are reported at once, each with its field, the first 20 of them and then a count.
 
 - The file is larger than 16 KiB.
 - It isn't UTF-8.
@@ -76,10 +76,11 @@ After the overrides are applied, these must hold. The ratios are WCAG 2 contrast
 
 | Colour | On | At least |
 |---|---|---|
-| `text` | `chrome`, `panel`, `card`, `pasteboard`, `titlebar`, `field`, `hover`, `pressed`, `selected` | 4.5:1 |
-| `text_muted`, `text_faint` | `chrome`, `panel`, `card`, `pasteboard` | 4.5:1 |
+| `text` | `chrome`, `panel`, `card`, `pasteboard`, `titlebar`, `field`, `hover`, `pressed`, `selected`, `accent_soft` | 4.5:1 |
+| `text_muted` | `chrome`, `panel`, `card`, `pasteboard`, `selected` | 4.5:1 |
+| `text_faint` | `chrome`, `panel`, `card`, `pasteboard` | 4.5:1 |
 | `accent_text` | `chrome`, `panel`, `card` | 4.5:1 |
-| `accent_text` | `selected` | 3:1 |
+| `accent_text` | `selected`, `accent_soft` | 3:1 |
 | `icon` | `chrome`, `panel`, `card`, `titlebar` | 3:1 |
 | white button labels | `accent` | 3:1 |
 
@@ -96,8 +97,8 @@ in the tools' results.
 If no such shade exists, the theme is refused. For example, text drawn on both a black chrome
 and a white panel can't reach 4.5:1 on both at once.
 
-Low contrast is never drawn silently. The checks cover only these token pairs. About 140
-colours drawn directly elsewhere (document colours, some previews) don't follow a theme file.
+Among these pairs, low contrast is never drawn silently. Colours drawn outside the tokens
+(about 140: document colours, some previews) don't follow a theme file and aren't checked.
 
 ### In the app
 
@@ -108,7 +109,8 @@ colours drawn directly elsewhere (document colours, some previews) don't follow 
   time. A good edit is drawn. A broken edit is refused with a notice, and the last good version
   stays drawn.
 - **Saved by path.** The file's path is saved in `app.ron`. If the file doesn't load at the next
-  start, the built-in theme is drawn and the error is shown until the file is fixed.
+  start, the built-in theme is drawn, and the error is shown in Preferences and
+  `ui.state.theme_file` until the file is fixed.
 - **Going back.** Choosing System, Light or Dark (toolbar, View, Preferences) goes back to the
   built-in theme. So does `ui.set theme-file ""`.
 - **Web version.** Theme files aren't available there.
@@ -157,13 +159,17 @@ A preset file is at most 8 KiB. A folder lists at most 64 presets.
   Export…, and imports a preset after checking it.
 - **One step.** Applying a preset is one step. If any setting is refused, the layout goes back to
   what it was.
-- **Undo.** Undo *name* (also the command `view.layout_preset.undo`) puts back the layout
-  settings the last preset changed. There is one level of it, it isn't kept between runs, and it
-  is separate from Edit ▸ Undo, which belongs to the document. It also puts back settings in the
-  preset that were changed by hand after applying it.
+- **Undo.** Undo *name* (also the command `view.layout_preset.undo`) puts back the settings the
+  last preset holds, as they were before it. Settings the preset doesn't hold keep their current
+  values, and settings it holds that were changed by hand afterwards go back too. There is one
+  level of it, it isn't kept between runs, and it is separate from Edit ▸ Undo, which belongs to
+  the document.
+- **No overwriting.** Saving or importing never replaces a saved preset: a preset whose file
+  name is taken is refused, and a different name is needed.
 - **Control channel.** `ui.set` `preset` takes a preset file's path or a saved preset's name.
   `ui.state.layout` reports every preset setting's current value, and `ui.state.preset_undo`
-  reports what Undo would put back.
+  names the preset Undo would put back. A default zoom that fits the page height shows as
+  `fit-height`, which presets don't offer, so that one value can't be saved in a preset.
 
 ## Headless: `pdfcraft-cli run` and MCP
 

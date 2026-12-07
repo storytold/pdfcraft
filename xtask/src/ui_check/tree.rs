@@ -31,7 +31,13 @@ pub fn widgets(inspect: &Value) -> Vec<Widget> {
         });
         out.push(Widget {
             role: w["role"].as_str().unwrap_or_default().to_owned(),
-            label: w["label"].as_str().unwrap_or_default().to_owned(),
+            // Static text carries its words as the value (AccessKit `Label`), with no label.
+            label: w["label"]
+                .as_str()
+                .filter(|l| !l.is_empty())
+                .or_else(|| w["value"].as_str().filter(|_| w["role"] == "Label"))
+                .unwrap_or_default()
+                .to_owned(),
             enabled: w["enabled"].as_bool().unwrap_or(true),
             interactive: w["clickable"].as_bool().unwrap_or(false) || w["focusable"].as_bool().unwrap_or(false),
             rect,
@@ -104,8 +110,13 @@ fn describe(w: &Widget) -> String {
     format!("{} {:?} [{:.0},{:.0},{:.0},{:.0}]", w.role, w.label, r[0], r[1], r[2], r[3])
 }
 
-/// Overlap and clipping among the widgets a person would read or use: interactive ones and
-/// labelled ones with an area. `window` is `[width, height]` in the inspect tree's units.
+/// Overlap and clipping among the widgets a person reads or uses: those with an accessible name
+/// and an area. Unnamed nodes (egui's window-resize edges, a scroll area's content, layout
+/// containers) and `TextRun`s (the runs inside a `Label`) are left out. `window` is
+/// `[width, height]` in the inspect tree's units.
+///
+/// While a dialog is open (a node with role `Dialog`), only the widgets inside one are checked:
+/// the tree has no stacking order, and what a modal dialog covers isn't on show.
 ///
 /// - **Clipped:** partly outside the window (0.5 tolerance).
 /// - **Overlap:** two such widgets, neither inside the other in the tree, whose rectangles share
@@ -115,9 +126,13 @@ pub fn layout(ws: &[Widget], window: [f32; 2], allow_overlap: &[String], allow_c
     const TOL: f32 = 0.5;
     let mut found = LayoutFindings::default();
     let mut candidates: Vec<usize> = Vec::new();
+    let dialogs: Vec<usize> = ws.iter().enumerate().filter(|(_, w)| w.role == "Dialog").map(|(i, _)| i).collect();
     for (i, w) in ws.iter().enumerate() {
+        if !dialogs.is_empty() && !dialogs.iter().any(|d| is_ancestor(ws, *d, i)) {
+            continue;
+        }
         let Some(r) = w.rect else { continue };
-        if area(r) <= 0.0 || !(w.interactive || !w.label.trim().is_empty()) {
+        if area(r) <= 0.0 || w.label.trim().is_empty() || w.role == "TextRun" {
             continue;
         }
         // Text inside a button or field is part of it, checked as that widget.
@@ -211,6 +226,37 @@ mod tests {
         assert!(!f.ok());
         let allowed = layout(&ws, [200.0, 100.0], &["Save".into()], &["Cut off".into()]);
         assert!(allowed.ok(), "{allowed:?}");
+    }
+
+    #[test]
+    fn static_text_is_named_by_its_value_and_unnamed_nodes_are_left_out() {
+        let v = json!({ "widgets": [
+            { "depth": 0, "role": "Window", "rect": [0, 0, 200, 100] },
+            { "depth": 1, "role": "Label", "value": "Theme file", "rect": [10, 10, 80, 20] },
+            { "depth": 2, "role": "TextRun", "value": "Theme file", "rect": [10, 10, 80, 20] },
+            { "depth": 1, "role": "Unknown", "clickable": true, "rect": [0, 0, 200, 5] },
+            { "depth": 1, "role": "Unknown", "focusable": true, "rect": [0, 0, 190, 4000] }
+        ] });
+        let ws = widgets(&v);
+        assert_eq!(find(&ws, "Theme file", Some("Label")).len(), 1);
+        let f = layout(&ws, [200.0, 100.0], &[], &[]);
+        assert!(f.ok(), "{f:?}");
+        assert_eq!(f.checked, 1);
+    }
+
+    #[test]
+    fn under_an_open_dialog_only_the_dialog_is_checked() {
+        let v = json!({ "widgets": [
+            { "depth": 0, "role": "Window", "rect": [0, 0, 200, 100] },
+            { "depth": 1, "role": "Button", "label": "Behind", "clickable": true, "rect": [10, 10, 60, 30] },
+            { "depth": 1, "role": "Dialog" },
+            { "depth": 2, "role": "TextInput", "label": "Search", "focusable": true, "rect": [20, 10, 80, 30] },
+            { "depth": 2, "role": "Label", "value": "Cut", "rect": [-20, 40, 30, 50] }
+        ] });
+        let f = layout(&widgets(&v), [200.0, 100.0], &[], &[]);
+        assert!(f.overlaps.is_empty(), "{f:?}");
+        assert_eq!(f.clipped.len(), 1);
+        assert!(f.clipped[0].contains("Cut"));
     }
 
     #[test]
