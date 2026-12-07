@@ -741,3 +741,34 @@ fn replace_all_is_one_undo_step_and_counts_pages_whose_matches_had_no_paragraph(
     let doc = h.state().session.get(id).unwrap();
     assert_eq!((doc.undo_depth(), &doc.bytes), (depth, &before), "one undo puts both pages back");
 }
+
+/// One page with text fields `city` and `other` (the field the test tells the documents apart by).
+fn two_field_pdf(other: &str) -> Vec<u8> {
+    format!(
+        "%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R 7 0 R] >> >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [6 0 R 7 0 R] >> endobj
+6 0 obj << /Type /Annot /Subtype /Widget /FT /Tx /T (city) /Rect [20 20 140 40] /P 3 0 R /F 4 >> endobj
+7 0 obj << /Type /Annot /Subtype /Widget /FT /Tx /T ({other}) /Rect [20 60 140 80] /P 3 0 R /F 4 >> endobj
+trailer << /Root 1 0 R >>
+%%EOF"
+    )
+    .into_bytes()
+}
+
+/// Properties… on a field's menu edits the field of the view the menu was opened in, even when another view (split
+/// view's other pane) is active and has a field of the same name.
+#[test]
+fn field_menu_properties_edits_the_field_of_the_menus_own_view() {
+    let mut app = crate::PdfCraftApp::for_unit_tests();
+    let ctx = egui::Context::default();
+    app.open_bytes(&ctx, "a.pdf", None, two_field_pdf("only_in_a")).unwrap();
+    app.open_bytes(&ctx, "b.pdf", None, two_field_pdf("only_in_b")).unwrap();
+    app.active = Some(0);
+    let form = app.session.get(app.views[1].id).unwrap().form.clone();
+    open_field_menu_pick(&mut app, &ctx, 1, FieldMenu::Properties("city".into(), 0), &form, 0);
+    assert_eq!(app.active, Some(1), "the menu's view becomes the active one");
+    let dialog = app.dialogs.get_mut::<crate::prepare::dialog::FieldPropsDialog>().expect("Field Properties opens");
+    assert_eq!(dialog.others(), ["only_in_b"], "the dialog edits b.pdf's city, not the active a.pdf's");
+}

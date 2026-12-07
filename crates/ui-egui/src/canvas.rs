@@ -2172,6 +2172,9 @@ fn open_field_menu_pick(
     form: &[pdfcraft_engine::FormField],
     generation: u64,
 ) {
+    // The menu belongs to the pane it was opened in, which may not be the active one in split view: the dialogs
+    // below act on the active document, so that pane's tab becomes active first, as a click there makes it.
+    app.active = Some(index);
     match pick {
         FieldMenu::Duplicate(name) => crate::dialogs::duplicate_field::open(app, ctx, name),
         FieldMenu::Copies(name, widget) => {
