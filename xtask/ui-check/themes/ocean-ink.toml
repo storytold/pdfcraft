@@ -1,0 +1,22 @@
+# A test theme for `cargo xtask ui-check` (scenarios/custom-theme.toml). Contributor-original
+# data under the project licence; see docs/themes.md for the format.
+version = 1
+name = "Ocean ink"
+base = "dark"
+radius = 4
+
+[colors]
+titlebar = "#0E1A24"
+chrome = "#13222E"
+panel = "#13222E"
+pasteboard = "#0B141C"
+card = "#182B3A"
+border = "#2A4256"
+divider = "#1F3445"
+hover = "#1D3446"
+pressed = "#244056"
+selected = "#1E4566"
+accent = "#2F7FB8"
+accent_text = "#8CC8F0"
+accent_soft = "#173A55"
+field = "#0F1D28"

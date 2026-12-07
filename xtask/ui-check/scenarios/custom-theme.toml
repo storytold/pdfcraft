@@ -1,0 +1,34 @@
+version = 1
+name = "custom-theme"
+description = "A theme file (themes/ocean-ink.toml) drawn over Dark, then back to the built-in theme."
+theme_file = "../themes/ocean-ink.toml"
+
+[[step]]
+state = { pointer = "/theme_file/name", equals = "Ocean ink" }
+
+[[step]]
+state = { pointer = "/theme_file/error", null = true }
+
+[[step]]
+state = { pointer = "/theme", equals = "Dark" }
+
+[[step]]
+screenshot = "main"
+
+[[step]]
+layout = {}
+
+[[step]]
+command = "app.preferences"
+
+[[step]]
+expect = { label = "Use built-in theme" }
+
+[[step]]
+screenshot = "preferences"
+
+[[step]]
+set = { key = "theme", value = "light" }
+
+[[step]]
+state = { pointer = "/theme_file", null = true }

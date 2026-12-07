@@ -1,0 +1,21 @@
+version = 1
+name = "dark"
+description = "The main window in the dark theme with a document open, then Preferences."
+
+[[step]]
+set = { key = "theme", value = "dark" }
+
+[[step]]
+state = { pointer = "/theme", equals = "Dark" }
+
+[[step]]
+screenshot = "main"
+
+[[step]]
+layout = { sizes = [[1280, 800], [1024, 700]] }
+
+[[step]]
+command = "app.preferences"
+
+[[step]]
+screenshot = "preferences"
