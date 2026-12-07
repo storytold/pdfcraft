@@ -171,6 +171,48 @@ fn a_break_takes_its_leader_from_the_element_it_moves_by() {
     assert_eq!(names(&lay_default(&proto, &body)), [vec!["fa", "BT"], vec!["BL", "fb"]]);
 }
 
+/// A break that does not move, as the page has nothing on it yet or the flow is on its target
+/// already, still lays its trailer and leader, where the flow is; a trailer with no room left in the area being left goes to the top
+/// of the new one, before the leader.
+#[test]
+fn break_leaders_and_trailers_are_laid_without_a_move_and_where_they_fit() {
+    let proto = format!("{}{}", part("BL", 20, None), part("BT", 30, None));
+    let field = |n: &str, h: u32| format!(r#"<field name="{n}" w="10pt" h="{h}pt"/>"#);
+    let b =
+        format!(r##"<subform name="b" layout="tb"><breakBefore targetType="pageArea" leader="#BL" trailer="#BT"/>{}</subform>"##, field("fb", 20));
+    assert_eq!(names(&lay_default(&proto, &b)), [vec!["BT", "BL", "fb"]]);
+    let full = format!(r#"<subform name="a" layout="tb">{}</subform>{b}"#, field("fa", 700));
+    assert_eq!(names(&lay_default(&proto, &full)), [vec!["fa"], vec!["BT", "BL", "fb"]]);
+    let after = format!(
+        r##"<subform name="a" layout="tb"><breakAfter targetType="pageArea" target="P" leader="#BL" trailer="#BT"/>{}</subform><subform name="b" layout="tb">{}</subform>"##,
+        field("fa", 20),
+        field("fb", 20)
+    );
+    assert_eq!(names(&lay_default(&proto, &after)), [vec!["fa", "BT", "BL", "fb"]], "a breakAfter to the page area it is on");
+}
+
+/// A part's top margin after an overflow is cut so that what comes next ends above the room kept
+/// for the trailer, not in it: the area runs from 36pt to 756pt down the page, less 30pt kept.
+#[test]
+fn a_top_margin_after_an_overflow_leaves_room_above_the_trailer() {
+    let body = r##"<subform name="d" layout="tb"><margin topInset="430pt"/><overflow trailer="#T"/><field name="d1" w="10pt" h="200pt"/><field name="d2" w="10pt" h="280pt"/></subform>"##;
+    let f = lay_default(&part("T", 30, Some(9)), body);
+    assert_eq!(names(&f), [vec!["d1", "T"], vec!["d2"]]);
+    let d2 = f.pages.get(1).and_then(|p| {
+        p.items.iter().find_map(|i| {
+            if let Item::Widget(w) = i
+                && w.name == "d2"
+            {
+                Some(w.rect)
+            } else {
+                None
+            }
+        })
+    });
+    let bottom = d2.map(|r| r.y + r.h);
+    assert!(bottom.is_some_and(|b| b <= 726.01), "{bottom:?}");
+}
+
 /// The legacy `<break>` element's `overflowLeader`, `overflowTrailer`, `bookendLeader` and
 /// `bookendTrailer` are read as `overflow` and `bookend` are (XFA 3.3 p. 632).
 #[test]
