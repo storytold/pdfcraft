@@ -53,7 +53,8 @@ pub(crate) struct PageMenuPerms {
 
 /// The prepare-mode field menu's choices.
 pub(crate) enum FieldMenu {
-    Properties,
+    /// Field Properties for the field and the widget the press was on.
+    Properties(String, usize),
     Duplicate(String),
     /// Copy into Grid: the field and the widget the press was on.
     Copies(String, usize),
@@ -265,7 +266,7 @@ fn field_rows(
         Divider::horizontal().show(ui);
     }
     if MenuItem::new(tl!("Properties…").to_string()).show(ui).ran {
-        pick.field = Some(FieldMenu::Properties);
+        pick.field = Some(FieldMenu::Properties(name.clone(), widget));
     }
     // One field at a time, of a kind a grid can copy; a disabled row says which it is not.
     let why_not = if !view.session.prepare.also.is_empty() {

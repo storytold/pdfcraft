@@ -2163,7 +2163,7 @@ struct FrameRequests {
     generation: u64,
 }
 
-/// Opens what a field's menu item picked in view `index`; Properties is handled with the other property requests.
+/// Opens what a field's menu item picked in view `index`.
 fn open_field_menu_pick(
     app: &mut PdfCraftApp,
     ctx: &egui::Context,
@@ -2182,7 +2182,9 @@ fn open_field_menu_pick(
                 app.reveal_tools();
             }
         }
-        FieldMenu::Properties => {}
+        FieldMenu::Properties(name, widget) => {
+            crate::prepare::dialog::open(app, &name, widget, crate::prepare::FieldTab::General);
+        }
     }
 }
 
