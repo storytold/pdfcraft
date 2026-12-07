@@ -448,9 +448,7 @@ impl Session {
         if let Some(js) = cx.js {
             doc.js_output.append(js.output);
         }
-        if cx.xfa_instances_removed {
-            doc.xfa_removal_epoch = doc.xfa_removal_epoch.wrapping_add(1);
-        }
+        doc.record_xfa_removals(cx.xfa_instances_removed);
         take_xfa_output(doc, cx.xfa_out, cx.xfa_ran_away);
         Ok(cx.prepared)
     }

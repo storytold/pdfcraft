@@ -149,7 +149,7 @@ pub(crate) struct XfaRun<'a> {
     /// must rebuild the document's page and field lists, not only refresh their values.
     pub relaid: bool,
     /// A script removed a repeat instance, so one of its SOM paths may now name another instance.
-    pub instances_removed: &'a mut bool,
+    pub instances_removed: &'a mut Vec<String>,
 }
 
 /// The answers to one event's message boxes (`xfa.host.messageBox`, `$host.messageBox`,
@@ -368,8 +368,18 @@ fn indexed_som_tail(som: &str) -> Option<(&str, usize)> {
     Some((prefix, index.parse().ok()?))
 }
 
-/// Adjust a pending focus when a sibling is deleted and its later instances are renumbered.
-fn shift_focus_after_removal(target: &mut Option<String>, prefix: &str, removed: usize) {
+/// Keep a queued SOM target on the same occurrence after each preceding removal.
+pub(crate) fn som_after_removals(som: &str, removals: impl IntoIterator<Item = impl AsRef<str>>) -> Option<String> {
+    let mut target = Some(som.to_owned());
+    for removed in removals {
+        let (prefix, index) = indexed_som_tail(removed.as_ref())?;
+        shift_som_after_removal(&mut target, prefix, index);
+    }
+    target
+}
+
+/// Adjust a pending target when a sibling is deleted and its later instances are renumbered.
+fn shift_som_after_removal(target: &mut Option<String>, prefix: &str, removed: usize) {
     let Some((index, suffix)) = target
         .as_deref()
         .and_then(|som| som.strip_prefix(prefix)?.strip_prefix('[')?.split_once(']'))
@@ -990,7 +1000,7 @@ impl<'a, 'b> Runner<'a, 'b> {
                         counts.insert(key, have + 1);
                         self.data_op(pdfcraft_xfa::DataOp::Instances { parent, name, count: (index + 1).max(have + 1) });
                     } else {
-                        *self.run.instances_removed = true;
+                        self.run.instances_removed.push(som.clone());
                         // The data holds every shown instance before one is taken out.
                         counts.insert(key, have.saturating_sub(1));
                         self.data_op(pdfcraft_xfa::DataOp::Instances { parent: parent.clone(), name: name.clone(), count: have });
@@ -998,7 +1008,7 @@ impl<'a, 'b> Runner<'a, 'b> {
                         // the deleted instance itself must never reach its replacement.
                         if let Some((prefix, removed)) = indexed_som_tail(som) {
                             for (_, target) in &mut self.focus_requests {
-                                shift_focus_after_removal(target, prefix, removed);
+                                shift_som_after_removal(target, prefix, removed);
                             }
                         }
                         let mut path = parent;
@@ -1739,7 +1749,7 @@ mod tests {
             ("form[0].row[2].amount[0]", Some("form[0].row[1].amount[0]")),
         ] {
             let mut target = Some(before.to_owned());
-            shift_focus_after_removal(&mut target, prefix, index);
+            shift_som_after_removal(&mut target, prefix, index);
             assert_eq!(target.as_deref(), after);
         }
         assert!(indexed_som_tail("form[0].row[bad]").is_none());

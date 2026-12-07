@@ -234,7 +234,7 @@ impl Session {
                             time_scale: context.xfa_time_scale,
                             answers: Default::default(),
                             relaid: false,
-                            instances_removed: &mut false,
+                            instances_removed: &mut Vec::new(),
                         };
                         let changes = xfa::on_open(&mut work, &tpl, &mut run);
                         if run.ran_away {
@@ -389,6 +389,7 @@ impl Session {
             dirty: false,
             generation: 0,
             xfa_removal_epoch: 0,
+            xfa_recent_removals: Default::default(),
             read_only_reason,
             form: Arc::new(form),
             marker_scan: OnceLock::new(),

@@ -33,6 +33,7 @@ pub struct Document {
     /// Bumped on every change to the working file (edit, undo, redo, save); autosave compares it.
     pub(crate) generation: u64,
     pub(crate) xfa_removal_epoch: u64,
+    pub(crate) xfa_recent_removals: std::collections::VecDeque<Vec<String>>,
     /// Why the document cannot be edited (e.g. encryption), if so.
     pub read_only_reason: Option<String>,
     /// Interactive form fields of the current state (empty without a form).
@@ -468,6 +469,25 @@ impl Document {
     /// Advances when an XFA script removes an instance and may reassign SOM paths.
     pub fn xfa_removal_epoch(&self) -> u64 {
         self.xfa_removal_epoch
+    }
+
+    pub(crate) fn record_xfa_removals(&mut self, removals: Vec<String>) {
+        if removals.is_empty() {
+            return;
+        }
+        self.xfa_removal_epoch = self.xfa_removal_epoch.wrapping_add(1);
+        if self.xfa_recent_removals.len() == 8 {
+            self.xfa_recent_removals.pop_front();
+        }
+        self.xfa_recent_removals.push_back(removals);
+    }
+
+    /// Follow the same instance through all removals since `epoch`; a removed instance has no successor.
+    pub fn xfa_som_after_removals(&self, epoch: u64, som: &str) -> Option<String> {
+        let recent = &self.xfa_recent_removals;
+        let count = usize::try_from(self.xfa_removal_epoch.wrapping_sub(epoch)).ok()?;
+        let start = recent.len().checked_sub(count)?;
+        crate::xfa::som_after_removals(som, recent.iter().skip(start).flatten())
     }
 
     /// Generated XFA fields indexed by the template's stable SOM paths.

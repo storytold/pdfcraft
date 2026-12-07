@@ -1202,17 +1202,15 @@ impl PdfCraftApp {
     fn follow_scroll_field(&mut self, i: usize, target: Option<pdfcraft_cos::ObjRef>, xfa: Option<(&str, u64)>) {
         let (Some(target), Some(view)) = (target, self.views.get_mut(i)) else { return };
         let field = self.session.get(view.id).and_then(|doc| {
-            // A removed XFA instance can hand both its SOM path and an object number
-            // to a different instance. Neither identity is safe after that mutation.
-            if xfa.is_some_and(|(_, epoch)| epoch != doc.xfa_removal_epoch()) {
-                return None;
-            }
-            doc.form.iter().find(|field| field.obj == target).or_else(|| {
-                // Relayout can replace an XFA field dictionary. Only its SOM path can
-                // distinguish the replacement from an unrelated field with the same name.
-                let (_, replacement) = doc.xfa_field_objects().remove(xfa?.0)?;
-                doc.form.iter().find(|field| field.obj == replacement)
-            })
+            let target = match xfa {
+                Some((som, epoch)) if epoch != doc.xfa_removal_epoch() => {
+                    let current = doc.xfa_som_after_removals(epoch, som)?;
+                    doc.xfa_field_objects().remove(&current)?.1
+                }
+                Some((som, _)) if !doc.form.iter().any(|field| field.obj == target) => doc.xfa_field_objects().remove(som)?.1,
+                _ => target,
+            };
+            doc.form.iter().find(|field| field.obj == target)
         });
         let Some(field) = field else {
             view.session.forms.scroll_commit = None;
@@ -2178,32 +2176,42 @@ mod revert_draft_tests {
     }
 
     #[test]
-    fn a_split_scroll_draft_follows_a_relaid_out_xfa_field() {
+    fn a_split_scroll_draft_survives_xfa_relayout_and_unrelated_row_removal() {
         let ctx = egui::Context::default();
-        let mut app = PdfCraftApp::for_unit_tests();
-        let xml = pdfcraft_xfa::fixtures::growable_text_template(false);
-        app.open_bytes(&ctx, "growing.pdf", None, pdfcraft_xfa::fixtures::shell(&xml)).unwrap();
-        let id = app.views[0].id;
-        app.split_tab(&ctx, 0, false);
-        let other = app.views.iter().position(|v| v.place() == crate::panes::Place::Second).unwrap();
-        let main = 1 - other;
-        app.active = Some(main);
-        let form = app.session.get(id).unwrap().form.clone();
-        let field = form.iter().find(|f| f.name == "ACTIVIDADES").unwrap();
-        let doc = app.session.get(id).unwrap();
-        let som = doc.xfa_field_objects().into_iter().find_map(|(som, (_, object))| (object == field.obj).then_some(som)).unwrap();
-        let long: String = (0..150).map(|i| format!("Row{i:03} {}sample\n", "sample ".repeat(8))).collect();
-        for (pane, text) in [(main, "Kept draft".to_string()), (other, long)] {
-            app.views[pane].session.forms.focus = Some(Focus { name: field.name.clone(), obj: Some(field.obj), ..focus(&text) });
-            crate::forms_ui::commit_off_screen(&mut app.views[pane].session, &form);
-            assert!(app.views[pane].session.forms.scroll_commit.is_some());
-        }
+        for remove in [false, true] {
+            let mut app = PdfCraftApp::for_unit_tests();
+            let action = if remove { "table._row.removeInstance(0);" } else { "details.presence = 'visible';" };
+            let event =
+                format!(r#"</validate><event activity="change"><script contentType="application/x-javascript">{action}</script></event></field>"#);
+            let xml = pdfcraft_xfa::fixtures::scripted_template().replacen("</validate></field>", &event, 1);
+            app.open_bytes(&ctx, "rows.pdf", None, pdfcraft_xfa::fixtures::shell(&xml)).unwrap();
+            let id = app.views[0].id;
+            if remove {
+                app.session.run_javascript(id, "", Some("addRow")).unwrap();
+            }
 
-        assert!(app.process_pending_edits(&ctx));
-        let doc = app.session.get(id).unwrap();
-        let (_, object) = doc.xfa_field_objects().remove(&som).expect("the same template field after relayout");
-        let field = doc.form.iter().find(|field| field.obj == object).expect("the regenerated AcroForm field");
-        assert_eq!(field.value, ["Kept draft"]);
+            app.split_tab(&ctx, 0, false);
+            let other = app.views.iter().position(|v| v.place() == crate::panes::Place::Second).unwrap();
+            let main = 1 - other;
+            app.active = Some(main);
+            let doc = app.session.get(id).unwrap();
+            let epoch = doc.xfa_removal_epoch();
+            let form = doc.form.clone();
+            for (pane, name, text) in [(main, "price", "7"), (other, "qty", "3")] {
+                let field = form.iter().find(|f| f.name == name).unwrap();
+                app.views[pane].session.forms.focus = Some(Focus { name: field.name.clone(), obj: Some(field.obj), ..focus(text) });
+                crate::forms_ui::commit_off_screen(&mut app.views[pane].session, &form);
+                assert!(app.views[pane].session.forms.scroll_commit.is_some());
+            }
+
+            assert!(app.process_pending_edits(&ctx));
+            let doc = app.session.get(id).unwrap();
+            assert_eq!(doc.xfa_removal_epoch() != epoch, remove);
+            if !remove {
+                assert!(doc.form.iter().any(|field| field.name == "note" && field.widgets.iter().any(|widget| !widget.hidden)));
+            }
+            assert_eq!(value_of(&app, "price"), ["7"]);
+        }
     }
 
     #[test]
