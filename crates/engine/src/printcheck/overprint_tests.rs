@@ -791,3 +791,36 @@ fn a_glyph_name_without_a_readable_char_procs_dictionary_is_not_proven() {
         assert!(!found.asks() && !found.proven(), "{procs:?}: {found:?}");
     }
 }
+
+#[test]
+fn a_form_walked_under_invisible_text_is_walked_again_when_its_text_shows() {
+    // `F` shows text filled with the shading pattern `S`, whose graphics state asks for overprint.
+    let drawn = |content: &str| {
+        let mut doc = Document::new_empty();
+        let shading = doc.add(Object::Dict(dict(&[("PatternType", Object::Int(2)), ("ExtGState", gstate(true))])));
+        let f = form(&mut doc, dict(&[("Pattern", xobjects(&[("S", shading)]))]), "/Pattern cs /S scn BT (x) Tj ET");
+        add_page(&mut doc, dict(&[("XObject", xobjects(&[("F", f)]))]), content);
+        (walk(&doc), f)
+    };
+
+    let (invisible, _) = drawn("3 Tr /F Do");
+    assert!(!invisible.asks() && invisible.proven(), "{invisible:?}");
+    let (shown, f) = drawn("3 Tr /F Do 0 Tr /F Do");
+    assert!(shown.asks() && shown.object == Some(f.to_string()), "{shown:?}");
+}
+
+#[test]
+fn a_form_walked_under_a_doubt_is_walked_again_where_there_is_none() {
+    // `A` draws `F` after an inline image whose end is a guess; the page then draws `F` itself.
+    let mut doc = Document::new_empty();
+    let f = form(&mut doc, dict(&[("ExtGState", over())]), "/Over gs");
+    let a = form(&mut doc, dict(&[("XObject", xobjects(&[("F", f)]))]), &format!("{AMBIGUOUS_IMAGE}/F Do"));
+    let p = add_page(&mut doc, dict(&[("XObject", xobjects(&[("A", a), ("F", f)]))]), "/A Do");
+    let doubted = walk(&doc);
+    assert!(!doubted.asks() && !doubted.proven(), "{doubted:?}");
+
+    let contents = doc.get(p).as_dict().and_then(|d| d.reference(b"Contents")).unwrap();
+    doc.set(contents, Object::Stream(Stream::from_raw(Dict::new(), b"/A Do /F Do".to_vec())));
+    let found = walk(&doc);
+    assert!(found.asks() && found.object == Some(f.to_string()), "{found:?}");
+}
