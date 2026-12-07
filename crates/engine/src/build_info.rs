@@ -11,7 +11,18 @@ pub const LABEL: Option<&str> = option_env!("PDFCRAFT_BUILD_LABEL");
 
 /// The version as shown to people: `0.7.1`, or `0.7.1 (titlebar)` for a labelled build.
 pub fn version() -> String {
-    describe(VERSION, LABEL)
+    version_reported(None)
+}
+
+/// [`version`] for the version the running app gives for itself (a nightly's own version string); none,
+/// or a blank one, reads as the release version.
+pub fn version_reported(reported: Option<&str>) -> String {
+    describe(effective_version(reported), LABEL)
+}
+
+/// The version the app reports when it gives one, else the release version.
+fn effective_version(reported: Option<&str>) -> &str {
+    reported.map(str::trim).filter(|v| !v.is_empty()).unwrap_or(VERSION)
 }
 
 /// What the renderer line says when the app was not told which one draws (a headless run, a test).
@@ -65,8 +76,7 @@ pub fn about_text(
 /// app reports. The version is the one the running app gives for itself (a nightly's own version string);
 /// a host that gives none, or a blank one, reads as the release version.
 pub fn about_text_here(version: Option<&str>, commit: Option<&str>, date: Option<&str>, renderer: Option<&str>) -> String {
-    let version = version.map(str::trim).filter(|v| !v.is_empty()).unwrap_or(VERSION);
-    about_text(version, LABEL, commit, date, os_name(std::env::consts::OS), std::env::consts::ARCH, renderer)
+    about_text(effective_version(version), LABEL, commit, date, os_name(std::env::consts::OS), std::env::consts::ARCH, renderer)
 }
 
 /// The OS name to show for `std::env::consts::OS`: WebAssembly has no operating system of its own, so its

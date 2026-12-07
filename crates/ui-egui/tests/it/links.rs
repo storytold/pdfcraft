@@ -137,7 +137,7 @@ fn about_copy_button_puts_the_version_info_on_the_clipboard() {
     assert!(text.contains(&format!("\n{machine}\n")), "{text}");
     assert!(text.ends_with("Renderer: GPU, Test Adapter (Metal, IntegratedGpu)"), "{text}");
     assert!(!text.contains("c8cf30aa1"), "only 8 characters of the commit: {text}");
-    assert!(!text.contains(&format!("PdfCraft {}\n", env!("CARGO_PKG_VERSION"))), "the app's own version, not the release's: {text}");
+    assert!(text.starts_with(&format!("PdfCraft {NIGHTLY} ")), "the app's own version, not the release's: {text}");
 }
 
 /// A nightly's version string, which differs from the release version in `Cargo.toml`.

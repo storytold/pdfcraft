@@ -17,12 +17,13 @@ const LOGO_WHITE: &[u8] = include_bytes!("../../../../docs/brand/artcraft-logo-w
 const COPY_LINK: &str = "pdfcraft:copy-version-info";
 
 /// What the About tab shows: PdfCraft's name, blurb and version, the ArtCraft brand, and the community links
-/// with the Copy version info action after them.
-fn info() -> AboutInfo {
+/// with the Copy version info action after them. `version` is the one the running app gives for itself, so
+/// the tab shows the version that Copy version info copies.
+fn info(version: Option<&str>) -> AboutInfo {
     let info = AboutInfo::new(
         "PdfCraft",
         tl!("A clean-room, open-source PDF application written in Rust. MIT OR Apache-2.0."),
-        pdfcraft_engine::build_info::version(),
+        pdfcraft_engine::build_info::version_reported(version),
     )
     .mark(AboutImage::svg("ArtCraft", MARK))
     .part_of(AboutImage::svg("ArtCraft", LOGO).dark(LOGO_WHITE))
@@ -43,7 +44,7 @@ fn info() -> AboutInfo {
 impl PdfCraftApp {
     /// Opens the About window on `tab` (Help ▸ About, `help.about`).
     pub(crate) fn open_about(&mut self, tab: AboutTab) {
-        crate::dialogs::host::open(self, HostedAbout::new(info(), crate::credits_data::credits()).tab(tab));
+        crate::dialogs::host::open(self, HostedAbout::new(info(self.build_version.as_deref()), crate::credits_data::credits()).tab(tab));
     }
 
     /// Opens the link the user activated in the About window, the way the `help.*` link commands do.
@@ -85,7 +86,7 @@ mod tests {
 
     #[test]
     fn about_community_links_keep_their_icons_and_destinations() {
-        let info = super::info();
+        let info = super::info(None);
         assert_eq!(info.links.len(), pdfcraft_engine::links::LINKS.len() + 1);
         for (shown, expected) in info.links.iter().zip(pdfcraft_engine::links::LINKS) {
             assert_eq!(shown.url, expected.url);
