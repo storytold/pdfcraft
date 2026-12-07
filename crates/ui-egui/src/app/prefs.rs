@@ -72,6 +72,11 @@ impl PdfCraftApp {
         self.theme_preference = preference;
     }
 
+    /// Sets View ▸ Page appearance (Original, Warm Paper, ...).
+    pub fn set_page_appearance(&mut self, appearance: crate::PageAppearance) {
+        self.page_appearance = appearance;
+    }
+
     /// Sets Preferences ▸ Animation effects; the next frame's [`Self::root_env`] carries it and
     /// the next [`Self::save_settings`] keeps it.
     pub fn set_motion(&mut self, motion: craft::theme::MotionChoice) {
@@ -201,6 +206,7 @@ impl PdfCraftApp {
             redact_prefs: json_text(&self.redact_defaults.to_json()),
         };
         let view = settings::View {
+            page_appearance: Some(self.page_appearance.name().to_string()),
             reading_colors: Some(self.reading_colors),
             ui_scale: self.ui_scale.map(f64::from),
             date_format: Some(self.session.date_format().to_string()),
@@ -544,6 +550,9 @@ impl PdfCraftApp {
 
     /// Display defaults, units, language and the author.
     fn apply_view(&mut self, v: &settings::View) {
+        if let Some(appearance) = v.page_appearance.as_deref().and_then(crate::PageAppearance::parse) {
+            self.page_appearance = appearance;
+        }
         if let Some(colors) = v.reading_colors {
             self.reading_colors = colors;
         }

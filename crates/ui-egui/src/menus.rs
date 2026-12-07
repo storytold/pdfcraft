@@ -88,6 +88,7 @@ const TITLES: &[&str] = &[
     "Show/Hide",
     "Side panels",
     "Display theme",
+    "Page appearance",
     "Tools",
     "Fill & Sign",
 ];
@@ -162,6 +163,26 @@ const DISPLAY: &[&str] = &[
     "view.fit_one_page",
 ];
 const THEMES: &[&str] = &["view.theme.system", "view.theme.light", "view.theme.dark"];
+const PAGE_APPEARANCES: &[&str] = &[
+    "view.page_appearance.original",
+    "view.page_appearance.warm_paper",
+    "view.page_appearance.warm_paper_contrast",
+    "view.page_appearance.warm_paper_dark",
+    "view.page_appearance.e_ink",
+    "view.page_appearance.e_ink_dark",
+    "view.page_appearance.twilight",
+    "view.page_appearance.night_contrast",
+    "view.page_appearance.console",
+    "view.page_appearance.sepia",
+    "view.page_appearance.rose_pine",
+    "view.page_appearance.rose_dawn",
+    "view.page_appearance.amber_crt",
+    "view.page_appearance.solarized_dark",
+    "view.page_appearance.gruvbox",
+    "view.page_appearance.nord",
+    "view.page_appearance.sage_paper",
+    "view.page_appearance.blueprint",
+];
 const SHOW_HIDE: &[&str] = &["view.rulers"];
 const PANES: &[&str] = &["view.side_panel", "view.tools_pane", "view.split"];
 const PANE_COMMANDS: &[&str] = &["comment.list", "form.fields", "ui.dock.reset"];
@@ -243,6 +264,7 @@ pub(crate) fn menu_path(id: &str) -> Option<&'static [&'static str]> {
         (PANE_COMMANDS, &["View"]),
         (MODES, &["View"]),
         (THEMES, &["View", "Display theme"]),
+        (PAGE_APPEARANCES, &["View", "Page appearance"]),
         (&["view.palette"], &["View"]),
     ];
     if id == SEP {
@@ -406,6 +428,7 @@ impl PdfCraftApp {
         view.push(Node::Separator);
         view.extend(list(MODES, &mut used));
         view.push(Node::submenu(tl!("Display theme"), list(THEMES, &mut used)));
+        view.push(Node::submenu(tl!("Page appearance"), list(PAGE_APPEARANCES, &mut used)));
         view.push(Node::Separator);
         view.push(Node::submenu(tl!("Tools"), self.tools_menu(&used, mac)));
         view.extend(list(&["view.palette"], &mut used));
