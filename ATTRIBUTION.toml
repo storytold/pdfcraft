@@ -2195,3 +2195,14 @@ kind = "icon"
 usage = "UI icon, embedded via crates/ui-egui/src/icon_data.rs"
 sha256 = "327d197328f9feb1f88c36c9db04e9b00fe717d877459f92fcd892f5e4c349fa"
 
+[[asset]]
+path = "crates/ocr/src/language_packs.tsv"
+title = "Tesseract language pack catalog (language name, tessdata model name, size and git blob SHA-1 per pack)"
+author = "PdfCraft contributors"
+source = "this repository; model names, byte sizes and git blob SHA-1s read from https://github.com/tesseract-ocr/tessdata_fast at commit 87416418657359cb625c412a48b6e1d6d41c29bd (the REVISION in crates/ocr/src/language_packs.rs). Lists the packs but holds none of their data"
+licence = "MIT OR Apache-2.0"
+licence_file = "LICENSE-MIT"
+kind = "data"
+usage = "Recognize Text: the Tesseract language packs a user can choose to download and install, each checked against its size and SHA-1 before use (crates/ocr/src/language_packs.rs). Non-visual data"
+sha256 = "9d9b0427e51fee8d6719b19190c44447ebeccae86a5cbc662eaf2d042989bc05"
+
