@@ -82,5 +82,11 @@
     "name": "tokio",
     "reachable": true,
     "path": "pdfcraft-engine -> pdfcraft-print -> winprint -> reqwest -> tokio"
+  },
+  {
+    "crate": "pdfcraft-engine",
+    "name": "ureq",
+    "reachable": true,
+    "path": "pdfcraft-engine -> pdfcraft-ocr -> ureq"
   }
 ]
