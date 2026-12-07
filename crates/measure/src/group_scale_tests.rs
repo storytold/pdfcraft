@@ -404,8 +404,47 @@ fn members_kept_as_drawn_count_toward_the_work_bound() {
             }
         })
         .unwrap();
-        assert!(redrawable(&d, r).is_none(), "an odd vertex count is kept as drawn");
+        assert_eq!(redrawable(&d, r), Member::Kept, "an odd vertex count is kept as drawn");
     }
     let refused = apply(&mut d, &GroupEdit::SetScale { group: g, scale: calibrated(0.5, Unit::Metre) }, &meta());
     assert!(refused.is_err(), "{refused:?}");
+}
+
+fn shape(d: &mut Document, kind: Kind, points: Vec<Point>) -> At {
+    let m = NewMeasurement {
+        page: 0,
+        kind,
+        points,
+        scale: Scale::new(2.0, "m", 2).unwrap(),
+        style: Style::default(),
+        label: String::new(),
+        author: "A".into(),
+    };
+    At { page: 0, index: add(d, &m, &meta()).unwrap() }
+}
+
+#[test]
+fn a_radius_and_a_diameter_take_the_group_scale_and_an_angle_keeps_its_value() {
+    let mut d = doc("");
+    let rim = vec![[350.0, 400.0], [300.0, 450.0], [250.0, 400.0]];
+    let (radius, diameter) = (shape(&mut d, Kind::Radius, rim.clone()), shape(&mut d, Kind::Diameter, rim));
+    let angle = shape(&mut d, Kind::Angle, vec![[100.0, 100.0], [50.0, 50.0], [150.0, 50.0]]);
+    let (r_before, a_before) = (value(&d, radius).0, value(&d, angle).0);
+    let angle_before = annot(&d, angle).1;
+    let g = group(&mut d, "Plan", vec![radius, diameter, angle]);
+    set(&mut d, g, calibrated(0.5, Unit::Metre));
+    let (r, dia) = (value(&d, radius), value(&d, diameter));
+    assert!((r.0 - r_before * 0.25).abs() < 1e-6 && r.1 == "m", "a radius is a length: 2 m per point became 0.5");
+    assert!((dia.0 - 2.0 * r.0).abs() < 1e-6, "a diameter is twice its radius at the new scale");
+    for m in [radius, diameter] {
+        assert_eq!(text(&d, m, b"Contents"), text(&d, m, b"PCMeasureValue"), "the shown value follows");
+        let prefix = if m == radius { "R " } else { "\u{d8} " };
+        assert!(text(&d, m, b"PCMeasureValue").starts_with(prefix), "still labelled as a radius or diameter");
+        assert!(list(&d).measurements.iter().any(|x| x.index == m.index && crate::circle::is_circular(x.reading.kind)), "still a circle");
+    }
+    assert_eq!(annot(&d, angle).1, angle_before, "an angle has no length, so the scale leaves it untouched");
+    assert!((value(&d, angle).0 - a_before).abs() < 1e-9);
+    assert_eq!(listed(&d, g).kept, 0, "an angle is not reported as kept as drawn");
+    let d = reopen(&d);
+    assert!((value(&d, radius).0 - r.0).abs() < 1e-9 && (value(&d, angle).0 - a_before).abs() < 1e-9);
 }

@@ -679,6 +679,35 @@ fn vertices(doc: &Document, d: &Dict, kind: Kind) -> Result<Vec<Point>> {
     validate_geometry(kind, &points)?;
     Ok(points)
 }
+/// A saved measurement's kind as its keys claim it, or `None` for any other annotation: a line
+/// dimension whose subject names a radius or diameter is taken at its word, without fitting its
+/// points. [`saved_kind`] checks the claim.
+pub(crate) fn claimed_kind(doc: &Document, d: &Dict) -> Option<Kind> {
+    let it = d.get(b"IT").map(|o| doc.resolve(o));
+    match it.as_deref().and_then(Object::as_name) {
+        Some(b"LineDimension") => {
+            let subject = d.get(b"Subj").and_then(|o| doc.resolve(o).as_string().map(|s| s.to_text()));
+            Some(subject.and_then(|s| Kind::from_name(&s)).filter(|k| circle::is_circular(*k)).unwrap_or(Kind::Distance))
+        }
+        Some(b"PolyLineDimension") => Some(Kind::Perimeter),
+        Some(b"PolygonDimension") => Some(Kind::Area),
+        _ if d.get(angle::KIND_KEY).map(|o| doc.resolve(o)).as_deref().and_then(Object::as_name) == Some(angle::KIND_VALUE.as_bytes()) => {
+            Some(Kind::Angle)
+        }
+        _ => None,
+    }
+}
+/// A saved measurement's kind, or `None` for any other annotation: a line dimension is a radius
+/// or diameter only while its fitted points still put its leader where it is, and otherwise a
+/// distance. The fit is charged to `work` first; `None` too once `work` would pass `limit`.
+pub(crate) fn saved_kind(doc: &Document, d: &Dict, fits: &mut circle::Fits, work: &mut usize, limit: usize) -> Option<Kind> {
+    let kind = claimed_kind(doc, d)?;
+    if !circle::is_circular(kind) {
+        return Some(kind);
+    }
+    let fitted = circle::saved_kind(doc, d, fits, work, limit);
+    (*work <= limit).then(|| fitted.unwrap_or(Kind::Distance))
+}
 /// The work reading `d` as a measurement does, charged before it runs: an area's boundary check
 /// compares every pair of edges; a radius or diameter fits its points twice (checking, then
 /// measuring); an angle without `/Measure` looks up its scale among the page's viewports; other
@@ -721,15 +750,12 @@ pub fn list(doc: &Document) -> Listing {
             }
             let o = doc.resolve(a);
             let Some(d) = o.as_dict() else { continue };
-            let it = d.get(b"IT").map(|o| doc.resolve(o));
-            let kind = match it.as_deref().and_then(Object::as_name) {
-                Some(b"LineDimension") => circle::saved_kind(doc, d, &mut fits, &mut work, MAX_LISTED_WORK).unwrap_or(Kind::Distance),
-                Some(b"PolyLineDimension") => Kind::Perimeter,
-                Some(b"PolygonDimension") => Kind::Area,
-                _ if d.get(angle::KIND_KEY).map(|o| doc.resolve(o)).as_deref().and_then(Object::as_name) == Some(angle::KIND_VALUE.as_bytes()) => {
-                    Kind::Angle
+            let Some(kind) = saved_kind(doc, d, &mut fits, &mut work, MAX_LISTED_WORK) else {
+                if work > MAX_LISTED_WORK {
+                    out.truncated = true;
+                    return out;
                 }
-                _ => continue,
+                continue;
             };
             // An area's boundary check compares every pair of edges: charge it before reading the
             // vertices, so a listing stops at its work bound rather than at a stall. The scale is

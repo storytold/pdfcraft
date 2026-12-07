@@ -8,7 +8,7 @@
 //! alone. A set scale is written to each member as a standard rectilinear `/Measure`
 //! (ISO 32000-2 §12.9), so other readers show the same value.
 use super::number_format::{Formats, NumberFormat, Remainder};
-use super::{Kind, MeasureError, Point, Result, Scale, invalid, nums, reading, vertices};
+use super::{Kind, MeasureError, Point, Result, Scale, circle, invalid, nums, reading, vertices};
 use pdfcraft_annot::Meta;
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString};
 use serde::Serialize;
@@ -357,23 +357,15 @@ fn trimmed(v: f64) -> String {
     if v.fract().abs() < 1e-9 { format!("{v:.0}") } else { format!("{v:.2}") }
 }
 
-/// The measurement kind of an annotation dictionary, from its intent.
-fn kind_of(doc: &Document, d: &Dict) -> Option<Kind> {
-    let it = d.get(b"IT").map(|o| doc.resolve(o));
-    match it.as_deref().and_then(Object::as_name) {
-        Some(b"LineDimension") => Some(Kind::Distance),
-        Some(b"PolyLineDimension") => Some(Kind::Perimeter),
-        Some(b"PolygonDimension") => Some(Kind::Area),
-        _ => None,
-    }
-}
-
-/// The work [`redrawable`] does on `r`, as a listing charges it (see [`crate::geometry_work`]).
+/// The work [`redrawable`] and then [`remeasure`] do on `r`, an upper bound charged before they
+/// run (see [`crate::geometry_work`]): telling a radius or diameter from a distance fits its points
+/// once more. An angle is never measured with a group's scale, so it costs one check.
 pub(crate) fn redraw_work(doc: &Document, r: ObjRef) -> usize {
     let o = doc.get(r);
-    match o.as_dict() {
-        Some(d) if d.contains(b"PCMeasureValue") => kind_of(doc, d).map_or(1, |k| super::geometry_work(doc, d, k)),
-        _ => 1,
+    let Some(d) = o.as_dict().filter(|d| d.contains(b"PCMeasureValue")) else { return 1 };
+    match crate::claimed_kind(doc, d) {
+        None | Some(Kind::Angle) => 1,
+        Some(k) => super::geometry_work(doc, d, k).saturating_mul(if circle::is_circular(k) { 2 } else { 1 }),
     }
 }
 
@@ -383,19 +375,33 @@ thread_local! {
     pub(crate) static CHECKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// The kind and points of `r` when PdfCraft drew it and can draw it again with a group's scale.
-/// Another application's measurement, or one whose geometry can't be read, keeps its own scale
-/// and appearance.
-pub(crate) fn redrawable(doc: &Document, r: ObjRef) -> Option<(Kind, Vec<Point>)> {
+/// What a group's scale does to a member.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Member {
+    /// PdfCraft drew it and draws it again with the scale, from this kind and these points.
+    Redraw(Kind, Vec<Point>),
+    /// Another application's measurement, or one whose geometry can't be read: it keeps its own
+    /// scale, value and appearance.
+    Kept,
+    /// An angle: it has no length, so a scale doesn't change it.
+    Unscaled,
+}
+
+/// What a group's scale does to `r`. Radius and diameter are lengths and are measured again; an
+/// angle is left as it is.
+pub(crate) fn redrawable(doc: &Document, r: ObjRef) -> Member {
     #[cfg(test)]
     CHECKED.with(|c| c.set(c.get().saturating_add(1)));
     let o = doc.get(r);
-    let d = o.as_dict()?;
-    if !d.contains(b"PCMeasureValue") {
-        return None;
+    let Some(d) = o.as_dict() else { return Member::Kept };
+    match crate::claimed_kind(doc, d) {
+        Some(Kind::Angle) => return Member::Unscaled,
+        Some(_) if d.contains(b"PCMeasureValue") => {}
+        _ => return Member::Kept,
     }
-    let kind = kind_of(doc, d)?;
-    Some((kind, vertices(doc, d, kind).ok()?))
+    // The fit that tells a radius from a distance is charged by [`redraw_work`].
+    let kind = crate::saved_kind(doc, d, &mut circle::Fits::new(), &mut 0, usize::MAX);
+    kind.and_then(|kind| Some(Member::Redraw(kind, vertices(doc, d, kind).ok()?))).unwrap_or(Member::Kept)
 }
 
 /// The annotation flag that forbids changing or deleting an annotation (ISO 32000-2 §12.5.3).
@@ -405,23 +411,21 @@ const FLAG_LOCKED: i64 = 1 << 7;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Remeasured {
     Done,
-    /// Not [`redrawable`]: it keeps its own scale and value.
-    Kept,
-    /// Redrawable but locked: nothing was changed, and the caller refuses the edit.
+    /// Locked: nothing was changed, and the caller refuses the edit.
     Locked,
 }
 
-/// Measure `r` again with `scale`: its `/Measure`, its value, its `/Contents` when that was the
-/// value, and its appearance. Changes nothing when it isn't [`redrawable`] or is locked.
-pub(crate) fn remeasure(doc: &mut Document, r: ObjRef, scale: &Scale, meta: &Meta) -> Result<Remeasured> {
-    let Some((kind, points)) = redrawable(doc, r) else { return Ok(Remeasured::Kept) };
+/// Measure `r`, of `kind` with `points` as [`redrawable`] read them, again with `scale`: its
+/// `/Measure`, its value, its `/Contents` when that was the value, and its appearance. Changes
+/// nothing when it is locked.
+pub(crate) fn remeasure(doc: &mut Document, r: ObjRef, (kind, points): (Kind, &[Point]), scale: &Scale, meta: &Meta) -> Result<Remeasured> {
     let o = doc.get(r);
-    let Some(mut d) = o.as_dict().cloned() else { return Ok(Remeasured::Kept) };
+    let Some(mut d) = o.as_dict().cloned() else { return Err(invalid("the measurement is no longer there")) };
     let flags = d.get(b"F").and_then(|f| doc.resolve(f).as_int()).unwrap_or(0);
     if flags & FLAG_LOCKED != 0 {
         return Ok(Remeasured::Locked);
     }
-    let label = reading(kind, &points, scale)?.label;
+    let label = reading(kind, points, scale)?.label;
     let old = d.get(b"PCMeasureValue").map(|v| doc.resolve(v));
     let contents = d.get(b"Contents").map(|v| doc.resolve(v));
     if contents.is_none() || contents == old {
