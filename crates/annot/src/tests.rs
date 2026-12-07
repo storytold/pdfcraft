@@ -2923,6 +2923,52 @@ fn non_markup_annotations_are_not_comments() {
     }
 }
 
+/// #8941: a FreeText another tool gives `/Measure` (some CAD and markup tools put a measure
+/// dictionary on every annotation of a drawing) can still be redrawn when its text changes.
+/// FreeText has no measurement in its appearance: its box is `/Rect`, so `/Measure` must not
+/// stop it being edited.
+#[test]
+fn a_free_text_with_a_measure_dictionary_can_be_edited() {
+    let mut doc = fixture();
+    let mut d = Dict::new();
+    d.set(b"Type".to_vec(), Object::name("Annot"));
+    d.set(b"Subtype".to_vec(), Object::name("FreeText"));
+    d.set(b"Rect".to_vec(), num_array(&[50.0, 600.0, 250.0, 650.0]));
+    d.set(b"Contents".to_vec(), PdfString::text("HO4"));
+    d.set(b"DA".to_vec(), PdfString::literal(b"0 g /Helv 12 Tf"));
+    d.set(b"C".to_vec(), num_array(&[1.0, 0.0, 0.0]));
+    d.set(b"Measure".to_vec(), Object::Dict(Dict::new()));
+    let r = doc.add(Object::Dict(d));
+    let p = page_refs(&doc).unwrap()[0];
+    let mut a = annots(&doc, p);
+    a.push(Object::Ref(r));
+    let index = a.len() - 1;
+    set_annots(&mut doc, p, a).unwrap();
+
+    set_contents(&mut doc, 0, index, "HO4 updated", &meta("text")).expect("a text box with /Measure is editable");
+    let edited = &list(&doc, 0)[index];
+    assert_eq!(text(edited, b"Contents"), "HO4 updated");
+    assert!(ap_content(&doc, edited).contains("HO4 updated"), "{}", ap_content(&doc, edited));
+
+    // A measurement annotation still keeps its imported appearance: only FreeText ignores it.
+    let mut line = Dict::new();
+    line.set(b"Type".to_vec(), Object::name("Annot"));
+    line.set(b"Subtype".to_vec(), Object::name("Line"));
+    line.set(b"Rect".to_vec(), num_array(&[50.0, 500.0, 250.0, 550.0]));
+    line.set(b"L".to_vec(), num_array(&[50.0, 500.0, 250.0, 550.0]));
+    line.set(b"C".to_vec(), num_array(&[1.0, 0.0, 0.0]));
+    line.set(b"Measure".to_vec(), Object::Dict(Dict::new()));
+    let r = doc.add(Object::Dict(line));
+    let mut a = annots(&doc, p);
+    a.push(Object::Ref(r));
+    let line_index = a.len() - 1;
+    set_annots(&mut doc, p, a).unwrap();
+    assert!(matches!(
+        set_style(&mut doc, 0, line_index, StyleChange::new(Some([0.0, 1.0, 0.0]), None, None, None), &meta("line")),
+        Err(AnnotError::Unsupported(kind)) if kind == "Line"
+    ));
+}
+
 /// A drawing (a drawn Fill & Sign signature is one) resizes by scaling its strokes into the new
 /// rectangle, keeping each side's stroke margin, and gets a fresh appearance.
 #[test]

@@ -685,8 +685,10 @@ pub(crate) fn build_on_page(doc: &Document, d: &Dict, page: Option<[f64; 4]>) ->
 
 fn appearance_context<'a>(doc: &'a Document, d: &'a Dict, page: Option<[f64; 4]>) -> Option<AppearanceContext<'a>> {
     // Imported measurement appearances may include leaders, captions and formatting that
-    // this builder cannot reproduce. Preserve them rather than silently losing detail.
-    if d.contains(b"Measure") && !d.contains(b"PCMeasureValue") {
+    // this builder cannot reproduce. Preserve them rather than silently losing detail. A FreeText
+    // has no measurement in its appearance (its box is `/Rect`), and some CAD tools put a
+    // `/Measure` on every annotation of a drawing, so a text box is still drawn and edited (#8941).
+    if d.contains(b"Measure") && !d.contains(b"PCMeasureValue") && d.name(b"Subtype") != Some(b"FreeText") {
         return None;
     }
     let subtype = d.name(b"Subtype")?;
