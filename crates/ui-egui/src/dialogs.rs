@@ -155,15 +155,17 @@ fn dialogs(app: &mut PdfCraftApp, ctx: &egui::Context) {
     let remeasure = ctx.data(|d| d.get_temp::<Dialog>(shown)) != Some(kind);
     ctx.data_mut(|d| d.insert_temp(shown, kind));
     let modal = widgets::show_modal_sized(ctx, "dialog", remeasure, |ui| {
-        ui.set_width(match dialog {
+        // Each dialog's own width, or the window's in a narrower window.
+        let wanted = match dialog {
             Dialog::Properties(_) => 640.0,
             Dialog::Print => 820.0,
             Dialog::FieldProps | Dialog::BulkFieldProps => 600.0,
-            Dialog::Preferences => 610.0,
+            Dialog::Preferences => PREFERENCES_WIDTH,
             Dialog::About => 820.0,
             Dialog::PinTool => 540.0,
             _ => 520.0,
-        });
+        };
+        ui.set_width(widgets::dialog_width(ui.ctx(), wanted));
         if dialog_body(ui, app, dialog, &mut req) {
             dialog_footer(ui, app, dialog, &mut req);
         }
@@ -1473,8 +1475,11 @@ fn dialog_signature(ui: &mut egui::Ui, app: &mut PdfCraftApp, req: &mut Pending)
 }
 
 /// `Dialog::Preferences` content. Returns `false` when it has its own buttons and no footer is wanted.
+/// The width Preferences asks for (narrower in a narrower window: [`widgets::dialog_width`]).
+const PREFERENCES_WIDTH: f32 = 610.0;
+
 fn dialog_preferences(ui: &mut egui::Ui, app: &mut PdfCraftApp, req: &mut Pending) -> bool {
-    ui.set_width(610.0);
+    ui.set_width(widgets::dialog_width(ui.ctx(), PREFERENCES_WIDTH));
     let t = Tokens::get(ui.ctx());
     preferences::preferences_header(ui, &t);
     ui.add_space(10.0);
@@ -1486,7 +1491,9 @@ fn dialog_preferences(ui: &mut egui::Ui, app: &mut PdfCraftApp, req: &mut Pendin
     // over those frames. Asking for the full height as the least it may scroll in
     // (which only applies when the settings overflow it) opens the dialog at full size.
     // A scrollbar of its own: the floating one lies over the right edge of the theme
-    // cards and other full-width rows (#3557).
+    // cards and other full-width rows (#3557). In a window narrower than the dialog asks for,
+    // rows that can't wrap (the theme cards, a pair of choices side by side) scroll sideways
+    // inside it rather than push the dialog off the window.
     preferences_scroll(ui, max, |ui| preferences::preferences_body(ui, app, &t));
     req.close = preferences::preferences_buttons(ui);
     false
@@ -1500,12 +1507,7 @@ fn preferences_scroll(ui: &mut egui::Ui, max: f32, add_contents: impl FnOnce(&mu
         if ui.style().scroll_animation != egui::style::ScrollAnimation::none() {
             ui.style_mut().scroll_animation = egui::style::ScrollAnimation::duration(0.25);
         }
-        egui::ScrollArea::vertical()
-            .id_salt("preferences-dialog-scroll")
-            .max_height(max)
-            .min_scrolled_height(max)
-            .animated(true)
-            .show(ui, add_contents);
+        egui::ScrollArea::both().id_salt("preferences-dialog-scroll").max_height(max).min_scrolled_height(max).animated(true).show(ui, add_contents);
     });
 }
 
