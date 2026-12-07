@@ -21,6 +21,12 @@
 //! group's id must not be given again), as the shared layout writes it. Measurements are found by
 //! their `/IT`, or an angle's marker, so one [`crate::list`] can't read is still listed in a group.
 //!
+//! A stored record this build can't read whole (a `/Version` or `/NextGroup` that is not a
+//! number, a `/Groups` or `/Dimensions` that is not a list, or an item in them it can't read) is
+//! damaged: it is listed as far as it reads and never rewritten, as a newer one is, so an edit
+//! can't drop what it holds. No record yet, or a `/Private` that is not a dictionary, starts a new
+//! one at the first edit.
+//!
 //! One edit adds at most [`MAX_NEW_COORDINATES`] of new geometry. Measurements the edit moves are
 //! counted first and refuse the edit past it; measurements the record doesn't list yet are added
 //! while they fit and the rest stay unlisted, which is the default group, until a later edit.
@@ -82,6 +88,9 @@ pub struct Record {
     /// The stored record has more groups or entries than this build reads: edits are refused,
     /// so a rewrite can't drop the rest.
     pub capped: bool,
+    /// The stored record holds a key or item this build can't read: edits are refused, so a
+    /// rewrite can't drop it.
+    pub damaged: bool,
 }
 
 impl Default for Record {
@@ -96,6 +105,7 @@ impl Default for Record {
             next_group: 0,
             newer: false,
             capped: false,
+            damaged: false,
         }
     }
 }
@@ -155,9 +165,9 @@ impl Record {
     pub fn group_of(&self, annot: ObjRef) -> u32 {
         self.by_annot.get(&annot).and_then(|i| self.entries.get(*i)).map(|e| e.group).filter(|g| self.group(*g).is_some()).unwrap_or(DEFAULT_GROUP)
     }
-    /// Edits are refused: the record is newer than this build or larger than it reads.
+    /// Edits are refused: the record is newer than this build, larger than it reads, or damaged.
     pub fn read_only(&self) -> bool {
-        self.newer || self.capped
+        self.newer || self.capped || self.damaged
     }
     fn push(&mut self, entry: Entry) {
         if let Some(a) = entry.annot {
@@ -170,30 +180,38 @@ impl Record {
 /// The record in `doc`, or the default one when there is none or it can't be read.
 pub fn read(doc: &Document) -> Record {
     let Some(private) = private_dict(doc) else { return Record::default() };
-    let version = private.get(b"Version").and_then(|v| doc.resolve(v).as_int()).unwrap_or(0);
-    let next_group = private.get(b"NextGroup").and_then(|v| doc.resolve(v).as_int()).and_then(|v| u32::try_from(v).ok()).unwrap_or(0);
+    let stored_version = private.get(b"Version").map(|v| doc.resolve(v).as_int());
+    let stored_next = private.get(b"NextGroup").map(|v| doc.resolve(v).as_int().and_then(|v| u32::try_from(v).ok()));
+    let damaged = stored_version.is_some_and(|v| v.is_none()) || stored_next.is_some_and(|v| v.is_none());
+    let (version, next_group) = (stored_version.flatten().unwrap_or(0), stored_next.flatten().unwrap_or(0));
     let mut extra = Dict::new();
     for (k, v) in private.iter().filter(|(k, _)| !OWN_KEYS.contains(&k.as_slice())) {
         extra.set(k.to_vec(), v.clone());
     }
-    let mut record = Record { version, next_group, newer: version > MAX_VERSION, extra, ..Record::default() };
+    let mut record = Record { version, next_group, newer: version > MAX_VERSION, damaged, extra, ..Record::default() };
     if let Some(list) = private.get(b"Groups").map(|g| doc.resolve(g)) {
+        record.damaged |= list.as_array().is_none();
         let list = list.as_array().map(Vec::as_slice).unwrap_or_default();
         record.capped |= list.len() > MAX_GROUPS;
         for g in list.iter().take(MAX_GROUPS) {
-            if let Some((group, dict)) = read_group(doc, g) {
-                add_read_group(&mut record, group, dict);
+            match read_group(doc, g) {
+                Some((group, dict)) => add_read_group(&mut record, group, dict),
+                None => record.damaged = true,
             }
         }
         // The default group is listed and written even when the stored list lacks it.
         record.capped |= record.groups.len() > MAX_GROUPS;
     }
     if let Some(list) = private.get(b"Dimensions").map(|m| doc.resolve(m)) {
+        record.damaged |= list.as_array().is_none();
         let list = list.as_array().map(Vec::as_slice).unwrap_or_default();
         record.capped |= list.len() > MAX_ANNOTATIONS;
         for m in list.iter().take(MAX_ANNOTATIONS) {
             let m = doc.resolve(m);
-            let Some(d) = m.as_dict() else { continue };
+            let Some(d) = m.as_dict() else {
+                record.damaged = true;
+                continue;
+            };
             let annot = d.get(b"Annot").and_then(Object::as_ref);
             if annot.is_some_and(|a| record.by_annot.contains_key(&a)) {
                 continue;
@@ -318,6 +336,9 @@ pub fn apply(doc: &mut Document, edit: &GroupEdit, meta: &Meta) -> Result<u32> {
     if record.capped || on_pages(doc).truncated {
         return Err(invalid("the document has more measurement groups or annotations than PdfCraft can change"));
     }
+    if record.damaged {
+        return Err(invalid("the measurement groups are damaged, so PdfCraft can't change them without losing what it can't read"));
+    }
     let id = match edit {
         GroupEdit::Add { name } => add_group(&mut record, name)?,
         GroupEdit::Rename { group, name } => rename_group(&mut record, *group, name)?,
@@ -336,6 +357,10 @@ fn checked_name(record: &Record, name: &str, except: Option<u32>) -> Result<Stri
     if name.len() > MAX_NAME_BYTES {
         return Err(invalid("a measurement group name must be at most 256 bytes"));
     }
+    // A name the saved text would read back differently (a leading U+FEFF) can't be kept as typed.
+    if !PdfString::text(name).text_eq(name) {
+        return Err(invalid("a measurement group name can't start with a byte order mark (U+FEFF)"));
+    }
     let folded = name.to_lowercase();
     if record.groups.iter().any(|g| Some(g.id) != except && g.name.to_lowercase() == folded) {
         return Err(invalid("there is already a measurement group with that name"));
@@ -352,6 +377,12 @@ fn add_group(record: &mut Record, name: &str) -> Result<u32> {
         return Err(invalid("a document can have at most 1024 measurement groups"));
     }
     let name = checked_name(record, name, None)?;
+    // An entry naming a group that doesn't exist is in the default group; the new id must not
+    // adopt it.
+    let live: HashSet<u32> = record.groups.iter().map(|g| g.id).collect();
+    for e in record.entries.iter_mut().filter(|e| !live.contains(&e.group)) {
+        e.group = DEFAULT_GROUP;
+    }
     let highest = record.groups.iter().map(|g| g.id).max().unwrap_or(DEFAULT_GROUP);
     let id = highest.checked_add(1).map(|id| id.max(record.next_group)).ok_or_else(|| invalid("no measurement group ids are left"))?;
     record.next_group = id.checked_add(1).ok_or_else(|| invalid("no measurement group ids are left"))?;
@@ -479,7 +510,7 @@ fn info_date(doc: &Document) -> Option<Object> {
 /// The `/Private` dictionary: the stored one with `/Version`, `/NextGroup`, `/Groups` and
 /// `/Dimensions` replaced. Refused when it would hold more than a later read takes in.
 fn private_object(doc: &Document, record: &Record) -> Result<Object> {
-    let groups: Vec<Object> = record.groups.iter().map(|g| Object::Dict(group_dict(record, g))).collect();
+    let groups: Vec<Object> = record.groups.iter().map(|g| Object::Dict(group_dict(doc, record, g))).collect();
     let (dimensions, area) = dimension_dicts(doc, record)?;
     if groups.len() > MAX_GROUPS || dimensions.len() > MAX_ANNOTATIONS {
         return Err(invalid("the document would have more measurement groups or measurements than PdfCraft can read back"));
@@ -499,7 +530,7 @@ fn private_object(doc: &Document, record: &Record) -> Result<Object> {
 /// A group's stored dictionary with its id and name set. A group new to the record gets the keys
 /// the layout requires: no scale set yet, millimetres, two decimal places (not for a fraction
 /// group), shown.
-fn group_dict(record: &Record, g: &Group) -> Dict {
+fn group_dict(doc: &Document, record: &Record, g: &Group) -> Dict {
     let mut d = record.group_dicts.get(&g.id).cloned().unwrap_or_default();
     d.set(b"Id".to_vec(), Object::Int(i64::from(g.id)));
     d.set(b"Name".to_vec(), Object::String(PdfString::text(&g.name)));
@@ -510,7 +541,8 @@ fn group_dict(record: &Record, g: &Group) -> Dict {
         (b"Places", Object::Int(2)),
         (b"Visible", Object::Bool(true)),
     ];
-    let fraction = d.name(b"Frac") == Some(&b"fraction"[..]);
+    let frac = d.get(b"Frac").map(|f| doc.resolve(f));
+    let fraction = frac.as_deref().and_then(Object::as_name) == Some(&b"fraction"[..]);
     for (key, value) in defaults {
         if d.get(key).is_none() && !(fraction && key == b"Places") {
             d.set(key.to_vec(), value);
