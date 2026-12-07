@@ -39,6 +39,7 @@ mod references;
 mod signing;
 mod text_cache;
 mod tools;
+mod ui_custom;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};

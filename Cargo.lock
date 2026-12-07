@@ -4329,6 +4329,7 @@ dependencies = [
  "pdfcraft-prc",
  "pdfcraft-prc-render",
  "pdfcraft-render",
+ "pdfcraft-ui-common",
  "pdfcraft-xfa",
  "png 0.18.1",
  "rustix 1.1.6",

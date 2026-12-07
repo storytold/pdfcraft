@@ -14,6 +14,8 @@ pdfcraft-cos = { workspace = true }
 pdfcraft-render = { workspace = true }
 pdfcraft-organize = { workspace = true }
 pdfcraft-platform = { workspace = true }
+# Theme files and layout presets, GUI-free (xtask layers GUI_FREE).
+pdfcraft-ui-common = { workspace = true }
 pdfcraft-prc = { workspace = true }
 pdfcraft-prc-render = { workspace = true }
 serde_json = { workspace = true }

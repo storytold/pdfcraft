@@ -225,6 +225,27 @@ otherwise). Read-only; copy permission is required. The analysis is
 `pdfcraft_render::text::page_layout::bib`; scores against TeX's and BibTeX's own answer are in
 `crates/render/tests/data/bib/oracle/README.md` (`cargo xtask bib-oracle report`).
 
+## Interface themes and layout presets
+
+Theme files recolour the desktop app over Light or Dark; layout presets keep a named set of its
+layout settings. Both are TOML data, checked by `pdfcraft-ui-common`; the formats, limits and
+readability rules are in [docs/themes.md](../../docs/themes.md). These tools read and write the
+files under `--root`. They never reach a running app: it uses a file when told through its own
+opt-in control channel (`pdfcraft-cli ui --control F set key=theme-file value=<path>`, or
+`key=preset`), and redraws a theme file it already uses when the file changes.
+
+| Tool | Arguments | Result |
+|---|---|---|
+| `ui_theme_get` (read-only) | `path?` (a theme file) or `base?` (`light`/`dark`, default `light`) | `{name, base, radius, colors{20}, overrides[], corrections[]}` |
+| `ui_theme_validate` (read-only) | exactly one of `path` or `text` (≤ 16 KiB), `strict?` | `{ok, errors[{field, message}], corrections[], theme?}`; a bad theme is `ok: false`, not a tool error; `strict` fails on any correction |
+| `ui_theme_set` | `path`, then `from` (a theme file) or `name`, `base`, `colors?`, `radius?`; `autocorrect?`, `overwrite?` | writes the canonical file atomically; refuses text that would be hard to read unless `autocorrect` (which writes the corrected colours), and an existing file unless `overwrite` |
+| `ui_preset_save` | `path`, `name`, `settings{ui.set key: value}`, `overwrite?` | writes the preset; `settings` may be a running app's `ui.state.layout` |
+| `ui_preset_list` (read-only) | `dir` | `{presets[{file, name, settings} or {file, error}], truncated}`, at most 64; every file is held to the root again |
+| `ui_preset_apply` (read-only) | `path`, `current?` (`ui.state.layout`) | `{steps[{key, value}], changes[{key, from, to}], applied: false}`: a plan; the app applies it with `ui.set key=preset` as one undoable step |
+
+Every error names the field and what is allowed (`colors.txt: is not a theme colour; allowed: …`,
+`settings.zoom: is not a preset setting; allowed: …`). Tests: `tests/it/ui_customization.rs`.
+
 ## Adding a tool
 
 1. Add the engine capability first, with its tests (the tool is a thin adapter).

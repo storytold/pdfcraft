@@ -208,3 +208,22 @@ fn json_lists_every_colour_and_the_overrides() {
     assert_eq!(j["overrides"], serde_json::json!(["accent"]));
     assert_eq!(j["base"], "light");
 }
+
+#[test]
+fn json_themes_follow_the_file_rules() {
+    let ok = serde_json::json!({ "version": 1, "name": "Inline", "base": "dark", "radius": 4, "colors": { "accent": "#4070D0" } });
+    let spec = from_json(&ok).unwrap();
+    assert_eq!((spec.name.as_str(), spec.base, spec.radius, spec.colors.len()), ("Inline", Base::Dark, Some(4), 1));
+    let bad =
+        serde_json::json!({ "version": 1, "name": "x", "base": "dark", "radius": 2.5, "colors": { "text": "red", "nope": "#000000" }, "exec": "x" });
+    let p = from_json(&bad).unwrap_err();
+    let mut f = fields(&p);
+    f.sort_unstable();
+    assert_eq!(f, ["colors.nope", "colors.text", "exec", "radius"]);
+    assert!(from_json(&serde_json::json!([1, 2])).is_err());
+    let mut deep = serde_json::json!(1);
+    for _ in 0..20 {
+        deep = serde_json::json!({ "a": deep });
+    }
+    assert!(from_json(&serde_json::json!({ "version": 1, "name": "x", "base": "dark", "colors": deep })).is_err());
+}

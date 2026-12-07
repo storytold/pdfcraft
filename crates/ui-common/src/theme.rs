@@ -191,10 +191,51 @@ pub fn parse_bytes(bytes: &[u8]) -> Result<ThemeSpec, Problems> {
 pub fn parse(text: &str) -> Result<ThemeSpec, Problems> {
     let text = checked_text(text.as_bytes(), MAX_BYTES)?;
     let table: toml::Table = text.parse().map_err(|e| Problems::one("", format!("not valid TOML: {}", short(e))))?;
+    from_table(&table)
+}
+
+/// A theme from JSON (`{"version": 1, "name": …, "base": …, "colors": {…}}`), as the automation
+/// tools receive one inline. Checked by exactly the rules a file is.
+pub fn from_json(value: &serde_json::Value) -> Result<ThemeSpec, Problems> {
+    match json_to_toml(value, 0) {
+        Some(toml::Value::Table(table)) => from_table(&table),
+        _ => Err(Problems::one("", "a theme must be a JSON object of version, name, base, radius and colors, nested at most 8 deep")),
+    }
+}
+
+/// JSON as TOML values: `null` has no TOML form and is left out; nesting is capped.
+fn json_to_toml(value: &serde_json::Value, depth: usize) -> Option<toml::Value> {
+    if depth > 8 {
+        return None;
+    }
+    Some(match value {
+        serde_json::Value::Null => return None,
+        serde_json::Value::Bool(b) => toml::Value::Boolean(*b),
+        serde_json::Value::Number(n) => match n.as_i64() {
+            Some(i) => toml::Value::Integer(i),
+            None => toml::Value::Float(n.as_f64().unwrap_or(f64::NAN)),
+        },
+        serde_json::Value::String(s) => toml::Value::String(s.clone()),
+        serde_json::Value::Array(a) => toml::Value::Array(a.iter().filter_map(|v| json_to_toml(v, depth + 1)).collect()),
+        serde_json::Value::Object(o) => {
+            let mut t = toml::Table::new();
+            for (k, v) in o {
+                if v.is_null() {
+                    continue;
+                }
+                t.insert(k.clone(), json_to_toml(v, depth + 1)?);
+            }
+            toml::Value::Table(t)
+        }
+    })
+}
+
+/// Check every field of a parsed theme.
+fn from_table(table: &toml::Table) -> Result<ThemeSpec, Problems> {
     let mut issues = Vec::new();
     for key in table.keys() {
         if !FIELDS.contains(&key.as_str()) {
-            issues.push(Issue::new(key.clone(), format!("is not a theme field; allowed: {}", FIELDS.join(", "))));
+            issues.push(Issue::new(short_key(key), format!("is not a theme field; allowed: {}", FIELDS.join(", "))));
         }
     }
     match table.get("version") {

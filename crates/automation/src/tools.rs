@@ -1956,7 +1956,60 @@ pub fn tools() -> Vec<ToolDef> {
             .ro().with(schema(json!({"doc":doc()}), &[])),
         t("render_preview", "Render a preview", "Render a PNG bounded by max_side (default 1024), without changing or saving the document. Page defaults to 1; doc may be omitted when exactly one document is open. Render warnings follow the image as page_render gives them.")
             .ro().with(schema(json!({"doc":doc(),"page":{"type":"integer","minimum":1},"max_side":{"type":"integer","minimum":1,"maximum":4096}}), &[])),
+        t("ui_theme_get", "Read a theme", "Every interface colour, the corner radius and any readability corrections of a theme file (path), or of the built-in Light or Dark theme (base). A theme file is TOML: version, name, base (light or dark), optional radius 0-12 and [colors] overriding the built-in palette; see docs/themes.md.")
+            .ro()
+            .with(schema(json!({ "path": path_arg(), "base": { "type": "string", "enum": ["light", "dark"], "description": "A built-in theme, when path is left out. Default light." } }), &[])),
+        t("ui_theme_validate", "Check a theme", "Check a theme file (path) or its TOML (text, at most 16 KiB) without writing anything. Returns ok, every error with its field, and the colours that would be corrected so that text stays readable (WCAG 4.5:1 for text, 3:1 for icons). strict: true makes any correction fail.")
+            .ro()
+            .with(schema(json!({ "path": path_arg(), "text": { "type": "string", "maxLength": 16384 }, "strict": { "type": "boolean" } }), &[])),
+        t("ui_theme_set", "Write a theme", "Write a checked theme file to path: copied from another theme file (from) or built from name, base, colors and radius. Refused when text would be hard to read unless autocorrect: true, which writes the corrected colours; refused when path exists unless overwrite: true. Doesn't change a running app: it uses the file through its control channel (ui.set theme-file), and redraws a theme file it already uses when that file changes.")
+            .destructive()
+            .with(schema(json!({
+                "path": path_arg(),
+                "from": path_arg(),
+                "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                "base": { "type": "string", "enum": ["light", "dark"] },
+                "radius": { "type": "integer", "minimum": 0, "maximum": 12 },
+                "colors": theme_colors(),
+                "autocorrect": { "type": "boolean" },
+                "overwrite": { "type": "boolean" }
+            }), &["path"])),
+        t("ui_preset_save", "Save a layout preset", "Write a layout preset to path: a name and settings, each an interface layout key the app's ui.set takes (tools-side, rail-side, left, panel, tools-width, side-width, ui-scale, text-size, default-mode, default-layout, default-continuous, default-zoom, default-page-gaps, always-default-view). A running app's ui.state.layout can be passed as settings. Refused when path exists unless overwrite: true.")
+            .destructive()
+            .with(schema(json!({
+                "path": path_arg(),
+                "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                "settings": preset_settings(),
+                "overwrite": { "type": "boolean" }
+            }), &["path", "name", "settings"])),
+        t("ui_preset_list", "List layout presets", "The layout presets (.toml) in a folder, sorted by file name, at most 64: each with its name and settings, or the error that keeps it from loading.")
+            .ro()
+            .with(schema(json!({ "dir": path_arg() }), &["dir"])),
+        t("ui_preset_apply", "Plan a layout preset", "Read a layout preset and return the ui.set steps that apply it, in order, and with current (a running app's ui.state.layout) the settings that would change. Changes nothing: a running app applies a preset as one undoable step through its control channel (ui.set preset), which this result spells out.")
+            .ro()
+            .with(schema(json!({ "path": path_arg(), "current": { "type": "object", "description": "ui.state.layout from a running app." } }), &["path"])),
     ]
+}
+
+/// The `colors` of a theme: each palette key, `#RRGGBB` (`page_shadow` may add alpha).
+fn theme_colors() -> Value {
+    let props: serde_json::Map<String, Value> = pdfcraft_ui_common::palette::KEYS
+        .iter()
+        .map(|k| {
+            let pattern = if pdfcraft_ui_common::palette::allows_alpha(k) { "^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$" } else { "^#[0-9A-Fa-f]{6}$" };
+            ((*k).to_owned(), json!({ "type": "string", "pattern": pattern, "description": pdfcraft_ui_common::palette::describe(k) }))
+        })
+        .collect();
+    json!({ "type": "object", "properties": props, "additionalProperties": false, "description": "Colours over the base palette, #RRGGBB." })
+}
+
+/// The `settings` of a layout preset: each key with what it takes.
+fn preset_settings() -> Value {
+    let props: serde_json::Map<String, Value> = pdfcraft_ui_common::preset::KEYS
+        .iter()
+        .map(|k| (k.name.to_owned(), json!({ "type": ["string", "integer", "boolean"], "description": format!("{}: {}", k.about, k.allowed) })))
+        .collect();
+    json!({ "type": "object", "properties": props, "additionalProperties": false, "minProperties": 1 })
 }
 
 static TOOLS: std::sync::LazyLock<Vec<ToolDef>> = std::sync::LazyLock::new(tools);

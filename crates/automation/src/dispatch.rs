@@ -80,6 +80,12 @@ impl Automation {
             "doc_blocks" => self.doc_blocks(&a)?,
             "doc_references" => self.doc_references(&a)?,
             "doc_bibliography" => self.doc_bibliography(&a)?,
+            "ui_theme_get" => self.ui_theme_get(&a)?,
+            "ui_theme_validate" => self.ui_theme_validate(&a)?,
+            "ui_theme_set" => self.ui_theme_set(&a)?,
+            "ui_preset_save" => self.ui_preset_save(&a)?,
+            "ui_preset_list" => self.ui_preset_list(&a)?,
+            "ui_preset_apply" => self.ui_preset_apply(&a)?,
             "text_find" => self.text_find(&a)?,
             "text_replace" => self.text_replace(&a)?,
             "page_rotate" => {
