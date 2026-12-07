@@ -1872,6 +1872,33 @@ fn added_text_and_images_are_page_content_that_stays_editable() {
     assert!(marks_present(&doc).is_empty());
 }
 
+/// #4655: an added item moved to another page is drawn there for that page's view, and gone from
+/// the page it left.
+#[test]
+fn an_added_item_moves_between_pages() {
+    let mut doc = fixture();
+    let text = AddedText { rect: [72.0, 600.0, 300.0, 700.0], text: "Moved across".into(), size: 14.0, ..AddedText::default() };
+    add_content(&mut doc, 0, &Content::Text(text.clone())).unwrap();
+    let moved = Content::Text(AddedText { rect: [40.0, 500.0, 200.0, 520.0], ..text.clone() });
+    move_content(&mut doc, 0, 0, 1, &moved).unwrap();
+    let all = list_added(&doc);
+    let on = |page: usize| all.iter().find(|a| a.page == page);
+    assert!(on(0).is_none(), "gone from the page it left");
+    let Some(item) = on(1) else { panic!("drawn on the page it moved to") };
+    let Content::Text(t) = &item.content else { panic!("still text") };
+    assert_eq!(t.text, "Moved across", "the text keeps its content");
+    let want = moved.rect();
+    assert_eq!((t.rect[0], t.rect[2], t.rect[3]), (want[0], want[2], want[3]), "at its new box");
+    assert!(streams(&doc, 0).join("").contains("Hi") && !streams(&doc, 0).join("").contains("Moved"), "page one keeps its own content");
+    assert!(streams(&doc, 1).join("").contains("Moved"), "page two draws it");
+    // A move within one page replaces the item rather than adding a second one.
+    move_content(&mut doc, 1, 0, 1, &Content::Text(AddedText { rect: [10.0, 10.0, 100.0, 30.0], ..text.clone() })).unwrap();
+    assert_eq!(list_added(&doc).iter().filter(|a| a.page == 1).count(), 1);
+    // Kinds don't change.
+    let image = Content::Image(AddedImage::new([10.0, 10.0, 110.0, 60.0], pdfcraft_cos::ObjRef::new(99, 0)));
+    assert!(move_content(&mut doc, 1, 0, 0, &image).is_err());
+}
+
 /// #6440: added text in a print file can be gray or CMYK, painted with `g` / `k`, so its black
 /// stays 100 K. The ink survives save and reopen; another colour drops it for good.
 #[test]

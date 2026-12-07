@@ -245,6 +245,8 @@ impl PdfCraftApp {
                 let one_page = comment_page(&edit).or_else(|| content_page(&edit));
                 if signatures_before.is_some_and(|before| crate::canvas::signature_states_changed(&before, &doc.signatures)) {
                     signatures_changed_after_edit(ctx, view, &edit, info, &annots_before, form_edit.map(|(_, u)| u), one_page);
+                } else if content_moved(view, &edit, doc) {
+                    // The moved item's two pages were redrawn and it stays selected on the one it joined.
                 } else if let Some(page) = one_page {
                     // Comment and content edits change one page: keep every other raster.
                     one_page_changed(view, &edit, page, &annots_before, info);
@@ -1224,6 +1226,20 @@ fn content_page(edit: &Edit) -> Option<usize> {
         | Edit::PasteObjects { page, .. } => Some(*page),
         _ => None,
     }
+}
+
+/// A moved added item changes the page it left and the one it joined, keeping every other page's
+/// raster; it stays selected last among the target page's items. False for any other edit.
+fn content_moved(view: &mut crate::DocView, edit: &Edit, doc: &pdfcraft_engine::Document) -> bool {
+    let Edit::MoveContent { from_page, to_page, .. } = edit else { return false };
+    if from_page != to_page {
+        view.page_changed(*from_page);
+    }
+    view.page_changed(*to_page);
+    let index = doc.added().iter().filter(|a| a.page == *to_page).count();
+    view.session.content.selected = index.checked_sub(1).map(|i| (*to_page, i));
+    view.session.content.clear_preview();
+    true
 }
 
 /// A signature shows its state on its own page, which an edit elsewhere can change (a

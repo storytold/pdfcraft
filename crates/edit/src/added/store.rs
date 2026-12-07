@@ -297,6 +297,23 @@ pub fn update_content(doc: &mut Document, page: usize, index: usize, c: &Content
     Ok(())
 }
 
+/// Move item `index` of `from` to `to` (its box in `c`), keeping the item's content and style.
+/// The item is written again for the target page's view, so it stays upright whatever its
+/// rotation, crop or `/UserUnit`; moving it within one page replaces it as `update_content` does.
+pub fn move_content(doc: &mut Document, from: usize, index: usize, to: usize, c: &Content) -> Result<(), EditError> {
+    let a = find(doc, from, index)?;
+    if std::mem::discriminant(&a.content) != std::mem::discriminant(c) {
+        return Err(EditError::Invalid("an item can't change between text and image".into()));
+    }
+    if from == to {
+        write(doc, to, c, Some(a.obj))?;
+        return Ok(());
+    }
+    // Add first, so a target page that refuses the item leaves the source untouched.
+    write(doc, to, c, None)?;
+    delete_content(doc, from, index)
+}
+
 /// Remove item `index` of `page`.
 pub fn delete_content(doc: &mut Document, page: usize, index: usize) -> Result<(), EditError> {
     let a = find(doc, page, index)?;

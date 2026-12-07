@@ -623,6 +623,13 @@ pub enum Edit {
         index: usize,
         content: AddedContent,
     },
+    /// Move an added item to another page, keeping its content and style.
+    MoveContent {
+        from_page: usize,
+        index: usize,
+        to_page: usize,
+        content: AddedContent,
+    },
     DeleteContent {
         page: usize,
         index: usize,
