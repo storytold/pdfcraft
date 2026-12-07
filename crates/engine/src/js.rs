@@ -310,6 +310,18 @@ fn validate_script_target(target: Option<&str>, identity: Option<u64>, fields: &
     Ok(())
 }
 
+/// The target field's current value as a string for `Focus` and `Blur` `event.value`, matching
+/// Acrobat's `event.value` and `Field.valueAsString` (#269).
+fn field_event_value(states: &[pdfcraft_js::FieldState], target: &str, target_id: Option<u64>) -> String {
+    let Some(field) = states.iter().find(|f| f.name == target && target_id.is_none_or(|id| f.object_id == Some(id))) else {
+        return String::new();
+    };
+    match field.kind {
+        pdfcraft_js::FieldType::CheckBox | pdfcraft_js::FieldType::RadioButton => field.value.first().cloned().unwrap_or_else(|| "Off".into()),
+        _ => field.value.join(","),
+    }
+}
+
 /// Snapshot a current form field using page geometry already read once for this runner.
 /// Values/appearances come from `doc` and `f`, never from the cached calculation plan.
 pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_js::DocInfo) -> pdfcraft_js::FieldState {
@@ -1213,7 +1225,11 @@ impl Session {
         let fields = pdfcraft_forms::fields(&cos);
         let states = std::sync::Arc::new(fields.iter().map(|f| crate::live_scripts::live_state(doc, &cos, f, &runner.doc)).collect::<Vec<_>>());
         let event = match target {
-            Some(t) => pdfcraft_js::Event { will_commit: false, target_id, ..pdfcraft_js::Event::field(event_name.unwrap_or("Mouse Up"), t, "") },
+            Some(t) => {
+                let name = event_name.unwrap_or("Mouse Up");
+                let value = if matches!(name, "Focus" | "Blur") { field_event_value(&states, t, target_id) } else { String::new() };
+                pdfcraft_js::Event { will_commit: false, target_id, ..pdfcraft_js::Event::field(name, t, &value) }
+            }
             None => pdfcraft_js::Event::doc(event_name.unwrap_or("Console")),
         };
         let calculations = calculation_scripts(&cos, &fields);
