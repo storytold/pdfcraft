@@ -1055,7 +1055,12 @@ impl Automation {
         let list = |key: &str| -> Result<Vec<String>> {
             match a.get(key) {
                 None => Ok(Vec::new()),
-                Some(Value::Array(v)) => Ok(v.iter().filter_map(|p| p.as_str().map(str::to_owned)).collect()),
+                // A path that isn't a string is an error: leaving it out would encrypt the file
+                // for fewer people than were listed.
+                Some(Value::Array(v)) => v
+                    .iter()
+                    .map(|p| p.as_str().map(str::to_owned).ok_or_else(|| ToolError::InvalidArgs(format!("{key} must be an array of file paths"))))
+                    .collect(),
                 _ => Err(ToolError::InvalidArgs(format!("{key} must be an array of file paths"))),
             }
         };

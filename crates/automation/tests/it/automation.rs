@@ -13835,6 +13835,13 @@ fn encrypting_with_certificates_through_the_tools() {
     let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
     // Encrypt for two RSA holders; an EC certificate is refused; the session goes on as owner.
     assert!(a.call("doc_protect_certificates", &json!({ "doc": doc, "certificates": ["ec.p12"], "password": "test" })).is_err());
+    // A path that isn't a string is refused, not left out of the recipients.
+    for bad in [json!({ "certificates": ["ada.p12", 123] }), json!({ "certificates": [123] }), json!({ "owners": ["me.p12", null] })] {
+        let mut args = json!({ "doc": doc, "certificates": ["ada.p12"], "password": "test" });
+        args.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
+        let err = a.call("doc_protect_certificates", &args).unwrap_err().to_string();
+        assert!(err.contains("must be an array of file paths"), "{bad}: {err}");
+    }
     let r = ok(
         &mut a,
         "doc_protect_certificates",
