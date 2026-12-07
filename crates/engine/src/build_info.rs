@@ -61,10 +61,12 @@ pub fn about_text(
     format!("PdfCraft {version}\nOS: {machine}\nRenderer: {renderer}")
 }
 
-/// [`about_text`] for this build's version and label and this machine, over the commit, date and renderer
-/// the app reports.
-pub fn about_text_here(commit: Option<&str>, date: Option<&str>, renderer: Option<&str>) -> String {
-    about_text(VERSION, LABEL, commit, date, os_name(std::env::consts::OS), std::env::consts::ARCH, renderer)
+/// [`about_text`] for this build's label and this machine, over the version, commit, date and renderer the
+/// app reports. The version is the one the running app gives for itself (a nightly's own version string);
+/// a host that gives none, or a blank one, reads as the release version.
+pub fn about_text_here(version: Option<&str>, commit: Option<&str>, date: Option<&str>, renderer: Option<&str>) -> String {
+    let version = version.map(str::trim).filter(|v| !v.is_empty()).unwrap_or(VERSION);
+    about_text(version, LABEL, commit, date, os_name(std::env::consts::OS), std::env::consts::ARCH, renderer)
 }
 
 /// The OS name to show for `std::env::consts::OS`: WebAssembly has no operating system of its own, so its
@@ -82,7 +84,7 @@ fn describe(version: &str, label: Option<&str>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{about_text, describe, renderer_wgpu};
+    use super::{about_text, about_text_here, describe, os_name, renderer_wgpu};
 
     #[test]
     fn a_label_follows_the_version_and_a_blank_one_is_ignored() {
@@ -152,5 +154,24 @@ mod tests {
         assert!(about_text("1", None, Some(" "), Some("2026-12-02"), "linux", "x", Some(" ")).starts_with("PdfCraft 1 (built 2026-12-02)\n"));
         assert!(about_text("1", None, Some("abc"), None, "linux", "x", None).starts_with("PdfCraft 1 (abc)\n"));
         assert!(renderer_wgpu("llvmpipe", "Vulkan", "Cpu", true).starts_with("Software, llvmpipe"));
+    }
+
+    #[test]
+    fn an_empty_os_name_reads_as_the_web_and_others_pass_through() {
+        assert_eq!(os_name(""), "web");
+        for os in ["linux", "macos", "windows"] {
+            assert_eq!(os_name(os), os);
+        }
+    }
+
+    #[test]
+    fn the_copied_text_carries_the_version_the_app_reports() {
+        let nightly = "0.22.0-nightly.20261129.17.1.gabcdef012345";
+        let text = about_text_here(Some(nightly), None, None, None);
+        assert!(text.lines().next().is_some_and(|l| l.contains(nightly)), "{text}");
+        for missing in [None, Some(" ")] {
+            let text = about_text_here(missing, None, None, None);
+            assert!(text.lines().next().is_some_and(|l| l.contains(super::VERSION)), "{text}");
+        }
     }
 }

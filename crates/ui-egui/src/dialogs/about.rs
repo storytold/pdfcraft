@@ -16,7 +16,8 @@ const LOGO_WHITE: &[u8] = include_bytes!("../../../../docs/brand/artcraft-logo-w
 /// address and the app acts on it; this one is no web address, so it is never opened.
 const COPY_LINK: &str = "pdfcraft:copy-version-info";
 
-/// What the About tab shows: PdfCraft's name, blurb and version, the ArtCraft brand, and the community links.
+/// What the About tab shows: PdfCraft's name, blurb and version, the ArtCraft brand, and the community links
+/// with the Copy version info action after them.
 fn info() -> AboutInfo {
     let info = AboutInfo::new(
         "PdfCraft",
@@ -59,7 +60,12 @@ impl PdfCraftApp {
 
     /// Puts the version, build, machine and renderer on the clipboard and says so.
     fn copy_about_text(&mut self) {
-        let text = pdfcraft_engine::build_info::about_text_here(self.build_commit.as_deref(), self.build_date.as_deref(), self.renderer.as_deref());
+        let text = pdfcraft_engine::build_info::about_text_here(
+            self.build_version.as_deref(),
+            self.build_commit.as_deref(),
+            self.build_date.as_deref(),
+            self.renderer.as_deref(),
+        );
         self.cancel_text_copies();
         if self.put_text(&text) {
             self.notify_tr("Copied the version info");

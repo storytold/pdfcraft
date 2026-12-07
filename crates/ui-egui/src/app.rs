@@ -553,6 +553,7 @@ impl PdfCraftApp {
             renderer: None,
             build_commit: None,
             build_date: None,
+            build_version: None,
             pending_link: None,
             pending_window: None,
             pending_remote_link: None,
