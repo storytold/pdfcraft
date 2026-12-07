@@ -148,6 +148,8 @@ pub(crate) struct XfaRun<'a> {
     /// The form was laid out again: its pages, widgets and fields were replaced, so the edit
     /// must rebuild the document's page and field lists, not only refresh their values.
     pub relaid: bool,
+    /// A script removed a repeat instance, so one of its SOM paths may now name another instance.
+    pub instances_removed: &'a mut bool,
 }
 
 /// The answers to one event's message boxes (`xfa.host.messageBox`, `$host.messageBox`,
@@ -988,6 +990,7 @@ impl<'a, 'b> Runner<'a, 'b> {
                         counts.insert(key, have + 1);
                         self.data_op(pdfcraft_xfa::DataOp::Instances { parent, name, count: (index + 1).max(have + 1) });
                     } else {
+                        *self.run.instances_removed = true;
                         // The data holds every shown instance before one is taken out.
                         counts.insert(key, have.saturating_sub(1));
                         self.data_op(pdfcraft_xfa::DataOp::Instances { parent: parent.clone(), name: name.clone(), count: have });

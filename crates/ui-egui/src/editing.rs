@@ -592,12 +592,13 @@ impl PdfCraftApp {
         let options = self.queued_choice_form(i);
         let scroll_field = self.queued_draft_object(i, true);
         let scroll_som = scroll_field.and_then(|object| {
-            self.session.get(self.views[i].id)?.xfa_field_objects().into_iter().find_map(|(som, (_, field))| (object == field).then_some(som))
+            let doc = self.session.get(self.views[i].id)?;
+            doc.xfa_field_objects().into_iter().find_map(|(som, (_, field))| (object == field).then_some((som, doc.xfa_removal_epoch())))
         });
         let committed_field = self.queued_draft_object(i, false);
         let paragraph_page = self.queued_paragraph_page(i);
         let (other_applied, stay, scroll_generation) = self.apply_other_pane_edit(ctx, i);
-        self.follow_scroll_field(i, scroll_field, scroll_som.as_deref());
+        self.follow_scroll_field(i, scroll_field, scroll_som.as_ref().map(|(som, epoch)| (som.as_str(), *epoch)));
         let stale = !self.scroll_precedes_pending_edit(i) && self.discard_stale_split_edit(i, scroll_generation, committed_field, paragraph_page);
         self.remap_queued_choice(i, options.as_deref().map(Vec::as_slice));
         let modal = self.modal_open();
@@ -1198,13 +1199,18 @@ impl PdfCraftApp {
         (field.obj == renamed.obj).then_some(field.obj)
     }
 
-    fn follow_scroll_field(&mut self, i: usize, target: Option<pdfcraft_cos::ObjRef>, som: Option<&str>) {
+    fn follow_scroll_field(&mut self, i: usize, target: Option<pdfcraft_cos::ObjRef>, xfa: Option<(&str, u64)>) {
         let (Some(target), Some(view)) = (target, self.views.get_mut(i)) else { return };
         let field = self.session.get(view.id).and_then(|doc| {
+            // A removed XFA instance can hand both its SOM path and an object number
+            // to a different instance. Neither identity is safe after that mutation.
+            if xfa.is_some_and(|(_, epoch)| epoch != doc.xfa_removal_epoch()) {
+                return None;
+            }
             doc.form.iter().find(|field| field.obj == target).or_else(|| {
                 // Relayout can replace an XFA field dictionary. Only its SOM path can
                 // distinguish the replacement from an unrelated field with the same name.
-                let (_, replacement) = doc.xfa_field_objects().remove(som?)?;
+                let (_, replacement) = doc.xfa_field_objects().remove(xfa?.0)?;
                 doc.form.iter().find(|field| field.obj == replacement)
             })
         });
@@ -2198,6 +2204,32 @@ mod revert_draft_tests {
         let (_, object) = doc.xfa_field_objects().remove(&som).expect("the same template field after relayout");
         let field = doc.form.iter().find(|field| field.obj == object).expect("the regenerated AcroForm field");
         assert_eq!(field.value, ["Kept draft"]);
+    }
+
+    #[test]
+    fn a_scroll_draft_does_not_follow_a_removed_xfa_instances_path() {
+        let ctx = egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        let xml = pdfcraft_xfa::fixtures::scripted_template()
+            .replace("if (table._row.count > 1) { table._row.removeInstance(table._row.count - 1); }", "table._row.removeInstance(0);");
+        app.open_bytes(&ctx, "rows.pdf", None, pdfcraft_xfa::fixtures::shell(&xml)).unwrap();
+        let id = app.views[0].id;
+        app.session.run_javascript(id, "", Some("addRow")).unwrap();
+        let som = "form[0].page1[0].table[0].row[0].amount[0]";
+        let doc = app.session.get(id).unwrap();
+        let (name, object) = doc.xfa_field_objects().remove(som).unwrap();
+        let epoch = doc.xfa_removal_epoch();
+        let form = doc.form.clone();
+        app.views[0].session.forms.focus = Some(Focus { name, obj: Some(object), ..focus("123") });
+        crate::forms_ui::commit_off_screen(&mut app.views[0].session, &form);
+        assert!(app.views[0].session.forms.scroll_commit.is_some());
+
+        app.session.run_javascript(id, "", Some("removeRow")).unwrap();
+        let doc = app.session.get(id).unwrap();
+        assert_ne!(doc.xfa_removal_epoch(), epoch);
+        assert!(doc.xfa_field_objects().contains_key(som), "the surviving row inherited the removed row's path");
+        app.follow_scroll_field(0, Some(object), Some((som, epoch)));
+        assert!(app.views[0].session.forms.scroll_commit.is_none());
     }
 
     #[test]

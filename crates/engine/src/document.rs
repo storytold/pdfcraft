@@ -32,6 +32,7 @@ pub struct Document {
     pub dirty: bool,
     /// Bumped on every change to the working file (edit, undo, redo, save); autosave compares it.
     pub(crate) generation: u64,
+    pub(crate) xfa_removal_epoch: u64,
     /// Why the document cannot be edited (e.g. encryption), if so.
     pub read_only_reason: Option<String>,
     /// Interactive form fields of the current state (empty without a form).
@@ -462,6 +463,11 @@ impl Document {
     /// Edit a PDF ▸ Edit text: the lines of existing text on `page` (0-based).
     pub fn text_lines(&self, page: usize) -> Vec<pdfcraft_edit::TextLine> {
         self.editor.as_ref().and_then(|e| pdfcraft_edit::text_lines(&e.cos, page).ok()).unwrap_or_default()
+    }
+
+    /// Advances when an XFA script removes an instance and may reassign SOM paths.
+    pub fn xfa_removal_epoch(&self) -> u64 {
+        self.xfa_removal_epoch
     }
 
     /// Generated XFA fields indexed by the template's stable SOM paths.
