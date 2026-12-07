@@ -18,8 +18,10 @@ use pdfcraft_content::{Op, Pieces};
 use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object};
 use pdfcraft_model::Page;
 
+mod held;
 mod type3;
 
+use held::Held;
 use type3::Glyphs;
 
 /// How far one walk goes before it stops and says the answer isn't proven.
@@ -76,6 +78,7 @@ pub(super) fn overprint_use(doc: &Document, pages: &[Page]) -> Overprint {
 
 /// Walks `pages` in order and stops at the first request for overprint, or at `limits`.
 pub(super) fn overprint_use_within(doc: &Document, pages: &[Page], limits: Limits) -> Overprint {
+    let empty = Held::shared(Arc::new(Object::Dict(Dict::default())));
     let mut walk = Walk {
         doc,
         limits,
@@ -91,15 +94,16 @@ pub(super) fn overprint_use_within(doc: &Document, pages: &[Page], limits: Limit
         found: None,
         unwalked: Vec::new(),
         type3: HashMap::new(),
-        page_resources: Arc::new(Dict::default()),
+        page_resources: empty.clone(),
         page_ref: None,
         page_uses: 0,
         held: HashMap::new(),
-        empty: Arc::new(Dict::default()),
+        empty,
     };
     for (index, page) in pages.iter().enumerate() {
         walk.page = u32::try_from(index).unwrap_or(u32::MAX).saturating_add(1);
-        walk.page_resources = Arc::new(resolved_dict(doc, page.dict.get(b"Resources")));
+        let resources = page.dict.get(b"Resources").map(|o| Held::of(doc, o)).filter(|r| r.get().as_dict().is_some());
+        walk.page_resources = resources.unwrap_or_else(|| walk.empty.clone());
         walk.page_ref = Some(page.obj);
         walk.page_content(page);
         walk.appearances(&page.dict);
@@ -137,19 +141,19 @@ struct Walk<'a> {
     found: Option<(u32, Option<ObjRef>)>,
     unwalked: Vec<String>,
     /// What each indirect Type 3 font's encoding and glyph procedures are, read once.
-    type3: HashMap<ObjRef, Arc<Glyphs>>,
+    type3: HashMap<ObjRef, Arc<Glyphs<'a>>>,
     /// The resources of the page being walked, which a Type 3 font without its own uses (§9.6.5).
-    page_resources: Arc<Dict>,
+    page_resources: Held<'a>,
     page_ref: Option<ObjRef>,
     /// Counts the glyph walks that used the page's resources, so a stream whose walk did is
     /// remembered for its page only.
     page_uses: u64,
     /// The own `/Resources` of each stream or dictionary looked at, read once.
-    held: HashMap<ObjRef, Option<Arc<Dict>>>,
-    empty: Arc<Dict>,
+    held: HashMap<ObjRef, Option<Held<'a>>>,
+    empty: Held<'a>,
 }
 
-impl Walk<'_> {
+impl<'a> Walk<'a> {
     fn done(&self) -> bool {
         self.stopped || self.found.is_some()
     }
@@ -196,7 +200,7 @@ impl Walk<'_> {
         false
     }
 
-    fn page_content(&mut self, page: &Page) {
+    fn page_content(&mut self, page: &'a Page) {
         let Some(contents) = page.dict.get(b"Contents") else { return };
         let mut pieces = Vec::new();
         for read in self.budget.decode_contents_with_damage(self.doc, contents) {
@@ -211,51 +215,45 @@ impl Walk<'_> {
                 Err(_) => self.short(format!("a content stream of page {} can't be decoded", self.page)),
             }
         }
-        let resources = Arc::clone(&self.page_resources);
+        let resources = self.page_resources.clone();
         let entered = Painting::with_font(None);
         let id = self.start_id(&entered);
         self.content(Pieces::join(&pieces).data(), &resources, Some(page.obj), entered, id);
     }
 
     /// The own `/Resources` of the stream or dictionary `r`, when it has a dictionary there.
-    fn own(&mut self, r: ObjRef) -> Option<Arc<Dict>> {
+    fn own(&mut self, r: ObjRef) -> Option<Held<'a>> {
         if let Some(held) = self.held.get(&r) {
             return held.clone();
         }
-        let object = self.doc.get(r);
-        let d = match &*object {
-            Object::Stream(s) => Some(&s.dict),
-            Object::Dict(d) => Some(d),
-            _ => None,
-        };
-        let own = d.and_then(|d| d.get(b"Resources")).and_then(|o| self.doc.resolve(o).as_dict().cloned()).map(Arc::new);
+        let own = Held::shared(self.doc.get(r)).key(self.doc, b"Resources").filter(|o| o.get().as_dict().is_some());
         self.held.insert(r, own.clone());
         own
     }
 
     /// What `r` is read against: its own resources, held by `r`, or lacking them `fallback`,
     /// held by `holder`.
-    fn reading(&mut self, r: ObjRef, fallback: &Arc<Dict>, holder: Option<ObjRef>) -> (Arc<Dict>, Option<ObjRef>) {
+    fn reading(&mut self, r: ObjRef, fallback: &Held<'a>, holder: Option<ObjRef>) -> (Held<'a>, Option<ObjRef>) {
         match self.own(r) {
             Some(own) => (own, Some(r)),
-            None => (Arc::clone(fallback), holder),
+            None => (fallback.clone(), holder),
         }
     }
 
     /// Every appearance stream of the page's annotations: normal, rollover and down, each a
     /// stream or a dictionary of streams by state (§12.5.5).
-    fn appearances(&mut self, page: &Dict) {
-        let Some(annots) = page.get(b"Annots") else { return };
-        let annots = self.doc.resolve(annots);
-        for annot in annots.as_array().into_iter().flatten() {
+    fn appearances(&mut self, page: &'a Dict) {
+        let doc = self.doc;
+        let Some(annots) = page.get(b"Annots").map(|a| Held::of(doc, a)) else { return };
+        for i in 0..annots.get().as_array().map_or(0, Vec::len) {
             if !self.tick() {
                 return;
             }
-            let annot = self.doc.resolve(annot);
-            let Some(ap) = annot.as_dict().and_then(|a| a.get(b"AP")).map(|ap| self.doc.resolve(ap)) else { continue };
+            let Some(ap) = annots.at(doc, i).and_then(|a| a.key(doc, b"AP")) else { continue };
             let mut streams = Vec::new();
-            for (_, v) in ap.as_dict().into_iter().flat_map(Dict::iter) {
-                match &*self.doc.resolve(v) {
+            for (k, v) in ap.get().as_dict().into_iter().flat_map(Dict::iter) {
+                let Some(held) = ap.key(doc, k) else { continue };
+                match held.get() {
                     Object::Stream(_) => streams.extend(v.as_ref()),
                     Object::Dict(states) => streams.extend(states.iter().filter_map(|(_, s)| s.as_ref())),
                     _ => {}
@@ -266,7 +264,7 @@ impl Walk<'_> {
                     return;
                 }
                 // An appearance stream draws with its own resources only, from the default state.
-                let empty = Arc::clone(&self.empty);
+                let empty = self.empty.clone();
                 let (resources, holder) = self.reading(r, &empty, Some(r));
                 self.drawing(r, &resources, holder, Painting::with_font(None));
             }
@@ -277,10 +275,12 @@ impl Walk<'_> {
     /// the state `entered` with from the content that draws it, numbered `id`. After an inline
     /// image whose end had to be guessed, what follows may not be what is drawn: a request found
     /// there is a doubt, and the walk is not proven.
-    fn content(&mut self, data: &[u8], resources: &Arc<Dict>, holder: Option<ObjRef>, entered: Painting, id: Option<u32>) {
+    fn content(&mut self, data: &[u8], resources: &Held<'a>, holder: Option<ObjRef>, mut entered: Painting<'a>, id: Option<u32>) {
         let was = self.doubt.clone();
         let mut reader = pdfcraft_content::ops(data);
-        let at = Here { resources, holder, start: entered.clone(), id };
+        // Only the glyph procedure itself may declare its colour the text's; what it draws may not.
+        let glyph = std::mem::take(&mut entered.glyph);
+        let at = Here { resources, holder, start: entered.clone(), id, glyph };
         let mut state = entered;
         let mut saved: Vec<Painting> = Vec::new();
         while let Some(op) = reader.next() {
@@ -306,7 +306,7 @@ impl Walk<'_> {
     }
 
     /// One operator of a stream read from `at`; `false` when the rest of the stream isn't read.
-    fn operator(&mut self, op: &Op, state: &mut Painting, saved: &mut Vec<Painting>, at: &Here) -> bool {
+    fn operator(&mut self, op: &Op, state: &mut Painting<'a>, saved: &mut Vec<Painting<'a>>, at: &Here<'_, 'a>) -> bool {
         match op.op.as_slice() {
             b"q" if saved.len() >= MAX_SAVES => {
                 self.short(format!("graphics states on page {} nest deeper than {MAX_SAVES}", self.page));
@@ -316,6 +316,10 @@ impl Walk<'_> {
             b"Q" => *state = saved.pop().unwrap_or_else(|| state.clone()),
             b"Tf" => state.font = op.name(0).and_then(|n| entry(self.doc, at.resources, b"Font", n)),
             b"Tr" => state.render = render_mode(op),
+            // A glyph procedure begun with `d1` paints in the text's colour, whatever colour it
+            // sets (§9.6.5, Table 113).
+            b"d1" if at.glyph => state.shape_only = true,
+            b"cs" | b"sc" | b"scn" | b"g" | b"rg" | b"k" | b"CS" | b"SC" | b"SCN" | b"G" | b"RG" | b"K" if state.shape_only => {}
             b"scn" => state.fill = op.last_name().map(|n| Selected::Named(n.to_vec())),
             b"SCN" => state.stroke = op.last_name().map(|n| Selected::Named(n.to_vec())),
             b"cs" | b"sc" | b"g" | b"rg" | b"k" => state.fill = None,
@@ -345,8 +349,9 @@ impl Walk<'_> {
 
     /// Text shown in the font and rendering mode in force (§9.3.6, Table 106): it paints with the
     /// fill pattern, the stroke pattern, both or neither as the mode says. For a Type 3 font only
-    /// mode 3, invisible, has an effect; otherwise its glyph procedures run.
-    fn text(&mut self, op: &Op, state: &Painting, at: &Here) {
+    /// mode 3, invisible, has an effect; otherwise its glyph procedures run, and paint with the
+    /// patterns in force only where they paint in the colour they inherit.
+    fn text(&mut self, op: &Op, state: &Painting<'a>, at: &Here<'_, 'a>) {
         // Text that shows no codes paints nothing.
         let codes = op.back(0).map(type3::shown_codes).unwrap_or_default();
         if codes.is_empty() {
@@ -356,25 +361,24 @@ impl Walk<'_> {
             self.short(format!("text on page {} is shown in a rendering mode that can't be read", self.page));
             return;
         };
-        let glyphs = state.font.as_ref().filter(|(_, f)| type3::is_type3(f));
-        let (fill, stroke) = match (mode, glyphs.is_some()) {
-            (3, _) => (false, false),
-            (_, true) | (2 | 6, false) => (true, true),
-            (0 | 4, false) => (true, false),
-            (1 | 5, false) => (false, true),
+        if let Some(f) = state.font.as_ref().filter(|(_, f)| type3::is_type3(f.get())) {
+            if mode != 3 {
+                self.type3(f, &codes, state, at);
+            }
+            return;
+        }
+        let (fill, stroke) = match mode {
+            0 | 4 => (true, false),
+            1 | 5 => (false, true),
+            2 | 6 => (true, true),
             _ => (false, false),
         };
         self.paint(state, fill, stroke, at);
-        if let Some(f) = glyphs
-            && mode != 3
-        {
-            self.type3(f, &codes, at, state.render);
-        }
     }
 
     /// The stream `r`, `entered` with a font and patterns, against `resources` from `holder`. A
     /// walk [`Walk::visit_key`] can't name, or that met the depth limit, is never taken as done.
-    fn drawing(&mut self, r: ObjRef, resources: &Arc<Dict>, holder: Option<ObjRef>, entered: Painting) {
+    fn drawing(&mut self, r: ObjRef, resources: &Held<'a>, holder: Option<ObjRef>, entered: Painting<'a>) {
         if self.done() || self.path.contains(&r) {
             return;
         }
@@ -451,9 +455,10 @@ impl Walk<'_> {
 
     /// The number of the start `entered`, the same for starts that walk alike. `None` when a Type 3
     /// font or an inherited pattern in it has no reference.
-    fn start_id(&mut self, entered: &Painting) -> Option<u32> {
+    fn start_id(&mut self, entered: &Painting<'a>) -> Option<u32> {
         let (fill, stroke) = (self.pattern_key(&entered.fill)?, self.pattern_key(&entered.stroke)?);
-        let key = StartKey { font: font_key(&entered.font)?, fill, stroke, render: entered.render };
+        let (render, glyph, shape_only) = (entered.render, entered.glyph, entered.shape_only);
+        let key = StartKey { font: font_key(&entered.font)?, fill, stroke, render, glyph, shape_only };
         let next = u32::try_from(self.starts.len()).ok()?;
         Some(*self.starts.entry(key).or_insert(next))
     }
@@ -461,7 +466,7 @@ impl Walk<'_> {
     /// The pattern a stream inherits as `selected`, by what tells it apart: `Some(None)` when
     /// there is none, or the name selects nothing and so paints nothing; `None` when it can't be
     /// named.
-    fn pattern_key(&self, selected: &Option<Selected>) -> Option<Option<PatternKey>> {
+    fn pattern_key(&self, selected: &Option<Selected<'a>>) -> Option<Option<PatternKey>> {
         let from = match selected {
             None => return Some(None),
             Some(Selected::Named(_)) => return None,
@@ -475,12 +480,12 @@ impl Walk<'_> {
 
     /// Painting with the patterns `state` selects for fill and, when `stroke`, for stroke. An
     /// inherited pattern is read against the resources it was named in.
-    fn paint(&mut self, state: &Painting, fill: bool, stroke: bool, at: &Here) {
+    fn paint(&mut self, state: &Painting<'a>, fill: bool, stroke: bool, at: &Here<'_, 'a>) {
         for (used, selected) in [(fill, &state.fill), (stroke, &state.stroke)] {
             match selected {
                 Some(Selected::Named(name)) if used => self.pattern(name, at, None),
                 Some(Selected::Inherited(from)) if used => {
-                    let there = Here { resources: &from.resources, holder: from.holder, start: from.start.clone(), id: from.start_id };
+                    let there = Here { resources: &from.resources, holder: from.holder, start: from.start.clone(), id: from.start_id, glyph: false };
                     self.pattern(&from.name, &there, Some(&at.start.font));
                 }
                 _ => {}
@@ -490,9 +495,9 @@ impl Walk<'_> {
 
     /// A `Do`: a form starts with the font and the patterns in force; an image mask paints with
     /// the fill pattern; a sampled image paints with its own colours (§8.9.6.2), so with neither.
-    fn xobject(&mut self, name: &[u8], state: &Painting, at: &Here) {
+    fn xobject(&mut self, name: &[u8], state: &Painting<'a>, at: &Here<'_, 'a>) {
         let Some((r, x)) = entry(self.doc, at.resources, b"XObject", name) else { return };
-        let Some(d) = x.as_dict() else { return };
+        let Some(d) = x.get().as_dict() else { return };
         if d.name(b"Subtype") != Some(b"Form") {
             if flag(self.doc, d, &[b"ImageMask"]) {
                 self.paint(state, true, false, at);
@@ -509,9 +514,9 @@ impl Walk<'_> {
     /// included, in force at the start of the stream whose resources hold it (§8.7.3.1). A cell a
     /// form inherited is also read with the font `also` that form started with; a request found
     /// only that way is a doubt, so it leaves the walk unproven but is never reported as found.
-    fn pattern(&mut self, name: &[u8], at: &Here, also: Option<&Option<Font>>) {
+    fn pattern(&mut self, name: &[u8], at: &Here<'_, 'a>, also: Option<&Option<Font<'a>>>) {
         let Some((r, p)) = entry(self.doc, at.resources, b"Pattern", name) else { return };
-        match &*p {
+        match p.get() {
             Object::Stream(_) => {
                 let Some(r) = r else { return };
                 let (resources, holder) = self.reading(r, at.resources, at.holder);
@@ -528,9 +533,9 @@ impl Walk<'_> {
                 }
             }
             // A shading pattern's own graphics state (§8.7.4.1).
-            Object::Dict(shading) => {
-                let gs = resolved_dict(self.doc, shading.get(b"ExtGState"));
-                if asks_overprint(self.doc, &gs) {
+            Object::Dict(_) => {
+                let gs = p.key(self.doc, b"ExtGState");
+                if gs.is_some_and(|gs| gs.get().as_dict().is_some_and(|gs| asks_overprint(self.doc, gs))) {
                     self.note();
                 }
             }
@@ -541,25 +546,24 @@ impl Walk<'_> {
     /// A `gs`: its overprint flags, the group its soft mask draws, and the font it selects with
     /// `/Font`, which is returned (§8.4.5, Table 57). A `/Font` that can't be read leaves the
     /// walk unproven. The mask's group is given the font and the patterns in force.
-    fn ext_gstate(&mut self, name: &[u8], state: &Painting, at: &Here) -> Option<Font> {
+    fn ext_gstate(&mut self, name: &[u8], state: &Painting<'a>, at: &Here<'_, 'a>) -> Option<Font<'a>> {
         let (doc, resources, holder, font) = (self.doc, at.resources, at.holder, &state.font);
         let (_, gs) = entry(doc, resources, b"ExtGState", name)?;
-        let gs = gs.as_dict()?;
-        if asks_overprint(doc, gs) {
+        if asks_overprint(doc, gs.get().as_dict()?) {
             self.note();
             if self.done() {
                 return None;
             }
         }
-        let mask = resolved_dict(doc, gs.get(b"SMask"));
-        if let Some(group) = mask.get(b"G").and_then(Object::as_ref) {
+        let mask = gs.key(doc, b"SMask");
+        if let Some(group) = mask.as_ref().and_then(|m| m.get().as_dict()?.get(b"G")?.as_ref()) {
             self.paint(state, true, true, at);
             let (resources, holder) = self.reading(group, resources, holder);
             self.drawing(group, &resources, holder, Painting { render: state.render, ..Painting::with_font(font.clone()) });
         }
-        let set = gs.get(b"Font").map(|f| doc.resolve(f))?;
-        let selected = set.as_array().and_then(|a| a.first()).map(|f| (f.as_ref(), doc.resolve(f)));
-        if selected.as_ref().is_none_or(|(_, f)| f.as_dict().is_none()) {
+        let set = gs.key(doc, b"Font")?;
+        let selected = set.get().as_array().and_then(|a| a.first()).map(Object::as_ref).zip(set.at(doc, 0));
+        if selected.as_ref().is_none_or(|(_, f)| f.get().as_dict().is_none()) {
             self.short(format!("a graphics state on page {} sets a font that can't be read", self.page));
         }
         selected
@@ -567,22 +571,26 @@ impl Walk<'_> {
 }
 
 /// A font resource: the reference it was named by, when indirect, and the font dictionary.
-type Font = (Option<ObjRef>, Arc<Object>);
+type Font<'a> = (Option<ObjRef>, Held<'a>);
 
 /// What `q` saves and `Q` restores that the walk follows: the font, the fill and stroke patterns
-/// `scn` and `SCN` select, which are read when something paints with them, and the text
-/// rendering mode, `None` when `Tr` gave one that can't be read.
+/// `scn` and `SCN` select, which are read when something paints with them, the text rendering
+/// mode, `None` when `Tr` gave one that can't be read, and whether colour operators are ignored,
+/// as they are after a glyph procedure's `d1`. `glyph` marks a glyph procedure's start, where a
+/// `d1` is honoured; it is never part of the state within.
 #[derive(Clone)]
-struct Painting {
-    font: Option<Font>,
-    fill: Option<Selected>,
-    stroke: Option<Selected>,
+struct Painting<'a> {
+    font: Option<Font<'a>>,
+    fill: Option<Selected<'a>>,
+    stroke: Option<Selected<'a>>,
     render: Option<u8>,
+    shape_only: bool,
+    glyph: bool,
 }
 
-impl Painting {
-    fn with_font(font: Option<Font>) -> Painting {
-        Painting { font, fill: None, stroke: None, render: Some(0) }
+impl<'a> Painting<'a> {
+    fn with_font(font: Option<Font<'a>>) -> Painting<'a> {
+        Painting { font, fill: None, stroke: None, render: Some(0), shape_only: false, glyph: false }
     }
 }
 
@@ -597,26 +605,26 @@ fn render_mode(op: &Op) -> Option<u8> {
 /// A pattern selected for painting: by name in the stream's resources, or inherited by a form
 /// from the stream that drew it.
 #[derive(Clone)]
-enum Selected {
+enum Selected<'a> {
     Named(Vec<u8>),
-    Inherited(Arc<Inherited>),
+    Inherited(Arc<Inherited<'a>>),
 }
 
 /// A pattern a form inherited: its name, the resources it is named in, the object holding them,
 /// and how the stream they belong to started, with that start's number.
-struct Inherited {
+struct Inherited<'a> {
     name: Vec<u8>,
-    resources: Arc<Dict>,
+    resources: Held<'a>,
     holder: Option<ObjRef>,
-    start: Painting,
+    start: Painting<'a>,
     start_id: Option<u32>,
 }
 
-/// `selected` as a form drawn from `at` inherits it.
-fn hand_on(selected: &Option<Selected>, at: &Here) -> Option<Selected> {
+/// `selected` as a form or glyph procedure drawn from `at` inherits it.
+fn hand_on<'a>(selected: &Option<Selected<'a>>, at: &Here<'_, 'a>) -> Option<Selected<'a>> {
     match selected.as_ref()? {
         Selected::Named(name) => {
-            let resources = Arc::clone(at.resources);
+            let resources = at.resources.clone();
             let from = Inherited { name: name.clone(), resources, holder: at.holder, start: at.start.clone(), start_id: at.id };
             Some(Selected::Inherited(Arc::new(from)))
         }
@@ -624,13 +632,14 @@ fn hand_on(selected: &Option<Selected>, at: &Here) -> Option<Selected> {
     }
 }
 
-/// The stream being read: its resources, the object they come from, and how it started, with
-/// that start's number.
-struct Here<'r> {
-    resources: &'r Arc<Dict>,
+/// The stream being read: its resources, the object they come from, how it started, with that
+/// start's number, and whether it is a glyph procedure.
+struct Here<'r, 'a> {
+    resources: &'r Held<'a>,
     holder: Option<ObjRef>,
-    start: Painting,
+    start: Painting<'a>,
     id: Option<u32>,
+    glyph: bool,
 }
 
 /// What a walk of a stream is remembered by: the stream, the object its resources come from,
@@ -644,13 +653,16 @@ struct VisitKey {
 }
 
 /// How a stream starts, by what tells starts apart: the Type 3 font in force (other fonts draw
-/// no content), the fill and stroke patterns it inherits, and the text rendering mode.
+/// no content), the fill and stroke patterns it inherits, the text rendering mode, whether it is
+/// a glyph procedure and whether its colour operators are ignored.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct StartKey {
     font: Option<ObjRef>,
     fill: Option<PatternKey>,
     stroke: Option<PatternKey>,
     render: Option<u8>,
+    glyph: bool,
+    shape_only: bool,
 }
 
 /// An inherited pattern: the pattern, the object whose resources name it, and the number of how
@@ -659,16 +671,16 @@ type PatternKey = (ObjRef, ObjRef, u32);
 
 /// The reference of `font` when it is a Type 3 font, `Some(None)` for any other font or none, and
 /// `None` for a Type 3 font with no reference.
-fn font_key(font: &Option<Font>) -> Option<Option<ObjRef>> {
+fn font_key(font: &Option<Font<'_>>) -> Option<Option<ObjRef>> {
     match font {
-        Some((named, f)) if type3::is_type3(f) => Some(Some((*named)?)),
+        Some((named, f)) if type3::is_type3(f.get()) => Some(Some((*named)?)),
         _ => Some(None),
     }
 }
 
 /// Whether any of `keys` in `d` is `true`.
 fn flag(doc: &Document, d: &Dict, keys: &[&[u8]]) -> bool {
-    keys.iter().any(|k| d.get(k).is_some_and(|v| matches!(*doc.resolve(v), Object::Bool(true))))
+    keys.iter().any(|k| d.get(k).is_some_and(|v| matches!(Held::of(doc, v).get(), Object::Bool(true))))
 }
 
 /// `/OP` or `/op` true. `/OP` alone sets both, so either asks for overprint on some painting
@@ -677,16 +689,12 @@ fn asks_overprint(doc: &Document, gs: &Dict) -> bool {
     flag(doc, gs, &[b"OP", b"op"])
 }
 
-/// The resource `name` in the `category` subdictionary of `resources`.
-fn entry(doc: &Document, resources: &Dict, category: &[u8], name: &[u8]) -> Option<(Option<ObjRef>, Arc<Object>)> {
-    let held = doc.resolve(resources.get(category)?);
-    let o = held.as_dict()?.get(name)?;
-    Some((o.as_ref(), doc.resolve(o)))
-}
-
-/// The dictionary `o` is or names; empty when it is neither.
-fn resolved_dict(doc: &Document, o: Option<&Object>) -> Dict {
-    o.and_then(|o| doc.resolve(o).as_dict().cloned()).unwrap_or_default()
+/// The resource `name` in the `category` subdictionary of `resources`: the reference it is named
+/// by, when indirect, and what it is.
+fn entry<'a>(doc: &Document, resources: &Held<'a>, category: &[u8], name: &[u8]) -> Option<(Option<ObjRef>, Held<'a>)> {
+    let held = resources.key(doc, category)?;
+    let named = held.get().as_dict()?.get(name)?.as_ref();
+    Some((named, held.key(doc, name)?))
 }
 
 #[cfg(test)]

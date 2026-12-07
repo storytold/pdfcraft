@@ -499,10 +499,10 @@ fn a_long_differences_array_is_read_only_as_far_as_the_allowance_goes() {
     let mut list = vec![Object::Int(0)];
     list.extend((0..200).map(|_| Object::name("g")));
     let encoding = dict(&[("Differences", Object::Array(list.clone()))]);
-    let font = dict(&[("Subtype", Object::name("Type3")), ("Encoding", Object::Dict(encoding))]);
+    let font = Object::Dict(dict(&[("Subtype", Object::name("Type3")), ("Encoding", Object::Dict(encoding))]));
     let read = |allowance: usize| {
         let mut calls = 0usize;
-        let glyphs = Glyphs::read(&doc, &font, &mut || {
+        let glyphs = Glyphs::read(&doc, &Held::of(&doc, &font), &mut || {
             calls += 1;
             calls <= allowance
         });
@@ -823,4 +823,60 @@ fn a_form_walked_under_a_doubt_is_walked_again_where_there_is_none() {
     doc.set(contents, Object::Stream(Stream::from_raw(Dict::new(), b"/A Do /F Do".to_vec())));
     let found = walk(&doc);
     assert!(found.asks() && found.object == Some(f.to_string()), "{found:?}");
+}
+
+/// Type 3 text `(a)` shown after `content`, where `T`, a tiling pattern, asks for overprint and
+/// the glyph `a` is drawn by `glyph`.
+fn glyph_painted(glyph: &str, content: &str) -> Overprint {
+    let mut doc = Document::new_empty();
+    let tile = stream(&mut doc, dict(&[("PatternType", Object::Int(1)), ("Resources", Object::Dict(dict(&[("ExtGState", over())])))]), "/Over gs");
+    let a = stream(&mut doc, Dict::new(), glyph);
+    let t3 = type3(&mut doc, &[("a", a)], Some(Dict::new()));
+    add_page(
+        &mut doc,
+        dict(&[("Pattern", xobjects(&[("T", tile)])), ("Font", xobjects(&[("T3", t3)]))]),
+        &format!("{content} BT /T3 1 Tf (a) Tj ET"),
+    );
+    walk(&doc)
+}
+
+#[test]
+fn a_type3_glyph_paints_with_a_pattern_in_force_only_where_it_inherits_that_colour() {
+    let (fill, stroke) = ("/Pattern cs /T scn", "/Pattern CS /T SCN");
+    // A glyph that sets its own colour, or paints only the other way, uses no pattern in force.
+    for (glyph, content) in [
+        ("0 0 d0 1 0 0 rg 0 0 1 1 re f", stroke),
+        ("0 0 d0 1 0 0 rg 0 0 1 1 re f", fill),
+        ("0 0 d0 0 0 1 1 re f", stroke),
+        ("0 0 d0 0 0 1 1 re S", fill),
+    ] {
+        let found = glyph_painted(glyph, content);
+        assert!(!found.asks() && found.proven(), "{glyph} after {content}: {found:?}");
+    }
+    // One that paints in the colour it inherits does; after `d1`, a colour it sets is ignored.
+    for (glyph, content) in [
+        ("0 0 d0 0 0 1 1 re f", fill),
+        ("0 0 d0 0 0 1 1 re S", stroke),
+        ("0 0 0 0 1 1 d1 1 0 0 rg 0 0 1 1 re f", fill),
+        ("0 0 0 0 1 1 d1 0 G 0 0 1 1 re S", stroke),
+    ] {
+        assert!(glyph_painted(glyph, content).asks(), "{glyph} after {content}");
+    }
+}
+
+#[test]
+fn a_type3_font_held_directly_is_read_where_it_is_held() {
+    // The same font inline in the page's font resources and in a graphics state's `/Font`.
+    let mut doc = Document::new_empty();
+    let glyph = stream(&mut doc, Dict::new(), "0 0 d0 /Over gs 0 0 1 1 re f");
+    let t3 = type3(&mut doc, &[("a", glyph)], Some(dict(&[("ExtGState", over())])));
+    let font = (*doc.get(t3)).clone();
+    let g = Object::Dict(dict(&[("Font", Object::Array(vec![font.clone(), 1.into()]))]));
+    add_page(&mut doc, dict(&[("Font", Object::Dict(dict(&[("T3", font)])))]), "BT /T3 1 Tf (a) Tj ET");
+    add_page(&mut doc, dict(&[("ExtGState", Object::Dict(dict(&[("G", g)])))]), "/G gs BT (a) Tj ET");
+
+    let found = walk(&doc);
+    assert!(found.asks() && found.page == Some(1), "{found:?}");
+    let second = overprint_use(&doc, &pdfcraft_model::pages(&doc)[1..]);
+    assert!(second.asks(), "{second:?}");
 }
