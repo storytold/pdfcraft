@@ -15417,6 +15417,44 @@ fn restricted_pdf_mark_sources_are_refused() {
     }
 }
 
+/// A no-copy document accepts its own page as a mark source; one under other protection refuses it.
+#[test]
+fn mark_sources_under_the_same_protection_are_accepted() {
+    let no_copy = -1 ^ 0b1_0000;
+    let bytes = protected("", "owner", no_copy);
+    let file = || MarkFile { name: "same.pdf".into(), bytes: bytes.clone(), page: 0 };
+    let marks = || {
+        [
+            Edit::AddWatermark { pages: vec![0], settings: Watermark::default(), replace: false, file: Some(file()) },
+            Edit::AddBackground { pages: vec![0], settings: Background::default(), replace: false, file: Some(file()) },
+            Edit::AddCustomStamp {
+                page: 0,
+                rect: [100.0, 100.0, 200.0, 200.0],
+                name: "Stamp".into(),
+                file: file(),
+                author: "Test".into(),
+                line: None,
+            },
+        ]
+    };
+
+    let mut same = Session::new();
+    let id = same.open("same.pdf", None, bytes.clone(), None).unwrap();
+    assert!(!same.get(id).unwrap().permissions().unwrap().extract_pages());
+    for edit in marks() {
+        same.apply(id, edit).unwrap();
+    }
+    assert!(same.get(id).unwrap().dirty);
+
+    let mut other = Session::new();
+    let other_id = other.open("other.pdf", None, protected("", "other owner", no_copy), None).unwrap();
+    let before = other.get(other_id).unwrap().bytes.clone();
+    for edit in marks() {
+        assert!(matches!(other.apply(other_id, edit), Err(EditError::Source(_))));
+    }
+    assert_eq!(other.get(other_id).unwrap().bytes, before, "a refused mark leaves the document untouched");
+}
+
 /// The renderer's check covers a redaction applied inside a batch too, with the marks as they
 /// were when it ran: one the batch itself added is checked, and text a later edit of the batch
 /// puts back under a mark refuses the whole batch.
