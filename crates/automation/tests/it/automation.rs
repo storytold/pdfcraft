@@ -3624,6 +3624,54 @@ fn signing_an_encrypted_form_through_tools() {
     assert_eq!((list["all_valid"].as_bool(), list["signatures"][0]["status"].as_str()), (Some(true), Some("valid")), "{list}");
 }
 
+/// #9476: form_fields tells a signed signature field from an empty one, with the signer, date
+/// and reason sign_list reports; its value stays null either way.
+#[test]
+fn form_fields_tell_a_signed_signature_field_from_an_empty_one() {
+    let dir = workdir("form-fields-signed");
+    let mut a = auto(&dir);
+    ok(&mut a, "sign_id_create", json!({ "name": "Ada Lovelace", "key": "p256", "password": "secret12", "path": "ada.p12" }));
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let field = ok(&mut a, "form_add_field", json!({ "doc": doc, "page": 1, "type": "signature", "rect": [20, 200, 180, 250] }))["field"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "form.pdf" }));
+    let signature = |a: &mut Automation, doc: u64| {
+        let fields = ok(a, "form_fields", json!({ "doc": doc }));
+        fields
+            .as_array()
+            .or_else(|| fields["fields"].as_array())
+            .unwrap()
+            .iter()
+            .find(|f| f["type"] == "signature")
+            .cloned()
+            .expect("signature field")
+    };
+    let empty = signature(&mut a, doc);
+    assert_eq!((empty["value"].clone(), empty["signed"].clone()), (Value::Null, json!(false)), "{empty}");
+    assert!(empty.get("signer").is_none(), "{empty}");
+    let form = ok(&mut a, "doc_open", json!({ "path": "form.pdf" }))["doc"].as_u64().unwrap();
+    ok(
+        &mut a,
+        "sign_document",
+        json!({ "doc": form, "id": "ada.p12", "password": "secret12", "field": field, "reason": "Approved", "out": "signed.pdf" }),
+    );
+    let signed_doc = ok(&mut a, "doc_open", json!({ "path": "signed.pdf" }))["doc"].as_u64().unwrap();
+    let signed = signature(&mut a, signed_doc);
+    let listed = ok(&mut a, "sign_list", json!({ "doc": signed_doc }))["signatures"][0].clone();
+    assert_eq!(signed["value"], Value::Null, "the value stays null: {signed}");
+    assert_eq!(signed["signed"], json!(true), "{signed}");
+    assert_eq!(signed["signer"], json!("Ada Lovelace"), "{signed}");
+    assert_eq!(
+        (signed["date"].clone(), signed["reason"].clone()),
+        (listed["date"].clone(), listed["reason"].clone()),
+        "as sign_list has them: {signed}"
+    );
+    assert_eq!(signed["reason"], json!("Approved"), "{signed}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn combine_opens_protected_files_with_their_passwords() {
     let dir = workdir("combine-passwords");

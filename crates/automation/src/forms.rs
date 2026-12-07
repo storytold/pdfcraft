@@ -345,6 +345,18 @@ impl Automation {
                 if matches!(f.kind, FormFieldKind::CheckBox | FormFieldKind::Radio) {
                     o.insert("export_values".into(), json!((0..f.widgets.len()).map(|i| f.export_of(i)).collect::<Vec<_>>()));
                 }
+                // A signature field's value is null signed or not (#9476): whether it is signed, and
+                // by whom, when and why, as sign_list reads them from its /Sig dictionary.
+                if f.kind == FormFieldKind::Signature {
+                    let sig = doc.signatures.iter().find(|s| !s.doc_timestamp && s.field == f.name);
+                    let signed = sig.is_some_and(|s| s.signed);
+                    o.insert("signed".into(), json!(signed));
+                    if let Some(s) = sig.filter(|_| signed) {
+                        o.insert("signer".into(), json!(s.signer));
+                        o.insert("date".into(), json!(s.date));
+                        o.insert("reason".into(), json!(s.reason));
+                    }
+                }
                 match f.kind {
                     FormFieldKind::PushButton => {
                         o.insert("caption".into(), json!(w.and_then(|w| w.caption.as_deref()).unwrap_or_default()));
