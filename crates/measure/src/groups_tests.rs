@@ -571,3 +571,78 @@ fn the_record_holds_a_radius_as_its_circle_and_an_angle_as_its_arms() {
     assert!(distance(db, [1.0, 0.0]) < 1e-9, "arm b points right");
     assert!(real(a, b"ArcRadius") > 0.0);
 }
+
+fn numbered_groups(count: usize) -> Dict {
+    let list = (1..=count).map(|i| {
+        let mut g = Dict::new();
+        g.set(b"Id".to_vec(), Object::Int(i as i64));
+        g.set(b"Name".to_vec(), Object::String(PdfString::text(&format!("G{i}"))));
+        Object::Dict(g)
+    });
+    let mut private = Dict::new();
+    private.set(b"Version".to_vec(), Object::Int(3));
+    private.set(b"Groups".to_vec(), Object::Array(list.collect()));
+    private
+}
+
+#[test]
+fn a_stored_group_list_is_counted_with_the_default_group_it_lacks() {
+    for (stored, fits) in [(MAX_GROUPS - 1, true), (MAX_GROUPS, false)] {
+        let mut d = doc("", &[]);
+        set_private(&mut d, numbered_groups(stored));
+        let listing = groups(&d);
+        assert_eq!(listing.groups.len(), stored + 1, "the default group is listed too");
+        assert_eq!(listing.read_only, !fits, "{stored} stored groups and the default");
+        let done = apply(&mut d, &GroupEdit::Rename { group: 1, name: "First".into() }, &meta());
+        assert_eq!(done.is_ok(), fits, "{stored} stored groups and the default");
+        if fits {
+            assert_eq!(groups(&reopen(&d)).groups.len(), MAX_GROUPS, "a full record is written and read back whole");
+        }
+    }
+}
+
+#[test]
+fn a_stored_measurement_id_held_as_its_own_object_is_kept_and_not_given_again() {
+    let catalog = "/PieceInfo << /PCft_Measure << /LastModified (D:2026) /Private << /Version 3 /Dimensions [<< /Id 5 0 R /Group 0 >>] >> >> >>";
+    let mut d = doc(catalog, &["7"]);
+    measure(&mut d, 10.0);
+    add_group(&mut d, "Plan");
+    let dims = stored(&reopen(&d), b"Dimensions");
+    assert!(dims.iter().any(|e| matches!(e.get(b"Id"), Some(Object::Ref(_)))), "the stored id is kept as it is");
+    let new = dims.iter().find(|e| e.name(b"Kind") == Some(&b"linear"[..])).unwrap();
+    assert!(int(new, b"Id").unwrap() > 7, "a new entry takes an id after the stored one");
+}
+
+#[test]
+fn a_stored_entry_without_a_kind_keeps_the_shape_it_holds() {
+    let mut d = doc("", &[]);
+    let line = d.add(Object::Dict(line_dimension(Some([0.0, 10.0, 50.0, 10.0]))));
+    set_annots(&mut d, vec![Object::Ref(line)]);
+    let mut entry = Dict::new();
+    entry.set(b"Id".to_vec(), Object::Int(0));
+    entry.set(b"Group".to_vec(), Object::Int(0));
+    entry.set(b"Annot".to_vec(), Object::Ref(line));
+    entry.set(b"A".to_vec(), Object::Array(vec![Object::Real(1.0), Object::Real(1.0)]));
+    entry.set(b"B".to_vec(), Object::Array(vec![Object::Real(2.0), Object::Real(2.0)]));
+    let mut private = Dict::new();
+    private.set(b"Version".to_vec(), Object::Int(3));
+    private.set(b"Dimensions".to_vec(), Object::Array(vec![Object::Dict(entry)]));
+    set_private(&mut d, private);
+    let g = add_group(&mut d, "Plan");
+    apply(&mut d, &GroupEdit::Assign { group: g, members: vec![At { page: 0, index: 0 }] }, &meta()).unwrap();
+    let d = reopen(&d);
+    let dims = stored(&d, b"Dimensions");
+    assert_eq!(dims.len(), 1);
+    assert_eq!((pt(&dims[0], b"A"), pt(&dims[0], b"B")), ([1.0, 1.0], [2.0, 2.0]), "the stored shape is not replaced by the annotation's");
+    assert_eq!(members(&d, g), vec![At { page: 0, index: 0 }]);
+}
+
+#[test]
+fn a_stored_fraction_group_is_written_without_decimal_places() {
+    let catalog = "/PieceInfo << /PCft_Measure << /LastModified (D:2026) /Private << /Version 3 /Groups [<< /Id 3 /Name (Plan) /Frac /fraction /Denom 16 >>] >> >> >>";
+    let mut d = doc(catalog, &[]);
+    add_group(&mut d, "Site");
+    let groups = stored(&reopen(&d), b"Groups");
+    let plan = groups.iter().find(|g| int(g, b"Id") == Some(3)).unwrap();
+    assert!(plan.get(b"Denom").is_some() && plan.get(b"Places").is_none(), "{plan:?}");
+}
