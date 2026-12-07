@@ -2252,6 +2252,68 @@ fn added_greek_text_is_drawn_with_the_embedded_face() {
     assert!(tounicode.contains("039A") || tounicode.contains("03B1"), "the face maps its codes to Greek: {tounicode}");
 }
 
+/// A space consumed by a soft wrap remains part of the text users copy and search.
+#[test]
+fn inter_add_text_preserves_wrapped_word_separators() {
+    for (original, width) in [("Привет мир", 46.0), ("Привет  мир", 46.0), ("Αύριο πρωί", 46.0), ("Привет\nмир", 100.0)]
+    {
+        let mut doc = fixture();
+        let text = AddedText { text: original.into(), rect: [72.0, 550.0, 72.0 + width, 700.0], ..AddedText::default() };
+        add_content(&mut doc, 0, &Content::Text(text)).unwrap();
+        let doc = reopen(&doc);
+        let lines: Vec<_> = text::text_lines(&doc, 0).unwrap().into_iter().filter(|line| line.text != "Hi").map(|line| line.text).collect();
+        assert_eq!(lines.len(), 2, "the example must occupy two rows: {original:?}");
+        assert_eq!(lines.concat(), original.replace('\n', ""), "copy/search text must keep the original separator");
+    }
+}
+
+/// A saved mixed-script item stays editable when this build lacks the optional Arabic face.
+#[test]
+fn inter_add_text_update_keeps_the_missing_arabic_face_fallback() {
+    if pdfcraft_fonts::document_arabic_font().is_some() {
+        return;
+    }
+    let mut doc = fixture();
+    let original = AddedText { text: "Привет".into(), rect: [72.0, 600.0, 400.0, 700.0], ..Default::default() };
+    let index = add_content(&mut doc, 0, &Content::Text(original)).unwrap();
+    let mut doc = reopen(&doc);
+    let Content::Text(original) = list_added(&doc)[index].content.clone() else { panic!("the saved item must be text") };
+    let replacement = Content::Text(AddedText { text: "Привет مرحبا".into(), ..original });
+    assert!(add_content(&mut doc, 0, &replacement).unwrap_err().to_string().contains("CRAFT_FONTS_DIR"));
+    update_content(&mut doc, 0, index, &replacement).unwrap();
+    let doc = reopen(&doc);
+    assert_eq!(list_added(&doc)[index].content, replacement);
+    assert!(text::text_lines(&doc, 0).unwrap().iter().any(|line| line.text == "Привет مرحبا"));
+    assert_eq!(added_inter_glyph_text(&doc), "Привет ?????");
+}
+
+/// Direction controls and decomposed Cyrillic remain valid and keep their logical Unicode text.
+#[test]
+fn inter_add_text_preserves_direction_controls_and_combining_marks() {
+    let mut doc = fixture();
+    let original = ["А\u{202E}БВ\u{202C}", "и\u{0306}од"];
+    let text = AddedText { text: original.join("\n"), rect: [72.0, 550.0, 250.0, 700.0], ..AddedText::default() };
+    assert_eq!(first_undrawable(&text), None);
+    assert_eq!(first_undrawable(&AddedText { text: "е\u{0305}".into(), ..text.clone() }), Some('\u{0305}'));
+    add_content(&mut doc, 0, &Content::Text(text)).unwrap();
+    let doc = reopen(&doc);
+    let lines: Vec<_> = text::text_lines(&doc, 0).unwrap().into_iter().filter(|line| line.text != "Hi").map(|line| line.text).collect();
+    assert_eq!(lines, original);
+    let glyph_text = added_inter_glyph_text(&doc).replace(['\u{202E}', '\u{202C}'], "");
+    assert_eq!(glyph_text, "АВБи\u{0306}од");
+}
+
+/// Decode the painted glyphs of a single-font added item without its logical ActualText spans.
+fn added_inter_glyph_text(doc: &Document) -> String {
+    let ops = pdfcraft_content::parse(added_stream(doc, 0).unwrap().as_bytes()).ops;
+    let font = ops.iter().find(|op| op.is("Tf")).unwrap().operands[0].as_name().unwrap();
+    let page = pdfcraft_model::pages(doc).remove(0);
+    let resources = doc.dict(page.dict.get(b"Resources").unwrap()).unwrap();
+    let fonts = doc.dict(resources.get(b"Font").unwrap()).unwrap();
+    let metrics = pdfcraft_fonts::pdf::Metrics::from_dict(doc, &doc.dict(fonts.get(font).unwrap()).unwrap());
+    ops.iter().filter(|op| op.is("Tj")).map(|op| metrics.decode(&op.operands[0].as_string().unwrap().bytes)).collect()
+}
+
 /// #9016: mixed Hebrew + Greek text is drawn with the Hebrew shaped face and the Greek with the
 /// bundled Inter face (embedded), not WinAnsi `?` (which the pre-fix code produced for the Greek).
 #[test]

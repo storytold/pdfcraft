@@ -1,5 +1,6 @@
 use super::layout::{
-    Piece, arabic_error, hebrew_error, is_arabic, is_hebrew, is_thai, latin_width, norm, shaped_layout, text_rect, thai_error, wrapped,
+    Piece, arabic_error, hebrew_error, is_hebrew, is_thai, latin_width, needs_inter_face, norm, shaped_arabic, shaped_layout, text_rect, thai_error,
+    wrapped,
 };
 use super::types::{AddedText, Align, Family, Ink};
 use super::{
@@ -99,7 +100,7 @@ pub(super) fn draw_laid_shaped(
     // Cyrillic) is drawn with the bundled Inter face, embedded, so it is not silently lost to
     // WinAnsi `?`. The face is added only when a run needs it, so pure Hebrew stays as before.
     const HEX_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
-    let needs = laid.iter().any(|(_, _, _, pieces, _)| pieces.iter().any(|p| matches!(p, Piece::Latin(s) if piece_needs_inter_face(s))));
+    let needs = laid.iter().any(|(_, _, _, pieces, _)| pieces.iter().any(|p| matches!(p, Piece::Latin(s) if needs_inter_face(s))));
     let inter: Option<(String, pdfcraft_fonts::pdf::Metrics)> = if needs {
         match pdfcraft_fonts::document_latin_fonts(t.bold).into_iter().next() {
             Some(face) => {
@@ -123,8 +124,7 @@ pub(super) fn draw_laid_shaped(
     for (i, (line, rtl, _, pieces, w)) in laid.iter().enumerate() {
         // Shaped glyphs are painted in visual order. Keep the original line's typing order
         // explicitly, including marks, ligatures, digits and mixed-script punctuation.
-        let logical: String = line.encode_utf16().map(|u| format!("{u:04X}")).collect();
-        out.extend(format!("/Span <</ActualText <FEFF{logical}>>> BDC\n").bytes());
+        begin_actual_text(out, line);
         let spaces = line.matches(' ').count();
         let (x, tw) = placed(t, r, &paragraphs, i, *w, spaces, *rtl);
         let y = r[3] - (i as f64 * 1.2 + 0.95) * t.size;
@@ -135,7 +135,7 @@ pub(super) fn draw_laid_shaped(
                 Piece::Latin(s) => {
                     // A run WinAnsi cannot encode (Greek or Cyrillic) is drawn with the bundled Inter
                     // face; every other run stays on the standard font as before.
-                    let inter_pick = inter.as_ref().filter(|_| piece_needs_inter_face(s));
+                    let inter_pick = inter.as_ref().filter(|_| needs_inter_face(s));
                     // The face has no soft hyphen: draw it as a hyphen, as `draw_inter_face` does.
                     let encoded = inter_pick.as_ref().and_then(|(_, m)| m.encode(&s.replace('\u{ad}', "-")));
                     if let (Some((name, metrics)), Some(encoded)) = (inter_pick, encoded) {
@@ -165,45 +165,62 @@ pub(super) fn draw_laid_shaped(
     Ok(())
 }
 
+fn begin_actual_text(out: &mut Vec<u8>, text: &str) {
+    let logical: String = text.encode_utf16().map(|u| format!("{u:04X}")).collect();
+    out.extend(format!("/Span <</ActualText <FEFF{logical}>>> BDC\n").bytes());
+}
+
+/// A painted row and its source text, including a space consumed by soft wrapping.
+struct MeasuredLine<'a> {
+    painted: &'a str,
+    logical: &'a str,
+    paragraph: usize,
+}
+
 /// Wrap each paragraph using advances from the face that will actually draw it.
-fn wrap_measured(t: &AddedText, measure: impl Fn(&str) -> Result<f64, EditError>) -> Result<Vec<(String, usize)>, EditError> {
+fn wrap_measured(t: &AddedText, measure: impl Fn(&str) -> Result<f64, EditError>) -> Result<Vec<MeasuredLine<'_>>, EditError> {
     let width = (t.rect[2] - t.rect[0]).abs().max(t.size);
     let space = if t.text.contains(' ') { measure(" ")? } else { 0.0 };
     let mut out = Vec::new();
     for (paragraph, text) in t.text.split('\n').enumerate() {
         let mut words = text.split(' ');
-        let mut line = words.next().unwrap_or_default().to_string();
-        let mut line_width = measure(&line)?;
+        let first = words.next().unwrap_or_default();
+        let (mut start, mut end) = (0usize, first.len());
+        let mut line_width = measure(first)?;
         for word in words {
             let word_width = measure(word)?;
-            if !line.is_empty() && line_width + space + word_width > width {
-                out.push((std::mem::take(&mut line), paragraph));
-                line_width = 0.0;
+            let candidate_width = line_width + space + word_width;
+            // `split(' ')` guarantees that these offsets are UTF-8 boundaries.
+            let next = end.saturating_add(1);
+            if end > start && candidate_width > width {
+                out.push(MeasuredLine {
+                    painted: text.get(start..end).unwrap_or_default(),
+                    logical: text.get(start..next).unwrap_or_default(),
+                    paragraph,
+                });
+                start = next;
+                line_width = word_width;
             } else {
-                line.push(' ');
-                line_width += space;
+                line_width = candidate_width;
             }
-            line.push_str(word);
-            line_width += word_width;
+            end = next.saturating_add(word.len());
         }
-        out.push((line, paragraph));
+        let last = text.get(start..).unwrap_or_default();
+        out.push(MeasuredLine { painted: last, logical: last, paragraph });
     }
     Ok(out)
 }
 
-/// Shape complex text with the selected PDF font program. The output CIDs map to
+/// Shape complex text with the chosen embedded or bundled face. The output CIDs map to
 /// shaped glyphs. ActualText keeps each line in logical Unicode order for copying.
-fn draw_selected_shaped(doc: &mut Document, t: &AddedText, taken: &Dict, font: &Dict, mut out: Vec<u8>) -> Result<DrawnItem, EditError> {
+fn draw_mapped_shaped(doc: &mut Document, t: &AddedText, taken: &Dict, bytes: &[u8], family: &str, mut out: Vec<u8>) -> Result<DrawnItem, EditError> {
     use pdfcraft_fonts::source_shaping::{ShapedRun, shape};
-    let bytes = pdfcraft_fonts::pdf::embedded_sfnt(doc, font)
-        .ok_or_else(|| EditError::Invalid("the selected PDF font has no embedded font program for shaping; choose an installed font".into()))?;
     let width = |run: &ShapedRun| run.advance * t.size + t.char_spacing * run.glyphs.iter().filter(|g| !g.text.is_empty()).count() as f64;
-    let lines = wrap_measured(t, |word| shape(&bytes, word).map(|run| width(&run)).map_err(EditError::Invalid))?;
-    let runs = lines.iter().map(|(line, _)| shape(&bytes, line).map_err(EditError::Invalid)).collect::<Result<Vec<_>, _>>()?;
+    let lines = wrap_measured(t, |word| shape(bytes, word).map(|run| width(&run)).map_err(EditError::Invalid))?;
+    let runs = lines.iter().map(|line| shape(bytes, line.painted).map_err(EditError::Invalid)).collect::<Result<Vec<_>, _>>()?;
     let mappings: Vec<_> = runs.iter().flat_map(|run| run.glyphs.iter().map(|g| (g.text.clone(), g.id))).collect();
     let mut fonts = Dict::new();
-    let family = font.get(b"BaseFont").and_then(Object::as_name).and_then(|name| std::str::from_utf8(name).ok()).unwrap_or("Selected");
-    let embedded = pdfcraft_fonts::embedding::embed_mapping(doc, &mut fonts, &bytes, family, &mappings).map_err(EditError::Invalid)?;
+    let embedded = pdfcraft_fonts::embedding::embed_mapping(doc, &mut fonts, bytes, family, &mappings).map_err(EditError::Invalid)?;
     let program = fonts.get(embedded.as_bytes()).cloned().ok_or_else(|| EditError::Invalid("missing shaped font".into()))?;
     // Own only the mapping for this item. The selected page resource remains available
     // to other items after this one is removed. own_fonts cleans up our PCAr names.
@@ -214,14 +231,14 @@ fn draw_selected_shaped(doc: &mut Document, t: &AddedText, taken: &Dict, font: &
     res.set(b"Font".to_vec(), Object::Dict(used));
     let mut rect = norm(t.rect);
     rect[1] = rect[3] - runs.len().max(1) as f64 * t.size * 1.2;
-    let paragraphs: Vec<_> = lines.iter().map(|(_, paragraph)| *paragraph).collect();
+    let paragraphs: Vec<_> = lines.iter().map(|line| line.paragraph).collect();
     let mut cid = 0;
-    for (i, ((line, _), run)) in lines.iter().zip(&runs).enumerate() {
-        let rtl = unicode_bidi::get_base_direction(line.as_str()) == unicode_bidi::Direction::Rtl;
-        let (x, word_spacing) = placed(t, rect, &paragraphs, i, width(run), line.matches(' ').count(), rtl);
+    for (i, (line, run)) in lines.iter().zip(&runs).enumerate() {
+        let rtl = unicode_bidi::get_base_direction(line.painted) == unicode_bidi::Direction::Rtl;
+        let (x, word_spacing) = placed(t, rect, &paragraphs, i, width(run), line.painted.matches(' ').count(), rtl);
         let y = rect[3] - (i as f64 * 1.2 + 0.95) * t.size;
-        let logical: String = line.encode_utf16().map(|unit| format!("{unit:04X}")).collect();
-        out.extend(format!("/Span <</ActualText <FEFF{logical}>>> BDC\nBT /{resource} {} Tf {}\n", n(t.size), t.fill_op()).bytes());
+        begin_actual_text(&mut out, line.logical);
+        out.extend(format!("BT /{resource} {} Tf {}\n", n(t.size), t.fill_op()).bytes());
         let mut extra = 0.0;
         let mut after_cluster = 0.0;
         for glyph in &run.glyphs {
@@ -250,20 +267,6 @@ pub(super) struct DrawnItem {
     pub custom_rect: Option<[f64; 4]>,
 }
 
-/// Whether `t` has a character the standard font (WinAnsi) can't draw, which the bundled Inter
-/// face draws: the text is set in the embedded face, as `doc_create` does. Arabic, Hebrew and
-/// Thai go to their own shaped face (or are drawn as `?` when it's missing), not the Inter face.
-fn needs_inter_face(t: &AddedText) -> bool {
-    t.text.chars().any(|c| !matches!(c, '\n' | '\r') && !pdfcraft_fonts::win_ansi_encodable(c) && !is_arabic(c) && !is_hebrew(c) && !is_thai(c))
-}
-
-/// Whether a run the shaped layout leaves as a `Piece::Latin` must be drawn with the bundled Inter
-/// face instead of WinAnsi: it holds a character WinAnsi cannot encode that the shaped face does
-/// not shape (Greek or Cyrillic). WinAnsi-encodable and shaped-script runs stay on WinAnsi.
-fn piece_needs_inter_face(s: &str) -> bool {
-    s.chars().any(|c| !matches!(c, '\n' | '\r') && !pdfcraft_fonts::win_ansi_encodable(c) && !is_arabic(c) && !is_hebrew(c) && !is_thai(c))
-}
-
 /// Copy the page's own `PCFull*` fonts into `fonts` before the bundled face is embedded. `embed`
 /// names a new resource by looking only at the dict it is given, so an empty dict always yields
 /// `PCFull0`, which `write` would then set over a different font the page already has under that
@@ -277,11 +280,14 @@ fn seed_full_fonts(fonts: &mut Dict, taken: &Dict) {
 /// Draw `t` with the bundled Inter face, embedded: its real outlines, for the Latin, Greek and
 /// Cyrillic letters WinAnsiEncoding lacks. A soft hyphen is drawn as a hyphen, as the face has
 /// no glyph for it.
-fn draw_inter_face(doc: &mut Document, t: &AddedText, taken: &Dict, mut out: Vec<u8>) -> Result<DrawnItem, EditError> {
+fn draw_inter_face(doc: &mut Document, t: &AddedText, taken: &Dict, missing_arabic: bool, mut out: Vec<u8>) -> Result<DrawnItem, EditError> {
     let face = pdfcraft_fonts::document_latin_fonts(t.bold)
         .into_iter()
         .next()
         .ok_or_else(|| EditError::Invalid("this build has no bundled Latin, Greek and Cyrillic face".into()))?;
+    if !missing_arabic && pdfcraft_fonts::source_shaping::required(&t.text) {
+        return draw_mapped_shaped(doc, t, taken, face.bytes, face.family, out);
+    }
     let mut fonts = Dict::new();
     seed_full_fonts(&mut fonts, taken);
     let name = pdfcraft_fonts::embedding::embed(doc, &mut fonts, face.bytes, face.family).map_err(EditError::Invalid)?;
@@ -290,8 +296,16 @@ fn draw_inter_face(doc: &mut Document, t: &AddedText, taken: &Dict, mut out: Vec
     let metrics = pdfcraft_fonts::pdf::Metrics::from_dict(doc, &dict);
     let mut res = Dict::new();
     res.set(b"Font".to_vec(), Object::Dict(fonts));
-    // A soft hyphen is drawn as a hyphen: the face has no glyph for it.
-    let show = |s: &str| s.chars().map(|c| if c == '\u{ad}' { '-' } else { c }).collect::<String>();
+    // Keep the existing placeholders when updating a saved item without its Arabic face.
+    let show = |s: &str| {
+        s.chars()
+            .map(|c| match c {
+                '\u{ad}' => '-',
+                c if missing_arabic && shaped_arabic(c) => '?',
+                c => c,
+            })
+            .collect::<String>()
+    };
     let all = wrap_measured(t, |s| {
         let encoded = metrics.encode(&show(s)).ok_or_else(|| {
             let missing = s.chars().find(|c| metrics.encode(&show(&c.to_string())).is_none()).unwrap_or('?');
@@ -309,24 +323,25 @@ fn draw_inter_face(doc: &mut Document, t: &AddedText, taken: &Dict, mut out: Vec
     if t.char_spacing != 0.0 {
         out.extend(format!("{} Tc\n", n(t.char_spacing)).bytes());
     }
-    let paragraphs: Vec<usize> = all.iter().map(|(_, p)| *p).collect();
+    let paragraphs: Vec<usize> = all.iter().map(|line| line.paragraph).collect();
     const HEX_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
-    for (i, (line, _)) in all.iter().enumerate() {
-        let encoded = metrics.encode(&show(line)).ok_or_else(|| {
-            let unencodable = line.chars().find(|c| metrics.encode(&show(&c.to_string())).is_none()).unwrap_or('?');
+    for (i, line) in all.iter().enumerate() {
+        let encoded = metrics.encode(&show(line.painted)).ok_or_else(|| {
+            let unencodable = line.painted.chars().find(|c| metrics.encode(&show(&c.to_string())).is_none()).unwrap_or('?');
             EditError::Invalid(format!("the bundled Inter face cannot show '{unencodable}' (U+{:04X})", u32::from(unencodable)))
         })?;
         let glyph_w: f64 = metrics.codes(&encoded).iter().map(|(c, _)| metrics.width(*c) * t.size).sum();
-        let w = glyph_w + t.char_spacing * line.chars().count() as f64;
-        let spaces = line.matches(' ').count();
+        let w = glyph_w + t.char_spacing * line.painted.chars().count() as f64;
+        let spaces = line.painted.matches(' ').count();
         let (x, tw) = placed(t, r, &paragraphs, i, w, spaces, false);
         let y = r[3] - (i as f64 * 1.2 + 0.95) * t.size;
+        begin_actual_text(&mut out, line.logical);
         out.extend(format!("1 0 0 1 {} {} Tm {} Tw <", n(x), n(y), n(tw)).bytes());
         for &b in &encoded {
             out.push(HEX_DIGITS[(b >> 4) as usize]);
             out.push(HEX_DIGITS[(b & 0x0F) as usize]);
         }
-        out.extend_from_slice(b"> Tj\n");
+        out.extend_from_slice(b"> Tj\nEMC\n");
     }
     out.extend_from_slice(b"ET\n");
     out.extend_from_slice(b"Q\n");
@@ -362,7 +377,12 @@ pub(super) fn draw(doc: &mut Document, c: &Content, view: [f64; 6], taken: &Dict
                     .cloned()
                     .ok_or_else(|| EditError::Invalid(format!("font resource /{resource} is not a dictionary")))?;
                 if pdfcraft_fonts::source_shaping::required(&t.text) {
-                    return draw_selected_shaped(doc, t, taken, &font_dict, out);
+                    let bytes = pdfcraft_fonts::pdf::embedded_sfnt(doc, &font_dict).ok_or_else(|| {
+                        EditError::Invalid("the selected PDF font has no embedded font program for shaping; choose an installed font".into())
+                    })?;
+                    let family =
+                        font_dict.get(b"BaseFont").and_then(Object::as_name).and_then(|name| std::str::from_utf8(name).ok()).unwrap_or("Selected");
+                    return draw_mapped_shaped(doc, t, taken, &bytes, family, out);
                 }
                 let metrics = pdfcraft_fonts::pdf::Metrics::from_dict(doc, &font_dict);
                 let mut fonts = Dict::new();
@@ -389,9 +409,10 @@ pub(super) fn draw(doc: &mut Document, c: &Content, view: [f64; 6], taken: &Dict
                 if t.char_spacing != 0.0 {
                     out.extend(format!("{} Tc\n", n(t.char_spacing)).bytes());
                 }
-                let paragraphs: Vec<usize> = all.iter().map(|(_, p)| *p).collect();
+                let paragraphs: Vec<usize> = all.iter().map(|line| line.paragraph).collect();
                 const HEX_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
-                for (i, (line, _)) in all.iter().enumerate() {
+                for (i, row) in all.iter().enumerate() {
+                    let line = row.painted;
                     let encoded = metrics.encode(line).ok_or_else(|| {
                         let unencodable = line.chars().find(|c| metrics.encode(&c.to_string()).is_none()).unwrap_or('?');
                         EditError::Invalid(format!(
@@ -424,8 +445,9 @@ pub(super) fn draw(doc: &mut Document, c: &Content, view: [f64; 6], taken: &Dict
                 fonts.set(name.clone().into_bytes(), Object::Dict(font));
             }
             let face_or_new = |has: fn(char) -> bool, face: bool| t.text.chars().any(has) && (face || !existing);
+            let arabic_available = pdfcraft_fonts::document_arabic_font().is_some();
             if t.text.chars().any(is_thai)
-                || face_or_new(is_arabic, pdfcraft_fonts::document_arabic_font().is_some())
+                || face_or_new(shaped_arabic, arabic_available)
                 || face_or_new(is_hebrew, pdfcraft_fonts::document_hebrew_font(false).is_some())
             {
                 draw_shaped(doc, t, taken, &mut fonts, &mut out)?;
@@ -433,8 +455,9 @@ pub(super) fn draw(doc: &mut Document, c: &Content, view: [f64; 6], taken: &Dict
                 out.extend_from_slice(b"Q\n");
                 return Ok(DrawnItem { stream: out, resources: res, custom_rect: None });
             }
-            if needs_inter_face(t) {
-                return draw_inter_face(doc, t, taken, out);
+            if needs_inter_face(&t.text) {
+                let missing_arabic = !arabic_available && t.text.chars().any(shaped_arabic);
+                return draw_inter_face(doc, t, taken, missing_arabic, out);
             }
             res.set(b"Font".to_vec(), Object::Dict(fonts));
             let r = text_rect(t);

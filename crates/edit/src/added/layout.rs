@@ -192,12 +192,18 @@ pub(super) fn is_hebrew(c: char) -> bool {
 /// Whether `c` is drawn by neither the standard font (WinAnsi) nor the bundled Inter face:
 /// the character the Add-text path can't show. `\n` splits lines; other control characters
 /// (a lone `\r`, `\t`'s non-tab siblings) are drawn as `?` and don't count as face coverage.
-fn undrawable_char(c: char) -> bool {
+pub(super) fn undrawable_char(c: char) -> bool {
     if !pdfcraft_fonts::win_ansi_encodable(c) && (0..=0x1f).contains(&u32::from(c)) && c != '\n' {
         return true;
     }
-    !pdfcraft_fonts::win_ansi_encodable(c)
-        && !pdfcraft_fonts::document_latin_fonts(false).into_iter().next().is_some_and(|f| pdfcraft_fonts::embedding::covers(f.bytes, &c.to_string()))
+    !pdfcraft_fonts::win_ansi_encodable(c) && !pdfcraft_fonts::latin_has(c)
+}
+
+/// A glyph outside WinAnsi that is drawn with Inter rather than an optional script face.
+pub(super) fn needs_inter_face(text: &str) -> bool {
+    text.chars().any(|c| {
+        !matches!(c, '\n' | '\r') && !is_bidi_control(c) && !pdfcraft_fonts::win_ansi_encodable(c) && !is_arabic(c) && !is_hebrew(c) && !is_thai(c)
+    })
 }
 
 /// The first character of `t` that would be drawn as `?`: outside WinAnsiEncoding and not drawn
@@ -225,7 +231,8 @@ pub fn first_undrawable(t: &AddedText) -> Option<char> {
         // Drawn line by line in the item's standard font or the bundled Inter face (`\n` splits
         // lines). Without the face that is also how `draw` redraws an existing item, so it's
         // checked that way.
-        return t.text.split('\n').find_map(|line| line.chars().find(|c| undrawable_char(*c)));
+        let inter = needs_inter_face(&t.text);
+        return t.text.chars().find(|&c| c != '\n' && !(inter && is_bidi_control(c)) && undrawable_char(c));
     }
     // What `shaped_layout` leaves to the standard font or the bundled Inter face, exactly as
     // `draw_shaped` splits it.
@@ -241,7 +248,7 @@ pub fn first_undrawable(t: &AddedText) -> Option<char> {
 /// Whether `t` has Arabic or Hebrew that its craft-fonts face draws (so `draw` lays it out with
 /// [`draw_shaped`]).
 fn shaped_by_a_face(t: &AddedText) -> bool {
-    (pdfcraft_fonts::document_arabic_font().is_some() && t.text.chars().any(is_arabic))
+    (pdfcraft_fonts::document_arabic_font().is_some() && t.text.chars().any(shaped_arabic))
         || (pdfcraft_fonts::document_hebrew_font(false).is_some() && t.text.chars().any(is_hebrew))
 }
 
