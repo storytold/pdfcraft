@@ -69,8 +69,8 @@ pub(super) fn run(args: &[String]) -> Result<(), CliError> {
             pdfcraft_automation::Content::Json(v) => v["log"].as_str().map(str::to_owned),
             _ => None,
         });
-        // Never let the log replace a file the batch read, planned, published, or skipped:
-        // collect every discovered input and every output destination, then refuse a match.
+        // Never let the log replace a file the batch read, planned, published, skipped, or failed:
+        // collect every discovered input and every known output destination, then refuse a match.
         let protected: Vec<PathBuf> = content
             .iter()
             .filter_map(|c| match c {
@@ -80,9 +80,7 @@ pub(super) fn run(args: &[String]) -> Result<(), CliError> {
                         if let Some(p) = f.get("path").and_then(|v| v.as_str()) {
                             names.push(PathBuf::from(p));
                         }
-                        if matches!(f.get("status").and_then(|v| v.as_str()), Some("ok") | Some("planned") | Some("skipped"))
-                            && let Some(p) = f.get("output").and_then(|v| v.as_str())
-                        {
+                        if let Some(p) = f.get("output").and_then(|v| v.as_str()) {
                             names.push(PathBuf::from(p));
                         }
                         names

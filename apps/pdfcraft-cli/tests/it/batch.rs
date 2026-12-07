@@ -346,3 +346,48 @@ fn hot_folder_log_protects_skipped_outputs_and_allows_unrelated_logs() {
     assert_eq!(std::fs::read(&target).unwrap(), original_output);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn hot_folder_log_protects_errored_outputs_and_allows_unrelated_logs() {
+    use std::fs::{FileTimes, OpenOptions};
+    use std::time::{Duration, SystemTime};
+
+    let run_id = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("pdfcraft-cli-hot-folder-err-log-{}-{run_id}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::create_dir(dir.join("in")).unwrap();
+    let input = dir.join("in/broken.pdf");
+    std::fs::write(&input, b"broken").unwrap();
+    OpenOptions::new()
+        .write(true)
+        .open(&input)
+        .unwrap()
+        .set_times(FileTimes::new().set_modified(SystemTime::now() - Duration::from_secs(60)))
+        .unwrap();
+
+    let target = dir.join("out/broken.pdf.pdf");
+    let blocked = Command::new(BIN)
+        .args(["batch", "in", "--root"])
+        .arg(&dir)
+        .args(["--hot-folder", "--steps", "optimize", "--out-dir", "out", "--log", "out/broken.pdf.pdf"])
+        .output()
+        .unwrap();
+    assert!(!blocked.status.success(), "{}", String::from_utf8_lossy(&blocked.stderr));
+    assert!(!target.exists(), "a rejected log must not occupy an errored hot-folder destination");
+    let report: Value = serde_json::from_slice(&blocked.stdout).unwrap();
+    assert_eq!(report["files"][0]["status"], "error", "{report}");
+    assert!(report["files"][0]["output"].as_str().is_some_and(|p| p.ends_with("broken.pdf.pdf")), "{report}");
+
+    let log_path = dir.join("error.log");
+    let allowed = Command::new(BIN)
+        .args(["batch", "in", "--root"])
+        .arg(&dir)
+        .args(["--hot-folder", "--steps", "optimize", "--out-dir", "out", "--log", "error.log"])
+        .output()
+        .unwrap();
+    assert!(!allowed.status.success(), "a failed batch still exits nonzero");
+    let log_text = std::fs::read_to_string(&log_path).expect("unrelated log file should be written");
+    assert!(log_text.contains("broken.pdf") && log_text.contains("error"), "{log_text}");
+    assert!(!target.exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}

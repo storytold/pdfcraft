@@ -414,7 +414,11 @@ impl Automation {
                 }
                 Err(e) => {
                     failed_count += 1;
-                    files.push(json!({"path":path.to_string_lossy(),"status":"error","error":e.to_string()}));
+                    let mut record = json!({"path":path.to_string_lossy(),"status":"error","error":e.to_string()});
+                    if let Some((target, _)) = &hot_input {
+                        record["output"] = json!(target.to_string_lossy());
+                    }
+                    files.push(record);
                     stopped = stop;
                 }
             }
