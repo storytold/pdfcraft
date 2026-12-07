@@ -228,9 +228,9 @@ impl Layouter<'_> {
             self.advance(top);
         }
         // The page left held nothing and is gone, so only the half of a break's leader and
-        // trailer that goes on the new page is laid ([`Self::lay_break_extras`]).
+        // trailer that goes on the new page is laid ([`Self::lay_break_after`]).
         match self.break_extras.take() {
-            Some(e) => self.lay_break_extras(&e, false),
+            Some(e) => self.lay_break_after(&e, None),
             None => Ok(()),
         }
     }
