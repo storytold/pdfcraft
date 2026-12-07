@@ -1899,6 +1899,60 @@ fn an_added_item_moves_between_pages() {
     assert!(move_content(&mut doc, 1, 0, 0, &image).is_err());
 }
 
+/// #4655 review: text selected with a page-local font keeps that font when it moves to a page that
+/// names another font `/F1`, instead of failing or drawing in the target's face.
+#[test]
+fn a_moved_text_item_keeps_its_page_local_font() {
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 600 800] >>",
+        "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+        "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 6 0 R >> >> >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>",
+    ];
+    let mut bytes = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, body) in objs.iter().enumerate() {
+        offsets.push(bytes.len());
+        bytes.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = bytes.len();
+    bytes.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for offset in offsets {
+        bytes.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    bytes.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    let mut doc = Document::open(Arc::new(bytes)).unwrap();
+
+    let text = AddedText {
+        rect: [72.0, 600.0, 300.0, 700.0],
+        text: "Kept face".into(),
+        size: 14.0,
+        font_resource: Some("F1".into()),
+        ..AddedText::default()
+    };
+    add_content(&mut doc, 0, &Content::Text(text.clone())).unwrap();
+    let moved = Content::Text(AddedText { rect: [40.0, 500.0, 200.0, 520.0], ..text });
+    move_content(&mut doc, 0, 0, 1, &moved).unwrap();
+
+    let drawn = streams(&doc, 1).join("");
+    assert!(drawn.contains("/PCA1 14 Tf"), "the source font is carried under a free name: {drawn}");
+    assert!(!drawn.contains("/F1 14 Tf"), "not the target's own /F1 (Courier): {drawn}");
+    let font = |page: usize, name: &str| {
+        let p = &pdfcraft_model::pages(&doc)[page];
+        let res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned())?;
+        let fonts = res.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned())?;
+        fonts.get(name.as_bytes()).and_then(Object::as_ref)
+    };
+    assert_eq!(font(1, "PCA1"), font(0, "F1"), "the target draws the source page's font object");
+    assert_eq!(font(1, "F1").map(|r| r.num), Some(6), "the target keeps its own /F1");
+    let all = list_added(&doc);
+    let Content::Text(t) = &all.iter().find(|a| a.page == 1).unwrap().content else { panic!("still text") };
+    assert_eq!(t.font_resource.as_deref(), Some("PCA1"), "the item reads back with the name it drew");
+    assert_eq!((t.text.as_str(), t.size), ("Kept face", 14.0), "and keeps its text and size");
+}
+
 /// #6440: added text in a print file can be gray or CMYK, painted with `g` / `k`, so its black
 /// stays 100 K. The ink survives save and reopen; another colour drops it for good.
 #[test]

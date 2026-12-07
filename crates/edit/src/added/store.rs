@@ -305,13 +305,61 @@ pub fn move_content(doc: &mut Document, from: usize, index: usize, to: usize, c:
     if std::mem::discriminant(&a.content) != std::mem::discriminant(c) {
         return Err(EditError::Invalid("an item can't change between text and image".into()));
     }
+    // `c` gives the new box in display space; the item keeps its own text, style and picture.
+    let mut moved = a.content.with_rect(c.rect());
     if from == to {
-        write(doc, to, c, Some(a.obj))?;
+        write(doc, to, &moved, Some(a.obj))?;
         return Ok(());
     }
+    // A text item's `/FontResource` names a font on the source page. Carry that font object to
+    // the target, whose own `/Font` may lack the name or use it for another font.
+    if let Content::Text(t) = &mut moved
+        && let Some(resource) = t.font_resource.clone()
+    {
+        t.font_resource = Some(carry_font(doc, from, to, &resource)?);
+    }
     // Add first, so a target page that refuses the item leaves the source untouched.
-    write(doc, to, c, None)?;
+    write(doc, to, &moved, None)?;
     delete_content(doc, from, index)
+}
+
+/// The name page `to` has for the font that page `from` calls `/resource`, adding that font object
+/// to the target's `/Font` resources when it has none of that name: keeping the source's name would
+/// pick the target's font of the same name, or fail when it has none.
+fn carry_font(doc: &mut Document, from: usize, to: usize, resource: &str) -> Result<String, EditError> {
+    let all = page_list(doc);
+    check(&[from, to], all.len())?;
+    let fonts_of = |page: usize| {
+        all[page]
+            .dict
+            .get(b"Resources")
+            .map(|r| doc.resolve(r))
+            .and_then(|r| r.as_dict().cloned())
+            .and_then(|r| r.get(b"Font").cloned())
+            .map(|f| doc.resolve(&f))
+            .and_then(|f| f.as_dict().cloned())
+    };
+    let source = fonts_of(from)
+        .and_then(|f| f.get(resource.as_bytes()).cloned())
+        .ok_or_else(|| EditError::Invalid(format!("font resource /{resource} not found on page")))?;
+    let page = all[to].obj;
+    let mut res = all[to].dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
+    let mut fonts = res.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
+    let mut name = resource.to_string();
+    if let Some(existing) = fonts.get(name.as_bytes()) {
+        // The same font object under the same name is the one it needs.
+        if existing.as_ref().is_some_and(|r| source.as_ref() == Some(r)) {
+            return Ok(name);
+        }
+        name = (1..)
+            .map(|i| format!("PCA{i}"))
+            .find(|candidate| !fonts.contains(candidate.as_bytes()))
+            .ok_or_else(|| EditError::Invalid("no free font name on the page".into()))?;
+    }
+    fonts.set(name.as_bytes().to_vec(), source);
+    res.set(b"Font".to_vec(), Object::Dict(fonts));
+    doc.update_dict(page, |d| d.set(b"Resources".to_vec(), Object::Dict(res)))?;
+    Ok(name)
 }
 
 /// Remove item `index` of `page`.
