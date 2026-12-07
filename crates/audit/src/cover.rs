@@ -142,6 +142,9 @@ fn join_touching(mut rects: Vec<[f64; 4]>) -> Vec<[f64; 4]> {
     rects
 }
 
+/// A rectangle in user space with its winding direction (+1 counterclockwise, -1 clockwise).
+type WoundRect = ([f64; 4], i8);
+
 /// The path under construction, as far as the audit cares about it: every closed rectangular
 /// subpath it holds, so a fill paints all of them (ISO 32000-2 §8.5.3.3), not just the last.
 #[derive(Default)]
@@ -212,17 +215,21 @@ impl Path {
         self.unread_area = true;
     }
 
-    /// The rectangular subpaths a fill of this path paints, in user space. A path with more of
-    /// them than the audit keeps fails it, as a fill would paint covers it never compared; a path
-    /// that is clipped (not read) or never filled costs nothing.
-    fn finish(mut self) -> Result<Vec<([f64; 4], i8)>, AuditError> {
+    /// The rectangular subpaths a fill of this path paints, in user space, and whether a fill
+    /// paints all of them whole: no hole can be worked out, because a rectangle was skewed or a
+    /// subpath that is no rectangle paints too. Read after the last subpath is closed, so a
+    /// polygon that ends the path counts as one that starts it (#9421). A path with more
+    /// rectangles than the audit keeps fails it, as a fill would paint covers it never compared;
+    /// a path that is clipped (not read) or never filled costs nothing.
+    fn finish(mut self) -> Result<(Vec<WoundRect>, bool), AuditError> {
         self.close_lines();
+        let whole = self.skewed || self.unread_area;
         if self.unreadable {
-            Ok(Vec::new())
+            Ok((Vec::new(), whole))
         } else if self.too_many {
             Err(AuditError::TooManyComparisons)
         } else {
-            Ok(self.rects)
+            Ok((self.rects, whole))
         }
     }
 
@@ -433,8 +440,8 @@ impl<'a> Walker<'a> {
             self.push_cover(path.stroked_rect(gs), gs, true, pos);
         }
         if !matches!(operator, b"S" | b"s" | b"n") && gs.alpha >= 1.0 {
-            let (even_odd, whole) = (operator.ends_with(b"*"), path.skewed || path.unread_area);
-            let rects = path.finish()?;
+            let even_odd = operator.ends_with(b"*");
+            let (rects, whole) = path.finish()?;
             // A skewed rectangle's box overstates any hole it cuts, and a subpath that is no
             // rectangle paints over holes unseen (#9421): count every rectangle as painted, as
             // past `MAX_EXACT_SUBPATHS`.

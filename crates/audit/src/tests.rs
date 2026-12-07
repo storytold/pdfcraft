@@ -141,10 +141,12 @@ fn a_hole_painted_over_by_a_subpath_that_is_no_rectangle_still_hides_the_text() 
         (polygon, "90 680 240 50 re 320 688 -220 32 re", "f"),
         (curve, "90 680 240 50 re 100 688 220 32 re", "f*"),
     ] {
-        let content = format!("{text}{shape}{rects} {fill}\n");
-        let findings = audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run");
-        // Both rectangles now count as painted, and each lies over the text.
-        assert!(findings.iter().any(|f| f.covered_text.contains("SECRET")), "{content}: {findings:?}");
+        // The shape first or last in the path: a fill paints it either way.
+        for content in [format!("{text}{shape}{rects} {fill}\n"), format!("{text}{rects}\n{shape}{fill}\n")] {
+            let findings = audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run");
+            // Both rectangles now count as painted, and each lies over the text.
+            assert!(findings.iter().any(|f| f.covered_text.contains("SECRET")), "{content}: {findings:?}");
+        }
     }
     // The same rectangles alone still leave the text in their hole.
     let content = format!("{text}90 680 240 50 re 100 688 220 32 re f*\n");
