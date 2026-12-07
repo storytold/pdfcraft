@@ -590,11 +590,12 @@ impl PdfCraftApp {
         // click that brought this pane forward took the focus). It goes in first, as it came first.
         let queued = self.views.get(i).is_some_and(|v| v.session.pending_edit.is_some());
         let options = self.queued_choice_form(i);
-        let (other_applied, stay) = self.apply_other_pane_edit(ctx, i);
+        let (other_applied, stay, scroll_generation) = self.apply_other_pane_edit(ctx, i);
+        let stale = !self.scroll_precedes_pending_edit(i) && self.discard_stale_split_edit(i, scroll_generation);
         self.remap_queued_choice(i, options.as_deref().map(Vec::as_slice));
         let modal = self.modal_open();
         let (own, landed, scroll_refused) = self.apply_queued_edit(ctx, i);
-        let applied = own && !scroll_refused && other_applied;
+        let applied = own && !scroll_refused && other_applied && !stale;
         // A click's Mouse Up waits on the edit it queued (a check box's toggle, a list's pick):
         // when that was refused, the click did nothing and its Mouse Up doesn't run either.
         if queued
@@ -681,17 +682,18 @@ impl PdfCraftApp {
     /// lost when the next frame replaced that tab to follow a change made through tab `i`
     /// (`settle_panes`). Returns false when a field refused it, and that tab's view key when it
     /// should come forward: its value was refused, or its edit opened a dialog.
-    fn apply_other_pane_edit(&mut self, ctx: &egui::Context, i: usize) -> (bool, Option<u64>) {
+    fn apply_other_pane_edit(&mut self, ctx: &egui::Context, i: usize) -> (bool, Option<u64>, Option<u64>) {
         use crate::panes::Place;
-        let Some(place) = self.views.get(i).map(|v| v.place()) else { return (true, None) };
+        let Some(place) = self.views.get(i).map(|v| v.place()) else { return (true, None, None) };
         let other = if place == Place::Main { Place::Second } else { Place::Main };
         let Some((k, key, id)) = self.panes.split.and_then(|_| self.pane_front(other)).filter(|&k| k != i).and_then(|k| {
             self.views.get(k).filter(|v| v.session.pending_edit.is_some() || v.session.forms.scroll_commit.is_some()).map(|v| (k, v.view_key(), v.id))
         }) else {
-            return (true, None);
+            return (true, None, None);
         };
         let generation = |app: &Self| app.session.get(id).map(|d| d.edit_generation());
         let (before, modal) = (generation(self), self.modal_open());
+        let shared_scroll = self.views[i].id == id && self.views[k].session.forms.scroll_commit.is_some();
         // A tab settled quietly (a field tool was chosen) reopens nothing, so it does not come forward for a refusal.
         let quiet = self.views.get(k).is_some_and(|v| v.session.forms.settle_quietly);
         self.active = Some(k);
@@ -711,7 +713,7 @@ impl PdfCraftApp {
                 }
             }
         }
-        (applied, ((!applied && !quiet) || opened).then_some(key))
+        (applied, ((!applied && !quiet) || opened).then_some(key), before.filter(|_| shared_scroll))
     }
 
     /// Enhance ▸ Camera image ▸ clean-up slider: undo the enhancement (and the turns made since)
@@ -1064,29 +1066,7 @@ impl PdfCraftApp {
         // the document as it stood). The commit is addressed by field name, so it survives the delete of the draft's
         // own widget: once the delete has landed (below), the queued draft is moved to the widget it is on now.
         let follow = self.plan_widget_follow(i);
-        let scroll_first = self.views.get(i).and_then(|v| v.session.pending_edit.as_ref()).is_none_or(|e| {
-            // Edits addressed purely by field name (nothing the commit's scripts could shift), and the two that take
-            // the whole form with them, so the typed value is flattened. DuplicateField (pages), DeleteWidget (a widget index, adjusted after it lands) and SetFieldImageTarget (an object reference) hold positions of the
-            // old document; DeleteField goes after, so a commit for the field it deletes is dropped quietly
-            // instead of being refused and reopened on a field that is gone. ApplyScriptChanges (changes computed
-            // against the document as it stood) and XfaEvent (a SOM path) stay pass-first for the same reason.
-            match e {
-                Edit::SetFieldProps { props, .. } => {
-                    props.caption.is_none() && props.export_value.is_none() && props.rect.is_none() && props.rotation.is_none()
-                }
-                _ => matches!(
-                    e,
-                    Edit::SetFieldValue { .. }
-                        | Edit::ResetForm { .. }
-                        | Edit::SetFieldImage { .. }
-                        | Edit::SetFieldScript { .. }
-                        | Edit::MoveInTabOrder { .. }
-                        | Edit::SetCalculationOrder { .. }
-                        | Edit::Flatten { .. }
-                        | Edit::XfaToStatic
-                ),
-            }
-        });
+        let scroll_first = self.scroll_precedes_pending_edit(i);
         let renamed = (!scroll_first).then(|| self.scroll_rename_target(i)).flatten();
         let mut scroll = if scroll_first { self.scroll_before_pass(ctx, i, reopen) } else { ScrollCommit::Settled };
         let generation = |app: &Self| app.views.get(i).and_then(|v| app.session.get(v.id)).map(|d| d.edit_generation());
@@ -1119,6 +1099,51 @@ impl PdfCraftApp {
             }
         }
         (applied, landed, scroll_refused)
+    }
+
+    fn scroll_precedes_pending_edit(&self, i: usize) -> bool {
+        self.views.get(i).and_then(|v| v.session.pending_edit.as_ref()).is_none_or(|e| {
+            // Edits addressed purely by field name (nothing the commit's scripts could shift), and the two that take
+            // the whole form with them, so the typed value is flattened. DuplicateField (pages), DeleteWidget (a widget index, adjusted after it lands) and SetFieldImageTarget (an object reference) hold positions of the
+            // old document; DeleteField goes after, so a commit for the field it deletes is dropped quietly
+            // instead of being refused and reopened on a field that is gone. ApplyScriptChanges (changes computed
+            // against the document as it stood) and XfaEvent (a SOM path) stay pass-first for the same reason.
+            match e {
+                Edit::SetFieldProps { props, .. } => {
+                    props.caption.is_none() && props.export_value.is_none() && props.rect.is_none() && props.rotation.is_none()
+                }
+                _ => matches!(
+                    e,
+                    Edit::SetFieldValue { .. }
+                        | Edit::ResetForm { .. }
+                        | Edit::SetFieldImage { .. }
+                        | Edit::SetFieldScript { .. }
+                        | Edit::MoveInTabOrder { .. }
+                        | Edit::SetCalculationOrder { .. }
+                        | Edit::Flatten { .. }
+                        | Edit::XfaToStatic
+                ),
+            }
+        })
+    }
+
+    /// Preserve the other pane's earlier typing without applying a position-bound edit to a
+    /// document that may have changed under it.
+    fn discard_stale_split_edit(&mut self, i: usize, before: Option<u64>) -> bool {
+        let Some(before) = before else { return false };
+        let Some(view) = self.views.get_mut(i) else { return false };
+        if self.session.get(view.id).is_none_or(|doc| doc.edit_generation() == before) {
+            return false;
+        }
+        view.session.pending_edit = None;
+        view.session.fill_signature = None;
+        view.session.forms.committed = None;
+        view.session.marks_across_pages = None;
+        view.session.comments.tool_done = false;
+        view.session.applied_editor = None;
+        view.session.picked_image = None;
+        self.notify_tr("The document changed before this edit could be applied");
+        true
     }
 
     /// Capture the queued draft's identity before an indexed property edit can rename its field.
@@ -2015,6 +2040,32 @@ mod revert_draft_tests {
             assert!(app.commit_typing_in(&ctx, id));
             assert_eq!(value_of(&app, "name"), [expected]);
         }
+    }
+
+    #[test]
+    fn a_split_scroll_commit_does_not_apply_a_stale_positional_edit() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        let id = app.views[0].id;
+        app.split_tab(&ctx, 0, false);
+        let other = app.views.iter().position(|v| v.place() == crate::panes::Place::Second).unwrap();
+        let main = 1 - other;
+        app.active = Some(main);
+        app.views[main].session.pending_edit = Some(Edit::RotatePages { pages: vec![0], degrees: 90 });
+        let forms = &mut app.views[other].session.forms;
+        forms.focus = Some(focus("Typed"));
+        let form = app.session.get(id).unwrap().form.clone();
+        crate::forms_ui::commit_off_screen(&mut app.views[other].session, &form);
+
+        assert!(!app.process_pending_edits(&ctx));
+        assert_eq!(value_of(&app, "name"), ["Typed"]);
+        assert_eq!(app.session.get(id).unwrap().info.pages[0].rotation, 0);
+        assert!(posted(&mut app).contains("The document changed before this edit could be applied"));
+        app.undo(&ctx);
+        assert!(value_of(&app, "name").is_empty());
+        app.views[main].session.pending_edit = Some(Edit::RotatePages { pages: vec![0], degrees: 90 });
+        assert!(app.process_pending_edits(&ctx));
+        assert_eq!(app.session.get(id).unwrap().info.pages[0].rotation, 90);
     }
 
     #[test]
