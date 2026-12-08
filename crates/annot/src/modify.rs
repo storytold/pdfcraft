@@ -307,17 +307,26 @@ pub fn set_contents(doc: &mut Document, page: usize, index: usize, text: &str, m
     // replacing digits in a date must not shrink a box authored with extra vertical space.
     let style = text_style::text_style(&before, text_style::dr_face(doc, &before));
     let same_layout = free_text
-        && !snug
-        && before.get(b"Contents").is_some_and(|o| {
-            let old = doc.resolve(o).as_string().map(PdfString::to_text).unwrap_or_default();
-            let same_width = |a: &str, b: &str| {
-                (appearance::text_width_in(style.face, a, style.size) - appearance::text_width_in(style.face, b, style.size)).abs() < 0.001
-            };
-            old != text
-                && !old.is_empty()
-                && old.lines().count() == text.lines().count()
-                && old.lines().zip(text.lines()).all(|(a, b)| a == b || (a.len() == b.len() && same_width(a, b)))
-                && fitted_box(doc, r, &old) == fitted_box(doc, r, text)
+        && !before.contains(b"CL")
+        && !before.contains(b"BE")
+        && BorderShape::of(&before) == BorderShape::Rectangle
+        && text_box_of(&before).is_some_and(|rect| {
+            let old = text_value(doc, &before, b"Contents").unwrap_or_default();
+            let normalize = |s: &str| s.replace("\r\n", "\n").replace('\r', "\n");
+            let old = normalize(&old);
+            let new = normalize(text);
+            if old == new || old.is_empty() {
+                return false;
+            }
+            let width = (displayed_sides(&before, rect).0 - 2.0 * (2.0 + appearance::border_width(&before))).max(1.0);
+            let measure = |s: &str, size| appearance::text_width_in(style.face, s, size);
+            let old = pdfcraft_fonts::wrap_with(&old, style.size, width, measure);
+            let new = pdfcraft_fonts::wrap_with(&new, style.size, width, measure);
+            old.len() == new.len()
+                && old
+                    .iter()
+                    .zip(&new)
+                    .all(|(a, b)| a == b || (a.len() == b.len() && (measure(a, style.size) - measure(b, style.size)).abs() < 0.001))
         });
     doc.update_dict(r, |d| {
         // Cleared text leaves no `/Contents`, as a new comment without text has none (#7434).

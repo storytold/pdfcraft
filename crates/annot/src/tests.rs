@@ -1206,10 +1206,10 @@ fn editing_only_the_month_keeps_indentation_and_appearance_positions() {
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
         b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
-        b"<< /Type /Annot /Subtype /FreeText /Rect [45 600 325 700] /DA (0 g /Helv 12 Tf) /Contents (                Sample, 14/02/2030\\n\\nUnchanged heading\\nUnchanged line) >>",
+        b"<< /Type /Annot /Subtype /FreeText /Rect [45 600 325 700] /DA (0 g /Helv 12 Tf) /Contents (                Sample, 14/02/2030\\r\\rUnchanged heading\\r\\nUnchanged line) >>",
     ]);
     let original = list(&doc, 0)[0].clone();
-    let draft = summaries(&doc)[0].contents.clone().expect("text in the editor");
+    let draft = summaries(&doc)[0].contents.as_deref().expect("text in the editor").replace("\r\n", "\n").replace('\r', "\n");
     assert!(draft.starts_with("                Sample"));
     let first = rect(&original);
     // Build the reference appearance without re-fitting the authored rectangle.
@@ -1222,6 +1222,20 @@ fn editing_only_the_month_keeps_indentation_and_appearance_positions() {
     let after = ap_content(&saved, &annotations[0]);
     assert!(before.contains("14/02/2030"));
     assert_eq!(after, before.replace("14/02/2030", "14/03/2030"));
+}
+
+// Synthetic rotated FreeText whose user-space width differs from its displayed width.
+#[test]
+fn a_rotated_edit_refits_when_displayed_wrapping_changes() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+        b"<< /Type /Annot /Subtype /FreeText /Rect [45 600 75 624] /PCTextRotate 90 /DA (0 g /Cour 10 Tf) /Contents (aaa aaa) >>",
+    ]);
+    let old = rect(&list(&doc, 0)[0]);
+    set_contents(&mut doc, 0, 0, "aaaaa a", &meta("")).unwrap();
+    assert!(rect(&list(&doc, 0)[0])[1] < old[1], "the box grows when the displayed text wraps");
 }
 
 #[test]

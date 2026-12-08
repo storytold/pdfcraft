@@ -134,8 +134,26 @@ fn edit_on_page(ui: &mut egui::Ui, view: &mut DocView, page: usize, index: usize
     let focused = ui.memory(|m| m.has_focus(id)) || c.focus;
     let cancel = focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
     let submit = focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
-    let response = editor_ui
-        .add_sized(rect.size(), egui::TextEdit::multiline(&mut c.text).id(id).hint_text(tl!("Edit text")).desired_width(rect.width()))
+    let previous_cursor = egui::TextEdit::load_state(ui.ctx(), id).and_then(|state| state.cursor.char_range());
+    let response = egui::ScrollArea::vertical()
+        .max_height(rect.height())
+        .auto_shrink([false, false])
+        .show(&mut editor_ui, |ui| {
+            let output = egui::TextEdit::multiline(&mut c.text)
+                .id(id)
+                .hint_text(tl!("Edit text"))
+                .desired_rows(1)
+                .desired_width(ui.available_width())
+                .show(ui);
+            if let Some(cursor) = output.cursor_range
+                && (output.response.changed() || Some(cursor) != previous_cursor)
+            {
+                let caret = output.galley.pos_from_cursor(cursor.primary).translate(output.galley_pos.to_vec2());
+                ui.scroll_to_rect(caret, None);
+            }
+            output.response.response
+        })
+        .inner
         .on_hover_text(tl!("Ctrl+Enter to save, Esc to cancel"));
     // Egui may clear focus for Escape before this widget runs.
     let cancel = cancel || (response.lost_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)));
