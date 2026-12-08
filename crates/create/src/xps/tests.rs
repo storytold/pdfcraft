@@ -345,6 +345,43 @@ fn a_closed_stroke_closes_to_the_figure_start_across_an_unstroked_segment() {
 }
 
 #[test]
+fn a_gapped_closed_stroke_keeps_its_closing_edge_and_its_join_at_the_start() {
+    let mut resolve = |_: &str| None;
+    // The last segment is unstroked: the closing edge from (10,10) to (0,0) is still stroked.
+    let el = craft_xml::parse(
+        br##"<PathGeometry xmlns="http://schemas.microsoft.com/xps/2005/06"><PathFigure StartPoint="0,0" IsClosed="true"><LineSegment Point="10,0" /><LineSegment Point="10,10" IsStroked="false" /></PathFigure></PathGeometry>"##,
+    )
+    .unwrap();
+    let stroke = Geometry::from_data(Some(&el), None, &mut resolve).unwrap().path_ops(false);
+    assert!(stroke.contains("10 10 m\n0 0 l\n"), "the closing edge is stroked: {stroke}");
+    // The edges either side of the start are one subpath through it, so they meet in a join.
+    let el = craft_xml::parse(
+        br##"<PathGeometry xmlns="http://schemas.microsoft.com/xps/2005/06"><PathFigure StartPoint="10,10" IsClosed="true"><LineSegment Point="110,10" /><LineSegment Point="110,110" IsStroked="false" /><LineSegment Point="10,110" /></PathFigure></PathGeometry>"##,
+    )
+    .unwrap();
+    let stroke = Geometry::from_data(Some(&el), None, &mut resolve).unwrap().path_ops(false);
+    assert!(stroke.contains("10 110 l\n10 10 l\n110 10 l\n"), "the stroke runs on through the start: {stroke}");
+    assert!(!stroke.contains("10 10 m"), "no subpath starts at the start: {stroke}");
+}
+
+#[test]
+fn an_unfilled_figure_does_not_bound_a_clip() {
+    let clip = |figures: &str| {
+        let content = format!(
+            r##"<Canvas><Canvas.Clip><PathGeometry FillRule="EvenOdd">{figures}</PathGeometry></Canvas.Clip><Path Fill="#000000" Data="M 0,0 L 1,0 1,1 z" /></Canvas>"##
+        );
+        contents(&xps_to_pdf("clip.oxps", &package(&content, &[])).unwrap())
+    };
+    let outer = r##"<PathFigure StartPoint="0,0" IsClosed="true"><PolyLineSegment Points="100,0 100,100 0,100" /></PathFigure>"##;
+    let inner = r##"<PathFigure StartPoint="25,25" IsClosed="true" IsFilled="false"><PolyLineSegment Points="75,25 75,75 25,75" /></PathFigure>"##;
+    let content = clip(&format!("{outer}{inner}"));
+    assert!(content.contains("100 100 l"), "the filled figure bounds the clip: {content}");
+    assert!(!content.contains("25 25 m"), "the unfilled figure cuts no hole: {content}");
+    let content = clip(inner);
+    assert!(content.contains("0 0 0 0 re W n"), "a clip with no filled figure hides its content: {content}");
+}
+
+#[test]
 fn an_unstroked_segment_is_not_painted_by_the_combined_fill_and_stroke() {
     let content = r##"<Path Fill="#FF0000" Stroke="#0000FF"><Path.Data><PathGeometry><PathFigure StartPoint="0,0" IsClosed="true"><LineSegment Point="10,0" /><LineSegment Point="10,10" IsStroked="false" /><LineSegment Point="0,10" /></PathFigure></PathGeometry></Path.Data></Path>"##;
     let doc = xps_to_pdf("unstroked.oxps", &package(content, &[])).unwrap();

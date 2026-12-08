@@ -255,13 +255,15 @@ impl<'a> Renderer<'a> {
         }
     }
 
-    /// Emit `geometry` as a clip path. An empty geometry clips everything away.
+    /// Emit `geometry` as a clip path. A geometry with no area (no figures, or only
+    /// `IsFilled="false"` ones) clips everything away.
     fn clip_path(&mut self, geometry: &Geometry) {
-        if geometry.figures.is_empty() {
+        let ops = geometry.clip_ops();
+        if ops.is_empty() {
             self.content.extend_from_slice(b"0 0 0 0 re W n\n");
             return;
         }
-        self.content.extend_from_slice(geometry.clip_ops().as_bytes());
+        self.content.extend_from_slice(ops.as_bytes());
         self.content.extend_from_slice(format!("{} n\n", if geometry.fill_rule == FillRule::EvenOdd { "W*" } else { "W" }).as_bytes());
     }
 
