@@ -709,3 +709,157 @@ fn a_compound_y_keeps_its_units_and_cyx() {
     overflow_y.y = 2.0;
     assert!(overflow_y.dictionary().is_err());
 }
+#[test]
+fn an_angle_is_read_the_short_way_in_either_order_and_ignores_the_scale() {
+    let scale = Scale::new(2.0, "m", 3).unwrap();
+    let plan = Scale::new(50.0, "mm", 1).unwrap();
+    let right = reading(Kind::Angle, &[[20.0, 10.0], [10.0, 10.0], [10.0, 30.0]], &scale).unwrap();
+    close(right.value, 90.0);
+    assert!(right.label.ends_with('\u{b0}'), "{}", right.label);
+    // Swapping the arms or changing the scale changes nothing.
+    for (points, s) in [([[10.0, 30.0], [10.0, 10.0], [20.0, 10.0]], &scale), ([[20.0, 10.0], [10.0, 10.0], [10.0, 30.0]], &plan)] {
+        close(reading(Kind::Angle, &points, s).unwrap().value, right.value);
+    }
+    // Arms either side of the -x axis: the wedge between them is narrow, not the reflex angle.
+    let narrow = reading(Kind::Angle, &[[-10.0, 1.0], [0.0, 0.0], [-10.0, -1.0]], &scale).unwrap();
+    assert!(narrow.value < 20.0, "{}", narrow.value);
+    assert!(reading(Kind::Angle, &[[20.0, 10.0], [10.0, 10.0]], &scale).is_err());
+}
+#[test]
+fn an_angle_path_draws_both_arms_and_an_arc_inside_the_wedge() {
+    let apex = [0.0, 0.0];
+    // Arms either side of the -x axis, where the raw atan2 difference is the long way round.
+    let (a, b) = ([-100.0, 10.0], [-100.0, -10.0]);
+    for points in [vec![a, apex, b], vec![a, apex, b, [-30.0, 0.0]], vec![a, apex, b, [-150.0, 0.0]]] {
+        let path = angle::path(&points).unwrap();
+        assert_eq!(path[..3], points[..3]);
+        let r = angle::radius(&points).unwrap();
+        let wedge = angle::degrees(&points).unwrap();
+        // Every arc vertex is on one circle, between the two arms.
+        let arc: Vec<Point> = path[3..].iter().copied().filter(|p| (distance(apex, *p) - r).abs() < 1e-6).collect();
+        assert!(arc.len() > 2, "{path:?}");
+        for p in &arc {
+            let to_a = angle::degrees(&[a, apex, *p]).unwrap();
+            let to_b = angle::degrees(&[*p, apex, b]).unwrap();
+            assert!((to_a + to_b - wedge).abs() < 1e-6, "{p:?} is outside the wedge");
+        }
+        // An arc beyond the arms ends back on arm a's end, so the arm reaches the arc.
+        if r > distance(apex, a) {
+            assert_eq!(path.last(), Some(&a));
+        }
+    }
+}
+#[test]
+fn an_angle_too_small_to_label_is_refused_by_name() {
+    let mut d = fixture("", "", &[]);
+    let meta = Meta { date: None, id: "angle".into() };
+    // About 0.029°, which one decimal would show as 0.0°.
+    let tiny = add(&mut d, &new(Kind::Angle, vec![[1100.0, 100.0], [100.0, 100.0], [1100.0, 100.5]]), &meta);
+    assert!(matches!(tiny, Err(MeasureError::AngleTooSmall { degrees, .. }) if degrees > 0.0 && degrees < angle::MIN_DEGREES), "{tiny:?}");
+    // About 0.086°, labelled 0.1°, is kept.
+    add(&mut d, &new(Kind::Angle, vec![[1100.0, 100.0], [100.0, 100.0], [1100.0, 101.5]]), &meta).unwrap();
+}
+#[test]
+fn an_angle_saves_reopens_and_lists_with_its_three_points() {
+    let mut d = fixture("", "", &[]);
+    let meta = Meta { date: None, id: "angle".into() };
+    let points = vec![[200.0, 100.0], [100.0, 100.0], [100.0, 200.0]];
+    add(&mut d, &new(Kind::Angle, points.clone()), &meta).unwrap();
+    let (_, dict) = annot(&d, 0, 0).unwrap();
+    assert_eq!(dict.name(b"Subtype"), Some(&b"PolyLine"[..]));
+    assert_eq!(dict.get(b"IT"), None);
+    let ap = d.resolve(dict.get(b"AP").unwrap());
+    let normal = d.resolve(ap.as_dict().unwrap().get(b"N").unwrap());
+    let Object::Stream(stream) = normal.as_ref() else { panic!("appearance missing") };
+    assert!(String::from_utf8_lossy(&stream.decoded().unwrap()).contains("(90.0"));
+    let bytes = write_full(&d, &SaveOptions::default()).unwrap();
+    let reopened = Document::open(Arc::new(bytes)).unwrap();
+    let listing = list(&reopened);
+    assert_eq!(listing.unsupported, vec![]);
+    let [m] = &listing.measurements[..] else { panic!("{listing:?}") };
+    assert_eq!((m.reading.kind, &m.points), (Kind::Angle, &points));
+    close(m.reading.value, 90.0);
+    // Arms along each other measure nothing.
+    let mut d = fixture("", "", &[]);
+    assert!(add(&mut d, &new(Kind::Angle, vec![[200.0, 100.0], [100.0, 100.0], [300.0, 100.0]]), &meta).is_err());
+    assert!(add(&mut d, &new(Kind::Angle, vec![[200.0, 100.0], [100.0, 100.0], [100.0, 200.0], [100.0, 100.0]]), &meta).is_err());
+    assert!(list(&d).measurements.is_empty());
+}
+
+#[test]
+fn an_angle_is_saved_without_a_scale() {
+    let mut d = fixture("", "", &[]);
+    let meta = Meta { date: None, id: "angle".into() };
+    add(&mut d, &new(Kind::Angle, vec![[200.0, 100.0], [100.0, 100.0], [100.0, 200.0]]), &meta).unwrap();
+    let (_, dict) = annot(&d, 0, 0).unwrap();
+    assert_eq!((dict.get(b"Measure"), dict.name(b"PCMeasureKind")), (None, Some(&b"Angle"[..])));
+}
+
+#[test]
+fn an_angle_saved_without_a_scale_reads_back_in_degrees() {
+    // A polyline marked as an angle and carrying no `/Measure`, as another writer saves one.
+    let angle =
+        "<< /Type /Annot /Subtype /PolyLine /Rect [90 90 210 210] /PCMeasureKind /Angle /Vertices [200 100 100 100 100 200 120 100 100 120] >>";
+    let d = fixture("", "/Annots [5 0 R]", &[angle]);
+    let listing = list(&d);
+    assert_eq!(listing.unsupported, vec![]);
+    let [m] = &listing.measurements[..] else { panic!("{listing:?}") };
+    assert_eq!((m.reading.kind, &m.points), (Kind::Angle, &vec![[200.0, 100.0], [100.0, 100.0], [100.0, 200.0]]));
+    close(m.reading.value, 90.0);
+}
+
+#[test]
+fn an_angle_saved_without_a_scale_keeps_its_points() {
+    let mut d = fixture("", "", &[]);
+    let meta = Meta { date: None, id: "angle".into() };
+    add(&mut d, &new(Kind::Angle, vec![[200.0, 100.0], [100.0, 100.0], [100.0, 200.0]]), &meta).unwrap();
+    let moved = pdfcraft_annot::set_points(&mut d, 0, 0, &[[0.0, 0.0], [10.0, 10.0]], &meta);
+    assert!(moved.is_err(), "{moved:?}");
+    close(list(&d).measurements[0].reading.value, 90.0);
+}
+
+#[test]
+fn an_angle_saved_without_a_scale_takes_the_decimal_mark_of_the_viewport_at_its_first_point() {
+    // A two-unit format keeps its separators, so the viewport's comma reaches the angle.
+    let m_cm = "[<< /U (m) /C 0.000352778 /RD (,) >> << /U (cm) /C 100 /D 10 /RD (,) >>]";
+    let measure = format!("<< /Type /Measure /Subtype /RL /R (1:1) /X {m_cm} /D {m_cm} /A [<< /U (sq m) /C 1 /RD (,) >>] >>");
+    let viewport = format!("/VP [<< /Type /Viewport /BBox [0 0 300 300] /Measure {measure} >>]");
+    let angle = "<< /Type /Annot /Subtype /PolyLine /Rect [90 90 210 210] /PCMeasureKind /Angle /Vertices [200 100 100 100 100 200] >>";
+    let inside = fixture("", &format!("/Annots [5 0 R] {viewport}"), &[angle]);
+    let listing = list(&inside);
+    let [m] = &listing.measurements[..] else { panic!("{listing:?}") };
+    assert_eq!(m.reading.label, "90,0\u{b0}");
+    let outside = fixture("", "/Annots [5 0 R]", &[angle]);
+    assert_eq!(list(&outside).measurements[0].reading.label, "90.0\u{b0}");
+}
+
+#[test]
+fn a_single_unit_scale_with_a_decimal_comma_labels_angles_and_lengths_with_it() {
+    let x = "[<< /U (m) /C 0.000352778 /D 100 /RD (,) >>]";
+    let measure =
+        format!("<< /Type /Measure /Subtype /RL /R (1:1) /X {x} /D [<< /U (m) /C 1 /D 100 /RD (,) >>] /A [<< /U (sq m) /C 1 /RD (,) >>] >>");
+    let viewport = format!("/VP [<< /Type /Viewport /BBox [0 0 300 300] /Measure {measure} >>]");
+    let angle = "<< /Type /Annot /Subtype /PolyLine /Rect [90 90 210 210] /PCMeasureKind /Angle /Vertices [200 100 100 100 100 200] >>";
+    let d = fixture("", &format!("/Annots [5 0 R] {viewport}"), &[angle]);
+    let listing = list(&d);
+    let [m] = &listing.measurements[..] else { panic!("{listing:?}") };
+    assert_eq!(m.reading.label, "90,0\u{b0}");
+    let scale = scale_at(&d, 0, [100.0, 100.0]).unwrap();
+    let line = reading(Kind::Distance, &[[0.0, 0.0], [720.0, 0.0]], &scale).unwrap();
+    assert!(line.label.starts_with("0,25"), "{line:?}");
+}
+
+#[test]
+fn listing_angles_without_a_scale_walks_the_page_tree_once() {
+    let angle = |n: u32| {
+        format!("<< /Type /Annot /Subtype /PolyLine /Rect [90 90 210 210] /PCMeasureKind /Angle /NM (a{n}) /Vertices [200 100 100 100 100 200] >>")
+    };
+    let angles = [angle(1), angle(2), angle(3)];
+    let d = fixture("", "/Annots [5 0 R 6 0 R 7 0 R]", &angles.iter().map(String::as_str).collect::<Vec<_>>());
+    PAGE_LOOKUPS.with(|c| c.set(0));
+    let listing = list(&d);
+    assert_eq!(listing.measurements.len(), 3, "{listing:?}");
+    assert_eq!(PAGE_LOOKUPS.with(std::cell::Cell::get), 0);
+    // The public lookup still finds its page.
+    assert_eq!(scale_at(&d, 0, [100.0, 100.0]).unwrap().unit, "in");
+}
