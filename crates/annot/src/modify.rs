@@ -303,8 +303,21 @@ pub fn set_contents(doc: &mut Document, page: usize, index: usize, text: &str, m
     let free_text = before.name(b"Subtype") == Some(b"FreeText");
     refuse_undrawable_thai(free_text, text)?;
     let snug = free_text && is_snug(&before);
-    // The text keeps the look it is drawn with (`/DA`, or `/DS` where it sets one).
+    // Keep an equal-width, line-for-line correction in the existing box. In particular,
+    // replacing digits in a date must not shrink a box authored with extra vertical space.
     let style = text_style::text_style(&before, text_style::dr_face(doc, &before));
+    let same_layout = free_text
+        && !snug
+        && before.get(b"Contents").is_some_and(|o| {
+            let old = doc.resolve(o).as_string().map(PdfString::to_text).unwrap_or_default();
+            let same_width = |a: &str, b: &str| {
+                (appearance::text_width_in(style.face, a, style.size) - appearance::text_width_in(style.face, b, style.size)).abs() < 0.001
+            };
+            !old.is_empty()
+                && old.lines().count() == text.lines().count()
+                && old.lines().zip(text.lines()).all(|(a, b)| a == b || (a.len() == b.len() && same_width(a, b)))
+                && fitted_box(doc, r, &old) == fitted_box(doc, r, text)
+        });
     doc.update_dict(r, |d| {
         // Cleared text leaves no `/Contents`, as a new comment without text has none (#7434).
         if text.is_empty() {
@@ -328,6 +341,8 @@ pub fn set_contents(doc: &mut Document, page: usize, index: usize, text: &str, m
         // made larger by hand keeps its size, only growing for more lines.
         let fit = if snug {
             snug_refit(doc, r)
+        } else if same_layout {
+            None
         } else {
             let d = annot_dict(doc, r);
             let circle = text_box_of(&d).filter(|_| BorderShape::of(&d) == BorderShape::Circle);

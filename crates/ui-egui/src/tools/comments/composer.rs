@@ -13,9 +13,12 @@ pub(crate) fn composer(ui: &mut egui::Ui, view: &mut DocView, info: &DocInfo, pr
     let cx = PageCx { page, xf: &xf, info, prefs, allowed: true, hidden: false };
     let mut anchor = Some(cx.to_screen(c.at));
     let viewport = view.viewport_rect();
-    let typewriter_edit = matches!(c.kind, ComposerKind::Edit(index) if info.annotations.iter().any(|a|
-        a.page == page && a.index == index && a.subtype == "FreeText" && a.intent.as_deref() == Some("FreeTextTypeWriter")
-    ));
+    if let ComposerKind::Edit(index) = c.kind
+        && let Some(annotation) = info.annotations.iter().find(|a| a.page == page && a.index == index && a.subtype == "FreeText")
+    {
+        let rect = cx.frame_rect(annotation);
+        return edit_on_page(ui, view, page, index, rect, viewport, annotation.contents.as_deref().unwrap_or_default());
+    }
     let c = view.session.comments.composer.as_mut()?;
     let title = match c.kind {
         ComposerKind::Note => "Sticky note",
@@ -46,7 +49,6 @@ pub(crate) fn composer(ui: &mut egui::Ui, view: &mut DocView, info: &DocInfo, pr
         _ => tl!("Add a comment"),
     };
     let draft = match c.kind {
-        ComposerKind::Edit(_) if typewriter_edit => ComposerDraft::EditVerbatim,
         ComposerKind::Edit(_) => ComposerDraft::Edit,
         _ => ComposerDraft::New,
     };
@@ -117,6 +119,36 @@ pub(crate) fn composer(ui: &mut egui::Ui, view: &mut DocView, info: &DocInfo, pr
             Some(new_comment(page, prefs, CommentTool::Caret, Shape::Caret { rect: [x - half, y - size, x + half, y] }, text))
         }
     }
+}
+
+/// Edit the positioned text box on the page. Enter inserts a line; Ctrl/Cmd+Enter or
+/// leaving the field commits, while Escape discards the draft.
+fn edit_on_page(ui: &mut egui::Ui, view: &mut DocView, page: usize, index: usize, rect: Rect, viewport: Rect, original: &str) -> Option<Edit> {
+    if !viewport.intersects(rect) {
+        return None;
+    }
+    let id = ui.scope_id().with(("free-text-on-page", page, index));
+    let c = view.session.comments.composer.as_mut()?;
+    let mut editor_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt(id));
+    editor_ui.set_clip_rect(viewport.intersect(rect));
+    let focused = ui.memory(|m| m.has_focus(id)) || c.focus;
+    let cancel = focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    let submit = focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
+    let response = editor_ui
+        .add_sized(rect.size(), egui::TextEdit::multiline(&mut c.text).id(id).hint_text(tl!("Edit text")).desired_width(rect.width()))
+        .on_hover_text(tl!("Ctrl+Enter to save, Esc to cancel"));
+    let first_frame = std::mem::take(&mut c.focus);
+    if first_frame && !cancel && !submit {
+        response.request_focus();
+    }
+    if cancel || submit || (!first_frame && response.lost_focus()) {
+        response.surrender_focus();
+        let text = view.session.comments.composer.take()?.text;
+        if !cancel && text != original {
+            return Some(Edit::SetAnnotationContents { page, index, text });
+        }
+    }
+    None
 }
 
 /// Whether comment `index` on the composer's page is at least partly inside `viewport`, as drawn.

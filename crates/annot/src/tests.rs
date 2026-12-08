@@ -1199,6 +1199,31 @@ fn editing_a_text_box_refits_its_rectangle() {
     assert_eq!(r, [100.0, expected_box(692.0, 204.0, "Hi", 12.0, 2.0)[1], 304.0, 692.0]);
 }
 
+// Synthetic PDF assembled here from PDF dictionaries; all text is invented.
+#[test]
+fn editing_only_the_month_keeps_indentation_and_appearance_positions() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+        b"<< /Type /Annot /Subtype /FreeText /Rect [45 600 325 700] /DA (0 g /Helv 12 Tf) /Contents (                Sample, 14/02/2030\\n\\nUnchanged heading\\nUnchanged line) >>",
+    ]);
+    let original = list(&doc, 0)[0].clone();
+    let draft = summaries(&doc)[0].contents.clone().expect("text in the editor");
+    assert!(draft.starts_with("                Sample"));
+    let first = rect(&original);
+    // Build the reference appearance without re-fitting the authored rectangle.
+    set_appearance(&mut doc, ObjRef::new(4, 0)).unwrap();
+    let before = ap_content(&doc, &list(&doc, 0)[0]);
+    set_contents(&mut doc, 0, 0, &draft.replace("14/02/2030", "14/03/2030"), &meta("")).unwrap();
+    let saved = reopen(&doc);
+    let annotations = list(&saved, 0);
+    assert_eq!(rect(&annotations[0]), first);
+    let after = ap_content(&saved, &annotations[0]);
+    assert!(before.contains("14/02/2030"));
+    assert_eq!(after, before.replace("14/02/2030", "14/03/2030"));
+}
+
 #[test]
 fn editing_a_callout_refits_the_box_and_keeps_the_leader() {
     let mut doc = fixture();
