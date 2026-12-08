@@ -52,15 +52,20 @@ fn positions_thai_marks(face: &FontRef) -> bool {
 }
 
 pub fn shape(bytes: &[u8], text: &str) -> Result<ShapedRun, String> {
-    shape_inner(bytes, text, false)
+    shape_inner(bytes, text, false, None)
+}
+
+/// Shape a single run whose direction has already been resolved by its enclosing line.
+pub fn shape_directional(bytes: &[u8], text: &str, rtl: bool) -> Result<ShapedRun, String> {
+    shape_inner(bytes, text, false, Some(rtl))
 }
 
 /// Only used after the PDF adapter has verified legacy Thai PUA glyph mappings.
 pub(crate) fn shape_legacy_thai(bytes: &[u8], text: &str) -> Result<ShapedRun, String> {
-    shape_inner(bytes, text, true)
+    shape_inner(bytes, text, true, None)
 }
 
-fn shape_inner(bytes: &[u8], text: &str, legacy_thai: bool) -> Result<ShapedRun, String> {
+fn shape_inner(bytes: &[u8], text: &str, legacy_thai: bool, direction: Option<bool>) -> Result<ShapedRun, String> {
     if text.len() > 262_144 || text.contains(['\n', '\r']) {
         return Err("shape one bounded text row at a time".into());
     }
@@ -83,12 +88,16 @@ fn shape_inner(bytes: &[u8], text: &str, legacy_thai: bool) -> Result<ShapedRun,
     let em = f64::from(shaper.units_per_em().max(1));
     let base = if unicode_bidi::get_base_direction(text) == unicode_bidi::Direction::Rtl { Level::rtl() } else { Level::ltr() };
     let bidi = ParagraphBidiInfo::new(text, Some(base));
-    let (levels, runs) = bidi.visual_runs(0..text.len());
+    let (levels, mut runs) = bidi.visual_runs(0..text.len());
+    if direction.is_some() {
+        runs.clear();
+        runs.push(0..text.len());
+    }
     let mut glyphs = Vec::new();
     let mut x = 0.0;
     for run in runs {
         let Some(input) = text.get(run.clone()) else { continue };
-        let rtl = levels.get(run.start).is_some_and(Level::is_rtl);
+        let rtl = direction.unwrap_or_else(|| levels.get(run.start).is_some_and(Level::is_rtl));
         let mut buffer = UnicodeBuffer::new();
         buffer.push_str(input);
         buffer.set_cluster_level(BufferClusterLevel::MonotoneGraphemes);
