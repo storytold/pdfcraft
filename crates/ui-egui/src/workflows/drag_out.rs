@@ -17,9 +17,11 @@ const MARK: &str = ".pdfcraft-drag";
 /// terminating null (`MAX_PATH` less one).
 const MAX_PATH_UNITS: usize = 259;
 
-/// Whether the pointer, still holding the primary button, has left the window.
+/// Whether a drag holding the primary button has left the window: the pointer is outside it
+/// with the button still down, or the button came up outside it in this frame's input (a fast
+/// flick to the desktop moves out and releases in one frame).
 pub(crate) fn left_window(ctx: &egui::Context) -> bool {
-    ctx.input(|i| i.pointer.primary_down() && i.pointer.latest_pos().is_none_or(|p| !i.viewport_rect().contains(p)))
+    ctx.input(|i| (i.pointer.primary_down() || i.pointer.primary_released()) && i.pointer.latest_pos().is_none_or(|p| !i.viewport_rect().contains(p)))
 }
 
 /// The offered file's name: the document's, with the pages (sorted, 0-based) as Extract Pages

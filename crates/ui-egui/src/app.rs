@@ -585,13 +585,14 @@ impl eframe::App for PdfCraftApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.begin_ui();
-        self.guarded_frame(|app| app.ui_unguarded(ui));
         // A page drag that left the window offers its pages as a file. The system's drag loop
-        // runs inside, until the drop.
+        // runs inside, until the drop. Before the panels: a release outside the window in this
+        // frame is the end of the drag out, not a drop on the nearest gap.
         #[cfg(windows)]
         self.guarded_frame(|app| app.drag_pages_out(ui.ctx(), frame));
         #[cfg(not(windows))]
         let _ = frame;
+        self.guarded_frame(|app| app.ui_unguarded(ui));
         self.end_ui();
     }
 }

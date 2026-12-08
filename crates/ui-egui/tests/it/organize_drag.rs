@@ -221,6 +221,38 @@ fn a_page_dragged_out_of_the_window_is_offered_as_a_file_and_stays_put() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A fast flick out of the window, where the pointer leaves and the button comes up in the same
+/// frame's input, still offers the pages, and the release outside moves nothing.
+#[cfg(windows)]
+#[test]
+fn a_flick_out_of_the_window_in_one_frame_is_offered_and_moves_nothing() {
+    let mut h = organize();
+    let dir = std::env::temp_dir().join(format!("pdfcraft-organize-drag-out-flick-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    h.state_mut().drag_root_override = Some(dir.clone());
+    h.state_mut().drag_result_override = Some(true);
+    let from = h.get_by_label("Page 2").rect().center();
+    h.hover_at(from);
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    for step in 1..=2 {
+        h.hover_at(from - egui::vec2(step as f32 * 20.0, 0.0));
+        h.run_steps(1);
+    }
+    assert!(h.state().views[0].org_drag.is_some(), "the page drag started inside the window");
+    // Both in one frame's input: the harness's `event` gives each queued event a frame of its own.
+    let out = from - egui::vec2(2000.0, 0.0);
+    h.input_mut().events.push(egui::Event::PointerMoved(out));
+    h.input_mut().events.push(egui::Event::PointerButton { pos: out, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    let offered = h.state().dragged_out.clone().expect("the flick offered a file");
+    assert!(offered.starts_with(&dir), "under the test's own folder");
+    assert_eq!(page_texts(h.state()), ["Page 1", "Page 2", "Page 3", "Page 4"], "nothing moved");
+    assert!(h.state().views[0].org_drag.is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A drag out that is cancelled, or that the system can't start (the test harness has no
 /// window), removes the file it offered at once rather than leaving it in the temporary folder.
 #[cfg(windows)]
