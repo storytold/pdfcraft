@@ -40,7 +40,7 @@ pub use listing::{DigestCache, list, list_cached};
 pub(crate) use listing::{walk_sig_fields, widget_shown};
 pub(crate) use signing::fmt;
 pub use signing::{Appearance, AppearanceLabels, SignOptions, display_date, has_signatures, sign, sign_with_timestamp, timestamp_document};
-pub use types::{Detail, Fill, Modification, Status, TrustStore, WORDINGS, Words, in_english, kind};
+pub use types::{Detail, Fill, Modification, Status, TrustSource, TrustStore, WORDINGS, Words, in_english, kind};
 pub(crate) use validate::signature_contents;
 pub use validate::validate;
 #[cfg(test)]
@@ -62,6 +62,9 @@ pub struct SignatureInfo {
     /// Fully qualified field name.
     pub field: String,
     pub signed: bool,
+    /// The field's effective ReadOnly flag (`/Ff` bit 1, inherited through `/Parent`): the
+    /// writer refuses to sign it, so the panel must not offer to.
+    pub read_only: bool,
     /// 0-based page of its widget, and the widget rectangle (user space).
     pub page: Option<usize>,
     pub rect: Option<[f64; 4]>,
