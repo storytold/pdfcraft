@@ -25,6 +25,20 @@ pub use craft_ocr::*;
 pub use pdfcraft_fonts::TextPlan;
 pub use pdfcraft_fonts::helvetica_width;
 
+/// PdfCraft's own source-tree model directory (`assets/models/`), passed to
+/// `craft_ocr::Models::find_with_extra` so `cargo xtask models` works alongside `craft-ocr`.
+pub fn model_search_dirs() -> Vec<std::path::PathBuf> {
+    let extra = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/models");
+    Models::search_dirs_with_extra(&[extra])
+}
+
+/// Find OCR models using `$PDFCRAFT_MODELS`, packaged executable directories, and PdfCraft's
+/// `assets/models/` directory.
+pub fn find_models() -> Option<Models> {
+    let extra = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/models");
+    Models::find_with_extra(&[extra])
+}
+
 /// A word placed on a page, in PDF user space: the bottom-left corner of its box, and the
 /// vectors along its bottom edge (`across`, left → right as read) and its left edge (`up`).
 #[derive(Clone, Debug, PartialEq)]

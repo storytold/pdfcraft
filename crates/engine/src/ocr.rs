@@ -16,7 +16,7 @@ use pdfcraft_render::{PageInfo, PageRenderer, RenderConfig, RenderRequest, Reque
 
 pub use pdfcraft_ocr::{
     ConfidenceBand, DETECTION_MODEL, LANGUAGES, Line, MergeStrategy, Models, Ocr, OcrError, OcrImage, PlacedWord, RECOGNITION_MODEL, Recognizer,
-    StrategyOutcome, Word, band_for, is_suspect, lines_from_json, low_confidence,
+    StrategyOutcome, Word, band_for, find_models, is_suspect, lines_from_json, low_confidence, model_search_dirs,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use pdfcraft_ocr::tesseract;
@@ -423,7 +423,7 @@ fn models_installed_cached() -> bool {
     {
         return found;
     }
-    let found = Models::find().is_some();
+    let found = find_models().is_some();
     *slot = Some((found, Instant::now()));
     found
 }
@@ -494,7 +494,7 @@ pub fn engines_status() -> Vec<EngineStatus> {
 /// takes a location, because an agent must not choose which program runs; the tools report the
 /// default settings.)
 pub fn engines_status_for(settings: &OcrSettings) -> Vec<EngineStatus> {
-    let ocrs = ocrs_loaded() || Models::find().is_some();
+    let ocrs = ocrs_loaded() || find_models().is_some();
     let mut out = vec![EngineStatus { id: "ocrs", available: ocrs, why_not: (!ocrs).then(models_missing), program: None, version: None }];
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -533,7 +533,7 @@ pub fn engines_status_for(settings: &OcrSettings) -> Vec<EngineStatus> {
 /// Languages supported by the currently available OCR engines (`ocrs`, OS-native OCR, and
 /// `tesseract`), deduplicated with `"en"` first. Does not load the `ocrs` ONNX models.
 pub fn available_languages() -> Vec<(String, String)> {
-    let ocrs_ok = ocrs_loaded() || Models::find().is_some();
+    let ocrs_ok = ocrs_loaded() || find_models().is_some();
     #[cfg(not(target_arch = "wasm32"))]
     let tess = {
         let configured = std::env::var_os("PDFCRAFT_TESSERACT").map(|v| v.to_string_lossy().into_owned());
@@ -620,7 +620,7 @@ pub fn recognizers(settings: &OcrSettings) -> Result<Recognizers, String> {
     let cache = slot.get_or_insert_with(|| EngineCache { ocrs: None });
     if cache.ocrs.is_none() {
         // Cheap to re-attempt while the models are missing; expensive work is cached forever.
-        cache.ocrs = pdfcraft_ocr::OcrsRecognizer::find().ok().map(|r| Arc::new(r) as Arc<dyn Recognizer>);
+        cache.ocrs = find_models().and_then(|m| pdfcraft_ocr::OcrsRecognizer::load(&m).ok()).map(|r| Arc::new(r) as Arc<dyn Recognizer>);
     }
     let ocrs = cache.ocrs.clone();
     let os_rec: Option<Arc<dyn Recognizer>> = if matches!(settings.engine, EngineChoice::Auto) {
@@ -679,7 +679,7 @@ fn models_missing() -> String {
 pub fn available() -> bool {
     let configured = std::env::var_os("PDFCRAFT_TESSERACT").map(|v| v.to_string_lossy().into_owned());
     ocrs_loaded()
-        || Models::find().is_some()
+        || find_models().is_some()
         || tesseract_engine(configured.as_deref()).is_some()
         || pdfcraft_ocr::os_recognizer().is_some_and(|r| r.available())
 }
@@ -2495,7 +2495,7 @@ mod tests {
     fn non_english_auto_routing_and_available_languages() {
         let langs = available_languages();
         assert!(!langs.is_empty(), "{langs:?}");
-        if ocrs_loaded() || Models::find().is_some() {
+        if ocrs_loaded() || find_models().is_some() {
             assert!(langs.iter().any(|(c, _)| c == "en"), "{langs:?}");
         }
         let statuses = engines_status_for(&OcrSettings::default());
