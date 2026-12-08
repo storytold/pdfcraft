@@ -100,6 +100,16 @@ fn reading_colours_preference_round_trips() {
     });
     h.run_steps(4);
     assert_eq!(h.state().reading_colors, ReadingColors::default());
+    for preset in ["Off", "White on black"] {
+        pick_reading_colours(&mut h, preset);
+        pick_reading_colours(&mut h, "Custom");
+        let label = "Only change the colour of black text or line art";
+        h.get_by_label(label).scroll_to_me();
+        h.run_steps(2);
+        h.get_by_label(label).click();
+        h.run_steps(3);
+        assert!(h.state().reading_colors.params.unwrap().only_black, "custom controls are editable starting from {preset}");
+    }
     pick_reading_colours(&mut h, "White on black");
     assert_eq!(h.state().reading_colors, ReadingColors::WHITE_ON_BLACK, "the row applies immediately");
     h.get_by_label("OK").click();
