@@ -115,6 +115,15 @@ impl PdfCraftApp {
         if self.run_catalog_command(ctx, fired) {
             return;
         }
+        // The find bar's up and down arrows fire its Find Next / Find Previous commands from a click, and the click's
+        // command reaches the app rather than the bar, which only takes its keys (F3, Enter): step the active view's
+        // search here, or the arrows do nothing (#9529).
+        if matches!(id, "find.next" | "find.previous") {
+            if let Some(view) = self.active.and_then(|i| self.views.get_mut(i)) {
+                view.find_step(id == "find.next");
+            }
+            return;
+        }
         // In Organize the clipboard rows and keys are the picked pages' (the catalog enables them as
         // `page.copy`, `page.cut` and `page.paste`); the registry's text Copy itself stays off there.
         let organize = self.active.and_then(|i| self.views.get(i)).is_some_and(|v| v.organize);

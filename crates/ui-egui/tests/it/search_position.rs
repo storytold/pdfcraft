@@ -375,3 +375,31 @@ fn a_scroll_by_hand_after_a_step_lets_the_match_go() {
         v.viewport_rect().center()
     );
 }
+
+/// #9529 / #9465: clicking the find bar's down and up arrows steps through the matches, as F3 and Enter do.
+#[test]
+fn the_find_bars_arrows_step_through_the_matches() {
+    use egui_kittest::kittest::Queryable as _;
+    let mut h = harness();
+    let current = |h: &Harness<'static, PdfCraftApp>| h.state().views[0].find.as_ref().unwrap().matches.current();
+    let click = |h: &mut Harness<'static, PdfCraftApp>, label: &str| {
+        let p = h.query_all_by_label(label).next().unwrap_or_else(|| panic!("the {label} arrow")).rect().center();
+        h.hover_at(p);
+        h.run_steps(1);
+        h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+        h.run_steps(1);
+        h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+        h.run_steps(3);
+    };
+    let start = current(&h).expect("a current match");
+    click(&mut h, "Find Next");
+    click(&mut h, "Find Next");
+    assert_eq!(current(&h), Some(start + 2), "two clicks on the down arrow move two matches on");
+    click(&mut h, "Find Previous");
+    assert_eq!(current(&h), Some(start + 1), "the up arrow moves one back");
+    assert_match_shown(&h, "after the arrows");
+    // F3 goes to the bar itself, not through the app as the arrows' clicks do: it still moves one match, not two.
+    h.key_press(egui::Key::F3);
+    h.run_steps(3);
+    assert_eq!(current(&h), Some(start + 2), "F3 moves one match on");
+}
