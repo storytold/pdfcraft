@@ -3,6 +3,9 @@ use super::geometry::{drawn_text_box_rect, page_rotation, text_box_rect};
 use super::state::{ComposerKind, PageCx};
 use super::{CommentPrefs, CommentTool, DocInfo, DocView, Edit, LineEnding, Markup, NoteIcon, Rect, Shape};
 use craft::review::ui::thread::{CommentComposer, ComposerClose, ComposerDraft};
+use craft::ui::contract::{Bind, Props as _, Show as _};
+use craft::ui::runtime::focus::{self, FocusTarget};
+use craft::ui::text::TextField;
 
 /// The floating composer card (new note, new text box, edit). Returns the edit to apply.
 pub(crate) fn composer(ui: &mut egui::Ui, view: &mut DocView, info: &DocInfo, prefs: &CommentPrefs) -> Option<Edit> {
@@ -127,42 +130,35 @@ fn edit_on_page(ui: &mut egui::Ui, view: &mut DocView, page: usize, index: usize
     if !viewport.intersects(rect) {
         return None;
     }
-    let id = ui.scope_id().with(("free-text-on-page", page, index));
+    let id = egui::Id::unique(("free-text-on-page", view.view_key(), page, index));
     let c = view.session.comments.composer.as_mut()?;
-    let mut editor_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt(id));
-    editor_ui.set_clip_rect(viewport.intersect(rect));
-    let focused = ui.memory(|m| m.has_focus(id)) || c.focus;
-    let cancel = focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-    let submit = focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
-    let previous_cursor = egui::TextEdit::load_state(ui.ctx(), id).and_then(|state| state.cursor.char_range());
-    let response = egui::ScrollArea::vertical()
-        .max_height(rect.height())
-        .auto_shrink([false, false])
-        .show(&mut editor_ui, |ui| {
-            let output = egui::TextEdit::multiline(&mut c.text)
-                .id(id)
-                .hint_text(tl!("Edit text"))
-                .desired_rows(1)
-                .desired_width(ui.available_width())
-                .show(ui);
-            if let Some(cursor) = output.cursor_range
-                && (output.response.changed() || Some(cursor) != previous_cursor)
-            {
-                let caret = output.galley.pos_from_cursor(cursor.primary).translate(output.galley_pos.to_vec2());
-                ui.scroll_to_rect(caret, None);
+    let first_frame = c.focus;
+    let visible_rect = viewport.intersect(rect);
+    let cancel = ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    let submit = ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
+    let clicked_away =
+        !first_frame && ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|pos| !visible_rect.contains(pos)));
+    // Let the editor receive pointer input above the canvas's annotation handles.
+    let field = egui::Area::new(id.with("overlay"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(rect.min)
+        .default_size(rect.size())
+        .constrain(false)
+        .fade_in(false)
+        .show(ui.ctx(), |ui| {
+            ui.set_clip_rect(visible_rect);
+            ui.set_min_size(rect.size());
+            // The multiline field scrolls inside its assigned rectangle and follows the caret.
+            let field = TextField::new(tl!("Edit text"), Bind::bound(&mut c.text)).id(id).lines(2).keep_caret_on_open().submits().show_at(ui, rect);
+            if !ui.is_sizing_pass() && std::mem::take(&mut c.focus) {
+                focus::request(ui.ctx(), FocusTarget::Id(field.response.id));
             }
-            output.response.response
+            field
         })
-        .inner
-        .on_hover_text(tl!("Ctrl+Enter to save, Esc to cancel"));
-    // Egui may clear focus for Escape before this widget runs.
-    let cancel = cancel || (response.lost_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)));
-    let first_frame = std::mem::take(&mut c.focus);
-    if first_frame && !cancel && !submit {
-        response.request_focus();
-    }
-    if cancel || submit || (!first_frame && response.lost_focus()) {
-        response.surrender_focus();
+        .inner;
+    let tabbed_away = ui.input(|i| i.key_pressed(egui::Key::Tab)) && !focus::is_focused(ui.ctx(), field.response.id);
+    let cancel = cancel || field.escaped;
+    if cancel || submit || field.submitted || clicked_away || tabbed_away {
         let text = view.session.comments.composer.take()?.text;
         if !cancel && text != original {
             return Some(Edit::SetAnnotationContents { page, index, text });

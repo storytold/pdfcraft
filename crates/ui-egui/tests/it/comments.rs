@@ -4560,7 +4560,7 @@ fn hotbar_picker_adds_and_runs_freehand_highlight() {
     assert_eq!(h.state().quick_tool, QuickTool::Comment(pdfcraft_ui_egui::comments::CommentTool::Ink));
 }
 
-fn edit_composer_preserves_only_typewriter_whitespace(kind: u8) {
+fn edit_composer_preserves_freetext_whitespace(kind: u8) {
     let shots = std::env::var_os("PDFCRAFT_COMPOSER_SHOTS").is_some();
     let _gpu = shots.then(crate::gpu);
     use pdfcraft_engine::{Edit, NewAnnotation, NoteIcon, Shape, Style};
@@ -4621,6 +4621,18 @@ fn edit_composer_preserves_only_typewriter_whitespace(kind: u8) {
     let c = h.state().views[0].session.comments.composer.as_ref().expect("the edit composer is open");
     assert_eq!(c.page, 1);
     assert_eq!(c.kind, pdfcraft_ui_egui::comments::ComposerKind::Edit(0));
+    if kind != 2 {
+        assert!(
+            h.query_all_by(|node| node.role() == Role::MultilineTextInput && node.rect().contains(point)).next().is_some(),
+            "the FreeText editor is over the annotation"
+        );
+        let frame = rect_of(&h, "Original");
+        h.key_press(egui::Key::ArrowLeft);
+        h.run_steps(2);
+        assert_eq!(rect_of(&h, "Original"), frame, "the caret key does not move the annotation");
+        h.key_press(egui::Key::ArrowRight);
+        h.run_steps(2);
+    }
     h.input_mut().events.push(egui::Event::Text(" edited\n\n".into()));
     h.step();
     h.run_steps(2);
@@ -4628,7 +4640,11 @@ fn edit_composer_preserves_only_typewriter_whitespace(kind: u8) {
     if shots {
         h.render().unwrap().save(format!("/tmp/5954-composer-{kind}.png")).unwrap();
     }
-    h.get_all_by_label("Save").last().unwrap().click();
+    if kind == 2 {
+        h.get_all_by_label("Save").last().unwrap().click();
+    } else {
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
+    }
     h.run_steps(3);
     assert!(h.state().views[0].session.comments.composer.is_none());
     let id = h.state().views[0].id;
@@ -4639,8 +4655,8 @@ fn edit_composer_preserves_only_typewriter_whitespace(kind: u8) {
     let annots = cos.resolve(pages[1].dict.get(b"Annots").unwrap());
     let annot = cos.resolve(&annots.as_array().unwrap()[0]);
     let contents = cos.resolve(annot.as_dict().unwrap().get(b"Contents").unwrap());
-    let expected = if kind == 0 { "Original edited\n\n" } else { "Original edited" };
-    assert_eq!(contents.as_string().unwrap().to_text(), expected, "only a typewriter edit preserves trailing blank lines");
+    let expected = if kind == 2 { "Original edited" } else { "Original edited\n\n" };
+    assert_eq!(contents.as_string().unwrap().to_text(), expected, "FreeText edits preserve trailing blank lines");
     let mut reopened = pdfcraft_engine::Session::new();
     let again = reopened.open("edited.pdf", None, bytes, None).unwrap();
     let saved = reopened.get(again).unwrap().info.annotations.iter().find(|a| a.page == 1 && a.index == 0).unwrap();
@@ -4648,15 +4664,15 @@ fn edit_composer_preserves_only_typewriter_whitespace(kind: u8) {
 }
 
 #[test]
-fn typewriter_edit_composer_keeps_trailing_blank_lines() {
-    edit_composer_preserves_only_typewriter_whitespace(0);
+fn freetext_editors_keep_trailing_blank_lines() {
+    for kind in [0, 1] {
+        edit_composer_preserves_freetext_whitespace(kind);
+    }
 }
 
 #[test]
-fn other_edit_composers_keep_trimming_trailing_whitespace() {
-    for kind in [1, 2] {
-        edit_composer_preserves_only_typewriter_whitespace(kind);
-    }
+fn note_edit_composer_keeps_trimming_trailing_whitespace() {
+    edit_composer_preserves_freetext_whitespace(2);
 }
 
 /// ⌘-click (Ctrl on Linux and Windows) adds comments to the selection and takes one out again;
