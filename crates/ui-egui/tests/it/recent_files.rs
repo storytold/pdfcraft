@@ -122,7 +122,8 @@ fn the_longest_list_scrolls_in_the_smallest_window_down_to_clear() {
     support::menu_row(&h, "Open Recent").hover();
     h.run_steps(3);
     let foot = |h: &Harness<'static, PdfCraftApp>| support::menu_row(h, "Clear Recent Files").rect().max.y;
-    assert!(foot(&h) > 520.0, "fifty rows run past the smallest window");
+    let hidden = support::menu_row(&h, "Clear Recent Files").rect();
+    assert!(hidden.height() < 1.0 && hidden.max.y <= 520.0, "fifty rows run past the smallest window: the foot is scrolled out of view {hidden:?}");
     support::menu_row(&h, "1.pdf").hover();
     h.run_steps(2);
     h.event(egui::Event::MouseWheel {
@@ -133,7 +134,8 @@ fn the_longest_list_scrolls_in_the_smallest_window_down_to_clear() {
         source: egui::MouseWheelSource::Unknown,
     });
     h.run_steps(8);
-    assert!(foot(&h) <= 520.0, "the wheel brings the foot of the menu into view");
+    let shown = support::menu_row(&h, "Clear Recent Files").rect();
+    assert!(shown.height() > 1.0 && foot(&h) <= 520.0, "the wheel brings the foot of the menu into view {shown:?}");
     support::menu_row(&h, "Clear Recent Files").click();
     h.run_steps(3);
     assert!(h.state().recent.is_empty());
