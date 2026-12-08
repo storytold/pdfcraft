@@ -69,3 +69,7 @@ craft-tiff = { workspace = true }
 pdfcraft-testkit = { workspace = true }
 # JBIG2 fixtures (`encode_jbig2_generic`).
 pdfcraft-filters = { workspace = true }
+
+[features]
+default = ["wingman"]
+wingman = []

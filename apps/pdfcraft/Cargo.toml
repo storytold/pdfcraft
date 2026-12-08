@@ -80,3 +80,7 @@ winresource = "0.1"
 
 [target.'cfg(windows)'.dependencies]
 craft-update = { workspace = true }
+
+[features]
+default = ["wingman"]
+wingman = []

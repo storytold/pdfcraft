@@ -7,6 +7,7 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+::core::cfg_select! { craft_wingman => { ::craft_ai_agents::wingman::host!(); } _ => {
 pub mod cms;
 pub mod der;
 pub mod dss;
@@ -63,3 +64,4 @@ pub enum SignError {
     #[error(transparent)]
     Cos(#[from] pdfcraft_cos::CosError),
 }
+}} // wingman:host

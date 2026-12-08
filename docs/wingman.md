@@ -11,3 +11,5 @@ Adding or removing the sibling checkout changes Cargo's dependency graph. Run th
 Enable **Preferences → General → Show Wingman pane** and select **Wingman** on the mode toolbar. Open a PDF to use page and editing tools.
 
 [PdfCraft tool guide](https://github.com/CommanderTurtle/craft-ai-integrations/blob/feat/wingman/integrations/wingman/editors/pdfcraft/docs/wingman.md)
+
+`cargo build --release --features wingman` explicitly selects the default-enabled integration; `--all-features` includes it too. The adjacent checkout is still required: no Wingman code is downloaded or bundled when it is absent, and Cargo reports that the feature was skipped. Plain `cargo build --release` continues to include it automatically when present.

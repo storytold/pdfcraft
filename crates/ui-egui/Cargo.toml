@@ -126,3 +126,7 @@ craft-update = { workspace = true, features = ["screen-testing"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 tempfile = "3.27"
+
+[features]
+default = ["wingman"]
+wingman = []

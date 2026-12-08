@@ -7341,7 +7341,8 @@ fn screen_and_field_primary_actions_are_removed() {
     for r in [6, 7] {
         assert!(!doc.get(ObjRef::new(r, 0)).as_dict().unwrap().contains(b"A"), "object {r} keeps its action");
     }
-    assert_no_secret(&doc, b"SCRIPT_PAYLOAD");
+    let saved = write_full(&doc, &SaveOptions::default()).unwrap();
+    assert!(!saved.windows(14).any(|w| w == b"SCRIPT_PAYLOAD"), "the script is still in the file");
 }
 
 /// A field written in place in `/Fields` has no object to update: its `/A` is cleared where it
@@ -7363,7 +7364,8 @@ fn removing_actions_clears_a_direct_field_action() {
     let fields = doc.resolve(cat.get(b"AcroForm").unwrap()).as_dict().unwrap().get(b"Fields").unwrap().clone();
     let field = doc.resolve(doc.resolve(&fields).as_array().unwrap().first().unwrap()).as_dict().unwrap().clone();
     assert!(!field.contains(b"A"), "the direct field keeps its action: {field:?}");
-    assert_no_secret(&doc, b"SCRIPT_PAYLOAD");
+    let saved = write_full(&doc, &SaveOptions::default()).unwrap();
+    assert!(!saved.windows(14).any(|w| w == b"SCRIPT_PAYLOAD"), "the script is still in the file");
 }
 
 /// Field graphs a file can draw in few objects: a field written in place under a `/Kids` array that
@@ -7386,7 +7388,8 @@ fn field_walks_end_on_cyclic_and_shared_kids_arrays() {
     let counts: HashMap<Hidden, usize> = scan(&doc).into_iter().collect();
     assert_eq!(counts[&Hidden::LinksActionsScripts], 1, "the cycle's one action");
     remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap();
-    assert_no_secret(&doc, b"SCRIPT_PAYLOAD");
+    let saved = write_full(&doc, &SaveOptions::default()).unwrap();
+    assert!(!saved.windows(14).any(|w| w == b"SCRIPT_PAYLOAD"), "the script is still in the file");
 
     let mut objs = page("[5 0 R 6 0 R]");
     objs.push(b"<< /T (p) /Kids 7 0 R >>".to_vec());

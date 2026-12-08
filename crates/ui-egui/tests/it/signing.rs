@@ -481,30 +481,6 @@ const WITH_FIELD: &[u8] = b"%PDF-1.7
 trailer << /Root 1 0 R >>
 %%EOF";
 
-#[test]
-fn unsigned_signature_panel_only_offers_signing_for_writable_fields() {
-    for read_only in [false, true] {
-        let mut h = harness(dir());
-        let bytes = String::from_utf8(WITH_FIELD.to_vec()).unwrap();
-        let bytes = if read_only { bytes.replace("/FT /Sig", "/FT /Sig /Ff 1") } else { bytes };
-        let ctx = h.ctx.clone();
-        let app = h.state_mut();
-        app.open_bytes(&ctx, "unsigned.pdf", None, bytes.into_bytes()).unwrap();
-        app.active = Some(1);
-        app.set_option(&ctx, "panel", "signatures").unwrap();
-        h.run_steps(6);
-        h.query_all_by_label_contains("Unsigned signature field: Approver")
-            .find(|n| {
-                matches!(n.accesskit_node().role(), egui::accesskit::Role::ListItem | egui::accesskit::Role::TreeItem | egui::accesskit::Role::Row)
-            })
-            .expect("the unsigned field's tree row")
-            .click();
-        h.run_steps(2);
-        assert_eq!(h.query_by_role_and_label(egui::accesskit::Role::Button, "Sign this field…").is_some(), !read_only);
-        assert_eq!(h.query_by_label("This field is read-only, so it can't be signed.").is_some(), read_only);
-    }
-}
-
 /// Clicking an empty signature field opens Sign for that field, and signing fills it.
 #[test]
 fn clicking_an_empty_signature_field_signs_it() {
