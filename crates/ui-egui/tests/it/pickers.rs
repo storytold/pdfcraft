@@ -1164,6 +1164,29 @@ fn files_written_from_an_attachments_tab_carry_the_documents_zone() {
     }
 }
 
+/// Windows: the zone an attachment's tab recorded goes when the tab closes its document, so the
+/// record doesn't outlive it (#7888).
+#[cfg(windows)]
+#[test]
+fn closing_an_attachments_tab_forgets_its_zone() {
+    let mut h = harness(&[]);
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "outer.pdf", None, attachment_pdf("inner.pdf", &fixture(1))).unwrap();
+    h.steps(4);
+    let parent = h.state().views.last().unwrap().id;
+    h.state_mut().attachment_action(&ctx, parent, 0, true);
+    h.steps(2);
+    let tab = h.state().views.len() - 1;
+    let inner = h.state().views[tab].id;
+    assert_ne!(inner, parent, "the attachment opens as a tab of its own");
+    assert!(h.state().attachment_zone(inner).is_some(), "the attachment's tab records a zone");
+
+    h.state_mut().close_tab(tab);
+    h.steps(1);
+    assert!(h.state().session.get(inner).is_none(), "closing the tab closes its document");
+    assert!(h.state().attachment_zone(inner).is_none(), "the closed document's zone is forgotten");
+}
+
 /// Every file the host's file service wrote anywhere, once each, sorted: the writes go through it, not to disk.
 fn files_written(h: &Rig) -> Vec<std::path::PathBuf> {
     let mut out = h.files.written();

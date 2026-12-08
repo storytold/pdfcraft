@@ -637,6 +637,12 @@ impl PdfCraftApp {
         Ok(Some(id))
     }
 
+    /// The Mark-of-the-Web document `id` recorded when it opened from an attachment (#7888), while
+    /// it is open. `None` off Windows.
+    pub fn attachment_zone(&self, id: DocId) -> Option<&[u8]> {
+        self.attachment_zones.get(&id).map(Vec::as_slice)
+    }
+
     /// Windows: give `path`, just written from document `id`, the zone `id` recorded when it
     /// opened from an attachment (#7888). Best effort, as for a saved attachment (#3990): a
     /// volume without alternate data streams can't carry it.
@@ -1200,6 +1206,7 @@ impl PdfCraftApp {
                 self.closed_tabs.push(path);
             }
             self.placed_signatures.remove(&id);
+            self.attachment_zones.remove(&id);
             self.forget_recovery(id);
             self.session.close(id);
         }
