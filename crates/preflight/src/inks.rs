@@ -17,7 +17,7 @@ const MAX_DEPTH: u8 = 128;
 /// Objects, direct or indirect, one document's page walks look at in all. Past it, pages are not
 /// followed further and [`InkList::complete`] is false.
 const MAX_VISITS: usize = 1 << 22;
-/// Distinct spot inks listed; the four process inks are always kept. Further names are counted in
+/// Distinct spot inks listed; a named process ink is always kept. Further names are counted in
 /// [`InkList::dropped`].
 pub const MAX_INKS: usize = 1024;
 /// Distinct alternate spaces kept for one ink. Past it, [`InkList::complete`] is false.
