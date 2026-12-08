@@ -140,13 +140,13 @@ fn coded_samples(
         // follows the JPEG's markers; read it into `decode_dct` if such scans turn up.
         let transform = |p: &Object| crate::globals::followed(doc, p).as_dict().is_some_and(|p| p.contains(b"ColorTransform"));
         // The lone filter's parameters are a dictionary or the entry of a one-filter array, through
-        // any references.
-        let own_transform = match s.dict.get(b"DecodeParms").map(|p| crate::globals::followed(doc, p)).as_deref() {
+        // any references: `/DecodeParms`, or `/DP`, which PdfCraft's renderer reads first.
+        let own_transform = |key: &[u8]| match s.dict.get(key).map(|p| crate::globals::followed(doc, p)).as_deref() {
             Some(Object::Array(a)) => a.iter().any(transform),
             Some(p) => transform(p),
             None => false,
         };
-        if own_transform || s.dict.int(b"BitsPerComponent") != Some(8) {
+        if own_transform(b"DP") || own_transform(b"DecodeParms") || s.dict.int(b"BitsPerComponent") != Some(8) {
             return None;
         }
         let n = device_components(doc, s)?;

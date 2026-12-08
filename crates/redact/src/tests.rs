@@ -6414,6 +6414,8 @@ fn mismatched_jpeg_dimensions_and_dct_filter_chains_fail_closed() {
         // A `/ColorTransform` of the image's own, in either form, is removed whole.
         ("/Filter /DCTDecode /DecodeParms << /ColorTransform 0 >>", jpeg.as_slice()),
         ("/Filter [/DCTDecode] /DecodeParms [<< /ColorTransform 0 >>]", jpeg.as_slice()),
+        // Under `/DP` too, which PdfCraft's renderer reads before `/DecodeParms`.
+        ("/Filter /DCTDecode /DP << /ColorTransform 0 >>", jpeg.as_slice()),
     ] {
         let img = stream(&format!("/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace /DeviceGray /BitsPerComponent 8 {filter}"), data);
         let mut doc = one_page(b"q 300 0 0 300 0 0 cm /Im0 Do Q", "/XObject << /Im0 7 0 R >>", vec![img]);

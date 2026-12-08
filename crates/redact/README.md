@@ -53,7 +53,7 @@ clear_marks(&mut doc, None)?;                        // remove marks without app
   clearing spent: past it `apply` is refused as one clearing too many images is
   (`RedactError::ImagesPastAllowance`), and `remove_hidden`, which chose no pages, as one past the
   run's budget. JPEG and JPEG 2000 images in another colour
-  space (ICCBased, Indexed), image masks, a JPEG with a `/ColorTransform` of its own, JPEG 2000
+  space (ICCBased, Indexed), image masks, a JPEG with a `/ColorTransform` of its own (under `/DecodeParms` or `/DP`), JPEG 2000
   with alpha, with a palette or an sYCC or CIELab colour box under a named colour space or a component mapping of more than four
   entries or more than one tile for every 64 pixels, a JPEG or JPEG 2000 image whose data is in another file (`/F`), and data that doesn't decode to the dictionary's size are removed whole (fail-closed), and so is a JBIG2 image whose page isn't its size (the renderer
   draws the whole page into the image, so the rows cleared wouldn't be the ones shown) or of more
