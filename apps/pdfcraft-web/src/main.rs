@@ -35,7 +35,8 @@ fn main() {
                         pending_bytes: usize::try_from(host::MAX_OPEN_BYTES).unwrap_or(usize::MAX),
                         ..craft::platform::browser_files::PickLimits::DEFAULT
                     };
-                    let files = craft::platform::browser_files::BrowserFiles::new(move || wake.wake())
+                    let file_wake = wake.clone();
+                    let files = craft::platform::browser_files::BrowserFiles::new(move || file_wake.wake())
                         .limits(limits)
                         .page_saves(craft_web_host::files::page_save);
                     let app_host = craft::host::Host::builder(pdfcraft_ui_egui::APP_INFO)
@@ -100,7 +101,7 @@ fn main() {
                     if query_param("control").is_some() {
                         let (requests, receiver) = std::sync::mpsc::channel();
                         app.attach_control(craft::automation::ControlChannel::new(receiver));
-                        api::install(requests);
+                        api::install(requests, wake);
                     }
                     Ok(Box::new(app))
                 }),
