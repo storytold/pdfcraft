@@ -14,7 +14,18 @@ use craft::ui::list::{List, ListRow, ThumbAspect};
 use craft::ui::patterns::panels::Inspector;
 use craft::ui::primitives::textures::TextureState;
 use craft::ui::runtime::focus::FocusRequest;
-use craft::ui::text::{RunWord, TextField, WordRun, WordState};
+use craft::ui::text::{RunWord, TextField, WordRange, WordRun, WordState};
+
+/// A recognized word's key, `(page, word)`. The word run orders and names its words by key, so the
+/// key shows as `page:word`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct WordKey(usize, usize);
+
+impl std::fmt::Display for WordKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}", self.0, self.1)
+    }
+}
 use egui::Rect;
 use pdfcraft_engine::ocr::{OcrPage, is_suspect};
 
@@ -98,15 +109,15 @@ pub(super) fn text(app: &PdfCraftApp, ui: &mut egui::Ui, n: &mut Intents) {
         Text::new(tl!("OCR complete — no text recognized on this page.")).shade(Shade::Muted).role(TypeRole::Caption).show(ui);
         return;
     }
-    let words: Vec<RunWord<(usize, usize)>> = pg
+    let words: Vec<RunWord<WordKey>> = pg
         .words
         .iter()
         .enumerate()
         .map(|(wi, w)| {
-            let key = (pg.page, wi);
-            let state = if v.is_removed(key) {
+            let key = WordKey(pg.page, wi);
+            let state = if v.is_removed((key.0, key.1)) {
                 WordState::Struck
-            } else if v.is_corrected(key) {
+            } else if v.is_corrected((key.0, key.1)) {
                 WordState::Underlined
             } else {
                 WordState::Normal
@@ -116,8 +127,10 @@ pub(super) fn text(app: &PdfCraftApp, ui: &mut egui::Ui, n: &mut Intents) {
         .collect();
     // A long page scrolls inside the pane, as production capped it, so the inspector under it stays in view.
     Stack::new().scroll(craft::ui::contract::Scroll::vertical()).room_height(TEXT_ROOM).show(ui, |ui, _| {
-        if let Some(key) = WordRun::new(tl!("Recognized text"), &words, Bind::given(v.selected)).show(ui).picked {
-            n.select_word = Some(key);
+        if let Some(key) =
+            WordRun::new(tl!("Recognized text"), &words, Bind::given(v.selected.map(|k| WordRange::one(WordKey(k.0, k.1))))).show(ui).picked
+        {
+            n.select_word = Some((key.0, key.1));
         }
     });
 }
