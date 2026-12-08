@@ -71,9 +71,9 @@ pub(crate) fn tree_root(doc: &Document) -> Option<Dict> {
     cat.get(b"StructTreeRoot").map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned())
 }
 
-/// Most nodes, entries and the deepest `/Kids` level a parent-tree index reads.
+/// Most nodes, `/Nums` pairs inspected and the deepest `/Kids` level a parent-tree index reads.
 const MAX_TREE_NODES: usize = 1 << 16;
-const MAX_TREE_ENTRIES: usize = 1 << 20;
+const MAX_TREE_PAIRS: usize = 1 << 20;
 const MAX_TREE_DEPTH: usize = 32;
 
 /// A number-tree node's readable `/Limits`.
@@ -86,15 +86,15 @@ fn limits(doc: &Document, node: &Dict) -> Option<(i64, i64)> {
 /// The structure tree's `/ParentTree` number tree (ISO 32000-1 §7.9.7, §14.7.4.4) as key → value,
 /// read once per check. An entry counts only where its node's `/Limits`, and those of every node
 /// above it, admit its key; a node without readable limits admits every key, and the first of
-/// duplicate keys wins. Nodes, entries or levels past the bounds are left out, so their keys find
-/// nothing.
+/// duplicate keys wins. A node met again by reference is read once. Nodes, pairs or levels past
+/// the bounds are left out, so their keys find nothing.
 pub(crate) fn parent_tree(doc: &Document) -> HashMap<i64, Object> {
     let mut out = HashMap::new();
-    let Some(root) = tree_root(doc).and_then(|t| t.get(b"ParentTree").cloned()).and_then(|p| doc.resolve(&p).as_dict().cloned()) else {
-        return out;
-    };
+    let Some(root) = tree_root(doc).and_then(|t| t.get(b"ParentTree").cloned()) else { return out };
+    let mut seen: HashSet<ObjRef> = root.as_ref().into_iter().collect();
+    let Some(root) = doc.resolve(&root).as_dict().cloned() else { return out };
     let mut stack = vec![(root, 0usize, i64::MIN, i64::MAX)];
-    let mut nodes = 0usize;
+    let (mut nodes, mut pairs) = (0usize, 0usize);
     while let Some((d, depth, lo, hi)) = stack.pop() {
         nodes = nodes.saturating_add(1);
         if nodes > MAX_TREE_NODES {
@@ -109,7 +109,8 @@ pub(crate) fn parent_tree(doc: &Document) -> HashMap<i64, Object> {
         }
         if let Some(nums) = d.get(b"Nums").and_then(|n| doc.resolve(n).as_array().cloned()) {
             for [k, v] in nums.as_chunks::<2>().0 {
-                if out.len() >= MAX_TREE_ENTRIES {
+                pairs = pairs.saturating_add(1);
+                if pairs > MAX_TREE_PAIRS {
                     return out;
                 }
                 if let Some(k) = doc.resolve(k).as_int()
@@ -124,7 +125,8 @@ pub(crate) fn parent_tree(doc: &Document) -> HashMap<i64, Object> {
             && let Some(kids) = d.get(b"Kids").and_then(|k| doc.resolve(k).as_array().cloned())
         {
             let room = MAX_TREE_NODES.saturating_sub(nodes).saturating_sub(stack.len());
-            let kids = kids.iter().take(room).filter_map(|k| doc.resolve(k).as_dict().cloned());
+            let fresh = kids.iter().filter(|k| k.as_ref().is_none_or(|r| seen.insert(r)));
+            let kids = fresh.take(room).filter_map(|k| doc.resolve(k).as_dict().cloned());
             let kids: Vec<_> = kids.map(|kd| (kd, depth.saturating_add(1), lo, hi)).collect();
             stack.extend(kids.into_iter().rev());
         }

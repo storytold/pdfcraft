@@ -22,13 +22,38 @@ pub(crate) struct Scan {
     pub fonts: BTreeMap<usize, BTreeSet<ObjRef>>,
     /// Pages read only in part: content or forms past the page's decode budget are missing.
     pub incomplete: BTreeSet<usize>,
-    /// (`/StructParent` key, XObject) → whether the two are linked, see `Walk::linked`.
-    linked: BTreeMap<(i64, ObjRef), bool>,
+    /// Structure element → the objects its `/K` points at by OBJR, see `Walk::linked`; `None`
+    /// for a value that is no structure element.
+    objr_targets: HashMap<Element, Option<HashSet<ObjRef>>>,
     /// The parent tree, read the first time an XObject's `/StructParent` is looked up.
     parent_tree: Option<HashMap<i64, Object>>,
 }
 
 const MAX_FORM_DEPTH: usize = 12;
+
+/// A parent-tree value: an indirect structure element, shared by every key that names it, or a
+/// direct one, known by its key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Element {
+    Indirect(ObjRef),
+    Direct(i64),
+}
+
+/// The objects structure element `e` points at by OBJR (`/Type /OBJR` with an `/Obj`
+/// reference, ISO 32000-1 §14.7.4.3), or `None` when `e` has no `/S` and so is no element.
+fn objr_targets(doc: &Document, e: &Dict) -> Option<HashSet<ObjRef>> {
+    if !e.contains(b"S") {
+        return None;
+    }
+    let kids = match e.get(b"K").map(|k| (*doc.resolve(k)).clone()) {
+        Some(Object::Array(a)) => a,
+        Some(k) => vec![k],
+        None => Vec::new(),
+    };
+    let objr = |d: &Dict| d.get(b"Type").map(|t| doc.resolve(t)).and_then(|t| t.as_name().map(|n| n == b"OBJR")).unwrap_or(false);
+    let targets = kids.iter().filter_map(|k| doc.resolve(k).as_dict().filter(|d| objr(d)).and_then(|d| d.get(b"Obj")).and_then(Object::as_ref));
+    Some(targets.collect())
+}
 
 impl Scan {
     pub fn run(doc: &Document, pages: &[Page], list: &[usize]) -> Scan {
@@ -73,25 +98,11 @@ impl Walk<'_> {
     fn linked(&mut self, r: ObjRef, x: &Dict) -> bool {
         let Some(key) = x.get(b"StructParent").and_then(|o| self.doc.resolve(o).as_int()) else { return false };
         let doc = self.doc;
-        let parent_tree = &mut self.scan.parent_tree;
-        *self.scan.linked.entry((key, r)).or_insert_with(|| {
-            let tree = parent_tree.get_or_insert_with(|| crate::alt::parent_tree(doc));
-            let Some(e) = tree.get(&key).and_then(|v| doc.resolve(v).as_dict().cloned()) else { return false };
-            if !e.contains(b"S") {
-                return false;
-            }
-            let kids = match e.get(b"K").map(|k| (*doc.resolve(k)).clone()) {
-                Some(Object::Array(a)) => a,
-                Some(k) => vec![k],
-                None => Vec::new(),
-            };
-            kids.iter().any(|k| {
-                doc.resolve(k).as_dict().is_some_and(|d| {
-                    d.get(b"Type").map(|t| doc.resolve(t)).and_then(|t| t.as_name().map(|n| n == b"OBJR")).unwrap_or(false)
-                        && d.get(b"Obj").and_then(Object::as_ref) == Some(r)
-                })
-            })
-        })
+        let tree = self.scan.parent_tree.get_or_insert_with(|| crate::alt::parent_tree(doc));
+        let Some(v) = tree.get(&key) else { return false };
+        let id = v.as_ref().map_or(Element::Direct(key), Element::Indirect);
+        let targets = self.scan.objr_targets.entry(id).or_insert_with(|| doc.resolve(v).as_dict().and_then(|e| objr_targets(doc, e)));
+        targets.as_ref().is_some_and(|t| t.contains(&r))
     }
 
     fn sub(&self, res: &Dict, key: &[u8]) -> Dict {

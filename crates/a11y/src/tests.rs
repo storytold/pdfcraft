@@ -2272,6 +2272,20 @@ fn siblings_whose_limits_exclude_the_key_do_not_use_up_the_lookup() {
     assert_eq!(untagged_findings(&doc), Vec::<String>::new());
 }
 
+#[test]
+fn a_parent_tree_listing_itself_as_kids_is_read_once() {
+    // The root names itself twice among its /Kids, beside many /Nums pairs that hold no key the
+    // page uses; keys in its real kids still resolve, and only those.
+    let nums: Vec<String> = (0..20_000).map(|i| format!("{} null", i + 100)).collect();
+    let tree = format!("<< /Kids [9 0 R 9 0 R 10 0 R 9 0 R 11 0 R] /Nums [{}] >>", nums.join(" "));
+    for image in LINKED {
+        let tagged = loose_xobject_page_in("q 10 0 0 10 0 0 cm /Im Do Q", image, "", "", &tree);
+        assert_eq!(untagged_findings(&tagged), Vec::<String>::new(), "{image}");
+    }
+    let loose = loose_xobject_page_in("q 10 0 0 10 0 0 cm /Im Do Q", "/StructParent 4", "", "", &tree);
+    assert_eq!(untagged_findings(&loose), ["Page 1: 1 untagged content item"]);
+}
+
 fn untagged_findings(doc: &Document) -> Vec<String> {
     let r = checked(doc, &[Rule::TaggedContent]);
     r.result(Rule::TaggedContent).unwrap().findings.iter().map(|f| f.message.clone()).collect()
