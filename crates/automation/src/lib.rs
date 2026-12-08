@@ -31,6 +31,8 @@ mod measure;
 mod measure_groups;
 mod model3d;
 mod model_render;
+#[cfg(not(target_arch = "wasm32"))]
+mod ocr_models;
 mod print_colour;
 mod printing;
 mod reading;
