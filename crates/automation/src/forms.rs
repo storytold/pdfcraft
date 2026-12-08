@@ -350,10 +350,14 @@ impl Automation {
                 if f.kind == FormFieldKind::Signature {
                     // By the field dictionary, not the name: a name can carry white space the
                     // signature list trims, or repeat across fields.
-                    let sig = doc.signatures.iter().find(|s| !s.doc_timestamp && s.field_ref == Some(f.obj));
+                    // A document timestamp held by the field fills it too (Documenso writes
+                    // `Timestamp_1` that way): signed, with the timestamp authority as signer, as
+                    // sign_list reads it, and doc_timestamp telling it from a signature.
+                    let sig = doc.signatures.iter().find(|s| s.field_ref == Some(f.obj));
                     let signed = sig.is_some_and(|s| s.signed);
                     o.insert("signed".into(), json!(signed));
                     if let Some(s) = sig.filter(|_| signed) {
+                        o.insert("doc_timestamp".into(), json!(s.doc_timestamp));
                         o.insert("signer".into(), json!(s.signer));
                         o.insert("date".into(), json!(s.date));
                         o.insert("reason".into(), json!(s.reason));
