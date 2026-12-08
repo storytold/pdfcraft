@@ -40,13 +40,21 @@ pub enum FillTool {
 pub const FILL_TOOLS: [FillTool; 8] =
     [FillTool::Text, FillTool::Cross, FillTool::Check, FillTool::Dot, FillTool::Line, FillTool::Date, FillTool::Signature, FillTool::Initials];
 
+// The shared pad is 460 × 150 and normalizes each screen-space axis independently.
+const PAD_HEIGHT_OVER_WIDTH: f32 = 150.0 / 460.0;
+
+/// Convert to PDF's upward Y in pad-width units, as expected by both ink and signing graphics.
+fn pdf_stroke_point([x, y]: [f32; 2]) -> [f64; 2] {
+    [f64::from(x), f64::from((1.0 - y) * PAD_HEIGHT_OVER_WIDTH)]
+}
+
 /// A saved signature as the graphic of a visible digital signature. `None` for typed text the
 /// signature face has nothing to draw for, or an image the engine refuses.
 pub fn graphic(sig: &SavedSignature) -> Option<pdfcraft_engine::sign::Graphic> {
     match sig {
-        SavedSignature::Drawn(strokes) => Some(pdfcraft_engine::sign::Graphic::Strokes(
-            strokes.iter().map(|s| s.iter().map(|p| [f64::from(p[0]), f64::from(p[1])]).collect()).collect(),
-        )),
+        SavedSignature::Drawn(strokes) => {
+            Some(pdfcraft_engine::sign::Graphic::Strokes(strokes.iter().map(|s| s.iter().copied().map(pdf_stroke_point).collect()).collect()))
+        }
         SavedSignature::Typed(text) => pdfcraft_engine::typed_signature_graphic(text),
         SavedSignature::Image(image) => engine_image(image).map(|i| i.graphic()),
     }
@@ -203,16 +211,15 @@ pub fn typed_with(page: usize, at: [f64; 2], text: &str, size: f64, rotation: i6
     Edit::AddAnnotation(NewAnnotation { page, shape, style, contents: text.to_string(), author: author.to_string() })
 }
 
-/// Place a saved signature (strokes normalised to a 0–1 box, y up) with its left edge at `at`,
+/// Place a saved signature (strokes from the screen-space signature pad) with its left edge at `at`,
 /// 150 pt wide. Left, centred and upright are as displayed on a page turned by `rotation` (its
 /// `/Rotate`), so the strokes are turned back into user space.
 pub fn signature_at(page: usize, at: [f64; 2], strokes: &[Vec<[f32; 2]>], rotation: i64, author: &str) -> Option<Edit> {
     let w = 150.0;
-    let (min_y, max_y) = strokes.iter().flatten().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p[1]), b.max(p[1])));
-    if !min_y.is_finite() {
-        return None;
-    }
-    let h = f64::from(max_y - min_y).max(0.05) * w;
+    let mut points = strokes.iter().flatten().copied().map(pdf_stroke_point);
+    let first_y = points.next()?[1];
+    let (min_y, max_y) = points.fold((first_y, first_y), |(lo, hi), p| (lo.min(p[1]), hi.max(p[1])));
+    let center_y = (min_y + max_y) / 2.0;
     // Displayed right and up as user-space unit vectors (the identity on an unturned page).
     let [a, b, c, d, ..] = pdfcraft_model::view_matrix_for(rotation, [0.0; 4]);
     let strokes: Vec<Vec<[f64; 2]>> = strokes
@@ -221,7 +228,8 @@ pub fn signature_at(page: usize, at: [f64; 2], strokes: &[Vec<[f32; 2]>], rotati
         .map(|s| {
             s.iter()
                 .map(|p| {
-                    let (dx, dy) = (f64::from(p[0]) * w, f64::from(p[1] - min_y) * w - h / 2.0);
+                    let [x, y] = pdf_stroke_point(*p);
+                    let (dx, dy) = (x * w, (y - center_y) * w);
                     [at[0] + a * dx + c * dy, at[1] + b * dx + d * dy]
                 })
                 .collect()
@@ -259,11 +267,7 @@ pub fn place(page: usize, info: &PageInfo, at: [f64; 2], sig: &SavedSignature, i
 /// kept.
 pub fn legacy_signatures(v: &serde_json::Value) -> SignatureSettings {
     let mut slots = SignatureSettings::default();
-    if let Ok(strokes) = serde_json::from_value::<Vec<Vec<[f32; 2]>>>(v["signature"].clone())
-        && strokes.iter().all(|s| s.iter().all(|p| p.iter().all(|x| x.is_finite())))
-    {
-        slots.signature = Some(SavedSignature::Drawn(strokes));
-    }
+    slots.signature = legacy_drawn(&v["signature"]);
     if let Some(text) = v["signature_text"].as_str().filter(|t| !t.trim().is_empty()) {
         slots.signature = Some(SavedSignature::Typed(text.to_string()));
     }
@@ -278,14 +282,59 @@ pub fn legacy_signatures(v: &serde_json::Value) -> SignatureSettings {
 fn legacy_saved(v: &serde_json::Value) -> Option<SavedSignature> {
     let (kind, value) = v.as_object()?.iter().next()?;
     match kind.as_str() {
-        "Drawn" => {
-            let strokes = serde_json::from_value::<Vec<Vec<[f32; 2]>>>(value.clone()).ok()?;
-            strokes.iter().all(|s| s.iter().all(|p| p.iter().all(|x| x.is_finite()))).then_some(SavedSignature::Drawn(strokes))
-        }
+        "Drawn" => legacy_drawn(value),
         "Typed" => value.as_str().map(|t| SavedSignature::Typed(t.to_string())),
         "Image" => legacy_image(value).map(SavedSignature::Image),
         _ => None,
     }
+}
+
+/// The old pad measured upward from its bottom edge and used its width for both axes.
+fn legacy_drawn(value: &serde_json::Value) -> Option<SavedSignature> {
+    let strokes = serde_json::from_value(value.clone()).ok()?;
+    converted_legacy_strokes(strokes)
+}
+
+fn converted_legacy_strokes(mut strokes: Vec<Vec<[f32; 2]>>) -> Option<SavedSignature> {
+    for point in strokes.iter_mut().flatten() {
+        point[1] = 1.0 - point[1] / PAD_HEIGHT_OVER_WIDTH;
+        if !point.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+    }
+    Some(SavedSignature::Drawn(strokes))
+}
+
+/// Version 0.23.0 copied old pen coordinates unchanged. Repair only slots that still
+/// match the original after conversion; a new drawing can coexist with old initials.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn recover_imported_strokes(current: &mut SignatureSettings, source: &SignatureSettings) {
+    for (slot, old) in [(&mut current.signature, &source.signature), (&mut current.initials, &source.initials)] {
+        if let (Some(SavedSignature::Drawn(points)), Some(SavedSignature::Drawn(_))) = (&*slot, old)
+            && converted_legacy_strokes(points.clone()).as_ref() == old.as_ref()
+        {
+            *slot = old.clone();
+        }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn repair_only_matches_unchanged_0230_legacy_ink() {
+    let old = vec![vec![[0.2, 0.05], [0.7, 0.2]]];
+    let replacement = SavedSignature::Drawn(vec![vec![[0.1, 0.3], [0.9, 0.8]]]);
+    let mut source = SignatureSettings::default();
+    source.signature = converted_legacy_strokes(old.clone());
+    source.initials = source.signature.clone();
+    let mut current = SignatureSettings::default();
+    current.signature = Some(replacement.clone());
+    current.initials = Some(SavedSignature::Drawn(old));
+    recover_imported_strokes(&mut current, &source);
+    assert_eq!(current.signature, Some(replacement));
+    assert_eq!(current.initials, source.initials);
+    let repaired = current.clone();
+    recover_imported_strokes(&mut current, &source);
+    assert_eq!(current, repaired);
 }
 
 /// An image stored as a bare base64 PNG string (the older settings form), within the 4 MiB cap.
