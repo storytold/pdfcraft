@@ -26,7 +26,7 @@ fn keymap(ctx: &egui::Context) -> Keymap {
     let defs = crate::commands::catalog::shared_catalog(crate::commands::mac_shortcuts(ctx))
         .map(|c| c.defs().iter().map(localized).collect())
         .unwrap_or_default();
-    Keymap::new(defs, Scopes::new(), Platform::current())
+    Keymap::new(defs, Scopes::new(), Platform::of_egui(ctx.os()))
 }
 
 /// `def` as the window shows it: labelled as the menus label it, under its menu bar path.
