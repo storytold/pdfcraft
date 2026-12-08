@@ -530,6 +530,28 @@ pub fn engines_status_for(settings: &OcrSettings) -> Vec<EngineStatus> {
     out
 }
 
+/// Languages supported by `engine` right now (does not load `ocrs` ONNX models).
+pub fn languages_for_engine(engine: EngineChoice, configured_tesseract: Option<&str>) -> Vec<(String, String)> {
+    match engine {
+        EngineChoice::Ocrs => LANGUAGES.iter().map(|(c, n)| ((*c).to_string(), (*n).to_string())).collect(),
+        EngineChoice::Tesseract => {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let env_path = configured_tesseract
+                    .map(str::to_string)
+                    .or_else(|| std::env::var_os("PDFCRAFT_TESSERACT").map(|v| v.to_string_lossy().into_owned()));
+                tesseract_engine(env_path.as_deref()).map_or_else(Vec::new, |r| r.languages())
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = configured_tesseract;
+                Vec::new()
+            }
+        }
+        EngineChoice::Auto => available_languages(),
+    }
+}
+
 /// Languages supported by the currently available OCR engines (`ocrs`, OS-native OCR, and
 /// `tesseract`), deduplicated with `"en"` first. Does not load the `ocrs` ONNX models.
 pub fn available_languages() -> Vec<(String, String)> {
@@ -642,7 +664,9 @@ pub fn recognizers(settings: &OcrSettings) -> Result<Recognizers, String> {
                 match (tess_ok, os_ok) {
                     (Some(p), s) => return Ok(Recognizers { primary: p, secondary: s }),
                     (None, Some(p)) => return Ok(Recognizers { primary: p, secondary: None }),
-                    (None, None) => {}
+                    (None, None) => {
+                        return Err(format!("no available OCR engine supports language '{lang}'"));
+                    }
                 }
             }
             match (ocrs, tesseract.or(os_rec)) {

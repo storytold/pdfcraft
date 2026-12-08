@@ -11,16 +11,6 @@ impl Automation {
         if let Some(d) = a.opt_num("dpi")? {
             settings.dpi = d.clamp(72.0, 600.0) as f32;
         }
-        if let Some(l) = a.opt_str("language")? {
-            let langs = pdfcraft_engine::ocr::available_languages();
-            if !langs.iter().any(|(c, _)| c == l) {
-                return Err(ToolError::InvalidArgs(format!(
-                    "unsupported language {l:?} (supported: {})",
-                    langs.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>().join(", ")
-                )));
-            }
-            settings.language = l.into();
-        }
         if let Some(e) = a.opt_str("engine")? {
             settings.engine = match e.trim().to_ascii_lowercase().as_str() {
                 "ocrs" => EngineChoice::Ocrs,
@@ -28,6 +18,21 @@ impl Automation {
                 "auto" | "automatic" | "ensemble" => EngineChoice::Auto,
                 other => return Err(ToolError::InvalidArgs(format!("unsupported engine {other:?} (ocrs, tesseract or auto)"))),
             };
+        }
+        if let Some(l) = a.opt_str("language")? {
+            let langs = pdfcraft_engine::ocr::languages_for_engine(settings.engine, settings.tesseract_path.as_deref());
+            if !langs.iter().any(|(c, _)| c == l) {
+                let supported = if langs.is_empty() {
+                    "none".to_string()
+                } else {
+                    langs.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>().join(", ")
+                };
+                return Err(ToolError::InvalidArgs(format!(
+                    "unsupported language {l:?} for engine {} (supported: {supported})",
+                    settings.engine.name()
+                )));
+            }
+            settings.language = l.into();
         }
         settings.strategy = match a.opt_str("strategy")? {
             Some(s) => match s.trim().to_ascii_lowercase().as_str() {
