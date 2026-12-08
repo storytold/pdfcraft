@@ -1,3 +1,4 @@
+use super::cjk::{CjkText, is_cjk};
 use super::layout::{
     Piece, arabic_error, hebrew_error, is_arabic, is_hebrew, is_thai, latin_width, norm, shaped_layout, text_rect, thai_error, wrapped,
 };
@@ -61,13 +62,14 @@ fn placed(t: &AddedText, r: [f64; 4], paragraphs: &[usize], i: usize, w: f64, sp
     (x, tw)
 }
 
-/// Draw a text item that has Arabic, Hebrew or Thai in it. Each line is laid out in display order; their glyphs
+/// Draw a text item that has CJK, Arabic, Hebrew or Thai in it. Each line is laid out in display order; their glyphs
 /// come from Type 3 fonts drawn from the craft-fonts face's outlines (no font file is embedded),
 /// with a ToUnicode map for copy and search. Other text uses the item's standard font.
 fn draw_shaped(doc: &mut Document, t: &AddedText, taken: &Dict, fonts: &mut Dict, out: &mut Vec<u8>) -> Result<(), EditError> {
+    let cjk = CjkText::new(t).map_err(|(e, _)| e)?;
     let laid = wrapped(t)
         .into_iter()
-        .map(|(line, rtl, paragraph)| shaped_layout(t, &line, rtl).map(|(pieces, w)| (line, rtl, paragraph, pieces, w)))
+        .map(|(line, rtl, paragraph)| shaped_layout(t, &line, rtl, &cjk).map(|(pieces, w)| (line, rtl, paragraph, pieces, w)))
         .collect::<Result<Vec<_>, _>>()?;
     draw_laid_shaped(doc, t, &laid, taken, fonts, out, shaped_glyph)
 }
@@ -85,6 +87,8 @@ pub(super) fn draw_laid_shaped(
 ) -> Result<(), EditError> {
     let r = text_rect(t);
     let latin = font_name(doc, t, taken);
+    let mut cjk = CjkText::new(t).map_err(|(e, _)| e)?;
+    let fallback = cjk.register(doc, taken, fonts);
     let shaped =
         ShapedFonts::new(shaped_text::clusters(laid.iter().map(|(_, _, _, pieces, _)| pieces.as_slice())), outline, taken, fonts, "PCAr", &mut |o| {
             Object::Ref(doc.add(o))
@@ -133,28 +137,42 @@ pub(super) fn draw_laid_shaped(
         for piece in pieces {
             match piece {
                 Piece::Latin(s) => {
-                    // A run WinAnsi cannot encode (Greek or Cyrillic) is drawn with the bundled Inter
-                    // face; every other run stays on the standard font as before.
-                    let inter_pick = inter.as_ref().filter(|_| piece_needs_inter_face(s));
-                    // The face has no soft hyphen: draw it as a hyphen, as `draw_inter_face` does.
-                    let encoded = inter_pick.as_ref().and_then(|(_, m)| m.encode(&s.replace('\u{ad}', "-")));
-                    if let (Some((name, metrics)), Some(encoded)) = (inter_pick, encoded) {
-                        out.extend(format!("/{name} {} Tf {} Tw 1 0 0 1 {} {} Tm <", n(t.size), n(tw), n(pen), n(y)).bytes());
-                        for &b in &encoded {
-                            out.push(HEX_DIGITS[(b >> 4) as usize]);
-                            out.push(HEX_DIGITS[(b & 0x0F) as usize]);
+                    // Keep CJK runs on their Type 3 fonts while sending Greek and Cyrillic runs
+                    // through the bundled Inter face. A Piece::Latin may contain both kinds.
+                    let mut groups: Vec<(bool, String)> = Vec::new();
+                    for ch in s.chars() {
+                        let uses_inter = piece_needs_inter_face_char(ch);
+                        match groups.last_mut() {
+                            Some((kind, text)) if *kind == uses_inter => text.push(ch),
+                            _ => groups.push((uses_inter, ch.to_string())),
                         }
-                        out.extend_from_slice(b"> Tj\n");
-                        let glyph_w: f64 = metrics.codes(&encoded).iter().map(|(c, _)| metrics.width(*c) * t.size).sum();
-                        pen += glyph_w + t.char_spacing * s.chars().count() as f64 + tw * s.matches(' ').count() as f64;
-                        current = None;
-                    } else {
-                        out.extend(format!("/{latin} {} Tf {} Tw 1 0 0 1 {} {} Tm ", n(t.size), n(tw), n(pen), n(y)).bytes());
-                        out.extend(literal(&win_ansi(s)));
-                        out.extend_from_slice(b" Tj\n");
-                        current = None;
-                        pen += latin_width(t, s) + tw * s.matches(' ').count() as f64;
                     }
+                    for (uses_inter, text) in groups {
+                        if uses_inter {
+                            if let Some((name, metrics)) = inter.as_ref()
+                                && let Some(encoded) = metrics.encode(&text.replace('\u{ad}', "-"))
+                            {
+                                out.extend(format!("/{name} {} Tf {} Tw 1 0 0 1 {} {} Tm <", n(t.size), n(tw), n(pen), n(y)).bytes());
+                                for &b in &encoded {
+                                    out.push(HEX_DIGITS[(b >> 4) as usize]);
+                                    out.push(HEX_DIGITS[(b & 0x0F) as usize]);
+                                }
+                                out.extend_from_slice(b"> Tj\n");
+                                let glyph_w: f64 = metrics.codes(&encoded).iter().map(|(c, _)| metrics.width(*c) * t.size).sum();
+                                pen += glyph_w + t.char_spacing * text.chars().count() as f64 + tw * text.matches(' ').count() as f64;
+                                continue;
+                            }
+                        }
+                        for (font, bytes, advance, spaces) in cjk.runs(t, &text, &latin, fallback.as_ref())? {
+                            // PDF Tw stretches byte 32 even when a CJK font maps it to a Han glyph.
+                            let word_spacing = if font == latin { tw } else { 0.0 };
+                            out.extend(format!("/{font} {} Tf {} Tw 1 0 0 1 {} {} Tm ", n(t.size), n(word_spacing), n(pen), n(y)).bytes());
+                            out.extend(literal(&bytes));
+                            out.extend_from_slice(b" Tj\n");
+                            pen += advance + tw * spaces as f64;
+                        }
+                    }
+                    current = None;
                 }
                 Piece::Shaped(clusters) => pen = shaped.show(out, clusters, pen, y, t.size, t.char_spacing, tw, &mut current),
             }
@@ -261,7 +279,11 @@ fn needs_inter_face(t: &AddedText) -> bool {
 /// face instead of WinAnsi: it holds a character WinAnsi cannot encode that the shaped face does
 /// not shape (Greek or Cyrillic). WinAnsi-encodable and shaped-script runs stay on WinAnsi.
 fn piece_needs_inter_face(s: &str) -> bool {
-    s.chars().any(|c| !matches!(c, '\n' | '\r') && !pdfcraft_fonts::win_ansi_encodable(c) && !is_arabic(c) && !is_hebrew(c) && !is_thai(c))
+    s.chars().any(piece_needs_inter_face_char)
+}
+
+fn piece_needs_inter_face_char(c: char) -> bool {
+    !matches!(c, '\n' | '\r') && !pdfcraft_fonts::win_ansi_encodable(c) && !is_cjk(c) && !is_arabic(c) && !is_hebrew(c) && !is_thai(c)
 }
 
 /// Copy the page's own `PCFull*` fonts into `fonts` before the bundled face is embedded. `embed`
@@ -425,6 +447,7 @@ pub(super) fn draw(doc: &mut Document, c: &Content, view: [f64; 6], taken: &Dict
             }
             let face_or_new = |has: fn(char) -> bool, face: bool| t.text.chars().any(has) && (face || !existing);
             if t.text.chars().any(is_thai)
+                || t.text.chars().any(is_cjk)
                 || face_or_new(is_arabic, pdfcraft_fonts::document_arabic_font().is_some())
                 || face_or_new(is_hebrew, pdfcraft_fonts::document_hebrew_font(false).is_some())
             {
