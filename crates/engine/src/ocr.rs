@@ -548,21 +548,30 @@ pub fn languages_for_engine(engine: EngineChoice, configured_tesseract: Option<&
                 Vec::new()
             }
         }
-        EngineChoice::Auto => available_languages(),
+        EngineChoice::Auto => available_languages_with_tesseract(configured_tesseract),
     }
 }
 
 /// Languages supported by the currently available OCR engines (`ocrs`, OS-native OCR, and
 /// `tesseract`), deduplicated with `"en"` first. Does not load the `ocrs` ONNX models.
 pub fn available_languages() -> Vec<(String, String)> {
+    available_languages_with_tesseract(None)
+}
+
+fn available_languages_with_tesseract(configured_tesseract: Option<&str>) -> Vec<(String, String)> {
     let ocrs_ok = ocrs_loaded() || find_models().is_some();
     #[cfg(not(target_arch = "wasm32"))]
     let tess = {
-        let configured = std::env::var_os("PDFCRAFT_TESSERACT").map(|v| v.to_string_lossy().into_owned());
+        let configured = configured_tesseract
+            .map(str::to_string)
+            .or_else(|| std::env::var_os("PDFCRAFT_TESSERACT").map(|v| v.to_string_lossy().into_owned()));
         tesseract_engine(configured.as_deref())
     };
     #[cfg(target_arch = "wasm32")]
-    let tess: Option<Arc<dyn Recognizer>> = None;
+    let tess: Option<Arc<dyn Recognizer>> = {
+        let _ = configured_tesseract;
+        None
+    };
     collect_languages(ocrs_ok, tess)
 }
 
