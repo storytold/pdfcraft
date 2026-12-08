@@ -43,6 +43,7 @@ craft-fonts-build = { version = "0.1.0", git = "https://github.com/storytold/cra
 # craft-update: app-specific pretend versions apply to startup and manual checks.
 craft-update = { git = "https://github.com/storytold/craft-libs", version = "=0.1.0", rev = "9888a585552d872ec94734daf064f96a0a25c41e", features = ["ui"] }
 craft-pdf = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "9888a585552d872ec94734daf064f96a0a25c41e", features = ["cos", "crypt", "filters", "fonts"] }
+craft-ocr = { git = "https://github.com/tareq-halaby/craft-libs", version = "0.1.0", rev = "729bf728d77df7982ec729bbf3db396b7970d75c" }
 # The writers the Word and RTF exports map onto (storytold/craft-libs#793), at storytold/craft-libs#1467:
 # its font and colour lookups take constant time, as PdfCraft's own writer did. craft-rtf, craft-wordmodel and
 # craft-docx move together: craft_rtf::doc::export takes its own revision's Document.

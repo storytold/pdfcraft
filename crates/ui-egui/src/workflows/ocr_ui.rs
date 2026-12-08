@@ -353,7 +353,16 @@ fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> 
     let engine = EngineChoice::parse(fields.text("engine").unwrap_or_default());
     let reason = engine_unavailable_text(engine);
 
-    let languages = LANGUAGES.iter().map(|(code, name)| ((*code).to_string(), tl!(*name).into())).collect();
+    let languages = pdfcraft_engine::ocr::available_languages_cached()
+        .into_iter()
+        .map(|(code, name)| {
+            let label = match code.as_str() {
+                "en" => tl!("English").into(),
+                _ => name.into(),
+            };
+            (code, label)
+        })
+        .collect();
     let engine_names = |choice: EngineChoice| match choice {
         EngineChoice::Auto => tl!("Automatic"),
         EngineChoice::Ocrs => tl!("Built-in"),
