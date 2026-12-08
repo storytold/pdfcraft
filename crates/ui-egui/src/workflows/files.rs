@@ -538,7 +538,7 @@ impl PdfCraftApp {
                 }
             };
             #[cfg(not(target_arch = "wasm32"))]
-            self.write_files_then(named, tl!("Choose a folder for the extracted pages"), delete);
+            self.write_files_then(named, tl!("Choose a folder for the extracted pages"), Some(id), delete);
             // The web has no folder to ask for: the files download now, and the pages go with them.
             #[cfg(target_arch = "wasm32")]
             if self.download_files(&named) {
@@ -555,7 +555,15 @@ impl PdfCraftApp {
                 };
                 // Save As offers the tab's name, so a name typed in the dialog is kept.
                 let name = if renamed { format!("{base}.pdf") } else { format!("{stem} (extract).pdf") };
-                self.open_created(&name, bytes, &message)
+                let before = self.views.len();
+                self.open_created(&name, bytes, &message);
+                // The extract's tab keeps the Mark-of-the-Web an attachment's tab recorded (#7888).
+                if self.views.len() > before
+                    && let Some(zone) = self.attachment_zones.get(&id).cloned()
+                    && let Some(extract) = self.views.last().map(|v| v.id)
+                {
+                    self.attachment_zones.insert(extract, zone);
+                }
             }
             Err(e) => {
                 self.notify_fmt("Couldn't extract pages: {e}", &[("e", &e.to_string())]);
@@ -571,17 +579,23 @@ impl PdfCraftApp {
 
     /// Write named files into a chosen folder (desktop) or as downloads (web).
     pub(crate) fn write_files(&mut self, named: &[(String, Arc<Vec<u8>>)], title: &str) {
+        self.write_files_from(None, named, title);
+    }
+
+    /// [`Self::write_files`] for files made from document `from`: on Windows each carries the
+    /// Mark-of-the-Web `from` recorded when it opened from an attachment (#7888).
+    pub(crate) fn write_files_from(&mut self, from: Option<DocId>, named: &[(String, Arc<Vec<u8>>)], title: &str) {
         #[cfg(not(target_arch = "wasm32"))]
-        self.write_files_then(named.to_vec(), title, |_, _| {});
+        self.write_files_then(named.to_vec(), title, from, |_, _| {});
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = title;
+            let _ = (from, title);
             self.download_files(named);
         }
     }
 
-    /// [`Self::write_files`], then `after` once every file is written, on the later frame when
-    /// the user chooses the folder. `after` never runs when writing fails or is cancelled.
+    /// [`Self::write_files_from`], then `after` once every file is written, on the later frame
+    /// when the user chooses the folder. `after` never runs when writing fails or is cancelled.
     /// Every name must be a plain file name ([`is_plain_file_name`]); otherwise nothing is written
     /// and no folder is asked for.
     #[cfg(not(target_arch = "wasm32"))]
@@ -589,18 +603,30 @@ impl PdfCraftApp {
         &mut self,
         named: Vec<(String, Arc<Vec<u8>>)>,
         title: &str,
+        from: Option<DocId>,
         after: impl FnOnce(&mut Self, &egui::Context) + 'static,
     ) {
         if !self.plain_file_names(&named) {
             return;
         }
         {
+            // The zone is read now, not once the folder is chosen: the picker doesn't stop the
+            // app, and `from`'s tab may close, forgetting its zone, before the answer comes.
+            let zone = from.and_then(|from| self.attachment_zones.get(&from).cloned());
             let write = move |app: &mut Self, ctx: &egui::Context, picked: Picked| {
                 let Some(dir) = picked.first_path() else { return };
                 for (name, bytes) in &named {
-                    if let Err(e) = app.host.files().write(&dir.join(name), bytes, WriteIntent::SaveAs) {
-                        app.notify_fmt("Couldn't write {name}: {e}", &[("name", name), ("e", &e.to_string())]);
-                        return;
+                    let path = dir.join(name);
+                    match app.host.files().write(&path, bytes, WriteIntent::SaveAs) {
+                        Ok(taken_by_host) => {
+                            if let Some(zone) = zone.as_deref().filter(|_| !taken_by_host) {
+                                Self::mark_written(&path, zone);
+                            }
+                        }
+                        Err(e) => {
+                            app.notify_fmt("Couldn't write {name}: {e}", &[("name", name), ("e", &e.to_string())]);
+                            return;
+                        }
                     }
                 }
                 if named.len() == 1 {
@@ -633,12 +659,16 @@ impl PdfCraftApp {
     /// Write the split parts into a chosen folder (desktop) or as downloads (web), never
     /// overwriting a file that is already in the folder: a taken name takes the next free number
     /// (#7997). `named` holds the parts' base names; the free number is resolved at write time,
-    /// once the folder is known.
-    pub(crate) fn write_split_files(&mut self, named: &[(String, Arc<Vec<u8>>)], title: &str) {
+    /// once the folder is known. The parts are made from document `from`: on Windows each
+    /// carries the Mark-of-the-Web `from` recorded when it opened from an attachment (#7888).
+    pub(crate) fn write_split_files(&mut self, from: Option<DocId>, named: &[(String, Arc<Vec<u8>>)], title: &str) {
         #[cfg(not(target_arch = "wasm32"))]
-        self.write_split_files_then(named.to_vec(), title);
+        self.write_split_files_then(from, named.to_vec(), title);
         #[cfg(target_arch = "wasm32")]
-        self.download_split_files(named);
+        {
+            let _ = from;
+            self.download_split_files(named);
+        }
     }
 
     /// The desktop's [`Self::write_split_files`]: each part's name is the base name, then
@@ -646,12 +676,15 @@ impl PdfCraftApp {
     /// ([`write_new_split_part`]), so a name already taken in the folder, even by a file that
     /// appears after the folder was chosen, advances to the next number instead of being
     /// replaced (#7997). A name an earlier part of this run took also advances (compared
-    /// case-insensitively). The notice lists what was written.
+    /// case-insensitively). The notice lists what was written. Each part made here is a new file
+    /// the host never saw, so each gets the zone `from` recorded (#7888), read now, not once the
+    /// folder is chosen: `from`'s tab may close, forgetting its zone, while the picker is up.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn write_split_files_then(&mut self, named: Vec<(String, Arc<Vec<u8>>)>, title: &str) {
+    pub(crate) fn write_split_files_then(&mut self, from: Option<DocId>, named: Vec<(String, Arc<Vec<u8>>)>, title: &str) {
         if !self.plain_file_names(&named) {
             return;
         }
+        let zone = from.and_then(|from| self.attachment_zones.get(&from).cloned());
         let write = move |app: &mut Self, _ctx: &egui::Context, picked: Picked| {
             let Some(dir) = picked.first_path() else { return };
             let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -659,6 +692,9 @@ impl PdfCraftApp {
             for (name, bytes) in &named {
                 match write_new_split_part(&dir, name, bytes, &used) {
                     Ok(target) => {
+                        if let Some(zone) = zone.as_deref() {
+                            Self::mark_written(&dir.join(&target), zone);
+                        }
                         used.insert(target.to_lowercase());
                         written.push(target);
                     }
@@ -786,7 +822,7 @@ impl PdfCraftApp {
                 (name, bytes)
             })
             .collect();
-        self.write_split_files(&named, "Choose a folder for the split files");
+        self.write_split_files(Some(id), &named, "Choose a folder for the split files");
     }
 
     /// Summarize Comments: make the summary and open it as a new document.
@@ -1120,7 +1156,7 @@ mod tests {
         std::os::unix::fs::symlink(&target, out.join("a-Body.pdf")).unwrap();
         let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![out.clone()])]));
         let mut app = app_with(files.clone(), Arc::new(ManualJobs::new()));
-        app.write_split_files_then(vec![("a-Intro.pdf".into(), pdf()), ("a-Body.pdf".into(), pdf()), ("a-End.pdf".into(), pdf())], "t");
+        app.write_split_files_then(None, vec![("a-Intro.pdf".into(), pdf()), ("a-Body.pdf".into(), pdf()), ("a-End.pdf".into(), pdf())], "t");
         app.process_picks(&egui::Context::default());
         // The pre-existing file was not replaced; the part took the next free number.
         assert_eq!(std::fs::read(out.join("a-Intro.pdf")).unwrap(), b"already here");
@@ -1149,7 +1185,7 @@ mod tests {
         let long = format!("{}.pdf", "c".repeat(300));
         let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![out.clone()])]));
         let mut app = app_with(files.clone(), Arc::new(ManualJobs::new()));
-        app.write_split_files_then(vec![("a.pdf".into(), pdf()), ("b.pdf".into(), pdf()), (long.clone(), pdf())], "t");
+        app.write_split_files_then(None, vec![("a.pdf".into(), pdf()), ("b.pdf".into(), pdf()), (long.clone(), pdf())], "t");
         app.process_picks(&egui::Context::default());
         // The first two parts were written; the failed one left no file.
         assert_eq!(std::fs::read(out.join("a.pdf")).unwrap(), b"%PDF");

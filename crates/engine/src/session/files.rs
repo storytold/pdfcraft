@@ -254,9 +254,11 @@ impl Session {
 
     /// Whether printer's marks fit around `pages` (0-based): [`pdfcraft_edit::add_printer_marks`]
     /// run on a scratch copy, so a page the marks would widen past the largest page a PDF can
-    /// have is refused before anything (the Will Print actions) changes the document. The copy
-    /// is dropped; [`Session::print_pdf_marked`] adds the marks again on the print copy.
-    pub fn check_printer_marks(&self, id: DocId, pages: &[usize], marks: &crate::PrinterMarks) -> Result<(), EditError> {
+    /// have is refused before anything (the Will Print actions) changes the document. Returns
+    /// every page's displayed size on that copy, the pages [`Session::print_pdf_marked`] lays
+    /// out, so a print job can be told which way its marked sheets run. The copy is dropped;
+    /// [`Session::print_pdf_marked`] adds the marks again on the print copy.
+    pub fn check_printer_marks(&self, id: DocId, pages: &[usize], marks: &crate::PrinterMarks) -> Result<Vec<(f64, f64)>, EditError> {
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
         let mut cos = match doc.editor.as_ref() {
             Some(e) => e.cos.clone(),
@@ -268,7 +270,7 @@ impl Session {
         pages.sort_unstable();
         pages.dedup();
         pdfcraft_edit::add_printer_marks(&mut cos, &pages, marks, true)?;
-        Ok(())
+        Ok(pdfcraft_model::pages(&cos).iter().map(|p| p.display_size(&cos)).collect())
     }
 
     /// [`Session::print_pdf`] with printer's marks (Acrobat's Marks and Bleeds) drawn around each
