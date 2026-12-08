@@ -2,11 +2,11 @@ use super::common::{
     MAX_DEPTH, arr, check_form_xml_depth, csv, el_text, esc, hex, n, nums_of, parse_form_xml, parse_hex, quad_has_area, rect_strict, text_of,
     walk_xfdf,
 };
-use super::grammar::{
+use super::*;
+use craft_xfdf::grammar::{
     AnnotFormat, BorderStyle, CaretSymbol, SUBTYPES, format_flags, format_pairs, pairs, parse_flags, parse_format_attrs, rich_plain,
     rich_text_element, standalone, with_comment_nodes, write_format_attrs,
 };
-use super::*;
 
 // ── export ──────────────────────────────────────────────────────────────────────────────────
 
@@ -654,6 +654,21 @@ pub fn comment_outlines(text: &str) -> Vec<Outline> {
 /// How many comments (replies not counted) an XFDF text holds.
 pub fn comment_count(text: &str) -> usize {
     comment_nodes(text).iter().filter(|(_, irt, _)| irt.is_none()).count()
+}
+
+/// The pages (0-based) the comments of an XFDF text are on, each once, replies left out: the
+/// pages a paste at their own positions would put a copy on top of its original.
+pub fn comment_pages(text: &str) -> Vec<usize> {
+    let mut pages = Vec::new();
+    with_comment_nodes(text, |node| {
+        if node.attr("inreplyto").is_none()
+            && let Some(page) = node.attr("page").and_then(|p| p.parse::<usize>().ok())
+            && !pages.contains(&page)
+        {
+            pages.push(page);
+        }
+    });
+    pages
 }
 
 /// The box around every comment in an XFDF text, in the pages' user space: [x0, y0, x1, y1],

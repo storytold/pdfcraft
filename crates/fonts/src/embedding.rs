@@ -10,7 +10,7 @@ use skrifa::{
     raw::TableProvider,
 };
 
-use crate::wire::{
+use craft_pdf::fonts::wire::{
     CidMapping, FontDescriptorSpec, build_cid_encoding_cmap, build_cid_font_dict, build_font_descriptor, build_to_unicode_cmap,
     build_type0_font_dict, font_program_stream,
 };
@@ -21,7 +21,7 @@ pub fn face_key(name: &str) -> String {
 }
 
 /// Full, approved faces of the source family. This never silently selects another family.
-pub fn matching_faces(name: &str) -> Vec<&'static crate::CraftFont> {
+pub fn matching_faces(name: &str) -> Vec<&'static crate::EmbeddedFace> {
     let key = face_key(name);
     crate::CRAFT_FONTS.iter().filter(|f| face_key(f.family) == key || face_key(&f.name()) == key).collect()
 }
@@ -92,6 +92,24 @@ fn any_name_record(font: &FontRef, ids: &[skrifa::string::StringId], found: impl
     Some(false)
 }
 
+/// Whether OS/2 `fsType` allows embedding the outlines in a document that stays editable.
+/// Bits 1 to 3 should be exclusive, but fonts in the wild set several (the TeX Gyre faces carry
+/// 0x000C: Preview & Print plus Editable). The OpenType specification resolves that in favour of
+/// the least restrictive bit (OS/2 versions 0 to 2) and gives Restricted only to the value 2
+/// alone, so an Editable bit wins over Preview & Print or Restricted. Applied whatever the OS/2
+/// version, since later versions only forbid setting several bits. Bitmap-only (0x0200) still
+/// refuses: there are no outlines to embed.
+fn permits_editable_embedding(fs_type: u16) -> bool {
+    const RESTRICTED: u16 = 0x0002;
+    const PREVIEW_AND_PRINT: u16 = 0x0004;
+    const EDITABLE: u16 = 0x0008;
+    const BITMAP_ONLY: u16 = 0x0200;
+    if fs_type & BITMAP_ONLY != 0 {
+        return false;
+    }
+    fs_type & EDITABLE != 0 || fs_type & (RESTRICTED | PREVIEW_AND_PRINT) == 0
+}
+
 /// Validate before allocating any PDF objects, so an invalid font cannot partly mutate a doc.
 pub fn validate(bytes: &[u8]) -> Result<(), String> {
     if bytes.len() > 16 << 20 {
@@ -104,7 +122,7 @@ pub fn validate(bytes: &[u8]) -> Result<(), String> {
     if (font.glyf().is_err() && font.cff().is_err()) || font.head().is_err() || font.hhea().is_err() || font.hmtx().is_err() {
         return Err("the selected font has no usable TrueType/CFF outlines and metrics".into());
     }
-    if font.os2().is_ok_and(|t| t.fs_type() & (0x0002 | 0x0004 | 0x0200) != 0) {
+    if font.os2().is_ok_and(|t| !permits_editable_embedding(t.fs_type())) {
         return Err("this font's embedding permissions prohibit editable outline embedding".into());
     }
     let m = font.metrics(Size::unscaled(), LocationRef::default());
@@ -312,6 +330,37 @@ mod tests {
     use crate::pdf::Metrics;
     use pdfcraft_cos::Stream;
 
+    /// Offset of a table in an sfnt, from its table directory.
+    fn table(bytes: &[u8], tag: &[u8; 4]) -> usize {
+        let count = usize::from(u16::from_be_bytes([bytes[4], bytes[5]]));
+        (0..count)
+            .map(|i| 12 + 16 * i)
+            .find(|&r| &bytes[r..r + 4] == tag)
+            .map(|r| u32::from_be_bytes(bytes[r + 8..r + 12].try_into().unwrap()) as usize)
+            .unwrap()
+    }
+
+    /// The bundled Inter with its OS/2 `fsType` replaced.
+    fn inter_with_fs_type(fs_type: u16) -> Vec<u8> {
+        let mut bytes = include_bytes!("../../../assets/fonts/Inter-Regular.ttf").to_vec();
+        let os2 = table(&bytes, b"OS/2");
+        bytes[os2 + 8..os2 + 10].copy_from_slice(&fs_type.to_be_bytes());
+        bytes
+    }
+
+    #[test]
+    fn several_embedding_bits_resolve_to_the_least_restrictive() {
+        // The TeX Gyre faces: Preview & Print and Editable.
+        assert!(validate(&inter_with_fs_type(0x000C)).is_ok());
+        assert!(validate(&inter_with_fs_type(0x000A)).is_ok(), "Editable over Restricted");
+        assert!(validate(&inter_with_fs_type(0x0000)).is_ok(), "Installable");
+        assert!(validate(&inter_with_fs_type(0x0008)).is_ok());
+        assert!(validate(&inter_with_fs_type(0x0108)).is_ok(), "no subsetting: the full program is embedded anyway");
+        for refused in [0x0002, 0x0004, 0x0006, 0x0208, 0x0200] {
+            assert!(validate(&inter_with_fs_type(refused)).is_err(), "{refused:#06x}");
+        }
+    }
+
     #[test]
     fn full_unicode_embedding_keeps_outlines_advances_and_roundtrip_codes() {
         let bytes = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
@@ -467,5 +516,52 @@ mod tests {
         let programs = doc.scan_objects().filter(|(_, o)| matches!(o.as_ref(), Object::Stream(s) if s.dict.get(b"PCFullFont").is_some())).count();
         assert_eq!(programs, 1, "one program for both pages");
         assert!(doc.scan_objects().count() > objects, "the second page gets its own resource");
+    }
+
+    #[test]
+    fn custom_cmap_wire_builders_round_trip_through_metrics_across_chunks_and_surrogates() {
+        let mut doc = Document::new_empty();
+        let mut cff_widths = std::collections::BTreeMap::new();
+        let mut entries: Vec<(u16, u16, f64, String)> =
+            vec![(1, 301, 512.0, "A".into()), (2, 302, 625.0, "é".into()), (3, 303, 750.0, "fi".into()), (4, 304, 880.0, "𠀋".into())];
+        // Exceed the 100-entry CMap chunk size so multi-block begincidchar/beginbfchar output is exercised.
+        for i in 5..=125u16 {
+            let ch = char::from_u32(0x4E00 + u32::from(i)).unwrap();
+            entries.push((i, 300 + i, 500.0 + f64::from(i), ch.to_string()));
+        }
+        for &(_, glyph, width, _) in &entries {
+            cff_widths.insert(glyph, width);
+        }
+        let cid_mappings: Vec<_> = entries
+            .iter()
+            .map(|(cid, glyph, width, unicode)| CidMapping { cid: *cid, glyph: *glyph, width: *width, unicode: unicode.as_str() })
+            .collect();
+        let cid_encoding = build_cid_encoding_cmap(&cid_mappings);
+        let to_unicode = build_to_unicode_cmap(&cid_mappings);
+        let program = font_program_stream(&mut doc, b"OTTO", true);
+        let descriptor = build_font_descriptor(&FontDescriptorSpec {
+            font_name: "CustomCffTest",
+            family: "CustomCffTest",
+            italic_angle: 0.0,
+            ascent: 800.0,
+            descent: -200.0,
+            cap_height: 700.0,
+            bbox: [0.0, -200.0, 1000.0, 800.0],
+            cff: true,
+            program,
+        });
+        let desc = Object::Ref(doc.add(Object::Dict(descriptor)));
+        let cid = build_cid_font_dict(&mut doc, "CustomCffTest", desc, true, cff_widths, Vec::new(), Vec::new());
+        let descendant = Object::Ref(doc.add(Object::Dict(cid)));
+        let top = build_type0_font_dict(&mut doc, "CustomCffTest", descendant, Some(cid_encoding.into_bytes()), to_unicode.into_bytes());
+
+        let m = Metrics::from_dict(&doc, &top);
+        for &(cid_code, glyph, width, ref expected) in &entries {
+            let code = u32::from(cid_code);
+            let bytes = cid_code.to_be_bytes();
+            assert_eq!(m.decode(&bytes), *expected, "cid {cid_code} ToUnicode");
+            assert_eq!(m.cid(code), u32::from(glyph), "cid {cid_code} PCGlyphs mapping");
+            assert!((m.width(code) - width / 1000.0).abs() < 1e-8, "cid {cid_code} width");
+        }
     }
 }
