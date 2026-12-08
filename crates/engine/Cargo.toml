@@ -9,6 +9,8 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+craft-ai-agents.workspace = true
+serde_json.workspace = true
 craft-docpath = { workspace = true }
 craft-font-catalog = { workspace = true }
 craft-image-codecs = { workspace = true }

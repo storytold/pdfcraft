@@ -6371,6 +6371,7 @@ name = "pdfcraft-engine"
 version = "0.23.1"
 dependencies = [
  "chrono",
+ "craft-ai-agents",
  "craft-cms",
  "craft-docpath",
  "craft-font-catalog",
@@ -6408,6 +6409,7 @@ dependencies = [
  "pdfcraft-xfa",
  "pdfcraft-xfdf",
  "rustix 1.1.6",
+ "serde_json",
  "thiserror 2.0.21",
  "unicode-segmentation",
  "url",
