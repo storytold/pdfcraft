@@ -436,8 +436,6 @@ pub(crate) fn walk_sig_fields(doc: &Document) -> (Vec<Field>, bool) {
                 break;
             };
             names_left = left;
-            // A field with a `/Rect` is its own widget and its kids are not read.
-            let widget_ff = if d.contains(b"Rect") { 0 } else { widget_ff };
             out.push(Field { name: name.to_string(), r: o.as_ref(), dict: d, widgets: ws, read_only: (ff | widget_ff) & 1 != 0 });
         }
     }
@@ -773,18 +771,21 @@ mod read_only_tests {
 
     #[test]
     fn a_separate_widgets_own_flag_counts() {
-        let build = |widget_ff: i64| {
+        let build = |widget_ff: i64, own_rect: bool| {
             let mut doc = Document::new_empty();
             let widget = doc.add(Object::Dict(dict(&[("Subtype", Object::name("Widget")), ("Ff", Object::Int(widget_ff))])));
-            let field = doc.add(Object::Dict(dict(&[
-                ("T", Object::Name(b"sig".to_vec())),
-                ("FT", Object::name("Sig")),
-                ("Kids", Object::Array(vec![Object::Ref(widget)])),
-            ])));
+            let mut field =
+                dict(&[("T", Object::Name(b"sig".to_vec())), ("FT", Object::name("Sig")), ("Kids", Object::Array(vec![Object::Ref(widget)]))]);
+            if own_rect {
+                field.set(b"Rect".to_vec(), Object::Array([0, 0, 100, 30].map(Object::Int).to_vec()));
+            }
+            let field = doc.add(Object::Dict(field));
             with_fields(doc, vec![field])
         };
-        assert!(read_only_of(&build(1), "sig"));
-        assert!(!read_only_of(&build(0), "sig"));
+        for own_rect in [false, true] {
+            assert!(read_only_of(&build(1, own_rect), "sig"));
+            assert!(!read_only_of(&build(0, own_rect), "sig"));
+        }
     }
 
     #[test]

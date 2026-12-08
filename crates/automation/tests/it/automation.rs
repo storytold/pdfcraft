@@ -5337,6 +5337,9 @@ fn a_line_split_across_content_streams_is_listed_and_edited() {
     assert_eq!(r["line"]["text"], "Later");
     assert_eq!(r["line"]["index"], 2);
     assert_eq!(page_text(&mut a, doc)[0].split_whitespace().collect::<Vec<_>>(), ["Target", "Later"]);
+    let deleted = ok(&mut a, "text_edit", json!({ "doc": doc, "page": 1, "line": 1, "text": " " }));
+    assert!(deleted.get("line").is_none(), "a deleted line must not report its neighbour: {deleted}");
+    assert_eq!(page_text(&mut a, doc)[0].trim(), "Later");
 }
 
 #[test]

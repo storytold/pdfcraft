@@ -4,6 +4,8 @@ Initially added in [PR#226](https://github.com/storytold/craft-ai-integrations/p
 
 From the directory containing this editor, run `git clone --branch feat/wingman https://github.com/CommanderTurtle/craft-ai-integrations.git craft-ai-integrations`. Then run `cargo build --release` inside the editor checkout. Without the integration, the same command builds the regular app.
 
+Adding or removing the sibling checkout changes Cargo's dependency graph. Run that build once without `--locked` before using locked checks or packaging; keep the resulting local lockfile with that build configuration. Stock CI and release jobs remain stock unless their builder supplies the sibling checkout.
+
 Enable **Preferences → General → Show Wingman pane** and select **Wingman** on the mode toolbar. Open a PDF to use page and editing tools.
 
 [PdfCraft tool guide](https://github.com/CommanderTurtle/craft-ai-integrations/blob/feat/wingman/integrations/wingman/editors/pdfcraft/docs/wingman.md)

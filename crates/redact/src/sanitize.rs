@@ -520,26 +520,29 @@ fn collect_owned(o: &Object, role: Held, key: &[u8], depth: usize, found: &mut d
 fn field_dicts(doc: &Document) -> Vec<(Option<ObjRef>, Dict)> {
     let Some((_, cat)) = catalog(doc) else { return Vec::new() };
     let mut seen = std::collections::HashSet::new();
+    let mut listed = std::collections::HashSet::new();
     let mut entries = |o: Option<&Object>, depth: usize| -> Vec<(Option<ObjRef>, Dict, usize)> {
         let Some(o) = o else { return Vec::new() };
         if o.as_ref().is_some_and(|r| !seen.insert(r)) {
             return Vec::new();
         }
-        doc.resolve(o)
+        let resolved = doc.resolve(o);
+        resolved
             .as_array()
-            .cloned()
-            .unwrap_or_default()
             .into_iter()
-            .filter_map(|e| Some((e.as_ref(), doc.resolve(&e).as_dict().cloned()?, depth)))
+            .flatten()
+            .filter_map(|e| {
+                let r = e.as_ref();
+                if r.is_some_and(|r| !listed.insert(r)) {
+                    return None;
+                }
+                Some((r, doc.resolve(e).as_dict().cloned()?, depth))
+            })
             .collect()
     };
     let mut todo = entries(sub(doc, &cat, b"AcroForm").as_ref().and_then(|af| af.get(b"Fields")), 0);
-    let mut listed = std::collections::HashSet::new();
     let mut fields = Vec::new();
     while let Some((r, d, depth)) = todo.pop() {
-        if r.is_some_and(|r| !listed.insert(r)) {
-            continue;
-        }
         if depth < MAX_DIRECT_DEPTH {
             todo.extend(entries(d.get(b"Kids"), depth + 1));
         }
