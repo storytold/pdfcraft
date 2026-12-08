@@ -2,9 +2,11 @@ use super::bridge::new_comment;
 use super::geometry::{drawn_text_box_rect, page_rotation, text_box_rect};
 use super::state::{ComposerKind, PageCx};
 use super::{CommentPrefs, CommentTool, DocInfo, DocView, Edit, LineEnding, Markup, NoteIcon, Rect, Shape};
+use craft::keymap::{Chord, Key};
 use craft::review::ui::thread::{CommentComposer, ComposerClose, ComposerDraft};
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::runtime::focus::{self, FocusTarget};
+use craft::ui::runtime::{keys, measure};
 use craft::ui::text::TextField;
 
 /// The floating composer card (new note, new text box, edit). Returns the edit to apply.
@@ -127,14 +129,16 @@ pub(crate) fn composer(ui: &mut egui::Ui, view: &mut DocView, info: &DocInfo, pr
 /// Edit the positioned text box on the page. Enter inserts a line; Ctrl/Cmd+Enter or
 /// leaving the field commits, while Escape discards the draft.
 fn edit_on_page(ui: &mut egui::Ui, view: &mut DocView, page: usize, index: usize, rect: Rect, viewport: Rect, original: &str) -> Option<Edit> {
-    if !viewport.intersects(rect) {
+    // The overlay does not contribute to the document pane's size.
+    if measure::active(ui.ctx()) || !viewport.intersects(rect) {
         return None;
     }
     let id = egui::Id::unique(("free-text-on-page", view.view_key(), page, index));
     let c = view.session.comments.composer.as_mut()?;
     let first_frame = c.focus;
     let visible_rect = viewport.intersect(rect);
-    let cancel = ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    let escape = Chord::plain(Key::Escape);
+    let cancel = keys::take_claimed(ui.ctx(), id, escape) || ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
     let submit = ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
     let clicked_away =
         !first_frame && ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|pos| !visible_rect.contains(pos)));
@@ -148,14 +152,17 @@ fn edit_on_page(ui: &mut egui::Ui, view: &mut DocView, page: usize, index: usize
         .show(ui.ctx(), |ui| {
             ui.set_clip_rect(visible_rect);
             ui.set_min_size(rect.size());
+            if ui.is_sizing_pass() {
+                return None;
+            }
             // The multiline field scrolls inside its assigned rectangle and follows the caret.
             let field = TextField::new(tl!("Edit text"), Bind::bound(&mut c.text)).id(id).lines(2).keep_caret_on_open().submits().show_at(ui, rect);
-            if !ui.is_sizing_pass() && std::mem::take(&mut c.focus) {
+            if std::mem::take(&mut c.focus) {
                 focus::request(ui.ctx(), FocusTarget::Id(field.response.id));
             }
-            field
+            Some(field)
         })
-        .inner;
+        .inner?;
     let tabbed_away = ui.input(|i| i.key_pressed(egui::Key::Tab)) && !focus::is_focused(ui.ctx(), field.response.id);
     let cancel = cancel || field.escaped;
     if cancel || submit || field.submitted || clicked_away || tabbed_away {
@@ -163,6 +170,9 @@ fn edit_on_page(ui: &mut egui::Ui, view: &mut DocView, page: usize, index: usize
         if !cancel && text != original {
             return Some(Edit::SetAnnotationContents { page, index, text });
         }
+    } else {
+        // The window's key router handles Escape before egui sees it.
+        keys::capture(ui.ctx(), id, escape);
     }
     None
 }

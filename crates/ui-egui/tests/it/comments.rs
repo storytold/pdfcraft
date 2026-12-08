@@ -4623,7 +4623,7 @@ fn edit_composer_preserves_freetext_whitespace(kind: u8) {
     assert_eq!(c.kind, pdfcraft_ui_egui::comments::ComposerKind::Edit(0));
     if kind != 2 {
         assert!(
-            h.query_all_by(|node| node.role() == Role::MultilineTextInput && node.rect().contains(point)).next().is_some(),
+            h.query_all_by(|node| node.role() == Role::MultilineTextInput).any(|node| node.rect().contains(point)),
             "the FreeText editor is over the annotation"
         );
         let frame = rect_of(&h, "Original");
