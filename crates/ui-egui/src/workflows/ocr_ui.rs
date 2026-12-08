@@ -12,7 +12,9 @@ use craft::ui::display::Text;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind};
 use craft::ui::runtime::env::Label;
 use pdfcraft_engine::DocId;
-use pdfcraft_engine::ocr::{EngineChoice, MergeStrategy, OcrGuard, OcrPage, OcrSettings, OutputMode, available_languages_cached};
+use pdfcraft_engine::ocr::{
+    EngineChoice, MergeStrategy, OcrGuard, OcrPage, OcrSettings, OutputMode, available_languages_cached, languages_for_engine_cached,
+};
 
 use super::job_count::JobCount;
 // PLAN: assumed `crate::notices::{set_progress, end_progress, ProgressKey, ProgressNotice}` from pdf-chrome-w19 (free functions taking the app).
@@ -323,11 +325,16 @@ fn draft_from(d: &mut OcrDraft, fields: &DialogFields, count: usize) {
             _ => {}
         }
     }
-    if let Some(l) = fields.text("language").filter(|l| available_languages_cached().iter().any(|(c, _)| c == l)) {
-        d.language = l.to_string();
-    }
     if let Some(e) = fields.text("engine") {
         d.engine = EngineChoice::parse(e);
+    }
+    let supported = languages_for_engine_cached(d.engine);
+    if let Some(l) = fields.text("language").filter(|l| supported.iter().any(|(c, _)| c == l)) {
+        d.language = l.to_string();
+    } else if !supported.iter().any(|(c, _)| c == &d.language)
+        && let Some((fallback, _)) = supported.first()
+    {
+        d.language = fallback.clone();
     }
     if let Some(s) = fields.text("strategy") {
         d.strategy = parse_strategy(s);
@@ -362,18 +369,41 @@ fn draft_from(d: &mut OcrDraft, fields: &DialogFields, count: usize) {
 /// engine notice under them and OK off while the chosen engine cannot run.
 fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> ParamDialog<'_> {
     let engine = EngineChoice::parse(fields.text("engine").unwrap_or_default());
-    let reason = engine_unavailable_text(engine);
+    let selected_lang = fields.text("language").unwrap_or_default().to_string();
+    let all_langs = available_languages_cached();
+    let engine_langs = languages_for_engine_cached(engine);
+    let mut reason = engine_unavailable_text(engine);
+    if reason.is_none() && !selected_lang.is_empty() && !engine_langs.iter().any(|(c, _)| c == &selected_lang) {
+        reason = Some(if all_langs.iter().any(|(c, _)| c == &selected_lang) {
+            tl!("The selected engine does not support this language").to_string()
+        } else {
+            tl!("The selected language is not available").to_string()
+        });
+    }
 
-    let languages = pdfcraft_engine::ocr::available_languages_cached()
-        .into_iter()
+    let mut languages: Vec<(String, Label)> = all_langs
+        .iter()
         .map(|(code, name)| {
             let label = match code.as_str() {
                 "en" => tl!("English").into(),
-                _ => name.into(),
+                _ => name.clone().into(),
             };
-            (code, label)
+            (code.clone(), label)
         })
         .collect();
+    let selected_missing = !selected_lang.is_empty() && !all_langs.iter().any(|(c, _)| c == &selected_lang);
+    if selected_missing {
+        languages.push((selected_lang.clone(), format!("{selected_lang} ({})", tl!("unavailable")).into()));
+    }
+    let mut language_row = Param::new("language", tl!("Document language"), ParamKind::choice(languages, None));
+    for (code, _) in &all_langs {
+        if !engine_langs.iter().any(|(c, _)| c == code) {
+            language_row = language_row.disabled_option(code, tl!("The selected engine does not support this language"));
+        }
+    }
+    if selected_missing {
+        language_row = language_row.disabled_option(&selected_lang, tl!("This language is not available on this system"));
+    }
     let engine_names = |choice: EngineChoice| match choice {
         EngineChoice::Auto => tl!("Automatic"),
         EngineChoice::Ocrs => tl!("Built-in"),
@@ -418,7 +448,7 @@ fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> 
     let params = vec![
         PageRangeOptions::param("pages", tl!("Pages"), count, current, PageRangeChoices::CurrentFromTo),
         Param::section(tl!("Settings")),
-        Param::new("language", tl!("Document language"), ParamKind::choice(languages, None)),
+        language_row,
         engine_row,
         Param::new(
             "strategy",
@@ -1557,6 +1587,17 @@ mod tests {
         assert_eq!(d.language, "de");
         d.apply_pref(&serde_json::json!({ "language": "not-a-lang" }));
         assert_eq!(d.language, "de", "unknown language leaves the draft unchanged");
+    }
+
+    #[test]
+    fn draft_from_checks_language_against_selected_engine_and_drops_unavailable() {
+        let mut d = OcrDraft { language: "ar".into(), engine: EngineChoice::Auto, ..Default::default() };
+        let mut fields = DialogFields::default();
+        fields.set("engine", "ocrs".to_string());
+        fields.set("language", "ar".to_string());
+        draft_from(&mut d, &fields, 1);
+        assert_eq!(d.engine, EngineChoice::Ocrs);
+        assert_eq!(d.language, "en", "Built-in ocrs only supports English, not Arabic");
     }
 
     /// Two inputs of one file name (from different folders, or differing only in case) would

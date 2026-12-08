@@ -575,6 +575,26 @@ fn available_languages_with_tesseract(configured_tesseract: Option<&str>) -> Vec
     collect_languages(ocrs_ok, tess)
 }
 
+/// Non-blocking version of [`languages_for_engine`] for the UI thread.
+pub fn languages_for_engine_cached(engine: EngineChoice) -> Vec<(String, String)> {
+    match engine {
+        EngineChoice::Ocrs => LANGUAGES.iter().map(|(c, n)| ((*c).to_string(), (*n).to_string())).collect(),
+        EngineChoice::Tesseract => {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let configured = std::env::var_os("PDFCRAFT_TESSERACT").map(|v| v.to_string_lossy().into_owned());
+                match tesseract_engine_now(configured.as_deref()) {
+                    Probe::Known(Some(r)) => r.languages(),
+                    _ => Vec::new(),
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            Vec::new()
+        }
+        EngineChoice::Auto => available_languages_cached(),
+    }
+}
+
 /// Non-blocking version of [`available_languages`] for the UI thread: uses the cached Tesseract
 /// probe (triggering a background probe if not yet run) plus OS-native OCR and built-in `ocrs`,
 /// without loading ONNX models.
