@@ -1365,6 +1365,7 @@ dependencies = [
  "craft-behavior",
  "craft-browse",
  "craft-color-ui",
+ "craft-control",
  "craft-dialogs",
  "craft-docpath",
  "craft-draw",
@@ -1393,6 +1394,16 @@ dependencies = [
  "craft-zip",
  "egui",
  "toml",
+]
+
+[[package]]
+name = "craft-ai-agents"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-ai-integrations?rev=d94a3593adcff504eaaad9e5aee4c84fd2f07a72#d94a3593adcff504eaaad9e5aee4c84fd2f07a72"
+dependencies = [
+ "dirs",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1552,8 +1563,13 @@ name = "craft-control"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=31c8032987d65eefecbeb8db6c777a4e2f1d0841#31c8032987d65eefecbeb8db6c777a4e2f1d0841"
 dependencies = [
+ "craft-ai-agents",
+ "craft-atomic",
  "craft-control-protocol",
+ "craft-flags",
  "craft-platform",
+ "dirs",
+ "log",
  "serde",
  "serde_json",
 ]
@@ -1667,6 +1683,16 @@ dependencies = [
  "kurbo 0.13.1",
  "log",
  "serde",
+]
+
+[[package]]
+name = "craft-flags"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=31c8032987d65eefecbeb8db6c777a4e2f1d0841#31c8032987d65eefecbeb8db6c777a4e2f1d0841"
+dependencies = [
+ "craft-atomic",
+ "dirs",
+ "toml_edit",
 ]
 
 [[package]]
@@ -6390,6 +6416,7 @@ dependencies = [
  "egui_kittest",
  "fmv-macos-events",
  "log",
+ "pdfcraft-automation",
  "pdfcraft-engine",
  "pdfcraft-platform",
  "pdfcraft-ui-egui",
@@ -6976,6 +7003,7 @@ dependencies = [
  "craft-xml",
  "pdfcraft-cos",
  "pdfcraft-fonts",
+ "pdfcraft-model",
  "sha2 0.11.1",
  "thiserror 2.0.21",
 ]
