@@ -401,9 +401,10 @@ fn short_tools_dock_wheel_reaches_view_more_and_the_last_tool() {
     let header = h.get_by_label("Close All tools").rect();
     let row = tool_row(&h, "Export a PDF").rect();
     let over = row.center();
-    assert!(h.get_by_label("View more").rect().top() >= dock.bottom(), "the collapsed list starts below the fold");
+    assert!(h.get_by_label("View more").rect().height() < 1.0, "the collapsed list starts below the fold: View more is scrolled out of view");
     wheel_down_tools(&mut h, over, dock.height() * 2.0);
-    assert!(dock.contains_rect(h.get_by_label("View more").rect()), "the wheel reaches View more in the short dock");
+    let more = h.get_by_label("View more").rect();
+    assert!(more.height() > 1.0 && dock.contains_rect(more), "the wheel reaches View more in the short dock {more:?}");
     let collapsed_row = tool_row(&h, "Use a certificate").rect();
     let collapsed_bar = tools_scrollbar(&h, dock).expect("a scrollbar for the collapsed list's overflow");
     assert!(collapsed_row.right() <= collapsed_bar.left(), "the collapsed row clears the scrollbar");
@@ -431,7 +432,7 @@ fn short_tools_dock_reveals_the_row_focused_by_the_keyboard() {
     let dock = tools_dock_rect(&h);
     let first = pdfcraft_engine::catalog::TOOL_GROUPS.first().unwrap().label;
     let target = "Redact a PDF";
-    assert!(tool_row(&h, target).rect().top() >= dock.bottom(), "the target starts below the fold");
+    assert!(tool_row(&h, target).rect().height() < 1.0, "the target starts below the fold: scrolled out of view");
     tool_row(&h, first).focus();
     h.run_steps(2);
     assert!(tool_row(&h, first).is_focused());
