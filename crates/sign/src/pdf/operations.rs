@@ -14,9 +14,11 @@
 //!
 //! A new object is claimed by the operation that claims what refers to it, through the entries
 //! that operation changed, unless it plays a role of its own (an annotation, a field, a
-//! signature, a page): those are claimed only by an operation on them. Whatever no operation
-//! claims, or claims at a level the signature does not permit, is a change the signature does not
-//! permit. A miss is a visible false warning, never a silent pass.
+//! signature, a page): those are claimed only by an operation on them. A new object at a number
+//! the signed revision referred to fills a signed reference: validation data and housekeeping
+//! never claim one. Whatever no operation claims, or claims at a level the signature does not
+//! permit, is a change the signature does not permit. A miss is a visible false warning, never a
+//! silent pass.
 
 use super::changes::{
     Change, Observed, acroform, annot_refs, gains_signature, inherited, is_signature_field, lost_entries, note, observe, only_grew, perms_changed,
@@ -25,6 +27,7 @@ use super::changes::{
 use super::locks::{LockScope, Locked};
 use super::types::{Modification, kind};
 use super::{Dict, Document, HashMap, HashSet, ObjRef, Object};
+use std::cell::OnceCell;
 
 /// What a later revision may do after a signature.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +64,15 @@ impl Op {
             Op::NewInfo => p != Some(1),
             Op::Timestamp | Op::ValidationData | Op::Housekeeping | Op::Plumbing | Op::Restated => true,
         }
+    }
+
+    /// Whether it may write a new object at a number the signed revision referred to. Validation
+    /// data, the document information and file plumbing are read by nothing the signed revision
+    /// shows or does; written where a signed reference points, an object is read as what that
+    /// reference made of it (an appearance, an action, a script), so none of them claims it
+    /// (review of #7041).
+    fn may_fill_signed_reference(self) -> bool {
+        !matches!(self, Op::ValidationData | Op::Housekeeping | Op::NewInfo | Op::Plumbing)
     }
 
     /// The word of [`kind`] it is listed by, if it is listed.
@@ -116,6 +128,7 @@ pub(super) fn judge_changes(doc: &Document, old: Option<Document>, p: Option<u8>
         p,
         locks,
         claims: HashMap::new(),
+        signed_refs: OnceCell::new(),
         blocked: HashSet::new(),
         form: FormChange::Unchanged,
         steps: MAX_CLAIM_STEPS,
@@ -151,6 +164,9 @@ struct Recogniser<'a> {
     locks: &'a LockScope,
     /// The operations that claim each changed or new object.
     claims: HashMap<u32, Vec<Op>>,
+    /// The object numbers the signed revision refers to (`None`: unreadable), read the first
+    /// time a new object would be claimed by an operation that may not fill one of them.
+    signed_refs: OnceCell<Option<HashSet<u32>>>,
     /// Objects a fill or a signature would claim but the signature's locks forbid.
     blocked: HashSet<u32>,
     form: FormChange,
@@ -159,7 +175,12 @@ struct Recogniser<'a> {
 }
 
 impl Recogniser<'_> {
+    /// `op` claims object `num`, unless `num` is new, `op` may not fill a signed reference
+    /// ([`Op::may_fill_signed_reference`]) and the signed revision referred to `num`.
     fn claim(&mut self, num: u32, op: Op) {
+        if !op.may_fill_signed_reference() && self.is_new(num) && self.signed_reference(num) {
+            return;
+        }
         let ops = self.claims.entry(num).or_default();
         if !ops.contains(&op) {
             ops.push(op);
@@ -184,6 +205,15 @@ impl Recogniser<'_> {
 
     fn is_new(&self, num: u32) -> bool {
         self.changed.get(&num).is_some_and(|c| c.before.is_none())
+    }
+
+    /// Whether the signed revision referred to object `num`; when its references can't all be
+    /// read, every number counts as referred to.
+    fn signed_reference(&self, num: u32) -> bool {
+        self.signed_refs
+            .get_or_init(|| super::changes::references(self.old).map(|found| found.into_iter().map(|r| r.num).collect()))
+            .as_ref()
+            .is_none_or(|refs| refs.contains(&num))
     }
 
     /// Signing: a field or widget whose signature is new and signs the revision that writes it
@@ -441,16 +471,9 @@ impl Recogniser<'_> {
         let info = doc.trailer().get(b"Info").and_then(Object::as_ref).map(|r| r.num);
         let perms = old.root().and_then(|c| old.get(c).as_dict().and_then(|c| c.get(b"Perms").and_then(Object::as_ref))).map(|r| r.num);
         let no_role = |o: &Object| o.as_dict().is_none_or(|d| !has_role(d));
-        // A stream the signed revision referred to fills a reference that was signed: drawn
-        // whatever its /Type says, it is no file plumbing (review of #7041). Read only when a new
-        // stream calls itself plumbing; unreadable references claim none.
-        let mut signed_refs: Option<Option<HashSet<u32>>> = None;
-        let mut unsigned_number = |num: u32| {
-            signed_refs
-                .get_or_insert_with(|| super::changes::references(old).map(|found| found.into_iter().map(|r| r.num).collect()))
-                .as_ref()
-                .is_some_and(|refs| !refs.contains(&num))
-        };
+        // A new stream or `/Info` dictionary at a number the signed revision referred to fills a
+        // reference that was signed, whatever its /Type says: [`Self::claim`] refuses it as file
+        // plumbing or document information (review of #7041).
         let mut found = Vec::new();
         for c in &self.seen.changes {
             let op = match (&c.before, &*c.now) {
@@ -461,9 +484,7 @@ impl Recogniser<'_> {
                 {
                     Some(Op::Housekeeping)
                 }
-                (None, Object::Stream(s)) if matches!(s.dict.name(b"Type"), Some(b"XRef" | b"ObjStm")) && unsigned_number(c.num) => {
-                    Some(Op::Plumbing)
-                }
+                (None, Object::Stream(s)) if matches!(s.dict.name(b"Type"), Some(b"XRef" | b"ObjStm")) => Some(Op::Plumbing),
                 (None, Object::Dict(d)) if Some(c.num) == info && !has_role(d) => Some(Op::NewInfo),
                 _ => None,
             };
@@ -559,8 +580,14 @@ impl Recogniser<'_> {
                     _ => true,
                 };
                 if own {
-                    self.claims.insert(r.num, ops.clone());
-                    work.push(r.num);
+                    // Through `claim`: an operation that may not fill a signed reference does not
+                    // claim one by reaching it either.
+                    for op in &ops {
+                        self.claim(r.num, *op);
+                    }
+                    if self.claims.contains_key(&r.num) {
+                        work.push(r.num);
+                    }
                 }
             }
         }

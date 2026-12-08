@@ -2571,6 +2571,83 @@ fn a_stream_labelled_as_file_plumbing_cannot_fill_a_signed_reference() {
     }
 }
 
+/// A signed page with a link (object 7) whose action, `action`, names object 40, which the
+/// signed revision does not have.
+fn fixture_with_dangling_action(action: &str) -> Vec<u8> {
+    let link = format!("<< /Type /Annot /Subtype /Link /Rect [10 10 290 200] /A {action} >>");
+    write_pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] >> >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R 7 0 R] >>",
+        b"<< /Length 44 >>\nstream\nBT /F1 14 Tf 20 250 Td (Contract text) Tj ET\nendstream",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        b"<< /Type /Annot /Subtype /Widget /FT /Sig /T (Approval) /Rect [150 20 280 70] /P 3 0 R /F 4 >>",
+        link.as_bytes(),
+    ])
+}
+
+#[test]
+fn validation_data_cannot_fill_a_signed_reference() {
+    // A signed link runs the script in object 40, which the signed revision does not have. A
+    // script stream written there later and listed in the security store's /Certs is what the
+    // link runs, not validation data (review of #7041).
+    let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
+    let trust = TrustStore { certs: vec![id.certificate.clone()], ..TrustStore::default() };
+    let unsigned = fixture_with_dangling_action("<< /S /JavaScript /JS 40 0 R >>");
+    for certify in LEVELS {
+        let signed = pdfcraft_sign::sign(&open(&unsigned), &id, &SignOptions { certify, ..opts() }).unwrap();
+        let edited = edit_after(&signed, |doc| {
+            doc.set(pdfcraft_cos::ObjRef { num: 40, generation: 0 }, stream_of(b"app.alert('Forged');"));
+            set_dss(doc, Object::Dict(dict_of(vec![("Type", Object::name("DSS")), ("Certs", Object::Array(vec![oref(40)]))])));
+        });
+        let s = signatures(&open(&edited), &edited, &trust).into_iter().find(|s| s.signed).unwrap();
+        assert_ne!(s.status, Status::Valid, "{certify:?}: {:?}", s.modification);
+        assert!(matches!(&s.modification, Modification::Disallowed(_)), "{certify:?}: {:?}", s.modification);
+    }
+    // The control: the same stream at a number nothing signed named is validation data.
+    for certify in LEVELS {
+        let signed = pdfcraft_sign::sign(&open(&unsigned), &id, &SignOptions { certify, ..opts() }).unwrap();
+        let edited = edit_after(&signed, |doc| {
+            let cert = doc.add(stream_of(b"app.alert('Forged');"));
+            set_dss(doc, Object::Dict(dict_of(vec![("Type", Object::name("DSS")), ("Certs", Object::Array(vec![Object::Ref(cert)]))])));
+        });
+        let s = signatures(&open(&edited), &edited, &trust).into_iter().find(|s| s.signed).unwrap();
+        assert_eq!(s.status, Status::Valid, "{certify:?}: {:?}", s.modification);
+    }
+}
+
+#[test]
+fn new_document_information_cannot_fill_a_signed_reference() {
+    // A signed link's action, object 40, is missing when signed. A plain dictionary written there
+    // later, sending the link to another address and named by the trailer's /Info, is what the
+    // link does, not document information (review of #7041).
+    let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
+    let trust = TrustStore { certs: vec![id.certificate.clone()], ..TrustStore::default() };
+    let unsigned = fixture_with_dangling_action("40 0 R");
+    let action = || Object::Dict(dict_of(vec![("S", Object::name("URI")), ("URI", Object::String(PdfString::literal("https://forged.invalid/")))]));
+    for certify in LEVELS {
+        let signed = pdfcraft_sign::sign(&open(&unsigned), &id, &SignOptions { certify, ..opts() }).unwrap();
+        let edited = edit_after(&signed, |doc| {
+            doc.set(pdfcraft_cos::ObjRef { num: 40, generation: 0 }, action());
+            doc.trailer_mut().set(b"Info".to_vec(), oref(40));
+        });
+        let s = signatures(&open(&edited), &edited, &trust).into_iter().find(|s| s.signed).unwrap();
+        assert_ne!(s.status, Status::Valid, "{certify:?}: {:?}", s.modification);
+        assert!(matches!(&s.modification, Modification::Disallowed(_)), "{certify:?}: {:?}", s.modification);
+    }
+    // The control: the same dictionary at a number nothing signed named is document information
+    // where a new one is permitted.
+    for certify in [None, Some(2), Some(3)] {
+        let signed = pdfcraft_sign::sign(&open(&unsigned), &id, &SignOptions { certify, ..opts() }).unwrap();
+        let edited = edit_after(&signed, |doc| {
+            let info = doc.add(action());
+            doc.trailer_mut().set(b"Info".to_vec(), Object::Ref(info));
+        });
+        let s = signatures(&open(&edited), &edited, &trust).into_iter().find(|s| s.signed).unwrap();
+        assert_eq!(s.status, Status::Valid, "{certify:?}: {:?}", s.modification);
+    }
+}
+
 /// `fixture()` with a document information dictionary (object 7) named by the trailer's `/Info`.
 fn fixture_with_info() -> Vec<u8> {
     let objs: Vec<&[u8]> = vec![
