@@ -20,8 +20,8 @@ First-page preview of PDF files in the Windows File Explorer preview pane (#3207
       (default) = …\pdfcraft_preview.dll, ThreadingModel = Apartment
   HKMU\Software\Classes\PdfCraft.Document\ShellEx\{8895b1c6-b41f-4c1c-a562-0d564250836f}
       (default) = {C31A5F44-7E02-4D9A-A1B3-8F2E6D4C0A91}
-  HKMU\Software\Microsoft\Windows\CurrentVersion\PreviewHandlers\{C31A5F44-7E02-4D9A-A1B3-8F2E6D4C0A91}
-      (default) = PdfCraft PDF preview
+  HKMU\Software\Microsoft\Windows\CurrentVersion\PreviewHandlers
+      {C31A5F44-7E02-4D9A-A1B3-8F2E6D4C0A91} = PdfCraft PDF preview
   ```
 
   Preview hosts (File Explorer, Outlook) create the handler out of process: COM starts the
@@ -32,10 +32,11 @@ First-page preview of PDF files in the Windows File Explorer preview pane (#3207
 macOS Quick Look and Linux file managers use their own preview mechanisms; there the crate is only
 linked for shared tests of the rendering helper.
 
-Outlook lists only preview handlers registered per machine (`HKLM\Software\Microsoft\WindowsCurrentVersion\PreviewHandlers`): with a per-user install the handler works in File Explorer but
-Outlook's attachment preview does not offer it.
+Outlook lists only preview handlers registered per machine (the `PreviewHandlers` value under
+`HKLM\Software\Microsoft\Windows\CurrentVersion`): with a per-user install the handler works in
+File Explorer, but Outlook's attachment preview does not offer it.
 
-The page is shown in a window of the handler's own (class `PdfCraft.PreviewPane`), a child of the
+The page is shown in a window of the handler's own (class `PdfCraftPreviewPane`), a child of the
 host's window, owned by one preview thread per process with its own message loop. The COM calls
 only queue work for that thread and return at once, so rendering never blocks the host, and the
 window paints itself from `WM_PAINT`, so the page survives the host's repaints. File Explorer

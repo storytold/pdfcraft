@@ -238,7 +238,7 @@
         <RegistryValue Root="HKMU" Key="Software\Classes\CLSID\{C31A5F44-7E02-4D9A-A1B3-8F2E6D4C0A91}\InprocServer32" Value="[#PdfcraftPreviewDll]" Type="string" />
         <RegistryValue Root="HKMU" Key="Software\Classes\CLSID\{C31A5F44-7E02-4D9A-A1B3-8F2E6D4C0A91}\InprocServer32" Name="ThreadingModel" Value="Apartment" Type="string" />
         <RegistryValue Root="HKMU" Key="Software\Classes\PdfCraft.Document\ShellEx\{8895b1c6-b41f-4c1c-a562-0d564250836f}" Value="{C31A5F44-7E02-4D9A-A1B3-8F2E6D4C0A91}" Type="string" />
-        <RegistryValue Root="HKMU" Key="Software\Microsoft\Windows\CurrentVersion\PreviewHandlers\{C31A5F44-7E02-4D9A-A1B3-8F2E6D4C0A91}" Value="PdfCraft PDF preview" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Microsoft\Windows\CurrentVersion\PreviewHandlers" Name="{C31A5F44-7E02-4D9A-A1B3-8F2E6D4C0A91}" Value="PdfCraft PDF preview" Type="string" />
       </Component>
 
       <Component Id="PdfcraftCli">

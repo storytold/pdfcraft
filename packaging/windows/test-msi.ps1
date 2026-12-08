@@ -272,7 +272,7 @@ Assert-NoRow 'SELECT `Registry` FROM `Registry` WHERE `Name` = ''DisableProcessI
 # class id, registered as PdfCraft.Document's preview handler only (never on .pdf itself).
 $previewClsid = '{C31A5F44-7E02-4D9A-A1B3-8F2E6D4C0A91}'
 $previewHandler = 'Software\Classes\PdfCraft.Document\ShellEx\{8895b1c6-b41f-4c1c-a562-0d564250836f}'
-$previewList = 'Software\Microsoft\Windows\CurrentVersion\PreviewHandlers\' + $previewClsid
+$previewList = 'Software\Microsoft\Windows\CurrentVersion\PreviewHandlers'
 $previewDll = Read-Row 'SELECT `Component_`, `FileName` FROM `File` WHERE `File` = ''PdfcraftPreviewDll''' 2
 Assert-Equal $previewDll[0] 'PdfcraftPreview' 'Preview handler component'
 if ($previewDll[1] -notmatch 'pdfcraft_preview\.dll$') { throw "Preview handler file name: '$($previewDll[1])'" }
@@ -281,7 +281,7 @@ foreach ($value in @(
     @("Software\Classes\CLSID\$previewClsid\InprocServer32", 'ThreadingModel', 'Apartment'),
     @($previewHandler, '', $previewClsid),
     @("Software\Classes\CLSID\$previewClsid", 'AppID', '[PreviewHostAppId]'),
-    @($previewList, '', 'PdfCraft PDF preview'))) {
+    @($previewList, $previewClsid, 'PdfCraft PDF preview'))) {
   $name = if ($value[1]) { '`Name` = ''' + $value[1] + '''' } else { '`Name` IS NULL' }
   $row = Read-Row ('SELECT `Value`, `Component_`, `Root` FROM `Registry` WHERE `Key` = ''' + $value[0] + ''' AND ' + $name) 3
   Assert-Equal $row[0] $value[2] "Preview handler $($value[0]) $($value[1])"
