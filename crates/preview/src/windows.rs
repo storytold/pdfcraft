@@ -564,11 +564,12 @@ fn rect_size(rect: &RECT) -> windows_core::Result<(u32, u32)> {
 fn read_all(stream: &IStream) -> windows_core::Result<Vec<u8>> {
     let mut stat = STATSTG::default();
     // SAFETY: `stat` is a valid, writable STATSTG; with STATFLAG_NONAME no name is allocated.
-    unsafe { stream.Stat(&mut stat, STATFLAG_NONAME)? };
-    if stat.cbSize > MAX_FILE_BYTES {
+    // A stream that can't report its size is still read; the loop below enforces the limit.
+    let size = if unsafe { stream.Stat(&mut stat, STATFLAG_NONAME) }.is_ok() { stat.cbSize } else { 0 };
+    if size > MAX_FILE_BYTES {
         return Err(E_FAIL.into());
     }
-    let size = usize::try_from(stat.cbSize).map_err(|_| windows_core::Error::from(E_OUTOFMEMORY))?;
+    let size = usize::try_from(size).map_err(|_| windows_core::Error::from(E_OUTOFMEMORY))?;
     let mut bytes = Vec::new();
     bytes.try_reserve_exact(size).map_err(|_| windows_core::Error::from(E_OUTOFMEMORY))?;
     let mut chunk = vec![0u8; 1 << 20];
