@@ -1,5 +1,5 @@
 use craft::quit::{CloseAnswer, CloseGuard, CloseScope, GuardStep};
-use craft::ui::dialog::UnsavedChangesDialog;
+use craft::ui::dialog::{HostedUnsavedChangesDialog, UnsavedChangesDialog};
 use craft::ui::runtime::windows::{WindowAction, WindowHost};
 use craft::ui::shell::embed::CloseDecision;
 use pdfcraft_engine::DocId;
@@ -198,7 +198,7 @@ impl PdfCraftApp {
     /// Takes the answer of the unsaved-changes dialog and runs what follows. Called once per
     /// frame with the dialogs' other results.
     pub(crate) fn close_guard_pass(&mut self, ctx: &egui::Context) {
-        let Some(result) = self.dialogs.take::<UnsavedChangesDialog>() else { return };
+        let Some(result) = self.dialogs.take::<HostedUnsavedChangesDialog>() else { return };
         let (answer, all) = result.ok().map_or((CloseAnswer::Cancel, false), |a| (a.answer, a.apply_to_all));
         self.answer_close(ctx, answer, all);
         ctx.request_repaint();
@@ -272,14 +272,11 @@ impl PdfCraftApp {
                 CloseScope::Quit => tl!("Save changes to “{name}” before quitting?"),
                 _ => tl!("Save changes to “{name}” before closing?"),
             };
-            dialog
-                .document_wording(true)
-                .title(crate::i18n::fmt(template, &[("name", &shown)]))
-                .message(tl!("Your changes will be lost if you don't save them."))
-                .icon(craft::behavior::IconId::new("save"))
-                .dont_save_label(tl!("Don't save"))
+            // craft-libs now fixes the buttons' words, order and keys on every platform, so the app
+            // sets only the title and the message.
+            dialog.title(crate::i18n::fmt(template, &[("name", &shown)])).message(tl!("Your changes will be lost if you don't save them."))
         };
-        self.close_guard_dialog = Some(self.dialogs.open(dialog));
+        self.close_guard_dialog = Some(self.dialogs.open(HostedUnsavedChangesDialog::new(dialog)));
     }
 
     /// Saves `doc`, then lets the guard go on. The save may finish on a later frame (the user
@@ -380,7 +377,7 @@ mod tests {
     use std::sync::Arc;
 
     use craft::host::{AppInfo, Host, ManualJobs, ScriptedFiles};
-    use craft::ui::dialog::UnsavedChangesDialog;
+    use craft::ui::dialog::HostedUnsavedChangesDialog;
     use craft::ui::shell::embed::CloseDecision;
 
     use crate::PdfCraftApp;
@@ -403,10 +400,10 @@ mod tests {
         let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
         app.open_bytes(&egui::Context::default(), "a.pdf", None, bytes.to_vec()).unwrap();
         assert_eq!(app.close_requested(&egui::Context::default()), CloseDecision::Close, "nothing to lose");
-        assert!(!app.dialogs.is_open::<UnsavedChangesDialog>());
+        assert!(!app.dialogs.is_open::<HostedUnsavedChangesDialog>());
         assert!(app.apply_edit(&egui::Context::default(), pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
         assert_eq!(app.close_requested(&egui::Context::default()), CloseDecision::Hold, "unsaved changes hold the close");
-        assert!(app.dialogs.is_open::<UnsavedChangesDialog>(), "and the question is asked");
+        assert!(app.dialogs.is_open::<HostedUnsavedChangesDialog>(), "and the question is asked");
         assert_eq!(app.views.len(), 1);
     }
 }
