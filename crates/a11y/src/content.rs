@@ -4,7 +4,7 @@
 //! Every sentence a rule here can say is listed in [`crate::WORDINGS`], so interfaces can say it in
 //! their own language; a test in this crate keeps that list complete.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object};
 use pdfcraft_model::Page;
@@ -24,6 +24,8 @@ pub(crate) struct Scan {
     pub incomplete: BTreeSet<usize>,
     /// (`/StructParent` key, XObject) → whether the two are linked, see `Walk::linked`.
     linked: BTreeMap<(i64, ObjRef), bool>,
+    /// The parent tree, read the first time an XObject's `/StructParent` is looked up.
+    parent_tree: Option<HashMap<i64, Object>>,
 }
 
 const MAX_FORM_DEPTH: usize = 12;
@@ -71,8 +73,10 @@ impl Walk<'_> {
     fn linked(&mut self, r: ObjRef, x: &Dict) -> bool {
         let Some(key) = x.get(b"StructParent").and_then(|o| self.doc.resolve(o).as_int()) else { return false };
         let doc = self.doc;
+        let parent_tree = &mut self.scan.parent_tree;
         *self.scan.linked.entry((key, r)).or_insert_with(|| {
-            let Some(e) = crate::alt::parent_tree_value(doc, key).and_then(|v| doc.resolve(&v).as_dict().cloned()) else { return false };
+            let tree = parent_tree.get_or_insert_with(|| crate::alt::parent_tree(doc));
+            let Some(e) = tree.get(&key).and_then(|v| doc.resolve(v).as_dict().cloned()) else { return false };
             if !e.contains(b"S") {
                 return false;
             }
