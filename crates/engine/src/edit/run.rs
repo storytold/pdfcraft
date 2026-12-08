@@ -210,16 +210,8 @@ fn scale_pages(doc: &mut pdfcraft_cos::Document, pages: &[usize], request: crate
     // An added item's record keeps its place on the old page, so the item would be listed, and
     // edited, where it no longer is. It stays as page content, drawn where the page now puts it.
     let scaled: std::collections::HashSet<usize> = report.pages.iter().map(|(i, _)| *i).collect();
-    let added: Vec<_> = pdfcraft_edit::list_added(doc).into_iter().filter(|a| scaled.contains(&a.page)).map(|a| a.obj).collect();
-    for obj in &added {
-        doc.update_dict(*obj, |d| {
-            d.remove(b"PCAdded");
-            d.remove(b"PCMark");
-        })
-        .map_err(|e| EditError::Edit(pdfcraft_edit::EditError::Invalid(e.to_string())))?;
-    }
-    if !added.is_empty() {
-        let n = added.len();
+    let n = unmark_scaled_items(doc, &scaled)?;
+    if n > 0 {
         doc.note_repair(format!(
             "scaling pages made {n} added item{} part of the page content: {} can no longer be edited as added text or images",
             if n == 1 { "" } else { "s" },
@@ -246,6 +238,65 @@ fn scale_pages(doc: &mut pdfcraft_cos::Document, pages: &[usize], request: crate
         ));
     }
     Ok(())
+}
+
+/// Strip the added-item markers from the items on the `scaled` pages; how many items that was.
+/// An item stream an unscaled page also draws keeps its markers there: each scaled page drawing it
+/// gets a copy without them.
+fn unmark_scaled_items(doc: &mut pdfcraft_cos::Document, scaled: &std::collections::HashSet<usize>) -> Result<usize, EditError> {
+    let invalid = |e: pdfcraft_cos::CosError| EditError::Edit(pdfcraft_edit::EditError::Invalid(e.to_string()));
+    let list = pdfcraft_edit::list_added(doc);
+    let kept: std::collections::HashSet<_> = list.iter().filter(|a| !scaled.contains(&a.page)).map(|a| a.obj).collect();
+    let mut done = std::collections::HashSet::new();
+    let mut pages = None;
+    let mut n = 0usize;
+    for a in list.iter().filter(|a| scaled.contains(&a.page)) {
+        n = n.saturating_add(1);
+        if !done.insert((a.page, a.obj)) {
+            continue;
+        }
+        if !kept.contains(&a.obj) {
+            doc.update_dict(a.obj, |d| {
+                d.remove(b"PCAdded");
+                d.remove(b"PCMark");
+            })
+            .map_err(invalid)?;
+            continue;
+        }
+        let pdfcraft_cos::Object::Stream(mut copy) = (*doc.get(a.obj)).clone() else { continue };
+        copy.dict.remove(b"PCAdded");
+        copy.dict.remove(b"PCMark");
+        let copy = doc.add(pdfcraft_cos::Object::Stream(copy));
+        let pages = match &mut pages {
+            Some(p) => p,
+            None => pages.insert(pdfcraft_organize::pages(doc)?),
+        };
+        let Some(page) = pages.get(a.page).map(|p| p.obj) else { continue };
+        repoint_contents(doc, page, a.obj, copy).map_err(invalid)?;
+    }
+    Ok(n)
+}
+
+/// Make `page` draw stream `to` wherever its `/Contents` draws `from`, leaving any array it shares
+/// with other pages as it is.
+fn repoint_contents(
+    doc: &mut pdfcraft_cos::Document,
+    page: pdfcraft_cos::ObjRef,
+    from: pdfcraft_cos::ObjRef,
+    to: pdfcraft_cos::ObjRef,
+) -> Result<(), pdfcraft_cos::CosError> {
+    use pdfcraft_cos::Object;
+    let contents = doc.get(page).as_dict().and_then(|d| d.get(b"Contents").cloned());
+    let list = match contents {
+        Some(Object::Array(items)) => items,
+        Some(c @ Object::Ref(_)) => match &*doc.resolve(&c) {
+            Object::Array(items) => items.clone(),
+            _ => vec![c.clone()],
+        },
+        _ => return Ok(()),
+    };
+    let list = list.into_iter().map(|o| if o.as_ref() == Some(from) { Object::Ref(to) } else { o }).collect();
+    doc.update_dict(page, |d| d.set(b"Contents".to_vec(), Object::Array(list)))
 }
 
 /// Up to the first five of `names`, quoted and joined, then how many more there are.

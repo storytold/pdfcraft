@@ -23,6 +23,8 @@ pub const EDIT_LABELS: &[&str] = &[
     "Crop page",
     "Crop pages",
     "Set page boxes",
+    "Scale page",
+    "Scale pages",
     "Set page transitions",
     "Change Title",
     "Change Author",

@@ -15510,6 +15510,29 @@ fn scaling_a_page_makes_its_added_items_page_content() {
     assert!(d.repair_log().iter().any(|l| l.contains("added item")), "{:?}", d.repair_log());
 }
 
+/// An added item whose stream an unscaled page also draws stays listed, and editable, there when
+/// another page drawing it is scaled; the scaled page still shows it, as page content.
+#[test]
+fn scaling_a_page_keeps_an_added_item_it_shares_with_an_unscaled_page() {
+    let (mut s, id) = session_with(2);
+    let text = AddedText { rect: [20.0, 250.0, 180.0, 280.0], text: "Added note".into(), size: 12.0, ..AddedText::default() };
+    s.apply(id, Edit::AddText { page: 0, text }).unwrap();
+    let mut cos = pdfcraft_cos::Document::open(s.save_full_bytes(id).unwrap()).unwrap();
+    let item = pdfcraft_edit::list_added(&cos)[0].obj;
+    let second = &pdfcraft_model::pages(&cos)[1];
+    let (page, own) = (second.obj, second.dict.get(b"Contents").cloned().unwrap());
+    let shared = pdfcraft_cos::Object::Array(vec![own, pdfcraft_cos::Object::Ref(item)]);
+    cos.update_dict(page, |d| d.set(b"Contents".to_vec(), shared)).unwrap();
+    let bytes = pdfcraft_cos::write_full(&cos, &pdfcraft_cos::SaveOptions::default()).unwrap();
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("shared.pdf", None, Arc::new(bytes), None).unwrap();
+    assert_eq!(s.get(id).unwrap().added().iter().map(|a| a.page).collect::<Vec<_>>(), vec![0, 1], "both pages draw the item");
+    let request = ScaleRequest { width: 100.0, height: 150.0, mode: ScaleMode::Fit, orientation: ScaleOrientation::Match };
+    s.apply(id, Edit::ScalePages { pages: vec![0], request }).unwrap();
+    assert_eq!(s.get(id).unwrap().added().iter().map(|a| a.page).collect::<Vec<_>>(), vec![1], "the unscaled page keeps its item");
+    assert!(page_texts(&s, id)[0].contains("Added note"), "the scaled page still shows it");
+}
+
 /// A reset in an opening script reaches a field of a row an earlier opening script added, before
 /// the form is laid out again with the row's widgets: its data goes back to its default and stays
 /// so when the form is saved.
