@@ -15705,6 +15705,68 @@ APPLE=1
     }
 }
 
+/// A synthetic add-on folder: a verified model, a tampered one named by its file, a duplicate
+/// name reported as shadowed, a broken manifest named in notes; a folder outside the automation
+/// root is refused and the default roots, which lie outside it, are counted, not searched or named.
+#[test]
+fn ocr_models_lists_verifies_and_reports_shadowed_addons() {
+    let dir = workdir("ocr-models");
+    let mut a = auto(&dir);
+    let addons = dir.join("addons");
+    // SHA-256("abc").
+    let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    let manifest = "pdfcraft-ocr-model.txt";
+    for (folder, text, data) in [
+        (
+            "a-good",
+            format!("name = good\nengine = ocrs\nlabel = Good\nlanguages = en, de\nversion = 1\nlicence = MIT\nsha256 = m/f.bin {abc}\n"),
+            b"abc",
+        ),
+        ("b-tampered", format!("name = tampered\nengine = tesseract\nsha256 = m/f.bin {abc}\n"), b"abd"),
+        ("c-again", "name = good\nengine = ocrs\n".to_string(), b"abc"),
+        ("d-broken", "name = broken\n".to_string(), b"abc"),
+    ] {
+        std::fs::create_dir_all(addons.join(folder).join("m")).unwrap();
+        std::fs::write(addons.join(folder).join(manifest), text).unwrap();
+        std::fs::write(addons.join(folder).join("m").join("f.bin"), data).unwrap();
+    }
+    let out = ok(&mut a, "ocr_models", json!({ "folder": "addons" }));
+    let models = out["models"].as_array().unwrap();
+    let names: Vec<&str> = models.iter().filter_map(|m| m["name"].as_str()).collect();
+    assert_eq!(names, ["good", "tampered"], "{out}");
+    assert_eq!(models[0]["verified"], true, "{out}");
+    assert_eq!(models[0]["languages"], json!(["en", "de"]));
+    assert_eq!(models[0]["licence"], "MIT");
+    assert_eq!(models[1]["verified"], false);
+    let why = models[1]["unverified"].as_str().unwrap();
+    assert!(why.contains("f.bin") && why.contains(abc), "{why}");
+    let shadowed = out["shadowed"].as_array().unwrap();
+    assert_eq!(shadowed.len(), 1, "{out}");
+    assert!(shadowed[0]["folder"].as_str().unwrap().contains("c-again"), "{out}");
+    assert!(shadowed[0]["shadowed_by"].as_str().unwrap().contains("a-good"), "{out}");
+    assert!(out["notes"].as_array().unwrap().iter().any(|n| n.as_str().is_some_and(|n| n.contains("d-broken"))), "{out}");
+
+    let unhashed = ok(&mut a, "ocr_models", json!({ "folder": "addons", "verify": false }));
+    assert_eq!(unhashed["models"][0]["verified"], false);
+    assert!(a.call("ocr_models", &json!({ "folder": "../outside" })).is_err());
+    let defaults = ok(&mut a, "ocr_models", json!({}));
+    assert!(defaults["models"].as_array().unwrap().is_empty() && defaults["outside"].as_u64().unwrap() > 0, "{defaults}");
+    assert!(defaults["roots"].as_array().unwrap().is_empty(), "{defaults}");
+}
+
+/// An add-on folder outside the automation root, named by its full path, is refused and its
+/// add-on is not listed.
+#[test]
+fn ocr_models_refuses_an_addon_folder_outside_the_root() {
+    let dir = workdir("ocr-models-root");
+    let away = workdir("ocr-models-away");
+    let mut a = auto(&dir);
+    std::fs::create_dir_all(away.join("far")).unwrap();
+    std::fs::write(away.join("far").join("pdfcraft-ocr-model.txt"), "name = far\nengine = ocrs\n").unwrap();
+    let refused = a.call("ocr_models", &json!({ "folder": away.to_string_lossy() }));
+    assert!(refused.is_err(), "{refused:?}");
+}
+
 #[test]
 fn ocr_retained_reviews_have_eight_document_cap_and_close_releases_slot() {
     let dir = workdir("ocr-review-cap");
