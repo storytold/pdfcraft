@@ -428,6 +428,50 @@ fn invalid_save_bytes_never_reach_publication_or_mark_saved() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// #7887: a copy of a document from the internet, saved under another name with doc_save, gets
+/// the same zone; a local document's copy gets none. A save in place replaces the file through
+/// craft's atomic writer, which keeps the zone there (storytold/craft-libs#4854), so that half is
+/// tested in craft-atomic.
+#[cfg(windows)]
+#[test]
+fn doc_save_keeps_the_documents_zone() {
+    use pdfcraft_platform::zone::read_zone;
+    let dir = staging_dir("zone");
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let root = dir.canonicalize().unwrap();
+    let zone = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.test/x.pdf\r\n";
+    let mail = root.join("from mail.pdf");
+    std::fs::write(&mail, numbered_pages(2)).unwrap();
+    std::fs::write(format!("{}:Zone.Identifier", mail.display()), zone).unwrap();
+    let id = a.session.open("from mail.pdf", Some(mail.to_string_lossy().into_owned()), Arc::new(numbered_pages(2)), None).unwrap();
+    json(&mut a, "page_rotate", json!({"doc": id.0, "pages": [1], "degrees": 90}));
+    let saved = json(&mut a, "doc_save", json!({"doc": id.0, "path": "copy.pdf"}));
+    assert_eq!(read_zone(&root.join("copy.pdf")).as_deref(), Some(zone.as_bytes()), "a copy carries the zone");
+    assert!(saved.get("warnings").is_none(), "{saved}");
+    // A copy whose zone can't be written (here the writer left no file to hold the stream, as a
+    // volume without streams refuses it) is still saved, and the result says the zone is lost.
+    let args = json!({"doc": id.0, "path": "no zone.pdf"});
+    let saved = a.doc_save_with(&Args(&args), |_, _| Ok(())).unwrap();
+    assert!(saved["warnings"].to_string().contains("zone"), "{saved}");
+    let local = root.join("local.pdf");
+    std::fs::write(&local, numbered_pages(1)).unwrap();
+    let id = a.session.open("local.pdf", Some(local.to_string_lossy().into_owned()), Arc::new(numbered_pages(1)), None).unwrap();
+    json(&mut a, "doc_save", json!({"doc": id.0, "path": "local copy.pdf"}));
+    assert_eq!(read_zone(&root.join("local copy.pdf")), None, "a local document's copy stays local");
+    // The zone is read like any other input: a document whose file is outside the root passes
+    // on nothing from there.
+    let outside_dir = staging_dir("zone-outside");
+    let outside = outside_dir.canonicalize().unwrap().join("outside.pdf");
+    std::fs::write(&outside, numbered_pages(1)).unwrap();
+    std::fs::write(format!("{}:Zone.Identifier", outside.display()), zone).unwrap();
+    let id = a.session.open("outside.pdf", Some(outside.to_string_lossy().into_owned()), Arc::new(numbered_pages(1)), None).unwrap();
+    json(&mut a, "doc_save", json!({"doc": id.0, "path": "outside copy.pdf"}));
+    assert!(root.join("outside copy.pdf").exists());
+    assert_eq!(read_zone(&root.join("outside copy.pdf")), None, "no zone is read outside the root");
+    std::fs::remove_dir_all(outside_dir).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn doc_rename_moves_the_file_and_refuses_with_reasons() {
     let dir = staging_dir("rename");
