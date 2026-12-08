@@ -540,15 +540,42 @@ fn field_dicts(doc: &Document) -> Vec<(Option<ObjRef>, Dict)> {
             })
             .collect()
     };
-    let mut todo = entries(sub(doc, &cat, b"AcroForm").as_ref().and_then(|af| af.get(b"Fields")), 0);
+    let mut todo = std::collections::VecDeque::from(entries(sub(doc, &cat, b"AcroForm").as_ref().and_then(|af| af.get(b"Fields")), 0));
     let mut fields = Vec::new();
-    while let Some((r, d, depth)) = todo.pop() {
+    while let Some((r, d, depth)) = todo.pop_front() {
         if depth < MAX_DIRECT_DEPTH {
             todo.extend(entries(d.get(b"Kids"), depth + 1));
         }
         fields.push((r, d));
     }
     fields
+}
+
+#[cfg(test)]
+mod field_tests {
+    use super::*;
+
+    #[test]
+    fn a_deep_shared_path_cannot_hide_shallow_field_descendants() {
+        let mut objects = vec![
+            b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R] >> >>".to_vec(),
+            b"<< /Type /Pages /Kids [] /Count 0 >>".to_vec(),
+            b"null".to_vec(),
+            b"null".to_vec(),
+            b"<< /T (shallow) /Kids [7 0 R] >>".to_vec(),
+            b"<< /T (deep) /Kids [10 0 R] >>".to_vec(),
+            b"<< /T (shared) /Kids [8 0 R] >>".to_vec(),
+            b"<< /T (child) /A 9 0 R >>".to_vec(),
+            b"<< /S /JavaScript /JS (fixture) >>".to_vec(),
+        ];
+        for index in 10..=72 {
+            objects.push(format!("<< /Kids [{} 0 R] >>", if index == 72 { 7 } else { index + 1 }).into_bytes());
+        }
+        let doc = Document::open(std::sync::Arc::new(pdfcraft_testkit::Pdf::new().objs(objects).build())).unwrap();
+        let fields = field_dicts(&doc);
+        assert_eq!(fields.iter().filter(|(id, _)| *id == Some(ObjRef::new(8, 0))).count(), 1);
+        assert!(fields.iter().any(|(_, field)| field.contains(b"A")));
+    }
 }
 
 /// Removes `/A` from every field dictionary, direct ones included: the spec lets a field be
