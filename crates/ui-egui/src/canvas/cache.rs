@@ -81,6 +81,9 @@ impl DocView {
             let _dropped = queue.reprioritize(|key, priority| (*key != page).then_some(priority));
         }
         self.reports.forget(page);
+        // The page's old warnings are gone, so a reader's dismissal of them no longer covers the
+        // page: a warning found after the edit must be named, not stay hidden (#4340 review).
+        self.warn_notice_dismissed.remove(&page);
         if self.session.text.selection.as_ref().is_some_and(|s| s.pages().contains(&page)) {
             // With the marks a tool waits to make on it (#5017 review).
             self.session.text.selection = None;
