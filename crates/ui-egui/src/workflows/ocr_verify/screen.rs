@@ -221,15 +221,18 @@ fn options_bar(app: &mut PdfCraftApp, ui: &mut Ui, n: &mut Intents) {
     // Production's bar is one wide row pair; in a narrower centre column (the side panels stay) the same controls
     // are grouped into rows that each fit, so nothing runs out of the screen.
     let wide = ui.available_width() >= 1000.0;
+    // A language only Tesseract reads fixes both the engine and the strategy.
+    let fixed = pdfcraft_engine::ocr::needs_tesseract(&d.language);
     let mut language = |ui: &mut Ui| {
         Select::new(tl!("Language"), Bind::bound(&mut d.language), &languages).show(ui);
-        let fixed = pdfcraft_engine::ocr::needs_tesseract(&d.language);
         ui.add_enabled_ui(!fixed, |ui| {
             Select::new(tl!("Engine"), Bind::bound(&mut d.engine), &engines).show(ui);
         });
     };
     let mut reading = |ui: &mut Ui| {
-        Select::new(tl!("Strategy"), Bind::bound(&mut d.strategy), &strategies).show(ui);
+        ui.add_enabled_ui(!fixed, |ui| {
+            Select::new(tl!("Strategy"), Bind::bound(&mut d.strategy), &strategies).show(ui);
+        });
         Select::new(tl!("Output"), Bind::bound(&mut d.output_mode), &outputs).show(ui);
     };
     let mut prep = |ui: &mut Ui| {

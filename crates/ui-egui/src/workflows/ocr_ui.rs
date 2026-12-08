@@ -100,10 +100,15 @@ impl OcrDraft {
 
     pub fn reconcile_language(&mut self) {
         let choices = self.choices();
+        let was_fixed = pdfcraft_engine::ocr::needs_tesseract(&self.language);
         if !choices.contains(&self.language) {
             self.language = choices.first().cloned().unwrap_or_else(|| "en".into());
         }
-        self.select_language_engine();
+        // The removed language had forced Tesseract; its replacement doesn't need it.
+        if !self.select_language_engine() && was_fixed {
+            self.engine = EngineChoice::Auto;
+            self.strategy = self.engine.default_strategy();
+        }
     }
 
     pub(super) fn select_language_engine(&mut self) -> bool {
@@ -599,10 +604,8 @@ impl PdfCraftApp {
                     parent.set_field("language_choices", language_options(&self.ocr_draft));
                     if !self.ocr_draft.choices().iter().any(|code| Some(code.as_str()) == parent.fields().text("language")) {
                         parent.set_field("language", self.ocr_draft.language.clone().into());
-                        if pdfcraft_engine::ocr::needs_tesseract(&self.ocr_draft.language) {
-                            parent.set_field("engine", self.ocr_draft.engine.name().to_owned().into());
-                            parent.set_field("strategy", strategy_id(self.ocr_draft.strategy).to_owned().into());
-                        }
+                        parent.set_field("engine", self.ocr_draft.engine.name().to_owned().into());
+                        parent.set_field("strategy", strategy_id(self.ocr_draft.strategy).to_owned().into());
                     }
                 }
             }
@@ -1392,6 +1395,14 @@ mod tests {
         assert_eq!(settings.language, "de");
         assert_eq!(settings.engine, EngineChoice::Tesseract);
         assert_eq!(settings.strategy, MergeStrategy::PrimaryOnly);
+
+        // Back to English: Tesseract was the removed language's engine, not the user's choice.
+        draft.languages = vec![("en".into(), true), ("de".into(), false)];
+        draft.reconcile_language();
+        let settings = draft.settings();
+        assert_eq!(settings.language, "en");
+        assert_eq!(settings.engine, EngineChoice::Auto);
+        assert_eq!(settings.strategy, EngineChoice::Auto.default_strategy());
     }
 
     #[test]
