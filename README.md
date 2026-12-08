@@ -220,15 +220,15 @@ Start the app with `pdfcraft --control <file>` and `pdfcraft-cli ui` can inspect
 
 ### Install
 
-Ready-made builds for macOS (universal, signed and notarized), Windows (x64, ARM64 and x86; MSI installer or portable zip), Linux (AppImage, Flatpak, `.deb`, `.rpm` and tarballs for x86_64 and ARM64), FreeBSD and the web are published on the [GitHub releases page](https://github.com/storytold/pdfcraft/releases). Each release lists a SHA-256 checksum for every file in `SHA256SUMS.txt`.
+Ready-made builds for macOS (universal, signed and notarized), Windows (x64, ARM64 and x86; MSI installer or portable zip), Linux (AppImage, Flatpak, `.deb`, `.rpm` and tarballs for x86_64 and ARM64), FreeBSD and the web are published on the [releases page of the upstream project](https://github.com/storytold/pdfcraft/releases). Each release lists a SHA-256 checksum for every file in `SHA256SUMS.txt`.
 
 ### Build from source
 
 You need Rust 1.95 or later.
 
 ```sh
-git clone https://github.com/storytold/pdfcraft
-cd pdfcraft
+git clone https://github.com/SourishManiyar/freakreader
+cd freakreader
 cargo xtask models                               # fetch the OCR models (release builds include them)
 cargo run --release -p pdfcraft -- some.pdf      # the desktop app
 cargo run --release -p pdfcraft-cli -- --help    # the command-line tool
@@ -275,4 +275,4 @@ Read [AGENTS.md](AGENTS.md) first. It holds the rules for every contributor, hum
 
 PdfCraft is dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. Required notices are in [NOTICE](NOTICE). Bundled fonts, icons, images and other assets keep their own open licences, listed in [ATTRIBUTION.md](ATTRIBUTION.md).
 
-Copyright (c) 2026 ArtCraft Team and the PdfCraft contributors. The ArtCraft name and logos in [`docs/brand/`](docs/brand/) are trademarks of the ArtCraft Team and are not covered by the licence above; see [`docs/brand/LICENSE-brand.txt`](docs/brand/LICENSE-brand.txt).
+This repository is a fork of [storytold/pdfcraft](https://github.com/storytold/pdfcraft), created by the ArtCraft Team and the PdfCraft contributors. The ArtCraft name and logos in [`docs/brand/`](docs/brand/) are trademarks of the ArtCraft Team and are not covered by the licence above; see [`docs/brand/LICENSE-brand.txt`](docs/brand/LICENSE-brand.txt).
