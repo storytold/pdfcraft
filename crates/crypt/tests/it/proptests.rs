@@ -109,10 +109,10 @@ proptest! {
         let h = make(alg, "user", "owner");
 
         // The key width each algorithm promises: 5 bytes for export-grade 40-bit RC4, 16 for
-        // AES-128 and RC4-128, 32 for AES-256. `key_len` is the only place that decides this and
+        // AES-128, RC4-128 and RC4-128 through a crypt filter, 32 for AES-256. `key_len` is the only place that decides this and
         // nothing in either suite reads it back, so `if d.r == 2 { 5 }` becoming `{ 4 }` today
         // produces a file key of the wrong size that every test still calls fine.
-        let want_len = match alg { Algorithm::Rc4_40 => 5, Algorithm::Aes128 | Algorithm::Rc4_128 => 16, Algorithm::Aes256 => 32 };
+        let want_len = match alg { Algorithm::Rc4_40 => 5, Algorithm::Aes128 | Algorithm::Rc4_128 | Algorithm::Rc4_128CryptFilter => 16, Algorithm::Aes256 => 32 };
         prop_assert_eq!(h.file_key().len(), want_len, "{:?} must use a {} byte file key", alg, want_len);
 
         let h = make(alg, "user", "owner");
