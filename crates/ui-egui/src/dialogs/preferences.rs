@@ -288,6 +288,13 @@ impl PdfCraftApp {
         }
     }
 
+    /// Keep a control-channel middle-button change in an open Preferences draft, which would otherwise put it back.
+    pub(crate) fn sync_open_middle_button(&mut self) {
+        if let Some(prefs) = self.preferences.as_mut() {
+            prefs.draft.middle_button = self.middle_button;
+        }
+    }
+
     /// Applies a placement change from outside Preferences without discarding other draft edits.
     pub(crate) fn set_live_rail_controls_top(&mut self, top: bool) {
         self.rail_controls_top = top;

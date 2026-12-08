@@ -901,6 +901,19 @@ fn middle_button_pans_while_held_in_pan_mode() {
     assert!(!h.state().session.get(h.state().views[0].id).unwrap().dirty);
 }
 
+#[test]
+fn a_middle_button_change_from_the_control_channel_survives_an_open_preferences_window() {
+    let (mut h, c) = harness();
+    h.state_mut().open_preferences();
+    h.run_steps(3);
+    ok(&mut h, &c, "ui.set", json!({ "key": "middle_button", "value": "pan" }));
+    h.run_steps(3);
+    assert_eq!(h.state().middle_button, pdfcraft_ui_egui::canvas::MiddleButton::Pan, "the open draft must not put Autoscroll back");
+    assert!(call(&mut h, &c, "ui.set", json!({ "key": "middle_button", "value": "hand" })).is_err());
+    h.run_steps(3);
+    assert_eq!(h.state().middle_button, pdfcraft_ui_egui::canvas::MiddleButton::Pan, "a refused value changes nothing");
+}
+
 /// With Invert middle-button drag on, a held middle drag moves the view the way the pointer goes.
 #[test]
 fn inverted_middle_drag_moves_the_view_the_way_the_pointer_goes() {
