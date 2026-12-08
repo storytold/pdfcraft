@@ -429,8 +429,9 @@ proptest! {
     /// 2, step f), so the same password over the same `/ID` must produce a *different* key than when
     /// metadata is encrypted. Every other test in this crate builds `encrypt_metadata: true` only,
     /// which is exactly why that step is reachable but never walked: switching it off entirely changed
-    /// nothing any test could see. This also records the rule that revisions below 4 always encrypt
-    /// metadata whatever was asked, so the boundary between the two is named rather than assumed.
+    /// nothing any test could see. This also records the rule that 40-bit RC4 always encrypts metadata
+    /// whatever was asked, and that 128-bit RC4 asked to leave it plain moves to an RC4 crypt filter
+    /// (V4), so the boundary is named rather than assumed.
     #[test]
     fn metadata_flag_changes_the_key_it_claims_to_change(data in payloads()) {
         let build = |encrypt_metadata: bool| {
@@ -459,9 +460,18 @@ proptest! {
             prop_assert_ne!(&yes.decrypt_string(7, 0, &no.encrypt_string(7, 0, &data))[..], &data[..], "a key built for plain metadata must not decrypt a file whose keys encrypt it");
         }
 
-        // Revisions below 4 always encrypt metadata, whatever the caller asked for.
-        let legacy = create_legacy(&NewEncryption { algorithm: Algorithm::Rc4_128, user_password: "user", owner_password: "owner", permissions: -1, encrypt_metadata: false, seed: [0x5e; 32] }, ID).unwrap();
+        // 40-bit RC4 (V1) always encrypts metadata, whatever the caller asked for: that revision cannot say otherwise.
+        let legacy = create_legacy(&NewEncryption { algorithm: Algorithm::Rc4_40, user_password: "user", owner_password: "owner", permissions: -1, encrypt_metadata: false, seed: [0x5e; 32] }, ID).unwrap();
         prop_assert!(legacy.dict().encrypt_metadata && legacy.encrypts_metadata(), "V<4 always encrypts metadata, as create() documents");
+
+        // 128-bit RC4 asked to leave the metadata plain is written through an RC4 crypt filter (/V 4 /R 4),
+        // the only way that revision can say it (craft-libs 520703f86); asked to encrypt it, it stays V2 R3.
+        let plain = create_legacy(&NewEncryption { algorithm: Algorithm::Rc4_128, user_password: "user", owner_password: "owner", permissions: -1, encrypt_metadata: false, seed: [0x5e; 32] }, ID).unwrap();
+        prop_assert_eq!((plain.dict().v, plain.dict().r), (4, 4), "Rc4_128 without metadata encryption needs a crypt filter");
+        prop_assert!(!plain.dict().encrypt_metadata && !plain.encrypts_metadata(), "and the metadata stays plain");
+        let kept = create_legacy(&NewEncryption { algorithm: Algorithm::Rc4_128, user_password: "user", owner_password: "owner", permissions: -1, encrypt_metadata: true, seed: [0x5e; 32] }, ID).unwrap();
+        prop_assert_eq!((kept.dict().v, kept.dict().r), (2, 3), "Rc4_128 with metadata encryption is still V2 R3");
+        prop_assert!(kept.encrypts_metadata());
     }
 
 }
