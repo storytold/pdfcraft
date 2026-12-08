@@ -185,22 +185,6 @@ fn open_button_label() -> String {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::open_button_label;
-    use crate::i18n;
-
-    #[test]
-    fn open_button_uses_the_translated_command_label_without_its_ellipsis() {
-        let fixture = i18n::fixture_lang("x-open-strip", "@id\tfile.open\tÖffnen…\n");
-        i18n::set_current(fixture);
-        assert_eq!(crate::commands::control_label("file.open"), "Öffnen…");
-        assert_eq!(open_button_label(), "Öffnen");
-        i18n::set_current(i18n::Lang::EN);
-        assert_eq!(open_button_label(), "Open");
-    }
-}
-
 fn show_strip_row<'a>(
     ui: &mut egui::Ui,
     place: Place,
@@ -586,5 +570,21 @@ fn show_tab_context_menu(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place,
     }
     if let Some(action) = chosen {
         app.tab_action(ui.ctx(), action);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::open_button_label;
+    use crate::i18n;
+
+    #[test]
+    fn open_button_uses_the_translated_command_label_without_its_ellipsis() {
+        let fixture = i18n::fixture_lang("x-open-strip", "@id\tfile.open\tÖffnen…\n");
+        i18n::set_current(fixture);
+        assert_eq!(crate::commands::control_label("file.open"), "Öffnen…");
+        assert_eq!(open_button_label(), "Öffnen");
+        i18n::set_current(i18n::Lang::EN);
+        assert_eq!(open_button_label(), "Open");
     }
 }
