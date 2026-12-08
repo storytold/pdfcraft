@@ -17,6 +17,22 @@ fn gpu() -> std::sync::MutexGuard<'static, ()> {
     GPU.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// The OCR pack folders are one setting for the whole process (`pdfcraft_engine::ocr::set_pack_sources`),
+/// and Recognize Text applies its pack rows to it on every frame it is open. A test that points it at
+/// folders of its own takes this for writing ([`own_ocr_packs`]), so no other OCR test runs meanwhile;
+/// a test that opens Recognize Text or recognizes text with the default folders takes it for
+/// reading ([`ocr_packs`]). Hold it for the whole test.
+static OCR_PACKS: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+fn ocr_packs() -> std::sync::RwLockReadGuard<'static, ()> {
+    // A test that panicked while holding it has already failed; the others go on.
+    OCR_PACKS.read().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn own_ocr_packs() -> std::sync::RwLockWriteGuard<'static, ()> {
+    OCR_PACKS.write().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 mod accessibility;
 mod actions;
 mod agents;

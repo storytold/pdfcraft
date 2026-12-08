@@ -9,7 +9,7 @@ use craft::pages::{PageRange, PageScope};
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, Show as _, clicked};
 use craft::ui::display::Text;
-use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind};
 use craft::ui::runtime::env::Label;
 use pdfcraft_engine::DocId;
 use pdfcraft_engine::ocr::{EngineChoice, LANGUAGES, MergeStrategy, OcrGuard, OcrPage, OcrSettings, OutputMode};
@@ -37,6 +37,7 @@ pub struct OcrDraft {
     pub from: usize,
     pub to: usize,
     pub language: String,
+    pub languages: Vec<(String, bool)>,
     /// "Downsample to" resolution.
     pub dpi: u32,
     /// Also recognize pages that already have text (pictures on them; their text isn't added again).
@@ -61,6 +62,16 @@ pub struct OcrDraft {
     /// Batch: where the searchable copies go (None: ask each time). Remembered from the last
     /// batch's folder pick, so a repeated export into the same place does not re-ask.
     pub output_folder: Option<String>,
+    /// Read OCR packs (engine models, language packs) from the shared folder ArtCraft Launcher
+    /// installs into. On by default; off keeps a copy to its own folders.
+    pub launcher_packs: bool,
+    /// Another folder of OCR packs, read before the shared one: how a portable copy, or anyone
+    /// without the launcher, points PdfCraft at the engines and languages they have.
+    pub pack_folder: Option<String>,
+    /// The default OCR model: an add-on read in place of the built-in engine's models, by name
+    /// (Manage OCR Models). `None` reads with the built-in models. A default that is gone or
+    /// can't run stops recognition with its reason; no other model reads in its place.
+    pub model: Option<String>,
 }
 
 impl Default for OcrDraft {
@@ -69,6 +80,7 @@ impl Default for OcrDraft {
             pages: OcrPages::All,
             from: 1,
             to: 1,
+            languages: LANGUAGES.iter().map(|(code, _)| (code.to_string(), true)).collect(),
             language: "en".into(),
             dpi: 300,
             text_pages: false,
@@ -83,11 +95,40 @@ impl Default for OcrDraft {
             skip_text_pages: true,
             force_ocr: false,
             output_folder: None,
+            launcher_packs: true,
+            pack_folder: None,
+            model: None,
         }
     }
 }
 
 impl OcrDraft {
+    pub fn choices(&self) -> Vec<String> {
+        self.languages
+            .iter()
+            .filter(|(id, on)| *on && id.split('+').all(|part| self.languages.iter().any(|(code, enabled)| code == part && *enabled)))
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    pub fn reconcile_language(&mut self) {
+        let choices = self.choices();
+        if !choices.contains(&self.language) {
+            self.language = choices.first().cloned().unwrap_or_else(|| "en".into());
+        }
+        self.select_language_engine();
+    }
+
+    pub(super) fn select_language_engine(&mut self) -> bool {
+        if pdfcraft_engine::ocr::needs_tesseract(&self.language) {
+            self.engine = EngineChoice::Tesseract;
+            self.strategy = MergeStrategy::PrimaryOnly;
+            true
+        } else {
+            false
+        }
+    }
+
     /// The recognition settings these choices make.
     pub fn settings(&self) -> OcrSettings {
         OcrSettings {
@@ -103,6 +144,9 @@ impl OcrDraft {
             skip_text_files: self.skip_text_files,
             skip_text_pages: self.skip_text_pages && !self.text_pages,
             force_ocr: self.force_ocr,
+            // Tesseract reads with its own language data; the default model stands in for the
+            // built-in engine's models only.
+            model: self.model.clone().filter(|_| self.engine != EngineChoice::Tesseract),
             ..Default::default()
         }
     }
@@ -110,7 +154,18 @@ impl OcrDraft {
     /// Restore from the preferences JSON (`ocr` object); unknown or malformed values keep the
     /// defaults, like every other restored setting.
     pub fn apply_pref(&mut self, v: &serde_json::Value) {
-        if let Some(l) = v["language"].as_str().filter(|l| LANGUAGES.iter().any(|x| x.0 == *l)) {
+        if let Ok(entries) = serde_json::from_value::<Vec<(String, bool)>>(v["languages"].clone()) {
+            let mut languages = Vec::new();
+            for (id, on) in entries {
+                if pdfcraft_engine::ocr::valid_language(&id) && !languages.iter().any(|(s, _)| s == &id) {
+                    languages.push((id, on));
+                }
+            }
+            if languages.iter().any(|(id, on)| *on && !id.contains('+')) {
+                self.languages = languages;
+            }
+        }
+        if let Some(l) = v["language"].as_str().filter(|l| self.choices().iter().any(|id| id == l)) {
             self.language = l.to_string();
         }
         if let Some(e) = v["engine"].as_str() {
@@ -123,6 +178,7 @@ impl OcrDraft {
             // default, not as "Primary only" (which would never bring in the second engine).
             self.strategy = self.engine.default_strategy();
         }
+        self.reconcile_language();
         if let Some(m) = v["output_mode"].as_str() {
             self.output_mode = OutputMode::parse(m);
         }
@@ -143,11 +199,37 @@ impl OcrDraft {
         if let Some(f) = v["output_folder"].as_str().filter(|f| !f.is_empty()) {
             self.output_folder = Some(f.to_string());
         }
+        if let Some(on) = v["launcher_packs"].as_bool() {
+            self.launcher_packs = on;
+        }
+        if let Some(f) = v["pack_folder"].as_str().filter(|f| std::path::Path::new(f).is_absolute()) {
+            self.pack_folder = Some(f.to_string());
+        }
+        if let Some(m) = v["model"].as_str().filter(|m| valid_model_name(m)) {
+            self.model = Some(m.to_string());
+        }
+    }
+
+    /// Where OCR packs are looked for, from these choices: a portable copy's own `ocr-addons`
+    /// folder (in `PdfCraftData`), the chosen pack folder, then the launcher's shared folder
+    /// when that is on.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn pack_sources(&self) -> pdfcraft_engine::ocr::addons::PackSources {
+        pack_sources_from(self.launcher_packs, self.pack_folder.as_deref())
+    }
+
+    /// Makes these choices the ones recognition reads packs from (nothing is done when they
+    /// already are). Reading or saving the choices never does this: the app applies the saved
+    /// choice while the dialog is closed, and the dialog's rows while it is open.
+    pub fn apply_pack_sources(&self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        apply_pack_choice(self.launcher_packs, self.pack_folder.as_deref());
     }
 
     /// The preferences JSON for `persist`.
     pub fn to_pref(&self) -> serde_json::Value {
         serde_json::json!({
+            "languages": self.languages,
             "language": self.language,
             "engine": self.engine.name(),
             "strategy": strategy_id(self.strategy),
@@ -160,8 +242,45 @@ impl OcrDraft {
             "skip_text_pages": self.skip_text_pages,
             "force_ocr": self.force_ocr,
             "output_folder": self.output_folder,
+            "launcher_packs": self.launcher_packs,
+            "pack_folder": self.pack_folder,
+            "model": self.model,
         })
     }
+}
+
+/// [`OcrDraft::pack_sources`] for these values (the dialog's, before they are confirmed).
+#[cfg(not(target_arch = "wasm32"))]
+fn pack_sources_from(launcher: bool, folder: Option<&str>) -> pdfcraft_engine::ocr::addons::PackSources {
+    use pdfcraft_engine::ocr::addons::{ADDONS_FOLDER, PackSources};
+    let mut folders: Vec<std::path::PathBuf> = crate::settings::portable_dir().map(|d| d.join(ADDONS_FOLDER)).into_iter().collect();
+    folders.extend(folder.filter(|f| !f.is_empty()).map(std::path::PathBuf::from).filter(|p| p.is_absolute()));
+    PackSources { launcher, folders }
+}
+
+/// Applies a pack choice ([`pdfcraft_engine::ocr::set_pack_sources`]) only when it differs from
+/// the last one applied. The app and the open dialog call this every frame, so an unchanged choice
+/// costs a comparison, not a folder lookup.
+#[cfg(not(target_arch = "wasm32"))]
+fn apply_pack_choice(launcher: bool, folder: Option<&str>) {
+    static APPLIED: std::sync::Mutex<Option<(bool, Option<String>)>> = std::sync::Mutex::new(None);
+    let folder = folder.filter(|f| !f.is_empty());
+    let mut applied = APPLIED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if applied.as_ref().is_some_and(|(l, f)| *l == launcher && f.as_deref() == folder) {
+        return;
+    }
+    pdfcraft_engine::ocr::set_pack_sources(pack_sources_from(launcher, folder));
+    *applied = Some((launcher, folder.map(str::to_string)));
+}
+
+/// The action the OCR pack folder row's Choose… button files.
+#[cfg(not(target_arch = "wasm32"))]
+const CHOOSE_PACK_FOLDER: &str = "pack_folder.choose";
+
+/// The folder pick for the OCR pack folder.
+#[cfg(not(target_arch = "wasm32"))]
+fn pack_folder_request() -> craft::host::PickRequest {
+    craft::host::PickRequest::folder("ocr-packs").title(tl!("Choose a folder of OCR packs").to_string())
 }
 
 /// The id a strategy is saved and chosen under.
@@ -269,16 +388,21 @@ fn engine_unavailable_text(engine: EngineChoice) -> Option<String> {
     Some(match engine {
         EngineChoice::Tesseract => crate::i18n::t(&why).to_string(),
         _ => tl!(
-            "Text recognition isn't installed: its model files are missing. Reinstall PdfCraft, or set PDFCRAFT_MODELS to the folder that holds them."
+            "Text recognition isn't installed: its model files are missing. Install the built-in engine models from ArtCraft Launcher's OCR page, or choose an OCR pack folder."
         )
         .to_string(),
     })
 }
 
 /// The values the Recognize Text dialog opens with: the draft's choices, the pages as a range.
+fn language_options(d: &OcrDraft) -> FieldValue {
+    FieldValue::List(d.choices().into_iter().map(FieldValue::Text).collect())
+}
+
 fn fields_from(d: &OcrDraft, count: usize) -> DialogFields {
     let mut f = DialogFields::new();
     f.set("pages", PageRangeOptions::field_value(&page_range_of(d, count)));
+    f.set("language_choices", language_options(d));
     f.set("language", d.language.clone());
     f.set("engine", d.engine.name().to_string());
     f.set("strategy", strategy_id(d.strategy).to_string());
@@ -293,6 +417,9 @@ fn fields_from(d: &OcrDraft, count: usize) -> DialogFields {
     f.set("skip_text_files", d.skip_text_files);
     f.set("force_ocr", d.force_ocr);
     f.set("output_folder", d.output_folder.clone().unwrap_or_default());
+    f.set("launcher_packs", d.launcher_packs);
+    f.set("pack_folder", d.pack_folder.clone().unwrap_or_default());
+    f.set("model", d.model.clone().unwrap_or_default());
     f
 }
 
@@ -312,7 +439,7 @@ fn draft_from(d: &mut OcrDraft, fields: &DialogFields, count: usize) {
             _ => {}
         }
     }
-    if let Some(l) = fields.text("language").filter(|l| LANGUAGES.iter().any(|x| x.0 == *l)) {
+    if let Some(l) = fields.text("language").filter(|l| d.choices().iter().any(|code| code == l)) {
         d.language = l.to_string();
     }
     if let Some(e) = fields.text("engine") {
@@ -344,16 +471,54 @@ fn draft_from(d: &mut OcrDraft, fields: &DialogFields, count: usize) {
     if let Some(folder) = fields.text("output_folder") {
         d.output_folder = (!folder.is_empty()).then(|| folder.to_string());
     }
+    if let Some(on) = fields.bool("launcher_packs") {
+        d.launcher_packs = on;
+    }
+    if let Some(folder) = fields.text("pack_folder") {
+        d.pack_folder = (!folder.is_empty()).then(|| folder.to_string());
+    }
+    if let Some(model) = fields.text("model") {
+        d.model = valid_model_name(model).then(|| model.to_string());
+    }
+}
+
+/// Whether `name` may be a saved default model: an add-on name as a manifest may give it.
+pub(crate) fn valid_model_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 64 && !name.chars().any(char::is_control)
 }
 
 /// The Recognize Text dialog over `fields`, in a document of `count` pages whose current page is
 /// `current` (1-based): the pages, the settings, the skip options and the output folder, with the
 /// engine notice under them and OK off while the chosen engine cannot run.
 fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> ParamDialog<'_> {
+    // The pack rows take effect while the dialog is open, so the Engine list and OK follow them:
+    // a copy without models of its own can read text as soon as it is shown a pack folder.
+    // Closing the dialog without OK puts the saved choice back.
+    #[cfg(not(target_arch = "wasm32"))]
+    apply_pack_choice(fields.bool("launcher_packs").unwrap_or(true), fields.text("pack_folder"));
+    if pdfcraft_engine::ocr::needs_tesseract(fields.text("language").unwrap_or_default()) {
+        fields.set("engine", EngineChoice::Tesseract.name().to_owned());
+        fields.set("strategy", strategy_id(MergeStrategy::PrimaryOnly).to_owned());
+    }
     let engine = EngineChoice::parse(fields.text("engine").unwrap_or_default());
     let reason = engine_unavailable_text(engine);
+    #[cfg(not(target_arch = "wasm32"))]
+    let model_shown = match fields.text("model").filter(|m| !m.is_empty()) {
+        Some(m) => m.to_string(),
+        None => tl!("Built-in engine").to_string(),
+    };
 
-    let languages = LANGUAGES.iter().map(|(code, name)| ((*code).to_string(), tl!(*name).into())).collect();
+    let choices = fields.list("language_choices").unwrap_or_default();
+    let languages = choices
+        .iter()
+        .filter_map(|value| {
+            let FieldValue::Text(code) = value else {
+                return None;
+            };
+            let name = pdfcraft_engine::ocr::language_label(code);
+            Some((code.clone(), tl!(name.as_str()).to_owned().into()))
+        })
+        .collect();
     let engine_names = |choice: EngineChoice| match choice {
         EngineChoice::Auto => tl!("Automatic"),
         EngineChoice::Ocrs => tl!("Built-in"),
@@ -395,16 +560,26 @@ fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> 
         }
     };
 
-    let params = vec![
+    #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+    let mut params = vec![
         PageRangeOptions::param("pages", tl!("Pages"), count, current, PageRangeChoices::CurrentFromTo),
         Param::section(tl!("Settings")),
         Param::new("language", tl!("Document language"), ParamKind::choice(languages, None)),
-        engine_row,
+        #[cfg(not(target_arch = "wasm32"))]
+        Param::custom("language_manager", tl!("Manage Languages…"), |ui, _, cx| {
+            let out = Button::new(tl!("Manage Languages…")).show(ui);
+            if clicked(&out) {
+                cx.request_action("ocr.manage_languages");
+            }
+            out.response
+        }),
+        engine_row.enabled_when("language", "en"),
         Param::new(
             "strategy",
             tl!("Combine engines"),
             ParamKind::choice(strategies.iter().map(|(s, name)| (strategy_id(*s).to_string(), (*name).into())).collect(), None),
-        ),
+        )
+        .enabled_when("language", "en"),
         output_row,
         Param::new(
             "dpi",
@@ -451,6 +626,42 @@ fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> 
             .response
         }),
     ];
+    // Where engine models and language packs come from (storytold/pdfcraft#9300): the shared
+    // folder ArtCraft Launcher's OCR page installs into, and a folder of the user's own, which is
+    // how a portable copy or anyone without the launcher adds or changes engines.
+    #[cfg(not(target_arch = "wasm32"))]
+    params.extend([
+        Param::section(tl!("OCR packs")),
+        flag(
+            "launcher_packs",
+            tl!("Use OCR packs installed by ArtCraft Launcher"),
+            Some(tl!(
+                "Engines and language packs from the launcher's OCR page, shared by every Craft app. A portable copy reads them too while this is on."
+            )),
+        ),
+        Param::read_only_text("model_shown", tl!("OCR model"), model_shown),
+        Param::custom("model_manager", tl!("Manage OCR Models…"), |ui, _, cx| {
+            let out = Button::new(tl!("Manage OCR Models…")).show(ui);
+            if clicked(&out) {
+                cx.request_action("ocr.manage_languages");
+            }
+            out.response
+        }),
+        Param::custom("pack_folder", tl!("OCR pack folder"), |ui, fields, cx| {
+            let folder = fields.text("pack_folder").unwrap_or_default().to_string();
+            ui.horizontal(|ui| {
+                let shown = if folder.is_empty() { tl!("None").to_string() } else { folder.clone() };
+                let _ = Text::new(Label::from(shown)).show(ui);
+                if clicked(&Button::new(Label::from(tl!("Choose…"))).show(ui)) {
+                    cx.request_action(CHOOSE_PACK_FOLDER);
+                }
+                if !folder.is_empty() && clicked(&Button::new(Label::from(tl!("Clear"))).show(ui)) {
+                    fields.set("pack_folder", String::new());
+                }
+            })
+            .response
+        }),
+    ]);
 
     // The web build has no model files: it downloads the models the first time they're needed.
     #[cfg(target_arch = "wasm32")]
@@ -519,18 +730,79 @@ impl PdfCraftApp {
                 crate::ocr_web::start(self.wake.clone());
             }
         }
-        // The Output folder row's Choose… asks for a folder; the answer fills the row.
+        // The dialog applies its pack rows while it is open; once it is closed, without OK too,
+        // the saved choice is the one in effect (a no-op when nothing changed).
         #[cfg(not(target_arch = "wasm32"))]
-        if self.dialogs.get_mut_by_id::<HostedParamDialog>(dialog_id).and_then(|d| d.take_action()).is_some_and(|action| action == CHOOSE_FOLDER) {
-            self.pick_first(output_folder_request(), None, |app, _, dir| {
-                if let Some(dialog) = app.dialogs.get_mut_by_id::<HostedParamDialog>(craft::ui::dialog::dialog_id("ocr.recognize")) {
-                    dialog.answer_path("output_folder", dir);
+        if self.dialogs.get_by_id::<HostedParamDialog>(dialog_id).is_none() {
+            self.ocr_draft.apply_pack_sources();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use super::ocr_languages::LanguageDialog;
+            if let Some(result) = self.dialogs.take::<LanguageDialog>().and_then(|r| r.ok()) {
+                self.ocr_draft.languages = result.languages;
+                self.ocr_draft.model = result.model;
+                self.ocr_draft.reconcile_language();
+                if let Some(parent) = self.dialogs.get_mut_by_id::<HostedParamDialog>(dialog_id) {
+                    parent.set_field("model", self.ocr_draft.model.clone().unwrap_or_default().into());
+                    parent.set_field("language_choices", language_options(&self.ocr_draft));
+                    if !self.ocr_draft.choices().iter().any(|code| Some(code.as_str()) == parent.fields().text("language")) {
+                        parent.set_field("language", self.ocr_draft.language.clone().into());
+                        if pdfcraft_engine::ocr::needs_tesseract(&self.ocr_draft.language) {
+                            parent.set_field("engine", self.ocr_draft.engine.name().to_owned().into());
+                            parent.set_field("strategy", strategy_id(self.ocr_draft.strategy).to_owned().into());
+                        }
+                    }
                 }
-            });
+            }
+            // Manage Languages opens over the dialog; the Output folder and OCR pack folder rows'
+            // Choose… ask for a folder, and the answer fills the row.
+            let pick = match self.dialogs.get_mut_by_id::<HostedParamDialog>(dialog_id).and_then(|d| d.take_action()).as_deref() {
+                Some("ocr.manage_languages") => {
+                    // Manage OCR Models lists the pack folders the dialog's rows name now.
+                    let mut draft = self.ocr_draft.clone();
+                    if let Some(parent) = self.dialogs.get_by_id::<HostedParamDialog>(dialog_id) {
+                        draft.launcher_packs = parent.fields().bool("launcher_packs").unwrap_or(draft.launcher_packs);
+                        draft.pack_folder = parent.fields().text("pack_folder").filter(|f| !f.is_empty()).map(str::to_string);
+                    }
+                    let child = LanguageDialog::new(draft);
+                    crate::dialogs::host::open_over(self, child);
+                    None
+                }
+                Some(CHOOSE_FOLDER) => Some((output_folder_request(), "output_folder")),
+                Some(CHOOSE_PACK_FOLDER) => Some((pack_folder_request(), "pack_folder")),
+                _ => None,
+            };
+            // Manage OCR Models' Install from Folder… and Install from ZIP File… ask for the pack.
+            if let Some(pick) = self.dialogs.get_mut::<LanguageDialog>().and_then(LanguageDialog::take_pick) {
+                use super::ocr_models_ui::Pick;
+                let request = match pick {
+                    Pick::Folder => {
+                        craft::host::PickRequest::folder("ocr-pack-source").title(tl!("Choose an OCR pack folder to install").to_string())
+                    }
+                    Pick::Zip => craft::host::PickRequest::open("ocr-pack-zip")
+                        .title(tl!("Choose an OCR pack ZIP file to install").to_string())
+                        .filter(tl!("ZIP file"), &["zip"]),
+                };
+                self.pick_first(request, None, |app, _, path| {
+                    if let Some(dialog) = app.dialogs.get_mut::<LanguageDialog>() {
+                        dialog.install_from(path);
+                    }
+                });
+            }
+            if let Some((request, key)) = pick {
+                self.pick_first(request, None, move |app, _, dir| {
+                    if let Some(dialog) = app.dialogs.get_mut_by_id::<HostedParamDialog>(craft::ui::dialog::dialog_id("ocr.recognize")) {
+                        dialog.answer_path(key, dir);
+                    }
+                });
+            }
         }
         let Some(confirmed) = self.dialogs.get_mut_by_id::<HostedParamDialog>(dialog_id).and_then(|d| d.take_ok()) else { return };
         let count = self.active_ids().and_then(|(_, id)| self.session.get(id)).map_or(1, |d| d.info.pages.len().max(1));
         draft_from(&mut self.ocr_draft, &confirmed.fields, count);
+        self.ocr_draft.apply_pack_sources();
+        self.ocr_draft.select_language_engine();
         let answer = self.start_ocr(ctx);
         if let Some(dialog) = self.dialogs.get_mut_by_id::<HostedParamDialog>(dialog_id) {
             dialog.answer_ok(answer.map_err(Into::into));
@@ -1271,6 +1543,34 @@ mod tests {
 
     /// These rules need no OCR models (the run itself judges the page's own text), so they are
     /// tested everywhere, unlike the tests that recognize something.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn language_pairs_follow_enabled_packs_and_survive_preferences() {
+        let mut d = OcrDraft::default();
+        d.languages.extend([("de".into(), true), ("de+en".into(), true)]);
+        d.language = "de+en".into();
+        let mut restored = OcrDraft::default();
+        restored.apply_pref(&d.to_pref());
+        assert_eq!(restored.language, "de+en");
+        restored.languages.iter_mut().find(|e| e.0 == "de").unwrap().1 = false;
+        restored.reconcile_language();
+        assert_eq!(restored.language, "en");
+        assert!(!restored.choices().contains(&"de+en".to_owned()));
+        restored.languages.iter_mut().find(|e| e.0 == "de").unwrap().1 = true;
+        assert!(restored.choices().contains(&"de+en".to_owned()));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn managed_language_fallback_sets_automatic_ocr_engine_before_confirmation() {
+        let mut draft = OcrDraft { languages: vec![("en".into(), false), ("de".into(), true)], ..Default::default() };
+        draft.reconcile_language();
+        let settings = draft.settings();
+        assert_eq!(settings.language, "de");
+        assert_eq!(settings.engine, EngineChoice::Tesseract);
+        assert_eq!(settings.strategy, MergeStrategy::PrimaryOnly);
+    }
+
     #[test]
     fn edit_reads_a_page_that_is_a_picture_and_no_other() {
         assert_eq!(found(&mut app_with(scan())), Some(0));
@@ -1513,6 +1813,44 @@ mod tests {
         e.output_folder = Some("kept".into());
         e.apply_pref(&serde_json::json!({ "output_folder": "" }));
         assert_eq!(e.output_folder.as_deref(), Some("kept"), "an empty value is not a folder");
+    }
+
+    /// The OCR pack choices are kept with the draft, and the pack folder a portable copy or a user
+    /// chose comes before the launcher's shared folder, which can be turned off.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_ocr_pack_choices_are_persisted_and_become_the_search_roots() {
+        let folder = if cfg!(windows) { r"D:\ocr packs" } else { "/media/stick/ocr packs" };
+        let mut d = OcrDraft::default();
+        assert!(d.launcher_packs, "the launcher's packs are read unless the user turns them off");
+        d.launcher_packs = false;
+        d.pack_folder = Some(folder.into());
+        let mut r = OcrDraft::default();
+        r.apply_pref(&d.to_pref());
+        assert!(!r.launcher_packs);
+        assert_eq!(r.pack_folder.as_deref(), Some(folder));
+        let sources = r.pack_sources();
+        assert!(!sources.launcher);
+        assert_eq!(sources.folders.last().map(std::path::PathBuf::as_path), Some(std::path::Path::new(folder)));
+        let mut e = OcrDraft::default();
+        e.apply_pref(&serde_json::json!({ "pack_folder": "relative/packs" }));
+        assert_eq!(e.pack_folder, None, "a relative folder is not a pack folder");
+    }
+
+    /// Reading saved choices and confirming the dialog's fields only fill the draft: neither
+    /// changes where the whole process reads packs, so this test leaves nothing behind for the
+    /// other OCR tests to read.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn reading_pack_choices_does_not_change_the_process_wide_sources() {
+        let before = pdfcraft_engine::ocr::addons::pack_sources();
+        let mut saved = OcrDraft::default();
+        saved.apply_pref(&serde_json::json!({ "launcher_packs": false, "pack_folder": if cfg!(windows) { r"D:\elsewhere" } else { "/elsewhere" } }));
+        assert!(!saved.launcher_packs);
+        let mut confirmed = OcrDraft::default();
+        draft_from(&mut confirmed, &fields_from(&saved, 1), 1);
+        assert_eq!(confirmed.pack_folder, saved.pack_folder);
+        assert_eq!(pdfcraft_engine::ocr::addons::pack_sources(), before);
     }
 
     /// "Automatic" saved without a strategy reads the way Automatic reads by default (the

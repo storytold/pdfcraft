@@ -30,6 +30,11 @@ pub mod mcp;
 mod measure;
 mod model3d;
 mod model_render;
+mod ocr_engines;
+#[cfg(not(target_arch = "wasm32"))]
+mod ocr_manage;
+#[cfg(not(target_arch = "wasm32"))]
+mod ocr_models;
 mod print_colour;
 mod printing;
 mod reading;

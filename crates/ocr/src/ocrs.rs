@@ -34,6 +34,10 @@ pub const LANGUAGES: &[(&str, &str)] = &[("en", "English")];
 /// The model files, as named in ATTRIBUTION.toml.
 pub const DETECTION_MODEL: &str = "text-detection.onnx";
 pub const RECOGNITION_MODEL: &str = "text-recognition.onnx";
+
+/// The (detection, recognition) file pairs a model folder may hold, preferred first: the current
+/// ONNX files, then the legacy RTEN files.
+pub const MODEL_PAIRS: [(&str, &str); 2] = [(DETECTION_MODEL, RECOGNITION_MODEL), ("text-detection.rten", "text-recognition.rten")];
 /// Their SHA-256s, as in ATTRIBUTION.toml. [`Ocr::from_bytes`] loads nothing else: rten's ONNX
 /// parser can spin forever on bytes that aren't a model (64 × 0xff does).
 pub const DETECTION_MODEL_SHA256: &str = "a917b23dbd9524b465df7e922641b3ff2981623df4ded5a0234004ef2fee7cfe";
@@ -61,16 +65,42 @@ impl Models {
     /// The models in `dir`, preferring current ONNX files over legacy RTEN files. An incomplete
     /// update never mixes formats or hides an intact legacy pair.
     pub fn in_dir(dir: &Path) -> Option<Models> {
-        [(DETECTION_MODEL, RECOGNITION_MODEL), ("text-detection.rten", "text-recognition.rten")].into_iter().find_map(|(detection, recognition)| {
+        MODEL_PAIRS.into_iter().find_map(|(detection, recognition)| {
             let m = Models { detection: dir.join(detection), recognition: dir.join(recognition) };
             (m.detection.is_file() && m.recognition.is_file()).then_some(m)
         })
     }
 
     /// Look for the models: `$PDFCRAFT_MODELS`, then `models/` beside the executable (and
-    /// `Resources/models` in a macOS bundle), then the source tree's `assets/models/`.
+    /// `Resources/models` in a macOS bundle), then the source tree's `assets/models/`, then a
+    /// verified `ocrs` pack under the add-on roots: a portable copy's own pack folder, a folder
+    /// the user chose, or the shared folder ArtCraft Launcher installs into. A build that ships
+    /// without models can read text once such a pack is installed.
     pub fn find() -> Option<Models> {
-        Self::search_dirs().iter().find_map(|d| Self::in_dir(d))
+        Self::search_dirs().iter().find_map(|d| Self::in_dir(d)).or_else(Self::from_pack)
+    }
+
+    /// The models of the first verified `ocrs` pack ([`Models::pack`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn from_pack() -> Option<Models> {
+        let pack = Self::pack(None)?;
+        Some(Models { detection: pack.file_path(DETECTION_MODEL), recognition: pack.file_path(RECOGNITION_MODEL) })
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn from_pack() -> Option<Models> {
+        None
+    }
+
+    /// The first verified `ocrs` pack that lists both model files: under `roots`, or the default
+    /// add-on roots when `None` ([`crate::addons::verified_for_engine`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn pack(roots: Option<&[PathBuf]>) -> Option<crate::addons::OcrModel> {
+        let required = [DETECTION_MODEL, RECOGNITION_MODEL];
+        match roots {
+            Some(roots) => crate::addons::verified_for_engine_in(roots, "ocrs", &required),
+            None => crate::addons::verified_for_engine("ocrs", &required),
+        }
     }
 
     /// The directories [`Models::find`] looks in, in order.
@@ -154,6 +184,14 @@ impl Ocr {
         Self::with_models(load(DETECTION_MODEL, DETECTION_MODEL_SHA256, detection)?, load(RECOGNITION_MODEL, RECOGNITION_MODEL_SHA256, recognition)?)
     }
 
+    /// Load the models from the contents of files the user installed (an OCR add-on's folder):
+    /// no pinned digest, the trust [`Ocr::load`] gives the models folder. The caller reads the
+    /// files and checks any digest their manifest lists; `name` names them in an error.
+    pub fn from_installed_bytes(name: &str, detection: Vec<u8>, recognition: Vec<u8>) -> Result<Ocr, OcrError> {
+        let load = |data: Vec<u8>| rten::Model::load(data).map_err(|e| OcrError::Load(name.into(), e.to_string()));
+        Self::with_models(load(detection)?, load(recognition)?)
+    }
+
     fn with_models(detection: rten::Model, recognition: rten::Model) -> Result<Ocr, OcrError> {
         let detector_input = detector_input(&detection);
         let params = ocrs::OcrEngineParams {
@@ -168,7 +206,36 @@ impl Ocr {
 
     /// Load the models found by [`Models::find`].
     pub fn find() -> Result<Ocr, OcrError> {
-        Self::load(&Models::find().ok_or(OcrError::NoModels)?)
+        Self::find_among(None)
+    }
+
+    /// Load the models in the model search folders, else those of the first verified `ocrs` pack
+    /// under `roots` (the default add-on roots when `None`; see [`Ocr::load_pack`]).
+    pub fn find_among(roots: Option<&[PathBuf]>) -> Result<Ocr, OcrError> {
+        if let Some(models) = Models::search_dirs().iter().find_map(|d| Models::in_dir(d)) {
+            return Self::load(&models);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            Self::load_pack(&Models::pack(roots).ok_or(OcrError::NoModels)?)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = roots;
+            Err(OcrError::NoModels)
+        }
+    }
+
+    /// Load an `ocrs` pack's models from memory: each file is read once and its SHA-256 compared
+    /// with the manifest's before it is used, so a file changed after the pack was checked is
+    /// refused rather than loaded.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn load_pack(pack: &crate::addons::OcrModel) -> Result<Ocr, OcrError> {
+        let load = |name: &str| {
+            let data = pack.read_verified(name).map_err(|e| OcrError::Load(pack.file_path(name).display().to_string(), e.to_string()))?;
+            rten::Model::load(data).map_err(|e| OcrError::Load(pack.file_path(name).display().to_string(), e.to_string()))
+        };
+        Self::with_models(load(DETECTION_MODEL)?, load(RECOGNITION_MODEL)?)
     }
 
     /// Recognise the text in an RGBA (or RGB, or grey) image, `width` × `height` pixels.
@@ -261,23 +328,36 @@ pub struct OcrsRecognizer {
     /// Loaded from bytes ([`OcrsRecognizer::from_ocr`]), not from model files: it stays
     /// available without them.
     in_memory: bool,
+    /// The languages an add-on's manifest states; empty means [`LANGUAGES`].
+    languages: Vec<(String, String)>,
 }
 
 impl OcrsRecognizer {
     /// Load the models from `models`.
     pub fn load(models: &Models) -> Result<OcrsRecognizer, OcrError> {
-        Ok(OcrsRecognizer { engine: Ocr::load(models)?, in_memory: false })
+        Ok(OcrsRecognizer { engine: Ocr::load(models)?, in_memory: false, languages: Vec::new() })
     }
 
     /// A recogniser loaded some other way than from model files: the web build downloads the
     /// models and loads them with [`Ocr::from_bytes`].
     pub fn from_ocr(engine: Ocr) -> OcrsRecognizer {
-        OcrsRecognizer { engine, in_memory: true }
+        OcrsRecognizer { engine, in_memory: true, languages: Vec::new() }
     }
 
-    /// Load the models found by [`Models::find`].
+    /// An add-on's models, read with [`Ocr::from_installed_bytes`], reading the `languages` its
+    /// manifest states (codes, each its own name); none stated means [`LANGUAGES`].
+    pub fn from_addon(engine: Ocr, languages: &[String]) -> OcrsRecognizer {
+        OcrsRecognizer { engine, in_memory: true, languages: languages.iter().map(|l| (l.clone(), l.clone())).collect() }
+    }
+
+    /// Load the models found by [`Models::find`] (a pack's through [`Ocr::load_pack`]).
     pub fn find() -> Result<OcrsRecognizer, OcrError> {
-        Self::load(&Models::find().ok_or(OcrError::NoModels)?)
+        Self::find_among(None)
+    }
+
+    /// [`Ocr::find_among`]: the search folders' models, else a verified pack under `roots`.
+    pub fn find_among(roots: Option<&[PathBuf]>) -> Result<OcrsRecognizer, OcrError> {
+        Ok(OcrsRecognizer { engine: Ocr::find_among(roots)?, in_memory: false, languages: Vec::new() })
     }
 }
 
@@ -291,6 +371,9 @@ impl Recognizer for OcrsRecognizer {
     }
 
     fn languages(&self) -> Vec<(String, String)> {
+        if !self.languages.is_empty() {
+            return self.languages.clone();
+        }
         LANGUAGES.iter().map(|(c, n)| ((*c).to_string(), (*n).to_string())).collect()
     }
 

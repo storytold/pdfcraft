@@ -14,15 +14,74 @@ use std::time::{Duration, Instant};
 use pdfcraft_render::text::TextFilter;
 use pdfcraft_render::{PageInfo, PageRenderer, RenderConfig, RenderRequest, RequestKind};
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use pdfcraft_ocr::addon_manage;
+#[cfg(not(target_arch = "wasm32"))]
+pub use pdfcraft_ocr::addons;
 pub use pdfcraft_ocr::{
-    ConfidenceBand, DETECTION_MODEL, LANGUAGES, Line, MergeStrategy, Models, Ocr, OcrError, OcrImage, PlacedWord, RECOGNITION_MODEL, Recognizer,
+    ConfidenceBand, DETECTION_MODEL, Line, MergeStrategy, Models, Ocr, OcrError, OcrImage, PlacedWord, RECOGNITION_MODEL, Recognizer,
     StrategyOutcome, Word, band_for, is_suspect, lines_from_json, low_confidence,
 };
+pub use pdfcraft_ocr::{addon_manifest, languages};
 
 use crate::{DocId, Edit, EditError, Session};
 
 pub mod dictionary;
+pub mod engines;
 pub(crate) mod layer;
+pub mod models;
+
+#[cfg(target_arch = "wasm32")]
+pub use pdfcraft_ocr::LANGUAGES;
+#[cfg(not(target_arch = "wasm32"))]
+pub const LANGUAGES: &[(&str, &str)] = &[("en", "English"), ("zh-Hant", "Traditional Chinese"), ("zh-Hant+en", "Traditional Chinese + English")];
+
+pub fn needs_tesseract(language: &str) -> bool {
+    language != "en" && valid_language(language)
+}
+
+/// The OCR catalog starts with the existing desktop presets for older API clients.
+pub fn language_catalog() -> Vec<(&'static str, &'static str)> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        LANGUAGES
+            .iter()
+            .copied()
+            .chain(pdfcraft_ocr::language_packs::catalog().iter().filter(|p| !LANGUAGES.iter().any(|(id, _)| *id == p.id)).map(|p| (p.id, p.name)))
+            .collect()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        LANGUAGES.to_vec()
+    }
+}
+
+pub fn valid_language(language: &str) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        pdfcraft_ocr::language_packs::argument(language).is_some()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        language == "en"
+    }
+}
+
+pub fn language_label(code: &str) -> String {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        pdfcraft_ocr::language_packs::label(code)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        LANGUAGES.iter().find(|x| x.0 == code).map_or(code, |x| x.1).into()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn refresh_ocr_language_packs() {
+    TESSERACT_PROBE.lock().unwrap_or_else(|e| e.into_inner()).invalidate();
+}
 
 /// Bound recognition/review inputs before cloning or planning glyphs.
 pub fn validate_ocr_words<'a>(words: impl IntoIterator<Item = &'a PlacedWord>) -> Result<usize, String> {
@@ -153,6 +212,16 @@ pub struct OcrSettings {
     /// file; an invalid configuration makes the engine unavailable rather than silently
     /// searching the PATH. `None` means the PATH search decides.
     pub tesseract_path: Option<String>,
+    /// The OCR add-on to read with, by name ([`engines::engine_list`]); `None` reads with
+    /// `engine`'s built-in models. A named add-on that is missing or cannot run is an error,
+    /// never replaced. With [`EngineChoice::Auto`] it is the first engine and Tesseract the second.
+    pub model: Option<String>,
+    /// The add-on roots this job looks for OCR packs in, when it names its own (an automation
+    /// call's `launcher_packs` and `pack_folder`, through `addons::roots_for`): `None` for the
+    /// app's choice (`set_pack_sources`). It decides the Tesseract language pack each page is read with and,
+    /// when the built-in engine isn't loaded yet, where its models are looked for. Known limit:
+    /// the built-in engine stays loaded once found, wherever it was found.
+    pub pack_roots: Option<Vec<std::path::PathBuf>>,
 }
 
 /// A recognised word whose box is at least this much covered by the page's own text is that
@@ -209,6 +278,8 @@ impl Default for OcrSettings {
             region: None,
             low_confidence_threshold: 60.0,
             tesseract_path: None,
+            model: None,
+            pack_roots: None,
         }
     }
 }
@@ -299,7 +370,22 @@ fn probe_fresh(found: bool, at: Instant, now: Instant) -> bool {
 
 /// The remembered Tesseract probe (one slot: the last location asked about).
 #[cfg(not(target_arch = "wasm32"))]
-static TESSERACT_PROBE: Mutex<Option<CachedTesseract>> = Mutex::new(None);
+static TESSERACT_PROBE: Mutex<ProbeCache> = Mutex::new(ProbeCache { generation: 0, entry: None });
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct ProbeCache {
+    generation: u64,
+    entry: Option<CachedTesseract>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ProbeCache {
+    fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.entry = None;
+    }
+}
 
 /// Whether a background probe, started for the UI by [`tesseract_engine_now`], is running now.
 /// At most one runs at a time.
@@ -317,17 +403,34 @@ static PROBING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 /// [`tesseract_engine_now`].
 #[cfg(not(target_arch = "wasm32"))]
 fn tesseract_engine(configured: Option<&str>) -> Option<Arc<dyn Recognizer>> {
-    if let Cached::Fresh(found) = cached_tesseract(configured) {
-        return found;
-    }
-    let key = configured.map(str::to_string);
-    // The probe (a `--list-langs` process, up to the timeout) runs outside every static mutex.
-    let found = match configured {
+    probe_with(&TESSERACT_PROBE, configured, || match configured {
         Some(path) => pdfcraft_ocr::tesseract::TesseractCli::at(std::path::PathBuf::from(path)).map(|t| Arc::new(t) as Arc<dyn Recognizer>),
         None => pdfcraft_ocr::tesseract::TesseractCli::find().map(|t| Arc::new(t) as Arc<dyn Recognizer>),
-    };
-    *TESSERACT_PROBE.lock().unwrap_or_else(|e| e.into_inner()) = Some(CachedTesseract { key, found: found.clone(), at: Instant::now() });
-    found
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn probe_with(
+    cache: &Mutex<ProbeCache>,
+    configured: Option<&str>,
+    mut probe: impl FnMut() -> Option<Arc<dyn Recognizer>>,
+) -> Option<Arc<dyn Recognizer>> {
+    loop {
+        let generation = {
+            let slot = cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Cached::Fresh(found) = cache_lookup(slot.entry.as_ref(), configured, Instant::now()) {
+                return found;
+            }
+            slot.generation
+        };
+        let found = probe();
+        let mut slot = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.generation == generation {
+            slot.entry = Some(CachedTesseract { key: configured.map(str::to_owned), found: found.clone(), at: Instant::now() });
+            return found;
+        }
+        // A pack changed while discovery was running. Read or probe the new generation.
+    }
 }
 
 /// What the UI may know about the Tesseract probe without waiting for it.
@@ -392,7 +495,7 @@ pub fn engine_probe_running() -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 fn cached_tesseract(configured: Option<&str>) -> Cached {
     let slot = TESSERACT_PROBE.lock().unwrap_or_else(|e| e.into_inner());
-    cache_lookup(slot.as_ref(), configured, Instant::now())
+    cache_lookup(slot.entry.as_ref(), configured, Instant::now())
 }
 
 /// [`cached_tesseract`] over an explicit slot and clock (so tests can pass both).
@@ -410,12 +513,27 @@ fn cache_lookup(slot: Option<&CachedTesseract>, configured: Option<&str>, now: I
     }
 }
 
+/// The remembered answer of [`models_installed_cached`].
+#[cfg(not(target_arch = "wasm32"))]
+static MODELS_PROBE: Mutex<Option<(bool, Instant)>> = Mutex::new(None);
+
+/// Sets where OCR packs are looked for ([`addons::set_pack_sources`]): a portable copy's own pack
+/// folder, a folder the user chose, and whether to read the shared folder ArtCraft Launcher
+/// installs into. A change forgets the remembered model check, so the engine choice reflects the
+/// new folders at once.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn set_pack_sources(sources: addons::PackSources) {
+    if addons::pack_sources() != sources {
+        addons::set_pack_sources(sources);
+        *MODELS_PROBE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
 /// Whether the ocrs models are installed, remembered like the Tesseract probe (found: for the
 /// session; missing: for [`NEGATIVE_TTL`]), so per-frame UI checks do not search the disk.
 #[cfg(not(target_arch = "wasm32"))]
 fn models_installed_cached() -> bool {
-    static MODELS: Mutex<Option<(bool, Instant)>> = Mutex::new(None);
-    let mut slot = MODELS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut slot = MODELS_PROBE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((found, at)) = *slot
         && probe_fresh(found, at, Instant::now())
     {
@@ -533,21 +651,58 @@ fn configured_tesseract(settings: &OcrSettings) -> Option<String> {
 }
 
 /// The engine selector: builds each engine once and hands out the pair `settings.engine`
-/// asks for. "Automatic" is an ensemble when both engines are available; a named engine that
-/// cannot start fails with its cause named.
+/// asks for, or the add-on `settings.model` names. "Automatic" is an ensemble when both engines
+/// are available; a named engine or add-on that cannot start fails with its cause named, and a
+/// language set (`en+fr`) the engine does not read in full is refused.
 pub fn recognizers(settings: &OcrSettings) -> Result<Recognizers, String> {
+    recognizers_within(settings, None, &|_| true)
+}
+
+/// [`recognizers`], reading add-ons under `roots` (the default roots when `None`) and only in
+/// folders `allowed` accepts.
+pub fn recognizers_within(
+    settings: &OcrSettings,
+    roots: Option<&[std::path::PathBuf]>,
+    allowed: &dyn Fn(&std::path::Path) -> bool,
+) -> Result<Recognizers, String> {
+    let Some(name) = settings.model.as_deref() else {
+        engines::check_language_set(settings, None)?;
+        return built_in_recognizers(settings);
+    };
+    let primary = engines::addon_recognizer(settings, roots, name, allowed)?;
+    let secondary = if settings.engine == EngineChoice::Auto { tesseract_engine(configured_tesseract(settings).as_deref()) } else { None };
+    Ok(Recognizers { primary, secondary })
+}
+
+fn built_in_recognizers(settings: &OcrSettings) -> Result<Recognizers, String> {
     // The Tesseract probe (a `--list-langs` process) runs before any static mutex is taken, so
     // recognition on other threads is never blocked behind someone's discovery. A job that
     // names its engines never starts it: only Tesseract and Automatic read anything from it,
     // so an ocrs-only job pays no process and no wait.
     let configured = configured_tesseract(settings);
+    if needs_tesseract(&settings.language) {
+        if settings.engine == EngineChoice::Ocrs {
+            return Err(format!("{} recognition requires Tesseract.", language_label(&settings.language)));
+        }
+        let primary = tesseract_engine(configured.as_deref()).ok_or_else(tesseract_unavailable)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let installed = primary.languages();
+            for code in pdfcraft_ocr::language_packs::argument(&settings.language).ok_or("Unknown OCR language")?.split('+') {
+                if !installed.iter().any(|(found, _)| found == code) {
+                    return Err(format!("Install the {code}.traineddata language pack using Manage Languages in Recognize Text."));
+                }
+            }
+        }
+        return Ok(Recognizers { primary, secondary: None });
+    }
     let tesseract =
         if matches!(settings.engine, EngineChoice::Tesseract | EngineChoice::Auto) { tesseract_engine(configured.as_deref()) } else { None };
     let mut slot = ENGINES.lock().unwrap_or_else(|e| e.into_inner());
     let cache = slot.get_or_insert_with(|| EngineCache { ocrs: None });
     if cache.ocrs.is_none() {
         // Cheap to re-attempt while the models are missing; expensive work is cached forever.
-        cache.ocrs = pdfcraft_ocr::OcrsRecognizer::find().ok().map(|r| Arc::new(r) as Arc<dyn Recognizer>);
+        cache.ocrs = pdfcraft_ocr::OcrsRecognizer::find_among(settings.pack_roots.as_deref()).ok().map(|r| Arc::new(r) as Arc<dyn Recognizer>);
     }
     let ocrs = cache.ocrs.clone();
     match settings.engine {
@@ -840,7 +995,7 @@ impl OcrSteps {
             info,
             existing,
             strategy: settings.strategy,
-            options: pdfcraft_ocr::RecognizeOptions { language: settings.language.clone() },
+            options: pdfcraft_ocr::RecognizeOptions { language: settings.language.clone(), pack_roots: settings.pack_roots.clone() },
             output_mode: settings.output_mode,
         })
     }
@@ -1131,7 +1286,9 @@ impl Session {
         self.write_new(&created).map_err(|e| e.to_string())
     }
 
-    /// Recognise text on `pages` and add it, in one call (the CLI and agents use this).
+    /// Recognise text on `pages` and add it, in one call. The engines come from [`recognizers`],
+    /// which may read an add-on in any model folder; a caller that limits the folders builds them
+    /// with [`recognizers_within`] and calls [`Self::recognize_text_with`].
     pub fn recognize_text(&mut self, id: DocId, pages: &[usize], settings: OcrSettings) -> Result<Vec<OcrPage>, String> {
         let job = self.ocr_job(id, pages, settings).ok_or("no such document")?;
         if let Some(why) = self.get(id).and_then(|d| d.read_only_reason.clone()) {
@@ -1139,6 +1296,24 @@ impl Session {
         }
         let recognizers = recognizers(&job.settings)?;
         let found = job.run(&recognizers, |_, _| true);
+        self.apply_ocr(id, &found).map_err(|e| e.to_string())?;
+        Ok(found)
+    }
+
+    /// [`Self::recognize_text`] reading with `recognizers`, built by the caller (for example with
+    /// [`recognizers_within`]); no engine is built here.
+    pub fn recognize_text_with(
+        &mut self,
+        id: DocId,
+        pages: &[usize],
+        settings: OcrSettings,
+        recognizers: &Recognizers,
+    ) -> Result<Vec<OcrPage>, String> {
+        let job = self.ocr_job(id, pages, settings).ok_or("no such document")?;
+        if let Some(why) = self.get(id).and_then(|d| d.read_only_reason.clone()) {
+            return Err(why);
+        }
+        let found = job.run(recognizers, |_, _| true);
         self.apply_ocr(id, &found).map_err(|e| e.to_string())?;
         Ok(found)
     }
@@ -1296,6 +1471,25 @@ fn open_file(name: &str, bytes: Arc<Vec<u8>>, password: Option<&str>, javascript
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn pack_refresh_during_probe_discards_the_old_result() {
+        let cache = Mutex::new(ProbeCache::default());
+        let mut calls = 0;
+        let engine = probe_with(&cache, None, || {
+            calls += 1;
+            if calls == 1 {
+                cache.lock().unwrap().invalidate();
+                None
+            } else {
+                Some(Arc::new(pdfcraft_ocr::tesseract::TesseractCli::new("test".into())))
+            }
+        });
+        assert!(engine.is_some());
+        assert_eq!(calls, 2);
+        assert!(probe_with(&cache, None, || panic!("fresh result should be cached")).is_some());
+    }
     use crate::export;
 
     /// #5080: [`recognize_file`] opens each file with the caller's JavaScript preference, so an
@@ -1758,6 +1952,19 @@ mod tests {
     fn fake_recognizers() -> (Recognizers, Arc<Fake>) {
         let fake = Arc::new(Fake::new());
         (Recognizers { primary: fake.clone(), secondary: None }, fake)
+    }
+
+    /// Recognising text in a document reads with the engines handed in, and builds none of its
+    /// own (the caller's choice of add-on and folders is the one that reads).
+    #[test]
+    fn recognize_text_with_reads_with_the_engines_it_is_given() {
+        let mut s = Session::new();
+        let bytes = s.create_from_text("t", "Already typed here").unwrap();
+        let id = s.open("t.pdf", None, bytes, None).unwrap();
+        let (r, fake) = fake_recognizers();
+        let unbuildable = OcrSettings { force_ocr: true, model: Some("no-such-addon".into()), ..Default::default() };
+        s.recognize_text_with(id, &[], unbuildable, &r).unwrap();
+        assert!(fake.calls() > 0, "the engine handed in read the page");
     }
 
     /// Skip-files: a file that already has text is passed over entirely — the engine never

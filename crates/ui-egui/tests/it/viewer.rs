@@ -2637,6 +2637,7 @@ fn the_picture_menu_marks_a_picture_for_redaction() {
 
 #[test]
 fn the_picture_menu_opens_link_properties_and_recognize_text_for_the_picture() {
+    let _packs = crate::ocr_packs(); // opens Recognize Text, which applies its pack rows
     let (_, mut h) = picture_menu();
     h.get_by_label("Create Link…").click();
     h.run_steps(3);
