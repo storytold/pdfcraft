@@ -6461,9 +6461,22 @@ fn a_cmyk_jpeg_scan_is_cleared_not_removed() {
         jpeg,
     );
     let mut doc = one_page(b"q 300 0 0 300 0 0 cm /Im0 Do Q", "/XObject << /Im0 7 0 R >>", vec![img]);
+    // The page as the renderer draws it: an RGBA pixel at (x, y), the image filling the page.
+    let drawn = |doc: &Document, x: u32, y: u32| {
+        let bytes = write_full(doc, &SaveOptions::default()).unwrap();
+        let out = pdfcraft_render::PageRenderer::new(Arc::new(bytes), pdfcraft_render::RenderConfig::default())
+            .render(pdfcraft_render::RenderRequest { page: 0, scale: 1.0, ..Default::default() });
+        assert!(out.error.is_none(), "{:?}", out.error);
+        let i = ((y * out.width + x) * 4) as usize;
+        out.rgba[i..i + 4].to_vec()
+    };
+    let before = drawn(&doc, 28, 28);
     mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
     let report = apply(&mut doc, None).unwrap();
     assert_eq!((report.images_removed, report.images_cleared), (0, 1), "{report:?}");
+    // Unmarked, it draws as before (an oracle apart from `decode_dct`, which the samples below use).
+    let after = drawn(&doc, 28, 28);
+    assert!(before.iter().zip(&after).all(|(b, a)| b.abs_diff(*a) <= 8), "unmarked pixels draw as before: {before:?} {after:?}");
 
     let (dict, samples) = cleared_copy(&doc);
     assert_eq!(dict.name(b"ColorSpace"), Some(&b"DeviceCMYK"[..]));
