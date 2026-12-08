@@ -20,10 +20,7 @@
 //! arrowhead padding, a cloud's bulge, a callout box's re-fit — these tests assert the
 //! containment and internal consistency that must hold whatever that measurement is.
 
-mod support {
-    pub mod bytes;
-    pub mod fixture;
-}
+use crate::support;
 
 use pdfcraft_annot::{
     AnnotError, AttachIcon, LineEnding, Markup, Meta, NewAnnotation, NoteIcon, OverlayFont, OverlayLook, ReviewState, Shape, StampKind, Style,

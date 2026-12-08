@@ -469,7 +469,8 @@ fn a_failed_save_sync_keeps_the_document_dirty_and_can_be_retried() {
     let before = summary(a.doc(&Args(&args)).unwrap());
     // The writer refuses as a storage whose flush fails does: nothing reaches the file.
     let result = a.doc_save_with(&Args(&args), |_, _| Err(failed("injected storage sync failure".to_string())));
-    assert!(result.is_err());
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("injected storage sync failure") && error.contains("Save As"), "the refusal says how to keep the work: {error}");
     let doc = a.doc(&Args(&args)).unwrap();
     assert!(doc.dirty);
     assert_eq!(summary(doc), before, "failed save must not reset history or saved state");
