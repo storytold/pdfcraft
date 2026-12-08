@@ -79,6 +79,8 @@ pub(crate) struct PageToolCx<'a> {
     /// A pointer button is down this pass, filled from the body each run as `pages` is: a key waits for it to come
     /// up where the press held would then name another item.
     pub(crate) button_held: bool,
+    /// The dock is measuring the pane in this pass.
+    pub(crate) measuring: bool,
     /// The style new text gets (Edit a PDF ▸ Format text).
     pub(crate) text_style: &'a pdfcraft_engine::AddedText,
     pub(crate) text_font_page: Option<(pdfcraft_engine::DocId, usize)>,
@@ -301,10 +303,20 @@ pub(crate) fn page_tool<'a>(
     let map: &'a comments::PageMap<'a> = map_slot.insert(comments::PageMap::new(cx.info, cx.pages, cx.rotation, cx.view));
     let selects_text = tool_selects_text(tool, cx.preparing);
     let content_delete = tool == QuickTool::Select && session.content.selected.is_some() && session.content.draft.is_none();
-    let editing_free_text = session.comments.composer.as_ref().is_some_and(|composer| {
-        let comments::ComposerKind::Edit(index) = composer.kind else { return false };
-        cx.info.annotations.iter().any(|a| a.page == composer.page && a.index == index && a.subtype == "FreeText")
-    });
+    let mut editing_free_text = false;
+    if let Some(annotation) = session.comments.composer.as_ref().and_then(|draft| draft.free_text(cx.info)) {
+        let page = annotation.page;
+        editing_free_text = xforms.iter().find(|(placed, _)| *placed == page).is_some_and(|(_, xf)| {
+            let page_cx = comments::PageCx { page, xf, info: cx.info, prefs: cx.comment_prefs, allowed: cx.allowed, hidden: false };
+            cx.viewport.intersects(page_cx.frame_rect(annotation))
+        });
+        if !editing_free_text && !cx.measuring {
+            let key = (page, annotation.index);
+            if session.comments.is_selected(key) {
+                session.comments.toggle(key);
+            }
+        }
+    }
     let arm = match tool {
         // Prepare a form under the Select tool: the selection rectangle and the moves of fields are Prepare's.
         QuickTool::Select if cx.preparing => {

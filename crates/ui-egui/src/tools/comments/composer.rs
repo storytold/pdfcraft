@@ -13,17 +13,30 @@ use craft::ui::text::TextField;
 pub(crate) fn composer(ui: &mut egui::Ui, view: &mut DocView, info: &DocInfo, prefs: &CommentPrefs) -> Option<Edit> {
     let c = view.session.comments.composer.as_ref()?;
     let page = c.page;
+    if let Some(annotation) = c.free_text(info) {
+        // The overlay does not contribute to the document pane's size.
+        if measure::active(ui.ctx()) {
+            return None;
+        }
+        let viewport = view.viewport_rect();
+        let rect = view.page_xform(page).map(|xf| PageCx { page, xf: &xf, info, prefs, allowed: true, hidden: false }.frame_rect(annotation));
+        if let Some(rect) = rect.filter(|rect| viewport.intersects(*rect)) {
+            return edit_on_page(ui, view, page, annotation.index, rect, viewport, annotation.contents.as_deref().unwrap_or_default());
+        }
+        // Scrolling past the frame leaves its draft open.
+        let comments = &mut view.session.comments;
+        if std::mem::take(&mut comments.inline_editor_focused)
+            && let Some(draft) = comments.composer.as_mut()
+        {
+            draft.focus = true;
+        }
+        return None;
+    }
     // Scrolled away: keep the draft until the page is back.
     let xf = view.page_xform(page)?;
     let cx = PageCx { page, xf: &xf, info, prefs, allowed: true, hidden: false };
     let mut anchor = Some(cx.to_screen(c.at));
     let viewport = view.viewport_rect();
-    if let ComposerKind::Edit(index) = c.kind
-        && let Some(annotation) = info.annotations.iter().find(|a| a.page == page && a.index == index && a.subtype == "FreeText")
-    {
-        let rect = cx.frame_rect(annotation);
-        return edit_on_page(ui, view, page, index, rect, viewport, annotation.contents.as_deref().unwrap_or_default());
-    }
     let c = view.session.comments.composer.as_mut()?;
     let title = match c.kind {
         ComposerKind::Note => "Sticky note",
@@ -129,12 +142,9 @@ pub(crate) fn composer(ui: &mut egui::Ui, view: &mut DocView, info: &DocInfo, pr
 /// Edit the positioned text box on the page. Enter inserts a line; Ctrl/Cmd+Enter or
 /// leaving the field commits, while Escape discards the draft.
 fn edit_on_page(ui: &mut egui::Ui, view: &mut DocView, page: usize, index: usize, rect: Rect, viewport: Rect, original: &str) -> Option<Edit> {
-    // The overlay does not contribute to the document pane's size.
-    if measure::active(ui.ctx()) || !viewport.intersects(rect) {
-        return None;
-    }
     let id = egui::Id::unique(("free-text-on-page", view.view_key(), page, index));
-    let c = view.session.comments.composer.as_mut()?;
+    let comments = &mut view.session.comments;
+    let c = comments.composer.as_mut()?;
     let first_frame = c.focus;
     let visible_rect = viewport.intersect(rect);
     let escape = Chord::plain(Key::Escape);
@@ -163,10 +173,12 @@ fn edit_on_page(ui: &mut egui::Ui, view: &mut DocView, page: usize, index: usize
             Some(field)
         })
         .inner?;
-    let tabbed_away = ui.input(|i| i.key_pressed(egui::Key::Tab)) && !focus::is_focused(ui.ctx(), field.response.id);
+    let focused = focus::is_focused(ui.ctx(), field.response.id);
+    let lost_focus = std::mem::replace(&mut comments.inline_editor_focused, focused) && !focused && !first_frame;
     let cancel = cancel || field.escaped;
-    if cancel || submit || field.submitted || clicked_away || tabbed_away {
-        let text = view.session.comments.composer.take()?.text;
+    if cancel || submit || field.submitted || clicked_away || lost_focus {
+        comments.inline_editor_focused = false;
+        let text = comments.composer.take()?.text;
         if !cancel && text != original {
             return Some(Edit::SetAnnotationContents { page, index, text });
         }

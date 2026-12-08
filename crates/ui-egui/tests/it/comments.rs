@@ -4626,12 +4626,23 @@ fn edit_composer_preserves_freetext_whitespace(kind: u8) {
             h.query_all_by(|node| node.role() == Role::MultilineTextInput).any(|node| node.rect().contains(point)),
             "the FreeText editor is over the annotation"
         );
-        let frame = rect_of(&h, "Original");
+        let edited_frame = |h: &Harness<'static, PdfCraftApp>| {
+            comments(h).into_iter().find(|annotation| annotation.page == 1 && annotation.index == 0).unwrap().rect
+        };
+        let frame = edited_frame(&h);
         h.key_press(egui::Key::ArrowLeft);
         h.run_steps(2);
-        assert_eq!(rect_of(&h, "Original"), frame, "the caret key does not move the annotation");
+        assert_eq!(edited_frame(&h), frame, "the caret key does not move the annotation");
         h.key_press(egui::Key::ArrowRight);
         h.run_steps(2);
+        if kind == 1 {
+            h.state_mut().views[0].go_to_page(0);
+            h.run_steps(4);
+            assert!(h.state().views[0].session.comments.composer.is_some(), "scrolling away keeps the draft");
+            assert!(!h.state().views[0].session.comments.is_selected((1, 0)), "tool commands cannot change the off-screen annotation");
+            h.state_mut().views[0].go_to_page(1);
+            h.run_steps(4);
+        }
     }
     h.input_mut().events.push(egui::Event::Text(" edited\n\n".into()));
     h.step();
@@ -4642,6 +4653,8 @@ fn edit_composer_preserves_freetext_whitespace(kind: u8) {
     }
     if kind == 2 {
         h.get_all_by_label("Save").last().unwrap().click();
+    } else if kind == 1 {
+        assert!(h.execute("edit.find"));
     } else {
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
     }
