@@ -140,6 +140,46 @@ fn embedded_files_differ_between_parts() {
     assert!(r.remaining.is_empty(), "{:#?}", r.remaining);
 }
 
+/// PDF/A-3b reports an embedded file stream with no MIME type, and convert types it as unknown, keeping a typed one's.
+#[test]
+fn an_untyped_embedded_file_gets_the_unknown_mime_type() {
+    let mut doc = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(points.csv) 4 0 R (plan.dxf) 6 0 R] >> >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+            "<< /Type /Filespec /F (points.csv) /AFRelationship /Data /EF << /F 5 0 R >> >>",
+            "<< /Type /EmbeddedFile /Subtype /text#2Fcsv /Length 2 >>\nstream\nhi\nendstream",
+            "<< /Type /Filespec /F (plan.dxf) /AFRelationship /Data /EF << /F 7 0 R /UF 7 0 R >> >>",
+            "<< /Type /EmbeddedFile /Length 2 >>\nstream\nhi\nendstream",
+        ],
+        "",
+    );
+    let mimes = |doc: &Document| {
+        let mut v: Vec<Vec<u8>> = objects(doc)
+            .into_iter()
+            .filter_map(|(_, o)| match &*o {
+                Object::Stream(s) if s.dict.name(b"Type") == Some(b"EmbeddedFile") => s.dict.name(b"Subtype").map(<[u8]>::to_vec),
+                _ => None,
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    let untyped = |doc: &Document| verify(doc, Level::A3b).into_iter().filter(|i| i.message == "An embedded file has no MIME type").count();
+    assert_eq!(untyped(&doc), 1);
+    assert!(verify(&doc, Level::A3b).iter().any(|i| i.clause == "6.8" && i.fixable));
+
+    let r = convert(&mut doc, Level::A3b).unwrap();
+    assert!(r.fixed.iter().any(|f| f.starts_with("1: ") && f.contains("MIME type")), "{:?}", r.fixed);
+    assert!(r.remaining.is_empty(), "{:#?}", r.remaining);
+
+    let bytes = pdfcraft_cos::write_full(&doc, &Default::default()).unwrap();
+    let back = Document::open(std::sync::Arc::new(bytes)).unwrap();
+    assert_eq!(untyped(&back), 0);
+    assert_eq!(mimes(&back), [b"application/octet-stream".to_vec(), b"text/csv".to_vec()]);
+}
+
 /// A page that paints a DeviceCMYK image (as `doc_create` makes from a CMYK JPEG), with
 /// `intent` as the catalog's extra entries and `extra` as more objects (from object 6 on).
 fn cmyk_page(intent: &str, content: &str, extra: &[&str]) -> Document {

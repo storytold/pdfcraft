@@ -222,6 +222,7 @@ pub const WORDINGS: &[&str] = &[
     "PostScript XObjects aren't allowed",
     "Embedded files must be PDF/A files themselves (use PDF/A-3 for others)",
     "An embedded file has no AFRelationship",
+    "An embedded file has no MIME type",
 ];
 
 /// What a document declares (the Standards panel).
@@ -1090,7 +1091,7 @@ fn check_one_object(
         check_stream(doc, stream, subtype, issue);
     }
     if ty == Some(b"Filespec") && dict.get(b"EF").is_some() {
-        check_embedded_file(level, dict, issue);
+        check_embedded_file(doc, level, dict, issue);
     }
 }
 
@@ -1193,14 +1194,36 @@ fn check_stream(
     }
 }
 
-fn check_embedded_file(level: Level, dict: &Dict, issue: &mut impl FnMut(&'static str, &'static str, Option<String>, Option<usize>, bool)) {
+fn check_embedded_file(
+    doc: &Document,
+    level: Level,
+    dict: &Dict,
+    issue: &mut impl FnMut(&'static str, &'static str, Option<String>, Option<usize>, bool),
+) {
     match level {
         Level::A2b => issue("6.8", "Embedded files must be PDF/A files themselves (use PDF/A-3 for others)", None, None, false),
-        Level::A3b if dict.get(b"AFRelationship").is_none() => {
-            issue("6.8", "An embedded file has no AFRelationship", None, None, true);
+        Level::A3b => {
+            if dict.get(b"AFRelationship").is_none() {
+                issue("6.8", "An embedded file has no AFRelationship", None, None, true);
+            }
+            if !untyped_embedded_files(doc, dict).is_empty() {
+                issue("6.8", "An embedded file has no MIME type", None, None, true);
+            }
         }
-        Level::A3b => {}
     }
+}
+
+/// The embedded file streams of `filespec` whose dictionary has no `/Subtype` (MIME type).
+fn untyped_embedded_files(doc: &Document, filespec: &Dict) -> Vec<ObjRef> {
+    let mut out = Vec::new();
+    let Some(ef) = filespec.get(b"EF").map(|ef| doc.resolve(ef)) else { return out };
+    let Some(ef) = ef.as_dict() else { return out };
+    for r in ef.iter().filter_map(|(_, f)| f.as_ref()) {
+        if !out.contains(&r) && matches!(&*doc.get(r), Object::Stream(s) if s.dict.get(b"Subtype").is_none()) {
+            out.push(r);
+        }
+    }
+    out
 }
 
 fn check_font(doc: &Document, d: &Dict, issue: &mut impl FnMut(&'static str, &'static str, Option<String>, Option<usize>, bool)) {
@@ -1534,7 +1557,7 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos:
     doc.update_dict(root, |c| *c = cat)?;
 
     // Pages, annotations, fields, images, embedded files.
-    let (mut actions, mut flags, mut images, mut removed, mut files) = (0, 0, 0, 0, 0);
+    let (mut actions, mut flags, mut images, mut removed, mut files, mut typed) = (0, 0, 0, 0, 0, 0);
     let page_annots = page_annot_refs(doc);
     for p in pdfcraft_model::pages(doc) {
         let mut changed = false;
@@ -1581,11 +1604,21 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos:
             }
             continue;
         }
-        if level == Level::A3b && ty.as_deref() == Some(b"Filespec") && d.get(b"EF").is_some() && d.get(b"AFRelationship").is_none() {
-            let mut nd = d.clone();
-            nd.set(b"AFRelationship".to_vec(), Object::name("Unspecified"));
-            doc.set_existing(r, Object::Dict(nd))?;
-            files += 1;
+        if level == Level::A3b && ty.as_deref() == Some(b"Filespec") && d.get(b"EF").is_some() {
+            if d.get(b"AFRelationship").is_none() {
+                let mut nd = d.clone();
+                nd.set(b"AFRelationship".to_vec(), Object::name("Unspecified"));
+                doc.set_existing(r, Object::Dict(nd))?;
+                files += 1;
+            }
+            for f in untyped_embedded_files(doc, &d) {
+                if let Object::Stream(s) = &*doc.get(f) {
+                    let mut ns = s.clone();
+                    ns.dict.set(b"Subtype".to_vec(), Object::name("application/octet-stream"));
+                    doc.set_existing(f, Object::Stream(ns))?;
+                    typed += 1;
+                }
+            }
         }
     }
     remove_from_pages(doc, &forbidden_annots)?;
@@ -1611,6 +1644,7 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos:
         (images, "cleared image interpolation and alternates"),
         (removed, "removed multimedia annotations"),
         (files, "marked embedded files' relationship"),
+        (typed, "gave embedded files the MIME type application/octet-stream"),
     ] {
         if n > 0 {
             fixed.push(format!("{n}: {what}"));
