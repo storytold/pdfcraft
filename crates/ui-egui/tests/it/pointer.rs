@@ -1789,7 +1789,8 @@ fn a_camera_click_on_another_page_moves_the_quadrilateral_there() {
 fn a_camera_click_released_off_its_page_moves_nothing() {
     let (mut h, seam) = touching_pages(|app| app.quick_tool = QuickTool::EnhanceCamera);
     assert_eq!(h.state().views[0].session.camera.map(|q| q.page), Some(0), "it starts on the current page");
-    let (press, release, back) = (seam + egui::vec2(0.0, 2.0), seam - egui::vec2(0.0, 2.0), seam + egui::vec2(0.0, 40.0));
+    // 2 px either side of the seam: 4 px in all would pass the click slop (3 px) and read as a drag.
+    let (press, release, back) = (seam + egui::vec2(0.0, 1.0), seam - egui::vec2(0.0, 1.0), seam + egui::vec2(0.0, 40.0));
     h.hover_at(press);
     h.run_steps(1);
     h.drag_at(press);
