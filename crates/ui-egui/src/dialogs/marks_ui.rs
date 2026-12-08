@@ -1250,7 +1250,15 @@ impl PdfCraftApp {
             dialog
         });
         // The pager row is there from the first pass, so the dialog is sized with its row.
-        dialog.set_preview_pager(Some(PanePager { shown: current + 1, count, shown_label: None, back: false, next: false, unit: PagerUnit::Page }));
+        dialog.set_preview_pager(Some(PanePager {
+            shown: current + 1,
+            count,
+            shown_label: None,
+            back: false,
+            next: false,
+            unit: PagerUnit::Page,
+            keys: None,
+        }));
         self.dialogs.open(dialog);
         self.marks_preview = Some(MarksPreview::new(kind, self.host.jobs_shared().clone(), self.wake.clone()));
     }
@@ -1374,7 +1382,8 @@ impl PdfCraftApp {
         let tint =
             (kind == MarkKind::Background && !d.use_file).then(|| DataColor::new(background_tint(d, d.backdrops.found(doc, target).flatten())));
 
-        let pager = PanePager { shown: target + 1, count, shown_label: None, back: back.is_some(), next: next.is_some(), unit: PagerUnit::Page };
+        let pager =
+            PanePager { shown: target + 1, count, shown_label: None, back: back.is_some(), next: next.is_some(), unit: PagerUnit::Page, keys: None };
         let overlay = size.map(|size| overlay(kind, d, size, over));
         if let Some(dialog) = self.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
             for (key, value) in refill.iter().flat_map(DialogFields::iter) {
