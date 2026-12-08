@@ -16,8 +16,8 @@ pub struct PreviewBitmap {
     pub bgra: Vec<u8>,
 }
 
-/// Renders the first page fitted into a rectangle of at most `max_width` × `max_height` pixels.
-/// Never panics.
+/// Renders the first page fitted into a rectangle of at most `max_width` × `max_height` pixels,
+/// each clamped to `1..=MAX_PREVIEW_SIDE` (a zero side gets one pixel). Never panics.
 pub fn render_page_fit(bytes: impl Into<Arc<Vec<u8>>>, max_width: u32, max_height: u32) -> Result<PreviewBitmap, String> {
     let max_width = max_width.clamp(1, MAX_PREVIEW_SIDE);
     let max_height = max_height.clamp(1, MAX_PREVIEW_SIDE);
@@ -26,7 +26,8 @@ pub fn render_page_fit(bytes: impl Into<Arc<Vec<u8>>>, max_width: u32, max_heigh
 }
 
 fn render(bytes: Arc<Vec<u8>>, max_width: u32, max_height: u32) -> Result<PreviewBitmap, String> {
-    let mut renderer = PageRenderer::new(bytes, RenderConfig::default());
+    // The pane is only shown, never saved, so installed CJK faces may draw unembedded CID fonts.
+    let mut renderer = PageRenderer::new(bytes, RenderConfig::default().on_screen());
     if renderer.page_count() == 0 {
         return Err("the document could not be opened or has no pages".into());
     }
