@@ -19,8 +19,8 @@ Review upstream changes before replacing the snapshot and run the lifecycle and 
 ## Window-stack provenance after the egui 0.37 migration
 
 The checked-in, resolved Cargo graph pins `winit` to storytold/winit
-`0dfcec0eb62fda5904137a63a6dd0c3d83295f45` and the egui crates to storytold/egui
-`861d60a65c50850e995bbb3dcee7c1f3b06815f6`. Neither `vendor/winit` nor
+`3fd7ae64762f82a73b78bd24f453f82c4291067d` and the egui crates to storytold/egui
+`c4550042e06a4bb43b2c453464b21e247e295dff`. Neither `vendor/winit` nor
 `vendor/egui-wgpu` is a root `[patch.crates-io]` path entry. The retained copies
 record the app's earlier patches; their source-reading tests establish provenance,
 while the resolved forks and their behavioral tests establish runtime behavior.
