@@ -236,6 +236,7 @@ fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError
     let mut budget = Budget { limits, comparisons: 0, page_cost: 0, covered_text: 0 };
     let mut out = Vec::new();
     for (n, page) in pdfcraft_model::pages(doc).iter().enumerate() {
+        let crop = page.crop(doc);
         // The glyphs themselves: `/ActualText` is the file's own claim about them, and an empty
         // or substitute one must not hide text a cover sits on.
         let mut blank_clips = std::collections::HashSet::new();
@@ -245,7 +246,7 @@ fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError
         for r in cover::filled_rects(doc, &page.dict, &blank_clips)? {
             if let Some(covered) = budget.hidden_text(&lines, copying, std::slice::from_ref(&r.rect), |line| hides(&r, line))? {
                 let covered_text = budget.report_text(covered, copying)?;
-                out.push(AuditFinding { page: n, kind: rect_kind(&r), rect: r.rect, covered_text });
+                out.push(AuditFinding { page: n, kind: rect_kind(&r), rect: reported(r.rect, crop), covered_text });
             }
         }
         // 2. Redact annotations that were never applied, and highlights and filled squares that
@@ -266,6 +267,14 @@ fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError
         }
     }
     Ok(out)
+}
+
+/// The rectangle a finding reports for a cover at `rect`: an edge that overflowed to infinity (a fill under a huge
+/// scale) is the page's `crop` edge on that side, so the finding keeps numbers JSON can carry (#9530). Which text the
+/// cover hides is still decided on `rect` itself.
+fn reported(rect: [f64; 4], crop: [f64; 4]) -> [f64; 4] {
+    let edge = |v: f64, fallback: f64| if v.is_finite() { v } else { fallback };
+    [edge(rect[0], crop[0]), edge(rect[1], crop[1]), edge(rect[2], crop[2]), edge(rect[3], crop[3])]
 }
 
 /// A filled rectangle is a faux-redaction cover for a text line iff it was painted strictly
