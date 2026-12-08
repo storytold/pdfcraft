@@ -521,7 +521,8 @@ pub(crate) fn added_press(session: &mut PageSession, doc: &Document, pages: &[Pl
                 && let Some(to_frame) = PageFrame::of(target, &doc.info)
             {
                 let rect = to_frame.dropped(text.rect, &frame, start.origin, pos);
-                cv.selected = Some((target.page, index));
+                // The target page's index is known once the move applies (the item is appended);
+                // `content_moved` selects it there.
                 return Some(Edit::MoveContent { from_page: page, index, to_page: target.page, content: item.content.with_rect(rect) });
             }
             // A moved text box keeps its size, so its top edge moves with it (its height follows its lines).

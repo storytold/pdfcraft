@@ -718,7 +718,17 @@ fn added_text_dragged_to_another_page_moves_there() {
     h.run_steps(2);
     h.get_by_label("Done adding text").click();
     h.run_steps(3);
-    let item = added(&h)[0].clone();
+    // A second box makes the moved one's index on the target differ from its index on the source
+    // page: it is appended there, not kept at the source's index (review on #4655).
+    assert!(h.execute("edit.text"));
+    h.run_steps(2);
+    let p = at(&h, 120.0, 80.0);
+    click(&mut h, p);
+    h.event(egui::Event::Text("Moved second".into()));
+    h.run_steps(2);
+    h.get_by_label("Done adding text").click();
+    h.run_steps(3);
+    let item = added(&h)[1].clone();
     assert_eq!(item.page, 0);
     let from = item_on_screen(&h, item.content.rect());
     let page = h.state().views[0].page_screen_rect(1).expect("the second page is placed");
@@ -733,11 +743,16 @@ fn added_text_dragged_to_another_page_moves_there() {
     h.drop_at(target);
     h.run_steps(3);
     let all = added(&h);
-    assert_eq!(all.len(), 1, "the text box is still there");
-    assert_eq!(all[0].page, 1, "and moved to the second page");
-    let rect = all[0].content.rect();
+    assert_eq!(all.len(), 2, "both text boxes are still there");
+    assert_eq!(all[1].page, 1, "the dragged one moved to the second page");
+    let rect = all[1].content.rect();
     assert!(rect[0] >= 0.0 && rect[2] <= 300.0 && rect[1] >= 0.0 && rect[3] <= 120.0, "the box lands on it: {rect:?}");
-    assert_eq!(h.state().views[0].session.content.selected, Some((1, 0)), "and stays selected there");
+    assert_eq!(all[0].page, 0, "the other stays where it was");
+    assert_eq!(
+        h.state().views[0].session.content.selected,
+        Some((1, 0)),
+        "the moved box is selected at its own index on the target, not the source's index"
+    );
 }
 
 /// #1488: while a finished text box is dragged, its text follows the box instead of staying put
