@@ -25,6 +25,14 @@ fn command_params(params: Value) -> Value {
     }
 }
 
+/// Queue before waking the consumer: a raw send does not schedule a frame in an idle app.
+#[cfg(any(target_arch = "wasm32", test))]
+fn enqueue<T>(requests: &std::sync::mpsc::Sender<T>, control: T, wake: impl FnOnce()) {
+    if requests.send(control).is_ok() {
+        wake();
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 pub use web::install;
 
@@ -40,7 +48,7 @@ mod web {
     use serde_json::{Value, json};
     use wasm_bindgen_futures::JsFuture;
 
-    use super::command_params;
+    use super::{command_params, enqueue};
 
     /// The app id in `window.<app>`.
     const APP: &str = "pdfcraft";
@@ -62,7 +70,7 @@ mod web {
     /// Put `window.pdfcraft` on the page, sending its calls to the app on `requests` (the app
     /// holds the other end, `attach_control`). An existing `window.pdfcraft` keeps the functions
     /// it already has.
-    pub fn install(requests: Sender<ControlRequest>) {
+    pub fn install(requests: Sender<ControlRequest>, wake: craft::host::Wake) {
         let request: Request = Rc::new(move |method, params| {
             let params = if method == "ui.command" { command_params(params) } else { params };
             let (control, replies) = ControlRequest::new(method, params);
@@ -70,7 +78,7 @@ mod web {
             let dispatch = control.dispatch.clone();
             // A send that fails drops the request with its reply sender, so `wait` ends at once
             // with "the app dropped the request".
-            let _ = requests.send(control);
+            enqueue(&requests, control, || wake.wake());
             Box::pin(wait(replies, dispatch))
         });
         if let Err(e) = Rc::new(PageApi::new(APP, methods(), request)).install() {
@@ -106,6 +114,8 @@ mod web {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use std::cell::Cell;
+    use std::sync::mpsc;
 
     use super::*;
 
@@ -113,5 +123,43 @@ mod tests {
     fn execute_becomes_a_ui_command_by_id() {
         assert_eq!(command_params(json!({"command": "file.word_count", "params": {"a": 1}})), json!({"id": "file.word_count", "params": {"a": 1}}));
         assert_eq!(command_params(json!({"command": "file.save", "params": {}})), json!({"id": "file.save", "params": {}}));
+    }
+
+    #[test]
+    fn a_page_request_wakes_the_idle_control_receiver_after_enqueue() {
+        let (requests, receiver) = mpsc::channel();
+        let wakes = Cell::new(0);
+        // Only the wake callback polls this test receiver. This checks the transport and enqueue-
+        // before-wake ordering, not browser frame scheduling.
+        for (i, method) in ["ui.state", "ui.commands", "ui.inspect"].into_iter().enumerate() {
+            let (reply, replies) = mpsc::channel();
+            let control = (method.to_string(), json!({"sequence":i}), reply);
+            enqueue(&requests, control, || {
+                wakes.set(wakes.get() + 1);
+                let (method, params, reply) = receiver.try_recv().expect("the request is queued before the receiver is woken");
+                reply.send(json!({"ok":true,"result":{"method":method,"params":params}})).unwrap();
+            });
+            assert_eq!(wakes.get(), i + 1, "each new page call must wake the idle receiver");
+            assert_eq!(
+                replies.try_recv().expect("the woken receiver answers"),
+                json!({"ok":true,"result":{"method":method,"params":{"sequence":i}}})
+            );
+            assert!(matches!(receiver.try_recv(), Err(mpsc::TryRecvError::Empty)), "the next call starts idle again");
+        }
+    }
+
+    #[test]
+    fn a_disconnected_page_request_drops_its_reply_without_waking() {
+        let (requests, receiver) = mpsc::channel();
+        drop(receiver);
+        let wakes = Cell::new(0);
+        let (reply, replies) = mpsc::channel::<Value>();
+        enqueue(&requests, ("ui.state", reply), || wakes.set(wakes.get() + 1));
+        assert_eq!(wakes.get(), 0);
+        assert_eq!(
+            replies.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected),
+            "a closed app must fail immediately instead of leaving a reply pending"
+        );
     }
 }
