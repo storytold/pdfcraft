@@ -15705,6 +15705,150 @@ APPLE=1
     }
 }
 
+/// A synthetic add-on folder: a verified model, a tampered one named by its file, a duplicate
+/// name reported as shadowed, a broken manifest named in notes; a folder outside the automation
+/// root is refused and the default roots, which lie outside it, are counted, not searched or named.
+#[test]
+fn ocr_models_lists_verifies_and_reports_shadowed_addons() {
+    let dir = workdir("ocr-models");
+    let mut a = auto(&dir);
+    let addons = dir.join("addons");
+    // SHA-256("abc").
+    let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    let manifest = "pdfcraft-ocr-model.txt";
+    for (folder, text, data) in [
+        (
+            "a-good",
+            format!("name = good\nengine = ocrs\nlabel = Good\nlanguages = en, de\nversion = 1\nlicence = MIT\nsha256 = m/f.bin {abc}\n"),
+            b"abc",
+        ),
+        ("b-tampered", format!("name = tampered\nengine = tesseract\nsha256 = m/f.bin {abc}\n"), b"abd"),
+        ("c-again", "name = good\nengine = ocrs\n".to_string(), b"abc"),
+        ("d-broken", "name = broken\n".to_string(), b"abc"),
+    ] {
+        std::fs::create_dir_all(addons.join(folder).join("m")).unwrap();
+        std::fs::write(addons.join(folder).join(manifest), text).unwrap();
+        std::fs::write(addons.join(folder).join("m").join("f.bin"), data).unwrap();
+    }
+    let out = ok(&mut a, "ocr_models", json!({ "folder": "addons" }));
+    let models = out["models"].as_array().unwrap();
+    let names: Vec<&str> = models.iter().filter_map(|m| m["name"].as_str()).collect();
+    assert_eq!(names, ["good", "tampered"], "{out}");
+    assert_eq!(models[0]["verified"], true, "{out}");
+    assert_eq!(models[0]["languages"], json!(["en", "de"]));
+    assert_eq!(models[0]["licence"], "MIT");
+    assert_eq!(models[1]["verified"], false);
+    let why = models[1]["unverified"].as_str().unwrap();
+    assert!(why.contains("f.bin") && why.contains(abc), "{why}");
+    let shadowed = out["shadowed"].as_array().unwrap();
+    assert_eq!(shadowed.len(), 1, "{out}");
+    assert!(shadowed[0]["folder"].as_str().unwrap().contains("c-again"), "{out}");
+    assert!(shadowed[0]["shadowed_by"].as_str().unwrap().contains("a-good"), "{out}");
+    assert!(out["notes"].as_array().unwrap().iter().any(|n| n.as_str().is_some_and(|n| n.contains("d-broken"))), "{out}");
+
+    let unhashed = ok(&mut a, "ocr_models", json!({ "folder": "addons", "verify": false }));
+    assert_eq!(unhashed["models"][0]["verified"], false);
+    assert!(a.call("ocr_models", &json!({ "folder": "../outside" })).is_err());
+    let defaults = ok(&mut a, "ocr_models", json!({}));
+    assert!(defaults["models"].as_array().unwrap().is_empty() && defaults["outside"].as_u64().unwrap() > 0, "{defaults}");
+    assert!(defaults["roots"].as_array().unwrap().is_empty(), "{defaults}");
+}
+
+/// The Manage OCR models actions end to end: a pack folder is listed as writable, a pack installs
+/// from a folder after its files check, lists with its size, refuses a second install of its name
+/// unless replace is set, and is removed with the space it took; a damaged pack and a folder
+/// outside the write root change nothing.
+#[test]
+fn ocr_packs_install_list_and_remove_inside_the_automation_roots() {
+    use sha2::Digest as _;
+    let dir = workdir("ocr-manage");
+    let mut a = auto(&dir);
+    let src = dir.join("download").join("tess-fra");
+    std::fs::create_dir_all(&src).unwrap();
+    let data = b"french language data";
+    let hex: String = sha2::Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect();
+    std::fs::write(src.join("fra.traineddata"), data).unwrap();
+    std::fs::write(src.join("pdfcraft-ocr-model.txt"), format!("name = tess-fra\nengine = tesseract\nversion = 4\nsha256 = fra.traineddata {hex}\n"))
+        .unwrap();
+
+    let installed = ok(&mut a, "ocr_model_install", json!({ "source": "download", "folder": "packs" }));
+    assert_eq!(installed["name"], "tess-fra", "{installed}");
+    assert!(installed["bytes"].as_u64().unwrap() >= data.len() as u64, "{installed}");
+    let listed = ok(&mut a, "ocr_models", json!({ "folder": "packs" }));
+    assert_eq!(listed["models"][0]["name"], "tess-fra", "{listed}");
+    assert_eq!(listed["models"][0]["verified"], true, "{listed}");
+    assert_eq!(listed["models"][0]["bytes"], installed["bytes"], "{listed}");
+    assert_eq!(listed["folders"][0]["writable"], true, "{listed}");
+
+    let again = a.call("ocr_model_install", &json!({ "source": "download", "folder": "packs" })).unwrap_err().to_string();
+    assert!(again.contains("already installed"), "{again}");
+    assert_eq!(ok(&mut a, "ocr_model_install", json!({ "source": "download", "folder": "packs", "replace": true }))["replaced"], true);
+
+    std::fs::write(src.join("fra.traineddata"), b"damaged").unwrap();
+    let damaged = a.call("ocr_model_install", &json!({ "source": "download", "folder": "fresh" })).unwrap_err().to_string();
+    assert!(damaged.contains("fra.traineddata"), "the file that failed its check is named: {damaged}");
+    assert!(!dir.join("fresh").join("tess-fra").exists());
+    assert!(a.call("ocr_model_install", &json!({ "source": "download", "folder": "../outside" })).is_err());
+
+    let removed = ok(&mut a, "ocr_model_remove", json!({ "name": "tess-fra", "folder": "packs" }));
+    assert_eq!(removed["freed"], installed["bytes"], "{removed}");
+    assert!(ok(&mut a, "ocr_models", json!({ "folder": "packs" }))["models"].as_array().unwrap().is_empty());
+    let gone = a.call("ocr_model_remove", &json!({ "name": "tess-fra", "folder": "packs" })).unwrap_err().to_string();
+    assert!(gone.contains("no OCR pack named"), "{gone}");
+}
+
+/// ocr_engines lists the built-in engines, each runnable or with a reason, and counts the default
+/// add-on roots (outside the automation root) without reading them. A recognize tool that names an
+/// add-on it cannot find fails with that name and reads with nothing else; a malformed engine
+/// name, two different add-on names, and a language set the chosen engine does not read in full
+/// are refused before anything is read.
+#[test]
+fn ocr_engines_lists_engines_and_a_named_engine_or_language_set_is_never_substituted() {
+    let dir = workdir("ocr-engines");
+    let mut a = auto(&dir);
+    let out = ok(&mut a, "ocr_engines", json!({}));
+    let engines = out["engines"].as_array().unwrap();
+    let names: Vec<&str> = engines.iter().filter_map(|e| e["name"].as_str()).collect();
+    assert!(names.starts_with(&["ocrs", "tesseract"]), "{out}");
+    for e in engines {
+        assert_eq!(e["runnable"] == false, e["unavailable"].is_string(), "a runnable engine has no reason; one that cannot run has one: {e}");
+    }
+    assert!(engines[0]["languages"].as_array().is_some_and(|l| !l.is_empty()), "{out}");
+    assert!(out["outside"].is_u64(), "{out}");
+
+    let doc = ok(&mut a, "doc_create", json!({"from":"text", "text":"Some text"}))["doc"].as_u64().unwrap();
+    let missing = a.call("ocr_words", &json!({ "doc": doc, "force_ocr": true, "engine": "no-such-addon" }));
+    let Err(ToolError::Failed(why)) = missing else { panic!("a missing add-on is an error: {missing:?}") };
+    assert!(why.contains("no-such-addon") && why.contains("no other engine"), "{why}");
+    let same = a.call("ocr_words", &json!({ "doc": doc, "force_ocr": true, "engine": "no-such-addon", "model": "no-such-addon" }));
+    assert!(matches!(same, Err(ToolError::Failed(_))), "the same add-on named twice is one choice: {same:?}");
+    for args in [
+        json!({ "doc": doc, "engine": "not an engine!" }),
+        json!({ "doc": doc, "engine": "one-addon", "model": "another-addon" }),
+        json!({ "doc": doc, "language": "en+fr" }),
+        json!({ "doc": doc, "engine": "tesseract", "language": "en+zz" }),
+        json!({ "doc": doc, "engine": "tesseract", "language": "en;fr" }),
+        json!({ "doc": doc, "engine": "auto", "language": "en+fr" }),
+    ] {
+        assert!(matches!(a.call("ocr_words", &args), Err(ToolError::InvalidArgs(_))), "{args}");
+    }
+    let batch = json!({ "paths": ["a.pdf"], "out_dir": "out", "steps": ["ocr"], "model": "no-such-addon" });
+    assert!(matches!(a.call("doc_batch", &batch), Err(ToolError::InvalidArgs(_))), "doc_batch reads with the built-in engines only");
+}
+
+/// An add-on folder outside the automation root, named by its full path, is refused and its
+/// add-on is not listed.
+#[test]
+fn ocr_models_refuses_an_addon_folder_outside_the_root() {
+    let dir = workdir("ocr-models-root");
+    let away = workdir("ocr-models-away");
+    let mut a = auto(&dir);
+    std::fs::create_dir_all(away.join("far")).unwrap();
+    std::fs::write(away.join("far").join("pdfcraft-ocr-model.txt"), "name = far\nengine = ocrs\n").unwrap();
+    let refused = a.call("ocr_models", &json!({ "folder": away.to_string_lossy() }));
+    assert!(refused.is_err(), "{refused:?}");
+}
+
 #[test]
 fn ocr_retained_reviews_have_eight_document_cap_and_close_releases_slot() {
     let dir = workdir("ocr-review-cap");

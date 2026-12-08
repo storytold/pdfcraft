@@ -27,8 +27,7 @@ fn set_field(h: &mut Harness<'_, PdfCraftApp>, field: &str, value: serde_json::V
 
 /// Presses OK of the open Recognize Text dialog.
 fn confirm_recognize(h: &mut Harness<'_, PdfCraftApp>) {
-    let ctx = h.ctx.clone();
-    assert!(h.state_mut().dialogs.confirm::<craft::ui::patterns::form_dialogs::HostedParamDialog>(&ctx), "OK was enabled");
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Recognize text").click();
     h.run_steps(3);
 }
 
@@ -45,6 +44,258 @@ fn scan() -> Vec<u8> {
     let id = s.open("text.pdf", None, text, None).unwrap();
     let png = export::Exporter::new(s.get(id).unwrap()).png(0, 150.0).unwrap();
     s.create_from_images(&[("scan.png".into(), png)]).unwrap().to_vec()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn manage_languages_keeps_search_open_and_returns_to_the_pending_recognition() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = app_on(Arc::new(ScriptedFiles::new()));
+        app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+        app.open_bytes(&cc.egui_ctx, "scan.pdf", None, scan()).unwrap();
+        app
+    });
+    h.run_steps(4);
+    assert!(h.execute("ocr.recognize"));
+    h.run_steps(2);
+    set_field(&mut h, "skip_text_pages", serde_json::json!(false));
+    h.get_by_role_and_label(Role::Button, "Manage Languages…").click();
+    h.run_steps(3);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while h.get_by_role_and_label(Role::ComboBox, "Language").accesskit_node().is_disabled() {
+        assert!(std::time::Instant::now() < deadline, "Tesseract discovery did not finish");
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        h.run_steps(2);
+    }
+    h.get_by_role_and_label(Role::ComboBox, "Language").click();
+    h.run_steps(3);
+    for letter in ["G", "e", "r", "m", "a", "n"] {
+        h.get_by_label("Language Search").type_text(letter);
+        h.run_steps(2);
+    }
+    h.get_by_label("German").click();
+    h.run_steps(2);
+    h.get_by_label("Done").click();
+    h.run_steps(3);
+    let parent =
+        h.state().dialogs.get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(craft::ui::dialog::dialog_id("ocr.recognize")).unwrap();
+    assert_eq!(parent.fields().bool("skip_text_pages"), Some(false));
+}
+
+/// Waits, running frames, until `ready` holds (work runs on worker threads).
+#[cfg(not(target_arch = "wasm32"))]
+fn wait_for(h: &mut Harness<'_, PdfCraftApp>, what: &str, ready: impl Fn(&Harness<'_, PdfCraftApp>) -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !ready(h) {
+        assert!(std::time::Instant::now() < deadline, "{what} did not happen");
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        h.run_steps(2);
+    }
+}
+
+/// An ocrs pack named `name` in `dir`: both model files hold "abc", whose SHA-256 the manifest
+/// lists, so the pack checks and can be named as an engine (it is never loaded here).
+#[cfg(not(target_arch = "wasm32"))]
+fn ocrs_pack(dir: &std::path::Path, name: &str) {
+    let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    let (d, r) = (pdfcraft_engine::ocr::DETECTION_MODEL, pdfcraft_engine::ocr::RECOGNITION_MODEL);
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join(d), b"abc").unwrap();
+    std::fs::write(dir.join(r), b"abc").unwrap();
+    let manifest = format!("name = {name}\nengine = ocrs\nlanguages = en\nsha256 = {d} {abc}\nsha256 = {r} {abc}\n");
+    std::fs::write(dir.join("pdfcraft-ocr-model.txt"), manifest).unwrap();
+}
+
+/// Manage OCR Models, from Recognize Text: a pack installs from a folder the user picks into the
+/// OCR pack folder, is listed with its size, becomes the default model (which Recognize Text
+/// shows and recognition is given), and is removed with the space it took; removing the default
+/// puts the built-in engine back as the default.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn manage_ocr_models_installs_a_pack_makes_it_the_default_and_removes_it() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    let base = std::env::temp_dir().join(format!("pdfcraft-ui-ocr-manage-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (source, packs) = (base.join("download").join("latin"), base.join("packs"));
+    ocrs_pack(&source, "latin");
+    std::fs::create_dir_all(&packs).unwrap();
+    let before = pdfcraft_engine::ocr::addons::pack_sources();
+    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![source.clone()])]));
+    let pack_folder = packs.to_string_lossy().into_owned();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 2400.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = app_on(files);
+        app.ocr_draft.launcher_packs = false;
+        app.ocr_draft.pack_folder = Some(pack_folder);
+        app.open_bytes(&cc.egui_ctx, "scan.pdf", None, scan()).unwrap();
+        app
+    });
+    h.run_steps(4);
+    assert!(h.execute("ocr.recognize"));
+    h.run_steps(2);
+    let open_models = |h: &mut Harness<'_, PdfCraftApp>| {
+        h.get_by_role_and_label(Role::Button, "Manage OCR Models…").click();
+        h.run_steps(3);
+        wait_for(h, "listing the models", |h| h.query_by_label("Install from Folder…").is_some_and(|b| !b.accesskit_node().is_disabled()));
+    };
+    open_models(&mut h);
+    // Never this machine's own packs: with the launcher's packs off, only the test's folders.
+    assert!(h.query_by_label_contains("ArtCraft Launcher's shared folder").is_none(), "the shared folder is not offered");
+    h.get_by_label("Install from Folder…").click();
+    h.run_steps(3);
+    wait_for(&mut h, "the install", |h| h.query_by_label_contains("Installed latin").is_some());
+    assert!(packs.join("latin").join("pdfcraft-ocr-model.txt").is_file(), "installed into the OCR pack folder under its name");
+    assert!(source.exists(), "the picked folder is copied, not moved");
+    wait_for(&mut h, "the list to show the pack", |h| h.query_by_label("Use by Default").is_some());
+    h.get_by_label("Use by Default").click();
+    h.run_steps(2);
+    wait_for(&mut h, "the languages part to finish", |h| !h.get_by_label("Done").accesskit_node().is_disabled());
+    h.get_by_label("Done").click();
+    h.run_steps(3);
+    assert_eq!(h.state().ocr_draft.model.as_deref(), Some("latin"));
+    assert_eq!(h.state().ocr_draft.settings().model.as_deref(), Some("latin"), "recognition is given the default model");
+    h.get_by_label("latin"); // Recognize Text shows the default
+
+    open_models(&mut h);
+    h.get_by_label("Remove…").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Remove").click();
+    h.run_steps(2);
+    wait_for(&mut h, "the removal", |h| h.query_by_label_contains("Removed latin, freeing").is_some());
+    assert!(!packs.join("latin").exists());
+    wait_for(&mut h, "the languages part to finish", |h| !h.get_by_label("Done").accesskit_node().is_disabled());
+    h.get_by_label("Done").click();
+    h.run_steps(3);
+    assert_eq!(h.state().ocr_draft.model, None, "removing the default model puts the built-in engine back");
+    // The control channel's ui.set sets the same default.
+    let ctx = h.ctx.clone();
+    h.state_mut().set_option(&ctx, "ocr-model", "latin").unwrap();
+    assert_eq!(h.state().ocr_draft.model.as_deref(), Some("latin"));
+    h.state_mut().set_option(&ctx, "ocr-model", "").unwrap();
+    assert_eq!(h.state().ocr_draft.model, None);
+    pdfcraft_engine::ocr::set_pack_sources(before);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// The install buttons, the result of an action and the Replace/Remove questions stay above the
+/// models scroll area's edge (where the Tesseract languages start), and a question takes the
+/// keyboard focus (storytold/pdfcraft#9450).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn manage_ocr_models_keeps_install_controls_results_and_prompts_above_the_scroll_area() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    let base = std::env::temp_dir().join(format!("pdfcraft-ui-ocr-reveal-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (source, packs) = (base.join("download").join("latin"), base.join("packs"));
+    ocrs_pack(&source, "latin");
+    // More packs than the scroll area shows at this window size, so the list surely scrolls.
+    for name in ["alpha", "beta", "gamma", "delta"] {
+        ocrs_pack(&packs.join(name), name);
+    }
+    let before = pdfcraft_engine::ocr::addons::pack_sources();
+    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![source.clone()]), Picked::Paths(vec![source.clone()])]));
+    let pack_folder = packs.to_string_lossy().into_owned();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 1400.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = app_on(files);
+        app.ocr_draft.launcher_packs = false;
+        app.ocr_draft.pack_folder = Some(pack_folder);
+        app.open_bytes(&cc.egui_ctx, "scan.pdf", None, scan()).unwrap();
+        app
+    });
+    h.run_steps(4);
+    assert!(h.execute("ocr.recognize"));
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Manage OCR Models…").click();
+    h.run_steps(3);
+    wait_for(&mut h, "listing the models", |h| h.query_by_label("Install from Folder…").is_some_and(|b| !b.accesskit_node().is_disabled()));
+    // The languages heading is the first thing under the models area: anything above it is in view.
+    let edge = h.get_by_label("Tesseract languages").rect();
+    let install = h.get_by_label("Install from Folder…").rect();
+    assert!(install.bottom() < edge.top(), "the install buttons are not cut off by the scroll area: {install:?} is above {edge:?}");
+
+    // A finished install leaves its result where it can be read.
+    h.get_by_label("Install from Folder…").click();
+    h.run_steps(3);
+    wait_for(&mut h, "the install", |h| h.query_by_label_contains("Installed latin").is_some());
+    let edge = h.get_by_label("Tesseract languages").rect();
+    let message = h.query_by_label_contains("Installed latin").unwrap().rect();
+    assert!(message.bottom() < edge.top(), "the install result is not below the scroll area's edge: {message:?} is above {edge:?}");
+
+    // Installing a name that is taken asks to replace, in view and with the button focused.
+    wait_for(&mut h, "the list again", |h| h.query_by_label("Install from Folder…").is_some_and(|b| !b.accesskit_node().is_disabled()));
+    h.get_by_label("Install from Folder…").click();
+    h.run_steps(3);
+    wait_for(&mut h, "the replace question", |h| h.query_by_label("Replace").is_some());
+    h.run_steps(2);
+    let edge = h.get_by_label("Tesseract languages").rect();
+    let replace = h.get_by_role_and_label(Role::Button, "Replace");
+    assert!(replace.rect().bottom() < edge.top(), "the replace question is in view: {:?} is above {edge:?}", replace.rect());
+    assert!(replace.is_focused(), "Replace takes the keyboard focus");
+    h.get_by_label("Keep the Installed One").click();
+    h.run_steps(2);
+
+    // Remove asks first, in view and with its button focused too.
+    wait_for(&mut h, "the remove buttons", |h| h.query_all_by_label("Remove…").next().is_some_and(|b| !b.accesskit_node().is_disabled()));
+    h.query_all_by_label("Remove…").next().expect("a removable pack").click();
+    h.run_steps(2);
+    let edge = h.get_by_label("Tesseract languages").rect();
+    let remove = h.get_by_role_and_label(Role::Button, "Remove");
+    assert!(remove.rect().bottom() < edge.top(), "the remove question is in view: {:?} is above {edge:?}", remove.rect());
+    assert!(remove.is_focused(), "Remove takes the keyboard focus");
+    h.get_by_label("Keep It").click();
+    h.run_steps(2);
+
+    pdfcraft_engine::ocr::set_pack_sources(before);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A pack folder this app can't write to is stated, and its Remove is greyed out with the reason.
+#[cfg(unix)]
+#[test]
+fn a_pack_folder_that_cannot_be_written_greys_out_remove_and_says_why() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use std::os::unix::fs::PermissionsExt as _;
+    let base = std::env::temp_dir().join(format!("pdfcraft-ui-ocr-locked-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let packs = base.join("packs");
+    ocrs_pack(&packs.join("latin"), "latin");
+    std::fs::set_permissions(&packs, std::fs::Permissions::from_mode(0o555)).unwrap();
+    if std::fs::write(packs.join("probe"), b"").is_ok() {
+        let _ = std::fs::remove_file(packs.join("probe"));
+        std::fs::set_permissions(&packs, std::fs::Permissions::from_mode(0o755)).unwrap();
+        eprintln!("skipped: running as a user who can write anywhere");
+        return;
+    }
+    let before = pdfcraft_engine::ocr::addons::pack_sources();
+    let pack_folder = packs.to_string_lossy().into_owned();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 2400.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = app_on(Arc::new(ScriptedFiles::new()));
+        app.ocr_draft.launcher_packs = false;
+        app.ocr_draft.pack_folder = Some(pack_folder);
+        app.open_bytes(&cc.egui_ctx, "scan.pdf", None, scan()).unwrap();
+        app
+    });
+    h.run_steps(4);
+    assert!(h.execute("ocr.recognize"));
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Manage OCR Models…").click();
+    h.run_steps(3);
+    wait_for(&mut h, "listing the models", |h| h.query_by_label("Remove…").is_some());
+    let greyed = h.get_by_label("Remove…").accesskit_node().is_disabled();
+    let stated = h.query_by_label_contains("This app can't write here").is_some();
+    std::fs::set_permissions(&packs, std::fs::Permissions::from_mode(0o755)).unwrap();
+    pdfcraft_engine::ocr::set_pack_sources(before);
+    let _ = std::fs::remove_dir_all(&base);
+    assert!(greyed, "Remove is greyed out");
+    assert!(stated, "the folder is said to be read-only");
 }
 
 #[test]

@@ -85,10 +85,19 @@ fn schema(props: Value, required: &[&str]) -> Value {
     json!({ "type": "object", "properties": props, "required": required, "additionalProperties": false })
 }
 
-/// The language codes the engines read, as the `language` enum — from the engine's own table,
-/// so the schema and the validator can never disagree.
-fn language_enum() -> Value {
-    Value::Array(pdfcraft_engine::ocr::LANGUAGES.iter().map(|(code, _)| json!(code)).collect())
+/// The `language` argument of the recognize tools: one code, or a set joined by `+`.
+fn ocr_language() -> Value {
+    json!({ "type": "string", "description": "Document language (default en): one code, or up to 8 joined by + (en+fr) to read a page that mixes them. The engine must read every code of a set, or nothing is read; ocr_engines lists each engine's languages." })
+}
+
+/// The `engine` argument of the recognize tools: a built-in engine or an add-on's name.
+fn ocr_engine() -> Value {
+    json!({ "type": "string", "description": "Which engine reads the pages (default ocrs): ocrs, tesseract, auto (ocrs first and tesseract as the second engine, combined by strategy; only the engines that can run take part, and it reads the languages of its first engine), or the name of an OCR add-on (ocr_engines). A named add-on that is missing or cannot run is an error; no other engine reads in its place." })
+}
+
+/// The `model` argument of the recognize tools.
+fn ocr_model() -> Value {
+    json!({ "type": "string", "description": "An OCR add-on to read with, by name (ocr_engines). Only ocrs add-ons run in this build. With engine auto it reads first and the installed tesseract program second; the language codes must be ones the add-on states." })
 }
 
 struct T {
@@ -1576,8 +1585,9 @@ pub fn tools() -> Vec<ToolDef> {
                     "doc": doc(),
                     "pages": pages("to recognise (default: all)"),
                     "dpi": { "type": "number", "minimum": 72, "maximum": 600, "description": "Resolution pages are read at (default 300; a scanned page is read at most at its own resolution)." },
-                    "language": { "type": "string", "enum": language_enum(), "description": "Document language (default en)." },
-                    "engine": { "type": "string", "enum": ["auto", "ocrs", "tesseract"], "description": "Which engine reads the pages (default ocrs). auto: ocrs first and tesseract as the second engine, combined by strategy (only the engines that can run take part)." },
+                    "language": ocr_language(),
+                    "engine": ocr_engine(),
+                    "model": ocr_model(),
                     "strategy": { "type": "string", "enum": ["primary", "confidence", "rover"], "description": "How two engines' readings combine: primary = the first engine alone; confidence = the second engine joins when the first reading's mean confidence is under 70 or unknown; rover = both always read, merged. Default: confidence with engine auto, primary otherwise." },
                     "output_mode": { "type": "string", "enum": ["searchable", "editable"], "description": "searchable (default): invisible text over the pages of the open document. editable: a NEW <document>_ocr-style file of visible text written to out; the source is not touched." },
                     "out": { "type": "string", "description": "Where the editable output is written (required with output_mode editable; a new file: never the source path, never an existing file)." },
@@ -1589,6 +1599,8 @@ pub fn tools() -> Vec<ToolDef> {
                     "deskew": { "type": "boolean", "description": "Straighten skewed text lines before reading (default false)." },
                     "denoise": { "type": "boolean", "description": "A 3×3 median filter against scan speckle (default false)." },
                     "binarize": { "type": "boolean", "description": "Sauvola binarization: ink to black, paper to white (default false)." },
+                    "launcher_packs": { "type": "boolean", "description": "For this call only: read OCR packs from the shared folder ArtCraft Launcher installs into (default: the app's choice, on unless turned off in Recognize Text)." },
+                    "pack_folder": { "type": "string", "description": "For this call only: a folder of OCR packs inside the automation read root, read before the app's own pack folders. It supplies Tesseract language packs and, while the built-in engine has no models loaded, its models." },
                 }),
                 &["doc"],
             )),
@@ -1601,8 +1613,9 @@ pub fn tools() -> Vec<ToolDef> {
                     "region": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
                     "pages": pages("to read (default: all)"),
                     "dpi": { "type": "number", "minimum": 72, "maximum": 600 },
-                    "language": { "type": "string", "enum": language_enum() },
-                    "engine": { "type": "string", "enum": ["auto", "ocrs", "tesseract"] },
+                    "language": ocr_language(),
+                    "engine": ocr_engine(),
+                    "model": ocr_model(),
                     "strategy": { "type": "string", "enum": ["primary", "confidence", "rover"] },
                     "auto_rotate": { "type": "boolean" },
                     "deskew": { "type": "boolean" },
@@ -1610,6 +1623,8 @@ pub fn tools() -> Vec<ToolDef> {
                     "binarize": { "type": "boolean" },
                     "skip_text_pages": { "type": "boolean", "description": "Leave pages that already contain text alone (default true)." },
                     "force_ocr": { "type": "boolean", "description": "Read pages even when the skip options would leave them alone (default false)." },
+                    "launcher_packs": { "type": "boolean", "description": "For this call only: read OCR packs from ArtCraft Launcher's shared folder (default: the app's choice)." },
+                    "pack_folder": { "type": "string", "description": "For this call only: a folder of OCR packs inside the automation read root, read before the app's own." },
                 }),
                 &["doc"],
             )),
@@ -1628,8 +1643,9 @@ pub fn tools() -> Vec<ToolDef> {
                     "paths": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
                     "folder": { "type": "string" },
                     "dpi": { "type": "number", "minimum": 72, "maximum": 600 },
-                    "language": { "type": "string", "enum": language_enum() },
-                    "engine": { "type": "string", "enum": ["auto", "ocrs", "tesseract"] },
+                    "language": ocr_language(),
+                    "engine": ocr_engine(),
+                    "model": ocr_model(),
                     "strategy": { "type": "string", "enum": ["primary", "confidence", "rover"] },
                     "skip_text_pages": { "type": "boolean", "description": "Leave pages that already contain text alone (default true)." },
                     "skip_text_files": { "type": "boolean", "description": "Leave whole files that already contain text alone (default false)." },
@@ -1638,6 +1654,8 @@ pub fn tools() -> Vec<ToolDef> {
                     "deskew": { "type": "boolean" },
                     "denoise": { "type": "boolean" },
                     "binarize": { "type": "boolean" },
+                    "launcher_packs": { "type": "boolean", "description": "For this call only: read OCR packs from ArtCraft Launcher's shared folder (default: the app's choice)." },
+                    "pack_folder": { "type": "string", "description": "For this call only: a folder of OCR packs inside the automation read root, read before the app's own." },
                 }),
                 &["paths", "folder"],
             )),
@@ -1645,6 +1663,39 @@ pub fn tools() -> Vec<ToolDef> {
             .ro()
             .cmd("ocr.recognize")
             .with(schema(json!({}), &[])),
+        t("ocr_engines", "OCR engines", "List every engine a recognize tool's engine or model may name: ocrs (built in), tesseract (an installed program) and each OCR add-on found in the ocr-addons folder of each model search directory (ocr_models). Returns each engine's name, engine, source (built-in, program or add-on), label, the language codes it reads (an add-on's as its manifest states them; empty when unstated), its folder, and runnable; one that cannot run says why under unavailable (an engine this build lacks, missing model files, no Tesseract program). An add-on runs only when its manifest lists a SHA-256 for both model files; before it is loaded, every file the manifest lists is checked. An add-on named ocrs or tesseract is reached through model, as engine names the built-in one. Add-on folders skipped or shadowed are listed under notes; folders outside the automation read root are counted under outside, not read. Lists only: nothing is installed, downloaded or loaded.")
+            .ro()
+            .cmd("ocr.recognize")
+            .with(schema(json!({}), &[])),
+        #[cfg(not(target_arch = "wasm32"))]
+        t("ocr_models", "OCR model add-ons", "List the OCR model add-ons found in folder, or in the ocr-addons folder of each model search directory (ocr_status) when folder is omitted. An add-on is a folder holding a pdfcraft-ocr-model.txt manifest (name, engine, label, languages, version, licence, SHA-256 per file); a folder named ocrs directly under a root is a bare ocrs model. Up to 3 folder levels are searched; links are not followed. Returns each model's name, engine, label, languages, version, licence, folder and size on disk (bytes), and whether every listed file matches its SHA-256 (verified; unverified says why: a mismatch names the file and both digests; files over 1 GiB, or past 4 GiB in one call, are not checked). On a repeated name the first found wins; the others are listed under shadowed with shadowed_by. Folders skipped for a bad manifest, a link, unknown manifest keys or a limit are listed under notes. Roots and folders outside the automation read root are counted under outside, not read. verify false skips the hashing. Without folder the roots are the ones recognition reads, in order: the ocr-addons folders, the app's pack folders, then the shared folder ArtCraft Launcher installs into (CRAFT_OCR_MODELS names another); launcher_packs and pack_folder change them for this call. folders lists each root searched with exists and writable (read_only says why not: this app can't write there, or it is outside the automation write root), for ocr_model_install and ocr_model_remove. Lists only: nothing is installed, downloaded or run; a recognize tool reads with an add-on through its engine or model argument (ocr_engines).")
+            .ro()
+            .cmd("ocr.recognize")
+            .with(schema(json!({ "folder": { "type": "string" }, "verify": { "type": "boolean", "description": "Check each listed file's SHA-256 (default true)." }, "launcher_packs": { "type": "boolean", "description": "Without folder: include ArtCraft Launcher's shared folder (default: the app's choice)." }, "pack_folder": { "type": "string", "description": "Without folder: a folder of OCR packs inside the automation read root, listed before the app's own." } }), &[])),
+        #[cfg(not(target_arch = "wasm32"))]
+        t("ocr_model_install", "Install an OCR pack", "Install the OCR pack in source (a folder, or a .zip file, inside the automation read root) into folder (a pack folder inside the write root, made if missing) as folder/<name>, the layout ArtCraft Launcher uses. The source must hold exactly one pack (a pdfcraft-ocr-model.txt manifest, possibly inside an enclosing folder or two) that lists a SHA-256 for its files, and every listed file must match before anything is put in place: the pack is staged in a hidden folder and renamed in only after the check, so a half-copied pack is never read. Links, entries naming a place outside the pack, ZIP files over 1 GiB, more than 4,096 files and more than 4 GiB are refused. A pack of the same name already in folder is refused unless replace is true. Returns name, folder, bytes and replaced; shadowed_by names an earlier pack folder's pack of the same name, which recognition uses instead. Nothing is downloaded: ArtCraft Launcher's OCR page fetches packs.")
+            .cmd("ocr.recognize")
+            .with(schema(
+                json!({
+                    "source": { "type": "string", "description": "A pack folder, or a .zip file holding one." },
+                    "folder": { "type": "string", "description": "The pack folder to install into, e.g. one ocr_models lists under folders." },
+                    "replace": { "type": "boolean", "description": "Replace a pack of the same name (default false)." },
+                }),
+                &["source", "folder"],
+            )),
+        #[cfg(not(target_arch = "wasm32"))]
+        t("ocr_model_remove", "Remove an OCR pack", "Delete the OCR pack name (as ocr_models lists it) from its pack folder and return the bytes freed. Looks in folder, or in the pack folders recognition reads (launcher_packs and pack_folder change them for this call, as in ocr_models). The pack and its pack folder must be inside the automation write root. The pack is renamed aside before it is deleted, so it leaves the list at once; when part of it can't be deleted, leftover gives the reason and the hidden folder holding the rest, and freed counts only what went. Cannot be undone.")
+            .destructive()
+            .cmd("ocr.recognize")
+            .with(schema(
+                json!({
+                    "name": { "type": "string" },
+                    "folder": { "type": "string", "description": "The pack folder to look in (default: the ones recognition reads)." },
+                    "launcher_packs": { "type": "boolean", "description": "Without folder: include ArtCraft Launcher's shared folder (default: the app's choice)." },
+                    "pack_folder": { "type": "string", "description": "Without folder: a folder of OCR packs inside the automation read root, looked in first." },
+                }),
+                &["name"],
+            )),
         t("doc_export_all_images", "Export all images", "Write the images that pages use into a folder (`<name>_Page_<n>_Image_<k>.jpg|png`, n zero-padded to the page count's digits), each once: JPEG images unchanged, others as PNG with their soft mask as alpha. min_size skips images with fewer pixels on their shorter side. Images that can't be decoded yet (JPEG 2000, separations), or past what one export may decode or hold, are listed under skipped, with the reason. Includes unsaved edits.")
             .cmd("export.all_images")
             .with(schema(
