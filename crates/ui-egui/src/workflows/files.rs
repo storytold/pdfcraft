@@ -1,7 +1,9 @@
 //! Multi-document page operations: Combine Files, Insert Pages from File, Extract Pages, Split.
 //!
 //! Files are picked and written through the host's `Files` service on every target: a pick is
-//! asked for now and used on a later frame, once `process_picks` hands its answer back.
+//! asked for now and used on a later frame, once `process_picks` hands its answer back. The one
+//! exception is Split's parts on the desktop: they are made in the chosen folder with an exclusive
+//! create, which the service has no form of, so no part replaces a file already there (#7997).
 
 use std::sync::Arc;
 
@@ -640,9 +642,11 @@ impl PdfCraftApp {
     }
 
     /// The desktop's [`Self::write_split_files`]: each part's name is the base name, then
-    /// `base (2)`, `base (3)`, ... The next free number is the first that is neither already in
-    /// the folder (case-insensitive) nor taken by an earlier part of this run, so Split never
-    /// overwrites (#7997). The notice lists what was written.
+    /// `base (2)`, `base (3)`, ... Each part is made with an exclusive create
+    /// ([`write_new_split_part`]), so a name already taken in the folder, even by a file that
+    /// appears after the folder was chosen, advances to the next number instead of being
+    /// replaced (#7997). A name an earlier part of this run took also advances (compared
+    /// case-insensitively). The notice lists what was written.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn write_split_files_then(&mut self, named: Vec<(String, Arc<Vec<u8>>)>, title: &str) {
         if !self.plain_file_names(&named) {
@@ -653,29 +657,18 @@ impl PdfCraftApp {
             let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
             let mut written = Vec::new();
             for (name, bytes) in &named {
-                // The next free name: the base name, then base (2), base (3), ... A name already
-                // in the folder, or one an earlier part of this run took, advances (compared
-                // case-insensitively), so Split never overwrites (#7997).
-                let stem = name.trim_end_matches(".pdf");
-                let mut n = 1;
-                let mut target = name.clone();
-                loop {
-                    let path = dir.join(&target);
-                    if used.contains(&target.to_lowercase()) || app.host.files().exists(&path) {
-                        n += 1;
-                        target = format!("{stem} ({n}).pdf");
-                        continue;
+                match write_new_split_part(&dir, name, bytes, &used) {
+                    Ok(target) => {
+                        used.insert(target.to_lowercase());
+                        written.push(target);
                     }
-                    if let Err(e) = app.host.files().write(&path, bytes, WriteIntent::SaveAs) {
+                    Err((target, e)) => {
                         // The parts written before this one are still there; say so before the
                         // failure, so the user knows what landed and what did not (#7997).
                         app.notify_split_written(&written, &dir);
                         app.notify_fmt("Couldn't write {name}: {e}", &[("name", &target), ("e", &e.to_string())]);
                         return;
                     }
-                    used.insert(target.to_lowercase());
-                    written.push(target);
-                    break;
                 }
             }
             app.notify_split_written(&written, &dir);
@@ -1008,6 +1001,48 @@ impl PdfCraftApp {
     }
 }
 
+/// Writes `bytes` as a new file in `dir` named `name`, else `stem (2).pdf`, `stem (3).pdf`, ...:
+/// the first name that `used` (lower-cased names) does not hold and that an exclusive create
+/// (`create_new`) can make. Whatever is already at a name (a file, a folder, a link, even a
+/// dangling one, or a file that appeared after the folder was chosen) makes the create fail with
+/// `AlreadyExists`, and the next number is tried, so nothing is ever replaced (#7997). A part
+/// whose bytes fail to write is removed again. Returns the name written, or the name tried and
+/// the error.
+#[cfg(not(target_arch = "wasm32"))]
+fn write_new_split_part(
+    dir: &std::path::Path,
+    name: &str,
+    bytes: &[u8],
+    used: &std::collections::HashSet<String>,
+) -> Result<String, (String, std::io::Error)> {
+    use std::io::Write;
+    let stem = name.trim_end_matches(".pdf");
+    let mut n = 1;
+    let mut target = name.to_owned();
+    loop {
+        if !used.contains(&target.to_lowercase()) {
+            let path = dir.join(&target);
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(mut file) => {
+                    return match file.write_all(bytes) {
+                        Ok(()) => Ok(target),
+                        Err(e) => {
+                            // Only the file this call made is removed; it holds a partial part.
+                            drop(file);
+                            let _ = std::fs::remove_file(&path);
+                            Err((target, e))
+                        }
+                    };
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err((target, e)),
+            }
+        }
+        n += 1;
+        target = format!("{stem} ({n}).pdf");
+    }
+}
+
 /// A file that couldn't be read: its name and why.
 type Unread = (String, String);
 
@@ -1049,20 +1084,55 @@ mod tests {
         assert_eq!(files.file(&out.join("x.pdf")).as_deref(), Some(&b"%PDF"[..]));
     }
 
+    /// A fresh real folder for a desktop Split test, removed when dropped.
+    #[cfg(not(target_arch = "wasm32"))]
+    struct SplitDir(PathBuf);
+
+    #[cfg(not(target_arch = "wasm32"))]
+    impl SplitDir {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("pdfcraft-split-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    impl Drop for SplitDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
     fn split_never_overwrites_a_file_already_in_the_folder() {
-        let out = PathBuf::from("/scripted/out");
+        let dir = SplitDir::new("no-overwrite");
+        let out = dir.0.clone();
         let pdf = || Arc::new(b"%PDF".to_vec());
-        let files =
-            Arc::new(ScriptedFiles::answering([Picked::Paths(vec![out.clone()])]).with_file(out.join("a-Intro.pdf"), b"already here".to_vec()));
+        std::fs::write(out.join("a-Intro.pdf"), b"already here").unwrap();
+        // A dangling link: a check that follows links sees nothing there, so a check-then-write
+        // would replace it. The exclusive create refuses it like any other name already taken.
+        #[cfg(unix)]
+        let target = out.join("elsewhere.pdf");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target, out.join("a-Body.pdf")).unwrap();
+        let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![out.clone()])]));
         let mut app = app_with(files.clone(), Arc::new(ManualJobs::new()));
         app.write_split_files_then(vec![("a-Intro.pdf".into(), pdf()), ("a-Body.pdf".into(), pdf()), ("a-End.pdf".into(), pdf())], "t");
         app.process_picks(&egui::Context::default());
         // The pre-existing file was not replaced; the part took the next free number.
-        assert_eq!(files.file(&out.join("a-Intro.pdf")).as_deref(), Some(&b"already here"[..]));
-        assert_eq!(files.file(&out.join("a-Intro (2).pdf")).as_deref(), Some(&b"%PDF"[..]));
-        assert_eq!(files.file(&out.join("a-Body.pdf")).as_deref(), Some(&b"%PDF"[..]));
+        assert_eq!(std::fs::read(out.join("a-Intro.pdf")).unwrap(), b"already here");
+        assert_eq!(std::fs::read(out.join("a-Intro (2).pdf")).unwrap(), b"%PDF");
+        assert_eq!(std::fs::read(out.join("a-End.pdf")).unwrap(), b"%PDF");
+        #[cfg(unix)]
+        {
+            // The link is still a link, nothing was written through it, and the part moved on.
+            assert!(std::fs::symlink_metadata(out.join("a-Body.pdf")).unwrap().file_type().is_symlink(), "the link was replaced");
+            assert!(!target.exists(), "a part was written through the link");
+            assert_eq!(std::fs::read(out.join("a-Body (2).pdf")).unwrap(), b"%PDF");
+        }
         // The notice lists what was written.
         let said = crate::notices::texts(&mut app, &egui::Context::default());
         assert!(said.iter().any(|t| t.contains("a-Intro (2).pdf")), "{said:?}");
@@ -1071,20 +1141,23 @@ mod tests {
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
     fn a_failed_split_write_still_lists_the_files_already_written() {
-        let out = PathBuf::from("/scripted/out");
+        let dir = SplitDir::new("failed-write");
+        let out = dir.0.clone();
         let pdf = || Arc::new(b"%PDF".to_vec());
-        // The third part's write is refused; the first two still land.
-        let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![out.clone()])]).failing_writes(out.join("c.pdf")));
+        // The third part's name is longer than a file system allows, so its create fails; the
+        // first two still land.
+        let long = format!("{}.pdf", "c".repeat(300));
+        let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![out.clone()])]));
         let mut app = app_with(files.clone(), Arc::new(ManualJobs::new()));
-        app.write_split_files_then(vec![("a.pdf".into(), pdf()), ("b.pdf".into(), pdf()), ("c.pdf".into(), pdf())], "t");
+        app.write_split_files_then(vec![("a.pdf".into(), pdf()), ("b.pdf".into(), pdf()), (long.clone(), pdf())], "t");
         app.process_picks(&egui::Context::default());
-        // The first two parts were written; the refused one left no file.
-        assert_eq!(files.file(&out.join("a.pdf")).as_deref(), Some(&b"%PDF"[..]));
-        assert_eq!(files.file(&out.join("b.pdf")).as_deref(), Some(&b"%PDF"[..]));
-        assert!(files.file(&out.join("c.pdf")).is_none(), "the refused write left no file");
+        // The first two parts were written; the failed one left no file.
+        assert_eq!(std::fs::read(out.join("a.pdf")).unwrap(), b"%PDF");
+        assert_eq!(std::fs::read(out.join("b.pdf")).unwrap(), b"%PDF");
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 2, "the failed write left no file");
         // The failure notice is posted, and the parts written before it are listed.
         let said = crate::notices::texts(&mut app, &egui::Context::default());
-        assert!(said.iter().any(|t| t.contains("Couldn't write c.pdf")), "{said:?}");
+        assert!(said.iter().any(|t| t.contains(&format!("Couldn't write {long}"))), "{said:?}");
         assert!(said.iter().any(|t| t.contains("a.pdf") && t.contains("b.pdf")), "the written files are listed: {said:?}");
     }
 

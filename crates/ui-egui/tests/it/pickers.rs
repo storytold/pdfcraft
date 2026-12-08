@@ -1090,6 +1090,20 @@ fn files_written(h: &Rig) -> Vec<std::path::PathBuf> {
     out
 }
 
+/// Every file under `dir`, at any depth, sorted.
+fn files_on_disk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    let mut folders = vec![dir.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() { folders.push(path) } else { out.push(path) }
+        }
+    }
+    out.sort();
+    out
+}
+
 #[test]
 fn files_written_from_an_attachment_tab_stay_inside_the_chosen_folder() {
     let dir = AttachmentDir::new();
@@ -1109,7 +1123,9 @@ fn files_written_from_an_attachment_tab_stay_inside_the_chosen_folder() {
         let ctx_h = h.ctx.clone();
         h.state_mut().split_active(&ctx_h, &pdfcraft_ui_egui::SplitPlan::By(pdfcraft_engine::SplitBy::PageCount(1)));
         h.answer(Picked::Paths(vec![out.clone()]));
-        let written = files_written(&h);
+        // Split makes its parts on disk with an exclusive create (#7997), not through the file
+        // service: every file now anywhere in the test folder is one of them.
+        let written = files_on_disk(&dir.0);
         assert_eq!(written.len(), 2, "{name}: two split parts, got {written:?}");
         assert!(written.iter().all(|p| p.parent() == Some(out.as_path())), "{name}: {written:?}");
         // Extract writes page 1 under the name Split gave it.
@@ -1117,7 +1133,9 @@ fn files_written_from_an_attachment_tab_stay_inside_the_chosen_folder() {
         confirm_extract(&mut h);
         h.answer(Picked::Paths(vec![out.clone()]));
         assert!(support::shown_notice(&h).is_some(), "{name}: Extract reports what it wrote");
-        assert_eq!(files_written(&h), written, "{name}");
+        // Extract writes through the file service, only under names Split gave.
+        let extracted = files_written(&h);
+        assert!(!extracted.is_empty() && extracted.iter().all(|p| written.contains(p)), "{name}: {extracted:?} vs {written:?}");
         std::fs::remove_dir_all(dir.0.join("a")).unwrap();
     }
 }
