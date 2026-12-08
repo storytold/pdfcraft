@@ -702,21 +702,7 @@ impl Automation {
                 }
                 out
             }
-            "text_edit" => {
-                let page = self.page(&a)?;
-                let n = self.doc(&a)?.text_lines(page).len();
-                let line = a.int("line")?;
-                if line < 1 || line as usize > n {
-                    return Err(ToolError::InvalidArgs(format!("line {line} is out of range: page {} has {n} lines", page + 1)));
-                }
-                let text = a.str("text")?.to_owned();
-                let mut out = self.apply(&a, Edit::EditTextLine { page, line: line as usize - 1, text })?;
-                let after = self.doc(&a)?.text_lines(page);
-                if let Some(l) = after.get(line as usize - 1) {
-                    out["line"] = json!({ "text": l.text, "font": l.base_font });
-                }
-                out
-            }
+            "text_edit" => self.text_edit_line(&a)?,
             "text_script" => self.text_script(&a)?,
             "doc_audit_space" => {
                 let rows: Vec<Value> = self
@@ -750,6 +736,7 @@ impl Automation {
             "form_add_field" => self.form_add_field(&a)?,
             "form_add_field_table" => self.form_add_field_table(&a)?,
             "form_set_props" => self.form_set_props(&a)?,
+            "form_copy_field" => self.form_copy_field(&a)?,
             "form_delete_field" => self.form_delete_field(&a)?,
             "form_tab_order" => self.form_tab_order(&a)?,
             "form_calculation_order" => self.form_calculation_order(&a)?,
@@ -852,6 +839,9 @@ impl Automation {
             "measure_distance" => self.measurement_add(&a, pdfcraft_engine::measure::Kind::Distance)?,
             "measure_perimeter" => self.measurement_add(&a, pdfcraft_engine::measure::Kind::Perimeter)?,
             "measure_area" => self.measurement_add(&a, pdfcraft_engine::measure::Kind::Area)?,
+            "measure_angle" => self.measurement_add(&a, pdfcraft_engine::measure::Kind::Angle)?,
+            "measure_radius" => self.measurement_add(&a, pdfcraft_engine::measure::Kind::Radius)?,
+            "measure_diameter" => self.measurement_add(&a, pdfcraft_engine::measure::Kind::Diameter)?,
             "measure_info" => self.measurement_info(&a)?,
             "measure_list" => self.measurement_list(&a)?,
             "measure_scale" => self.measurement_scale(&a)?,
@@ -900,6 +890,8 @@ impl Automation {
             "doc_compare_mark" => self.doc_compare_mark(&a)?,
             "form_set_actions" => self.form_set_actions(&a)?,
             "ocr_status" => self.ocr_status()?,
+            #[cfg(not(target_arch = "wasm32"))]
+            "ocr_models" => self.ocr_models(&a)?,
             "ocr_recognize_files" => self.ocr_recognize_files(&a)?,
             "ocr_words" => self.ocr_words(&a)?,
             "ocr_review_apply" => self.ocr_review_apply(&a)?,
@@ -966,6 +958,56 @@ impl Automation {
             other => return Err(ToolError::UnknownTool(other.into())),
         };
         Ok(vec![Content::Json(out)])
+    }
+
+    /// `text_edit` by line number: replace the line's text.
+    fn text_edit_line(&mut self, a: &Args) -> Result<Value> {
+        let page = self.page(a)?;
+        let before = self.doc(a)?.text_lines(page);
+        let n = before.len();
+        let line = a.int("line")?;
+        if line < 1 || line as usize > n {
+            return Err(ToolError::InvalidArgs(format!("line {line} is out of range: page {} has {n} lines", page + 1)));
+        }
+        let text = a.str("text")?.to_owned();
+        let wanted: String = text.split_whitespace().collect();
+        let mut out = self.apply(a, Edit::EditTextLine { page, line: line as usize - 1, text })?;
+        let doc = self.doc(a)?;
+        let after = doc.text_lines(page);
+        // The edited line is looked for in this order, and only a line that shows the requested
+        // text is echoed (a neighbour that took its number is never echoed, whatever the
+        // permissions): first the line at the edited line's old box (an overlay removed ahead of
+        // it shifts the numbers of the lines after it, not where it sits), then the first line
+        // that differs from the page as it was (lines are numbered in content order, and only the
+        // edited line and copies of it drawn on its baseline go), then the requested number.
+        // When no line shows the typed text (a right-to-left line may read back as another
+        // logical reading of it), the line at the old box or number still gives its font and
+        // index, without its text.
+        let edited = before.get(line as usize - 1).map(|e| (e.rect[0], e.rect[1]));
+        let exact = after
+            .iter()
+            .enumerate()
+            .find(|(_, l)| edited == Some((l.rect[0], l.rect[1])) && l.text.split_whitespace().collect::<String>() == wanted)
+            .or_else(|| {
+                let first_changed = before.iter().zip(&after).position(|(b, a)| b.text != a.text);
+                first_changed
+                    .into_iter()
+                    .chain([line as usize - 1])
+                    .filter_map(|i| after.get(i).map(|l| (i, l)))
+                    .find(|(_, l)| l.text.split_whitespace().collect::<String>() == wanted)
+            });
+        let shown = exact.is_some();
+        let found = exact
+            .or_else(|| after.iter().enumerate().find(|(_, l)| edited == Some((l.rect[0], l.rect[1]))))
+            .or_else(|| after.get(line as usize - 1).map(|l| (line as usize - 1, l)));
+        if let Some((i, l)) = found {
+            // `index`: the edited line's 1-based number on the page as it is now.
+            out["line"] = json!({ "font": l.base_font, "index": i + 1 });
+            if shown && doc.allows_copying() {
+                out["line"]["text"] = json!(l.text);
+            }
+        }
+        Ok(out)
     }
 
     /// `text_script`: Format text ▸ Superscript or Subscript on a paragraph, or on a byte range

@@ -39,6 +39,66 @@ pub struct PreferencesSession {
     host: DialogHost,
     /// The colours the picker answered, waiting for `Prefs::nested` to write them into the draft.
     answers: Answers,
+    /// The AI Integrations page, where the window lets agents in.
+    #[cfg(not(target_arch = "wasm32"))]
+    agents: Option<AgentsPart>,
+}
+
+/// Preferences › AI Integrations: the agent settings, saved apart from the preferences where
+/// `pdfcraft-cli mcp` reads them ([`crate::agents`]), and the link's state the page shows.
+#[cfg(not(target_arch = "wasm32"))]
+struct AgentsPart {
+    /// The settings as the page edits them, under [`crate::agents::PAGE`].
+    draft: craft::ui::patterns::preferences::SettingsDraft,
+    /// The settings last saved.
+    saved: craft::automation::agents::AgentSettings,
+    status: craft::automation::agents::AgentLinkStatus,
+    mcp_flag: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl AgentsPart {
+    fn new((saved, status, mcp_flag): (craft::automation::agents::AgentSettings, craft::automation::agents::AgentLinkStatus, bool)) -> Self {
+        let mut part = Self { draft: Default::default(), saved, status, mcp_flag };
+        part.reset();
+        part
+    }
+
+    /// The draft back to the settings last saved.
+    fn reset(&mut self) {
+        self.draft.set(crate::agents::PAGE, &self.saved);
+    }
+
+    /// The settings the draft holds.
+    fn edited(&self) -> craft::automation::agents::AgentSettings {
+        self.draft.get(crate::agents::PAGE).unwrap_or_else(|| self.saved.clone())
+    }
+
+    /// Follows the settings and the link as the window has them now.
+    fn refresh(&mut self, app: &PdfCraftApp) {
+        let Some((saved, status, mcp_flag)) = app.agents_page_state() else { return };
+        if saved != self.saved {
+            self.saved = saved;
+            self.reset();
+        }
+        self.status = status;
+        self.mcp_flag = mcp_flag;
+    }
+
+    /// The page: with the suite's `AI-MCP` flag, the framework's Agents page over the draft (the
+    /// ArtCraft Launcher's switch decides; the page has none of its own); without it, a line that
+    /// says so, as PdfCraft had no agent settings before the switch. Returns whether the draft changed.
+    fn show(&mut self, ui: &mut Ui) -> bool {
+        if !self.mcp_flag {
+            craft::ui::display::Text::new(tl!(
+                "Agents use PdfCraft without a window. The ArtCraft Launcher's Settings › AI agents switch lets them into the open window once the suite's AI-MCP flag is on."
+            ))
+            .shade(craft::ui::display::Shade::Muted)
+            .show(ui);
+            return false;
+        }
+        craft::automation::ui::agents::AgentsPage::new(crate::agents::PAGE, &mut self.draft, &self.status).mcp_flag(true).show(ui).changed
+    }
 }
 
 /// Colour answers by row key, filled by the picker's `then` and drained in the same window's pass.
@@ -52,6 +112,8 @@ impl PreferencesSession {
             selection: SelectionChange::default(),
             host: DialogHost::new(),
             answers: Answers::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            agents: app.agents_page_state().map(AgentsPart::new),
         }
     }
 }
@@ -63,6 +125,8 @@ struct PrefsDraft {
     ui_scale: Option<f32>,
     tools_right: bool,
     rail_right: bool,
+    /// The view controls sit in a bar above the document, not in the rail.
+    controls_top: bool,
     animation: MotionChoice,
     reopen_last_session: bool,
     restore_last_view: bool,
@@ -103,6 +167,7 @@ impl PrefsDraft {
             ui_scale: app.ui_scale,
             tools_right: crate::side_panels::tools_on_right(app),
             rail_right: app.rail_side != DockSide::Start,
+            controls_top: app.rail_controls_top,
             animation: app.animation_effects,
             reopen_last_session: app.reopen_last_session,
             restore_last_view: app.restore_last_view,
@@ -147,6 +212,7 @@ impl PrefsDraft {
             ui_scale: None,
             tools_right: false,
             rail_right: true,
+            controls_top: false,
             animation: MotionChoice::System,
             reopen_last_session: false,
             restore_last_view: true,
@@ -218,15 +284,35 @@ impl PdfCraftApp {
         }
     }
 
+    /// Applies a placement change from outside Preferences without discarding other draft edits.
+    pub(crate) fn set_live_rail_controls_top(&mut self, top: bool) {
+        self.rail_controls_top = top;
+        if let Some(prefs) = self.preferences.as_mut() {
+            prefs.draft.controls_top = top;
+        }
+    }
+
     /// Shows the Preferences window for this pass while it is open, and closes it when answered.
     pub(crate) fn show_preferences(&mut self, ui: &mut Ui) {
         let Some(mut session) = self.preferences.take() else {
             return;
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(agents) = session.agents.as_mut() {
+            agents.refresh(self);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let PreferencesSession { state, draft, selection, host, answers, agents } = &mut session;
+        #[cfg(target_arch = "wasm32")]
         let PreferencesSession { state, draft, selection, host, answers } = &mut session;
         let ctx = ui.ctx().clone();
         let output = {
+            #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
             let mut prefs = Prefs::new(self, draft, selection, host, answers, &ctx);
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                prefs.agents = agents.as_mut();
+            }
             PreferencesWindow::new(Bind::bound(state))
                 .mode(PreferencesMode::Live)
                 .layout(PreferencesLayout::Cards)
@@ -313,6 +399,9 @@ struct Prefs<'a> {
     answers: &'a Answers,
     ctx: &'a egui::Context,
     texts: Texts,
+    /// The AI Integrations page, when the window lets agents in.
+    #[cfg(not(target_arch = "wasm32"))]
+    agents: Option<&'a mut AgentsPart>,
 }
 
 impl<'a> Prefs<'a> {
@@ -325,7 +414,17 @@ impl<'a> Prefs<'a> {
         ctx: &'a egui::Context,
     ) -> Self {
         let texts = Texts::new(app, draft, ctx);
-        Self { app, draft, selection, host, answers, ctx, texts }
+        Self {
+            app,
+            draft,
+            selection,
+            host,
+            answers,
+            ctx,
+            texts,
+            #[cfg(not(target_arch = "wasm32"))]
+            agents: None,
+        }
     }
 }
 
@@ -344,6 +443,12 @@ fn lookup<T: Copy>(table: &Table<'_, T>, id: &str) -> Option<T> {
 
 fn side_table<'a>() -> Table<'a, bool> {
     vec![(false, "left", tl!("Left")), (true, "right", tl!("Right"))]
+}
+
+/// Where the view controls (page number, page stepping, zoom, page display) sit: in the rail, or in a bar above the
+/// document.
+fn controls_table<'a>() -> Table<'a, bool> {
+    vec![(false, "rail", tl!("In the rail")), (true, "top", tl!("In a bar at the top"))]
 }
 
 fn animation_table<'a>() -> Table<'a, MotionChoice> {
@@ -427,7 +532,21 @@ fn date_language_picker_name(ctx: &egui::Context, l: &pdfcraft_engine::dates::Da
 
 impl PreferencesModel for Prefs<'_> {
     fn pages(&self) -> Vec<PageSpec<'_>> {
-        vec![self.general_page(), self.appearance_page(), self.documents_page(), self.comment_page(), self.fill_sign_page(), self.javascript_page()]
+        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+        let mut pages = vec![
+            self.general_page(),
+            self.appearance_page(),
+            self.documents_page(),
+            self.comment_page(),
+            self.fill_sign_page(),
+            self.javascript_page(),
+        ];
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.agents.is_some() {
+            let keywords = "agents AI MCP ArtCraft Launcher control port folders";
+            pages.push(PageSpec::custom(crate::agents::PAGE, tl!(crate::agents::PAGE_TITLE)).keywords(keywords));
+        }
+        pages
     }
 
     fn set(&mut self, key: &str, value: PrefValue) {
@@ -441,6 +560,7 @@ impl PreferencesModel for Prefs<'_> {
             ("general.scale", PrefValue::Choice(id)) => d.ui_scale = id.parse::<u16>().ok().map(|p| f32::from(p) / 100.0),
             ("general.tools_side", PrefValue::Choice(id)) => d.tools_right = lookup(&side_table(), &id).unwrap_or(d.tools_right),
             ("general.rail_side", PrefValue::Choice(id)) => d.rail_right = lookup(&side_table(), &id).unwrap_or(d.rail_right),
+            ("general.rail_controls", PrefValue::Choice(id)) => d.controls_top = lookup(&controls_table(), &id).unwrap_or(d.controls_top),
             ("general.animation", PrefValue::Choice(id)) => d.animation = lookup(&animation_table(), &id).unwrap_or(d.animation),
             ("general.reopen", PrefValue::Bool(v)) => d.reopen_last_session = v,
             ("general.restore_view", PrefValue::Bool(v)) => d.restore_last_view = v,
@@ -539,6 +659,12 @@ impl PreferencesModel for Prefs<'_> {
     }
 
     fn custom_page(&mut self, ui: &mut Ui, page: &str) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if page == crate::agents::PAGE
+            && let Some(agents) = self.agents.as_deref_mut()
+        {
+            return agents.show(ui);
+        }
         if page != "appearance" {
             return false;
         }
@@ -557,6 +683,13 @@ impl PreferencesModel for Prefs<'_> {
     }
 
     fn reset_page(&mut self, page: &str) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if page == crate::agents::PAGE
+            && let Some(agents) = self.agents.as_deref_mut()
+        {
+            agents.draft.set(crate::agents::PAGE, &craft::automation::agents::AgentSettings::default());
+            return;
+        }
         let fresh = PrefsDraft::defaults();
         let d = &mut *self.draft;
         match page {
@@ -566,6 +699,7 @@ impl PreferencesModel for Prefs<'_> {
                 d.ui_scale = fresh.ui_scale;
                 d.tools_right = fresh.tools_right;
                 d.rail_right = fresh.rail_right;
+                d.controls_top = fresh.controls_top;
                 d.animation = fresh.animation;
                 d.reopen_last_session = fresh.reopen_last_session;
                 d.restore_last_view = fresh.restore_last_view;
@@ -628,6 +762,10 @@ impl PreferencesDraft for Prefs<'_> {
         let mut saved = PrefsDraft::from_app(self.app);
         // Opening the custom colour controls is a UI choice, even if no colour has changed.
         saved.custom_reading_colors = self.draft.custom_reading_colors;
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.agents.as_deref().is_some_and(|agents| agents.edited() != agents.saved) {
+            return true;
+        }
         *self.draft != saved || *self.selection != SelectionChange::default()
     }
 
@@ -636,6 +774,19 @@ impl PreferencesDraft for Prefs<'_> {
     }
 
     fn apply(&mut self) -> Result<(), String> {
+        // The agent settings first: an agent's input clicking through this page is refused, and
+        // the page goes back to what is saved.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(agents) = self.agents.as_deref_mut() {
+            let edited = agents.edited();
+            if edited != agents.saved {
+                if let Err(refused) = self.app.set_agent_settings(edited.clone()) {
+                    agents.reset();
+                    return Err(refused);
+                }
+                agents.saved = edited;
+            }
+        }
         let d = self.draft.clone();
         self.app.date_text(Some(&d.date_format))?;
         let old_defaults = self.app.view_defaults;
@@ -650,6 +801,7 @@ impl PreferencesDraft for Prefs<'_> {
         self.app.ui_scale = d.ui_scale;
         crate::side_panels::set_tools_on_right(self.app, d.tools_right)?;
         crate::side_panels::set_rail_side(self.app, if d.rail_right { DockSide::End } else { DockSide::Start })?;
+        self.app.rail_controls_top = d.controls_top;
         self.app.animation_effects = d.animation;
         self.app.reopen_last_session = d.reopen_last_session;
         self.app.restore_last_view = d.restore_last_view;
@@ -706,6 +858,10 @@ impl PreferencesDraft for Prefs<'_> {
     }
 
     fn cancel(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(agents) = self.agents.as_deref_mut() {
+            agents.reset();
+        }
         i18n::set_current(Lang::from_pref(&self.app.language));
         *self.selection = SelectionChange::default();
     }
@@ -730,6 +886,7 @@ impl Prefs<'_> {
                 .help(tl!("Auto follows the system's text size. Pages always render at the display's full resolution.")),
             choice_row("general.tools_side", tl!("Tools panel side"), d.tools_right, &side_table()),
             choice_row("general.rail_side", tl!("Navigation rail side"), d.rail_right, &side_table()),
+            choice_row("general.rail_controls", tl!("Page navigation controls"), d.controls_top, &controls_table()),
             choice_row("general.animation", tl!("Animation effects"), d.animation, &animation_table()),
         ];
         #[cfg(not(target_arch = "wasm32"))]
