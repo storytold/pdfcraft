@@ -57,7 +57,7 @@ fn save_answer() -> &'static str {
 
 /// The unsaved-changes question's Don't Save answer in the platform's words.
 fn dont_save() -> &'static str {
-    "Don't save"
+    "Don't Save"
 }
 
 /// The next Save's picker answers `path`.

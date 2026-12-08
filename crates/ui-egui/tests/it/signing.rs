@@ -319,7 +319,7 @@ fn verify_dirty_snapshot_close(h: &mut Harness<'static, PdfCraftApp>) {
     h.run_steps(2);
     assert_eq!(h.state().views.len(), 2);
     assert!(h.query_all_by_label("Save changes to “contract_signed (signed version).pdf” before closing?").next().is_some());
-    let discard = "Don't save";
+    let discard = "Don't Save";
     h.query_all_by_label(discard).last().expect("the question has a Don't Save / No button").click();
     h.run_steps(2);
     assert_eq!(h.state().views.len(), 1);
