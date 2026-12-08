@@ -31,7 +31,6 @@ use crate::workflows::print_ui::{self, Handling, PrintDraft, Which};
 pub(crate) struct ScannedPdf {
     pub name: String,
     pub path: PathBuf,
-    pub bytes: Arc<Vec<u8>>,
     pub page_sizes: Vec<(f64, f64)>,
     pub page_labels: Vec<String>,
 }
@@ -145,7 +144,10 @@ impl BatchPrintDraft {
         }
     }
 
-    /// Read and inspect all readable `.pdf` files in `dir` without touching app state.
+    /// Read and inspect all readable `.pdf` files in `dir` without touching app state. Each file
+    /// is read only for as long as it is inspected: the list keeps its path, page sizes and
+    /// labels, and printing and previews read the file again on demand, so a folder of many or
+    /// large PDFs never sits in memory as a whole.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn scan_folder_pdfs(dir: &Path) -> Vec<ScannedPdf> {
         let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
@@ -159,15 +161,14 @@ impl BatchPrintDraft {
         let mut scanned = Vec::with_capacity(pdf_files.len());
         for path in pdf_files {
             let Ok(bytes) = std::fs::read(&path) else { continue };
-            let arc_bytes = Arc::new(bytes);
-            let Ok(info) = pdfcraft_render::inspect(arc_bytes.clone(), None) else { continue };
+            let Ok(info) = pdfcraft_render::inspect(Arc::new(bytes), None) else { continue };
             if info.pages.is_empty() {
                 continue;
             }
             let page_sizes = info.pages.iter().map(|p| (f64::from(p.width), f64::from(p.height))).collect();
             let page_labels = info.pages.iter().map(|p| p.label.clone()).collect();
             let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
-            scanned.push(ScannedPdf { name, path, bytes: arc_bytes, page_sizes, page_labels });
+            scanned.push(ScannedPdf { name, path, page_sizes, page_labels });
         }
         scanned
     }
@@ -186,7 +187,8 @@ impl BatchPrintDraft {
                 name: pdf.name,
                 path: Some(pdf.path),
                 doc_id: None,
-                bytes: Some(pdf.bytes),
+                // Read from `path` when printed or previewed (see `scan_folder_pdfs`).
+                bytes: None,
                 page_count,
                 page_sizes: pdf.page_sizes,
                 page_labels: pdf.page_labels,
@@ -984,17 +986,13 @@ mod tests {
         assert_eq!(names.len(), 2);
         assert!(names.contains(&"a.PDF") && names.contains(&"b.pdf"));
         assert!(draft.items.iter().all(|i| i.selected && !i.is_tab && i.page_count > 0));
+        // A scanned folder keeps paths, not file contents: printing and previews read on demand.
+        assert!(draft.items.iter().all(|i| i.bytes.is_none() && i.path.is_some()));
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     fn scanned(name: &str) -> ScannedPdf {
-        ScannedPdf {
-            name: name.to_string(),
-            path: PathBuf::from(name),
-            bytes: Arc::new(Vec::new()),
-            page_sizes: vec![(595.0, 842.0)],
-            page_labels: vec!["1".to_string()],
-        }
+        ScannedPdf { name: name.to_string(), path: PathBuf::from(name), page_sizes: vec![(595.0, 842.0)], page_labels: vec!["1".to_string()] }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
