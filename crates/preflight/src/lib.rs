@@ -1213,13 +1213,14 @@ fn check_embedded_file(
     }
 }
 
-/// The embedded file streams of `filespec` whose dictionary has no `/Subtype` (MIME type).
+/// The embedded file streams of `filespec` whose `/Subtype` (MIME type) is missing or not a name.
 fn untyped_embedded_files(doc: &Document, filespec: &Dict) -> Vec<ObjRef> {
     let mut out = Vec::new();
     let Some(ef) = filespec.get(b"EF").map(|ef| doc.resolve(ef)) else { return out };
     let Some(ef) = ef.as_dict() else { return out };
     for r in ef.iter().filter_map(|(_, f)| f.as_ref()) {
-        if !out.contains(&r) && matches!(&*doc.get(r), Object::Stream(s) if s.dict.get(b"Subtype").is_none()) {
+        if !out.contains(&r) && matches!(&*doc.get(r), Object::Stream(s) if s.dict.get(b"Subtype").is_none_or(|t| doc.resolve(t).as_name().is_none()))
+        {
             out.push(r);
         }
     }
