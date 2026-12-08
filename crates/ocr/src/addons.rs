@@ -453,8 +453,8 @@ pub fn discover_ocr_models(roots: &[PathBuf]) -> OcrModelDiscovery {
     discover_ocr_models_within(roots, |_| true)
 }
 
-/// Find every OCR model under `roots`, earlier roots first, reading only folders `allowed`
-/// accepts. A refused root or folder is counted in [`OcrModelDiscovery::outside`] before
+/// Find every OCR model under `roots`, earlier roots first, reading only folders and manifests
+/// `allowed` accepts. A refused root, folder, manifest or link is counted in [`OcrModelDiscovery::outside`] before
 /// anything in it is looked at, and is never named in a note.
 ///
 /// Each root is either itself an add-on folder (it holds a manifest) or a folder whose
@@ -607,6 +607,10 @@ impl<F: FnMut(&Path) -> bool> Walk<F> {
     /// file once open is noted as a link and never read.
     fn manifest_folder(&mut self, root: &Path, folder: &Path, seen: &Metadata) {
         let path = folder.join(MANIFEST_FILE);
+        if !(self.allowed)(&path) {
+            self.out.outside = self.out.outside.saturating_add(1);
+            return;
+        }
         let file = match open_unfollowed(&path).and_then(|f| f.metadata().map(|m| (f, m))) {
             Ok((f, opened)) if same_plain_file(seen, &opened) => f,
             Ok(_) => {
@@ -844,6 +848,11 @@ engine = ocrs
         assert_eq!(names(&found), ["in"]);
         assert!(found.notes.is_empty(), "{:?}", found.notes);
         assert_eq!(found.outside, 3);
+
+        let unread = discover_ocr_models_within(std::slice::from_ref(&r), |p| p.starts_with(&r) && !p.ends_with(MANIFEST_FILE));
+        assert!(unread.models.is_empty(), "{:?}", unread.models);
+        assert!(unread.notes.is_empty(), "a refused manifest is not read or named: {:?}", unread.notes);
+        assert!(unread.outside >= 3);
     }
 
     #[test]
