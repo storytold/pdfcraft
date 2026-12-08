@@ -604,7 +604,7 @@ fn the_rail_zoom_field_sets_a_typed_zoom() {
     };
     type_zoom(&mut h, "150", Key::Enter);
     assert_eq!((h.state().views[0].fit(), h.state().views[0].zoom()), (Fit::None, 1.5));
-    type_zoom(&mut h, "62.5 %", Key::Enter);
+    type_zoom(&mut h, &format!("{} %", crate::support::typed_decimal(62.5, 1)), Key::Enter);
     assert_eq!(h.state().views[0].zoom(), 0.625);
     for (typed, key) in [("abc", Key::Enter), ("0", Key::Enter), ("300", Key::Escape)] {
         type_zoom(&mut h, typed, key);
@@ -616,6 +616,45 @@ fn the_rail_zoom_field_sets_a_typed_zoom() {
     h.run_steps(2);
     // The number field paints the percent unit separately from its accessible text value.
     assert_eq!(h.get_by_role_and_label(Role::SpinButton, "Zoom").value().as_deref(), Some("200"));
+}
+
+/// A long document whose first twelve pages are numbered i, ii, …: the rail shows a label and a "page/count" position.
+fn long_labelled_pdf(pages: usize) -> Vec<u8> {
+    let kids: Vec<String> = (0..pages).map(|i| format!("{} 0 R", i + 3)).collect();
+    let mut pdf = format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R /PageLabels << /Nums [0 << /S /r >> 12 << /S /D >>] >> >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [{}] /Count {pages} >> endobj\n",
+        kids.join(" ")
+    );
+    for i in 0..pages {
+        pdf.push_str(&format!("{} 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] >> endobj\n", i + 3));
+    }
+    pdf.push_str("trailer << /Root 1 0 R >>\n%%EOF");
+    pdf.into_bytes()
+}
+
+#[test]
+fn the_rail_page_box_and_position_fit_a_long_document() {
+    use egui::accesskit::Role;
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "long.pdf", None, long_labelled_pdf(1500)).expect("opens");
+        app
+    });
+    h.run_steps(8);
+    h.state_mut().run_command(&egui::Context::default(), "view.last_page");
+    h.run_steps(8);
+    let page_box = h.get_by_role_and_label(Role::TextInput, "Current page");
+    assert_eq!(page_box.value().as_deref(), Some("1488"));
+    // The box has the room of the zoom field under it, which holds "233" and its percent sign, so four digits fit.
+    let zoom = h.get_by_role_and_label(Role::SpinButton, "Zoom").rect();
+    assert!(page_box.rect().width() >= zoom.width() - 0.5, "page box {:?} narrower than zoom {zoom:?}", page_box.rect());
+    // The position under it ("1500/1500") stays inside the window rather than running past the rail.
+    let window = h.ctx.content_rect();
+    let position = h.get_by_label_contains("1500/").rect();
+    assert!(window.contains_rect(position), "{position:?} outside {window:?}");
 }
 
 #[test]
