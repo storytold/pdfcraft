@@ -74,6 +74,20 @@ fn text_names_pages_without_text_on_stderr() {
     assert!(stderr.contains("no text on page(s) 2;"), "{stderr}");
 }
 
+#[test]
+fn text_names_pages_without_text_when_stdout_is_closed() {
+    let path = tmp("textless-closed.pdf");
+    let pdf = String::from_utf8(fixture(3)).unwrap().replace("(Page 1) Tj", "(      ) Tj");
+    std::fs::write(&path, pdf).unwrap();
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let child = Command::new(BIN).args(["text", path.to_str().unwrap()]).stdout(writer).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("no text on page(s) 1;"), "{stderr}");
+}
+
 /// `three.pdf` encrypted with the open password `openme`, via `run --script`. `tag` keeps each
 /// test's files apart: tests run in parallel and would otherwise overwrite each other's.
 fn protected_fixture(tag: &str) -> std::path::PathBuf {
