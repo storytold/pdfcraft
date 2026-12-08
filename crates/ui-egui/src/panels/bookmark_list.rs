@@ -1069,7 +1069,7 @@ impl Drop for TocRun {
     }
 }
 
-impl crate::FreakreaderApp {
+impl crate::FreakReaderApp {
     /// Open the Bookmarks panel's list editor on document `id`'s outline (or show the one
     /// already open for it).
     pub fn open_bookmark_list(&mut self, id: freakreader_engine::DocId) {
@@ -1410,7 +1410,7 @@ mod tests {
 
 #[cfg(test)]
 mod apply_cost {
-    use crate::FreakreaderApp;
+    use crate::FreakReaderApp;
 
     /// A document of `pages` empty pages, each with its own page object.
     fn pdf(pages: usize) -> Vec<u8> {
@@ -1429,7 +1429,7 @@ mod apply_cost {
     /// Apply on a list with a row that needs fixing (an empty title), best of five rounds, on a
     /// document of `pages` pages: everything Apply does before the edit.
     fn held_apply(pages: usize) -> std::time::Duration {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.open_bytes("pages.pdf", None, pdf(pages)).expect("opens");
         let id = app.active_ids().expect("active").1;
         app.open_bookmark_list(id);

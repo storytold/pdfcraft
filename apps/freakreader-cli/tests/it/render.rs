@@ -15,7 +15,7 @@ fn tmp(test: &str, name: &str) -> PathBuf {
 /// A one-page PDF with some text, as `--out` would be given it.
 fn fixture(test: &str) -> PathBuf {
     let pdf = tmp(test, "in.pdf");
-    let bytes = freakreader_engine::Session::new().create_from_text("Render test", "Hello from Freakreader").unwrap();
+    let bytes = freakreader_engine::Session::new().create_from_text("Render test", "Hello from FreakReader").unwrap();
     std::fs::write(&pdf, bytes.as_slice()).unwrap();
     pdf
 }

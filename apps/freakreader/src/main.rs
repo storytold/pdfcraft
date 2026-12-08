@@ -1,4 +1,4 @@
-//! Freakreader desktop app.
+//! FreakReader desktop app.
 //!
 //! Usage: `freakreader [options] [files…]` (`-h` / `--help` prints a short version of this, [`USAGE`]).
 //! `--two-paged` opens each command-line PDF in noncontinuous two-page view, without changing defaults.
@@ -13,10 +13,10 @@
 //!  --page-gaps on|off  --default-page-gaps on|off  --recent-files 0..50
 //!  --combine-view grid|list  --combine-zoom 60..200`
 //! `--combine files…` adds the files to the Combine files tab (File Explorer's "Combine files in
-//! Freakreader", #585), of the Freakreader already running when there is one.
+//! FreakReader", #585), of the FreakReader already running when there is one.
 //!
 //! `--new-window` opens a window of its own. Without it, on Windows, a launch that only names files
-//! hands them to the Freakreader already running, where they open as tabs (`single_instance`).
+//! hands them to the FreakReader already running, where they open as tabs (`single_instance`).
 //!
 //! `--control <file>` enables the UI control channel (off by default): the app listens on a random
 //! loopback port and writes `{"port", "token", "pid"}` to `<file>` (owner-only permissions). The
@@ -32,7 +32,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use freakreader_ui_egui::FreakreaderApp;
+use freakreader_ui_egui::FreakReaderApp;
 
 #[cfg(target_os = "macos")]
 mod apple_events;
@@ -65,13 +65,13 @@ const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/app-icon/hicolor/256
 const USAGE: &str = "\
 Usage: freakreader [options] [files…]
 
-Opens the files in the Freakreader desktop app.
+Opens the files in the FreakReader desktop app.
 
 Options:
   --two-paged                 open command-line PDFs in noncontinuous two-page view
-  --new-window                open a window of its own instead of passing the files to a running Freakreader
+  --new-window                open a window of its own instead of passing the files to a running FreakReader
   --create-images [images…]   put the images in one PDF and ask for the page DPI
-  --combine files…            add the files to the Combine files tab, of a running Freakreader if there is one
+  --combine files…            add the files to the Combine files tab, of a running FreakReader if there is one
   --control <file>            enable the UI control channel (freakreader-cli ui --control <file> …)
   --page N, --zoom 150, --layout continuous, --theme dark, …
                               view settings applied once the files are open
@@ -92,10 +92,10 @@ fn print_and_exit(text: &str) -> eframe::Result {
 const LEGACY_STORAGE_KEY: &str = "printcraft";
 
 /// The preferences folder (`app.ron`, docs/development.md). In portable mode
-/// it is `FreakreaderData` beside the executable (#157). XDG desktops use the configuration base;
-/// other platforms retain eframe's Freakreader folder. Logs and recovery stay in the data folder.
+/// it is `FreakReaderData` beside the executable (#157). XDG desktops use the configuration base;
+/// other platforms retain eframe's FreakReader folder. Logs and recovery stay in the data folder.
 fn settings_dir() -> Option<std::path::PathBuf> {
-    let legacy = eframe::storage_dir("Freakreader");
+    let legacy = eframe::storage_dir("FreakReader");
     match settings::directory(
         cfg!(all(unix, not(target_os = "macos"))),
         freakreader_ui_egui::portable::data_dir(),
@@ -119,11 +119,11 @@ fn migrate_legacy_folders() {
     if freakreader_ui_egui::portable::data_dir().is_some() {
         return;
     }
-    let mut moves = vec![(eframe::storage_dir("PrintCraft"), eframe::storage_dir("Freakreader"))];
+    let mut moves = vec![(eframe::storage_dir("PrintCraft"), eframe::storage_dir("FreakReader"))];
     // Recovery lives in the settings folder except on Windows, where it is under %LOCALAPPDATA%.
     if cfg!(windows) {
         let local = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
-        moves.push((local.as_ref().map(|d| d.join("PrintCraft")), local.map(|d| d.join("Freakreader"))));
+        moves.push((local.as_ref().map(|d| d.join("PrintCraft")), local.map(|d| d.join("FreakReader"))));
     }
     for (old, new) in moves {
         let (Some(old), Some(new)) = (old, new) else { continue };
@@ -238,16 +238,16 @@ fn main() -> eframe::Result {
     // no file behind) and after the PrintCraft migration (which a fresh folder would block).
     // Records logged until now are written to it first.
     if let (Some(logger), Some(dir)) =
-        (logger, freakreader_ui_egui::portable::data_dir().map(std::path::Path::to_path_buf).or_else(|| eframe::storage_dir("Freakreader")))
+        (logger, freakreader_ui_egui::portable::data_dir().map(std::path::Path::to_path_buf).or_else(|| eframe::storage_dir("FreakReader")))
     {
         match logger.attach_dir(&dir.join("logs")) {
-            Ok(path) => log::info!("Freakreader {}, log file {}", freakreader_engine::build_info::version(), path.display()),
+            Ok(path) => log::info!("FreakReader {}, log file {}", freakreader_engine::build_info::version(), path.display()),
             // Standard error only by now (`attach_dir` gave up on the file); unlike `eprintln!`, never panics.
             Err(e) => log::warn!("no log file: {e}"),
         }
     }
     // Windows, Linux and the BSDs: a launch that only names files (an Outlook attachment, an
-    // Explorer double-click, a file manager or `xdg-open`) hands them to the Freakreader already
+    // Explorer double-click, a file manager or `xdg-open`) hands them to the FreakReader already
     // running and exits (#282, #317, #1726). Any option means the caller wants this launch's own
     // window.
     // Absolute for this instance too: links relative to a document resolve against its folder,
@@ -268,7 +268,7 @@ fn main() -> eframe::Result {
     let started = Rc::new(Cell::new(false));
     let first = if choice == RendererChoice::Gl { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu };
     let result = eframe::run_native(
-        "Freakreader",
+        "FreakReader",
         native_options(launch.integrated, launch.window_controls.is_some(), first),
         app_creator(
             launch.clone(),
@@ -286,7 +286,7 @@ fn main() -> eframe::Result {
             // usually still works there, so that's better than quitting.
             log::error!("the GPU renderer (wgpu) didn't start: {e}. Starting with OpenGL instead; set FREAKREADER_RENDERER=gl to skip wgpu.");
             eframe::run_native(
-                "Freakreader",
+                "FreakReader",
                 native_options(launch.integrated, launch.window_controls.is_some(), eframe::Renderer::Glow),
                 app_creator(
                     launch,
@@ -329,7 +329,7 @@ fn retry_with_gl(choice: RendererChoice, app_started: bool) -> bool {
 /// The window and renderer settings for one run.
 fn native_options(integrated: bool, app_frame: bool, renderer: eframe::Renderer) -> eframe::NativeOptions {
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("Freakreader")
+        .with_title("FreakReader")
         .with_inner_size([1440.0, 920.0])
         .with_min_inner_size(freakreader_ui_egui::MIN_WINDOW_SIZE)
         .with_drag_and_drop(true)
@@ -358,7 +358,7 @@ fn native_options(integrated: bool, app_frame: bool, renderer: eframe::Renderer)
     let persistence_path = settings_dir().map(|d| d.join("app.ron"));
     // Set explicitly, so the renderer never depends on which one eframe defaults to.
     let mut native = eframe::NativeOptions { viewport, persistence_path, renderer, ..Default::default() };
-    // Freakreader installs its own last-resort system face (`FREAKREADER_SYSTEM_FONTS`); eframe's
+    // FreakReader installs its own last-resort system face (`FREAKREADER_SYSTEM_FONTS`); eframe's
     // provider would read every installed face, including proprietary ones, into every UI pass.
     native.system_font_fallback = false;
     if renderer == eframe::Renderer::Wgpu {
@@ -435,7 +435,7 @@ fn set_taskbar_icon(window: &winit::window::Window) {
     }
 }
 
-/// Build the [`eframe::AppCreator`] closure that initializes [`FreakreaderApp`] once the window and renderer are ready.
+/// Build the [`eframe::AppCreator`] closure that initializes [`FreakReaderApp`] once the window and renderer are ready.
 fn app_creator<'a>(
     launch: Launch,
     started: Rc<Cell<bool>>,
@@ -445,7 +445,7 @@ fn app_creator<'a>(
     let Launch { files, options, control_file, create_images, combine, integrated, window_controls, two_paged } = launch;
     Box::new(move |cc| {
         started.set(true);
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         // First start (or settings from before Units existed): the region's unit.
         app.units = freakreader_ui_egui::units::Unit::system();
         #[cfg(target_os = "linux")]
@@ -468,7 +468,6 @@ fn app_creator<'a>(
             }
             app.motion.source = Some(motion::source());
         }
-        app.set_startup_update_check(true);
         app.printer_source = Some(freakreader_ui_egui::system_printers());
         app.two_sided_source = Some(freakreader_ui_egui::system_two_sided());
         app.os_key_store_ids = cfg!(any(target_os = "macos", target_os = "windows"));
@@ -543,9 +542,9 @@ fn app_creator<'a>(
 /// a GPU, which makes everything slower. egui-wgpu only logs it, so the reporter of #519 had to find
 /// it in freakreader.log. The OpenGL fallback isn't covered: glow only reports its renderer through
 /// `unsafe` calls.
-fn notify_software_renderer(app: &mut FreakreaderApp, device_type: eframe::wgpu::DeviceType) {
+fn notify_software_renderer(app: &mut FreakReaderApp, device_type: eframe::wgpu::DeviceType) {
     if device_type == eframe::wgpu::DeviceType::Cpu {
-        app.notify_tr("Freakreader is drawing without a graphics processor, so it may be slow. Updating the graphics driver may help.");
+        app.notify_tr("FreakReader is drawing without a graphics processor, so it may be slow. Updating the graphics driver may help.");
     }
 }
 
@@ -696,7 +695,7 @@ fn stage_control_file(
 ///   on the discrete one.
 /// - On Windows, use Direct3D 12, falling back to OpenGL, and never load Vulkan drivers unless
 ///   `WGPU_BACKEND` asks for them. Creating a Vulkan instance loads every installed Vulkan driver
-///   into the process, and a faulty one (an Intel driver in issue #37) crashed Freakreader before
+///   into the process, and a faulty one (an Intel driver in issue #37) crashed FreakReader before
 ///   its window appeared. D3D12 is the native, best-supported backend there.
 /// - On Windows, Direct3D 12 presents through a DirectComposition visual rather than a swap chain
 ///   on the window itself, unless `WGPU_DX12_PRESENTATION_SYSTEM` says otherwise. While the window

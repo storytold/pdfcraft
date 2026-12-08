@@ -12,8 +12,8 @@ oracle (`../../layout/oracle/README.md`) and uses its truth as is.
 | File | What it is |
 |---|---|
 | `papers.toml` | The paper list: class, options, geometry, theorem head style, numbering, shared counter, end-of-proof mark, hyperref, a seed, and the body as directives (`begin lemma label=lem:a 2`, `proof of=thm:a`, `say lem:a+lem:b and`, `say ext thm:a`, …). Written for this repository. Papers whose id starts `ho_` are held out. |
-| `pdfcraftlayout.sty` | The layout oracle's bracket package, as compiled. |
-| `pdfcraftrefs.sty` | This oracle's bracket package (`freakreader_oracle::tex::refs::package`), as compiled. |
+| `freakreaderlayout.sty` | The layout oracle's bracket package, as compiled. |
+| `freakreaderrefs.sty` | This oracle's bracket package (`freakreader_oracle::tex::refs::package`), as compiled. |
 | `<paper>.tex`, `<paper>.pdf` | Each paper, generated from `papers.toml`. Statements and prose are made up by a seeded generator from the layout oracle's word lists (`xtask/src/layout_oracle.rs`): our own made-up mathematics, no text from papers or books. |
 | `truth.tsv` | The layout truth of the papers (blocks, every glyph and rule), and their statements (printed word, number, name, style, what a proof proves, its end mark), labels (the block each names) and mentions (clickable glyphs and target). Format: `freakreader_oracle::tex::refs::RefsTruth`. |
 
@@ -22,10 +22,10 @@ be edited.
 
 ## How the truth is made
 
-The layout oracle's brackets stay; this oracle adds `\special{pdfcraft:layout:x:…}`, which the layout
+The layout oracle's brackets stay; this oracle adds `\special{freakreader:layout:x:…}`, which the layout
 truth passes over:
 
-- **Statements and proofs.** The source writes `\pdfcraftthm{s3}\begin{lemma}…\end{lemma}\pdfcraftthmend`.
+- **Statements and proofs.** The source writes `\freakreaderthm{s3}\begin{lemma}…\end{lemma}\freakreaderthmend`.
   Those macros only set a flag; the specials are put at the start of the next paragraph (or
   display), where the layout package's paragraph hook already puts one, so no whatsit lands
   anywhere new. The begin special carries `\@currentlabel`, the number amsthm just stepped. A
@@ -34,10 +34,10 @@ truth passes over:
   meanwhile. The printed word, numbered or not, the name, the style and, for a proof, what it
   proves (the statement its head names, else the one before it) and whether it has an end mark are
   the generator's, which wrote the source.
-- **Mentions.** `\pdfcraftref{m7}Lemma~\ref{lem:a}\pdfcraftrefend{}` brackets exactly the glyphs that
-  should be clickable, here `Lemma 2.1`; `\pdfcraftextra(ii)\pdfcraftextraend{}` marks what may go
+- **Mentions.** `\freakreaderref{m7}Lemma~\ref{lem:a}\freakreaderrefend{}` brackets exactly the glyphs that
+  should be clickable, here `Lemma 2.1`; `\freakreaderextra(ii)\freakreaderextraend{}` marks what may go
   with it either way (`Proposition 2.1(ii)`). The target is the label's block: a statement, the
-  heading or caption after `\pdfcraftmark`, or the display bracketed `pdfcraft:eq:ID`. A mention of
+  heading or caption after `\freakreadermark`, or the display bracketed `freakreader:eq:ID`. A mention of
   another work (`Theorem~\ref{x} in~[5]`, `of~[Smith]`, `of the appendix of~[3]`, `in the book~[2]`)
   or of a block that is not there (`Lemma~9.7`) has no target: resolving it to nothing is right.
   The brackets wrap the source rather than patch `\ref`, so the kind word is inside them;

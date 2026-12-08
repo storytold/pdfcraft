@@ -2,13 +2,13 @@
 //! what it is called, where it appears, which key runs it and when it is enabled).
 //!
 //! Menus, keyboard shortcuts, the palette, the tool panels and automation (`set_option`, and
-//! the control channel later) all call `FreakreaderApp::execute`.
+//! the control channel later) all call `FreakReaderApp::execute`.
 
 use freakreader_engine::Edit;
 use freakreader_engine::commands::{self, COMMANDS, CommandSpec, Shortcut};
 
 use crate::{
-    Dialog, FreakreaderApp, Mode, PropsTab, RightPanel, SaveTarget,
+    Dialog, FreakReaderApp, Mode, PropsTab, RightPanel, SaveTarget,
     theme::{ThemeKind, ThemePreference},
 };
 
@@ -79,7 +79,7 @@ pub(crate) fn command_tip(ctx: &egui::Context, template: &str, id: &str) -> Stri
     crate::i18n::fmt(template, &[("key", &command_shortcut_label(ctx, id))])
 }
 
-impl FreakreaderApp {
+impl FreakReaderApp {
     /// Whether a registered command can run now. The engine judges the document (security,
     /// contents, undo history); view state it can't see is checked here.
     pub(crate) fn command_enabled(&self, spec: &CommandSpec) -> bool {
@@ -262,7 +262,6 @@ impl FreakreaderApp {
             "optimize.reduce" => self.reduce_file_size(),
             "help.shortcuts" => self.dialog = Some(Dialog::Shortcuts),
             "help.about" => self.dialog = Some(Dialog::About),
-            "help.check_updates" => self.check_for_updates(),
             _ => return None,
         }
         Some(true)
@@ -459,6 +458,10 @@ impl FreakreaderApp {
                 self.boxes_draft.seeded = None;
                 self.dialog = Some(Dialog::PageBoxes);
             }
+            "page.split_spreads" => {
+                self.spreads_draft.seeded = false;
+                self.dialog = Some(Dialog::SplitSpreads);
+            }
             "page.extract" => self.open_extract_dialog(),
             "page.rotate_dialog" => {
                 if let Some(i) = active {
@@ -599,6 +602,10 @@ impl FreakreaderApp {
             "comment.export" => self.export_data_dialog(true, false),
             "comment.summarize" => self.dialog = Some(Dialog::SummarizeComments),
             "edit.column_select" => self.quick_tool = crate::QuickTool::ColumnSelect,
+            "edit.recognize_area" => {
+                self.quick_tool = crate::QuickTool::RecognizeArea;
+                self.notify_tr("Drag a rectangle around the text to recognise. Esc to finish.");
+            }
             "edit.snapshot" => {
                 self.quick_tool = crate::QuickTool::Snapshot;
                 self.notify_tr("Drag a rectangle around the area to copy");

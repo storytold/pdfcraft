@@ -5,7 +5,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use freakreader_engine::ocr::{OcrPage, OcrSettings, PlacedWord};
 use freakreader_engine::{AddedText, Edit, Session, export};
-use freakreader_ui_egui::FreakreaderApp;
+use freakreader_ui_egui::FreakReaderApp;
 
 /// A one-page PDF that is only a picture of a sentence.
 fn scan() -> Vec<u8> {
@@ -19,7 +19,7 @@ fn scan() -> Vec<u8> {
 #[test]
 fn recognize_text_dialog_adds_searchable_text() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("scan.pdf", None, scan()).unwrap();
         app.run_inline = true;
@@ -53,7 +53,7 @@ fn recognize_text_in_multiple_files_writes_searchable_copies() {
     let dir = std::env::temp_dir().join(format!("freakreader-ocr-ui-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let mut app = FreakreaderApp::new();
+    let mut app = FreakReaderApp::new();
     app.set_option("language", "en").unwrap();
     app.run_inline = true;
     app.export_dir_override = Some(dir.to_string_lossy().into_owned());
@@ -84,7 +84,7 @@ fn recognize_text_can_read_pictures_on_pages_with_text() {
         s.save_bytes(id).unwrap().to_vec()
     };
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("hybrid.pdf", None, hybrid).unwrap();
         app.run_inline = true;
@@ -123,7 +123,7 @@ fn recognize_text_can_read_pictures_on_pages_with_text() {
 fn an_ocr_word_opens_for_editing_and_stays_open() {
     use freakreader_engine::ocr::PlacedWord;
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("scan.pdf", None, scan()).unwrap();
         let id = app.views[0].id;
@@ -134,7 +134,7 @@ fn an_ocr_word_opens_for_editing_and_stays_open() {
             across: [80.0, 0.0],
             up: [0.0, 14.0],
             confidence: None,
-            source: "ocrs".into(),
+            source: "ppocr".into(),
         }];
         app.session.apply(id, Edit::AddOcrText { page: 0, words }).unwrap();
         app.set_option("zoom", "100").unwrap();
@@ -157,7 +157,7 @@ fn an_ocr_word_opens_for_editing_and_stays_open() {
         h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
     }
     h.run_steps(4);
-    let opened = |h: &Harness<'_, FreakreaderApp>| h.state().views[0].line_editor.as_ref().map(|e| e.text.clone());
+    let opened = |h: &Harness<'_, FreakReaderApp>| h.state().views[0].line_editor.as_ref().map(|e| e.text.clone());
     assert_eq!(opened(&h).as_deref(), Some("Recognize"));
     assert!(h.state().views[0].image_selection.is_none(), "the scan under the word isn't selected");
     h.hover_at(r.min + egui::vec2(300.0, 400.0) * k);
@@ -171,9 +171,9 @@ fn text_page() -> Vec<u8> {
     s.create_from_text("t", "This page already has its own text").unwrap().to_vec()
 }
 
-fn edit_harness(pdf: Vec<u8>) -> Harness<'static, FreakreaderApp> {
+fn edit_harness(pdf: Vec<u8>) -> Harness<'static, FreakReaderApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("doc.pdf", None, pdf).unwrap();
         app.run_inline = true;
@@ -321,7 +321,7 @@ fn edit_recognizes_a_scan_only_outside_read_mode_and_beneath_no_dialog() {
     }
     let mut h = edit_harness(scan());
     let id = h.state().active_ids().unwrap().1;
-    let undo = |h: &Harness<'static, FreakreaderApp>| -> Option<String> { h.state().session.get(id).unwrap().can_undo().map(String::from) };
+    let undo = |h: &Harness<'static, FreakReaderApp>| -> Option<String> { h.state().session.get(id).unwrap().can_undo().map(String::from) };
     // Read mode with the Edit tool still picked.
     assert!(h.state_mut().execute("edit.edit_text"));
     h.state_mut().set_option("mode", "read").unwrap();
@@ -359,7 +359,7 @@ fn only_the_edit_tool_recognizes_a_scanned_page() {
 
 /// A placed word the review can hold (its box sits where a real one would).
 fn placed(text: &str, confidence: f32) -> PlacedWord {
-    PlacedWord { text: text.into(), origin: [40.0, 40.0], across: [50.0, 0.0], up: [0.0, 12.0], confidence: Some(confidence), source: "ocrs".into() }
+    PlacedWord { text: text.into(), origin: [40.0, 40.0], across: [50.0, 0.0], up: [0.0, 12.0], confidence: Some(confidence), source: "ppocr".into() }
 }
 
 /// The OCR Verify screen (Scan & OCR ▸ Correct recognized text) in the real shell: every
@@ -369,7 +369,7 @@ fn placed(text: &str, confidence: f32) -> PlacedWord {
 #[test]
 fn ocr_verify_screen_controls_keyboard_and_accept() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.open_bytes("scan.pdf", None, scan()).unwrap();
         app.run_inline = true;
         app
@@ -434,7 +434,7 @@ fn ocr_verify_screen_controls_keyboard_and_accept() {
 #[test]
 fn ocr_verify_screen_focus_ring_and_empty_walk() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.open_bytes("scan.pdf", None, scan()).unwrap();
         app.run_inline = true;
         app
@@ -477,7 +477,7 @@ fn recognize_text_keeps_its_buttons_in_a_short_window() {
     let width = 640.0;
     for height in [173.0, 208.0, 260.0, 400.0, 480.0, 560.0, 700.0, 900.0, 1100.0] {
         let mut h = Harness::builder().with_size(egui::vec2(width, height)).build_eframe(|_cc| {
-            let mut app = FreakreaderApp::new();
+            let mut app = FreakReaderApp::new();
             app.set_option("language", "en").unwrap();
             app.open_bytes("scan.pdf", None, scan()).unwrap();
             app

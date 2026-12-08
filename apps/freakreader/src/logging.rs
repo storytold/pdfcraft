@@ -3,11 +3,11 @@
 //! Without a logger every `log::warn!`/`log::error!` in the workspace (a failed autosave, a page
 //! that would not render, a render worker that could not start, the panic hook's report) vanished.
 //! A launch from a desktop menu has no terminal, so the file is what a bug report can attach:
-//! `<data dir>/logs/freakreader.log` (the Freakreader eframe storage directory, or portable data). Each
+//! `<data dir>/logs/freakreader.log` (the FreakReader eframe storage directory, or portable data). Each
 //! start moves the previous log to `freakreader.1.log` (and that one to `.2`), so the log of a run
 //! that crashed survives the next launch.
 //!
-//! Levels: `info` for Freakreader's own crates, `warn` for everything else (wgpu and naga are
+//! Levels: `info` for FreakReader's own crates, `warn` for everything else (wgpu and naga are
 //! chatty). `RUST_LOG` replaces that with env_logger-style directives: `debug`,
 //! `warn,freakreader_render=trace`, `wgpu_core=info`. A directive ending in `*` matches every target
 //! that starts with it (`freakreader*=debug`).
@@ -273,7 +273,7 @@ mod tests {
     fn the_default_filter_shows_freakreader_info_and_other_crates_warnings() {
         let f = Filter::parse(DEFAULT_FILTER);
         assert_eq!(f.level_for("freakreader"), LevelFilter::Info);
-        assert_eq!(f.level_for("freakreader::updates"), LevelFilter::Info);
+        assert_eq!(f.level_for("freakreader::compositor_gpu"), LevelFilter::Info);
         assert_eq!(f.level_for("freakreader_ui_egui::recovery"), LevelFilter::Info);
         assert_eq!(f.level_for("freakreader_render::raster"), LevelFilter::Info);
         assert_eq!(f.level_for("wgpu_core::device"), LevelFilter::Warn);

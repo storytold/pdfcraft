@@ -233,6 +233,9 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("comment.paste", "Paste comments", EDIT, None, Annotate, "clipboard-paste"),
     c("edit.column_select", "Column select", EDIT, None, Document, "text-select"),
     c("edit.snapshot", "Take a snapshot", EDIT, None, Copying, "camera"),
+    // Drag a rectangle around text in a scan and copy the words recognised there (the
+    // ocr_area_text tool). Not an Acrobat command. No shortcut, as for Column select and Snapshot.
+    c("edit.recognize_area", "Recognize text in area", EDIT, None, Copying, "scan-text"),
     c("view.full_screen", "Full screen mode", VIEW, Some(Shortcut::cmd("L")), Document, "maximize"),
     c("view.read_mode", "Read mode", VIEW, Some(Shortcut { command: true, shift: false, mac_ctrl: true, key: "H" }), Document, "book-open"),
     // Split view (Acrobat's Window ▸ Split): the current document in two panes, or back to one;
@@ -422,6 +425,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("page.duplicate", "Duplicate pages", PAGES, None, Assembly, "copy-plus"),
     c("page.reverse", "Reverse pages", PAGES, None, Assembly, "arrow-up-down"),
     c("page.crop", "Crop pages", PAGES, None, Assembly, "crop"),
+    c("page.split_spreads", "Split two-page spreads…", PAGES, None, Assembly, "book-open"),
     c("page.boxes", "Set page boxes…", PAGES, None, Assembly, "square-dashed-mouse-pointer"),
     c("page.insert", "Insert pages from file…", PAGES, None, Assembly, "file-input"),
     c("page.replace", "Replace pages…", PAGES, None, Assembly, "replace"),
@@ -434,9 +438,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("prepress.hairlines", "Fix hairlines…", None, None, Modification, "minus"),
     c("page.properties", "Page properties…", PAGES, None, Modification, "info"),
     c("help.shortcuts", "Keyboard shortcuts", HELP, None, Nothing, "circle-help"),
-    c("help.github", "Freakreader on GitHub", HELP, None, Nothing, "code-xml"),
-    c("help.check_updates", "Check for updates…", HELP, None, Nothing, "cloud"),
-    c("help.about", "About Freakreader", HELP, None, Nothing, "info"),
+    c("help.github", "FreakReader on GitHub", HELP, None, Nothing, "code-xml"),
+    c("help.about", "About FreakReader", HELP, None, Nothing, "info"),
 ];
 
 pub fn command(id: &str) -> Option<&'static CommandSpec> {

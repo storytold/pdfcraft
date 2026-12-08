@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Repackage a Freakreader Linux tarball as a single-file Flatpak bundle:
+# Repackage a FreakReader Linux tarball as a single-file Flatpak bundle:
 #
 #   $DIST/freakreader-<version>-linux-<arch>.flatpak
 #
@@ -45,7 +45,7 @@ for tool in flatpak flatpak-builder; do
   command -v "$tool" >/dev/null || { echo "error: $tool not found (apt install flatpak flatpak-builder librsvg2-common)" >&2; exit 1; }
 done
 
-echo "==> Freakreader $VERSION Flatpak bundle for $ARCH from $(basename "$TARBALL")"
+echo "==> FreakReader $VERSION Flatpak bundle for $ARCH from $(basename "$TARBALL")"
 
 WORK="$CARGO_TARGET_DIR/flatpak-bundle"
 rm -rf "$WORK"

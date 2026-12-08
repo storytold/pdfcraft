@@ -4,11 +4,11 @@
 use egui::Rect;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use freakreader_ui_egui::FreakreaderApp;
+use freakreader_ui_egui::FreakReaderApp;
 
-fn harness(height: f32) -> Harness<'static, FreakreaderApp> {
+fn harness(height: f32) -> Harness<'static, FreakReaderApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1000.0, height)).build_eframe(|_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.set_option("dialog", "preferences").unwrap();
         app
@@ -78,7 +78,7 @@ fn the_dialog_opens_at_its_full_size_and_does_not_grow_afterwards() {
     // And it is in place within a few frames of opening, for the first click: a frame or two of
     // settling is fine, ten frames of stretching is not.
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app
     });
@@ -267,10 +267,10 @@ fn text_size_preview_size_and_font_are_offered_saved_and_checked() {
     for percent in ["90%", "130%", "50%", "150%"] {
         assert!(h.query_all_by_label(percent).next().is_some(), "{percent} is offered");
     }
-    let mut app = FreakreaderApp::new();
+    let mut app = FreakReaderApp::new();
     (app.text_size, app.link_preview_size, app.ui_font) = (120, 150, freakreader_ui_egui::theme::UiFont::Ubuntu);
     let saved = app.persist();
-    let mut restored = FreakreaderApp::new();
+    let mut restored = FreakReaderApp::new();
     restored.restore(&saved);
     assert_eq!((restored.text_size, restored.link_preview_size, restored.ui_font), (120, 150, freakreader_ui_egui::theme::UiFont::Ubuntu));
     let hostile = saved
@@ -278,7 +278,7 @@ fn text_size_preview_size_and_font_are_offered_saved_and_checked() {
         .replace("\"link_preview_size\":150", "\"link_preview_size\":-3")
         .replace("\"ui_font\":\"ubuntu\"", "\"ui_font\":\"comic-sans\"");
     assert_ne!(hostile, saved, "the saved settings name both");
-    let mut checked = FreakreaderApp::new();
+    let mut checked = FreakReaderApp::new();
     checked.restore(&hostile);
     assert_eq!((checked.text_size, checked.link_preview_size, checked.ui_font), (100, 100, freakreader_ui_egui::theme::UiFont::Inter));
 }
@@ -286,7 +286,7 @@ fn text_size_preview_size_and_font_are_offered_saved_and_checked() {
 /// The same three as view options (the command line and the control channel), checked.
 #[test]
 fn text_size_preview_size_and_font_are_view_options() {
-    let mut app = FreakreaderApp::new();
+    let mut app = FreakReaderApp::new();
     app.set_option("ui-font", "hack").unwrap();
     app.set_option("text-size", "110%").unwrap();
     app.set_option("link-preview-size", "75").unwrap();

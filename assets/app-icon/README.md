@@ -1,6 +1,6 @@
-# Freakreader app icon
+# FreakReader app icon
 
-<img src="freakreader-small.svg" alt="Freakreader app icon: an engraved lion's head on red" width="128">
+<img src="freakreader-small.svg" alt="FreakReader app icon: an engraved lion's head on red" width="128">
 
 **Creature:** a lion, in a frontal head-and-shoulders portrait, mane running off the bottom of the tile.
 
@@ -13,7 +13,7 @@ a full-bleed colour field, no frame or roundel, the animal looking at the viewer
 |---|---|---|
 | Ink | `#0b0b0c` | line work and the figure's contour |
 | Paper | `#efe9dc` | the figure (the lion's silhouette) |
-| Freakreader red (app colour) | `#b70228` | the full-bleed field |
+| FreakReader red (app colour) | `#b70228` | the full-bleed field |
 
 **Tile:** `viewBox="0 0 512 512"`, a rounded square with `rx=112` that clips everything. Windows and Linux
 icons use the full-bleed tile. macOS icons put it on Apple's grid (an 824 px body centred on a transparent
@@ -41,7 +41,7 @@ Where it shows: `apps/freakreader/src/main.rs` sets the window icon (Dock, taskb
 Wayland app id `io.github.sourishmaniyar.freakreader`; `packaging/linux/io.github.sourishmaniyar.freakreader.desktop` names the
 hicolor icon.
 
-Windows PDF files use resource 2 (`"freakreader.exe",-2`) when Freakreader is chosen as the default
+Windows PDF files use resource 2 (`"freakreader.exe",-2`) when FreakReader is chosen as the default
 reader; the app keeps resource 1. The document outline is adapted from Lucide `file-text`
 1.49.0 (ISC); its badge and outlined lettering are original (`MIT OR Apache-2.0`), covered by
 [LICENSE-document.txt](LICENSE-document.txt). Both icons are embedded, requiring no runtime

@@ -1,5 +1,5 @@
 //! Script prompts suspend the document worker, never the egui event loop.
-use crate::FreakreaderApp;
+use crate::FreakReaderApp;
 use freakreader_engine::{
     DocId,
     js::{InteractiveEvent, JsOutput, MenuItem, PendingScript, Prompt},
@@ -66,7 +66,7 @@ fn reply_to_prompt(ctx: &egui::Context, pending: &mut Pending, answer: Option<St
     ctx.request_repaint();
 }
 
-impl FreakreaderApp {
+impl FreakReaderApp {
     /// Start one explicit button interaction with captured document/view state and leave egui responsive.
     pub(crate) fn start_ui_script(&mut self, id: DocId, script: &str, field: Option<&str>, identity: Option<u64>) {
         if self.script_pending.is_some() {
@@ -202,7 +202,7 @@ impl FreakreaderApp {
                 }
                 Prompt::Text { title, question, password, label, .. } => {
                     if *password {
-                        ui.label(tl!("This request comes from the document, not Freakreader. Only enter a password if you trust this document."));
+                        ui.label(tl!("This request comes from the document, not FreakReader. Only enter a password if you trust this document."));
                     }
                     if !title.is_empty() {
                         ui.label(title);
@@ -260,7 +260,7 @@ mod review_tests {
     /// The central shortcut/page-input gate must see a real pending script prompt.
     #[test]
     fn a_script_prompt_blocks_document_input_until_answered() {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
         app.open_bytes("synthetic.pdf", None, bytes.to_vec()).unwrap();
         let id = app.active_ids().unwrap().1;
@@ -293,8 +293,8 @@ mod review_tests {
 mod review13_ui_tests {
     use super::*;
     /// Create a native app with a visible synthetic blank document and no renderer.
-    fn app() -> (FreakreaderApp, DocId) {
-        let mut app = FreakreaderApp::new();
+    fn app() -> (FreakReaderApp, DocId) {
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         let bytes = app.session.create_blank(200.0, 300.0, 2).unwrap();
         app.open_bytes("synthetic.pdf", None, bytes.to_vec()).unwrap();

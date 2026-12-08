@@ -7,7 +7,7 @@
 fn vendor_provenance_winit_keeps_the_wayland_text_input_until_the_seat_goes() {
     // winit 0.30.13 destroys a Wayland seat's text input whenever the seat loses any capability (a
     // touch screen or tablet unplugged, a remote-desktop session ending) and recreates it only when
-    // a capability is added, so IME stops working in a running Freakreader until it is restarted.
+    // a capability is added, so IME stops working in a running FreakReader until it is restarted.
     // vendor/winit destroys it with the seat instead (rust-windowing/winit#4747). A re-vendored copy
     // without the patch would silently bring the bug back: re-apply the patch, or drop the copy once
     // a winit 0.30 release has the fix.

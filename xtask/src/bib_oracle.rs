@@ -33,7 +33,7 @@ use std::time::Duration;
 
 /// The paper list, the library and the generated files, relative to the repository root.
 pub const DATA_DIR: &str = "crates/render/tests/data/bib/oracle";
-const PACKAGE: &str = "pdfcraftbib.sty";
+const PACKAGE: &str = "freakreaderbib.sty";
 const LIBRARY: &str = "library.bib";
 /// Most pages one paper may have.
 const MAX_PAGES: usize = 14;
@@ -374,7 +374,7 @@ impl<'a> Writer<'a> {
                 self.record(std::slice::from_ref(a), "range");
                 self.record(std::slice::from_ref(b), "range");
                 self.ranges.push((a.clone(), b.clone()));
-                let c = format!("\\pdfcraftrange{{{a}}}{{{b}}}");
+                let c = format!("\\freakreaderrange{{{a}}}{{{b}}}");
                 self.frame(&c)
             }
             "hand" => {
@@ -384,7 +384,7 @@ impl<'a> Writer<'a> {
                 for k in &keys {
                     let t = self.hand_text(k, form)?;
                     self.record(std::slice::from_ref(k), "hand");
-                    parts.push(format!("\\pdfcrafthand{{{k}}}{{{t}}}"));
+                    parts.push(format!("\\freakreaderhand{{{k}}}{{{t}}}"));
                 }
                 let c = parts.join(", ");
                 if form == "t" { format!("{c} proved that {}.", self.clause()) } else { self.frame(&c) }
@@ -412,7 +412,7 @@ impl<'a> Writer<'a> {
             "trap" => {
                 let kind = args.first().copied().unwrap_or("interval");
                 let id = self.trap_id(kind);
-                let t = |body: &str| format!("\\pdfcrafttrap{{{id}}}{body}\\pdfcrafttrapend{{}}");
+                let t = |body: &str| format!("\\freakreadertrap{{{id}}}{body}\\freakreadertrapend{{}}");
                 let n = 2 + self.rng.below(2);
                 match kind {
                     "interval" => {
@@ -612,7 +612,7 @@ fn preamble(paper: &Paper) -> String {
     if paper.hyperref {
         s.push_str("\\usepackage{hyperref}\n");
     }
-    s.push_str("\\usepackage{pdfcraftbib}\n");
+    s.push_str("\\usepackage{freakreaderbib}\n");
     let _ = writeln!(s, "\\pagestyle{{{}}}", paper.pagestyle);
     s.push_str("\\newtheorem{theorem}{Theorem}\n");
     if paper.hand == "numdot" {

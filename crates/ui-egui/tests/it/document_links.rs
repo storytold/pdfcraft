@@ -5,7 +5,7 @@ use crate::support;
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use freakreader_ui_egui::{FreakreaderApp, LinkOrigin, PendingLink};
+use freakreader_ui_egui::{FreakReaderApp, LinkOrigin, PendingLink};
 
 use crate::gpu;
 
@@ -71,9 +71,9 @@ fn remote_fixture(file: &str, destination: &str) -> Vec<u8> {
     out
 }
 
-fn remote_harness(source_path: Option<String>, file: &str, destination: &str) -> Harness<'static, FreakreaderApp> {
+fn remote_harness(source_path: Option<String>, file: &str, destination: &str) -> Harness<'static, FreakReaderApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("source.pdf", source_path, remote_fixture(file, destination)).unwrap();
         app.set_option("left", "closed").unwrap();
@@ -98,9 +98,9 @@ fn linked_pages(count: usize, password: Option<&str>) -> Vec<u8> {
     session.save_bytes(id).unwrap().as_ref().clone()
 }
 
-fn harness() -> Harness<'static, FreakreaderApp> {
+fn harness() -> Harness<'static, FreakReaderApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("links.pdf", None, fixture()).unwrap();
         app.set_option("left", "closed").unwrap();
@@ -112,7 +112,7 @@ fn harness() -> Harness<'static, FreakreaderApp> {
     h
 }
 
-fn click_at(h: &mut Harness<'static, FreakreaderApp>, at: egui::Pos2) {
+fn click_at(h: &mut Harness<'static, FreakReaderApp>, at: egui::Pos2) {
     h.hover_at(at);
     h.run_steps(2);
     h.drag_at(at);
@@ -121,21 +121,21 @@ fn click_at(h: &mut Harness<'static, FreakreaderApp>, at: egui::Pos2) {
 }
 
 /// Click the link on page 1, at the middle of its rectangle.
-fn click_link_at(h: &mut Harness<'static, FreakreaderApp>, y: f32) {
+fn click_link_at(h: &mut Harness<'static, FreakReaderApp>, y: f32) {
     let r = h.state().views[0].page_screen_rect(0).expect("page 1 on screen");
     let at = egui::pos2(r.min.x + r.width() * (150.0 / 300.0), r.min.y + r.height() * (1.0 - y / 400.0));
     click_at(h, at);
 }
 
-fn click_remote_link(h: &mut Harness<'static, FreakreaderApp>) {
+fn click_remote_link(h: &mut Harness<'static, FreakReaderApp>) {
     click_link(h);
 }
 
-fn click_link(h: &mut Harness<'static, FreakreaderApp>) {
+fn click_link(h: &mut Harness<'static, FreakReaderApp>) {
     click_link_at(h, 325.0);
 }
 
-fn click_field(h: &mut Harness<'static, FreakreaderApp>, name: &str) {
+fn click_field(h: &mut Harness<'static, FreakReaderApp>, name: &str) {
     let at = {
         let s = h.state();
         let doc = s.session.get(s.views[0].id).unwrap();
@@ -195,15 +195,15 @@ fn outline_pdf(bookmarks: &[(&str, String)]) -> Vec<u8> {
 
 /// The app with [`bookmark_fixture`] open from `source_path` (in memory when `None`) and the
 /// Bookmarks panel showing.
-fn bookmark_harness(source_path: Option<String>) -> Harness<'static, FreakreaderApp> {
+fn bookmark_harness(source_path: Option<String>) -> Harness<'static, FreakReaderApp> {
     bookmark_harness_with(source_path, bookmark_fixture())
 }
 
 /// The app with `pdf` open from `source_path` (in memory when `None`) and the Bookmarks panel
 /// showing.
-fn bookmark_harness_with(source_path: Option<String>, pdf: Vec<u8>) -> Harness<'static, FreakreaderApp> {
+fn bookmark_harness_with(source_path: Option<String>, pdf: Vec<u8>) -> Harness<'static, FreakReaderApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("source.pdf", source_path, pdf).unwrap();
         app.set_option("left", "closed").unwrap();
@@ -215,7 +215,7 @@ fn bookmark_harness_with(source_path: Option<String>, pdf: Vec<u8>) -> Harness<'
 }
 
 /// Click the Bookmarks panel row titled `title`.
-fn click_bookmark(h: &mut Harness<'static, FreakreaderApp>, title: &str) {
+fn click_bookmark(h: &mut Harness<'static, FreakReaderApp>, title: &str) {
     h.get_by_label(title).click();
     h.run_steps(4);
 }
@@ -551,7 +551,7 @@ fn an_email_link_cannot_attach_a_local_file() {
 }
 
 /// Ask to open `url` from a script and return the harness with the prompt showing.
-fn prompt_for(url: &str) -> Harness<'static, FreakreaderApp> {
+fn prompt_for(url: &str) -> Harness<'static, FreakReaderApp> {
     let mut h = harness();
     let id = h.state().views[0].id;
     let script = format!("app.launchURL({});", serde_json::to_string(url).unwrap());
@@ -808,9 +808,9 @@ fn overlapping_annotation_fixture_with_form(subtype: &str, internal: bool, with_
     out
 }
 
-fn overlapping_annotation_harness(bytes: Vec<u8>) -> Harness<'static, FreakreaderApp> {
+fn overlapping_annotation_harness(bytes: Vec<u8>) -> Harness<'static, FreakReaderApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("highlighted-link.pdf", None, bytes).unwrap();
         app.set_option("left", "closed").unwrap();
@@ -999,7 +999,7 @@ fn text_links_fixture() -> Vec<u8> {
 
 /// Click the text line whose baseline is at `y` until the page's text has arrived and the click
 /// asks to open something, or 30 seconds pass.
-fn click_text_until_pending(h: &mut Harness<'static, FreakreaderApp>, y: f32) -> bool {
+fn click_text_until_pending(h: &mut Harness<'static, FreakReaderApp>, y: f32) -> bool {
     support::step_until(h, |h| {
         click_link_at(h, y + 4.0);
         h.state().pending_link.is_some()
@@ -1013,7 +1013,7 @@ fn click_text_until_pending(h: &mut Harness<'static, FreakreaderApp>, y: f32) ->
 fn addresses_written_in_the_page_text_open_like_links() {
     let _gpu = gpu();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("text-links.pdf", None, text_links_fixture()).unwrap();
         app.set_option("left", "closed").unwrap();
@@ -1053,7 +1053,7 @@ fn addresses_written_in_the_page_text_open_like_links() {
 fn a_drag_from_an_address_in_the_page_text_selects_it() {
     let _gpu = gpu();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("text-links.pdf", None, text_links_fixture()).unwrap();
         app.set_option("left", "closed").unwrap();
@@ -1118,7 +1118,7 @@ fn base_and_quads_fixture() -> Vec<u8> {
 fn relative_links_use_the_base_and_quad_points_limit_where_a_link_is_active() {
     let _gpu = gpu();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("base.pdf", None, base_and_quads_fixture()).unwrap();
         app.set_option("left", "closed").unwrap();
@@ -1131,7 +1131,7 @@ fn relative_links_use_the_base_and_quad_points_limit_where_a_link_is_active() {
     assert_eq!(h.state().pending_link, pending("https://example.org/base/page.html", LinkOrigin::Link));
     h.get_by_label("Cancel").click();
     h.run_steps(4);
-    let point = |h: &Harness<'static, FreakreaderApp>, x: f32, y: f32| {
+    let point = |h: &Harness<'static, FreakReaderApp>, x: f32, y: f32| {
         let r = h.state().views[0].page_screen_rect(0).expect("page 1 on screen");
         egui::pos2(r.min.x + r.width() * (x / 300.0), r.min.y + r.height() * (1.0 - y / 400.0))
     };

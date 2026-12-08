@@ -6,7 +6,7 @@ use freakreader_engine::catalog::{self, Availability, ToolGroup, ToolItem};
 use freakreader_render::{DocInfo, FieldKind, OutlineItem};
 
 use crate::theme::{self, Tokens};
-use crate::{FreakreaderApp, LeftPanel, RightPanel, icons, widgets};
+use crate::{FreakReaderApp, LeftPanel, RightPanel, icons, widgets};
 
 mod bookmark_list;
 mod bookmarks;

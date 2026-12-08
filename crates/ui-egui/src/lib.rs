@@ -1,4 +1,4 @@
-//! freakreader-ui-egui — the first Freakreader shell (L7).
+//! freakreader-ui-egui — the first FreakReader shell (L7).
 //!
 //! Layout grammar follows plan/acrobat/02-ui-ux.md §1: tab strip, mode bar, left tool panel,
 //! floating quick-action bar, document area, right panel + right rail with page navigation.
@@ -8,17 +8,6 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 // The settings object in `persist` is one `json!` literal past the default limit of 128.
 #![recursion_limit = "256"]
-
-/// Freakreader for craft-update: releases come only from its own repository, the update prompt
-/// names its own developer, and it shows its 128 px icon and accent colour (an AppImage's menu
-/// entry gets the icon too). craft-update's suite list has no Freakreader, so it is described here.
-#[cfg(not(target_arch = "wasm32"))]
-pub const UPDATE_APP: craft_update::app::App = craft_update::app::App {
-    icon_png: Some(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/io.github.sourishmaniyar.freakreader.png")),
-    accent: Some([0xb7, 0x02, 0x28]),
-    developer: "the Freakreader authors",
-    ..craft_update::app::App::new("freakreader", "Freakreader", "Reading, organizing and protecting PDFs", "SourishManiyar/freakreader")
-};
 
 use crate::control::Host as _;
 
@@ -59,9 +48,9 @@ mod dialogs;
 pub use edit_text_ui::{CropMode, DragTarget, ImageDrag, ImageHandle, ImageSelection};
 mod editing;
 mod home;
-mod hotbar;
 mod panels;
 pub mod panes;
+mod quick_tools;
 pub use print_ui::{
     DefaultPaperSource, Handling as PrintHandling, OptionsSource, PrintDraft, PrinterPapersSource, PrinterSetup, PrinterSource, Spooler,
     TwoSidedSource, Which as PrintWhich, system_printers, system_two_sided,
@@ -106,6 +95,7 @@ pub(crate) mod os_clipboard;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use app::same_file;
 pub(crate) use app::{MAX_AUTHOR_CHARS, copy_refused, date_text_for_pdf, print_refused};
+use canvas::area_ocr_ui;
 use canvas::autoscroll;
 use canvas::crop;
 use canvas::fling;
@@ -129,6 +119,7 @@ use dialogs::pageboxes;
 use dialogs::palette;
 use dialogs::printer_marks_ui;
 use dialogs::protect;
+use dialogs::spreads;
 use dialogs::standards_ui;
 use dialogs::word_count_ui;
 pub use home::folders_ui;
@@ -162,7 +153,6 @@ pub use platform::portable;
 #[cfg(not(target_arch = "wasm32"))]
 use platform::system_fonts;
 pub use platform::ui_scale;
-pub use platform::updates;
 pub use platform::window_controls;
 #[cfg(test)]
 use state::CopyPage;
@@ -305,7 +295,7 @@ struct PendingDestination {
     receiver: std::sync::mpsc::Receiver<Option<(usize, freakreader_render::DestView)>>,
 }
 
-pub struct FreakreaderApp {
+pub struct FreakReaderApp {
     /// Split view (`panes`); which pane shows each tab is its view's.
     pub panes: panes::Panes,
     /// Tools side and pane widths; which panes are open is `left_open` and `right`.
@@ -368,7 +358,6 @@ pub struct FreakreaderApp {
     full_screen_tool: Option<QuickTool>,
     /// Comment author, per-tool colours and widths, pin.
     pub comment_prefs: comments::CommentPrefs,
-    pub(crate) hotbar: hotbar::Hotbar,
     /// Resolved colours, including the current OS theme when following the system.
     pub theme: ThemeKind,
     pub theme_preference: ThemePreference,
@@ -438,7 +427,7 @@ pub struct FreakreaderApp {
     pub fill_tool: fill_sign::FillTool,
     /// Colour for new Fill & Sign text and dates, kept across launches.
     pub fill_text_color: [f64; 3],
-    /// Border around new Fill & Sign text and dates, in points (0: none), until Freakreader quits:
+    /// Border around new Fill & Sign text and dates, in points (0: none), until FreakReader quits:
     /// each launch starts from [`Self::fill_text_default`].
     pub fill_text_border: f64,
     /// That border's own colour (`None`: the text's).
@@ -449,8 +438,6 @@ pub struct FreakreaderApp {
     /// Current Properties Default last took from typed text (none at first).
     pub fill_text_default: fill_sign::TextBorder,
     pub dialog: Option<Dialog>,
-    /// How to ask for the latest release (the desktop app sets it; see `updates`).
-    pub(crate) updates: updates::Updates,
     /// Lists the Print dialog's printers in the background (the desktop app sets it; see
     /// [`PrinterSource`]).
     pub printer_source: Option<PrinterSource>,
@@ -473,23 +460,20 @@ pub struct FreakreaderApp {
     pub recent: Vec<RecentFile>,
     /// How many recent files to keep, 0 for no list (Preferences ▸ Documents and view, #5572).
     pub recent_limit: usize,
-    /// Preferences: reopen the files that were open when Freakreader last closed (#442).
+    /// Preferences: reopen the files that were open when FreakReader last closed (#442).
     pub reopen_last_session: bool,
     /// Restore last view settings when reopening documents (Preferences ▸ Documents and view;
     /// #1767): the page, zoom and page display a file was last shown with. On by default.
     pub restore_last_view: bool,
     /// How files were last shown, most recent first (see `last_view`).
     pub last_views: Vec<last_view::LastView>,
-    /// The files open when Freakreader last closed, read from the settings for
-    /// [`FreakreaderApp::reopen_last_files`].
+    /// The files open when FreakReader last closed, read from the settings for
+    /// [`FreakReaderApp::reopen_last_files`].
     pub last_session: last_session::LastSession,
     /// Quitting closes unsaved tabs one by one: what was open when the quit began.
     quit_session: Option<last_session::LastSession>,
     /// Preferences: reload a document when its file changes on disk (#431).
     pub reload_changed_files: bool,
-    /// Preferences: ask for a newer release when the desktop app starts (#5737). Off by default,
-    /// so starting makes no network call; the app then asks only from Help ▸ Check for updates.
-    pub update_check_at_start: bool,
     /// Preferences: tell the user, above the pages, that a document is secured (its security
     /// settings restrict changes). Off only hides that notice (#4035); kept in the settings.
     pub show_secured_notice: bool,
@@ -497,7 +481,9 @@ pub struct FreakreaderApp {
     /// links (#4207).
     pub text_links: bool,
     /// Preferences: open every document at Default zoom and Default page display, whatever
-    /// layout or zoom it asks for (#1618).
+    /// layout or zoom it asks for (#1618), and whatever zoom and display it was last shown at.
+    /// On by default, so every document opens the same way; off, a document's `/PageLayout`,
+    /// `/OpenAction` zoom and its remembered view win.
     pub always_default_view: bool,
     /// Open documents' files, watched for changes on disk.
     #[cfg(not(target_arch = "wasm32"))]
@@ -561,6 +547,8 @@ pub struct FreakreaderApp {
     pub password_prompt: Option<PasswordPrompt>,
     /// Copy of a whole document's text (#2639) whose pages are being read off the UI thread.
     document_copy: Option<DocumentCopy>,
+    /// Recognize text in area: the area being read off the UI thread (`canvas/area_ocr_ui.rs`).
+    area_ocr: Option<area_ocr_ui::AreaOcr>,
     pub unlock_prompt: Option<UnlockPrompt>,
     pub full_screen: bool,
     /// Files delivered asynchronously (web drag-and-drop, web file picker).
@@ -697,7 +685,7 @@ pub struct FreakreaderApp {
     /// Combine files as thumbnails or as the table (kept in the settings).
     pub combine_view: combine_ui::CombineView,
     /// How large the Combine grid draws its cards (1.0 = the usual; kept in the settings). Set
-    /// with [`FreakreaderApp::set_combine_zoom`].
+    /// with [`FreakReaderApp::set_combine_zoom`].
     pub combine_zoom: f32,
     /// How large Organize pages draws its grid, for every document (1.0 = the usual; kept in
     /// the settings).
@@ -830,6 +818,8 @@ pub struct FreakreaderApp {
     pub text_style_draft: bookmark_styles_ui::TextStyleDraft,
     /// Set Page Boxes dialog state.
     pub boxes_draft: pageboxes::BoxesDraft,
+    pub spreads_draft: spreads::SpreadsDraft,
+    pub(crate) spreads_preview: spreads::SpreadsPreview,
     /// Header & footer / watermark / background dialog state.
     pub marks_draft: marks_ui::MarksDraft,
     /// The Update dialogs' preview page without the marks they replace.

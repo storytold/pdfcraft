@@ -7,7 +7,7 @@ use freakreader_render::{RenderConfig, RenderRequest, RequestKind, Tile};
 use crate::canvas::{DocView, PageXform};
 use crate::page_cursor::Layer;
 use crate::page_pointer::PagePointer;
-use crate::{FreakreaderApp, QuickTool};
+use crate::{FreakReaderApp, QuickTool};
 
 /// A finished gesture: (page, the rectangle on screen, the same in page view points
 /// [x0, y0, x1, y1]); a plain click has an empty rectangle.
@@ -82,7 +82,7 @@ pub(crate) fn page_input(ui: &egui::Ui, resp: &egui::Response, xf: &PageXform, p
     }
 }
 
-impl FreakreaderApp {
+impl FreakReaderApp {
     /// Finish a marquee gesture for the current tool.
     pub(crate) fn finish_marquee(&mut self, index: usize, done: Marquee) {
         let (page, rect, view_rect) = done;
@@ -113,6 +113,7 @@ impl FreakreaderApp {
                     Err(e) => self.notify_fmt("Couldn't take the snapshot: {e}", &[("e", &e.to_string())]),
                 }
             }
+            QuickTool::RecognizeArea => self.start_area_ocr(index, page, view_rect),
             _ => {}
         }
     }

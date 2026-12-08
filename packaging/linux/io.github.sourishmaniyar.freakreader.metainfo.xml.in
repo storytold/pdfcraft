@@ -5,14 +5,14 @@
   <id>io.github.sourishmaniyar.freakreader</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT OR Apache-2.0</project_license>
-  <name>Freakreader</name>
+  <name>FreakReader</name>
   <summary>Read, organize, combine, split and secure PDFs</summary>
   <developer id="io.github.sourishmaniyar">
-    <name>The Freakreader authors</name>
+    <name>The FreakReader authors</name>
   </developer>
   <description>
     <p>
-      Freakreader is an open-source PDF workbench. Read, comment on, fill in and sign PDFs;
+      FreakReader is an open-source PDF workbench. Read, comment on, fill in and sign PDFs;
       organize, combine and split pages; edit, redact, protect and export documents.
     </p>
   </description>

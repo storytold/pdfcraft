@@ -3,7 +3,7 @@
 
 use egui::{Color32, CornerRadius, Margin, Rect, RichText, Sense, Stroke, pos2, vec2};
 
-use crate::FreakreaderApp;
+use crate::FreakReaderApp;
 use crate::canvas::{Fit, PageLayout, ViewDefaults};
 use crate::motion::AnimationEffects;
 use crate::scroll_speed::ScrollSpeed;
@@ -17,20 +17,6 @@ pub(crate) const PREFERENCES_BUTTON_ROW: f32 = 52.0;
 
 /// The least height the scrolling settings are given in very small windows.
 pub(crate) const PREFERENCES_MIN_SCROLL: f32 = 60.0;
-
-/// A segmented pill control for mutually exclusive choices.
-///
-/// Draws a rounded container with options inside. The active option is highlighted
-/// with the accent colour. Emits AccessKit RadioButton widget info with the option's label.
-pub fn segmented_pill_choice<T: PartialEq + Copy>(ui: &mut egui::Ui, t: &Tokens, current: &mut T, options: &[(T, &str)]) -> bool {
-    let with_a11y: Vec<(T, &str, &str)> = options.iter().map(|&(v, l)| (v, l, l)).collect();
-    segmented_pill_choice_a11y(ui, t, current, &with_a11y)
-}
-
-/// A segmented pill selection bar with separate accessibility labels.
-pub fn segmented_pill_choice_a11y<T: PartialEq + Copy>(ui: &mut egui::Ui, t: &Tokens, current: &mut T, options: &[(T, &str, &str)]) -> bool {
-    segmented_pill_choice_a11y_query(ui, t, current, options, "").0
-}
 
 /// A segmented pill selection bar with separate accessibility labels and optional query highlighting.
 /// Returns whether the selection changed and the Response of the first matching option, if any.
@@ -491,7 +477,7 @@ pub(crate) fn preferences_header(ui: &mut egui::Ui, t: &Tokens) {
 }
 
 /// The body of the Preferences dialog with card layout and browser-style in-situ text scanning.
-pub(crate) fn preferences_body(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &Tokens) {
+pub(crate) fn preferences_body(ui: &mut egui::Ui, app: &mut FreakReaderApp, t: &Tokens) {
     let search_id = egui::Id::unique("freakreader_preferences_search_query");
     let query: String = ui.data(|d| d.get_temp(search_id)).unwrap_or_default();
     let matches_id = egui::Id::unique("freakreader_preferences_search_matches");
@@ -557,7 +543,7 @@ pub(crate) fn preferences_body(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &
 }
 
 /// Content for Card 1: General & Interface
-fn card_general(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &Tokens, ctx: &mut PrefSearchContext) {
+fn card_general(ui: &mut egui::Ui, app: &mut FreakReaderApp, t: &Tokens, ctx: &mut PrefSearchContext) {
     ui.horizontal(|ui| {
         let label = ctx.label_primary(ui, tl!("Interface language"), t);
         let (selected, picker) = {
@@ -654,13 +640,11 @@ fn card_general(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &Tokens, ctx: &m
     ui.add_space(6.0);
 
     #[cfg(not(target_arch = "wasm32"))]
-    ctx.checkbox(ui, &mut app.reopen_last_session, tl!("Reopen the files that were open when Freakreader last closed"), t);
+    ctx.checkbox(ui, &mut app.reopen_last_session, tl!("Reopen the files that were open when FreakReader last closed"), t);
     #[cfg(not(target_arch = "wasm32"))]
     ctx.checkbox(ui, &mut app.restore_last_view, tl!("Restore the last view (page, zoom and page display) when a document is opened again"), t);
     #[cfg(not(target_arch = "wasm32"))]
     ctx.checkbox(ui, &mut app.reload_changed_files, tl!("Reload documents when their files change on disk"), t);
-    #[cfg(not(target_arch = "wasm32"))]
-    ctx.checkbox(ui, &mut app.update_check_at_start, tl!("Check for updates when Freakreader starts"), t);
     ctx.checkbox(ui, &mut app.show_secured_notice, tl!("Show a notice when a document is secured"), t);
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -680,7 +664,7 @@ fn card_general(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &Tokens, ctx: &m
 }
 
 /// Content for Card 2: Appearance & Theme
-fn card_appearance(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &Tokens, ctx: &mut PrefSearchContext) {
+fn card_appearance(ui: &mut egui::Ui, app: &mut FreakReaderApp, t: &Tokens, ctx: &mut PrefSearchContext) {
     if ctx.checkbox(ui, &mut app.show_page_edge_shadows, tl!("Show Page Edge Shadows"), t).changed() {
         ui.ctx().request_repaint();
     }
@@ -698,7 +682,7 @@ fn card_appearance(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &Tokens, ctx:
         let options: Vec<(crate::theme::UiFont, &str)> = crate::theme::UiFont::offered().into_iter().map(|f| (f, f.label())).collect();
         ctx.pill_choice(ui, t, &mut app.ui_font, &options);
     });
-    ctx.label_secondary(ui, tl!("Fonts that come with Freakreader. Characters a font lacks are drawn in Inter."), t);
+    ctx.label_secondary(ui, tl!("Fonts that come with FreakReader. Characters a font lacks are drawn in Inter."), t);
     ui.add_space(4.0);
     crate::appearance::preferences_section_with_context(ui, app, t, ctx);
     ui.add_space(8.0);
@@ -761,7 +745,7 @@ fn apply_view_pref_changes(view: &mut crate::DocView, defaults: &ViewDefaults, c
 }
 
 /// Content for Card 3: Documents and View
-fn card_documents_and_view(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &Tokens, ctx: &mut PrefSearchContext) {
+fn card_documents_and_view(ui: &mut egui::Ui, app: &mut FreakReaderApp, t: &Tokens, ctx: &mut PrefSearchContext) {
     ui.horizontal(|ui| {
         ctx.label_primary(ui, tl!("Default workspace mode"), t);
         ctx.pill_choice(
@@ -840,7 +824,7 @@ fn card_documents_and_view(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &Toke
         apply_view_pref_changes(&mut app.views[i], &defaults, ViewPrefChanges { always_reset: false, ..changes });
     }
     ctx.checkbox(ui, &mut app.text_links, tl!("Open web and email addresses written in the page text"), t);
-    ctx.label_secondary(ui, tl!("Only web (http, https) and email addresses open, and Freakreader asks first, as for other links."), t);
+    ctx.label_secondary(ui, tl!("Only web (http, https) and email addresses open, and FreakReader asks first, as for other links."), t);
     ui.add_space(6.0);
 
     ui.horizontal(|ui| {
@@ -875,7 +859,7 @@ fn card_documents_and_view(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &Toke
 }
 
 /// The scroll speed and the middle button's direction, in Card 3.
-fn scrolling(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &Tokens, ctx: &mut PrefSearchContext) {
+fn scrolling(ui: &mut egui::Ui, app: &mut FreakReaderApp, t: &Tokens, ctx: &mut PrefSearchContext) {
     ui.horizontal(|ui| {
         ctx.label_primary(ui, tl!("Scroll speed (mouse wheel and arrow keys)"), t);
         ctx.pill_choice(
@@ -895,7 +879,7 @@ fn scrolling(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &Tokens, ctx: &mut 
 }
 
 /// Content for Card 4: Identity
-fn card_identity(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &Tokens, ctx: &mut PrefSearchContext) {
+fn card_identity(ui: &mut egui::Ui, app: &mut FreakReaderApp, t: &Tokens, ctx: &mut PrefSearchContext) {
     ui.horizontal(|ui| {
         let label = ctx.label_primary(ui, tl!("Name on new comments"), t);
         ui.add(crate::widgets::line(&mut app.comment_prefs.author).desired_width(240.0).char_limit(crate::MAX_AUTHOR_CHARS)).labelled_by(label.id);
@@ -904,7 +888,7 @@ fn card_identity(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &Tokens, ctx: &
 }
 
 /// Content for Card 5: Fill & Sign
-fn card_fill_and_sign(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &Tokens, ctx: &mut PrefSearchContext) {
+fn card_fill_and_sign(ui: &mut egui::Ui, app: &mut FreakReaderApp, t: &Tokens, ctx: &mut PrefSearchContext) {
     ctx.checkbox(ui, &mut app.flatten_fill_sign_on_save, tl!("Flatten Fill & Sign when saving"), t);
     ui.add_enabled_ui(!app.flatten_fill_sign_on_save, |ui| {
         ctx.checkbox(ui, &mut app.ask_to_lock_signatures, tl!("Otherwise, ask on the first save after a signature is placed"), t);
@@ -915,7 +899,7 @@ fn card_fill_and_sign(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &Tokens, c
 }
 
 /// Content for Card 6: JavaScript
-fn card_javascript(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &Tokens, ctx: &mut PrefSearchContext) {
+fn card_javascript(ui: &mut egui::Ui, app: &mut FreakReaderApp, t: &Tokens, ctx: &mut PrefSearchContext) {
     let mut on = app.session.javascript();
     if ctx.checkbox(ui, &mut on, tl!("Enable Acrobat JavaScript"), t).changed() {
         app.session.set_javascript(on);
@@ -944,10 +928,10 @@ pub(crate) fn preferences_buttons(ui: &mut egui::Ui) -> bool {
 }
 
 /// Fill & Sign date pattern and date language picker.
-fn date_format(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &Tokens, ctx: &mut PrefSearchContext) {
+fn date_format(ui: &mut egui::Ui, app: &mut FreakReaderApp, t: &Tokens, ctx: &mut PrefSearchContext) {
     use freakreader_engine::dates::{DATE_FORMATS, DATE_LANGUAGES, MAX_DATE_FORMAT_CHARS};
     ctx.label(ui, tl!("Date format"), theme::semibold(12.5), t.text);
-    let sample = |app: &FreakreaderApp, f: &str| format!("{}   {f}", app.date_text(Some(f)).unwrap_or_default());
+    let sample = |app: &FreakReaderApp, f: &str| format!("{}   {f}", app.date_text(Some(f)).unwrap_or_default());
     ui.horizontal(|ui| {
         let label = ctx.label_primary(ui, tl!("Fill & Sign dates"), t);
         let current = app.session.date_format().to_string();
@@ -1036,7 +1020,7 @@ fn date_format(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &Tokens, ctx: &mu
 }
 
 /// Reading colours settings: presets, preview and custom replacement options.
-fn reading_colours_section(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &Tokens, ctx: &mut PrefSearchContext) {
+fn reading_colours_section(ui: &mut egui::Ui, app: &mut FreakReaderApp, t: &Tokens, ctx: &mut PrefSearchContext) {
     ctx.label(ui, tl!("Reading colours"), theme::semibold(13.0), t.text);
     let mode = app.reading_colors.mode_name();
     ui.horizontal_wrapped(|ui| {

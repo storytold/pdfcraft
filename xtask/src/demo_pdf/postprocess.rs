@@ -10,11 +10,11 @@ use super::pdf::{Content, Font, Fonts, Stamp, colors, name, text};
 /// Links to this prefix in showcase.html mark where annotations go.
 const MARKER_PREFIX: &str = "https://mark.freakreader.invalid/";
 
-const TITLE: &str = "Freakreader Showcase";
-const AUTHOR: &str = "Freakreader";
+const TITLE: &str = "FreakReader Showcase";
+const AUTHOR: &str = "FreakReader";
 const SUBJECT: &str = "A specimen document exercising typography, world scripts, vector graphics, \
                        MathML, forms, annotations, layers and attachments.";
-const KEYWORDS: &[&str] = &["PDF", "typography", "OpenType", "AcroForm", "annotations", "optional content", "Freakreader"];
+const KEYWORDS: &[&str] = &["PDF", "typography", "OpenType", "AcroForm", "annotations", "optional content", "FreakReader"];
 const CREATOR: &str = "freakreader xtask demo-pdf";
 
 /// Chrome-printed page indices (0-based) that the post-processor refers to.
@@ -376,7 +376,7 @@ fn decode_text(bytes: &[u8]) -> String {
 fn tidy_title(title: &str) -> String {
     const ACRONYMS: &[&str] = &["PDF"];
     // Chrome drops the <br> between the two lines of the cover title.
-    if title == "FreakreaderShowcase" {
+    if title == "FreakReaderShowcase" {
         return TITLE.to_string();
     }
     let title = title.split_whitespace().collect::<Vec<_>>().join(" ");

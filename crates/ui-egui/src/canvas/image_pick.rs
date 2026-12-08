@@ -5,7 +5,7 @@
 
 use egui::{Color32, CornerRadius, Stroke};
 
-use crate::FreakreaderApp;
+use crate::FreakReaderApp;
 use crate::canvas::{DocView, PageXform};
 use freakreader_render::DocInfo;
 
@@ -193,7 +193,7 @@ mod picture_tests {
     /// Escape takes back a click whose picture isn't known yet: it isn't selected when it is.
     #[test]
     fn escape_cancels_a_click_on_a_page_still_being_read() {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.open_bytes("notes.txt", None, b"hello".to_vec()).unwrap();
         let (i, _) = app.active_ids().unwrap();
         app.views[i].pending_pick = Some((0, [1.0, 1.0], 0));
@@ -230,9 +230,9 @@ mod picture_tests {
     }
 
     /// The page open with the Select tool, once it is on screen, and where a point on it is.
-    fn open_page() -> (egui_kittest::Harness<'static, FreakreaderApp>, impl Fn(f32, f32) -> egui::Pos2) {
+    fn open_page() -> (egui_kittest::Harness<'static, FreakReaderApp>, impl Fn(f32, f32) -> egui::Pos2) {
         let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
-            let mut app = FreakreaderApp::new();
+            let mut app = FreakReaderApp::new();
             app.open_bytes("marks.pdf", None, page_with_a_comment_and_a_link()).unwrap();
             // The whole page in the window: at fit width it runs below it, with the comment.
             app.set_option("zoom", "100").unwrap();
@@ -255,7 +255,7 @@ mod picture_tests {
     /// An earlier click on the page whose pictures are still being found, as on a dense drawing:
     /// they don't come while the returned sender lives.
     fn click_still_being_looked_into(
-        h: &mut egui_kittest::Harness<'static, FreakreaderApp>,
+        h: &mut egui_kittest::Harness<'static, FreakReaderApp>,
     ) -> std::sync::mpsc::Sender<Vec<freakreader_engine::PagePicture>> {
         let id = h.state().views[0].id;
         let generation = h.state().session.get(id).expect("the document").edit_generation();
@@ -266,7 +266,7 @@ mod picture_tests {
         send
     }
 
-    fn click(h: &mut egui_kittest::Harness<'static, FreakreaderApp>, p: egui::Pos2) {
+    fn click(h: &mut egui_kittest::Harness<'static, FreakReaderApp>, p: egui::Pos2) {
         h.hover_at(p);
         h.run_steps(1);
         h.drag_at(p);
@@ -336,13 +336,13 @@ pub(crate) fn paint(painter: &egui::Painter, xf: &PageXform, page: usize, info: 
 pub(crate) fn safe_name(s: &str) -> String {
     let cleaned: String = s.chars().map(|c| if c.is_control() || r#"/\:*?"<>|"#.contains(c) { '_' } else { c }).take(80).collect();
     let cleaned = cleaned.trim().trim_matches('.').to_string();
-    if cleaned.is_empty() { "Freakreader".into() } else { cleaned }
+    if cleaned.is_empty() { "FreakReader".into() } else { cleaned }
 }
 
 /// The per-user folder that holds the file of the last Copy Image in Original Format: `Clipboard`
 /// in the portable data folder in portable mode ([`crate::portable`]), otherwise the platform's
-/// per-user cache folder: `~/Library/Caches/Freakreader/Clipboard` (macOS),
-/// `%LOCALAPPDATA%\Freakreader\Clipboard` (Windows), or `$XDG_CACHE_HOME/freakreader/clipboard` /
+/// per-user cache folder: `~/Library/Caches/FreakReader/Clipboard` (macOS),
+/// `%LOCALAPPDATA%\FreakReader\Clipboard` (Windows), or `$XDG_CACHE_HOME/freakreader/clipboard` /
 /// `~/.cache/freakreader/clipboard` (others). Never the shared temporary folder, where another user
 /// could plant a link or a folder of their own.
 #[cfg(not(target_arch = "wasm32"))]
@@ -353,9 +353,9 @@ fn clipboard_dir() -> Option<std::path::PathBuf> {
     }
     let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from).filter(|p| p.is_absolute());
     if cfg!(target_os = "macos") {
-        env("HOME").map(|h| h.join("Library/Caches/Freakreader/Clipboard"))
+        env("HOME").map(|h| h.join("Library/Caches/FreakReader/Clipboard"))
     } else if cfg!(windows) {
-        env("LOCALAPPDATA").map(|d| d.join("Freakreader").join("Clipboard"))
+        env("LOCALAPPDATA").map(|d| d.join("FreakReader").join("Clipboard"))
     } else {
         env("XDG_CACHE_HOME").or_else(|| env("HOME").map(|h| h.join(".cache"))).map(|d| d.join("freakreader/clipboard"))
     }
@@ -376,7 +376,7 @@ fn is_copied_image_name(name: &str) -> bool {
 }
 
 /// Makes `dir` (a real folder, not a link, owned by us and private to us on Unix), removes the
-/// earlier copies Freakreader wrote there, and writes `bytes` as a new file `name`. Links are never
+/// earlier copies FreakReader wrote there, and writes `bytes` as a new file `name`. Links are never
 /// followed and nothing else in the folder is touched.
 #[cfg(not(target_arch = "wasm32"))]
 fn write_clipboard_file(dir: &std::path::Path, name: &str, bytes: &[u8]) -> Result<std::path::PathBuf, String> {
@@ -417,7 +417,7 @@ fn write_clipboard_file(dir: &std::path::Path, name: &str, bytes: &[u8]) -> Resu
     Ok(path)
 }
 
-impl FreakreaderApp {
+impl FreakReaderApp {
     /// ⌘C / Ctrl+C copies the selected picture in its original format; Escape deselects it, or
     /// takes back a click whose picture isn't known yet.
     pub(crate) fn image_pick_keys(&mut self, i: usize, ctx: &egui::Context) {
@@ -472,7 +472,7 @@ impl FreakreaderApp {
         }
     }
 
-    /// Writes `bytes` to Freakreader's private clipboard folder ([`clipboard_dir`]), replacing the
+    /// Writes `bytes` to FreakReader's private clipboard folder ([`clipboard_dir`]), replacing the
     /// previous copy, and puts that file on the system clipboard.
     #[cfg(not(target_arch = "wasm32"))]
     fn put_file_on_clipboard(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
@@ -502,7 +502,7 @@ mod tests {
     #[test]
     fn file_names_are_safe() {
         assert_eq!(safe_name("a/b:c"), "a_b_c");
-        assert_eq!(safe_name("  ..  "), "Freakreader");
+        assert_eq!(safe_name("  ..  "), "FreakReader");
         assert_eq!(safe_name("Relazione 2026"), "Relazione 2026");
     }
 
@@ -527,7 +527,7 @@ mod tests {
         std::fs::write(dir.join("Old p1 img1.png"), b"old").unwrap();
         let path = write_clipboard_file(&dir, "New p2 img1.jpg", b"new").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
-        assert!(dir.join("keep.txt").exists(), "files Freakreader didn't write are kept");
+        assert!(dir.join("keep.txt").exists(), "files FreakReader didn't write are kept");
         assert!(!dir.join("Old p1 img1.png").exists(), "the previous copy is removed");
         assert!(write_clipboard_file(&dir, "../escape p1 img1.png", b"x").is_err());
         #[cfg(unix)]

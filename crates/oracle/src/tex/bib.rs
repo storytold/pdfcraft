@@ -6,7 +6,7 @@
 //!
 //! The method is the layout oracle's ([`super::layout`]), on top of it: the document is compiled to
 //! DVI with brackets, `dvitype` lists every glyph and rule with the brackets in shipping order, and
-//! the layout truth is built as before. The brackets are `\special{pdfcraft:layout:x:…}`, which the
+//! the layout truth is built as before. The brackets are `\special{freakreader:layout:x:…}`, which the
 //! layout truth passes over:
 //!
 //! - `x:bib:head` at the start of the paragraph after `\begin{thebibliography}`: the list's heading.
@@ -45,65 +45,65 @@ pub const TITLE_F1: f64 = 0.8;
 /// Longest key, label or field value read from a bracket or a truth row.
 pub const MAX_VALUE_BYTES: usize = 1024;
 
-/// The LaTeX package `pdfcraftbib` (load it last; it loads `pdfcraftlayout`). With `specials`
+/// The LaTeX package `freakreaderbib` (load it last; it loads `freakreaderlayout`). With `specials`
 /// false it defines the source macros so that they typeset the same and say nothing.
 pub fn package(specials: bool) -> String {
-    let head = "\\NeedsTeXFormat{LaTeX2e}\n\\ProvidesPackage{pdfcraftbib}[2026/11/18 Freakreader bibliography oracle brackets]\n\\RequirePackage{pdfcraftlayout}\n";
+    let head = "\\NeedsTeXFormat{LaTeX2e}\n\\ProvidesPackage{freakreaderbib}[2026/11/18 FreakReader bibliography oracle brackets]\n\\RequirePackage{freakreaderlayout}\n";
     // A range of numeric citations, `[1--4]`, from the labels of its first and last key, each
     // bracketed as a citation. The keys are cited (`\nocite`) so BibTeX lists them.
     let range = |x: bool| {
         let (b1, e1, b2, e2) = if x {
             (
-                "\\global\\advance\\pdfcraft@citeno\\@ne\\pdfcraft@x{cite:begin:\\the\\pdfcraft@citeno:#1}",
-                "\\pdfcraft@x{cite:end}",
-                "\\global\\advance\\pdfcraft@citeno\\@ne\\pdfcraft@x{cite:begin:\\the\\pdfcraft@citeno:#2}",
-                "\\pdfcraft@x{cite:end}",
+                "\\global\\advance\\freakreader@citeno\\@ne\\freakreader@x{cite:begin:\\the\\freakreader@citeno:#1}",
+                "\\freakreader@x{cite:end}",
+                "\\global\\advance\\freakreader@citeno\\@ne\\freakreader@x{cite:begin:\\the\\freakreader@citeno:#2}",
+                "\\freakreader@x{cite:end}",
             )
         } else {
             ("", "", "", "")
         };
         format!(
-            "\\newcommand*\\pdfcraftrange[2]{{\\nocite{{#1,#2}}\\leavevmode[{{{b1}\\hbox{{\\csname b@#1\\endcsname}}{e1}--{b2}\\hbox{{\\csname b@#2\\endcsname}}{e2}}}]}}\n"
+            "\\newcommand*\\freakreaderrange[2]{{\\nocite{{#1,#2}}\\leavevmode[{{{b1}\\hbox{{\\csname b@#1\\endcsname}}{e1}--{b2}\\hbox{{\\csname b@#2\\endcsname}}{e2}}}]}}\n"
         )
     };
     if !specials {
         return format!(
             "{head}% The brackets expand to nothing: the PDF must come out byte-identical with them.\n\
-             \\newcommand*\\pdfcrafttrap[1]{{}}\n\\newcommand*\\pdfcrafttrapend{{}}\n\\newcommand*\\pdfcrafthand[2]{{#2}}\n{}",
+             \\newcommand*\\freakreadertrap[1]{{}}\n\\newcommand*\\freakreadertrapend{{}}\n\\newcommand*\\freakreaderhand[2]{{#2}}\n{}",
             range(false)
         );
     }
     format!(
-        "{head}\\def\\pdfcraft@x#1{{\\special{{pdfcraft:layout:x:#1}}}}\n\
-         \\newcount\\pdfcraft@citeno\n\
-         \\global\\let\\pdfcraft@bibnext\\@empty\n\
-         \\global\\let\\pdfcraft@bibopen\\@empty\n\
-         \\global\\let\\pdfcraft@headnext\\@empty\n\
+        "{head}\\def\\freakreader@x#1{{\\special{{freakreader:layout:x:#1}}}}\n\
+         \\newcount\\freakreader@citeno\n\
+         \\global\\let\\freakreader@bibnext\\@empty\n\
+         \\global\\let\\freakreader@bibopen\\@empty\n\
+         \\global\\let\\freakreader@headnext\\@empty\n\
          % The list's heading is the first paragraph in it; an entry is the paragraph its \\bibitem opens.\n\
-         \\AddToHook{{para/begin}}{{\\ifx\\pdfcraft@headnext\\@empty\\else\\pdfcraft@x{{bib:head}}\\global\\let\\pdfcraft@headnext\\@empty\\fi\n\
-         \\ifx\\pdfcraft@bibnext\\@empty\\else\\pdfcraft@x{{bib:begin:\\pdfcraft@bibnext}}\\global\\let\\pdfcraft@bibnext\\@empty\\gdef\\pdfcraft@bibopen{{1}}\\fi}}\n\
-         \\AddToHook{{para/end}}{{\\ifx\\pdfcraft@bibopen\\@empty\\else\\pdfcraft@x{{bib:end}}\\global\\let\\pdfcraft@bibopen\\@empty\\fi}}\n\
-         \\AtBeginEnvironment{{thebibliography}}{{\\gdef\\pdfcraft@headnext{{1}}}}\n\
-         \\def\\pdfcraft@bibitem#1{{\\gdef\\pdfcraft@bibnext{{#1}}\\pdfcraft@obibitem{{#1}}}}\n\
-         \\def\\pdfcraft@lbibitem[#1]#2{{\\gdef\\pdfcraft@bibnext{{#2}}\\pdfcraft@olbibitem[#1]{{#2}}}}\n\
+         \\AddToHook{{para/begin}}{{\\ifx\\freakreader@headnext\\@empty\\else\\freakreader@x{{bib:head}}\\global\\let\\freakreader@headnext\\@empty\\fi\n\
+         \\ifx\\freakreader@bibnext\\@empty\\else\\freakreader@x{{bib:begin:\\freakreader@bibnext}}\\global\\let\\freakreader@bibnext\\@empty\\gdef\\freakreader@bibopen{{1}}\\fi}}\n\
+         \\AddToHook{{para/end}}{{\\ifx\\freakreader@bibopen\\@empty\\else\\freakreader@x{{bib:end}}\\global\\let\\freakreader@bibopen\\@empty\\fi}}\n\
+         \\AtBeginEnvironment{{thebibliography}}{{\\gdef\\freakreader@headnext{{1}}}}\n\
+         \\def\\freakreader@bibitem#1{{\\gdef\\freakreader@bibnext{{#1}}\\freakreader@obibitem{{#1}}}}\n\
+         \\def\\freakreader@lbibitem[#1]#2{{\\gdef\\freakreader@bibnext{{#2}}\\freakreader@olbibitem[#1]{{#2}}}}\n\
          % \\cite: the box of each key's label.\n\
-         \\def\\pdfcraft@citefmt#1{{\\global\\advance\\pdfcraft@citeno\\@ne\\pdfcraft@x{{cite:begin:\\the\\pdfcraft@citeno:\\@citeb}}\\pdfcraft@ofmt{{#1}}\\pdfcraft@x{{cite:end}}}}\n\
+         \\def\\freakreader@citefmt#1{{\\global\\advance\\freakreader@citeno\\@ne\\freakreader@x{{cite:begin:\\the\\freakreader@citeno:\\@citeb}}\\freakreader@ofmt{{#1}}\\freakreader@x{{cite:end}}}}\n\
          % natbib: where hyperref puts its links.\n\
-         \\def\\pdfcraft@nls#1{{\\global\\advance\\pdfcraft@citeno\\@ne\\pdfcraft@x{{cite:begin:\\the\\pdfcraft@citeno:#1}}\\pdfcraft@onls{{#1}}}}\n\
-         \\def\\pdfcraft@nle{{\\pdfcraft@onle\\pdfcraft@x{{cite:end}}}}\n\
-         \\def\\pdfcraft@nlb#1#2{{\\pdfcraft@x{{cite:end}}\\pdfcraft@onlb{{#1}}{{#2}}\\pdfcraft@x{{cite:resume:\\the\\pdfcraft@citeno}}}}\n\
+         \\def\\freakreader@nls#1{{\\global\\advance\\freakreader@citeno\\@ne\\freakreader@x{{cite:begin:\\the\\freakreader@citeno:#1}}\\freakreader@onls{{#1}}}}\n\
+         \\def\\freakreader@nle{{\\freakreader@onle\\freakreader@x{{cite:end}}}}\n\
+         \\def\\freakreader@nlb#1#2{{\\freakreader@x{{cite:end}}\\freakreader@onlb{{#1}}{{#2}}\\freakreader@x{{cite:resume:\\the\\freakreader@citeno}}}}\n\
          \\AtBeginDocument{{%\n\
-         \\let\\pdfcraft@obibitem\\@bibitem\\let\\@bibitem\\pdfcraft@bibitem\n\
-         \\let\\pdfcraft@olbibitem\\@lbibitem\\let\\@lbibitem\\pdfcraft@lbibitem\n\
+         \\let\\freakreader@obibitem\\@bibitem\\let\\@bibitem\\freakreader@bibitem\n\
+         \\let\\freakreader@olbibitem\\@lbibitem\\let\\@lbibitem\\freakreader@lbibitem\n\
          \\@ifpackageloaded{{natbib}}{{%\n\
-         \\let\\pdfcraft@onls\\hyper@natlinkstart\\let\\hyper@natlinkstart\\pdfcraft@nls\n\
-         \\let\\pdfcraft@onle\\hyper@natlinkend\\let\\hyper@natlinkend\\pdfcraft@nle\n\
-         \\let\\pdfcraft@onlb\\hyper@natlinkbreak\\let\\hyper@natlinkbreak\\pdfcraft@nlb}}%\n\
-         {{\\let\\pdfcraft@ofmt\\@cite@ofmt\\let\\@cite@ofmt\\pdfcraft@citefmt}}}}\n\
-         \\newcommand*\\pdfcrafttrap[1]{{\\pdfcraft@x{{trap:begin:#1}}}}\n\
-         \\newcommand*\\pdfcrafttrapend{{\\pdfcraft@x{{trap:end}}}}\n\
+         \\let\\freakreader@onls\\hyper@natlinkstart\\let\\hyper@natlinkstart\\freakreader@nls\n\
+         \\let\\freakreader@onle\\hyper@natlinkend\\let\\hyper@natlinkend\\freakreader@nle\n\
+         \\let\\freakreader@onlb\\hyper@natlinkbreak\\let\\hyper@natlinkbreak\\freakreader@nlb}}%\n\
+         {{\\let\\freakreader@ofmt\\@cite@ofmt\\let\\@cite@ofmt\\freakreader@citefmt}}}}\n\
+         \\newcommand*\\freakreadertrap[1]{{\\freakreader@x{{trap:begin:#1}}}}\n\
+         \\newcommand*\\freakreadertrapend{{\\freakreader@x{{trap:end}}}}\n\
          % A citation typed by hand: its key and its text.\n\
-         \\newcommand*\\pdfcrafthand[2]{{\\global\\advance\\pdfcraft@citeno\\@ne\\pdfcraft@x{{cite:begin:\\the\\pdfcraft@citeno:#1}}#2\\pdfcraft@x{{cite:end}}}}\n{}",
+         \\newcommand*\\freakreaderhand[2]{{\\global\\advance\\freakreader@citeno\\@ne\\freakreader@x{{cite:begin:\\the\\freakreader@citeno:#1}}#2\\freakreader@x{{cite:end}}}}\n{}",
         range(true)
     )
 }

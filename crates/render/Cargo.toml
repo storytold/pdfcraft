@@ -1,6 +1,6 @@
 [package]
 name = "freakreader-render"
-description = "Page rendering (bootstrap: hayro) and document inspection for Freakreader"
+description = "Page rendering (bootstrap: hayro) and document inspection for FreakReader"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

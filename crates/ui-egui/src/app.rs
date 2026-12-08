@@ -24,13 +24,13 @@ pub(crate) use files::same_file;
 use frame::migrate_panel_state;
 pub(crate) use prefs::{MAX_AUTHOR_CHARS, date_text_for_pdf};
 
-impl Default for FreakreaderApp {
+impl Default for FreakReaderApp {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl FreakreaderApp {
+impl FreakReaderApp {
     /// The window's title and, on the web, the page's, from the active document (#3640). Done in
     /// `logic` too, which also runs while the window or browser tab is hidden: a document opened
     /// then (a `?file=` download finishing) still names the page an embedding host reads.
@@ -44,7 +44,7 @@ impl FreakreaderApp {
         let mark = if dirty { " •" } else { "" };
         let titled = |name: Option<String>| {
             name.or_else(|| self.combine_showing().then(|| tl!("Combine files").to_owned()))
-                .map_or_else(|| "Freakreader".to_owned(), |name| format!("{name}{mark} — Freakreader"))
+                .map_or_else(|| "FreakReader".to_owned(), |name| format!("{name}{mark} — FreakReader"))
         };
         let title = titled(front.and_then(|i| crate::canvas::tab_label(self, i)));
         // The web page's title is what an embedding host reads to tell which file opened, so it
@@ -97,7 +97,6 @@ impl FreakreaderApp {
             space_hand: None,
             full_screen_tool: None,
             comment_prefs: Default::default(),
-            hotbar: Default::default(),
             theme: ThemeKind::Light,
             // A fresh install follows the desktop's appearance (#1248); saved settings override.
             theme_preference: ThemePreference::System,
@@ -135,7 +134,6 @@ impl FreakreaderApp {
             fill_text_border_shape: freakreader_engine::BorderShape::Rectangle,
             fill_text_default: fill_sign::TextBorder::NONE,
             dialog: None,
-            updates: updates::Updates::default(),
             printer_source: None,
             options_source: None,
             default_paper_source: None,
@@ -153,10 +151,9 @@ impl FreakreaderApp {
             last_session: Default::default(),
             quit_session: None,
             reload_changed_files: true,
-            update_check_at_start: false,
             show_secured_notice: true,
             text_links: true,
-            always_default_view: false,
+            always_default_view: true,
             #[cfg(not(target_arch = "wasm32"))]
             watch: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -194,6 +191,7 @@ impl FreakreaderApp {
             app_frame_shown: None,
             password_prompt: None,
             document_copy: None,
+            area_ocr: None,
             unlock_prompt: None,
             full_screen: false,
             inbox: Default::default(),
@@ -337,6 +335,8 @@ impl FreakreaderApp {
             protect_draft: Default::default(),
             text_style_draft: Default::default(),
             boxes_draft: Default::default(),
+            spreads_draft: Default::default(),
+            spreads_preview: Default::default(),
             marks_draft: Default::default(),
             unmarked_page: Default::default(),
             export_draft: Default::default(),
@@ -396,22 +396,18 @@ impl FreakreaderApp {
     }
 
     /// Whether something over the pages has the keyboard: what covers them
-    /// ([`Self::covers_pages`]), the hotbar's tools window, a popup, a menu of the menu bar, or the
-    /// bar holding the keyboard (Alt, F10).
+    /// ([`Self::covers_pages`]), a popup, a menu of the menu bar, or the bar holding the keyboard
+    /// (Alt, F10).
     pub(crate) fn over_pages(&self, ctx: &egui::Context) -> bool {
-        self.covers_pages()
-            || self.hotbar.picker_over_pages(ctx)
-            || egui::Popup::is_any_open(ctx)
-            || craft_menu::bar::is_open(ctx)
-            || craft_menu::bar::is_focused(ctx)
+        self.covers_pages() || egui::Popup::is_any_open(ctx) || craft_menu::bar::is_open(ctx) || craft_menu::bar::is_focused(ctx)
     }
 
     /// Edit ▸ Copy, Cut, Select all and Delete stand for keys, and Edit ▸ Paste for the paste the
     /// platform answers with. They go where the user's would: to a text field that has the
     /// keyboard, else to the pages. They join the input once the menu bar has let go of the keys,
     /// which an in-window menu's click does a pass later (craft-menu stores the menu as open on
-    /// the pass its click closes it). A native menu's click leaves egui's popups and the Hotbar
-    /// tools window open, which hold the pages' keys; a click anywhere else closes them, and so
+    /// the pass its click closes it). A native menu's click leaves egui's popups open, which hold
+    /// the pages' keys; a click anywhere else closes them, and so
     /// does this. Edit ▸ Paste asks the platform for the clipboard only then, so its answer, on a
     /// later pass, is an ordinary paste. With a text field focused, a native click on Copy, Cut,
     /// Paste or Select all doesn't come here: craft-menu taps the shortcut for the field instead.
@@ -425,7 +421,6 @@ impl FreakreaderApp {
         }
         if !ctx.text_edit_focused() {
             egui::Popup::close_all(ctx);
-            self.hotbar.close_picker();
         }
         let events = std::mem::take(&mut self.menu_input);
         ctx.input_mut(|i| i.events.extend(events));
@@ -434,20 +429,15 @@ impl FreakreaderApp {
         }
     }
 
-    /// Read mode and full screen hide the hotbar (the quick tools), and its tools window with it.
-    pub(crate) fn hotbar_hidden(&self) -> bool {
-        self.mode == crate::Mode::Read || self.full_screen
-    }
-
     /// The pages are covered, and no page key reaches them, a menu click's included: by a dialog or
-    /// prompt that turns the menus off (`modal_open`), by the full-screen and update prompts, which
-    /// leave the menus on, by the palette, which turns them off, or by the OCR Verify screen, which
+    /// prompt that turns the menus off (`modal_open`), by the full-screen prompt, which
+    /// leaves the menus on, by the palette, which turns them off, or by the OCR Verify screen, which
     /// takes the pages' place.
     pub(crate) fn covers_pages(&self) -> bool {
         // Full screen draws the page alone: not the palette, nor the OCR Verify screen it was
         // entered over. Dialogs and prompts show there too.
         let shown = !(self.full_screen && self.active.is_some());
-        self.modal_open() || self.pending_full_screen.is_some() || self.updates.prompt_open() || (self.palette_open || self.ocr_verify.open) && shown
+        self.modal_open() || self.pending_full_screen.is_some() || (self.palette_open || self.ocr_verify.open) && shown
     }
 
     /// A dialog or prompt is open over the window: the keyboard is its own, and nothing may act
@@ -463,7 +453,6 @@ impl FreakreaderApp {
             || self.unlock_prompt.is_some()
             || self.pending_link.is_some()
             || self.pending_remote_link.is_some()
-            || self.updates.open
     }
 
     /// Show `msg` in the toast now, in place of whatever it showed. Script messages still waiting
@@ -537,7 +526,7 @@ impl FreakreaderApp {
     }
 }
 
-impl eframe::App for FreakreaderApp {
+impl eframe::App for FreakReaderApp {
     /// While files are dragged over the window the system sends no pointer moves, so egui
     /// would keep the place the pointer entered at: tell it where the pointer really is, so the
     /// page grid can show (and use) the gap under it.
@@ -588,7 +577,7 @@ impl eframe::App for FreakreaderApp {
     }
 }
 
-impl FreakreaderApp {
+impl FreakReaderApp {
     fn logic_unguarded(&mut self, ctx: &egui::Context) {
         #[cfg(test)]
         self.injected_panic(crate::frame_guard::FramePart::Logic);
@@ -751,7 +740,6 @@ impl FreakreaderApp {
                 report(dirty);
             }
         }
-        self.poll_updates();
         self.poll_print();
         // Shortcuts deferred last frame: the text field has taken that frame's typing since.
         let deferred = std::mem::take(&mut self.deferred_commands);
@@ -761,7 +749,6 @@ impl FreakreaderApp {
         // A command's chord pressed with the keyboard on the menu bar (Alt, F10) takes it off the
         // bar, so the chord runs in the same press, the pages' as well as the registry's.
         craft_menu::bar::leave_for_shortcut(ctx);
-        self.hotbar.close_hidden_picker(ctx, self.hotbar_hidden());
         self.page_keys = page_keys::PageKeys::new(self.over_pages(ctx));
         self.shortcuts(ctx);
         // Scrolling and group-drag previews are transient: never resume after changing tabs,

@@ -617,11 +617,11 @@ mod tests {
     #[test]
     fn delete_key_removes_selected_object() {
         use crate::canvas::page_pointer::PagePointer;
-        use crate::{FreakreaderApp, canvas::ViewDefaults};
+        use crate::{FreakReaderApp, canvas::ViewDefaults};
         use freakreader_engine::{DocId, ImageEdit};
         use freakreader_render::PageInfo;
 
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         let bytes = app.session.create_blank(300.0, 400.0, 1).unwrap();
         app.open_bytes("blank.pdf", None, bytes.as_ref().clone()).unwrap();
         let doc = app.session.get(app.views[0].id).unwrap();

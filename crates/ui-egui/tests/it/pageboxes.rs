@@ -1,8 +1,8 @@
 //! Crop tool, Set Page Boxes and Duplicate pages in the real shell (egui_kittest).
 
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
-use freakreader_ui_egui::{Dialog, FreakreaderApp, QuickTool};
+use egui_kittest::kittest::Queryable;
+use freakreader_ui_egui::{Dialog, FreakReaderApp, QuickTool};
 
 const FIXTURE: &[u8] = b"%PDF-1.7
 1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
@@ -12,9 +12,9 @@ const FIXTURE: &[u8] = b"%PDF-1.7
 trailer << /Root 1 0 R >>
 %%EOF";
 
-fn harness() -> Harness<'static, FreakreaderApp> {
+fn harness() -> Harness<'static, FreakReaderApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("doc.pdf", None, FIXTURE.to_vec()).unwrap();
         app.set_option("left", "closed").unwrap();
@@ -25,7 +25,7 @@ fn harness() -> Harness<'static, FreakreaderApp> {
     h
 }
 
-fn size(h: &Harness<'static, FreakreaderApp>, page: usize) -> (f32, f32) {
+fn size(h: &Harness<'static, FreakReaderApp>, page: usize) -> (f32, f32) {
     let s = h.state();
     let p = &s.session.get(s.views[0].id).unwrap().info.pages[page];
     (p.width, p.height)
@@ -41,20 +41,7 @@ fn the_crop_tool_crops_to_the_dragged_rectangle_then_returns_to_select() {
 }
 
 #[test]
-fn quick_toolbar_crop_crops_the_page_and_undo_restores_it() {
-    let mut h = harness();
-    h.get_by_label("Crop pages").click();
-    h.run_steps(2);
-    assert_eq!(h.state().quick_tool, QuickTool::Crop);
-    assert!(!h.state().views[0].organize);
-    crop_middle_half(&mut h);
-    assert!(h.state_mut().execute("edit.undo"));
-    h.run_steps(3);
-    assert_eq!(size(&h, 0), (300.0, 400.0));
-}
-
-#[test]
-fn quick_toolbar_crop_is_disabled_when_page_assembly_is_forbidden() {
+fn crop_is_refused_when_page_assembly_is_forbidden() {
     let mut doc = freakreader_cos::Document::open(std::sync::Arc::new(FIXTURE.to_vec())).unwrap();
     doc.set_encryption(&freakreader_cos::NewEncryption {
         algorithm: freakreader_cos::Algorithm::Aes256,
@@ -67,34 +54,19 @@ fn quick_toolbar_crop_is_disabled_when_page_assembly_is_forbidden() {
     .unwrap();
     let bytes = freakreader_cos::write_full(&doc, &Default::default()).unwrap();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("restricted.pdf", None, bytes).unwrap();
         app.set_option("left", "closed").unwrap();
         app
     });
     h.run_steps(6);
-    assert!(h.get_by_label("Crop pages").accesskit_node().is_disabled());
     assert!(!h.state_mut().execute("page.crop"));
     assert_eq!(h.state().quick_tool, QuickTool::Select);
     assert_eq!(size(&h, 0), (300.0, 400.0));
 }
 
-#[test]
-fn quick_toolbar_crop_is_hidden_on_home_and_in_read_mode() {
-    let mut h = harness();
-    h.state_mut().execute("view.read_mode");
-    h.run_steps(3);
-    assert!(h.query_by_label("Crop pages").is_none());
-    h.state_mut().execute("view.read_mode");
-    h.run_steps(3);
-    h.get_by_label("Crop pages");
-    h.state_mut().active = None;
-    h.run_steps(3);
-    assert!(h.query_by_label("Crop pages").is_none());
-}
-
-fn crop_middle_half(h: &mut Harness<'static, FreakreaderApp>) {
+fn crop_middle_half(h: &mut Harness<'static, FreakReaderApp>) {
     let r = h.state().views[0].page_screen_rect(0).unwrap();
     // The middle half of the page in both directions.
     let (a, b) = (r.min + r.size() * 0.25, r.min + r.size() * 0.75);

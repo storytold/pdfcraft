@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Build, sign and package Freakreader for Windows.
+  Build, sign and package FreakReader for Windows.
 
 .DESCRIPTION
   Produces, in $env:DIST (default: dist/release):
@@ -67,7 +67,7 @@ New-Item -ItemType Directory -Force -Path $Dist | Out-Null
 if (-not $env:FREAKREADER_BUILD_SHA) { $env:FREAKREADER_BUILD_SHA = (git -C $Root rev-parse HEAD 2>$null) }
 if (-not $env:FREAKREADER_BUILD_DATE) { $env:FREAKREADER_BUILD_DATE = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd') }
 
-Write-Output "Freakreader $Version for Windows $Arch ($Target)"
+Write-Output "FreakReader $Version for Windows $Arch ($Target)"
 
 if (-not $SkipBuild) {
   # Static CRT: no VC++ redistributable needed. Scoped to the target so host build scripts and
@@ -179,7 +179,7 @@ if ($HasCraftFontLicences -eq 1) {
   Copy-Item (Join-Path $Docs 'OFL-*.txt') $Portable
 }
 # portable.txt beside freakreader.exe switches on portable mode: settings, logs, recovery files and new
-# digital IDs go to FreakreaderData\ next to the exe instead of %APPDATA% (#157; see
+# digital IDs go to FreakReaderData\ next to the exe instead of %APPDATA% (#157; see
 # crates/ui-egui/src/portable.rs).
 Copy-Item (Join-Path $PSScriptRoot 'portable.txt') $Portable
 $Zip = Join-Path $Dist "freakreader-$Version-windows-$Arch-portable.zip"

@@ -13,10 +13,10 @@ use freakreader_engine::Edit;
 
 use crate::canvas::ViewAction;
 use crate::theme::{self, Tokens};
-use crate::{FreakreaderApp, LeftPanel, icons, widgets};
+use crate::{FreakReaderApp, LeftPanel, icons, widgets};
 
 /// Whether the left panel is Organize pages: the tool is chosen, or the active view shows the grid.
-pub(crate) fn showing(app: &FreakreaderApp) -> bool {
+pub(crate) fn showing(app: &FreakReaderApp) -> bool {
     app.left == LeftPanel::Tool("organize") || app.active.and_then(|i| app.views.get(i)).is_some_and(|v| v.organize)
 }
 
@@ -39,7 +39,7 @@ enum Act {
     Command(&'static str),
 }
 
-pub(crate) fn panel(app: &mut FreakreaderApp, ui: &mut egui::Ui, t: &Tokens) {
+pub(crate) fn panel(app: &mut FreakReaderApp, ui: &mut egui::Ui, t: &Tokens) {
     let Some((index, id)) = app.active_ids() else { return };
     let Some(doc) = app.session.get(id) else { return };
     let info = &doc.info;
@@ -141,6 +141,7 @@ pub(crate) fn panel(app: &mut FreakreaderApp, ui: &mut egui::Ui, t: &Tokens) {
         for (icon, label, availability, command) in [
             ("square-dashed-mouse-pointer", "Set page boxes", Availability::Ready, Some("page.boxes")),
             ("crop", "Crop pages", Availability::Ready, Some("page.crop")),
+            ("book-open", "Split two-page spreads", Availability::Ready, Some("page.split_spreads")),
             ("presentation", "Page transitions", Availability::Later, Some("page.transitions")),
             ("file-text", "Page templates", Availability::Later, None),
             ("printer", "Print pages", Availability::Ready, Some("print.dialog")),
@@ -200,7 +201,7 @@ pub(crate) fn page_props_body(ui: &mut egui::Ui, d: &mut crate::PagePropsDraft) 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Availability {
     Ready,
-    /// Not in Freakreader yet: shown muted, as Acrobat lists it, and says it is planned when hovered.
+    /// Not in FreakReader yet: shown muted, as Acrobat lists it, and says it is planned when hovered.
     Later,
 }
 

@@ -4,12 +4,12 @@
 //! The listing is the same one `crates/render/tests/data/math/dvi_truth.awk` reads, and positions
 //! are read the same way: `h` and `v` in scaled points (sp) from the DVI origin, `v` down, a glyph
 //! at its reference point on the baseline and a rule at its bottom-left corner. On top of that,
-//! `\special{pdfcraft:eq:ID:begin}` and `…:end` bracket an equation and `pdfcraft:tag:begin`/`end`
+//! `\special{freakreader:eq:ID:begin}` and `…:end` bracket an equation and `freakreader:tag:begin`/`end`
 //! bracket an equation number; the brackets come out in the order TeX
 //! shipped the material, so membership comes from TeX itself, not from where things landed.
 //!
 //! Document structure (the layout oracle, [`super::layout`]) is bracketed by specials of its own,
-//! `pdfcraft:layout:…`. They are not interpreted here: each is kept as an [`DviPage::events`] entry
+//! `freakreader:layout:…`. They are not interpreted here: each is kept as an [`DviPage::events`] entry
 //! with the place in the item sequence where TeX shipped it.
 
 use super::TexError;
@@ -23,7 +23,7 @@ pub const MAX_ITEMS: usize = 2_000_000;
 pub const MAX_PAGES: usize = 10_000;
 /// Longest equation id accepted in a `\special`.
 pub const MAX_ID_BYTES: usize = 128;
-/// Longest layout special kept, in bytes (after `pdfcraft:layout:`).
+/// Longest layout special kept, in bytes (after `freakreader:layout:`).
 pub const MAX_EVENT_BYTES: usize = 256;
 
 /// What was set: a glyph of a font at a size, or a rule of a width and height.
@@ -77,7 +77,7 @@ pub struct DviPage {
     pub items: Vec<(Item, Owner)>,
     /// The ids of the equations bracketed on the page, in order.
     pub equations: Vec<String>,
-    /// The layout specials (`pdfcraft:layout:TEXT`) shipped on the page, in order: `(n, TEXT)`
+    /// The layout specials (`freakreader:layout:TEXT`) shipped on the page, in order: `(n, TEXT)`
     /// where `n` is how many of [`items`](DviPage::items) were shipped before it.
     pub events: Vec<(usize, String)>,
 }
@@ -148,7 +148,7 @@ struct Brackets {
 /// Reads a `dvitype -output-level=4 -dpi=72.27 -magnification=0` listing.
 ///
 /// Fails, rather than guessing, on a listing it cannot follow: a glyph before any font, an
-/// equation that is opened twice or not closed on its page, an unknown `pdfcraft:` special, or more
+/// equation that is opened twice or not closed on its page, an unknown `freakreader:` special, or more
 /// than [`MAX_ITEMS`] items or [`MAX_PAGES`] pages.
 pub fn parse_dvitype(listing: &str) -> Result<Vec<DviPage>, TexError> {
     let mut fonts: HashMap<u64, (String, i64)> = HashMap::new();
@@ -258,7 +258,7 @@ fn close_page(pages: &[DviPage], brackets: &Brackets, line_no: usize) -> Result<
 fn special(page: &mut DviPage, brackets: &mut Brackets, args: &str, line_no: usize) -> Result<(), TexError> {
     let (Some(first), Some(last)) = (args.find('\''), args.rfind('\'')) else { return Ok(()) };
     let Some(text) = args.get(first.saturating_add(1)..last) else { return Ok(()) };
-    let Some(ours) = text.strip_prefix("pdfcraft:") else { return Ok(()) };
+    let Some(ours) = text.strip_prefix("freakreader:") else { return Ok(()) };
     if let Some(event) = ours.strip_prefix("layout:") {
         if event.is_empty() || event.len() > MAX_EVENT_BYTES {
             return Err(bad(line_no, format!("bad layout special `{text}`")));
@@ -309,7 +309,7 @@ level 0:(h=0,v=0,w=0,x=0,y=0,z=0,hh=0,vv=0)
 88: xxx 'header=l3backend-dvips.pro'
 116: pop
 level 0:(h=100,v=200,w=0,x=0,y=0,z=0,hh=0,vv=0)
-144: xxx 'pdfcraft:eq:a:begin'
+144: xxx 'freakreader:eq:a:begin'
 165: fntdef1 30: cmmi10
 187: fntnum30 current font is cmmi10
 188: setchar120 h:=100+374556=374656, hh:=68
@@ -321,11 +321,11 @@ level 3:(h=374656,v=200,w=0,x=0,y=0,z=0,hh=68,vv=63)
 216: set1 178 h:=374656+261235=635891, hh:=72
 217: pop
 level 3:(h=374656,v=200,w=0,x=0,y=0,z=0,hh=68,vv=63)
-218: xxx 'pdfcraft:tag:begin'
+218: xxx 'freakreader:tag:begin'
 219: put1 49
-220: xxx 'pdfcraft:tag:end'
+220: xxx 'freakreader:tag:end'
 464: putrule height 26213, width 327681 (1x6 pixels)
-487: xxx 'pdfcraft:eq:a:end'
+487: xxx 'freakreader:eq:a:end'
 488: setrule height 78641, width 702682 (2x11 pixels)
  h:=374656+702682=1077338, hh:=93
 490: fntnum5 current font is cmr10
@@ -358,15 +358,15 @@ level 3:(h=374656,v=200,w=0,x=0,y=0,z=0,hh=68,vv=63)
     #[test]
     fn layout_specials_are_kept_in_shipping_order() {
         let listing = "Font 1: cmr10---loaded at size 655360 DVI units\n1: beginning of page 1\n\
-                       2: xxx 'pdfcraft:layout:par:begin:par:0'\n3: fntnum1 current font is cmr10\n\
-                       4: setchar65 h:=0+1=1\n5: xxx 'pdfcraft:layout:par:end:0'\n6: xxx 'pdfcraft:layout:open:head'\n";
+                       2: xxx 'freakreader:layout:par:begin:par:0'\n3: fntnum1 current font is cmr10\n\
+                       4: setchar65 h:=0+1=1\n5: xxx 'freakreader:layout:par:end:0'\n6: xxx 'freakreader:layout:open:head'\n";
         let pages = parse_dvitype(listing).unwrap();
         let p = &pages[0];
         assert_eq!(p.items.len(), 1);
         assert_eq!(p.events, [(0, "par:begin:par:0".to_owned()), (1, "par:end:0".to_owned()), (1, "open:head".to_owned())]);
-        let empty = format!("{}2: xxx 'pdfcraft:layout:'\n", &listing[..listing.find("2:").unwrap()]);
+        let empty = format!("{}2: xxx 'freakreader:layout:'\n", &listing[..listing.find("2:").unwrap()]);
         assert!(parse_dvitype(&empty).unwrap_err().to_string().contains("bad layout special"));
-        let long = format!("{}2: xxx 'pdfcraft:layout:{}'\n", &listing[..listing.find("2:").unwrap()], "x".repeat(MAX_EVENT_BYTES + 1));
+        let long = format!("{}2: xxx 'freakreader:layout:{}'\n", &listing[..listing.find("2:").unwrap()], "x".repeat(MAX_EVENT_BYTES + 1));
         assert!(parse_dvitype(&long).is_err());
     }
 
@@ -374,16 +374,16 @@ level 3:(h=374656,v=200,w=0,x=0,y=0,z=0,hh=68,vv=63)
     fn broken_brackets_are_errors_not_guesses() {
         let page = "Font 1: cmr10---loaded at size 655360 DVI units\n1: beginning of page 1\n";
         for (body, why) in [
-            ("2: xxx 'pdfcraft:eq:a:begin'\n", "does not end"),
-            ("2: xxx 'pdfcraft:eq:a:begin'\n3: xxx 'pdfcraft:eq:b:begin'\n", "does not match"),
-            ("2: xxx 'pdfcraft:eq:a:end'\n", "does not match"),
-            ("2: xxx 'pdfcraft:eq:a:begin'\n3: xxx 'pdfcraft:eq:b:end'\n", "does not match"),
-            ("2: xxx 'pdfcraft:eq:a:begin'\n3: xxx 'pdfcraft:eq:a:end'\n4: xxx 'pdfcraft:eq:a:begin'\n", "twice"),
-            ("2: xxx 'pdfcraft:what'\n", "unknown special"),
-            ("2: xxx 'pdfcraft:tag:begin'\n", "number does not end"),
+            ("2: xxx 'freakreader:eq:a:begin'\n", "does not end"),
+            ("2: xxx 'freakreader:eq:a:begin'\n3: xxx 'freakreader:eq:b:begin'\n", "does not match"),
+            ("2: xxx 'freakreader:eq:a:end'\n", "does not match"),
+            ("2: xxx 'freakreader:eq:a:begin'\n3: xxx 'freakreader:eq:b:end'\n", "does not match"),
+            ("2: xxx 'freakreader:eq:a:begin'\n3: xxx 'freakreader:eq:a:end'\n4: xxx 'freakreader:eq:a:begin'\n", "twice"),
+            ("2: xxx 'freakreader:what'\n", "unknown special"),
+            ("2: xxx 'freakreader:tag:begin'\n", "number does not end"),
             ("2: setchar65 h:=0+1=1\n", "before any font"),
             ("2: fntnum9 current font is cmr10\n", "not in the font table"),
-            ("2: xxx 'pdfcraft:eq::begin'\n", "bad equation id"),
+            ("2: xxx 'freakreader:eq::begin'\n", "bad equation id"),
         ] {
             let err = parse_dvitype(&format!("{page}{body}")).unwrap_err().to_string();
             assert!(err.contains(why), "{body:?}: {err}");

@@ -30,7 +30,7 @@ use std::time::Duration;
 
 /// The paper list and the generated files, relative to the repository root.
 pub const DATA_DIR: &str = "crates/render/tests/data/refs/oracle";
-const PACKAGE: &str = "pdfcraftrefs.sty";
+const PACKAGE: &str = "freakreaderrefs.sty";
 /// Most pages one paper may have.
 const MAX_PAGES: usize = 12;
 /// How far the brackets may move a glyph of a paper that loads hyperref, in sp (0.2 pt); without
@@ -165,11 +165,11 @@ impl Writer<'_> {
         self.labels.get(key).cloned().with_context(|| format!("paper `{}`: label `{key}` is used before it is set", self.paper.id))
     }
 
-    /// `\pdfcraftref{ID}TEXT\pdfcraftrefend{}`, recorded.
+    /// `\freakreaderref{ID}TEXT\freakreaderrefend{}`, recorded.
     fn bracket(&mut self, text: &str, target: Option<&str>, form: &str) -> String {
         let id = self.mention_id();
         self.mentions.push(MentionSpec { id: id.clone(), target: target.map(str::to_owned), form: form.to_owned() });
-        format!("\\pdfcraftref{{{id}}}{text}\\pdfcraftrefend{{}}")
+        format!("\\freakreaderref{{{id}}}{text}\\freakreaderrefend{{}}")
     }
 
     /// The words of a mention of `key`: `Lemma~\ref{key}`, `Lem.~\ref{key}`, `\eqref{key}`, …
@@ -273,7 +273,7 @@ impl Writer<'_> {
                 let words = self.words(first, form)?;
                 let m = if form == "extra" {
                     let roman = self.rng.pick(&["i", "ii", "iii"]);
-                    format!("{}\\pdfcraftextra({roman})\\pdfcraftextraend{{}}", self.bracket(&words, Some(first), "extra"))
+                    format!("{}\\freakreaderextra({roman})\\freakreaderextraend{{}}", self.bracket(&words, Some(first), "extra"))
                 } else {
                     self.bracket(&words, Some(first), form)
                 };
@@ -301,7 +301,7 @@ impl Writer<'_> {
             proves: None,
             end_mark: false,
         });
-        let _ = write!(self.out, "\n\n\\pdfcraftthm{{{id}}}\\begin{{{env}}}");
+        let _ = write!(self.out, "\n\n\\freakreaderthm{{{id}}}\\begin{{{env}}}");
         if let Some(n) = &name {
             let _ = write!(self.out, "[{n}]");
         }
@@ -354,7 +354,7 @@ impl Writer<'_> {
             proves,
             end_mark: mark,
         });
-        let _ = write!(self.out, "\n\n\\pdfcraftthm{{{id}}}\\begin{{proof}}");
+        let _ = write!(self.out, "\n\n\\freakreaderthm{{{id}}}\\begin{{proof}}");
         if let Some(h) = head {
             let _ = write!(self.out, "[{h}]");
         }
@@ -405,7 +405,7 @@ impl Writer<'_> {
             let _ = write!(tail, "\\label{{{key}}}");
         }
         // On lines of their own so that no space lands beside a bracket.
-        let _ = write!(self.out, "%\n{open}\\pdfcraftbegin{{{id}}}%\n{body}%\n\\pdfcraftend{{{id}}}{tail}{close}\n");
+        let _ = write!(self.out, "%\n{open}\\freakreaderbegin{{{id}}}%\n{body}%\n\\freakreaderend{{{id}}}{tail}{close}\n");
         Ok(())
     }
 
@@ -430,11 +430,11 @@ impl Writer<'_> {
         if let Some(key) = arg(args, "label") {
             let word = if what == "figure" { "Figure" } else { "Table" };
             self.set_label(key, TargetKind::Float, word, Anchor::Mark)?;
-            mark = format!("\\pdfcraftmarkhere{{{key}}}");
+            mark = format!("\\freakreadermarkhere{{{key}}}");
             label = format!("\\label{{{key}}}");
         }
-        let cap = format!("\\pdfcraftopen{{caption}}{mark}%\n\\caption{{{caption}}}{label}\\par\n\\pdfcraftclose{{caption}}%\n");
-        let body = format!("\\pdfcraftopen{{float}}%\n{content}\\par\n\\pdfcraftclose{{float}}%\n");
+        let cap = format!("\\freakreaderopen{{caption}}{mark}%\n\\caption{{{caption}}}{label}\\par\n\\freakreaderclose{{caption}}%\n");
+        let body = format!("\\freakreaderopen{{float}}%\n{content}\\par\n\\freakreaderclose{{float}}%\n");
         let inner = if what == "table" { format!("{cap}{body}") } else { format!("{body}{cap}") };
         let _ = write!(self.out, "\\begin{{{env}}}[{placement}]\\centering\n{inner}\\end{{{env}}}\n");
         Ok(())
@@ -468,7 +468,7 @@ impl Writer<'_> {
                 self.out.push('\n');
                 if let Some(key) = label {
                     self.set_label(key, TargetKind::Heading, "Section", Anchor::Mark)?;
-                    let _ = write!(self.out, "\\pdfcraftmark{{{key}}}");
+                    let _ = write!(self.out, "\\freakreadermark{{{key}}}");
                 }
                 let _ = write!(self.out, "\\{word}{{{title}}}");
                 if let Some(key) = label {
@@ -503,7 +503,7 @@ impl Writer<'_> {
                     bail!("`{line}`: itemize or enumerate");
                 }
                 let n = args.get(1).and_then(|n| n.parse::<usize>().ok()).unwrap_or(3);
-                let _ = write!(self.out, "\n\\begin{{{env}}}\\pdfcraftenv{{item}}");
+                let _ = write!(self.out, "\n\\begin{{{env}}}\\freakreaderenv{{item}}");
                 if args.contains(&"paren") {
                     self.out.push_str("\\renewcommand\\labelenumi{(\\arabic{enumi})}");
                 }
@@ -519,7 +519,7 @@ impl Writer<'_> {
             "proof" => self.proof(&args)?,
             "end" => {
                 let Some(open) = self.open.take() else { bail!("paper `{}`: `end` with nothing open", self.paper.id) };
-                let _ = write!(self.out, "\n\\end{{{}}}\\pdfcraftthmend\n", open.env);
+                let _ = write!(self.out, "\n\\end{{{}}}\\freakreaderthmend\n", open.env);
             }
             "newpage" => self.out.push_str("\n\\newpage\n"),
             other => bail!("paper `{}`: unknown directive `{other}`", self.paper.id),
@@ -547,7 +547,7 @@ fn preamble(paper: &Paper) -> String {
     if paper.hyperref {
         s.push_str("\\usepackage{hyperref}\n");
     }
-    s.push_str("\\usepackage{pdfcraftrefs}\n");
+    s.push_str("\\usepackage{freakreaderrefs}\n");
     let _ = writeln!(s, "\\pagestyle{{{}}}", paper.pagestyle);
     s.push_str("\\renewcommand\\labelitemi{$\\bullet$}\n");
     match paper.heads.as_str() {

@@ -8,7 +8,7 @@
 //! - [`ControlPlugin`], an egui plugin, keeps a copy of the AccessKit tree from every frame's
 //!   output (the widget tree with ids, roles, labels, rects and states) and injects queued input
 //!   events (AccessKit click actions, pointer events, keys, text) at the start of later frames.
-//! - Requests reach the app through a channel; `FreakreaderApp` answers them at the start of a
+//! - Requests reach the app through a channel; `FreakReaderApp` answers them at the start of a
 //!   frame, so they see and change exactly what the user would.
 //!
 //! Methods (JSON in, JSON out):
@@ -39,11 +39,6 @@
 //!   `theme=light|dark|system` changes the saved theme preference; `ui.state.theme_preference`
 //!   reports the choice and `ui.state.theme` reports the resolved light/dark colours.
 //!   `comment-tool-pinned=true|false` remembers the annotation quick bar's pin across restarts;
-//!   `hotbar-tools` accepts comma-separated command IDs (empty clears the bar), and
-//!   `hotbar-side=float|left|right|top|bottom` floats or docks the customizable hotbar;
-//!   `hotbar-full-side=true|false` extends a docked bar along the entire side.
-//!   `hotbar-size=24..64` controls its button size in logical pixels; `ui.state.hotbar`
-//!   reports its tools, relative position, orientation and strip preference. These options persist across restarts.
 //!   `ui.state.comment_tool_pinned` reports the same preference.
 //!   `folder-collapsed=<folder>=on|off` folds a pinned folder on Home down to its heading or
 //!   opens it again; `ui.state.pinned_folders` lists each pinned folder and whether it is.
@@ -229,7 +224,7 @@ pub fn attach(ctx: &egui::Context) -> (Control, ControlClient) {
     (Control { rx, shared, pending: Vec::new(), deferred: VecDeque::new() }, ControlClient { tx, ctx: ctx.clone() })
 }
 
-/// What a request needs from the app (implemented by `FreakreaderApp`).
+/// What a request needs from the app (implemented by `FreakReaderApp`).
 pub(crate) trait Host {
     /// Return the UI-state snapshot reported by `ui.state`.
     fn state(&self) -> Value;
@@ -478,7 +473,7 @@ mod pointer_tests {
         struct Probe {
             control: Option<Control>,
             client: Option<ControlClient>,
-            host: crate::FreakreaderApp,
+            host: crate::FreakReaderApp,
             primary: usize,
             secondary: usize,
             disabled: usize,
@@ -502,12 +497,12 @@ mod pointer_tests {
         let slow_dt = (max_duration + 0.25) as f32;
         assert!(f64::from(slow_dt) > max_duration);
         for discard in [false, true] {
-            // This probe draws its own UI with the harness's fonts, not FreakreaderApp::ui.
+            // This probe draws its own UI with the harness's fonts, not FreakReaderApp::ui.
             // Exercise the readiness gate explicitly before allowing this host's input.
             let state = Probe {
                 control: None,
                 client: None,
-                host: crate::FreakreaderApp::new(),
+                host: crate::FreakReaderApp::new(),
                 primary: 0,
                 secondary: 0,
                 disabled: 0,

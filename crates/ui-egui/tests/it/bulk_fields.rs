@@ -2,7 +2,7 @@
 
 use egui_kittest::{Harness, kittest::Queryable};
 use freakreader_engine::{Edit, FieldFont, FieldProps, FieldValue, NewField, Session, field_flags};
-use freakreader_ui_egui::{Dialog, FreakreaderApp, bulk_fields::Tab};
+use freakreader_ui_egui::{Dialog, FreakReaderApp, bulk_fields::Tab};
 
 fn fixture() -> Vec<u8> {
     let mut s = Session::new();
@@ -43,9 +43,9 @@ fn fixture() -> Vec<u8> {
     s.save_bytes(id).unwrap().as_ref().clone()
 }
 
-fn harness() -> Harness<'static, FreakreaderApp> {
+fn harness() -> Harness<'static, FreakReaderApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_eframe(|_| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         // Saves stamp /ModDate from the clock; pinned, two saves compare equal across a second.
         app.session = std::mem::take(&mut app.session).with_clock(|| 1_700_000_000);
@@ -58,16 +58,16 @@ fn harness() -> Harness<'static, FreakreaderApp> {
     h
 }
 
-fn doc<'a>(h: &'a Harness<'static, FreakreaderApp>) -> &'a freakreader_engine::Document {
+fn doc<'a>(h: &'a Harness<'static, FreakReaderApp>) -> &'a freakreader_engine::Document {
     let s = h.state();
     s.session.get(s.views[0].id).unwrap()
 }
 
-fn bytes(h: &Harness<'static, FreakreaderApp>) -> Vec<u8> {
+fn bytes(h: &Harness<'static, FreakReaderApp>) -> Vec<u8> {
     h.state().session.save_bytes(h.state().views[0].id).unwrap().as_ref().clone()
 }
 
-fn select(h: &mut Harness<'static, FreakreaderApp>, names: &[&str]) {
+fn select(h: &mut Harness<'static, FreakReaderApp>, names: &[&str]) {
     let p = &mut h.state_mut().views[0].prepare;
     p.selected = names.first().map(|n| (n.to_string(), 0));
     p.also = names.iter().skip(1).map(|n| (n.to_string(), 0)).collect();

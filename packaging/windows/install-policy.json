@@ -1,6 +1,6 @@
 {
   "id": "freakreader",
-  "name": "Freakreader",
+  "name": "FreakReader",
   "upgradeCode": "91AB6D34-2F72-4841-9ABF-49EA44019617",
   "sources": [
     "freakreader.wxs",
@@ -22,49 +22,49 @@
       "-1",
       "Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\freakreader.exe",
       "",
-      "[#FreakreaderExe]"
+      "[#FreakReaderExe]"
     ],
     [
       "-1",
-      "Software\\Classes\\Freakreader.Document",
+      "Software\\Classes\\FreakReader.Document",
       "",
       "PDF Document"
     ],
     [
       "-1",
-      "Software\\Classes\\Freakreader.Document\\DefaultIcon",
+      "Software\\Classes\\FreakReader.Document\\DefaultIcon",
       "",
-      "\"[#FreakreaderExe]\",-2"
+      "\"[#FreakReaderExe]\",-2"
     ],
     [
       "-1",
-      "Software\\Classes\\Freakreader.Document\\shell\\open\\command",
+      "Software\\Classes\\FreakReader.Document\\shell\\open\\command",
       "",
-      "\"[#FreakreaderExe]\" \"%1\""
+      "\"[#FreakReaderExe]\" \"%1\""
     ],
     [
       "-1",
-      "Software\\Classes\\Freakreader.Document",
+      "Software\\Classes\\FreakReader.Document",
       "TypeOverlay",
       ""
     ],
     [
       "-1",
       "Software\\Classes\\.pdf\\OpenWithProgids",
-      "Freakreader.Document",
+      "FreakReader.Document",
       ""
     ],
     [
       "-1",
       "Software\\Classes\\Applications\\freakreader.exe",
       "FriendlyAppName",
-      "Freakreader"
+      "FreakReader"
     ],
     [
       "-1",
       "Software\\Classes\\Applications\\freakreader.exe\\DefaultIcon",
       "",
-      "\"[#FreakreaderExe]\",-2"
+      "\"[#FreakReaderExe]\",-2"
     ],
     [
       "-1",
@@ -76,253 +76,253 @@
       "-1",
       "Software\\Classes\\Applications\\freakreader.exe\\shell\\open\\command",
       "",
-      "\"[#FreakreaderExe]\" \"%1\""
+      "\"[#FreakReaderExe]\" \"%1\""
     ],
     [
       "-1",
-      "Software\\Freakreader\\Capabilities",
+      "Software\\FreakReader\\Capabilities",
       "ApplicationName",
-      "Freakreader"
+      "FreakReader"
     ],
     [
       "-1",
-      "Software\\Freakreader\\Capabilities",
+      "Software\\FreakReader\\Capabilities",
       "ApplicationDescription",
       "Open-source PDF workbench"
     ],
     [
       "-1",
-      "Software\\Freakreader\\Capabilities",
+      "Software\\FreakReader\\Capabilities",
       "ApplicationIcon",
-      "[#FreakreaderExe],0"
+      "[#FreakReaderExe],0"
     ],
     [
       "-1",
-      "Software\\Freakreader\\Capabilities\\FileAssociations",
+      "Software\\FreakReader\\Capabilities\\FileAssociations",
       ".pdf",
-      "Freakreader.Document"
+      "FreakReader.Document"
     ],
     [
       "-1",
       "Software\\RegisteredApplications",
-      "Freakreader",
-      "Software\\Freakreader\\Capabilities"
+      "FreakReader",
+      "Software\\FreakReader\\Capabilities"
     ],
     [
       "-1",
-      "Software\\Freakreader\\Shortcuts",
+      "Software\\FreakReader\\Shortcuts",
       "StartMenu",
       "#1"
     ],
     [
       "-1",
-      "Software\\Freakreader\\Shortcuts",
+      "Software\\FreakReader\\Shortcuts",
       "Desktop",
       "#1"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.pdf\\shell\\Freakreader.Edit",
+      "Software\\Classes\\SystemFileAssociations\\.pdf\\shell\\FreakReader.Edit",
       "",
-      "Edit with Freakreader"
+      "Edit with FreakReader"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.pdf\\shell\\Freakreader.Edit",
+      "Software\\Classes\\SystemFileAssociations\\.pdf\\shell\\FreakReader.Edit",
       "Icon",
-      "\"[#FreakreaderExe]\",0"
+      "\"[#FreakReaderExe]\",0"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.pdf\\shell\\Freakreader.Edit",
+      "Software\\Classes\\SystemFileAssociations\\.pdf\\shell\\FreakReader.Edit",
       "MultiSelectModel",
       "Document"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.pdf\\shell\\Freakreader.Edit\\command",
+      "Software\\Classes\\SystemFileAssociations\\.pdf\\shell\\FreakReader.Edit\\command",
       "",
-      "\"[#FreakreaderExe]\" \"%1\""
+      "\"[#FreakReaderExe]\" \"%1\""
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.png\\shell\\Freakreader.CreatePdf",
+      "Software\\Classes\\SystemFileAssociations\\.png\\shell\\FreakReader.CreatePdf",
       "",
-      "Create PDF with Freakreader\u2026"
+      "Create PDF with FreakReader\u2026"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.png\\shell\\Freakreader.CreatePdf",
+      "Software\\Classes\\SystemFileAssociations\\.png\\shell\\FreakReader.CreatePdf",
       "MultiSelectModel",
       "Single"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.png\\shell\\Freakreader.CreatePdf\\command",
+      "Software\\Classes\\SystemFileAssociations\\.png\\shell\\FreakReader.CreatePdf\\command",
       "",
-      "\"[#FreakreaderExe]\" --create-images \"%1\""
+      "\"[#FreakReaderExe]\" --create-images \"%1\""
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.jpg\\shell\\Freakreader.CreatePdf",
+      "Software\\Classes\\SystemFileAssociations\\.jpg\\shell\\FreakReader.CreatePdf",
       "",
-      "Create PDF with Freakreader\u2026"
+      "Create PDF with FreakReader\u2026"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.jpg\\shell\\Freakreader.CreatePdf",
+      "Software\\Classes\\SystemFileAssociations\\.jpg\\shell\\FreakReader.CreatePdf",
       "MultiSelectModel",
       "Single"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.jpg\\shell\\Freakreader.CreatePdf\\command",
+      "Software\\Classes\\SystemFileAssociations\\.jpg\\shell\\FreakReader.CreatePdf\\command",
       "",
-      "\"[#FreakreaderExe]\" --create-images \"%1\""
+      "\"[#FreakReaderExe]\" --create-images \"%1\""
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.jpeg\\shell\\Freakreader.CreatePdf",
+      "Software\\Classes\\SystemFileAssociations\\.jpeg\\shell\\FreakReader.CreatePdf",
       "",
-      "Create PDF with Freakreader\u2026"
+      "Create PDF with FreakReader\u2026"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.jpeg\\shell\\Freakreader.CreatePdf",
+      "Software\\Classes\\SystemFileAssociations\\.jpeg\\shell\\FreakReader.CreatePdf",
       "MultiSelectModel",
       "Single"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.jpeg\\shell\\Freakreader.CreatePdf\\command",
+      "Software\\Classes\\SystemFileAssociations\\.jpeg\\shell\\FreakReader.CreatePdf\\command",
       "",
-      "\"[#FreakreaderExe]\" --create-images \"%1\""
+      "\"[#FreakReaderExe]\" --create-images \"%1\""
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.tif\\shell\\Freakreader.CreatePdf",
+      "Software\\Classes\\SystemFileAssociations\\.tif\\shell\\FreakReader.CreatePdf",
       "",
-      "Create PDF with Freakreader\u2026"
+      "Create PDF with FreakReader\u2026"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.tif\\shell\\Freakreader.CreatePdf",
+      "Software\\Classes\\SystemFileAssociations\\.tif\\shell\\FreakReader.CreatePdf",
       "MultiSelectModel",
       "Single"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.tif\\shell\\Freakreader.CreatePdf\\command",
+      "Software\\Classes\\SystemFileAssociations\\.tif\\shell\\FreakReader.CreatePdf\\command",
       "",
-      "\"[#FreakreaderExe]\" --create-images \"%1\""
+      "\"[#FreakReaderExe]\" --create-images \"%1\""
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.tiff\\shell\\Freakreader.CreatePdf",
+      "Software\\Classes\\SystemFileAssociations\\.tiff\\shell\\FreakReader.CreatePdf",
       "",
-      "Create PDF with Freakreader\u2026"
+      "Create PDF with FreakReader\u2026"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.tiff\\shell\\Freakreader.CreatePdf",
+      "Software\\Classes\\SystemFileAssociations\\.tiff\\shell\\FreakReader.CreatePdf",
       "MultiSelectModel",
       "Single"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.tiff\\shell\\Freakreader.CreatePdf\\command",
+      "Software\\Classes\\SystemFileAssociations\\.tiff\\shell\\FreakReader.CreatePdf\\command",
       "",
-      "\"[#FreakreaderExe]\" --create-images \"%1\""
+      "\"[#FreakReaderExe]\" --create-images \"%1\""
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.gif\\shell\\Freakreader.CreatePdf",
+      "Software\\Classes\\SystemFileAssociations\\.gif\\shell\\FreakReader.CreatePdf",
       "",
-      "Create PDF with Freakreader\u2026"
+      "Create PDF with FreakReader\u2026"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.gif\\shell\\Freakreader.CreatePdf",
+      "Software\\Classes\\SystemFileAssociations\\.gif\\shell\\FreakReader.CreatePdf",
       "MultiSelectModel",
       "Single"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.gif\\shell\\Freakreader.CreatePdf\\command",
+      "Software\\Classes\\SystemFileAssociations\\.gif\\shell\\FreakReader.CreatePdf\\command",
       "",
-      "\"[#FreakreaderExe]\" --create-images \"%1\""
+      "\"[#FreakReaderExe]\" --create-images \"%1\""
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.bmp\\shell\\Freakreader.CreatePdf",
+      "Software\\Classes\\SystemFileAssociations\\.bmp\\shell\\FreakReader.CreatePdf",
       "",
-      "Create PDF with Freakreader\u2026"
+      "Create PDF with FreakReader\u2026"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.bmp\\shell\\Freakreader.CreatePdf",
+      "Software\\Classes\\SystemFileAssociations\\.bmp\\shell\\FreakReader.CreatePdf",
       "MultiSelectModel",
       "Single"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.bmp\\shell\\Freakreader.CreatePdf\\command",
+      "Software\\Classes\\SystemFileAssociations\\.bmp\\shell\\FreakReader.CreatePdf\\command",
       "",
-      "\"[#FreakreaderExe]\" --create-images \"%1\""
+      "\"[#FreakReaderExe]\" --create-images \"%1\""
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.jp2\\shell\\Freakreader.CreatePdf",
+      "Software\\Classes\\SystemFileAssociations\\.jp2\\shell\\FreakReader.CreatePdf",
       "",
-      "Create PDF with Freakreader\u2026"
+      "Create PDF with FreakReader\u2026"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.jp2\\shell\\Freakreader.CreatePdf",
+      "Software\\Classes\\SystemFileAssociations\\.jp2\\shell\\FreakReader.CreatePdf",
       "MultiSelectModel",
       "Single"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.jp2\\shell\\Freakreader.CreatePdf\\command",
+      "Software\\Classes\\SystemFileAssociations\\.jp2\\shell\\FreakReader.CreatePdf\\command",
       "",
-      "\"[#FreakreaderExe]\" --create-images \"%1\""
+      "\"[#FreakReaderExe]\" --create-images \"%1\""
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.j2k\\shell\\Freakreader.CreatePdf",
+      "Software\\Classes\\SystemFileAssociations\\.j2k\\shell\\FreakReader.CreatePdf",
       "",
-      "Create PDF with Freakreader\u2026"
+      "Create PDF with FreakReader\u2026"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.j2k\\shell\\Freakreader.CreatePdf",
+      "Software\\Classes\\SystemFileAssociations\\.j2k\\shell\\FreakReader.CreatePdf",
       "MultiSelectModel",
       "Single"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.j2k\\shell\\Freakreader.CreatePdf\\command",
+      "Software\\Classes\\SystemFileAssociations\\.j2k\\shell\\FreakReader.CreatePdf\\command",
       "",
-      "\"[#FreakreaderExe]\" --create-images \"%1\""
+      "\"[#FreakReaderExe]\" --create-images \"%1\""
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.jpx\\shell\\Freakreader.CreatePdf",
+      "Software\\Classes\\SystemFileAssociations\\.jpx\\shell\\FreakReader.CreatePdf",
       "",
-      "Create PDF with Freakreader\u2026"
+      "Create PDF with FreakReader\u2026"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.jpx\\shell\\Freakreader.CreatePdf",
+      "Software\\Classes\\SystemFileAssociations\\.jpx\\shell\\FreakReader.CreatePdf",
       "MultiSelectModel",
       "Single"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.jpx\\shell\\Freakreader.CreatePdf\\command",
+      "Software\\Classes\\SystemFileAssociations\\.jpx\\shell\\FreakReader.CreatePdf\\command",
       "",
-      "\"[#FreakreaderExe]\" --create-images \"%1\""
+      "\"[#FreakReaderExe]\" --create-images \"%1\""
     ]
   ],
   "mode": "dualScope"

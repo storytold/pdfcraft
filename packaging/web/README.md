@@ -1,4 +1,4 @@
-# Hosting Freakreader for the web
+# Hosting FreakReader for the web
 
 `freakreader-web-<version>.zip` (from the GitHub release, or `packaging/web/package.sh`) holds a
 static site in `freakreader-web-<version>/`:
@@ -38,7 +38,7 @@ workspace and Save target stay selected. Click the downloaded file's tab to swit
   `.js` files, and `no-cache` on `index.html`.
 - **HTTPS:** WebGPU (and the clipboard) only work in a secure context, which means `https://`
   or `http://localhost`. Over plain HTTP elsewhere, the app falls back to WebGL2.
-- **No special isolation headers:** Freakreader doesn't use `SharedArrayBuffer`, so it doesn't
+- **No special isolation headers:** FreakReader doesn't use `SharedArrayBuffer`, so it doesn't
   need `Cross-Origin-Opener-Policy` or `Cross-Origin-Embedder-Policy`. If your site already sends
   COEP `require-corp`, also send `Cross-Origin-Resource-Policy: same-origin` (or `cross-origin`
   when the files live on a CDN) on the app's files.
@@ -59,8 +59,10 @@ Local test: `python3 -m http.server 8765` inside the folder, then open http://lo
 
 ## Text recognition (OCR)
 
-Scan & OCR ▸ Recognize Text downloads `models/text-detection.onnx` and
-`models/text-recognition.onnx`, relative to the page, the first time it is opened in a visit.
+Scan & OCR ▸ Recognize Text downloads `models/PP-OCRv5_mobile_det.onnx`,
+`models/latin_PP-OCRv5_mobile_rec.onnx` and `models/latin_PP-OCRv5_mobile_rec.yml` (about 13 MB),
+relative to the page, the first time it is opened in a visit. The browser reads English and the
+accented Latin alphabets; the Greek, Chinese and Japanese recognisers are for the desktop app.
 Keep `models/` beside `index.html`. The app loads only the files whose SHA-256 matches
 `ATTRIBUTION.toml`, so a wrong file fails like a missing one. Their file names carry no content
 hash, so the app asks the server before using a cached copy (`no-cache`): the server must answer
@@ -82,7 +84,7 @@ From a source build, `trunk build --release` doesn't fetch the models. Add them 
 ```html
 <iframe
   src="https://example.com/freakreader/"
-  title="Freakreader PDF workbench"
+  title="FreakReader PDF workbench"
   style="width: 100%; height: 720px; border: 0;"
   allow="fullscreen; clipboard-read; clipboard-write"
   allowfullscreen>
@@ -102,8 +104,8 @@ From a source build, `trunk build --release` doesn't fetch the models. Add them 
 
 ## Same-document host mode (no iframe)
 
-A host application can also run Freakreader from its own document: it loads the wasm-bindgen module
-itself and gives Freakreader one of its own canvases, so there is no iframe and no `?host=parent`.
+A host application can also run FreakReader from its own document: it loads the wasm-bindgen module
+itself and gives FreakReader one of its own canvases, so there is no iframe and no `?host=parent`.
 It opts in with `data-host="page"` on that canvas — the exact value `page` — and the canvas
 keeps the id the app looks up (`id="freakreader"`).
 
@@ -150,17 +152,17 @@ await init({ module_or_path: "./freakreader-web-<hash>_bg.wasm" });
   present it takes precedence, so a same-origin framed page uses the parent bridge, while an
   unframed or cross-origin page gets no bridge and keeps normal downloads.
 
-The messages and both transports are the shared contract of [`craft-web-host`](https://github.com/storytold/craft-libs/tree/main/crates/web-host) (storytold/craft-libs#420), the same for every Craft app: its README lists every message, including `saved`, with the compatibility notes. In `freakreader:ready`, `version` is the contract's (`"1"`) and `appVersion` is this app's release. Freakreader reads bytes, so a host sends `bytes`, not a `File`.
+The messages and both transports are the shared contract of [`craft-web-host`](https://github.com/storytold/craft-libs/tree/main/crates/web-host) (storytold/craft-libs#420), the same for every Craft app: its README lists every message, including `saved`, with the compatibility notes. In `freakreader:ready`, `version` is the contract's (`"1"`) and `appVersion` is this app's release. FreakReader reads bytes, so a host sends `bytes`, not a `File`.
 
 ### Trust and limits
 
-- **Who is trusted.** In page host mode the page and Freakreader share one document, so any script on the page can drive the app: open files in it and receive what it saves. Use this mode only for a page you control. The iframe mode (`?host=parent`) answers only the parent window, on the page's own origin.
+- **Who is trusted.** In page host mode the page and FreakReader share one document, so any script on the page can drive the app: open files in it and receive what it saves. Use this mode only for a page you control. The iframe mode (`?host=parent`) answers only the parent window, on the page's own origin.
 - **Files from the host are untrusted input.** An opened file goes through the same reading as one picked with File ▸ Open or dropped on the window, with the same format limits; before it is copied into the app's memory, its size is checked against the host open limit (512 MiB) and a larger file is refused, and a name is cut to 255 characters.
 - **The event and message names are the interface.** `freakreader:ready`, `freakreader:open`, `freakreader:save`, `freakreader:dirty` and `freakreader:failed`, and the fields they carry (the same as the `?host=parent` messages), stay stable; changing one is a breaking change.
 
 ### Driving it from the page (`window.freakreader`)
 
-`?control` on the page's URL puts `window.freakreader` on the page, from [`craft-web-api`](https://github.com/storytold/craft-libs/tree/main/crates/web-api) (storytold/craft-libs#413), the same shape in every Craft app (`index.html?control`, which can be combined with other flags). It is opt-in because the control channel keeps the accessibility tree of every frame. The browser already exposes Freakreader's canvas (`id="freakreader"`) as `window.freakreader`, so the functions are added to that element. `freakreader.request(method, params)` calls any method of the UI control channel the desktop app serves with `--control` (`ui.state`, `ui.inspect`, `ui.click`, `ui.key`, `ui.set`…; `ui.open` needs a file system, so on the web it answers with an error and a file is dropped on the page instead), and `execute(command, params)` (`ui.command`: a registry command id), `commands()` (`ui.commands`), `docInspect(params)` (`ui.state`), `uiInspect(params)` (`ui.inspect`) and `screenshot(params)` are shortcuts for the common ones. Each returns a Promise that resolves with the method's result and rejects with an `Error`; a call the app does not answer within 30 seconds rejects, and the app may still reach it later and run it (or reject it), as it does for a desktop client that timed out, so a timed-out call is not guaranteed to have been skipped. The API is installed after `freakreader:ready` is posted, and `window.freakreader` is the canvas element before that, so wait for a function rather than for the name: `await new Promise(r => { const t = setInterval(() => typeof freakreader.request === "function" && (clearInterval(t), r()), 50); })`.
+`?control` on the page's URL puts `window.freakreader` on the page, from [`craft-web-api`](https://github.com/storytold/craft-libs/tree/main/crates/web-api) (storytold/craft-libs#413), the same shape in every Craft app (`index.html?control`, which can be combined with other flags). It is opt-in because the control channel keeps the accessibility tree of every frame. The browser already exposes FreakReader's canvas (`id="freakreader"`) as `window.freakreader`, so the functions are added to that element. `freakreader.request(method, params)` calls any method of the UI control channel the desktop app serves with `--control` (`ui.state`, `ui.inspect`, `ui.click`, `ui.key`, `ui.set`…; `ui.open` needs a file system, so on the web it answers with an error and a file is dropped on the page instead), and `execute(command, params)` (`ui.command`: a registry command id), `commands()` (`ui.commands`), `docInspect(params)` (`ui.state`), `uiInspect(params)` (`ui.inspect`) and `screenshot(params)` are shortcuts for the common ones. Each returns a Promise that resolves with the method's result and rejects with an `Error`; a call the app does not answer within 30 seconds rejects, and the app may still reach it later and run it (or reject it), as it does for a desktop client that timed out, so a timed-out call is not guaranteed to have been skipped. The API is installed after `freakreader:ready` is posted, and `window.freakreader` is the canvas element before that, so wait for a function rather than for the name: `await new Promise(r => { const t = setInterval(() => typeof freakreader.request === "function" && (clearInterval(t), r()), 50); })`.
 
 ```js
 const state = await freakreader.docInspect();               // open documents, page, zoom, panels, dialog
@@ -172,7 +174,7 @@ Opening a PDF, handing a saved or exported file to the page, the file name and t
 
 ## Renderer selection and fallback flags
 
-Freakreader renders with wgpu. It uses **WebGPU** when the browser has it and falls back to
+FreakReader renders with wgpu. It uses **WebGPU** when the browser has it and falls back to
 **WebGL2** on its own. URL query flags override this, and they work on the iframe `src` too:
 
 | Flag | Effect |

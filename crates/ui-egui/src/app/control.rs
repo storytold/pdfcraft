@@ -1,7 +1,7 @@
 use super::*;
 use crate::control;
 
-impl FreakreaderApp {
+impl FreakReaderApp {
     /// Enable the UI control channel on `ctx` (opt-in; see [`control`]). Returns a client that
     /// sends requests to this app; [`control::serve`] exposes it on loopback.
     pub fn attach_control(&mut self, ctx: &egui::Context) -> control::ControlClient {
@@ -16,18 +16,6 @@ impl FreakreaderApp {
     pub fn set_option(&mut self, key: &str, value: &str) -> Result<(), String> {
         let view = self.active.and_then(|i| self.views.get_mut(i));
         match (key, view) {
-            ("hotbar-size", _) => {
-                let size: f32 = value.parse().map_err(|_| "hotbar-size must be 24–64 pixels")?;
-                if !size.is_finite() || !(24.0..=64.0).contains(&size) {
-                    return Err("hotbar-size must be 24–64 pixels".into());
-                }
-                self.hotbar.button_size = size;
-            }
-            ("hotbar-full-side", _) => {
-                self.hotbar.full_side = value.parse().map_err(|_| "hotbar-full-side must be true or false")?;
-            }
-            ("hotbar-tools", _) => self.hotbar.set_tools(value)?,
-            ("hotbar-side", _) => self.hotbar.place(value)?,
             ("language", _) => {
                 let language = i18n::normalize_pref(value).ok_or_else(|| {
                     let codes: Vec<&str> = std::iter::once(i18n::AUTO).chain(i18n::Lang::all().map(i18n::Lang::code)).collect();
@@ -46,9 +34,6 @@ impl FreakreaderApp {
             }
             ("show_page_edge_shadows", _) => {
                 self.show_page_edge_shadows = value.parse::<bool>().map_err(|_| "show_page_edge_shadows must be true or false")?;
-            }
-            ("update_check_at_start", _) => {
-                self.update_check_at_start = value.parse::<bool>().map_err(|_| "update_check_at_start must be true or false")?;
             }
             ("scroll_speed", _) => {
                 self.scroll_speed = scroll_speed::ScrollSpeed::parse(value).ok_or("scroll_speed must be slow, normal, or fast")?;
@@ -104,6 +89,7 @@ impl FreakreaderApp {
                     "split" => Some(Dialog::Split),
                     "protect" => Some(Dialog::Protect),
                     "page-boxes" => Some(Dialog::PageBoxes),
+                    "split-spreads" => Some(Dialog::SplitSpreads),
                     "header-footer" => Some(Dialog::Marks(freakreader_engine::MarkKind::HeaderFooter)),
                     "watermark" => Some(Dialog::Marks(freakreader_engine::MarkKind::Watermark)),
                     "background" => Some(Dialog::Marks(freakreader_engine::MarkKind::Background)),
@@ -331,6 +317,7 @@ impl FreakreaderApp {
                     "marquee-zoom" => QuickTool::MarqueeZoom,
                     "snapshot" => QuickTool::Snapshot,
                     "column-select" => QuickTool::ColumnSelect,
+                    "recognize-area" => QuickTool::RecognizeArea,
                     "certify" => QuickTool::SignArea { certify: true },
                     custom if custom.starts_with("custom-stamp-") => {
                         let i: usize = custom[13..].parse().map_err(|_| format!("bad stamp {custom}"))?;

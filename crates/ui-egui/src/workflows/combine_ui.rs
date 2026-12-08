@@ -14,7 +14,7 @@ use egui_extras::{Column, TableBuilder};
 use freakreader_engine::SourceProblem;
 
 use crate::theme::{self, Tokens};
-use crate::{FreakreaderApp, icons, widgets};
+use crate::{FreakReaderApp, icons, widgets};
 
 mod actions;
 mod files;

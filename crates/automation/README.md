@@ -1,6 +1,6 @@
 # freakreader-automation
 
-Agent control for Freakreader: a headless tool table over the engine, and an opt-in MCP server.
+Agent control for FreakReader: a headless tool table over the engine, and an opt-in MCP server.
 
 - **Layer:** L7 (architecture §13), but headless. It depends on `engine`, `render` and `organize`, never on a UI toolkit.
 - **Status:** over a hundred tools; `freakreader-cli tools` lists the current set with their schemas (the count isn't repeated here, so it can't go stale). They cover inspection, rendering, text, page edits and organizing, page labels, bookmarks, comments and their review, form filling and authoring (fields, properties, scripts, data exchange, detection), redaction and sanitizing, password protection and signatures, calibrated 2D measurements and CSV export, adding text, images, links and stamps, optimizing, OCR, printing, export, metadata, undo/redo, save, combine, extract and split. Comment tools take geometry in the same top-left-origin points as everything else, and `comment_add` can mark text by searching for it (`find`). The MCP server also serves the open documents as resources, page images included. The running app's UI is driven separately, through the `ui.*` control channel in `freakreader-ui-egui`.
@@ -39,7 +39,7 @@ DeviceCMYK `k`), so text added to a print file can be 100 K black. `content_list
 - Pages and positions are **1-based**. Rectangles are PDF points with the origin at the top-left of the displayed page.
 - Unknown arguments are rejected, so typos fail loudly.
 - Tools that change a document return its summary (`doc`, `pages`, `dirty`, `undo`, `redo`, …).
-- `comment_image_preview` returns JSON and a PNG: `layer: "background"` (the default) gives the page without the selected image signature/initials; `layer: "image"` gives its embedded image with alpha. The metadata supplies its displayed rectangle, document rotation, `image_rotation` (how far clockwise the image is shown turned: 0 for one placed by Freakreader, which keeps it upright as displayed) and annotation opacity. Each result can be saved with the CLI's `--out`. Cache the background and transform the image for live movement/resizing; `comment_edit` commits the final geometry in one undo step. Previewing never changes the document.
+- `comment_image_preview` returns JSON and a PNG: `layer: "background"` (the default) gives the page without the selected image signature/initials; `layer: "image"` gives its embedded image with alpha. The metadata supplies its displayed rectangle, document rotation, `image_rotation` (how far clockwise the image is shown turned: 0 for one placed by FreakReader, which keeps it upright as displayed) and annotation opacity. Each result can be saved with the CLI's `--out`. Cache the background and transform the image for live movement/resizing; `comment_edit` commits the final geometry in one undo step. Previewing never changes the document.
 - For proportional image signature resizing, use the embedded image layer's width/height ratio rather than a previously stretched annotation rectangle. The GUI preserves this ratio at corners with the opposite corner anchored; edge midpoint handles change only their own axis. `comment_edit` accepts the resulting rectangle.
 - `doc_close` refuses to drop unsaved changes unless `discard_changes: true`. `doc_save` writes atomically, incrementally in place, and in full for a new path. Atomic output writes call `sync_all` on the staging file before replacing the destination. A write or sync error leaves the destination intact, removes staging and leaves the document dirty for retry. A filesystem that does not support syncing returns an error; there is no unsynced fallback. This flushes file contents, but does not guarantee persistence of the parent-directory rename across power loss.
 - With a root set, every read and write path must resolve inside it (symlinks and `..` included). Relative paths resolve inside the root, and `..` is resolved by name before the check. Every path outside the root gets the same refusal (`<path> is outside the allowed directory <root>`), whether or not it exists, so a confined agent can't probe the rest of the disk; on Windows another network share or device path (`\\host\share`, `\\?\UNC\…`, `\\.\…`) is refused without being contacted. "Not found" and other filesystem errors are reported only for paths inside the root. Tools that write several files into a folder name them after the document or input file, with separators, colons and control characters replaced by `_`, so a name can't lead them out of the folder. The root itself must be a folder.
@@ -148,13 +148,13 @@ The release packages ship `freakreader-cli` alongside the desktop app, so no bui
 
 | Install | CLI |
 |---|---|
-| Windows (MSI) | `%LOCALAPPDATA%\Programs\Freakreader\freakreader-cli.exe` by default (`C:\Program Files\Freakreader\freakreader-cli.exe` for an all-users install, under `Program Files (x86)` instead for the 32-bit build, or wherever you installed it otherwise), not on `PATH` |
+| Windows (MSI) | `%LOCALAPPDATA%\Programs\FreakReader\freakreader-cli.exe` by default (`C:\Program Files\FreakReader\freakreader-cli.exe` for an all-users install, under `Program Files (x86)` instead for the 32-bit build, or wherever you installed it otherwise), not on `PATH` |
 | Linux (deb, rpm) | `/usr/bin/freakreader-cli` |
 | macOS | the separate `freakreader-cli-<version>-macos-<arch>.zip` release asset (the `.app` holds only the desktop app) |
 
 ```sh
 # Windows (PowerShell), default install folder
-claude mcp add freakreader -- "$env:LOCALAPPDATA\Programs\Freakreader\freakreader-cli.exe" mcp --root <dir>
+claude mcp add freakreader -- "$env:LOCALAPPDATA\Programs\FreakReader\freakreader-cli.exe" mcp --root <dir>
 # Linux, or macOS with the CLI unzipped onto PATH
 claude mcp add freakreader -- freakreader-cli mcp --root <dir>
 ```
@@ -232,6 +232,38 @@ otherwise). Read-only; copy permission is required. The analysis is
 3. Handle it in `Automation::call`, validating pages and positions with the existing helpers.
 4. Add an end-to-end test in `tests/it/automation.rs`. `tool_table_is_well_formed` checks names, schemas and command links.
 
+
+## Splitting two-page spreads
+
+`page_split_spreads {doc, pages?, landscape_only?, min_ratio?, position?, margin?, order?, dry_run?}`
+turns each scanned page that holds two book pages side by side into two pages, as Organize ▸ Split
+two-page spreads does. Each half is a crop box on the same page content: nothing is re-encoded, the
+scan is stored once, and the other half stays in the file behind the crop box.
+
+| Argument | Default | Meaning |
+| --- | --- | --- |
+| `pages` | all | 1-based pages to consider. |
+| `landscape_only` | `true` | Only pages whose width ÷ height as displayed is above `min_ratio`. A portrait page is split only when `pages` names it and this is `false`. |
+| `min_ratio` | `1.2` | 1 to 10. |
+| `position` | `"auto"` | `"auto"` looks for the gutter in a render of at most 100 dpi (the emptiest column in the middle 40% of the width, or the centre when none stands out); a number is a fixed fraction of the width from the left edge, 0.1 to 0.9. |
+| `margin` | `0` | Points each half keeps from the split line, 0 to 1000. |
+| `order` | `"ltr"` | `"ltr"`: left half first; `"rtl"`: right half first. |
+| `dry_run` | `false` | Only report where each page would be split. |
+
+The result lists, per split page, its 1-based `page`, `position`, `confidence`, `source`
+(`gutter`, `centre` or `fixed`, with a `note` when it fell back to the centre), the new
+`first_page` and `second_page`, `moved_annotations`, `annotations_on_both` and `first_half_only`
+(what the second half does not carry, such as article beads or tagged structure). Bookmarks, links,
+named destinations and page labels that went to a split page go to its first half. The whole
+operation is one undo step, and a failure on any page leaves the document unchanged.
+
+```json
+[
+  { "tool": "doc_open", "args": { "path": "scan.pdf" } },
+  { "tool": "page_split_spreads", "args": { "doc": 1, "margin": 4 } },
+  { "tool": "doc_save", "args": { "doc": 1, "path": "book.pdf" } }
+]
+```
 
 ## Moving several page objects
 
@@ -413,7 +445,7 @@ with an error, and the annotation's own views, lighting and render modes are not
 
 ## Viewer navigation history
 
-A running Freakreader instance launched with `--control FILE` exposes its per-tab history through
+A running FreakReader instance launched with `--control FILE` exposes its per-tab history through
 `freakreader-cli ui --control FILE command id=view.previous_view` and
 `freakreader-cli ui --control FILE command id=view.next_view`. `commands` reports whether each action
 is enabled for the active document. These are the same actions as the rail buttons, View → Page
@@ -464,3 +496,14 @@ updates the same one-word-per-UTF-8-line format OCR Verify uses. Omit add/remove
 The explicit path honors `--root`, including symlink confinement; choose the appropriate
 per-language file used by the UI. Entries are case-insensitive and duplicate-free. Invalid
 or oversized inputs fail before writing (65,536 words, 4 MiB, at most 1,024 bytes per word).
+
+## Recognizing text in an area
+
+`ocr_area_text {doc, page, region}` is Edit ▸ Recognize text in area without the GUI: the text
+inside `region` ([x0, y0, x1, y1] in points from the top-left of the displayed page). Where the
+page has its own text there it comes back as it is (`source: "text_layer"`); otherwise only that
+area is rendered and recognised with the given `engine`, `language` and `dpi` (`source` is the
+engine's id, `ppocr` by default), with `words` and `lowest_band` (`high`, `medium`, `low`, or
+null when no word reported a confidence). It changes nothing and is refused when the document
+forbids copying. The engine reads the area through the same crop as `ocr_recognize`'s and
+`ocr_words`'s `region` (`OcrJob::region_pixels`).

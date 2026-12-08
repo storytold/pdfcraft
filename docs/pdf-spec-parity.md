@@ -4,8 +4,8 @@
 
 > **Last reviewed:** 2026-10-10 · **Last updated:** 2026-11-05 · **Change:** minor (subset standards: the PDF/A rows name 2b and 3b only, and the PDF/X row says what is there — the identification is carried through Combine and can be removed; no verifier, no converter) · **Target:** Adobe Acrobat Pro (Acrobat DC, continuous track 26.002.21931, macOS)
 
-How much of ISO 32000-2 (PDF 2.0) and the PDF subset standards Freakreader implements, set against
-what Acrobat Pro implements. This is Freakreader's equivalent of a "geometry" or "codec" checklist:
+How much of ISO 32000-2 (PDF 2.0) and the PDF subset standards FreakReader implements, set against
+what Acrobat Pro implements. This is FreakReader's equivalent of a "geometry" or "codec" checklist:
 the parts of the format users never see named but always feel. Feature-level detail is in
 `parity/acrobat-features.toml`; the gaps are ranked in [gaps.md](gaps.md).
 
@@ -19,7 +19,7 @@ are borrowed; PDF 2.0 additions and most subset standards are missing. **150–2
 
 ## ISO 32000-2 by clause
 
-| Clause | Topic | Acrobat | Freakreader | Evidence / what's missing |
+| Clause | Topic | Acrobat | FreakReader | Evidence / what's missing |
 |---|---|---|---|---|
 | §7.2–7.5 | Syntax, objects, file structure, xref tables and streams, object streams, hybrid files, incremental updates | full | **own**, tolerant, repairs damaged files | `crates/cos`; corpus 958 files; fuzzed nightly |
 | §7.4 | Stream filters: Flate, LZW, ASCII85, ASCIIHex, RunLength, predictors | full | **own** | `crates/filters` |
@@ -59,7 +59,7 @@ are borrowed; PDF 2.0 additions and most subset standards are missing. **150–2
 
 ## Annotations (§12.5.6)
 
-| Type | Acrobat | Freakreader | Notes |
+| Type | Acrobat | FreakReader | Notes |
 |---|---|---|---|
 | Text (note), Popup | create, edit | create, edit; pop-ups not movable windows | `comment.popups` planned |
 | Link | create, edit | create, edit, from URLs | `edit.link-*` |
@@ -80,10 +80,10 @@ are borrowed; PDF 2.0 additions and most subset standards are missing. **150–2
 
 ## Actions (§12.6.4)
 
-| Action | Acrobat | Freakreader |
+| Action | Acrobat | FreakReader |
 |---|---|---|
 | GoTo | yes | yes (page with Fit; named destinations and zoom partial) |
-| GoToR | yes | partial: local PDF paths open in a Freakreader tab; `/F` strings and file-spec dictionaries (`/UF`, then `/F`), source-relative paths, and explicit numeric-page destinations are supported. Automation uses the same resolver and `--root` confinement. Named destinations open at the target's default view with a warning; `/NewWindow` is a tab hint. Network/URL file systems are refused. |
+| GoToR | yes | partial: local PDF paths open in a FreakReader tab; `/F` strings and file-spec dictionaries (`/UF`, then `/F`), source-relative paths, and explicit numeric-page destinations are supported. Automation uses the same resolver and `--root` confinement. Named destinations open at the target's default view with a warning; `/NewWindow` is a tab hint. Network/URL file systems are refused. |
 | GoToE | yes | none (preserved; the Optimizer can remove invalid ones) |
 | Launch | yes (restricted) | none |
 | Thread | yes | none |
@@ -100,7 +100,7 @@ are borrowed; PDF 2.0 additions and most subset standards are missing. **150–2
 
 ## Digital signatures (§12.8, ETSI EN 319 142 PAdES)
 
-| Capability | Acrobat | Freakreader |
+| Capability | Acrobat | FreakReader |
 |---|---|---|
 | Sub-filters `adbe.pkcs7.detached`, `ETSI.CAdES.detached`; read `adbe.pkcs7.sha1`, `adbe.x509.rsa_sha1` | yes | yes |
 | PAdES B-B | yes | yes (PKCS #12, macOS Keychain, Windows store with PIN) |
@@ -116,7 +116,7 @@ are borrowed; PDF 2.0 additions and most subset standards are missing. **150–2
 
 ## Subset standards
 
-| Standard | Acrobat | Freakreader | Hours |
+| Standard | Acrobat | FreakReader | Hours |
 |---|---|---|---|
 | PDF/A-1a/b (ISO 19005-1) | verify, convert | none | |
 | PDF/A-2a/b/u, PDF/A-3a/b/u | verify, convert | **partial**: 2b and 3b structural rules and conversion (sRGB intent; not CMYK) | |

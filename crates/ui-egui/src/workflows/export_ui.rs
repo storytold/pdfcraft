@@ -10,7 +10,7 @@ use freakreader_engine::export::{ExportSource, Exporter, ImageFormat};
 
 use crate::marks_ui::PageRange;
 use crate::theme::{self, Tokens};
-use crate::{FreakreaderApp, widgets};
+use crate::{FreakReaderApp, widgets};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExportKind {
@@ -38,7 +38,7 @@ impl Default for ExportDraft {
 /// Progress of a background export: (done, total, final message once finished).
 pub type ExportStatus = Arc<Mutex<Option<(usize, usize, Option<String>)>>>;
 
-pub(crate) fn body(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &Tokens, kind: ExportKind) -> (bool, bool) {
+pub(crate) fn body(ui: &mut egui::Ui, app: &mut FreakReaderApp, t: &Tokens, kind: ExportKind) -> (bool, bool) {
     let count = app.active_ids().and_then(|(_, id)| app.session.get(id)).map(|d| d.info.pages.len()).unwrap_or(0);
     let d = &mut app.export_draft;
     ui.label(
@@ -222,7 +222,7 @@ fn run(task: ExportTask<'_>, mut sink: impl FnMut(&str, Vec<u8>) -> Result<(), S
     }
 }
 
-impl FreakreaderApp {
+impl FreakReaderApp {
     /// Start exporting the active document with the dialog's settings.
     pub(crate) fn start_export(&mut self, kind: ExportKind) {
         // What's typed in a form field is part of the document (#166).

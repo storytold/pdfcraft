@@ -4,12 +4,12 @@ use egui::Pos2;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use freakreader_engine::LinkAction;
-use freakreader_ui_egui::{Dialog, FreakreaderApp};
+use freakreader_ui_egui::{Dialog, FreakReaderApp};
 
-fn harness() -> Harness<'static, FreakreaderApp> {
+fn harness() -> Harness<'static, FreakReaderApp> {
     // 60 fps steps, so two clicks fall inside egui's double-click window.
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_eframe(|_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("form.pdf", None, include_bytes!("../data/form.pdf").to_vec()).unwrap();
         app.set_option("zoom", "150").unwrap();
@@ -19,13 +19,13 @@ fn harness() -> Harness<'static, FreakreaderApp> {
     h
 }
 
-fn at(h: &Harness<'static, FreakreaderApp>, x: f32, y: f32) -> Pos2 {
+fn at(h: &Harness<'static, FreakReaderApp>, x: f32, y: f32) -> Pos2 {
     let r = h.state().views[0].page_screen_rect(0).unwrap();
     let k = r.width() / 300.0;
     r.min + egui::vec2(x * k, y * k)
 }
 
-fn drag(h: &mut Harness<'static, FreakreaderApp>, a: Pos2, b: Pos2) {
+fn drag(h: &mut Harness<'static, FreakReaderApp>, a: Pos2, b: Pos2) {
     h.hover_at(a);
     h.run_steps(1);
     h.drag_at(a);
@@ -38,7 +38,7 @@ fn drag(h: &mut Harness<'static, FreakreaderApp>, a: Pos2, b: Pos2) {
     h.run_steps(3);
 }
 
-fn links(h: &Harness<'static, FreakreaderApp>) -> Vec<freakreader_engine::LinkItem> {
+fn links(h: &Harness<'static, FreakReaderApp>) -> Vec<freakreader_engine::LinkItem> {
     let s = h.state();
     s.session.get(s.views[0].id).unwrap().links().to_vec()
 }
@@ -120,14 +120,14 @@ trailer << /Root 1 0 R >>
 fn an_appearance_edit_keeps_the_destination_as_written() {
     use freakreader_render::{DestView, LinkTarget};
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("positioned.pdf", None, POSITIONED.to_vec()).unwrap();
         app
     });
     h.run_steps(6);
     let positioned = LinkTarget::Page(0, DestView::Xyz { left: Some(100.0), top: Some(300.0), zoom: Some(2.0) });
-    let target = |h: &Harness<'static, FreakreaderApp>| {
+    let target = |h: &Harness<'static, FreakReaderApp>| {
         let s = h.state();
         s.session.get(s.views[0].id).unwrap().info.links[0].target.clone()
     };
@@ -165,7 +165,7 @@ fn removing_all_links_and_undo() {
     assert_eq!(links(&h).len(), 1);
 }
 
-fn right_click(h: &mut Harness<'static, FreakreaderApp>, p: Pos2) {
+fn right_click(h: &mut Harness<'static, FreakReaderApp>, p: Pos2) {
     h.hover_at(p);
     h.run_steps(1);
     h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Secondary, pressed: true, modifiers: Default::default() });

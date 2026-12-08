@@ -5,7 +5,7 @@ use egui::{Align2, CornerRadius, Rect, Sense, Stroke, vec2};
 use freakreader_engine::catalog::{Availability, TOOL_GROUPS};
 
 use crate::theme::{self, Tokens};
-use crate::{FreakreaderApp, icons};
+use crate::{FreakReaderApp, icons};
 
 struct Hit {
     /// The tool panel to open (tools and catalogue items); `None` for plain commands.
@@ -44,7 +44,7 @@ fn score_for_direction(hay: &str, needle: &str, rtl: bool) -> Option<usize> {
 }
 
 /// Draw the command palette and dispatch the chosen command or tool group.
-pub fn show(app: &mut FreakreaderApp, ctx: &egui::Context) {
+pub fn show(app: &mut FreakReaderApp, ctx: &egui::Context) {
     let palette_rect_id = egui::Id::unique("palette_rect");
     if !app.palette_open {
         return;

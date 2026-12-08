@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use crate::canvas::PageToolContext;
 use crate::theme::{self, Tokens};
-use crate::{FreakreaderApp, LeftPanel, icons, widgets};
+use crate::{FreakReaderApp, LeftPanel, icons, widgets};
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Shape, Stroke, Vec2, pos2, vec2};
 use freakreader_cos::ObjRef;
 use freakreader_engine::form_scripts::{CalcOp, Calculate, format_value};
@@ -626,7 +626,7 @@ fn explained(issues: &[CalculationIssue]) -> String {
 }
 
 /// The Calculation order page; Back returns to Prepare a form.
-pub(crate) fn panel(app: &mut FreakreaderApp, ui: &mut egui::Ui, t: &Tokens) {
+pub(crate) fn panel(app: &mut FreakReaderApp, ui: &mut egui::Ui, t: &Tokens) {
     let (back, close) = crate::panels::panel_header(ui, t, "Calculation order", Some(("chevron-left", tl!("Back to Prepare a form"))));
     if back {
         app.left = LeftPanel::Tool("form");

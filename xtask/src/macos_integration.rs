@@ -37,17 +37,17 @@ struct Probe {
 pub fn run(args: &[String]) -> anyhow::Result<()> {
     let options = parse_args(args)?;
     if options.help {
-        println!("Usage: cargo xtask macos-integration [--bundle Freakreader.app] [--pdf file.pdf]");
+        println!("Usage: cargo xtask macos-integration [--bundle FreakReader.app] [--pdf file.pdf]");
         return Ok(());
     }
     let mut report = String::new();
-    writeln!(report, "Freakreader macOS integration diagnostics")?;
+    writeln!(report, "FreakReader macOS integration diagnostics")?;
     writeln!(report, "target: {} / {}", std::env::consts::OS, std::env::consts::ARCH)?;
     writeln!(report, "os version: {}", os_version())?;
 
     match options.bundle.as_deref() {
         Some(bundle) => write_bundle_report(&mut report, bundle)?,
-        None => writeln!(report, "bundle: not supplied (use --bundle /path/to/Freakreader.app)")?,
+        None => writeln!(report, "bundle: not supplied (use --bundle /path/to/FreakReader.app)")?,
     }
 
     write_tool_report(&mut report, "quick look", "qlmanage", &["-m", "plugins"])?;
@@ -110,7 +110,7 @@ fn write_bundle_report(report: &mut String, bundle: &Path) -> anyhow::Result<()>
         writeln!(report, "  bundle identifier: {bundle_id}")?;
         writeln!(report, "  minimum macOS: {minimum}")?;
         writeln!(report, "  PDF registration: {}", pdf_registration(text))?;
-        let executable = plist_value(text, "CFBundleExecutable").unwrap_or_else(|| "Freakreader".into());
+        let executable = plist_value(text, "CFBundleExecutable").unwrap_or_else(|| "FreakReader".into());
         write_architecture_report(report, &contents.join("MacOS").join(executable))?;
     } else if plist.exists() {
         writeln!(report, "  Info.plist: present but not UTF-8 XML (binary plist inspection unavailable)")?;
@@ -316,8 +316,8 @@ mod tests {
     #[test]
     fn parses_optional_paths() {
         assert_eq!(
-            parse_args(&args(&["--bundle", "Freakreader.app", "--pdf", "fixture.pdf"])).expect("arguments"),
-            Options { help: false, bundle: Some("Freakreader.app".into()), pdf: Some("fixture.pdf".into()) }
+            parse_args(&args(&["--bundle", "FreakReader.app", "--pdf", "fixture.pdf"])).expect("arguments"),
+            Options { help: false, bundle: Some("FreakReader.app".into()), pdf: Some("fixture.pdf".into()) }
         );
     }
 

@@ -5,7 +5,7 @@ use egui::{Align, Layout};
 use freakreader_engine::pdfa::{Issue, Level};
 
 use crate::theme::{self, Tokens};
-use crate::{FreakreaderApp, widgets};
+use crate::{FreakReaderApp, widgets};
 
 /// The dialog's state: the chosen level and the last result.
 #[derive(Clone, Debug, PartialEq)]
@@ -21,7 +21,7 @@ impl Default for PdfaState {
     }
 }
 
-impl FreakreaderApp {
+impl FreakReaderApp {
     pub fn pdfa_verify(&mut self) {
         let Some((_, id)) = self.active_ids() else { return };
         let level = self.pdfa.level;
@@ -36,7 +36,7 @@ impl FreakreaderApp {
             let left = self.pdfa.issues.as_ref().map_or(0, Vec::len);
             self.notify(if left == 0 {
                 crate::i18n::fmt(
-                    tl!("Freakreader's checks now find no problems for {level}. This is not a validator result. Save to keep the changes."),
+                    tl!("FreakReader's checks now find no problems for {level}. This is not a validator result. Save to keep the changes."),
                     &[("level", level.label())],
                 )
             } else if left == 1 {
@@ -49,7 +49,7 @@ impl FreakreaderApp {
 }
 
 /// Returns `true` to close.
-pub(crate) fn body(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &Tokens) -> bool {
+pub(crate) fn body(ui: &mut egui::Ui, app: &mut FreakReaderApp, t: &Tokens) -> bool {
     ui.label(egui::RichText::new("PDF/A").font(theme::semibold(18.0)));
     ui.add_space(6.0);
     let declared = app.active_ids().and_then(|(_, id)| app.session.get(id)).map(|d| d.standards()).unwrap_or_default();
@@ -95,7 +95,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &Tokens) -> b
                 }
                 Some(v) if v.is_empty() => {
                     ui.label(crate::i18n::fmt(
-                        tl!("Freakreader's checks found no problems for {level}. This is not a validator result."),
+                        tl!("FreakReader's checks found no problems for {level}. This is not a validator result."),
                         &[("level", app.pdfa.level.label())],
                     ));
                 }
@@ -138,7 +138,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &Tokens) -> b
 
 #[cfg(test)]
 mod wording_tests {
-    /// The Standards panel reports what Freakreader's own checks found; only a run of an external
+    /// The Standards panel reports what FreakReader's own checks found; only a run of an external
     /// validator can state the stronger thing, and none is recorded here.
     #[test]
     fn no_standards_panel_wording_claims_conformance() {

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build Freakreader for FreeBSD and package it:
+# Build FreakReader for FreeBSD and package it:
 #   $DIST/freakreader-<version>-freebsd-<arch>.tar.gz   a /usr/local-style tree (bin/, share/)
 #
 # Extract it into /usr/local (or anywhere, and run bin/freakreader from there). The desktop entry,
@@ -48,7 +48,7 @@ if [[ -n "${CARGO_BUILD_TARGET:-}" ]] && [[ "$(uname -s)" != FreeBSD ]]; then
 fi
 BASENAME="freakreader-$VERSION-freebsd-$ARCH"
 
-echo "==> Freakreader $VERSION for FreeBSD $ARCH"
+echo "==> FreakReader $VERSION for FreeBSD $ARCH"
 
 if [[ "$SKIP_BUILD" = 0 ]]; then
   (cd "$ROOT" && cargo build --release --locked ${CARGO_BUILD_TARGET:+--target "$CARGO_BUILD_TARGET"} -p freakreader -p freakreader-cli)

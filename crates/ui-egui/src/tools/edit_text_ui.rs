@@ -1287,8 +1287,8 @@ C", &picked
     }
 
     /// An app with one text document open, and an editor on its first paragraph.
-    fn preview_app() -> (crate::FreakreaderApp, LineEditor) {
-        let mut app = crate::FreakreaderApp::new();
+    fn preview_app() -> (crate::FreakReaderApp, LineEditor) {
+        let mut app = crate::FreakReaderApp::new();
         let bytes = app.session.create_from_text("Preview", "Preview text").unwrap();
         app.open_bytes("preview.pdf", None, bytes.as_ref().clone()).unwrap();
         let doc = app.session.get(app.views[0].id).unwrap();
@@ -1432,9 +1432,9 @@ C", &picked
             across: [x1 - x0, 0.0],
             up: [0.0, 0.718 * size],
             confidence: None,
-            source: "ocrs".into(),
+            source: "ppocr".into(),
         };
-        let mut app = crate::FreakreaderApp::new();
+        let mut app = crate::FreakReaderApp::new();
         let png = freakreader_engine::export::encode_png(200, 100, &[235u8; 200 * 100 * 4]).unwrap();
         let bytes = app.session.create_from_images(&[("scan.png".into(), png)]).unwrap();
         app.open_bytes("scan.pdf", None, bytes.as_ref().clone()).unwrap();

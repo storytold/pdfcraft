@@ -1,0 +1,27 @@
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{freakreaderlayout}[2026/11/17 FreakReader layout oracle brackets]
+\RequirePackage{etoolbox}
+\def\freakreader@s#1{\special{freakreader:layout:#1}}
+\newcommand*\freakreaderopen[1]{\freakreader@s{open:#1}}
+\newcommand*\freakreaderclose[1]{\freakreader@s{close:#1}}
+\newcommand*\freakreaderenv[1]{\def\freakreader@env{#1}}
+\newcommand*\freakreaderbegin[1]{\special{freakreader:eq:#1:begin}}
+\newcommand*\freakreaderend[1]{\special{freakreader:eq:#1:end}}
+% The kind of the next paragraph: a one-shot (heading, title, footnote) or the environment's.
+\def\freakreader@env{par}
+\global\let\freakreader@next\@empty
+\def\freakreader@kind{\ifx\freakreader@next\@empty\freakreader@env\else\freakreader@next\fi}
+\AddToHook{para/begin}{\freakreader@s{par:begin:\freakreader@kind:\the\currentgrouplevel}\global\let\freakreader@next\@empty}
+\AddToHook{para/end}{\freakreader@s{par:end:\the\currentgrouplevel}}
+\def\freakreader@fail#1{\PackageError{freakreaderlayout}{cannot patch #1}{}}
+\pretocmd\@startsection{\gdef\freakreader@next{heading#2}}{}{\freakreader@fail{startsection}}
+\pretocmd\@maketitle{\gdef\freakreader@next{title}\def\freakreader@env{other}}{}{\freakreader@fail{maketitle}}
+\pretocmd\@footnotetext{\gdef\freakreader@next{footnote}}{}{\freakreader@fail{footnotetext}}
+\AtBeginEnvironment{abstract}{\def\freakreader@env{abstract}}
+\let\freakreader@footnoterule\footnoterule
+\def\footnoterule{\freakreader@s{open:skip}\freakreader@footnoterule\freakreader@s{close:skip}}
+\patchcmd\@outputpage{{\@thehead}}{{\freakreader@s{open:head}\freakreader@numbered\@thehead\freakreader@s{close:head}}}{}{\freakreader@fail{head}}
+\patchcmd\@outputpage{{\@thefoot}}{{\freakreader@s{open:foot}\freakreader@numbered\@thefoot\freakreader@s{close:foot}}}{}{\freakreader@fail{foot}}
+\def\freakreader@numbered{\let\freakreader@thepage\thepage\def\thepage{\freakreader@s{open:pagenum}\freakreader@thepage\freakreader@s{close:pagenum}}}
+% amsmath's \maketag@@@, with the equation number bracketed as the math oracle brackets it.
+\@ifpackageloaded{amsmath}{\def\maketag@@@#1{\hbox{\m@th\normalfont\special{freakreader:tag:begin}#1\special{freakreader:tag:end}}}}{}

@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 
 /// The paper list and the generated files, relative to the repository root.
 pub const DATA_DIR: &str = "crates/render/tests/data/layout/oracle";
-pub(crate) const PACKAGE: &str = "pdfcraftlayout.sty";
+pub(crate) const PACKAGE: &str = "freakreaderlayout.sty";
 /// Most pages one paper may have.
 const MAX_PAGES: usize = 12;
 
@@ -285,7 +285,7 @@ impl Writer<'_> {
         };
         let body = if env == "wide" && self.twocolumn { body.replacen("\\le", "\\\\ \\le", 1) } else { body.to_owned() };
         // On lines of their own so that no space lands beside a bracket.
-        let _ = write!(self.out, "%\n{open}\\pdfcraftbegin{{{id}}}%\n{body}%\n\\pdfcraftend{{{id}}}{close}\n");
+        let _ = write!(self.out, "%\n{open}\\freakreaderbegin{{{id}}}%\n{body}%\n\\freakreaderend{{{id}}}{close}\n");
         Ok(())
     }
 
@@ -310,8 +310,8 @@ impl Writer<'_> {
             }
             format!("\\begin{{tabular}}{{lrr}}\\hline\nname & size & count \\\\ \\hline\n{rows}\\hline\n\\end{{tabular}}")
         };
-        let cap = format!("\\pdfcraftopen{{caption}}%\n\\caption{{{caption}}}\\par\n\\pdfcraftclose{{caption}}%\n");
-        let body = format!("\\pdfcraftopen{{float}}%\n{content}\\par\n\\pdfcraftclose{{float}}%\n");
+        let cap = format!("\\freakreaderopen{{caption}}%\n\\caption{{{caption}}}\\par\n\\freakreaderclose{{caption}}%\n");
+        let body = format!("\\freakreaderopen{{float}}%\n{content}\\par\n\\freakreaderclose{{float}}%\n");
         // A table's caption goes above it, a figure's below.
         let inner = if what == "table" { format!("{cap}{body}") } else { format!("{body}{cap}") };
         let _ = write!(self.out, "\\begin{{{env}}}[{placement}]\\centering\n{inner}\\end{{{env}}}\n");
@@ -369,7 +369,7 @@ impl Writer<'_> {
                     bail!("`{line}`: itemize or enumerate");
                 }
                 let n = args.get(1).and_then(|n| n.parse::<usize>().ok()).unwrap_or(3);
-                let _ = writeln!(self.out, "\\begin{{{env}}}\\pdfcraftenv{{item}}");
+                let _ = writeln!(self.out, "\\begin{{{env}}}\\freakreaderenv{{item}}");
                 for _ in 0..n {
                     let k = 1 + self.rng.below(2);
                     let _ = writeln!(self.out, "\\item {}", sentences(&mut self.rng, k));
@@ -393,7 +393,7 @@ fn source(paper: &Paper) -> anyhow::Result<String> {
     if let Some(g) = &paper.geometry {
         let _ = writeln!(w.out, "\\usepackage[{g}]{{geometry}}");
     }
-    let _ = write!(w.out, "\\usepackage{{pdfcraftlayout}}\n\\pagestyle{{{}}}\n", paper.pagestyle);
+    let _ = write!(w.out, "\\usepackage{{freakreaderlayout}}\n\\pagestyle{{{}}}\n", paper.pagestyle);
     // No inline formula breaks across lines, so a line's mathematics stays on it.
     // The item bullet from CMSY: the kernel's \\textbullet would load a TS1 (cm-super) font.
     w.out.push_str("\\renewcommand\\labelitemi{$\\bullet$}\n");

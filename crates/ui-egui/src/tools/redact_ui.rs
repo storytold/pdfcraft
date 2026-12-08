@@ -10,7 +10,7 @@ use freakreader_render::DocInfo;
 use crate::canvas::{DocView, PageToolContext, PageXform};
 use crate::page_cursor::Layer;
 use crate::theme::Tokens;
-use crate::{FreakreaderApp, widgets};
+use crate::{FreakReaderApp, widgets};
 
 /// Width of each redaction code check box in the Redaction Tool Properties grid.
 const CODE_WIDTH: f32 = 80.0;
@@ -296,7 +296,7 @@ pub(crate) fn paint(painter: &egui::Painter, page: usize, view: &DocView, pointe
     }
 }
 
-impl FreakreaderApp {
+impl FreakReaderApp {
     /// Mark every match of the search draft on every page; returns how many were marked.
     pub fn redact_search(&mut self) -> usize {
         let Some((_, id)) = self.active_ids() else { return 0 };
@@ -632,7 +632,7 @@ pub struct HiddenDraft {
     pub found: Vec<(freakreader_engine::Hidden, usize, bool)>,
 }
 
-impl FreakreaderApp {
+impl FreakReaderApp {
     pub fn open_remove_hidden(&mut self) {
         let Some((_, id)) = self.active_ids() else { return };
         let Some(doc) = self.session.get(id) else { return };

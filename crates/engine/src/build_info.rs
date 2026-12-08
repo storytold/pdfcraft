@@ -1,7 +1,6 @@
 //! What this build calls itself. A local or patched build sets `FREAKREADER_BUILD_LABEL` at compile
 //! time (`FREAKREADER_BUILD_LABEL=titlebar cargo build`, or through `packaging/linux/package.sh`), so
-//! it can be told from the release of the same version. The version itself stays the release's:
-//! the update check compares it with published releases.
+//! it can be told from the release of the same version. The version itself stays the release's.
 
 /// The release version from the workspace `Cargo.toml`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -1,6 +1,6 @@
 //! TeX as an oracle: compile a LaTeX document and let `dvitype` list every glyph (font, size,
 //! code, position), rule and `\special` TeX set, as the truth that the layout, reference and
-//! bibliography oracles ([`layout`], [`refs`], [`bib`]) score Freakreader's page reading against.
+//! bibliography oracles ([`layout`], [`refs`], [`bib`]) score FreakReader's page reading against.
 //!
 //! Running TeX goes through the oracle policy of this crate: [`Tex::find`] reports a missing
 //! `pdflatex` or `dvitype` as [`crate::Absent`], a skip or a failure as [`crate::REQUIRED_VAR`] says.
@@ -10,6 +10,7 @@
 pub mod bib;
 mod dvi;
 pub mod layout;
+pub mod ocr;
 pub mod refs;
 
 pub use dvi::{DviPage, Item, MAX_EVENT_BYTES, MAX_ITEMS, MAX_PAGES, Mark, Owner, parse_dvitype};

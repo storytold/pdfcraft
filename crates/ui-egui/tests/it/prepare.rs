@@ -6,16 +6,16 @@ use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{Queryable, by};
 use freakreader_engine::field_table::TableColumn;
-use freakreader_ui_egui::{Dialog, FreakreaderApp, QuickTool};
+use freakreader_ui_egui::{Dialog, FreakReaderApp, QuickTool};
 
-fn harness() -> Harness<'static, FreakreaderApp> {
+fn harness() -> Harness<'static, FreakReaderApp> {
     harness_with("form.pdf", include_bytes!("../data/form.pdf").to_vec())
 }
 
-fn harness_with(name: &'static str, bytes: Vec<u8>) -> Harness<'static, FreakreaderApp> {
+fn harness_with(name: &'static str, bytes: Vec<u8>) -> Harness<'static, FreakReaderApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         cc.egui_ctx.options_mut(|options| options.warn_on_id_clash = true);
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes(name, None, bytes).unwrap();
         app.set_option("zoom", "150").unwrap();
@@ -26,13 +26,13 @@ fn harness_with(name: &'static str, bytes: Vec<u8>) -> Harness<'static, Freakrea
 }
 
 /// A point on page 1 at (x, y) points from its top-left.
-fn at(h: &Harness<'static, FreakreaderApp>, x: f32, y: f32) -> Pos2 {
+fn at(h: &Harness<'static, FreakReaderApp>, x: f32, y: f32) -> Pos2 {
     let r = h.state().views[0].page_screen_rect(0).expect("on screen");
     let k = r.width() / 300.0;
     r.min + egui::vec2(x * k, y * k)
 }
 
-fn drag(h: &mut Harness<'static, FreakreaderApp>, a: Pos2, b: Pos2) {
+fn drag(h: &mut Harness<'static, FreakReaderApp>, a: Pos2, b: Pos2) {
     h.hover_at(a);
     h.run_steps(1);
     h.drag_at(a);
@@ -45,17 +45,17 @@ fn drag(h: &mut Harness<'static, FreakreaderApp>, a: Pos2, b: Pos2) {
     h.run_steps(4);
 }
 
-fn names(h: &Harness<'static, FreakreaderApp>) -> Vec<String> {
+fn names(h: &Harness<'static, FreakReaderApp>) -> Vec<String> {
     let s = h.state();
     s.session.get(s.views[0].id).unwrap().form.iter().map(|f| f.name.clone()).collect()
 }
 
-fn rect_of(h: &Harness<'static, FreakreaderApp>, name: &str) -> [f64; 4] {
+fn rect_of(h: &Harness<'static, FreakReaderApp>, name: &str) -> [f64; 4] {
     let s = h.state();
     s.session.get(s.views[0].id).unwrap().form.iter().find(|f| f.name == name).unwrap().widgets[0].rect
 }
 
-fn text_center_near(h: &Harness<'static, FreakreaderApp>, label: &str, expected: Pos2) -> Option<Pos2> {
+fn text_center_near(h: &Harness<'static, FreakReaderApp>, label: &str, expected: Pos2) -> Option<Pos2> {
     h.output()
         .shapes
         .iter()
@@ -346,7 +346,7 @@ const REFUSAL: &str = "A script edited here can be at most 256 KiB long; that ch
 const MAX_EDITED_SCRIPT: usize = 256 * 1024;
 
 /// The harness in Prepare Form, with `city`'s calculation set to `js`, a script of its own.
-fn with_calculate_script(js: &str) -> Harness<'static, FreakreaderApp> {
+fn with_calculate_script(js: &str) -> Harness<'static, FreakReaderApp> {
     let mut h = harness();
     set_calculate_script(&mut h, js);
     h.state_mut().execute("form.prepare");
@@ -355,14 +355,14 @@ fn with_calculate_script(js: &str) -> Harness<'static, FreakreaderApp> {
 }
 
 /// Sets `city`'s calculate script, as form_set_script does.
-fn set_calculate_script(h: &mut Harness<'static, FreakreaderApp>, js: &str) {
+fn set_calculate_script(h: &mut Harness<'static, FreakReaderApp>, js: &str) {
     let edit = freakreader_engine::Edit::SetFieldScript { name: "city".into(), event: "calculate".into(), script: Some(js.into()) };
     assert!(h.state_mut().apply_edit(edit));
     h.run_steps(2);
 }
 
 /// Opens Field Properties of `name` on the Calculate tab.
-fn open_calculate(h: &mut Harness<'static, FreakreaderApp>, name: &str) {
+fn open_calculate(h: &mut Harness<'static, FreakReaderApp>, name: &str) {
     h.state_mut().open_field_props(name, 0);
     h.run_steps(2);
     h.get_by_label("Calculate").click();
@@ -370,43 +370,43 @@ fn open_calculate(h: &mut Harness<'static, FreakreaderApp>, name: &str) {
 }
 
 /// Clicks the dialog button `label` (OK or Cancel).
-fn press(h: &mut Harness<'static, FreakreaderApp>, label: &str) {
+fn press(h: &mut Harness<'static, FreakReaderApp>, label: &str) {
     h.get_by_label(label).click();
     h.run_steps(3);
 }
 
 /// Clicks the Calculate tab's radio `label`.
-fn choose(h: &mut Harness<'static, FreakreaderApp>, label: &str) {
+fn choose(h: &mut Harness<'static, FreakReaderApp>, label: &str) {
     h.get_by_role_and_label(Role::RadioButton, label).click();
     h.run_steps(2);
 }
 
 /// Whether the Calculate tab's radio `label` is selected.
-fn chosen(h: &Harness<'static, FreakreaderApp>, label: &str) -> bool {
+fn chosen(h: &Harness<'static, FreakReaderApp>, label: &str) -> bool {
     use egui_kittest::kittest::NodeT;
     h.get_by_role_and_label(Role::RadioButton, label).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
 }
 
 /// `city`'s calculation as the document has it: the recognised one and the script of its own.
-fn city_calculation(h: &Harness<'static, FreakreaderApp>) -> (freakreader_engine::form_scripts::Calculate, Option<String>) {
+fn city_calculation(h: &Harness<'static, FreakReaderApp>) -> (freakreader_engine::form_scripts::Calculate, Option<String>) {
     let s = h.state();
     let f = s.session.get(s.views[0].id).unwrap().form.iter().find(|f| f.name == "city").unwrap().clone();
     (f.actions.calculate, f.actions.scripts.calculate)
 }
 
 /// What each multi-line box on the tab holds.
-fn script_boxes(h: &Harness<'static, FreakreaderApp>) -> Vec<String> {
+fn script_boxes(h: &Harness<'static, FreakReaderApp>) -> Vec<String> {
     h.query_all_by_role(Role::MultilineTextInput).filter_map(|n| n.value()).collect()
 }
 
 /// The script box's description: what a screen reader says about it besides its text.
-fn script_box_description(h: &Harness<'static, FreakreaderApp>) -> Option<String> {
+fn script_box_description(h: &Harness<'static, FreakReaderApp>) -> Option<String> {
     use egui_kittest::kittest::NodeT;
     h.get_by_role_and_label(Role::MultilineTextInput, CUSTOM).accesskit_node().description()
 }
 
 /// Selects everything in the script box and types `text` over it.
-fn retype_script(h: &mut Harness<'static, FreakreaderApp>, text: &str) {
+fn retype_script(h: &mut Harness<'static, FreakReaderApp>, text: &str) {
     h.get_by_role(Role::MultilineTextInput).click();
     h.run_steps(1);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
@@ -415,7 +415,7 @@ fn retype_script(h: &mut Harness<'static, FreakreaderApp>, text: &str) {
 }
 
 /// Pastes `text` into the script box where its cursor is.
-fn paste_script(h: &mut Harness<'static, FreakreaderApp>, text: &str) {
+fn paste_script(h: &mut Harness<'static, FreakReaderApp>, text: &str) {
     h.get_by_role(Role::MultilineTextInput).click();
     h.run_steps(1);
     h.event(egui::Event::Paste(text.into()));
@@ -486,7 +486,7 @@ fn an_edit_past_256_kib_is_refused_and_the_next_edit_is_taken() {
     let js = "event.value = 1;";
     let mut h = with_calculate_script(js);
     open_calculate(&mut h, "city");
-    let refused = |h: &Harness<'static, FreakreaderApp>| (h.query_by_label(REFUSAL).is_some(), script_box_description(h));
+    let refused = |h: &Harness<'static, FreakReaderApp>| (h.query_by_label(REFUSAL).is_some(), script_box_description(h));
     assert_eq!(refused(&h), (false, None));
     // 100 Ki euro signs are 300 KiB: fewer characters than the limit, more bytes.
     for paste in ["x".repeat(300 * 1024), "€".repeat(100 * 1024)] {
@@ -567,7 +567,7 @@ fn renaming_a_field_says_how_many_calculations_now_use_the_new_name() {
     let mut h = harness();
     h.state_mut().execute("form.prepare");
     h.run_steps(2);
-    let rename = |h: &mut Harness<'static, FreakreaderApp>, from: &str, to: &str| {
+    let rename = |h: &mut Harness<'static, FreakReaderApp>, from: &str, to: &str| {
         h.state_mut().open_field_props(from, 0);
         h.run_steps(2);
         h.state_mut().field_props.as_mut().expect("open").name = to.into();
@@ -579,7 +579,7 @@ fn renaming_a_field_says_how_many_calculations_now_use_the_new_name() {
     h.state_mut().field_props.as_mut().expect("open").calculate = Calculate::Notation("name * 2".into());
     h.get_by_label("OK").click();
     h.run_steps(3);
-    let calculation = |h: &Harness<'static, FreakreaderApp>| {
+    let calculation = |h: &Harness<'static, FreakReaderApp>| {
         let s = h.state();
         s.session.get(s.views[0].id).unwrap().form.iter().find(|f| f.name == "city").unwrap().actions.calculate.clone()
     };
@@ -663,7 +663,7 @@ fn position_tab_rotates_a_field() {
     let mut h = harness();
     h.state_mut().open_field_props("city", 0);
     h.run_steps(2);
-    let widget = |h: &Harness<'static, FreakreaderApp>| {
+    let widget = |h: &Harness<'static, FreakReaderApp>| {
         let s = h.state();
         let f = s.session.get(s.views[0].id).unwrap().form.iter().find(|f| f.name == "city").unwrap();
         f.widgets[0].clone()
@@ -792,7 +792,7 @@ fn choice_alignment(kind: freakreader_engine::NewField, label: &str, quadding: i
     h.state_mut()
         .apply_edit(Edit::SetFieldProps { name: "aligned_choice".into(), props: Box::new(FieldProps { quadding: Some(2), ..Default::default() }) });
     h.state_mut().apply_edit(Edit::SetFieldValue { name: "aligned_choice".into(), value: FieldValue::Choice(vec!["Two".into()]) });
-    let field = |h: &Harness<'static, FreakreaderApp>| {
+    let field = |h: &Harness<'static, FreakReaderApp>| {
         let app = h.state();
         app.session.get(app.views[0].id).unwrap().form.iter().find(|f| f.name == "aligned_choice").unwrap().clone()
     };
@@ -869,7 +869,7 @@ fn the_fields_panel_orders_tabs_manually() {
     h.state_mut().execute("form.prepare");
     h.state_mut().set_option("panel", "fields").unwrap();
     h.run_steps(3);
-    let order = |h: &Harness<'static, FreakreaderApp>| -> Vec<String> {
+    let order = |h: &Harness<'static, FreakReaderApp>| -> Vec<String> {
         let s = h.state();
         let form = &s.session.get(s.views[0].id).unwrap().form;
         let mut v: Vec<(usize, String)> = form.iter().filter_map(|f| f.widgets.iter().map(|w| w.tab).min().map(|t| (t, f.name.clone()))).collect();
@@ -1024,8 +1024,8 @@ fn aligning_distributing_and_sizing_several_fields() {
         });
     }
     h.run_steps(2);
-    let form = |h: &Harness<'static, FreakreaderApp>| h.state().session.get(h.state().views[0].id).unwrap().form.as_ref().clone();
-    let rect = |h: &Harness<'static, FreakreaderApp>, n: &str| form(h).iter().find(|f| f.name == n).unwrap().widgets[0].rect;
+    let form = |h: &Harness<'static, FreakReaderApp>| h.state().session.get(h.state().views[0].id).unwrap().form.as_ref().clone();
+    let rect = |h: &Harness<'static, FreakReaderApp>, n: &str| form(h).iter().find(|f| f.name == n).unwrap().widgets[0].rect;
     let a = ("a".to_string(), 0);
     let others = vec![("b".to_string(), 0), ("c".to_string(), 0)];
     // Align tops with a.
@@ -1094,7 +1094,7 @@ fn preview_fills_the_form_and_locked_fields_keep_their_properties() {
     h.run_steps(1);
     h.get_by_label("OK").click();
     h.run_steps(3);
-    let locked = |h: &Harness<'static, FreakreaderApp>| {
+    let locked = |h: &Harness<'static, FreakReaderApp>| {
         let s = h.state();
         s.session.get(s.views[0].id).unwrap().form.iter().find(|f| f.name == "city").unwrap().locked()
     };
@@ -1186,11 +1186,11 @@ fn actions_tab_edits_the_script_of_an_existing_action() {
     h.state_mut().execute("form.prepare");
     h.run_steps(2);
     let script = "if (event.value > 10) {\n  app.alert('Too many');\n}";
-    let actions = |h: &Harness<'static, FreakreaderApp>| {
+    let actions = |h: &Harness<'static, FreakReaderApp>| {
         let s = h.state();
         s.session.get(s.views[0].id).unwrap().field_actions("city")
     };
-    let open = |h: &mut Harness<'static, FreakreaderApp>| {
+    let open = |h: &mut Harness<'static, FreakReaderApp>| {
         h.state_mut().open_field_props("city", 0);
         h.run_steps(2);
         h.get_by_label("Actions").click();
@@ -1300,7 +1300,7 @@ fn a_radio_button_joining_a_group_by_name_stays_selected() {
     let mut h = harness_with("radios.pdf", two_radio_groups_fixture());
     h.state_mut().execute("form.prepare");
     h.run_steps(2);
-    let rects = |h: &Harness<'static, FreakreaderApp>| {
+    let rects = |h: &Harness<'static, FreakReaderApp>| {
         let s = h.state();
         let form = &s.session.get(s.views[0].id).unwrap().form;
         form.iter().flat_map(|f| f.widgets.iter().map(|w| w.rect)).collect::<Vec<_>>()
@@ -1337,7 +1337,7 @@ fn actions_tab_shows_a_chain_and_keeps_it_when_the_first_action_is_replaced() {
     let mut h = harness_with("chain.pdf", chained_action_fixture());
     h.state_mut().execute("form.prepare");
     h.run_steps(2);
-    let open = |h: &mut Harness<'static, FreakreaderApp>| {
+    let open = |h: &mut Harness<'static, FreakReaderApp>| {
         h.state_mut().open_field_props("go", 0);
         h.run_steps(2);
         h.get_by_label("Actions").click();
@@ -1372,7 +1372,7 @@ fn actions_tab_shows_a_chain_and_keeps_it_when_the_first_action_is_replaced() {
 
 /// Text field table: pick the tool and drag out an area in the empty lower part of page 1, 200 by
 /// 120 points from (40, 240) as displayed. The table's window opens for it.
-fn draw_table(h: &mut Harness<'static, FreakreaderApp>) {
+fn draw_table(h: &mut Harness<'static, FreakReaderApp>) {
     assert!(h.state_mut().execute("form.add.text_table"));
     h.run_steps(2);
     let (a, b) = (at(h, 40.0, 240.0), at(h, 240.0, 360.0));
@@ -1665,11 +1665,11 @@ fn the_calculation_order_is_moved_dragged_and_fixed() {
     h.run_steps(3);
     h.get_by_label("Calculation order").click();
     h.run_steps(3);
-    let order = |h: &Harness<'static, FreakreaderApp>| -> Vec<String> {
+    let order = |h: &Harness<'static, FreakReaderApp>| -> Vec<String> {
         let s = h.state();
         s.session.get(s.views[0].id).unwrap().calculation_order().fields.into_iter().map(|f| f.name).collect()
     };
-    let undo_label = |h: &Harness<'static, FreakreaderApp>| h.state().session.get(h.state().views[0].id).unwrap().can_undo().map(str::to_owned);
+    let undo_label = |h: &Harness<'static, FreakReaderApp>| h.state().session.get(h.state().views[0].id).unwrap().can_undo().map(str::to_owned);
     assert_eq!(order(&h), ["total", "sub", "other"]);
     // The card says what is wrong, and each row shows its value as the field does: total
     // calculated before sub, so it still has sub's old value.
@@ -1750,7 +1750,7 @@ fn a_loop_has_its_own_card_that_opens_the_formula() {
 }
 
 /// A radio group `shirt` of three buttons, S, M and L, with L chosen, while preparing the form.
-fn radio_group_harness() -> Harness<'static, FreakreaderApp> {
+fn radio_group_harness() -> Harness<'static, FreakReaderApp> {
     let mut h = harness();
     for (x, export) in [(20.0, "S"), (60.0, "M"), (100.0, "L")] {
         h.state_mut().apply_edit(freakreader_engine::Edit::AddField {
@@ -1767,7 +1767,7 @@ fn radio_group_harness() -> Harness<'static, FreakreaderApp> {
     h
 }
 
-fn buttons(h: &Harness<'static, FreakreaderApp>) -> (Vec<String>, Vec<String>) {
+fn buttons(h: &Harness<'static, FreakReaderApp>) -> (Vec<String>, Vec<String>) {
     let s = h.state();
     let doc = s.session.get(s.views[0].id).unwrap();
     let f = doc.form.iter().find(|f| f.name == "shirt").expect("the group is still there");
@@ -1856,7 +1856,7 @@ fn fields_sharing_a_name_each_show_their_own_formula() {
     }
     bytes.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("dup.pdf", None, bytes.clone()).unwrap();
         app
@@ -1888,7 +1888,7 @@ fn a_notation_that_cannot_be_stored_keeps_field_properties_open() {
     }
     let props = Box::new(FieldProps { calculate: Some(Calculate::Notation("qty * 2".into())), ..Default::default() });
     h.state_mut().apply_edit(Edit::SetFieldProps { name: "sub".into(), props });
-    let formula = |h: &Harness<'static, FreakreaderApp>| {
+    let formula = |h: &Harness<'static, FreakReaderApp>| {
         let s = h.state();
         s.session.get(s.views[0].id).unwrap().form.iter().find(|f| f.name == "sub").unwrap().actions.calculate.clone()
     };
@@ -1957,7 +1957,7 @@ fn a_formula_reading_a_missing_field_has_its_own_card() {
 
 #[test]
 fn button_export_properties_apply_cancel_and_undo() {
-    fn retype(h: &mut Harness<'static, FreakreaderApp>, value: &str) {
+    fn retype(h: &mut Harness<'static, FreakReaderApp>, value: &str) {
         use egui::accesskit::Role;
         h.get_by_role_and_label(Role::TextInput, "Export value").click();
         h.run_steps(1);
@@ -1999,7 +1999,7 @@ fn button_export_properties_apply_cancel_and_undo() {
 }
 
 /// The screen rectangle of widget 0 of field `name` on the first view.
-fn field_rect(h: &Harness<'static, FreakreaderApp>, name: &str) -> egui::Rect {
+fn field_rect(h: &Harness<'static, FreakReaderApp>, name: &str) -> egui::Rect {
     let s = h.state();
     let doc = s.session.get(s.views[0].id).unwrap();
     let f = doc.form.iter().find(|f| f.name == name).unwrap();

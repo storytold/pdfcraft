@@ -457,10 +457,10 @@ fn a_job_names_its_title_and_owner_to_the_spooler() {
 
     let named = args_for("Q3 report: a/b=\"c\".pdf", None);
     assert_eq!(option(&named, "PMJobName").as_deref(), Some("Q3_report__a_b__c_.pdf"), "what lp can't be given becomes _");
-    assert_eq!(option(&named, "PMJobOwner").as_deref(), Some("Freakreader"), "no owner known: the filter still gets one");
+    assert_eq!(option(&named, "PMJobOwner").as_deref(), Some("FreakReader"), "no owner known: the filter still gets one");
 
     for nothing_left in ["", "   ", "見積書", "/:=\""] {
-        assert_eq!(option(&args_for(nothing_left, Some("")), "PMJobName").as_deref(), Some("Freakreader"), "{nothing_left:?}");
+        assert_eq!(option(&args_for(nothing_left, Some("")), "PMJobName").as_deref(), Some("FreakReader"), "{nothing_left:?}");
     }
     assert_eq!(option(&args_for("見積書2.pdf", None), "PMJobName").as_deref(), Some("___2.pdf"), "a part of it is kept");
     let long = option(&args_for(&format!("a{}", "é".repeat(200)), None), "PMJobName").unwrap_or_default();
@@ -471,8 +471,8 @@ fn a_job_names_its_title_and_owner_to_the_spooler() {
         assert_eq!(option(&args_for(title, None), "PMJobName").as_deref(), Some(name), "{title:?}");
     }
     for boolean in ["true", "TRUE", "false", "False"] {
-        assert_eq!(option(&args_for(boolean, Some(boolean)), "PMJobName").as_deref(), Some("Freakreader"), "{boolean:?}");
-        assert_eq!(option(&args_for(boolean, Some(boolean)), "PMJobOwner").as_deref(), Some("Freakreader"), "{boolean:?}");
+        assert_eq!(option(&args_for(boolean, Some(boolean)), "PMJobName").as_deref(), Some("FreakReader"), "{boolean:?}");
+        assert_eq!(option(&args_for(boolean, Some(boolean)), "PMJobOwner").as_deref(), Some("FreakReader"), "{boolean:?}");
     }
     assert_eq!(option(&args_for("true.pdf", None), "PMJobName").as_deref(), Some("true.pdf"), "only the bare word is a boolean");
 }
@@ -731,7 +731,7 @@ fn printer_options_come_from_the_ppd() {
 }
 
 /// A driver option's current choice is read from `lpoptions`, and a job passes `lp` only the
-/// driver options that are well-formed PPD keywords, never the ones Freakreader sets itself.
+/// driver options that are well-formed PPD keywords, never the ones FreakReader sets itself.
 #[test]
 fn printer_option_defaults_and_job_arguments() {
     let current =
@@ -907,7 +907,7 @@ fn a_job_on_a_standard_size_names_the_ppd_keyword_of_that_size() {
         job.options.into_iter().map(|(_, v)| v).collect::<Vec<_>>()
     };
     let label = cups_media(LABEL_PAPER).unwrap_or_default();
-    assert_eq!(media(label), ["102x152"], "Freakreader's 4 × 6 in label on the driver's 102 × 152 mm stock");
+    assert_eq!(media(label), ["102x152"], "FreakReader's 4 × 6 in label on the driver's 102 × 152 mm stock");
     assert_eq!(media("na_index-4x6_4x6in"), ["102x152"], "a PWG name in inches");
     assert_eq!(media("oe_4x6-label_4x6in"), ["102x152"]);
     assert_eq!(media("w432h288"), ["102x152"], "turned");
@@ -1857,7 +1857,7 @@ fn printing_without_the_print_dlls_is_refused_before_the_spooler() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     SYSTEM32_FOR_TEST.with(|d| *d.borrow_mut() = Some(dir.clone()));
-    let job = crate::spool::Job { printer: Some("Freakreader test: no such printer".into()), ..Default::default() };
+    let job = crate::spool::Job { printer: Some("FreakReader test: no such printer".into()), ..Default::default() };
     let named = |r: Result<String, crate::PrintError>| match r {
         Err(crate::PrintError::Spool(m)) => m.contains(PRINT_DLLS[0]),
         _ => false,
@@ -1870,7 +1870,7 @@ fn printing_without_the_print_dlls_is_refused_before_the_spooler() {
     PRINTER_BACKEND_CALLS.with(|c| c.set(0));
     assert!(printers().is_empty(), "no printers are listed");
     assert!(printer_queues().is_empty(), "no queues are listed");
-    assert_eq!(two_sided("Freakreader test: no such printer"), None, "two-sided support is unknown");
+    assert_eq!(two_sided("FreakReader test: no such printer"), None, "two-sided support is unknown");
     assert_eq!(PRINTER_BACKEND_CALLS.with(|c| c.get()), 0, "the printer backend wasn't asked");
     SYSTEM32_FOR_TEST.with(|d| *d.borrow_mut() = None);
     let _ = std::fs::remove_dir_all(&dir);
@@ -1888,7 +1888,7 @@ fn paper_detection_without_print_dlls_never_reaches_the_driver() {
     for missing in PRINT_DLLS {
         SYSTEM32_FOR_TEST.with(|d| *d.borrow_mut() = Some(dir.clone()));
         PRINTER_BACKEND_CALLS.with(|c| c.set(0));
-        let name = "Freakreader test: no such printer";
+        let name = "FreakReader test: no such printer";
         let papers = crate::spool::printer_papers(name);
         let info = crate::spool::printer_paper_info(name);
         let default = crate::spool::printer_default_paper(name);

@@ -117,7 +117,7 @@ pub struct Action {
     pub name: String,
     pub description: String,
     pub steps: Vec<Step>,
-    /// One of Freakreader's own actions (can't be edited or deleted).
+    /// One of FreakReader's own actions (can't be edited or deleted).
     pub builtin: bool,
 }
 

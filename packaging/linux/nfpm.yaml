@@ -15,7 +15,7 @@ release: ${RELEASE}
 section: graphics
 priority: optional
 maintainer: ${FREAKREADER_MAINTAINER}
-vendor: Freakreader
+vendor: FreakReader
 homepage: https://github.com/SourishManiyar/freakreader
 license: MIT OR Apache-2.0
 description: |-

@@ -3,7 +3,7 @@ use egui::{Key, Modifiers, Pos2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use freakreader_engine::{AddedText, Edit, EditableObject};
-use freakreader_ui_egui::FreakreaderApp;
+use freakreader_ui_egui::FreakReaderApp;
 
 fn fixture(clipping: bool) -> Vec<u8> {
     fixture_with_background(clipping, false)
@@ -46,17 +46,17 @@ fn fixture_with_background(clipping: bool, background: bool) -> Vec<u8> {
     out
 }
 
-fn harness() -> Harness<'static, FreakreaderApp> {
+fn harness() -> Harness<'static, FreakReaderApp> {
     harness_with(false)
 }
 
-fn harness_with(clipping: bool) -> Harness<'static, FreakreaderApp> {
+fn harness_with(clipping: bool) -> Harness<'static, FreakReaderApp> {
     harness_document(clipping, false)
 }
 
-fn harness_document(clipping: bool, background: bool) -> Harness<'static, FreakreaderApp> {
+fn harness_document(clipping: bool, background: bool) -> Harness<'static, FreakReaderApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.session = freakreader_engine::Session::new().with_clock(|| 1_700_000_000);
         app.set_option("language", "en").unwrap();
         app.open_bytes("group.pdf", None, fixture_with_background(clipping, background)).unwrap();
@@ -77,15 +77,15 @@ fn harness_document(clipping: bool, background: bool) -> Harness<'static, Freakr
     h
 }
 
-fn at(h: &Harness<'static, FreakreaderApp>, x: f32, y: f32) -> Pos2 {
+fn at(h: &Harness<'static, FreakReaderApp>, x: f32, y: f32) -> Pos2 {
     let r = h.state().views[0].page_screen_rect(0).unwrap();
     r.min + egui::vec2(x, y) * (r.width() / 400.0)
 }
-fn objects(h: &Harness<'static, FreakreaderApp>) -> Vec<EditableObject> {
+fn objects(h: &Harness<'static, FreakReaderApp>) -> Vec<EditableObject> {
     let app = h.state();
     app.session.get(app.views[0].id).unwrap().editable_objects(0).unwrap()
 }
-fn click(h: &mut Harness<'static, FreakreaderApp>, p: Pos2, mods: Modifiers) {
+fn click(h: &mut Harness<'static, FreakReaderApp>, p: Pos2, mods: Modifiers) {
     h.hover_at(p);
     h.run_steps(2);
     for pressed in [true, false] {
@@ -93,7 +93,7 @@ fn click(h: &mut Harness<'static, FreakreaderApp>, p: Pos2, mods: Modifiers) {
     }
     h.run_steps(4);
 }
-fn marquee(h: &mut Harness<'static, FreakreaderApp>) {
+fn marquee(h: &mut Harness<'static, FreakReaderApp>) {
     let (a, b) = (at(h, 25.0, 45.0), at(h, 235.0, 175.0));
     h.hover_at(a);
     h.run_steps(2);
@@ -105,7 +105,7 @@ fn marquee(h: &mut Harness<'static, FreakreaderApp>) {
     h.run_steps(4);
     h.get_by_label("3 objects selected");
 }
-fn drag(h: &mut Harness<'static, FreakreaderApp>, a: Pos2, b: Pos2) {
+fn drag(h: &mut Harness<'static, FreakReaderApp>, a: Pos2, b: Pos2) {
     h.hover_at(a);
     h.run_steps(2);
     h.drag_at(a);
@@ -506,17 +506,17 @@ fn a_double_click_on_a_grouped_paragraph_opens_it() {
     assert!(h.state().views[0].line_editor.is_some(), "the paragraph is open for typing");
 }
 
-fn texts(h: &Harness<'static, FreakreaderApp>, view: usize) -> Vec<String> {
+fn texts(h: &Harness<'static, FreakReaderApp>, view: usize) -> Vec<String> {
     let app = h.state();
     app.session.get(app.views[view].id).unwrap().editable_objects(0).unwrap().into_iter().filter_map(|o| o.text).collect()
 }
 
-fn can_undo(h: &Harness<'static, FreakreaderApp>, view: usize) -> Option<String> {
+fn can_undo(h: &Harness<'static, FreakReaderApp>, view: usize) -> Option<String> {
     let app = h.state();
     app.session.get(app.views[view].id).unwrap().can_undo().map(str::to_string)
 }
 
-fn keys(h: &mut Harness<'static, FreakreaderApp>, modifiers: Modifiers, key: Key) {
+fn keys(h: &mut Harness<'static, FreakReaderApp>, modifiers: Modifiers, key: Key) {
     h.key_press_modifiers(modifiers, key);
     h.run_steps(4);
 }

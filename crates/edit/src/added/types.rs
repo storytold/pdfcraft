@@ -315,7 +315,7 @@ pub struct Added {
     pub content: Content,
 }
 
-/// Freakreader-owned page content discovered in one page/content traversal.
+/// FreakReader-owned page content discovered in one page/content traversal.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MarkerScan {
     pub marks: Vec<MarkKind>,

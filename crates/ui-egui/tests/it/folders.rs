@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use freakreader_ui_egui::FreakreaderApp;
+use freakreader_ui_egui::FreakReaderApp;
 use freakreader_ui_egui::folders_ui::{MAX_PINNED, SHOWN};
 
 /// A one-page PDF.
@@ -48,9 +48,9 @@ impl Drop for TempFolder {
     }
 }
 
-fn harness(setup: impl FnOnce(&mut FreakreaderApp) + 'static) -> Harness<'static, FreakreaderApp> {
+fn harness(setup: impl FnOnce(&mut FreakReaderApp) + 'static) -> Harness<'static, FreakReaderApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 1400.0)).build_eframe(move |_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         // List folders on the frame that asks, not on a worker thread.
         app.run_inline = true;
@@ -62,7 +62,7 @@ fn harness(setup: impl FnOnce(&mut FreakreaderApp) + 'static) -> Harness<'static
     h
 }
 
-fn listed(h: &Harness<'static, FreakreaderApp>, folder: &str) -> Vec<String> {
+fn listed(h: &Harness<'static, FreakReaderApp>, folder: &str) -> Vec<String> {
     h.state().pinned.listing(folder).map(|l| l.files.iter().map(|f| f.name.clone()).collect()).unwrap_or_default()
 }
 
@@ -162,7 +162,7 @@ fn a_pinned_folder_collapses_to_its_heading_and_stays_collapsed_after_a_restart(
     h.get_by_label(&format!("Unpin {name}"));
     assert_eq!(h.state().pinned.collapsed, std::slice::from_ref(&a));
 
-    let mut restarted = FreakreaderApp::new();
+    let mut restarted = FreakReaderApp::new();
     restarted.restore(&h.state().persist());
     assert_eq!(restarted.pinned.collapsed, std::slice::from_ref(&a));
 
@@ -209,10 +209,10 @@ fn folders_of_the_same_name_have_buttons_that_tell_them_apart() {
 fn pinned_folders_survive_a_restart() {
     let dir = TempFolder::new("restart");
     let folder = dir.path();
-    let mut a = FreakreaderApp::new();
+    let mut a = FreakReaderApp::new();
     a.set_option("language", "en").unwrap();
     assert!(a.pin_folder(&folder));
-    let mut b = FreakreaderApp::new();
+    let mut b = FreakReaderApp::new();
     b.set_option("language", "en").unwrap();
     b.restore(&a.persist());
     assert_eq!(b.pinned.folders, [folder]);
@@ -292,7 +292,7 @@ fn a_long_pdf_name_is_cut_before_its_date_and_size() {
 
 #[test]
 fn pinning_is_limited_and_never_duplicates() {
-    let mut app = FreakreaderApp::new();
+    let mut app = FreakReaderApp::new();
     app.set_option("language", "en").unwrap();
     assert!(!app.pin_folder("relative/scans"), "a relative path is refused");
     let root = if cfg!(windows) { "C:\\" } else { "/" };

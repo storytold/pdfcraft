@@ -251,7 +251,7 @@ pub fn declares_pdfa(doc: &Document) -> bool {
     }
 }
 
-/// Every field with a widget whose appearance Freakreader drew with `?` for a character its font
+/// Every field with a widget whose appearance FreakReader drew with `?` for a character its font
 /// can't hold (`freakreader_fonts::UNDRAWN_MARK`): the field's name and that character, once per
 /// field.
 pub fn undrawn_fields(doc: &Document) -> Vec<(String, char)> {

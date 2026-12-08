@@ -7,7 +7,7 @@ use crate::canvas::{DocView, Fit, PageLayout};
 use crate::panes::{Place, TabDrop};
 use crate::tab_context::Action;
 use crate::theme::{self, ThemePreference, Tokens};
-use crate::{Dialog, FreakreaderApp, Mode, PropsTab, RightPanel, icons, widgets, window_controls};
+use crate::{Dialog, FreakReaderApp, Mode, PropsTab, RightPanel, icons, widgets, window_controls};
 
 /// Height of the tab strip when it doubles as the macOS title bar (#789). AppKit draws the traffic
 /// lights itself, centred in the standard 28 pt title-bar band at the top of the window, and moving
@@ -31,7 +31,7 @@ const STRIP_BUTTON: f32 = 28.0;
 
 /// Draw the window's tab strip: home and open controls, shrinkable and scrollable document tabs with drag
 /// reordering, and platform window controls.
-pub fn tab_strip(app: &mut FreakreaderApp, ui: &mut egui::Ui) {
+pub fn tab_strip(app: &mut FreakReaderApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
     // macOS: the strip is the 28 pt title bar, so the traffic lights are centred in it; tabs and
     // buttons shrink to keep a margin above and below.
@@ -278,7 +278,7 @@ pub fn tab_strip(app: &mut FreakreaderApp, ui: &mut egui::Ui) {
 }
 
 /// The right-click menu on the title bar's theme button.
-fn appearance_menu(app: &mut FreakreaderApp, ui: &mut egui::Ui) {
+fn appearance_menu(app: &mut FreakReaderApp, ui: &mut egui::Ui) {
     if ui.button(tl!("Appearance settings…")).clicked() {
         app.dialog = Some(Dialog::Preferences);
         ui.close();
@@ -286,7 +286,7 @@ fn appearance_menu(app: &mut FreakreaderApp, ui: &mut egui::Ui) {
 }
 
 /// A document tab's right-click menu, in any strip: the choice is left in `action`.
-fn tab_menu(app: &FreakreaderApp, ui: &mut egui::Ui, index: usize, action: &mut Option<Action>) {
+fn tab_menu(app: &FreakReaderApp, ui: &mut egui::Ui, index: usize, action: &mut Option<Action>) {
     let Some(view) = app.views.get(index) else { return };
     let (tab, id) = (view.view_key(), view.id);
     if ui.button(tl!("Close Tab")).clicked() {
@@ -323,7 +323,7 @@ fn tab_menu(app: &FreakreaderApp, ui: &mut egui::Ui, index: usize, action: &mut 
 /// there (`crate::panes`). `busy` is a close or menu choice this frame, which wins. Returns the
 /// pointer's x while the tab moves along the strip, for scrolling at the strip's edges.
 fn tab_drag(
-    app: &mut FreakreaderApp,
+    app: &mut FreakReaderApp,
     ui: &egui::Ui,
     slots: &[(usize, Rect)],
     dragged: Option<(usize, bool)>,
@@ -368,7 +368,7 @@ fn tab_drag(
 
 /// The tab strip of split view's second pane, in `strip`: its tabs share the width (no scrolling),
 /// and are clicked, closed, moved along and dragged to the other pane as in the main strip.
-pub(crate) fn pane_tab_strip(app: &mut FreakreaderApp, ui: &mut egui::Ui, strip: Rect, place: Place) {
+pub(crate) fn pane_tab_strip(app: &mut FreakReaderApp, ui: &mut egui::Ui, strip: Rect, place: Place) {
     let t = Tokens::get(ui.ctx());
     ui.painter().rect_filled(strip, 0.0, t.titlebar);
     ui.painter().hline(strip.x_range(), strip.bottom() - 0.5, Stroke::new(1.0, t.divider));
@@ -586,7 +586,7 @@ const MODE_BAR_RIGHT: f32 = 3.0 * 32.0 + 3.0 * 4.0 + 8.0;
 /// Narrowest search field the mode bar shows; below it the field becomes an icon button.
 const MODE_BAR_SEARCH_MIN: f32 = 140.0;
 
-pub fn mode_bar(app: &mut FreakreaderApp, ui: &mut egui::Ui) {
+pub fn mode_bar(app: &mut FreakReaderApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
     // The document in the active tab may hide the menu or the tools (`crate::viewer_prefs`).
     let hidden = app.hidden_interface();
@@ -615,7 +615,7 @@ pub fn mode_bar(app: &mut FreakreaderApp, ui: &mut egui::Ui) {
                 // View ▸ Tools, the command search and Home); a click on the chosen tab puts it away
                 // again. Read mode (the panes hidden) stays a View command and a default workspace.
                 let modes = [(Mode::Edit, "Edit"), (Mode::Convert, "Convert"), (Mode::Sign, "E-Sign")];
-                let choose = |app: &mut FreakreaderApp, mode: Mode| app.switch_mode(if app.mode == mode { Mode::AllTools } else { mode }, true);
+                let choose = |app: &mut FreakReaderApp, mode: Mode| app.switch_mode(if app.mode == mode { Mode::AllTools } else { mode }, true);
                 // What the right side needs (three 32 px buttons, gaps) and the least search box worth showing.
                 let avail = ui.available_width();
                 let tabs_w: f32 = modes.iter().map(|(_, l)| widgets::mode_tab_width(ui, tl!(*l))).sum::<f32>() + 2.0 * (modes.len() as f32 - 1.0);
@@ -691,6 +691,8 @@ const NAV_ZOOM_FIELD: [f32; 2] = [64.0, 26.0];
 const NAV_FIELD_MARGIN: egui::Vec2 = egui::vec2(4.0, 4.0);
 /// The navigation bar's height.
 const NAV_BAR: f32 = 40.0;
+/// The least space between the quick tools and the centred controls.
+const NAV_TOOLS_GAP: f32 = 16.0;
 
 /// A field the navigation bar can type in: boxed, and the same size whatever it holds.
 fn nav_field(ui: &mut egui::Ui, t: &Tokens, size: [f32; 2], edit: egui::TextEdit<'_>) -> egui::Response {
@@ -705,22 +707,23 @@ fn nav_field(ui: &mut egui::Ui, t: &Tokens, size: [f32; 2], edit: egui::TextEdit
         .inner
 }
 
-/// The page navigation bar under the menus, as other readers have it: view history, the page and
-/// its neighbours, zoom, fit, rotation and page display, centred over the document. Only with a
-/// document open, and not in full screen or when the document hides the toolbars.
-pub fn nav_bar(app: &mut FreakreaderApp, ui: &mut egui::Ui) {
+/// The page navigation bar under the menus, as other readers have it: the quick tools (Select,
+/// Hand, Comment, see [`crate::quick_tools`]) at its left, then view history, the page and its
+/// neighbours, zoom, fit, rotation and page display, centred over the document. Only with a
+/// document open, and not in full screen or when the document hides the toolbars. Read mode
+/// hides the quick tools (#2646).
+pub fn nav_bar(app: &mut FreakReaderApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
     if app.full_screen {
         return;
     }
     let Some((index, id)) = app.active_ids() else { return };
-    let Some(doc) = app.session.get(id) else { return };
-    let page_count = doc.info.pages.len();
-    // Borrowed: this runs every frame, and a document can have many thousands of pages.
-    let pages = &doc.info.pages;
+    if app.session.get(id).is_none() || app.views.get(index).is_none() {
+        return;
+    }
+    let tools = app.mode != crate::Mode::Read;
     let dark = app.dark_documents();
     let mut toggle_dark = false;
-    let Some(view) = app.views.get_mut(index) else { return };
     let mut page_display = None;
     egui::Panel::top("nav_bar")
         .exact_size(NAV_BAR)
@@ -729,11 +732,23 @@ pub fn nav_bar(app: &mut FreakreaderApp, ui: &mut egui::Ui) {
             // Centred: the controls' own width, measured last frame, from the middle.
             let width_id = egui::Id::unique("nav-bar-width");
             let width: f32 = ui.data(|d| d.get_temp(width_id)).unwrap_or(0.0);
-            let lead = ((ui.available_width() - width) / 2.0).max(0.0);
+            let centred = ((ui.available_width() - width) / 2.0).max(0.0);
             let row = ui.horizontal_centered(|ui| {
-                ui.add_space(lead);
                 ui.spacing_mut().item_spacing.x = 4.0;
+                let left = ui.cursor().left();
+                if tools {
+                    crate::quick_tools::show(ui, app);
+                }
+                // Centred over the whole bar, but never over the quick tools.
+                let taken = ui.cursor().left() - left;
+                let gap = if tools { NAV_TOOLS_GAP } else { 0.0 };
+                ui.add_space((centred - taken).max(gap));
                 let start = ui.cursor().left();
+                let Some(doc) = app.session.get(id) else { return 0.0 };
+                let page_count = doc.info.pages.len();
+                // Borrowed: this runs every frame, and a document can have many thousands of pages.
+                let pages = &doc.info.pages;
+                let Some(view) = app.views.get_mut(index) else { return 0.0 };
                 // History is distinct from stepping to the adjacent page, and belongs to this tab.
                 for (forward, icon, label, shortcut, enabled) in [
                     (false, "chevron-left", tl!("Previous view"), crate::commands::PREV_VIEW, !view.back.is_empty()),
@@ -870,7 +885,7 @@ fn nav_divider(ui: &mut egui::Ui, t: &Tokens) {
 
 /// Draw the right tool rail with page navigation, history, zoom, rotation and page-display controls for the
 /// active view.
-pub fn right_rail(app: &mut FreakreaderApp, ui: &mut egui::Ui) {
+pub fn right_rail(app: &mut FreakReaderApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
     let Some((_, id)) = app.active_ids() else { return };
     let Some(doc) = app.session.get(id) else { return };
@@ -1121,10 +1136,10 @@ mod nav_bar_cost {
     /// The navigation bar's average frame on a document of `pages` pages, best of five rounds
     /// (another process taking the CPU only ever adds time).
     fn frame(pages: usize) -> std::time::Duration {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.open_bytes("pages.pdf", None, pdf(pages)).expect("opens");
         let ctx = egui::Context::default();
-        let run = |app: &mut FreakreaderApp| {
+        let run = |app: &mut FreakReaderApp| {
             let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1440.0, 900.0))), ..Default::default() };
             let mut output = ctx.run_ui(raw, |ui| nav_bar(app, ui));
             output.textures_delta.clear();

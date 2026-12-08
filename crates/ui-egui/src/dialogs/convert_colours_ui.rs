@@ -5,7 +5,7 @@ use freakreader_engine::{ColourTarget, ConvertColours, DocId, Edit};
 
 use crate::pageboxes::Range;
 use crate::theme::{self, Tokens};
-use crate::{FreakreaderApp, widgets};
+use crate::{FreakReaderApp, widgets};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ConvertColoursDraft {
@@ -40,7 +40,7 @@ impl ConvertColoursDraft {
 }
 
 /// The dialog: (convert, cancel).
-pub(crate) fn body(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &Tokens) -> (bool, bool) {
+pub(crate) fn body(ui: &mut egui::Ui, app: &mut FreakReaderApp, t: &Tokens) -> (bool, bool) {
     let Some((i, id)) = app.active_ids() else { return (false, true) };
     let count = app.session.get(id).map(|d| d.info.pages.len()).unwrap_or(0);
     let current = app.views[i].current;
@@ -101,7 +101,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &Tokens) -> (
     (go, cancel)
 }
 
-impl FreakreaderApp {
+impl FreakReaderApp {
     /// Convert: count first (the edit refuses when nothing changes), then apply and say.
     pub(crate) fn convert_colours(&mut self) {
         let Some((i, id)) = self.active_ids() else { return };

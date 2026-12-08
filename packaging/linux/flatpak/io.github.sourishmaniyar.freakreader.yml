@@ -1,4 +1,4 @@
-# Flatpak manifest for Freakreader, ready for a Flathub submission.
+# Flatpak manifest for FreakReader, ready for a Flathub submission.
 #
 # Flatpak builds run offline, so the crate sources must be vendored first. From the repo root:
 #
@@ -18,8 +18,6 @@ sdk-extensions:
   - org.freedesktop.Sdk.Extension.rust-stable
 command: freakreader
 finish-args:
-  # The shared updater inspects and updates this installation via flatpak-spawn --host.
-  - --talk-name=org.freedesktop.Flatpak
   # Display: Wayland first; X11 only when no Wayland compositor is running.
   - --socket=wayland
   - --socket=fallback-x11
@@ -45,8 +43,8 @@ finish-args:
   # passed by path (the command line, Open Recent, "Save" next to the original) work there.
   - --filesystem=xdg-documents
   - --filesystem=xdg-download
-  # Network: Help ▸ Check for updates reaches GitHub. The optional --control channel still listens
-  # on 127.0.0.1 inside the sandbox.
+  # Network: FreakReader itself makes no requests. The optional --control channel listens on
+  # 127.0.0.1, which the CLI outside the sandbox reaches only through the host's network.
   - --share=network
   # Deliberately not granted: home/host filesystem access. No CUPS socket either: printing
   # runs the `lp` command (crates/print), which the freedesktop runtime doesn't ship, so Print

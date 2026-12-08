@@ -3,7 +3,7 @@
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use freakreader_ui_egui::{FreakreaderApp, QuickTool};
+use freakreader_ui_egui::{FreakReaderApp, QuickTool};
 
 const FIXTURE: &[u8] = b"%PDF-1.7
 1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
@@ -13,9 +13,9 @@ const FIXTURE: &[u8] = b"%PDF-1.7
 trailer << /Root 1 0 R >>
 %%EOF";
 
-fn harness() -> Harness<'static, FreakreaderApp> {
+fn harness() -> Harness<'static, FreakReaderApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("doc.pdf", None, FIXTURE.to_vec()).unwrap();
         app.set_option("left", "closed").unwrap();
@@ -26,13 +26,13 @@ fn harness() -> Harness<'static, FreakreaderApp> {
     h
 }
 
-fn size(h: &Harness<'static, FreakreaderApp>, page: usize) -> (f32, f32) {
+fn size(h: &Harness<'static, FreakReaderApp>, page: usize) -> (f32, f32) {
     let s = h.state();
     let p = &s.session.get(s.views[0].id).unwrap().info.pages[page];
     (p.width, p.height)
 }
 
-fn undo_label(h: &Harness<'static, FreakreaderApp>) -> Option<String> {
+fn undo_label(h: &Harness<'static, FreakReaderApp>) -> Option<String> {
     let s = h.state();
     s.session.get(s.views[0].id).unwrap().can_undo().map(str::to_owned)
 }
@@ -151,8 +151,7 @@ fn after_enhance_page_crop_and_organize_take_over() {
         h.get_by_label("Enhance page").click();
         h.run_steps(4);
         assert_eq!(h.state().views[0].camera_done.map(|d| d.page), Some(0));
-        // The quick toolbar also has a "Crop pages" button; the camera panel's pill is the first match.
-        h.get_all_by_label(button).next().unwrap().click();
+        h.get_by_label(button).click();
         h.run_steps(3);
         assert_eq!(h.state().quick_tool, then, "{button}");
         assert_eq!(h.state().views[0].camera_done, None, "{button}");

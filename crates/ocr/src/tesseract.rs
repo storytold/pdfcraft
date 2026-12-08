@@ -27,7 +27,7 @@ const MAX_STDERR: u64 = 256 * 1024;
 /// is truncated at the cap — corrupt or runaway output must not become unbounded memory in
 /// the word list, the text layer and the review UI.
 pub const MAX_WORDS: usize = 50_000;
-/// Tesseract's code for each language Freakreader offers (ISO 639-1 → tessdata name). Only these
+/// Tesseract's code for each language FreakReader offers (ISO 639-1 → tessdata name). Only these
 /// codes ever reach the process, whatever the settings say.
 pub const LANGUAGE_CODES: &[(&str, &str)] = &[
     ("en", "eng"),
@@ -912,10 +912,10 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn the_program_starts_without_a_console_window() {
-        const PROBE: &str = r#"Add-Type -Namespace FreakreaderOcrProbe -Name Console -MemberDefinition '[DllImport("kernel32.dll")] public static extern System.IntPtr GetConsoleWindow(); [DllImport("kernel32.dll")] public static extern uint GetConsoleProcessList(uint[] ids, uint count);'
+        const PROBE: &str = r#"Add-Type -Namespace FreakReaderOcrProbe -Name Console -MemberDefinition '[DllImport("kernel32.dll")] public static extern System.IntPtr GetConsoleWindow(); [DllImport("kernel32.dll")] public static extern uint GetConsoleProcessList(uint[] ids, uint count);'
 $ids = New-Object uint32[] 256
-$n = [FreakreaderOcrProbe.Console]::GetConsoleProcessList($ids, 256)
-"$([FreakreaderOcrProbe.Console]::GetConsoleWindow()) $($ids[0..($n-1)] -join ',')""#;
+$n = [FreakReaderOcrProbe.Console]::GetConsoleProcessList($ids, 256)
+"$([FreakReaderOcrProbe.Console]::GetConsoleWindow()) $($ids[0..($n-1)] -join ',')""#;
         let root = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
         let t = TesseractCli::new(root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
         let text = t.run(&["-NoProfile", "-NonInteractive", "-Command", PROBE], t.timeout, t.max_output).unwrap();

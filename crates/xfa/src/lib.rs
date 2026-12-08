@@ -3,7 +3,7 @@
 //! A dynamic XFA form is a PDF shell around an XML template; viewers without an XFA engine
 //! show its one placeholder page ("requires Adobe Reader"). This crate reads the template,
 //! lays it out and writes ordinary pages and AcroForm fields into the document, so the rest
-//! of Freakreader (rendering, filling, saving, printing, tools) works on it unchanged.
+//! of FreakReader (rendering, filling, saving, printing, tools) works on it unchanged.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -134,7 +134,7 @@ pub struct Report {
     pub warnings: Vec<String>,
 }
 
-/// Is this a dynamic XFA form still showing its placeholder pages (one Freakreader has not laid
+/// Is this a dynamic XFA form still showing its placeholder pages (one FreakReader has not laid
 /// out yet)?
 pub fn is_dynamic(doc: &Document) -> bool {
     existing_layout(doc).is_none() && matches!(read_packets(doc), Ok(Some(p)) if p.needs_rendering || !p.has_fields)

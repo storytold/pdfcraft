@@ -16,9 +16,10 @@ use freakreader_render::{DestView, DocInfo, LayerOp, LinkTarget, PRINT_TAG, Page
 use crate::page_cursor::Layer;
 use crate::page_pointer::PagePointer;
 use crate::theme::{self, Tokens};
-use crate::{FreakreaderApp, QuickTool, RightPanel, comments, icons, widgets};
+use crate::{FreakReaderApp, QuickTool, RightPanel, comments, icons, widgets};
 
 mod area;
+pub(super) mod area_ocr_ui;
 pub(crate) mod autoscroll;
 pub(crate) mod bars;
 mod cache;
@@ -51,7 +52,7 @@ pub(crate) use area::signature_badges;
 use area::{drawing_edge_pointer, glide_interrupted, page_scroll, presentation_click, run_button, set_layers, zoom_anchor};
 #[cfg(test)]
 use bars::in_size_hint_zone;
-use bars::{Notice, notices, page_size_hint, quick_bar};
+use bars::{Notice, notices, page_size_hint};
 pub use cache::RasterMemory;
 pub(crate) use cache::{BASE_SIDE, TILE_THRESHOLD, texture_image, thumbnail_rows};
 #[cfg(test)]
@@ -283,7 +284,7 @@ impl PageLayout {
         }
     }
 
-    /// Registry command that switches to this base layout (`FreakreaderApp::execute`).
+    /// Registry command that switches to this base layout (`FreakReaderApp::execute`).
     pub fn command(self) -> &'static str {
         match self {
             Self::Single => "view.layout.single",
@@ -461,7 +462,7 @@ fn verdict_mark_rect(widget: Rect, page: Rect, anchor: Pos2) -> Option<Rect> {
 /// A snapshot reads like its source document, plus the snapshot suffix that tells
 /// the tabs apart. Without a title the file name (which already carries the suffix)
 /// is enough.
-pub(crate) fn tab_label(app: &FreakreaderApp, index: usize) -> Option<String> {
+pub(crate) fn tab_label(app: &FreakReaderApp, index: usize) -> Option<String> {
     let view = app.views.get(index)?;
     let doc = app.session.get(view.id)?;
     let Some(snap) = view.snapshot.as_ref() else { return Some(doc.display_name()) };
@@ -642,7 +643,7 @@ pub struct DocView {
     pub(crate) auto_ocr_skipped: std::collections::HashMap<usize, u64>,
     /// Scans Edit found while no engine could read them, with the document's edit generation
     /// then: they wait for one (the web build downloads the models when first needed), and are
-    /// read once the models are in (see `FreakreaderApp::ocr_models_loaded`) or the document changes.
+    /// read once the models are in (see `FreakReaderApp::ocr_models_loaded`) or the document changes.
     pub(crate) auto_ocr_awaiting_models: std::collections::HashMap<usize, u64>,
     /// Turns wheel input into page turns in single-page view.
     wheel: crate::wheel_pager::WheelPager,
@@ -754,6 +755,9 @@ pub struct DocView {
     /// Snapshot: the area just copied (page, view-space rect), kept with a small menu under it
     /// (Print area…, Save as image…), and what was chosen there.
     pub area_pick: Option<(usize, [f32; 4])>,
+    /// Recognize text in area: the area being read (page, view-space rect), outlined until its
+    /// answer comes.
+    pub(crate) area_ocr_pending: Option<(usize, [f32; 4])>,
     pub area_choice: Option<crate::zoom_snap::AreaChoice>,
     /// Fill & Sign text being typed.
     pub fill_text: Option<crate::fill_sign::TypeBox>,
@@ -1183,6 +1187,7 @@ impl DocView {
             marquee: None,
             marquee_done: None,
             area_pick: None,
+            area_ocr_pending: None,
             area_choice: None,
             fill_text: None,
             fill_signature_page: None,
@@ -1215,6 +1220,8 @@ impl DocView {
         // A Snapshot area names a page by its index and a rectangle on it: after pages were
         // deleted or moved it would outline, print and save a different page.
         self.area_pick = None;
+        // The area being read is of the document as it was: its outline would mark another page.
+        self.area_ocr_pending = None;
         self.area_choice = None;
         self.goto = None;
         self.goto_point = None;
@@ -1384,7 +1391,7 @@ struct PageEnv<'a> {
     middle_gesture: bool,
     modal: bool,
     navigation_enabled: bool,
-    /// A dialog, the palette, a popup or a menu is over the pages ([`FreakreaderApp::over_pages`]).
+    /// A dialog, the palette, a popup or a menu is over the pages ([`FreakReaderApp::over_pages`]).
     over_pages: bool,
     paper: Color32,
     show_page_edge_shadows: bool,
@@ -2659,7 +2666,7 @@ fn plan_renders(ui: &egui::Ui, view: &mut DocView, info: &DocInfo, renders: Page
 }
 
 /// Acts on the notice bar button that was clicked.
-fn apply_notice(app: &mut FreakreaderApp, index: usize, notice: Option<Notice>) {
+fn apply_notice(app: &mut FreakReaderApp, index: usize, notice: Option<Notice>) {
     match notice {
         #[cfg(not(target_arch = "wasm32"))]
         Some(Notice::Reload) => app.watch.reload_request = app.views.get(index).map(|view| view.id),
@@ -2698,7 +2705,7 @@ fn apply_notice(app: &mut FreakreaderApp, index: usize, notice: Option<Notice>) 
 /// tab is looked up by its view key (indices may have shifted since the click, and split view can
 /// show one document in two tabs), and the flag rides its own view, so a stale flag can never
 /// close the wrong tab. Whether a tab was closed (or asked about).
-fn close_requested_tab(app: &mut FreakreaderApp, index: usize) -> bool {
+fn close_requested_tab(app: &mut FreakReaderApp, index: usize) -> bool {
     let pending = app.views.get(index).filter(|v| v.close_requested).map(|v| v.view_key()).and_then(|key| app.tab_with_key(key));
     let Some(i) = pending else { return false };
     app.views[i].close_requested = false;
@@ -2951,7 +2958,7 @@ fn schedule_presentation_turn(ui: &egui::Ui, view: &mut DocView, click: Option<b
 /// Follows the link, or the bookmark's action, that was clicked. A link to another file comes
 /// back, to be opened once the document is no longer borrowed.
 pub(crate) fn follow_link(
-    app: &mut FreakreaderApp,
+    app: &mut FreakReaderApp,
     index: usize,
     target: Option<LinkTarget>,
 ) -> Option<(freakreader_engine::DocId, String, freakreader_render::RemoteDestination)> {
@@ -2973,7 +2980,7 @@ pub(crate) fn follow_link(
 
 /// A finished marquee zoom, a signature rectangle drawn, or an empty signature field clicked.
 /// Returns the tool to go on with.
-fn finish_sign_requests(app: &mut FreakreaderApp, index: usize, mut tool: QuickTool) -> QuickTool {
+fn finish_sign_requests(app: &mut FreakReaderApp, index: usize, mut tool: QuickTool) -> QuickTool {
     if let Some(done) = app.views[index].marquee_done.take() {
         app.finish_marquee(index, done);
     }
@@ -3170,7 +3177,8 @@ fn tool_selects_text(tool: QuickTool, preparing: bool) -> bool {
         | QuickTool::Link
         | QuickTool::SignArea { .. }
         | QuickTool::MarqueeZoom
-        | QuickTool::Snapshot => false,
+        | QuickTool::Snapshot
+        | QuickTool::RecognizeArea => false,
     }
 }
 
@@ -3231,7 +3239,7 @@ fn fits_height(r: Rect, view_height: f32, pixels_per_point: f32) -> bool {
 /// Draws the document tab at `index`: its notice bars, then its pages (or the Organize grid) in a
 /// scroll area with this frame's zoom, scrolling, tool input, overlays (form fields, comments,
 /// signature badges and sign tabs) and render requests.
-pub fn document_area(app: &mut FreakreaderApp, index: usize, ui: &mut egui::Ui) {
+pub fn document_area(app: &mut FreakReaderApp, index: usize, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
     let can_paste_key = egui::Id::unique("can-paste-image");
     let can_paste_image = if ui.input(|i| i.pointer.secondary_pressed()) {
@@ -3650,9 +3658,8 @@ pub fn document_area(app: &mut FreakreaderApp, index: usize, ui: &mut egui::Ui) 
         remote_open,
         form,
         generation,
-        avail,
     };
-    apply_frame_requests(app, index, ui, requests);
+    apply_frame_requests(app, index, requests);
 }
 
 /// What the frame's input asked the app to do, once the document is no longer borrowed.
@@ -3679,12 +3686,11 @@ struct FrameRequests {
     remote_open: Option<(freakreader_engine::DocId, String, freakreader_render::RemoteDestination)>,
     form: Arc<Vec<freakreader_engine::FormField>>,
     generation: u64,
-    avail: Rect,
 }
 
 /// Opens the dialogs and runs the app commands the frame asked for.
 #[allow(clippy::cognitive_complexity)]
-fn apply_frame_requests(app: &mut FreakreaderApp, index: usize, ui: &mut egui::Ui, requests: FrameRequests) {
+fn apply_frame_requests(app: &mut FreakReaderApp, index: usize, requests: FrameRequests) {
     let FrameRequests {
         open_props,
         field_props,
@@ -3705,7 +3711,6 @@ fn apply_frame_requests(app: &mut FreakreaderApp, index: usize, ui: &mut egui::U
         remote_open,
         form,
         generation,
-        avail,
     } = requests;
     if let Some((page, at)) = app.views[index].comments.attach_at.take() {
         app.attach_file_comment(page, at);
@@ -3910,14 +3915,6 @@ fn apply_frame_requests(app: &mut FreakreaderApp, index: usize, ui: &mut egui::U
     }
     if let Some(notice) = comment_notice {
         app.notify_tr(notice);
-    }
-    // Read mode hides the tools (#2646), and full screen is the page and nothing else (#1459);
-    // the quick tools come back with the window.
-    // A document that hides the toolbars (`HideToolbar`) hides this one too.
-    if !app.hotbar_hidden() && !app.views.get(index).is_some_and(|v| v.interface.hidden.toolbar) {
-        // The page nearest the left edge, whose margin the bar sits in.
-        let page_left = app.views[index].screen_rects.iter().map(|(_, r)| r.left()).reduce(f32::min);
-        quick_bar(app, avail, page_left, ui);
     }
     if let Some((source, file, destination)) = remote_open {
         app.open_remote_link(source, file, destination);

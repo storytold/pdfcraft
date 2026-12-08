@@ -1,6 +1,6 @@
 [package]
 name = "freakreader-cli"
-description = "Freakreader command-line tool: inspect, render and robustness-check PDFs"
+description = "FreakReader command-line tool: inspect, render and robustness-check PDFs"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -16,7 +16,7 @@ use freakreader_engine::{DocId, Edit, FormField};
 use freakreader_render::PageInfo;
 
 use crate::canvas::PageXform;
-use crate::{Dialog, FreakreaderApp, i18n, theme, widgets};
+use crate::{Dialog, FreakReaderApp, i18n, theme, widgets};
 
 const SELECT_BLUE: Color32 = Color32::from_rgb(0x14, 0x73, 0xE6);
 const ERROR_RED: Color32 = Color32::from_rgb(0xD1, 0x3B, 0x3B);
@@ -134,7 +134,7 @@ impl FieldTableDraft {
 }
 
 /// Show the window while [`Dialog::FieldTable`] is open, and add the table when asked to.
-pub(crate) fn show(app: &mut FreakreaderApp, ctx: &egui::Context) {
+pub(crate) fn show(app: &mut FreakReaderApp, ctx: &egui::Context) {
     // The window belongs to one page of one document, while that document is being prepared.
     let active = app.active_ids().map(|(_, id)| id);
     let preparing = app.is_preparing();
@@ -193,7 +193,7 @@ pub(crate) fn show(app: &mut FreakreaderApp, ctx: &egui::Context) {
 }
 
 /// Drop the table being set up, and the dialog with it if it is still the open one.
-fn close(app: &mut FreakreaderApp) {
+fn close(app: &mut FreakReaderApp) {
     app.field_table_draft = None;
     if app.dialog == Some(Dialog::FieldTable) {
         app.dialog = None;

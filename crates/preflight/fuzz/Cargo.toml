@@ -8,7 +8,7 @@ license = "MIT OR Apache-2.0"
 [package.metadata]
 cargo-fuzz = true
 
-# Detached from the Freakreader workspace: run with `cargo +nightly fuzz run verify`
+# Detached from the FreakReader workspace: run with `cargo +nightly fuzz run verify`
 # from crates/preflight/.
 [workspace]
 

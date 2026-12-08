@@ -7,7 +7,7 @@ use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use freakreader_ui_egui::canvas::link_peek::{HOVER_DELAY, HOVER_GRACE, PeekSource, Trigger};
-use freakreader_ui_egui::{FreakreaderApp, QuickTool};
+use freakreader_ui_egui::{FreakReaderApp, QuickTool};
 
 /// Two letter pages. Page 1 has a link to page 2 at `/XYZ 72 500` (object 6) and a web link
 /// (object 7); page 2 has a black bar just below the destination's line.
@@ -37,9 +37,9 @@ fn fixture() -> Vec<u8> {
     pdf
 }
 
-fn harness() -> Harness<'static, FreakreaderApp> {
+fn harness() -> Harness<'static, FreakReaderApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_eframe(|_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("refs.pdf", None, fixture()).unwrap();
         app.set_option("zoom", "100").unwrap();
@@ -50,18 +50,18 @@ fn harness() -> Harness<'static, FreakreaderApp> {
 }
 
 /// The point (x, y), in points from the top-left of page 1, on screen.
-fn on_page(h: &Harness<'static, FreakreaderApp>, x: f32, y: f32) -> Pos2 {
+fn on_page(h: &Harness<'static, FreakReaderApp>, x: f32, y: f32) -> Pos2 {
     let r = h.state().views[0].page_screen_rect(0).unwrap();
     let k = r.width() / 612.0;
     r.min + egui::vec2(x * k, y * k)
 }
 
 /// Inside the in-document link (user rect 72 700 300 716: 76 to 92 points from the top).
-fn the_link(h: &Harness<'static, FreakreaderApp>) -> Pos2 {
+fn the_link(h: &Harness<'static, FreakReaderApp>) -> Pos2 {
     on_page(h, 150.0, 84.0)
 }
 
-fn right_click(h: &mut Harness<'static, FreakreaderApp>, p: Pos2) {
+fn right_click(h: &mut Harness<'static, FreakReaderApp>, p: Pos2) {
     h.hover_at(p);
     h.run_steps(1);
     h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Secondary, pressed: true, modifiers: Default::default() });
@@ -70,7 +70,7 @@ fn right_click(h: &mut Harness<'static, FreakreaderApp>, p: Pos2) {
 }
 
 /// Run frames until the preview's picture has come back from its render thread.
-fn wait_drawn(h: &mut Harness<'static, FreakreaderApp>) {
+fn wait_drawn(h: &mut Harness<'static, FreakReaderApp>) {
     for _ in 0..600 {
         let peek = h.state().views[0].link_peek.as_ref().expect("the preview is open");
         assert!(!peek.failed(), "the preview could not be drawn");
@@ -85,13 +85,13 @@ fn wait_drawn(h: &mut Harness<'static, FreakreaderApp>) {
 }
 
 /// The preview window's picture, by its accessible name.
-fn picture(h: &Harness<'static, FreakreaderApp>) -> Option<egui::Rect> {
+fn picture(h: &Harness<'static, FreakReaderApp>) -> Option<egui::Rect> {
     h.query_by_role_and_label(Role::Image, "Go to page 2").map(|n| n.rect())
 }
 
 /// A point on the part of the picture the window shows: just under its caption. (The picture is
 /// the target page's whole height; the window shows part of it.)
-fn in_window(h: &Harness<'static, FreakreaderApp>) -> Pos2 {
+fn in_window(h: &Harness<'static, FreakReaderApp>) -> Pos2 {
     let caption = h.get_by_role_and_label(Role::Label, "Go to page 2").rect();
     egui::pos2(caption.center().x, caption.bottom() + 30.0)
 }
@@ -244,12 +244,12 @@ fn frames(seconds: f64) -> usize {
     (seconds * 60.0).ceil() as usize + 1
 }
 
-fn rest_on(h: &mut Harness<'static, FreakreaderApp>, p: Pos2, seconds: f64) {
+fn rest_on(h: &mut Harness<'static, FreakReaderApp>, p: Pos2, seconds: f64) {
     h.hover_at(p);
     h.run_steps(frames(seconds));
 }
 
-fn peek_trigger(h: &Harness<'static, FreakreaderApp>) -> Option<Trigger> {
+fn peek_trigger(h: &Harness<'static, FreakReaderApp>) -> Option<Trigger> {
     h.state().views[0].link_peek.as_ref().map(|p| p.trigger())
 }
 
@@ -263,25 +263,31 @@ fn resting_the_pointer_on_a_link_previews_it_and_leaving_closes_it() {
     rest_on(&mut h, link, HOVER_DELAY);
     assert_eq!(peek_trigger(&h), Some(Trigger::Hover), "the pointer rested on the link");
     wait_drawn(&mut h);
-    // Off the link and the window: it closes once the grace has passed, not before.
+    // Off the link: it closes once the short grace has passed, not on the first frame.
     let away = on_page(&h, 400.0, 30.0);
     h.hover_at(away);
     h.run_steps(2);
-    assert_eq!(peek_trigger(&h), Some(Trigger::Hover), "the pointer may still be on its way to the window");
+    assert_eq!(peek_trigger(&h), Some(Trigger::Hover), "the pointer may only have slipped off the link's edge");
     h.run_steps(frames(HOVER_GRACE));
     assert_eq!(peek_trigger(&h), None, "the pointer left");
 }
 
 #[test]
-fn the_pointer_can_cross_to_the_preview_and_stay_on_it() {
+fn a_pointer_preview_closes_over_its_window_and_a_right_click_one_stays_there() {
     let mut h = harness();
     let link = the_link(&h);
     rest_on(&mut h, link, HOVER_DELAY * 1.5);
     wait_drawn(&mut h);
+    // A glance: the window doesn't hold it once the pointer has left the link.
     let inside = in_window(&h);
     rest_on(&mut h, inside, HOVER_GRACE * 3.0);
-    assert_eq!(peek_trigger(&h), Some(Trigger::Hover), "on the window it stays");
-    // A click on it goes there, as on a right-click's.
+    assert_eq!(peek_trigger(&h), None, "over the window a pointer preview still closes");
+    // A right-click's stays under the pointer, and a click on it goes there.
+    right_click(&mut h, link);
+    wait_drawn(&mut h);
+    let inside = in_window(&h);
+    rest_on(&mut h, inside, HOVER_GRACE * 3.0);
+    assert_eq!(peek_trigger(&h), Some(Trigger::Click), "on the window a right-click's stays");
     h.get_by_role_and_label(Role::Image, "Go to page 2").click();
     h.run_steps(4);
     assert_eq!((peek_trigger(&h), h.state().views[0].current), (None, 1));
@@ -362,10 +368,10 @@ fn paper(name: &str) -> Vec<u8> {
     std::fs::read(path).expect("the test paper is committed")
 }
 
-fn paper_harness(name: &str) -> Harness<'static, FreakreaderApp> {
+fn paper_harness(name: &str) -> Harness<'static, FreakReaderApp> {
     let bytes = paper(name);
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 1000.0)).with_step_dt(1.0 / 60.0).build_eframe(move |_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("paper.pdf", None, bytes.clone()).unwrap();
         app.set_option("zoom", "100").unwrap();
@@ -376,7 +382,7 @@ fn paper_harness(name: &str) -> Harness<'static, FreakreaderApp> {
 }
 
 /// The centre on screen of the first link on page 1 that goes through the destination `name`.
-fn link_to(h: &Harness<'static, FreakreaderApp>, name: &str) -> (usize, Pos2) {
+fn link_to(h: &Harness<'static, FreakReaderApp>, name: &str) -> (usize, Pos2) {
     let app = h.state();
     let doc = app.session.get(app.views[0].id).expect("open");
     let link = doc.info.links.iter().find(|l| l.page == 0 && l.dest_name.as_deref() == Some(name)).unwrap_or_else(|| panic!("a link to {name}"));
@@ -385,7 +391,7 @@ fn link_to(h: &Harness<'static, FreakreaderApp>, name: &str) -> (usize, Pos2) {
 }
 
 /// Rest on the link to `name` until its preview is drawn; the area shown and the caption.
-fn hover_preview(h: &mut Harness<'static, FreakreaderApp>, name: &str) -> ([f32; 4], bool, String) {
+fn hover_preview(h: &mut Harness<'static, FreakReaderApp>, name: &str) -> ([f32; 4], bool, String) {
     let (index, at) = link_to(h, name);
     // Away first, so the rest starts afresh.
     let away = on_page(h, 590.0, 780.0);
@@ -402,7 +408,7 @@ fn hover_preview(h: &mut Harness<'static, FreakreaderApp>, name: &str) -> ([f32;
 
 /// Frames until the document's reference graph is built (in the background): a citation link
 /// previews its entry once it is.
-fn wait_graph(h: &mut Harness<'static, FreakreaderApp>) -> std::sync::Arc<freakreader_engine::references::ReferenceGraph> {
+fn wait_graph(h: &mut Harness<'static, FreakReaderApp>) -> std::sync::Arc<freakreader_engine::references::ReferenceGraph> {
     for _ in 0..2000 {
         let app = h.state();
         let generation = app.session.get(app.views[0].id).map(|d| d.edit_generation()).unwrap();
@@ -489,7 +495,8 @@ fn a_pointer_preview_closes_as_soon_as_the_pages_scroll() {
 fn the_wheel_over_the_preview_scrolls_it_and_leaves_the_pages_and_the_preview_alone() {
     let mut h = harness();
     let link = the_link(&h);
-    rest_on(&mut h, link, HOVER_DELAY * 1.5);
+    // A right-click's preview: one the pointer opened closes once it leaves the link.
+    right_click(&mut h, link);
     wait_drawn(&mut h);
     let page = h.state().views[0].page_screen_rect(0).unwrap();
     let before = picture(&h).expect("on screen");
@@ -506,9 +513,9 @@ fn the_wheel_over_the_preview_scrolls_it_and_leaves_the_pages_and_the_preview_al
         h.run_steps(2);
     }
     h.run_steps(frames(0.5));
-    // The pointer's preview is still open, its picture moved up under the window (further down
+    // The preview is still open, its picture moved up under the window (further down
     // page 2 is in view), and the pages under it did not move.
-    assert_eq!(peek_trigger(&h), Some(Trigger::Hover), "scrolling the window keeps it");
+    assert_eq!(peek_trigger(&h), Some(Trigger::Click), "scrolling the window keeps it");
     let after = picture(&h).expect("on screen");
     assert!(after.top() < before.top() - 20.0, "the window scrolled: {before:?} then {after:?}");
     assert_eq!(h.state().views[0].page_screen_rect(0).unwrap(), page, "the pages stayed");

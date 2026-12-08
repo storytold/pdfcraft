@@ -7,7 +7,7 @@ use egui::{Key, Modifiers, Pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use freakreader_render::{PageRenderer, RenderRequest, RequestKind};
-use freakreader_ui_egui::{CombineThumb, CombineView, FilePurpose, FreakreaderApp};
+use freakreader_ui_egui::{CombineThumb, CombineView, FilePurpose, FreakReaderApp};
 
 /// An `n`-page document with a proper xref table; page `i` shows "Page i+1".
 fn fixture(n: usize) -> Vec<u8> {
@@ -88,15 +88,15 @@ fn protected_with(algorithm: freakreader_cos::Algorithm, user: &str, owner: &str
 }
 
 /// The Combine tab with these files (name, bytes), in its default (grid) view.
-fn grid_of(files: Vec<(&str, Vec<u8>)>, size: egui::Vec2) -> Harness<'static, FreakreaderApp> {
+fn grid_of(files: Vec<(&str, Vec<u8>)>, size: egui::Vec2) -> Harness<'static, FreakReaderApp> {
     grid_after(files, size, 4)
 }
 
 /// The same, after only `steps` frames (1: the first thumbnails have only just been asked for).
-fn grid_after(files: Vec<(&str, Vec<u8>)>, size: egui::Vec2, steps: usize) -> Harness<'static, FreakreaderApp> {
+fn grid_after(files: Vec<(&str, Vec<u8>)>, size: egui::Vec2, steps: usize) -> Harness<'static, FreakReaderApp> {
     let files: Vec<(String, Vec<u8>)> = files.into_iter().map(|(n, b)| (n.to_string(), b)).collect();
     let mut h = Harness::builder().with_size(size).build_eframe(move |_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.use_files(FilePurpose::Combine, files);
         app
@@ -107,7 +107,7 @@ fn grid_after(files: Vec<(&str, Vec<u8>)>, size: egui::Vec2, steps: usize) -> Ha
 
 /// The grid on the frame its first thumbnails start rendering (a render started in one frame
 /// is collected in a later one, so there always is such a frame).
-fn grid_after_one(files: Vec<(&str, Vec<u8>)>, size: egui::Vec2) -> Harness<'static, FreakreaderApp> {
+fn grid_after_one(files: Vec<(&str, Vec<u8>)>, size: egui::Vec2) -> Harness<'static, FreakReaderApp> {
     let mut h = grid_after(files, size, 0);
     for _ in 0..20 {
         h.run_steps(1);
@@ -118,11 +118,11 @@ fn grid_after_one(files: Vec<(&str, Vec<u8>)>, size: egui::Vec2) -> Harness<'sta
     h
 }
 
-fn grid_of_pages(names: &[(&str, usize)]) -> Harness<'static, FreakreaderApp> {
+fn grid_of_pages(names: &[(&str, usize)]) -> Harness<'static, FreakReaderApp> {
     grid_of(names.iter().map(|(n, p)| (*n, fixture(*p))).collect(), vec2(1400.0, 900.0))
 }
 
-fn names(h: &Harness<'static, FreakreaderApp>) -> Vec<String> {
+fn names(h: &Harness<'static, FreakReaderApp>) -> Vec<String> {
     h.state().combine_draft.iter().map(|f| f.name.clone()).collect()
 }
 
@@ -134,7 +134,7 @@ fn check_duplicate_warnings(view: &str) {
     let mut h = grid_of(vec![("report.pdf", first.clone()), ("report.pdf", other)], vec2(1400.0, 900.0));
     h.state_mut().set_option("combine-view", view).unwrap();
     h.run_steps(2);
-    let warning_count = |h: &mut Harness<'static, FreakreaderApp>| {
+    let warning_count = |h: &mut Harness<'static, FreakReaderApp>| {
         if view == "grid" {
             let at = h.get_all_by_label("report.pdf").next().unwrap().rect().center();
             h.hover_at(at);
@@ -165,7 +165,7 @@ fn grid_duplicate_warnings_compare_contents_and_follow_undo() {
 }
 
 /// Run frames until `done`, giving render threads time; whether it happened.
-fn settle(h: &mut Harness<'static, FreakreaderApp>, done: impl Fn(&FreakreaderApp) -> bool) -> bool {
+fn settle(h: &mut Harness<'static, FreakReaderApp>, done: impl Fn(&FreakReaderApp) -> bool) -> bool {
     for _ in 0..400 {
         h.run_steps(1);
         if done(h.state()) {
@@ -182,7 +182,7 @@ fn ready(t: &CombineThumb) -> bool {
 
 /// Wait for a modal opened by an action to be laid out and present in the accessibility tree.
 /// A newly shown modal needs a pass of its own; the action's frame only sets its state.
-fn wait_for_label(h: &mut Harness<'static, FreakreaderApp>, label: &str) {
+fn wait_for_label(h: &mut Harness<'static, FreakReaderApp>, label: &str) {
     for _ in 0..30 {
         if h.query_by_label(label).is_some() {
             return;
@@ -192,7 +192,7 @@ fn wait_for_label(h: &mut Harness<'static, FreakreaderApp>, label: &str) {
 }
 
 /// Press, move in steps and release, as a user drags.
-fn drag(h: &mut Harness<'static, FreakreaderApp>, from: Pos2, to: Pos2) {
+fn drag(h: &mut Harness<'static, FreakReaderApp>, from: Pos2, to: Pos2) {
     h.hover_at(from);
     h.run_steps(1);
     h.drag_at(from);
@@ -206,11 +206,11 @@ fn drag(h: &mut Harness<'static, FreakreaderApp>, from: Pos2, to: Pos2) {
 }
 
 /// Where a file's card is.
-fn card(h: &Harness<'static, FreakreaderApp>, name: &str) -> egui::Rect {
+fn card(h: &Harness<'static, FreakReaderApp>, name: &str) -> egui::Rect {
     h.get_by_label(name).rect()
 }
 
-fn texts_of(app: &FreakreaderApp, tab: usize) -> Vec<String> {
+fn texts_of(app: &FreakReaderApp, tab: usize) -> Vec<String> {
     let doc = app.session.get(app.views[tab].id).unwrap();
     let mut r = PageRenderer::new(doc.bytes.clone(), Default::default());
     (0..r.page_count())
@@ -236,12 +236,12 @@ fn combine_shows_a_grid_by_default_and_the_view_is_kept_in_the_settings() {
     h.get_by_label("File name");
     // Kept in the settings, and read back.
     let saved = h.state().persist();
-    let mut fresh = FreakreaderApp::new();
+    let mut fresh = FreakReaderApp::new();
     assert_eq!(fresh.combine_view, CombineView::Grid);
     fresh.restore(&saved);
     assert_eq!(fresh.combine_view, CombineView::List);
     // A damaged setting keeps the default.
-    let mut damaged = FreakreaderApp::new();
+    let mut damaged = FreakReaderApp::new();
     damaged.restore(r#"{"combine_view": "tiles"}"#);
     assert_eq!(damaged.combine_view, CombineView::Grid);
     // Scriptable, with a clear refusal for anything else.
@@ -594,10 +594,10 @@ fn a_file_whose_pages_cant_be_measured_says_there_is_no_preview() {
     assert_eq!(h.state().combine_thumbnails()[1], CombineThumb::None, "nothing rendered (is the page size still unknown?)");
     assert_eq!(h.state().combine_thumbnails_rendering(), 0);
     // Screen readers hear it too, not only in the tooltip.
-    let description = |h: &Harness<'static, FreakreaderApp>, name: &str| h.get_by_label(name).accesskit_node().description().unwrap_or_default();
+    let description = |h: &Harness<'static, FreakReaderApp>, name: &str| h.get_by_label(name).accesskit_node().description().unwrap_or_default();
     assert!(description(&h, "old.pdf").contains("No preview"), "{}", description(&h, "old.pdf"));
     assert_eq!(description(&h, "one.pdf"), "1 page");
-    let tip_of = |h: &mut Harness<'static, FreakreaderApp>, name: &str, text: &str| {
+    let tip_of = |h: &mut Harness<'static, FreakReaderApp>, name: &str, text: &str| {
         let at = card(h, name).center();
         h.hover_at(at);
         (0..60).any(|_| {
@@ -720,12 +720,12 @@ fn a_locked_card_offers_unlock_on_a_right_click() {
     assert_eq!(h.state().combine_selection(), [1], "the card right-clicked is the one unlocked");
 }
 
-fn disabled(h: &Harness<'static, FreakreaderApp>, label: &str) -> bool {
+fn disabled(h: &Harness<'static, FreakReaderApp>, label: &str) -> bool {
     h.get_by_label(label).accesskit_node().is_disabled()
 }
 
 /// Ctrl/⌘ with the wheel at `at` (a positive `dy` zooms in).
-fn ctrl_wheel(h: &mut Harness<'static, FreakreaderApp>, at: Pos2, dy: f32) {
+fn ctrl_wheel(h: &mut Harness<'static, FreakReaderApp>, at: Pos2, dy: f32) {
     h.hover_at(at);
     h.run_steps(1);
     h.event(egui::Event::MouseWheel {
@@ -774,7 +774,7 @@ fn the_toolbar_sizes_the_cards_within_limits_and_the_size_is_kept_in_the_setting
     assert!(smallest.width() < before.width() && smallest.height() < before.height(), "{smallest:?}");
     // Kept in the settings, and read back; a damaged setting is clamped or ignored.
     let saved = h.state().persist();
-    let mut fresh = FreakreaderApp::new();
+    let mut fresh = FreakReaderApp::new();
     fresh.restore(&saved);
     assert_eq!(fresh.combine_zoom, 0.6);
     fresh.restore(r#"{"combine_zoom": 99}"#);
@@ -986,7 +986,7 @@ fn zooming_quickly_never_runs_more_than_three_render_threads() {
 }
 
 /// The grid with 40 one-page files, scrolled down by `dy`; and where the top of the grid is.
-fn scrolled_grid(dy: f32) -> (Harness<'static, FreakreaderApp>, f32) {
+fn scrolled_grid(dy: f32) -> (Harness<'static, FreakReaderApp>, f32) {
     let files: Vec<(String, Vec<u8>)> = (0..40).map(|i| (format!("f{i:02}.pdf"), fixture(1))).collect();
     let mut h = grid_of(files.iter().map(|(n, b)| (n.as_str(), b.clone())).collect(), vec2(1400.0, 900.0));
     // Unscrolled, the first card sits a fixed space (12 points) below the top of the grid.
@@ -1005,7 +1005,7 @@ fn scrolled_grid(dy: f32) -> (Harness<'static, FreakreaderApp>, f32) {
 }
 
 /// The first card (in list order) still showing below `top`.
-fn first_in_view(h: &Harness<'static, FreakreaderApp>, top: f32) -> String {
+fn first_in_view(h: &Harness<'static, FreakReaderApp>, top: f32) -> String {
     names(h).into_iter().find(|n| h.query_by_label(n).is_some_and(|c| c.rect().bottom() > top)).expect("a card in view")
 }
 
@@ -1109,14 +1109,14 @@ fn the_toolbar_fits_the_smallest_window() {
 }
 
 /// The pointer over a card (its centre, below the bar of actions at the top of its page).
-fn hover_card(h: &mut Harness<'static, FreakreaderApp>, name: &str) {
+fn hover_card(h: &mut Harness<'static, FreakReaderApp>, name: &str) {
     let at = card(h, name).center();
     h.hover_at(at);
     h.run_steps(2);
 }
 
 /// A primary click at a point, as a user makes one.
-fn click_at(h: &mut Harness<'static, FreakreaderApp>, at: Pos2) {
+fn click_at(h: &mut Harness<'static, FreakReaderApp>, at: Pos2) {
     h.hover_at(at);
     h.run_steps(1);
     for pressed in [true, false] {
@@ -1397,7 +1397,7 @@ fn page_card(page: usize, name: &str) -> String {
 }
 
 /// Expand a file from its card's hover bar.
-fn expand(h: &mut Harness<'static, FreakreaderApp>, name: &str) {
+fn expand(h: &mut Harness<'static, FreakReaderApp>, name: &str) {
     hover_card(h, name);
     h.get_by_label("Expand").click();
     h.run_steps(2);
@@ -1566,7 +1566,7 @@ fn dragging_a_page_moves_that_page_even_between_another_files_pages() {
     let (p2, c) = (card(&h, &page_card(2, "b.pdf")), card(&h, "c.pdf"));
     drag(&mut h, p2.center(), c.center() + vec2(c.width() * 0.3, 0.0));
     let parts =
-        |h: &Harness<'static, FreakreaderApp>| h.state().combine_parts_shown().into_iter().map(|(n, p)| format!("{n}:{p:?}")).collect::<Vec<_>>();
+        |h: &Harness<'static, FreakReaderApp>| h.state().combine_parts_shown().into_iter().map(|(n, p)| format!("{n}:{p:?}")).collect::<Vec<_>>();
     assert_eq!(parts(&h), ["a.pdf:[0]", "b.pdf:[0, 2, 3]", "c.pdf:[0]", "b.pdf:[1]"]);
     // One undo step puts it back, as one file again.
     h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
@@ -1711,7 +1711,7 @@ fn removing_pages_from_the_hover_bar_the_toolbar_and_delete_never_touches_the_fi
     let original = h.state().combine_draft[1].bytes.clone();
     expand(&mut h, "b.pdf");
     let parts =
-        |h: &Harness<'static, FreakreaderApp>| h.state().combine_parts_shown().into_iter().map(|(n, p)| format!("{n}:{p:?}")).collect::<Vec<_>>();
+        |h: &Harness<'static, FreakReaderApp>| h.state().combine_parts_shown().into_iter().map(|(n, p)| format!("{n}:{p:?}")).collect::<Vec<_>>();
     // A page card's trash: that page.
     hover_card(&mut h, &page_card(2, "b.pdf"));
     h.get_by_label("Remove page").click();
@@ -1747,7 +1747,7 @@ fn a_split_file_counts_once_and_combines_with_one_bookmark() {
     let mut h = grid_of_pages(&[("one.pdf", 2), ("two.pdf", 3)]);
     expand(&mut h, "one.pdf");
     expand(&mut h, "two.pdf");
-    let totals = |h: &Harness<'static, FreakreaderApp>| {
+    let totals = |h: &Harness<'static, FreakReaderApp>| {
         let n = h.get_by_label_contains(" pages · ");
         let a = n.accesskit_node();
         a.label().or(a.value()).unwrap_or_default().to_string()
@@ -1783,7 +1783,7 @@ fn pages_picked_out_of_sight_or_before_an_undo_are_let_go_of() {
     // stayed picked, and the trash or Delete took it.
     let mut h = grid_of_pages(&[("a.pdf", 1), ("b.pdf", 4), ("c.pdf", 1)]);
     let parts =
-        |h: &Harness<'static, FreakreaderApp>| h.state().combine_parts_shown().into_iter().map(|(n, p)| format!("{n}:{p:?}")).collect::<Vec<_>>();
+        |h: &Harness<'static, FreakReaderApp>| h.state().combine_parts_shown().into_iter().map(|(n, p)| format!("{n}:{p:?}")).collect::<Vec<_>>();
     expand(&mut h, "b.pdf");
     // Collapsed from its hover bar: nothing picked, Delete takes nothing.
     h.get_by_label(&page_card(2, "b.pdf")).click();
@@ -1835,7 +1835,7 @@ fn pages_picked_out_of_sight_or_before_an_undo_are_let_go_of() {
 fn a_files_parts_join_when_what_was_between_them_goes_and_one_file_cannot_be_combined() {
     let mut h = grid_of_pages(&[("one.pdf", 2), ("two.pdf", 1)]);
     let parts =
-        |h: &Harness<'static, FreakreaderApp>| h.state().combine_parts_shown().into_iter().map(|(n, p)| format!("{n}:{p:?}")).collect::<Vec<_>>();
+        |h: &Harness<'static, FreakReaderApp>| h.state().combine_parts_shown().into_iter().map(|(n, p)| format!("{n}:{p:?}")).collect::<Vec<_>>();
     expand(&mut h, "one.pdf");
     // one's page 2 after two: one is in two parts.
     let (p2, two) = (card(&h, &page_card(2, "one.pdf")), card(&h, "two.pdf"));
@@ -1875,7 +1875,7 @@ fn open_documents_already_in_the_list_are_not_added_again() {
     // #1356: Add open documents left out none of the open documents, but added again the ones
     // already listed. Two documents with the same name and the same bytes are still two documents.
     let mut h = Harness::builder().with_size(vec2(1400.0, 900.0)).build_eframe(|_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         for (name, pages) in [("a.pdf", 1), ("b.pdf", 2), ("report.pdf", 3)] {
             app.open_bytes(name, None, fixture(pages)).unwrap();
@@ -1885,7 +1885,7 @@ fn open_documents_already_in_the_list_are_not_added_again() {
     h.run_steps(4);
     h.state_mut().execute("page.combine");
     h.run_steps(3);
-    let add_all = |h: &mut Harness<'static, FreakreaderApp>| {
+    let add_all = |h: &mut Harness<'static, FreakReaderApp>| {
         h.get_by_label("Add open documents").click();
         h.run_steps(2);
         h.get_by_label("All open documents").click();

@@ -31,6 +31,6 @@ jobs:
     uses: storytold/craft-common-actions/.github/workflows/windows-arm64.yml@main
     with:
       app-name: freakreader
-      app-dir: Freakreader
-      install-relative-path: Programs/Freakreader
+      app-dir: FreakReader
+      install-relative-path: Programs/FreakReader
       install-scope: perUser

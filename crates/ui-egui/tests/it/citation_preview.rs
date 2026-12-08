@@ -7,14 +7,14 @@
 use egui::Pos2;
 use egui_kittest::Harness;
 use freakreader_engine::references::{BlockKind, ReferenceGraph, Source};
-use freakreader_ui_egui::FreakreaderApp;
+use freakreader_ui_egui::FreakReaderApp;
 use freakreader_ui_egui::canvas::link_peek::{HOVER_DELAY, HOVER_GRACE, PeekSource, Trigger};
 
-fn harness(paper: &str) -> Harness<'static, FreakreaderApp> {
+fn harness(paper: &str) -> Harness<'static, FreakReaderApp> {
     let path = format!("{}/../render/tests/data/bib/oracle/{paper}.pdf", env!("CARGO_MANIFEST_DIR"));
     let bytes = std::fs::read(path).expect("the oracle paper is committed");
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 1000.0)).with_step_dt(1.0 / 60.0).build_eframe(move |_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("paper.pdf", None, bytes.clone()).unwrap();
         app.set_option("zoom", "100").unwrap();
@@ -25,7 +25,7 @@ fn harness(paper: &str) -> Harness<'static, FreakreaderApp> {
 }
 
 /// Frames until the document's reference graph is built (in the background).
-fn graph(h: &mut Harness<'static, FreakreaderApp>) -> std::sync::Arc<ReferenceGraph> {
+fn graph(h: &mut Harness<'static, FreakReaderApp>) -> std::sync::Arc<ReferenceGraph> {
     for _ in 0..2000 {
         let app = h.state();
         let generation = app.session.get(app.views[0].id).map(|d| d.edit_generation()).unwrap();
@@ -39,18 +39,18 @@ fn graph(h: &mut Harness<'static, FreakreaderApp>) -> std::sync::Arc<ReferenceGr
 }
 
 /// The point (x, y), in points from the top-left of page 1, on screen.
-fn on_page(h: &Harness<'static, FreakreaderApp>, x: f32, y: f32) -> Pos2 {
+fn on_page(h: &Harness<'static, FreakReaderApp>, x: f32, y: f32) -> Pos2 {
     let r = h.state().views[0].page_screen_rect(0).unwrap();
     let k = r.width() / 612.0;
     r.min + egui::vec2(x * k, y * k)
 }
 
-fn middle(h: &Harness<'static, FreakreaderApp>, rect: [f32; 4]) -> Pos2 {
+fn middle(h: &Harness<'static, FreakReaderApp>, rect: [f32; 4]) -> Pos2 {
     on_page(h, (rect[0] + rect[2]) / 2.0, (rect[1] + rect[3]) / 2.0)
 }
 
 /// Rest on `p` long enough for a preview to open, after resting away from everything.
-fn rest(h: &mut Harness<'static, FreakreaderApp>, p: Pos2) {
+fn rest(h: &mut Harness<'static, FreakReaderApp>, p: Pos2) {
     h.hover_at(Pos2::new(5.0, 5.0));
     h.run_steps(((HOVER_GRACE * 60.0) as usize) * 2 + 4);
     h.hover_at(p);
@@ -58,7 +58,7 @@ fn rest(h: &mut Harness<'static, FreakreaderApp>, p: Pos2) {
 }
 
 /// The preview of a citation shows its entry's own extent on the entry's page.
-fn shows_entry(h: &Harness<'static, FreakreaderApp>, g: &ReferenceGraph, entry: usize) {
+fn shows_entry(h: &Harness<'static, FreakReaderApp>, g: &ReferenceGraph, entry: usize) {
     let peek = h.state().views[0].link_peek.as_ref().expect("a preview");
     let block = g.block(entry).unwrap();
     assert_eq!(block.kind, BlockKind::BibEntry);

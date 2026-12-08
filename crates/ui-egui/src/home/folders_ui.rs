@@ -9,7 +9,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
-use crate::FreakreaderApp;
+use crate::FreakReaderApp;
 
 /// At most this many folders can be pinned.
 pub const MAX_PINNED: usize = 8;
@@ -208,7 +208,7 @@ fn cloud_drive(folder: &str) -> String {
     if account.is_empty() { provider.to_string() } else { format!("{provider} · {account}") }
 }
 
-impl FreakreaderApp {
+impl FreakReaderApp {
     /// File ▸ Pin folder to Home…: choose a folder whose newest PDFs Home lists.
     pub fn pin_folder_dialog(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
@@ -272,7 +272,7 @@ impl FreakreaderApp {
 
     /// List the pinned folders again if the last listing is older than a few seconds or the
     /// folders changed (called while Home shows; `now` is egui time). The listing runs on a
-    /// worker thread, inline in tests ([`FreakreaderApp::run_inline`]).
+    /// worker thread, inline in tests ([`FreakReaderApp::run_inline`]).
     pub fn refresh_pinned(&mut self, now: f64) {
         self.poll_pinned();
         if self.pinned.scan.is_some() {
@@ -330,7 +330,7 @@ impl FreakreaderApp {
 
 /// The Home view's Folders section (desktop only: the web build has no folders to read).
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn section(app: &mut FreakreaderApp, ui: &mut egui::Ui) {
+pub(crate) fn section(app: &mut FreakReaderApp, ui: &mut egui::Ui) {
     use egui::{Align2, CornerRadius, Rect, Sense, vec2};
 
     use crate::theme::{self, Tokens};

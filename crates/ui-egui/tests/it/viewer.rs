@@ -3,7 +3,7 @@
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::{By, Queryable};
-use freakreader_ui_egui::{Dialog, FreakreaderApp};
+use freakreader_ui_egui::{Dialog, FreakReaderApp};
 
 /// `n` pages of 200×300; page i says "Page i+1" plus "page" and "Pages" for find tests.
 fn fixture(n: usize) -> Vec<u8> {
@@ -31,9 +31,9 @@ fn fixture(n: usize) -> Vec<u8> {
     out
 }
 
-fn harness() -> Harness<'static, FreakreaderApp> {
+fn harness() -> Harness<'static, FreakReaderApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("a.pdf", None, fixture(5)).unwrap();
         app.open_bytes("b.pdf", None, fixture(2)).unwrap();
@@ -231,7 +231,7 @@ fn find_shortcuts_work_from_the_find_field() {
 
 /// Open the find bar on the first document, search for the single uppercase "PAGE" on each
 /// page, and wait until every text layer has answered. Returns the document's view index.
-fn find_one_match_per_page(h: &mut Harness<'static, FreakreaderApp>) -> usize {
+fn find_one_match_per_page(h: &mut Harness<'static, FreakReaderApp>) -> usize {
     h.state_mut().active = Some(0);
     h.run_steps(2);
     let view = h.state().active.expect("a document is shown");
@@ -501,7 +501,7 @@ fn layouts_fit_height_labels_and_system_theme() {
     assert_eq!(h.state().theme_preference, freakreader_ui_egui::theme::ThemePreference::System);
 }
 
-fn page_input_focused(h: &Harness<'static, FreakreaderApp>) -> bool {
+fn page_input_focused(h: &Harness<'static, FreakReaderApp>) -> bool {
     let focused = h.ctx.memory(|m| m.focused());
     let view = &h.state().views[h.state().active.unwrap()];
     // Also identifies the original editor when running this test-only patch on the baseline.
@@ -509,14 +509,14 @@ fn page_input_focused(h: &Harness<'static, FreakreaderApp>) -> bool {
 }
 
 /// Exercise the real navigation editor, including its focus and Enter handling.
-fn focus_page_input(h: &mut Harness<'static, FreakreaderApp>) {
+fn focus_page_input(h: &mut Harness<'static, FreakReaderApp>) {
     let text = h.state().views[h.state().active.unwrap()].page_input.clone();
     h.get(By::new().role(egui::accesskit::Role::TextInput).value(&text)).focus();
     h.run_steps(1);
     assert!(page_input_focused(h), "the actual page editor has focus");
 }
 
-fn type_page_input(h: &mut Harness<'static, FreakreaderApp>, text: &str) {
+fn type_page_input(h: &mut Harness<'static, FreakReaderApp>, text: &str) {
     focus_page_input(h);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.run_steps(1);
@@ -525,7 +525,7 @@ fn type_page_input(h: &mut Harness<'static, FreakreaderApp>, text: &str) {
     h.run_steps(2);
 }
 
-fn restart_page_labels(h: &mut Harness<'static, FreakreaderApp>) {
+fn restart_page_labels(h: &mut Harness<'static, FreakReaderApp>) {
     use freakreader_engine::{Edit, LabelStyle};
     let session = std::mem::take(&mut h.state_mut().session);
     h.state_mut().session = session.with_clock(|| 1_700_000_000);
@@ -924,7 +924,7 @@ fn two_page_view_steps_a_spread_at_a_time() {
     h.state_mut().views[0].fit = Fit::Width;
     h.state_mut().views[0].layout = PageLayout::TwoUp;
     h.run_steps(4);
-    let step = |h: &mut Harness<'static, FreakreaderApp>, key| {
+    let step = |h: &mut Harness<'static, FreakReaderApp>, key| {
         h.key_press_modifiers(Modifiers::COMMAND, key);
         h.run_steps(4);
         h.state().views[0].current
@@ -949,7 +949,7 @@ trailer << /Root 1 0 R >>
 %%EOF"
         .to_vec();
     let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("damaged.pdf", None, damaged.clone()).unwrap();
         app
@@ -989,8 +989,10 @@ fn initial_view_is_edited_and_honoured_on_open() {
     assert_eq!(s.session.get(id).unwrap().can_undo(), Some("Change document properties"));
     // Opening the saved file follows it.
     let bytes = s.session.save_bytes(id).unwrap();
-    let mut app = FreakreaderApp::new();
+    let mut app = FreakReaderApp::new();
     app.set_option("language", "en").unwrap();
+    // Its own view: Always use my default zoom and page layout (on by default) would set it aside.
+    app.always_default_view = false;
     app.open_bytes("again.pdf", None, bytes.to_vec()).unwrap();
     let view = &app.views[0];
     assert_eq!((view.current, view.cover, app.right), (1, true, Some(freakreader_ui_egui::RightPanel::Bookmarks)));
@@ -1001,12 +1003,12 @@ fn initial_view_magnification_offers_25_and_100_percent() {
     use egui::accesskit::Role;
     use freakreader_engine::Magnification;
     use freakreader_ui_egui::canvas::Fit;
-    fn open_initial_view(h: &mut Harness<'static, FreakreaderApp>) {
+    fn open_initial_view(h: &mut Harness<'static, FreakReaderApp>) {
         h.state_mut().dialog = Some(Dialog::Properties(freakreader_ui_egui::PropsTab::InitialView));
         // The dialog's height settles a frame after it opens; egui centers from the previous size.
         h.run_steps(6);
     }
-    fn pick(h: &mut Harness<'static, FreakreaderApp>, label: &str) {
+    fn pick(h: &mut Harness<'static, FreakReaderApp>, label: &str) {
         h.get_by_role_and_label(Role::ComboBox, "Magnification").click();
         h.run_steps(3);
         // The list is taller than the popup, so the item may need scrolling into view.
@@ -1017,13 +1019,14 @@ fn initial_view_magnification_offers_25_and_100_percent() {
     }
     /// Clicks OK, then reopens the saved file: its initial magnification, and the zoom and fit
     /// its view opens at.
-    fn save(h: &mut Harness<'static, FreakreaderApp>) -> (Magnification, f32, Fit) {
+    fn save(h: &mut Harness<'static, FreakReaderApp>) -> (Magnification, f32, Fit) {
         h.get_by_label("OK").click();
         h.run_steps(3);
         let s = h.state();
         let id = s.views[s.active.unwrap()].id;
         let bytes = s.session.save_bytes(id).unwrap();
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
+        app.always_default_view = false;
         app.open_bytes("again.pdf", None, bytes.to_vec()).unwrap();
         let view = &app.views[0];
         (app.session.get(view.id).unwrap().initial_view().magnification, view.zoom, view.fit)
@@ -1043,7 +1046,7 @@ fn initial_view_magnification_offers_25_and_100_percent() {
     assert_eq!(save(&mut h), (Magnification::ActualSize, 1.0, Fit::None));
 }
 
-fn drag(h: &mut Harness<'static, FreakreaderApp>, a: egui::Pos2, b: egui::Pos2) {
+fn drag(h: &mut Harness<'static, FreakReaderApp>, a: egui::Pos2, b: egui::Pos2) {
     h.hover_at(a);
     h.run_steps(1);
     h.drag_at(a);
@@ -1185,7 +1188,7 @@ trailer << /Root 1 0 R >>
         stream.len()
     );
     let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("large.pdf", None, pdf.into_bytes()).unwrap();
         app.system_clipboard = false;
@@ -1224,7 +1227,7 @@ fn tab_and_window_show_the_document_title_when_asked() {
     use freakreader_engine::Edit;
     let mut h = harness();
     h.run_steps(2);
-    assert_eq!(h.state().window_title, "b.pdf — Freakreader");
+    assert_eq!(h.state().window_title, "b.pdf — FreakReader");
     {
         let s = h.state_mut();
         let id = s.views[s.active.unwrap()].id;
@@ -1235,7 +1238,7 @@ fn tab_and_window_show_the_document_title_when_asked() {
     }
     h.run_steps(2);
     // The edits are unsaved, so the title says so (#3640).
-    assert_eq!(h.state().window_title, "Quarterly report • — Freakreader");
+    assert_eq!(h.state().window_title, "Quarterly report • — FreakReader");
     h.get_by_label_contains("Quarterly report");
 }
 
@@ -1244,14 +1247,14 @@ fn the_window_title_marks_unsaved_changes_until_saved() {
     use freakreader_engine::Edit;
     let mut h = harness();
     h.run_steps(2);
-    assert_eq!(h.state().window_title, "b.pdf — Freakreader");
+    assert_eq!(h.state().window_title, "b.pdf — FreakReader");
     {
         let s = h.state_mut();
         let id = s.views[s.active.unwrap()].id;
         s.session.apply(id, Edit::SetInfo { key: "Subject".into(), value: "Budget".into() }).unwrap();
     }
     h.run_steps(2);
-    assert_eq!(h.state().window_title, "b.pdf • — Freakreader", "unsaved changes (#3640)");
+    assert_eq!(h.state().window_title, "b.pdf • — FreakReader", "unsaved changes (#3640)");
     // Removed on drop, so a failing assert below doesn't leave it behind.
     struct Dir(std::path::PathBuf);
     impl Drop for Dir {
@@ -1267,7 +1270,7 @@ fn the_window_title_marks_unsaved_changes_until_saved() {
     h.run_steps(2);
     let s = h.state();
     assert!(!s.session.get(s.views[s.active.unwrap()].id).unwrap().dirty);
-    assert_eq!(s.window_title, "b.pdf — Freakreader", "saved");
+    assert_eq!(s.window_title, "b.pdf — FreakReader", "saved");
 }
 
 /// #3640: text typed but not yet applied is unsaved work too, as closing the tab says, so the
@@ -1277,7 +1280,7 @@ fn the_window_title_marks_a_draft_that_is_not_applied_yet() {
     use freakreader_ui_egui::fill_sign::TypeBox;
     let mut h = harness();
     h.run_steps(2);
-    assert_eq!(h.state().window_title, "b.pdf — Freakreader");
+    assert_eq!(h.state().window_title, "b.pdf — FreakReader");
     let i = h.state().active.unwrap();
     h.state_mut().views[i].fill_text = Some(TypeBox {
         page: 0,
@@ -1291,8 +1294,8 @@ fn the_window_title_marks_a_draft_that_is_not_applied_yet() {
     h.run_steps(2);
     let s = h.state();
     assert!(!s.session.get(s.views[i].id).unwrap().dirty, "nothing applied to the document yet");
-    assert_eq!(s.window_title, "b.pdf • — Freakreader");
-    assert_eq!(s.page_title, "b.pdf • — Freakreader");
+    assert_eq!(s.window_title, "b.pdf • — FreakReader");
+    assert_eq!(s.page_title, "b.pdf • — FreakReader");
 }
 
 /// #3640: a document that arrives while the window or browser tab is hidden, when eframe runs
@@ -1316,8 +1319,8 @@ fn a_document_opened_while_hidden_names_the_titles() {
     }
     let s = h.state();
     assert_eq!(s.views.len(), before + 1, "the document opened in logic");
-    assert_eq!(s.page_title, "arrived.pdf — Freakreader");
-    assert_eq!(s.window_title, "arrived.pdf — Freakreader");
+    assert_eq!(s.page_title, "arrived.pdf — FreakReader");
+    assert_eq!(s.window_title, "arrived.pdf — FreakReader");
 }
 
 /// #3640: a document that asks to show its own title shows it in the window, but the web page's
@@ -1335,8 +1338,8 @@ fn the_web_page_title_names_the_file_when_the_document_shows_its_title() {
         s.session.apply(id, Edit::SetInitialView(Box::new(v))).unwrap();
     }
     h.run_steps(2);
-    assert_eq!(h.state().window_title, "Budget 2026 • — Freakreader");
-    assert_eq!(h.state().page_title, "b.pdf • — Freakreader");
+    assert_eq!(h.state().window_title, "Budget 2026 • — FreakReader");
+    assert_eq!(h.state().page_title, "b.pdf • — FreakReader");
 }
 
 #[test]
@@ -1354,7 +1357,7 @@ fn a_placeholder_title_leaves_the_file_name_on_the_tab_and_window() {
         s.session.apply(id, Edit::SetInitialView(Box::new(v))).unwrap();
     }
     h.run_steps(2);
-    assert_eq!(h.state().window_title, "b.pdf • — Freakreader");
+    assert_eq!(h.state().window_title, "b.pdf • — FreakReader");
     assert!(h.query_by_label_contains("about:blank").is_none());
 }
 
@@ -1441,7 +1444,7 @@ fn wrapped_revision_buttons_stay_above_binding_and_open_the_saved_revision() {
     for width in [1400.0, 720.0] {
         let pdf = bytes.clone();
         let mut h = Harness::builder().with_size(egui::vec2(width, 900.0)).build_eframe(move |_cc| {
-            let mut app = FreakreaderApp::new();
+            let mut app = FreakReaderApp::new();
             app.set_option("language", "en").unwrap();
             app.open_bytes("revisions.pdf", None, pdf.to_vec()).unwrap();
             app
@@ -1561,7 +1564,7 @@ fn each_document_keeps_its_own_scroll_position() {
     for v in &mut h.state_mut().views {
         v.fit = Fit::Width;
     }
-    let show = |h: &mut Harness<'static, FreakreaderApp>, i: usize| {
+    let show = |h: &mut Harness<'static, FreakReaderApp>, i: usize| {
         h.state_mut().active = Some(i);
         h.run_steps(4);
         h.state().views[i].current
@@ -1616,7 +1619,7 @@ fn a_new_document_opens_at_the_top_after_a_relaunch() {
     // Next launch: a document never seen before, which gets a.pdf's old id.
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
         cc.egui_ctx.memory_mut(|m| *m = memory);
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("c.pdf", None, fixture(5)).unwrap();
         app.views[0].fit = Fit::Width;
@@ -1645,7 +1648,7 @@ fn arrow_and_page_keys_move_through_a_scrolling_document() {
     h.run_steps(4);
     assert_eq!(h.state().views[0].layout, PageLayout::Single);
     assert!(h.state().views[0].continuous(), "the default view scrolls continuously");
-    let press = |h: &mut Harness<'static, FreakreaderApp>, key, times: usize| {
+    let press = |h: &mut Harness<'static, FreakReaderApp>, key, times: usize| {
         for _ in 0..times {
             h.key_press(key);
             h.run_steps(2);
@@ -1658,7 +1661,7 @@ fn arrow_and_page_keys_move_through_a_scrolling_document() {
     assert_eq!(press(&mut h, Key::ArrowLeft, 1), 1);
     assert_eq!(press(&mut h, Key::ArrowLeft, 1), 0);
     // ↓ scrolls a line at a time, Page Down a screen: count the presses that reach page 2
-    let presses = |h: &mut Harness<'static, FreakreaderApp>, key| {
+    let presses = |h: &mut Harness<'static, FreakReaderApp>, key| {
         let mut n = 0;
         while h.state().views[0].current == 0 {
             press(h, key, 1);
@@ -1695,7 +1698,7 @@ fn up_and_down_turn_pages_in_single_page_view() {
     h.state_mut().views[0].continuous = false;
     h.state_mut().views[0].fit = Fit::Page;
     h.run_steps(4);
-    let press = |h: &mut Harness<'static, FreakreaderApp>, key, times: usize| {
+    let press = |h: &mut Harness<'static, FreakReaderApp>, key, times: usize| {
         for _ in 0..times {
             h.key_press(key);
             h.run_steps(2);
@@ -1734,7 +1737,7 @@ fn left_and_right_scroll_a_page_wider_than_the_window_before_turning_it() {
     h.state_mut().active = Some(0);
     h.state_mut().views[0].set_zoom(12.0);
     h.run_steps(6);
-    let press = |h: &mut Harness<'static, FreakreaderApp>, modifiers, key| {
+    let press = |h: &mut Harness<'static, FreakReaderApp>, modifiers, key| {
         h.key_press_modifiers(modifiers, key);
         h.run_steps(4);
         let v = &h.state().views[0];
@@ -1754,7 +1757,7 @@ fn left_and_right_scroll_a_page_wider_than_the_window_before_turning_it() {
     assert_eq!(h.state().views[0].current, 1);
     // Page 2 starts at its left edge, as reading on across: → scrolls it rather than turning
     // again at once.
-    let shown = |h: &Harness<'static, FreakreaderApp>, page: usize| {
+    let shown = |h: &Harness<'static, FreakReaderApp>, page: usize| {
         let v = &h.state().views[0];
         (v.page_screen_rect(page).expect("on screen"), v.viewport_rect())
     };
@@ -1786,7 +1789,7 @@ fn left_and_right_scroll_a_page_wider_than_the_window_before_turning_it() {
 fn left_and_right_follow_the_current_pages_width_in_continuous_view() {
     use egui::Key;
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("mixed.pdf", None, sized_fixture(&[(200, 1200), (3000, 1200), (200, 1200)])).unwrap();
         app
@@ -1799,7 +1802,7 @@ fn left_and_right_follow_the_current_pages_width_in_continuous_view() {
     h.run_steps(6);
     h.state_mut().views[0].go_to_page(0);
     h.run_steps(6);
-    let press = |h: &mut Harness<'static, FreakreaderApp>| {
+    let press = |h: &mut Harness<'static, FreakReaderApp>| {
         h.key_press(Key::ArrowRight);
         h.run_steps(4);
         let v = &h.state().views[0];
@@ -1823,7 +1826,7 @@ fn right_scrolls_to_a_spreads_second_page_off_screen_before_turning() {
     const GAP: f32 = 14.0;
     let build = |zoom: f32| {
         let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
-            let mut app = FreakreaderApp::new();
+            let mut app = FreakReaderApp::new();
             app.set_option("language", "en").unwrap();
             app.open_bytes("spread.pdf", None, sized_fixture(&[(600, 800); 4])).unwrap();
             app.set_option("layout", "two-page").unwrap();
@@ -1836,7 +1839,7 @@ fn right_scrolls_to_a_spreads_second_page_off_screen_before_turning() {
         h.run_steps(4);
         h
     };
-    let shown = |h: &Harness<'static, FreakreaderApp>| {
+    let shown = |h: &Harness<'static, FreakReaderApp>| {
         (h.state().views[0].viewport_rect(), h.state().views[0].page_screen_rect(0).expect("page 1 on screen"))
     };
     // Zoom until page 1's right edge sits half a gap inside the window's.
@@ -1866,7 +1869,7 @@ fn v_h_and_space_pick_the_quick_tools() {
     let mut h = harness();
     h.state_mut().active = Some(0);
     h.run_steps(2);
-    let press = |h: &mut Harness<'static, FreakreaderApp>, key| {
+    let press = |h: &mut Harness<'static, FreakReaderApp>, key| {
         h.key_press(key);
         h.run_steps(2);
         h.state().quick_tool
@@ -1944,7 +1947,7 @@ fn page_down_steps_every_spread_when_several_fit_on_screen() {
     for fit in [Fit::Width, Fit::Page, Fit::Height] {
         let bytes = sized_fixture(&sizes);
         let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
-            let mut app = FreakreaderApp::new();
+            let mut app = FreakReaderApp::new();
             app.set_option("language", "en").unwrap();
             app.open_bytes("book.pdf", None, bytes).unwrap();
             app
@@ -1967,10 +1970,10 @@ fn page_down_steps_every_spread_when_several_fit_on_screen() {
 }
 
 /// Open `sizes` in Fit width, continuous, with the Pages panel showing.
-fn pages_panel_harness(sizes: &[(u32, u32)]) -> Harness<'static, FreakreaderApp> {
+fn pages_panel_harness(sizes: &[(u32, u32)]) -> Harness<'static, FreakReaderApp> {
     let bytes = sized_fixture(sizes);
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("cheques.pdf", None, bytes).unwrap();
         app.right = Some(freakreader_ui_egui::RightPanel::Pages);
@@ -1984,12 +1987,12 @@ fn pages_panel_harness(sizes: &[(u32, u32)]) -> Harness<'static, FreakreaderApp>
 }
 
 /// A thumbnail in the Pages panel (the panel lists pages as "Page n" buttons).
-fn thumbnail(h: &Harness<'static, FreakreaderApp>, label: &str) -> egui::Pos2 {
+fn thumbnail(h: &Harness<'static, FreakReaderApp>, label: &str) -> egui::Pos2 {
     h.get_all_by_label(label).find(|n| n.rect().left() > 1000.0).expect("the Pages panel thumbnail").rect().center()
 }
 
 /// Press and release `button` at `at`.
-fn press(h: &mut Harness<'static, FreakreaderApp>, at: egui::Pos2, button: egui::PointerButton) {
+fn press(h: &mut Harness<'static, FreakReaderApp>, at: egui::Pos2, button: egui::PointerButton) {
     h.hover_at(at);
     h.run_steps(1);
     h.event(egui::Event::PointerButton { pos: at, button, pressed: true, modifiers: Default::default() });
@@ -2030,12 +2033,12 @@ fn pages_panel_thumbnails_have_a_context_menu() {
 }
 
 /// Where the Pages panel draws page `n`'s thumbnail.
-fn thumbnail_rect(h: &Harness<'static, FreakreaderApp>, n: usize) -> egui::Rect {
+fn thumbnail_rect(h: &Harness<'static, FreakReaderApp>, n: usize) -> egui::Rect {
     h.get_all_by_label(&format!("Page {n}")).find(|t| t.rect().left() > 1000.0).expect("the Pages panel thumbnail").rect()
 }
 
 /// Whether `r` lies wholly in the part of the Pages panel in view.
-fn in_panel_view(h: &Harness<'static, FreakreaderApp>, r: egui::Rect) -> bool {
+fn in_panel_view(h: &Harness<'static, FreakReaderApp>, r: egui::Rect) -> bool {
     h.state().views[0].pages_panel.expect("the Pages panel is shown").contains_rect(r)
 }
 
@@ -2046,7 +2049,7 @@ fn pages_panel_thumbnail_size_controls_show_more_pages_and_keep_the_selection() 
     h.run_steps(2);
     let usual = thumbnail_rect(&h, 1).width();
     let zoom = h.state().views[0].zoom;
-    let visible = |h: &Harness<'static, FreakreaderApp>| (1..=30).filter(|n| in_panel_view(h, thumbnail_rect(h, *n))).count();
+    let visible = |h: &Harness<'static, FreakReaderApp>| (1..=30).filter(|n| in_panel_view(h, thumbnail_rect(h, *n))).count();
     let before = visible(&h);
     h.get_by_label("Smaller thumbnails").click();
     h.run_steps(4);
@@ -2102,7 +2105,7 @@ fn pages_panel_thumbnail_zoom_is_bounded_independent_and_survives_reload() {
     h.state_mut().views[0].set_thumbnail_zoom(f32::MAX);
     assert_eq!(h.state().views[0].thumbnail_zoom(), 1.5);
     assert!(!h.state().session.get(h.state().views[0].id).unwrap().dirty);
-    let mut empty = FreakreaderApp::new();
+    let mut empty = FreakReaderApp::new();
     assert!(empty.set_option("thumbnail-zoom", "100").is_err());
 }
 
@@ -2185,7 +2188,7 @@ fn the_scroll_speed_preference_scales_mouse_wheel_notches() {
         h.state_mut().scroll_speed = speed;
         h.run_steps(2);
         let i = h.state().active.expect("a document is shown");
-        let top = |h: &Harness<'static, FreakreaderApp>| h.state().views[i].page_screen_rect(0).expect("page 1 on screen").min.y;
+        let top = |h: &Harness<'static, FreakReaderApp>| h.state().views[i].page_screen_rect(0).expect("page 1 on screen").min.y;
         let before = top(&h);
         h.event(egui::Event::PointerMoved(h.state().views[i].viewport_rect().center()));
         h.event(egui::Event::MouseWheel {
@@ -2207,44 +2210,44 @@ fn the_scroll_speed_preference_scales_mouse_wheel_notches() {
     let point = egui::MouseWheelUnit::Point;
     let (normal_points, fast_points) = (scrolled(ScrollSpeed::Normal, point, 30.0), scrolled(ScrollSpeed::Fast, point, 30.0));
     assert!(normal_points > 0.0 && (normal_points - fast_points).abs() < 1.0, "trackpad: {normal_points} vs {fast_points}");
-    let mut app = FreakreaderApp::new();
+    let mut app = FreakReaderApp::new();
     app.set_option("scroll_speed", "fast").unwrap();
     assert!(app.set_option("scroll_speed", "warp").unwrap_err().contains("slow, normal, or fast"));
-    let mut again = FreakreaderApp::new();
+    let mut again = FreakReaderApp::new();
     again.restore(&app.persist());
     assert_eq!(again.scroll_speed, ScrollSpeed::Fast);
 }
 
 #[test]
 fn the_invert_middle_drag_preference_is_off_by_default_and_kept_in_the_settings() {
-    let mut app = FreakreaderApp::new();
+    let mut app = FreakReaderApp::new();
     assert!(!app.invert_middle_drag, "the middle button keeps its direction unless asked");
     app.set_option("invert_middle_drag", "true").unwrap();
     assert!(app.set_option("invert_middle_drag", "yes").unwrap_err().contains("true or false"));
-    let mut again = FreakreaderApp::new();
+    let mut again = FreakReaderApp::new();
     again.restore(&app.persist());
     assert!(again.invert_middle_drag, "turned on, it survives a restart");
     again.set_option("invert_middle_drag", "false").unwrap();
-    let mut off = FreakreaderApp::new();
+    let mut off = FreakReaderApp::new();
     off.invert_middle_drag = true;
     off.restore(&again.persist());
     assert!(!off.invert_middle_drag, "turned off, that is saved too");
 }
 
 /// A 40 × 30 picture (one red corner) and a harness showing a PDF of it.
-fn picture_harness() -> (image::RgbaImage, Harness<'static, FreakreaderApp>) {
+fn picture_harness() -> (image::RgbaImage, Harness<'static, FreakReaderApp>) {
     picture_harness_sized(egui::vec2(1400.0, 900.0))
 }
 
 /// [`picture_harness`] in a window of this size.
-fn picture_harness_sized(size: egui::Vec2) -> (image::RgbaImage, Harness<'static, FreakreaderApp>) {
+fn picture_harness_sized(size: egui::Vec2) -> (image::RgbaImage, Harness<'static, FreakReaderApp>) {
     let mut px = image::RgbaImage::from_pixel(40, 30, image::Rgba([10, 200, 30, 255]));
     px.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
     let mut png = std::io::Cursor::new(Vec::new());
     image::DynamicImage::ImageRgba8(px.clone()).write_to(&mut png, image::ImageFormat::Png).unwrap();
     let pdf = freakreader_engine::Session::new().create_from_images(&[("p.png".into(), png.into_inner())]).unwrap();
     let mut h = Harness::builder().with_size(size).build_eframe(move |_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("pic.pdf", None, pdf.to_vec()).unwrap();
         app
@@ -2377,7 +2380,7 @@ fn a_picture_inside_form_artwork_under_text_is_selected_and_copied() {
     }
     pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("scan.pdf", None, pdf).unwrap();
         app
@@ -2407,7 +2410,7 @@ fn a_picture_inside_form_artwork_under_text_is_selected_and_copied() {
 
 /// A picture in Edit text & images, right-clicked so its menu is open (in a tall window, so the
 /// whole menu is on screen, and a narrow one, so the page at fit width is shorter than the menu).
-fn picture_menu() -> (image::RgbaImage, Harness<'static, FreakreaderApp>) {
+fn picture_menu() -> (image::RgbaImage, Harness<'static, FreakReaderApp>) {
     let (px, mut h) = picture_harness_sized(egui::vec2(1100.0, 1500.0));
     h.state_mut().set_option("quick", "edit-text").unwrap();
     h.run_steps(3);
@@ -2421,7 +2424,7 @@ fn picture_menu() -> (image::RgbaImage, Harness<'static, FreakreaderApp>) {
     (px, h)
 }
 
-fn picture_count(h: &Harness<'static, FreakreaderApp>) -> usize {
+fn picture_count(h: &Harness<'static, FreakReaderApp>) -> usize {
     let s = h.state();
     s.session.get(s.active_ids().unwrap().1).unwrap().page_images(0).len()
 }
@@ -2444,7 +2447,7 @@ fn the_picture_menu_cuts_a_picture_to_the_clipboard_and_removes_it() {
 #[test]
 fn the_picture_menu_marks_a_picture_for_redaction() {
     let (_, mut h) = picture_menu();
-    let marks = |h: &Harness<'static, FreakreaderApp>| {
+    let marks = |h: &Harness<'static, FreakReaderApp>| {
         let s = h.state();
         s.session.get(s.active_ids().unwrap().1).unwrap().redaction_marks()
     };
@@ -2523,7 +2526,7 @@ fn mouse_wheel_scrolls_while_selecting_text() {
     h.event(egui::Event::PointerButton { pos: end, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
     h.run_steps(2);
 }
-fn selection_wheel_harness() -> (Harness<'static, FreakreaderApp>, usize, egui::Pos2) {
+fn selection_wheel_harness() -> (Harness<'static, FreakReaderApp>, usize, egui::Pos2) {
     let mut h = harness();
     h.state_mut().set_option("zoom", "200").unwrap();
     h.state_mut().set_option("left", "closed").unwrap();
@@ -2696,7 +2699,7 @@ fn page_command_without_selection_acts_on_the_page_pressed() {
     // Page 2 was gone to earlier; both pages show whole, so it stays current.
     h.state_mut().set_option("page", "2").unwrap();
     h.run_steps(5);
-    let at = |h: &Harness<'static, FreakreaderApp>, page: usize| {
+    let at = |h: &Harness<'static, FreakReaderApp>, page: usize| {
         let v = &h.state().views[h.state().active.unwrap()];
         v.page_screen_rect(page).expect("page on screen").center()
     };
@@ -2745,7 +2748,7 @@ fn arrow_keys_follow_the_scroll_speed_preference() {
 fn go_to_page_brings_the_page_into_view_horizontally() {
     use freakreader_ui_egui::canvas::Fit;
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("wide.pdf", None, sized_fixture(&[(595, 842), (595, 842), (595, 842), (6000, 2000)])).unwrap();
         app.views[0].fit = Fit::None;
@@ -2769,8 +2772,8 @@ fn the_accessible_window_has_the_window_title_as_its_name() {
     use egui_kittest::kittest::NodeT as _;
     let mut h = harness();
     h.run_steps(2);
-    let name = |h: &Harness<'static, FreakreaderApp>| h.root().accesskit_node().label().map(|l| l.to_string());
-    assert_eq!(name(&h).as_deref(), Some("b.pdf — Freakreader"));
+    let name = |h: &Harness<'static, FreakReaderApp>| h.root().accesskit_node().label().map(|l| l.to_string());
+    assert_eq!(name(&h).as_deref(), Some("b.pdf — FreakReader"));
     {
         use freakreader_engine::Edit;
         let s = h.state_mut();
@@ -2782,6 +2785,40 @@ fn the_accessible_window_has_the_window_title_as_its_name() {
     }
     h.run_steps(2);
     // Unsaved, so it carries the window title's mark too (#3640).
-    assert_eq!(name(&h).as_deref(), Some("Quarterly report • — Freakreader"));
+    assert_eq!(name(&h).as_deref(), Some("Quarterly report • — FreakReader"));
     assert_eq!(name(&h), Some(h.state().window_title.clone()));
+}
+
+/// Select, Hand and the Comment group sit at the left of the navigation bar, before its centred
+/// controls; no toolbar floats over the pages, and Read mode hides the tools.
+#[test]
+fn the_quick_tools_are_at_the_left_of_the_navigation_bar() {
+    use freakreader_ui_egui::QuickTool;
+    let mut h = harness();
+    let select = h.get_by_label("Select (V)").rect();
+    let hand = h.get_by_label("Hand (H)").rect();
+    let comment = h.get_by_label("Add a sticky note").rect();
+    let back = h.get_by_label_contains("Previous view (").rect();
+    assert!(
+        select.right() <= hand.left() && hand.right() <= comment.left() && comment.right() < back.left(),
+        "{select:?} {hand:?} {comment:?} {back:?}"
+    );
+    for r in [select, hand, comment] {
+        assert!((r.center().y - back.center().y).abs() < 1.0, "on the navigation bar's row: {r:?} {back:?}");
+        assert!(r.left() < 200.0, "at the bar's left: {r:?}");
+    }
+    assert!(h.query_by_label("Drag hotbar").is_none(), "no floating toolbar");
+    h.get_by_label("Hand (H)").click();
+    h.run_steps(2);
+    assert_eq!(h.state().quick_tool, QuickTool::Hand);
+    h.get_by_label("Select (V)").click();
+    h.run_steps(2);
+    assert_eq!(h.state().quick_tool, QuickTool::Select);
+    h.get_by_label("Add a sticky note").click();
+    h.run_steps(2);
+    assert!(matches!(h.state().quick_tool, QuickTool::Comment(_)), "{:?}", h.state().quick_tool);
+    h.state_mut().mode = freakreader_ui_egui::Mode::Read;
+    h.run_steps(3);
+    assert!(h.query_by_label("Hand (H)").is_none(), "Read mode hides the tools");
+    assert!(h.query_by_label_contains("Previous view (").is_some(), "the bar stays");
 }

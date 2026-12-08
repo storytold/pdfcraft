@@ -1,4 +1,4 @@
-//! freakreader-automation — agent control for Freakreader (architecture §13).
+//! freakreader-automation — agent control for FreakReader (architecture §13).
 //!
 //! - **Layer:** L7. Headless: depends on the engine, never on a UI toolkit.
 //! - [`Automation`] is a tool set over an engine [`Session`]: open, inspect, render, extract and
@@ -86,7 +86,7 @@ struct OcrReview {
     pages: Vec<freakreader_engine::ocr::OcrPage>,
 }
 
-/// A headless Freakreader session driven by tool calls.
+/// A headless FreakReader session driven by tool calls.
 pub struct Automation {
     session: Session,
     root: Option<PathBuf>,

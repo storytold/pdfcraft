@@ -1,6 +1,6 @@
 # freakreader-fonts
 
-Layer L2. Font helpers for the appearance streams Freakreader generates (comments, form fields).
+Layer L2. Font helpers for the appearance streams FreakReader generates (comments, form fields).
 
 Today it holds what generated appearances need without a font program:
 

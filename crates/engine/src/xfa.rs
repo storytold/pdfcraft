@@ -1425,7 +1425,7 @@ pub(crate) fn template(doc: &freakreader_cos::Document) -> Option<Arc<Template>>
     freakreader_xfa::template_of(doc).ok().filter(freakreader_xfa::has_scripts).map(Arc::new)
 }
 
-/// Push buttons Freakreader generated for XFA click scripts carry no PDF action (the script is
+/// Push buttons FreakReader generated for XFA click scripts carry no PDF action (the script is
 /// XFA's, not Acrobat JavaScript): give them one that runs the script by the field's SOM path.
 pub(crate) fn mark_script_buttons(doc: &freakreader_cos::Document, fields: &mut [freakreader_forms::Field]) {
     for f in fields.iter_mut() {

@@ -35,9 +35,9 @@ fn main() {
     res.set_icon("../../assets/app-icon/freakreader.ico")
         .set_icon_with_id("../../assets/app-icon/freakreader-document.ico", "2")
         .set_manifest(windows_manifest::WINDOWS_MANIFEST)
-        .set("ProductName", "Freakreader")
-        .set("FileDescription", "Freakreader PDF workbench")
-        .set("LegalCopyright", "Copyright (c) the Freakreader authors and the PdfCraft contributors. MIT OR Apache-2.0.")
+        .set("ProductName", "FreakReader")
+        .set("FileDescription", "FreakReader PDF workbench")
+        .set("LegalCopyright", "Copyright (c) the FreakReader authors and the PdfCraft contributors. MIT OR Apache-2.0.")
         .set("OriginalFilename", "freakreader.exe")
         .set("InternalName", "freakreader");
     if let Err(e) = res.compile() {

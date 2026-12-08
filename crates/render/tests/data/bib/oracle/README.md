@@ -13,8 +13,8 @@ citation and which entry each one names are TeX's own answer, and what each entr
 |---|---|
 | `library.bib` | 70 invented entries: articles, books, chapters and proceedings, preprints with arXiv ids, theses, reports; one to seven authors and lists cut with `and others`; accented, hyphenated and `van der` names; math in titles; one author list with three papers in one year and one with two (`2020a`–`2020c`); DOIs (the `10.5555` test prefix), URLs (`example.org`), MR and Zbl numbers outside the ranges in use. Written for this repository: no real paper's title or authors. |
 | `papers.toml` | The paper list: class, options, geometry, BibTeX style or a list written by hand, natbib, hyperref, how many entries, a seed, and the body as directives (`cite ? at=Theorem_3.1`, `citet s61`, `range a01 a04`, `trap interval`, …). Papers whose id starts `ho_` are held out. |
-| `pdfcraftlayout.sty` | The layout oracle's bracket package, as compiled. |
-| `pdfcraftbib.sty` | This oracle's bracket package (`freakreader_oracle::tex::bib::package`), as compiled. |
+| `freakreaderlayout.sty` | The layout oracle's bracket package, as compiled. |
+| `freakreaderbib.sty` | This oracle's bracket package (`freakreader_oracle::tex::bib::package`), as compiled. |
 | `<paper>.tex`, `<paper>.pdf`, `<paper>.bbl` | Each paper, generated from `papers.toml`, and the list BibTeX made for it. Prose comes from the layout oracle's seeded word lists (`xtask/src/layout_oracle.rs`). |
 | `truth.tsv` | The layout truth of the papers, and their entries (key, order, printed label, fields as printed, glyphs), citations (form, key, glyphs) and traps. Format: `freakreader_oracle::tex::bib::BibTruth`. |
 | `holdout.lock` | Fingerprints of the held-out papers (see below). |
@@ -24,7 +24,7 @@ and must not be edited.
 
 ## How the truth is made
 
-The layout oracle's brackets stay; this oracle adds `\special{pdfcraft:layout:x:…}`, which the layout
+The layout oracle's brackets stay; this oracle adds `\special{freakreader:layout:x:…}`, which the layout
 truth passes over:
 
 - **Entries.** The kernel's `\@bibitem` and `\@lbibitem` (natbib's and hyperref's, once loaded) are
@@ -39,10 +39,10 @@ truth passes over:
   `\hyper@natlinkstart`, `\hyper@natlinkend` and `\hyper@natlinkbreak`, where hyperref puts its
   links: `Smith and Jones` and `2020` of `Smith and Jones (2020)`, the parentheses outside.
   `N` counts the citations, one per key, so the generator knows what each is. A range
-  (`\pdfcraftrange{a}{b}`, `[1–4]`) brackets its two numbers; the keys between are citations with no
-  glyphs (form `range_inner`). A citation typed by hand (`\pdfcrafthand{KEY}{Okafor (2020a)}`)
+  (`\freakreaderrange{a}{b}`, `[1–4]`) brackets its two numbers; the keys between are citations with no
+  glyphs (form `range_inner`). A citation typed by hand (`\freakreaderhand{KEY}{Okafor (2020a)}`)
   brackets its text.
-- **Traps** (`\pdfcrafttrap{ID}…\pdfcrafttrapend`) bracket text that looks like a citation and is
+- **Traps** (`\freakreadertrap{ID}…\freakreadertrapend`) bracket text that looks like a citation and is
   none: `$[0,1]$`, `$[a,b]$`, `$[1,3]$`, `$[x]$`, `$[x,y]$`, `$[2]_q$`, `Section~[3]` (a number that is
   a label of the list), a display `[a,b] \subset [0,1]`, and list items labelled `[2]`.
 - **Labels** are the `.bbl`'s: the entry's number for numeric styles (BibTeX's order), the optional

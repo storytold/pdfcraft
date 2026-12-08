@@ -3,7 +3,7 @@
 
 use egui::{Event, Modifiers, PointerButton, Pos2, vec2};
 use egui_kittest::Harness;
-use freakreader_ui_egui::FreakreaderApp;
+use freakreader_ui_egui::FreakReaderApp;
 
 /// One 300×200 page with a three-row table, "Name Qty / Apple 12 / Pear 7". Its columns sit far
 /// enough apart that reading order takes one column, then the other: glyphs 0–3 "Name", 4–8
@@ -27,9 +27,9 @@ trailer << /Root 1 0 R >>
     .into_bytes()
 }
 
-fn harness(setup: impl FnOnce(&mut FreakreaderApp) + 'static) -> Harness<'static, FreakreaderApp> {
+fn harness(setup: impl FnOnce(&mut FreakReaderApp) + 'static) -> Harness<'static, FreakReaderApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_eframe(move |_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("table.pdf", None, table()).expect("opens");
         app.set_option("left", "closed").unwrap();
@@ -43,16 +43,16 @@ fn harness(setup: impl FnOnce(&mut FreakreaderApp) + 'static) -> Harness<'static
     h
 }
 
-fn glyph(h: &Harness<'static, FreakreaderApp>, g: usize) -> Pos2 {
+fn glyph(h: &Harness<'static, FreakReaderApp>, g: usize) -> Pos2 {
     h.state().views[0].glyph_screen_pos(0, g).expect("glyph on screen")
 }
 
-fn text(h: &Harness<'static, FreakreaderApp>) -> Option<String> {
+fn text(h: &Harness<'static, FreakReaderApp>) -> Option<String> {
     h.state().views[0].selected_text()
 }
 
 /// Press at `from`, move to `to` and release there, with `modifiers` held throughout.
-fn drag(h: &mut Harness<'static, FreakreaderApp>, from: Pos2, to: Pos2, modifiers: Modifiers) {
+fn drag(h: &mut Harness<'static, FreakReaderApp>, from: Pos2, to: Pos2, modifiers: Modifiers) {
     h.event(Event::ModifiersChanged(modifiers));
     h.hover_at(from);
     h.run_steps(1);
@@ -69,12 +69,12 @@ fn drag(h: &mut Harness<'static, FreakreaderApp>, from: Pos2, to: Pos2, modifier
 }
 
 /// Below-right of the top two rows: past the "y" of "Qty" (the wider cell), level with "12".
-fn below_right_of_row_two(h: &Harness<'static, FreakreaderApp>) -> Pos2 {
+fn below_right_of_row_two(h: &Harness<'static, FreakReaderApp>) -> Pos2 {
     egui::pos2(glyph(h, 15).x.max(glyph(h, 17).x) + 12.0, glyph(h, 17).y + 8.0)
 }
 
 /// From above-left of "Name" to below-right of "12": the top two rows of both columns.
-fn top_two_rows(h: &Harness<'static, FreakreaderApp>) -> (Pos2, Pos2) {
+fn top_two_rows(h: &Harness<'static, FreakReaderApp>) -> (Pos2, Pos2) {
     (glyph(h, 0) - vec2(12.0, 12.0), below_right_of_row_two(h))
 }
 

@@ -166,12 +166,12 @@ fn the_window_and_windows_taskbar_icons_load_from_the_bundled_png() {
 fn a_software_renderer_is_shown_to_the_user() {
     use eframe::wgpu::DeviceType;
     // Issue #519: WARP or llvmpipe is announced in the app, not just in freakreader.log.
-    let mut app = super::FreakreaderApp::new();
+    let mut app = super::FreakReaderApp::new();
     super::notify_software_renderer(&mut app, DeviceType::Cpu);
     let notice = app.toast.as_ref().map(|(m, _)| m.as_str()).unwrap_or_default();
     assert!(notice.contains("without a graphics processor"), "{notice:?}");
     for gpu in [DeviceType::IntegratedGpu, DeviceType::DiscreteGpu, DeviceType::VirtualGpu, DeviceType::Other] {
-        let mut app = super::FreakreaderApp::new();
+        let mut app = super::FreakReaderApp::new();
         super::notify_software_renderer(&mut app, gpu);
         assert!(app.toast.is_none(), "{gpu:?}: {:?}", app.toast);
     }
@@ -334,8 +334,8 @@ fn vendor_provenance_egui_wgpu_surface_fit_identity() {
 fn a_gpu_error_while_a_window_is_set_up_is_returned_not_a_panic() {
     // Issue #519: on a 2015 Intel GPU, wgpu's GL backend couldn't configure the window's
     // surface (`GpuWaitTimeout`), and wgpu's default error handler panicked before the app was
-    // created, so Freakreader never got to retry with OpenGL. vendor/egui-wgpu configures a new
-    // window's surface inside `catch_errors`. A real device on Freakreader's own GPU settings,
+    // created, so FreakReader never got to retry with OpenGL. vendor/egui-wgpu configures a new
+    // window's surface inside `catch_errors`. A real device on FreakReader's own GPU settings,
     // and an error wgpu raises before anything reaches the driver: a texture one pixel wider
     // than the device allows.
     use eframe::wgpu;
@@ -447,7 +447,7 @@ fn winit_carries_the_windows_11_monitor_scale_fix() {
     // The audited W1 hunk itself, not merely the file's presence: Windows 11 applies the
     // rect Windows suggests, while Windows 10 keeps the old adjustment.
     for marker in [
-        "Freakreader patch: from Windows 11 (build 22000) on, apply the rect Windows suggests",
+        "FreakReader patch: from Windows 11 (build 22000) on, apply the rect Windows suggests",
         "if !WIN10_BUILD_VERSION.is_some_and(|build| build < 22000) {",
         "new_outer_rect = suggested_rect;",
     ] {

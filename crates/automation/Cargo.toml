@@ -1,6 +1,6 @@
 [package]
 name = "freakreader-automation"
-description = "Agent control for Freakreader: a headless tool set over the engine and an MCP server"
+description = "Agent control for FreakReader: a headless tool set over the engine and an MCP server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

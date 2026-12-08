@@ -4,11 +4,11 @@
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use freakreader_ui_egui::{FreakreaderApp, MIN_WINDOW_SIZE};
+use freakreader_ui_egui::{FreakReaderApp, MIN_WINDOW_SIZE};
 
-fn harness(size: egui::Vec2) -> Harness<'static, FreakreaderApp> {
+fn harness(size: egui::Vec2) -> Harness<'static, FreakReaderApp> {
     let mut h = Harness::builder().with_size(size).build_eframe(|_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app
     });
@@ -90,7 +90,7 @@ fn protected_with(algorithm: freakreader_cos::Algorithm, user: &str, owner: &str
 #[test]
 fn the_stacked_notice_keeps_its_buttons_in_view() {
     let mut h = Harness::builder().with_size(egui::vec2(MIN_WINDOW_SIZE[0], MIN_WINDOW_SIZE[1])).build_eframe(|_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("locked.pdf", None, protected("", "owner", 0b0100)).unwrap();
         app

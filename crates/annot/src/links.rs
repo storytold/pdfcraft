@@ -14,7 +14,7 @@ pub enum LinkAction {
         zoom: LinkZoom,
     },
     Uri(String),
-    /// Something Freakreader doesn't edit yet (named destination, JavaScript…): kept as is.
+    /// Something FreakReader doesn't edit yet (named destination, JavaScript…): kept as is.
     Other(String),
 }
 

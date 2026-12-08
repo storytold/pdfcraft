@@ -79,7 +79,7 @@ fn saving_a_pdf_keeps_the_destinations_extended_attributes() {
     use rustix::fs::{XattrFlags, getxattr, setxattr};
     let dir = workdir("save-xattrs");
     let target = dir.join("a.pdf");
-    let tags = b"<plist version=\"1.0\"><array><string>Freakreader\n6</string></array></plist>";
+    let tags = b"<plist version=\"1.0\"><array><string>FreakReader\n6</string></array></plist>";
     let binary = b"\0\xfffreakreader\0";
     let attributes: &[(&str, &[u8])] = &[("com.apple.metadata:_kMDItemUserTags", tags), ("com.freakreader.test", binary)];
     for (name, value) in attributes {
@@ -3057,7 +3057,7 @@ fn looping_groups_end_and_chained_groups_reach_their_primary() {
     assert_eq!(group, ["mid"], "{list}");
 }
 
-// Contributor-original PDF: a Replace Text group as earlier Freakreader builds wrote it, the
+// Contributor-original PDF: a Replace Text group as earlier FreakReader builds wrote it, the
 // strikeout (primary) with empty `/Contents` and the replacement only on the caret (subordinate).
 const OLD_REPLACE_FIXTURE: &[u8] = b"%PDF-1.7
 1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
@@ -3082,7 +3082,7 @@ trailer << /Root 1 0 R >>
 
 /// A Replace Text comment lists once, with its replacement text: one made now (the caret is the
 /// primary and holds it), one with that orientation from another writer, and one saved by an
-/// earlier Freakreader (the strikeout primary with no text, the caret holding it), which is read
+/// earlier FreakReader (the strikeout primary with no text, the caret holding it), which is read
 /// leniently and not rewritten.
 #[test]
 fn replace_text_lists_its_replacement() {
@@ -4679,7 +4679,7 @@ fn styled_cyrillic_fallback_is_batched_through_tools_and_reopen() {
     assert!(page_text(&mut a, reopened)[0].contains("шалом"));
 }
 
-/// #2593: a paragraph whose own font cannot show a character is written from Freakreader's fallback
+/// #2593: a paragraph whose own font cannot show a character is written from FreakReader's fallback
 /// faces. The Cyrillic the craft-fonts faces lack (Uzbek қ ғ ҳ, Kazakh ә ө ү ұ һ) comes from the
 /// bundled Inter face, so the edit is not refused even without `CRAFT_FONTS_DIR`, and the words
 /// survive a save and a reopen. (`crates/edit/src/tests.rs::uzbek_and_kazakh_cyrillic_use_the_bundled_latin_face`
@@ -6409,7 +6409,7 @@ fn printing_through_tools() {
     let mut a = auto(&dir);
     let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
     assert!(ok(&mut a, "printers", json!({}))["printers"].is_array());
-    let none = ok(&mut a, "printer_options", json!({ "printer": "No_Such_Queue_Freakreader" }));
+    let none = ok(&mut a, "printer_options", json!({ "printer": "No_Such_Queue_FreakReader" }));
     assert_eq!((none["count"].as_u64(), none["options"].as_array().map(Vec::len)), (Some(0), Some(0)));
     assert!(matches!(a.call("printer_options", &json!({})), Err(ToolError::InvalidArgs(_))));
     assert!(matches!(
@@ -6438,7 +6438,7 @@ fn printing_through_tools() {
 fn printer_papers_through_tools() {
     let dir = workdir("printer-papers");
     let mut a = auto(&dir);
-    let none = ok(&mut a, "printer_papers", json!({ "printer": "No_Such_Queue_Freakreader" }));
+    let none = ok(&mut a, "printer_papers", json!({ "printer": "No_Such_Queue_FreakReader" }));
     assert_eq!((none["count"].as_u64(), none["papers"].as_array().map(Vec::len)), (Some(0), Some(0)));
     assert!(none["default"].is_null());
     assert!(matches!(a.call("printer_papers", &json!({})), Err(ToolError::InvalidArgs(_))));
@@ -7512,7 +7512,7 @@ fn link_edit_keeps_a_links_own_zoom_outside_the_range_it_writes() {
 }
 
 /// #4168: a Launch action whose file is a PDF (here with Windows `\` separators, relative to the
-/// source as a remote link is) opens that PDF in Freakreader through link_open, within the root; one
+/// source as a remote link is) opens that PDF in FreakReader through link_open, within the root; one
 /// naming a program is listed but never followed.
 #[test]
 fn a_launch_link_to_a_pdf_opens_it_like_a_remote_link() {
@@ -8023,7 +8023,7 @@ fn comment_checkmarks_locks_hiding_and_summaries_through_tools() {
 /// value, a button caption, a text box and Fill & Sign text are kept as typed (as Acrobat keeps
 /// them) and the result's `warnings` names the character; a form also asks other viewers to
 /// redraw it. Where the `?` would be permanent the tool refuses: a typed signature, a redaction's
-/// overlay text, a new document from text, and flattening what Freakreader drew with `?`. A comment
+/// overlay text, a new document from text, and flattening what FreakReader drew with `?`. A comment
 /// summary that quotes such text writes it as [U+XXXX].
 #[test]
 fn text_the_standard_fonts_cannot_draw_is_never_silent_through_tools() {
@@ -8566,7 +8566,7 @@ fn sign_document_and_verify_trust(a: &mut Automation, dir: &Path) -> u64 {
     assert_eq!(t["trusted"].as_array().unwrap().len(), 1);
     let list = ok(a, "sign_list", json!({ "doc": doc }));
     assert_eq!((list["all_valid"].as_bool(), list["signatures"][0]["status"].as_str()), (Some(true), Some("valid")));
-    // Freakreader's own appearance has no status layers to draw into: only the page badge shows it.
+    // FreakReader's own appearance has no status layers to draw into: only the page badge shows it.
     assert_eq!(list["signatures"][0]["verdict_shown"], false);
     ok(a, "comment_add", json!({ "doc": doc, "page": 1, "type": "note", "at": [20, 20], "contents": "ok" }));
     let s = &ok(a, "sign_list", json!({ "doc": doc }))["signatures"][0];
@@ -9399,7 +9399,7 @@ fn ocr_tools_make_a_scan_searchable() {
     let mut a = auto(&dir);
     let status = ok(&mut a, "ocr_status", json!({}));
     assert_eq!(status["languages"][0]["code"], "en");
-    assert_eq!(status["engines"][0]["id"], "ocrs", "{status}");
+    assert_eq!(status["engines"][0]["id"], "ppocr", "{status}");
     assert!(status["engines"][1]["id"] == "tesseract" && status["engines"][1]["available"].is_boolean(), "{status}");
     if status["available"] != true {
         eprintln!("skipped: OCR models not installed");
@@ -9422,8 +9422,8 @@ fn ocr_tools_make_a_scan_searchable() {
         assert!(why.to_string().contains("tesseract"), "{why}");
     }
     // ocr_words: the recognition's words with confidence, band and suspects, changing nothing.
-    // ocrs reports no confidences, so `auto` + a confidence merge is asked for when the second
-    // engine is there to supply them; without it confidence and band are honestly null.
+    // PP-OCR reports a confidence for every word; with Tesseract there too, `auto` + a confidence
+    // merge is asked for, so both engines take part.
     ok(&mut a, "doc_close", json!({ "doc": scan, "discard_changes": true }));
     let scan = ok(&mut a, "doc_create", json!({ "from": "images", "paths": [png.to_string_lossy()] }))["doc"].as_u64().unwrap();
     let mut args = json!({ "doc": scan });
@@ -9435,18 +9435,48 @@ fn ocr_tools_make_a_scan_searchable() {
     assert!(words["words"].as_u64().unwrap() >= 4, "{words}");
     let first = &words["pages"][0]["words"][0];
     assert!(first["text"].is_string() && first["box"].as_array().is_some_and(|b| b.len() == 4), "{words}");
-    if status["engines"][1]["available"] == true {
-        let with_confidence = words["pages"][0]["words"]
-            .as_array()
-            .expect("words")
-            .iter()
-            .filter(|w| w["confidence"].is_number() && w["band"].as_str().is_some())
-            .count();
-        assert!(with_confidence >= 4, "the second engine's confidences arrive: {words}");
-    } else {
-        assert!(first["confidence"].is_null() && first["band"].is_null() && first["suspect"] == false, "{words}");
-    }
+    let with_confidence =
+        words["pages"][0]["words"].as_array().expect("words").iter().filter(|w| w["confidence"].is_number() && w["band"].as_str().is_some()).count();
+    assert!(with_confidence >= 4, "every word has a confidence and a band: {words}");
+    // The old engine's id is no longer accepted, and the error names the ones that are.
+    let why = a.call("ocr_words", &json!({ "doc": scan, "engine": "ocrs" })).unwrap_err().to_string();
+    assert!(why.contains("ppocr") && why.contains("tesseract") && why.contains("auto"), "{why}");
     assert!(a.call("edit_undo", &json!({ "doc": scan })).is_err(), "ocr_words changes nothing, so there is no undo");
+}
+
+/// Edit ▸ Recognize text in area, headless: a page's own text comes back as it is; an area of a
+/// scan is recognised with the configured engine, changing nothing; bad areas are refused.
+#[test]
+fn ocr_area_text_reads_an_area() {
+    let dir = workdir("ocr-area");
+    let mut a = auto(&dir);
+    let text = ok(&mut a, "doc_create", json!({ "from": "text", "text": "Hölder and Lévy bounds" }))["doc"].as_u64().unwrap();
+    // The typed page has its own text in the area: it is returned, nothing is recognised.
+    let own = ok(&mut a, "ocr_area_text", json!({ "doc": text, "page": 1, "region": [0, 0, 600, 200] }));
+    assert_eq!(own["source"], "text_layer", "{own}");
+    assert!(own["text"].as_str().unwrap().contains("Hölder and Lévy bounds"), "{own}");
+    for bad in [
+        json!({ "doc": text, "page": 1 }),
+        json!({ "doc": text, "page": 1, "region": [0, 0, 1] }),
+        json!({ "doc": text, "page": 1, "region": [0, 0, 1, 1] }),
+        json!({ "doc": text, "page": 9, "region": [0, 0, 99, 99] }),
+    ] {
+        assert!(matches!(a.call("ocr_area_text", &bad), Err(ToolError::InvalidArgs(_))), "{bad}");
+    }
+    if ok(&mut a, "ocr_status", json!({}))["available"] != true {
+        eprintln!("skipped: OCR models not installed");
+        return;
+    }
+    ok(&mut a, "doc_export_images", json!({ "doc": text, "folder": "scan", "dpi": 300, "pages": [1] }));
+    let png = std::fs::read_dir(dir.join("scan")).unwrap().next().unwrap().unwrap().path();
+    let scan = ok(&mut a, "doc_create", json!({ "from": "images", "paths": [png.to_string_lossy()] }))["doc"].as_u64().unwrap();
+    let r = ok(&mut a, "ocr_area_text", json!({ "doc": scan, "page": 1, "region": [0, 0, 4000, 1200] }));
+    assert_eq!(r["source"], "ppocr", "{r}");
+    assert!(r["text"].as_str().unwrap().contains("Hölder and Lévy"), "{r}");
+    assert!(r["words"].as_u64().unwrap() >= 4 && r["lowest_band"].is_string(), "{r}");
+    assert!(a.call("edit_undo", &json!({ "doc": scan })).is_err(), "reading an area changes nothing");
+    let why = a.call("ocr_area_text", &json!({ "doc": scan, "page": 1, "region": [0, 0, 4000, 1200], "engine": "ocrs" })).unwrap_err();
+    assert!(matches!(why, ToolError::InvalidArgs(_)), "{why}");
 }
 
 /// An editable-text recognition writes a NEW file of visible text, never the source.
@@ -11667,7 +11697,7 @@ fn thai_text_through_tools_saves_reopens_extracts_and_renders() {
 }
 
 /// Thai typed into Fill & Sign text, a text box, a form field, a footer and a watermark (#2354) is
-/// drawn from Freakreader's Thai face, as Add text draws it: no tool warns of `?`, and after a save
+/// drawn from FreakReader's Thai face, as Add text draws it: no tool warns of `?`, and after a save
 /// each one's text is found as typed and the page renders. A build without a Thai face refuses
 /// the text in each, saying what to do, rather than writing `?????`.
 #[test]

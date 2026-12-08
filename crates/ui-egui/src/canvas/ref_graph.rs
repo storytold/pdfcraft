@@ -117,7 +117,7 @@ mod tests {
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
     fn the_graph_is_built_in_the_background_and_dropped_on_change() {
-        let mut app = crate::FreakreaderApp::new();
+        let mut app = crate::FreakReaderApp::new();
         app.open_bytes("notes.txt", None, b"Lemma 1. Every set is small.".to_vec()).expect("opens");
         let (_, d) = app.active_ids().expect("a document");
         let ctx = egui::Context::default();

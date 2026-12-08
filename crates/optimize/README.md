@@ -53,7 +53,7 @@ let report = optimize_with_progress(&mut doc, &settings, &mut |stage| keep_going
   (grey, indexed, a separation) or an image mask, stored with no filter, with general-purpose ones
   or with CCITT fax or JBIG2 after any of those (decoded by `Document::decoded_image_within`, no further
   than its rows can need; byte-aligned Group 3 with end-of-line codes but none before the first
-  row, not as T.4 sends them, is read as Freakreader draws it, which at `/K 0` may be other rows than
+  row, not as T.4 sends them, is read as FreakReader draws it, which at `/K 0` may be other rows than
   were coded, and an image stored again keeps them). Packed to one bit first, unless a colour-key `/Mask` is in the image's
   own values: eight-bit grey of only 0 and 255; eight-bit `DeviceRGB` of only black and white,
   which becomes `DeviceGray` (not calibrated RGB or RGB with a profile, nor one drawn or listed
@@ -105,7 +105,7 @@ let report = optimize_with_progress(&mut doc, &settings, &mut |stage| keep_going
     `freakreader_cos::MAX_REDACTED_IMAGE_PIXELS`); others are coded alone.
     Redacting one of them stores the others of its group again without it, so the group keeps that
     to 15 images, and each image's decode reads the dictionary of 16 at most. A
-    JBIG2 image whose page isn't its size (Freakreader's
+    JBIG2 image whose page isn't its size (FreakReader's
     renderer draws the whole page into the image) is left alone. With Retain, a resampled image
     keeps its kind of compression (CCITT, JBIG2, or Flate) and nothing else changes; an image of
     more bits is then left to the grey or colour settings. Every change is kept only when it is

@@ -1,4 +1,4 @@
-//! freakreader-cli — headless Freakreader.
+//! freakreader-cli — headless FreakReader.
 //!
 //! Usage: `freakreader-cli --help`, which prints `USAGE` below.
 //!

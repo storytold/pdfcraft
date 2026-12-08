@@ -7,9 +7,9 @@
 //! shipping order. The brackets come from [`package`], a LaTeX package that hooks paragraphs
 //! (`para/begin`, `para/end`), `\@startsection` (headings and their level), `\@maketitle`, the
 //! `abstract` environment, `\@footnotetext`, `\footnoterule` and the header and footer of
-//! `\@outputpage`. Floats, captions and lists are bracketed in the source by `\pdfcraftopen`,
-//! `\pdfcraftclose` and `\pdfcraftenv`, and display equations by
-//! `\pdfcraftbegin`/`\pdfcraftend` and an equation-number patch. With `specials` false the package
+//! `\@outputpage`. Floats, captions and lists are bracketed in the source by `\freakreaderopen`,
+//! `\freakreaderclose` and `\freakreaderenv`, and display equations by
+//! `\freakreaderbegin`/`\freakreaderend` and an equation-number patch. With `specials` false the package
 //! only defines those source macros as nothing: the generator compiles the PDF both ways and
 //! requires identical bytes, which proves neither the specials nor the patches moved anything.
 //!
@@ -149,43 +149,43 @@ impl fmt::Display for Kind {
     }
 }
 
-/// The LaTeX package `pdfcraftlayout` (load it after `amsmath`). With `specials` false it defines
+/// The LaTeX package `freakreaderlayout` (load it after `amsmath`). With `specials` false it defines
 /// the source macros and nothing else.
 pub fn package(specials: bool) -> String {
-    let head = "\\NeedsTeXFormat{LaTeX2e}\n\\ProvidesPackage{pdfcraftlayout}[2026/11/17 Freakreader layout oracle brackets]\n";
+    let head = "\\NeedsTeXFormat{LaTeX2e}\n\\ProvidesPackage{freakreaderlayout}[2026/11/17 FreakReader layout oracle brackets]\n";
     if !specials {
         return format!(
             "{head}% The brackets expand to nothing: the PDF must come out byte-identical with them.\n\
-             \\newcommand*\\pdfcraftopen[1]{{}}\n\\newcommand*\\pdfcraftclose[1]{{}}\n\\newcommand*\\pdfcraftenv[1]{{}}\n\
-             \\newcommand*\\pdfcraftbegin[1]{{}}\n\\newcommand*\\pdfcraftend[1]{{}}\n"
+             \\newcommand*\\freakreaderopen[1]{{}}\n\\newcommand*\\freakreaderclose[1]{{}}\n\\newcommand*\\freakreaderenv[1]{{}}\n\
+             \\newcommand*\\freakreaderbegin[1]{{}}\n\\newcommand*\\freakreaderend[1]{{}}\n"
         );
     }
     format!(
         "{head}\\RequirePackage{{etoolbox}}\n\
-         \\def\\pdfcraft@s#1{{\\special{{pdfcraft:layout:#1}}}}\n\
-         \\newcommand*\\pdfcraftopen[1]{{\\pdfcraft@s{{open:#1}}}}\n\
-         \\newcommand*\\pdfcraftclose[1]{{\\pdfcraft@s{{close:#1}}}}\n\
-         \\newcommand*\\pdfcraftenv[1]{{\\def\\pdfcraft@env{{#1}}}}\n\
-         \\newcommand*\\pdfcraftbegin[1]{{\\special{{pdfcraft:eq:#1:begin}}}}\n\
-         \\newcommand*\\pdfcraftend[1]{{\\special{{pdfcraft:eq:#1:end}}}}\n\
+         \\def\\freakreader@s#1{{\\special{{freakreader:layout:#1}}}}\n\
+         \\newcommand*\\freakreaderopen[1]{{\\freakreader@s{{open:#1}}}}\n\
+         \\newcommand*\\freakreaderclose[1]{{\\freakreader@s{{close:#1}}}}\n\
+         \\newcommand*\\freakreaderenv[1]{{\\def\\freakreader@env{{#1}}}}\n\
+         \\newcommand*\\freakreaderbegin[1]{{\\special{{freakreader:eq:#1:begin}}}}\n\
+         \\newcommand*\\freakreaderend[1]{{\\special{{freakreader:eq:#1:end}}}}\n\
          % The kind of the next paragraph: a one-shot (heading, title, footnote) or the environment's.\n\
-         \\def\\pdfcraft@env{{par}}\n\
-         \\global\\let\\pdfcraft@next\\@empty\n\
-         \\def\\pdfcraft@kind{{\\ifx\\pdfcraft@next\\@empty\\pdfcraft@env\\else\\pdfcraft@next\\fi}}\n\
-         \\AddToHook{{para/begin}}{{\\pdfcraft@s{{par:begin:\\pdfcraft@kind:\\the\\currentgrouplevel}}\\global\\let\\pdfcraft@next\\@empty}}\n\
-         \\AddToHook{{para/end}}{{\\pdfcraft@s{{par:end:\\the\\currentgrouplevel}}}}\n\
-         \\def\\pdfcraft@fail#1{{\\PackageError{{pdfcraftlayout}}{{cannot patch #1}}{{}}}}\n\
-         \\pretocmd\\@startsection{{\\gdef\\pdfcraft@next{{heading#2}}}}{{}}{{\\pdfcraft@fail{{startsection}}}}\n\
-         \\pretocmd\\@maketitle{{\\gdef\\pdfcraft@next{{title}}\\def\\pdfcraft@env{{other}}}}{{}}{{\\pdfcraft@fail{{maketitle}}}}\n\
-         \\pretocmd\\@footnotetext{{\\gdef\\pdfcraft@next{{footnote}}}}{{}}{{\\pdfcraft@fail{{footnotetext}}}}\n\
-         \\AtBeginEnvironment{{abstract}}{{\\def\\pdfcraft@env{{abstract}}}}\n\
-         \\let\\pdfcraft@footnoterule\\footnoterule\n\
-         \\def\\footnoterule{{\\pdfcraft@s{{open:skip}}\\pdfcraft@footnoterule\\pdfcraft@s{{close:skip}}}}\n\
-         \\patchcmd\\@outputpage{{{{\\@thehead}}}}{{{{\\pdfcraft@s{{open:head}}\\pdfcraft@numbered\\@thehead\\pdfcraft@s{{close:head}}}}}}{{}}{{\\pdfcraft@fail{{head}}}}\n\
-         \\patchcmd\\@outputpage{{{{\\@thefoot}}}}{{{{\\pdfcraft@s{{open:foot}}\\pdfcraft@numbered\\@thefoot\\pdfcraft@s{{close:foot}}}}}}{{}}{{\\pdfcraft@fail{{foot}}}}\n\
-         \\def\\pdfcraft@numbered{{\\let\\pdfcraft@thepage\\thepage\\def\\thepage{{\\pdfcraft@s{{open:pagenum}}\\pdfcraft@thepage\\pdfcraft@s{{close:pagenum}}}}}}\n\
+         \\def\\freakreader@env{{par}}\n\
+         \\global\\let\\freakreader@next\\@empty\n\
+         \\def\\freakreader@kind{{\\ifx\\freakreader@next\\@empty\\freakreader@env\\else\\freakreader@next\\fi}}\n\
+         \\AddToHook{{para/begin}}{{\\freakreader@s{{par:begin:\\freakreader@kind:\\the\\currentgrouplevel}}\\global\\let\\freakreader@next\\@empty}}\n\
+         \\AddToHook{{para/end}}{{\\freakreader@s{{par:end:\\the\\currentgrouplevel}}}}\n\
+         \\def\\freakreader@fail#1{{\\PackageError{{freakreaderlayout}}{{cannot patch #1}}{{}}}}\n\
+         \\pretocmd\\@startsection{{\\gdef\\freakreader@next{{heading#2}}}}{{}}{{\\freakreader@fail{{startsection}}}}\n\
+         \\pretocmd\\@maketitle{{\\gdef\\freakreader@next{{title}}\\def\\freakreader@env{{other}}}}{{}}{{\\freakreader@fail{{maketitle}}}}\n\
+         \\pretocmd\\@footnotetext{{\\gdef\\freakreader@next{{footnote}}}}{{}}{{\\freakreader@fail{{footnotetext}}}}\n\
+         \\AtBeginEnvironment{{abstract}}{{\\def\\freakreader@env{{abstract}}}}\n\
+         \\let\\freakreader@footnoterule\\footnoterule\n\
+         \\def\\footnoterule{{\\freakreader@s{{open:skip}}\\freakreader@footnoterule\\freakreader@s{{close:skip}}}}\n\
+         \\patchcmd\\@outputpage{{{{\\@thehead}}}}{{{{\\freakreader@s{{open:head}}\\freakreader@numbered\\@thehead\\freakreader@s{{close:head}}}}}}{{}}{{\\freakreader@fail{{head}}}}\n\
+         \\patchcmd\\@outputpage{{{{\\@thefoot}}}}{{{{\\freakreader@s{{open:foot}}\\freakreader@numbered\\@thefoot\\freakreader@s{{close:foot}}}}}}{{}}{{\\freakreader@fail{{foot}}}}\n\
+         \\def\\freakreader@numbered{{\\let\\freakreader@thepage\\thepage\\def\\thepage{{\\freakreader@s{{open:pagenum}}\\freakreader@thepage\\freakreader@s{{close:pagenum}}}}}}\n\
          % amsmath's \\maketag@@@, with the equation number bracketed as the math oracle brackets it.\n\
-         \\@ifpackageloaded{{amsmath}}{{\\def\\maketag@@@#1{{\\hbox{{\\m@th\\normalfont\\special{{pdfcraft:tag:begin}}#1\\special{{pdfcraft:tag:end}}}}}}}}{{}}\n"
+         \\@ifpackageloaded{{amsmath}}{{\\def\\maketag@@@#1{{\\hbox{{\\m@th\\normalfont\\special{{freakreader:tag:begin}}#1\\special{{freakreader:tag:end}}}}}}}}{{}}\n"
     )
 }
 
@@ -1117,7 +1117,7 @@ mod tests {
     fn the_package_brackets_only_with_specials() {
         let on = package(true);
         let off = package(false);
-        for m in ["\\pdfcraftopen", "\\pdfcraftclose", "\\pdfcraftenv", "\\pdfcraftbegin", "\\pdfcraftend"] {
+        for m in ["\\freakreaderopen", "\\freakreaderclose", "\\freakreaderenv", "\\freakreaderbegin", "\\freakreaderend"] {
             assert!(on.contains(m) && off.contains(m), "{m}");
         }
         assert!(!off.contains("special") && !off.contains("Hook") && !off.contains("patchcmd"));

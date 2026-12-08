@@ -26,9 +26,9 @@ fn main() {
         println!("cargo:rustc-link-arg-bins=delayimp.lib");
     }
     let mut res = winresource::WindowsResource::new();
-    res.set("ProductName", "Freakreader")
-        .set("FileDescription", "Freakreader command-line tool")
-        .set("LegalCopyright", "Copyright (c) the Freakreader authors and the PdfCraft contributors. MIT OR Apache-2.0.")
+    res.set("ProductName", "FreakReader")
+        .set("FileDescription", "FreakReader command-line tool")
+        .set("LegalCopyright", "Copyright (c) the FreakReader authors and the PdfCraft contributors. MIT OR Apache-2.0.")
         .set("OriginalFilename", "freakreader-cli.exe")
         .set("InternalName", "freakreader-cli");
     if let Err(e) = res.compile() {

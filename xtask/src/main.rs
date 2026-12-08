@@ -1,4 +1,4 @@
-//! Project automation for Freakreader, run via `cargo xtask <command>`.
+//! Project automation for FreakReader, run via `cargo xtask <command>`.
 
 use std::process::ExitCode;
 

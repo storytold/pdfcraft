@@ -1,6 +1,6 @@
 [package]
 name = "freakreader-ocr-worker"
-description = "Freakreader in the browser: the Web Worker that recognises text (wasm32; trunk builds it with freakreader-web)"
+description = "FreakReader in the browser: the Web Worker that recognises text (wasm32; trunk builds it with freakreader-web)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

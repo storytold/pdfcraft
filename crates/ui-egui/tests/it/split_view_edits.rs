@@ -3,12 +3,12 @@
 
 use egui::{Key, Modifiers, Pos2};
 use egui_kittest::Harness;
-use freakreader_ui_egui::FreakreaderApp;
+use freakreader_ui_egui::FreakReaderApp;
 use freakreader_ui_egui::panes::Place;
 
-fn harness() -> Harness<'static, FreakreaderApp> {
+fn harness() -> Harness<'static, FreakReaderApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.run_inline = true;
         app.set_option("language", "en").unwrap();
         app.open_bytes("form.pdf", None, include_bytes!("../data/form.pdf").to_vec()).unwrap();
@@ -22,20 +22,20 @@ fn harness() -> Harness<'static, FreakreaderApp> {
 }
 
 /// The centre of field `name`'s first widget in tab `view`, once that tab has drawn its page.
-fn field_center(h: &Harness<'static, FreakreaderApp>, view: usize, name: &str) -> Option<Pos2> {
+fn field_center(h: &Harness<'static, FreakReaderApp>, view: usize, name: &str) -> Option<Pos2> {
     let s = h.state();
     let doc = s.session.get(s.views[view].id)?;
     let f = doc.form.iter().find(|f| f.name == name)?;
     freakreader_ui_egui::forms_ui::field_screen_rect(&s.views[view], &doc.info, f, 0).map(|r| r.center())
 }
 
-fn value(h: &Harness<'static, FreakreaderApp>, name: &str) -> Vec<String> {
+fn value(h: &Harness<'static, FreakReaderApp>, name: &str) -> Vec<String> {
     let s = h.state();
     s.session.get(s.views[0].id).unwrap().form.iter().find(|f| f.name == name).unwrap().value.clone()
 }
 
 /// A press and release at `p`.
-fn click(h: &mut Harness<'static, FreakreaderApp>, p: Pos2) {
+fn click(h: &mut Harness<'static, FreakReaderApp>, p: Pos2) {
     h.hover_at(p);
     h.run_steps(1);
     h.drag_at(p);

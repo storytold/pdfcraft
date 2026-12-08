@@ -1,4 +1,4 @@
-use super::{FreakreaderApp, GridDrop, GridFile};
+use super::{FreakReaderApp, GridDrop, GridFile};
 #[cfg(not(target_arch = "wasm32"))]
 use super::{OpenRequest, open_worker};
 
@@ -11,7 +11,7 @@ fn read_grid_file((name, source): GridFile) -> Result<(String, Vec<u8>), (String
     Ok((name, bytes))
 }
 
-impl FreakreaderApp {
+impl FreakReaderApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn open_dropped(&mut self, f: egui::DroppedFileHandle, _ctx: &egui::Context) {
         let p = f.path().to_string_lossy().into_owned();
@@ -143,7 +143,7 @@ impl FreakreaderApp {
     }
 }
 
-/// One browser file read counted in `FreakreaderApp::web_reads` for as long as it lives, so the
+/// One browser file read counted in `FreakReaderApp::web_reads` for as long as it lives, so the
 /// count falls however the read ends.
 #[cfg(target_arch = "wasm32")]
 pub(super) struct WebRead(std::sync::Arc<std::sync::atomic::AtomicUsize>);

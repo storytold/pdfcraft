@@ -1,11 +1,11 @@
-# Releasing Freakreader
+# Releasing FreakReader
 
 Every push to the `release` branch runs `.github/workflows/release.yml`. It builds installers for
 macOS, Windows, Linux, FreeBSD and the web, signs the ones it has certificates for, and creates or
-updates a **draft** GitHub Release named `Freakreader v<version>`. Nobody sees a draft until a
+updates a **draft** GitHub Release named `FreakReader v<version>`. Nobody sees a draft until a
 maintainer publishes it.
 
-The pipeline was ported from PhotoCraft's. User-facing names say **Freakreader**; files, binaries and
+The pipeline was ported from PhotoCraft's. User-facing names say **FreakReader**; files, binaries and
 ids stay lowercase (`freakreader-<version>-<platform>-<arch>.<ext>`, `io.github.sourishmaniyar.freakreader`).
 
 ## Cutting a release
@@ -18,10 +18,10 @@ ids stay lowercase (`freakreader-<version>-<platform>-<arch>.<ext>`, `io.github.
    cargo xtask version set 0.3.0       # or 0.3.0-rc.1; updates Cargo.toml and Cargo.lock
    ```
 
-   Commit the change through the normal review flow (see the `Release: Freakreader v0.2.1` PR).
+   Commit the change through the normal review flow (see the `Release: FreakReader v0.2.1` PR).
 2. **Merge `main` into `release`** (or fast-forward it) and push. The workflow starts by itself.
 3. **Wait for the draft.** When every job has finished (notarization is the slow part), the
-   Releases page has a draft `Freakreader v0.3.0` targeting the pushed commit, with every artifact
+   Releases page has a draft `FreakReader v0.3.0` targeting the pushed commit, with every artifact
    and `SHA256SUMS.txt`. The notes are generated from the merged PRs.
 4. **Check it.** Download an installer or two and read the job summaries. A `::warning::` there
    means a signing secret was missing and that artifact is unsigned.
@@ -61,7 +61,7 @@ other Windows builds; `.github/workflows/windows-arm64.yml` installs and runs it
 
 Every binary reports its version (`freakreader --version`, `freakreader-cli --version`, *Help ▸ About*).
 The workflow sets `FREAKREADER_BUILD_SHA` and `FREAKREADER_BUILD_DATE` (`packaging/env.sh` fills them in
-for local builds): the commit is recorded in the macOS `Info.plist` (`FreakreaderBuildCommit`) and the
+for local builds): the commit is recorded in the macOS `Info.plist` (`FreakReaderBuildCommit`) and the
 date in the AppStream metadata. The binaries don't embed the commit yet.
 
 **Fonts:** every job checks out [craft-fonts](https://github.com/storytold/craft-fonts) at the commit
@@ -71,24 +71,21 @@ deliberately.
 
 **OCR models:** desktop packaging stages the Scan & OCR models (#103).
 The packaging scripts call `stage_models` (`packaging/env.sh`; `package.ps1` on Windows), which runs `cargo xtask models` to fetch every `kind = "model"` file in `ATTRIBUTION.toml` and verify its SHA-256.
-The current detection and recognition files are `text-detection.onnx` and `text-recognition.onnx`.
+The files are PaddleOCR's PP-OCRv5 mobile models (Apache-2.0), the PaddleOCR team's own ONNX exports, pinned by Hugging Face commit and SHA-256: the detector `PP-OCRv5_mobile_det.onnx` (4.8 MB) and three recognisers, each an `.onnx` model with its `.yml` model card that holds the character dictionary: `latin_PP-OCRv5_mobile_rec` (8.0 MB; English and accented Latin), `el_PP-OCRv5_mobile_rec` (7.8 MB; Greek) and `PP-OCRv5_mobile_rec` (16.7 MB; Chinese and Japanese). Together about 37 MB, 25 MB more than the previous engine's 12 MB.
 Each model ships with its licence text and the directory's `ATTRIBUTION.txt`, so packaging needs the network.
-Upstream announced the legacy RTEN download URLs' brownout in [ocrs #282](https://github.com/robertknight/ocrs/issues/282) on 2026-10-27 and directs consumers to the ONNX models.
 
-Runtime discovery prefers a complete ONNX detection/recognition pair within each directory, then a complete legacy `text-detection.rten` / `text-recognition.rten` pair.
-An incomplete ONNX update can therefore use an intact RTEN pair in the same directory.
-Discovery never combines model formats or files from different directories.
-Directory precedence stays the same: `$FREAKREADER_MODELS`, the release-package locations beside the executable, then the source tree's `assets/models/`.
-The first directory with a complete supported pair wins, even if an earlier legacy pair precedes a later ONNX pair.
+Runtime discovery takes, within one directory, the detector and the Latin recogniser (both its files), or nothing; the Greek and Chinese recognisers are used when both their files are there, so a half-copied recogniser is left out rather than loaded with the wrong dictionary.
+Discovery never combines files from different directories.
+Directory precedence: `$FREAKREADER_MODELS`, the release-package locations beside the executable, then the source tree's `assets/models/`.
 
-The release-package locations are `models\` beside `freakreader.exe` (MSI, portable zip), `Freakreader.app/Contents/Resources/models` (macOS), and `share/freakreader/models` beside `bin/` (deb, rpm, tar.gz, AppImage, Flatpak, FreeBSD).
-The web build does not include these models, and OCR remains limited to the Latin alphabet without accents.
+The release-package locations are `models\` beside `freakreader.exe` (MSI, portable zip), `FreakReader.app/Contents/Resources/models` (macOS), and `share/freakreader/models` beside `bin/` (deb, rpm, tar.gz, AppImage, Flatpak, FreeBSD).
+The web build downloads the detector and the Latin recogniser only (about 13 MB), so in the browser OCR reads English and the accented Latin alphabets.
 
 ### macOS
 
 `packaging/macos/package.sh` builds both architectures, joins them with `lipo`, and assembles
-`Freakreader.app` from `Info.plist.in` (bundle id `io.github.sourishmaniyar.freakreader`, macOS 11+, PDF declared
-as a document type with rank Alternate, so Freakreader is offered under Open With without taking over
+`FreakReader.app` from `Info.plist.in` (bundle id `io.github.sourishmaniyar.freakreader`, macOS 11+, PDF declared
+as a document type with rank Alternate, so FreakReader is offered under Open With without taking over
 from Preview). Files opened from Finder arrive as Apple events, which
 `apps/freakreader/src/apple_events.rs` receives.
 
@@ -99,7 +96,7 @@ from Preview). Files opened from Finder arrive as Apple events, which
   stapled, and the result is checked with `codesign --verify`, `stapler validate` and `spctl`. The
   app ships on a drag-to-Applications DMG, which is signed and notarized too.
   Its Finder window (background, icon size and positions) comes from
-  [`packaging/macos/dmg/`](../packaging/macos/dmg/README.md), and its volume is named `Freakreader`
+  [`packaging/macos/dmg/`](../packaging/macos/dmg/README.md), and its volume is named `FreakReader`
   without the version, which the window's background needs; the DMG file name keeps the version.
 - **CLI:** `freakreader-cli` is signed and notarized as a zip. A bare executable can't hold a stapled
   ticket, so Gatekeeper looks it up online the first time a downloaded copy runs.
@@ -119,7 +116,7 @@ neither the MSI nor the portable zip needs the Visual C++ redistributable.
   `freakreader.exe` must be a GUI-subsystem program (no console window, #57) while `freakreader-cli.exe`
   stays a console program.
 - `freakreader.wxs` (WiX v5) is a dual-scope package (per-user by default into
-  `%LOCALAPPDATA%\Programs\Freakreader`, per-machine into `Program Files\Freakreader` (`Program Files (x86)` for the 32-bit build),
+  `%LOCALAPPDATA%\Programs\FreakReader`, per-machine into `Program Files\FreakReader` (`Program Files (x86)` for the 32-bit build),
   see `packaging/windows/INSTALLATION.md`) with a Start Menu shortcut, a
   desktop shortcut (on by default) and an App Paths entry. Both shortcuts are plain links to
   `freakreader.exe`, not advertised MSI shortcuts (#107, #143). The MSI version is the numeric `X.Y.Z`
@@ -139,25 +136,25 @@ neither the MSI nor the portable zip needs the Visual C++ redistributable.
   (`INSTALLATION.md`). `/qn` and `/qb` stay unattended and create both unless
   `INSTALLDESKTOPSHORTCUT=0` or `INSTALLPDFCONTEXTMENU=0` is passed;
   `INSTALLIMAGECONTEXTMENU=0` (no checkbox) leaves out the image menu. An update (the launcher runs
-  `msiexec /passive` with no properties) keeps the desktop shortcut only if `Freakreader.lnk` is still
+  `msiexec /passive` with no properties) keeps the desktop shortcut only if `FreakReader.lnk` is still
   on the all-users desktop, so deleting it once keeps it away (#1058), and keeps each menu only if
   its key path is still in HKLM (#305). Both are AppSearch results read before the old version is
   removed. An update from a release that didn't have a menu yet (before 0.7.1 for the PDF menu,
   before 0.4.0 for the image menu, found by `OnlyDetect` Upgrade rows) adds it like a first install.
   A value given on the command line wins.
 - The PDF right-click entry (#682) is a classic verb under
-  `HKLM\Software\Classes\SystemFileAssociations\.pdf\shell\Freakreader.Edit`, so it shows whichever app
+  `HKLM\Software\Classes\SystemFileAssociations\.pdf\shell\FreakReader.Edit`, so it shows whichever app
   is the default for `.pdf` and never changes that default. Several selected PDFs (up to 15, the
   limit for a `Document` verb) start one `freakreader.exe "<file>"` each, and the single-instance
   hand-off opens them as tabs. On Windows 11 it is under "Show more options"; a first-level entry
   needs an `IExplorerCommand` handler and package identity (a sparse MSIX package), which the MSI
-  doesn't have. "Combine files in Freakreader" (#585) is a second verb in the same component,
-  `Freakreader.Combine`, running `freakreader --combine "<file>"` once per selected file; the
+  doesn't have. "Combine files in FreakReader" (#585) is a second verb in the same component,
+  `FreakReader.Combine`, running `freakreader --combine "<file>"` once per selected file; the
   single-instance hand-off sends them with `"combine": true`, and the running app adds them to
   its Combine files tab (`OsEvent::Combine`). Both verbs come and go with `INSTALLPDFCONTEXTMENU`.
-- The image right-click entry (#190) is the same kind of verb, `Freakreader.CreatePdf`, for ten image
-  types, in its own component (`FreakreaderImageContextMenu`) since it became optional. Its rows moved
-  out of `FreakreaderApp`; that's safe because `MajorUpgrade` removes the old version before installing
+- The image right-click entry (#190) is the same kind of verb, `FreakReader.CreatePdf`, for ten image
+  types, in its own component (`FreakReaderImageContextMenu`) since it became optional. Its rows moved
+  out of `FreakReaderApp`; that's safe because `MajorUpgrade` removes the old version before installing
   the new one (`afterInstallValidate`), which `test-msi.ps1` checks.
 - `test-msi.ps1 <file.msi>` checks the compiled shortcut, context-menu and dialog tables, and
   evaluates the first-install and update conditions of the desktop shortcut and both menus. Packaging
@@ -166,7 +163,7 @@ neither the MSI nor the portable zip needs the Visual C++ redistributable.
   removed on uninstall, and that `INSTALLDESKTOPSHORTCUT=0` skips the desktop one.
 - The portable zip holds both executables, the README, the licences, the OFL licence of each
   embedded craft-fonts family, and `portable.txt`. That marker beside `freakreader.exe` keeps the
-  settings, logs, crash recovery and new digital IDs in `FreakreaderData\` next to the exe instead of
+  settings, logs, crash recovery and new digital IDs in `FreakReaderData\` next to the exe instead of
   `%APPDATA%` and `%LOCALAPPDATA%` (`crates/ui-egui/src/platform/portable.rs`). The MSI carries the same
   OFL notices; `-SkipBuild` requires `CRAFT_FONTS_DIR` so they can be staged, or
   `-BuiltWithoutCraftFonts` for binaries built without that input, and `test-msi.ps1` checks that
@@ -274,7 +271,7 @@ a match of the `CobaltStrikeBeacon` family rule.
    portable zip, not only the outer installer. `7z x -oDIR freakreader-<version>-windows-x64.msi`
    extracts them. The payload names are WiX-internal, so tell the executables apart by their file
    type. Don't install or run the MSI or the extracted files.
-4. **Scan with YARA and keep every match.** Use your own copies of YARA and the rule. Freakreader
+4. **Scan with YARA and keep every match.** Use your own copies of YARA and the rule. FreakReader
    bundles neither, and the helper never runs in the app, the installer or CI:
 
    ```powershell
@@ -291,8 +288,8 @@ a match of the `CobaltStrikeBeacon` family rule.
    distinctive code or strings, and it does not show that the software belongs to the family. Rules
    change too: CAPEv2 commit `9b599185` (2024-12-05) lengthened this rule's two repeated-byte patterns
    from 4 to 16 bytes to reduce false positives, so an older rule revision can match files that the
-   current one does not. Don't alter Freakreader's binaries to change a scanner's result. That changes
+   current one does not. Don't alter FreakReader's binaries to change a scanner's result. That changes
    nothing about the software.
 7. **Report.** To the scanner, send the file's SHA-256, the release URL, the rule name and revision,
-   and the matched identifiers and offsets. Report Freakreader problems at
+   and the matched identifiers and offsets. Report FreakReader problems at
    <https://github.com/SourishManiyar/freakreader/issues> with the same facts.

@@ -9,7 +9,7 @@ use freakreader_engine::DocId;
 use freakreader_engine::ocr::{EngineChoice, LANGUAGES, MergeStrategy, OcrPage, OcrSettings, OutputMode};
 
 use crate::theme::{self, Tokens};
-use crate::{FreakreaderApp, widgets};
+use crate::{FreakReaderApp, widgets};
 
 /// Which pages to read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -184,7 +184,7 @@ pub struct BatchProgress {
     pub cancel: bool,
 }
 
-/// A page Edit should read now (see [`FreakreaderApp::scan_to_read`]).
+/// A page Edit should read now (see [`FreakReaderApp::scan_to_read`]).
 struct ScanToRead {
     view: usize,
     doc: DocId,
@@ -210,7 +210,7 @@ pub struct OcrRun {
     /// The dialog promised an editable document: the result goes to the OCR Verify screen
     /// (whose Accept produces the editable document), not to an invisible layer.
     pub editable: bool,
-    /// The web build reads the pages in Web Workers, pumped by [`FreakreaderApp::poll_ocr`].
+    /// The web build reads the pages in Web Workers, pumped by [`FreakReaderApp::poll_ocr`].
     #[cfg(target_arch = "wasm32")]
     pub web: Option<crate::ocr_web::Pages>,
 }
@@ -243,7 +243,7 @@ const OCR_MIN_SCROLL: f32 = 40.0;
 /// The Recognize Text dialog: the title, the settings groups (scrolling when the window is too
 /// short for them), any engine notice, and the Cancel / Recognize text row. Returns
 /// `(recognize, cancel)`, which of those buttons was clicked this frame.
-pub(crate) fn body(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &Tokens) -> (bool, bool) {
+pub(crate) fn body(ui: &mut egui::Ui, app: &mut FreakReaderApp, t: &Tokens) -> (bool, bool) {
     let pages = app.active_ids().and_then(|(_, id)| app.session.get(id)).map_or(1, |d| d.info.pages.len().max(1));
     let d = &mut app.ocr_draft;
     d.to = d.to.clamp(1, pages);
@@ -293,12 +293,12 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &Tokens) -> (
                     ui.label(tl!("Engine"));
                     let engine_name = match d.engine {
                         EngineChoice::Auto => tl!("Automatic"),
-                        EngineChoice::Ocrs => tl!("Built-in"),
+                        EngineChoice::PpOcr => tl!("Built-in"),
                         EngineChoice::Tesseract => tl!("Tesseract"),
                     };
                     craft_ui::ComboBox::from_id_salt("ocr-engine").selected_text(engine_name).width(220.0).show_ui(ui, |ui| {
                         let choices: [(EngineChoice, &str); 3] =
-                            [(EngineChoice::Auto, "Automatic"), (EngineChoice::Ocrs, "Built-in"), (EngineChoice::Tesseract, "Tesseract")];
+                            [(EngineChoice::Auto, "Automatic"), (EngineChoice::PpOcr, "Built-in"), (EngineChoice::Tesseract, "Tesseract")];
                         for (choice, name) in choices {
                             ui.selectable_value(&mut d.engine, choice, tl!(name));
                         }
@@ -382,7 +382,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &Tokens) -> (
     keep_asking_while_probing(ui.ctx());
     // The web build has no model files: it downloads the models the first time they're needed.
     #[cfg(target_arch = "wasm32")]
-    let downloading = d.engine != EngineChoice::Tesseract && freakreader_engine::ocr::engine_unavailable_reason(EngineChoice::Ocrs).is_some();
+    let downloading = d.engine != EngineChoice::Tesseract && freakreader_engine::ocr::engine_unavailable_reason(EngineChoice::PpOcr).is_some();
     #[cfg(not(target_arch = "wasm32"))]
     let downloading = false;
     #[cfg(target_arch = "wasm32")]
@@ -414,7 +414,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &Tokens) -> (
         // notice users know; Tesseract's reasons are catalog keys of their own.
         let text = match d.engine {
             freakreader_engine::ocr::EngineChoice::Tesseract => crate::i18n::t(&why).to_string(),
-            _ => tl!("Text recognition isn't installed: its model files are missing. Reinstall Freakreader, or set FREAKREADER_MODELS to the folder that holds them.")
+            _ => tl!("Text recognition isn't installed: its model files are missing. Reinstall FreakReader, or set FREAKREADER_MODELS to the folder that holds them.")
                 .to_string(),
         };
         ui.label(egui::RichText::new(text).small().color(t.text_muted));
@@ -436,7 +436,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut FreakreaderApp, t: &Tokens) -> (
     (go, cancel)
 }
 
-impl FreakreaderApp {
+impl FreakReaderApp {
     /// Recognize text on the pages chosen in the dialog, in the background.
     pub fn start_ocr(&mut self) {
         let Some((vi, id)) = self.active_ids() else { return };
@@ -823,7 +823,7 @@ impl FreakreaderApp {
     fn pump_web_ocr(&mut self) {
         self.start_waiting_web_batch();
         if self.views.iter().any(|v| !v.auto_ocr_awaiting_models.is_empty())
-            && freakreader_engine::ocr::engine_unavailable_reason(EngineChoice::Ocrs).is_none()
+            && freakreader_engine::ocr::engine_unavailable_reason(EngineChoice::PpOcr).is_none()
         {
             self.ocr_models_loaded();
         }
@@ -1108,14 +1108,14 @@ mod tests {
         Session::new().create_from_images(&[("scan.png".into(), png.into_inner())]).unwrap().to_vec()
     }
 
-    fn app_with(pdf: Vec<u8>) -> FreakreaderApp {
-        let mut app = FreakreaderApp::new();
+    fn app_with(pdf: Vec<u8>) -> FreakReaderApp {
+        let mut app = FreakReaderApp::new();
         app.open_bytes("doc.pdf", None, pdf).unwrap();
         app.quick_tool = QuickTool::EditText;
         app
     }
 
-    fn found(app: &mut FreakreaderApp) -> Option<usize> {
+    fn found(app: &mut FreakReaderApp) -> Option<usize> {
         app.scan_to_read().map(|s| s.page)
     }
 
@@ -1197,9 +1197,9 @@ mod tests {
             across: [60.0, 0.0],
             up: [0.0, 12.0],
             confidence: None,
-            source: "ocrs".into(),
+            source: "ppocr".into(),
         };
-        let finished = |app: &FreakreaderApp, automatic: bool| {
+        let finished = |app: &FreakReaderApp, automatic: bool| {
             let generation = app.session.get(app.active_ids().unwrap().1).unwrap().edit_generation();
             let page = freakreader_engine::ocr::OcrPage { page: 0, words: vec![word()], already_on_page: 0, skipped: None, notes: Vec::new() };
             let progress = Arc::new(Mutex::new(OcrProgress { done: 1, total: 1, result: Some(Ok(vec![page])), cancel: false }));
@@ -1212,7 +1212,7 @@ mod tests {
                 editable: false,
             }
         };
-        let label = |app: &FreakreaderApp| app.session.get(app.active_ids().unwrap().1).unwrap().can_undo().map(String::from);
+        let label = |app: &FreakReaderApp| app.session.get(app.active_ids().unwrap().1).unwrap().can_undo().map(String::from);
 
         let mut app = app_with(scan());
         app.ocr_run = Some(finished(&app, true));
@@ -1251,7 +1251,7 @@ mod tests {
                 across: [60.0, 0.0],
                 up: [0.0, 12.0],
                 confidence: None,
-                source: "ocrs".into(),
+                source: "ppocr".into(),
             }],
             already_on_page: 0,
             skipped: None,
@@ -1295,7 +1295,7 @@ mod tests {
 
     #[test]
     fn a_run_whose_worker_died_ends_instead_of_waiting_forever() {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         let pdf = freakreader_engine::Session::new().create_from_text("t", "guard fixture").unwrap();
         app.open_bytes("a.pdf", None, pdf.to_vec()).unwrap();
@@ -1452,7 +1452,7 @@ mod tests {
     /// write the same output: the batch stops before anything is read or written.
     #[test]
     fn inputs_that_share_a_file_name_are_refused_before_anything_is_read() {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.run_inline = true;
         let dir = std::env::temp_dir().join(format!("freakreader-ocr-same-name-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("fixture");
@@ -1471,7 +1471,7 @@ mod tests {
     /// and its collision pre-flight still stops the batch before the first page is read.
     #[test]
     fn a_remembered_output_folder_is_used_and_still_preflights_collisions() {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.run_inline = true;
         let dir = std::env::temp_dir().join(format!("freakreader-ocr-folder-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("fixture");
@@ -1493,7 +1493,7 @@ mod tests {
     /// writes nothing, so words read before a redaction cannot come back as invisible text.
     #[test]
     fn a_result_that_arrives_after_the_document_changed_is_refused() {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         let pdf = freakreader_engine::Session::new().create_from_text("t", "Typed text").expect("fixture");
         app.open_bytes("a.pdf", None, pdf.to_vec()).expect("opens");
         let id = app.active_ids().expect("a document").1;
@@ -1535,7 +1535,7 @@ mod tests {
             across: [60.0, 0.0],
             up: [0.0, 12.0],
             confidence: Some(95.0),
-            source: "ocrs".into(),
+            source: "ppocr".into(),
         };
         let page = freakreader_engine::ocr::OcrPage {
             page: 0,
@@ -1567,7 +1567,7 @@ mod tests {
             across: [60.0, 0.0],
             up: [0.0, 12.0],
             confidence: Some(95.0),
-            source: "ocrs".into(),
+            source: "ppocr".into(),
         };
         let page = OcrPage { page: 0, words: vec![word], already_on_page: 0, skipped: None, notes: Vec::new() };
         let guard = app.session.ocr_guard(id).unwrap();

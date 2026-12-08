@@ -3,7 +3,7 @@
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use freakreader_ui_egui::FreakreaderApp;
+use freakreader_ui_egui::FreakReaderApp;
 
 fn fixture() -> Vec<u8> {
     fixture_with_info(None)
@@ -34,7 +34,7 @@ fn fixture_with_info(info: Option<&str>) -> Vec<u8> {
 }
 
 /// Return the rectangle recorded for a dialog card, failing the test when the card is missing.
-fn card(h: &Harness<'_, FreakreaderApp>, id: &str) -> egui::Rect {
+fn card(h: &Harness<'_, FreakReaderApp>, id: &str) -> egui::Rect {
     h.ctx.data(|d| d.get_temp(egui::Id::unique(id).with("card"))).unwrap_or_else(|| panic!("missing dialog card {id}"))
 }
 
@@ -55,7 +55,7 @@ fn protected() -> Vec<u8> {
 #[test]
 fn document_properties_fields_are_tall_and_inset() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("doc.pdf", None, fixture()).unwrap();
         app.set_option("dialog", "properties").unwrap();
@@ -75,7 +75,7 @@ fn document_properties_fields_are_tall_and_inset() {
 #[test]
 fn password_prompt_field_is_tall_and_inset() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("secret.pdf", None, protected()).unwrap();
         app
@@ -94,7 +94,7 @@ fn password_prompt_field_is_tall_and_inset() {
 fn document_properties_long_filename_does_not_overflow_card() {
     let long_name = "Global_sociology_introducing_five_contemporary_societies_Schneider_Linda_Silverman_Arnold_2000_Boston_isbn13_9780072294309_hash_3d2960a9212a8573bba2536e91f36e59_archive_copy.pdf";
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes(long_name, None, fixture()).unwrap();
         app.set_option("dialog", "properties").unwrap();
@@ -109,7 +109,7 @@ fn document_properties_long_filename_does_not_overflow_card() {
 fn document_properties_values_line_up_and_long_fields_wrap() {
     let info = "<< /Title (Showcase) /Subject (A specimen document exercising typography, world scripts, vector art, forms and annotations) /Creator (demo-pdf) >>";
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("doc.pdf", None, fixture_with_info(Some(info))).unwrap();
         app.set_option("dialog", "properties").unwrap();
@@ -136,7 +136,7 @@ fn space_audit_tab_measures_the_file_and_stays_in_the_card() {
     use freakreader_ui_egui::{Dialog, PropsTab};
     let open = |dialog: Dialog| {
         let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
-            let mut app = FreakreaderApp::new();
+            let mut app = FreakReaderApp::new();
             app.set_option("language", "en").unwrap();
             app.open_bytes("doc.pdf", None, fixture()).unwrap();
             app.dialog = Some(dialog);
@@ -148,7 +148,7 @@ fn space_audit_tab_measures_the_file_and_stays_in_the_card() {
     let fonts = card(&open(Dialog::Properties(PropsTab::Fonts)), "dialog");
     // The tab is reachable by name, like the other Properties tabs.
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("doc.pdf", None, fixture()).unwrap();
         app.set_option("dialog", "space-audit").unwrap();
@@ -173,14 +173,14 @@ fn space_audit_tab_measures_the_file_and_stays_in_the_card() {
 fn space_audit_tab_measures_again_after_an_edit() {
     use freakreader_engine::optimize::SpaceCategory;
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("doc.pdf", None, fixture()).unwrap();
         app.set_option("dialog", "space-audit").unwrap();
         app
     });
     h.run_steps(4);
-    let bookmarks = |h: &Harness<'_, FreakreaderApp>| {
+    let bookmarks = |h: &Harness<'_, FreakReaderApp>| {
         h.state().space_audit.iter().filter(|r| r.category == SpaceCategory::Bookmarks).map(|r| r.bytes).sum::<u64>()
     };
     let before = h.state().space_audit.clone();
@@ -209,7 +209,7 @@ fn space_audit_tab_measures_again_after_an_edit() {
 fn dialog_buttons_follow_the_content_after_a_taller_tab() {
     use freakreader_ui_egui::{Dialog, PropsTab};
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("doc.pdf", None, fixture()).unwrap();
         app.dialog = Some(Dialog::Properties(PropsTab::InitialView));
@@ -234,7 +234,7 @@ fn dialog_buttons_follow_the_content_after_a_taller_tab() {
 #[test]
 fn page_hover_cursors_stay_off_while_a_dialog_is_open() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("form.pdf", None, include_bytes!("../data/form.pdf").to_vec()).unwrap();
         // Large enough that the drop-down sits below the dialog card.
@@ -267,12 +267,12 @@ fn a_dialog_keeps_its_own_height_after_a_taller_one() {
     use freakreader_ui_egui::Dialog;
     for dialog in [Dialog::Print, Dialog::RotatePages] {
         let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
-            let mut app = FreakreaderApp::new();
+            let mut app = FreakReaderApp::new();
             app.set_option("language", "en").unwrap();
             app.open_bytes("doc.pdf", None, fixture()).unwrap();
             app
         });
-        let show = |h: &mut Harness<'_, FreakreaderApp>, d: Dialog| {
+        let show = |h: &mut Harness<'_, FreakReaderApp>, d: Dialog| {
             h.state_mut().dialog = None;
             h.run_steps(2);
             h.state_mut().dialog = Some(d);
@@ -292,12 +292,12 @@ fn each_kind_of_marks_dialog_keeps_its_own_height() {
     // #5118: Header & Footer, Watermark and Background are one `Dialog::Marks` with different
     // contents. Background opened after Header & Footer kept the taller dialog's height.
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("doc.pdf", None, fixture()).unwrap();
         app
     });
-    let show = |h: &mut Harness<'_, FreakreaderApp>, d: &str| {
+    let show = |h: &mut Harness<'_, FreakReaderApp>, d: &str| {
         h.state_mut().dialog = None;
         h.run_steps(2);
         h.state_mut().set_option("dialog", d).unwrap();

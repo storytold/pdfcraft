@@ -7,7 +7,7 @@
 #   FREAKREADER_BUILD_LABEL    optional label for a local or patched build (letters, digits, dots);
 #                           compiled into `--version` and About, and appended to the package release
 #   DIST                    output directory for release artifacts (default: $ROOT/dist/release)
-#   FREAKREADER_BUILD_SHA    git commit, recorded in the macOS Info.plist (FreakreaderBuildCommit)
+#   FREAKREADER_BUILD_SHA    git commit, recorded in the macOS Info.plist (FreakReaderBuildCommit)
 #   FREAKREADER_BUILD_DATE   UTC build date, YYYY-MM-DD
 #   CARGO_TARGET_DIR        cargo's target dir (default: $ROOT/target)
 

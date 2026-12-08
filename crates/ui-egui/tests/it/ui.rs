@@ -4,7 +4,7 @@ use crate::support;
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use freakreader_ui_egui::FreakreaderApp;
+use freakreader_ui_egui::FreakReaderApp;
 
 /// A tiny PDF with two pages, two bookmarks and one sticky note.
 const FIXTURE: &[u8] = b"%PDF-1.7
@@ -19,9 +19,9 @@ const FIXTURE: &[u8] = b"%PDF-1.7
 trailer << /Root 1 0 R >>
 %%EOF";
 
-fn harness(setup: impl FnOnce(&mut FreakreaderApp) + 'static) -> Harness<'static, FreakreaderApp> {
+fn harness(setup: impl FnOnce(&mut FreakReaderApp) + 'static) -> Harness<'static, FreakReaderApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         setup(&mut app);
         app
@@ -34,7 +34,7 @@ fn harness(setup: impl FnOnce(&mut FreakreaderApp) + 'static) -> Harness<'static
 #[test]
 fn home_shows_welcome_and_tools() {
     let h = harness(|_| {});
-    h.get_by_label_contains("Welcome to Freakreader");
+    h.get_by_label_contains("Welcome to FreakReader");
     // The tools are Home's own cards: no Tools pane shows beside Home with no tool chosen.
     h.get_by_label("Recommended tools");
     assert_eq!(h.query_all_by_label("Organize pages").count(), 1, "the Home card, and no tool list beside it");
@@ -53,7 +53,7 @@ fn tools_panel_side_preference_moves_and_persists() {
     h.run_steps(3);
     assert!(h.state().side_panels.tools_on_right());
     let saved = h.state().persist();
-    let mut restored = FreakreaderApp::new();
+    let mut restored = FreakReaderApp::new();
     restored.restore(&saved);
     assert!(restored.side_panels.tools_on_right());
     h.get_by_label("Left").click();
@@ -63,7 +63,7 @@ fn tools_panel_side_preference_moves_and_persists() {
 
 /// Every piece of text painted on the last frame: its whole text, whether it was cut with "…",
 /// and where it was drawn.
-fn painted_text(h: &Harness<'static, FreakreaderApp>) -> Vec<(String, bool, egui::Rect)> {
+fn painted_text(h: &Harness<'static, FreakReaderApp>) -> Vec<(String, bool, egui::Rect)> {
     h.output()
         .shapes
         .iter()
@@ -95,7 +95,7 @@ fn long_recent_names_and_paths_are_cut_before_the_page_count() {
 fn home_removes_one_recent_file_or_clears_them_all() {
     // Tall enough that the Recent list is on screen without scrolling.
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 1600.0)).build_eframe(|_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         for name in ["first.pdf", "second.pdf", "third.pdf"] {
             app.recent.push(freakreader_ui_egui::RecentFile { name: name.into(), path: format!("/nowhere/{name}"), pages: 1, size: 0 });
@@ -113,7 +113,7 @@ fn home_removes_one_recent_file_or_clears_them_all() {
     h.get_by_label("Clear Recent Files").click();
     h.run_steps(2);
     assert!(h.state().recent.is_empty(), "Clear empties the list");
-    h.get_by_label_contains("Files you open in Freakreader appear here");
+    h.get_by_label_contains("Files you open in FreakReader appear here");
     assert!(h.query_by_label("Clear Recent Files").is_none(), "and goes away with nothing left to clear");
 }
 
@@ -128,7 +128,7 @@ fn opening_a_pdf_shows_comments_and_bookmarks() {
     h.get_by_label("Beta section");
 }
 
-/// #1590: side panes the user closed stay closed when Freakreader restarts and opens another PDF,
+/// #1590: side panes the user closed stay closed when FreakReader restarts and opens another PDF,
 /// even one with comments and bookmarks, which would otherwise open on the Comments panel.
 #[test]
 fn closed_side_panes_stay_closed_after_a_restart_and_opening_a_pdf() {
@@ -509,7 +509,7 @@ fn overflowing_tabs_can_be_reached_by_scrolling() {
 }
 
 /// Whether a node labelled `label` is there and enabled (`None`: not there).
-fn enabled(h: &Harness<'static, FreakreaderApp>, label: &str) -> Option<bool> {
+fn enabled(h: &Harness<'static, FreakReaderApp>, label: &str) -> Option<bool> {
     h.query_by_label(label)?;
     Some(h.query_by(|n| n.label().as_deref() == Some(label) && n.is_disabled()).is_none())
 }
@@ -585,7 +585,7 @@ fn the_integrated_title_bar_is_the_traffic_light_band() {
 fn narrow_tab_strips_accept_vertical_wheel_scrolling() {
     for width in [600.0, 900.0] {
         let mut h = Harness::builder().with_size(egui::vec2(width, 700.0)).build_eframe(|_cc| {
-            let mut app = FreakreaderApp::new();
+            let mut app = FreakReaderApp::new();
             app.set_option("language", "en").unwrap();
             for i in 0..12 {
                 app.open_bytes(&format!("narrow-{i:02}.pdf"), None, FIXTURE.to_vec()).unwrap();
@@ -626,7 +626,7 @@ fn narrow_tab_strips_accept_vertical_wheel_scrolling() {
 
 #[test]
 fn garbage_input_is_rejected_without_panicking() {
-    let mut app = FreakreaderApp::new();
+    let mut app = FreakReaderApp::new();
     app.set_option("language", "en").unwrap();
     assert!(app.open_bytes("junk.pdf", None, b"this is not a pdf".to_vec()).is_err());
     assert!(app.open_bytes("empty.pdf", None, Vec::new()).is_err());
@@ -716,11 +716,11 @@ fn drag_selects_text_and_copy_returns_it() {
 
 #[test]
 fn persistence_round_trips_and_tolerates_garbage() {
-    let mut a = FreakreaderApp::new();
+    let mut a = FreakReaderApp::new();
     a.set_option("language", "en").unwrap();
     a.set_option("theme", "dark").unwrap();
     let json = a.persist();
-    let mut b = FreakreaderApp::new();
+    let mut b = FreakReaderApp::new();
     b.set_option("language", "en").unwrap();
     b.restore(&json);
     assert_eq!(b.theme, freakreader_ui_egui::theme::ThemeKind::Dark);
@@ -734,21 +734,21 @@ fn persistence_round_trips_and_tolerates_garbage() {
 #[test]
 fn a_saved_no_fill_clears_a_comment_tool_default_fill() {
     use freakreader_ui_egui::comments::CommentTool;
-    let filled = |a: &mut FreakreaderApp| {
+    let filled = |a: &mut FreakReaderApp| {
         let mut s = a.comment_prefs.style(CommentTool::Rectangle);
         s.fill = Some([0.2, 0.4, 0.6]);
         a.comment_prefs.set_style(CommentTool::Rectangle, s);
     };
-    let mut a = FreakreaderApp::new();
+    let mut a = FreakReaderApp::new();
     filled(&mut a);
     a.restore(r#"{"comment_styles":[{"tool":"comment.square","fill":null}]}"#);
     assert_eq!(a.comment_prefs.style(CommentTool::Rectangle).fill, None, "null clears the fill");
-    let mut b = FreakreaderApp::new();
+    let mut b = FreakReaderApp::new();
     filled(&mut b);
     b.restore(r#"{"comment_styles":[{"tool":"comment.square","color":[0,0,1]},{"tool":"comment.square","fill":"red"}]}"#);
     assert_eq!(b.comment_prefs.style(CommentTool::Rectangle).fill, Some([0.2, 0.4, 0.6]), "missing or malformed keeps it");
     // A round trip keeps a cleared fill cleared.
-    let mut c = FreakreaderApp::new();
+    let mut c = FreakReaderApp::new();
     c.restore(&a.persist());
     assert_eq!(c.comment_prefs.style(CommentTool::Rectangle).fill, None);
 }
@@ -759,13 +759,13 @@ fn a_saved_no_fill_clears_a_comment_tool_default_fill() {
 fn a_saved_same_as_text_clears_a_comment_tool_border_colour() {
     use freakreader_ui_egui::comments::CommentTool;
     let red = Some([0.89, 0.13, 0.13]);
-    let mut a = FreakreaderApp::new();
+    let mut a = FreakReaderApp::new();
     a.comment_prefs.set_border_color(CommentTool::TextBox, red);
     a.restore(r#"{"comment_styles":[{"tool":"comment.freetext","border_color":"red"}]}"#);
     assert_eq!(a.comment_prefs.style(CommentTool::TextBox).border_color, red, "malformed keeps it");
     a.restore(r#"{"comment_styles":[{"tool":"comment.freetext","border_color":null}]}"#);
     assert_eq!(a.comment_prefs.style(CommentTool::TextBox).border_color, None, "null clears it");
-    let mut b = FreakreaderApp::new();
+    let mut b = FreakReaderApp::new();
     b.comment_prefs.set_border_color(CommentTool::TextBox, red);
     b.restore(&a.persist());
     assert_eq!(b.comment_prefs.style(CommentTool::TextBox).border_color, None, "a round trip keeps it cleared");
@@ -776,7 +776,7 @@ fn a_saved_same_as_text_clears_a_comment_tool_border_colour() {
 #[test]
 fn comment_style_settings_clamp_and_refuse_hostile_values() {
     use freakreader_ui_egui::comments::CommentTool;
-    let mut a = FreakreaderApp::new();
+    let mut a = FreakReaderApp::new();
     a.restore(
         r#"{"comment_styles":[
             {"tool":"comment.highlight","color":[2,-1,0.5],"opacity":99,"width":-4},
@@ -798,13 +798,13 @@ fn comment_style_settings_clamp_and_refuse_hostile_values() {
 #[test]
 fn part_opacity_defaults_persist_and_clamp() {
     use freakreader_ui_egui::comments::CommentTool;
-    let mut a = FreakreaderApp::new();
+    let mut a = FreakReaderApp::new();
     a.comment_prefs.set_part_opacity(CommentTool::Rectangle, Some(0.3), None);
     a.comment_prefs.set_part_opacity(CommentTool::TextBox, Some(0.2), Some(1.0));
     a.comment_prefs.set_part_opacity(CommentTool::Line, Some(0.5), Some(0.5));
-    let mut b = FreakreaderApp::new();
+    let mut b = FreakReaderApp::new();
     b.restore(&a.persist());
-    let parts = |app: &FreakreaderApp, tool| {
+    let parts = |app: &FreakReaderApp, tool| {
         let s = app.comment_prefs.style(tool);
         (s.fill_opacity, s.text_opacity)
     };
@@ -903,7 +903,7 @@ impl egui::DroppedFile for Dropped {
 #[test]
 fn dropping_a_pdf_on_the_window_opens_it() {
     let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(|_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app
     });
@@ -928,7 +928,7 @@ fn dropping_an_open_pdf_again_focuses_its_tab() {
     let path = dir.join("dropped.pdf");
     std::fs::write(&path, FIXTURE).unwrap();
     let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(|_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app
     });
@@ -951,11 +951,11 @@ fn a_file_dropped_on_the_page_grid_is_read_from_disk_and_inserted() {
     let dir = std::env::temp_dir().join(format!("freakreader-grid-drop-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("dropped.pdf");
-    let setup = FreakreaderApp::new();
+    let setup = FreakReaderApp::new();
     let pdf = setup.session.create_from_text("dropped", "from disk").unwrap();
     std::fs::write(&path, pdf.as_slice()).unwrap();
     let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(|_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         let grid = app.session.create_from_text("grid", "one page").unwrap();
         app.open_bytes("grid.pdf", None, grid.to_vec()).unwrap();
@@ -963,7 +963,7 @@ fn a_file_dropped_on_the_page_grid_is_read_from_disk_and_inserted() {
         app
     });
     h.run_steps(3);
-    let pages = |h: &egui_kittest::Harness<'_, FreakreaderApp>| {
+    let pages = |h: &egui_kittest::Harness<'_, FreakReaderApp>| {
         let app = h.state();
         app.session.get(app.views[0].id).unwrap().info.pages.len()
     };
@@ -984,7 +984,7 @@ fn a_file_dropped_on_the_page_grid_is_read_from_disk_and_inserted() {
 #[test]
 fn pdfs_dropped_on_the_combine_tab_join_its_list() {
     let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(|_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app
     });
@@ -1015,7 +1015,7 @@ fn a_folder_dropped_on_the_combine_tab_adds_its_pdfs() {
     std::fs::write(dir.join("one.pdf"), FIXTURE).unwrap();
     std::fs::write(dir.join("inner").join("two.pdf"), FIXTURE).unwrap();
     let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(|_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app
     });
@@ -1031,9 +1031,9 @@ fn a_folder_dropped_on_the_combine_tab_adds_its_pdfs() {
 }
 
 /// The Combine files tab, showing, with one file in its list already.
-fn combine_tab_with_one_file() -> Harness<'static, FreakreaderApp> {
+fn combine_tab_with_one_file() -> Harness<'static, FreakReaderApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(|_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app
     });
@@ -1045,7 +1045,7 @@ fn combine_tab_with_one_file() -> Harness<'static, FreakreaderApp> {
     h
 }
 
-fn combine_names(h: &Harness<'_, FreakreaderApp>) -> Vec<String> {
+fn combine_names(h: &Harness<'_, FreakReaderApp>) -> Vec<String> {
     h.state().combine_draft.iter().map(|f| f.name.clone()).collect()
 }
 
@@ -1142,8 +1142,8 @@ fn files_and_quit_from_the_operating_system() {
     assert!(closing);
 }
 
-/// #585: File Explorer's "Combine files in Freakreader" starts one launch per selected file, and the
-/// running Freakreader collects them (an `OsEvent::Combine` each) into its Combine files tab.
+/// #585: File Explorer's "Combine files in FreakReader" starts one launch per selected file, and the
+/// running FreakReader collects them (an `OsEvent::Combine` each) into its Combine files tab.
 #[test]
 fn files_to_combine_from_the_operating_system() {
     use freakreader_ui_egui::OsEvent;
@@ -1217,11 +1217,11 @@ fn an_open_finishing_after_combine_keeps_the_combine_tab() {
 fn default_workspace_mode_persists_and_tolerates_invalid_settings() {
     use freakreader_ui_egui::Mode;
     for mode in [Mode::AllTools, Mode::Read, Mode::Edit, Mode::Convert, Mode::Sign] {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.default_mode = mode;
         app.set_option("mode", "sign").unwrap();
-        let mut restored = FreakreaderApp::new();
+        let mut restored = FreakReaderApp::new();
         restored.set_option("language", "en").unwrap();
         restored.restore(&app.persist());
         assert_eq!(restored.default_mode, mode);
@@ -1229,7 +1229,7 @@ fn default_workspace_mode_persists_and_tolerates_invalid_settings() {
         assert_eq!(restored.mode, mode, "session override must not be persisted");
     }
     for json in ["{}", "{not json", r#"{"default_mode": null}"#, r#"{"default_mode": 5}"#, r#"{"default_mode": "unknown"}"#] {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.restore(json);
         assert_eq!(app.default_mode, Mode::AllTools);
@@ -1241,7 +1241,7 @@ fn default_workspace_mode_persists_and_tolerates_invalid_settings() {
 #[test]
 fn newly_opened_pdfs_use_the_default_workspace() {
     use freakreader_ui_egui::{LeftPanel, Mode};
-    let mut app = FreakreaderApp::new();
+    let mut app = FreakReaderApp::new();
     app.set_option("language", "en").unwrap();
     app.restore(r#"{"default_mode": "edit"}"#);
     app.open_bytes("first.pdf", None, FIXTURE.to_vec()).unwrap();
@@ -1251,7 +1251,9 @@ fn newly_opened_pdfs_use_the_default_workspace() {
     assert_eq!(app.mode, Mode::Edit, "changing the preference affects future opens");
     app.open_bytes("second.pdf", None, FIXTURE.to_vec()).unwrap();
     assert_eq!(app.mode, Mode::Read);
-    // PDF Initial View is independent of the workspace preference.
+    // PDF Initial View is independent of the workspace preference (with the document's own
+    // layout let in: Always use my default zoom and page layout is on by default).
+    app.always_default_view = false;
     let pdf =
         String::from_utf8(FIXTURE.to_vec()).unwrap().replace("/Outlines 6 0 R", "/Outlines 6 0 R /PageLayout /TwoColumnLeft /PageMode /UseOutlines");
     app.open_bytes("initial-view.pdf", None, pdf.into_bytes()).unwrap();
@@ -1265,7 +1267,7 @@ fn explicit_mode_overrides_default_before_and_after_open() {
     use freakreader_ui_egui::Mode;
     for before in [false, true] {
         for (value, mode) in [("all", Mode::AllTools), ("read", Mode::Read), ("edit", Mode::Edit), ("convert", Mode::Convert), ("sign", Mode::Sign)] {
-            let mut app = FreakreaderApp::new();
+            let mut app = FreakReaderApp::new();
             app.set_option("language", "en").unwrap();
             app.default_mode = Mode::Read;
             if before {
@@ -1310,7 +1312,7 @@ fn preferences_selects_default_workspace_for_next_open() {
 fn use_system_title_bar_swaps_the_header_bar_for_the_window_frame() {
     use egui::accesskit::Role;
     use freakreader_ui_egui::window_controls::Layout;
-    fn decorations(h: &Harness<'static, FreakreaderApp>) -> Option<bool> {
+    fn decorations(h: &Harness<'static, FreakReaderApp>) -> Option<bool> {
         h.output().viewport_output.values().flat_map(|v| v.commands.iter()).find_map(|c| match c {
             egui::ViewportCommand::Decorations(on) => Some(*on),
             _ => None,
@@ -1335,7 +1337,7 @@ fn use_system_title_bar_swaps_the_header_bar_for_the_window_frame() {
     assert!(h.query_by_label("Minimize").is_none(), "and the tab strip loses its buttons");
     let saved = h.state().persist();
     assert!(saved.contains(r#""system_title_bar":true"#), "{saved}");
-    let mut restored = FreakreaderApp::new();
+    let mut restored = FreakReaderApp::new();
     restored.restore(&saved);
     assert!(restored.system_title_bar);
     restored.set_option("system-title-bar", "false").unwrap();
@@ -1372,10 +1374,10 @@ fn preferences_choose_animation_effects_and_the_choice_is_saved() {
     }
     let saved = h.state().persist();
     assert!(saved.contains(r#""animation_effects":"off""#), "{saved}");
-    let mut restored = FreakreaderApp::new();
+    let mut restored = FreakReaderApp::new();
     restored.restore(&saved);
     assert_eq!(restored.animation_effects, AnimationEffects::Off);
-    let mut fresh = FreakreaderApp::new();
+    let mut fresh = FreakReaderApp::new();
     fresh.restore(&saved.replace(r#""animation_effects":"off""#, r#""animation_effects":"sideways""#));
     assert_eq!(fresh.animation_effects, AnimationEffects::System);
     // The control channel and the command line take the same three names.
@@ -1388,7 +1390,7 @@ fn preferences_choose_animation_effects_and_the_choice_is_saved() {
 #[test]
 fn explicit_mode_preserves_independent_tool_and_panel_options() {
     use freakreader_ui_egui::LeftPanel;
-    let mut app = FreakreaderApp::new();
+    let mut app = FreakReaderApp::new();
     app.set_option("language", "en").unwrap();
     app.set_option("tool", "export").unwrap();
     app.set_option("left", "closed").unwrap();
@@ -1404,7 +1406,7 @@ fn explicit_mode_preserves_independent_tool_and_panel_options() {
 fn opening_a_pdf_keeps_a_closed_left_panel_and_the_chosen_tool() {
     use freakreader_ui_egui::{LeftPanel, Mode};
     // `--left closed` without `--mode`, default workspace Edit: the panel stays closed.
-    let mut app = FreakreaderApp::new();
+    let mut app = FreakReaderApp::new();
     app.set_option("language", "en").unwrap();
     app.default_mode = Mode::Edit;
     app.set_option("left", "closed").unwrap();
@@ -1412,7 +1414,7 @@ fn opening_a_pdf_keeps_a_closed_left_panel_and_the_chosen_tool() {
     assert_eq!(app.mode, Mode::Edit);
     assert!(!app.left_open);
     // Default All Tools: opening another PDF leaves the tool panel the user picked.
-    let mut app = FreakreaderApp::new();
+    let mut app = FreakReaderApp::new();
     app.set_option("language", "en").unwrap();
     app.set_option("tool", "export").unwrap();
     app.open_bytes("first.pdf", None, FIXTURE.to_vec()).unwrap();
@@ -1421,7 +1423,7 @@ fn opening_a_pdf_keeps_a_closed_left_panel_and_the_chosen_tool() {
     assert_eq!(app.left, LeftPanel::Tool("export"));
 }
 
-fn three_tab_harness() -> Harness<'static, FreakreaderApp> {
+fn three_tab_harness() -> Harness<'static, FreakReaderApp> {
     harness(|app| {
         for name in ["first.pdf", "middle.pdf", "last.pdf"] {
             app.open_bytes(name, None, FIXTURE.to_vec()).unwrap();
@@ -1429,7 +1431,7 @@ fn three_tab_harness() -> Harness<'static, FreakreaderApp> {
     })
 }
 
-fn close_named_tab(h: &mut Harness<'static, FreakreaderApp>, name: &str) {
+fn close_named_tab(h: &mut Harness<'static, FreakReaderApp>, name: &str) {
     // The close button has no separate accessible label. Its centre is defined by
     // chrome::tab relative to the actual accessible tab rectangle, not a viewport guess.
     let pos = h.get_by_role_and_label(egui::accesskit::Role::Tab, name).rect().right_center() - egui::vec2(16.0, 0.0);
@@ -1479,7 +1481,7 @@ fn closing_the_last_active_tab_selects_the_previous_one_then_home() {
         assert!(app.session.get(ids[removed]).is_none());
     }
     assert_eq!(h.state().active, None);
-    h.get_by_label_contains("Welcome to Freakreader");
+    h.get_by_label_contains("Welcome to FreakReader");
 }
 
 #[test]
@@ -1607,7 +1609,7 @@ fn combine_tab_uses_tab_interaction_without_changing_close_or_document_state() {
 }
 
 /// Presses the named tab, drags it to `to` in a few steps and, unless `release` is false, lets go.
-fn drag_named_tab(h: &mut Harness<'static, FreakreaderApp>, name: &str, to: egui::Pos2, release: bool) {
+fn drag_named_tab(h: &mut Harness<'static, FreakReaderApp>, name: &str, to: egui::Pos2, release: bool) {
     let from = h.get_by_role_and_label(egui::accesskit::Role::Tab, name).rect().center();
     h.event(egui::Event::PointerMoved(from));
     h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
@@ -1627,7 +1629,7 @@ fn dragging_a_tab_moves_it_and_keeps_the_same_document_active() {
     use egui::accesskit::Role;
     let mut h = three_tab_harness();
     let ids: Vec<_> = h.state().views.iter().map(|view| view.id).collect();
-    let tab = |h: &Harness<'static, FreakreaderApp>, name: &str| h.get_by_role_and_label(Role::Tab, name).rect();
+    let tab = |h: &Harness<'static, FreakReaderApp>, name: &str| h.get_by_role_and_label(Role::Tab, name).rect();
     // first.pdf past the end; last.pdf, the active one, keeps the focus at its new place.
     let to = tab(&h, "last.pdf").right_center() + egui::vec2(20.0, 0.0);
     drag_named_tab(&mut h, "first.pdf", to, true);
@@ -1663,7 +1665,7 @@ fn the_drop_line_shows_in_front_of_the_first_tab() {
     let mut h = three_tab_harness();
     let first = h.get_by_role_and_label(Role::Tab, "first.pdf").rect();
     // Pixels in the strip just left of the first tab that are strongly blue (the accent line).
-    let blue_left_of = |h: &mut Harness<'static, FreakreaderApp>, rect: egui::Rect| {
+    let blue_left_of = |h: &mut Harness<'static, FreakReaderApp>, rect: egui::Rect| {
         let image = h.render().unwrap();
         let scale = image.width() as f32 / h.ctx.content_rect().width();
         let x0 = ((rect.left() - 3.0) * scale).max(0.0) as u32;
@@ -1786,7 +1788,7 @@ fn short_window_rail_buttons_scroll_clear_of_the_dock_button() {
         // Short enough that the panel buttons can't all show above the dock button.
         let (width, height) = (1000.0, 450.0);
         let mut h = Harness::builder().with_size(egui::vec2(width, height)).build_eframe(move |_cc| {
-            let mut app = FreakreaderApp::new();
+            let mut app = FreakReaderApp::new();
             app.set_option("language", "en").unwrap();
             app.side_panels.rail_side = side;
             app.open_bytes("short.pdf", None, FIXTURE.to_vec()).unwrap();
@@ -1797,7 +1799,7 @@ fn short_window_rail_buttons_scroll_clear_of_the_dock_button() {
             ToolsSide::Left => r.right() <= 48.0,
             ToolsSide::Right => r.left() >= width - 48.0,
         };
-        let rail = |h: &Harness<'static, FreakreaderApp>, label: &str| {
+        let rail = |h: &Harness<'static, FreakReaderApp>, label: &str| {
             h.query_all_by_label(label).map(|n| n.rect()).find(|r| in_rail(*r)).unwrap_or_else(|| panic!("{label} in the rail"))
         };
         let dock_label = match side {
@@ -1861,7 +1863,12 @@ fn a_file_opened_again_shows_its_last_view() {
     use freakreader_ui_egui::canvas::{Fit, PageLayout};
     let path = std::env::temp_dir().join(format!("freakreader-last-view-{}.pdf", std::process::id())).to_string_lossy().into_owned();
     let p = path.clone();
-    let mut h = harness(move |app| app.open_bytes("doc.pdf", Some(p), pages_fixture(3)).expect("opens"));
+    // The zoom and display remembered for the file, which Always use my default zoom and page
+    // layout (on by default) would set aside; it is saved with the settings, so it stays off.
+    let mut h = harness(move |app| {
+        app.always_default_view = false;
+        app.open_bytes("doc.pdf", Some(p), pages_fixture(3)).expect("opens");
+    });
     let p = path.clone();
     assert!(h.state().restore_last_view, "on by default");
     {
@@ -1897,7 +1904,7 @@ fn a_file_opened_again_shows_its_last_view() {
     let v = &h.state().views[0];
     assert_eq!((v.current, v.fit, v.layout, v.continuous, v.cover), (0, Fit::Width, PageLayout::Single, true, false));
     // Garbage in the settings is ignored, a usable entry among it is kept.
-    let mut app = FreakreaderApp::new();
+    let mut app = FreakReaderApp::new();
     app.restore(&format!(
         r#"{{"restore_last_view": "yes", "last_views": [5, {{"path": ""}}, {{"path": "{}", "page": -1, "zoom": "huge", "display": "single"}}, {{"path": "{}", "page": 1, "zoom": "fit-page", "display": "two-up"}}]}}"#,
         path.replace('\\', "/"),
@@ -1914,7 +1921,12 @@ fn a_fractional_zoom_is_remembered_exactly() {
     use freakreader_ui_egui::canvas::Fit;
     let path = std::env::temp_dir().join(format!("freakreader-last-view-frac-{}.pdf", std::process::id())).to_string_lossy().into_owned();
     let p = path.clone();
-    let mut h = harness(move |app| app.open_bytes("doc.pdf", Some(p), pages_fixture(3)).expect("opens"));
+    // The zoom and display remembered for the file, which Always use my default zoom and page
+    // layout (on by default) would set aside; it is saved with the settings, so it stays off.
+    let mut h = harness(move |app| {
+        app.always_default_view = false;
+        app.open_bytes("doc.pdf", Some(p), pages_fixture(3)).expect("opens");
+    });
     h.state_mut().views[0].set_zoom(0.625);
     h.run_steps(3);
     h.state_mut().close_tab(0);
@@ -1936,7 +1948,12 @@ fn full_screen_neither_is_remembered_nor_hides_the_last_view() {
     use freakreader_ui_egui::canvas::{Fit, PageLayout};
     let path = std::env::temp_dir().join(format!("freakreader-last-view-fs-{}.pdf", std::process::id())).to_string_lossy().into_owned();
     let p = path.clone();
-    let mut h = harness(move |app| app.open_bytes("doc.pdf", Some(p), pages_fixture(3)).expect("opens"));
+    // The zoom and display remembered for the file, which Always use my default zoom and page
+    // layout (on by default) would set aside; it is saved with the settings, so it stays off.
+    let mut h = harness(move |app| {
+        app.always_default_view = false;
+        app.open_bytes("doc.pdf", Some(p), pages_fixture(3)).expect("opens");
+    });
     {
         let app = h.state_mut();
         app.set_option("zoom", "50").unwrap();
@@ -1973,7 +1990,7 @@ fn home_recent_context_menu_reveals_the_target_without_opening_or_removing_it() 
     let expected = missing.to_string_lossy().into_owned();
     let target = expected.clone();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 1600.0)).build_eframe(move |_| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         for (name, path) in [("first.pdf", ".".to_owned()), ("target.pdf", target)] {
             app.recent.push(freakreader_ui_egui::RecentFile { name: name.into(), path, pages: 1, size: 0 });

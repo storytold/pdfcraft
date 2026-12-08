@@ -1,4 +1,4 @@
-use super::{FreakreaderApp, StagingName, staging_suffixes};
+use super::{FreakReaderApp, StagingName, staging_suffixes};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::file_filter::AddFilterAnyCase as _;
 
@@ -10,7 +10,7 @@ pub struct PendingOverwrite {
     pub dest: String,
     target: SaveTarget,
     /// What was to run once the document is written (close its tab, quit).
-    after: Box<dyn FnOnce(&mut FreakreaderApp) + Send>,
+    after: Box<dyn FnOnce(&mut FreakReaderApp) + Send>,
 }
 
 /// A save held back by [`Dialog::LockSignatures`](crate::Dialog::LockSignatures) (#2149).
@@ -18,7 +18,7 @@ pub struct PendingLock {
     pub id: freakreader_engine::DocId,
     target: SaveTarget,
     /// What was to run once the document is written (close its tab, quit).
-    after: Box<dyn FnOnce(&mut FreakreaderApp) + Send>,
+    after: Box<dyn FnOnce(&mut FreakReaderApp) + Send>,
 }
 
 /// Where Save writes.
@@ -30,7 +30,7 @@ pub enum SaveTarget {
     As,
 }
 
-impl FreakreaderApp {
+impl FreakReaderApp {
     /// Save the active document. Returns `true` if it was written.
     pub fn save_active(&mut self, target: SaveTarget) -> bool {
         match self.active {

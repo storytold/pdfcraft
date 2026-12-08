@@ -1,6 +1,6 @@
 [package]
 name = "freakreader-web"
-description = "Freakreader in the browser (wasm32; build with `trunk build --release` in this directory)"
+description = "FreakReader in the browser (wasm32; build with `trunk build --release` in this directory)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

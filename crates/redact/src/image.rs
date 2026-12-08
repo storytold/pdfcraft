@@ -3,8 +3,8 @@
 //! written as a new image, Flate, or for a one-bit image of one component Group 4, or JBIG2 when it
 //! was JBIG2, whichever is smallest; the original object is untouched (other pages may use it).
 //! CCITT fax and JBIG2 images decode through `ImageBudget::decode`, but for Group 3 on
-//! bytes, which Freakreader's renderer may draw as other rows, and a JBIG2 page of other rows than the
-//! image's. Images whose codec Freakreader can't decode (DCT, JPX), and those, return `None`, and the
+//! bytes, which FreakReader's renderer may draw as other rows, and a JBIG2 page of other rows than the
+//! image's. Images whose codec FreakReader can't decode (DCT, JPX), and those, return `None`, and the
 //! caller removes the whole image instead; that is fail-closed.
 
 use freakreader_content::{Matrix, overlaps};
@@ -81,7 +81,7 @@ fn decode_and_clear(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]]
         return None;
     }
     // Group 3 on bytes is removed whole for now. The decoder reads it by its end-of-line codes
-    // when the data starts with one, but Freakreader's renderer draws such rows (the fill ending
+    // when the data starts with one, but FreakReader's renderer draws such rows (the fill ending
     // each code on a byte) as other rows, so the pixels a mark covers on screen needn't be the
     // ones cleared.
     if is_fax && doc.fax_params(s).is_none_or(|p| p.k >= 0 && p.encoded_byte_align) {

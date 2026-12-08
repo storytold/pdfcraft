@@ -5,7 +5,7 @@ use egui_kittest::{
     kittest::{NodeT, Queryable},
 };
 use freakreader_engine::{AddedContent, AddedImage, Edit};
-use freakreader_ui_egui::{Clip, FreakreaderApp};
+use freakreader_ui_egui::{Clip, FreakReaderApp};
 
 fn fixture(rotation: u16, cropped: bool, shared: bool) -> Vec<u8> {
     fixture_at(rotation, cropped, shared, false)
@@ -39,9 +39,9 @@ fn fixture_at(rotation: u16, cropped: bool, shared: bool, collision: bool) -> Ve
     out
 }
 
-fn harness(bytes: Vec<u8>) -> Harness<'static, FreakreaderApp> {
+fn harness(bytes: Vec<u8>) -> Harness<'static, FreakReaderApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 1000.0)).build_eframe(move |_cc| {
-        let mut app = FreakreaderApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.system_clipboard = false;
         app.open_bytes("ownership.pdf", None, bytes.clone()).unwrap();
@@ -52,11 +52,11 @@ fn harness(bytes: Vec<u8>) -> Harness<'static, FreakreaderApp> {
     h
 }
 
-fn point(h: &Harness<'static, FreakreaderApp>, user: [f64; 2]) -> Pos2 {
+fn point(h: &Harness<'static, FreakReaderApp>, user: [f64; 2]) -> Pos2 {
     crate::support::view::page_point(h, 0, user)
 }
 
-fn right_click(h: &mut Harness<'static, FreakreaderApp>, user: [f64; 2]) {
+fn right_click(h: &mut Harness<'static, FreakReaderApp>, user: [f64; 2]) {
     let p = crate::support::view::page_point_in_view(h, 0, user);
     h.hover_at(p);
     h.run_steps(1);
@@ -66,10 +66,10 @@ fn right_click(h: &mut Harness<'static, FreakreaderApp>, user: [f64; 2]) {
     h.run_steps(2);
 }
 
-fn reopened(app: &mut FreakreaderApp) -> FreakreaderApp {
+fn reopened(app: &mut FreakReaderApp) -> FreakReaderApp {
     let id = app.views[0].id;
     let bytes = app.session.save_bytes(id).unwrap();
-    let mut saved = FreakreaderApp::new();
+    let mut saved = FreakReaderApp::new();
     saved.open_bytes("saved.pdf", None, bytes.as_ref().clone()).unwrap();
     saved
 }
@@ -237,7 +237,7 @@ fn whole_page_actions_do_not_require_a_selection() {
 
 #[test]
 fn whole_page_actions_still_require_copy_permission() {
-    let mut app = FreakreaderApp::new();
+    let mut app = FreakReaderApp::new();
     app.open_bytes("source.pdf", None, fixture(0, false, false)).unwrap();
     assert!(app.apply_edit(Edit::Protect(freakreader_engine::Protection { permissions_password: Some("owner".into()), ..Default::default() })));
     let bytes = app.session.save_bytes(app.views[0].id).unwrap();

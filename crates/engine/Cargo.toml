@@ -1,6 +1,6 @@
 [package]
 name = "freakreader-engine"
-description = "Freakreader engine façade: session, documents, command/tool catalogue"
+description = "FreakReader engine façade: session, documents, command/tool catalogue"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -61,5 +61,7 @@ getrandom = { version = "0.4", features = ["wasm_js"] }
 # Synthetic printer profiles for the app-managed print colour tests.
 craft-cms = { workspace = true }
 freakreader-testkit = { workspace = true }
+# The scanned-paper OCR benchmark (tests/it/ocr_bench.rs): TeX typesets the pages and spells the truth.
+freakreader-oracle = { workspace = true }
 # JBIG2 fixtures (`encode_jbig2_generic`).
 freakreader-filters = { workspace = true }

@@ -2,14 +2,14 @@
 //! UI control channel (`freakreader_ui_egui::control`), opt-in with `?control`.
 //!
 //! The crate owns the JavaScript side (`request`, `execute`, `commands`, `docInspect`, `uiInspect`,
-//! `screenshot`, as promises with a timeout). This module is Freakreader's part: a [`Request`] that
+//! `screenshot`, as promises with a timeout). This module is FreakReader's part: a [`Request`] that
 //! sends each call through the app's [`ControlClient`] and waits for the reply, and the table that
-//! names Freakreader's methods: its control channel drives the UI, so `commands` is `ui.commands`,
+//! names FreakReader's methods: its control channel drives the UI, so `commands` is `ui.commands`,
 //! `execute` runs a registry command with `ui.command`, `docInspect` is `ui.state` and `uiInspect`
 //! is `ui.inspect`.
 //!
 //! The channel keeps the accessibility tree of every frame, so it is off unless the page asks for it
-//! (`?control`), as FigCraft's is. Freakreader's control requests cannot be withdrawn, so a call the page
+//! (`?control`), as FigCraft's is. FreakReader's control requests cannot be withdrawn, so a call the page
 //! gave up on may still run (or be rejected) when the app reaches it, as it does for a desktop client that timed out.
 
 use serde_json::{Value, json};
@@ -54,7 +54,7 @@ mod web {
     /// How often a waiting call looks for the app's reply, in milliseconds (about a frame).
     const POLL_MS: i32 = 16;
 
-    /// Freakreader's control methods behind each function.
+    /// FreakReader's control methods behind each function.
     fn methods() -> Methods {
         Methods {
             commands: Some("ui.commands"),
@@ -73,7 +73,7 @@ mod web {
             Box::pin(wait(client.send(&method, params)))
         });
         if let Err(e) = Rc::new(PageApi::new(APP, methods(), request)).install() {
-            eframe::web_sys::console::warn_1(&format!("Freakreader: couldn't install window.{APP}: {e:?}").into());
+            eframe::web_sys::console::warn_1(&format!("FreakReader: couldn't install window.{APP}: {e:?}").into());
         }
     }
 

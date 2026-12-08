@@ -1,4 +1,4 @@
-//! Freakreader in the browser. Build: `cd apps/freakreader-web && trunk build --release`
+//! FreakReader in the browser. Build: `cd apps/freakreader-web && trunk build --release`
 //! (trunk generates the JS loader; no handwritten JS — plan/execution-plan.md §1).
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
@@ -8,7 +8,7 @@ mod api;
 
 #[cfg(target_arch = "wasm32")]
 fn main() {
-    use freakreader_ui_egui::FreakreaderApp;
+    use freakreader_ui_egui::FreakReaderApp;
 
     let options = eframe::WebOptions { renderer: eframe::Renderer::Glow, ..Default::default() };
     wasm_bindgen_futures::spawn_local(async move {
@@ -18,7 +18,7 @@ fn main() {
                 canvas,
                 options,
                 Box::new(|cc| {
-                    let mut app = FreakreaderApp::new();
+                    let mut app = FreakReaderApp::new();
                     // "printcraft": settings saved under the app's former name, PrintCraft.
                     if let Some(json) = cc.storage.and_then(|s| s.get_string("freakreader").or_else(|| s.get_string("printcraft"))) {
                         app.restore(&json);
@@ -37,7 +37,7 @@ fn main() {
                                     }
                                 }
                                 Err(e) => {
-                                    eframe::web_sys::console::error_1(&format!("Freakreader: could not fetch {url}: {e}").into());
+                                    eframe::web_sys::console::error_1(&format!("FreakReader: could not fetch {url}: {e}").into());
                                     // Shown in the app too, not only in the console (#173).
                                     if let Ok(mut q) = failed.lock() {
                                         q.push((name, e));
@@ -51,12 +51,12 @@ fn main() {
                     // prompts; ask the browser to confirm instead while a document has unsaved work or an OCR review is open (#812).
                     warn_before_unload(app.unsaved_flag.clone());
                     // Host modes (`host` below, over `craft-web-host`): `?host=parent`, a
-                    // same-origin page embedding Freakreader in an iframe (such as the Nextcloud
+                    // same-origin page embedding FreakReader in an iframe (such as the Nextcloud
                     // app), or `data-host="page"` on the canvas, a host that runs the module in
                     // its own document.
                     if let Some(bridge) = app_canvas().as_ref().and_then(host::Bridge::connect) {
                         // `?author=`: the host's name for the user signs their comments,
-                        // unless they chose a name in Freakreader (the web default is "Guest").
+                        // unless they chose a name in FreakReader (the web default is "Guest").
                         if let Some(author) = query_param("author").map(|a| a.trim().to_string()).filter(|a| !a.is_empty())
                             && app.comment_prefs.author == "Guest"
                         {
@@ -68,7 +68,7 @@ fn main() {
                         bridge.post_ready();
                     } else if query_param("host").as_deref() == Some("parent") {
                         eframe::web_sys::console::warn_1(
-                            &"Freakreader: ?host=parent needs a framing page on the same origin; saves download instead".into(),
+                            &"FreakReader: ?host=parent needs a framing page on the same origin; saves download instead".into(),
                         );
                     }
                     // `?control`: `window.freakreader`, the page's command API (`api`). Opt-in: the control
@@ -130,16 +130,16 @@ fn app_canvas() -> Option<web_sys::HtmlCanvasElement> {
     web_sys::window()?.document()?.get_element_by_id("freakreader").and_then(|e| e.dyn_into::<web_sys::HtmlCanvasElement>().ok())
 }
 
-/// Host modes: how the page embedding Freakreader passes files in and takes saves back. The messages
+/// Host modes: how the page embedding FreakReader passes files in and takes saves back. The messages
 /// and the two transports are `craft-web-host`'s (storytold/craft-libs), the same contract as the
-/// other Craft apps' bridges, with the `freakreader:` prefix. This module is Freakreader's part of it.
+/// other Craft apps' bridges, with the `freakreader:` prefix. This module is FreakReader's part of it.
 ///
-/// - `?host=parent` is the `postMessage` bridge for a same-origin page that embeds Freakreader in an
+/// - `?host=parent` is the `postMessage` bridge for a same-origin page that embeds FreakReader in an
 ///   iframe (such as the Nextcloud app). With a parent on another origin there is no bridge: the
 ///   app runs as if unframed and saves download (#2167). `data-host="page"` on the app's canvas
 ///   is for a host that loads the module into its own document, with no iframe: the same messages
 ///   travel as DOM `CustomEvent`s on that canvas. `?host=parent` wins when both are present.
-/// - `freakreader:ready` once the app is listening; send files now. Freakreader reads bytes, so it
+/// - `freakreader:ready` once the app is listening; send files now. FreakReader reads bytes, so it
 ///   says `file: false` and a host sends `bytes`.
 /// - `freakreader:open` (from the host): `{ name, bytes }` holding a PDF. It opens in a tab, like a
 ///   `?file=` URL; a file over [`host::MAX_OPEN_BYTES`] is refused before it is copied.
@@ -168,7 +168,7 @@ mod host {
     }
 
     impl Bridge {
-        /// The bridge for this page, or `None` when Freakreader isn't hosted: no `?host=parent` and
+        /// The bridge for this page, or `None` when FreakReader isn't hosted: no `?host=parent` and
         /// no `data-host="page"` on the canvas, an unframed `?host=parent` page, or a parent on
         /// another origin (messages only go to this origin, so the browser would drop every save
         /// without an error while the document showed as saved, #2167).
@@ -219,14 +219,14 @@ mod host {
         let name = if name == "document" { DEFAULT_NAME } else { name }.to_string();
         let FileData::Bytes(view) = data else {
             eframe::web_sys::console::warn_1(
-                &format!("Freakreader: host file {name} came as a File; Freakreader reads bytes only; not opened").into(),
+                &format!("FreakReader: host file {name} came as a File; FreakReader reads bytes only; not opened").into(),
             );
             return;
         };
         // A file from the host is untrusted input: refuse an oversized one before copying it into the app's memory.
         if data.size() > MAX_OPEN_BYTES as f64 {
             eframe::web_sys::console::warn_1(
-                &format!("Freakreader: host file is {} bytes, over the {} MiB host open limit; not opened", data.size(), MAX_OPEN_BYTES >> 20).into(),
+                &format!("FreakReader: host file is {} bytes, over the {} MiB host open limit; not opened", data.size(), MAX_OPEN_BYTES >> 20).into(),
             );
             return;
         }
