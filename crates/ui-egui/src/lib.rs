@@ -719,6 +719,10 @@ pub struct PdfCraftApp {
     /// Recovered documents whose path came from a recovery sidecar and no save has confirmed
     /// yet: their first Save asks where, starting at that path, instead of writing it (#3923).
     recovered_paths: std::collections::HashSet<DocId>,
+    /// The Mark-of-the-Web (#3990) of documents that have no file to read it from: a PDF
+    /// attachment opened in a tab records its parent's zone, or the Internet zone, and the files
+    /// Save, Split and Extract write from it carry that zone (#7888). Empty off Windows.
+    pub(crate) attachment_zones: std::collections::HashMap<DocId, Vec<u8>>,
     /// The native menu bar (macOS), while it is installed; the in-window bar shows otherwise.
     pub(crate) native_menu: Option<craft::menu::NativeMenu>,
     /// The in-window menu bar's model, kept across passes so its revision moves only when a menu changed.
