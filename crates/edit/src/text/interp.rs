@@ -467,7 +467,7 @@ pub(super) struct Shown {
     pub(super) frame: [f64; 4],
     /// The boxes of its words (see [`TextLine::ink`]).
     pub(super) ink: Vec<[f64; 4]>,
-    /// How many of its glyphs aren't blank (draw something).
+    /// How many of its glyphs draw something: not blank, and not known to have an empty outline.
     inked: usize,
     pub(super) baseline: f64,
     pub(super) start_x: f64,
@@ -758,7 +758,9 @@ impl MarkedContent {
                     // So does a box beside letters in one span, which draws more glyphs than the
                     // characters left account for.
                     let stripped = InvisibleMarks::of(&logical).strip(&logical).into_owned();
-                    let kept = if first.ink.is_empty() || logical.trim().is_empty() {
+                    // Only glyphs that draw count (`Shown::inked`): not a blank one, nor one whose
+                    // outline is empty, alone or beside letters.
+                    let kept = if first.inked == 0 || logical.trim().is_empty() {
                         None
                     } else if stripped.trim().is_empty() {
                         Some(logical.as_str())
@@ -787,11 +789,17 @@ impl MarkedContent {
 /// `stripped` account for, and a mark went other than the pair Chrome wraps every run's text in
 /// (U+202A to U+202E first, U+202C last), which no glyph is drawn for. It keeps its marks, that
 /// pair aside where the text's own rule leaves it out (not in right-to-left text, which keeps its
-/// bidi controls). A ligature draws fewer glyphs than its letters, so it never counts; a letter
-/// drawn in two glyphs (a base and its accent) does, and then the span keeps its marks, as before
-/// they were left out.
+/// bidi controls). The characters counted are the ones a glyph is drawn for: not white space, nor
+/// the bidi controls right-to-left text keeps, the joiners or variation selectors. A ligature
+/// draws fewer glyphs than its letters, so it never counts; a letter drawn in two glyphs (a base
+/// and its accent) does, and then the span keeps its marks, as before they were left out.
 fn drawn_marks<'a>(logical: &'a str, stripped: &str, inked: usize) -> Option<&'a str> {
-    if inked <= stripped.chars().filter(|c| !c.is_whitespace()).count() {
+    let drawn = |c: &char| {
+        !c.is_whitespace()
+            && !crate::bidi::is_bidi_control(*c)
+            && !matches!(c, '\u{200C}' | '\u{200D}' | '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}')
+    };
+    if inked <= stripped.chars().filter(drawn).count() {
         return None;
     }
     let marks = InvisibleMarks::of(logical);
@@ -870,12 +878,15 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
             Object::String(s) => {
                 for (code, len) in m.codes(&s.bytes) {
                     glyph_count = glyph_count.saturating_add(1);
+                    // A glyph whose outline is empty draws nothing, whatever its text (a zero-width
+                    // glyph for U+200B); one whose outline can't be told is taken to draw.
+                    let outlined = m.past_allowance || m.codespaces_dropped || m.has_outline(code) != Some(false);
                     if (4..=7).contains(&ts.render_mode) && ts.size != 0.0 && ts.scale != 0.0 {
-                        may_draw_outline |= m.past_allowance || m.codespaces_dropped || m.has_outline(code) != Some(false);
+                        may_draw_outline |= outlined;
                     }
                     let shown = m.text_of(code);
                     let blank = m.is_space(code, len) || shown.as_deref().is_some_and(|t| !t.is_empty() && t.chars().all(char::is_whitespace));
-                    if !blank {
+                    if !blank && outlined {
                         inked = inked.saturating_add(1);
                     }
                     // A space glyph right after a gap that read as a space is that space:

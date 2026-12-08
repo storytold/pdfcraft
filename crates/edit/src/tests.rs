@@ -17377,6 +17377,85 @@ fn a_span_that_draws_a_box_beside_its_letters_keeps_the_boxs_text() {
     }
 }
 
+/// A zero-width glyph a font draws nothing for (an empty outline, here the subset's space glyph,
+/// with no text of its own) is no box: the span's U+200B goes, as it does over a blank glyph, and
+/// an edit of the line works, where keeping the mark would ask the subset for a glyph it lacks.
+#[test]
+fn a_glyph_with_an_empty_outline_does_not_keep_a_span_s_mark() {
+    // Inter's glyph ids: P 375, o 790, l 736, a 507, n 773, d 597, space 1777 (no outline).
+    // The mark beside the letters in one span, then in a span of its own (the Google Docs shape).
+    let mut doc = text_page(
+        "BT /F3 12 Tf 72 700 Td /Span <</ActualText <FEFF0050006F006C0061006E0064200B>>> BDC <0177031602E001FB0305025506F1> Tj EMC ET \
+         BT /F3 12 Tf 72 650 Td <0177031602E001FB03050255> Tj /Span <</ActualText <FEFF200B>>> BDC <06F1> Tj EMC ET",
+    );
+    let program = doc.add(Object::Stream(Stream::flate(Dict::new(), include_bytes!("../../../assets/fonts/Inter-Regular.ttf"))));
+    let unicode = doc.add(Object::Stream(Stream::flate(
+        Dict::new(),
+        b"1 begincodespacerange <0000> <FFFF> endcodespacerange 6 beginbfchar <0177> <0050> <0316> <006F> <02E0> <006C> \
+          <01FB> <0061> <0305> <006E> <0255> <0064> endbfchar",
+    )));
+    let widths: Vec<Object> = [(0x177, 639), (0x1FB, 551), (0x255, 612), (0x2E0, 242), (0x305, 591), (0x316, 600), (0x6F1, 0)]
+        .into_iter()
+        .flat_map(|(cid, width)| [Object::Int(cid), Object::Array(vec![Object::Int(width)])])
+        .collect();
+    let descriptor = Dict::from_iter([
+        (b"Type".to_vec(), Object::name("FontDescriptor")),
+        (b"FontName".to_vec(), Object::name("BAAAAA+SampleSans")),
+        (b"Flags".to_vec(), Object::Int(32)),
+        (b"FontFile2".to_vec(), Object::Ref(program)),
+    ]);
+    let cid_font = Dict::from_iter([
+        (b"Type".to_vec(), Object::name("Font")),
+        (b"Subtype".to_vec(), Object::name("CIDFontType2")),
+        (b"BaseFont".to_vec(), Object::name("BAAAAA+SampleSans")),
+        (b"CIDToGIDMap".to_vec(), Object::name("Identity")),
+        (b"DW".to_vec(), Object::Int(562)),
+        (b"W".to_vec(), Object::Array(widths)),
+        (b"FontDescriptor".to_vec(), Object::Dict(descriptor)),
+    ]);
+    let font = Dict::from_iter([
+        (b"Type".to_vec(), Object::name("Font")),
+        (b"Subtype".to_vec(), Object::name("Type0")),
+        (b"BaseFont".to_vec(), Object::name("BAAAAA+SampleSans")),
+        (b"Encoding".to_vec(), Object::name("Identity-H")),
+        (b"DescendantFonts".to_vec(), Object::Array(vec![Object::Dict(cid_font)])),
+        (b"ToUnicode".to_vec(), Object::Ref(unicode)),
+    ]);
+    let p = pdfcraft_model::pages(&doc)[0].obj;
+    let fonts = Dict::from_iter([(b"F3".to_vec(), Object::Dict(font))]);
+    doc.update_dict(p, |d| d.set(b"Resources".to_vec(), Object::Dict(Dict::from_iter([(b"Font".to_vec(), Object::Dict(fonts))])))).unwrap();
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(lines.iter().map(|l| l.text.trim()).collect::<Vec<_>>(), ["Poland", "Poland"], "the empty glyph's U+200B goes");
+    for (line, read) in lines.iter().enumerate() {
+        let mut edited = doc.clone();
+        text::replace_line(&mut edited, 0, line, &read.text.replacen("Poland", "Pond", 1))
+            .unwrap_or_else(|e| panic!("line {line} edits as it did before: {e}"));
+        let after: Vec<String> = text::text_lines(&reopen(&edited), 0).unwrap().into_iter().map(|l| l.text.trim().to_owned()).collect();
+        assert!(after.iter().filter(|t| *t == "Pond").count() == 1, "line {line}: {after:?}");
+    }
+}
+
+/// Right-to-left text keeps its bidi controls, Chrome's pair among them, but they draw no glyph:
+/// a span of two letters and a box for U+2060 inside that pair draws one more glyph than its
+/// letters, so it keeps the box's mark, as the same span in left-to-right text does.
+#[test]
+fn a_right_to_left_span_that_draws_a_box_keeps_the_boxs_text() {
+    let doc = text_page("BT /F1 12 Tf 1 0 0 1 72 700 Tm /Span <</ActualText <FEFF202D05D005D12060202C>>> BDC (ab) Tj /F2 12 Tf (a) Tj EMC ET");
+    let lines: Vec<String> = text::text_lines(&doc, 0).unwrap().into_iter().map(|l| l.text).collect();
+    assert!(lines.iter().any(|l| l.contains("\u{5D0}\u{5D1}") && l.contains('\u{2060}')), "the box keeps its text: {lines:?}");
+}
+
+/// A joiner or a variation selector takes no glyph of its own either: a letter, a zero-width
+/// joiner and a box for U+2060 draw two glyphs for one letter, so the span keeps the box's mark.
+#[test]
+fn a_joiner_beside_a_box_does_not_hide_the_box() {
+    for (actual, name) in [("<FEFF0061200D2060>", "a joiner"), ("<FEFF0061FE0F2060>", "a variation selector")] {
+        let doc = text_page(&format!("BT /F1 12 Tf 1 0 0 1 72 700 Tm /Span <</ActualText {actual}>> BDC (a) Tj /F2 12 Tf (a) Tj EMC ET"));
+        let lines: Vec<String> = text::text_lines(&doc, 0).unwrap().into_iter().map(|l| l.text).collect();
+        assert!(lines.iter().any(|l| l.contains('\u{2060}')), "{name}: the box keeps its text: {lines:?}");
+    }
+}
+
 /// Filling in a blank of a Chrome paragraph failed with "the Shippori Mincho fallback font has no
 /// glyph for U+202D": the marks, written as `/ActualText`
 /// over a space glyph at each end of the run, were in the paragraph's text and in every draft
