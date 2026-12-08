@@ -346,7 +346,8 @@ const CHORDS: &[ChordRow] = &[
     ("Ctrl+M opens the comments panel and keeps it open (Linux)", ctrl_m_opens_comments_on_linux),
     ("Cmd+M is left to the OS for minimize (macOS)", mac_cmd_m_is_left_to_the_os),
     ("Cmd+W closes the clean document tab (macOS)", mac_cmd_w_closes_the_tab),
-    ("Ctrl+F4 closes the document in front and leaves the app open", ctrl_f4_closes_the_current_document_tab),
+    ("Ctrl+F4 closes the document in front and leaves the app open (Windows/Linux)", ctrl_f4_closes_on_windows),
+    ("Control+F4 is left to macOS for Move focus to the next window (macOS)", mac_ctrl_f4_is_left_to_the_os),
     ("Ctrl+Tab steps the tabs in order and wraps", ctrl_tab_steps_and_wraps),
     ("Escape leaves full screen", escape_leaves_full_screen),
 ];
@@ -400,18 +401,41 @@ fn mac_cmd_w_closes_the_tab(h: &mut Harness<'static, PdfCraftApp>, _c: &ControlC
     assert!(h.state().views.is_empty(), "⌘W closes the clean document tab");
 }
 
-/// Ctrl+F4 closes the document in front, like Ctrl+W, and leaves the app open. `Modifiers::CTRL`
-/// is physical Ctrl on every platform, matching the catalog's `Mods::CTRL`.
-fn ctrl_f4_closes_the_current_document_tab(h: &mut Harness<'static, PdfCraftApp>, _c: &ControlClient) {
+/// Ctrl+F4 closes the document in front, like Ctrl+W, and leaves the app open. A Windows or Linux
+/// Ctrl press is both `ctrl` and `command`, and the catalog folds it into the command modifier.
+fn ctrl_f4_closes_on_windows(h: &mut Harness<'static, PdfCraftApp>, _c: &ControlClient) {
+    h.ctx.set_os(OperatingSystem::Windows);
+    h.run_steps(2);
     let ctx_h = h.ctx.clone();
     h.state_mut().open_bytes(&ctx_h, "second.pdf", None, fixture(1)).unwrap();
     h.run_steps(2);
     assert_eq!(h.state().views.len(), 2, "the second document opened in a new tab");
-    h.key_press_modifiers(Modifiers::CTRL, Key::F4);
+    h.key_press_modifiers(Modifiers::CTRL | Modifiers::COMMAND, Key::F4);
     h.run_steps(2);
     assert_eq!(h.state().views.len(), 1, "only the document in front closes");
     assert_eq!(h.state().session.get(h.state().views[0].id).unwrap().name, "doc.pdf");
     assert!(!close_requested(h), "the window stays open");
+}
+
+/// macOS reserves Control-F4 for Move focus to the active or next window, so the catalog binds no
+/// close chord there; ⌘W closes the document in front instead.
+fn mac_ctrl_f4_is_left_to_the_os(h: &mut Harness<'static, PdfCraftApp>, _c: &ControlClient) {
+    h.ctx.set_os(OperatingSystem::Mac);
+    h.run_steps(2);
+    let ctx_h = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx_h, "second.pdf", None, fixture(1)).unwrap();
+    h.run_steps(2);
+    assert_eq!(h.state().views.len(), 2, "the second document opened in a new tab");
+    let f4 = craft::menu::Chord::new(craft::keymap::Mods::CTRL, craft::keymap::Key::F4);
+    assert!(craft::ui::runtime::commands::holder(&h.ctx, &f4).is_none(), "Control+F4 must be available for Move focus");
+    let cmd_w = craft::menu::Chord::new(craft::keymap::Mods::CMD, craft::keymap::Key::W);
+    assert!(craft::ui::runtime::commands::holder(&h.ctx, &cmd_w).is_some(), "Cmd+W is bound to file.close");
+    h.key_press_modifiers(Modifiers { ctrl: true, mac_cmd: false, command: false, ..Modifiers::NONE }, Key::F4);
+    h.run_steps(2);
+    assert_eq!(h.state().views.len(), 2, "the tab stays open");
+    h.key_press_modifiers(Modifiers { mac_cmd: true, command: true, ..Modifiers::NONE }, Key::W);
+    h.run_steps(2);
+    assert_eq!(h.state().views.len(), 1, "⌘W still closes the document in front");
 }
 
 /// Ctrl+Tab and Ctrl+Shift+Tab step through the tabs in the strip's order, wrap around at either

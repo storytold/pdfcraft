@@ -625,7 +625,7 @@ evidence = [
   "crates/ui-egui/tests/it/editing.rs::clean_tabs_close_without_asking",
   "crates/ui-egui/tests/it/commands.rs::platform_split_chords_fire_their_commands",
 ]
-notes = "Ctrl+W / ⌘W and Ctrl+F4 / ⌃F4 close the document in front; the unsaved-changes question, OCR-review hold and tab rules come first. The File menu shows Ctrl+W / ⌘W as the primary chord; Help ▸ Keyboard shortcuts lists both."
+notes = "Ctrl+W / ⌘W close the document in front on every platform, and Ctrl+F4 does the same on Windows and Linux. macOS reserves ⌃F4 for Move focus to the active or next window, so the catalog binds no second close chord there. The unsaved-changes question, OCR-review hold and tab rules come first; the File menu shows Ctrl+W / ⌘W as the primary chord."
 
 [[feature]]
 id = "core.close-all"

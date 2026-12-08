@@ -81,7 +81,7 @@ pub(crate) fn catalog(mac: bool) -> Result<AppCatalog, CommandDefError> {
             def = def.with_icon(spec.icon);
         }
         let mut chords: Vec<Chord> = spec.shortcut_for(mac).and_then(menus::chord).into_iter().collect();
-        chords.extend(second_chords(spec.id));
+        chords.extend(second_chords(spec.id, mac));
         push(def, chords);
     }
     for (id, label, shortcut) in EXTRA.iter().filter(|(id, ..)| !FRAMEWORK_EDIT.contains(id)) {
@@ -101,12 +101,14 @@ pub(crate) fn catalog(mac: bool) -> Result<AppCatalog, CommandDefError> {
 
 /// The chords a registry command takes beside its own shortcut: Alt+← / Alt+→ (⌥ on macOS) go back and forward
 /// through the view history, as in Acrobat and browsers (#3632), ⌘Page Up / ⌘Page Down turn a page as ⌘← / ⌘→ do,
-/// and Ctrl+F4 (⌃F4 on macOS) closes the document in front, as Acrobat does (#8319).
-fn second_chords(id: &str) -> Vec<Chord> {
+/// and Ctrl+F4 closes the document in front on Windows and Linux, as Acrobat does (#8319). macOS closes it with
+/// ⌘W and keeps ⌃F4 for Move focus to the active or next window.
+fn second_chords(id: &str, mac: bool) -> Vec<Chord> {
     let alt = Mods { alt: true, ..Mods::default() };
     let cmd = Mods { cmd: true, ..Mods::default() };
     match id {
-        "file.close" => vec![Chord::new(Mods::CTRL, Key::F4)],
+        // macOS takes Control-F4 before the app (Move focus to the active or next window); ⌘W closes there.
+        "file.close" if !mac => vec![Chord::new(Mods::CTRL, Key::F4)],
         "view.previous_view" => vec![Chord::new(alt, Key::Left)],
         "view.next_view" => vec![Chord::new(alt, Key::Right)],
         "view.previous_page" => vec![Chord::new(cmd, Key::PageUp)],
