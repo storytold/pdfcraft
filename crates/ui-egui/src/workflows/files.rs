@@ -608,14 +608,17 @@ impl PdfCraftApp {
             return;
         }
         {
+            // The zone is read now, not once the folder is chosen: the picker doesn't stop the
+            // app, and `from`'s tab may close, forgetting its zone, before the answer comes.
+            let zone = from.and_then(|from| self.attachment_zones.get(&from).cloned());
             let write = move |app: &mut Self, ctx: &egui::Context, picked: Picked| {
                 let Some(dir) = picked.first_path() else { return };
                 for (name, bytes) in &named {
                     let path = dir.join(name);
                     match app.host.files().write(&path, bytes, WriteIntent::SaveAs) {
                         Ok(taken_by_host) => {
-                            if let Some(from) = from.filter(|_| !taken_by_host) {
-                                app.mark_written_from(from, &path);
+                            if let Some(zone) = zone.as_deref().filter(|_| !taken_by_host) {
+                                Self::mark_written(&path, zone);
                             }
                         }
                         Err(e) => {

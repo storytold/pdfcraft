@@ -644,13 +644,20 @@ impl PdfCraftApp {
     }
 
     /// Windows: give `path`, just written from document `id`, the zone `id` recorded when it
-    /// opened from an attachment (#7888). Best effort, as for a saved attachment (#3990): a
-    /// volume without alternate data streams can't carry it.
+    /// opened from an attachment (#7888), while `id` is open; see [`Self::mark_written`].
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn mark_written_from(&self, id: DocId, path: &std::path::Path) {
-        if let Some(zone) = self.attachment_zones.get(&id)
-            && let Err(e) = pdfcraft_platform::zone::mark_with(path, zone)
-        {
+        if let Some(zone) = self.attachment_zones.get(&id) {
+            Self::mark_written(path, zone);
+        }
+    }
+
+    /// Windows: give `path`, just written from an attachment's tab, the zone that tab recorded
+    /// (#7888). Best effort, as for a saved attachment (#3990): a volume without alternate data
+    /// streams can't carry it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn mark_written(path: &std::path::Path, zone: &[u8]) {
+        if let Err(e) = pdfcraft_platform::zone::mark_with(path, zone) {
             log::warn!("a file written from an attachment's tab was not given its zone: {e}");
         }
     }

@@ -1187,6 +1187,49 @@ fn closing_an_attachments_tab_forgets_its_zone() {
     assert!(h.state().attachment_zone(inner).is_none(), "the closed document's zone is forgotten");
 }
 
+/// Windows: the folder picker doesn't stop the app, so an attachment's tab can close while Split
+/// or Extract waits for its folder; the files then written still carry the tab's zone (#7888).
+#[cfg(windows)]
+#[test]
+fn files_written_after_an_attachments_tab_closes_carry_its_zone() {
+    let dir = AttachmentDir::new();
+    let zone = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://mail.example/outer.pdf\r\n";
+    let outer = attachment_pdf("inner.pdf", &fixture(2));
+    let mail = dir.0.join("from mail.pdf");
+    std::fs::write(&mail, &outer).unwrap();
+    std::fs::write(format!("{}:Zone.Identifier", mail.display()), zone).unwrap();
+    let files = Arc::new(ScriptedFiles::held());
+    let mut h = rig_with_file_service(&[], files.clone(), Arc::new(DiskWrites(files)));
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "outer.pdf", Some(mail.to_string_lossy().into_owned()), outer).unwrap();
+    h.steps(4);
+    let parent = h.state().views.last().unwrap().id;
+    for writer in ["split", "extract"] {
+        h.state_mut().attachment_action(&ctx, parent, 0, true);
+        h.steps(2);
+        let tab = h.state().active.unwrap();
+        assert_ne!(h.state().views[tab].id, parent, "{writer}: the attachment's tab is in front");
+        if writer == "split" {
+            h.state_mut().split_active(&ctx, &pdfcraft_ui_egui::SplitPlan::By(pdfcraft_engine::SplitBy::PageCount(1)));
+        } else {
+            open_extract(&mut h, Extract { separate: true, ..Default::default() });
+            confirm_extract(&mut h);
+        }
+        h.state_mut().close_tab(tab);
+        h.steps(1);
+        assert!(h.state().views.iter().all(|v| v.id == parent), "{writer}: only the parent's tab is left");
+
+        let folder = dir.0.join(writer);
+        std::fs::create_dir(&folder).unwrap();
+        h.answer(Picked::Paths(vec![folder.clone()]));
+        let written = std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().path()).collect::<Vec<_>>();
+        assert!(!written.is_empty(), "{writer}: the pick still writes once the tab is closed");
+        for file in &written {
+            assert_eq!(zone_of(file).as_deref(), Some(zone.as_bytes()), "{writer} wrote {file:?}");
+        }
+    }
+}
+
 /// Every file the host's file service wrote anywhere, once each, sorted: the writes go through it, not to disk.
 fn files_written(h: &Rig) -> Vec<std::path::PathBuf> {
     let mut out = h.files.written();
