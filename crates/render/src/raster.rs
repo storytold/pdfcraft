@@ -660,9 +660,7 @@ impl PageRenderer {
             return Err(VisionError::Raster);
         }
         let scale = effective_scale(width, height, MAX_RASTER_SIDE as f32 / width.max(height));
-        let reading_colors = std::mem::take(&mut self.config.reading_colors);
-        let raster = self.render(RenderRequest { page, scale, ..RenderRequest::default() });
-        self.config.reading_colors = reading_colors;
+        let raster = self.render_with_policy(RenderRequest { page, scale, ..RenderRequest::default() }, true);
         timer.phase("raster");
         if raster.error.is_some() || !raster.warnings.is_empty() {
             return Err(VisionError::Raster);
@@ -724,30 +722,26 @@ impl PageRenderer {
             .collect();
         candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
         candidates.truncate(MAX_TABLE_CROPS);
-        let reading_colors = std::mem::take(&mut self.config.reading_colors);
-        let mut result = Ok(());
+        let edge = provider.max_input_side().min(TABLE_EDGE) as f32;
+        if edge < 1.0 {
+            return Err(VisionError::Raster);
+        }
         for (region, _, [x0, y0, x1, y1]) in candidates {
             let mut timer = SelectionTimer::start();
-            let scale = TABLE_EDGE as f32 / (x1 - x0).max(y1 - y0);
+            let scale = edge / (x1 - x0).max(y1 - y0);
             let tile = Tile {
                 x: (x0 * scale).floor() as u32,
                 y: (y0 * scale).floor() as u32,
-                w: ((x1 - x0) * scale).ceil().clamp(1.0, TABLE_EDGE as f32) as u32,
-                h: ((y1 - y0) * scale).ceil().clamp(1.0, TABLE_EDGE as f32) as u32,
+                w: ((x1 - x0) * scale).ceil().clamp(1.0, edge) as u32,
+                h: ((y1 - y0) * scale).ceil().clamp(1.0, edge) as u32,
             };
-            let raster = self.render(RenderRequest { page, scale, tile: Some(tile), ..RenderRequest::default() });
+            let raster = self.render_with_policy(RenderRequest { page, scale, tile: Some(tile), ..RenderRequest::default() }, true);
             timer.phase("table-raster");
             if raster.error.is_some() || !raster.warnings.is_empty() {
                 continue;
             }
             let Ok(rgb) = opaque_rgb(raster.width, raster.height, &raster.rgba) else { continue };
-            let objects = match provider.recognize(VisionImage { width: raster.width, height: raster.height, rgb: &rgb }) {
-                Ok(objects) => objects,
-                Err(error) => {
-                    result = Err(error);
-                    break;
-                }
-            };
+            let objects = provider.recognize(VisionImage { width: raster.width, height: raster.height, rgb: &rgb })?;
             // Crop pixels to displayed page points.
             let to_page = |o: crate::vision::TableObject| crate::vision::TableObject {
                 bounds: [
@@ -764,12 +758,15 @@ impl PageRenderer {
             }
             timer.phase("table-grid");
         }
-        self.config.reading_colors = reading_colors;
-        result
+        Ok(())
     }
 
     /// Render one page. Never panics.
     pub fn render(&mut self, req: RenderRequest) -> RenderedPage {
+        self.render_with_policy(req, false)
+    }
+
+    fn render_with_policy(&mut self, req: RenderRequest, recognition: bool) -> RenderedPage {
         let start = Stopwatch::start();
         if self.pdf.is_some() {
             self.stats.render_requests += 1;
@@ -789,8 +786,11 @@ impl PageRenderer {
         };
         let cache = RenderCache::new();
         let warnings = Arc::new(Mutex::new(Vec::new()));
-        let settings = warning_settings(&self.settings, warnings.clone());
-        let r = render_page(pdf, &cache, &settings, &self.config, req);
+        let analysis = recognition.then(|| RenderConfig { system_fonts: false, reading_colors: Default::default(), ..self.config.clone() });
+        let config = analysis.as_ref().unwrap_or(&self.config);
+        let analysis_settings = analysis.as_ref().map(RenderConfig::settings);
+        let settings = warning_settings(analysis_settings.as_ref().unwrap_or(&self.settings), warnings.clone());
+        let r = render_page(pdf, &cache, &settings, config, req);
         let warnings = take_warnings(&warnings);
         if matches!(r, Err((_, true))) {
             self.pdf = parse(&self.bytes, self.config.password.as_deref());

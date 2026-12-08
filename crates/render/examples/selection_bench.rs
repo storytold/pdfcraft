@@ -19,26 +19,23 @@ mod synthetic;
 #[path = "selection_bench/vision.rs"]
 mod vision;
 
-const REGRESSIONS: &[(&str, &[usize])] = &[
-    ("PDFBOX-1049-48022.pdf", &[3]),
-    ("PDFBOX-1118-SDT1138-021.pdf", &[1]),
-    ("PDFBOX-2000-wrongpdf.pdf", &[1, 2, 3]),
-    ("PDFBOX-2043-Sample.pdf", &[1]),
-    ("PDFBOX-398-7.pdf", &[1]),
-    ("PDFBOX-980-prot_dna_long.pdf", &[3]),
+type Fixture = (&'static str, &'static [usize], &'static str);
+
+const REGRESSIONS: &[Fixture] = &[
+    ("PDFBOX-1049-48022.pdf", &[3], "9d5f11f7fc6e3c39e2a40877a2caff6626a59d6718353b6136cdf1a1910caebf"),
+    ("PDFBOX-1118-SDT1138-021.pdf", &[1], "b61c6fc82c392f7242fedbb751b41b797e073ebec34c73c3a202c041d9a50c35"),
+    ("PDFBOX-2000-wrongpdf.pdf", &[1, 2, 3], "3a84578d2ed6419b2763d7a668bc90d5bcecdd69c25291a1df7ce9dfb303d266"),
+    ("PDFBOX-2043-Sample.pdf", &[1], "09f9d04fd9458b0eb304e6989db6caa10ddbb0ef4d4e3143af3d9737d44985ea"),
+    ("PDFBOX-398-7.pdf", &[1], "deab0f130b29223ff7ca90c7e1251505c96102203b9ae8f18f69cc705af9b64d"),
+    ("PDFBOX-980-prot_dna_long.pdf", &[3], "779a865a3347fd46e5b410657d2c7ac170110a3cf065b639af01ddef424dfb8c"),
 ];
 
-const REVIEW_FIXTURES: &[(&str, &[usize])] = &[("PDFBOX-5047-E5ZRPQDP6OYLCMNJ52PGMUTT6EONJQ5D.pdf", &[1]), ("PDFBOX-5091-single_page.pdf", &[1])];
-
-const FIXTURE_HASHES: &[&str] = &[
-    "9d5f11f7fc6e3c39e2a40877a2caff6626a59d6718353b6136cdf1a1910caebf",
-    "b61c6fc82c392f7242fedbb751b41b797e073ebec34c73c3a202c041d9a50c35",
-    "3a84578d2ed6419b2763d7a668bc90d5bcecdd69c25291a1df7ce9dfb303d266",
-    "09f9d04fd9458b0eb304e6989db6caa10ddbb0ef4d4e3143af3d9737d44985ea",
-    "deab0f130b29223ff7ca90c7e1251505c96102203b9ae8f18f69cc705af9b64d",
-    "779a865a3347fd46e5b410657d2c7ac170110a3cf065b639af01ddef424dfb8c",
-    "5b4c459e13ec386e7b0b516c98d8e0832cbb2ceb48d18a4469fa1252c72dad23",
-    "0a5604d96785ff2dd64c65507e3361d337ec251fdd28669583759575f8bd178f",
+const REVIEW_FIXTURES: &[Fixture] = &[
+    ("PDFBOX-5047-E5ZRPQDP6OYLCMNJ52PGMUTT6EONJQ5D.pdf", &[1], "5b4c459e13ec386e7b0b516c98d8e0832cbb2ceb48d18a4469fa1252c72dad23"),
+    ("PDFBOX-5091-single_page.pdf", &[1], "0a5604d96785ff2dd64c65507e3361d337ec251fdd28669583759575f8bd178f"),
+    ("polish2.pdf", &[2], "c0dd3f79c285cd3f67a73a379e03da02363d39d300153a504a1bc5286e0746e7"),
+    ("issuedFilePDF.pdf", &[1, 2, 3], "17b6a9e5f08f46d77d45faac2663d17ac897cd3bd36c7aaa1df173fd0fc1750c"),
+    ("simeiteisi12.4.pdf", &[1], "c349efbbcd0d3c71ae54f36e2246874031879bd346728296587ad2426d561a83"),
 ];
 
 type Point = [f32; 2];
@@ -167,7 +164,7 @@ fn text(renderer: &mut PageRenderer, page: usize) -> Result<Arc<PageText>, Box<d
 
 fn regressions(dir: &Path, provider: Option<&dyn LayoutProvider>, strict: bool) -> Result<(), Box<dyn Error>> {
     let mut failures = 0;
-    for (index, (name, pages)) in REGRESSIONS.iter().chain(REVIEW_FIXTURES).enumerate() {
+    for (index, (name, pages, expected_hash)) in REGRESSIONS.iter().chain(REVIEW_FIXTURES).enumerate() {
         let file = dir.join(name);
         if !file.is_file() {
             if strict || index < REGRESSIONS.len() {
@@ -178,7 +175,7 @@ fn regressions(dir: &Path, provider: Option<&dyn LayoutProvider>, strict: bool) 
         }
         let bytes = std::fs::read(&file)?;
         let digest = sha256(&bytes);
-        if strict && !digest.eq_ignore_ascii_case(FIXTURE_HASHES[index]) {
+        if strict && !digest.eq_ignore_ascii_case(expected_hash) {
             println!("hash-mismatch\t{name}\t{digest}");
             failures += 1;
             continue;
@@ -441,11 +438,11 @@ fn audit_page(
                             kinds(&fused_graph),
                             millis(start.elapsed())
                         );
-                        if fused_graph.preserves_native_tables(&graph) {
+                        if fused_graph.preserves_native_tables(&graph) && fused.preserves_native_reading(&layer) {
                             graph = fused_graph;
                             layer = fused;
                         } else {
-                            println!("vision-retained-native\t{name}\t{page}\ttable-structure");
+                            println!("vision-retained-native\t{name}\t{page}\treading-order-or-table-structure");
                         }
                     }
                     Ok(_) => {
@@ -533,7 +530,7 @@ fn inspect_tables(file: &Path, page: usize, provider: Option<&dyn LayoutProvider
         if fused.truncated || !fused.has_same_glyphs(&native) {
             return Err("hybrid extraction does not preserve the native glyphs".into());
         }
-        if graph.preserves_native_tables(&native_graph) { (fused, graph) } else { (native, native_graph) }
+        if graph.preserves_native_tables(&native_graph) && fused.preserves_native_reading(&native) { (fused, graph) } else { (native, native_graph) }
     } else {
         (native, native_graph)
     };
@@ -583,6 +580,37 @@ fn annotated_drag(name: &str, page: usize, bench: &adapter::Selection<'_>, layer
 }
 
 fn annotated_rows(name: &str, page: usize, layer: &PageText, lines: &[&str]) -> Vec<(&'static str, bool)> {
+    if name == "polish2.pdf" {
+        return vec![(
+            "words-remain-on-their-lines",
+            ["panele tematyczne – przewidujemy", "sesja plakatowa obejmie pozostałe", "ostatnim dniu (ponie-", "31 STYCZNIA 2004"]
+                .iter()
+                .all(|s| line_with(lines, s).is_some()),
+        )];
+    }
+    if name == "simeiteisi12.4.pdf" {
+        let dated_rows: Vec<_> = lines
+            .iter()
+            .filter_map(|line| {
+                let mut fields = line.split_whitespace();
+                let n = fields.next()?.parse::<usize>().ok()?;
+                fields.next()?.contains('/').then_some(n)
+            })
+            .collect();
+        return vec![("list-labels-with-dates", dated_rows.into_iter().eq(1..=10))];
+    }
+    if name == "issuedFilePDF.pdf" {
+        if page == 1 {
+            let block = ["1{", "2label:", "\"UserName\"", "3}"];
+            let complete = lines
+                .windows(block.len())
+                .any(|window| window.iter().zip(block).all(|(line, expected)| line.split_whitespace().collect::<String>() == expected));
+            return vec![("first-numbered-code-block", complete)];
+        }
+        let together = lines.iter().any(|line| line.split_whitespace().collect::<String>() == "1{");
+        let separate = lines.iter().filter(|line| line.trim().parse::<u32>().is_ok()).count();
+        return vec![("numbered-code-opening", together), ("code-line-numbers-attached", separate <= if page == 2 { 10 } else { 4 })];
+    }
     if name.starts_with("PDFBOX-5047-") && page == 1 {
         let first = line_with(lines, "Abstract");
         let third = line_with(lines, "to prevent through traditional");
@@ -690,8 +718,8 @@ fn inspect(file: &Path, page: usize) -> Result<(), Box<dyn Error>> {
 }
 
 fn trace(file: &Path, page: usize, points: &[Point]) -> Result<(), Box<dyn Error>> {
-    let layer = text(&mut open(file)?, page)?;
-    let bench = adapter::Selection::new(&layer);
+    let (layer, graph) = open(file)?.selection_page(page.checked_sub(1).ok_or("pages start at 1")?, None)?;
+    let bench = adapter::Selection::with_layout(&layer, SelectionLayout::from_graph(&layer, graph));
     let anchor = bench.anchor(points[0]).ok_or("no glyph at the anchor")?;
     for (&focus, step) in points[1..].iter().zip(1..) {
         let Some(selected) = bench.drag(anchor, focus) else {

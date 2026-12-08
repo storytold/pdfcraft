@@ -213,7 +213,7 @@ fn structural_role(
                         tables
                             .layouts
                             .entry(id)
-                            .or_insert_with(|| read_table(tables.pdf, &node, roles, &mut tables.budget))
+                            .or_insert_with(|| read_table(tables.pdf, &node, roles, page_id, &mut tables.budget))
                             .as_ref()?
                             .get(&cell)
                             .copied()
@@ -259,7 +259,7 @@ fn children<'a>(pdf: &'a Pdf, parent: &Dict<'a>, limit: usize, budget: &mut usiz
     (limit > 0).then(|| vec![child])
 }
 
-fn read_table(pdf: &Pdf, table: &Dict<'_>, roles: &Dict<'_>, budget: &mut usize) -> Option<Table> {
+fn read_table(pdf: &Pdf, table: &Dict<'_>, roles: &Dict<'_>, page_id: Option<ObjectIdentifier>, budget: &mut usize) -> Option<Table> {
     let mut rows = Vec::new();
     let children_of_table = children(pdf, table, MAX_TABLE_ROWS, budget)?;
     for child in children_of_table {
@@ -276,6 +276,7 @@ fn read_table(pdf: &Pdf, table: &Dict<'_>, roles: &Dict<'_>, budget: &mut usize)
         }
     }
     let mut cells = HashMap::new();
+    let mut page_local = page_id.is_some();
     // For each column, the first row not still occupied by an earlier spanning cell.
     let mut until = [0; MAX_TABLE_COLUMNS];
     for (row, node) in rows.iter().enumerate() {
@@ -285,6 +286,9 @@ fn read_table(pdf: &Pdf, table: &Dict<'_>, roles: &Dict<'_>, budget: &mut usize)
         let mut column = 0;
         let children = children(pdf, node, MAX_TABLE_COLUMNS, budget)?;
         for cell in children {
+            // A structure table can continue on another page. Only materialize
+            // empty rows and columns when every cell is explicitly on this page.
+            page_local &= cell.get_ref(b"Pg").map(ObjectIdentifier::from) == page_id;
             let header = match mapped_role(&cell, roles)?.as_ref() {
                 b"TH" => true,
                 b"TD" => false,
@@ -314,6 +318,12 @@ fn read_table(pdf: &Pdf, table: &Dict<'_>, roles: &Dict<'_>, budget: &mut usize)
                 return None;
             }
             column = column_end;
+        }
+    }
+    if page_local {
+        let columns = until.iter().rposition(|&end| end != 0)? + 1;
+        for cell in cells.values_mut() {
+            cell.grid_size = Some([rows.len(), columns]);
         }
     }
     Some(cells)

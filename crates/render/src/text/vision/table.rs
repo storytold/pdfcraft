@@ -45,11 +45,38 @@ pub struct TableSpan {
 }
 
 impl VisionTable {
+    pub(crate) fn valid_grid(&self) -> bool {
+        let axis =
+            |lines: &[f32], max| (2..=max + 1).contains(&lines.len()) && lines.iter().all(|v| v.is_finite()) && lines.windows(2).all(|w| w[0] < w[1]);
+        axis(&self.rows, MAX_TABLE_ROWS)
+            && axis(&self.columns, MAX_TABLE_COLUMNS)
+            && self.header.len() == self.rows.len() - 1
+            && self.spans.len() <= (self.rows.len() - 1) * (self.columns.len() - 1)
+            && self
+                .spans
+                .iter()
+                .all(|s| !s.rows.is_empty() && s.rows.end < self.rows.len() && !s.columns.is_empty() && s.columns.end < self.columns.len())
+    }
+
     /// The grid the objects describe, or `None` without two rows and two columns that partition a table.
     pub(crate) fn from_objects(region: usize, objects: &[TableObject]) -> Option<Self> {
-        let rows = boundaries(bands(objects, TableClass::Row, 1))?;
-        let columns = boundaries(bands(objects, TableClass::Column, 0))?;
+        let objects: Vec<_> = objects
+            .iter()
+            .filter(|o| {
+                let [x0, y0, x1, y1] = o.bounds;
+                o.confidence.is_finite() && o.bounds.iter().all(|v| v.is_finite()) && x0 < x1 && y0 < y1
+            })
+            .collect();
+        let row_boxes = bands(&objects, TableClass::Row, 1);
+        let column_boxes = bands(&objects, TableClass::Column, 0);
+        let axis = |bands: &[&TableObject], i: usize| boundaries(bands.iter().map(|o| [o.bounds[i], o.bounds[i + 2]]).collect());
+        let rows = axis(&row_boxes, 1)?;
+        let columns = axis(&column_boxes, 0)?;
         if !(3..=MAX_TABLE_ROWS + 1).contains(&rows.len()) || !(3..=MAX_TABLE_COLUMNS + 1).contains(&columns.len()) {
+            return None;
+        }
+        let overlaps_axis = |o: &TableObject, i: usize, edges: &[f32]| o.bounds[i] < edges[edges.len() - 1] && o.bounds[i + 2] > edges[0];
+        if !row_boxes.iter().all(|o| overlaps_axis(o, 0, &columns)) || !column_boxes.iter().all(|o| overlaps_axis(o, 1, &rows)) {
             return None;
         }
         let covered = |lines: &[f32], from: f32, to: f32| -> Range<usize> {
@@ -61,19 +88,22 @@ impl VisionTable {
             }
         };
         let mut header = vec![false; rows.len() - 1];
-        for object in objects.iter().filter(|o| o.class == TableClass::ColumnHeader) {
+        for object in objects.iter().filter(|o| o.class == TableClass::ColumnHeader && overlaps_axis(o, 0, &columns)) {
             for row in covered(&rows, object.bounds[1], object.bounds[3]) {
                 header[row] = true;
             }
         }
         let mut merged: Vec<&TableObject> =
-            objects.iter().filter(|o| matches!(o.class, TableClass::SpanningCell | TableClass::ProjectedRowHeader)).collect();
+            objects.into_iter().filter(|o| matches!(o.class, TableClass::SpanningCell | TableClass::ProjectedRowHeader)).collect();
         merged.sort_by(|a, b| b.confidence.total_cmp(&a.confidence));
         let mut spans: Vec<TableSpan> = Vec::new();
         for object in merged {
             let span_rows = covered(&rows, object.bounds[1], object.bounds[3]);
             // A projected row header is a row of its own read across the whole table (§3.2).
             let span_columns = if object.class == TableClass::ProjectedRowHeader {
+                if span_rows.len() != 1 || !overlaps_axis(object, 0, &columns) {
+                    continue;
+                }
                 0..columns.len() - 1
             } else {
                 covered(&columns, object.bounds[0], object.bounds[2])
@@ -99,18 +129,22 @@ fn overlaps(a: &Range<usize>, b: &Range<usize>) -> bool {
 }
 
 /// The boxes of one class along `axis` (0: x, 1: y), the most confident first, without duplicates, in page order.
-fn bands(objects: &[TableObject], class: TableClass, axis: usize) -> Vec<[f32; 2]> {
-    let mut found: Vec<&TableObject> = objects.iter().filter(|o| o.class == class && o.bounds[axis + 2] > o.bounds[axis]).collect();
+fn bands<'a>(objects: &[&'a TableObject], class: TableClass, axis: usize) -> Vec<&'a TableObject> {
+    let mut found: Vec<_> = objects.iter().copied().filter(|o| o.class == class).collect();
     found.sort_by(|a, b| b.confidence.total_cmp(&a.confidence));
-    let mut kept: Vec<[f32; 2]> = Vec::new();
+    let mut kept: Vec<&TableObject> = Vec::new();
     for object in found {
         let band = [object.bounds[axis], object.bounds[axis + 2]];
-        let duplicate = kept.iter().any(|k| band[1].min(k[1]) - band[0].max(k[0]) > DUPLICATE * (band[1] - band[0]).min(k[1] - k[0]));
+        let duplicate = kept.iter().any(|o| {
+            let k = [o.bounds[axis], o.bounds[axis + 2]];
+            band[1].min(k[1]) - band[0].max(k[0]) > DUPLICATE * (band[1] - band[0]).min(k[1] - k[0])
+        });
         if !duplicate {
-            kept.push(band);
+            kept.push(object);
         }
     }
-    kept.sort_by(|a, b| (a[0] + a[1]).total_cmp(&(b[0] + b[1])));
+    let center = |o: &TableObject| o.bounds[axis] * 0.5 + o.bounds[axis + 2] * 0.5;
+    kept.sort_by(|a, b| center(a).total_cmp(&center(b)));
     kept
 }
 
@@ -157,5 +191,26 @@ mod tests {
         // One column is no table.
         objects.retain(|o| o.class != TableClass::Column || o.bounds[0] == 0.0);
         assert!(VisionTable::from_objects(3, &objects).is_none());
+    }
+
+    #[test]
+    fn unrelated_detections_do_not_change_a_table() {
+        use TableClass::*;
+        let mut objects = vec![
+            object(Row, 1.0, [0., 0., 40., 20.]),
+            object(Row, 1.0, [0., 20., 40., 40.]),
+            object(Column, 1.0, [0., 0., 20., 40.]),
+            object(Column, 1.0, [20., 0., 40., 40.]),
+            object(ColumnHeader, 1.0, [0., f32::NAN, 40., 40.]),
+            object(ProjectedRowHeader, 1.0, [50., 0., 60., 20.]),
+            object(ProjectedRowHeader, 1.0, [0., 8., 40., 32.]),
+        ];
+        let table = VisionTable::from_objects(0, &objects).unwrap();
+        assert!(table.spans.is_empty() && !table.header.contains(&true));
+        for o in objects.iter_mut().filter(|o| o.class == Column) {
+            o.bounds[0] += 80.;
+            o.bounds[2] += 80.;
+        }
+        assert!(VisionTable::from_objects(0, &objects).is_none());
     }
 }

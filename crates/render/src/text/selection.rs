@@ -32,6 +32,7 @@ pub enum Selected {
 pub struct SelectedTableRow {
     /// Each selected cell's first grid column and its glyph runs.
     cells: Vec<(usize, Vec<Range<usize>>)>,
+    trailing_fields: usize,
 }
 
 impl Selected {
@@ -80,6 +81,7 @@ impl Selected {
                         line.push_str(&runs.iter().cloned().map(|part| text.text_of(part)).collect::<Vec<_>>().join(" "));
                         column = *at;
                     }
+                    line.extend(std::iter::repeat_n('\t', row.trailing_fields));
                     line
                 })
                 .collect::<Vec<_>>()
@@ -421,7 +423,7 @@ impl SelectionLayout {
                     (!span.is_empty()).then_some(span)
                 })
                 .collect();
-            return Some(Selected::Table(vec![SelectedTableRow { cells: vec![(cell.column, runs)] }]));
+            return Some(Selected::Table(vec![SelectedTableRow { cells: vec![(cell.column, runs)], trailing_fields: 0 }]));
         }
         for (row, body) in rows.iter().enumerate().take(last.row + 1).skip(first.row) {
             let from = if row == first.row { first.cell } else { 0 };
@@ -444,7 +446,12 @@ impl SelectionLayout {
                     .collect();
                 cells.push((body.column, runs));
             }
-            selected.push(SelectedTableRow { cells });
+            let trailing_fields = if row == last.row {
+                body.cells[last.cell].column_span - 1
+            } else {
+                self.graph.tables()[a.table].columns.saturating_sub(cells.last().map_or(1, |(column, _)| column + 1))
+            };
+            selected.push(SelectedTableRow { cells, trailing_fields });
         }
         Some(Selected::Table(selected))
     }

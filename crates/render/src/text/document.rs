@@ -34,7 +34,7 @@ fn band_lines(text: &PageText, size: [f32; 2]) -> Vec<BandLine> {
         if let Some(bounds) = bounds.filter(|_| horizontal) {
             let middle = (bounds[1] + bounds[3]) * 0.5;
             if middle <= BAND * size[1] || middle >= (1.0 - BAND) * size[1] {
-                lines.push(BandLine { glyphs: start..end, key: key(&text.text_of(start..end)), bounds });
+                lines.push(BandLine { glyphs: start..end, key: key(&text.text_of(start..end), middle >= (1.0 - BAND) * size[1]), bounds });
             }
         }
         start = end;
@@ -42,26 +42,22 @@ fn band_lines(text: &PageText, size: [f32; 2]) -> Vec<BandLine> {
     lines
 }
 
-/// The line's text with each run of figures as one `#` (page numbers and dates change from page to page), folded to
-/// lower case, with its whitespace runs as one space.
-fn key(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut previous: Option<char> = None;
-    for c in text.chars() {
-        let c = if c.is_numeric() {
-            '#'
-        } else if c.is_whitespace() {
-            ' '
-        } else {
-            c
-        };
-        if (c == '#' || c == ' ') && previous == Some(c) {
-            continue;
-        }
-        out.extend(c.to_lowercase());
-        previous = Some(c);
+/// Only a folio varies between matching lines. Keep other numbers literal so
+/// numbered headings and list items in the outer band survive cross-page copy.
+fn key(text: &str, footer: bool) -> String {
+    let mut words: Vec<_> = text.split_whitespace().collect();
+    let number = |w: &str| !w.is_empty() && w.chars().all(char::is_numeric);
+    let masthead = |words: &[&str]| {
+        footer && words.iter().flat_map(|w| w.chars()).any(char::is_uppercase) && !words.iter().flat_map(|w| w.chars()).any(char::is_lowercase)
+    };
+    match words.as_mut_slice() {
+        [n] if number(n) => *n = "#",
+        [label, n] if label.eq_ignore_ascii_case("page") && number(n) => *n = "#",
+        [label, n, of, total] if label.eq_ignore_ascii_case("page") && number(n) && of.eq_ignore_ascii_case("of") && number(total) => *n = "#",
+        [n, rest @ ..] if number(n) && masthead(rest) => *n = "#",
+        _ => {}
     }
-    out.trim().to_owned()
+    words.join(" ").to_lowercase()
 }
 
 /// Whether two band lines are one piece of furniture: the same text but for figures, at the same height within a line,
@@ -124,6 +120,14 @@ mod tests {
             }
         }
         text
+    }
+
+    #[test]
+    fn numbered_content_at_the_page_edges_is_kept() {
+        let size = [600.0, 800.0];
+        let a = page(&[("Chapter 1", 60.0, 30.0), ("Section 11", 60.0, 745.0)]);
+        let b = page(&[("Chapter 2", 60.0, 30.0), ("Section 12", 60.0, 745.0)]);
+        assert!(furniture(&a, size, &[(&b, size)]).is_empty());
     }
 
     #[test]

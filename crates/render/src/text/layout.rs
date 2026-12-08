@@ -703,6 +703,10 @@ fn ordinal_rails(glyphs: &[&TextGlyph], segs: &[Seg], pieces: &[(usize, usize)],
     if !left.is_finite() {
         return rails;
     }
+    // A list label or a source line number has a partner on its baseline.
+    // A detached margin rail also numbers the space between body paragraphs.
+    let mut baselines: Vec<_> = items.iter().filter(|it| !it.blank && it.letters.0 > 0).map(|it| it.bbox[3]).collect();
+    baselines.sort_by(f32::total_cmp);
     for from_left in [true, false] {
         let mut candidates = Vec::new();
         for (i, (&(owner, start), item)) in pieces.iter().zip(items).enumerate() {
@@ -743,7 +747,13 @@ fn ordinal_rails(glyphs: &[&TextGlyph], segs: &[Seg], pieces: &[(usize, usize)],
                     }
                     end += 1;
                 }
-                if end - first >= 8 {
+                let crosses_gap = || {
+                    lane[first..end].iter().any(|&(_, _, bottom, h, _)| {
+                        let at = baselines.partition_point(|&b| b < bottom - 0.35 * h);
+                        baselines.get(at).is_none_or(|&b| b > bottom + 0.35 * h)
+                    })
+                };
+                if end - first >= 8 && crosses_gap() {
                     for &(i, ..) in &lane[first..end] {
                         rails[i] = true;
                     }
@@ -863,5 +873,5 @@ fn joins_line(segs: &[Seg], last: Option<(usize, bool, bool)>, si: usize, first:
     }
     let (p, s) = (segs.get(p)?, segs.get(si)?);
     let label = p_alone && p.bbox[2] - p.bbox[0] < SAME_LINE_GAP * p.h;
-    (same_line(p, s) && (!paragraph || label) && p.barcode == s.barcode && p.region == s.region).then_some(p)
+    (same_line(p, s) && (!paragraph || label) && p.barcode == s.barcode && p.region == s.region && p.zone == s.zone).then_some(p)
 }

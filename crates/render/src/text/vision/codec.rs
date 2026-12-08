@@ -5,7 +5,7 @@ use super::table::{MAX_TABLE_COLUMNS, MAX_TABLE_ROWS};
 use super::{LayoutClass, MAX_REGIONS, MAX_TABLE_CROPS, TableSpan, VisionLayout, VisionRegion, VisionSuccessor, VisionTable};
 
 const MAGIC: &[u8; 4] = b"PCVL";
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 
 impl VisionLayout {
     /// The layout as cache bytes ([`Self::from_bytes`] reads them back).
@@ -109,13 +109,20 @@ impl VisionLayout {
 /// The cache key of one page's analysis, as 64 hex digits: SHA-256 over the document's bytes (which every edit changes),
 /// the page and `context`, the models' revisions and the settings that change the page's picture.
 #[cfg(all(feature = "layout-model", not(target_arch = "wasm32")))]
-pub fn cache_key(document: &[u8], page: usize, context: &str) -> String {
+pub fn cache_key(document_digest: &[u8; 32], page: usize, context: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
-    hash.update(Sha256::digest(document));
+    hash.update(document_digest);
     hash.update((page as u64).to_le_bytes());
     hash.update(context.as_bytes());
     hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Fingerprint the immutable PDF bytes once for all of a revision's page keys.
+#[cfg(all(feature = "layout-model", not(target_arch = "wasm32")))]
+pub fn document_digest(document: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(document).into()
 }
 
 struct Reader<'a>(&'a [u8]);

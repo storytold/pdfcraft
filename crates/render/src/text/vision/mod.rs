@@ -17,7 +17,7 @@ mod table;
 mod tatr;
 
 #[cfg(all(feature = "layout-model", not(target_arch = "wasm32")))]
-pub use codec::cache_key;
+pub use codec::{cache_key, document_digest};
 #[cfg(all(feature = "layout-model", not(target_arch = "wasm32")))]
 pub use paddle::PpDocLayoutV4;
 pub(crate) use table::{MAX_TABLE_CROPS, TABLE_EDGE, TABLE_MARGIN};
@@ -150,6 +150,11 @@ pub struct TableObject {
 /// Synchronous table structure recognition on one table crop, for a background worker. Text and its cells' contents
 /// still come from the PDF's glyphs.
 pub trait TableProvider: Send + Sync {
+    /// Largest crop side this provider accepts, in pixels.
+    fn max_input_side(&self) -> u32 {
+        TABLE_EDGE
+    }
+
     /// Change this key when the model or decoding policy changes so cached hints can be revised.
     fn revision(&self) -> &'static str;
 
