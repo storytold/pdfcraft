@@ -313,7 +313,8 @@ pub fn set_contents(doc: &mut Document, page: usize, index: usize, text: &str, m
             let same_width = |a: &str, b: &str| {
                 (appearance::text_width_in(style.face, a, style.size) - appearance::text_width_in(style.face, b, style.size)).abs() < 0.001
             };
-            !old.is_empty()
+            old != text
+                && !old.is_empty()
                 && old.lines().count() == text.lines().count()
                 && old.lines().zip(text.lines()).all(|(a, b)| a == b || (a.len() == b.len() && same_width(a, b)))
                 && fitted_box(doc, r, &old) == fitted_box(doc, r, text)

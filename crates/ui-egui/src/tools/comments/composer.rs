@@ -137,6 +137,8 @@ fn edit_on_page(ui: &mut egui::Ui, view: &mut DocView, page: usize, index: usize
     let response = editor_ui
         .add_sized(rect.size(), egui::TextEdit::multiline(&mut c.text).id(id).hint_text(tl!("Edit text")).desired_width(rect.width()))
         .on_hover_text(tl!("Ctrl+Enter to save, Esc to cancel"));
+    // Egui may clear focus for Escape before this widget runs.
+    let cancel = cancel || (response.lost_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)));
     let first_frame = std::mem::take(&mut c.focus);
     if first_frame && !cancel && !submit {
         response.request_focus();
