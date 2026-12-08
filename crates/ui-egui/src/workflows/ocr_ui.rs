@@ -12,7 +12,7 @@ use craft::ui::display::Text;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind};
 use craft::ui::runtime::env::Label;
 use pdfcraft_engine::DocId;
-use pdfcraft_engine::ocr::{EngineChoice, LANGUAGES, MergeStrategy, OcrGuard, OcrPage, OcrSettings, OutputMode};
+use pdfcraft_engine::ocr::{EngineChoice, MergeStrategy, OcrGuard, OcrPage, OcrSettings, OutputMode, available_languages_cached};
 
 use super::job_count::JobCount;
 // PLAN: assumed `crate::notices::{set_progress, end_progress, ProgressKey, ProgressNotice}` from pdf-chrome-w19 (free functions taking the app).
@@ -87,6 +87,17 @@ impl Default for OcrDraft {
     }
 }
 
+fn is_restorable_language(code: &str) -> bool {
+    if available_languages_cached().iter().any(|(c, _)| c == code) {
+        return true;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if pdfcraft_engine::ocr::tesseract::LANGUAGE_CODES.iter().any(|(c, _)| *c == code) {
+        return true;
+    }
+    false
+}
+
 impl OcrDraft {
     /// The recognition settings these choices make.
     pub fn settings(&self) -> OcrSettings {
@@ -110,7 +121,7 @@ impl OcrDraft {
     /// Restore from the preferences JSON (`ocr` object); unknown or malformed values keep the
     /// defaults, like every other restored setting.
     pub fn apply_pref(&mut self, v: &serde_json::Value) {
-        if let Some(l) = v["language"].as_str().filter(|l| LANGUAGES.iter().any(|x| x.0 == *l)) {
+        if let Some(l) = v["language"].as_str().filter(|l| is_restorable_language(l)) {
             self.language = l.to_string();
         }
         if let Some(e) = v["engine"].as_str() {
@@ -312,7 +323,7 @@ fn draft_from(d: &mut OcrDraft, fields: &DialogFields, count: usize) {
             _ => {}
         }
     }
-    if let Some(l) = fields.text("language").filter(|l| LANGUAGES.iter().any(|x| x.0 == *l)) {
+    if let Some(l) = fields.text("language").filter(|l| available_languages_cached().iter().any(|(c, _)| c == l)) {
         d.language = l.to_string();
     }
     if let Some(e) = fields.text("engine") {
@@ -1537,6 +1548,15 @@ mod tests {
         let mut explicit = OcrDraft::default();
         explicit.apply_pref(&serde_json::json!({ "engine": "auto", "strategy": "primary" }));
         assert_eq!((explicit.engine, explicit.strategy), (EngineChoice::Auto, MergeStrategy::PrimaryOnly));
+    }
+
+    #[test]
+    fn non_english_language_survives_apply_pref_and_unknown_is_ignored() {
+        let mut d = OcrDraft::default();
+        d.apply_pref(&serde_json::json!({ "language": "de" }));
+        assert_eq!(d.language, "de");
+        d.apply_pref(&serde_json::json!({ "language": "not-a-lang" }));
+        assert_eq!(d.language, "de", "unknown language leaves the draft unchanged");
     }
 
     /// Two inputs of one file name (from different folders, or differing only in case) would
