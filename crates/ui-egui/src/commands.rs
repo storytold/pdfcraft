@@ -119,7 +119,10 @@ impl PdfCraftApp {
         // command reaches the app rather than the bar, which only takes its keys (F3, Enter): step the active view's
         // search here, or the arrows do nothing (#9529).
         if matches!(id, "find.next" | "find.previous") {
-            if let Some(view) = self.active.and_then(|i| self.views.get_mut(i)) {
+            // The pane whose bar was clicked (split view shows two), else the active one.
+            let at = ctx.input(|i| i.pointer.interact_pos());
+            let clicked = at.and_then(|p| self.views.iter().position(|v| v.find.as_ref().and_then(|f| f.bar_rect).is_some_and(|r| r.contains(p))));
+            if let Some(view) = clicked.or(self.active).and_then(|i| self.views.get_mut(i)) {
                 view.find_step(id == "find.next");
             }
             return;

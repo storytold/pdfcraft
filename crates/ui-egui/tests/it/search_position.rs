@@ -403,3 +403,40 @@ fn the_find_bars_arrows_step_through_the_matches() {
     h.run_steps(3);
     assert_eq!(current(&h), Some(start + 2), "F3 moves one match on");
 }
+
+/// Split view: the down arrow of the second pane's find bar steps that pane's matches, whichever pane was in use
+/// before the click (#9535 review).
+#[test]
+fn a_find_arrow_steps_its_own_pane() {
+    use egui_kittest::kittest::Queryable as _;
+    let mut h = harness();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Backslash);
+    h.run_steps(4);
+    assert_eq!(h.state().views.len(), 2, "the document is split");
+    {
+        let v = &mut h.state_mut().views[1];
+        v.open_find();
+        v.find.as_mut().unwrap().query = NEEDLE.into();
+        v.rerun_find();
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < deadline && h.state().views[1].find.as_ref().unwrap().matches.len() < needles() {
+        h.run_steps(2);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    settle(&mut h);
+    h.state_mut().active = Some(0);
+    h.run_steps(2);
+    let current = |h: &Harness<'static, PdfCraftApp>, i: usize| h.state().views[i].find.as_ref().unwrap().matches.current();
+    let (first, second) = (current(&h, 0), current(&h, 1));
+    // The second pane is the right-hand one: its arrow is the rightmost "Find Next".
+    let p = h.query_all_by_label("Find Next").map(|n| n.rect().center()).max_by(|a, b| a.x.total_cmp(&b.x)).expect("two find bars");
+    h.hover_at(p);
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+    h.run_steps(3);
+    assert_eq!(current(&h, 0), first, "the first pane's match stays");
+    assert_eq!(current(&h, 1), second.map(|c| c + 1), "the second pane's match moves on");
+}
