@@ -440,3 +440,41 @@ fn a_find_arrow_steps_its_own_pane() {
     assert_eq!(current(&h, 0), first, "the first pane's match stays");
     assert_eq!(current(&h, 1), second.map(|c| c + 1), "the second pane's match moves on");
 }
+
+/// A tab in the background keeps its find bar's rect from when it last showed: a click on the shown tab's arrow
+/// steps the shown tab's search, not the hidden one's (#9529).
+#[test]
+fn a_find_arrow_steps_the_shown_tab_not_a_hidden_one() {
+    use egui_kittest::kittest::Queryable as _;
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "other.pdf", None, fixture()).expect("opens");
+    h.run_steps(4);
+    settle(&mut h);
+    assert_eq!(h.state().views.len(), 2, "two tabs");
+    let shown = h.state().active.expect("a tab is active");
+    let hidden = 1 - shown;
+    {
+        let v = &mut h.state_mut().views[shown];
+        v.open_find();
+        v.find.as_mut().unwrap().query = NEEDLE.into();
+        v.rerun_find();
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < deadline && h.state().views[shown].find.as_ref().unwrap().matches.len() < needles() {
+        h.run_steps(2);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    settle(&mut h);
+    let current = |h: &Harness<'static, PdfCraftApp>, i: usize| h.state().views[i].find.as_ref().unwrap().matches.current();
+    let (before_hidden, before_shown) = (current(&h, hidden), current(&h, shown));
+    let p = h.get_by_label("Find Next").rect().center();
+    h.hover_at(p);
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+    h.run_steps(3);
+    assert_eq!(current(&h, hidden), before_hidden, "the hidden tab's match stays");
+    assert_eq!(current(&h, shown), before_shown.map(|c| c + 1), "the shown tab's match moves on");
+}
