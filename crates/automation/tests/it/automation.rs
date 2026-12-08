@@ -9557,6 +9557,64 @@ fn optimizing_through_tools() {
     assert!(matches!(a.call("doc_optimize", &json!({ "doc": doc, "path": "x.pdf", "discard": ["everything"] })), Err(ToolError::InvalidArgs(_))));
 }
 
+/// Font slimming through the tool: Inter embedded whole, its layout tables with it, is slimmed only
+/// when asked, and the page still reads the same.
+#[test]
+fn doc_optimize_slims_embedded_fonts_when_asked() {
+    use pdfcraft_cos::{Dict, Object, Stream};
+    let dir = workdir("optimize-slim-fonts");
+    let mut cos = pdfcraft_cos::Document::new_empty();
+    let program = include_bytes!("../../../../assets/fonts/Inter-Regular.ttf");
+    let mut d = Dict::new();
+    d.set(b"Length1".to_vec(), Object::Int(program.len() as i64));
+    let file = cos.add(Object::Stream(Stream::flate(d, program)));
+    let mut fd = Dict::new();
+    fd.set(b"Type".to_vec(), Object::name("FontDescriptor"));
+    fd.set(b"FontName".to_vec(), Object::name("Inter-Regular"));
+    fd.set(b"Flags".to_vec(), Object::Int(32));
+    fd.set(b"FontFile2".to_vec(), Object::Ref(file));
+    let fd = cos.add(Object::Dict(fd));
+    let mut f = Dict::new();
+    f.set(b"Type".to_vec(), Object::name("Font"));
+    f.set(b"Subtype".to_vec(), Object::name("TrueType"));
+    f.set(b"BaseFont".to_vec(), Object::name("Inter-Regular"));
+    f.set(b"Encoding".to_vec(), Object::name("WinAnsiEncoding"));
+    f.set(b"FontDescriptor".to_vec(), Object::Ref(fd));
+    let f = cos.add(Object::Dict(f));
+    let content = cos.add(Object::Stream(Stream::from_raw(Dict::new(), b"BT /F1 24 Tf 20 20 Td (Slim fonts) Tj ET".to_vec())));
+    let pages = cos.root().and_then(|r| cos.get(r).as_dict().and_then(|d| d.reference(b"Pages"))).unwrap();
+    let mut fonts = Dict::new();
+    fonts.set(b"F1".to_vec(), Object::Ref(f));
+    let mut res = Dict::new();
+    res.set(b"Font".to_vec(), Object::Dict(fonts));
+    let mut page = Dict::new();
+    page.set(b"Type".to_vec(), Object::name("Page"));
+    page.set(b"Parent".to_vec(), Object::Ref(pages));
+    page.set(b"MediaBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 300.into(), 60.into()]));
+    page.set(b"Resources".to_vec(), Object::Dict(res));
+    page.set(b"Contents".to_vec(), Object::Ref(content));
+    let page = cos.add(Object::Dict(page));
+    cos.update_dict(pages, |d| {
+        d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(page)]));
+        d.set(b"Count".to_vec(), Object::Int(1));
+    })
+    .unwrap();
+    std::fs::write(dir.join("inter.pdf"), pdfcraft_cos::write_full(&cos, &pdfcraft_cos::SaveOptions::default()).unwrap()).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "inter.pdf" }))["doc"].as_u64().unwrap();
+
+    let kept = ok(&mut a, "doc_optimize", json!({ "doc": doc, "path": "kept.pdf" }));
+    assert_eq!(kept["fonts_slimmed"].as_u64(), Some(0), "off by default: {kept}");
+    let slim = ok(&mut a, "doc_optimize", json!({ "doc": doc, "path": "slim.pdf", "slim_fonts": true }));
+    assert_eq!(slim["fonts_slimmed"].as_u64(), Some(1), "{slim}");
+    assert!(slim["font_bytes_after"].as_u64() < slim["font_bytes_before"].as_u64(), "{slim}");
+    assert!(std::fs::metadata(dir.join("slim.pdf")).unwrap().len() < std::fs::metadata(dir.join("kept.pdf")).unwrap().len());
+    let slimmed = ok(&mut a, "doc_open", json!({ "path": "slim.pdf" }))["doc"].as_u64().unwrap();
+    assert_eq!(page_text(&mut a, slimmed), page_text(&mut a, doc), "the text reads the same");
+
+    assert!(matches!(a.call("doc_optimize", &json!({ "doc": doc, "path": "x.pdf", "slim_fonts": "yes" })), Err(ToolError::InvalidArgs(_))));
+}
+
 #[test]
 fn optimizing_discards_form_actions_through_tools() {
     let dir = workdir("optimize-form-actions");

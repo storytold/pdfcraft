@@ -7653,6 +7653,18 @@ evidence = []
 notes = ""
 
 [[feature]]
+id = "optimize.slim-fonts"
+title = "Remove unused font data"
+area = "K"
+tier = "P2"
+milestone = "M11"
+status = "shipped"
+commands = ["optimize.advanced"]
+tools = ["doc_optimize"]
+evidence = ["crates/optimize/tests/it/fonts.rs::a_subset_loses_its_layout_tables_and_the_map_entries_of_its_empty_glyphs", "crates/optimize/tests/it/fonts.rs::without_a_to_unicode_map_the_font_keeps_its_cmap_and_names", "crates/optimize/tests/it/fonts.rs::a_damaged_font_program_stays_as_it_is", "crates/automation/tests/it/automation.rs::doc_optimize_slims_embedded_fonts_when_asked"]
+notes = "PDF Optimizer ▸ Clean Up ▸ Remove font data readers never use (doc_optimize slim_fonts; off by default, on in the Mobile preset): embedded TrueType programs lose GSUB, GPOS, GDEF, BASE, JSTF, kern and DSIG; when every font using one has a /ToUnicode map, its Unicode cmap subtables and version 2 post also lose the entries of glyphs the subset left empty. Not yet: CFF and Type 1 programs, font collections."
+
+[[feature]]
 id = "optimize.flatten-transparency"
 title = "Flatten transparency"
 area = "K"
