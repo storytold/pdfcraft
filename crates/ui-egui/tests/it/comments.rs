@@ -501,6 +501,52 @@ fn a_selection_made_first_is_marked_when_a_tool_is_picked() {
     assert!(h.state().views[0].selected_text().is_none(), "the selection is consumed");
 }
 
+/// #4824: a highlight takes the text selected on its page as the text it marks, through its
+/// context menu, as one undo step, and the item is off with nothing selected.
+#[test]
+fn a_highlights_range_is_changed_to_the_selected_text() {
+    let mut h = harness(|_| {});
+    crate::support::settle(&mut h);
+    h.state_mut().views[0].select_text(0, 4, 8);
+    assert!(h.execute("comment.highlight"));
+    h.run_steps(2);
+    let width = |h: &Harness<'static, PdfCraftApp>| {
+        let r = comments(h)[0].rect;
+        r[2] - r[0]
+    };
+    let before = width(&h);
+    assert_eq!(comments(&h).len(), 1);
+    h.set_option("quick", "select").unwrap();
+    h.state_mut().views[0].session.comments.select_only((0, 0));
+    crate::support::settle(&mut h);
+    let open_menu = |h: &mut Harness<'static, PdfCraftApp>| {
+        let p = h.state().views[0].glyph_screen_pos(0, 5).expect("text layer");
+        h.hover_at(p);
+        h.run_steps(1);
+        h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Secondary, pressed: true, modifiers: Default::default() });
+        h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Secondary, pressed: false, modifiers: Default::default() });
+        h.run_steps(3);
+    };
+    // With no text selected the item is there and off.
+    open_menu(&mut h);
+    assert!(h.get_by_label("Mark the selected text instead").accesskit_node().is_disabled());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    // Select more text on the page and use it.
+    h.state_mut().views[0].select_text(0, 4, 14);
+    h.state_mut().views[0].session.comments.select_only((0, 0));
+    h.run_steps(2);
+    open_menu(&mut h);
+    h.get_by_label("Mark the selected text instead").click();
+    h.run_steps(3);
+    assert_eq!(comments(&h).len(), 1, "the same highlight, not a new one");
+    assert!(width(&h) > before + 1.0, "{} vs {before}", width(&h));
+    assert!(h.state().views[0].selected_text().is_none(), "the selection is consumed");
+    h.undo();
+    h.run_steps(3);
+    assert!((width(&h) - before).abs() < 0.01, "one undo step puts the range back");
+}
+
 #[test]
 fn selected_text_shows_actions_and_underlines_without_changing_tools() {
     let mut h = harness(|_| {});
@@ -518,6 +564,143 @@ fn selected_text_shows_actions_and_underlines_without_changing_tools() {
 }
 
 #[test]
+fn selected_text_menu_uses_compact_icon_buttons_for_actions() {
+    let mut h = harness(|_| {});
+    h.state_mut().views[0].select_text(0, 4, 8);
+    h.run_steps(3);
+    let toolbar = h.get_by_role_and_label(Role::Group, "Selection");
+    for label in ["Add comment", "Highlight", "Underline", "Strikethrough", "Replace text", "Copy"] {
+        let btn = toolbar.get_by_label(label);
+        let rect = btn.rect();
+        assert!(rect.width() <= 32.0, "button '{label}' should be a compact icon button, got width {}", rect.width());
+    }
+    toolbar.get_by_label("Underline").click();
+    h.run_steps(3);
+    let c = comments(&h);
+    assert_eq!(c.len(), 1);
+    assert_eq!(c[0].subtype, "Underline");
+}
+
+#[test]
+fn selected_text_menu_opens_at_the_end_of_selected_text() {
+    let mut h = harness(|_| {});
+    // Select from glyph 0 ("The") to 18 ("fox").
+    h.state_mut().views[0].select_text(0, 0, 18);
+    h.run_steps(3);
+    let start_rect = h.state().views[0].glyph_screen_rect(0, 0).unwrap();
+    let end_rect = h.state().views[0].glyph_screen_rect(0, 18).unwrap();
+    let toolbar = h.get_by_role_and_label(Role::Group, "Selection");
+    let bar_rect = toolbar.rect();
+    let add_comment_btn = toolbar.get_by_label("Add comment").rect();
+    assert!(add_comment_btn.left() > start_rect.left(), "bar should open towards the end of the text, not at the start");
+    assert!(
+        (bar_rect.center().x - end_rect.right()).abs() < 16.0,
+        "bar center x {} should be at the forward selection endpoint {}",
+        bar_rect.center().x,
+        end_rect.right()
+    );
+}
+
+/// A backward same-page multiline selection (anchor on a lower line, head on an upper line)
+/// must anchor the toolbar to the head's line, not the last line of the selection.
+/// Regression for the bug where `bar_anchor` only recognised backward as cross-page.
+#[test]
+fn selected_text_menu_anchors_to_head_on_backward_same_page_multiline_selection() {
+    // Two lines on one page: "The quick brown fox" (glyphs 0-18) then "jumps over the dog" (19+).
+    let content = "BT /F1 14 Tf 20 150 Td (The quick brown fox) Tj 0 -24 Td (jumps over the dog) Tj ET";
+    let two_line_pdf = format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R \
+         /Resources << /Font << /F1 5 0 R >> >> >> endobj\n\
+         4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n\
+         5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n\
+         trailer << /Root 1 0 R >>\n%%EOF",
+        content.len()
+    )
+    .into_bytes();
+    let mut h = harness_with_bytes(two_line_pdf, |_| {});
+    // Wait for the second line's glyphs to be available.
+    crate::support::wait_until(&mut h, "text layer with two lines", |app| app.views[0].glyph_screen_pos(0, 20).is_some());
+    // Backward drag: anchor=25 (on "over", second line), head=4 (on "quick", first line).
+    // The toolbar should follow the head — the first line — not the last line of the selection.
+    let head_glyph = 4; // "quick" on the first line
+    let anchor_glyph = 25; // "over" on the second line
+    h.state_mut().views[0].select_text(0, anchor_glyph, head_glyph);
+    h.run_steps(3);
+    let head_rect = h.state().views[0].glyph_screen_rect(0, head_glyph).unwrap();
+    let anchor_rect = h.state().views[0].glyph_screen_rect(0, anchor_glyph).unwrap();
+    let bar_btn = h.get_by_label("Add comment").rect();
+    // The bar must be near the head (first line), above the anchor (second line).
+    assert!(
+        bar_btn.top() < anchor_rect.top(),
+        "bar top {} should be above the anchor line top {} (bar must follow the head, not anchor)",
+        bar_btn.top(),
+        anchor_rect.top()
+    );
+    assert!(
+        (bar_btn.bottom() - head_rect.bottom()).abs() < 48.0,
+        "bar bottom {} should be near the head line bottom {}",
+        bar_btn.bottom(),
+        head_rect.bottom()
+    );
+}
+
+#[test]
+fn selected_text_menu_does_not_spawn_when_using_comment_box() {
+    let mut h = harness(|_| {});
+    h.state_mut().views[0].select_text(0, 4, 8);
+    h.run_steps(3);
+    assert!(h.query_by_label("Replace text").is_some(), "selection bar appears on text select");
+
+    // Click Add comment to open the comment composer
+    h.get_by_label("Add comment").click();
+    h.run_steps(3);
+    assert!(h.state().views[0].session.comments.composer.is_some(), "composer is open");
+    assert!(h.query_by_label("Replace text").is_none(), "selection bar is hidden while composer is open");
+
+    // Type text into the composer and select text inside it
+    let composer_field = h.get_by_role_and_label(Role::MultilineTextInput, "Add a comment");
+    composer_field.type_text("Note text");
+    h.run_steps(2);
+
+    assert!(h.ctx.text_edit_focused());
+    assert!(h.query_by_label("Replace text").is_none(), "selection bar must not spawn when using comment box");
+}
+
+#[test]
+fn focusing_selection_toolbar_button_does_not_hide_the_toolbar() {
+    let mut h = harness(|_| {});
+    h.state_mut().views[0].select_text(0, 4, 8);
+    h.run_steps(3);
+    assert!(h.query_by_label("Replace text").is_some(), "selection bar appears on text select");
+
+    let add_comment_btn = h.get_by_label("Add comment");
+    add_comment_btn.focus();
+    h.run_steps(3);
+
+    assert!(h.ctx.memory(|m| m.focused().is_some()), "a widget is focused");
+    assert!(h.query_by_label("Replace text").is_some(), "toolbar remains visible when toolbar buttons are focused");
+}
+
+#[test]
+fn interacting_with_comment_box_does_not_select_page_text() {
+    let mut h = harness(|_| {});
+    h.set_option("quick", "note").unwrap();
+    click_pt(&mut h, (250.0, 180.0));
+    h.run_steps(3);
+    assert!(h.state().views[0].session.comments.composer.is_some());
+    assert!(h.state().views[0].selected_text().is_none());
+
+    let composer_field = field(&h, "Add a comment");
+    composer_field.type_text("Hello comment world");
+    h.run_steps(2);
+
+    assert!(h.query_by_label("Replace text").is_none(), "selection actions bar is not shown");
+    assert!(h.state().views[0].selected_text().is_none(), "no page text is selected underneath comment box");
+}
+
+#[test]
 fn selected_text_copy_action_closes_the_bar_and_keeps_the_selection() {
     let mut h = harness(|_| {});
     h.state_mut().views[0].select_text(0, 4, 8);
@@ -530,6 +713,57 @@ fn selected_text_copy_action_closes_the_bar_and_keeps_the_selection() {
     h.state_mut().views[0].select_text(0, 2, 6);
     h.run_steps(3);
     h.get_by_label("Add comment");
+}
+
+#[test]
+fn selecting_text_after_a_highlight_reopens_actions_without_losing_the_comment_draft() {
+    for draft in ["", "A note still being edited"] {
+        let (mut h, clipboard) = harness_copying(|app| {
+            app.set_option(&egui::Context::default(), "panel", "comments").unwrap();
+        });
+        support::wait_until(&mut h, "page text", |app| app.views[0].has_page_text(0));
+        h.state_mut().views[0].select_text(0, 4, 8);
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::Group, "Selection").get_by_role_and_label(Role::Button, "Highlight").click();
+        h.run_steps(3);
+        assert_eq!(comments(&h).len(), 1, "the selection action added the highlight");
+        assert!(h.state().views[0].session.comments.panel.editing.is_some(), "the highlight's note editor stays open");
+        let editor = h.get_by_role_and_label(Role::MultilineTextInput, "Edit");
+        editor.focus();
+        if !draft.is_empty() {
+            editor.type_text(draft);
+        }
+        h.run_steps(2);
+        assert!(h.ctx.text_edit_focused(), "the note editor owns keyboard input");
+
+        support::wait_until(&mut h, "page text after highlighting", |app| app.views[0].has_page_text(0));
+        let (from, to) = {
+            let view = &h.state().views[0];
+            (view.glyph_screen_pos(0, 10).unwrap(), view.glyph_screen_pos(0, 14).unwrap())
+        };
+        drag(&mut h, from, to);
+        let selected = h.state().views[0].selected_text().expect("a new drag selects page text");
+        assert!(!h.ctx.text_edit_focused(), "the page drag leaves the note editor");
+        assert_eq!(h.state().views[0].session.comments.panel.editing.as_ref().map(|(_, _, text)| text.as_str()), Some(draft));
+        let toolbar = h.get_by_role_and_label(Role::Group, "Selection");
+        toolbar.get_by_role_and_label(Role::Button, "Replace text");
+        h.get_by_role_and_label(Role::MultilineTextInput, "Edit").focus();
+        h.run_steps(3);
+        assert!(h.ctx.text_edit_focused(), "the note editor owns keyboard input again");
+        assert_eq!(h.state().views[0].selected_text(), Some(selected.clone()), "focusing the editor preserves the page selection");
+        assert!(h.query_by_label("Replace text").is_none(), "focused comment input hides actions for an active page selection");
+
+        drag(&mut h, from, to);
+        let toolbar = h.get_by_role_and_label(Role::Group, "Selection");
+        toolbar.get_by_role_and_label(Role::Button, "Copy").click();
+        h.run_steps(3);
+        support::wait_until(&mut h, "copied page selection", |_| clipboard.copied().is_some());
+        assert_eq!(clipboard.copied(), Some(selected), "Copy uses the new page selection, not the comment draft");
+
+        drag(&mut h, from, to);
+        h.get_by_role_and_label(Role::Group, "Selection").get_by_role_and_label(Role::Button, "Replace text");
+        assert_eq!(h.state().views[0].session.comments.panel.editing.as_ref().map(|(_, _, text)| text.as_str()), Some(draft));
+    }
 }
 
 #[test]
@@ -2754,6 +2988,31 @@ fn attaching_a_file_as_a_comment() {
     assert_eq!(s.quick_tool, QuickTool::Select);
 }
 
+/// #8172: All tools ▸ Add comments ▸ Attach file places the file as an icon where the page is clicked, not as a
+/// document attachment with no icon.
+#[test]
+fn add_comments_attach_file_places_an_icon_where_clicked() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-attach-tool-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("photo.webp");
+    std::fs::write(&file, b"RIFF....WEBP").unwrap();
+    let files = std::sync::Arc::new(ScriptedFiles::answering([Picked::Paths(vec![file])]));
+    let mut h = harness_on_files(files, |_| {});
+    h.set_option("tool", "comment").unwrap();
+    h.run_steps(3);
+    h.get_by(|n| n.role() == Role::ListItem && n.label().is_some_and(|l| l.starts_with("Attach file"))).click();
+    h.run_steps(3);
+    assert_eq!(h.state().quick_tool, QuickTool::Comment(pdfcraft_ui_egui::comments::CommentTool::Attach));
+    click_pt(&mut h, (120.0, 150.0));
+    h.run_steps(3);
+    std::fs::remove_dir_all(&dir).unwrap();
+    let c = comments(&h);
+    assert_eq!(c.len(), 1, "one comment on the page");
+    assert_eq!(c[0].subtype, "FileAttachment", "an icon comment, not a document attachment");
+    let r = c[0].rect.map(f64::from);
+    assert!(r[0] <= 121.0 && r[2] >= 120.0 && r[1] <= 150.0 && r[3] >= 149.0, "the icon is at the clicked spot: {r:?}");
+}
+
 /// One 300×200 page with a paperclip FileAttachment comment at (100, 100)–(120, 124) carrying
 /// `inner.pdf`, and no /Contents: the card shows only "Attachment" (#2565). The cross-reference
 /// table keeps the reader from mistaking the embedded PDF's objects for the outer ones.
@@ -4639,6 +4898,56 @@ fn copied_comments_paste_into_another_document() {
     h.event(egui::Event::Paste(String::new()));
     h.run_steps(3);
     assert!(h.state().views[1].session.comments.paste.is_some());
+}
+
+/// Copied comments pasted while another page is current land on it at once, where they were on
+/// their own page (#7404); on their own page they would cover the originals, so they hang on the
+/// pointer as before.
+#[test]
+fn copied_comments_paste_onto_another_page_where_they_were() {
+    let mut h = harness(|_| {});
+    let id = h.state().views[0].id;
+    add_two_boxes_and_a_reply(&mut h);
+    {
+        let cv = &mut h.state_mut().views[0].session.comments;
+        cv.select_only((0, 0));
+        cv.toggle((0, 1));
+    }
+    assert!(h.execute("comment.copy"));
+    h.state_mut().views[0].go_to_page(1);
+    h.run_steps(2);
+    let notice = support::shown_notice(&h);
+    assert!(h.execute("comment.paste"));
+    h.run_steps(2);
+    assert!(h.state().views[0].session.comments.paste.is_none(), "placed at once, not hung on the pointer");
+    assert_ne!(support::shown_notice(&h), notice, "the paste is announced");
+    let annots = h.state().session.get(id).unwrap().info.annotations.clone();
+    let boxes = |page: usize| {
+        let mut rects: Vec<_> = annots.iter().filter(|a| a.page == page && a.in_reply_to.is_none()).map(|a| a.rect).collect();
+        rects.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        rects
+    };
+    let (originals, copies) = (boxes(0), boxes(1));
+    assert_eq!(copies.len(), originals.len(), "{annots:?}");
+    for (o, c) in originals.iter().zip(&copies) {
+        assert!(o.iter().zip(c).all(|(a, b)| (a - b).abs() < 0.01), "the copy {c:?} sits where its original {o:?} does");
+    }
+    assert!(annots.iter().any(|a| a.page == 1 && a.in_reply_to.is_some()), "the reply comes along");
+    let selection = h.state().views[0].session.comments.selection();
+    assert!(selection.len() == 2 && selection.iter().all(|(page, _)| *page == 1), "the copies are selected: {selection:?}");
+    assert_eq!(h.state().session.get(id).unwrap().can_undo(), Some("Paste comments"));
+    let count = annots.len();
+    h.state_mut().views[0].go_to_page(0);
+    h.run_steps(2);
+    assert!(h.execute("comment.paste"));
+    assert!(h.state().views[0].session.comments.paste.is_some(), "on their own page they wait for a click");
+    assert_eq!(h.state().session.get(id).unwrap().info.annotations.len(), count, "nothing placed yet");
+    // Pasting again on another page places the copies there and lets the waiting bundle go, so
+    // the next click adds nothing.
+    h.state_mut().views[0].go_to_page(1);
+    h.run_steps(2);
+    assert!(h.execute("comment.paste"));
+    assert!(h.state().views[0].session.comments.paste.is_none(), "the waiting bundle is let go");
 }
 
 /// Connected lines (and polygons) finish from the right-click menu too, as other editors do;
