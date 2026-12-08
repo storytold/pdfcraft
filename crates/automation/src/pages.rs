@@ -388,11 +388,12 @@ impl Automation {
         // Pages whose text the find bar couldn't read, reported with the plan, not dropped.
         let mut unreadable: Vec<(usize, String)> = Vec::new();
         let (which, found) = if all {
-            let mut found = std::collections::BTreeMap::new();
+            let mut found = pdfcraft_engine::find_replace::Found::new();
             for (p, text) in self.page_text_results(id, &pages, &mut *extract)? {
                 match text {
                     Ok(text) => {
-                        found.insert(p, text.find_opts(&query.find, query.case_sensitive, query.whole_words).len());
+                        let matches = text.find_opts(&query.find, query.case_sensitive, query.whole_words);
+                        found.insert(p, matches.iter().map(|m| pdfcraft_engine::find_replace::match_ends(&text, m)).collect());
                     }
                     Err(e) => unreadable.push((p, e)),
                 }
