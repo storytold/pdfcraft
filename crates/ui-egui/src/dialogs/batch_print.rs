@@ -815,12 +815,12 @@ fn show_print_settings(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                         } else {
                             (tl!("Previous page"), tl!("Next page"), tl!("Page {s} / {n}"))
                         };
-                        if IconButton::new(IconId::new("chevron-left")).label(previous).enabled(sheet_idx > 0).show(ui).clicked() {
+                        if IconButton::new(IconId::new("chevron_left")).label(previous).enabled(sheet_idx > 0).show(ui).clicked() {
                             app.batch_print.preview_sheet = sheet_idx.saturating_sub(1);
                         }
                         let sheet_text = crate::i18n::fmt(counter, &[("s", &(sheet_idx + 1).to_string()), ("n", &total_pages.max(1).to_string())]);
                         Text::new(sheet_text).show(ui);
-                        if IconButton::new(IconId::new("chevron-right")).label(next).enabled(sheet_idx + 1 < total_pages).show(ui).clicked() {
+                        if IconButton::new(IconId::new("chevron_right")).label(next).enabled(sheet_idx + 1 < total_pages).show(ui).clicked() {
                             app.batch_print.preview_sheet = sheet_idx.saturating_add(1);
                         }
                     });
