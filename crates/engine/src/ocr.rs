@@ -531,15 +531,9 @@ pub fn engines_status_for(settings: &OcrSettings) -> Vec<EngineStatus> {
 }
 
 /// Languages supported by the currently available OCR engines (`ocrs`, OS-native OCR, and
-/// `tesseract`), deduplicated with `"en"` first.
+/// `tesseract`), deduplicated with `"en"` first. Does not load the `ocrs` ONNX models.
 pub fn available_languages() -> Vec<(String, String)> {
-    let mut recs: Vec<Box<dyn Recognizer>> = Vec::new();
-    if let Ok(ocrs) = pdfcraft_ocr::OcrsRecognizer::find() {
-        recs.push(Box::new(ocrs));
-    }
-    if let Some(os) = pdfcraft_ocr::os_recognizer() {
-        recs.push(os);
-    }
+    let ocrs_ok = ocrs_loaded() || Models::find().is_some();
     #[cfg(not(target_arch = "wasm32"))]
     let tess = {
         let configured = std::env::var_os("PDFCRAFT_TESSERACT").map(|v| v.to_string_lossy().into_owned());
@@ -547,30 +541,14 @@ pub fn available_languages() -> Vec<(String, String)> {
     };
     #[cfg(target_arch = "wasm32")]
     let tess: Option<Arc<dyn Recognizer>> = None;
-
-    let mut refs: Vec<&dyn Recognizer> = recs.iter().map(|r| r.as_ref()).collect();
-    if let Some(ref t) = tess {
-        refs.push(t.as_ref());
-    }
-    let mut langs = pdfcraft_ocr::all_languages(&refs);
-    if langs.is_empty() {
-        langs = LANGUAGES.iter().map(|(c, n)| ((*c).to_string(), (*n).to_string())).collect();
-    }
-    langs
+    collect_languages(ocrs_ok, tess)
 }
 
 /// Non-blocking version of [`available_languages`] for the UI thread: uses the cached Tesseract
-/// probe (triggering a background probe if not yet run) plus OS-native OCR and built-in `ocrs`.
+/// probe (triggering a background probe if not yet run) plus OS-native OCR and built-in `ocrs`,
+/// without loading ONNX models.
 pub fn available_languages_cached() -> Vec<(String, String)> {
-    let mut recs: Vec<Box<dyn Recognizer>> = Vec::new();
-    if models_installed_cached()
-        && let Ok(ocrs) = pdfcraft_ocr::OcrsRecognizer::find()
-    {
-        recs.push(Box::new(ocrs));
-    }
-    if let Some(os) = pdfcraft_ocr::os_recognizer() {
-        recs.push(os);
-    }
+    let ocrs_ok = models_installed_cached();
     #[cfg(not(target_arch = "wasm32"))]
     let tess = {
         let configured = std::env::var_os("PDFCRAFT_TESSERACT").map(|v| v.to_string_lossy().into_owned());
@@ -581,12 +559,32 @@ pub fn available_languages_cached() -> Vec<(String, String)> {
     };
     #[cfg(target_arch = "wasm32")]
     let tess: Option<Arc<dyn Recognizer>> = None;
+    collect_languages(ocrs_ok, tess)
+}
 
-    let mut refs: Vec<&dyn Recognizer> = recs.iter().map(|r| r.as_ref()).collect();
+fn collect_languages(ocrs_ok: bool, tess: Option<Arc<dyn Recognizer>>) -> Vec<(String, String)> {
+    let os = pdfcraft_ocr::os_recognizer();
+    let mut refs: Vec<&dyn Recognizer> = Vec::new();
+    if let Some(ref o) = os {
+        refs.push(o.as_ref());
+    }
     if let Some(ref t) = tess {
         refs.push(t.as_ref());
     }
     let mut langs = pdfcraft_ocr::all_languages(&refs);
+    if ocrs_ok {
+        for (code, name) in LANGUAGES {
+            if !langs.iter().any(|(c, _)| c == code) {
+                langs.push(((*code).to_string(), (*name).to_string()));
+            }
+        }
+    }
+    if let Some(en_pos) = langs.iter().position(|(c, _)| c == "en")
+        && en_pos > 0
+    {
+        let en = langs.remove(en_pos);
+        langs.insert(0, en);
+    }
     if langs.is_empty() {
         langs = LANGUAGES.iter().map(|(c, n)| ((*c).to_string(), (*n).to_string())).collect();
     }
@@ -641,7 +639,7 @@ pub fn recognizers(settings: &OcrSettings) -> Result<Recognizers, String> {
                 // Tesseract or OS-native OCR when available.
                 let tess_ok = tesseract.as_ref().filter(|r| supports_lang(r)).cloned();
                 let os_ok = os_rec.as_ref().filter(|r| supports_lang(r)).cloned();
-                match (tess_ok.or_else(|| tesseract.clone()), os_ok.or_else(|| os_rec.clone())) {
+                match (tess_ok, os_ok) {
                     (Some(p), s) => return Ok(Recognizers { primary: p, secondary: s }),
                     (None, Some(p)) => return Ok(Recognizers { primary: p, secondary: None }),
                     (None, None) => {}
@@ -2496,7 +2494,10 @@ mod tests {
     #[test]
     fn non_english_auto_routing_and_available_languages() {
         let langs = available_languages();
-        assert!(langs.iter().any(|(c, _)| c == "en"), "{langs:?}");
+        assert!(!langs.is_empty(), "{langs:?}");
+        if ocrs_loaded() || Models::find().is_some() {
+            assert!(langs.iter().any(|(c, _)| c == "en"), "{langs:?}");
+        }
         let statuses = engines_status_for(&OcrSettings::default());
         assert!(statuses.iter().any(|s| s.id == "ocrs"));
         #[cfg(windows)]

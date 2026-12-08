@@ -88,14 +88,12 @@ fn schema(props: Value, required: &[&str]) -> Value {
 /// The language codes the engines read, as the `language` enum — from the engine's own table,
 /// so the schema and the validator can never disagree.
 fn language_enum() -> Value {
-    let mut codes: Vec<String> = pdfcraft_engine::ocr::available_languages().into_iter().map(|(c, _)| c).collect();
-    #[cfg(not(target_arch = "wasm32"))]
-    for (code, _) in pdfcraft_engine::ocr::tesseract::LANGUAGE_NAMES {
-        if !codes.iter().any(|c| c == code) {
-            codes.push((*code).to_string());
-        }
-    }
-    Value::Array(codes.into_iter().map(Value::String).collect())
+    Value::Array(
+        pdfcraft_engine::ocr::available_languages()
+            .into_iter()
+            .map(|(code, _)| Value::String(code))
+            .collect(),
+    )
 }
 
 struct T {
