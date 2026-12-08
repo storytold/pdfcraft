@@ -531,11 +531,20 @@ impl<F: FnMut(&Path) -> bool> Walk<F> {
         self.out.notes.push(DiscoveryNote::Ceiling { at: at.to_path_buf(), limit });
     }
 
+    /// Note a skipped link, or only count it when `allowed` refuses its path.
+    fn link(&mut self, path: PathBuf) {
+        if (self.allowed)(&path) {
+            self.out.notes.push(DiscoveryNote::Link(path));
+        } else {
+            self.out.outside = self.out.outside.saturating_add(1);
+        }
+    }
+
     /// `dir`, at `depth` below `root` (0 is the root): a model, or searched further.
     fn folder(&mut self, root: &Path, dir: &Path, depth: usize) {
         match manifest_entry(dir) {
             ManifestEntry::File(seen) => self.manifest_folder(root, dir, &seen),
-            ManifestEntry::Link => self.out.notes.push(DiscoveryNote::Link(dir.join(MANIFEST_FILE))),
+            ManifestEntry::Link => self.link(dir.join(MANIFEST_FILE)),
             ManifestEntry::Absent => {
                 if let Some(engine) = bare_engine(dir).filter(|_| depth == 1) {
                     self.register(root, dir, engine.to_owned(), engine.to_owned(), None);
@@ -573,12 +582,7 @@ impl<F: FnMut(&Path) -> bool> Walk<F> {
             let Ok(entry) = entry else { continue };
             let Ok(kind) = entry.file_type() else { continue };
             if kind.is_symlink() {
-                let path = entry.path();
-                if (self.allowed)(&path) {
-                    self.out.notes.push(DiscoveryNote::Link(path));
-                } else {
-                    self.out.outside = self.out.outside.saturating_add(1);
-                }
+                self.link(entry.path());
             } else if kind.is_dir() {
                 subdirs.push(entry.path());
             }
@@ -606,7 +610,7 @@ impl<F: FnMut(&Path) -> bool> Walk<F> {
         let file = match open_unfollowed(&path).and_then(|f| f.metadata().map(|m| (f, m))) {
             Ok((f, opened)) if same_plain_file(seen, &opened) => f,
             Ok(_) => {
-                self.out.notes.push(DiscoveryNote::Link(path));
+                self.link(path);
                 return;
             }
             Err(e) => {
@@ -895,16 +899,21 @@ sha256 = sub/f.bin {abc}
 "
             ),
         );
-        if !link_dir(&away.join("x"), &r.join("linked")) || !link_dir(&away, &r.join("near").join("sub")) {
+        std::fs::create_dir_all(r.join("lm")).unwrap();
+        if !link_dir(&away.join("x"), &r.join("linked"))
+            || !link_dir(&away, &r.join("near").join("sub"))
+            || !link_file(&away.join("x").join(MANIFEST_FILE), &r.join("lm").join(MANIFEST_FILE))
+        {
             eprintln!("symbolic links are not allowed here; skipped");
             return;
         }
         let found = discover_ocr_models(std::slice::from_ref(&r));
         assert_eq!(names(&found), ["near"]);
         assert!(found.notes.iter().any(|n| matches!(n, DiscoveryNote::Link(p) if p.ends_with("linked"))), "{:?}", found.notes);
-        let refused = discover_ocr_models_within(std::slice::from_ref(&r), |p| !p.ends_with("linked"));
-        assert!(!refused.notes.iter().any(|n| matches!(n, DiscoveryNote::Link(p) if p.ends_with("linked"))), "{:?}", refused.notes);
-        assert!(refused.outside > found.outside);
+        assert!(found.notes.iter().any(|n| matches!(n, DiscoveryNote::Link(p) if p.ends_with(MANIFEST_FILE))), "{:?}", found.notes);
+        let refused = discover_ocr_models_within(std::slice::from_ref(&r), |p| !p.ends_with("linked") && !p.ends_with(MANIFEST_FILE));
+        assert!(!refused.notes.iter().any(|n| matches!(n, DiscoveryNote::Link(_))), "{:?}", refused.notes);
+        assert!(refused.outside >= found.outside.saturating_add(2));
         assert!(matches!(found.models[0].verify(), Err(VerifyError::NotAFile { .. })));
     }
 
