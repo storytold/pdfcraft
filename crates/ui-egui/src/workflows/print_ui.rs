@@ -107,7 +107,7 @@ pub(crate) struct PrintTasks {
     jobs: JobQueue<u64, Result<String, String>>,
     /// Folder PDF scans for batch printing, keyed by scan id.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) batch_folders: JobQueue<u64, (u64, Vec<crate::dialogs::batch_print::ScannedPdf>)>,
+    pub(crate) batch_folders: JobQueue<u64, (u64, crate::dialogs::batch_print::FolderScan)>,
     /// Sheet preview renders for batch printing, keyed by `(session_id, sheet_idx, grayscale)`.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) batch_previews: JobQueue<(u64, usize, bool), Option<egui::ColorImage>>,
@@ -537,6 +537,8 @@ impl PdfCraftApp {
             self.batch_print.clear_previews();
         }
         match result {
+            // A batch says how many documents it sent once, not once per document.
+            Ok(_) if batch_target.is_some() => {}
             Ok(msg) if msg.is_empty() => self.notify(crate::i18n::fmt(tl!("Sent to {printer}"), &[("printer", printer)])),
             Ok(msg) => self.notify(crate::i18n::fmt(tl!("Sent to {printer}: {msg}"), &[("printer", printer), ("msg", &msg)])),
             Err(e) => self.notify_error(e),
@@ -608,8 +610,21 @@ impl PdfCraftApp {
         &mut self,
         printer: String,
         bytes: Vec<u8>,
+        job: spool::Job,
+        batch_target: Option<(u64, u64)>,
+    ) -> Result<PrintStart, String> {
+        self.send_prepared_to_printer(printer, job, batch_target, move || Ok(bytes))
+    }
+
+    /// Spool a job whose print-ready PDF `prepare` makes on the job's own thread, so preparing
+    /// it (reading a file, opening and imposing it) never holds up the UI either.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn send_prepared_to_printer(
+        &mut self,
+        printer: String,
         mut job: spool::Job,
         batch_target: Option<(u64, u64)>,
+        prepare: impl FnOnce() -> Result<Vec<u8>, String> + Send + 'static,
     ) -> Result<PrintStart, String> {
         let ticket = self.print_tasks.next_ticket;
         self.print_tasks.next_ticket = ticket.wrapping_add(1);
@@ -619,6 +634,7 @@ impl PdfCraftApp {
         let spooler = self.spooler.clone();
         self.print_tasks.jobs.submit(ticket, Priority::VISIBLE, move |_| {
             pdfcraft_engine::guard(|| {
+                let bytes = prepare()?;
                 // On Windows grayscale makes the pages grey (#5806) and large pictures become tiles
                 // (#5131): work on the whole file, kept off the UI thread with the rest.
                 // A GDI (v3) driver gets transparent sheets flattened (#6155, #5838, #5940); XPS (v4)

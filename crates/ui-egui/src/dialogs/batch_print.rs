@@ -25,6 +25,14 @@ use pdfcraft_engine::print;
 use crate::PdfCraftApp;
 use crate::workflows::print_ui::{self, Handling, PrintDraft, Which};
 
+/// What a folder scan found: the PDFs it could read, and the names of those it could not.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug, Default)]
+pub(crate) struct FolderScan {
+    pub pdfs: Vec<ScannedPdf>,
+    pub skipped: Vec<String>,
+}
+
 /// One valid PDF discovered while scanning a folder for batch printing.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug)]
@@ -80,6 +88,11 @@ pub struct BatchPrintDraft {
     pub items: Vec<BatchPrintItem>,
     pub preview_cache: HashMap<usize, egui::TextureHandle>,
     pub preview_ready: HashMap<usize, (bool, egui::ColorImage)>,
+    /// Sheets (and grayscale) whose preview could not be rendered, so they are not asked again
+    /// every frame; cleared with the other previews when the selection or settings change.
+    pub preview_failed: HashSet<(usize, bool)>,
+    /// `.pdf` files from picked folders that could not be read, shown in the selection step.
+    pub skipped_files: Vec<String>,
     pub last_grayscale: bool,
     pub preview_sheet: usize,
     pub settings_initialized: bool,
@@ -96,12 +109,14 @@ impl BatchPrintDraft {
     pub fn clear_previews(&mut self) {
         self.preview_cache.clear();
         self.preview_ready.clear();
+        self.preview_failed.clear();
     }
 
     /// Reset the dialog draft for a fresh session while keeping `next_item_id` monotonic.
     pub fn clear(&mut self) {
         self.step = BatchPrintStep::SelectFiles;
         self.items.clear();
+        self.skipped_files.clear();
         self.clear_previews();
         self.preview_sheet = 0;
         self.settings_initialized = false;
@@ -123,13 +138,21 @@ impl BatchPrintDraft {
     /// Take a finished folder scan: its PDFs join the list only while the scan is still wanted
     /// and the user is still choosing documents, so a cleared list stays cleared and nothing
     /// reaches the print job without being seen in the selection step.
+    /// Answers the names of the files the scan had to skip, when its result was taken.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn finish_folder_scan(&mut self, scan_id: u64, scanned: Vec<ScannedPdf>) {
+    pub(crate) fn finish_folder_scan(&mut self, scan_id: u64, scan: FolderScan) -> Vec<String> {
         let wanted = self.pending_folder_scans.remove(&scan_id);
         self.scanning_folder = !self.pending_folder_scans.is_empty();
-        if wanted && self.step == BatchPrintStep::SelectFiles {
-            self.append_scanned_pdfs(scanned);
+        if !wanted || self.step != BatchPrintStep::SelectFiles {
+            return Vec::new();
         }
+        self.append_scanned_pdfs(scan.pdfs);
+        for name in &scan.skipped {
+            if !self.skipped_files.contains(name) {
+                self.skipped_files.push(name.clone());
+            }
+        }
+        scan.skipped
     }
 
     pub fn select_all(&mut self, select: bool) {
@@ -149,8 +172,8 @@ impl BatchPrintDraft {
     /// labels, and printing and previews read the file again on demand, so a folder of many or
     /// large PDFs never sits in memory as a whole.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn scan_folder_pdfs(dir: &Path) -> Vec<ScannedPdf> {
-        let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    pub(crate) fn scan_folder_pdfs(dir: &Path) -> FolderScan {
+        let Ok(entries) = std::fs::read_dir(dir) else { return FolderScan::default() };
         let mut pdf_files: Vec<PathBuf> = entries
             .flatten()
             .map(|entry| entry.path())
@@ -158,19 +181,19 @@ impl BatchPrintDraft {
             .collect();
         pdf_files.sort();
 
-        let mut scanned = Vec::with_capacity(pdf_files.len());
+        let mut scan = FolderScan { pdfs: Vec::with_capacity(pdf_files.len()), skipped: Vec::new() };
         for path in pdf_files {
-            let Ok(bytes) = std::fs::read(&path) else { continue };
-            let Ok(info) = pdfcraft_render::inspect(Arc::new(bytes), None) else { continue };
-            if info.pages.is_empty() {
+            let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+            let info = std::fs::read(&path).ok().and_then(|bytes| pdfcraft_render::inspect(Arc::new(bytes), None).ok());
+            let Some(info) = info.filter(|info| !info.pages.is_empty()) else {
+                scan.skipped.push(name);
                 continue;
-            }
+            };
             let page_sizes = info.pages.iter().map(|p| (f64::from(p.width), f64::from(p.height))).collect();
             let page_labels = info.pages.iter().map(|p| p.label.clone()).collect();
-            let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
-            scanned.push(ScannedPdf { name, path, page_sizes, page_labels });
+            scan.pdfs.push(ScannedPdf { name, path, page_sizes, page_labels });
         }
-        scanned
+        scan
     }
 
     /// Append pre-scanned folder PDFs, skipping paths already present in the list.
@@ -201,8 +224,9 @@ impl BatchPrintDraft {
     /// Scan `dir` synchronously and add its PDFs (used by tests).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn add_folder_pdfs(&mut self, dir: &Path) {
-        let scanned = Self::scan_folder_pdfs(dir);
-        self.append_scanned_pdfs(scanned);
+        let scan = Self::scan_folder_pdfs(dir);
+        self.append_scanned_pdfs(scan.pdfs);
+        self.skipped_files.extend(scan.skipped);
     }
 }
 
@@ -349,19 +373,29 @@ impl PdfCraftApp {
     pub(crate) fn poll_batch_print(&mut self) {
         while let Some(done) = self.print_tasks.batch_folders.try_recv() {
             let scan_id = done.key;
-            let (session_id, scanned) = done.result;
+            let (session_id, scan) = done.result;
             if self.batch_print.open && self.batch_print.session_id == session_id {
-                self.batch_print.finish_folder_scan(scan_id, scanned);
+                let skipped = self.batch_print.finish_folder_scan(scan_id, scan);
+                if !skipped.is_empty() {
+                    self.notify_fmt(
+                        "Skipped {n} files that could not be read as PDFs: {names}",
+                        &[("n", &skipped.len().to_string()), ("names", &skipped_names(&skipped))],
+                    );
+                }
             }
         }
         while let Some(done) = self.print_tasks.batch_previews.try_recv() {
             let (session_id, sheet_idx, gray) = done.key;
-            if self.batch_print.open
-                && self.batch_print.session_id == session_id
-                && self.print_draft.grayscale == gray
-                && let Some(img) = done.result
-            {
-                self.batch_print.preview_ready.insert(sheet_idx, (gray, img));
+            if self.batch_print.open && self.batch_print.session_id == session_id && self.print_draft.grayscale == gray {
+                match done.result {
+                    Some(img) => {
+                        self.batch_print.preview_ready.insert(sheet_idx, (gray, img));
+                    }
+                    // Remember it, so the same render is not asked for again every frame.
+                    None => {
+                        self.batch_print.preview_failed.insert((sheet_idx, gray));
+                    }
+                }
             }
         }
     }
@@ -398,9 +432,36 @@ impl PdfCraftApp {
         self.send_to_printer(printer.to_string(), bytes, job, Some(target)).is_ok()
     }
 
+    /// Queue one folder file of the batch: its settings and job come from what the scan read,
+    /// and the file is read, opened and imposed on the print job's own thread, so a long batch
+    /// or a slow drive never freezes the dialog. A failure there arrives as that job's error.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn print_batch_file(&mut self, item: &BatchPrintItem, printer: &str, target: (u64, u64)) -> bool {
+        let Some(path) = item.path.clone() else { return false };
+        let Ok(settings) = self.print_draft.settings(item.page_count, &item.page_labels) else {
+            return false;
+        };
+        let mut job = self.print_draft.job(&item.name);
+        if let Ok(sheets) = print::layout(&item.page_sizes, &settings) {
+            print::add_cups_orientation(&mut job.options, &sheets);
+        }
+        let name = item.name.clone();
+        let held = item.bytes.clone();
+        let prepare = move || {
+            let bytes = match held {
+                Some(bytes) => bytes,
+                None => Arc::new(std::fs::read(&path).map_err(|e| format!("{name}: {e}"))?),
+            };
+            let mut session = pdfcraft_engine::Session::new();
+            let id = session.open(&name, Some(path.to_string_lossy().to_string()), bytes, None).map_err(|e| format!("{name}: {e}"))?;
+            session.print_pdf(id, &settings).map_err(|e| format!("{name}: {e}"))
+        };
+        self.send_prepared_to_printer(printer.to_string(), job, Some(target), prepare).is_ok()
+    }
+
     /// Whether the background two-sided read for `printer` is still due: a source exists, the
     /// printer is one `poll_two_sided` asks about, and no answer has arrived yet.
-    fn batch_two_sided_pending(&self, printer: &str) -> bool {
+    pub(crate) fn batch_two_sided_pending(&self, printer: &str) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.two_sided_source.is_some()
@@ -458,18 +519,8 @@ impl PdfCraftApp {
                 }
             } else {
                 #[cfg(not(target_arch = "wasm32"))]
-                if let Some(path) = &item.path {
-                    let file_bytes = match &item.bytes {
-                        Some(b) => Some(b.clone()),
-                        None => std::fs::read(path).ok().map(Arc::new),
-                    };
-                    if let Some(file_bytes) = file_bytes {
-                        let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
-                        if let Ok(temp_id) = self.session.open(&name, Some(path.to_string_lossy().to_string()), file_bytes, None) {
-                            succeeded = self.print_batch_doc(ctx, temp_id, &name, &printer, target);
-                            self.session.close(temp_id);
-                        }
-                    }
+                {
+                    succeeded = self.print_batch_file(item, &printer, target);
                 }
             }
 
@@ -482,7 +533,7 @@ impl PdfCraftApp {
 
         if queued_count > 0 {
             self.print_draft.remember_setup();
-            self.notify_fmt("Sent {n} documents to printer", &[("n", &queued_count.to_string())]);
+            self.notify_fmt("Sending {n} documents to the printer", &[("n", &queued_count.to_string())]);
         }
         if failed_count > 0 {
             self.notify_fmt("{n} documents could not be printed", &[("n", &failed_count.to_string())]);
@@ -544,12 +595,21 @@ fn show_file_selection(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                     d.cancel_folder_scans();
                     d.clear_previews();
                     d.items.clear();
+                    d.skipped_files.clear();
                 }
             });
 
             if d.scanning_folder {
                 ui.add_space(4.0);
                 Text::new(tl!("Scanning folder…")).shade(Shade::Muted).show(ui);
+            }
+            if !d.skipped_files.is_empty() {
+                ui.add_space(4.0);
+                let text = crate::i18n::fmt(
+                    tl!("Skipped {n} files that could not be read as PDFs: {names}"),
+                    &[("n", &d.skipped_files.len().to_string()), ("names", &skipped_names(&d.skipped_files))],
+                );
+                Text::new(text).shade(Shade::Muted).show(ui);
             }
 
             ui.add_space(8.0);
@@ -660,7 +720,12 @@ fn show_print_settings(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 
     let back_btn = FooterButton::new(tl!("Back to documents"), DialogRole::Other);
 
-    let can_print = selected_count > 0 && app.print_draft.printer.is_some() && !app.print_draft.papers_loading();
+    let checking_two_sided = app.print_draft.printer.as_deref().is_some_and(|p| app.batch_two_sided_pending(p));
+    let can_print = selected_count > 0 && app.print_draft.printer.is_some() && !app.print_draft.papers_loading() && !checking_two_sided;
+    let total_sheets = batch_sheet_count(&app.print_draft, &app.batch_print.items);
+    // Only "Fit to printable area" prints one page per sheet; other handlings impose pages, and
+    // the preview shows the source pages, so it says so instead of claiming to show sheets.
+    let one_page_per_sheet = app.print_draft.handling == Handling::Size;
     let shown = FormDialog::new(tl!("Batch Print - Settings"), Bind::bound(&mut form_state))
         .opened(Bind::bound(&mut open))
         .ok_label(tl!("Print"))
@@ -669,8 +734,8 @@ fn show_print_settings(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         .extra_buttons(vec![back_btn])
         .show(ui, |ui, _, _| {
             let summary_text = crate::i18n::fmt(
-                tl!("Batch Print: {documents} documents · {pages} total pages"),
-                &[("documents", &selected_count.to_string()), ("pages", &total_pages.to_string())],
+                tl!("Batch Print: {documents} documents · {pages} total pages · {sheets} sheets"),
+                &[("documents", &selected_count.to_string()), ("pages", &total_pages.to_string()), ("sheets", &total_sheets.to_string())],
             );
             Text::new(summary_text).role(TypeRole::Heading).show(ui);
             ui.add_space(8.0);
@@ -695,6 +760,9 @@ fn show_print_settings(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                     }
                     if printers.is_empty() {
                         Text::new(tl!("No printers found.")).shade(Shade::Muted).show(ui);
+                    }
+                    if checking_two_sided {
+                        Text::new(tl!("Checking whether the printer can print two-sided…")).shade(Shade::Muted).show(ui);
                     }
 
                     ui.add_space(6.0);
@@ -742,27 +810,35 @@ fn show_print_settings(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                     let session_id = app.batch_print.session_id;
                     let sheet_idx = app.batch_print.preview_sheet.min(total_pages.saturating_sub(1));
                     ui.horizontal(|ui| {
-                        if IconButton::new(IconId::new("chevron-left")).label(tl!("Previous sheet")).enabled(sheet_idx > 0).show(ui).clicked() {
+                        let (previous, next, counter) = if one_page_per_sheet {
+                            (tl!("Previous sheet"), tl!("Next sheet"), tl!("Sheet {s} / {n}"))
+                        } else {
+                            (tl!("Previous page"), tl!("Next page"), tl!("Page {s} / {n}"))
+                        };
+                        if IconButton::new(IconId::new("chevron-left")).label(previous).enabled(sheet_idx > 0).show(ui).clicked() {
                             app.batch_print.preview_sheet = sheet_idx.saturating_sub(1);
                         }
-                        let sheet_text =
-                            crate::i18n::fmt(tl!("Sheet {s} / {n}"), &[("s", &(sheet_idx + 1).to_string()), ("n", &total_pages.max(1).to_string())]);
+                        let sheet_text = crate::i18n::fmt(counter, &[("s", &(sheet_idx + 1).to_string()), ("n", &total_pages.max(1).to_string())]);
                         Text::new(sheet_text).show(ui);
-                        if IconButton::new(IconId::new("chevron-right"))
-                            .label(tl!("Next sheet"))
-                            .enabled(sheet_idx + 1 < total_pages)
-                            .show(ui)
-                            .clicked()
-                        {
+                        if IconButton::new(IconId::new("chevron-right")).label(next).enabled(sheet_idx + 1 < total_pages).show(ui).clicked() {
                             app.batch_print.preview_sheet = sheet_idx.saturating_add(1);
                         }
                     });
+
+                    if !one_page_per_sheet {
+                        let note = crate::i18n::fmt(
+                            tl!("The preview shows each page on its own. With this handling the pages print on {sheets} sheets."),
+                            &[("sheets", &total_sheets.to_string())],
+                        );
+                        Text::new(note).shade(Shade::Muted).show(ui);
+                    }
 
                     ui.add_space(4.0);
 
                     if !all_sizes.is_empty() {
                         let p = sheet_idx;
-                        if !app.batch_print.preview_cache.contains_key(&p) {
+                        let failed = app.batch_print.preview_failed.contains(&(p, is_grayscale));
+                        if !failed && !app.batch_print.preview_cache.contains_key(&p) {
                             if let Some((gray, img)) = app.batch_print.preview_ready.remove(&p)
                                 && gray == is_grayscale
                             {
@@ -780,11 +856,13 @@ fn show_print_settings(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                                     }
                                 }
                                 #[cfg(target_arch = "wasm32")]
-                                if let Some((bytes, doc_p)) = find_page_render_source_sync(&app.batch_print.items, &app.session, p)
-                                    && let Some(img) =
-                                        render_bytes_image(bytes, doc_p, all_sizes.get(p).copied().unwrap_or((595.0, 842.0)), is_grayscale)
-                                {
-                                    insert_preview_texture(&ctx, &mut app.batch_print.preview_cache, p, img);
+                                match find_page_render_source_sync(&app.batch_print.items, &app.session, p).and_then(|(bytes, doc_p)| {
+                                    render_bytes_image(bytes, doc_p, all_sizes.get(p).copied().unwrap_or((595.0, 842.0)), is_grayscale)
+                                }) {
+                                    Some(img) => insert_preview_texture(&ctx, &mut app.batch_print.preview_cache, p, img),
+                                    None => {
+                                        app.batch_print.preview_failed.insert((p, is_grayscale));
+                                    }
                                 }
                             }
                         }
@@ -799,6 +877,8 @@ fn show_print_settings(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                                 egui::vec2(max_preview.y * aspect, max_preview.y)
                             };
                             ui.image((texture.id(), preview_size));
+                        } else if failed {
+                            Text::new(tl!("No preview for this page: it could not be read.")).shade(Shade::Muted).show(ui);
                         } else {
                             Text::new(tl!("Rendering preview…")).shade(Shade::Muted).show(ui);
                         }
@@ -828,6 +908,32 @@ fn show_print_settings(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         app.batch_print.clear();
         app.batch_print.open = false;
     }
+}
+
+/// The first few skipped file names, for a notice that stays one line.
+fn skipped_names(names: &[String]) -> String {
+    const SHOWN: usize = 5;
+    let mut text = names.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ");
+    if names.len() > SHOWN {
+        text.push_str(", …");
+    }
+    text
+}
+
+/// How many sheets the selected documents print on with the draft's handling: each document
+/// is its own job, so their sheets add up. A document whose layout fails counts its pages.
+fn batch_sheet_count(draft: &PrintDraft, items: &[BatchPrintItem]) -> usize {
+    items
+        .iter()
+        .filter(|i| i.selected)
+        .map(|item| {
+            draft
+                .settings(item.page_count, &item.page_labels)
+                .ok()
+                .and_then(|settings| print::layout(&item.page_sizes, &settings).ok())
+                .map_or(item.page_sizes.len(), |sheets| sheets.len())
+        })
+        .fold(0usize, usize::saturating_add)
 }
 
 fn insert_preview_texture(ctx: &egui::Context, cache: &mut HashMap<usize, egui::TextureHandle>, page: usize, img: egui::ColorImage) {
@@ -988,11 +1094,15 @@ mod tests {
         assert!(draft.items.iter().all(|i| i.selected && !i.is_tab && i.page_count > 0));
         // A scanned folder keeps paths, not file contents: printing and previews read on demand.
         assert!(draft.items.iter().all(|i| i.bytes.is_none() && i.path.is_some()));
+        // The unreadable PDF is named, not silently dropped; a non-PDF file is not a skip.
+        assert_eq!(draft.skipped_files, vec!["corrupt.pdf".to_string()]);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn scanned(name: &str) -> ScannedPdf {
-        ScannedPdf { name: name.to_string(), path: PathBuf::from(name), page_sizes: vec![(595.0, 842.0)], page_labels: vec!["1".to_string()] }
+    fn scanned(name: &str) -> FolderScan {
+        let pdf =
+            ScannedPdf { name: name.to_string(), path: PathBuf::from(name), page_sizes: vec![(595.0, 842.0)], page_labels: vec!["1".to_string()] };
+        FolderScan { pdfs: vec![pdf], skipped: Vec::new() }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1004,23 +1114,23 @@ mod tests {
         draft.begin_folder_scan(1);
         draft.cancel_folder_scans();
         assert!(!draft.scanning_folder);
-        draft.finish_folder_scan(1, vec![scanned("cleared.pdf")]);
+        draft.finish_folder_scan(1, scanned("cleared.pdf"));
         assert!(draft.items.is_empty(), "a cancelled scan leaves the cleared list empty");
 
         // Two scans out: the first to finish keeps the indicator on until the last one does.
         draft.begin_folder_scan(2);
         draft.begin_folder_scan(3);
-        draft.finish_folder_scan(2, vec![scanned("a.pdf")]);
+        draft.finish_folder_scan(2, scanned("a.pdf"));
         assert!(draft.scanning_folder, "another scan is still running");
         assert_eq!(draft.items.len(), 1);
-        draft.finish_folder_scan(3, vec![scanned("b.pdf")]);
+        draft.finish_folder_scan(3, scanned("b.pdf"));
         assert!(!draft.scanning_folder);
         assert_eq!(draft.items.len(), 2);
 
         // A scan that finishes after the user moved on to settings never joins the print job.
         draft.begin_folder_scan(4);
         draft.step = BatchPrintStep::Settings;
-        draft.finish_folder_scan(4, vec![scanned("late.pdf")]);
+        draft.finish_folder_scan(4, scanned("late.pdf"));
         assert_eq!(draft.items.len(), 2, "an unreviewed file is not added in the settings step");
         assert!(!draft.scanning_folder);
     }
@@ -1072,6 +1182,83 @@ mod tests {
         jobs.run_all();
         app.poll_print();
         assert_eq!(spooled.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_failed_preview_render_is_not_asked_for_again() {
+        let jobs = Arc::new(ManualJobs::new());
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.print_tasks = PrintTasks::new(jobs.clone(), craft::host::Wake::none());
+        app.batch_print.open = true;
+        app.batch_print.session_id = 7;
+        let key = (7, 0, app.print_draft.grayscale);
+        app.print_tasks.batch_previews.submit(key, Priority::VISIBLE, |_| None);
+        jobs.run_all();
+        app.poll_batch_print();
+        assert!(app.batch_print.preview_failed.contains(&(0, key.2)), "the failure is remembered");
+        // A changed selection or setting clears previews, and with them the failure, to try again.
+        app.batch_print.clear_previews();
+        assert!(app.batch_print.preview_failed.is_empty());
+    }
+
+    #[test]
+    fn sheet_count_follows_the_handling() {
+        let mut draft = BatchPrintDraft::default();
+        let item = sample_item(&mut draft, "five.pdf", 5, false);
+        let items = vec![item];
+        let mut print = PrintDraft::default();
+        print.set_handling(Handling::Size);
+        let one_per_sheet = batch_sheet_count(&print, &items);
+        print.set_handling(Handling::Multiple);
+        let imposed = batch_sheet_count(&print, &items);
+        assert!(imposed < one_per_sheet, "several pages share a sheet: {imposed} vs {one_per_sheet}");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn batch_print_reads_folder_files_on_the_print_job_thread() {
+        struct TempDir(PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = TempDir(std::env::temp_dir().join(format!("pdfcraft-batch-print-bg-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        std::fs::create_dir_all(&dir.0).unwrap();
+        std::fs::write(dir.0.join("doc.pdf"), include_bytes!("../../tests/data/form.pdf")).unwrap();
+
+        let jobs = Arc::new(ManualJobs::new());
+        let mut app = PdfCraftApp::for_unit_tests();
+        let ctx = egui::Context::default();
+        app.set_option(&ctx, "language", "en").unwrap();
+        app.print_tasks = PrintTasks::new(jobs.clone(), craft::host::Wake::none());
+        let spooled = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let sent = spooled.clone();
+        app.spooler = Some(Arc::new(move |_pdf, _job| {
+            sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(String::new())
+        }));
+        app.batch_print.open = true;
+        app.batch_print.add_folder_pdfs(&dir.0);
+        assert_eq!(app.batch_print.items.len(), 1);
+        app.print_draft.printer = Some("Office".into());
+        app.print_draft.papers_loading = None;
+
+        assert!(app.print_batch_now(&ctx));
+        jobs.run_all();
+        app.poll_print();
+        assert_eq!(spooled.load(std::sync::atomic::Ordering::SeqCst), 1, "the folder file is printed from its path");
+
+        // Queued without touching the file: removing it before the job runs makes the job fail,
+        // which only happens if the read is the job's, not the dialog's.
+        app.batch_print.select_all(true);
+        assert!(app.print_batch_now(&ctx));
+        std::fs::remove_file(dir.0.join("doc.pdf")).unwrap();
+        jobs.run_all();
+        app.poll_print();
+        assert_eq!(spooled.load(std::sync::atomic::Ordering::SeqCst), 1, "the missing file is not spooled");
     }
 
     #[cfg(not(target_arch = "wasm32"))]
