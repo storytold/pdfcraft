@@ -1229,11 +1229,6 @@ pub(crate) fn remove_counted(
                     cat.remove(b"OpenAction");
                 }
                 strip_field_actions(doc, &mut cat)?;
-                for r in unreached_actions(doc)? {
-                    doc.update_dict(r, |d| {
-                        d.remove(b"A");
-                    })?;
-                }
                 if let Some(n) = names.as_mut() {
                     n.remove(b"JavaScript");
                 }
@@ -1287,6 +1282,16 @@ pub(crate) fn remove_counted(
         cat.set(b"Names".to_vec(), Object::Dict(n));
     }
     doc.set(root, Object::Dict(cat));
+    // Widgets and screens that hold an action but that neither a page nor the field walk reaches
+    // (#9438). The sweep follows the catalog as written above, so the open action and scripts
+    // removed there no longer count, and a chain of them nested past a walk's depth can't stop it.
+    if which.contains(&Hidden::LinksActionsScripts) {
+        for r in unreached_actions(doc)? {
+            doc.update_dict(r, |d| {
+                d.remove(b"A");
+            })?;
+        }
+    }
     // Metadata, private data, associated files and additional actions on every object that
     // still owns them (the catalog and pages included).
     let keys: Vec<&[u8]> = OWNED.iter().filter(|o| which.contains(&o.0)).map(|o| o.1).collect();
