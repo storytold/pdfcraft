@@ -71,69 +71,6 @@ pub(crate) fn tree_root(doc: &Document) -> Option<Dict> {
     cat.get(b"StructTreeRoot").map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned())
 }
 
-/// Most nodes, `/Nums` pairs inspected and the deepest `/Kids` level a parent-tree index reads.
-const MAX_TREE_NODES: usize = 1 << 16;
-const MAX_TREE_PAIRS: usize = 1 << 20;
-const MAX_TREE_DEPTH: usize = 32;
-
-/// A number-tree node's readable `/Limits`.
-fn limits(doc: &Document, node: &Dict) -> Option<(i64, i64)> {
-    let limits = node.get(b"Limits").and_then(|l| doc.resolve(l).as_array().cloned())?;
-    let bound = |i: usize| limits.get(i).and_then(|o| doc.resolve(o).as_int());
-    Some((bound(0)?, bound(1)?))
-}
-
-/// The structure tree's `/ParentTree` number tree (ISO 32000-1 §7.9.7, §14.7.4.4) as key → value,
-/// read once per check. An entry counts only where its node's `/Limits`, and those of every node
-/// above it, admit its key; a node without readable limits admits every key, and the first of
-/// duplicate keys wins. A node met again by reference is read only where its limits first admit it. Nodes, pairs or levels past
-/// the bounds are left out, so their keys find nothing.
-pub(crate) fn parent_tree(doc: &Document) -> HashMap<i64, Object> {
-    let mut out = HashMap::new();
-    let Some(root) = tree_root(doc).and_then(|t| t.get(b"ParentTree").cloned()) else { return out };
-    let mut seen: HashSet<ObjRef> = HashSet::new();
-    let Some(root_dict) = doc.resolve(&root).as_dict().cloned() else { return out };
-    let mut stack = vec![(root.as_ref(), root_dict, 0usize, i64::MIN, i64::MAX)];
-    let (mut nodes, mut pairs) = (0usize, 0usize);
-    while let Some((r, d, depth, lo, hi)) = stack.pop() {
-        nodes = nodes.saturating_add(1);
-        if nodes > MAX_TREE_NODES {
-            break;
-        }
-        let (lo, hi) = match limits(doc, &d) {
-            Some((a, b)) => (lo.max(a), hi.min(b)),
-            None => (lo, hi),
-        };
-        if lo > hi || r.is_some_and(|r| !seen.insert(r)) {
-            continue;
-        }
-        if let Some(nums) = d.get(b"Nums").and_then(|n| doc.resolve(n).as_array().cloned()) {
-            for [k, v] in nums.as_chunks::<2>().0 {
-                pairs = pairs.saturating_add(1);
-                if pairs > MAX_TREE_PAIRS {
-                    return out;
-                }
-                if let Some(k) = doc.resolve(k).as_int()
-                    && lo <= k
-                    && k <= hi
-                {
-                    out.entry(k).or_insert_with(|| v.clone());
-                }
-            }
-        }
-        if depth < MAX_TREE_DEPTH
-            && let Some(kids) = d.get(b"Kids").and_then(|k| doc.resolve(k).as_array().cloned())
-        {
-            let room = MAX_TREE_NODES.saturating_sub(nodes).saturating_sub(stack.len());
-            let fresh = kids.iter().filter(|k| k.as_ref().is_none_or(|r| !seen.contains(&r)));
-            let kids = fresh.take(room).filter_map(|k| Some((k.as_ref(), doc.resolve(k).as_dict().cloned()?)));
-            let kids: Vec<_> = kids.map(|(kr, kd)| (kr, kd, depth.saturating_add(1), lo, hi)).collect();
-            stack.extend(kids.into_iter().rev());
-        }
-    }
-    out
-}
-
 /// The standard type of a structure type through the role map.
 pub(crate) fn standard(doc: &Document, role_map: &Dict, s: &[u8]) -> Vec<u8> {
     let mut t = s.to_vec();

@@ -2313,6 +2313,48 @@ fn elements_sharing_one_large_k_array_still_link_past_the_target_cache() {
     assert_eq!(untagged_findings(&pdf(&objects, "")), ["Page 1: 1 untagged content item"]);
 }
 
+#[test]
+fn a_parent_tree_naming_one_kid_many_times_still_resolves_its_keys() {
+    // The root names the leaf holding keys 2 to 10 ten thousand times; it is read once where it
+    // first fits, and its keys resolve as with one mention.
+    let tree = format!("<< /Kids [10 0 R {}] >>", vec!["11 0 R"; 10_000].join(" "));
+    for image in LINKED {
+        let tagged = loose_xobject_page_in("q 10 0 0 10 0 0 cm /Im Do Q", image, "", "", &tree);
+        assert_eq!(untagged_findings(&tagged), Vec::<String>::new(), "{image}");
+    }
+    let loose = loose_xobject_page_in("q 10 0 0 10 0 0 cm /Im Do Q", "/StructParent 4", "", "", &tree);
+    assert_eq!(untagged_findings(&loose), ["Page 1: 1 untagged content item"]);
+}
+
+#[test]
+fn an_element_too_large_to_cache_keeps_its_answer_for_each_redraw() {
+    // One element whose /K lists more OBJRs than the target cache holds links image /L and not
+    // /U; /L drawn many times stays tagged on every draw, and /U is still reported.
+    let mut kids = vec!["<< /Type /OBJR /Obj 9 0 R >>".to_string()];
+    kids.extend((0..70_000).map(|i| format!("<< /Type /OBJR /Obj {} 0 R >>", 1_000 + i)));
+    let image = |key: usize| {
+        format!(
+            "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /StructParent {key} /Length 1 >>
+stream
+ 
+endstream"
+        )
+    };
+    let objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /StructTreeRoot 5 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /XObject << /L 9 0 R /U 10 0 R >> >> >>".into(),
+        stream(&format!("{} q 10 0 0 10 0 0 cm /U Do Q", "q 10 0 0 10 0 0 cm /L Do Q ".repeat(200))),
+        "<< /Type /StructTreeRoot /ParentTree 6 0 R >>".into(),
+        "<< /Nums [0 7 0 R 1 7 0 R] >>".into(),
+        "<< /Type /StructElem /S /Figure /K 8 0 R >>".into(),
+        format!("[{}]", kids.join(" ")),
+        image(0),
+        image(1),
+    ];
+    assert_eq!(untagged_findings(&pdf(&objects, "")), ["Page 1: 1 untagged content item"]);
+}
+
 fn untagged_findings(doc: &Document) -> Vec<String> {
     let r = checked(doc, &[Rule::TaggedContent]);
     r.result(Rule::TaggedContent).unwrap().findings.iter().map(|f| f.message.clone()).collect()

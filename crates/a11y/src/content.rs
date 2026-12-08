@@ -27,6 +27,9 @@ pub(crate) struct Scan {
     objr_targets: HashMap<Element, Option<HashSet<ObjRef>>>,
     /// Entries and targets held in `objr_targets`, at most [`MAX_CACHED_TARGETS`].
     cached: usize,
+    /// (Element, XObject) → linked, for elements too large for `objr_targets`; at most
+    /// [`MAX_UNCACHED_RESULTS`] entries.
+    uncached: HashMap<(Element, ObjRef), bool>,
     /// The parent tree, read the first time an XObject's `/StructParent` is looked up.
     parent_tree: Option<HashMap<i64, Object>>,
 }
@@ -36,6 +39,10 @@ const MAX_FORM_DEPTH: usize = 12;
 /// Entries plus OBJR targets the per-element cache may hold over a check. An element whose targets
 /// would pass it is not cached: each lookup through it scans its `/K` again.
 const MAX_CACHED_TARGETS: usize = 1 << 16;
+
+/// Answers kept for elements the per-element cache refused, so an image drawn again through one
+/// is not rescanned. Past it each such lookup scans again.
+const MAX_UNCACHED_RESULTS: usize = 1 << 14;
 
 /// A parent-tree value: an indirect structure element, shared by every key that names it, or a
 /// direct one, known by its key.
@@ -51,14 +58,20 @@ fn objr_kids(doc: &Document, e: &Dict) -> Option<Vec<ObjRef>> {
     if !e.contains(b"S") {
         return None;
     }
-    let kids = match e.get(b"K").map(|k| (*doc.resolve(k)).clone()) {
-        Some(Object::Array(a)) => a,
-        Some(k) => vec![k],
-        None => Vec::new(),
+    let mut held = None;
+    let kids = match e.get(b"K").map(|k| crate::parent_tree::in_place(doc, k, &mut held)) {
+        Some(Object::Array(a)) => a.as_slice(),
+        Some(k) => std::slice::from_ref(k),
+        None => &[],
     };
     let objr = |d: &Dict| d.get(b"Type").map(|t| doc.resolve(t)).and_then(|t| t.as_name().map(|n| n == b"OBJR")).unwrap_or(false);
-    let targets = kids.iter().filter_map(|k| doc.resolve(k).as_dict().filter(|d| objr(d)).and_then(|d| d.get(b"Obj")).and_then(Object::as_ref));
-    Some(targets.collect())
+    let mut targets = Vec::new();
+    for k in kids {
+        let mut kid = None;
+        let d = crate::parent_tree::in_place(doc, k, &mut kid).as_dict().filter(|d| objr(d));
+        targets.extend(d.and_then(|d| d.get(b"Obj")).and_then(Object::as_ref));
+    }
+    Some(targets)
 }
 
 impl Scan {
@@ -104,11 +117,14 @@ impl Walk<'_> {
     fn linked(&mut self, r: ObjRef, x: &Dict) -> bool {
         let Some(key) = x.get(b"StructParent").and_then(|o| self.doc.resolve(o).as_int()) else { return false };
         let doc = self.doc;
-        let tree = self.scan.parent_tree.get_or_insert_with(|| crate::alt::parent_tree(doc));
+        let tree = self.scan.parent_tree.get_or_insert_with(|| crate::parent_tree::parent_tree(doc));
         let Some(v) = tree.get(&key) else { return false };
         let id = v.as_ref().map_or(Element::Direct(key), Element::Indirect);
         if let Some(targets) = self.scan.objr_targets.get(&id) {
             return targets.as_ref().is_some_and(|t| t.contains(&r));
+        }
+        if let Some(&linked) = self.scan.uncached.get(&(id, r)) {
+            return linked;
         }
         let kids = doc.resolve(v).as_dict().and_then(|e| objr_kids(doc, e));
         let linked = kids.as_ref().is_some_and(|k| k.contains(&r));
@@ -116,6 +132,8 @@ impl Walk<'_> {
         if cost <= MAX_CACHED_TARGETS.saturating_sub(self.scan.cached) {
             self.scan.cached = self.scan.cached.saturating_add(cost);
             self.scan.objr_targets.insert(id, kids.map(|k| k.into_iter().collect()));
+        } else if self.scan.uncached.len() < MAX_UNCACHED_RESULTS {
+            self.scan.uncached.insert((id, r), linked);
         }
         linked
     }
