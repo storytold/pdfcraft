@@ -1727,6 +1727,42 @@ fn no_thickness_in_text_box_properties_takes_the_circle_away() {
     assert_eq!(s.comment_prefs.style(CommentTool::TextBox).border_shape, BorderShape::Rectangle, "the default for new text boxes");
 }
 
+/// A polygon without a fill: choosing a fill colour in Properties enables Fill opacity in the same dialog, and one OK
+/// applies both, without first applying the colour and opening Properties again (#9480).
+#[test]
+fn a_fill_chosen_in_properties_takes_its_opacity_in_the_same_dialog() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    let mut h = harness(|_| {});
+    let shape = pdfcraft_engine::Shape::Polygon { vertices: vec![[60.0, 60.0], [200.0, 60.0], [130.0, 160.0]], cloud: false };
+    let style = pdfcraft_engine::Style::default_for(&shape);
+    assert_eq!(style.fill, None, "the polygon starts without a fill");
+    let ctx_h = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(
+        &ctx_h,
+        pdfcraft_engine::Edit::AddAnnotation(pdfcraft_engine::NewAnnotation {
+            page: 0,
+            shape,
+            style,
+            contents: String::new(),
+            author: "Tester".into(),
+        })
+    ));
+    h.run_steps(2);
+    open_comment_props(&mut h, 0, 0);
+    h.run_steps(2);
+    let fill_opacity_off = |h: &Harness<'static, PdfCraftApp>| h.get_by_role_and_label(Role::Slider, "Fill opacity").accesskit_node().is_disabled();
+    assert!(fill_opacity_off(&h), "no fill, nothing for its opacity to set");
+    set_prop(&mut h, PROP_FILL, FieldValue::Color([0.0, 0.6, 0.2]));
+    assert!(!fill_opacity_off(&h), "the fill just chosen can take an opacity");
+    set_prop(&mut h, "fill_opacity", FieldValue::Number(40.0));
+    accept_props(&mut h);
+    let s = h.state();
+    let p = s.session.get(s.views[0].id).unwrap().comment_props(0, 0).unwrap();
+    assert!(p.fill.is_some(), "the fill is on");
+    assert_eq!((p.opacity, p.fill_opacity), (1.0, Some(0.4)), "the line stays opaque, the fill takes 40 %");
+}
+
 /// A filled rectangle's line and fill, and a text box's text, border and fill, each take an
 /// opacity of their own in Properties; Make Properties Default carries them into the tool, so
 /// the next rectangle is drawn with a see-through fill and an opaque line.

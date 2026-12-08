@@ -265,8 +265,9 @@ fn comment_props_dialog<'b>(
             Param::number("font_size", tl!("Font size"), 12.0, 0.5, 1).bounds(Some(1.0), Some(400.0)).unit(UnitKind::Points),
         ));
     }
-    // One opacity for the whole comment, or each part's of its own; a part not drawn is disabled.
-    let (fill, text) = parts_shown(o);
+    // One opacity for the whole comment, or each part's of its own; a part not drawn is disabled. What is drawn is
+    // the dialog's, so a fill chosen here takes its opacity here too, before OK (#9480).
+    let (fill, text) = parts_shown(&edited(o, fields));
     match (o.text_opacity.is_some(), o.fill_opacity.is_some()) {
         (true, _) => {
             rows.push(PropertyRow::field(opacity_row("text_opacity", tl!("Text opacity"), true)));
