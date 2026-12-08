@@ -1,5 +1,4 @@
 use std::cell::RefCell;
-use std::time::SystemTime;
 
 use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, EditEvent, IconId, ItemSource, ReorderKeys};
 use craft::theme::variant::Tone;
@@ -112,7 +111,7 @@ struct RowData {
 fn row_data(app: &mut PdfCraftApp, checks: &[Result<usize, String>]) -> Vec<RowData> {
     let conflicts = app.combine_conflicts.per_file.clone();
     let twice = app.combine_tab.duplicate_warnings(&app.combine_draft);
-    let now = SystemTime::now();
+    let now = crate::platform::wall_time();
     app.combine_draft
         .iter()
         .enumerate()
@@ -289,7 +288,7 @@ pub(super) fn table(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> Option<RowActio
         CombineKey::Page(..) => None,
     });
     if let Some(id) = locked {
-        let entries = [Entry::new(id, tl!("Unlock…")).icon(IconId::new("lock-open"))];
+        let entries = [Entry::new(id, tl!("Unlock…")).icon(IconId::new("lock_open"))];
         if let Some(id) = Menu::context(tl!("File"), &out.response).pick(ui, &entries).picked {
             action = Some(RowAction::Unlock(Some(id)));
         }
