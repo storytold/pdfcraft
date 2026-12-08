@@ -3638,19 +3638,7 @@ fn form_fields_read_a_document_timestamp_field_as_signed() {
         "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Timestamp_1) /Rect [0 0 0 0] /P 3 0 R /F 132 /V 5 0 R >>".into(),
         "<< /Type /DocTimeStamp /SubFilter /ETSI.RFC3161 /ByteRange [0 10 20 10] /Contents <3080> >>".into(),
     ];
-    let mut pdf = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (i, o) in objs.iter().enumerate() {
-        offsets.push(pdf.len());
-        pdf.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
-    }
-    let xref = pdf.len();
-    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-    for o in offsets {
-        pdf.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
-    }
-    pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
-    std::fs::write(dir.join("stamped.pdf"), pdf).unwrap();
+    std::fs::write(dir.join("stamped.pdf"), pdf_of(&objs.iter().map(String::as_str).collect::<Vec<_>>())).unwrap();
     let mut a = auto(&dir);
     let doc = ok(&mut a, "doc_open", json!({ "path": "stamped.pdf" }))["doc"].as_u64().unwrap();
     let listed = ok(&mut a, "sign_list", json!({ "doc": doc }))["signatures"][0].clone();
@@ -3660,6 +3648,30 @@ fn form_fields_read_a_document_timestamp_field_as_signed() {
     assert_eq!(field["signed"], json!(true), "the field is filled, as sign_list says: {field}");
     assert_eq!(field["doc_timestamp"], json!(true), "and it is a document timestamp: {field}");
     assert_eq!(field["signer"], listed["signer"], "the same signer as sign_list: {field}");
+}
+
+/// The signature list stops at its bounds and passes over a field named longer than it reads: such a field
+/// has no row there, and form_fields reads it from its own /V instead of calling it unsigned (#9476 review).
+#[test]
+fn form_fields_read_a_signature_field_the_signature_list_passes_over() {
+    let dir = workdir("form-fields-unlisted-signature");
+    let name = "s".repeat(5000);
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 6 0 R] >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [4 0 R 6 0 R] >>".into(),
+        format!("<< /Type /Annot /Subtype /Widget /FT /Sig /T ({name}) /Rect [0 0 0 0] /P 3 0 R /F 132 /V 5 0 R >>"),
+        "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 10 20 10] /Contents <3080> >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Empty) /Rect [0 0 0 0] /P 3 0 R /F 132 >>".into(),
+    ];
+    std::fs::write(dir.join("long.pdf"), pdf_of(&objs.iter().map(String::as_str).collect::<Vec<_>>())).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "long.pdf" }))["doc"].as_u64().unwrap();
+    let fields = ok(&mut a, "form_fields", json!({ "doc": doc }))["fields"].clone();
+    let field = |n: &str| fields.as_array().unwrap().iter().find(|f| f["name"] == n).cloned().unwrap_or_else(|| panic!("{n}: {fields}"));
+    let long = field(&name);
+    assert_eq!((long["signed"].clone(), long["doc_timestamp"].clone()), (json!(true), json!(false)), "signed, by its /V: {long}");
+    assert_eq!(field("Empty")["signed"], json!(false), "the empty field stays unsigned");
 }
 
 #[test]

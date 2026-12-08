@@ -295,6 +295,8 @@ impl Automation {
 
     pub(crate) fn form_fields(&self, a: &Args) -> Result<Value> {
         let doc = self.doc(a)?;
+        // The file's objects, read once and only for a signature field the signature list has no row for.
+        let cos = std::cell::OnceCell::new();
         let out: Vec<Value> = doc
             .form
             .iter()
@@ -354,13 +356,28 @@ impl Automation {
                     // `Timestamp_1` that way): signed, with the timestamp authority as signer, as
                     // sign_list reads it, and doc_timestamp telling it from a signature.
                     let sig = doc.signatures.iter().find(|s| s.field_ref == Some(f.obj));
-                    let signed = sig.is_some_and(|s| s.signed);
-                    o.insert("signed".into(), json!(signed));
-                    if let Some(s) = sig.filter(|_| signed) {
-                        o.insert("doc_timestamp".into(), json!(s.doc_timestamp));
-                        o.insert("signer".into(), json!(s.signer));
-                        o.insert("date".into(), json!(s.date));
-                        o.insert("reason".into(), json!(s.reason));
+                    match sig {
+                        Some(s) => {
+                            o.insert("signed".into(), json!(s.signed));
+                            if s.signed {
+                                o.insert("doc_timestamp".into(), json!(s.doc_timestamp));
+                                o.insert("signer".into(), json!(s.signer));
+                                o.insert("date".into(), json!(s.date));
+                                o.insert("reason".into(), json!(s.reason));
+                            }
+                        }
+                        // The signature list stops at its bounds (and passes over a field named past its longest
+                        // name), so a field it has no row for is read from its own /V: signed or not, and a
+                        // timestamp or not, without the signer the list would have read.
+                        None => {
+                            let value =
+                                cos.get_or_init(|| pdfcraft_cos::Document::open_with_password(doc.bytes.clone(), doc.password.as_deref()).ok());
+                            let stamp = value.as_ref().and_then(|c| signature_value(c, f.obj));
+                            o.insert("signed".into(), json!(stamp.is_some()));
+                            if let Some(doc_timestamp) = stamp {
+                                o.insert("doc_timestamp".into(), json!(doc_timestamp));
+                            }
+                        }
                     }
                 }
                 match f.kind {
@@ -966,4 +983,13 @@ impl Automation {
         out["filled_fields"] = json!(doc.form.iter().filter(|f| !f.value.is_empty()).count());
         Ok(out)
     }
+}
+
+/// Whether the signature field `field` holds a signature dictionary as its /V, and if so whether it is a document
+/// timestamp (`/Type /DocTimeStamp`).
+fn signature_value(cos: &pdfcraft_cos::Document, field: pdfcraft_cos::ObjRef) -> Option<bool> {
+    let field = cos.get(field);
+    let value = cos.resolve(field.as_dict()?.get(b"V")?);
+    let value = value.as_dict()?;
+    Some(value.get(b"Type").map(|t| cos.resolve(t)).is_some_and(|t| t.as_name() == Some(b"DocTimeStamp")))
 }
