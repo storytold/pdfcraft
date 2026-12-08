@@ -1,5 +1,5 @@
 //! Search & Redact patterns (Acrobat's Find Text ▸ Patterns): phone numbers, email addresses,
-//! credit card numbers, US Social Security numbers, dates and IBANs. Each matcher works on a page's
+//! credit card numbers, US Social Security numbers, dates, IBANs and IP addresses. Each matcher works on a page's
 //! text as characters and returns character ranges; callers map them to glyphs and areas.
 
 use std::ops::Range;
@@ -12,9 +12,12 @@ pub enum Pattern {
     Ssn,
     Date,
     Iban,
+    Ipv4,
+    Ipv6,
 }
 
-pub const PATTERNS: [Pattern; 6] = [Pattern::Phone, Pattern::Email, Pattern::CreditCard, Pattern::Ssn, Pattern::Date, Pattern::Iban];
+pub const PATTERNS: [Pattern; 8] =
+    [Pattern::Phone, Pattern::Email, Pattern::CreditCard, Pattern::Ssn, Pattern::Date, Pattern::Iban, Pattern::Ipv4, Pattern::Ipv6];
 
 impl Pattern {
     pub fn label(self) -> &'static str {
@@ -25,6 +28,8 @@ impl Pattern {
             Pattern::Ssn => "Social Security Numbers",
             Pattern::Date => "Dates",
             Pattern::Iban => "IBAN Numbers",
+            Pattern::Ipv4 => "IPv4 Addresses",
+            Pattern::Ipv6 => "IPv6 Addresses",
         }
     }
 
@@ -36,6 +41,8 @@ impl Pattern {
             Pattern::Ssn => "ssn",
             Pattern::Date => "date",
             Pattern::Iban => "iban",
+            Pattern::Ipv4 => "ipv4",
+            Pattern::Ipv6 => "ipv6",
         }
     }
 
@@ -571,6 +578,129 @@ fn iban_length(country: &str) -> Option<usize> {
     IBAN_LENGTHS.iter().find(|(code, _)| *code == country).map(|&(_, len)| len)
 }
 
+fn ipv4(s: &[char], i: usize) -> Option<usize> {
+    if !digit(s.get(i))
+        || word(i.checked_sub(1).and_then(|p| s.get(p)))
+        || s.get(i.wrapping_sub(1)) == Some(&'.') && digit(i.checked_sub(2).and_then(|p| s.get(p)))
+    {
+        return None;
+    }
+    let mut j = i;
+    for octet in 0..4 {
+        let start = j;
+        let mut value: u32 = 0;
+        while j < s.len() && digit(s.get(j)) && j - start < 3 {
+            value = value * 10 + (s[j] as u32 - '0' as u32);
+            j += 1;
+        }
+        if j == start || value > 255 || digit(s.get(j)) {
+            return None;
+        }
+        if octet < 3 {
+            if s.get(j) != Some(&'.') {
+                return None;
+            }
+            j += 1;
+        }
+    }
+    if digit(s.get(j)) || word(s.get(j)) || s.get(j) == Some(&'.') && digit(s.get(j + 1)) {
+        return None;
+    }
+    Some(j - i)
+}
+
+fn hex_group(s: &[char], mut j: usize) -> Option<usize> {
+    let start = j;
+    while j < s.len() && s[j].is_ascii_hexdigit() && j - start < 4 {
+        j += 1;
+    }
+    if j == start || s.get(j).is_some_and(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(j)
+}
+
+fn hex_tail(s: &[char], j: usize) -> bool {
+    s.get(j).is_some_and(|c| c.is_ascii_alphanumeric() || *c == ':')
+}
+
+fn ipv6(s: &[char], i: usize) -> Option<usize> {
+    if i > 0 && (s[i - 1].is_ascii_hexdigit() || s[i - 1] == ':') {
+        return None;
+    }
+    let mut j = i;
+    let mut groups = 0usize;
+    let mut compressed = false;
+    if s.get(j) == Some(&':') {
+        if s.get(j + 1) != Some(&':') {
+            return None;
+        }
+        j += 2;
+        if let Some(end) = hex_group(s, j) {
+            groups += 1;
+            j = end;
+        } else if hex_tail(s, j) {
+            return None;
+        }
+        while s.get(j) == Some(&':') {
+            if s.get(j + 1) == Some(&':') {
+                return None;
+            }
+            j += 1;
+            let end = hex_group(s, j)?;
+            groups += 1;
+            j = end;
+        }
+        if groups > 8 || hex_tail(s, j) {
+            return None;
+        }
+        return (groups > 0).then_some(j - i);
+    }
+    loop {
+        let end = hex_group(s, j)?;
+        groups += 1;
+        j = end;
+        if s.get(j) != Some(&':') {
+            break;
+        }
+        if s.get(j + 1) == Some(&':') {
+            if compressed {
+                return None;
+            }
+            compressed = true;
+            j += 2;
+            if s.get(j).is_some_and(|c| c.is_ascii_hexdigit()) {
+                let end = hex_group(s, j)?;
+                groups += 1;
+                j = end;
+            } else if s.get(j) == Some(&':') {
+                return None;
+            }
+        } else {
+            j += 1;
+            continue;
+        }
+        while s.get(j) == Some(&':') {
+            if s.get(j + 1) == Some(&':') {
+                return None;
+            }
+            j += 1;
+            let end = hex_group(s, j)?;
+            groups += 1;
+            j = end;
+        }
+        break;
+    }
+    if compressed {
+        if groups > 8 || hex_tail(s, j) {
+            return None;
+        }
+    } else if groups != 8 || hex_tail(s, j) {
+        return None;
+    }
+    Some(j - i)
+}
+
 /// Character ranges of `text` matching `pattern`.
 pub fn find(pattern: Pattern, text: &[char]) -> Vec<Range<usize>> {
     let f: fn(&[char], usize) -> Option<usize> = match pattern {
@@ -580,6 +710,8 @@ pub fn find(pattern: Pattern, text: &[char]) -> Vec<Range<usize>> {
         Pattern::Ssn => ssn,
         Pattern::Date => date,
         Pattern::Iban => iban,
+        Pattern::Ipv4 => ipv4,
+        Pattern::Ipv6 => ipv6,
     };
     let mut out = Vec::new();
     let mut i = 0;
@@ -1029,6 +1161,28 @@ mod tests {
             let digit = example[at..=at].parse::<u32>().unwrap_or(0);
             let changed = format!("{}{}{}", &example[..at], (digit + 1) % 10, &example[at + 1..]);
             assert_eq!(found(Pattern::Iban, &changed), Vec::<String>::new(), "{changed}");
+        }
+    }
+
+    #[test]
+    fn ipv4_and_ipv6_patterns_match_valid_addresses() {
+        assert_eq!(Pattern::from_id("ipv4").map(Pattern::id), Some("ipv4"));
+        assert_eq!(Pattern::from_id("ipv6").map(Pattern::id), Some("ipv6"));
+
+        if let Some(ipv4) = Pattern::from_id("ipv4") {
+            assert_eq!(found(ipv4, "Host 192.168.0.1, backup 8.8.8.8 and loopback 127.0.0.1 today"), ["192.168.0.1", "8.8.8.8", "127.0.0.1"]);
+            // An octet above 255, or too few or too many octets, is not an IPv4 address.
+            assert_eq!(found(ipv4, "not 256.0.0.1, 300.10.20.30, 192.168.0 or 192.168.0.1.5"), Vec::<String>::new());
+        }
+
+        if let Some(ipv6) = Pattern::from_id("ipv6") {
+            assert_eq!(
+                found(ipv6, "Host 2001:db8::1, loopback ::1 and link fe80::1ff:fe23:4567:890a today"),
+                ["2001:db8::1", "::1", "fe80::1ff:fe23:4567:890a"]
+            );
+            assert_eq!(found(ipv6, "full 2001:0db8:85a3:0000:0000:8a2e:0370:7334"), ["2001:0db8:85a3:0000:0000:8a2e:0370:7334"]);
+            // A group that is too long, a non-hex digit or a second "::" is not an IPv6 address.
+            assert_eq!(found(ipv6, "not 12345::1, 2001:db8::g1 or 2001:db8::1::2"), Vec::<String>::new());
         }
     }
 }
