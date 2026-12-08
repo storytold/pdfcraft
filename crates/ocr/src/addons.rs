@@ -573,7 +573,12 @@ impl<F: FnMut(&Path) -> bool> Walk<F> {
             let Ok(entry) = entry else { continue };
             let Ok(kind) = entry.file_type() else { continue };
             if kind.is_symlink() {
-                self.out.notes.push(DiscoveryNote::Link(entry.path()));
+                let path = entry.path();
+                if (self.allowed)(&path) {
+                    self.out.notes.push(DiscoveryNote::Link(path));
+                } else {
+                    self.out.outside = self.out.outside.saturating_add(1);
+                }
             } else if kind.is_dir() {
                 subdirs.push(entry.path());
             }
@@ -897,6 +902,9 @@ sha256 = sub/f.bin {abc}
         let found = discover_ocr_models(std::slice::from_ref(&r));
         assert_eq!(names(&found), ["near"]);
         assert!(found.notes.iter().any(|n| matches!(n, DiscoveryNote::Link(p) if p.ends_with("linked"))), "{:?}", found.notes);
+        let refused = discover_ocr_models_within(std::slice::from_ref(&r), |p| !p.ends_with("linked"));
+        assert!(!refused.notes.iter().any(|n| matches!(n, DiscoveryNote::Link(p) if p.ends_with("linked"))), "{:?}", refused.notes);
+        assert!(refused.outside > found.outside);
         assert!(matches!(found.models[0].verify(), Err(VerifyError::NotAFile { .. })));
     }
 

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use super::{Args, Automation, Path, Result, Value, file_access, json};
 
 impl Automation {
-    /// Find add-ons under `folder` (or the default roots), check each listed file's SHA-256
+    /// Find add-ons under `folder` (or the default roots that exist), check each listed file's SHA-256
     /// unless `verify` is false, and report shadowed duplicates and skipped folders. Only roots,
     /// folders and files inside the automation roots are read; the rest are counted, not named.
     pub(crate) fn ocr_models(&self, a: &Args) -> Result<Value> {
@@ -19,7 +19,10 @@ impl Automation {
         let verify = a.opt_bool("verify")?.unwrap_or(true);
         let (roots, refused) = match a.opt_str("folder")? {
             Some(folder) => (vec![self.resolve_for(folder, file_access::Access::Read, true)?], 0),
-            None => self.resolve_roots(defaults),
+            None => {
+                let (roots, refused) = self.resolve_roots(defaults);
+                (roots.into_iter().filter(|r| r.is_dir()).collect(), refused)
+            }
         };
         let found = discover_ocr_models_within(&roots, |p| self.readable(p));
         let mut budget = VerifyBudget::default();
@@ -106,8 +109,9 @@ mod tests {
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(addon.join("pdfcraft-ocr-model.txt"), "name = one\nengine = ocrs\n").unwrap();
         let a = Automation::new().with_root(&dir).unwrap();
-        let defaults = vec![PathBuf::from("rel-addons-root"), outside.clone()];
+        let defaults = vec![PathBuf::from("rel-addons-root"), outside.clone(), PathBuf::from("no-such-root")];
         let out = a.ocr_models_with(&Args(&json!({})), defaults).unwrap();
+        assert!(out["notes"].as_array().unwrap().is_empty(), "a missing default root is not reported: {out}");
         assert_eq!(out["models"][0]["name"], "one", "{out}");
         assert_eq!(out["outside"], 1, "{out}");
         let roots = out["roots"].as_array().unwrap();

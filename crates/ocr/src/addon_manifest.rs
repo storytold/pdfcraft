@@ -128,6 +128,9 @@ pub fn parse_manifest(text: &str) -> Result<OcrModelManifest, ManifestError> {
         let at = |reason: String| ManifestError::Line { line: index.saturating_add(1), reason };
         let (key, value) = line.split_once('=').ok_or_else(|| at(format!("{line:?} is not `key = value`")))?;
         let key = key.trim();
+        if key.is_empty() {
+            return Err(at(format!("{line:?} has no key")));
+        }
         let value = unquote(value.trim());
         if value.is_empty() {
             return Err(at(format!("{key} has no value")));
@@ -336,6 +339,12 @@ mod tests {
             ("name = a/b", "line 1: name is"),
             ("engine = Ocrs", "line 1: engine is"),
             ("words", "is not `key = value`"),
+            (
+                "name = a
+engine = ocrs
+ = x",
+                "line 3: \"= x\" has no key",
+            ),
             ("label =", "label has no value"),
             ("sha256 = det.onnx", "use `FILE HEX`"),
             ("sha256 = det.onnx abc", "not 64 hex digits"),
