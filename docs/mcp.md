@@ -1,8 +1,10 @@
 # MCP conventions
 
-Start explicitly with `pdfcraft-cli mcp [--root DIR] [--compact] [--automation-read-root DIR] [--automation-write-root DIR]`. The server uses JSON lines on
+Start explicitly with `pdfcraft-cli mcp [--root DIR] [--compact] [--automation-read-root DIR] [--automation-write-root DIR] [--headless] [--when-closed launch|headless|error]`. The server uses JSON lines on
 stdin/stdout, opens no port, and stops on EOF. `--root` confines all reads and writes, including
-commands invoked through the common tools. Logs stay on stderr.
+commands invoked through the common tools. Logs stay on stderr. With the ArtCraft Launcher's AI
+agents switch, the same command also reaches the open PdfCraft window
+([Agents in the open window](#agents-in-the-open-window)).
 
 Supply `--root` at most once, followed by a nonempty directory path. Missing operands,
 repeated roots and another long option in place of the directory are refused before any
@@ -103,8 +105,10 @@ config works across the suite) keep the agent to the folders you give it:
 - `--root DIR` still works and can be combined with these flags. Both then apply: a path must be
   inside `--root` and inside the matching automation root.
 
-`pdfcraft-cli mcp` always runs the session in its own process (there is no flag to connect it to a
-running app), so the roots cover every server it starts. The desktop app is not confined by them.
+The document tools always run in `pdfcraft-cli mcp`'s own session, so the roots cover every
+document an agent opens with them. In the open window an agent's requests are held to the agent
+folders instead ([Agents in the open window](#agents-in-the-open-window)); the person's own work
+in the window is not confined.
 
 What the roots do not cover: tools that take no path still read and change the open documents, and
 `text_extract` and the other inspection tools return their content. Keychain and Windows
@@ -116,6 +120,57 @@ without it.
 A path is checked, then opened: another program that swaps a link in between can still win that
 race, so the roots keep an agent to the files it was given rather than guarding against other
 software on the computer.
+
+## Agents in the open window
+
+The ArtCraft Launcher's *Settings › AI agents* switch (*Let AI agents use Craft apps*) lets agents
+into every Craft app; the launcher writes the one `ArtCraft` entry MCP clients use, and PdfCraft
+writes no client configuration of its own. The switch counts while the suite's `AI-MCP` flag is on
+(`ArtCraft/flags.toml` or `CRAFT_FLAGS`).
+
+- **The window.** While the switch names PdfCraft, the window serves its control channel to agents
+  on `127.0.0.1` and publishes where in its settings folder: `agent-connection.json` (port, process
+  id, the token file's path) and the token file `agent-control.token` (made once, owner-only on
+  Unix). The port is the *Control Port* setting (0: any free port); a port that is taken is tried
+  again every 5 seconds. Turning the switch off stops the server and removes the file. A run with
+  `--control` keeps its own channel instead, and a nightly lets no agents in.
+- **Preferences › AI Integrations** shows whether agents can connect and on which port, and holds
+  the agent folders and the closed-app choice. It has no switch of its own: the launcher's decides.
+  Without the `AI-MCP` flag the page says so.
+- **The agent folders.** Agents open files from the *read folder* and save to the *write folder*;
+  an empty setting is `Documents/ArtCraft/Agents/PdfCraft`, made when first used. Every file an
+  agent's request opens or saves in the window, and every file pick it answers, must lie there:
+  `ui.open`, the files a click or key it sent opens, Save and Save As, exports. Outside it the
+  request gets the refusal (`automation path rejected: outside the read root …`). Agents can't
+  change these settings, not even by clicking through Preferences.
+- **Plain `pdfcraft-cli mcp`** reads the connection file on every call, so the client's
+  configuration holds no port and no token, and the app may start, quit or change port while the
+  client stays connected. It checks that the published process is still running and makes the
+  window prove it holds the token before it sends anything derived from it (the challenge
+  handshake); a file a crashed run left is ignored and removed on the next start.
+  - `ui_state`, `ui_inspect`, `ui_screenshot`, `ui_open`, `ui_command` and `control_call` (any
+    `ui.*` method, such as `ui.click`, `ui.key`, `ui.pick` or `ui.quit`) drive the open window.
+  - The document tools don't reach the window's tabs yet: while the window is open they run in the
+    command's own session, held to the agent folders, and `ui_open` shows a saved result in the
+    window.
+  - That session lasts as long as the command, as it always did: its open documents, unsaved
+    edits and undo history stay when the app opens or quits and when the person changes the agent
+    folders. Only the folders it may open from and save to follow: every later open or save is
+    checked against the folders in force then.
+  - `agent_folders` tells the agent which folders it may use (`read_folder`, `write_folder`, and
+    `confined`).
+  - With the app closed, the closed-app choice decides (`--when-closed` overrides it): **launch**
+    starts PdfCraft and waits for it, **headless** works without a window in the agent folders, and
+    **error** says to open PdfCraft.
+  - The command's own `--automation-read-root` and `--automation-write-root` replace the agent
+    folders as a pair, as given: a root left out grants none of its access, rather than falling
+    back to Preferences. The window holds every agent request to its own agent folders (a Save
+    writes the document's own path), so with folders of its own that differ from those, the
+    command's window tools are off and say so; the document tools still work. With the same
+    folders, each window request carries them (`agents.call`), and the window runs it only if
+    they are still its agent folders when it gets there.
+  - While the switch doesn't name PdfCraft, `mcp` works as before: no window, and only the folders
+    the command was given. `--headless` always works that way.
 
 ## Tools
 
