@@ -3655,14 +3655,17 @@ fn form_fields_read_a_document_timestamp_field_as_signed() {
 #[test]
 fn form_fields_read_a_signature_field_the_signature_list_passes_over() {
     let dir = workdir("form-fields-unlisted-signature");
-    let name = "s".repeat(5000);
+    let (name, stamp) = ("s".repeat(5000), "t".repeat(5000));
     let objs: Vec<String> = vec![
-        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 6 0 R] >> >>".into(),
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 6 0 R 7 0 R] >> >>".into(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [4 0 R 6 0 R] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [4 0 R 6 0 R 7 0 R] >>".into(),
         format!("<< /Type /Annot /Subtype /Widget /FT /Sig /T ({name}) /Rect [0 0 0 0] /P 3 0 R /F 132 /V 5 0 R >>"),
         "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 10 20 10] /Contents <3080> >>".into(),
         "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Empty) /Rect [0 0 0 0] /P 3 0 R /F 132 >>".into(),
+        // A document timestamp typed /Sig, as some signers write it.
+        format!("<< /Type /Annot /Subtype /Widget /FT /Sig /T ({stamp}) /Rect [0 0 0 0] /P 3 0 R /F 132 /V 8 0 R >>"),
+        "<< /Type /Sig /SubFilter /ETSI.RFC3161 /ByteRange [0 10 20 10] /Contents <3080> >>".into(),
     ];
     std::fs::write(dir.join("long.pdf"), pdf_of(&objs.iter().map(String::as_str).collect::<Vec<_>>())).unwrap();
     let mut a = auto(&dir);
@@ -3672,6 +3675,8 @@ fn form_fields_read_a_signature_field_the_signature_list_passes_over() {
     let long = field(&name);
     assert_eq!((long["signed"].clone(), long["doc_timestamp"].clone()), (json!(true), json!(false)), "signed, by its /V: {long}");
     assert_eq!(field("Empty")["signed"], json!(false), "the empty field stays unsigned");
+    let stamped = field(&stamp);
+    assert_eq!((stamped["signed"].clone(), stamped["doc_timestamp"].clone()), (json!(true), json!(true)), "a timestamp typed /Sig: {stamped}");
 }
 
 #[test]

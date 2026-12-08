@@ -986,10 +986,11 @@ impl Automation {
 }
 
 /// Whether the signature field `field` holds a signature dictionary as its /V, and if so whether it is a document
-/// timestamp (`/Type /DocTimeStamp`).
+/// timestamp, by the rule the signature list uses: an `ETSI.RFC3161` SubFilter on a value typed `DocTimeStamp` or
+/// `Sig` (both are written).
 fn signature_value(cos: &pdfcraft_cos::Document, field: pdfcraft_cos::ObjRef) -> Option<bool> {
     let field = cos.get(field);
     let value = cos.resolve(field.as_dict()?.get(b"V")?);
     let value = value.as_dict()?;
-    Some(value.get(b"Type").map(|t| cos.resolve(t)).is_some_and(|t| t.as_name() == Some(b"DocTimeStamp")))
+    Some(value.name(b"SubFilter") == Some(b"ETSI.RFC3161") && matches!(value.name(b"Type"), Some(b"DocTimeStamp" | b"Sig")))
 }
