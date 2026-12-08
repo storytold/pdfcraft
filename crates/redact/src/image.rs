@@ -157,7 +157,12 @@ fn coded_samples(
     }
     // The dictionary's colour space, when it gives one, is the one the page draws the samples in
     // (ISO 32000-2 §8.9.5.1, `/ColorSpace`); otherwise the file's own. A space that isn't a device
-    // one is refused before paying, so it is removed whole rather than stopping the run.
+    // one is refused before paying, so it is removed whole rather than stopping the run. So is a
+    // `/Decode`: PdfCraft's renderer applies it to JPEG 2000, a reader keeping to the standard
+    // ignores it (§8.9.5.1), and a copy can't draw as both drew the original.
+    if s.dict.contains(b"Decode") {
+        return None;
+    }
     let declared = if s.dict.contains(b"ColorSpace") { Some(device_components(doc, s)?) } else { None };
     // shortcut: JPEG 2000 pays as a JPEG of four components whatever it holds (its count is known
     // only once decoded); give it a rate of its own if a run of JPEG 2000 scans proves slower.
@@ -305,14 +310,13 @@ pub(crate) fn data_elsewhere(doc: &Document, s: &Stream) -> bool {
 }
 
 /// What JPEG 2000 leaves to its file a Flate copy's `dict` has to say: 8-bit samples, and their
-/// `space` when the dictionary names none. `/Decode` is ignored for JPEG 2000 (ISO 32000-2
-/// §8.9.5.1) and would apply to the copy, and `/SMaskInData` means nothing to it.
+/// `space` when the dictionary names none. `/SMaskInData` means nothing to it (an image with
+/// `/Decode` isn't cleared, see [`coded_samples`]).
 fn as_decoded_jpx(dict: &mut Dict, space: Option<&'static str>) {
     dict.set(b"BitsPerComponent".to_vec(), Object::Int(8));
     if let Some(space) = space {
         dict.set(b"ColorSpace".to_vec(), Object::name(space));
     }
-    dict.remove(b"Decode");
     dict.remove(b"SMaskInData");
 }
 

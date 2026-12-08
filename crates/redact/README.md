@@ -25,7 +25,7 @@ clear_marks(&mut doc, None)?;                        // remove marks without app
   DeviceCMYK are decoded (`pdfcraft_filters::decode_dct`, `decode_jpx`, paid for from the run's
   allowance first) so unmarked parts of a scan remain (not in the web build, which aborts on a
   panic it can't catch: there they are removed whole); a CMYK JPEG keeps its samples as stored and
-  its `/Decode`, and a JPEG 2000 copy names its bit depth and colour space and drops `/Decode`. The copy
+  its `/Decode`, and a JPEG 2000 copy names its bit depth and colour space. The copy
   is Flate, or for a one-bit image of one component (a scan as a rule) CCITT Group 4, or JBIG2
   when it was JBIG2, whichever is smallest as stored, coded from the cleared samples; it refers to
   no globals. Globals hold the shapes of every image that shares them (a scan's pages, often),
@@ -54,7 +54,7 @@ clear_marks(&mut doc, None)?;                        // remove marks without app
   (`RedactError::ImagesPastAllowance`), and `remove_hidden`, which chose no pages, as one past the
   run's budget. JPEG and JPEG 2000 images in another colour
   space (ICCBased, Indexed), image masks, a JPEG with a `/ColorTransform` of its own (under `/DecodeParms` or `/DP`), JPEG 2000
-  with alpha, with a palette or an sYCC or CIELab colour box under a named colour space or a component mapping of more than four
+  with alpha or a `/Decode` (which PdfCraft's renderer applies and the standard ignores), with a palette or an sYCC or CIELab colour box under a named colour space or a component mapping of more than four
   entries or more than one tile for every 64 pixels, a JPEG or JPEG 2000 image whose data is in another file (`/F`), and data that doesn't decode to the dictionary's size are removed whole (fail-closed), and so is a JBIG2 image whose page isn't its size (the renderer
   draws the whole page into the image, so the rows cleared wouldn't be the ones shown) or of more
   than one bit or component, and Group 3 on bytes (`/K` 0 or more, `/EncodedByteAlign`): PdfCraft's

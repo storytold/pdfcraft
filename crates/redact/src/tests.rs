@@ -6476,13 +6476,13 @@ fn a_cmyk_jpeg_scan_is_cleared_not_removed() {
 
 /// Issue #283: a JPEG 2000 image was removed whole. It is cleared in place as a Flate copy that
 /// says what JPEG 2000 left to its file: 8 bits, the file's device space when the dictionary
-/// names none, and no `/Decode` (ignored for JPEG 2000, but not for Flate).
+/// names none.
 #[test]
 fn a_jpeg_2000_scan_is_cleared_not_removed() {
     let jp2 = include_bytes!("../tests/data/rgb.jp2");
     for dict in [
         "/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /JPXDecode",
-        "/Type /XObject /Subtype /Image /Width 16 /Height 16 /Decode [1 0 1 0 1 0] /Filter /JPXDecode",
+        "/Type /XObject /Subtype /Image /Width 16 /Height 16 /Filter /JPXDecode",
     ] {
         let mut doc = one_page(b"q 300 0 0 300 0 0 cm /Im0 Do Q", "/XObject << /Im0 7 0 R >>", vec![stream(dict, jp2)]);
         mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
@@ -6495,7 +6495,6 @@ fn a_jpeg_2000_scan_is_cleared_not_removed() {
             (Some(&b"FlateDecode"[..]), Some(&b"DeviceRGB"[..]), Some(8)),
             "{dict}"
         );
-        assert!(!copy.contains(b"Decode"), "{dict}");
         let pixel = |x: usize, y: usize| &samples[(y * 16 + x) * 3..(y * 16 + x + 1) * 3];
         assert_eq!(pixel(7, 7), [0, 0, 0], "{dict}: marked pixels are cleared");
         assert_eq!((pixel(4, 4), pixel(0, 0)), (&[200, 180, 160][..], &[20, 30, 40][..]), "{dict}: the rest of the scan stays");
@@ -6503,12 +6502,18 @@ fn a_jpeg_2000_scan_is_cleared_not_removed() {
 }
 
 /// A JPEG 2000 image whose dictionary's colour space has another component count than its file,
-/// an image mask, or one whose file is another size than its dictionary says, is removed whole as
-/// before: its copy couldn't draw as it did.
+/// an image mask, one whose file is another size than its dictionary says, or one with a
+/// `/Decode` (which PdfCraft's renderer applies and a reader keeping to the standard ignores), is
+/// removed whole as before: its copy couldn't draw as it did.
 #[test]
 fn a_jpeg_2000_image_that_cannot_be_cleared_is_removed_whole() {
     let jp2 = include_bytes!("../tests/data/rgb.jp2");
-    for dict in ["/Width 16 /ColorSpace /DeviceGray", "/Width 16 /ColorSpace /DeviceRGB /ImageMask true", "/Width 8 /ColorSpace /DeviceRGB"] {
+    for dict in [
+        "/Width 16 /ColorSpace /DeviceGray",
+        "/Width 16 /ColorSpace /DeviceRGB /ImageMask true",
+        "/Width 8 /ColorSpace /DeviceRGB",
+        "/Width 16 /Decode [1 0 1 0 1 0]",
+    ] {
         let full = format!("/Type /XObject /Subtype /Image /Height 16 {dict} /Filter /JPXDecode");
         let mut doc = one_page(b"q 300 0 0 300 0 0 cm /Im0 Do Q", "/XObject << /Im0 7 0 R >>", vec![stream(&full, jp2)]);
         mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
