@@ -28,11 +28,25 @@ impl Arguments {
         !self.new_window && !self.files.is_empty() && self.options.is_empty() && self.control_port.is_none() && !self.create_images && !self.two_paged
     }
 
+    /// Launcher-provided filenames follow a delimiter, not the ordinary option parser. Direct
+    /// Nightly launches still accept the normal application options before a delimiter.
+    pub fn parse_for_profile(args: impl IntoIterator<Item = String>, nightly: bool) -> Self {
+        if nightly { Self::parse_impl(args, true) } else { Self::parse(args) }
+    }
+
     pub fn parse(args: impl IntoIterator<Item = String>) -> Self {
+        Self::parse_impl(args, false)
+    }
+
+    fn parse_impl(args: impl IntoIterator<Item = String>, literal_separator: bool) -> Self {
         let mut parsed = Self::default();
         let mut args = args.into_iter();
         while let Some(a) = args.next() {
             match a.as_str() {
+                "--" if literal_separator => {
+                    parsed.files.extend(args.map(craft::platform::default_app::path_from_arg));
+                    break;
+                }
                 "--version" => {
                     parsed.version = true;
                     break;
@@ -124,6 +138,17 @@ mod tests {
 
     fn parse(args: &[&str]) -> Arguments {
         Arguments::parse(args.iter().map(|s| s.to_string()))
+    }
+
+    #[test]
+    fn nightly_delimiter_keeps_launcher_file_names_literal() {
+        let parsed = Arguments::parse_for_profile(["--", "--two-paged", "document.pdf"].map(str::to_owned), true);
+        assert_eq!(parsed.files, ["--two-paged", "document.pdf"]);
+        assert!(!parsed.two_paged);
+        assert!(parsed.options.is_empty());
+        let direct = Arguments::parse_for_profile(["--two-paged", "document.pdf"].map(str::to_owned), true);
+        assert!(direct.two_paged);
+        assert_eq!(direct.files, ["document.pdf"]);
     }
 
     #[test]
