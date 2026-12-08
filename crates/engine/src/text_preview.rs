@@ -210,6 +210,35 @@ impl Document {
         })?
     }
 
+    /// Every page on a transparent sheet, as a mark placed behind the page content would find
+    /// it: without the marks of `without` when it names a kind (what Update replaces), and with
+    /// the white backdrops a background replaces taken away when `replace_backdrops`. Clear
+    /// where a page paints nothing, so a preview can draw the mark over white paper and these
+    /// pages over it. Read-only, like [`Self::text_edit_preview`].
+    pub fn pages_on_glass(&self, without: Option<crate::MarkKind>, replace_backdrops: bool) -> Result<UnmarkedPages, String> {
+        guard(|| {
+            let editor = self.editor.as_ref().ok_or("the document can't be read")?;
+            let mut cos = editor.cos.clone();
+            let all: Vec<usize> = (0..pdfcraft_model::pages(&cos).len()).collect();
+            if let Some(kind) = without {
+                pdfcraft_edit::remove_marks(&mut cos, &all, kind).map_err(|e| e.to_string())?;
+            }
+            if replace_backdrops {
+                // A background that paints nothing, added as OK adds one: the backdrops go the same way.
+                let clear = pdfcraft_edit::Background { opacity: 0.0, replace_backdrop: true, ..Default::default() };
+                pdfcraft_edit::add_background(&mut cos, &all, &clear, false).map_err(|e| e.to_string())?;
+            }
+            let bytes = Arc::new(pdfcraft_cos::write_incremental(&cos, &pdfcraft_cos::SaveOptions::default()).map_err(|e| e.to_string())?);
+            Ok(UnmarkedPages {
+                bytes,
+                config: RenderConfig { transparent: true, ..self.config.clone() },
+                parsed: None,
+                #[cfg(test)]
+                builds: 0,
+            })
+        })?
+    }
+
     /// An added item alone, on a transparent page: what follows the pointer while it is dragged,
     /// so the page under its first place doesn't come along. Read-only, like
     /// [`Self::added_content_preview`].
