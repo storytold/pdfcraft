@@ -23,7 +23,8 @@ clear_marks(&mut doc, None)?;                        // remove marks without app
   `/JBIG2Globals`; `/DecodeParms` given by reference, numbers inside included, count). JPEG and
   JPEG 2000 images (`DCTDecode`, `JPXDecode` as the only filter) in DeviceGray, DeviceRGB or
   DeviceCMYK are decoded (`pdfcraft_filters::decode_dct`, `decode_jpx`, paid for from the run's
-  allowance first) so unmarked parts of a scan remain; a CMYK JPEG keeps its samples as stored and
+  allowance first) so unmarked parts of a scan remain (not in the web build, which aborts on a
+  panic it can't catch: there they are removed whole); a CMYK JPEG keeps its samples as stored and
   its `/Decode`, and a JPEG 2000 copy names its bit depth and colour space and drops `/Decode`. The copy
   is Flate, or for a one-bit image of one component (a scan as a rule) CCITT Group 4, or JBIG2
   when it was JBIG2, whichever is smallest as stored, coded from the cleared samples; it refers to

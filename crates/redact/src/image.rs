@@ -6,7 +6,8 @@
 //! bytes, which PdfCraft's renderer may draw as other rows, and a JBIG2 page of other rows than the
 //! image's. JPEG and JPEG 2000 images in a device space (grey, RGB, CMYK) decode through
 //! `pdfcraft_filters::decode_dct` and `decode_jpx`, paid for first, so a scanned page keeps
-//! everything a mark doesn't cover. Images this path can't decode, and those, return `None`, and
+//! everything a mark doesn't cover (in a build that aborts on panic, the web build, those decoders
+//! give nothing, as they couldn't catch one). Images this path can't decode, and those, return `None`, and
 //! the caller removes the whole image instead; that is fail-closed.
 
 use pdfcraft_content::{Matrix, overlaps};

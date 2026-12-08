@@ -9,8 +9,13 @@ use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options:
 /// components: grey, RGB (YCbCr converted, as a PDF reader converts it), or CMYK as stored, not
 /// inverted the way a decoder converting to RGB inverts it (a page undoes Adobe's inversion with
 /// `/Decode`), with YCCK converted to CMYK. `None` for a JPEG that doesn't decode, or decodes to
-/// another size or component count; the decoder panicking is `None` too.
+/// another size or component count; the decoder panicking is `None` too where panics unwind. A
+/// build that aborts on panic (`wasm32-unknown-unknown`) can't catch one, so there it is always
+/// `None`.
 pub fn decode_dct(data: &[u8], w: usize, h: usize, components: usize) -> Option<Vec<u8>> {
+    if cfg!(panic = "abort") {
+        return None;
+    }
     // The header has to give the size the caller checked, so nothing larger is allocated.
     let options = DecoderOptions::default().set_strict_mode(false).set_max_width(w).set_max_height(h);
     let mut dec = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(data), options);

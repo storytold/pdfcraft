@@ -16,12 +16,17 @@ pub struct JpxSamples {
 
 /// The samples of JPEG 2000 `data` if its header says it is `w` × `h` with one, three or four
 /// components and no alpha channel (`/SMaskInData`). `None` for data that doesn't decode, another
-/// size or component count, or alpha; the decoder panicking is `None` too. `space_given`: the image
+/// size or component count, or alpha; the decoder panicking is `None` too where panics unwind, and
+/// a build that aborts on panic (`wasm32-unknown-unknown`) can't catch one, so there it is always
+/// `None`. `space_given`: the image
 /// dictionary names a colour space, so a page ignores the file's colour data and draws a palette's
 /// raw indices (ISO 32000-2 §8.9.5.1); an image with a palette (`pclr`) is then `None`, since the
 /// samples here are the palette's colours, and so is one whose colour box (`colr`) names sYCC or
 /// CIELab, since the decoder converts those samples.
 pub fn decode_jpx(data: &[u8], w: usize, h: usize, space_given: bool) -> Option<JpxSamples> {
+    if cfg!(panic = "abort") {
+        return None;
+    }
     catch_unwind(AssertUnwindSafe(|| {
         let img = Image::new(data, &DecodeSettings::default()).ok()?;
         // The header has to give the size the caller checked, so nothing larger is allocated.
