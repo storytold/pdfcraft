@@ -454,8 +454,8 @@ pub fn discover_ocr_models(roots: &[PathBuf]) -> OcrModelDiscovery {
 }
 
 /// Find every OCR model under `roots`, earlier roots first, reading only folders and manifests
-/// `allowed` accepts. A refused root, folder, manifest or link is counted in [`OcrModelDiscovery::outside`] before
-/// anything in it is looked at, and is never named in a note.
+/// `allowed` accepts. A refused root, folder, manifest or link is counted in
+/// [`OcrModelDiscovery::outside`] before anything in it is looked at, and is never named in a note.
 ///
 /// Each root is either itself an add-on folder (it holds a manifest) or a folder whose
 /// subfolders, up to [`MAX_ADDON_DEPTH`] levels down, are searched. A folder with a manifest is a
