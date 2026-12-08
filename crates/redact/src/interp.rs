@@ -110,6 +110,10 @@ struct Gs {
     /// names up in this scope's resources (ISO 32000-2 §9.6.4), so a shown glyph may paint with
     /// any of this scope's patterns.
     type3_inherits: bool,
+    /// The resources this content draws with, or ones it inherits, hold a default colour space
+    /// (`/DefaultGray`, `/DefaultRGB`, `/DefaultCMYK`, ISO 32000-2 §8.6.5.6) that a cleared image
+    /// copy naming a device space would draw in (see [`image::clear`]).
+    device_defaults: bool,
 }
 
 /// What processing a scope produced.
@@ -412,6 +416,7 @@ pub(crate) fn process(doc: &mut Document, scope: &mut Scope<'_>, streams: &[Vec<
         fill_pattern: None,
         stroke_pattern: None,
         type3_inherits: false,
+        device_defaults: false,
     };
     process_from(doc, scope, streams, resources, gs)
 }
@@ -533,8 +538,10 @@ struct Walk {
 
 impl Walk {
     fn new(doc: &Document, resources: &Dict, gs: Gs) -> Self {
+        let spaces = res_dict(doc, resources, b"ColorSpace");
+        let defaults = [b"DefaultGray".as_slice(), b"DefaultRGB", b"DefaultCMYK"].iter().any(|k| spaces.contains(k));
         Self {
-            gs,
+            gs: Gs { device_defaults: gs.device_defaults || defaults, ..gs },
             stack: Vec::new(),
             tm: Matrix::IDENTITY,
             tlm: Matrix::IDENTITY,
@@ -1199,7 +1206,7 @@ fn xobject(
                 out.doomed.push(r);
                 return Some(None);
             }
-            match image::clear(doc, s, &gs.ctm, scope.rects, &mut *scope.images) {
+            match image::clear(doc, s, &gs.ctm, scope.rects, gs.device_defaults, &mut *scope.images) {
                 Ok(None) => None,
                 Ok(Some(new)) => {
                     let nr = doc.add(Object::Stream(new));

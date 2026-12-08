@@ -1829,7 +1829,8 @@ fn a_jbig2_image_past_the_runs_allowance_stops_the_run() {
     let image = Stream::from_raw(dict, pdfcraft_filters::encode_jbig2_generic(&[0xFF; 4], 16, 2).unwrap());
     let doc = Document::new_empty();
     let half = [[0.0, 0.0, 0.5, 1.0]];
-    let clear = |work| crate::image::clear(&doc, &image, &pdfcraft_content::Matrix::IDENTITY, &half, &mut pdfcraft_cos::ImageBudget::with_work(work));
+    let clear =
+        |work| crate::image::clear(&doc, &image, &pdfcraft_content::Matrix::IDENTITY, &half, false, &mut pdfcraft_cos::ImageBudget::with_work(work));
     assert!(matches!(clear(u64::MAX), Ok(Some(_))), "cleared in a copy");
     assert!(matches!(clear(0), Err(())), "it can't be cleared");
 
@@ -6534,6 +6535,17 @@ fn a_jpeg_2000_image_that_cannot_be_cleared_is_removed_whole() {
         let report = apply(&mut doc, None).unwrap();
         assert_eq!((report.images_removed, report.images_cleared), counts, "sYCC, {space:?}: {report:?}");
     }
+    // Under a default colour space of the page's, one whose dictionary names no colour space draws
+    // in its file's, but a copy naming a device one would draw in the default: it is removed whole.
+    // Named in the dictionary, the default applies to the original and the copy alike.
+    let res = "/XObject << /Im0 7 0 R >> /ColorSpace << /DefaultRGB [/CalRGB << /WhitePoint [0.9505 1 1.089] >>] >>";
+    for (space, counts) in [("", (1, 0)), ("/ColorSpace /DeviceRGB", (0, 1))] {
+        let full = format!("/Type /XObject /Subtype /Image /Width 16 /Height 16 {space} /Filter /JPXDecode");
+        let mut doc = one_page(b"q 300 0 0 300 0 0 cm /Im0 Do Q", res, vec![stream(&full, jp2)]);
+        mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
+        let report = apply(&mut doc, None).unwrap();
+        assert_eq!((report.images_removed, report.images_cleared), counts, "DefaultRGB, {space:?}: {report:?}");
+    }
     // One in a colour space that isn't a device one is removed before it pays: with nothing left
     // to spend, the run goes on.
     let dict = "/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace [/Indexed /DeviceRGB 0 <ff0000>] /Filter /JPXDecode";
@@ -6729,7 +6741,8 @@ fn a_cleared_copy_keeps_parameters_for_data_in_another_file_only_with_one() {
         let doc = one_page(b"q 20 0 0 10 100 100 cm /Im Do Q", "/XObject << /Im 7 0 R >>", objects);
         let Object::Stream(s) = &*doc.get(ObjRef::new(7, 0)) else { panic!("object 7 is the image") };
         let left = [[0.0, 0.0, 0.4, 1.0]];
-        let copy = crate::image::clear(&doc, s, &pdfcraft_content::Matrix::IDENTITY, &left, &mut pdfcraft_cos::ImageBudget::with_work(u64::MAX));
+        let copy =
+            crate::image::clear(&doc, s, &pdfcraft_content::Matrix::IDENTITY, &left, false, &mut pdfcraft_cos::ImageBudget::with_work(u64::MAX));
         let Ok(Some(copy)) = copy else { panic!("{f}: cleared in a copy") };
         assert_eq!((copy.dict.contains(b"FFilter"), copy.dict.contains(b"FDecodeParms")), (kept, kept), "{f}");
     }

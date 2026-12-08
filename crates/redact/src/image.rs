@@ -54,10 +54,19 @@ pub(crate) fn components(doc: &Document, s: &Stream) -> Option<usize> {
 }
 
 /// `Ok(Some(copy))` with the covered pixels cleared, `Ok(None)` when no pixel intersects,
-/// `Err(())` when the image can't be cleared (the caller removes it).
+/// `Err(())` when the image can't be cleared (the caller removes it). `defaults`: the resources
+/// the image is drawn with, or ones they inherit, hold a default colour space (`/DefaultRGB` and
+/// the like), which a device space the copy names would draw in.
 #[allow(clippy::result_unit_err)]
-pub(crate) fn clear(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]], budget: &mut ImageBudget) -> Result<Option<Stream>, ()> {
-    decode_and_clear(doc, s, ctm, rects, budget).ok_or(())
+pub(crate) fn clear(
+    doc: &Document,
+    s: &Stream,
+    ctm: &Matrix,
+    rects: &[[f64; 4]],
+    defaults: bool,
+    budget: &mut ImageBudget,
+) -> Result<Option<Stream>, ()> {
+    decode_and_clear(doc, s, ctm, rects, defaults, budget).ok_or(())
 }
 
 /// How an image's samples are reached.
@@ -127,6 +136,7 @@ fn coded_samples(
     codec: Codec,
     w: usize,
     h: usize,
+    defaults: bool,
     budget: &mut ImageBudget,
 ) -> Option<(Vec<u8>, usize, Option<&'static str>)> {
     // Data in another file: a reader may draw it instead of the copy cleared here, so the covered
@@ -163,6 +173,11 @@ fn coded_samples(
     if s.dict.contains(b"Decode") {
         return None;
     }
+    // Without a colour space of the dictionary's the samples draw in the file's own, but the copy
+    // has to name a device one, which a default colour space of the resources replaces (§8.6.5.6).
+    if defaults && !s.dict.contains(b"ColorSpace") {
+        return None;
+    }
     let declared = if s.dict.contains(b"ColorSpace") { Some(device_components(doc, s)?) } else { None };
     // shortcut: JPEG 2000 pays as a JPEG of four components whatever it holds (its count is known
     // only once decoded); give it a rate of its own if a run of JPEG 2000 scans proves slower.
@@ -176,7 +191,14 @@ fn coded_samples(
     }
 }
 
-fn decode_and_clear(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]], budget: &mut ImageBudget) -> Option<Option<Stream>> {
+fn decode_and_clear(
+    doc: &Document,
+    s: &Stream,
+    ctm: &Matrix,
+    rects: &[[f64; 4]],
+    defaults: bool,
+    budget: &mut ImageBudget,
+) -> Option<Option<Stream>> {
     // Separate masks can retain the original image data.
     if s.dict.contains(b"SMask") || s.dict.contains(b"Mask") {
         return None;
@@ -195,7 +217,7 @@ fn decode_and_clear(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]]
     }
     let (w, h) = (w as usize, h as usize);
     let mask = matches!(s.dict.get(b"ImageMask"), Some(Object::Bool(true)));
-    let coded = if matches!(codec, Codec::Dct | Codec::Jpx) { Some(coded_samples(doc, s, codec, w, h, budget)?) } else { None };
+    let coded = if matches!(codec, Codec::Dct | Codec::Jpx) { Some(coded_samples(doc, s, codec, w, h, defaults, budget)?) } else { None };
     let (ncomp, bpc) = match &coded {
         Some((_, n, _)) => (*n, 8),
         None if mask => (1, 1),
