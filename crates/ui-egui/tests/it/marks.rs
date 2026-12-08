@@ -184,6 +184,122 @@ fn header_and_footer_dialog_inserts_tokens_and_applies_to_a_subset() {
     assert!(marks(&h).is_empty());
 }
 
+/// Adds the header and footer `settings` to `pages`, as an earlier session would have.
+fn add_header(h: &mut Rig, pages: Vec<usize>, settings: pdfcraft_engine::HeaderFooter) {
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::AddHeaderFooter { pages, settings, replace: false }));
+    h.steps(2);
+}
+
+fn centre_header(text: &str) -> pdfcraft_engine::HeaderFooter {
+    let mut settings = pdfcraft_engine::HeaderFooter::default();
+    settings.text[1] = text.into();
+    settings
+}
+
+/// The headers and footers in the document: each one's centre header text and its pages.
+fn header_texts(h: &Rig) -> Vec<(String, Vec<usize>)> {
+    let s = h.state();
+    s.session.get(s.views[0].id).unwrap().header_footers().into_iter().map(|m| (m.settings.text[1].clone(), m.pages)).collect()
+}
+
+/// #5785: with several headers and footers, Update reaches any of them, on the page it opens on
+/// or through the list, and changes that one alone.
+#[test]
+fn update_can_change_an_earlier_header_and_footer() {
+    let mut h = harness();
+    add_header(&mut h, vec![0, 1], centre_header("Earlier"));
+    add_header(&mut h, vec![2], centre_header("Later"));
+    add_header(&mut h, vec![0, 1, 2], centre_header("Over all"));
+
+    assert!(h.execute("edit.header_footer.update"));
+    h.steps(3);
+    assert_eq!(fields(&h, MarkKind::HeaderFooter).text("hf.text.1"), Some("Over all"), "the newest on the page shown");
+    // Chosen through the list, as a user would: open it, then click the earlier one.
+    h.query_all_by_role(egui::accesskit::Role::ComboBox)
+        .find(|n| n.value().is_some_and(|v| v.ends_with(": Over all")))
+        .expect("the list of headers and footers, showing the newest")
+        .click();
+    h.steps(2);
+    h.get_by_label_contains(": Earlier").click();
+    h.steps(3);
+    assert_eq!(fields(&h, MarkKind::HeaderFooter).text("hf.text.1"), Some("Earlier"), "the dialog fills in from the one chosen");
+    assert_eq!(h.state().marks_draft.pages(3, 0, &[]), [0, 1], "on its own pages");
+    set_field(&mut h, MarkKind::HeaderFooter, "hf.text.1", json!("Changed"));
+    h.steps(2);
+    h.get_by_label("OK").click();
+    h.steps(4);
+    assert_eq!(
+        header_texts(&h),
+        [("Changed".to_string(), vec![0, 1]), ("Over all".to_string(), vec![0, 1, 2]), ("Later".to_string(), vec![2])],
+        "the others are as they were, and the changed one is still under the one added after it"
+    );
+}
+
+/// Update shows a header and footer's size and start number as they are, even past the range
+/// the dialog's own controls step through, so changing only its text keeps them.
+#[test]
+fn update_keeps_a_size_and_start_number_the_controls_do_not_reach() {
+    let mut h = harness();
+    add_header(&mut h, vec![0], pdfcraft_engine::HeaderFooter { font_size: 100.0, start_number: 1_000_000, ..centre_header("Big") });
+    assert!(h.execute("edit.header_footer.update"));
+    h.steps(3);
+    set_field(&mut h, MarkKind::HeaderFooter, "hf.text.1", json!("Bigger"));
+    h.steps(2);
+    h.get_by_label("OK").click();
+    h.steps(4);
+    let s = h.state();
+    let found = s.session.get(s.views[0].id).unwrap().header_footers();
+    assert_eq!(found.len(), 1);
+    assert_eq!((found[0].settings.text[1].as_str(), found[0].settings.font_size, found[0].settings.start_number), ("Bigger", 100.0, 1_000_000));
+}
+
+/// FredApps on #6352: with two headers and footers on one page, Update of either previews the
+/// page with the other still on it, as OK leaves it, so a replacement that would overlap it shows
+/// as overlapping. Choosing the other one draws the page again, without that one instead.
+#[test]
+fn update_previews_the_other_header_and_footer_on_the_page() {
+    let mut h = harness_with(content_fixture());
+    let red = |c: egui::Color32| c.r() > 200 && c.g() < 80 && c.b() < 80;
+    let blue = |c: egui::Color32| c.b() > 150 && c.r() < 100 && c.g() < 100;
+    let mut header = centre_header("RED HEADER");
+    (header.color, header.font_size) = ([1.0, 0.0, 0.0], 40.0);
+    let mut footer = pdfcraft_engine::HeaderFooter { color: [0.0, 0.0, 1.0], font_size: 40.0, ..Default::default() };
+    footer.text[4] = "BLUE FOOTER".into();
+    add_header(&mut h, vec![0], header);
+    add_header(&mut h, vec![0], footer);
+
+    assert!(h.execute("edit.header_footer.update"));
+    h.steps(2);
+    assert_eq!(fields(&h, MarkKind::HeaderFooter).text("hf.text.4"), Some("BLUE FOOTER"), "the newest on the page");
+    let page = wait_for_preview(&mut h, "the page without the blue footer", |i| count(i, blue) == 0).image;
+    assert!(count(&page, red) > 40, "the red header OK keeps is in the preview");
+    assert!(preview_over(&h).is_none(), "nothing is drawn over the newest");
+    assert!(h.query_by_label("Replaces this header and footer, and no other.").is_some(), "the note says so");
+
+    let at = h.state().marks_draft.header_footers.iter().position(|m| m.settings.text[1] == "RED HEADER").unwrap();
+    set_field(&mut h, MarkKind::HeaderFooter, "hf.which", json!(format!("recorded.{at}")));
+    h.steps(2);
+    assert_eq!(fields(&h, MarkKind::HeaderFooter).text("hf.text.1"), Some("RED HEADER"));
+    // OK puts the new header where the red one is, under the blue footer added after it: the preview draws the
+    // draft on the page without either, and the blue footer over the draft.
+    let under = wait_for_preview(&mut h, "the page without the red header", |i| count(i, red) == 0 && count(i, blue) == 0);
+    let over = (0..200)
+        .find_map(|_| {
+            h.steps(1);
+            preview_over(&h)
+        })
+        .expect("the blue footer is painted over the draft");
+    assert!(count(&over.image, blue) > 40 && count(&over.image, red) == 0, "now the blue footer stays in the preview, over the new header");
+    assert!(over.at > under.at, "painted after the page and the draft");
+    near(over.rect.left(), under.rect.left(), "at the page's place, across");
+    near(over.rect.top(), under.rect.top(), "at the page's place, down");
+    near(over.rect.width(), under.rect.width(), "at the page's size");
+    h.get_by_label("Cancel").click();
+    h.steps(2);
+    assert_eq!(header_texts(&h).len(), 2, "previewing changed nothing");
+}
+
 #[test]
 fn header_and_footer_dialog_draws_in_the_chosen_face() {
     // #3754: the dialog offers Helvetica, Times and Courier (it only said "Font: Helvetica"),
@@ -456,13 +572,25 @@ fn frame_shapes(h: &Rig) -> Vec<&egui::Shape> {
 }
 
 /// The picture of the preview pane: the largest uploaded texture painted beside the pager (the small page picture
-/// stands at its left, as in production).
+/// stands at its left, as in production), the first painted where Update draws one over the marks too.
 fn preview_picture(h: &Rig) -> Option<Picture> {
-    let caption = h.query_by(is_pager)?;
-    let row = caption.parent()?;
-    let pager_rect = caption.rect().union(row.query_by_label("Previous")?.rect()).union(row.query_by_label("Next")?.rect());
+    preview_layers(h).into_iter().next()
+}
+
+/// The picture Update paints over the marks in the preview: what OK keeps drawn over the header and footer it
+/// replaces, at the page picture's place.
+fn preview_over(h: &Rig) -> Option<Picture> {
+    preview_layers(h).into_iter().nth(1)
+}
+
+/// The largest uploaded textures painted beside the pager, in paint order.
+fn preview_layers(h: &Rig) -> Vec<Picture> {
+    let Some(caption) = h.query_by(is_pager) else { return Vec::new() };
+    let Some(row) = caption.parent() else { return Vec::new() };
+    let (Some(previous), Some(next)) = (row.query_by_label("Previous"), row.query_by_label("Next")) else { return Vec::new() };
+    let pager_rect = caption.rect().union(previous.rect()).union(next.rect());
     let uploads = h.uploads.0.lock().unwrap();
-    frame_shapes(h)
+    let pictures: Vec<Picture> = frame_shapes(h)
         .into_iter()
         .enumerate()
         .filter_map(|(at, s)| {
@@ -498,7 +626,9 @@ fn preview_picture(h: &Rig) -> Option<Picture> {
                 image: uploads.get(&m.texture_id).cloned()?,
             })
         })
-        .max_by(|a, b| (a.rect.area()).total_cmp(&b.rect.area()))
+        .collect();
+    let largest = pictures.iter().map(|p| p.rect.area()).fold(0.0, f32::max);
+    pictures.into_iter().filter(|p| p.rect.area() >= largest * 0.99).collect()
 }
 
 /// [`preview_picture`], waiting until `ready` accepts its image: the jobs are released each frame.
@@ -583,6 +713,24 @@ fn the_preview_shows_the_page_the_range_selects_under_the_marks() {
     let tint = wait_for_preview(&mut h, "page 2 under the background", |_| true).tint;
     let [red, green, blue] = fields(&h, MarkKind::Background).color("marks.bg.colour").unwrap().map(|c| (f64::from(c) * 255.0).round() as u8);
     assert_eq!(tint, egui::Color32::from_rgb(red, green, blue), "the default background colour, opaque");
+}
+
+/// #9009: the page sample is large enough to inspect placement and keeps its page geometry.
+#[test]
+fn header_footer_preview_is_larger_and_keeps_its_overlay_and_pager() {
+    let mut h = harness();
+    assert!(h.execute("edit.header_footer"));
+    h.steps(3);
+    type_into(&mut h, BOX_LABELS[1], "TOP");
+    let Picture { at, rect: page, .. } = wait_for_preview(&mut h, "header page", |_| true);
+    assert!(page.height() >= 170.0, "the page is readable at the normal window size: {page:?}");
+    assert!((page.width() / page.height() - 0.75).abs() < 0.02, "the whole page keeps its aspect: {page:?}");
+    let (text_at, top) = painted(&h, "TOP", page);
+    assert!(at < text_at, "the header is drawn above the page picture");
+    near(top.center().x, page.center().x, "centre header, across");
+    near(top.center().y, page.top() + 36.0 * page.width() / 300.0, "centre header, down");
+    show_page(&mut h, 1);
+    assert_eq!(pager(&h).0, 2, "the enlarged preview still steps pages");
 }
 
 #[test]
@@ -690,4 +838,232 @@ fn update_previews_the_page_without_the_marks_it_replaces() {
     h.steps(2);
     let page = wait_for_preview(&mut h, "the page without the old header", |i| count(i, blue) == 0).image;
     assert!(at(&page, 0.5, 0.75) == yellow && count(&page, red) > 200, "the background and watermark stay");
+}
+
+/// A one-page PDF of `w` × `h` points painted with `content`: a file to take a mark from.
+fn picture_pdf(w: u32, h: u32, content: &str) -> Vec<u8> {
+    format!(
+        "%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] /Contents 4 0 R >> endobj
+4 0 obj << /Length {} >>
+stream
+{content}
+endstream
+endobj
+trailer << /Root 1 0 R >>
+%%EOF",
+        content.len()
+    )
+    .into_bytes()
+}
+
+/// Every mesh painted last frame, with the clip it was painted under.
+fn clipped_meshes(h: &Rig) -> Vec<(egui::Rect, Arc<egui::Mesh>)> {
+    fn append(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<(egui::Rect, Arc<egui::Mesh>)>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| append(shape, clip, out)),
+            egui::Shape::Mesh(m) => out.push((clip, m.clone())),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    h.output().shapes.iter().for_each(|s| append(&s.shape, s.clip_rect, &mut out));
+    out
+}
+
+fn is_red(c: egui::Color32) -> bool {
+    c.r() > 200 && c.g() < 60 && c.b() < 60
+}
+
+/// The marks painted last frame from a red file: meshes whose uploaded picture is mostly red,
+/// with their clip.
+fn red_marks(h: &Rig) -> Vec<(egui::Rect, Arc<egui::Mesh>)> {
+    let uploads = h.uploads.0.lock().unwrap();
+    clipped_meshes(h).into_iter().filter(|(_, m)| uploads.get(&m.texture_id).is_some_and(|i| count(i, is_red) * 2 > i.pixels.len())).collect()
+}
+
+/// Opens `command`'s dialog on `pdf` and picks `file` as its Source ▸ File.
+fn open_with_file(command: &str, file: Vec<u8>, pdf: Vec<u8>) -> Rig {
+    let files = Arc::new(craft::host::ScriptedFiles::answering([craft::host::Picked::Contents(vec![("stamp.pdf".into(), file)])]));
+    let mut h = harness_with_files(pdf, files);
+    assert!(h.execute(command));
+    // The dialog grows once it has looked at the page's backdrop; click after it settles.
+    h.steps(6);
+    h.get_by_role_and_label(egui::accesskit::Role::RadioButton, "File").click();
+    h.steps(2);
+    h.get_by_label("Browse…").click();
+    h.steps(3);
+    h
+}
+
+/// Steps until the preview shows its page and `ready` accepts what was painted on it.
+fn wait_for<T>(h: &mut Rig, what: &str, ready: impl Fn(&Rig, egui::Rect) -> Option<T>) -> (egui::Rect, T) {
+    for _ in 0..200 {
+        h.steps(1);
+        if let Some(page) = preview_picture(h).map(|p| p.rect)
+            && let Some(found) = ready(h, page)
+        {
+            return (page, found);
+        }
+    }
+    panic!("the preview never showed {what}");
+}
+
+/// The one mark from a red file painted last frame, with its clip.
+fn one_mark(h: &Rig, _: egui::Rect) -> Option<(egui::Rect, Arc<egui::Mesh>)> {
+    match &red_marks(h)[..] {
+        [mark] => Some(mark.clone()),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_mark_from_a_file_previews_its_picture_where_ok_puts_it() {
+    // A watermark from a 200 × 100 page painted red, at half the page, moved 30 pt right and
+    // 20 pt up, half opaque (#2817 item 14).
+    let mut h = open_with_file("edit.watermark", picture_pdf(200, 100, "1 0 0 rg 0 0 200 100 re f"), content_fixture());
+    let settings = [("file.scale", 50.0), ("wm.rotation", 0.0), ("wm.offset.0", 30.0), ("wm.offset.1", 20.0), ("wm.opacity", 50.0)];
+    for (field, value) in settings {
+        set_field(&mut h, MarkKind::Watermark, field, json!(value));
+    }
+    let (page, (_, mark)) = wait_for(&mut h, "the file's picture", one_mark);
+    // Fitted to the 300 × 400 page: 1.5 × the picture, half of that is 150 × 75 pt.
+    let s = page.width() / 300.0;
+    let r = mark.calc_bounds();
+    near(r.width(), 150.0 * s, "width");
+    near(r.height(), 75.0 * s, "height");
+    near(r.center().x, page.center().x + 30.0 * s, "moved right");
+    near(r.center().y, page.center().y - 20.0 * s, "moved up");
+    assert!(mark.vertices.iter().all(|v| v.color.a() > 50 && v.color.a() < 200), "half opaque");
+    // Turned a quarter counter-clockwise: the picture's top-left corner comes to the bottom left.
+    set_field(&mut h, MarkKind::Watermark, "wm.rotation", json!(90.0));
+    let upright = |h: &Rig, p: egui::Rect| one_mark(h, p).filter(|(_, m)| m.calc_bounds().height() > m.calc_bounds().width());
+    let (page, (_, mark)) = wait_for(&mut h, "the turned picture", upright);
+    let r = mark.calc_bounds();
+    near(r.width(), 75.0 * s, "turned, width");
+    near(r.height(), 150.0 * s, "turned, height");
+    near(r.center().x, page.center().x + 30.0 * s, "turned about its centre, across");
+    near(r.center().y, page.center().y - 20.0 * s, "turned about its centre, down");
+    let corner = mark.vertices.iter().find(|v| v.uv == egui::pos2(0.0, 0.0)).map(|v| v.pos).unwrap();
+    near(corner.x, r.left(), "top-left corner, across");
+    near(corner.y, r.bottom(), "top-left corner, down");
+}
+
+/// OK crops a mark at the page edge, so the preview keeps it to the page too, not to the pane
+/// around it.
+#[test]
+fn a_mark_from_a_file_is_kept_to_the_page() {
+    let mut h = open_with_file("edit.watermark", picture_pdf(100, 100, "1 0 0 rg 0 0 100 100 re f"), content_fixture());
+    // Page 2 turns landscape, so the pane around it is wider or taller than the page itself.
+    show_page(&mut h, 1);
+    // Pushed past the page's right and top edges, whichever way they face on screen.
+    for (field, value) in [("file.scale", 30.0), ("wm.rotation", 0.0), ("wm.offset.0", 140.0), ("wm.offset.1", 190.0)] {
+        set_field(&mut h, MarkKind::Watermark, field, json!(value));
+    }
+    let (page, (clip, mark)) = wait_for(&mut h, "the file's picture", one_mark);
+    let mark = mark.calc_bounds();
+    assert!(!page.expand(1.0).contains_rect(mark), "the mark crosses the page's edge: {mark:?} on {page:?}");
+    assert!(page.expand(0.5).contains_rect(clip), "the mark is clipped at the page edge: clip {clip:?}, page {page:?}");
+}
+
+/// What the preview shows at `at` once last frame's meshes are painted in order: each mesh's
+/// texture (white for the default one) times its vertex colours, premultiplied, inside its clip.
+fn shown_at(h: &Rig, at: egui::Pos2) -> egui::Color32 {
+    let uploads = h.uploads.0.lock().unwrap();
+    let mut out = [0.0f32; 4];
+    for (clip, m) in clipped_meshes(h) {
+        if !clip.contains(at) {
+            continue;
+        }
+        for t in m.indices.as_chunks::<3>().0 {
+            let [a, b, c] = t.map(|i| m.vertices[i as usize]);
+            let cross = |u: egui::Vec2, v: egui::Vec2| u.x * v.y - u.y * v.x;
+            let area = cross(b.pos - a.pos, c.pos - a.pos);
+            if area.abs() < 1e-6 {
+                continue;
+            }
+            let wb = cross(at - a.pos, c.pos - a.pos) / area;
+            let wc = cross(b.pos - a.pos, at - a.pos) / area;
+            let wa = 1.0 - wb - wc;
+            if wa < -1e-4 || wb < -1e-4 || wc < -1e-4 {
+                continue;
+            }
+            let uv = a.uv.to_vec2() * wa + b.uv.to_vec2() * wb + c.uv.to_vec2() * wc;
+            let texel = match uploads.get(&m.texture_id) {
+                Some(i) if m.texture_id != egui::TextureId::default() => {
+                    let pick = |f: f32, n: usize| ((f * n as f32) as usize).min(n - 1);
+                    i.pixels[pick(uv.y, i.size[1]) * i.size[0] + pick(uv.x, i.size[0])]
+                }
+                _ => egui::Color32::WHITE,
+            };
+            let tint = |k: usize| {
+                let ch = |v: &egui::epaint::Vertex| f32::from(v.color.to_array()[k]) / 255.0;
+                ch(&a) * wa + ch(&b) * wb + ch(&c) * wc
+            };
+            let src: [f32; 4] = std::array::from_fn(|k| f32::from(texel.to_array()[k]) / 255.0 * tint(k));
+            out = std::array::from_fn(|k| src[k] + out[k] * (1.0 - src[3]));
+            break;
+        }
+    }
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    egui::Color32::from_rgba_premultiplied(byte(out[0]), byte(out[1]), byte(out[2]), byte(out[3]))
+}
+
+/// The point `(x, y)` points from the bottom left of the 300-point-wide page drawn as `page`.
+fn on_page(page: egui::Rect, x: f32, y: f32) -> egui::Pos2 {
+    let s = page.width() / 300.0;
+    egui::pos2(page.left() + x * s, page.bottom() - y * s)
+}
+
+/// Whether the preview of the page shown, settled, has the red picture behind it, at its middle.
+fn shows_behind(h: &mut Rig) -> bool {
+    // Frames for the backdrop check, the picture and the page's sheet, then what the last one painted.
+    h.steps(8);
+    let (page, ()) = wait_for(h, "the page", |_, _| Some(()));
+    is_red(shown_at(h, page.center()))
+}
+
+/// A background from a file shows where OK lets it show, as a colour does: through the page's
+/// white, but not on a page whose own white backdrop stays (Replace unticked) or on a scan.
+#[test]
+fn a_background_from_a_file_previews_only_where_ok_lets_it_show() {
+    let mut h = open_with_file("edit.background", picture_pdf(100, 100, "1 0 0 rg 0 0 100 100 re f"), backdrop_fixture());
+    set_field(&mut h, MarkKind::Background, "file.scale", json!(50.0));
+    set_field(&mut h, MarkKind::Background, "bg.opacity", json!(100.0));
+    // 150 × 150 pt in the middle of the 300 × 400 page.
+    let (page, ()) = wait_for(&mut h, "the picture behind page 1", |h, page| is_red(shown_at(h, page.center())).then_some(()));
+    assert!(is_red(shown_at(&h, on_page(page, 150.0, 140.0))), "inside, near the bottom edge");
+    assert_eq!(shown_at(&h, on_page(page, 150.0, 110.0)), egui::Color32::WHITE, "below it");
+    assert_eq!(shown_at(&h, on_page(page, 45.0, 45.0)), egui::Color32::BLACK, "the page's black square, outside it");
+    // Unticked, page 1 keeps its white backdrop, which hides the background.
+    h.get_by_label(REPLACE).click();
+    h.steps(2);
+    assert!(!shows_behind(&mut h), "page 1 keeps its backdrop");
+    h.get_by_label(REPLACE).click();
+    h.steps(2);
+    assert!(shows_behind(&mut h), "ticked again, it shows");
+    show_page(&mut h, 1);
+    assert!(!shows_behind(&mut h), "a picture covers page 2");
+    show_page(&mut h, 2);
+    assert!(shows_behind(&mut h), "page 3 is bare paper");
+}
+
+/// A picture behind the page shows only where the page paints nothing, as after OK: an opaque
+/// blue box on the page stays blue over it, not blue times the picture (black over red), and
+/// bare paper shows the picture.
+#[test]
+fn a_picture_behind_the_page_is_covered_where_the_page_paints() {
+    let page = picture_pdf(300, 400, "0 0 1 rg 100 150 100 100 re f");
+    let mut h = open_with_file("edit.watermark", picture_pdf(100, 100, "1 0 0 rg 0 0 100 100 re f"), page);
+    // Fitted to the page's width: 300 × 300 pt from 50 pt up to 350.
+    let settings = [("file.scale", json!(100.0)), ("wm.rotation", json!(0.0)), ("wm.opacity", json!(100.0)), ("wm.behind", json!("behind"))];
+    for (field, value) in settings {
+        set_field(&mut h, MarkKind::Watermark, field, value);
+    }
+    let (page, ()) = wait_for(&mut h, "the picture behind the page", |h, page| is_red(shown_at(h, on_page(page, 40.0, 320.0))).then_some(()));
+    let blue = shown_at(&h, on_page(page, 150.0, 200.0));
+    assert!(blue.b() > 200 && blue.r() < 60 && blue.g() < 60, "the blue box stays blue over the picture: {blue:?}");
+    assert_eq!(shown_at(&h, on_page(page, 150.0, 20.0)), egui::Color32::WHITE, "below the picture, white paper");
 }
