@@ -25,11 +25,17 @@ pub(crate) struct Scan {
     /// Structure element → the objects its `/K` points at by OBJR, see `Walk::linked`; `None`
     /// for a value that is no structure element.
     objr_targets: HashMap<Element, Option<HashSet<ObjRef>>>,
+    /// Entries and targets held in `objr_targets`, at most [`MAX_CACHED_TARGETS`].
+    cached: usize,
     /// The parent tree, read the first time an XObject's `/StructParent` is looked up.
     parent_tree: Option<HashMap<i64, Object>>,
 }
 
 const MAX_FORM_DEPTH: usize = 12;
+
+/// Entries plus OBJR targets the per-element cache may hold over a check. An element whose targets
+/// would pass it is not cached: each lookup through it scans its `/K` again.
+const MAX_CACHED_TARGETS: usize = 1 << 16;
 
 /// A parent-tree value: an indirect structure element, shared by every key that names it, or a
 /// direct one, known by its key.
@@ -41,7 +47,7 @@ enum Element {
 
 /// The objects structure element `e` points at by OBJR (`/Type /OBJR` with an `/Obj`
 /// reference, ISO 32000-1 §14.7.4.3), or `None` when `e` has no `/S` and so is no element.
-fn objr_targets(doc: &Document, e: &Dict) -> Option<HashSet<ObjRef>> {
+fn objr_kids(doc: &Document, e: &Dict) -> Option<Vec<ObjRef>> {
     if !e.contains(b"S") {
         return None;
     }
@@ -101,8 +107,17 @@ impl Walk<'_> {
         let tree = self.scan.parent_tree.get_or_insert_with(|| crate::alt::parent_tree(doc));
         let Some(v) = tree.get(&key) else { return false };
         let id = v.as_ref().map_or(Element::Direct(key), Element::Indirect);
-        let targets = self.scan.objr_targets.entry(id).or_insert_with(|| doc.resolve(v).as_dict().and_then(|e| objr_targets(doc, e)));
-        targets.as_ref().is_some_and(|t| t.contains(&r))
+        if let Some(targets) = self.scan.objr_targets.get(&id) {
+            return targets.as_ref().is_some_and(|t| t.contains(&r));
+        }
+        let kids = doc.resolve(v).as_dict().and_then(|e| objr_kids(doc, e));
+        let linked = kids.as_ref().is_some_and(|k| k.contains(&r));
+        let cost = kids.as_ref().map_or(0, Vec::len).saturating_add(1);
+        if cost <= MAX_CACHED_TARGETS.saturating_sub(self.scan.cached) {
+            self.scan.cached = self.scan.cached.saturating_add(cost);
+            self.scan.objr_targets.insert(id, kids.map(|k| k.into_iter().collect()));
+        }
+        linked
     }
 
     fn sub(&self, res: &Dict, key: &[u8]) -> Dict {

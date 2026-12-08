@@ -86,16 +86,16 @@ fn limits(doc: &Document, node: &Dict) -> Option<(i64, i64)> {
 /// The structure tree's `/ParentTree` number tree (ISO 32000-1 §7.9.7, §14.7.4.4) as key → value,
 /// read once per check. An entry counts only where its node's `/Limits`, and those of every node
 /// above it, admit its key; a node without readable limits admits every key, and the first of
-/// duplicate keys wins. A node met again by reference is read once. Nodes, pairs or levels past
+/// duplicate keys wins. A node met again by reference is read only where its limits first admit it. Nodes, pairs or levels past
 /// the bounds are left out, so their keys find nothing.
 pub(crate) fn parent_tree(doc: &Document) -> HashMap<i64, Object> {
     let mut out = HashMap::new();
     let Some(root) = tree_root(doc).and_then(|t| t.get(b"ParentTree").cloned()) else { return out };
-    let mut seen: HashSet<ObjRef> = root.as_ref().into_iter().collect();
-    let Some(root) = doc.resolve(&root).as_dict().cloned() else { return out };
-    let mut stack = vec![(root, 0usize, i64::MIN, i64::MAX)];
+    let mut seen: HashSet<ObjRef> = HashSet::new();
+    let Some(root_dict) = doc.resolve(&root).as_dict().cloned() else { return out };
+    let mut stack = vec![(root.as_ref(), root_dict, 0usize, i64::MIN, i64::MAX)];
     let (mut nodes, mut pairs) = (0usize, 0usize);
-    while let Some((d, depth, lo, hi)) = stack.pop() {
+    while let Some((r, d, depth, lo, hi)) = stack.pop() {
         nodes = nodes.saturating_add(1);
         if nodes > MAX_TREE_NODES {
             break;
@@ -104,7 +104,7 @@ pub(crate) fn parent_tree(doc: &Document) -> HashMap<i64, Object> {
             Some((a, b)) => (lo.max(a), hi.min(b)),
             None => (lo, hi),
         };
-        if lo > hi {
+        if lo > hi || r.is_some_and(|r| !seen.insert(r)) {
             continue;
         }
         if let Some(nums) = d.get(b"Nums").and_then(|n| doc.resolve(n).as_array().cloned()) {
@@ -125,9 +125,9 @@ pub(crate) fn parent_tree(doc: &Document) -> HashMap<i64, Object> {
             && let Some(kids) = d.get(b"Kids").and_then(|k| doc.resolve(k).as_array().cloned())
         {
             let room = MAX_TREE_NODES.saturating_sub(nodes).saturating_sub(stack.len());
-            let fresh = kids.iter().filter(|k| k.as_ref().is_none_or(|r| seen.insert(r)));
-            let kids = fresh.take(room).filter_map(|k| doc.resolve(k).as_dict().cloned());
-            let kids: Vec<_> = kids.map(|kd| (kd, depth.saturating_add(1), lo, hi)).collect();
+            let fresh = kids.iter().filter(|k| k.as_ref().is_none_or(|r| !seen.contains(&r)));
+            let kids = fresh.take(room).filter_map(|k| Some((k.as_ref(), doc.resolve(k).as_dict().cloned()?)));
+            let kids: Vec<_> = kids.map(|(kr, kd)| (kr, kd, depth.saturating_add(1), lo, hi)).collect();
             stack.extend(kids.into_iter().rev());
         }
     }

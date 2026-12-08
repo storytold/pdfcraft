@@ -2273,7 +2273,7 @@ fn siblings_whose_limits_exclude_the_key_do_not_use_up_the_lookup() {
 }
 
 #[test]
-fn a_parent_tree_listing_itself_as_kids_is_read_once() {
+fn a_parent_tree_listing_itself_as_kids_still_resolves_its_keys() {
     // The root names itself twice among its /Kids, beside many /Nums pairs that hold no key the
     // page uses; keys in its real kids still resolve, and only those.
     let nums: Vec<String> = (0..20_000).map(|i| format!("{} null", i + 100)).collect();
@@ -2284,6 +2284,33 @@ fn a_parent_tree_listing_itself_as_kids_is_read_once() {
     }
     let loose = loose_xobject_page_in("q 10 0 0 10 0 0 cm /Im Do Q", "/StructParent 4", "", "", &tree);
     assert_eq!(untagged_findings(&loose), ["Page 1: 1 untagged content item"]);
+}
+
+#[test]
+fn elements_sharing_one_large_k_array_still_link_past_the_target_cache() {
+    // Twenty-one elements share one /K array of 5,000 OBJRs, more than the target cache holds for
+    // all of them: images drawn late are looked up without it, and still find their link.
+    let (images, first_image) = (21usize, 29usize);
+    let mut kids: Vec<String> = (first_image..first_image + images - 1).map(|o| format!("<< /Type /OBJR /Obj {o} 0 R >>")).collect();
+    kids.extend((0..5_000).map(|i| format!("<< /Type /OBJR /Obj {} 0 R >>", 1_000 + i)));
+    let names: Vec<String> = (0..images).map(|i| format!("/I{i} {} 0 R", first_image + i)).collect();
+    let draws: Vec<String> = (0..images).map(|i| format!("q 10 0 0 10 0 0 cm /I{i} Do Q")).collect();
+    let nums: Vec<String> = (0..images).map(|i| format!("{i} {} 0 R", 8 + i)).collect();
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /StructTreeRoot 5 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /XObject << {} >> >> >>", names.join(" ")),
+        stream(&draws.join(" ")),
+        "<< /Type /StructTreeRoot /ParentTree 6 0 R >>".into(),
+        format!("<< /Nums [{}] >>", nums.join(" ")),
+        format!("[{}]", kids.join(" ")),
+    ];
+    objects.extend((0..images).map(|_| "<< /Type /StructElem /S /Figure /K 7 0 R >>".to_string()));
+    objects.extend((0..images).map(|i| {
+        format!("<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /StructParent {i} /Length 1 >>\nstream\n\0\nendstream")
+    }));
+    // Only the last image, drawn after the cache is full, is missing from the shared array.
+    assert_eq!(untagged_findings(&pdf(&objects, "")), ["Page 1: 1 untagged content item"]);
 }
 
 fn untagged_findings(doc: &Document) -> Vec<String> {
