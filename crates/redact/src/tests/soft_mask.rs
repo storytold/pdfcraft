@@ -60,6 +60,57 @@ fn verification_counts_an_unreadable_soft_mask_group_under_a_mark() {
     assert!(apply(&mut doc, None).is_err(), "apply refuses the page");
 }
 
+/// What the group of [`nested_unreadable`] draws, by object 8, where the mark meets it.
+#[derive(Clone, Copy, Debug)]
+enum Unreadable {
+    /// A form whose stream does not decode.
+    Undecodable,
+    /// A form that draws itself, until the walk is too deep to go on.
+    TooDeep,
+    /// An XObject without a `/Subtype`, which is never read.
+    NoSubtype,
+}
+
+/// A stroke far from the mark paints through a luminosity mask (`/BC [0]`) whose readable group
+/// (object 7) draws, as `/Fm0`, an XObject (object 8) the walk can't read, over [0 0 150 150].
+fn nested_unreadable(kind: Unreadable) -> Document {
+    let group = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Group << /S /Transparency /CS /DeviceGray >> /Resources << /XObject << /Fm0 8 0 R >> >>",
+        b"1 g 0 0 300 300 re f /Fm0 Do",
+    );
+    let nested = match kind {
+        Unreadable::Undecodable => stream("/Type /XObject /Subtype /Form /BBox [0 0 150 150] /Filter /FlateDecode", b"not deflate data"),
+        Unreadable::TooDeep => {
+            stream("/Type /XObject /Subtype /Form /BBox [0 0 150 150] /Resources << /XObject << /Fm0 8 0 R >> >>", b"0 g 0 0 150 150 re f /Fm0 Do")
+        }
+        Unreadable::NoSubtype => stream("/Type /XObject /BBox [0 0 150 150]", b"0 g 0 0 150 150 re f"),
+    };
+    one_page(
+        b"q /GS1 gs 0 0 0 RG 2 w 200 200 m 280 280 l S Q",
+        "/ExtGState << /GS1 << /SMask << /S /Luminosity /BC [0] /G 7 0 R >> >> >>",
+        vec![group, nested],
+    )
+}
+
+#[test]
+fn verification_counts_an_unreadable_form_in_a_soft_mask_group_under_a_mark() {
+    for kind in [Unreadable::Undecodable, Unreadable::TooDeep] {
+        let mut doc = nested_unreadable(kind);
+        assert!(under(&mut doc, 0, &[MARK]) > 0, "{kind:?}: a form in the group that apply can't read counts as what may remain");
+        assert_eq!(under(&mut doc, 0, &[[200.0, 200.0, 250.0, 250.0]]), 0, "{kind:?}: a mark the form doesn't reach counts none of it");
+    }
+}
+
+#[test]
+fn an_unreadable_form_in_a_soft_mask_group_under_a_mark_refuses_the_page() {
+    // Dropping it would change what the mask lets paint outside the mark, the stroke included.
+    for kind in [Unreadable::Undecodable, Unreadable::TooDeep, Unreadable::NoSubtype] {
+        let mut doc = nested_unreadable(kind);
+        mark(&mut doc, 0, &[MARK], "");
+        assert!(apply(&mut doc, None).is_err(), "{kind:?}: the form went unread, and with it what the mask lets paint outside the mark");
+    }
+}
+
 #[test]
 fn an_image_in_a_soft_mask_group_that_cant_be_cleared_refuses_the_page() {
     // A stroke far from the mark paints through a luminosity mask whose group (object 7) draws one

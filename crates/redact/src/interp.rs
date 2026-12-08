@@ -133,10 +133,11 @@ pub(crate) struct Output {
     /// The ExtGState names a `gs` now selects a copy in place of: the original's group still holds
     /// what was removed, so the caller drops it where nothing else selects it.
     pub replaced_gstates: Vec<Vec<u8>>,
-    /// Verifying: the form a `Do` names lies under a mark but can't be read (it doesn't decode,
-    /// or is nested too deep), so apply would drop it unread. A `Do` needs nothing more, as what
-    /// is dropped can't remain; a soft mask's group can't be dropped and refuses the page, so its
-    /// walk counts this as what may remain (#7884).
+    /// Verifying: the form a `Do` names, here or in a form drawn from here, lies under a mark but
+    /// can't be read (it doesn't decode, or is nested too deep), so apply would drop it unread. A
+    /// `Do` needs nothing more, as what is dropped can't remain; in a soft mask's group nothing
+    /// unread is dropped, as that would change the mask, and apply refuses the page, so the
+    /// group's walk counts this as what may remain (#7884).
     pub unread_form: bool,
     /// Pattern resource names a painting operator that survived the rewrite still uses. A name
     /// this scope saw selected but never painted with afterwards is pruned from the page's
@@ -1347,6 +1348,16 @@ fn image_xobject(
     }
 }
 
+/// Apply met an XObject under a mark that it can't read (too deep, undecodable, or of no subtype
+/// it reads) in a soft mask's group, or as the group itself: dropping it would change the mask,
+/// and so what it lets paint, outside the mark too, so the page is refused instead (#7884).
+fn unread_in_mask() -> CosError {
+    CosError::Syntax {
+        offset: 0,
+        detail: "an XObject in a soft mask's group under a mark can't be read, and removing it would change the mask outside the mark".into(),
+    }
+}
+
 /// `Do`: `None` = leave the operator alone; `Some(None)` = drop it; `Some(Some(op))` = replace it.
 fn xobject(
     doc: &mut Document,
@@ -1428,6 +1439,10 @@ fn xobject(
                     }
                     return None;
                 }
+                if scope.in_mask {
+                    out.error = Some(unread_in_mask());
+                    return None;
+                }
                 scope.report.forms_removed += 1;
                 // Its text was never read, so the metadata check can't know what went with it.
                 scope.removed_cut = true;
@@ -1455,6 +1470,10 @@ fn xobject(
                     } else {
                         out.residue += 1;
                     }
+                    return None;
+                }
+                Err(_) if scope.mode == Mode::Apply && scope.in_mask => {
+                    out.error = Some(unread_in_mask());
                     return None;
                 }
                 Err(_) if scope.mode == Mode::Apply => {
@@ -1486,6 +1505,9 @@ fn xobject(
             out.dropped_codes |= inner.dropped_codes;
             out.ambiguous |= inner.ambiguous;
             out.unparsed |= inner.unparsed;
+            // A form this one draws can't be read: a soft mask's group that draws this one counts
+            // it, however deep (#7884).
+            out.unread_form |= inner.unread_form;
             out.doomed.extend_from_slice(&inner.doomed);
             out.retired_properties.extend(inner.retired_properties);
             // A Type 3 glyph without resources shown inside the form may paint with the page's
@@ -1592,6 +1614,10 @@ fn xobject(
             }
             if scope.mode == Mode::Verify {
                 out.residue += 1;
+                return None;
+            }
+            if scope.in_mask {
+                out.error = Some(unread_in_mask());
                 return None;
             }
             scope.report.forms_removed += 1;
