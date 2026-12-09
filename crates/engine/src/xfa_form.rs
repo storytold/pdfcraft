@@ -185,6 +185,7 @@ pub(crate) fn sync_xfa_state(doc: &mut Document) {
         None => {
             doc.xfa = None;
             doc.xfa_template = None;
+            doc.xfa_shared_template = None;
             // Only what the strip said stays (the XFA's own warnings no longer apply).
             doc.xfa_warnings.retain(|w| w.starts_with(XFA_REMOVED_PREFIX));
         }

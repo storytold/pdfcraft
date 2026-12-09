@@ -17377,7 +17377,10 @@ fn xfa_global_copies_share_values_in_a_form_without_scripts() {
         let id = s.open("plain.pdf", None, shell.clone(), None).unwrap();
         assert_eq!(shared_master_shown(&s, id), shown_as("GLOBAL_VALUE"));
         let names = shared_master_names(&s, id);
-        s.apply(id, Edit::SetFieldValue { name: names[1].clone(), value: FieldValue::Text("NO_SCRIPTS".into()) }).unwrap();
+        s.apply(id, Edit::SetFieldValue { name: names[1].clone(), value: FieldValue::Text("FIRST".into()) }).unwrap();
+        assert_eq!(shared_master_shown(&s, id), shown_as("FIRST"), "javascript {javascript}: first edit");
+        // The template read for the first edit is kept for the next ones.
+        s.apply(id, Edit::SetFieldValue { name: names[2].clone(), value: FieldValue::Text("NO_SCRIPTS".into()) }).unwrap();
         assert_eq!(shared_master_shown(&s, id), shown_as("NO_SCRIPTS"), "javascript {javascript}: shown");
         let saved = s.save_bytes(id).unwrap();
         assert_eq!(shared_master_stored(&saved).as_deref(), Some("NO_SCRIPTS"), "javascript {javascript}: stored");

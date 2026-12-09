@@ -323,9 +323,14 @@ impl Session {
         // gave one of them, before every field's value is written into the data (where an
         // unchanged copy would put the old value back) and before scripts read it. Scripts on or
         // off: the binding is the form's, not a script's, so a form without scripts (whose
-        // template `xfa::template` leaves out) parses its template here.
+        // template `xfa::template` leaves out) parses its template once, kept only if a field
+        // shares a node, so the edits after skip the parse.
         if is_xfa && !written.is_empty() {
-            let tpl = cx.xfa.clone().or_else(|| doc.xfa_template.clone()).or_else(|| pdfcraft_xfa::template_of(&next).ok().map(std::sync::Arc::new));
+            let tpl = cx.xfa.clone().or_else(|| doc.xfa_template.clone()).or_else(|| {
+                doc.xfa_shared_template
+                    .get_or_insert_with(|| pdfcraft_xfa::template_of(&next).ok().filter(pdfcraft_xfa::has_shared_bindings).map(std::sync::Arc::new))
+                    .clone()
+            });
             if let Some(tpl) = tpl {
                 let datasets = &mut cx.xfa_datasets;
                 let notes = guard(|| crate::xfa_form::xfa_share_bound_values(&mut next, &tpl, &written, datasets))
