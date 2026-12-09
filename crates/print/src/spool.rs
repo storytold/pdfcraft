@@ -767,6 +767,62 @@ pub fn printer_paper_info(printer: &str) -> (Vec<Paper>, Option<Paper>) {
     (papers, default_paper)
 }
 
+/// The hardware margins of `printer` on paper of `paper` size (points, either orientation), as
+/// [`Settings::margins`](crate::Settings::margins) takes them: the larger of the left and right
+/// margins and the larger of the top and bottom ones, in points. `None` when the driver does not
+/// say, or says something that leaves no room. Windows only for now; CUPS keeps the default.
+pub fn printer_margins(printer: &str, paper: (f64, f64)) -> Option<(f64, f64)> {
+    if missing_print_dll().is_some() {
+        return None;
+    }
+    printer_margins_internal(printer, paper)
+}
+
+#[cfg(windows)]
+fn printer_margins_internal(printer: &str, paper: (f64, f64)) -> Option<(f64, f64)> {
+    let _provider = print_ticket_provider();
+    let devices = winprint::printer::PrinterDevice::all().ok()?;
+    let device = devices.into_iter().find(|d| d.name() == printer)?;
+    let capabilities = winprint::ticket::PrintCapabilities::fetch(&device).ok()?;
+    let want = (paper.0.min(paper.1), paper.0.max(paper.1));
+    let pt = |micron: u32| f64::from(micron) * 72.0 / 25_400.0;
+    let media = capabilities.page_media_sizes().find(|media| {
+        let size = media.size();
+        let (w, h) = (pt(size.width_in_micron()), pt(size.height_in_micron()));
+        (w.min(h) - want.0).abs() <= 1.0 && (w.max(h) - want.1).abs() <= 1.0
+    })?;
+    let area = winprint::ticket::PageImageableSize::try_fetch(&device, media).ok()?;
+    imageable_margins(
+        (area.size.width_in_micron(), area.size.height_in_micron()),
+        (area.origin.width_in_micron(), area.origin.height_in_micron()),
+        (area.extent.width_in_micron(), area.extent.height_in_micron()),
+    )
+}
+
+#[cfg(not(windows))]
+fn printer_margins_internal(_printer: &str, _paper: (f64, f64)) -> Option<(f64, f64)> {
+    None
+}
+
+/// The margins of a PrintSchema imageable area (microns; the origin is the paper's top-left
+/// corner): `(sides, ends)` in points, the larger margin of each pair. `None` for an area that
+/// is not on the paper or leaves less than half of it in either direction.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(crate) fn imageable_margins(size: (u32, u32), origin: (u32, u32), extent: (u32, u32)) -> Option<(f64, f64)> {
+    let (w, h) = (i64::from(size.0), i64::from(size.1));
+    let (left, top) = (i64::from(origin.0), i64::from(origin.1));
+    let (right, bottom) = (w - left - i64::from(extent.0), h - top - i64::from(extent.1));
+    if w <= 0 || h <= 0 || [left, top, right, bottom].iter().any(|m| *m < 0) {
+        return None;
+    }
+    let (sides, ends) = (left.max(right), top.max(bottom));
+    if 4 * sides >= w || 4 * ends >= h {
+        return None;
+    }
+    let pt = |micron: i64| micron as f64 * 72.0 / 25_400.0;
+    Some((pt(sides), pt(ends)))
+}
+
 /// Shows the printer driver's Page Setup / DocumentProperties dialog (Windows).
 ///
 /// Returns the paper size and orientation selected by the user. Other per-job driver

@@ -135,8 +135,9 @@ for a custom page size with no matching preset. One preset applies to the whole 
 this is not per-page paper-source selection.
 
 **PDF scale** describes the source-to-sheet transform in the previewed print-ready
-PDF, not measured physical output. Fit reserves an 18 pt margin and can reduce even
-a matching page. On Windows craft-print sends the sheets as vectors with a PrintTicket
+PDF, not measured physical output. Fit keeps pages inside the printer's measured hardware
+margins on Windows (the driver's imageable area) and reserves 18 pt where they are not
+known, so it can reduce even a matching page. On Windows craft-print sends the sheets as vectors with a PrintTicket
 for the sheet's exact paper and no scaling (#599's approach), validated by the driver:
 a job is refused, not shrunk, when the driver lacks the paper or would change it. Verify
 the driver's paper settings and physical calibration before relying on drawing scale.

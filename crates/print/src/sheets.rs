@@ -121,7 +121,8 @@ pub fn matching_paper(size: (f64, f64)) -> Option<usize> {
     PAPERS.iter().position(|(_, p)| (p.0 - size.0).abs() <= 0.5 && (p.1 - size.1).abs() <= 0.5)
 }
 
-/// The unprintable margin assumed around the sheet for Fit, Multiple and Booklet.
+/// The unprintable margin assumed around the sheet for Fit, Multiple and Booklet, when the
+/// printer's own is not known ([`Settings::margins`]).
 pub const MARGIN: f64 = 18.0;
 
 /// One page as placed on a sheet: the source page, the matrix from its *display space* to the
@@ -187,6 +188,18 @@ fn creep_toward_fold(mut placed: Placement, shift: f64, fold: f64, s: f64) -> Pl
     placed
 }
 
+/// The margins Fit and Shrink keep across and along `sheet`: the printer's measured ones
+/// (`(sides, ends)` of portrait paper, turned with a landscape sheet), or [`MARGIN`] when there
+/// are none or they leave no room.
+fn fit_margins(measured: Option<(f64, f64)>, sheet: (f64, f64)) -> (f64, f64) {
+    let Some((sides, ends)) = measured else { return (MARGIN, MARGIN) };
+    let (short, long) = (sheet.0.min(sheet.1), sheet.0.max(sheet.1));
+    if !(sides.is_finite() && ends.is_finite() && sides >= 0.0 && ends >= 0.0 && 2.0 * sides < short && 2.0 * ends < long) {
+        return (MARGIN, MARGIN);
+    }
+    if sheet.0 > sheet.1 { (ends, sides) } else { (sides, ends) }
+}
+
 fn fit_scale((dw, dh): (f64, f64), (cw, ch): (f64, f64)) -> f64 {
     if dw <= 0.0 || dh <= 0.0 { 1.0 } else { (cw / dw).min(ch / dh) }
 }
@@ -218,7 +231,8 @@ fn layout_size(sizes: &[(f64, f64)], pages: &[usize], settings: &Settings, mode:
     for &p in pages {
         let d = area.map_or(sizes[p], |a| (a[2] - a[0], a[3] - a[1]));
         let size = oriented(settings.paper, settings.orientation, d.0 > d.1);
-        let fit = fit_scale(d, (size.0 - 2.0 * MARGIN, size.1 - 2.0 * MARGIN));
+        let (mx, my) = fit_margins(settings.margins, size);
+        let fit = fit_scale(d, (size.0 - 2.0 * mx, size.1 - 2.0 * my));
         let s = match mode {
             SizeMode::Fit => fit,
             SizeMode::Actual => 1.0,

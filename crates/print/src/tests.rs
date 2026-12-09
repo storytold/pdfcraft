@@ -198,6 +198,47 @@ fn size_modes() {
     assert_eq!(land[0].size, (792.0, 612.0));
 }
 
+/// Fit keeps a page inside the printer's measured margins rather than the assumed 18 pt, as a
+/// browser fits to the printable area: a page as big as the paper prints larger on a printer
+/// with small margins, never into them, and a landscape sheet turns the margins with it.
+#[test]
+fn fit_uses_the_printer_margins() {
+    let fit = |page: (f64, f64), margins: Option<(f64, f64)>| {
+        let mut s = settings(vec![0], Layout::Size(SizeMode::Fit));
+        s.margins = margins;
+        layout(&[page], &s).unwrap()[0].placed[0].matrix.0
+    };
+    let letter = (612.0, 792.0);
+    let (assumed, measured) = (fit(letter, None), fit(letter, Some((12.0, 12.0))));
+    assert!(measured[0] > assumed[0], "small margins fit the page larger: {} vs {}", measured[0], assumed[0]);
+    assert!(measured[0] < 1.0, "the page still shrinks into the printable area");
+    assert!(measured[4] >= 12.0 - 1e-9 && measured[5] >= 12.0 - 1e-9, "kept off the unprintable edge: {measured:?}");
+    // Sides 10 pt, ends 40 pt: on a landscape sheet the ends lie left and right.
+    let land = fit((792.0, 612.0), Some((10.0, 40.0)));
+    assert!(close(land[4], 40.0), "the long sheet's ends keep 40 pt: {land:?}");
+    assert!(land[5] >= 10.0 - 1e-9, "{land:?}");
+    // Margins that leave no room, or are not numbers, are not used.
+    assert_eq!(fit(letter, Some((400.0, 12.0))), assumed);
+    assert_eq!(fit(letter, Some((f64::NAN, 12.0))), assumed);
+    // Shrink leaves a page that fits at 100%.
+    let mut s = settings(vec![0], Layout::Size(SizeMode::Shrink));
+    s.margins = Some((12.0, 12.0));
+    assert_eq!(layout(&[(200.0, 300.0)], &s).unwrap()[0].placed[0].matrix.0[0], 1.0);
+}
+
+/// The driver's imageable area (microns, from the top-left corner) becomes the larger margin of
+/// each pair, in points.
+#[test]
+fn imageable_area_gives_the_margins() {
+    let a4 = (210_000, 297_000);
+    let pt = |micron: f64| micron * 72.0 / 25_400.0;
+    let m = crate::spool::imageable_margins(a4, (3_400, 3_000), (203_200, 289_000)).unwrap();
+    assert!(close(m.0, pt(3_400.0)) && close(m.1, pt(5_000.0)), "sides 3.4 mm, bottom 5 mm: {m:?}");
+    assert_eq!(crate::spool::imageable_margins(a4, (0, 0), a4), Some((0.0, 0.0)), "borderless");
+    assert_eq!(crate::spool::imageable_margins(a4, (5_000, 0), a4), None, "an area off the paper");
+    assert_eq!(crate::spool::imageable_margins(a4, (60_000, 0), (90_000, 297_000)), None, "no room left");
+}
+
 #[test]
 fn multiple_pages_per_sheet() {
     let sizes = vec![(200.0, 300.0); 5];
