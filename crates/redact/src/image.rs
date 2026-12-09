@@ -141,8 +141,12 @@ fn coded_samples(
 ) -> Option<(Vec<u8>, usize, Option<&'static str>)> {
     // Where panics abort (the web build) the decoders give nothing, so the image is removed before
     // it pays: a payment past the allowance would refuse the whole run. Data in another file: a
-    // reader may draw it instead of the copy cleared here, so the covered pixels would stay.
-    if cfg!(panic = "abort") || matches!(s.dict.get(b"ImageMask"), Some(Object::Bool(true))) || data_elsewhere(doc, s) {
+    // reader may draw it instead of the copy cleared here, so the covered pixels would stay. An
+    // image mask through any references, or under `/IM`, which PdfCraft's renderer reads first.
+    let mask = [b"IM".as_slice(), b"ImageMask"]
+        .iter()
+        .any(|key| s.dict.get(key).is_some_and(|v| matches!(&*crate::globals::followed(doc, v), Object::Bool(true))));
+    if cfg!(panic = "abort") || mask || data_elsewhere(doc, s) {
         return None;
     }
     let pixels = (w as u64).saturating_mul(h as u64);
