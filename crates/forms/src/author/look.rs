@@ -52,7 +52,7 @@ pub(super) fn patch_da(da: &str, size: Option<f64>, patch: &LookPatch) -> String
         let old = appearance::parse_da(da);
         let at = toks.iter().enumerate().rev().find(|(i, t)| t.as_str() == "Tf" && *i >= 2).map(|(i, _)| i);
         // A `/DA` is a string: a selected font is written escaped, as `parse_da` reads it back.
-        let font = patch.font.map(|f| format!("/{}", appearance::name_token(f.resource())));
+        let font = patch.font.map(|f| format!("/{}", appearance::name_token(f.resource().as_bytes())));
         // `parse_da` reads sizes up to 300 points; keep the same bound when writing.
         let size = appearance::fmt(size.unwrap_or(old.size).clamp(0.0, 300.0));
         match at {
@@ -68,7 +68,7 @@ pub(super) fn patch_da(da: &str, size: Option<f64>, patch: &LookPatch) -> String
                 }
             }
             None => {
-                let font = font.unwrap_or_else(|| format!("/{}", appearance::name_token(&old.font)));
+                let font = font.unwrap_or_else(|| format!("/{}", appearance::name_token(old.font.as_bytes())));
                 toks.extend([font, size, "Tf".into()]);
             }
         }
@@ -472,7 +472,7 @@ pub(crate) fn button_appearance(doc: &Document, w: &Widget, field_da: &str) -> (
         let auto = ((height - 4.0) * 0.6).clamp(4.0, 14.0);
         let (ops, name, font, m) = appearance::button_caption(doc, da.as_deref().unwrap_or(field_da), &caption, width, height, auto);
         content.extend(ops);
-        fonts.set(name.into_bytes(), font);
+        fonts.set(name, font);
         missing = m;
     }
     let mut res = Dict::new();

@@ -140,6 +140,53 @@ fn a_da_font_name_written_with_escapes_is_the_font_the_dr_lists() {
     assert!(drawn.contains("/F#20x_1 12 Tf"), "the content names the font escaped: {drawn}");
 }
 
+/// A `/DA` font name whose `#xx` escapes decode to non-UTF-8 bytes (`/A#FF` -> `b"A\xFF"`) still
+/// matches the `/DR` dictionary key through value edits, size-only edits, and button redraws.
+#[test]
+fn a_non_utf8_da_font_name_survives_value_and_size_edits() {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 7 0 R] >>".into(),
+        "<< /Fields [6 0 R 7 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R /A#FF 8 0 R >> >> >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (raw) /V (abc) /DA (/A#FF 12 Tf 0 g) /Rect [50 700 250 720] /P 3 0 R >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Btn /T (btn) /Ff 65536 /DA (/A#FF 9 Tf 0 g) /MK << /CA (Go) >> /Rect [50 650 140 670] /P 3 0 R >>"
+            .into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>".into(),
+    ];
+    let mut doc = document(&objs);
+    set_value(&mut doc, "raw", &FieldValue::Text("hello".into())).unwrap();
+    let all = fields(&doc);
+    let w = &field(&all, "raw").widgets[0];
+    let (font, shown) = appearance_text(&doc, w, b"A\xff");
+    assert_eq!(font.as_dict().and_then(|f| f.name(b"BaseFont")), Some(&b"Courier"[..]));
+    assert_eq!(shown, [b"hello".to_vec()]);
+    let drawn = ap(&doc, w);
+    assert!(drawn.contains("/A#FF 12 Tf"), "the content names the font escaped: {drawn}");
+
+    set_props(&mut doc, "raw", &FieldProps { font_size: Some(14.0), ..Default::default() }).unwrap();
+    let doc_reopened = reopen(&doc);
+    let all = fields(&doc_reopened);
+    let f = field(&all, "raw");
+    assert_eq!(f.da, "/A#FF 14 Tf 0 g");
+    let w = &f.widgets[0];
+    let (font, shown) = appearance_text(&doc_reopened, w, b"A\xff");
+    assert_eq!(font.as_dict().and_then(|f| f.name(b"BaseFont")), Some(&b"Courier"[..]));
+    assert_eq!(shown, [b"hello".to_vec()]);
+    let drawn = ap(&doc_reopened, w);
+    assert!(drawn.contains("/A#FF 14 Tf"), "the content names the font escaped: {drawn}");
+
+    redraw_field(&mut doc, "btn").unwrap();
+    let all = fields(&doc);
+    let btn_w = &field(&all, "btn").widgets[0];
+    let (font, shown) = appearance_text(&doc, btn_w, b"A\xff");
+    assert_eq!(font.as_dict().and_then(|f| f.name(b"BaseFont")), Some(&b"Courier"[..]));
+    assert_eq!(shown, [b"Go".to_vec()]);
+    let drawn = ap(&doc, btn_w);
+    assert!(drawn.contains("/A#FF 9.00 Tf"), "the button content names the font escaped: {drawn}");
+}
+
 /// A button caption in a font whose UCS-2 CMap holds 签 is not reported; once `set_props` adds a
 /// character beyond U+FFFF, the caption is still drawn in that font and `undrawn_fields` reports
 /// the character.
