@@ -193,7 +193,7 @@ fn a_state_with_other_parameters_is_not_reused() {
     assert!((image_opacities(&doc, 0).unwrap()[0] - 0.5).abs() < 1e-6);
 }
 
-/// eliets2 on #8606: a scope that looks like ours but whose state also sets a blend mode is
+/// A scope that looks like ours but whose state also sets a blend mode is
 /// the author's: changing the opacity neither replaces nor removes that state.
 #[test]
 fn a_scope_whose_state_sets_more_than_opacity_is_not_taken_for_ours() {
