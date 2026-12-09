@@ -17032,6 +17032,39 @@ fn draft_caret_geometry_refuses_actual_text_across_baselines() {
     assert_eq!(layout.rows[0].characters.len(), 2);
 }
 
+/// Runs joined into one line on nearby but different baselines (within the 0.3 em the join
+/// admits) can't share the line's caret baseline; an offset of a few hundredths of an em, or a
+/// raised run of only spaces, still can.
+#[test]
+fn draft_caret_geometry_refuses_a_line_joined_across_baselines() {
+    let layout_of = |content: &str| {
+        let doc = text_page(content);
+        let lines = text::text_lines(&doc, 0).unwrap();
+        assert_eq!(lines.len(), 1, "the scenario needs one joined line: {lines:?}");
+        let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+        text::text_edit_layout(&doc, 0, 0, &block.editor_text, &BlockStyle::default()).unwrap()
+    };
+    for content in [
+        "BT /F1 12 Tf 72 700 Td (Hello) Tj 40 -1.5 Td (world) Tj ET",
+        "BT /F1 12 Tf 72 700 Td (Hello) Tj 1.5 Ts ( world) Tj ET",
+        // 0.05 em: past the tolerance.
+        "BT /F1 12 Tf 72 700 Td (Hello) Tj 40 0.6 Td (world) Tj ET",
+    ] {
+        let layout = layout_of(content);
+        assert!(layout.rows.is_empty(), "one row can't hold glyphs from two baselines: {content}: {:?}", layout.rows);
+    }
+    for content in [
+        "BT /F1 12 Tf 72 700 Td (Hello) Tj 40 -0.001 Td (world) Tj ET",
+        // A raised glyph as in TeX's composed copyright sign: 0.25 pt, 0.02 em.
+        "BT /F1 12 Tf 72 700 Td (Hello) Tj 40 0.25 Td (world) Tj ET",
+        // A word space set 0.6 pt up, then the line's baseline again.
+        "BT /F1 12 Tf 72 700 Td (Hello) Tj 27.336 0.6 Td ( ) Tj 3.336 -0.6 Td (world) Tj ET",
+    ] {
+        let layout = layout_of(content);
+        assert_eq!(layout.rows.len(), 1, "an offset no caret shows keeps the row: {content}: {:?}", layout.rows);
+    }
+}
+
 #[test]
 fn many_repeated_untouched_lines_never_count_as_draft_text() {
     // 2,000 identical untouched runs, drawn in the same order before and after the rewrite. Their

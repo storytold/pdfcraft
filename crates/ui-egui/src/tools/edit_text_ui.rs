@@ -1306,8 +1306,9 @@ fn editor_session(
     let xf = session.page_xform(page, geo)?;
     info.pages.get(page)?;
     let block = session.line_editor.as_ref()?.block;
-    // The PDF draft raster shows the paragraph as Apply writes it, an OCR word's scan cover included.
-    let background_ready = session.text_background.ready(page, block);
+    // The PDF draft raster shows the paragraph as Apply writes it, an OCR word's scan cover included,
+    // where the draft's PDF layout places the caret on its glyphs.
+    let background_ready = session.text_background.places_draft(page, block);
     let preview_error = session.text_background.error_for(page, block).map(str::to_owned);
     // The measured extent of this paragraph's draft: a click straight from another paragraph
     // opens this one after the frame's measuring, which was the other one's.
@@ -1376,7 +1377,8 @@ fn editor_session(
     };
     ed.selection = Some(selection);
     // PDF rasters supply the visible glyphs, including while typing: the draft's layout is drawn
-    // unseen, keeping only its geometry. Without a raster of the changed text the editor draws it.
+    // unseen, keeping only its geometry. Without a raster of the changed text, or without the PDF
+    // geometry that puts the caret on its glyphs, the editor draws it.
     let visible = draws_draft(fallback, background_ready && !fallback, ed.has_changes());
     // Applied before a raster shows it, the draft stays up as the editor draws it.
     let drawing = DraftDrawing::new(&xf, ed, Arc::clone(&galley), origin, text_color, covered);
@@ -2237,6 +2239,24 @@ mod tests {
         assert!(!background.ready(0, 0), "released when the paragraph closes");
         assert_eq!(store.state(&ctx, &key, revision), TextureState::Missing, "the store let go of the raster");
         ctx.end_pass().textures_delta.clear();
+    }
+
+    #[test]
+    fn a_textless_page_that_cannot_be_prepared_is_not_asked_for_every_frame() {
+        let (app, _) = preview_app();
+        let doc = app.session.get(app.views[0].id).unwrap();
+        // The page has no added item: the textless page for retyping one can't be prepared.
+        let draft = crate::content_ui::TextDraft::new(0, Some(0), [20.0, 20.0, 120.0, 40.0], "Added".into(), Default::default());
+        assert!(doc.added_text_preview(0, 0).is_err());
+        let ctx = egui::Context::default();
+        let mut background = TextBackground::default();
+        for _ in 0..3 {
+            ctx.begin_pass(egui::RawInput::default());
+            background.prepare(&ctx, doc, None, Some(&draft), 1.0);
+            ctx.end_pass().textures_delta.clear();
+        }
+        assert_eq!(background.added_previews, 1, "the failure is kept, not met again on every frame");
+        assert!(!background.ready_added(0, 0));
     }
 
     #[test]

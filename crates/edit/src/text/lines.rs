@@ -498,6 +498,7 @@ fn text_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool, in
                 && (s.state.render_mode != 3 || (gap < pen.size * 0.6 && !invisible_apart))
         });
         if joins && let Some(l) = lines.last_mut() {
+            keep_one_caret_baseline(l, &s);
             let gap = last.map_or(0.0, |(_, pen)| pen.continues(&s, 0.0).1);
             let spaced = gap - s.tracking > l.size * s.state.scale.abs() * 0.2 && !l.text.ends_with(' ') && !s.text.starts_with(' ');
             if spaced {
@@ -587,6 +588,21 @@ fn text_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool, in
     Ok(lines)
 }
 
+/// Caret rows give every character of a line the line's baseline (see `caret::draft_rows`). A run
+/// that joins from another baseline, within the offset the join admits, can't take it: the line
+/// then keeps no caret geometry and the editor uses its fallback, as for an `/ActualText` span
+/// across baselines. The tolerance is relative: a glyph nudged by a few hundredths of an em (TeX's
+/// composed ©, adjacent labels set a fraction of a point apart) keeps the row, as its caret is off
+/// by less than a pixel, while a lowered TeX "E" or a baseline-shifted radical (0.08 em and more)
+/// drops it. Runs of only spaces draw nothing to misplace a caret against.
+fn keep_one_caret_baseline(line: &mut TextLine, shown: &Shown) {
+    let across = |point| to_frame(line.direction(), point).1;
+    let offset = (across((line.origin.x, line.origin.baseline)) - across((shown.start_x, shown.baseline))).abs();
+    if !shown.text.trim().is_empty() && offset >= (line.size * 0.04).max(0.1) {
+        line.characters.clear();
+    }
+}
+
 /// Joining independent text objects is safe only when they use the same text and graphics
 /// transforms and spacing. In particular, a nearby rotated label isn't part of this line.
 fn compatible_word(line: &TextLine, shown: &Shown) -> bool {
@@ -625,6 +641,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
             && pen.continues(&s, if bt == s.bt { 3.0 } else { 1.5 }).0
     });
     if joins && let Some(l) = lines.last_mut() {
+        keep_one_caret_baseline(l, &s);
         let gap = last.map_or(0.0, |pen| pen.continues(&s, 0.0).1);
         let spaced = gap - s.tracking > l.size * s.state.scale.abs() * 0.2 && !l.text.ends_with(' ') && !s.text.starts_with(' ');
         if spaced {

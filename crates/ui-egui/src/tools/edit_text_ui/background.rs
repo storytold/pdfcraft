@@ -47,6 +47,9 @@ pub(crate) struct TextBackground {
     texture_key: Option<(String, pdfcraft_engine::BlockStyle)>,
     draft_layout: Option<pdfcraft_engine::TextEditLayout>,
     draft_error: Option<String>,
+    /// How often added text's textless page was asked for, for the tests.
+    #[cfg(test)]
+    pub(super) added_previews: usize,
     /// How the open paragraph looked in its editor last frame.
     look: Option<EditorLook>,
     /// An applied paragraph's last look. The page raster still has the old text until the page
@@ -253,8 +256,17 @@ impl TextBackground {
             && self.renderer.is_none()
             && self.tag.is_none()
             && self.retiring.is_empty()
+            && self.draft_error.is_none()
         {
-            self.renderer = doc.added_text_preview(page, index).ok().map(|p| p.renderer().without_replacements());
+            #[cfg(test)]
+            {
+                self.added_previews += 1;
+            }
+            // Asked for once: a page that can't be prepared isn't cloned and written again every frame.
+            match doc.added_text_preview(page, index) {
+                Ok(preview) => self.renderer = Some(preview.renderer().without_replacements()),
+                Err(error) => self.draft_error = Some(error),
+            }
         }
         let (Some(key), Some(renderer)) = (self.key, self.renderer.as_ref()) else { return };
         let page = key.1;
@@ -377,11 +389,21 @@ impl TextBackground {
         self.key.is_some_and(|(_, p, target)| (p, target) == (page, TextTarget::Block(block))) && self.shown.is_some()
     }
 
+    /// The draft raster can go under paragraph `block`'s editor: it is [`ready`](Self::ready), and the
+    /// PDF layout published with it places the draft's characters, so the caret and the selection sit
+    /// on the raster's glyphs. A draft that layout can't place (vertical, turned or ambiguous text) is
+    /// laid out in the editor's own faces, whose places the raster's glyphs aren't at: the editor draws
+    /// that draft itself instead, over the page's own text, as it does before the raster comes.
+    pub fn places_draft(&self, page: usize, block: usize) -> bool {
+        self.ready(page, block) && self.draft_layout.as_ref().is_some_and(|layout| !layout.rows.is_empty())
+    }
+
     /// The draft raster goes under the open paragraph's editor: the paragraph has changed and a raster
-    /// is ready. Not once the draft's preview failed: the raster is of an earlier draft, whose rows can
-    /// reach past the box the editor draws the draft on, and the page shows its own text instead.
+    /// that [places the draft](Self::places_draft) is ready. Not once the draft's preview failed: the
+    /// raster is of an earlier draft, whose rows can reach past the box the editor draws the draft on,
+    /// and the page shows its own text instead.
     pub(super) fn shows_draft(&self, ed: &LineEditor) -> bool {
-        ed.has_changes() && self.draft_error.is_none() && self.ready(ed.page, ed.block)
+        ed.has_changes() && self.draft_error.is_none() && self.places_draft(ed.page, ed.block)
     }
 
     pub fn ready_added(&self, page: usize, index: usize) -> bool {

@@ -11848,6 +11848,56 @@ fn inline_caret_uses_pdf_advances_before_and_after_typing() {
     }
 }
 
+/// Turned text has no PDF caret geometry, so the editor lays a draft of it out in its own faces. Its caret and
+/// selection follow that layout: the editor draws the draft itself, not unseen over the PDF raster's glyphs,
+/// which are at other places.
+#[test]
+fn a_turned_paragraph_is_drawn_where_its_caret_is() {
+    let bytes = source_font_fixture_with_text("BT /F1 18 Tf 0 1 -1 0 150 60 Tm (Turned text) Tj ET");
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "turned.pdf", None, bytes).unwrap();
+        app
+    });
+    h.run_steps(4);
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(2);
+    let page = h.state().views[0].page_screen_rect(0).unwrap();
+    let point = egui::pos2(page.left() + 144.0 / 300.0 * page.width(), page.top() + (300.0 - 90.0) / 300.0 * page.height());
+    h.hover_at(point);
+    h.run_steps(1);
+    h.drag_at(point);
+    h.run_steps(1);
+    h.drop_at(point);
+    h.run_steps(4);
+    assert_eq!(h.state().views[0].session.line_editor.as_ref().expect("the turned paragraph opens").text, "Turned text");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.event(egui::Event::Text("Turned over".into()));
+    h.run_steps(3);
+    let ed = h.state().views[0].session.line_editor.as_ref().unwrap();
+    assert_eq!(ed.text, "Turned over");
+    let doc = h.state().session.get(h.state().views[0].id).unwrap();
+    assert!(doc.text_edit_layout(0, ed.block, &ed.text, &Default::default()).unwrap().rows.is_empty(), "turned text has no PDF caret geometry");
+    assert!(doc.text_edit_draft_preview(0, ed.block, &ed.text, &Default::default()).is_ok(), "but its draft has a PDF raster");
+    support::wait_until(&mut h, "the draft's PDF raster", |app| !app.render_pending());
+    h.run_steps(1);
+    let galley = h
+        .output()
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == "Turned over" => Some(&text.galley),
+            _ => None,
+        })
+        .expect("the editor lays the draft out");
+    assert!(
+        galley.rows.iter().flat_map(|row| &row.row.visuals.mesh.vertices).any(|vertex| vertex.color != egui::Color32::TRANSPARENT),
+        "the editor draws the draft its caret follows"
+    );
+}
+
 #[test]
 fn typed_caret_stays_at_the_pdf_position_after_each_draft_completes() {
     let bytes = source_font_fixture_with_text(
