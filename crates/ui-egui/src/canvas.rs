@@ -1371,7 +1371,8 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
             }
         }
         let button_held = ui.input(|i| i.pointer.any_down());
-        let tool_cx = PageToolCx { pages: body.pages, viewport: body.rect, view: body.view, button_held, ..cx.tools };
+        let over_pages_panel = cx.tools.pages_panel.zip(ui.input(|i| i.pointer.hover_pos())).is_some_and(|(panel, at)| panel.contains(at));
+        let tool_cx = PageToolCx { pages: body.pages, viewport: body.rect, view: body.view, button_held, over_pages_panel, ..cx.tools };
         let mut bench = page_tools::ToolBench::default();
         let mut fill = None;
         let mut area_mark = None;
@@ -1810,6 +1811,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         QuickTool::CustomStamp(i) => app.custom_stamps.get(i).map(|stamp| (stamp, custom_line.as_deref())),
         _ => None,
     };
+    let pages_panel = view.pages_panel;
     let view_key = view.view_key();
     let shown_boxes = if app.show_page_boxes { view.shown_boxes.get(doc) } else { Default::default() };
     let DocView { view: state, session, momentary, revisions, reports, page_sizes, .. } = &mut *view;
@@ -1823,6 +1825,8 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         viewport: Rect::NOTHING,
         view: CanvasView::new(Rect::NOTHING, craft::behavior::kurbo::Point::ORIGIN, 1.0),
         button_held: false,
+        pages_panel,
+        over_pages_panel: false,
         text_style: &app.text_style,
         text_font_page: app.text_font_page,
         allowed,
