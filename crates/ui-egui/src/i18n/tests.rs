@@ -558,6 +558,26 @@ fn hebrew_labels_have_glyphs() {
     }
 }
 
+/// Tamil is offered under a name in Tamil script, Tamil locales pick it, and a counted label
+/// takes a different Tamil form for one than for more than one (CLDR `ta`: one, other).
+#[test]
+fn tamil_is_registered_with_its_name_locales_and_plural_forms() {
+    needs_catalogs!();
+    let ta = Lang::from_code("ta").expect("ta registered");
+    let tamil_script = |c: char| ('\u{0B80}'..='\u{0BFF}').contains(&c);
+    assert!(ta.name().chars().all(tamil_script), "{}", ta.name());
+    assert!(!ta.rtl());
+    for tag in ["ta", "ta-IN", "ta-LK", "ta_IN.UTF-8"] {
+        assert_eq!(lang_from_tag(tag), Some(ta), "{tag}");
+    }
+    assert_eq!(first_supported("ta-IN\r\nen-US"), Some(ta));
+    let one = trn(ta, 1, "Delete {n} field", "Delete {n} fields");
+    let many = trn(ta, 2, "Delete {n} field", "Delete {n} fields");
+    assert!(one.contains('1') && one.chars().any(tamil_script), "{one}");
+    assert!(many.contains('2') && many.chars().any(tamil_script), "{many}");
+    assert_ne!(one.replace('1', "{n}"), many.replace('2', "{n}"), "one and other are different forms");
+}
+
 fn arabic() -> Lang {
     Lang::from_code("ar").expect("ar registered")
 }

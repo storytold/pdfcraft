@@ -101,6 +101,7 @@ pub fn english_name_for_code(code: &str) -> &str {
         "lo" => "Lao",
         "hi" => "Hindi",
         "ko" => "Korean",
+        "ta" => "Tamil",
         other => other,
     }
 }
@@ -120,7 +121,7 @@ pub struct LangInfo {
 }
 
 /// How many languages [`LANGUAGES`] lists.
-const LANGUAGE_COUNT: usize = 37;
+const LANGUAGE_COUNT: usize = 38;
 
 /// The languages PdfCraft offers. English first: it is the fallback and the source language.
 pub static LANGUAGES: [LangInfo; LANGUAGE_COUNT] = [
@@ -209,6 +210,9 @@ pub static LANGUAGES: [LangInfo; LANGUAGE_COUNT] = [
     // Norwegian Bokmål; every `nb-*` locale resolves here, and so do general Norwegian (`no-*`) and
     // Nynorsk (`nn-*`), which have no catalog of their own (see `candidates`).
     LangInfo { code: "nb", rtl: false },
+    // Tamil; every `ta-*` locale (`ta-IN`, `ta-LK`, `ta-SG`, `ta_IN.UTF-8`) resolves here. CLDR `ta`
+    // has two forms (one, other), so `@plural` entries list two forms.
+    LangInfo { code: "ta", rtl: false },
 ];
 
 /// Per language of [`LANGUAGES`], the (context, source) keys of PdfCraft's own catalog as written
