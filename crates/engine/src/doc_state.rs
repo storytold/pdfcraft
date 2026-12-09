@@ -39,9 +39,14 @@ pub fn merge_data_files(files: &[(String, Vec<u8>)]) -> Result<String, String> {
 
 /// Merge the files to CSV and report the distinct field count.
 pub fn merge_data_files_with_columns(files: &[(String, Vec<u8>)]) -> Result<(String, usize), String> {
+    merge_data_files_delimited(files, ',')
+}
+
+/// [`merge_data_files_with_columns`] with `delimiter` between cells (`,`, `;` or a tab).
+pub fn merge_data_files_delimited(files: &[(String, Vec<u8>)], delimiter: char) -> Result<(String, usize), String> {
     let rows =
         files.iter().map(|(name, bytes)| pdfcraft_xfdf::data_values(bytes).map_err(|e| format!("{name}: {e}"))).collect::<Result<Vec<_>, _>>()?;
-    Ok(pdfcraft_xfdf::merge_csv_with_columns(&rows))
+    Ok(pdfcraft_xfdf::merge_csv_delimited(&rows, delimiter))
 }
 
 /// One file produced by a split: (1-based first page, last page, PDF bytes).

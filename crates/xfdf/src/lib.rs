@@ -206,6 +206,12 @@ pub fn merge_csv(files: &[Vec<(String, Vec<String>)>]) -> String {
 
 /// Merge to CSV and report the number of distinct fields used to write the header.
 pub fn merge_csv_with_columns(files: &[Vec<(String, Vec<String>)>]) -> (String, usize) {
+    merge_csv_delimited(files, ',')
+}
+
+/// [`merge_csv_with_columns`] with `delimiter` between cells: `;` for a spreadsheet program set up
+/// for a decimal comma, which splits a CSV file on semicolons (#9509), or a tab.
+pub fn merge_csv_delimited(files: &[Vec<(String, Vec<String>)>], delimiter: char) -> (String, usize) {
     let mut columns: Vec<&str> = Vec::new();
     let mut known: HashSet<&str> = HashSet::new();
     for f in files {
@@ -222,12 +228,13 @@ pub fn merge_csv_with_columns(files: &[Vec<(String, Vec<String>)>]) -> (String, 
             format!("\"{}\"", s.replace('"', "\"\""))
         } else {
             let mut out = String::new();
-            craft_csv::push_field(&mut out, &s, ',');
+            craft_csv::push_field(&mut out, &s, delimiter);
             out
         }
     };
+    let sep = delimiter.to_string();
     let mut out = String::from('\u{feff}');
-    out.push_str(&columns.iter().map(|c| q(c)).collect::<Vec<_>>().join(","));
+    out.push_str(&columns.iter().map(|c| q(c)).collect::<Vec<_>>().join(&sep));
     out.push('\n');
     for f in files {
         // The first value of a name repeated in one file wins, as the scan it replaces found it.
@@ -236,7 +243,7 @@ pub fn merge_csv_with_columns(files: &[Vec<(String, Vec<String>)>]) -> (String, 
             by_name.entry(k.as_str()).or_insert(v);
         }
         let row: Vec<String> = columns.iter().map(|c| by_name.get(c).map_or(String::new(), |v| q(&v.join(", ")))).collect();
-        out.push_str(&row.join(","));
+        out.push_str(&row.join(&sep));
         out.push('\n');
     }
     (out, columns.len())

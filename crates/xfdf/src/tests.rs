@@ -1979,6 +1979,17 @@ fn merged_spreadsheet_starts_with_a_byte_order_mark() {
     assert_eq!(merged(&[row]).lines().nth(1), Some("Hélène Lefèvre"));
 }
 
+/// Merged with `;`, which a spreadsheet program set up for a decimal comma splits CSV on (#9509):
+/// a comma stays in its cell and a semicolon is quoted.
+#[test]
+fn merged_spreadsheet_can_be_split_on_semicolons() {
+    let row = vec![("Lieu".to_string(), vec!["Nantes; agence".to_string()]), ("Cote".to_string(), vec!["12,5".to_string()])];
+    let (csv, columns) = merge_csv_delimited(&[row], ';');
+    assert_eq!(columns, 2);
+    let text = csv.strip_prefix('\u{feff}').unwrap_or_else(|| panic!("no byte order mark: {csv:?}"));
+    assert_eq!(craft_csv::records(text, ';', '"', 10, 10), [["Lieu", "Cote"], ["Nantes; agence", "12,5"]]);
+}
+
 /// `merge_csv`'s text after its byte order mark.
 fn merged(files: &[Vec<(String, Vec<String>)>]) -> String {
     let csv = merge_csv(files);

@@ -10545,6 +10545,33 @@ fn merging_form_data_into_a_spreadsheet() {
 }
 
 #[test]
+fn merging_form_data_with_a_semicolon_or_a_tab() {
+    let dir = workdir("merge-data-delimiter");
+    let mut a = auto(&dir);
+    // A decimal comma in a value: with a semicolon between cells it is no reason to quote.
+    std::fs::write(
+        dir.join("one.xfdf"),
+        r#"<?xml version="1.0" encoding="UTF-8"?><xfdf xmlns="http://ns.adobe.com/xfdf/"><fields><field name="City"><value>Nantes</value></field><field name="Amount"><value>12,5</value></field></fields></xfdf>"#,
+    )
+    .unwrap();
+    for (delimiter, file, sep) in [("semicolon", "semi.csv", ';'), ("tab", "tab.csv", '\t')] {
+        let r = ok(&mut a, "form_merge_data", json!({ "paths": ["one.xfdf"], "path": file, "delimiter": delimiter }));
+        assert_eq!((r["rows"].as_u64(), r["columns"].as_u64()), (Some(1), Some(2)), "{delimiter}: {r}");
+        let text = std::fs::read_to_string(dir.join(file)).unwrap();
+        let text = text.strip_prefix('\u{feff}').expect("the spreadsheet starts with a byte order mark");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2, "{delimiter}: {text:?}");
+        assert!(lines.iter().all(|l| l.split(sep).count() == 2 && !l.contains('"')), "{delimiter}: {text:?}");
+        assert!(lines[1].split(sep).any(|cell| cell == "12,5"), "{delimiter}: {text:?}");
+    }
+    // The default is still a comma, so the decimal comma is quoted.
+    ok(&mut a, "form_merge_data", json!({ "paths": ["one.xfdf"], "path": "comma.csv" }));
+    assert!(std::fs::read_to_string(dir.join("comma.csv")).unwrap().contains("\"12,5\""));
+    // Anything else is refused, and nothing is written.
+    err(&mut a, "form_merge_data", json!({ "paths": ["one.xfdf"], "path": "pipe.csv", "delimiter": "pipe" }));
+    assert!(!dir.join("pipe.csv").exists());
+}
+#[test]
 fn merging_form_data_counts_a_quoted_header_as_one_column() {
     let dir = workdir("merge-data-quoted-header");
     let mut a = auto(&dir);
