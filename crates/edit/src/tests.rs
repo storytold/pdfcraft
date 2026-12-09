@@ -384,7 +384,7 @@ fn a_chosen_page_without_the_bates_stream_keeps_the_settings_it_shares() {
     assert_eq!((left.text[1].as_str(), left.text[5].as_str(), left.shrink), ("CONFIDENTIAL", "", false));
 }
 
-/// eliets2 on #8781: page 2 shares the first header's plain stream but has no Bates stream of
+/// Page 2 shares the first header's plain stream but has no Bates stream of
 /// it, only one of a second header. Removing the second header's Bates numbers there leaves the
 /// first header's settings on page 2 as they were.
 #[test]
