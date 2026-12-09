@@ -147,14 +147,15 @@ pub(super) fn regions(items: &[Item]) -> Vec<u32> {
         let mut heights: Vec<f32> = items.iter().map(|it| it.h).collect();
         let mut order = taix::merge(&places, (0..leaves).collect(), (leaves..count).collect(), median(&mut heights).unwrap_or(1.0));
         // Taix-layout anchors a heading to the column it scores best against, which may be a later column that starts
-        // higher: a heading goes before the first, in the order of the cut, of the columns it introduces (under it,
-        // and along it).
+        // higher, or put it before a column beside its own (a sidebar starting higher): a heading goes just before the
+        // first, in the order of the cut, of the columns it introduces (under it, and along it).
         for d in leaves..count {
             let (Some(head), Some(at)) = (boxes[d], order.iter().position(|&r| r == d)) else { continue };
             let introduced = |r: usize| r < leaves && boxes[r].is_some_and(|b| b[1] >= head[1] && b[0] < head[2] && b[2] > head[0]);
-            if let Some(first) = order.iter().position(|&r| introduced(r)).filter(|&first| first < at) {
+            if let Some(first) = order.iter().position(|&r| introduced(r)) {
                 order.remove(at);
-                order.insert(first, d);
+                // Past the heading's own place, the column has moved up one.
+                order.insert(if first > at { first - 1 } else { first }, d);
             }
         }
         let mut rank = vec![0; count];

@@ -2158,6 +2158,23 @@ fn a_heading_reads_before_the_first_column_it_introduces_though_that_starts_lowe
     assert_eq!(text_lines(&layout(v)), expected);
 }
 
+/// A heading over two narrow-gutter columns, beside a sidebar on its left that starts at the heading's foot, higher
+/// than the columns: the heading reads just before the first column it introduces, not before the sidebar.
+#[test]
+fn a_heading_reads_just_before_its_columns_not_before_a_sidebar_beside_them() {
+    let mut v = Vec::new();
+    let mut sidebar = Vec::new();
+    // The sidebar's first line starts at the heading's foot (156.8), the columns 16 pt under it.
+    prose_columns(&mut v, &mut sidebar, "s", 164.0, 8, (&[40.0], 120.0), None);
+    let heading = "A heading over both of the columns below it";
+    set(&mut v, heading, 212.0, 154.0, 14.0);
+    let mut article = Vec::new();
+    prose_columns(&mut v, &mut article, "l", 180.0, 6, (&[212.0, 384.0], 162.0), None);
+    let lines = text_lines(&layout(v));
+    let at = |s: &str| lines.iter().position(|l| l == s).unwrap_or_else(|| panic!("{s:?} in {lines:#?}"));
+    assert_eq!(at(heading) + 1, at(&article[0]), "{lines:#?}");
+}
+
 /// Rows of a short label and a long figure, in two narrow-gutter halves: the label makes no row running text, so the
 /// halves are no columns and each row reads across.
 #[test]
