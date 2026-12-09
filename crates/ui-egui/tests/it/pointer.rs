@@ -646,6 +646,43 @@ fn a_press_that_lands_with_its_pointer_goes_to_the_comment_under_it() {
     }
 }
 
+/// A Shift-click on a comment adds it to the selection with the modifiers it went down with, also when its release
+/// reaches the page a frame or two late (held behind a press that landed with its pointer, or sent in the press's
+/// frame) and Shift is up by then. CodeRabbit on #8293: the click read the modifiers of the frame its release reached
+/// and replaced the selection.
+#[test]
+fn a_shift_click_on_a_comment_adds_it_with_the_modifiers_it_went_down_with() {
+    let press = |p, pressed| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::SHIFT };
+    let shift = egui::Event::ModifiersChanged;
+    type Click<'a> = &'a dyn Fn(&mut Harness<'static, PdfCraftApp>, egui::Pos2);
+    let clicks: [(&str, Click<'_>); 3] = [
+        ("a press in the move's frame", &|h, p| {
+            one_frame(h, [egui::Event::PointerMoved(p), press(p, true)]);
+            one_frame(h, [press(p, false)]);
+        }),
+        ("a whole click in the move's frame", &|h, p| one_frame(h, [egui::Event::PointerMoved(p), press(p, true), press(p, false)])),
+        ("a whole click in one frame after a hover", &|h, p| {
+            h.hover_at(p);
+            h.run_steps(1);
+            one_frame(h, [press(p, true), press(p, false)]);
+        }),
+    ];
+    for (how, click) in clicks {
+        let mut h = open(comments_to_tap_pdf(), "100", false);
+        let highlight = at(&h, 90.0, 165.0);
+        mouse_click(&mut h, highlight);
+        one_frame(&mut h, [shift(egui::Modifiers::SHIFT)]);
+        // The rectangle's right end, past the link.
+        let rectangle = at(&h, 265.0, 325.0);
+        click(&mut h, rectangle);
+        one_frame(&mut h, [shift(egui::Modifiers::NONE)]);
+        h.run_steps(4);
+        let mut selected = h.state().views[0].session.comments.selection();
+        selected.sort();
+        assert_eq!(selected, [(0, 1), (0, 2)], "{how}: the rectangle joins the highlight");
+    }
+}
+
 /// Whether a signing dialog shows: its title, in the access tree.
 fn signing_dialog_shown(h: &Harness<'_, PdfCraftApp>) -> bool {
     ["Sign with a Digital ID", "Configure a Digital ID for Signing"].into_iter().any(|title| h.query_by_label(title).is_some())

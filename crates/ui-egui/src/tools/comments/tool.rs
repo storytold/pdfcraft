@@ -459,12 +459,22 @@ pub(crate) fn context_comment(cx: &PageCx<'_>, at: Pos2) -> Option<usize> {
 /// group's primary and remembers the member under the pointer (`cx` is the comment's page).
 pub(crate) fn part_pressed(view: &mut CommentView, press: &PagePress, cx: &PageCx<'_>, map: &PageMap<'_>, quick: QuickTool, words: &AnnotateWords) {
     let Owner::Comment { index } = press.owner else { return };
-    let PressPhase::Release { start, click: true, .. } = press.phase else { return };
+    let start = match press.phase {
+        PressPhase::Down { start, .. } => {
+            view.part_down = Some((start, press.mods));
+            return;
+        }
+        PressPhase::Release { start, click: true, .. } => start,
+        _ => return,
+    };
+    // The modifiers the press went down with: a release's are those of the pass it reaches, which can be a frame or
+    // two after it happened (held behind its press), with Shift up already.
+    let mods = view.part_down.take().filter(|(down, _)| *down == start).map_or(press.mods, |(_, mods)| mods);
     if start.button != PointerButton::Primary {
         return;
     }
     set_page(&mut view.tool, press.page, map, quick, cx.allowed, cx.hidden);
-    view.tool.click(bridge::id_of(press.page, index), press.mods, start.clicks, words);
+    view.tool.click(bridge::id_of(press.page, index), mods, start.clicks, words);
     view.member = cx.picked(start.origin, view.primary());
 }
 
