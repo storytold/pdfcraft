@@ -122,15 +122,33 @@ pub(super) struct WorkQueue {
     changed: Condvar,
     max_bytes: usize,
     max_count: usize,
+    /// Called, outside the lock, when the consumer has something to act on: see [`WorkQueue::ready`].
+    on_ready: Mutex<Option<ReadyCallback>>,
 }
+
+/// What [`super::RenderPool::set_on_ready`] calls.
+pub(super) type ReadyCallback = Arc<dyn Fn() + Send + Sync>;
 
 impl Default for WorkQueue {
     fn default() -> Self {
-        Self { state: Mutex::default(), changed: Condvar::new(), max_bytes: RESULT_BYTES, max_count: RESULT_COUNT }
+        Self { state: Mutex::default(), changed: Condvar::new(), max_bytes: RESULT_BYTES, max_count: RESULT_COUNT, on_ready: Mutex::default() }
     }
 }
 
 impl WorkQueue {
+    pub(super) fn set_on_ready(&self, callback: Option<ReadyCallback>) {
+        *lock(&self.on_ready) = callback;
+    }
+
+    /// Tells the consumer to call `try_recv`: a result is waiting, or work was requeued, which
+    /// only `try_recv` wakes the workers for. Never called with the state locked.
+    fn ready(&self) {
+        let callback = lock(&self.on_ready).clone();
+        if let Some(callback) = callback {
+            callback();
+        }
+    }
+
     pub(super) fn replace(&self, requests: Vec<RenderRequest>) -> Vec<RenderRequest> {
         let mut state = lock(&self.state);
         if state.closed {
@@ -207,7 +225,9 @@ impl WorkQueue {
             }
             if !valid(&tokens) {
                 state.retry(page.request);
+                drop(state);
                 self.changed.notify_all();
+                self.ready();
                 return Ok(());
             }
             if state.results.len() < self.max_count && (state.results.is_empty() || state.bytes.saturating_add(bytes) <= self.max_bytes) {
@@ -216,6 +236,7 @@ impl WorkQueue {
                 state.results.push_back(Completed { page, bytes, valid: tokens });
                 drop(state);
                 self.changed.notify_all();
+                self.ready();
                 return Ok(());
             }
             // The parser validity token can change independently of this queue. Bound the
@@ -230,6 +251,7 @@ impl WorkQueue {
     pub(super) fn retry(&self, request: RenderRequest) {
         lock(&self.state).retry(request);
         self.changed.notify_all();
+        self.ready();
     }
 
     /// Watchdog errors contain no page payload. They must never block the UI thread behind
@@ -253,6 +275,7 @@ impl WorkQueue {
         state.results.push_front(Completed { page, bytes, valid: Vec::new() });
         drop(state);
         self.changed.notify_all();
+        self.ready();
     }
 
     fn close(&self) {
