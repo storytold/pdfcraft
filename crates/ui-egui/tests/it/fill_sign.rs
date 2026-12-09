@@ -2599,7 +2599,10 @@ fn mode_tab(h: &Harness<'static, PdfCraftApp>, label: &str) -> egui::Rect {
 /// Scroll the page until `what` lies across every mode bar tab.
 fn scroll_under_mode_tabs(h: &mut Harness<'static, PdfCraftApp>, what: impl Fn(&Harness<'static, PdfCraftApp>) -> egui::Rect) {
     let page = |h: &Harness<'static, PdfCraftApp>| h.state().views[0].page_screen_rect(0).expect("on screen");
-    let y = what(h).center().y - page(h).top();
+    // Where `what` is before the scroll: once it lies under the tabs the platform reports the part of it the canvas
+    // cuts off with no bounds, so its place there is its place now moved with the page.
+    let (first, first_top) = (what(h), page(h).top());
+    let y = first.center().y - first_top;
     let tabs = mode_tab(h, "Convert").center().y;
     h.state_mut().views[0].view.go_to_fraction(0, 0.0);
     h.run_steps(4);
@@ -2607,7 +2610,7 @@ fn scroll_under_mode_tabs(h: &mut Harness<'static, PdfCraftApp>, what: impl Fn(&
     let fraction = f64::from((top - (tabs - y)) / page(h).height());
     h.state_mut().views[0].view.go_to_fraction(0, fraction);
     h.run_steps(4);
-    let under = what(h);
+    let under = first.translate(egui::vec2(0.0, page(h).top() - first_top));
     for label in ["All tools", "Edit", "Convert", "E-Sign"] {
         let at = mode_tab(h, label).center();
         assert!(under.contains(at), "{under:?} lies under {label} at {at:?}");
