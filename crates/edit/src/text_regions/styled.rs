@@ -1,7 +1,7 @@
 use super::super::interp::TextState;
 use super::grouping::{across, is_centred, row_rect};
 use super::{
-    BlockStyle, CraftFont, Dict, Document, EditError, HashMap, LineEdit, MAX_TYPE3_GLYPHS, Matrix, Metrics, Object, Op, PdfString, Pieces,
+    BlockStyle, Dict, Document, EditError, EmbeddedFace, HashMap, LineEdit, MAX_TYPE3_GLYPHS, Matrix, Metrics, Object, Op, PdfString, Pieces,
     RangeStyle, TextBlock, TextLine, Type3Glyph, builtin_thai_choice, coincident_ops, content_streams, fallback_face, japanese_glyph_from,
     needs_type3, no_fallback_font, no_glyph_for, page_dict, reveal_ops, rewritten_contents, row_break, source_encodes, source_family, source_program,
     source_show, source_space, source_width, splice, type3_faces, type3_glyph, write_type3_glyphs,
@@ -13,7 +13,7 @@ use super::{
 const MAX_STYLED_FALLBACK_BATCHES: usize = 64;
 
 struct FallbackGroup {
-    face: &'static CraftFont,
+    face: &'static EmbeddedFace,
     seen: std::collections::HashSet<char>,
     glyphs: Vec<Type3Glyph>,
     positions: Vec<usize>,
@@ -565,8 +565,51 @@ fn validate_contextual_rows(rows: &[Vec<StyledChar>], kept: &[bool]) -> Result<(
     Ok(())
 }
 
+fn line_nominal_width(
+    index: usize,
+    source: &TextLine,
+    chars: &[(char, usize, String)],
+    metrics: &std::collections::BTreeMap<String, Metrics>,
+    space_of: &impl Fn(&str, &Metrics) -> f64,
+) -> Option<f64> {
+    let font_name = metrics
+        .get(&source.font)
+        .filter(|m| source_encodes(m, &source.text))
+        .map(|_| &source.font)
+        .or_else(|| chars.iter().find(|c| c.1 == index && c.0 != '\n').map(|c| &c.2));
+    let width_in = |name: &str, m: &Metrics, text: &str| {
+        source_width(
+            m,
+            text,
+            source.origin.state.font.as_ref().map_or(1.0, |(_, s)| *s),
+            space_of(name, m),
+            source.origin.state.char_spacing,
+            source.origin.state.word_spacing,
+        )
+    };
+    font_name.and_then(|name| metrics.get(name).filter(|m| source_encodes(m, &source.text)).map(|m| width_in(name, m, &source.text))).or_else(|| {
+        // Generated same-face subsets can form one source line even though no one
+        // subset encodes it all. Measure the ORIGINAL text, not the edited draft:
+        // adding characters must retain the source's spacing, not squeeze to its width.
+        // Shaped text has a separate authoritative advance below.
+        if source.face.is_none() || pdfcraft_fonts::source_shaping::required(&source.text) {
+            return None;
+        }
+        let face = pdfcraft_fonts::embedding::face_key(&source.base_font);
+        source.text.chars().try_fold(0.0, |width, ch| {
+            let text = ch.to_string();
+            let (name, m) = metrics
+                .get_key_value(&source.font)
+                .filter(|(_, m)| source_encodes(m, &text))
+                .or_else(|| metrics.iter().find(|(_, m)| pdfcraft_fonts::embedding::face_key(&m.base_font) == face && source_encodes(m, &text)))?;
+            Some(width + width_in(name, m, &text))
+        })
+    })
+}
+
 fn calibration_factors(
     lines: &[TextLine],
+    chars: &[(char, usize, String)],
     metrics: &std::collections::BTreeMap<String, Metrics>,
     style: &BlockStyle,
     overrides: &HashMap<usize, &RangeStyle>,
@@ -574,16 +617,8 @@ fn calibration_factors(
 ) -> HashMap<usize, f64> {
     let mut calibration = HashMap::new();
     for (index, source) in lines.iter().enumerate() {
-        if let Some(metrics) = metrics.get(&source.font) {
-            let nominal = source_width(
-                metrics,
-                &source.text,
-                source.origin.state.font.as_ref().map_or(1.0, |(_, size)| *size),
-                space_of(&source.font, metrics),
-                source.origin.state.char_spacing,
-                source.origin.state.word_spacing,
-            ) * source.origin.state.scale
-                * across(source);
+        if let Some(nominal) = line_nominal_width(index, source, chars, metrics, &space_of) {
+            let nominal = nominal * source.origin.state.scale * across(source);
             let changed_face =
                 style.resource.is_some() || overrides.get(&index).is_some_and(|range| range.family.is_some() || range.resource.is_some());
             let factor = if nominal > 0.0 && !changed_face { ((source.rect[2] - source.rect[0]) / nominal).clamp(0.5, 2.0) } else { 1.0 };
@@ -1358,8 +1393,9 @@ impl<'a> RowSpacing<'a> {
     fn place(&mut self, row_index: usize, mut baseline: f64) -> (f64, &'a TextLine) {
         let source_row = self.sources.get(row_index).copied().flatten();
         let anchor = source_row.and_then(|j| self.run_of(j));
-        // The baseline of the source row above the source row this row starts.
-        let above = source_row.and_then(|j| self.run_of(j.checked_sub(1)?)).map(|l| l.origin.baseline);
+        // The baseline of the source row above the source row this row starts, without its rise:
+        // rows are placed on unraised baselines and each run's rise is drawn on top.
+        let above = source_row.and_then(|j| self.run_of(j.checked_sub(1)?)).map(|l| l.origin.baseline - l.rise());
         // The space this row already had above it, beyond the ordinary row step.
         let existing = source_row.map_or(0.0, |j| existing_gap(self.block, self.lines, self.row_step, j));
         let starts_paragraph =
@@ -1371,9 +1407,9 @@ impl<'a> RowSpacing<'a> {
                 // written `here - (above - previous)` so a row below unmoved rows lands exactly
                 // on its source baseline.
                 (Some(a), Some(above), Some(previous)) => {
-                    baseline = a.origin.baseline - (above - previous) - paragraph.map_or(0.0, |gap| gap - existing);
+                    baseline = a.origin.baseline - a.rise() - (above - previous) - paragraph.map_or(0.0, |gap| gap - existing);
                 }
-                (Some(a), _, None) => baseline = a.origin.baseline,
+                (Some(a), _, None) => baseline = a.origin.baseline - a.rise(),
                 _ => baseline -= paragraph.unwrap_or(0.0),
             }
         } else {
@@ -1707,9 +1743,9 @@ impl Origins {
     }
 }
 
-/// The baseline of source row `row`'s first run.
+/// The unraised baseline of source row `row`'s first run.
 fn source_baseline(block: &TextBlock, lines: &[TextLine], row: usize) -> Option<f64> {
-    block.rows.get(row).and_then(|r| r.first()).and_then(|i| lines.get(*i)).map(|l| l.origin.baseline)
+    block.rows.get(row).and_then(|r| r.first()).and_then(|i| lines.get(*i)).map(|l| l.origin.baseline - l.rise())
 }
 
 /// The ordinary step between the block's source rows: the smallest, or `fallback` for one row.
@@ -1917,7 +1953,7 @@ pub(crate) fn rewrite_styled_block(
         spaces.borrow_mut().insert(name.to_owned(), w);
         w
     };
-    let mut calibration = calibration_factors(lines, &metrics, style, &overrides, space_of);
+    let mut calibration = calibration_factors(lines, &chars, &metrics, style, &overrides, space_of);
     fit_to_phrase(&mut calibration, lines, phrase_size);
     let advance = |item: &(char, usize, String)| -> f64 {
         let source = lines.get(item.1).unwrap_or(first);
@@ -2023,7 +2059,7 @@ pub(crate) fn rewrite_styled_block(
         .filter_map(|rows| {
             let a = rows[0].first().and_then(|i| lines.get(*i))?;
             let b = rows[1].first().and_then(|i| lines.get(*i))?;
-            Some((a.origin.baseline - b.origin.baseline).abs())
+            Some(((a.origin.baseline - a.rise()) - (b.origin.baseline - b.rise())).abs())
         })
         .rfind(|v| *v > 0.0)
         .unwrap_or(first.size * 1.5);
@@ -2041,7 +2077,7 @@ pub(crate) fn rewrite_styled_block(
     let over = crate::revealed_under_paint(doc, page, block.invisible, reach.bounds(), &ops, at);
     let initial = TextState::initial();
     let drawn_from = if over { &initial } else { after };
-    let mut baseline = first.origin.baseline;
+    let mut baseline = first.origin.baseline - first.rise();
     for (row_index, row) in rows.iter().enumerate() {
         let anchor;
         (baseline, anchor) = spacing.place(row_index, baseline);
@@ -2090,7 +2126,7 @@ pub(crate) fn rewrite_styled_block(
             }
             let inverse = Matrix(o.ctm).invert().ok_or_else(|| EditError::Invalid("the paragraph has a singular transform".into()))?;
             let mut tm = Matrix(source.origin.tm).then(&Matrix(source.origin.ctm)).then(&inverse).0;
-            let (ax, ay) = back.apply(x - source.origin.x, baseline - source.origin.baseline);
+            let (ax, ay) = back.apply(x - source.origin.x, baseline - (source.origin.baseline - source.rise()));
             tm[4] += ax;
             tm[5] += ay;
             let mut segment_width = segment_advances.get(&(row_index, pos)).copied().unwrap_or(0.0);
