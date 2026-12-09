@@ -1599,6 +1599,40 @@ fn restyling_open_added_text_after_typing_undoes_on_its_own() {
     assert_eq!(item(&h).0, "Reviewed", "the second Undo takes back the typing");
 }
 
+/// Typing on the second line of open added text, then that line right-aligned: the first Undo takes back the
+/// alignment and keeps the typing. The typing step took the box's alignments after the pick, so the Undo kept the line
+/// right-aligned (#9549 review).
+#[test]
+fn a_line_aligned_after_typing_undoes_on_its_own() {
+    let mut h = harness();
+    let rect = [40.0, 195.0, 240.0, 220.0];
+    let text = pdfcraft_engine::AddedText { rect, text: "Line one\nLine two".into(), ..Default::default() };
+    let ctx_h = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::AddText { page: 0, text }));
+    assert!(h.execute("edit.text"));
+    h.run_steps(3);
+    let point = at(&h, 45.0, 195.0);
+    click(&mut h, point);
+    assert_eq!(h.state().views[0].session.content.draft.as_ref().and_then(|d| d.index), Some(0), "the editor opened on the text");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::End);
+    h.event(egui::Event::Text(" more".into()));
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Home);
+    h.run_steps(2);
+    let button = h.get_by_label("Alignment").rect().center();
+    click(&mut h, button);
+    let item = h.get_by_label("Right align text").rect().center();
+    click(&mut h, item);
+    let now = |h: &Harness<'static, PdfCraftApp>| match &added(h)[0].content {
+        pdfcraft_engine::AddedContent::Text(t) => (t.text.clone(), t.aligns.contains(&Some(pdfcraft_engine::TextAlign::Right))),
+        _ => panic!(),
+    };
+    assert_eq!(now(&h), ("Line one\nLine two more".to_string(), true), "typed and right-aligned");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(4);
+    assert_eq!(now(&h), ("Line one\nLine two more".to_string(), false), "the first Undo takes back the alignment and keeps the typing");
+}
+
 /// Retyping taken back with Ctrl+Z, then Bold picked with the added text box still open: the
 /// restyle is applied in place and the page has the box's text, so neither Ctrl+Shift+Z nor the
 /// menu's Redo may bring the undone retyping back on top of the bold (CodeRabbit on a33a8bba).

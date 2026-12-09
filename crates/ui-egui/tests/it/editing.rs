@@ -10867,6 +10867,26 @@ fn formatting_after_typing_undoes_on_its_own() {
     assert_eq!(text.trim_end(), original.trim_end(), "the second Undo takes back the typing");
 }
 
+/// The first of two paragraphs emptied, then Bold with it still open: the next paragraph stays. Written as two steps,
+/// the emptying would drop the first paragraph and the format, naming the paragraph by its place, would rewrite the
+/// next one with the empty text (#9549 review).
+#[test]
+fn formatting_an_emptied_paragraph_leaves_the_next_one() {
+    let bytes = paragraph_drag_fixture("BT /F1 10 Tf 60 400 Td (First paragraph) Tj ET BT /F1 10 Tf 60 300 Td (Second paragraph) Tj ET", 0, 1);
+    let mut h = paragraph_drag_harness(bytes, 0);
+    let (at, _) = paragraph_drag_points(&h, "First paragraph", [0.0, 0.0]);
+    click_at(&mut h, at);
+    assert!(h.state().views[0].session.line_editor.is_some(), "the first paragraph opens for typing");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.key_press(Key::Backspace);
+    h.run_steps(2);
+    h.get_by_label("Bold").click();
+    h.run_steps(4);
+    let s = h.state();
+    let blocks: Vec<String> = s.session.get(s.views[0].id).unwrap().text_blocks(0).iter().map(|b| b.editor_text.clone()).collect();
+    assert!(blocks.iter().any(|t| t.contains("Second paragraph")), "the next paragraph stays: {blocks:?}");
+}
+
 /// Undo while typing takes back the typing in the box first; the document is left alone.
 #[test]
 fn undo_while_typing_takes_back_the_typing_first() {
