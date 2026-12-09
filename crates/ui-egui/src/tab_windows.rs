@@ -519,6 +519,9 @@ mod native {
             if self.placed_signatures.remove(&id) {
                 child.placed_signatures.insert(id);
             }
+            if let Some(zone) = self.attachment_zones.remove(&id) {
+                child.attachment_zones.insert(id, zone);
+            }
             Some(child)
         }
     }
@@ -1647,6 +1650,8 @@ mod native {
             let before = (host.root.views[0].current(), host.root.views[0].view.zoom, host.root.views[0].view.fit);
             host.root.recovered_paths.insert(id);
             host.root.placed_signatures.insert(id);
+            let zone = b"[ZoneTransfer]\r\nZoneId=3\r\n".to_vec();
+            host.root.attachment_zones.insert(id, zone.clone());
             let bytes = host.root.session.get(id).unwrap().bytes.clone();
             assert!(host.root.request_detach_tab(key, None));
             host.collect(&ctx);
@@ -1662,12 +1667,14 @@ mod native {
                 assert!(child.views[0].pinned);
                 assert!(child.recovered_paths.contains(&id));
                 assert!(child.placed_signatures.contains(&id));
+                assert_eq!(child.attachment_zone(id), Some(zone.as_slice()));
                 child.session.undo(id).unwrap();
                 assert!(!child.session.get(id).unwrap().dirty);
                 child.session.redo(id).unwrap();
                 assert!(child.session.get(id).unwrap().dirty);
             }));
             assert!(host.root.session.get(id).is_some());
+            assert!(host.root.attachment_zone(id).is_none());
         }
 
         #[test]
