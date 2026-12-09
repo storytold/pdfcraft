@@ -10541,7 +10541,7 @@ fn merging_form_data_into_a_spreadsheet() {
     ok(&mut a, "doc_save", json!({ "doc": doc, "path": "filled.pdf" }));
     let r = ok(&mut a, "form_merge_data", json!({ "paths": ["one.xfdf", "two.fdf", "filled.pdf"], "path": "report.csv" }));
     assert_eq!(r["rows"], 3);
-    assert_eq!(std::fs::read_to_string(dir.join("report.csv")).unwrap(), "City\nParis\nOslo\nOslo\n");
+    assert_eq!(std::fs::read_to_string(dir.join("report.csv")).unwrap(), "\u{feff}City\nParis\nOslo\nOslo\n");
 }
 
 #[test]
@@ -10570,13 +10570,13 @@ fn merging_form_data_counts_a_quoted_header_as_one_column() {
     std::fs::write(dir.join("noname.xfdf"), xfdf("")).unwrap();
     let r = ok(&mut a, "form_merge_data", json!({ "paths": ["noname.xfdf"], "path": "noname.csv" }));
     assert_eq!((r["rows"].as_u64(), r["columns"].as_u64()), (Some(1), Some(1)), "{r}");
-    assert_eq!(std::fs::read_to_string(dir.join("noname.csv")).unwrap(), "\nChecked\n");
+    assert_eq!(std::fs::read_to_string(dir.join("noname.csv")).unwrap(), "\u{feff}\nChecked\n");
     // Files without fields: no column.
     std::fs::write(dir.join("empty.xfdf"), r#"<?xml version="1.0" encoding="UTF-8"?><xfdf xmlns="http://ns.adobe.com/xfdf/"><fields/></xfdf>"#)
         .unwrap();
     let r = ok(&mut a, "form_merge_data", json!({ "paths": ["empty.xfdf"], "path": "empty.csv" }));
     assert_eq!((r["rows"].as_u64(), r["columns"].as_u64()), (Some(1), Some(0)), "{r}");
-    assert_eq!(std::fs::read_to_string(dir.join("empty.csv")).unwrap(), "\n\n");
+    assert_eq!(std::fs::read_to_string(dir.join("empty.csv")).unwrap(), "\u{feff}\n\n");
     // Two files with different names, one of them quoted: three columns in all.
     std::fs::write(dir.join("a.xfdf"), xfdf("A, B")).unwrap();
     std::fs::write(dir.join("b.xfdf"), xfdf("C")).unwrap();

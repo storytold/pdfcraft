@@ -868,7 +868,7 @@ fn data_files_merge_into_a_spreadsheet() {
     let pdf = pdfcraft_cos::write_full(&other, &Default::default()).unwrap();
     let rows: Vec<_> = [xfdf.as_bytes(), &fdf[..], &pdf[..]].iter().map(|b| data_values(b).unwrap()).collect();
     assert_eq!(rows[0], rows[1], "XFDF and FDF carry the same values");
-    let csv = merge_csv(&rows);
+    let csv = merged(&rows);
     let lines: Vec<&str> = csv.lines().collect();
     assert_eq!(lines[0], "Name,Agree,Pick");
     assert_eq!(lines[1], "Ada Lovelace,Yes,\"A, C\"");
@@ -1965,10 +1965,24 @@ fn merged_spreadsheet_cells_never_start_a_formula() {
         ("Balance".to_string(), vec!["-12.5".to_string()]),
         ("\tName".to_string(), vec!["Ada".to_string()]),
     ];
-    let csv = merge_csv(&[row]);
+    let csv = merged(&[row]);
     let lines: Vec<&str> = csv.lines().collect();
     assert_eq!(lines[0], "\"'=HYPERLINK(\"\"http://x\"\")\",Total,Plus,Balance,\"\tName\"");
     assert_eq!(lines[1], "'@SUM(A1),'-2+3,\"'\t+1+cmd\",-12.5,Ada");
+}
+
+/// A merged spreadsheet says it is UTF-8: Excel reads a CSV file without a byte order mark in
+/// the system's legacy code page, which garbles accented values (#9509).
+#[test]
+fn merged_spreadsheet_starts_with_a_byte_order_mark() {
+    let row = vec![("Nom".to_string(), vec!["Hélène Lefèvre".to_string()])];
+    assert_eq!(merged(&[row]).lines().nth(1), Some("Hélène Lefèvre"));
+}
+
+/// `merge_csv`'s text after its byte order mark.
+fn merged(files: &[Vec<(String, Vec<String>)>]) -> String {
+    let csv = merge_csv(files);
+    csv.strip_prefix('\u{feff}').unwrap_or_else(|| panic!("no byte order mark: {csv:?}")).to_string()
 }
 
 fn imported_redact_mark(data: &[u8]) -> Dict {
@@ -2288,7 +2302,7 @@ fn tab_delimited_export_guards_formula_cells_and_round_trips() {
 fn merge_csv_lists_each_column_once_in_order() {
     let files: Vec<Vec<(String, Vec<String>)>> =
         (0..3).map(|f| (0..4).map(|i| (format!("c{}", (i + f) % 5), vec![format!("{f}-{i}")])).collect()).collect();
-    let csv = merge_csv(&files);
+    let csv = merged(&files);
     let mut lines = csv.lines();
     assert_eq!(lines.next(), Some("c0,c1,c2,c3,c4"));
     assert_eq!(lines.next(), Some("0-0,0-1,0-2,0-3,"));
@@ -2761,7 +2775,7 @@ fn xfdf_charges_split_text_before_copying_values() {
 #[test]
 fn merge_csv_keeps_first_repeated_value() {
     let rows = vec![("Name".into(), vec!["first".into()]), ("Name".into(), vec!["second".into()])];
-    assert_eq!(merge_csv(&[rows]), "Name\nfirst\n");
+    assert_eq!(merged(&[rows]), "Name\nfirst\n");
 }
 
 #[test]

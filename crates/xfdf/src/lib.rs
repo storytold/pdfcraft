@@ -197,6 +197,9 @@ pub fn data_values(bytes: &[u8]) -> Result<Vec<(String, Vec<String>)>, DataError
 /// The names and values come from other people's files, and spreadsheet programs evaluate a cell
 /// that starts with `=`, `+`, `-` or `@` (after any leading whitespace) as a formula. Such a cell
 /// is written with a leading `'`, which keeps it text; a plain number such as `-12.5` is not.
+///
+/// The text starts with a UTF-8 byte order mark: without one, Excel reads a CSV file in the
+/// system's legacy code page and garbles accented names and values (#9509). Import skips it.
 pub fn merge_csv(files: &[Vec<(String, Vec<String>)>]) -> String {
     merge_csv_with_columns(files).0
 }
@@ -223,7 +226,8 @@ pub fn merge_csv_with_columns(files: &[Vec<(String, Vec<String>)>]) -> (String, 
             out
         }
     };
-    let mut out = columns.iter().map(|c| q(c)).collect::<Vec<_>>().join(",");
+    let mut out = String::from('\u{feff}');
+    out.push_str(&columns.iter().map(|c| q(c)).collect::<Vec<_>>().join(","));
     out.push('\n');
     for f in files {
         // The first value of a name repeated in one file wins, as the scan it replaces found it.
