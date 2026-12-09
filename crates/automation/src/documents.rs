@@ -577,8 +577,9 @@ impl Automation {
             Some(t) if t >= 1 => Some(usize::try_from(t).map_err(|_| ToolError::InvalidArgs(format!("target_bytes {t} is too large")))?),
             Some(t) => return Err(ToolError::InvalidArgs(format!("target_bytes must be at least 1, not {t}"))),
         };
-        // With a target, several copies may be made: newer content is listed once, on the kept one.
-        settings.list_newer_content = target.is_none();
+        // Newer content is listed from the saved copy, which holds only what the file keeps; with
+        // a target that is once, on the copy kept, not on every attempt.
+        settings.list_newer_content = false;
         let (mut bytes, mut r) = self.session.optimized_bytes(id, &settings, &discard).map_err(failed)?;
         let mut attempts = 1;
         let mut step_used = 0;
@@ -613,10 +614,8 @@ impl Automation {
                 }
             }
         }
-        if target.is_some() {
-            let pw = self.doc(a).ok().and_then(|d| d.password.as_deref());
-            (r.optimize.newer_content, r.optimize.newer_content_unread) = newer_content_of(&bytes, pw, settings.compatibility);
-        }
+        let pw = self.doc(a).ok().and_then(|d| d.password.as_deref());
+        (r.optimize.newer_content, r.optimize.newer_content_unread) = newer_content_of(&bytes, pw, settings.compatibility);
         write_atomic(&path, &bytes)?;
         fn valid_version(v: &[u8]) -> Option<&str> {
             if matches!(v, [b'1'..=b'9', b'.', b'0'..=b'9']) { std::str::from_utf8(v).ok() } else { None }

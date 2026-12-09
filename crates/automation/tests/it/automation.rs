@@ -9455,6 +9455,17 @@ fn optimizing_to_an_older_version_lists_newer_content() {
     let sized = ok(&mut a, "doc_optimize", json!({ "doc": doc, "path": "sized.pdf", "compatibility": "1.4", "target_bytes": 1 }));
     assert_eq!(sized["target_reached"], false, "{sized}");
     assert!(listed(&sized), "{sized}");
+    // A page object nothing reaches is not written, so its newer content isn't listed.
+    let orphan = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /UserUnit 2 >>",
+    ]);
+    std::fs::write(dir.join("orphan.pdf"), orphan).unwrap();
+    let doc = ok(&mut a, "doc_open", json!({ "path": "orphan.pdf" }))["doc"].as_u64().unwrap();
+    let kept = ok(&mut a, "doc_optimize", json!({ "doc": doc, "path": "orphan14.pdf", "compatibility": "1.4" }));
+    assert!(!listed(&kept), "{kept}");
 }
 
 #[test]
