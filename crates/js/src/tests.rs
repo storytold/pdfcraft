@@ -3139,3 +3139,26 @@ fn choice_item_methods_rebuild_a_list() {
         assert!(out.error.as_deref().is_some_and(|e| e.contains(expected)), "{script}: {out:?}");
     }
 }
+
+/// `insertItemAt` and `deleteItemAt` edit the items as they are after converting their
+/// arguments, which can run script that changes them (#8702).
+#[test]
+fn choice_item_methods_keep_changes_made_while_converting_arguments() {
+    let event = Event::doc("Console");
+    for (script, expected) in [
+        (
+            "var f = getField('size'); f.setItems(['a', 'b']); \
+          f.insertItemAt({ toString: function () { f.clearItems(); return 'x'; } }); f.exportValues.join(',');",
+            "x",
+        ),
+        (
+            "var f = getField('size'); f.setItems(['a', 'b']); \
+          f.deleteItemAt({ valueOf: function () { f.setItems(['p', 'q', 'r']); return 1; } }); f.exportValues.join(',');",
+            "p,r",
+        ),
+    ] {
+        let out = go(script, &event);
+        assert_eq!(out.error, None, "{script}: {out:?}");
+        assert_eq!(out.result.as_deref(), Some(expected), "{script}");
+    }
+}

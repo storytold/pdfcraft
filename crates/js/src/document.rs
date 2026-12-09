@@ -348,12 +348,14 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
     /// export value defaults to the text; the index to 0, the top, and -1 or past the end
     /// appends. Same limits as `setItems`.
     fn insert_item_at(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
-        let f = choice(c, name, "insertItemAt")?;
+        choice(c, name, "insertItemAt")?;
         let label = text(&arg(args, 0), c)?;
         let export = arg(args, 1);
         let export = if export.is_undefined() || export.is_null() { label.clone() } else { text(&export, c)? };
         let index = arg(args, 2);
         let index = if index.is_undefined() { 0.0 } else { index.to_number(c)? };
+        // The conversions can run script that changes the items, so read the field after them.
+        let f = choice(c, name, "insertItemAt")?;
         let len = f.options.len();
         if len >= MAX_ITEMS {
             return Err(error(format!("insertItemAt: at most {MAX_ITEMS} items")));
@@ -371,13 +373,14 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
     /// `deleteItemAt(nIdx)`: remove one item of a combo box or list box; with no index, the
     /// selected one.
     fn delete_item_at(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
-        let f = choice(c, name, "deleteItemAt")?;
+        choice(c, name, "deleteItemAt")?;
         let index = arg(args, 0);
-        let at = if index.is_undefined() {
-            f.options.iter().position(|(export, _)| f.value.contains(export))
-        } else {
-            let i = index.to_number(c)?;
-            (i >= 0.0 && i < f.options.len() as f64).then_some(i as usize)
+        // Converting the index can run script that changes the items, so read the field after it.
+        let index = if index.is_undefined() { None } else { Some(index.to_number(c)?) };
+        let f = choice(c, name, "deleteItemAt")?;
+        let at = match index {
+            None => f.options.iter().position(|(export, _)| f.value.contains(export)),
+            Some(i) => (i >= 0.0 && i < f.options.len() as f64).then_some(i as usize),
         };
         let at = at.ok_or_else(|| error(format!("deleteItemAt: {} has no such item", f.name)))?;
         let mut items = f.options;
