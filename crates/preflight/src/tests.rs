@@ -184,6 +184,25 @@ fn an_ef_entry_alone_does_not_make_a_file_specification() {
     assert!(matches!(&*d3.get(r(5)), Object::Stream(s) if s.dict.get(b"AFRelationship").is_none()));
 }
 
+/// Convert marks the relationship of an annotation holding /EF too, written on its own or directly in /Annots.
+#[test]
+fn an_annotation_holding_embedded_files_gets_a_relationship() {
+    let mut doc = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [4 0 R << /Type /Annot /Subtype /Link /Rect [0 0 9 9] /F 4 /EF << /F 5 0 R >> >>] >>",
+            "<< /Type /Annot /Subtype /Link /Rect [0 0 9 9] /F 4 /EF << /F 5 0 R >> >>",
+            "<< /Type /EmbeddedFile /Length 2 >>\nstream\nhi\nendstream",
+        ],
+        "",
+    );
+    assert!(verify(&doc, Level::A3b).iter().any(|i| i.message.contains("AFRelationship")));
+    let r = convert(&mut doc, Level::A3b).unwrap();
+    assert!(r.fixed.iter().any(|f| f.starts_with("2: ") && f.contains("relationship")), "{:?}", r.fixed);
+    assert!(r.remaining.is_empty(), "{:#?}", r.remaining);
+}
+
 /// A page that paints a DeviceCMYK image (as `doc_create` makes from a CMYK JPEG), with
 /// `intent` as the catalog's extra entries and `extra` as more objects (from object 6 on).
 fn cmyk_page(intent: &str, content: &str, extra: &[&str]) -> Document {
