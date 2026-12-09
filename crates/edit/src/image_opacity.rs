@@ -47,7 +47,7 @@ pub(crate) fn set_image_opacity(doc: &mut Document, page: usize, img: &PageImage
     }
     let mut res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut states = ext_g_states(doc, &p.dict);
-    let ours = own_state(&ops, img.op, hidden);
+    let ours = own_state(doc, &states, &ops, img.op, hidden);
     let without = alpha_at(doc, &states, &ops, ours)?.get(&img.op).copied().unwrap_or(1.0);
     let now = alpha_at(doc, &states, &ops, None)?.get(&img.op).copied().unwrap_or(1.0);
     if (alpha - now).abs() < SAME {
@@ -109,8 +109,7 @@ fn state_name(doc: &Document, states: &Dict, alpha: f64) -> Result<String, EditE
         // Reused only when it sets nothing but the opacity: it is rewritten with only these keys.
         let same = doc.resolve(existing).as_dict().is_some_and(|d| {
             let value = |key: &[u8]| d.get(key).map(|v| doc.resolve(v)).and_then(|v| v.as_f64());
-            d.iter().all(|(k, _)| matches!(&k[..], b"Type" | b"CA" | b"ca"))
-                && [b"CA".as_slice(), b"ca"].iter().all(|k| value(k).is_some_and(|v| (v - alpha).abs() < SAME))
+            opacity_only(d) && [b"CA".as_slice(), b"ca"].iter().all(|k| value(k).is_some_and(|v| (v - alpha).abs() < SAME))
         });
         if same {
             return Ok(name);
@@ -122,7 +121,7 @@ fn state_name(doc: &Document, states: &Dict, alpha: f64) -> Result<String, EditE
 /// The `gs` this module wrote for the `Do` at `target`: the operator right after the `q` of a
 /// scope that holds the `Do`, paints nothing else, sets no other state over it and closes before
 /// `hidden`, the first operator drawn after content that wasn't read.
-fn own_state(ops: &[Op], target: usize, hidden: usize) -> Option<usize> {
+fn own_state(doc: &Document, states: &Dict, ops: &[Op], target: usize, hidden: usize) -> Option<usize> {
     let mut depth = 0usize;
     let mut i = target;
     let mut found = None;
@@ -135,7 +134,7 @@ fn own_state(ops: &[Op], target: usize, hidden: usize) -> Option<usize> {
             depth = depth.checked_add(1)?;
         } else if op.is("q") {
             if depth == 0 {
-                if is_ours(ops.get(i.checked_add(1)?)?) && closes_alone(ops, i, target, hidden) {
+                if is_ours(doc, states, ops.get(i.checked_add(1)?)?) && closes_alone(ops, i, target, hidden) {
                     found = Some(i.checked_add(1)?);
                 }
             } else {
@@ -148,8 +147,16 @@ fn own_state(ops: &[Op], target: usize, hidden: usize) -> Option<usize> {
     found
 }
 
-fn is_ours(op: &Op) -> bool {
-    op.is("gs") && op.operands.first().and_then(|o| o.as_name()).is_some_and(|n| n.starts_with(PREFIX.as_bytes()))
+/// A `gs` of a state with our name that sets nothing but the opacity, so replacing or removing
+/// it changes nothing else.
+fn is_ours(doc: &Document, states: &Dict, op: &Op) -> bool {
+    let Some(name) = op.operands.first().and_then(|o| o.as_name()) else { return false };
+    op.is("gs") && name.starts_with(PREFIX.as_bytes()) && states.get(name).is_some_and(|s| doc.resolve(s).as_dict().is_some_and(opacity_only))
+}
+
+/// Whether a graphics state sets no key but `Type`, `CA` and `ca`.
+fn opacity_only(d: &Dict) -> bool {
+    d.iter().all(|(k, _)| matches!(&k[..], b"Type" | b"CA" | b"ca"))
 }
 
 /// Whether the scope opened by the `q` at `open` closes before `hidden` with the `Do` at `target`

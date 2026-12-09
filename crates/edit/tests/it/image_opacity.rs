@@ -193,6 +193,21 @@ fn a_state_with_other_parameters_is_not_reused() {
     assert!((image_opacities(&doc, 0).unwrap()[0] - 0.5).abs() < 1e-6);
 }
 
+/// eliets2 on #8606: a scope that looks like ours but whose state also sets a blend mode is
+/// the author's: changing the opacity neither replaces nor removes that state.
+#[test]
+fn a_scope_whose_state_sets_more_than_opacity_is_not_taken_for_ours() {
+    let content = "q /PCAlpha500 gs 100 0 0 100 0 0 cm /Im0 Do Q q 1 0 0 1 100 0 cm /Fm0 Do Q";
+    let states = "/PCAlpha500 << /Type /ExtGState /CA 0.5 /ca 0.5 /BM /Multiply >>";
+    for alpha in [0.25, 1.0] {
+        let mut doc = page(content, states);
+        opacity(&mut doc, 0, alpha);
+        assert_eq!(count(&doc, &["/PCAlpha500"]), [1], "at {alpha}, the author's state is still drawn");
+        let read = image_opacities(&doc, 0).unwrap()[0];
+        assert!((read - alpha).abs() < 1e-6, "the picture is drawn at the value set, got {read}");
+    }
+}
+
 #[test]
 fn a_scope_whose_state_is_overridden_before_the_picture_is_not_reused() {
     let content = "q /PCAlpha500 gs /Half gs 100 0 0 100 0 0 cm /Im0 Do Q q 1 0 0 1 100 0 cm /Fm0 Do Q";
