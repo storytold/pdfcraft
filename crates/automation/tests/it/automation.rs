@@ -14233,6 +14233,21 @@ fn renaming_an_ink_through_tools() {
     let args = json!({ "doc": deep, "from": "Gold", "to": "Silver" });
     assert!(matches!(a.call("doc_rename_ink", &args), Err(ToolError::Failed(_))), "an incomplete rename is refused");
     assert_eq!(ok(&mut a, "doc_info", json!({ "doc": deep }))["document"]["dirty"], false, "and changes nothing");
+    // The same with only the deep space: finding none is not "no space names Gold".
+    std::fs::write(
+        dir.join("deep-only.pdf"),
+        pdf_of(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R /Resources << /ColorSpace << /D 5 0 R >> >> >>",
+            "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 1 0] /N 1 >>",
+            &format!("{}[/Separation /Gold /DeviceCMYK 4 0 R]{}", "[".repeat(80), "]".repeat(80)),
+        ]),
+    )
+    .unwrap();
+    let only = ok(&mut a, "doc_open", json!({ "path": "deep-only.pdf" }))["doc"].as_u64().unwrap();
+    let args = json!({ "doc": only, "from": "Gold", "to": "Silver" });
+    assert!(matches!(a.call("doc_rename_ink", &args), Err(ToolError::Failed(_))), "an incomplete walk that found nothing is refused too");
 }
 
 #[test]

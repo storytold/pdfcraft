@@ -404,12 +404,15 @@ impl<'d> Renamer<'d> {
     /// Rename `from` in a `/PrintingOrder` array, or drop it when `to` is already listed.
     fn reorder(&mut self, obj: &mut Object) -> bool {
         let Object::Array(order) = obj else { return false };
-        let is = |o: &Object, n: &[u8]| o.as_name() == Some(n);
-        if !order.iter().any(|o| is(o, self.from)) {
+        // An entry may be an indirect name: compare what it names, as [`Renamer::entry`] does.
+        let names: Vec<Option<Vec<u8>>> = order.iter().map(|o| self.original(o).as_name().map(<[u8]>::to_vec)).collect();
+        let is = |n: &Option<Vec<u8>>, want: &[u8]| n.as_deref() == Some(want);
+        if !names.iter().any(|n| is(n, self.from)) {
             return false;
         }
-        if order.iter().any(|o| is(o, self.to)) {
-            order.retain(|o| !is(o, self.from));
+        if names.iter().any(|n| is(n, self.to)) {
+            let mut keep = names.iter().map(|n| !is(n, self.from));
+            order.retain(|_| keep.next().unwrap_or(true));
             true
         } else {
             self.entries(obj)
@@ -518,6 +521,40 @@ mod tests {
         let hints = attrs.get(b"MixingHints").and_then(Object::as_dict).cloned().unwrap_or_default();
         let order = hints.get(b"PrintingOrder").and_then(Object::as_array).cloned().unwrap_or_default();
         assert_eq!(order.iter().filter(|o| o.as_name() == Some(b"Silver")).count(), 1, "{order:?}");
+    }
+
+    #[test]
+    fn an_indirect_name_in_a_printing_order_is_renamed_or_dropped_like_a_direct_one() {
+        let mut d = doc(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            concat!(
+                "<< /Type /Page /Parent 2 0 R /Resources << /ColorSpace << ",
+                "/A [/DeviceN [/Gold /Cyan] /DeviceCMYK 4 0 R << /MixingHints << /PrintingOrder [5 0 R /Cyan] >> >>] ",
+                "/B [/DeviceN [/Gold /Magenta] /DeviceCMYK 4 0 R << /MixingHints << /PrintingOrder [5 0 R /Silver /Magenta] >> >>] >> >> >>"
+            ),
+            TINT,
+            "/Gold",
+        ]);
+        rename_ink(&mut d, "Gold", "Silver").unwrap();
+        let page = get(&d, 3);
+        let spaces = page
+            .as_dict()
+            .and_then(|p| p.get(b"Resources"))
+            .and_then(Object::as_dict)
+            .and_then(|r| r.get(b"ColorSpace"))
+            .and_then(Object::as_dict)
+            .cloned()
+            .unwrap_or_default();
+        let order = |key: &[u8]| -> Vec<Object> {
+            let attrs = spaces.get(key).and_then(Object::as_array).and_then(|a| a.get(4)).and_then(Object::as_dict).cloned().unwrap_or_default();
+            let hints = attrs.get(b"MixingHints").and_then(Object::as_dict).cloned().unwrap_or_default();
+            hints.get(b"PrintingOrder").and_then(Object::as_array).cloned().unwrap_or_default()
+        };
+        let silver = Object::Name(b"Silver".to_vec());
+        assert_eq!(order(b"A"), vec![silver.clone(), Object::Name(b"Cyan".to_vec())], "the reference is replaced by the new name");
+        assert_eq!(order(b"B"), vec![silver, Object::Name(b"Magenta".to_vec())], "and dropped when the new name is listed");
+        assert_eq!(get(&d, 5), Object::Name(b"Gold".to_vec()), "the shared name object is untouched");
     }
 
     #[test]
