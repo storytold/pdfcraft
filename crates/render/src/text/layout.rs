@@ -547,6 +547,10 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
     (order.into_iter().map(|i| kept[i]).collect(), line_of, space_before)
 }
 
+/// How many pieces drawn before a superscript or subscript are looked at for its host when the one just before it is
+/// not.
+const SCRIPT_LOOKBACK: usize = 32;
+
 /// Places `segs` ([`super::xycut::regions`]): each segment's glyphs are parted at gaps a gutter could fill, the
 /// pieces placed, and a segment whose pieces fall in different regions (a run drawn across a gutter) is parted there.
 /// A barcode row is in no region. Called before any segments are merged, so each one is a single run.
@@ -563,10 +567,16 @@ fn placed_segments(glyphs: &[&TextGlyph], height: &impl Fn(usize) -> f32, segs: 
             return Item { bbox: [s.bbox[0], s.bbox[1], s.bbox[0], s.bbox[3]], h: s.h, blank: true, host: None, letters: (0, 0) };
         };
         let h = ink.iter().map(|&i| height(i)).fold(0.0, f32::max);
-        let host = items.len().checked_sub(1).filter(|&p| {
-            let p = &items[p];
+        let fits = |p: &Item| {
             let gap = bbox[0] - p.bbox[2];
             !p.blank && h < p.h * 0.9 && (0.0..p.h * 1.2).contains(&gap) && is_script_on(&p.bbox, p.h, &bbox, h)
+        };
+        // The piece drawn just before it, or else, drawn later than its host (after the column beside it, say), the
+        // one piece of those drawn shortly before that it fits.
+        let host = items.len().checked_sub(1).filter(|&p| fits(&items[p])).or_else(|| {
+            let mut found = (items.len().saturating_sub(SCRIPT_LOOKBACK)..items.len().saturating_sub(1)).filter(|&p| fits(&items[p]));
+            let first = found.next()?;
+            found.next().is_none().then_some(first)
         });
         let letters = ink
             .iter()
