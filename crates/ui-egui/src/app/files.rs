@@ -67,18 +67,24 @@ impl PdfCraftApp {
         }
         let view = &mut self.views[index];
         if !self.always_default_view {
-            match v.layout {
-                // The view opened in Default page display already.
-                L::Default => {}
-                L::SinglePage => (view.view.display, view.view.continuous) = (canvas::PageDisplay::Single, false),
-                L::SinglePageContinuous => (view.view.display, view.view.continuous) = (canvas::PageDisplay::Single, true),
-                L::TwoUp => (view.view.display, view.view.continuous) = (canvas::PageDisplay::TwoUp, false),
-                L::TwoUpContinuous => (view.view.display, view.view.continuous) = (canvas::PageDisplay::TwoUp, true),
-                L::TwoUpCoverPage => {
-                    (view.view.display, view.view.continuous, view.view.cover) = (canvas::PageDisplay::TwoUp, false, true);
-                }
-                L::TwoUpContinuousCoverPage => {
-                    (view.view.display, view.view.continuous, view.view.cover) = (canvas::PageDisplay::TwoUp, true, true);
+            // A page display the reader deliberately set in Preferences stands over the
+            // layout the document asks for (#5985); the document's magnification, opening
+            // page and panels below are unaffected. With no deliberate choice the document's
+            // layout applies, as it does on an untouched install.
+            if !self.view_defaults_explicit {
+                match v.layout {
+                    // The view opened in Default page display already.
+                    L::Default => {}
+                    L::SinglePage => (view.view.display, view.view.continuous) = (canvas::PageDisplay::Single, false),
+                    L::SinglePageContinuous => (view.view.display, view.view.continuous) = (canvas::PageDisplay::Single, true),
+                    L::TwoUp => (view.view.display, view.view.continuous) = (canvas::PageDisplay::TwoUp, false),
+                    L::TwoUpContinuous => (view.view.display, view.view.continuous) = (canvas::PageDisplay::TwoUp, true),
+                    L::TwoUpCoverPage => {
+                        (view.view.display, view.view.continuous, view.view.cover) = (canvas::PageDisplay::TwoUp, false, true);
+                    }
+                    L::TwoUpContinuousCoverPage => {
+                        (view.view.display, view.view.continuous, view.view.cover) = (canvas::PageDisplay::TwoUp, true, true);
+                    }
                 }
             }
             match v.magnification {
@@ -311,6 +317,7 @@ impl PdfCraftApp {
                             && let Some(view) = self.views.iter_mut().find(|view| view.id == id)
                         {
                             (view.view.display, view.view.continuous) = (layout, continuous);
+                            view.display_chosen = true;
                             self.launch_display_target = Some(id);
                         }
                         if let Some(meta) = &pending.recovered {
@@ -1092,6 +1099,7 @@ impl PdfCraftApp {
             && let Some(view) = self.views.iter_mut().find(|view| view.id == id)
         {
             (view.view.display, view.view.continuous) = (layout, continuous);
+            view.display_chosen = true;
         }
     }
 

@@ -395,6 +395,7 @@ impl PdfCraftApp {
             show_secured_notice: true,
             text_links: true,
             always_default_view: false,
+            view_defaults_explicit: false,
             #[cfg(not(target_arch = "wasm32"))]
             watch,
             #[cfg(not(target_arch = "wasm32"))]

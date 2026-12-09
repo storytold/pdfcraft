@@ -161,6 +161,11 @@ pub struct DocView {
     /// Whether this tab is pinned to the beginning of the tab strip.
     pub pinned: bool,
     pub id: DocId,
+    /// Whether the reader chose this view's page display himself, in this view (a display
+    /// command, a fit command or the Preferences defaults landing on it), as opposed to a
+    /// display the document's own initial view imposed. Only a chosen display is remembered
+    /// as the reader's choice in `LastView`.
+    pub display_chosen: bool,
     /// The document and attached file this tab was opened from, when a form or the Attachments
     /// panel opened it: asking for that attachment again comes back to this tab.
     pub from_attachment: Option<(DocId, String)>,
@@ -606,6 +611,7 @@ impl DocView {
             group: None,
             pinned: false,
             id,
+            display_chosen: false,
             from_attachment: None,
             view: PageViewState::from_defaults(&defaults),
             shown_boxes: Default::default(),
@@ -724,6 +730,7 @@ impl DocView {
         fresh.viewport = self.viewport;
         fresh.group = self.group;
         fresh.pinned = self.pinned;
+        fresh.display_chosen = self.display_chosen;
         // Same view key (`pane`): the page view's remembered state and the grid's press id are still this view's.
         fresh.pane = self.pane.clone();
         *self = fresh;
@@ -749,6 +756,7 @@ impl DocView {
         v.view.go_to(self.view.current);
         v.group = self.group;
         v.pinned = self.pinned;
+        v.display_chosen = self.display_chosen;
         v.page_input = self.page_input.clone();
         v.notice_dismissed = self.notice_dismissed;
         v.scripts_off_noted = self.scripts_off_noted;

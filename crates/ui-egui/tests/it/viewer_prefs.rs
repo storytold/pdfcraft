@@ -276,6 +276,86 @@ fn always_default_view_wins_over_a_remembered_view() {
     assert_eq!((v.fit(), v.view.display, v.view.continuous, v.current()), (Fit::Width, craft::pages::PageDisplay::Single, true, 1));
 }
 
+/// #5985: a page display the reader deliberately set in Preferences (continuous scrolling
+/// is the default) stands over the layout a document asks for, and stands until he changes
+/// it. The same document on an install with no deliberate choice still opens as it asks.
+#[test]
+fn a_deliberate_default_layout_wins_over_the_documents_layout() {
+    let mut app = crate::control::new_app();
+    app.view_defaults_explicit = true;
+    app.open_bytes(&egui::Context::default(), "x.pdf", None, fixture("/PageLayout /SinglePage")).unwrap();
+    let v = &app.views[0];
+    assert_eq!((v.view.display, v.view.continuous), (craft::pages::PageDisplay::Single, true));
+
+    let mut app = crate::control::new_app();
+    assert!(!app.view_defaults_explicit);
+    app.open_bytes(&egui::Context::default(), "x.pdf", None, fixture("/PageLayout /SinglePage")).unwrap();
+    let v = &app.views[0];
+    assert_eq!((v.view.display, v.view.continuous), (craft::pages::PageDisplay::Single, false));
+}
+
+/// #5985: a remembered display the reader never chose (a document's own layout, saved when
+/// its tab closed) does not stand over a deliberate Preferences default; the remembered
+/// page still applies, because returning to the page is what restore-last-view is for.
+#[test]
+fn a_deliberate_default_wins_over_an_unchosen_remembered_display() {
+    let path =
+        std::env::temp_dir().join(format!("pdfcraft-viewer-prefs-explicit-last-view-{}.pdf", std::process::id())).to_string_lossy().into_owned();
+    let mut app = crate::control::new_app();
+    let json_path = serde_json::to_string(&path).unwrap();
+    app.apply_settings(
+        &pdfcraft_ui_egui::settings::import_json(&format!(
+            r#"{{"last_views": [{{"path": {json_path}, "page": 1, "zoom": "fit-width", "display": "single"}}]}}"#
+        ))
+        .0,
+    );
+    app.view_defaults_explicit = true;
+    app.open_bytes(&egui::Context::default(), "x.pdf", Some(path), fixture("")).unwrap();
+    let v = &app.views[0];
+    assert_eq!((v.view.continuous, v.current()), (true, 1));
+}
+
+/// #5985: a display the reader chose in the document itself is his current word on that
+/// file, and it stands over the Preferences default he set earlier.
+#[test]
+fn a_chosen_remembered_display_wins_over_a_deliberate_default() {
+    let path = std::env::temp_dir().join(format!("pdfcraft-viewer-prefs-chosen-last-view-{}.pdf", std::process::id())).to_string_lossy().into_owned();
+    let mut app = crate::control::new_app();
+    let json_path = serde_json::to_string(&path).unwrap();
+    app.apply_settings(
+        &pdfcraft_ui_egui::settings::import_json(&format!(
+            r#"{{"last_views": [{{"path": {json_path}, "page": 0, "zoom": "fit-width", "display": "single", "display_chosen": true}}]}}"#
+        ))
+        .0,
+    );
+    app.view_defaults_explicit = true;
+    app.open_bytes(&egui::Context::default(), "x.pdf", Some(path), fixture("")).unwrap();
+    let v = &app.views[0];
+    assert_eq!((v.view.display, v.view.continuous), (craft::pages::PageDisplay::Single, false));
+}
+
+/// #5985: closing a document whose layout came from the document itself remembers that
+/// display as the document's, not as the reader's choice; setting the display in the view
+/// remembers it as his choice.
+#[test]
+fn only_a_display_the_reader_set_is_remembered_as_his_choice() {
+    let path =
+        std::env::temp_dir().join(format!("pdfcraft-viewer-prefs-remembered-choice-{}.pdf", std::process::id())).to_string_lossy().into_owned();
+    let mut app = crate::control::new_app();
+    app.open_bytes(&egui::Context::default(), "x.pdf", Some(path.clone()), fixture("/PageLayout /SinglePage")).unwrap();
+    app.close_tab(0);
+    assert_eq!(app.last_views.len(), 1);
+    assert!(!app.last_views[0].display_chosen, "the document's layout is not the reader's choice");
+
+    let mut app = crate::control::new_app();
+    app.open_bytes(&egui::Context::default(), "x.pdf", Some(path), fixture("")).unwrap();
+    app.set_option(&egui::Context::default(), "continuous", "off").unwrap();
+    app.close_tab(0);
+    assert_eq!(app.last_views.len(), 1);
+    assert!(app.last_views[0].display_chosen, "a display set in the view is the reader's choice");
+    assert_eq!(app.last_views[0].display, "single");
+}
+
 /// The last `InnerSize` and `OuterPosition` asked for over `frames` frames.
 fn window_commands(h: &mut Harness<'static, PdfCraftApp>, frames: usize) -> (Option<egui::Vec2>, Option<egui::Pos2>) {
     let (mut size, mut at) = (None, None);

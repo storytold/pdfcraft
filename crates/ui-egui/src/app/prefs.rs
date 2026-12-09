@@ -181,6 +181,7 @@ impl PdfCraftApp {
             units: Some(self.units),
             show_page_boxes: Some(self.show_page_boxes),
             always_default_view: Some(self.always_default_view),
+            view_defaults_explicit: Some(self.view_defaults_explicit),
             show_form_field_reminder: Some(self.show_form_field_reminder),
             highlight_fields: Some(self.highlight_fields),
             comments_panel_closed: Some(self.comments_panel_closed),
@@ -488,6 +489,9 @@ impl PdfCraftApp {
         }
         if let Some(on) = b.always_default_view {
             self.always_default_view = on;
+        }
+        if let Some(on) = b.view_defaults_explicit {
+            self.view_defaults_explicit = on;
         }
         if let Some(show) = b.show_form_field_reminder {
             self.show_form_field_reminder = show;

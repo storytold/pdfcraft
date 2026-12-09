@@ -847,6 +847,12 @@ impl PreferencesDraft for Prefs<'_> {
             fit: old_defaults.fit != defaults.fit,
             zoom: old_defaults.zoom != defaults.zoom,
         };
+        // Changing the Default page display in Preferences is a deliberate choice: it
+        // stands over documents' own layouts and unchosen remembered displays from here
+        // on, until the reader changes it again (#5985).
+        if changes.layout || changes.continuous {
+            self.app.view_defaults_explicit = true;
+        }
         if self.app.always_default_view && changes.any() {
             for view in &mut self.app.views {
                 apply_view_pref_changes(view, &defaults, changes);
@@ -1074,6 +1080,10 @@ fn apply_view_pref_changes(view: &mut crate::DocView, defaults: &ViewDefaults, c
         }
         if changes.always_reset || changes.continuous {
             shown.continuous = defaults.continuous;
+        }
+        if changes.layout || changes.continuous {
+            // The display now showing is the reader's deliberate Preferences choice.
+            view.display_chosen = true;
         }
         if changes.always_reset || changes.fit {
             shown.fit = defaults.fit;
