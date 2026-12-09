@@ -10930,6 +10930,28 @@ fn formatting_after_a_leading_blank_row_applies() {
     assert!(fonts.iter().any(|f| f.ends_with("-Bold")), "the bold is applied: {fonts:?}");
 }
 
+/// A list row typed under a paragraph, then Bold: the bold is applied. The page starts a paragraph at a list row, so
+/// the typing alone would make two paragraphs and the format could no longer name the one it is for: typing and format
+/// go in as one step (#9549 review).
+#[test]
+fn formatting_after_typing_a_list_row_applies() {
+    let mut h = harness(1, |_| {});
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(2);
+    open_paragraph(&mut h);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::End);
+    h.key_press(Key::Enter);
+    h.event(egui::Event::Text("- item".into()));
+    h.run_steps(2);
+    h.get_by_label("Bold").click();
+    h.run_steps(4);
+    let s = h.state();
+    let blocks: Vec<(String, String)> =
+        s.session.get(s.views[0].id).unwrap().text_blocks(0).iter().map(|b| (b.editor_text.clone(), b.base_font.clone())).collect();
+    assert!(blocks.iter().any(|(t, _)| t.contains("item")), "the list row is on the page: {blocks:?}");
+    assert!(blocks.iter().all(|(_, f)| f.ends_with("-Bold")), "the bold is applied: {blocks:?}");
+}
+
 /// Undo while typing takes back the typing in the box first; the document is left alone.
 #[test]
 fn undo_while_typing_takes_back_the_typing_first() {

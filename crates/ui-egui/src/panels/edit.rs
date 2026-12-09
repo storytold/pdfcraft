@@ -438,20 +438,23 @@ impl PdfCraftApp {
                     self.views[index].session.line_editor = Some(ed);
                     return;
                 }
-                ed.typing_applied();
-                // The format names the paragraph by its place: it must still hold the typed text there (its words: the
-                // page wraps the rows where they fit, so its breaks can differ from the box's). Else the format waits
-                // rather than rewrite another paragraph.
+                // The format names the paragraph by its place: it must still hold the typed text there (its words:
+                // the page breaks the rows where they fit, so its breaks can differ from the box's). Typing can make
+                // more than one paragraph of it (a new list row starts one): then the typing step is taken back, and
+                // typing and format go in as one step, as before.
+                let id = self.views[index].id;
                 let kept = self
                     .session
-                    .get(self.views[index].id)
+                    .get(id)
                     .and_then(|doc| doc.text_blocks(ed.page).get(ed.block).map(|b| b.editor_text.split_whitespace().eq(ed.text.split_whitespace())))
                     .unwrap_or(false);
-                if !kept {
+                if kept {
+                    ed.typing_applied();
+                } else if self.session.undo(id).is_err() {
                     self.views[index].session.line_editor = Some(ed);
                     return;
                 }
-                true
+                kept
             }
             None => false,
         };
