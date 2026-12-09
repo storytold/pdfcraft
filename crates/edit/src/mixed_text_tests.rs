@@ -244,6 +244,9 @@ fn mixed_text_cjk_outlines_do_not_repeat_per_wrapped_row() {
             let writing = CJK_PLAN_CALLS.with(std::cell::Cell::get);
             let doc = reopen(&doc);
             assert_eq!(text::text_lines(&doc, 0).unwrap().iter().map(|line| line.text.as_str()).collect::<String>(), rows.concat());
+            // Writing checks the item, draws it (laying it out and writing its glyphs from one
+            // set of outlines) and records its box: no more extractions than those.
+            assert!(writing <= validation + 2, "CJK outlines extracted again while drawing: {writing} after {validation} to check");
             (rows.len(), validation, writing)
         });
         assert!(calls[0].0 < calls[1].0, "the narrower box must wrap into more rows: {calls:?}");

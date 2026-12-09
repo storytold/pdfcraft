@@ -1,6 +1,7 @@
 use super::cjk::{CjkText, is_cjk};
 use super::layout::{
-    Piece, arabic_error, hebrew_error, is_arabic, is_hebrew, is_thai, latin_width, norm, shaped_layout, text_rect, thai_error, wrapped,
+    Piece, arabic_error, hebrew_error, is_arabic, is_hebrew, is_thai, latin_width, norm, rect_of_rows, shaped_layout, text_rect, thai_error, wrapped,
+    wrapped_with,
 };
 use super::types::{AddedText, Align, Family, Ink};
 use super::{
@@ -66,16 +67,19 @@ fn placed(t: &AddedText, r: [f64; 4], paragraphs: &[usize], i: usize, w: f64, sp
 /// come from Type 3 fonts drawn from the craft-fonts face's outlines (no font file is embedded),
 /// with a ToUnicode map for copy and search. Other text uses the item's standard font.
 fn draw_shaped(doc: &mut Document, t: &AddedText, taken: &Dict, fonts: &mut Dict, out: &mut Vec<u8>) -> Result<(), EditError> {
-    let cjk = CjkText::new(t).map_err(|(e, _)| e)?;
-    let laid = wrapped(t)
+    // The item's CJK outlines are extracted once, for laying out and for writing.
+    let mut cjk = CjkText::new(t).map_err(|(e, _)| e)?;
+    let laid = wrapped_with(t, &cjk)
         .into_iter()
         .map(|(line, rtl, paragraph)| shaped_layout(t, &line, rtl, &cjk).map(|(pieces, w)| (line, rtl, paragraph, pieces, w)))
         .collect::<Result<Vec<_>, _>>()?;
-    draw_laid_shaped(doc, t, &laid, taken, fonts, out, shaped_glyph)
+    let rect = rect_of_rows(t, laid.len());
+    draw_laid_with(doc, t, Laid { lines: &laid, rect, cjk: &mut cjk }, taken, fonts, out, shaped_glyph)
 }
 
 /// [`draw_shaped`] for lines that are already laid out. `outline` is the source of glyph outlines
 /// for a script's face (the craft-fonts faces, or a stand-in in tests).
+#[cfg(test)]
 pub(super) fn draw_laid_shaped(
     doc: &mut Document,
     t: &AddedText,
@@ -85,9 +89,28 @@ pub(super) fn draw_laid_shaped(
     out: &mut Vec<u8>,
     outline: impl Fn(ShapedScript, u32) -> Result<GlyphOutline, GlyphError>,
 ) -> Result<(), EditError> {
-    let r = text_rect(t);
-    let latin = font_name(doc, t, taken);
     let mut cjk = CjkText::new(t).map_err(|(e, _)| e)?;
+    draw_laid_with(doc, t, Laid { lines: laid, rect: text_rect(t), cjk: &mut cjk }, taken, fonts, out, outline)
+}
+
+/// An item's lines laid out, the box they fill and the CJK outlines they were laid out with.
+struct Laid<'a> {
+    lines: &'a [LaidLine],
+    rect: [f64; 4],
+    cjk: &'a mut CjkText,
+}
+
+/// [`draw_laid_shaped`] with the item's lines, box and CJK outlines already worked out.
+fn draw_laid_with(
+    doc: &mut Document,
+    t: &AddedText,
+    Laid { lines: laid, rect: r, cjk }: Laid<'_>,
+    taken: &Dict,
+    fonts: &mut Dict,
+    out: &mut Vec<u8>,
+    outline: impl Fn(ShapedScript, u32) -> Result<GlyphOutline, GlyphError>,
+) -> Result<(), EditError> {
+    let latin = font_name(doc, t, taken);
     let fallback = cjk.register(doc, taken, fonts);
     let shaped =
         ShapedFonts::new(shaped_text::clusters(laid.iter().map(|(_, _, _, pieces, _)| pieces.as_slice())), outline, taken, fonts, "PCAr", &mut |o| {

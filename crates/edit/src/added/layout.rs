@@ -32,10 +32,15 @@ thread_local! {
 /// [`lines`], each with whether its paragraph runs right to left (its first strong character
 /// does) and which paragraph it is in.
 pub(super) fn wrapped(t: &AddedText) -> Vec<(String, bool, usize)> {
+    wrapped_with(t, &CjkText::new(t).unwrap_or_default())
+}
+
+/// [`wrapped`] with the item's CJK outlines already prepared, so a caller that has them doesn't
+/// extract them again.
+pub(super) fn wrapped_with(t: &AddedText, cjk: &CjkText) -> Vec<(String, bool, usize)> {
     #[cfg(test)]
     WRAP_CALLS.with(|c| c.set(c.get().saturating_add(1)));
     let width = (t.rect[2] - t.rect[0]).max(t.size);
-    let cjk = CjkText::new(t).unwrap_or_default();
     let mut out = Vec::new();
     for (index, para) in t.text.split('\n').enumerate() {
         // Arabic or Hebrew: laid out with the bidirectional algorithm and shaped.
@@ -43,7 +48,7 @@ pub(super) fn wrapped(t: &AddedText) -> Vec<(String, bool, usize)> {
         let thai = para.chars().any(is_thai);
         if (thai || para.chars().any(is_cjk))
             && !rtl_script
-            && let Ok(lines) = script_lines(t, para, width, &cjk)
+            && let Ok(lines) = script_lines(t, para, width, cjk)
         {
             out.extend(lines.into_iter().map(|line| (line, false, index)));
             continue;
@@ -55,7 +60,7 @@ pub(super) fn wrapped(t: &AddedText) -> Vec<(String, bool, usize)> {
         // of an em apart.
         let measure = |s: &str| {
             if rtl_script || thai {
-                shaped_layout(t, s, rtl, &cjk).map(|(_, width)| width).unwrap_or_else(|_| cjk.width(t, s))
+                shaped_layout(t, s, rtl, cjk).map(|(_, width)| width).unwrap_or_else(|_| cjk.width(t, s))
             } else {
                 cjk.width(t, s)
             }
@@ -228,7 +233,7 @@ pub fn first_undrawable(t: &AddedText) -> Option<char> {
         return t.text.split('\n').find_map(|line| cjk.first_undrawable(line));
     }
     // What `shaped_layout` leaves to the standard font, exactly as `draw_shaped` splits it.
-    wrapped(t).into_iter().find_map(|(line, rtl, _)| {
+    wrapped_with(t, &cjk).into_iter().find_map(|(line, rtl, _)| {
         let (pieces, _) = shaped_layout(t, &line, rtl, &cjk).ok()?;
         pieces.iter().find_map(|p| match p {
             Piece::Latin(s) => cjk.first_undrawable(s),
@@ -365,8 +370,13 @@ pub(super) fn thai_error(e: GlyphError, text: &str) -> EditError {
 
 /// The box a text item occupies (height from its lines).
 pub fn text_rect(t: &AddedText) -> [f64; 4] {
+    rect_of_rows(t, lines(t).len())
+}
+
+/// [`text_rect`] for an item already wrapped into `rows` lines.
+pub(super) fn rect_of_rows(t: &AddedText, rows: usize) -> [f64; 4] {
     let r = norm(t.rect);
-    let h = lines(t).len().max(1) as f64 * t.size * 1.2;
+    let h = rows.max(1) as f64 * t.size * 1.2;
     [r[0], r[3] - h, r[2], r[3]]
 }
 
