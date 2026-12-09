@@ -661,9 +661,15 @@ fn validated_ranges<'a>(draft: &str, style: &'a BlockStyle) -> Result<Vec<&'a Ra
     Ok(ranges)
 }
 
-fn replacement_text<'a>(block: &'a TextBlock, text: Option<&'a str>) -> Result<&'a str, EditError> {
+fn replacement_text<'a>(block: &'a TextBlock, text: Option<&'a str>, style: &BlockStyle) -> Result<&'a str, EditError> {
     let draft = match text {
         Some(text) if text != block.text => text,
+        // A width change handed the paragraph's own text reflows it, whose rows join with spaces;
+        // the editor text's row breaks would become hard breaks and distort it.
+        Some(_) if style.width.is_some() => &block.text,
+        // With no text at all the paragraph keeps what was typed: its wrapped rows rejoin with
+        // spaces, a typed break stays a hard one.
+        None if style.width.is_some() => &block.reflow_text,
         _ => &block.editor_text,
     };
     if draft.len() > 4_000_000 {
@@ -1901,7 +1907,7 @@ pub(crate) fn rewrite_styled_block(
     max_glyphs: usize,
 ) -> Result<LineEdit, EditError> {
     let first = block.lines.first().and_then(|i| lines.get(*i)).ok_or_else(|| EditError::Invalid("the paragraph has no source runs".into()))?;
-    let draft = replacement_text(block, text)?;
+    let draft = replacement_text(block, text, style)?;
     if has_no_effective_style_change(block, draft, style) {
         return Ok(LineEdit { substituted: None });
     }
