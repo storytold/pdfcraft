@@ -66,14 +66,22 @@ impl PdfCraftApp {
             self.deskew_job = None;
             return;
         }
-        let Some(job) = self.deskew_job.as_mut() else { return };
-        job.step(&mut self.session);
-        let text = job.text();
-        *self.deskew_text.lock().expect("the report lock is not poisoned") = text;
+        let Some(mut job) = self.deskew_job.take() else { return };
+        let changed = job.step(&mut self.session);
+        let doc = job.doc();
+        *self.deskew_text.lock().expect("the report lock is not poisoned") = job.text();
         if job.done() {
-            self.deskew_job = None;
+            // Dropped: the run is over.
         } else {
+            self.deskew_job = Some(job);
             ctx.request_repaint();
+        }
+        if changed.is_some() {
+            // The page shows its new pixels, tiles and thumbnails now rather than at the next
+            // click: the caches are keyed by the document, not by the page that changed.
+            for view in self.views.iter_mut().filter(|v| v.id == doc) {
+                view.invalidate_content();
+            }
         }
     }
 }
