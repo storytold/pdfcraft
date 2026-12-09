@@ -5,3 +5,12 @@ xtask = "run -p xtask --"
 # engine's kernels (rten-simd) and other vectorised code only use it when compiled in.
 [target.wasm32-unknown-unknown]
 rustflags = ["-C", "target-feature=+simd128"]
+
+[env]
+# The optional craft-fonts build input (crates/fonts/build.rs): the Japanese, Simplified Chinese,
+# Korean, Arabic, Hebrew, Thai, Devanagari, Georgian and symbol faces. A plain build used to embed
+# none of them and say nothing, so it now embeds a craft-fonts checkout at `craft-fonts/` in this
+# repository (gitignored; where CI puts it too) when there is one. A `CRAFT_FONTS_DIR` already in
+# the environment wins, and a missing checkout only gives the "building without craft-fonts"
+# warning. README.md ("Building") says how to get the checkout.
+CRAFT_FONTS_DIR = { value = "craft-fonts", relative = true }

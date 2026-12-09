@@ -193,10 +193,17 @@ impl DocView {
         self.text_failed.clear();
         self.errors.clear();
         self.cut_pages.clear();
+        self.warned_pages.clear();
+        // The dismissals name pages by index, and a page-list edit (insert, delete, move) gives
+        // those indexes to other pages: drop them with the warnings they dismissed, so the next
+        // warning on a reused index is not hidden.
+        self.warn_notice_dismissed.clear();
         self.slow_pages.clear();
         self.waiting_since.clear();
         self.last_queue.clear();
+        // Marks a tool waits to make go with the selection: its glyphs may name other text now.
         self.selection = None;
+        self.marks_waiting = None;
         self.all_text = false;
         // A content change is not reader navigation: keep the automatic anchor so the
         // re-extracted layers still follow it, and keep `follow_ended` so a reader who already
@@ -237,9 +244,15 @@ impl DocView {
         self.text_failed.remove(&page);
         self.errors.remove(&page);
         self.cut_pages.remove(&page);
+        self.warned_pages.remove(&page);
+        // The page's old warnings are gone, so a reader's dismissal of them no longer covers the
+        // page: a warning found after the edit must be named, not stay hidden (#4340 review).
+        self.warn_notice_dismissed.remove(&page);
         self.last_queue.clear();
-        if self.selection.is_some_and(|s| s.page == page) {
+        if self.selection.is_some_and(|s| s.pages().contains(&page)) {
+            // With the marks a tool waits to make on it (#5017 review).
             self.selection = None;
+            self.marks_waiting = None;
         }
     }
 
@@ -559,7 +572,7 @@ impl DocView {
         }
         let mut keep: HashSet<usize> = self.frame_visible.clone();
         if let Some(s) = self.selection {
-            keep.insert(s.page);
+            keep.extend(s.pages());
         }
         if let Some(f) = self.find.as_ref() {
             keep.extend(f.matches.iter().map(|(p, _)| *p));
@@ -667,6 +680,20 @@ impl DocView {
         // Whether drawn or read for its text, a page cut at the limits is named (#623).
         if r.warnings.contains(&freakreader_render::RenderWarning::ContentTruncated) {
             self.cut_pages.insert(r.request.page);
+        }
+        // Every other warning is named too (#4340): a colour painted in a fallback colour, a
+        // malformed indexed image, or a Type 3 font whose spacing came from its procedures. The
+        // whole-page raster speaks for the page; a tile or a text result carries no page warnings.
+        // A warning is kept until the page's content or view settings change: a later render of the
+        // same page reports it again, so clearing on one silent result would only flicker the bar.
+        if r.request.kind == RequestKind::Pixels && r.request.tile.is_none() {
+            let page = r.request.page;
+            for kind in r.warnings.iter().copied().filter(|w| *w != freakreader_render::RenderWarning::ContentTruncated) {
+                let listed = self.warned_pages.entry(page).or_default();
+                if !listed.contains(&kind) {
+                    listed.push(kind);
+                }
+            }
         }
         if r.request.kind == RequestKind::Text {
             match r.text {
