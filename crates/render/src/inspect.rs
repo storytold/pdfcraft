@@ -12,9 +12,6 @@ use std::sync::Arc;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use hayro::hayro_syntax::DecryptionError;
-use hayro::hayro_syntax::LoadPdfError;
-use hayro::hayro_syntax::Pdf;
 use lopdf::{Dictionary, Document, LoadOptions, Object, ObjectId};
 use pdfcraft_cos::page_labels::{
     MAX_LABEL_BYTES, MAX_LABEL_TOTAL_BYTES, MAX_LABEL_TREE_DEPTH, MAX_LABEL_TREE_WORK, MAX_PREFIX_BYTES, MAX_PREFIX_TOTAL_BYTES, alpha, roman,
@@ -45,9 +42,9 @@ pub use navigation::named_destination;
 use navigation::{OUTLINE_DEPTH, OUTLINE_WINDOW};
 #[cfg(test)]
 use resources::LABEL_DECODES;
-pub use resources::attachment_data;
 #[cfg(test)]
 use resources::{MAX_LAYER_LABEL_CHARS, MAX_LAYER_ORDER_ROWS, xfa_config_dynamic_render, xfa_packet_text};
+pub use resources::{attachment_data, looks_like_pdf};
 
 #[derive(Clone, Debug, Default)]
 pub struct DocInfo {
