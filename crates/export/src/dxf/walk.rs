@@ -77,8 +77,8 @@ impl Walker<'_> {
         }
     }
 
-    /// A content stream, or an array of them joined as one, decoded within the budget. A part
-    /// the budget refuses ends it; a part that fails to decode otherwise is counted and skipped.
+    /// A content stream, or an array of them joined as one, decoded within the budget, with
+    /// parameters given by reference read in the document. A part the budget refuses ends it; a part that fails to decode otherwise is counted and skipped.
     fn decode(&mut self, o: &Object) -> Vec<u8> {
         let resolved = self.doc.resolve(o);
         let parts: Vec<Object> = match &*resolved {
@@ -90,7 +90,7 @@ impl Walker<'_> {
             let s = self.doc.resolve(part);
             let Object::Stream(s) = &*s else { continue };
             let refused = self.budget.refused();
-            match self.budget.decode_within(s, self.budget.remaining()) {
+            match self.budget.decode_stages_within(self.doc, s, self.budget.remaining()) {
                 Ok(data) => {
                     joined.extend(data);
                     // A space, so an operator at the end of one part and the start of the next

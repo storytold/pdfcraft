@@ -454,6 +454,32 @@ fn a_circle_whose_radius_scales_past_finite_is_not_written_as_a_circle() {
     }
 }
 
+/// Content whose predictor parameters are given by reference decodes as with them given
+/// directly: the line is drawn, not lost to a predictor tag read as part of an operand.
+#[test]
+fn content_with_decode_parameters_by_reference_is_read_with_them() {
+    use pdfcraft_cos::{Dict, ObjRef, Object, Stream};
+    let row = b"0 0 m 10 0 l S";
+    // One PNG Up row: its tag, then the row, which above nothing is itself.
+    let data = [b"\x02".as_slice(), row].concat();
+    let mut parms = Dict::new();
+    parms.set(b"Predictor".to_vec(), Object::Int(12));
+    parms.set(b"Columns".to_vec(), Object::Int(i64::try_from(row.len()).unwrap()));
+    let drawn = |by_ref: bool| {
+        let mut doc = page("", "", &[]);
+        let p = if by_ref { Object::Ref(doc.add(Object::Dict(parms.clone()))) } else { Object::Dict(parms.clone()) };
+        let mut s = Stream::flate(Dict::new(), &data);
+        s.dict.set(b"DecodeParms".to_vec(), p);
+        let c = doc.add(Object::Stream(s));
+        doc.update_dict(ObjRef { num: 3, generation: 0 }, |d| d.set(b"Contents".to_vec(), Object::Ref(c))).unwrap();
+        let (file, outcome) = dxf(&doc, 0, &R2000).unwrap();
+        (entities(&file), outcome.unreadable_streams)
+    };
+    let (direct, by_ref) = (drawn(false), drawn(true));
+    assert!(matches!(direct.0.as_slice(), [EntityKind::LwPolyline(_)]), "{direct:?}");
+    assert_eq!(by_ref, direct);
+}
+
 #[test]
 fn a_form_drawing_itself_under_two_names_is_entered_once() {
     let f = form("0 0 m 1 0 l S /F Do /G Do", "/Resources << /XObject << /F 5 0 R /G 5 0 R >> >>");
