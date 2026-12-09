@@ -582,10 +582,15 @@ pub fn remove_bates(doc: &mut Document, pages: &[usize]) -> Result<usize, EditEr
         let mut relinked = false;
         for o in list.iter_mut() {
             let Some(r) = o.as_ref() else { continue };
+            // Only a stream that records this header is stripped or relinked: one shared with a
+            // page whose other header is being stripped keeps its own settings.
+            if recorded_settings(doc, o).as_ref() != Some(&old) {
+                continue;
+            }
             if let Some(&copy) = copies.get(&r) {
                 *o = Object::Ref(copy);
                 relinked = true;
-            } else if recorded_settings(doc, o).as_ref() == Some(&old) {
+            } else {
                 let target = if elsewhere.contains(&r) {
                     let copy = doc.add((*doc.get(r)).clone());
                     copies.insert(r, copy);

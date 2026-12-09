@@ -384,6 +384,31 @@ fn a_chosen_page_without_the_bates_stream_keeps_the_settings_it_shares() {
     assert_eq!((left.text[1].as_str(), left.text[5].as_str(), left.shrink), ("CONFIDENTIAL", "", false));
 }
 
+/// eliets2 on #8781: page 2 shares the first header's plain stream but has no Bates stream of
+/// it, only one of a second header. Removing the second header's Bates numbers there leaves the
+/// first header's settings on page 2 as they were.
+#[test]
+fn removing_one_headers_bates_leaves_a_shared_stream_of_another_header_alone() {
+    let mut doc = fixture();
+    let (a, b) = (shrinking("CONFIDENTIAL", "<<Bates Number#6#1#X-#>>"), shrinking("SECRET", "<<Bates Number#6#1#Y-#>>"));
+    add_header_footer(&mut doc, &[0], &a, false, &cx()).unwrap();
+    add_header_footer(&mut doc, &[1], &b, false, &cx()).unwrap();
+    let pages = page_list(&doc);
+    let first = crate::place::content_list(&doc, &pages[0]);
+    let plain_a: Vec<Object> = first.into_iter().zip(streams(&doc, 0)).filter(|(_, s)| s.contains("(CONFIDENTIAL)")).map(|(o, _)| o).collect();
+    assert_eq!(plain_a.len(), 1, "the first header's plain stream");
+    let mut second = crate::place::content_list(&doc, &pages[1]);
+    second.extend(plain_a);
+    doc.update_dict(pages[1].obj, |d| d.set(b"Contents".to_vec(), Object::Array(second))).unwrap();
+    let mut doc = reopen(&doc);
+    let on =
+        |doc: &Document, page: usize| header_footers(doc).into_iter().filter(|m| m.pages.contains(&page)).map(|m| m.settings).collect::<Vec<_>>();
+    assert!(on(&doc, 1).contains(&a), "page 2 draws the first header too: {:?}", on(&doc, 1));
+    assert!(remove_bates(&mut doc, &[0, 1]).unwrap() >= 2);
+    assert!(on(&doc, 1).contains(&a), "page 2 had none of the first header's Bates removed: {:?}", on(&doc, 1));
+    assert!(!on(&doc, 0).contains(&a), "page 1's copy no longer records the Bates slots: {:?}", on(&doc, 0));
+}
+
 #[test]
 fn headers_without_the_bates_key_survive_remove_bates() {
     let mut doc = fixture();
