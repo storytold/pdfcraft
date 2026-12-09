@@ -122,6 +122,9 @@ fn optimize_unembeds_fonts_only_when_asked() {
     let lean = call(&mut a, "doc_optimize", json!({ "doc": doc, "path": "lean.pdf", "unembed_fonts": true }));
     assert_eq!(plain["fonts_unembedded"], 0, "{plain}");
     assert_eq!(lean["fonts_unembedded"], 1, "{lean}");
+    let loses = |r: &Value| r["loses_conformance"].as_array().map(Vec::len).unwrap_or_default();
+    assert_eq!(loses(&plain), 0, "nothing was unembedded, so nothing is lost: {plain}");
+    assert!(loses(&lean) > 0, "the output intent's conformance is not reported as lost: {lean}");
 
     let outcome = |a: &mut Automation, path: &str| {
         let opened = call(a, "doc_open", json!({ "path": path }))["doc"].as_u64().unwrap();

@@ -659,6 +659,7 @@ impl Automation {
             "unused_xobjects": o.unused_xobjects,
             "merged_objects": r.merged,
             "fonts_unembedded": r.unembedded_fonts,
+            "loses_conformance": if r.unembedded_fonts > 0 { crate::unembed_fonts::declared_conformance(self.doc(a)?) } else { Vec::new() },
             "discarded": r.discarded.iter().map(|(h, n)| json!({ "category": h.id(), "count": n })).collect::<Vec<_>>(),
         });
         if let (Some(o), Some(e)) = (out.as_object_mut(), extra.as_object()) {
