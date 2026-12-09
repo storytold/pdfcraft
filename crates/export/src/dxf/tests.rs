@@ -104,6 +104,22 @@ fn four_arcs_at_different_centres_are_not_a_circle() {
     assert_eq!(found.iter().filter(|k| matches!(k, EntityKind::Arc { .. })).count(), 4, "{found:?}");
 }
 
+/// Two quarters out and the same two back close on their start with a quarter-turn sum of
+/// 360°, but they cover half the circle twice: arcs, not a circle. A whole circle drawn
+/// clockwise is still one.
+#[test]
+fn arcs_that_turn_back_are_not_a_circle() {
+    let k = 0.552_284_75 * 50.0;
+    let (a, b) = (150.0 + k, 150.0 - k);
+    let out_and_back =
+        format!("200 150 m 200 {a} {a} 200 150 200 c {b} 200 100 {a} 100 150 c 100 {a} {b} 200 150 200 c {a} 200 200 {a} 200 150 c h S");
+    let (_, outcome) = export(&out_and_back, &R2000);
+    assert_eq!((outcome.circles, outcome.arcs), (0, 4));
+    let clockwise = format!("200 150 m 200 {b} {a} 100 150 100 c {b} 100 100 {b} 100 150 c 100 {a} {b} 200 150 200 c {a} 200 200 {a} 200 150 c h S");
+    let (_, outcome) = export(&clockwise, &R2000);
+    assert_eq!((outcome.circles, outcome.arcs), (1, 0));
+}
+
 /// DXF draws an ARC counter-clockwise from its start angle: a clockwise PDF arc must be
 /// written from its end, or the file holds the other three quarters of the circle.
 #[test]

@@ -238,11 +238,14 @@ pub(crate) fn arc_fit(q: [Pt; 4], tol: f64) -> Option<(Pt, f64, f64, f64)> {
     }
     let angle = |p: Pt| (p.y - centre.y).atan2(p.x - centre.x).to_degrees().rem_euclid(360.0);
     let (a0, a1) = (angle(q[0]), angle(q[3]));
-    let mid = cubic_at(q, 0.5);
     // A clockwise arc is the same arc drawn from its end: in the drawn order DXF would draw the
     // rest of the circle instead.
-    let ccw = cross(sub(q[0], centre), sub(mid, centre)) > 0.0;
-    Some(if ccw { (centre, r, a0, a1) } else { (centre, r, a1, a0) })
+    Some(if turns_ccw(q, centre) { (centre, r, a0, a1) } else { (centre, r, a1, a0) })
+}
+
+/// Whether the cubic turns counter-clockwise about `centre`.
+fn turns_ccw(q: [Pt; 4], centre: Pt) -> bool {
+    cross(sub(q[0], centre), sub(cubic_at(q, 0.5), centre)) > 0.0
 }
 
 /// A closed subpath of circular cubics that share one centre and radius and close on their
@@ -253,18 +256,21 @@ fn circle_fit(sp: &Subpath, tol: f64) -> Option<(Pt, f64)> {
     let mut sweep = 0.0;
     for seg in &sp.segs {
         let Seg::Cubic(c1, c2, to) = *seg else { return None };
-        let (c, r, a0, a1) = arc_fit([at, c1, c2, to], tol)?;
+        let q = [at, c1, c2, to];
+        let (c, r, a0, a1) = arc_fit(q, tol)?;
         match circle {
             None => circle = Some((c, r)),
             // A rounded rectangle has four arcs too, about four centres.
             Some((pc, pr)) if dist(pc, c) > tol || (pr - r).abs() > tol => return None,
             Some(_) => {}
         }
-        sweep += (a1 - a0).rem_euclid(360.0);
+        // Signed, so arcs that turn back (out and back over a quarter) cancel, not add up.
+        let turn = (a1 - a0).rem_euclid(360.0);
+        sweep += if turns_ccw(q, c) { turn } else { -turn };
         at = to;
     }
-    // The arcs go once round, ending where they began.
-    let round = (sweep - 360.0).abs() <= 1.0;
+    // The arcs go once round, either way, ending where they began.
+    let round = (sweep.abs() - 360.0).abs() <= 1.0;
     circle.filter(|_| round && dist(at, sp.start) <= tol)
 }
 
