@@ -222,6 +222,9 @@ fn check_reports_a_failed_xfa_layout() {
     assert_eq!(results[0]["failed_pages"], 1);
     let detail = results[0]["detail"].as_str().unwrap_or_default();
     assert!(detail.contains("could not be laid out"), "{:?}", detail);
+    // The engine's own reason, not `check`'s fallback: that one is used only when no warning
+    // starts as the engine's does, so a reworded engine warning fails here instead of silently.
+    assert_ne!(detail, "the dynamic XFA form could not be laid out", "the engine's reason was not found");
     assert!(results[0]["warnings"].as_u64().unwrap_or(0) >= 1, "the reason is among the warnings");
     assert_eq!(std::fs::read(path).unwrap(), original, "checking must not write the layout to the input");
 }
@@ -242,4 +245,23 @@ fn check_counts_a_successful_layouts_own_warnings() {
     assert_eq!(results[0]["status"], "ok");
     let warnings = results[0]["warnings"].as_u64().unwrap_or(0);
     assert!(warnings >= 1, "the layout's own warning is counted, head of detail: {:?}", results[0]["detail"]);
+}
+
+/// `check` runs over folders of untrusted files: like `info`, it lays a form out without running
+/// its scripts. Here an initialize script changes the field's value on opening, which the app
+/// would report as a warning; `check` must not run it, so it counts no more warnings than the
+/// same form without the script.
+#[test]
+fn check_runs_none_of_the_forms_scripts() {
+    let script = r#"<event activity="initialize"><script contentType="application/x-javascript">this.rawValue = "Changed";</script></event>"#;
+    let warnings = |test: &str, event: &str| {
+        let path = fixture_with(test, event);
+        let report = std::env::temp_dir().join(format!("pdfcraft-cli-xfa-{test}-report-{}.json", std::process::id()));
+        let output = Command::new(BIN).arg("check").arg(&path).args(["--json"]).arg(&report).output().unwrap();
+        success(&output);
+        let results: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
+        assert_eq!(results[0]["pages"], 2, "the form is still laid out: {results:?}");
+        results[0]["warnings"].as_u64().unwrap()
+    };
+    assert_eq!(warnings("check-script", script), warnings("check-no-script", ""), "the script ran");
 }

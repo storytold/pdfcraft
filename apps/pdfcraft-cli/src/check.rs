@@ -61,7 +61,11 @@ pub(crate) fn check_one(args: &[String]) -> Result<(), CliError> {
         // the copy the app shows — the laid-out page tree, `session.display` — not the
         // placeholder page the file still holds.
         Ok(info) if info.xfa == Some(pdfcraft_render::Xfa::Dynamic) => {
+            // As in `info`, the form's own scripts don't run: `check` reads untrusted files, and
+            // a slow or hostile initialize script would decide how long each one takes and what
+            // layout is checked.
             let mut session = pdfcraft_engine::Session::new();
+            session.set_javascript(false);
             match session.open(path, None, bytes, None) {
                 Err(e) => (format!("open-error:{}", short(&e.to_string())), 0, 0, e.to_string(), 0),
                 Ok(id) => match session.get(id) {
