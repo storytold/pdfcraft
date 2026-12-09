@@ -172,6 +172,12 @@ impl TypingHistory {
         self.remember(&before.text, &before.aligns);
         self.remember(&now.text, &now.aligns);
         match kind {
+            // A selection replaced by typing is one closed step, so typing after it starts a new run.
+            EditKind::Typed if edit.start != edit.end => {
+                self.composition_before = None;
+                self.end_run(&before);
+                self.history.record(&EditEvent::set(Mixed::Same(before), now, Arc::from(""), None));
+            }
             EditKind::Typed | EditKind::Deleted => {
                 self.composition_before = None;
                 let prev_caret = before.selection.map(|s| s.caret);
@@ -1601,6 +1607,23 @@ mod tests {
         let end = type_run(&mut history, &mut now, "abc", base, std::time::Duration::from_millis(100));
         now = Typed::of("X".into(), Some(TextSelection::caret_at(1)), Vec::new());
         history.record_at(EditKind::Typed, 0..3, now.clone(), end);
+        assert!(history.step(&mut now, Step::Undo));
+        assert_eq!(now.text, "abc");
+    }
+
+    /// Typing at the caret right after a selection replacement does not join it, so Undo restores the replacement first.
+    #[test]
+    fn typing_after_a_selection_replacement_is_a_new_undo_step() {
+        let mut now = typed("", &[]);
+        let mut history = TypingHistory::new(now.clone());
+        let base = web_time::Instant::now();
+        let end = type_run(&mut history, &mut now, "abc", base, std::time::Duration::from_millis(100));
+        now = Typed::of("X".into(), Some(TextSelection::caret_at(1)), Vec::new());
+        history.record_at(EditKind::Typed, 0..3, now.clone(), end);
+        type_at(&mut history, &mut now, 1, "Y", end);
+        assert_eq!(now.text, "XY");
+        assert!(history.step(&mut now, Step::Undo));
+        assert_eq!(now.text, "X");
         assert!(history.step(&mut now, Step::Undo));
         assert_eq!(now.text, "abc");
     }
