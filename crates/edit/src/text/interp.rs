@@ -872,6 +872,8 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                     // A space glyph right after a gap that read as a space is that space:
                     // LibreOffice stretches a justified line on both sides of each space glyph.
                     let after_gap = std::mem::take(&mut gap_space);
+                    // How far the pen moves past the glyph along a horizontal run, in text space.
+                    let advance = (m.width(code) * ts.size + ts.char_spacing + if m.is_space(code, len) { ts.word_spacing } else { 0.0 }) * ts.scale;
                     match shown {
                         Some(shown) => {
                             let t: &str = if after_gap { shown.strip_prefix(' ').unwrap_or(&shown) } else { &shown };
@@ -881,8 +883,6 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                                 .ok_or_else(|| EditError::Invalid("the page's text is too large to read".into()))?;
                             text.push_str(t);
                             if vertical.is_none() {
-                                let advance = (m.width(code) * ts.size + ts.char_spacing + if m.is_space(code, len) { ts.word_spacing } else { 0.0 })
-                                    * ts.scale;
                                 caret_characters(t, advance, (x_text, ts.rise), &trm0, &mut carry.characters_left, &mut characters);
                             }
                         }
@@ -914,8 +914,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                         }
                     }
                     in_word = !blank;
-                    let w = m.width(code) * ts.size + ts.char_spacing + if m.is_space(code, len) { ts.word_spacing } else { 0.0 };
-                    x_text += w * ts.scale;
+                    x_text += advance;
                 }
             }
             other => {
