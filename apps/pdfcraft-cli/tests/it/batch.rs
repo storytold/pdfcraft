@@ -31,6 +31,26 @@ fn cli_batch_reports_partial_failure_and_continues_into_subfolders() {
 }
 
 #[test]
+fn cli_batch_writes_the_log_file_only_when_asked() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-cli-batch-log-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("input")).unwrap();
+    std::fs::write(dir.join("input/broken.pdf"), b"broken").unwrap();
+    let base = ["batch", "input", "--steps", "optimize", "--out-dir", "out"];
+
+    let plain = Command::new(BIN).current_dir(&dir).args(base).output().unwrap();
+    assert!(!plain.status.success());
+    assert!(!std::fs::read_dir(&dir).unwrap().flatten().any(|e| e.path().extension().is_some_and(|x| x == "log")));
+
+    let log = dir.join("batch.log");
+    let logged = Command::new(BIN).current_dir(&dir).args(base).arg("--log").arg(&log).output().unwrap();
+    assert!(!logged.status.success(), "a failed batch still exits with an error");
+    let text = std::fs::read_to_string(&log).expect("log file written for a failed batch");
+    assert!(text.contains("broken.pdf") && text.contains("error"), "{text}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn cli_batch_rejects_bad_flags_before_creating_outputs() {
     for args in [
         vec!["batch", "--steps"],
@@ -43,4 +63,180 @@ fn cli_batch_rejects_bad_flags_before_creating_outputs() {
         assert!(!output.status.success());
         assert!(output.stdout.is_empty());
     }
+}
+
+#[test]
+fn cli_batch_log_reports_and_protects_inputs() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-cli-batch-log-regression-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("input")).unwrap();
+    std::fs::write(dir.join("input/good.txt"), "Hello world").unwrap();
+    std::fs::write(dir.join("input/broken.pdf"), b"broken").unwrap();
+
+    let base = ["batch", "input", "--steps", "convert,optimize", "--out-dir", "out", "--recursive"];
+
+    // Test 1: --log is accepted as a valid option and appears in help
+    let help = Command::new(BIN).args(["batch", "--help"]).output().unwrap();
+    let help_text = String::from_utf8_lossy(&help.stdout);
+    assert!(help_text.contains("--log"), "CLI help should mention --log option: {help_text}");
+
+    // Test 2: Log write failure still prints batch report to stdout
+    let bad_log = dir.join("unwritable_dir");
+    std::fs::create_dir_all(&bad_log).unwrap();
+    let logged = Command::new(BIN).current_dir(&dir).args(base).arg("--log").arg(&bad_log).output().unwrap();
+    let stdout = String::from_utf8_lossy(&logged.stdout);
+    assert!(
+        stdout.contains("completed") || stdout.contains("failed"),
+        "Batch report should be printed to stdout even when log write fails: {stdout}"
+    );
+
+    // Test 3: Log write doesn't overwrite input files
+    let log_as_input = dir.join("input/good.txt");
+    let _logged2 = Command::new(BIN).current_dir(&dir).args(base).arg("--log").arg(&log_as_input).output().unwrap();
+    let content = std::fs::read_to_string(&log_as_input).unwrap();
+    assert_eq!(content, "Hello world", "Input file should not be overwritten by log: {content}");
+
+    // Test 4: Dry-run log entries include planned output paths. A fresh output folder keeps the
+    // planned names clear of the files the real runs above wrote into `out`.
+    let log_file = dir.join("dryrun.log");
+    let dry_args = ["batch", "input", "--steps", "convert,optimize", "--out-dir", "preview", "--recursive"];
+    let _dry_run = Command::new(BIN).current_dir(&dir).args(dry_args).arg("--log").arg(&log_file).arg("--dry-run").output().unwrap();
+    let log_text = std::fs::read_to_string(&log_file).expect("log file written for dry-run");
+    assert!(log_text.contains("planned") && log_text.contains("preview/good.pdf"), "Dry-run log should include planned output paths: {log_text}");
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn cli_batch_log_rejects_planned_output_paths() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-cli-batch-log-regression2-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("input")).unwrap();
+    std::fs::write(dir.join("input/good.txt"), "Hello world").unwrap();
+    std::fs::create_dir_all(dir.join("out")).unwrap();
+
+    let base = ["batch", "input", "--steps", "convert", "--out-dir", "out", "--dry-run"];
+
+    let planned_log = dir.join("out").join("good.pdf");
+    let output = Command::new(BIN).current_dir(&dir).args(base).arg("--log").arg(&planned_log).output().unwrap();
+    assert!(
+        !output.status.success(),
+        "a log destination matching a planned dry-run output should be rejected: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!planned_log.exists(), "a rejected log destination must not be created: {}", planned_log.display());
+
+    let aliased_log = dir.join("out").join("..").join("out").join("good.pdf");
+    let output = Command::new(BIN).current_dir(&dir).args(base).arg("--log").arg(&aliased_log).output().unwrap();
+    assert!(
+        !output.status.success(),
+        "an aliased log destination matching a planned dry-run output should be rejected: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!planned_log.exists(), "an aliased rejected log destination must not be created: {}", planned_log.display());
+
+    let unrelated_log = dir.join("dryrun.log");
+    let output = Command::new(BIN).current_dir(&dir).args(base).arg("--log").arg(&unrelated_log).output().unwrap();
+    assert!(output.status.success(), "an unrelated log destination should remain valid: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(unrelated_log.exists(), "an unrelated log should be written");
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn cli_batch_log_rejects_a_directory_and_survives_stdout_closure() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-cli-batch-log-regression3-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("input")).unwrap();
+    std::fs::write(dir.join("input/good.txt"), "Hello world").unwrap();
+
+    let bad_log = dir.join("log_dir");
+    std::fs::create_dir_all(&bad_log).unwrap();
+
+    let output = Command::new(BIN)
+        .current_dir(&dir)
+        .args(["batch", "input", "--steps", "convert", "--out-dir", "out", "--log"])
+        .arg(&bad_log)
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+
+    let mut child = Command::new(BIN)
+        .current_dir(&dir)
+        .args(["batch", "input", "--steps", "convert", "--out-dir", "out", "--log"])
+        .arg(&bad_log)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success(), "a failed --log write must survive stdout closure: {}", String::from_utf8_lossy(&output.stderr));
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn cli_batch_log_accepts_a_case_distinct_path() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-cli-batch-log-case-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("input")).unwrap();
+    std::fs::write(dir.join("input/good.txt"), "Hello world").unwrap();
+    std::fs::create_dir_all(dir.join("out")).unwrap();
+
+    let base = ["batch", "input", "--steps", "convert", "--out-dir", "out", "--dry-run"];
+
+    // The exact planned output stays protected, so the same-file guard is not weakened.
+    let planned = dir.join("out").join("good.pdf");
+    let rejected = Command::new(BIN).current_dir(&dir).args(base).arg("--log").arg(&planned).output().unwrap();
+    assert!(!rejected.status.success(), "the exact planned output must still be rejected: {}", String::from_utf8_lossy(&rejected.stderr));
+    assert!(!planned.exists(), "a rejected log destination must not be created: {}", planned.display());
+
+    // A dry run publishes nothing, so a log name differing only by case collides with no file the
+    // batch read or wrote and must be accepted. Comparing lowercased paths rejects it instead.
+    let case_distinct = dir.join("out").join("GOOD.pdf");
+    let accepted = Command::new(BIN).current_dir(&dir).args(base).arg("--log").arg(&case_distinct).output().unwrap();
+    assert!(accepted.status.success(), "a case-distinct log destination should be accepted: {}", String::from_utf8_lossy(&accepted.stderr));
+    assert!(case_distinct.exists(), "an accepted log should be written: {}", case_distinct.display());
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn cli_batch_log_cannot_escape_root() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-cli-batch-log-root-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("input")).unwrap();
+    std::fs::write(dir.join("input/good.txt"), "Hello world").unwrap();
+
+    // A relative path that climbs out of --root must be rejected and create nothing outside it.
+    let relative_name = format!("pdfcraft-cli-batch-escape-{}.log", std::process::id());
+    let escaped = dir.parent().unwrap().join(&relative_name);
+    let _ = std::fs::remove_file(&escaped);
+    let output = Command::new(BIN)
+        .current_dir(&dir)
+        .args(["batch", "input", "--steps", "convert", "--out-dir", "out", "--root"])
+        .arg(&dir)
+        .arg("--log")
+        .arg(format!("../{relative_name}"))
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "a --log path escaping --root must be rejected: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(!escaped.exists(), "a rejected escaping log must not be created: {}", escaped.display());
+
+    // An absolute path outside --root must be rejected too.
+    let absolute = std::env::temp_dir().join(format!("pdfcraft-cli-batch-absolute-{}.log", std::process::id()));
+    let _ = std::fs::remove_file(&absolute);
+    let output = Command::new(BIN)
+        .current_dir(&dir)
+        .args(["batch", "input", "--steps", "convert", "--out-dir", "out", "--root"])
+        .arg(&dir)
+        .arg("--log")
+        .arg(&absolute)
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "an out-of-root --log path must be rejected: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(!absolute.exists(), "a rejected out-of-root log must not be created: {}", absolute.display());
+
+    std::fs::remove_dir_all(dir).unwrap();
 }
