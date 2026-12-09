@@ -1839,6 +1839,24 @@ mod tests {
     }
 
     #[test]
+    fn a_textless_page_that_cannot_be_prepared_is_not_asked_for_every_frame() {
+        let (app, _) = preview_app();
+        let doc = app.session.get(app.views[0].id).unwrap();
+        // The page has no added item: the textless page for retyping one can't be prepared.
+        let draft = crate::content_ui::TextDraft::new(0, Some(0), [20.0, 20.0, 120.0, 40.0], "Added".into(), Default::default());
+        assert!(doc.added_text_preview(0, 0).is_err());
+        let ctx = egui::Context::default();
+        let mut background = TextBackground::default();
+        for _ in 0..3 {
+            ctx.begin_pass(egui::RawInput::default());
+            background.prepare(&ctx, doc, None, Some(&draft), 1.0);
+            ctx.end_pass().textures_delta.clear();
+        }
+        assert_eq!(background.added_previews, 1, "the failure is kept, not met again on every frame");
+        assert!(!background.ready_added(0, 0));
+    }
+
+    #[test]
     fn the_editing_background_stays_sharp_on_a_zoomed_page() {
         // While a paragraph is open, the page around it is drawn from this one raster: it is
         // asked for at the tiling threshold, not the 2048-pixel backdrop side, which went soft

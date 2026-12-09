@@ -35,6 +35,9 @@ pub(crate) struct TextBackground {
     render_key: Option<(String, pdfcraft_engine::BlockStyle)>,
     draft_layout: Option<pdfcraft_engine::TextEditLayout>,
     draft_error: Option<String>,
+    /// How often added text's textless page was asked for, for the tests.
+    #[cfg(test)]
+    pub(super) added_previews: usize,
     /// How the open paragraph looked in its editor last frame.
     look: Option<EditorLook>,
     /// An applied paragraph's last look. The page raster still has the old text until the page
@@ -150,8 +153,17 @@ impl TextBackground {
             && self.renderer.is_none()
             && self.tag.is_none()
             && self.retiring.is_empty()
+            && self.draft_error.is_none()
         {
-            self.renderer = doc.added_text_preview(page, index).ok().map(|p| p.renderer().without_replacements());
+            #[cfg(test)]
+            {
+                self.added_previews += 1;
+            }
+            // Asked for once: a page that can't be prepared isn't cloned and written again every frame.
+            match doc.added_text_preview(page, index) {
+                Ok(preview) => self.renderer = Some(preview.renderer().without_replacements()),
+                Err(error) => self.draft_error = Some(error),
+            }
         }
         let Some(key) = self.key else { return };
         let page = key.1;
