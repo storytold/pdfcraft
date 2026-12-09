@@ -401,10 +401,37 @@ impl PdfCraftApp {
             d.range = range;
         }
         let pages = d.range.pages(count, current, &[]);
-        let edit = d.edit(pages, &user_units);
+        let edit = d.edit(pages.clone(), &user_units);
+        let media = d.which == PageBox::Media;
         d.seeded = None;
-        self.apply_edit(ctx, edit);
+        if self.apply_edit(ctx, edit) && media {
+            self.notify_boxes_outside(id, &pages);
+        }
     }
+
+    /// Tells the user which boxes on `pages` the media box just set does not contain, if any.
+    fn notify_boxes_outside(&mut self, id: DocId, pages: &[usize]) {
+        let found = self.session.get(id).and_then(|d| d.boxes_outside_media(pages).ok()).unwrap_or_default();
+        if let Some(text) = boxes_outside_text(&found) {
+            self.notify(text);
+        }
+    }
+}
+
+/// The notice for the boxes `found` outside their page's media box: which boxes, on how many pages. `None` when none.
+fn boxes_outside_text(found: &[pdfcraft_engine::BoxOutside]) -> Option<String> {
+    if found.is_empty() {
+        return None;
+    }
+    let names: Vec<&str> = BOXES.iter().filter(|(b, ..)| found.iter().any(|f| f.which == *b)).map(|(.., name)| *name).collect();
+    let mut pages: Vec<usize> = found.iter().map(|f| f.page).collect();
+    pages.dedup();
+    let lang = crate::i18n::current();
+    let pages = crate::i18n::trn(lang, pages.len() as u64, "{n} page", "{n} pages");
+    Some(crate::i18n::fmt(
+        tl!("The media box does not contain the {boxes} on {pages}. They are kept as they were, and viewers cut them to the media box."),
+        &[("boxes", &names.join(", ")), ("pages", &pages)],
+    ))
 }
 
 #[cfg(test)]
