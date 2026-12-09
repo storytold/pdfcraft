@@ -274,8 +274,8 @@ fn text(d: &Dict, key: &[u8]) -> String {
 }
 
 /// Whether `font` can be unembedded, and where its program is.
-fn classify(doc: &Document, font: &Dict) -> Result<Candidate, Outcome> {
-    let refused = |r| Err(Outcome::Refused(r));
+fn classify(doc: &Document, font: &Dict) -> Result<Candidate, (Outcome, u64)> {
+    let refused = |r| Err((Outcome::Refused(r), 0));
     match font.name(b"Subtype") {
         Some(b"Type3") => return refused(Refusal::Type3),
         Some(b"Type0" | b"CIDFontType0" | b"CIDFontType2") => return refused(Refusal::Composite),
@@ -283,21 +283,23 @@ fn classify(doc: &Document, font: &Dict) -> Result<Candidate, Outcome> {
         _ => return refused(Refusal::UnknownSubtype),
     }
     let descriptor = match font.get(b"FontDescriptor") {
-        None => return Err(Outcome::NotEmbedded),
+        None => return Err((Outcome::NotEmbedded, 0)),
         Some(Object::Ref(r)) => *r,
         Some(Object::Dict(d)) if PROGRAM_KEYS.iter().any(|k| d.contains(k)) => return refused(Refusal::DescriptorNotIndirect),
-        Some(Object::Dict(_)) => return Err(Outcome::NotEmbedded),
+        Some(Object::Dict(_)) => return Err((Outcome::NotEmbedded, 0)),
         Some(_) => return refused(Refusal::ProgramUnreadable),
     };
     let fd = doc.get(descriptor);
     let Some(fd) = fd.as_dict() else { return refused(Refusal::ProgramUnreadable) };
-    let Some(value) = PROGRAM_KEYS.iter().find_map(|k| fd.get(k)) else { return Err(Outcome::NotEmbedded) };
+    let Some(value) = PROGRAM_KEYS.iter().find_map(|k| fd.get(k)) else { return Err((Outcome::NotEmbedded, 0)) };
     let Some(program) = value.as_ref() else { return refused(Refusal::ProgramUnreadable) };
     // A program that doesn't decode can't be shown to be one a substitute replaces.
     let bytes = match &*doc.get(program) {
         Object::Stream(s) if s.decoded_within(MAX_DECODED).is_ok() => s.raw.len() as u64,
         _ => return refused(Refusal::ProgramUnreadable),
     };
+    // Refusals from here on still report the size of the program the font keeps.
+    let refused = |r| Err((Outcome::Refused(r), bytes));
     if doc.resolve(font.get(b"Widths").unwrap_or(&Object::Null)).as_array().is_none() {
         return refused(Refusal::NoWidths);
     }
@@ -391,7 +393,7 @@ fn build(doc: &Document, request: &Request) -> (Plan, Vec<Change>) {
                 fonts.push(entry(Outcome::Unembed, cand.bytes));
             }
             Ok(cand) => fonts.push(entry(Outcome::NotSelected, cand.bytes)),
-            Err(outcome) => fonts.push(entry(outcome, 0)),
+            Err((outcome, bytes)) => fonts.push(entry(outcome, bytes)),
         }
     }
     let dropped = settle(&mut targets, &c.referrers);
@@ -417,17 +419,12 @@ fn build(doc: &Document, request: &Request) -> (Plan, Vec<Change>) {
         }
         changes.push(Change { font: r, descriptor: t.descriptor, rename: f.renamed_to.clone() });
     }
-    fonts.extend(c.direct.iter().map(|d| FontPlan {
-        font: None,
-        name: text(d, b"BaseFont"),
-        subtype: text(d, b"Subtype"),
-        outcome: match classify(doc, d) {
-            Ok(_) => Outcome::Refused(Refusal::FontNotIndirect),
-            Err(o) => o,
-        },
-        renamed_to: None,
-        program_bytes: 0,
-        freed: false,
+    fonts.extend(c.direct.iter().map(|d| {
+        let (outcome, program_bytes) = match classify(doc, d) {
+            Ok(cand) => (Outcome::Refused(Refusal::FontNotIndirect), cand.bytes),
+            Err(refused) => refused,
+        };
+        FontPlan { font: None, name: text(d, b"BaseFont"), subtype: text(d, b"Subtype"), outcome, renamed_to: None, program_bytes, freed: false }
     }));
     let all: Vec<&str> = fonts.iter().map(|f| f.name.as_str()).collect();
     let unmatched = request.fonts.iter().flatten().filter(|n| !all.iter().any(|a| a == n || strip_subset_tag(a) == n.as_str())).cloned().collect();

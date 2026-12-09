@@ -208,6 +208,37 @@ fn a_font_written_directly_in_the_resources_is_refused_not_lost() {
     assert!(dict(&doc, fd).contains(b"FontFile2"));
 }
 
+/// A font refused once its program has been measured, and a font written directly in the
+/// resources, still report the size of the program they keep, as an unembedded font does.
+#[test]
+fn a_refused_font_with_a_program_reports_its_size() {
+    let mut doc = Document::new_empty();
+    let (kept, _) = simple(&mut doc, "Kept", 3000);
+    let p = program(&mut doc, 3000);
+    let fd = descriptor(&mut doc, "NoWidths", 32, "FontFile2", p);
+    let no_widths = font(&mut doc, "TrueType", "NoWidths", Some("WinAnsiEncoding"), false, fd);
+    let (direct, _) = simple(&mut doc, "Direct", 3000);
+    let page = text_page(&mut doc, &[("F1", kept), ("F2", no_widths)]);
+    let inline = dict(&doc, direct);
+    doc.update_dict(page, |d| {
+        let res = d.get(b"Resources").and_then(Object::as_dict).cloned();
+        let mut res = res.unwrap_or_default();
+        let mut fonts = res.get(b"Font").and_then(Object::as_dict).cloned().unwrap_or_default();
+        fonts.set(b"F3".to_vec(), Object::Dict(inline));
+        res.set(b"Font".to_vec(), Object::Dict(fonts));
+        d.set(b"Resources".to_vec(), Object::Dict(res));
+    })
+    .unwrap();
+    let report = plan(&doc, &Request::default());
+    let size =
+        |pick: &dyn Fn(&pdfcraft_optimize::unembed::FontPlan) -> bool| report.fonts.iter().find(|f| pick(f)).map(|f| (f.outcome, f.program_bytes));
+    let (outcome, unembedded) = size(&|f| f.font == Some(kept)).unwrap();
+    assert_eq!(outcome, Outcome::Unembed);
+    assert!(unembedded > 0);
+    assert_eq!(size(&|f| f.font == Some(no_widths)), Some((Outcome::Refused(Refusal::NoWidths), unembedded)));
+    assert_eq!(size(&|f| f.font.is_none()), Some((Outcome::Refused(Refusal::FontNotIndirect), unembedded)));
+}
+
 /// A font whose `/Encoding` is a dictionary with this `/BaseEncoding` and `/Differences`.
 fn differenced(doc: &mut Document, name: &str, flags: i64, base: Option<&str>, names: &[&str]) -> (ObjRef, ObjRef) {
     let p = program(doc, 1000);
