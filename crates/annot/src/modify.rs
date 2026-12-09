@@ -655,6 +655,119 @@ pub fn move_annotation(doc: &mut Document, page: usize, index: usize, dx: f64, d
     Ok(())
 }
 
+/// Map one page's annotations through `m` (a PDF matrix `[a b c d e f]`), geometry only: a
+/// comment stays where the thing it marks now is. No `/M` is written: turning a page is not a
+/// comment edit.
+pub fn transform_annotations(doc: &mut Document, page: usize, m: [f64; 6]) -> Result<(), AnnotError> {
+    if !finite(&m) {
+        return Err(AnnotError::Invalid("invalid transform".into()));
+    }
+    let p = page_ref(doc, page)?;
+    let mut list = annots(doc, p);
+    let mut inline = false;
+    for entry in &mut list {
+        let popup = match entry {
+            Object::Ref(r) => {
+                let Some(mut d) = doc.get(*r).as_dict().cloned() else { continue };
+                if !map_geometry(&mut d, m) {
+                    continue;
+                }
+                let popup = d.reference(b"Popup");
+                doc.set(*r, Object::Dict(d));
+                popup
+            }
+            Object::Dict(d) => {
+                if !map_geometry(d, m) {
+                    continue;
+                }
+                inline = true;
+                d.reference(b"Popup")
+            }
+            _ => continue,
+        };
+        if let Some(r) = popup
+            && let Some(mut d) = doc.get(r).as_dict().cloned()
+            && let Some(rect) = d.get(b"Rect").and_then(|o| mapped_rect(o, m))
+        {
+            d.set(b"Rect".to_vec(), rect);
+            doc.set(r, Object::Dict(d));
+        }
+    }
+    // An inline dictionary has no object of its own to change: its page's `/Annots` is written.
+    if inline {
+        change_annots(doc, p, list)?;
+    }
+    Ok(())
+}
+
+/// A point through the PDF matrix `m`.
+fn placed(m: [f64; 6], x: f64, y: f64) -> (f64, f64) {
+    (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])
+}
+
+/// `o`'s two corners through `m`, as the axis-aligned box around them.
+fn mapped_rect(o: &Object, m: [f64; 6]) -> Option<Object> {
+    let a = o.as_array()?;
+    let [x0, y0, x1, y1] = [a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2)?.as_f64()?, a.get(3)?.as_f64()?];
+    let (p0, p1) = (placed(m, x0, y0), placed(m, x1, y1));
+    let r = [p0.0.min(p1.0), p0.1.min(p1.1), p0.0.max(p1.0), p0.1.max(p1.1)];
+    finite(&r).then(|| num_array(&r))
+}
+
+/// `o`, an array of point coordinates, with every pair through `m`. A trailing unpaired number is
+/// kept as it is, and so is the whole array when a mapped point is not finite.
+fn mapped_points(o: &Object, m: [f64; 6]) -> Option<Object> {
+    let a = o.as_array()?;
+    let mut out = Vec::with_capacity(a.len());
+    for pair in a.chunks(2) {
+        let [x, y] = match pair {
+            [x, y] => [x.as_f64()?, y.as_f64()?],
+            _ => {
+                out.extend(pair.iter().cloned());
+                continue;
+            }
+        };
+        let (x, y) = placed(m, x, y);
+        if !finite(&[x, y]) {
+            return None;
+        }
+        out.push(Object::Real(x));
+        out.push(Object::Real(y));
+    }
+    Some(Object::Array(out))
+}
+
+/// Map the geometry keys [`move_annotation`] moves; returns whether anything was written.
+fn map_geometry(d: &mut Dict, m: [f64; 6]) -> bool {
+    let mut changed = false;
+    if let Some(rect) = d.get(b"Rect").and_then(|o| mapped_rect(o, m)) {
+        d.set(b"Rect".to_vec(), rect);
+        changed = true;
+    }
+    for k in [&b"QuadPoints"[..], b"L", b"CL", b"Vertices"] {
+        if let Some(points) = d.get(k).and_then(|o| mapped_points(o, m)) {
+            d.set(k.to_vec(), points);
+            changed = true;
+        }
+    }
+    if let Some(Object::Array(strokes)) = d.get(b"InkList").cloned() {
+        let mut any = false;
+        let mapped: Vec<Object> = strokes
+            .iter()
+            .map(|s| {
+                let points = mapped_points(s, m);
+                any |= points.is_some();
+                points.unwrap_or_else(|| s.clone())
+            })
+            .collect();
+        if any {
+            d.set(b"InkList".to_vec(), Object::Array(mapped));
+            changed = true;
+        }
+    }
+    changed
+}
+
 /// Resize a rectangle, oval, text box, stamp or drawing to `rect`. Stamps keep their appearance,
 /// which PDF viewers scale from its bounding box into the new rectangle; drawings scale their
 /// strokes and get a new one.
