@@ -251,6 +251,26 @@ fn tools_panel_side_preference_moves_and_persists() {
     assert_eq!(side(&mut h, "tools_side"), "left");
 }
 
+/// The side picked for a closed Tools pane is where it opens, and what Preferences shows next time (#9451).
+#[test]
+fn tools_panel_side_preference_applies_while_the_pane_is_closed() {
+    use pdfcraft_ui_egui::side_panels::command;
+    use serde_json::json;
+    let mut h = harness(|_| {});
+    command(h.state_mut(), false, &json!({"rail_side": "left"})).expect("the rail moves left");
+    command(h.state_mut(), false, &json!({"panel": "tools", "open": false})).expect("Tools closes");
+    h.run_steps(3);
+    h.set_option("dialog", "preferences").unwrap();
+    h.run_steps(3);
+    pick_preference(&mut h, None, "Tools panel side", "Right");
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert_eq!(side(&mut h, "tools_side"), "right", "a closed pane reports the side it opens on");
+    command(h.state_mut(), false, &json!({"panel": "tools", "open": true})).expect("Tools opens");
+    h.run_steps(3);
+    assert_eq!((side(&mut h, "tools_side"), side(&mut h, "rail_side")), ("right".to_owned(), "left".to_owned()));
+}
+
 /// Every piece of text painted on the last frame: its whole text, whether it was cut with "…",
 /// and where it was drawn.
 fn painted_text(h: &Harness<'static, PdfCraftApp>) -> Vec<(String, bool, egui::Rect)> {
