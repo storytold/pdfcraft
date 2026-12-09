@@ -171,7 +171,7 @@ fn annotated_drag(name: &str, page: usize, bench: &adapter::Selection<'_>, layer
     for step in 1u8..=24 {
         let t = f32::from(step) / 24.0;
         let point = [from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t];
-        let glyphs = anchor.and_then(|a| bench.drag(a, point)).map(|selection| selection.contents(layer).0);
+        let glyphs = anchor.and_then(|a| bench.drag(a, point)).map(|selection| bench.contents(selection).0);
         passed &= glyphs.is_some_and(|glyphs| {
             let in_bounds = glyphs.iter().map(|&i| center(layer.glyphs[i].rect)).all(|[x, y]| (x0..=x1).contains(&x) && (y0..=y1).contains(&y));
             let reaches_end = step != 24
@@ -265,7 +265,7 @@ fn trace(file: &Path, page: usize, points: &[Point]) -> Result<(), Box<dyn Error
             println!("empty\t{step}\t{focus:?}");
             continue;
         };
-        let (glyph_ids, clipboard) = selected.contents(&layer);
+        let (glyph_ids, clipboard) = bench.contents(selected);
         let geometry: Vec<_> = glyph_ids.iter().filter_map(|&i| layer.glyphs.get(i)).map(|g| g.quad).collect();
         println!("trace\t{step}\t{focus:?}\t{clipboard:?}\t{geometry:?}");
     }

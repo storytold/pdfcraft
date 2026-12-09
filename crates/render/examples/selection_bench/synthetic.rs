@@ -185,7 +185,7 @@ fn compare_trace(
             let sel = black_box(anchor.and_then(|anchor| bench.drag(anchor, point)));
             results.samples.push(t0.elapsed());
             let Some(sel) = sel else { continue };
-            let (glyphs, _) = sel.contents(layer);
+            let (glyphs, _) = bench.contents(sel);
             final_selection = ids(glyphs.iter().filter_map(|&i| layer.glyphs.get(i)));
             forbidden |= !final_selection.is_subset(expected);
             duplicated |= glyphs.len() != final_selection.len();

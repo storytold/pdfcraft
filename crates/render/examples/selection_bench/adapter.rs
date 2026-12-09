@@ -26,12 +26,6 @@ enum Policy {
 
 pub(super) struct Selected(selection::Selected);
 
-impl Selected {
-    pub(super) fn contents(self, layer: &PageText) -> (Vec<usize>, String) {
-        (self.0.glyphs(), self.0.text(layer))
-    }
-}
-
 impl<'a> Selection<'a> {
     pub(super) fn new(layer: &'a PageText) -> Self {
         Self::with_layout(layer, SelectionLayout::new(layer))
@@ -51,6 +45,16 @@ impl<'a> Selection<'a> {
             _ => Policy::Shared,
         };
         Self { layer, layout, active_flow: Cell::new(None), policy }
+    }
+
+    /// The glyphs `selected` holds and the text Copy gives for it: as the canvas serializes it, through the layout
+    /// (the cells of the tables it knows), except in the `rows` ablation, which keeps the policy's own serializer.
+    pub(super) fn contents(&self, selected: Selected) -> (Vec<usize>, String) {
+        let text = match self.policy {
+            Policy::Rows => selected.0.text(self.layer),
+            Policy::Shared | Policy::Flow => self.layout.text(self.layer, &selected.0),
+        };
+        (selected.0.glyphs(), text)
     }
 
     pub(super) fn anchor(&self, point: Point) -> Option<usize> {
