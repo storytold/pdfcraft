@@ -135,15 +135,44 @@ fn estimate_skew_by_edges(rgba: &[u8], w: u32, h: u32) -> Option<(f64, f64)> {
 }
 
 
-/// The page's skew as this module decides it: text lines first, then the page's edges, both only
-/// when the estimator trusts its own answer.
-fn measure(image: &pdfcraft_ocr::OcrImage) -> Option<f64> {
-    if let Some(skew) = pdfcraft_ocr::preprocess::estimate_skew_detail(image)
-        && skew.clear
-    {
-        return Some(skew.angle);
+/// What the text estimator had to say about a page.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum TextHint {
+    /// No text ink at all (a page of rules, a photograph): the edges have to speak for themselves.
+    None,
+    /// Text ink, but no angle the estimator trusts.
+    Unsure(f64),
+    /// An angle it trusts.
+    Sure(f64),
+}
+
+/// The page's skew as this module decides it.
+///
+/// Two independent readings — the text lines and the page's long edges — and the rule that where
+/// the text reading is unsure the two must roughly agree before either is acted on: an angle two
+/// methods reach on their own is far less likely to be a photograph's own tilt. A page with no text
+/// ink is left to the edges alone, which is what a ruled scan looks like.
+fn combine(text: TextHint, edges: Option<(f64, f64)>) -> Option<f64> {
+    /// How far apart the two readings may be and still count as the same angle.
+    const AGREEMENT: f64 = 0.5;
+    /// What the edges' own score has to beat before its angle is worth anything.
+    const EDGES_MARGIN: f64 = 1.02;
+    match (text, edges) {
+        (TextHint::Sure(a), _) => Some(a),
+        (TextHint::Unsure(a), Some((e, m))) if m >= EDGES_MARGIN && (e - a).abs() <= AGREEMENT => Some(e),
+        (TextHint::Unsure(_), _) => None,
+        (TextHint::None, Some((e, m))) if m >= EDGES_MARGIN => Some(e),
+        (TextHint::None, _) => None,
     }
-    estimate_skew_by_edges(image.rgba(), image.width(), image.height()).and_then(|(a, m)| (m >= 1.02).then_some(a))
+}
+
+fn measure(image: &pdfcraft_ocr::OcrImage) -> Option<f64> {
+    let text = match pdfcraft_ocr::preprocess::estimate_skew_detail(image) {
+        Some(skew) if skew.clear => TextHint::Sure(skew.angle),
+        Some(skew) => TextHint::Unsure(skew.angle),
+        None => TextHint::None,
+    };
+    combine(text, estimate_skew_by_edges(image.rgba(), image.width(), image.height()))
 }
 
 /// Everything one page needs, taken from the document without changing it. Plain data, so a
@@ -391,6 +420,23 @@ mod tests {
     fn the_page_is_measured_without_its_comments() {
         let config = deskew_render_config(&None);
         assert!(config.hide_comments, "a markup's ink must not vote on the skew of the text under it");
+    }
+
+
+    #[test]
+    fn the_two_readings_have_to_agree_when_the_text_is_unsure() {
+        // A confident text reading stands on its own.
+        assert_eq!(combine(TextHint::Sure(2.0), None), Some(2.0));
+        assert_eq!(combine(TextHint::Sure(2.0), Some((7.0, 1.5))), Some(2.0));
+        // Unsure text: the rules have to reach the same angle, and to be worth reading at all.
+        assert_eq!(combine(TextHint::Unsure(1.9), Some((2.0, 1.5))), Some(2.0));
+        assert_eq!(combine(TextHint::Unsure(0.0), Some((2.0, 1.5))), None);
+        assert_eq!(combine(TextHint::Unsure(1.9), Some((2.0, 1.0))), None);
+        assert_eq!(combine(TextHint::Unsure(1.9), None), None);
+        // No text ink: a page of rules is read from its edges.
+        assert_eq!(combine(TextHint::None, Some((2.0, 1.5))), Some(2.0));
+        assert_eq!(combine(TextHint::None, Some((2.0, 1.0))), None);
+        assert_eq!(combine(TextHint::None, None), None);
     }
 
     #[test]
