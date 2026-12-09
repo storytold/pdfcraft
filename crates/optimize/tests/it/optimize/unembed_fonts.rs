@@ -295,3 +295,38 @@ fn a_program_that_does_not_decode_keeps_its_place() {
     assert_eq!(got, Some(Outcome::Refused(Refusal::ProgramUnreadable)));
     assert!(dict(&doc, fd).contains(b"FontFile2"));
 }
+
+/// A composite font is refused before its program is looked at, but still reports the size of
+/// the program its descendant font keeps, and none when it has no descendant.
+#[test]
+fn a_composite_font_reports_its_descendant_program_size() {
+    let mut doc = Document::new_empty();
+    let (kept, _) = simple(&mut doc, "Kept", 3000);
+    let p = program(&mut doc, 3000);
+    let fd = descriptor(&mut doc, "Cid", 4, "FontFile2", p);
+    let mut cid = Dict::new();
+    cid.set(b"Type".to_vec(), Object::name("Font"));
+    cid.set(b"Subtype".to_vec(), Object::name("CIDFontType2"));
+    cid.set(b"BaseFont".to_vec(), Object::name("Cid"));
+    cid.set(b"FontDescriptor".to_vec(), Object::Ref(fd));
+    let cid = doc.add(Object::Dict(cid));
+    let mut t0 = Dict::new();
+    t0.set(b"Type".to_vec(), Object::name("Font"));
+    t0.set(b"Subtype".to_vec(), Object::name("Type0"));
+    t0.set(b"BaseFont".to_vec(), Object::name("Cid"));
+    t0.set(b"Encoding".to_vec(), Object::name("Identity-H"));
+    t0.set(b"DescendantFonts".to_vec(), Object::Array(vec![Object::Ref(cid)]));
+    let mut stray = t0.clone();
+    stray.set(b"DescendantFonts".to_vec(), Object::Array(vec![]));
+    stray.set(b"FontDescriptor".to_vec(), Object::Ref(fd));
+    let t0 = doc.add(Object::Dict(t0));
+    let stray = doc.add(Object::Dict(stray));
+    text_page(&mut doc, &[("F1", kept), ("F2", t0), ("F3", stray)]);
+    let report = plan(&doc, &Request::default());
+    let size = |r: ObjRef| report.fonts.iter().find(|f| f.font == Some(r)).map(|f| (f.outcome, f.program_bytes));
+    let (_, unembedded) = size(kept).unwrap();
+    assert!(unembedded > 0);
+    assert_eq!(size(t0), Some((Outcome::Refused(Refusal::Composite), unembedded)));
+    // A Type0 font's program is only reached through its descendant.
+    assert_eq!(size(stray), Some((Outcome::Refused(Refusal::Composite), 0)));
+}

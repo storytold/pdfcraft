@@ -123,7 +123,7 @@ pub struct FontPlan {
     pub outcome: Outcome,
     /// The name without its subset tag, when unembedding takes the tag off.
     pub renamed_to: Option<String>,
-    /// The stored size of the embedded program (0 when there is none).
+    /// The stored size of the embedded program, a composite font's included (0 when there is none).
     pub program_bytes: u64,
     /// Nothing else refers to the program once unembedded, so a full save drops it.
     pub freed: bool,
@@ -278,7 +278,9 @@ fn classify(doc: &Document, font: &Dict) -> Result<Candidate, (Outcome, u64)> {
     let refused = |r| Err((Outcome::Refused(r), 0));
     match font.name(b"Subtype") {
         Some(b"Type3") => return refused(Refusal::Type3),
-        Some(b"Type0" | b"CIDFontType0" | b"CIDFontType2") => return refused(Refusal::Composite),
+        Some(b"Type0" | b"CIDFontType0" | b"CIDFontType2") => {
+            return Err((Outcome::Refused(Refusal::Composite), composite_program_bytes(doc, font)));
+        }
         Some(b"Type1" | b"MMType1" | b"TrueType") => {}
         _ => return refused(Refusal::UnknownSubtype),
     }
@@ -319,6 +321,24 @@ fn classify(doc: &Document, font: &Dict) -> Result<Candidate, (Outcome, u64)> {
         }
     }
     Ok(Candidate { descriptor, program, bytes })
+}
+
+/// The stored size of a composite font's program: a `Type0` font keeps it in its descendant
+/// font's descriptor (§9.7.6), a CIDFont in its own. 0 when there is none or it can't be read.
+fn composite_program_bytes(doc: &Document, font: &Dict) -> u64 {
+    let descendant = font.get(b"DescendantFonts").map(|k| doc.resolve(k));
+    let first = descendant.as_deref().and_then(Object::as_array).and_then(|a| a.first()).map(|f| doc.resolve(f));
+    let cid = match &first {
+        Some(f) => f.as_dict(),
+        None if font.name(b"Subtype") != Some(&b"Type0"[..]) => Some(font),
+        None => None,
+    };
+    let fd = cid.and_then(|c| c.get(b"FontDescriptor")).map(|d| doc.resolve(d));
+    let program = fd.as_deref().and_then(Object::as_dict).and_then(|d| PROGRAM_KEYS.iter().find_map(|k| d.get(k)));
+    match program.map(|p| doc.resolve(p)).as_deref() {
+        Some(Object::Stream(s)) if s.decoded_within(MAX_DECODED).is_ok() => s.raw.len() as u64,
+        _ => 0,
+    }
 }
 
 /// A standard encoding, by name or as an encoding dictionary's `/BaseEncoding` (§9.6.5).
