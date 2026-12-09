@@ -4824,7 +4824,9 @@ fn add_two_boxes_and_a_reply(h: &mut Harness<'static, PdfCraftApp>) {
 /// new comments (a second paste gives a second set); the copies are selected afterwards.
 #[test]
 fn copied_comments_paste_into_another_document() {
-    let mut h = harness(|app| {
+    // The app's own clipboard, not the system's: the Paste event below carries no text, so the app reads the
+    // clipboard, and the system's is shared with every other test running at the same time.
+    let (mut h, _clipboard) = harness_copying(|app| {
         app.open_bytes(&egui::Context::default(), "other.pdf", None, TEXT_FIXTURE.to_vec()).expect("opens");
         app.active = Some(0);
     });
