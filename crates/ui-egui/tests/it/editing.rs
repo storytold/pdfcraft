@@ -2244,7 +2244,12 @@ fn panel_thumb_rect(h: &Harness<'static, PdfCraftApp>, label: &str) -> egui::Rec
 
 #[test]
 fn files_dropped_on_the_pages_panel_are_inserted_there() {
-    let mut h = harness(3, |app| app.set_option(&egui::Context::default(), "panel", "pages").unwrap());
+    // Small thumbnails: files held over a grid scroll it while the pointer is within a row of its edge, so tall rows
+    // in the short panel would move the page under the pointer before the drop.
+    let mut h = harness(3, |app| {
+        app.set_option(&egui::Context::default(), "panel", "pages").unwrap();
+        app.set_option(&egui::Context::default(), "thumbnail-zoom", "50").unwrap();
+    });
     // The top half of page 2's thumbnail: between pages 1 and 2.
     let thumb = panel_thumb_rect(&h, "Page 2");
     h.hover_at(thumb.center() - egui::vec2(0.0, thumb.height() * 0.25));
