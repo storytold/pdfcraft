@@ -335,13 +335,18 @@ fn has_embedded_files(doc: &Document, d: &Dict) -> bool {
     d.get(b"EF").is_some_and(|ef| doc.resolve(ef).as_dict().is_some())
 }
 
-/// Under PDF/A-3b, sets `/AFRelationship /Unspecified` on file specification dictionary `d` if it has none.
+/// Under PDF/A-3b, sets `/AFRelationship /Unspecified` on file specification dictionary `d` unless its `/AFRelationship` is a name.
 fn mark_relationship(doc: &Document, level: Level, d: &mut Dict) -> bool {
-    let mark = level == Level::A3b && has_embedded_files(doc, d) && d.get(b"AFRelationship").is_none();
+    let mark = level == Level::A3b && has_embedded_files(doc, d) && !has_af_relationship(doc, d);
     if mark {
         d.set(b"AFRelationship".to_vec(), Object::name("Unspecified"));
     }
     mark
+}
+
+/// Whether `d`'s `/AFRelationship` is a name, given directly or by reference.
+fn has_af_relationship(doc: &Document, d: &Dict) -> bool {
+    d.get(b"AFRelationship").is_some_and(|v| doc.resolve(v).as_name().is_some())
 }
 
 fn dict_of(o: &Object) -> Option<&Dict> {
@@ -1109,7 +1114,7 @@ fn check_one_object(
         check_stream(doc, stream, subtype, issue);
     }
     if is_file_spec(doc, object) {
-        check_embedded_file(level, dict, issue);
+        check_embedded_file(doc, level, dict, issue);
     }
 }
 
@@ -1212,10 +1217,15 @@ fn check_stream(
     }
 }
 
-fn check_embedded_file(level: Level, dict: &Dict, issue: &mut impl FnMut(&'static str, &'static str, Option<String>, Option<usize>, bool)) {
+fn check_embedded_file(
+    doc: &Document,
+    level: Level,
+    dict: &Dict,
+    issue: &mut impl FnMut(&'static str, &'static str, Option<String>, Option<usize>, bool),
+) {
     match level {
         Level::A2b => issue("6.8", "Embedded files must be PDF/A files themselves (use PDF/A-3 for others)", None, None, false),
-        Level::A3b if dict.get(b"AFRelationship").is_none() => {
+        Level::A3b if !has_af_relationship(doc, dict) => {
             issue("6.8", "An embedded file has no AFRelationship", None, None, true);
         }
         Level::A3b => {}

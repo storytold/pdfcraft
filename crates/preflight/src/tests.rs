@@ -203,6 +203,29 @@ fn an_annotation_holding_embedded_files_gets_a_relationship() {
     assert!(r.remaining.is_empty(), "{:#?}", r.remaining);
 }
 
+/// A null /AFRelationship counts as missing under 3b, and convert replaces it; one given by reference is kept.
+#[test]
+fn a_null_af_relationship_is_missing() {
+    let mut doc = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(a.txt) 4 0 R (b.txt) 6 0 R] >> >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+            "<< /Type /Filespec /F (a.txt) /AFRelationship null /EF << /F 5 0 R >> >>",
+            "<< /Type /EmbeddedFile /Length 2 >>\nstream\nhi\nendstream",
+            "<< /Type /Filespec /F (b.txt) /AFRelationship 8 0 R /EF << /F 7 0 R >> >>",
+            "<< /Type /EmbeddedFile /Length 2 >>\nstream\nhi\nendstream",
+            "/Data",
+        ],
+        "",
+    );
+    assert!(verify(&doc, Level::A3b).iter().any(|i| i.message.contains("AFRelationship")));
+    let r = convert(&mut doc, Level::A3b).unwrap();
+    assert!(r.fixed.iter().any(|f| f.starts_with("1: ") && f.contains("relationship")), "{:?}", r.fixed);
+    assert!(r.remaining.is_empty(), "{:#?}", r.remaining);
+    assert!(matches!(&*doc.get(ObjRef::new(6, 0)), Object::Dict(d) if d.get(b"AFRelationship") == Some(&Object::Ref(ObjRef::new(8, 0)))));
+}
+
 /// A page that paints a DeviceCMYK image (as `doc_create` makes from a CMYK JPEG), with
 /// `intent` as the catalog's extra entries and `extra` as more objects (from object 6 on).
 fn cmyk_page(intent: &str, content: &str, extra: &[&str]) -> Document {
