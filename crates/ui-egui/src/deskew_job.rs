@@ -65,12 +65,13 @@ impl Job {
         }
     }
 
-    /// Poll the worker, then put one measured page back.
-    pub fn step(&mut self, session: &mut Session) {
+    /// Poll the worker, then put one measured page back. `Some(page)` when this frame changed a
+    /// page's content, which the views showing the document have to be told about.
+    pub fn step(&mut self, session: &mut Session) -> Option<usize> {
         if let Phase::Measuring(rx) = &self.phase {
             match rx.try_recv() {
                 Ok(prepared) => self.phase = Phase::Applying(prepared.into()),
-                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Empty) => return None,
                 Err(TryRecvError::Disconnected) => {
                     // The worker died: finish the run rather than wait for a result that will
                     // never come, so the dialog can close.
@@ -79,13 +80,13 @@ impl Job {
                     }
                     self.applied = self.total;
                     self.phase = Phase::Applying(VecDeque::new());
-                    return;
+                    return None;
                 }
             }
         }
-        let Phase::Applying(ready) = &mut self.phase else { return };
+        let Phase::Applying(ready) = &mut self.phase else { return None };
         if ready.is_empty() {
-            return;
+            return None;
         }
         // The document may have been edited or closed while the pages were measured: putting a
         // page back then would overwrite an edit, or land on whatever page now holds that index.
@@ -101,13 +102,17 @@ impl Job {
             }
             self.applied = self.total;
             self.phase = Phase::Applying(VecDeque::new());
-            return;
+            return None;
         }
-        let Some(prepared) = ready.pop_front() else { return };
+        let Some(prepared) = ready.pop_front() else { return None };
         let page = prepared.page;
         let error = prepared.error.clone();
+        let mut changed = false;
         match session.apply_prepared(self.id, prepared) {
-            Ok(Deskewed::Straightened(angle)) => self.fixed.push((page + 1, angle)),
+            Ok(Deskewed::Straightened(angle)) => {
+                self.fixed.push((page + 1, angle));
+                changed = true;
+            }
             Ok(Deskewed::AlreadyStraight) => self.straight += 1,
             Ok(Deskewed::Unmeasured) => match error {
                 Some(why) => self.skipped.push((page + 1, why)),
@@ -117,6 +122,12 @@ impl Job {
         }
         self.applied += 1;
         self.expected = session.get(self.id).map(|d| d.edit_generation()).unwrap_or(self.expected);
+        changed.then_some(page)
+    }
+
+    /// The document this run is working on.
+    pub fn doc(&self) -> DocId {
+        self.id
     }
 
     pub fn done(&self) -> bool {
