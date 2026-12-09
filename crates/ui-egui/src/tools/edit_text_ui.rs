@@ -456,6 +456,28 @@ impl LineEditor {
         self.size_chosen = true;
     }
 
+    /// The typing the page doesn't have yet, as a rewrite of the paragraph that changes nothing else: `None` when the box
+    /// holds the page's text. Applied before a format, it makes the typing and the format two undo steps (#9549). The
+    /// rows' own alignments go with it, since the page doesn't record them: the box's while this format leaves the
+    /// alignment alone, else the page's, carried over to the typed text.
+    pub(crate) fn typing_style(&self) -> Option<pdfcraft_engine::BlockStyle> {
+        (self.text != self.original).then(|| pdfcraft_engine::BlockStyle { aligns: self.typed_aligns(), ..Default::default() })
+    }
+
+    fn typed_aligns(&self) -> Vec<Option<pdfcraft_engine::TextAlign>> {
+        if self.look.align == self.look0.align {
+            self.look.aligns.clone()
+        } else {
+            pdfcraft_engine::paragraph_align::remap(&self.original, &self.text, &self.look0.aligns)
+        }
+    }
+
+    /// After [`Self::typing_style`]'s rewrite: the page has the typed text; the format is still to apply.
+    pub(crate) fn typing_applied(&mut self) {
+        self.look0.aligns = self.typed_aligns();
+        self.original = self.text.clone();
+    }
+
     /// After applying formatting: the paragraph now has it. The selection stays, so the next
     /// format or keystroke acts on the same characters; [`Self::refresh_source`] drops it when
     /// the rewritten paragraph's text differs.

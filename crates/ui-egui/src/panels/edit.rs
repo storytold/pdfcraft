@@ -388,6 +388,21 @@ impl PdfCraftApp {
         let text = raw_text.trim_end().to_string();
         let Some(item) = item.filter(|_| !text.trim().is_empty() && !blocked) else { return };
         let aligns = pdfcraft_engine::paragraph_align::remap(&raw_text, &text, &next_style.aligns);
+        // Typing the page doesn't have yet goes in first, in the style the item has, as its own step, so Undo takes
+        // back the restyle alone (#9549). The rows' alignments go with it: the box's while this restyle leaves the
+        // alignment alone, else the item's, carried over to the typed text.
+        if text != committed.text {
+            let typed_aligns = if next_style.align == committed.align {
+                aligns.clone()
+            } else {
+                pdfcraft_engine::paragraph_align::remap(&committed.text, &text, &committed.aligns)
+            };
+            let typing = pdfcraft_engine::AddedText { text: text.clone(), rect, aligns: typed_aligns, ..committed.clone() };
+            if !self.apply_edit(ctx, pdfcraft_engine::Edit::UpdateContent { page, index: item, content: pdfcraft_engine::AddedContent::Text(typing) })
+            {
+                return;
+            }
+        }
         let updated = pdfcraft_engine::AddedText { text, rect, aligns, ..next_style };
         if updated == committed {
             return;
@@ -408,8 +423,24 @@ impl PdfCraftApp {
 
     /// Apply the open paragraph's formatting as one change; the paragraph stays open.
     pub(crate) fn apply_line_format(&mut self, ctx: &egui::Context, index: usize, mut ed: crate::edit_text_ui::LineEditor) {
-        let edit = pdfcraft_engine::Edit::EditTextBlock { page: ed.page, block: ed.block, text: ed.text.clone(), style: ed.style() };
-        if self.apply_edit(ctx, edit) {
+        // Typing the page doesn't have yet goes in first, as its own step, so Undo takes back the format alone (#9549).
+        let typed = match ed.typing_style() {
+            Some(style) => {
+                let typing = pdfcraft_engine::Edit::EditTextBlock { page: ed.page, block: ed.block, text: ed.text.clone(), style };
+                if !self.apply_edit(ctx, typing) {
+                    self.views[index].session.line_editor = Some(ed);
+                    return;
+                }
+                ed.typing_applied();
+                true
+            }
+            None => false,
+        };
+        let style = ed.style();
+        // A format that changed nothing (the colour the text had) adds no step after the typing.
+        let unchanged = typed && style == pdfcraft_engine::BlockStyle::default();
+        let edit = pdfcraft_engine::Edit::EditTextBlock { page: ed.page, block: ed.block, text: ed.text.clone(), style };
+        if unchanged || self.apply_edit(ctx, edit) {
             ed.applied();
             if let Some(doc) = self.session.get(self.views[index].id)
                 && let Some(block) = doc.text_blocks(ed.page).get(ed.block)

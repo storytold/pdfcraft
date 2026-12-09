@@ -10834,6 +10834,39 @@ fn undo_with_the_paragraph_open_undoes_the_formatting() {
     assert!(s.views[0].session.line_editor.is_none(), "the editor closed with the step it showed");
 }
 
+/// Typing, then Bold with the paragraph still open: two steps (#9549). The first Undo takes back the bold and keeps
+/// the typing; the second takes back the typing. The format used to write the typing with it as one step, so the
+/// first Undo took both.
+#[test]
+fn formatting_after_typing_undoes_on_its_own() {
+    let mut h = harness(1, |_| {});
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(2);
+    open_paragraph(&mut h);
+    let original = h.state().views[0].session.line_editor.as_ref().unwrap().text.clone();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::End);
+    h.event(egui::Event::Text(" more".into()));
+    h.run_steps(2);
+    h.get_by_label("Bold").click();
+    h.run_steps(4);
+    let block = |h: &Harness<'static, PdfCraftApp>| {
+        let s = h.state();
+        let b = &s.session.get(s.views[0].id).unwrap().text_blocks(0)[0];
+        (b.editor_text.clone(), b.base_font.clone())
+    };
+    let (text, font) = block(&h);
+    assert!(text.contains("more") && font == "Helvetica-Bold", "typed and bold: {text:?} {font}");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(4);
+    let (text, font) = block(&h);
+    assert_eq!(font, "Helvetica", "the first Undo takes back the bold");
+    assert!(text.contains("more"), "and keeps the typing: {text:?}");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(4);
+    let (text, _) = block(&h);
+    assert_eq!(text.trim_end(), original.trim_end(), "the second Undo takes back the typing");
+}
+
 /// Undo while typing takes back the typing in the box first; the document is left alone.
 #[test]
 fn undo_while_typing_takes_back_the_typing_first() {

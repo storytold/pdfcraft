@@ -1567,6 +1567,38 @@ fn undo_in_the_frame_of_the_switch_back_takes_back_added_text_typing() {
     assert_eq!(h.state().views[0].session.content.draft.as_ref().map(|d| d.text.as_str()), Some("Reviewed"), "Undo takes the typing back in A's box");
 }
 
+/// Typing in open added text, then Bold: two steps (#9549). The first Undo takes back the bold and keeps the typing;
+/// the second takes back the typing. The restyle used to write the typing with it as one step.
+#[test]
+fn restyling_open_added_text_after_typing_undoes_on_its_own() {
+    let mut h = harness();
+    let rect = [40.0, 195.0, 240.0, 210.0];
+    let text = pdfcraft_engine::AddedText { rect, text: "Reviewed".into(), ..Default::default() };
+    let ctx_h = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::AddText { page: 0, text }));
+    assert!(h.execute("edit.text"));
+    h.run_steps(3);
+    let point = at(&h, 45.0, 195.0);
+    click(&mut h, point);
+    assert_eq!(h.state().views[0].session.content.draft.as_ref().and_then(|d| d.index), Some(0), "the editor opened on the text");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::End);
+    h.event(egui::Event::Text(" twice".into()));
+    h.run_steps(2);
+    h.get_by_label("Bold").click();
+    h.run_steps(4);
+    let item = |h: &Harness<'static, PdfCraftApp>| {
+        let pdfcraft_engine::AddedContent::Text(now) = &added(h)[0].content else { panic!() };
+        (now.text.clone(), now.bold)
+    };
+    assert_eq!(item(&h), ("Reviewed twice".to_string(), true), "typed and bold");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(4);
+    assert_eq!(item(&h), ("Reviewed twice".to_string(), false), "the first Undo takes back the bold and keeps the typing");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(4);
+    assert_eq!(item(&h).0, "Reviewed", "the second Undo takes back the typing");
+}
+
 /// Retyping taken back with Ctrl+Z, then Bold picked with the added text box still open: the
 /// restyle is applied in place and the page has the box's text, so neither Ctrl+Shift+Z nor the
 /// menu's Redo may bring the undone retyping back on top of the bold (CodeRabbit on a33a8bba).
