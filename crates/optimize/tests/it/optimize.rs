@@ -6054,6 +6054,25 @@ fn compact_pieces(first: &[u8], second: &[u8]) -> (Document, ObjRef, ObjRef, pdf
     (doc, a, b, r)
 }
 
+/// A piece that ends inside a comment, or in the first half of an operator (`B` then `*`),
+/// reads differently alone than joined to the next: no piece of that page is rewritten. The
+/// same pieces with the boundary between tokens are.
+#[test]
+fn page_content_pieces_split_inside_a_comment_or_operator_are_left_whole() {
+    let rest = b"\n1 0 0 1 0 0 cm   0 0 m   5 5 l   S  ".as_slice();
+    let cases: [(&str, &[u8], &[u8]); 2] = [
+        ("an unended comment", b"0 0 m   9 9 l   S   q Q   % note", rest),
+        ("a split operator", b"0 0 m   9 9 l   q Q   B", b"* 0 0 m   5 5 l   S  "),
+    ];
+    for (label, first, second) in cases {
+        let (doc, a, b, r) = compact_pieces(first, second);
+        assert_eq!(r.content_streams, 0, "{label}");
+        assert_eq!((&stream(&doc, a).raw[..], &stream(&doc, b).raw[..]), (first, second), "{label}");
+    }
+    let (_, _, _, r) = compact_pieces(b"0 0 m   9 9 l   S   q Q   % note\n", rest);
+    assert_eq!(r.content_streams, 2, "an ended comment");
+}
+
 /// A piece that starts with a comment loses the comment, not the separator it was: after a
 /// piece that ends in an operator, the two still read as the same operators when joined
 /// without a separator.

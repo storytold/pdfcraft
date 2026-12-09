@@ -81,7 +81,7 @@ pub(crate) fn run(
         return Ok(());
     }
     let units = units(doc, pages);
-    let mut done: BTreeMap<ObjRef, Outcome> = BTreeMap::new();
+    let mut done: BTreeMap<ObjRef, (Outcome, Option<Edges>)> = BTreeMap::new();
     let mut vetoed = Vec::new();
     for unit in &units {
         for r in unit {
@@ -93,18 +93,19 @@ pub(crate) fn run(
             }
             let outcome = match &*doc.get(*r) {
                 Object::Stream(s) => compact(s, settings, budget),
-                _ => Outcome::Unreadable,
+                _ => (Outcome::Unreadable, None),
             };
             done.insert(*r, outcome);
         }
-        if unit.len() > 1 && unit.iter().any(|r| matches!(done.get(r), Some(Outcome::Unreadable))) {
+        let unreadable = unit.iter().any(|r| matches!(done.get(r), Some((Outcome::Unreadable, _))));
+        if unit.len() > 1 && (unreadable || !joins_between_tokens(unit, &done)) {
             vetoed.extend(unit.iter().copied());
         }
     }
     for r in vetoed {
         done.remove(&r);
     }
-    for (r, outcome) in done {
+    for (r, (outcome, _)) in done {
         if let Outcome::Compacted(s, c) = outcome {
             doc.set(r, Object::Stream(s));
             report.content_streams = report.content_streams.saturating_add(1);
@@ -114,6 +115,38 @@ pub(crate) fn run(
         }
     }
     Ok(())
+}
+
+/// How a decoded piece of page contents meets its neighbours: its first and last bytes, and
+/// whether its last line, not ended, holds a `%` that may open a comment running on into the
+/// next piece (a `%` in a string counts too, which only leaves the pieces whole). An empty
+/// piece has none.
+#[derive(Clone, Copy)]
+struct Edges {
+    first: u8,
+    last: u8,
+    open_comment: bool,
+}
+
+impl Edges {
+    fn of(data: &[u8]) -> Option<Edges> {
+        let (&first, &last) = (data.first()?, data.last()?);
+        let last_line = data.rsplit(|b| matches!(b, b'\n' | b'\r')).next().unwrap_or_default();
+        Some(Edges { first, last, open_comment: last_line.contains(&b'%') })
+    }
+}
+
+/// Whether every boundary between `unit`'s pieces falls between tokens, for a reader that joins
+/// the pieces with a separator and for one that joins them without: no piece is empty or ends
+/// inside a comment, and no two regular characters meet across a boundary (`B` then `*`). Each
+/// piece is compacted alone, so only then does each read alone as it reads joined.
+fn joins_between_tokens(unit: &[ObjRef], done: &BTreeMap<ObjRef, (Outcome, Option<Edges>)>) -> bool {
+    let edges: Option<Vec<Edges>> = unit.iter().map(|r| done.get(r).and_then(|(_, e)| *e)).collect();
+    let Some(edges) = edges else { return false };
+    edges.windows(2).all(|w| match w {
+        [a, b] => !a.open_comment && !(is_regular(a.last) && is_regular(b.first)),
+        _ => true,
+    })
 }
 
 /// The streams to compact, grouped as they are read: each page's contents (one stream, or the
@@ -150,18 +183,24 @@ fn units(doc: &Document, pages: &[ObjRef]) -> Vec<Vec<ObjRef>> {
 /// `s` compacted, if that is certain to draw the same and is smaller as the later passes store
 /// both ([`as_stored`]): an unfiltered stream is compared compressed when they compress it, as
 /// fewer separators and shorter numbers can compress worse.
-fn compact(s: &Stream, settings: &Settings, budget: &mut ImageBudget) -> Outcome {
-    let Some(chain) = rewritable_filters(s) else { return Outcome::Unreadable };
-    let Ok(data) = budget.decode_chain(&chain, &s.raw, MAX_PAGE_DECODED) else { return Outcome::Unreadable };
+fn compact(s: &Stream, settings: &Settings, budget: &mut ImageBudget) -> (Outcome, Option<Edges>) {
+    let Some(chain) = rewritable_filters(s) else { return (Outcome::Unreadable, None) };
+    let Ok(data) = budget.decode_chain(&chain, &s.raw, MAX_PAGE_DECODED) else { return (Outcome::Unreadable, None) };
+    let edges = Edges::of(&data);
+    (compact_decoded(s, &chain, &data, settings, budget), edges)
+}
+
+/// [`compact`] once `s` is decoded to `data` through `chain`.
+fn compact_decoded(s: &Stream, chain: &[(Filter, Params)], data: &[u8], settings: &Settings, budget: &mut ImageBudget) -> Outcome {
     let per_byte = if chain.is_empty() && settings.flate_unencoded { WORK_PER_BYTE + ENCODE_WORK } else { WORK_PER_BYTE };
     if !budget.spend(u64::try_from(data.len()).unwrap_or(u64::MAX).saturating_mul(per_byte)) {
         return Outcome::Unreadable;
     }
-    let ops = match read_all(&data, MAX_OPS) {
+    let ops = match read_all(data, MAX_OPS) {
         Ok(ops) => ops,
         Err(outcome) => return outcome,
     };
-    if !rewritable(&ops) || has_odd_number(&data) {
+    if !rewritable(&ops) || has_odd_number(data) {
         return Outcome::Kept;
     }
     let Some(keep) = redundant(&ops) else { return Outcome::Kept };
@@ -631,8 +670,8 @@ mod tests {
         // for compressing the original too when the later pass compresses unfiltered streams.
         let settings = Settings::default();
         let cost = u64::try_from(s.raw.len()).unwrap() * (WORK_PER_BYTE + ENCODE_WORK);
-        let least = (0..=4 * cost).find(|w| matches!(compact(&s, &settings, &mut ImageBudget::with_work(*w)), Outcome::Compacted(..)));
+        let least = (0..=4 * cost).find(|w| matches!(compact(&s, &settings, &mut ImageBudget::with_work(*w)).0, Outcome::Compacted(..)));
         assert!(least.is_some_and(|w| w >= cost), "{least:?}");
-        assert!(matches!(compact(&s, &settings, &mut ImageBudget::with_work(cost - 1)), Outcome::Unreadable));
+        assert!(matches!(compact(&s, &settings, &mut ImageBudget::with_work(cost - 1)).0, Outcome::Unreadable));
     }
 }
