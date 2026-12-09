@@ -349,6 +349,69 @@ fn has_af_relationship(doc: &Document, d: &Dict) -> bool {
     d.get(b"AFRelationship").is_some_and(|v| doc.resolve(v).as_name().is_some())
 }
 
+/// How deep [`for_each_direct`] and [`mark_direct_file_specs`] look into an object's direct values.
+const MAX_FILE_SPEC_DEPTH: u8 = 8;
+
+/// Calls `f` on every object held directly inside `o`, not `o` itself.
+fn for_each_direct(o: &Object, depth: u8, f: &mut impl FnMut(&Object)) {
+    if depth >= MAX_FILE_SPEC_DEPTH {
+        return;
+    }
+    let children: Box<dyn Iterator<Item = &Object>> = match o {
+        Object::Dict(d) => Box::new(d.iter().map(|(_, v)| v)),
+        Object::Stream(s) => Box::new(s.dict.iter().map(|(_, v)| v)),
+        Object::Array(a) => Box::new(a.iter()),
+        _ => return,
+    };
+    for c in children {
+        f(c);
+        for_each_direct(c, depth + 1, f);
+    }
+}
+
+/// Sets `/AFRelationship /Unspecified` on each file specification held directly inside `o` that has none, and returns how many.
+fn mark_direct_file_specs(doc: &Document, o: &mut Object, depth: u8) -> usize {
+    if depth >= MAX_FILE_SPEC_DEPTH {
+        return 0;
+    }
+    let mut mark = |c: &mut Object| {
+        let marked = match c {
+            Object::Dict(d) => mark_relationship(doc, Level::A3b, d),
+            _ => false,
+        };
+        usize::from(marked) + mark_direct_file_specs(doc, c, depth + 1)
+    };
+    match o {
+        Object::Dict(d) => direct_values_mut(d, &mut mark),
+        Object::Stream(s) => direct_values_mut(&mut s.dict, &mut mark),
+        Object::Array(a) => a.iter_mut().map(mark).sum(),
+        _ => 0,
+    }
+}
+
+/// Runs [`mark_direct_file_specs`] on every indirect object, writing back those it changed, and returns how many it marked.
+fn mark_all_direct_file_specs(doc: &mut Document) -> Result<usize, pdfcraft_cos::CosError> {
+    let mut marked = 0;
+    for (r, o) in objects(doc) {
+        let mut unmarked = false;
+        for_each_direct(&o, 0, &mut |inner| {
+            unmarked |= matches!(inner, Object::Dict(d) if has_embedded_files(doc, d) && !has_af_relationship(doc, d))
+        });
+        if unmarked {
+            let mut changed = (*o).clone();
+            marked += mark_direct_file_specs(doc, &mut changed, 0);
+            doc.set_existing(r, changed)?;
+        }
+    }
+    Ok(marked)
+}
+
+/// Runs `f` on each value of `d` and sums what it returns.
+fn direct_values_mut(d: &mut Dict, f: &mut impl FnMut(&mut Object) -> usize) -> usize {
+    let keys: Vec<Vec<u8>> = d.iter().map(|(k, _)| k.clone()).collect();
+    keys.iter().filter_map(|k| d.get_mut(k).map(&mut *f)).sum()
+}
+
 fn dict_of(o: &Object) -> Option<&Dict> {
     match o {
         Object::Dict(d) => Some(d),
@@ -1067,6 +1130,13 @@ fn check_objects(
     issue: &mut impl FnMut(&'static str, &'static str, Option<String>, Option<usize>, bool),
 ) {
     for (r, o) in objects {
+        for_each_direct(o, 0, &mut |inner| {
+            if is_file_spec(doc, inner)
+                && let Object::Dict(spec) = inner
+            {
+                check_embedded_file(doc, level, spec, issue);
+            }
+        });
         let Some(d) = dict_of(o) else { continue };
         check_one_object(doc, level, d, o, drawing.contains(r), page_of(*r), issue);
     }
@@ -1493,7 +1563,11 @@ fn convert_direct_page_annots(
         kept.push(Object::Dict(nd));
     }
     if changed {
-        doc.update_dict(page.obj, |pd| pd.set(b"Annots".to_vec(), Object::Array(kept)))?;
+        // An /Annots array of its own is rewritten in place, so no stale copy of it is left behind.
+        match page.dict.get(b"Annots") {
+            Some(Object::Ref(r)) => doc.set_existing(*r, Object::Array(kept))?,
+            _ => doc.update_dict(page.obj, |pd| pd.set(b"Annots".to_vec(), Object::Array(kept)))?,
+        }
     }
     Ok(())
 }
@@ -1645,6 +1719,9 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos:
             doc.set_existing(r, Object::Dict(nd))?;
             actions += 1;
         }
+    }
+    if level == Level::A3b {
+        files += mark_all_direct_file_specs(doc)?;
     }
     for (n, what) in [
         (actions, "removed forbidden or additional actions"),

@@ -226,6 +226,66 @@ fn a_null_af_relationship_is_missing() {
     assert!(matches!(&*doc.get(ObjRef::new(6, 0)), Object::Dict(d) if d.get(b"AFRelationship") == Some(&Object::Ref(ObjRef::new(8, 0)))));
 }
 
+/// A file specification written directly inside another object gets the 6.8 checks and fixes, and a stream holding one keeps its data.
+#[test]
+fn a_file_specification_inside_another_object_is_checked() {
+    let spec = "<< /Type /Filespec /F (a.txt) /EF << /F 4 0 R >> >>";
+    let annot = format!("<< /Type /Annot /Subtype /FileAttachment /Rect [0 0 9 9] /F 4 /FS {spec} >>");
+    let embedded = "<< /Type /EmbeddedFile /Length 2 >>\nstream\nhi\nendstream";
+    let pages = "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>";
+    let layouts: [Vec<String>; 7] = [
+        vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            pages.into(),
+            "<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>".into(),
+            embedded.into(),
+            annot.clone(),
+        ],
+        vec!["<< /Type /Catalog /Pages 2 0 R >>".into(), pages.into(), format!("<< /Type /Page /Parent 2 0 R /Annots [{annot}] >>"), embedded.into()],
+        vec![format!("<< /Type /Catalog /Pages 2 0 R /AF [{spec}] >>"), pages.into(), "<< /Type /Page /Parent 2 0 R >>".into(), embedded.into()],
+        vec![
+            format!("<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(a.txt) {spec}] >> >> >>"),
+            pages.into(),
+            "<< /Type /Page /Parent 2 0 R >>".into(),
+            embedded.into(),
+        ],
+        vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            pages.into(),
+            "<< /Type /Page /Parent 2 0 R >>".into(),
+            embedded.into(),
+            format!("<< /Type /XObject /Subtype /Form /BBox [0 0 9 9] /AF [{spec}] /Length 2 >>\nstream\nhi\nendstream"),
+        ],
+        vec![
+            "<< /Type /Catalog /Pages 2 0 R /AF 5 0 R >>".into(),
+            pages.into(),
+            "<< /Type /Page /Parent 2 0 R >>".into(),
+            embedded.into(),
+            format!("[{spec}]"),
+        ],
+        vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            pages.into(),
+            "<< /Type /Page /Parent 2 0 R /Annots 5 0 R >>".into(),
+            embedded.into(),
+            format!("[{}]", annot.replace("/F 4", "/F 2")),
+        ],
+    ];
+    for (n, objs) in layouts.iter().enumerate() {
+        let objs: Vec<&str> = objs.iter().map(String::as_str).collect();
+        let doc = build(&objs, "");
+        assert!(verify(&doc, Level::A2b).iter().any(|i| i.clause == "6.8"), "layout {n}");
+        let mut d3 = doc.clone();
+        let r = convert(&mut d3, Level::A3b).unwrap();
+        assert!(r.fixed.iter().any(|f| f.starts_with("1: ") && f.contains("relationship")), "layout {n}: {:?}", r.fixed);
+        assert!(!r.remaining.iter().any(|i| i.clause == "6.8"), "layout {n}: {:#?}", r.remaining);
+    }
+    let objs: Vec<&str> = layouts[4].iter().map(String::as_str).collect();
+    let mut doc = build(&objs, "");
+    convert(&mut doc, Level::A3b).unwrap();
+    assert!(matches!(&*doc.get(ObjRef::new(5, 0)), Object::Stream(s) if s.decoded().unwrap() == b"hi"));
+}
+
 /// A page that paints a DeviceCMYK image (as `doc_create` makes from a CMYK JPEG), with
 /// `intent` as the catalog's extra entries and `extra` as more objects (from object 6 on).
 fn cmyk_page(intent: &str, content: &str, extra: &[&str]) -> Document {
