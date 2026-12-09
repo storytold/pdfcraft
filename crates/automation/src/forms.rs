@@ -372,10 +372,29 @@ impl Automation {
                         None => {
                             let value =
                                 cos.get_or_init(|| pdfcraft_cos::Document::open_with_password(doc.bytes.clone(), doc.password.as_deref()).ok());
-                            let stamp = value.as_ref().and_then(|c| signature_value(c, f.obj));
-                            o.insert("signed".into(), json!(stamp.is_some()));
-                            if let Some(doc_timestamp) = stamp {
-                                o.insert("doc_timestamp".into(), json!(doc_timestamp));
+                            // The same signature dictionary as a listed field's: one signature, reached from two fields (a
+                            // dynamic XFA form's scripts make a field for its signature when the document opens, holding
+                            // the listed field's value). It reads as that signature, and names the field the list has it
+                            // under, so it can be counted once.
+                            let shared = value.as_ref().and_then(|c| {
+                                let held = value_ref(c, f.obj)?;
+                                doc.signatures.iter().find(|s| s.field_ref.and_then(|r| value_ref(c, r)) == Some(held))
+                            });
+                            if let Some(s) = shared {
+                                o.insert("signed".into(), json!(s.signed));
+                                o.insert("signature_of".into(), json!(s.field));
+                                if s.signed {
+                                    o.insert("doc_timestamp".into(), json!(s.doc_timestamp));
+                                    o.insert("signer".into(), json!(s.signer));
+                                    o.insert("date".into(), json!(s.date));
+                                    o.insert("reason".into(), json!(s.reason));
+                                }
+                            } else {
+                                let stamp = value.as_ref().and_then(|c| signature_value(c, f.obj));
+                                o.insert("signed".into(), json!(stamp.is_some()));
+                                if let Some(doc_timestamp) = stamp {
+                                    o.insert("doc_timestamp".into(), json!(doc_timestamp));
+                                }
                             }
                         }
                     }
@@ -983,6 +1002,11 @@ impl Automation {
         out["filled_fields"] = json!(doc.form.iter().filter(|f| !f.value.is_empty()).count());
         Ok(out)
     }
+}
+
+/// The object signature field `field` holds as its /V, when it is a reference.
+fn value_ref(cos: &pdfcraft_cos::Document, field: pdfcraft_cos::ObjRef) -> Option<pdfcraft_cos::ObjRef> {
+    cos.get(field).as_dict()?.get(b"V")?.as_ref()
 }
 
 /// Whether the signature field `field` holds a signature dictionary as its /V, and if so whether it is a document

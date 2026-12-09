@@ -3679,6 +3679,33 @@ fn form_fields_read_a_signature_field_the_signature_list_passes_over() {
     assert_eq!((stamped["signed"].clone(), stamped["doc_timestamp"].clone()), (json!(true), json!(true)), "a timestamp typed /Sig: {stamped}");
 }
 
+/// A second field holding a listed field's signature dictionary (a dynamic XFA form's scripts make one when the
+/// document opens; here a widget the form's /Fields leaves out, read from the page): one signature, reached from two
+/// fields. It reads as that signature, with its signer, and names the listed field, so a count can take it once
+/// (#9476 review, PDFBOX-3714-2).
+#[test]
+fn form_fields_read_a_second_field_on_a_listed_signature_as_that_signature() {
+    let dir = workdir("form-fields-shared-signature");
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [4 0 R 6 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Listed) /Rect [0 0 0 0] /P 3 0 R /F 132 /V 5 0 R >>",
+        "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /Name (Ada) /ByteRange [0 10 20 10] /Contents <3080> >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Twin) /Rect [0 0 0 0] /P 3 0 R /F 132 /V 5 0 R >>",
+    ];
+    std::fs::write(dir.join("twin.pdf"), pdf_of(&objs)).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "twin.pdf" }))["doc"].as_u64().unwrap();
+    let listed = ok(&mut a, "sign_list", json!({ "doc": doc }))["signatures"].clone();
+    assert_eq!(listed.as_array().map(Vec::len), Some(1), "one signature: {listed}");
+    let fields = ok(&mut a, "form_fields", json!({ "doc": doc }))["fields"].clone();
+    let twin = fields.as_array().unwrap().iter().find(|f| f["name"] == "Twin").cloned().unwrap_or_else(|| panic!("the twin field: {fields}"));
+    assert_eq!(twin["signed"], json!(true), "{twin}");
+    assert_eq!(twin["signature_of"], json!("Listed"), "it names the field the signature is listed under: {twin}");
+    assert_eq!(twin["signer"], listed[0]["signer"], "with that signature's signer: {twin}");
+}
+
 #[test]
 fn form_fields_tell_a_signed_signature_field_from_an_empty_one() {
     let dir = workdir("form-fields-signed");
