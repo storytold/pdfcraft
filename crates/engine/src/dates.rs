@@ -73,6 +73,30 @@ pub static DATE_LANGUAGES: [DateLanguage; 37] = [
         days: ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"],
         days_short: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
     },
+    // Hebrew (Gregorian month and weekday names); after a day number the month takes the
+    // prefix `ב` (`7 במרץ 2026`), whereas standing alone it has no prefix (`מרץ 2026`).
+    DateLanguage {
+        code: "he",
+        name: "עברית",
+        months: ["ינואר", "פברואר", "מרץ", "אפריל", "מאי", "יוני", "יולי", "אוגוסט", "ספטמבר", "אוקטובר", "נובמבר", "דצמבר"],
+        months_with_day: Some([
+            "בינואר",
+            "בפברואר",
+            "במרץ",
+            "באפריל",
+            "במאי",
+            "ביוני",
+            "ביולי",
+            "באוגוסט",
+            "בספטמבר",
+            "באוקטובר",
+            "בנובמבר",
+            "בדצמבר",
+        ]),
+        months_short: ["ינו׳", "פבר׳", "מרץ", "אפר׳", "מאי", "יוני", "יולי", "אוג׳", "ספט׳", "אוק׳", "נוב׳", "דצמ׳"],
+        days: ["יום ראשון", "יום שני", "יום שלישי", "יום רביעי", "יום חמישי", "יום שישי", "יום שבת"],
+        days_short: ["יום א׳", "יום ב׳", "יום ג׳", "יום ד׳", "יום ה׳", "יום ו׳", "שבת"],
+    },
     DateLanguage {
         code: "ja",
         name: "日本語",
@@ -583,30 +607,6 @@ pub static DATE_LANGUAGES: [DateLanguage; 37] = [
         months_short: ["jan.", "feb.", "mar.", "apr.", "mai", "jun.", "jul.", "aug.", "sep.", "okt.", "nov.", "des."],
         days: ["søndag", "mandag", "tirsdag", "onsdag", "torsdag", "fredag", "lørdag"],
         days_short: ["søn.", "man.", "tir.", "ons.", "tor.", "fre.", "lør."],
-    },
-    // Hebrew (Gregorian month and weekday names); after a day number the month takes the
-    // prefix `ב` (`7 במרץ 2026`), whereas standing alone it has no prefix (`מרץ 2026`).
-    DateLanguage {
-        code: "he",
-        name: "עברית",
-        months: ["ינואר", "פברואר", "מרץ", "אפריל", "מאי", "יוני", "יולי", "אוגוסט", "ספטמבר", "אוקטובר", "נובמבר", "דצמבר"],
-        months_with_day: Some([
-            "בינואר",
-            "בפברואר",
-            "במרץ",
-            "באפריל",
-            "במאי",
-            "ביוני",
-            "ביולי",
-            "באוגוסט",
-            "בספטמבר",
-            "באוקטובר",
-            "בנובמבר",
-            "בדצמבר",
-        ]),
-        months_short: ["ינו׳", "פבר׳", "מרץ", "אפר׳", "מאי", "יוני", "יולי", "אוג׳", "ספט׳", "אוק׳", "נוב׳", "דצמ׳"],
-        days: ["יום ראשון", "יום שני", "יום שלישי", "יום רביעי", "יום חמישי", "יום שישי", "יום שבת"],
-        days_short: ["יום א׳", "יום ב׳", "יום ג׳", "יום ד׳", "יום ה׳", "יום ו׳", "שבת"],
     },
 ];
 

@@ -355,15 +355,54 @@ impl PdfCraftApp {
                     return;
                 }
                 let Some((index, id)) = self.active_ids() else { return };
-                let Some(mut ed) = self.views.get(index).and_then(|v| v.session.line_editor.clone()).filter(|ed| ed.page == page) else { return };
-                // The font just loaded is the one the user wants: apply it to the paragraph, as
-                // choosing it from the document-font menu does, instead of only registering it (#2591).
                 let resource = self.session.get(id).and_then(|doc| {
-                    doc.text_editor_fonts(page).into_iter().find(|f| f.bytes == *bytes && !f.resource.starts_with("PCApproved")).map(|f| f.resource)
+                    doc.text_editor_fonts(page)
+                        .into_iter()
+                        .find(|f| f.bytes == *bytes && !f.resource.starts_with("PCApproved") && !f.choice_only)
+                        .map(|f| f.resource)
                 });
-                if resource.is_some() {
-                    ed.font_resource = resource;
-                    self.apply_line_format(ctx, index, ed);
+                if let Some(mut ed) = self.views.get(index).and_then(|v| v.session.line_editor.clone()).filter(|ed| ed.page == page) {
+                    // The font just loaded is the one the user wants: apply it to the paragraph, as
+                    // choosing it from the document-font menu does, instead of only registering it (#2591).
+                    if resource.is_some() {
+                        ed.font_resource = resource;
+                        self.apply_line_format(ctx, index, ed);
+                    }
+                } else if let Some(resource) = resource {
+                    if let Some(mut style) =
+                        self.views.get(index).and_then(|v| v.session.content.draft.as_ref()).filter(|d| d.page == page).map(|d| d.style.clone())
+                    {
+                        style.font_resource = Some(resource);
+                        style.bold = false;
+                        style.italic = false;
+                        self.restyle_draft(ctx, index, style);
+                    } else if let Some((sel_page, sel_idx)) = self.views.get(index).and_then(|v| v.session.content.selected)
+                        && sel_page == page
+                        && let Some(doc) = self.session.get(id)
+                        && let Some(a) = doc.added().iter().filter(|a| a.page == sel_page).nth(sel_idx)
+                        && let pdfcraft_engine::AddedContent::Text(text) = &a.content
+                    {
+                        let mut style = text.clone();
+                        style.font_resource = Some(resource);
+                        style.bold = false;
+                        style.italic = false;
+                        if self.apply_edit(
+                            ctx,
+                            pdfcraft_engine::Edit::UpdateContent {
+                                page: sel_page,
+                                index: sel_idx,
+                                content: pdfcraft_engine::AddedContent::Text(style.clone()),
+                            },
+                        ) {
+                            self.text_font_page = Some((id, page));
+                            self.text_style = pdfcraft_engine::AddedText { text: String::new(), rect: [0.0; 4], aligns: Vec::new(), ..style };
+                        }
+                    } else {
+                        self.text_font_page = Some((id, page));
+                        self.text_style.font_resource = Some(resource);
+                        self.text_style.bold = false;
+                        self.text_style.italic = false;
+                    }
                 }
             }
             FilePurpose::Combine => self.stage_combine(files),
@@ -497,7 +536,7 @@ impl PdfCraftApp {
                 }
             };
             #[cfg(not(target_arch = "wasm32"))]
-            self.write_files_then(named, tl!("Choose a folder for the extracted pages"), delete);
+            self.write_files_then(named, tl!("Choose a folder for the extracted pages"), Some(id), delete);
             // The web has no folder to ask for: the files download now, and the pages go with them.
             #[cfg(target_arch = "wasm32")]
             if self.download_files(&named) {
@@ -514,7 +553,15 @@ impl PdfCraftApp {
                 };
                 // Save As offers the tab's name, so a name typed in the dialog is kept.
                 let name = if renamed { format!("{base}.pdf") } else { format!("{stem} (extract).pdf") };
-                self.open_created(&name, bytes, &message)
+                let before = self.views.len();
+                self.open_created(&name, bytes, &message);
+                // The extract's tab keeps the Mark-of-the-Web an attachment's tab recorded (#7888).
+                if self.views.len() > before
+                    && let Some(zone) = self.attachment_zones.get(&id).cloned()
+                    && let Some(extract) = self.views.last().map(|v| v.id)
+                {
+                    self.attachment_zones.insert(extract, zone);
+                }
             }
             Err(e) => {
                 self.notify_fmt("Couldn't extract pages: {e}", &[("e", &e.to_string())]);
@@ -530,17 +577,23 @@ impl PdfCraftApp {
 
     /// Write named files into a chosen folder (desktop) or as downloads (web).
     pub(crate) fn write_files(&mut self, named: &[(String, Arc<Vec<u8>>)], title: &str) {
+        self.write_files_from(None, named, title);
+    }
+
+    /// [`Self::write_files`] for files made from document `from`: on Windows each carries the
+    /// Mark-of-the-Web `from` recorded when it opened from an attachment (#7888).
+    pub(crate) fn write_files_from(&mut self, from: Option<DocId>, named: &[(String, Arc<Vec<u8>>)], title: &str) {
         #[cfg(not(target_arch = "wasm32"))]
-        self.write_files_then(named.to_vec(), title, |_, _| {});
+        self.write_files_then(named.to_vec(), title, from, |_, _| {});
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = title;
+            let _ = (from, title);
             self.download_files(named);
         }
     }
 
-    /// [`Self::write_files`], then `after` once every file is written, on the later frame when
-    /// the user chooses the folder. `after` never runs when writing fails or is cancelled.
+    /// [`Self::write_files_from`], then `after` once every file is written, on the later frame
+    /// when the user chooses the folder. `after` never runs when writing fails or is cancelled.
     /// Every name must be a plain file name ([`is_plain_file_name`]); otherwise nothing is written
     /// and no folder is asked for.
     #[cfg(not(target_arch = "wasm32"))]
@@ -548,18 +601,30 @@ impl PdfCraftApp {
         &mut self,
         named: Vec<(String, Arc<Vec<u8>>)>,
         title: &str,
+        from: Option<DocId>,
         after: impl FnOnce(&mut Self, &egui::Context) + 'static,
     ) {
         if !self.plain_file_names(&named) {
             return;
         }
         {
+            // The zone is read now, not once the folder is chosen: the picker doesn't stop the
+            // app, and `from`'s tab may close, forgetting its zone, before the answer comes.
+            let zone = from.and_then(|from| self.attachment_zones.get(&from).cloned());
             let write = move |app: &mut Self, ctx: &egui::Context, picked: Picked| {
                 let Some(dir) = picked.first_path() else { return };
                 for (name, bytes) in &named {
-                    if let Err(e) = app.host.files().write(&dir.join(name), bytes, WriteIntent::SaveAs) {
-                        app.notify_fmt("Couldn't write {name}: {e}", &[("name", name), ("e", &e.to_string())]);
-                        return;
+                    let path = dir.join(name);
+                    match app.host.files().write(&path, bytes, WriteIntent::SaveAs) {
+                        Ok(taken_by_host) => {
+                            if let Some(zone) = zone.as_deref().filter(|_| !taken_by_host) {
+                                Self::mark_written(&path, zone);
+                            }
+                        }
+                        Err(e) => {
+                            app.notify_fmt("Couldn't write {name}: {e}", &[("name", name), ("e", &e.to_string())]);
+                            return;
+                        }
                     }
                 }
                 if named.len() == 1 {
@@ -664,7 +729,7 @@ impl PdfCraftApp {
                 (unique, bytes)
             })
             .collect();
-        self.write_files(&named, "Choose a folder for the split files");
+        self.write_files_from(Some(id), &named, "Choose a folder for the split files");
     }
 
     /// Summarize Comments: make the summary and open it as a new document.

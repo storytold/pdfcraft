@@ -30,6 +30,8 @@ pub mod mcp;
 mod measure;
 mod model3d;
 mod model_render;
+#[cfg(not(target_arch = "wasm32"))]
+mod ocr_models;
 mod print_colour;
 mod printing;
 mod reading;
@@ -101,6 +103,10 @@ pub struct Automation {
     next_ocr_review: u64,
     /// What object_copy copied, for object_paste into any open document.
     objects_clipboard: Option<pdfcraft_engine::ObjectClipboard>,
+    /// The header and footer ids handed out, by document (see `documents::HeaderFooterIds`).
+    header_footer_ids: HashMap<DocId, documents::HeaderFooterIds>,
+    /// The last serial a header and footer id was given; none is given twice.
+    last_header_footer: u64,
 }
 
 impl Default for Automation {
@@ -122,6 +128,8 @@ impl Automation {
             ocr_reviews: HashMap::new(),
             next_ocr_review: 0,
             objects_clipboard: None,
+            header_footer_ids: HashMap::new(),
+            last_header_footer: 0,
         }
     }
 

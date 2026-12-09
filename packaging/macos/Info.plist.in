@@ -11,6 +11,7 @@
   <key>CFBundleLocalizations</key>
   <array>
     <string>en</string>
+    <string>he</string>
     <string>ja</string>
     <string>zh-Hans</string>
     <string>zh-Hant</string>
@@ -46,7 +47,6 @@
     <string>hi</string>
     <string>ko</string>
     <string>nb</string>
-    <string>he</string>
   </array>
   <key>CFBundleDisplayName</key>
   <string>PdfCraft</string>
