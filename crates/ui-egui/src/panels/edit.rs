@@ -439,12 +439,13 @@ impl PdfCraftApp {
                     return;
                 }
                 ed.typing_applied();
-                // The format names the paragraph by its place: it must still hold the typed text there. Else the format
-                // waits rather than rewrite another paragraph.
+                // The format names the paragraph by its place: it must still hold the typed text there (its words: the
+                // page wraps the rows where they fit, so its breaks can differ from the box's). Else the format waits
+                // rather than rewrite another paragraph.
                 let kept = self
                     .session
                     .get(self.views[index].id)
-                    .and_then(|doc| doc.text_blocks(ed.page).get(ed.block).map(|b| b.editor_text.trim_end() == ed.text.trim_end()))
+                    .and_then(|doc| doc.text_blocks(ed.page).get(ed.block).map(|b| b.editor_text.split_whitespace().eq(ed.text.split_whitespace())))
                     .unwrap_or(false);
                 if !kept {
                     self.views[index].session.line_editor = Some(ed);

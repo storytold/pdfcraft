@@ -10887,6 +10887,49 @@ fn formatting_an_emptied_paragraph_leaves_the_next_one() {
     assert!(blocks.iter().any(|t| t.contains("Second paragraph")), "the next paragraph stays: {blocks:?}");
 }
 
+/// Typing in a paragraph of several rows, then Bold: the bold is applied, as its own step. The page breaks the rows
+/// where they fit, so its text can differ from the box's in its breaks: the format must still find the paragraph
+/// (#9549 review).
+#[test]
+fn formatting_a_wrapped_paragraph_after_typing_applies() {
+    let mut h = three_row_paragraph();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::End);
+    // Past the row's width, so the page breaks the row where the box has none.
+    h.event(egui::Event::Text(" eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty".into()));
+    h.run_steps(2);
+    h.get_by_label("Bold").click();
+    h.run_steps(4);
+    let block = |h: &Harness<'static, PdfCraftApp>| {
+        let s = h.state();
+        let b = &s.session.get(s.views[0].id).unwrap().text_blocks(0)[0];
+        (b.editor_text.clone(), b.base_font.clone())
+    };
+    let (text, font) = block(&h);
+    assert!(text.contains("twenty") && font.ends_with("-Bold"), "typed and bold: {text:?} {font}");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(4);
+    let (text, font) = block(&h);
+    assert!(text.contains("twenty") && !font.ends_with("-Bold"), "the first Undo takes back the bold alone: {text:?} {font}");
+}
+
+/// A blank row typed at the start of a paragraph, then Bold: the bold is applied. The blank row can change the
+/// paragraphs the page has, so the typing goes in with the format (#9549 review).
+#[test]
+fn formatting_after_a_leading_blank_row_applies() {
+    let mut h = harness(1, |_| {});
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(2);
+    open_paragraph(&mut h);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Home);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    h.get_by_label("Bold").click();
+    h.run_steps(4);
+    let s = h.state();
+    let fonts: Vec<String> = s.session.get(s.views[0].id).unwrap().text_blocks(0).iter().map(|b| b.base_font.clone()).collect();
+    assert!(fonts.iter().any(|f| f.ends_with("-Bold")), "the bold is applied: {fonts:?}");
+}
+
 /// Undo while typing takes back the typing in the box first; the document is left alone.
 #[test]
 fn undo_while_typing_takes_back_the_typing_first() {

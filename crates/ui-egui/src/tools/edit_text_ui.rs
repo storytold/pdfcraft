@@ -465,8 +465,8 @@ impl LineEditor {
     /// leaves an empty line in it can change which paragraphs the page has, so the format could no longer name this one;
     /// and a font this format brings may be what the typed characters need.
     pub(crate) fn typing_style(&self) -> Option<pdfcraft_engine::BlockStyle> {
-        let text = self.text.trim();
-        let reflows = text.is_empty() || text.lines().any(|line| line.trim().is_empty());
+        // A blank row at the start counts too; a line break at the end leaves none.
+        let reflows = self.text.trim().is_empty() || self.text.trim_end().lines().any(|line| line.trim().is_empty());
         (self.text != self.original && !reflows && self.font_resource.is_none())
             .then(|| pdfcraft_engine::BlockStyle { aligns: self.typed_aligns(), ..Default::default() })
     }
