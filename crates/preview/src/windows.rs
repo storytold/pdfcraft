@@ -483,14 +483,15 @@ impl IPreviewHandler_Impl for Handler_Impl {
             return Err(E_POINTER.into());
         }
         guarded(|| {
-            let previous = self.host.lock().unwrap_or_else(|p| p.into_inner()).replace(hwnd.0 as isize);
+            let host = hwnd.0 as isize;
+            let previous = self.host.lock().unwrap_or_else(|p| p.into_inner()).replace(host);
             // SAFETY: `prc` is non-null and, per the interface contract, points to a RECT.
-            *self.rect.lock().unwrap_or_else(|p| p.into_inner()) = unsafe { *prc };
-            // A new host window while the preview is shown: its window moves along, since a host need
-            // not call DoPreview again.
-            if previous.is_some_and(|p| p != hwnd.0 as isize) && *self.shown.lock().unwrap_or_else(|p| p.into_inner()) {
-                // SAFETY: `prc` is non-null and, per the interface contract, points to a RECT.
-                send(Command::Reparent { id: self.id, host: hwnd.0 as isize, rect: unsafe { *prc } })?;
+            let rect = unsafe { *prc };
+            *self.rect.lock().unwrap_or_else(|p| p.into_inner()) = rect;
+            // While the preview is shown its window takes the new rectangle, and moves along to a new
+            // host window, since a host need not call DoPreview again.
+            if *self.shown.lock().unwrap_or_else(|p| p.into_inner()) {
+                send(if previous == Some(host) { Command::Resize { id: self.id, rect } } else { Command::Reparent { id: self.id, host, rect } })?;
             }
             Ok(())
         })
@@ -875,7 +876,8 @@ mod tests {
         }
     }
 
-    /// SetRect moves and resizes the preview's window; it does not make a new one.
+    /// SetRect, and SetWindow with the same host, move and resize the preview's window; neither
+    /// makes a new one.
     #[test]
     fn the_pane_follows_set_rect_without_being_recreated() {
         let (_init, preview) = loaded_preview("1 0 0 rg 0 0 50 50 re f");
@@ -889,6 +891,9 @@ mod tests {
             preview.SetRect(&RECT { left: 0, top: 0, right: 160, bottom: 120 }).unwrap();
             assert!(wait_until(|| client_size(pane) == (160, 120)), "the window takes the smaller size");
             assert_eq!(child_of(host), Some(pane), "SetRect moves the window, it does not recreate it");
+            preview.SetWindow(host, &RECT { left: 0, top: 0, right: 80, bottom: 60 }).unwrap();
+            assert!(wait_until(|| client_size(pane) == (80, 60)), "SetWindow's rectangle applies to the shown window");
+            assert_eq!(child_of(host), Some(pane), "the same host keeps the same window");
             preview.Unload().unwrap();
             assert!(wait_until(|| child_of(host).is_none()));
             DestroyWindow(host).unwrap();
