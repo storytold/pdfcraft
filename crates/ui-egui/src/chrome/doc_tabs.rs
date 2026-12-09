@@ -587,4 +587,12 @@ mod tests {
         i18n::set_current(i18n::Lang::EN);
         assert_eq!(open_button_label(), "Open");
     }
+
+    #[test]
+    fn open_button_follows_the_command_row_when_the_generic_open_differs() {
+        let fixture = i18n::fixture_lang("x-open-differs", "@id\tfile.open\tÖffnen…\n\tOpen\tGenerisch\n");
+        i18n::set_current(fixture);
+        assert_eq!(open_button_label(), "Öffnen", "the command's @id row, not the generic Open translation");
+        i18n::set_current(i18n::Lang::EN);
+    }
 }
