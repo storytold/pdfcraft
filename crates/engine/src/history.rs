@@ -95,6 +95,8 @@ pub(crate) fn scope_of(edit: &Edit) -> Scope {
         | Edit::EditTextBlock { .. }
         | Edit::PrepareText { .. }
         | Edit::EditPageImage { .. }
+        | Edit::DeletePageGraphic { .. }
+        | Edit::ResizePageGraphic { .. }
         | Edit::EnhanceScan { .. }
         | Edit::AddText { .. }
         | Edit::AddImage { .. }
