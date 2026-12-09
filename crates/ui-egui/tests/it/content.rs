@@ -1414,6 +1414,36 @@ fn undo_from_the_menu_takes_back_retyping_in_the_added_text_box() {
     assert_eq!(s.session.get(s.views[0].id).unwrap().can_redo(), Some("Edit content"), "the document's Redo still waits");
 }
 
+/// Undo with an empty new box open takes the box away as its own step; the text applied before it stays until the next Undo.
+#[test]
+fn undo_discards_an_empty_new_box_before_the_document_step() {
+    let mut h = harness();
+    assert!(h.execute("edit.text"));
+    h.run_steps(2);
+    let p = at(&h, 40.0, 100.0);
+    click(&mut h, p);
+    h.event(egui::Event::Text("First".into()));
+    h.run_steps(2);
+    let p = at(&h, 40.0, 200.0);
+    click(&mut h, p);
+    assert_eq!(texts(&h), ["First"]);
+    h.event(egui::Event::Text("Second".into()));
+    h.run_steps(2);
+    h.event(egui::Event::PointerMoved(egui::pos2(10.0, 10.0)));
+    h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("test-menu")));
+    assert!(h.execute("edit.undo"));
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].session.content.draft.as_ref().map(|d| d.text.as_str()), Some(""), "the box's typing is taken back");
+    assert_eq!(texts(&h), ["First"]);
+    assert!(h.execute("edit.undo"));
+    h.run_steps(3);
+    assert!(h.state().views[0].session.content.draft.is_none(), "the empty box is gone");
+    assert_eq!(texts(&h), ["First"], "the document still has the first text");
+    assert!(h.execute("edit.undo"));
+    h.run_steps(3);
+    assert!(texts(&h).is_empty(), "the next Undo takes the first text back");
+}
+
 /// Redo from the menu after Undo in an added text box, with nothing for the document to redo: the
 /// menu item follows the box's own Redo too, and puts the typing back.
 #[test]

@@ -341,7 +341,7 @@ impl PdfCraftApp {
         }
         if self.combine_showing() {
             self.combine_history_step(ctx, true);
-        } else if !self.undo_in_page_box() {
+        } else if !self.undo_in_page_box() && !self.discard_empty_new_box() {
             if let Some((i, _)) = self.active_ids()
                 && self.views[i].session.comments.panel.editing.as_ref().is_some_and(|e| e.1 > 0)
             {
@@ -362,6 +362,16 @@ impl PdfCraftApp {
         }
         if let Some(d) = view.session.content.draft.as_mut().filter(|d| d.has_unapplied_typing()) {
             return step_typing(&mut d.history, &mut d.text, &mut d.selection, &mut d.style.aligns, Step::Undo);
+        }
+        false
+    }
+
+    /// Discards an empty, never-applied added text box as this Undo's own step; true when it did.
+    fn discard_empty_new_box(&mut self) -> bool {
+        let Some(view) = self.active.and_then(|i| self.views.get_mut(i)) else { return false };
+        let content = &mut view.session.content;
+        if content.draft.as_ref().is_some_and(|d| d.index.is_none() && d.text.is_empty()) {
+            return content.finish_draft(&[]).is_none();
         }
         false
     }

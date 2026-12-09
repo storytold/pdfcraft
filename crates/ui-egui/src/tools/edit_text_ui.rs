@@ -116,16 +116,22 @@ struct OpenRun {
     kind: EditKind,
     id: GestureId,
     from: Typed,
+    /// When the run's latest edit was made.
+    last: web_time::Instant,
 }
+
+/// How long a pause in typing or deleting ends the run, so the next edit is a new undo step.
+const TYPING_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// As many texts as the box's alignment memory keeps, as many as its history does.
 const ALIGN_MEMORY: usize = 100;
 
 /// One open text box's Undo and Redo, over [`EditHistory`]. A run of typing, or of deleting, is one
-/// step; a paste or a composition's commit is one step by itself. The rows' alignments by text are
-/// kept beside it, since a step puts text back and its alignments must come with it. The history
-/// lives as long as the box's session and starts from the text the page has: nothing of another
-/// paragraph, nor of the text before a format, can come back.
+/// step until a pause, a move of the caret, or a change of kind; a paste or a composition's commit is
+/// one step by itself. The rows' alignments by text are kept beside it, since a step puts text back
+/// and its alignments must come with it. The history lives as long as the box's session and starts
+/// from the text the page has: nothing of another paragraph, nor of the text before a format, can
+/// come back.
 #[derive(Clone, Debug)]
 pub(crate) struct TypingHistory {
     history: EditHistory<Typed>,
@@ -155,20 +161,39 @@ impl TypingHistory {
 
     /// The box went to `now` through an edit of `kind`. Its aligns are already followed to the new
     /// text ([`pdfcraft_engine::paragraph_align::remap_at`]).
-    pub(crate) fn record(&mut self, kind: EditKind, now: Typed) {
+    /// `edit` is the char range the edit replaced, in the text before it.
+    pub(crate) fn record(&mut self, kind: EditKind, edit: Range<usize>, now: Typed) {
+        self.record_at(kind, edit, now, web_time::Instant::now());
+    }
+
+    /// [`Self::record`] for an edit made at `at`.
+    pub(crate) fn record_at(&mut self, kind: EditKind, edit: Range<usize>, now: Typed, at: web_time::Instant) {
         let before = std::mem::replace(&mut self.current, now.clone());
         self.remember(&before.text, &before.aligns);
         self.remember(&now.text, &now.aligns);
         match kind {
             EditKind::Typed | EditKind::Deleted => {
                 self.composition_before = None;
-                if self.run.as_ref().is_none_or(|run| run.kind != kind) {
+                let prev_caret = before.selection.map(|s| s.caret);
+                let continues = self.run.as_ref().is_some_and(|run| {
+                    run.kind == kind
+                        && at.saturating_duration_since(run.last) <= TYPING_PAUSE
+                        && prev_caret.is_none_or(|caret| match kind {
+                            EditKind::Typed => edit.start == edit.end && edit.start == caret,
+                            _ => edit.start == caret || edit.end == caret,
+                        })
+                });
+                if continues {
+                    if let Some(run) = self.run.as_mut() {
+                        run.last = at;
+                    }
+                } else {
                     self.end_run(&before);
                     let id = self.next_gesture;
                     self.next_gesture = id.next();
                     // The step's name is never shown: a box's history has no menu.
                     self.history.record(&EditEvent::begin(id, Mixed::Same(before.clone()), Arc::from(""), None));
-                    self.run = Some(OpenRun { kind, id, from: before });
+                    self.run = Some(OpenRun { kind, id, from: before, last: at });
                 }
             }
             // The marked text of a composition is in the box but no step: its commit is the one.
@@ -1169,7 +1194,7 @@ impl TextEditorHost for ParagraphHost<'_> {
         }
         self.ed.selection = Some(TextSelection::caret_at(caret));
         let now = self.ed.typed();
-        self.ed.history.record(kind, now);
+        self.ed.history.record(kind, range, now);
         self.galley = None;
         Some(text.chars().count())
     }
@@ -1359,7 +1384,7 @@ mod tests {
     fn edit(history: &mut TypingHistory, now: &mut Typed, kind: EditKind, after: &str) {
         let aligns = pdfcraft_engine::paragraph_align::remap(&now.text, after, &now.aligns);
         *now = Typed::of(after.into(), None, aligns);
-        history.record(kind, now.clone());
+        history.record(kind, 0..0, now.clone());
     }
 
     /// Two paragraphs, one above the other, close enough that the reach of their edges overlaps.
@@ -1516,6 +1541,94 @@ mod tests {
         assert!(!history.can_undo() && history.can_redo());
         assert!(history.step(&mut now, Step::Redo));
         assert_eq!(now.text, "abc", "the typing comes back whole");
+    }
+
+    /// Types `text` at char `at` of `now` at `when`, as a host records it.
+    fn type_at(history: &mut TypingHistory, now: &mut Typed, at: usize, text: &str, when: web_time::Instant) {
+        let mut chars: Vec<char> = now.text.chars().collect();
+        let n = text.chars().count();
+        chars.splice(at..at, text.chars());
+        *now = Typed::of(chars.into_iter().collect(), Some(TextSelection::caret_at(at + n)), Vec::new());
+        history.record_at(EditKind::Typed, at..at, now.clone(), when);
+    }
+
+    /// Types `text` one char at a time from the end of the box, `gap` apart starting at `start`.
+    fn type_run(history: &mut TypingHistory, now: &mut Typed, text: &str, start: web_time::Instant, gap: std::time::Duration) -> web_time::Instant {
+        let mut when = start;
+        for c in text.chars() {
+            let at = now.text.chars().count();
+            type_at(history, now, at, &c.to_string(), when);
+            when += gap;
+        }
+        when
+    }
+
+    /// A pause longer than the typing pause starts a new undo step, so Undo takes back only the typing after it.
+    #[test]
+    fn a_pause_in_typing_starts_a_new_undo_step() {
+        let mut now = typed("", &[]);
+        let mut history = TypingHistory::new(now.clone());
+        let base = web_time::Instant::now();
+        let gap = std::time::Duration::from_millis(100);
+        let end = type_run(&mut history, &mut now, "abc", base, gap);
+        type_run(&mut history, &mut now, "def", end + TYPING_PAUSE + gap, gap);
+        assert!(history.step(&mut now, Step::Undo));
+        assert_eq!(now.text, "abc");
+        assert!(history.step(&mut now, Step::Undo));
+        assert_eq!(now.text, "");
+    }
+
+    /// Typing somewhere other than the caret starts a new undo step even with no pause.
+    #[test]
+    fn typing_away_from_the_caret_starts_a_new_undo_step() {
+        let mut now = typed("", &[]);
+        let mut history = TypingHistory::new(now.clone());
+        let base = web_time::Instant::now();
+        let gap = std::time::Duration::from_millis(100);
+        let end = type_run(&mut history, &mut now, "abc", base, gap);
+        type_at(&mut history, &mut now, 0, "X", end);
+        assert_eq!(now.text, "Xabc");
+        assert!(history.step(&mut now, Step::Undo));
+        assert_eq!(now.text, "abc");
+    }
+
+    /// Typing over a selection that ends at the caret is a new undo step, not part of the run before it.
+    #[test]
+    fn typing_over_a_selection_starts_a_new_undo_step() {
+        let mut now = typed("", &[]);
+        let mut history = TypingHistory::new(now.clone());
+        let base = web_time::Instant::now();
+        let end = type_run(&mut history, &mut now, "abc", base, std::time::Duration::from_millis(100));
+        now = Typed::of("X".into(), Some(TextSelection::caret_at(1)), Vec::new());
+        history.record_at(EditKind::Typed, 0..3, now.clone(), end);
+        assert!(history.step(&mut now, Step::Undo));
+        assert_eq!(now.text, "abc");
+    }
+
+    /// A quick run of typing at the caret stays one undo step.
+    #[test]
+    fn a_quick_run_of_typing_at_the_caret_is_one_undo_step() {
+        let mut now = typed("", &[]);
+        let mut history = TypingHistory::new(now.clone());
+        type_run(&mut history, &mut now, "abcdef", web_time::Instant::now(), std::time::Duration::from_millis(900));
+        assert!(history.step(&mut now, Step::Undo));
+        assert_eq!(now.text, "");
+    }
+
+    /// Backspace and forward Delete at the caret continue a deleting run.
+    #[test]
+    fn deleting_at_the_caret_continues_a_run() {
+        let mut now = Typed::of("abcdef".into(), Some(TextSelection::caret_at(3)), Vec::new());
+        let mut history = TypingHistory::new(now.clone());
+        let base = web_time::Instant::now();
+        let gap = std::time::Duration::from_millis(100);
+        // Backspace removes char 2 (range 2..3, ending at the caret 3), then forward Delete removes the char at the caret 2.
+        now = Typed::of("abdef".into(), Some(TextSelection::caret_at(2)), Vec::new());
+        history.record_at(EditKind::Deleted, 2..3, now.clone(), base);
+        now = Typed::of("abef".into(), Some(TextSelection::caret_at(2)), Vec::new());
+        history.record_at(EditKind::Deleted, 2..3, now.clone(), base + gap);
+        assert!(history.step(&mut now, Step::Undo));
+        assert_eq!(now.text, "abcdef");
     }
 
     /// An app with one text document open, and an editor on its first paragraph.
