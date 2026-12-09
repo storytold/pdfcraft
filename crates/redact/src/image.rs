@@ -127,7 +127,8 @@ fn filters(s: &Stream) -> Option<Codec> {
 /// component count and, for a JPEG 2000 image whose dictionary names no colour space, the device
 /// space its file states (its cleared copy has to name one). `None` for what isn't cleared in
 /// place: an image mask, data in another file (`/F`), another colour space than a device one (Indexed, ICCBased), a JPEG of
-/// another depth than 8 bits or with a `/ColorTransform` of its own, a JPEG 2000 image with alpha
+/// another depth than 8 bits or with a `/ColorTransform` of its own, a JPEG 2000 image the
+/// dictionary gives another depth than 8, a JPEG 2000 image with alpha
 /// or of another component count than its colour space, data that doesn't decode to its
 /// dictionary's size, and a decode past what is left of `budget` (which refuses the run).
 fn coded_samples(
@@ -146,7 +147,10 @@ fn coded_samples(
     let mask = [b"IM".as_slice(), b"ImageMask"]
         .iter()
         .any(|key| s.dict.get(key).is_some_and(|v| matches!(&*crate::globals::followed(doc, v), Object::Bool(true))));
-    if cfg!(panic = "abort") || mask || data_elsewhere(doc, s) {
+    // The copy is 8-bit Flate, which PdfCraft's renderer draws at the depth `/BPC`, or else
+    // `/BitsPerComponent`, gives, as it does JPEG 2000 (rescaled to it), so another one is refused.
+    let depth_8 = |key: &[u8]| s.dict.get(key).is_none_or(|v| matches!(&*crate::globals::followed(doc, v), Object::Int(8)));
+    if cfg!(panic = "abort") || mask || data_elsewhere(doc, s) || !depth_8(b"BPC") || !depth_8(b"BitsPerComponent") {
         return None;
     }
     let pixels = (w as u64).saturating_mul(h as u64);

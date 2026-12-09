@@ -6417,6 +6417,9 @@ fn mismatched_jpeg_dimensions_and_dct_filter_chains_fail_closed() {
         ("/Filter [/DCTDecode] /DecodeParms [<< /ColorTransform 0 >>]", jpeg.as_slice()),
         // Under `/DP` too, which PdfCraft's renderer reads before `/DecodeParms`.
         ("/Filter /DCTDecode /DP << /ColorTransform 0 >>", jpeg.as_slice()),
+        // A `/BPC` that renderer reads before `/BitsPerComponent`, ignored for the JPEG but not for
+        // a Flate copy.
+        ("/Filter /DCTDecode /BPC 1", jpeg.as_slice()),
     ] {
         let img = stream(&format!("/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace /DeviceGray /BitsPerComponent 8 {filter}"), data);
         let mut doc = one_page(b"q 300 0 0 300 0 0 cm /Im0 Do Q", "/XObject << /Im0 7 0 R >>", vec![img]);
@@ -6517,8 +6520,9 @@ fn a_jpeg_2000_scan_is_cleared_not_removed() {
 
 /// A JPEG 2000 image whose dictionary's colour space has another component count than its file,
 /// an image mask (by reference, or `/IM`, which PdfCraft's renderer reads first), one whose file
-/// is another size than its dictionary says, or one with a `/Decode` (which PdfCraft's renderer
-/// applies and a reader keeping to the standard ignores), is removed whole as before: its copy
+/// is another size than its dictionary says, one with a `/Decode` (which PdfCraft's renderer
+/// applies and a reader keeping to the standard ignores), or with a depth other than 8 (to which
+/// that renderer rescales the samples, `/BPC` first), is removed whole as before: its copy
 /// couldn't draw as it did.
 #[test]
 fn a_jpeg_2000_image_that_cannot_be_cleared_is_removed_whole() {
@@ -6530,6 +6534,8 @@ fn a_jpeg_2000_image_that_cannot_be_cleared_is_removed_whole() {
         "/Width 16 /ColorSpace /DeviceRGB /IM true",
         "/Width 8 /ColorSpace /DeviceRGB",
         "/Width 16 /Decode [1 0 1 0 1 0]",
+        "/Width 16 /BitsPerComponent 1",
+        "/Width 16 /ColorSpace /DeviceRGB /BPC 1 /BitsPerComponent 8",
     ] {
         let full = format!("/Type /XObject /Subtype /Image /Height 16 {dict} /Filter /JPXDecode");
         let mut doc = one_page(b"q 300 0 0 300 0 0 cm /Im0 Do Q", "/XObject << /Im0 7 0 R >>", vec![stream(&full, jp2), b"true".to_vec()]);
