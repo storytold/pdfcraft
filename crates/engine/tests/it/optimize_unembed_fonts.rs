@@ -1,0 +1,75 @@
+//! Optimize can take the programs out of fonts a reader can substitute, when asked.
+
+use std::sync::Arc;
+
+use pdfcraft_cos::{Document, ObjRef};
+use pdfcraft_engine::{OptimizeReport, Session, optimize};
+use pdfcraft_testkit::Pdf;
+
+const PROGRAM: &[u8] = b"stand-in font program, never parsed";
+
+/// One page drawing two embedded TrueType fonts: `Bookish` (WinAnsi, substitutable) and
+/// `Glyphs` (symbolic, so it keeps its program). `with_bookish` leaves the first one out.
+fn fixture(with_bookish: bool) -> Vec<u8> {
+    let widths = format!("[{}]", vec!["500"; 95].join(" "));
+    let descriptor = |name: &str, flags: u32, program: usize| {
+        format!(
+            "<< /Type /FontDescriptor /FontName /{name} /Flags {flags} /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 {program} 0 R >>"
+        )
+    };
+    let dict = |name: &str, encoding: &str, descriptor: usize| {
+        format!(
+            "<< /Type /Font /Subtype /TrueType /BaseFont /{name} /FirstChar 32 /LastChar 126 /Widths {widths} {encoding} /FontDescriptor {descriptor} 0 R >>"
+        )
+    };
+    let mut resources = String::from("/F2 8 0 R");
+    if with_bookish {
+        resources.push_str(" /F1 9 0 R");
+    }
+    Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << {resources} >> >> /Contents 4 0 R >>"))
+        .stream("", "BT /F1 24 Tf 72 700 Td (Searchable words) Tj /F2 24 Tf 0 -40 Td (More) Tj ET")
+        .stream("", PROGRAM)
+        .stream("", PROGRAM)
+        .obj(descriptor("Glyphs", 4, 6))
+        .obj(dict("Glyphs", "", 7))
+        .obj(dict("KLMNOP+Bookish", "/Encoding /WinAnsiEncoding", 10))
+        .obj(descriptor("KLMNOP+Bookish", 32, 5))
+        .build()
+}
+
+/// How many font dictionaries' descriptors still point at an embedded program.
+fn programs(bytes: &Arc<Vec<u8>>) -> usize {
+    let doc = Document::open(bytes.clone()).expect("the optimized copy opens");
+    doc.object_numbers()
+        .into_iter()
+        .filter_map(|n| doc.get(ObjRef::new(n, doc.generation(n))).as_dict().cloned())
+        .filter(|d| [&b"FontFile"[..], b"FontFile2", b"FontFile3"].iter().any(|k| d.contains(k)))
+        .count()
+}
+
+fn optimized(bytes: Vec<u8>, unembed: bool) -> (Arc<Vec<u8>>, OptimizeReport) {
+    let mut s = Session::new();
+    let id = s.open("fonts.pdf", None, Arc::new(bytes), None).expect("opens");
+    s.optimize_job(id, &optimize::Settings::default(), &[]).expect("job").unembed_fonts(unembed).run(|_| true).expect("optimizes")
+}
+
+#[test]
+fn unembedding_leaves_fewer_font_programs_than_plain_optimizing() {
+    let (plain, plain_report) = optimized(fixture(true), false);
+    let (lean, lean_report) = optimized(fixture(true), true);
+    assert!(programs(&lean) < programs(&plain), "{} !< {}", programs(&lean), programs(&plain));
+    assert!(programs(&lean) > 0, "the symbolic font keeps its program");
+    assert_eq!(plain_report.unembedded_fonts, 0);
+    assert!(lean_report.unembedded_fonts > 0);
+}
+
+#[test]
+fn asking_to_unembed_with_no_font_that_qualifies_is_not_an_error() {
+    let (plain, _) = optimized(fixture(false), false);
+    let (lean, report) = optimized(fixture(false), true);
+    assert_eq!(report.unembedded_fonts, 0);
+    assert_eq!(programs(&lean), programs(&plain));
+}

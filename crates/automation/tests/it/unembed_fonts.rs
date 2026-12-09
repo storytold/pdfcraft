@@ -110,3 +110,25 @@ fn unembedding_shrinks_the_saved_file_and_keeps_the_text() {
     let undone = call(&mut a, "doc_unembed_fonts", json!({ "doc": doc, "dry_run": true }));
     assert_eq!(undone["unembedded"], 1, "undo did not bring the program back: {undone}");
 }
+
+#[test]
+fn optimize_unembeds_fonts_only_when_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("input.pdf"), fixture()).unwrap();
+    let mut a = Automation::new().with_root(dir.path()).unwrap();
+    let doc = call(&mut a, "doc_open", json!({ "path": "input.pdf" }))["doc"].as_u64().unwrap();
+
+    let plain = call(&mut a, "doc_optimize", json!({ "doc": doc, "path": "plain.pdf" }));
+    let lean = call(&mut a, "doc_optimize", json!({ "doc": doc, "path": "lean.pdf", "unembed_fonts": true }));
+    assert_eq!(plain["fonts_unembedded"], 0, "{plain}");
+    assert_eq!(lean["fonts_unembedded"], 1, "{lean}");
+
+    let outcome = |a: &mut Automation, path: &str| {
+        let opened = call(a, "doc_open", json!({ "path": path }))["doc"].as_u64().unwrap();
+        call(a, "doc_unembed_fonts", json!({ "doc": opened, "dry_run": true }))["fonts"][0]["outcome"].clone()
+    };
+    assert_eq!(outcome(&mut a, "plain.pdf"), "unembed", "plain optimizing kept the program, so it could still be unembedded");
+    assert_eq!(outcome(&mut a, "lean.pdf"), "not-embedded", "the copy still embeds the program");
+    let open = call(&mut a, "doc_unembed_fonts", json!({ "doc": doc, "dry_run": true }));
+    assert_eq!(open["unembedded"], 1, "the open document must be unchanged: {open}");
+}
