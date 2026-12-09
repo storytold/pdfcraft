@@ -145,12 +145,14 @@ cargo run --release -p freakreader -- paper.pdf      # the app
 cargo run --release -p freakreader-cli -- --help     # the command-line tool
 ```
 
-Japanese fonts come from [craft-fonts](https://github.com/storytold/craft-fonts), an optional build input. Without it FreakReader still builds and runs, but has no Japanese face:
+The fonts for Japanese, Chinese, Korean, Arabic, Hebrew, Thai, Devanagari and other scripts come from [craft-fonts](https://github.com/storytold/craft-fonts), an optional build input. Clone it into `craft-fonts/` inside this checkout (the folder is ignored by git), at the commit the release workflow pins (`craft-fonts-ref` in `.github/workflows/release.yml`):
 
 ```sh
-git clone https://github.com/storytold/craft-fonts ../craft-fonts
-CRAFT_FONTS_DIR=../craft-fonts cargo run --release -p freakreader -- paper.pdf
+git clone https://github.com/storytold/craft-fonts craft-fonts
+git -C craft-fonts checkout b076417b5880bd4154bd22f00695b1d28c6bea83
 ```
+
+Every build then embeds it, with no variable to set: `.cargo/config.toml` points `CRAFT_FONTS_DIR` at that folder. A `CRAFT_FONTS_DIR` you set yourself wins, so `CRAFT_FONTS_DIR=/path/to/craft-fonts cargo build` uses another checkout. Without the folder FreakReader still builds and runs, with a `building without craft-fonts` warning, but has no face for those scripts. The fonts add about 41 MiB to the app.
 
 Development notes are in [docs/development.md](docs/development.md), and the rules every contributor follows are in [AGENTS.md](AGENTS.md).
 
