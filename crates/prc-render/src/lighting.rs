@@ -1,85 +1,114 @@
-//! The reader-chosen lighting schemes of a 3D view (ISO 32000-1 §13.6.4.5, Tables 309 and 310;
-//! ISO 32000-2 Tables 320 and 321, same values), and how [`crate::render`] shades a surface under
-//! each.
+//! The named lighting schemes a 3D view may select, as sets of infinite lights plus an ambient term.
 //!
-//! Every scheme light is infinite (directional). Faces are lit on both sides, as the headlight lights
-//! them, so a light's direction counts only up to sign. The standard does not say which frame the
-//! directions are in; they are taken in the camera's (x right, y up, z forward), so the lights stay
-//! put as a model turns.
+//! Source: ISO 32000-1 §13.6.4.5, Tables 309 and 310 (ISO 32000-2 §13.6.4.5, Tables 320 and 321), with
+//! the camera axes of §13.6.5.
 //!
-//! Adapted from the author's own MIT-licensed pdfcer (`crates/pdfcer-3d/src/lighting.rs` at commit
-//! `4c155aea`), which was written from the same tables.
+//! # Choices the standard leaves open
+//!
+//! - **Frame.** A table direction `(x, y, z)` is read in the camera frame of §13.6.5: `x` along the
+//!   camera's right, `y` along its up and `z` along its forward axis, so the lights turn with the camera.
+//! - **Camera light.** A light whose table direction is `(0, 0, 0)` is the light attached to the camera:
+//!   it shines from the eye, along the ray to the eye at the shaded point.
+//! - **Normalised directions.** Table directions are scaled to unit length; only their direction counts.
+//! - **Both sides lit.** A light reaches a face by `|n · d|`, so either side of a surface is lit alike.
+//! - **Shading model.** The shade is `ambient + Σ colour · |n · d|` per channel, which then scales the
+//!   surface colour; the ambient term scales the surface colour too. A channel past full saturates.
+//! - **Artwork** means the artwork's own lights; this renderer has none from the model, so it selects
+//!   [`Lighting::Headlight`]. **None** selects [`Lighting::Unlit`]: each surface in its own colour.
 
-use crate::vec3::{Vec3, dot, normalize};
+use crate::Lighting;
+use crate::vec3::{Vec3, add, dot, normalize, scale};
 
-/// A lighting scheme: a `/3DLightingScheme` dictionary's `/Subtype`, as [`crate::Lighting::Scheme`].
-///
-/// `/Artwork` (the model's own lights) and `/None` are not schemes here: [`LightingScheme::lighting_for`]
-/// maps them to [`crate::Lighting::Headlight`] and [`crate::Lighting::Unlit`].
+/// A lighting scheme of ISO 32000-1 Table 310 other than `Artwork` and `None`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum LightingScheme {
-    /// `/White`: three white lights.
+    /// Three blue-grey lights.
     White,
-    /// `/Day`: three daylight lights.
+    /// Three light-grey lights.
     Day,
-    /// `/Night`: three night-coloured lights.
+    /// A yellow, an aqua and a blue light.
     Night,
-    /// `/Hard`: three grey lights and an ambient term.
+    /// Three grey lights and a moderate ambient term.
     Hard,
-    /// `/Primary`: red, green and blue lights.
+    /// A red, a green and a blue light.
     Primary,
-    /// `/Blue`: three blue lights.
+    /// Three blue lights.
     Blue,
-    /// `/Red`: three red lights.
+    /// Three red lights.
     Red,
-    /// `/Cube`: six grey lights along the axes.
+    /// Six grey lights along the major axes.
     Cube,
-    /// `/CAD`: a light at the camera and three more.
+    /// Three grey lights and one at the camera.
     Cad,
-    /// `/Headlamp`: one light at the camera and an ambient term.
+    /// One light at the camera and a low ambient term.
     Headlamp,
 }
 
-/// One infinite light: a DeviceRGB colour and a camera-frame direction. A zero direction shines
-/// along the line of sight, as the headlight does.
-struct Light {
-    colour: Vec3,
-    direction: Vec3,
+/// One infinite light of a scheme: its DeviceRGB colour and its table direction.
+struct Lamp {
+    rgb: Vec3,
+    toward: Vec3,
 }
 
-const fn light(colour: Vec3, direction: Vec3) -> Light {
-    Light { colour, direction }
+/// One scheme's row group of Table 310.
+struct Rig {
+    ambient: Vec3,
+    lamps: &'static [Lamp],
 }
 
-const D1: Vec3 = [-2.0, -1.5, -0.5];
-const D2: Vec3 = [2.0, 1.1, -2.5];
-const UP: Vec3 = [0.0, 0.0, 2.0];
-const AT_CAMERA: Vec3 = [0.0; 3];
-const GREY: Vec3 = [0.4; 3];
+const fn lamp(rgb: Vec3, toward: Vec3) -> Lamp {
+    Lamp { rgb, toward }
+}
 
-const WHITE: [Light; 3] = [light([0.38, 0.38, 0.45], D1), light([0.6, 0.6, 0.67], D2), light([0.5, 0.5, 0.57], [-0.5, 0.0, 2.0])];
-const DAY: [Light; 3] = [light([0.5, 0.5, 0.5], D1), light([0.8, 0.8, 0.9], D2), light([0.9, 0.9, 0.9], [0.02, 0.01, 2.0])];
-const NIGHT: [Light; 3] = [light([1.0, 0.75, 0.39], D1), light([0.31, 0.47, 0.55], D2), light([0.5, 0.5, 1.0], UP)];
-const HARD: [Light; 3] =
-    [light([0.5, 0.5, 0.5], [-1.5, -1.5, -1.5]), light([0.8, 0.8, 0.9], [1.5, 1.5, -1.5]), light([0.9, 0.9, 0.9], [-0.5, 0.0, 2.0])];
-const PRIMARY: [Light; 3] = [light([1.0, 0.2, 0.5], D1), light([0.2, 1.0, 0.5], D2), light([0.0, 0.0, 1.0], UP)];
-const BLUE: [Light; 3] = [light([0.4, 0.4, 0.7], D1), light([0.75, 0.75, 0.95], D2), light([0.7, 0.7, 0.95], UP)];
-const RED: [Light; 3] = [light([0.8, 0.3, 0.4], D1), light([0.95, 0.5, 0.7], D2), light([0.95, 0.4, 0.5], UP)];
-const CUBE: [Light; 6] = [
-    light(GREY, [1.0, 0.01, 0.01]),
-    light(GREY, [0.01, 1.0, 0.01]),
-    light(GREY, [0.01, 0.01, 1.0]),
-    light(GREY, [-1.0, 0.01, 0.01]),
-    light(GREY, [0.01, -1.0, 0.01]),
-    light(GREY, [0.01, 0.01, -1.0]),
-];
-const CAD: [Light; 4] =
-    [light([0.72, 0.72, 0.81], AT_CAMERA), light([0.2, 0.2, 0.2], D1), light([0.32, 0.32, 0.32], D2), light([0.36, 0.36, 0.36], [0.04, 0.01, 2.0])];
-const HEADLAMP: [Light; 1] = [light([0.8, 0.8, 0.9], AT_CAMERA)];
+const DARK: Vec3 = [0.0; 3];
+
+/// Table directions that several schemes repeat for their first, second and third lights.
+const KEY_DIR: Vec3 = [-2.0, -1.5, -0.5];
+const FILL_DIR: Vec3 = [2.0, 1.1, -2.5];
+const BACK_DIR: Vec3 = [0.0, 0.0, 2.0];
+const AT_EYE: Vec3 = [0.0; 3];
+const GREY4: Vec3 = [0.4; 3];
+
+const WHITE: Rig =
+    Rig { ambient: DARK, lamps: &[lamp([0.38, 0.38, 0.45], KEY_DIR), lamp([0.6, 0.6, 0.67], FILL_DIR), lamp([0.5, 0.5, 0.57], [-0.5, 0.0, 2.0])] };
+const DAY: Rig =
+    Rig { ambient: DARK, lamps: &[lamp([0.5, 0.5, 0.5], KEY_DIR), lamp([0.8, 0.8, 0.9], FILL_DIR), lamp([0.9, 0.9, 0.9], [0.02, 0.01, 2.0])] };
+const NIGHT: Rig =
+    Rig { ambient: DARK, lamps: &[lamp([1.0, 0.75, 0.39], KEY_DIR), lamp([0.31, 0.47, 0.55], FILL_DIR), lamp([0.5, 0.5, 1.0], BACK_DIR)] };
+const HARD: Rig = Rig {
+    ambient: [0.5; 3],
+    lamps: &[lamp([0.5, 0.5, 0.5], [-1.5, -1.5, -1.5]), lamp([0.8, 0.8, 0.9], [1.5, 1.5, -1.5]), lamp([0.9, 0.9, 0.9], [-0.5, 0.0, 2.0])],
+};
+const PRIMARY: Rig =
+    Rig { ambient: DARK, lamps: &[lamp([1.0, 0.2, 0.5], KEY_DIR), lamp([0.2, 1.0, 0.5], FILL_DIR), lamp([0.0, 0.0, 1.0], BACK_DIR)] };
+const BLUE: Rig =
+    Rig { ambient: DARK, lamps: &[lamp([0.4, 0.4, 0.7], KEY_DIR), lamp([0.75, 0.75, 0.95], FILL_DIR), lamp([0.7, 0.7, 0.95], BACK_DIR)] };
+const RED: Rig = Rig { ambient: DARK, lamps: &[lamp([0.8, 0.3, 0.4], KEY_DIR), lamp([0.95, 0.5, 0.7], FILL_DIR), lamp([0.95, 0.4, 0.5], BACK_DIR)] };
+const CUBE: Rig = Rig {
+    ambient: DARK,
+    lamps: &[
+        lamp(GREY4, [1.0, 0.01, 0.01]),
+        lamp(GREY4, [0.01, 1.0, 0.01]),
+        lamp(GREY4, [0.01, 0.01, 1.0]),
+        lamp(GREY4, [-1.0, 0.01, 0.01]),
+        lamp(GREY4, [0.01, -1.0, 0.01]),
+        lamp(GREY4, [0.01, 0.01, -1.0]),
+    ],
+};
+const CAD: Rig = Rig {
+    ambient: DARK,
+    lamps: &[
+        lamp([0.72, 0.72, 0.81], AT_EYE),
+        lamp([0.2, 0.2, 0.2], KEY_DIR),
+        lamp([0.32, 0.32, 0.32], FILL_DIR),
+        lamp([0.36, 0.36, 0.36], [0.04, 0.01, 2.0]),
+    ],
+};
+const HEADLAMP: Rig = Rig { ambient: [0.1; 3], lamps: &[lamp([0.8, 0.8, 0.9], AT_EYE)] };
 
 impl LightingScheme {
-    /// Every scheme, in Table 310's order.
+    /// Every scheme, in Table 310 order.
     pub const ALL: [LightingScheme; 10] = [
         LightingScheme::White,
         LightingScheme::Day,
@@ -93,7 +122,7 @@ impl LightingScheme {
         LightingScheme::Headlamp,
     ];
 
-    /// The scheme's `/Subtype` name, e.g. `CAD`.
+    /// The scheme's `Subtype` name, as written in a 3D lighting scheme dictionary.
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
@@ -110,29 +139,26 @@ impl LightingScheme {
         }
     }
 
-    /// How a view whose `/LS` dictionary has `/Subtype` `name` is lit: `Artwork` (the model's own
-    /// lights, which this crate does not read yet) is the headlight, `None` is unlit, and a scheme
-    /// name is that scheme. `None` for a name Table 310 does not list, whose dictionary a reader
-    /// ignores (so the artwork's lighting applies).
+    /// The lighting a dictionary's `Subtype` name selects: `Artwork` and `None` as the module docs
+    /// say, a Table 310 scheme as itself, and `None` for a name the table does not list (the
+    /// dictionary is then ignored). Names match exactly, case included.
     #[must_use]
-    pub fn lighting_for(name: &str) -> Option<crate::Lighting> {
+    pub fn lighting_for(name: &str) -> Option<Lighting> {
         match name {
-            "Artwork" => Some(crate::Lighting::Headlight),
-            "None" => Some(crate::Lighting::Unlit),
-            _ => LightingScheme::ALL.into_iter().find(|s| s.name() == name).map(crate::Lighting::Scheme),
+            "Artwork" => Some(Lighting::Headlight),
+            "None" => Some(Lighting::Unlit),
+            other => {
+                for scheme in LightingScheme::ALL {
+                    if scheme.name() == other {
+                        return Some(Lighting::Scheme(scheme));
+                    }
+                }
+                None
+            }
         }
     }
 
-    /// The ambient term added to every surface, each channel 0–1.
-    fn ambient(self) -> Vec3 {
-        match self {
-            LightingScheme::Hard => [0.5; 3],
-            LightingScheme::Headlamp => [0.1; 3],
-            _ => [0.0; 3],
-        }
-    }
-
-    fn lights(self) -> &'static [Light] {
+    fn rig(self) -> &'static Rig {
         match self {
             LightingScheme::White => &WHITE,
             LightingScheme::Day => &DAY,
@@ -148,39 +174,44 @@ impl LightingScheme {
     }
 }
 
-/// A scheme resolved against one camera: world-space unit light directions (`None` along the line
-/// of sight) and their colours.
+/// Where a placed light shines from.
+enum Beam {
+    /// A fixed world direction, unit length.
+    Fixed(Vec3),
+    /// From the eye.
+    Eye,
+}
+
+/// A scheme's lights placed in world space for one camera.
 pub(crate) struct SchemeShader {
     ambient: Vec3,
-    lights: Vec<(Option<Vec3>, Vec3)>,
+    beams: Vec<(Vec3, Beam)>,
+    /// Unit vector from the scene back toward the camera, for the camera light when no ray is given.
+    back: Vec3,
 }
 
 impl SchemeShader {
-    /// Turns `scheme`'s camera-frame directions into world space through `basis` (right, up,
-    /// forward).
+    /// `scheme`'s lights for a camera whose world-space right, up and forward axes are `basis`.
     pub(crate) fn new(scheme: LightingScheme, basis: &[Vec3; 3]) -> SchemeShader {
-        let [right, up, forward] = basis;
-        let to_world = |[x, y, z]: Vec3| [0, 1, 2].map(|i| x * at(right, i) + y * at(up, i) + z * at(forward, i));
-        let lights = scheme.lights().iter().map(|l| (normalize(to_world(l.direction)), l.colour)).collect();
-        SchemeShader { ambient: scheme.ambient(), lights }
+        let [right, up, forward] = *basis;
+        let to_world = |[x, y, z]: Vec3| add(add(scale(right, x), scale(up, y)), scale(forward, z));
+        let rig = scheme.rig();
+        let beams = rig.lamps.iter().map(|l| (l.rgb, normalize(to_world(l.toward)).map_or(Beam::Eye, Beam::Fixed))).collect();
+        SchemeShader { ambient: rig.ambient, beams, back: scale(forward, -1.0) }
     }
 
-    /// The per-channel factor for a surface with unit normal `n`; `towards` points to the eye.
-    /// The pixel saturates at full colour, so the factor is not clamped here.
+    /// The per-channel light reaching a surface with unit normal `n`; `towards` is the unit
+    /// direction from the surface to the eye, when there is one.
     pub(crate) fn shade(&self, n: Vec3, towards: Option<Vec3>) -> Vec3 {
-        let mut out = self.ambient;
-        for (direction, colour) in &self.lights {
-            let k = direction.or(towards).map_or(1.0, |d| dot(n, d).abs().min(1.0));
-            for (o, c) in out.iter_mut().zip(colour) {
-                *o += c * k;
-            }
-        }
-        out
+        let eye = towards.unwrap_or(self.back);
+        self.beams.iter().fold(self.ambient, |sum, (rgb, beam)| {
+            let d = match beam {
+                Beam::Fixed(d) => *d,
+                Beam::Eye => eye,
+            };
+            add(sum, scale(*rgb, dot(n, d).abs().min(1.0)))
+        })
     }
-}
-
-fn at(v: &Vec3, i: usize) -> f64 {
-    v.get(i).copied().unwrap_or(0.0)
 }
 
 #[cfg(test)]
