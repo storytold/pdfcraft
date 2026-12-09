@@ -76,7 +76,7 @@ pub struct DxfOptions {
     /// Recognise circular cubics as CIRCLE and ARC entities.
     pub fit_arcs: bool,
     /// How far (PDF points, before scaling) a curve may stray from the arc or chords written
-    /// for it.
+    /// for it. Must be above zero.
     pub tolerance: f64,
     /// R12 has no SPLINE: a cubic that is not an arc is written as chords.
     pub version: DxfVersion,
@@ -112,7 +112,7 @@ pub struct DxfOutcome {
 pub enum DxfError {
     /// The document has no page at that index.
     NoPage,
-    /// The scale is not a finite number above zero, the tolerance is not finite, or the page
+    /// The scale or the tolerance is not a finite number above zero, or the page
     /// or the drawing on it is too large at that scale for finite coordinates.
     BadOptions,
 }
@@ -122,7 +122,7 @@ impl std::fmt::Display for DxfError {
         f.write_str(match self {
             DxfError::NoPage => "the page does not exist",
             DxfError::BadOptions => {
-                "the DXF scale must be a finite number above zero that keeps the page and its drawing finite, and the tolerance finite"
+                "the DXF scale must be a finite number above zero that keeps the page and its drawing finite, and the tolerance a finite number above zero"
             }
         })
     }
@@ -138,7 +138,7 @@ pub fn dxf(doc: &Document, index: usize, opts: &DxfOptions) -> Result<(Vec<u8>, 
 /// [`dxf`], within `limits`. A limit that is reached ends the export there and sets
 /// [`DxfOutcome::truncated`].
 pub fn dxf_within(doc: &Document, index: usize, opts: &DxfOptions, limits: DxfLimits) -> Result<(Vec<u8>, DxfOutcome), DxfError> {
-    if !(opts.scale.is_finite() && opts.scale > 0.0 && opts.tolerance.is_finite()) {
+    if !(opts.scale.is_finite() && opts.scale > 0.0 && opts.tolerance.is_finite() && opts.tolerance > 0.0) {
         return Err(DxfError::BadOptions);
     }
     let page = pdfcraft_model::page_at(doc, index).ok_or(DxfError::NoPage)?;
@@ -175,7 +175,7 @@ fn write(walked: &walk::Walked, size: [f64; 2], opts: &DxfOptions, max_points: u
     if drawn.is_none() && !walked.subpaths.is_empty() {
         return Err(DxfError::BadOptions);
     }
-    let fit = fit::Fit { scale: s, fit_arcs: opts.fit_arcs, tolerance: opts.tolerance.abs(), splines: opts.version > DxfVersion::R12 };
+    let fit = fit::Fit { scale: s, fit_arcs: opts.fit_arcs, tolerance: opts.tolerance, splines: opts.version > DxfVersion::R12 };
     let mut out = fit::Out::new(outcome, max_points);
     for sp in &walked.subpaths {
         if out.full {

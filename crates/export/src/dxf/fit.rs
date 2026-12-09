@@ -132,6 +132,9 @@ fn end_of(seg: Seg) -> Pt {
 /// to the run. `true` when it was written as its own entity.
 fn curve(q: [Pt; 4], fit: &Fit, run: &mut Vec<Pt>, out: &mut Out) -> bool {
     let arc = if fit.fit_arcs { arc_fit(q, fit.tolerance) } else { None };
+    // A shallow arc's centre can lie far outside its points: an arc that does not scale to
+    // finite numbers is written as a spline or chords instead.
+    let arc = arc.filter(|(c, r, ..)| scaled(*c, fit.scale).iter().all(|v| v.is_finite()) && (r * fit.scale).is_finite());
     if let Some((c, r, a0, a1)) = arc {
         flush(run, false, fit.scale, out);
         let arc = EntityKind::Arc { center: scaled(c, fit.scale), radius: r * fit.scale, start_angle: a0, end_angle: a1 };
@@ -196,9 +199,11 @@ fn spline(q: [Pt; 4], s: f64) -> Spline {
 }
 
 /// The cubic's points at `t = 1/n … 1`, `n` from Wang's bound so the chords stay within
-/// `tol`; `None` when that takes more than `max` points.
+/// `tol`; `None` when that takes more than `max` points, or `tol` is not above zero.
 pub(crate) fn flatten(q: [Pt; 4], tol: f64, max: usize) -> Option<Vec<Pt>> {
-    let tol = if tol.is_finite() && tol > 0.0 { tol } else { 0.05 };
+    if tol.is_nan() || tol <= 0.0 {
+        return None;
+    }
     let dd = |a: Pt, b: Pt, c: Pt| (a.x - 2.0 * b.x + c.x).hypot(a.y - 2.0 * b.y + c.y);
     // Each bound is checked on its own: `f64::max` would hide a NaN behind the other value.
     let (m0, m1) = (dd(q[0], q[1], q[2]), dd(q[1], q[2], q[3]));

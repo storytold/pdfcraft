@@ -179,6 +179,11 @@ fn the_drawing_scale_multiplies_through_to_the_coordinates() {
     assert!((width(2.0) / width(1.0) - 2.0).abs() < 1e-9);
     assert_eq!(dxf(&page("", "", &[]), 0, &DxfOptions { scale: 0.0, ..R2000 }), Err(DxfError::BadOptions));
     assert_eq!(dxf(&page("", "", &[]), 0, &DxfOptions { scale: f64::NAN, ..R2000 }), Err(DxfError::BadOptions));
+    // A tolerance of zero or less cannot be met by chords, and is not swapped for a looser one.
+    for tolerance in [0.0, -0.0, -1.0] {
+        let opts = DxfOptions { tolerance, version: DxfVersion::R12, ..R2000 };
+        assert_eq!(dxf(&page("0 0 m 0 10 10 10 10 0 c S", "", &[]), 0, &opts), Err(DxfError::BadOptions), "{tolerance}");
+    }
     assert_eq!(dxf(&page("", "", &[]), 1, &R2000), Err(DxfError::NoPage));
 }
 
@@ -373,6 +378,29 @@ fn a_drawing_that_scales_past_finite_is_refused() {
     assert!(dxf(&d, 0, &R2000).is_ok());
 }
 
+/// A shallow arc whose centre is far outside its points: at a scale where the points stay
+/// finite but the centre does not, it is written another way, never with an infinite centre.
+#[test]
+fn an_arc_whose_centre_scales_past_finite_is_not_written_as_an_arc() {
+    let (r, c) = (1.0e6, [500.0, 500.0 - 1.0e6]);
+    let half = (500.0_f64 / r).asin();
+    let (a0, a1) = (std::f64::consts::FRAC_PI_2 + half, std::f64::consts::FRAC_PI_2 - half);
+    let k = 4.0 / 3.0 * ((a1 - a0) / 4.0).tan() * r;
+    let at = |a: f64| [c[0] + r * a.cos(), c[1] + r * a.sin()];
+    let (p0, p3) = (at(a0), at(a1));
+    let p1 = [p0[0] - k * a0.sin(), p0[1] + k * a0.cos()];
+    let p2 = [p3[0] + k * a1.sin(), p3[1] - k * a1.cos()];
+    let content = format!("{} {} m {} {} {} {} {} {} c S", p0[0], p0[1], p1[0], p1[1], p2[0], p2[1], p3[0], p3[1]);
+    // At scale 1 it is an arc.
+    let (file, _) = export(&content, &POINTS);
+    assert!(matches!(entities(&file).as_slice(), [EntityKind::Arc { .. }]), "{:?}", entities(&file));
+    let big = DxfOptions { scale: 72.0e305, ..POINTS };
+    let (file, _) = export(&content, &big);
+    let found = entities(&file);
+    let [EntityKind::Spline(sp)] = found.as_slice() else { panic!("{found:?}") };
+    assert!(sp.control.iter().flatten().all(|v| v.is_finite()), "{sp:?}");
+}
+
 #[test]
 fn a_form_drawing_itself_under_two_names_is_entered_once() {
     let f = form("0 0 m 1 0 l S /F Do /G Do", "/Resources << /XObject << /F 5 0 R /G 5 0 R >> >>");
@@ -435,6 +463,33 @@ fn to_segment(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
     (p[0] - a[0] - t * dx).hypot(p[1] - a[1] - t * dy)
 }
 
+/// A form that draws itself at the depth limit is skipped as a cycle, not taken for a limit
+/// reached: the walk goes on to the page content after it.
+#[test]
+fn a_cycle_at_the_depth_limit_does_not_end_the_walk() {
+    // Forms 5 to 36 nest 32 deep; the last one draws itself.
+    let forms: Vec<String> = (5..37)
+        .map(|n| {
+            let next = if n == 36 { n } else { n + 1 };
+            let body = if n == 36 { "0 0 m 10 0 l S /F Do" } else { "/F Do" };
+            form(body, &format!("/Resources << /XObject << /F {next} 0 R >> >>"))
+        })
+        .collect();
+    let extra: Vec<&str> = forms.iter().map(String::as_str).collect();
+    let d = page("/F Do 500 500 m 600 500 l S", "", &extra);
+    let (file, outcome) = dxf(&d, 0, &R2000).unwrap();
+    assert!(!outcome.truncated);
+    let found = entities(&file);
+    let tops: Vec<f64> = found
+        .iter()
+        .filter_map(|k| match k {
+            EntityKind::LwPolyline(p) => p.vertices.first().map(|v| v.y),
+            _ => None,
+        })
+        .collect();
+    assert!(tops.iter().any(|y| *y > 100.0), "the page's own line after the form is drawn: {found:?}");
+}
+
 /// R12 chords stay within the tolerance however many it takes; one the point cap can't hold
 /// ends the export as truncated rather than being written coarser.
 #[test]
@@ -468,6 +523,9 @@ fn a_cubic_with_no_finite_bound_gives_no_chords() {
     let p = |x: f64, y: f64| super::fit::Pt { x, y };
     let ok = [p(0.0, 0.0), p(0.0, 10.0), p(10.0, 10.0), p(10.0, 0.0)];
     assert!(super::fit::flatten(ok, 0.05, 1000).is_some());
+    for tol in [0.0, -0.05, f64::NAN] {
+        assert!(super::fit::flatten(ok, tol, 1000).is_none(), "{tol}");
+    }
     // One bad control point: a NaN in either second difference, alone or beside a finite one.
     for bad in [p(nan, 0.0), p(0.0, nan), p(inf, 0.0)] {
         for at in 0..4 {

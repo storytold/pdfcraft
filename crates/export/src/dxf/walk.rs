@@ -166,12 +166,17 @@ impl Walker<'_> {
         match s.dict.name(b"Subtype") {
             Some(b"Image") => self.out.images = self.out.images.saturating_add(1),
             Some(b"Form") => {
+                // A form already being drawn is skipped before any limit is spent on it, so a
+                // cycle never reads as a limit reached.
+                if r.is_some_and(|r| self.seen.contains(&r)) {
+                    return;
+                }
                 if depth >= MAX_DEPTH || !self.budget.enter_form() {
                     self.out.truncated = true;
                     return;
                 }
-                if r.is_some_and(|r| !self.seen.insert(r)) {
-                    return;
+                if let Some(r) = r {
+                    self.seen.insert(r);
                 }
                 let fm = s.dict.get(b"Matrix").map(|o| self.doc.resolve(o));
                 let fm = fm.as_ref().and_then(|o| o.as_array()).and_then(|a| Matrix::from_operands(a)).unwrap_or_default();
