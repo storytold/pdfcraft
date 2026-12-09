@@ -633,7 +633,13 @@ impl CanvasPosition {
     fn top(&self, h: &Harness<'static, PdfCraftApp>) -> f32 {
         match self.grid {
             Some((columns, row_pitch)) => {
-                let (page, top) = Self::grid_cells(h).into_iter().next().expect("a rendered grid cell");
+                let cells = Self::grid_cells(h);
+                // AccessKit bounds are clamped into the clip a node shows under, so a first row scrolled partly out
+                // of view reports the clip's top edge, not its own. A later rendered row is inside the view: measure
+                // from it and count back its rows.
+                let first_top = cells.iter().map(|(_, top)| *top).fold(f32::INFINITY, f32::min);
+                let (page, top) =
+                    cells.iter().copied().find(|(_, top)| *top > first_top + 1.0).or_else(|| cells.first().copied()).expect("a rendered grid cell");
                 top - ((page - 1) / columns) as f32 * row_pitch
             }
             None => h.state().views[0].page_screen_rect(0).expect("the zoomed viewer page remains visible").top(),
