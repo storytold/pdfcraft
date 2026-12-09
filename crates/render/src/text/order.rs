@@ -139,6 +139,82 @@ pub(super) fn mark_barcode_rows(segs: &mut [Seg]) {
     }
 }
 
+/// Lines starting at one left edge that make a column: at least this many, each within
+/// [`COLUMN_LINE_STEP`] line heights of the next.
+const COLUMN_LINES: usize = 3;
+const COLUMN_LINE_STEP: f32 = 3.0;
+
+/// A strip of white space between two columns, too narrow to tell from a word gap by its width
+/// alone: text left of `x` belongs to the left column and text from `x` on to the right one,
+/// between `top` and `bottom`.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Gutter {
+    x: f32,
+    top: f32,
+    bottom: f32,
+}
+
+/// The gutters between columns of `segs` (see [`Gutter`]). A column is [`COLUMN_LINES`] or more
+/// segments starting at one left edge; a gutter lies where one column's segments all end before
+/// another column's left edge, over the height both columns share.
+pub(super) fn gutters(segs: &[Seg]) -> Vec<Gutter> {
+    struct Column {
+        left: f32,
+        right: f32,
+        top: f32,
+        bottom: f32,
+    }
+    let mut heights: Vec<f32> = segs.iter().map(|s| s.h).collect();
+    heights.sort_by(f32::total_cmp);
+    let Some(&h) = heights.get(heights.len() / 2) else { return Vec::new() };
+    let tolerance = h * 0.3;
+    let mut by_left: Vec<&Seg> = segs.iter().filter(|s| !s.barcode).collect();
+    by_left.sort_by(|a, b| a.bbox[0].total_cmp(&b.bbox[0]));
+    let mut columns = Vec::new();
+    let mut start = 0;
+    while start < by_left.len() {
+        let mut end = start + 1;
+        while end < by_left.len() && by_left[end].bbox[0] - by_left[end - 1].bbox[0] <= tolerance {
+            end += 1;
+        }
+        let mut edge: Vec<&Seg> = by_left[start..end].to_vec();
+        edge.sort_by(|a, b| a.cy().total_cmp(&b.cy()));
+        let mut first = 0;
+        for i in 1..=edge.len() {
+            if i == edge.len() || edge[i].cy() - edge[i - 1].cy() > edge[i - 1].h * COLUMN_LINE_STEP {
+                let lines = &edge[first..i];
+                if lines.len() >= COLUMN_LINES {
+                    columns.push(Column {
+                        left: lines.iter().map(|s| s.bbox[0]).fold(f32::INFINITY, f32::min),
+                        right: lines.iter().map(|s| s.ink.max(s.bbox[0])).fold(f32::NEG_INFINITY, f32::max),
+                        top: lines.iter().map(|s| s.bbox[1]).fold(f32::INFINITY, f32::min),
+                        bottom: lines.iter().map(|s| s.bbox[3]).fold(f32::NEG_INFINITY, f32::max),
+                    });
+                }
+                first = i;
+            }
+        }
+        start = end;
+    }
+    let mut out = Vec::new();
+    for a in &columns {
+        for b in &columns {
+            let (top, bottom) = (a.top.max(b.top), a.bottom.min(b.bottom));
+            if a.left < b.left && a.right < b.left && top < bottom {
+                out.push(Gutter { x: b.left - tolerance, top, bottom });
+            }
+        }
+    }
+    out
+}
+
+/// Whether segments `a` and `b`, on one baseline, lie on the two sides of a gutter.
+pub(super) fn across_gutter(gutters: &[Gutter], a: &Seg, b: &Seg) -> bool {
+    let (left, right) = if a.bbox[0] <= b.bbox[0] { (a, b) } else { (b, a) };
+    let cy = left.cy();
+    gutters.iter().any(|g| g.top <= cy && cy <= g.bottom && left.ink.max(left.bbox[0]) < g.x && right.bbox[0] >= g.x)
+}
+
 /// Which of the rows of text `rows`, each as its glyph count and box, are rows of a barcode drawn
 /// with a font: runs of at least [`BARCODE_ROWS`] rows of one glyph count, height, left and right
 /// edge, each starting where the one above ends. Text set solid still has lines of different
