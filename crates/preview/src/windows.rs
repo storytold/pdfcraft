@@ -336,6 +336,14 @@ fn reparent_pane(pane: HWND, host: HWND, mut rect: RECT) {
             rect = client;
         }
     }
+    if rect_size(&rect).is_err() {
+        // The new host has no size yet either: follow it until it has one, as a new pane does.
+        // SAFETY: `pane` is a window this thread created.
+        unsafe {
+            let _ = SetTimer(Some(pane), SIZE_TIMER, 200, None);
+        }
+        return;
+    }
     resize_pane(pane, rect);
 }
 
@@ -915,6 +923,29 @@ mod tests {
             preview.SetWindow(second, &RECT { left: 0, top: 0, right: 200, bottom: 200 }).unwrap();
             assert!(wait_until(|| child_of(second) == Some(pane) && client_size(pane) == (200, 200)), "the window moved to the new host");
             assert!(child_of(first).is_none());
+            preview.Unload().unwrap();
+            assert!(wait_until(|| child_of(second).is_none()));
+            let _ = DestroyWindow(first);
+            let _ = DestroyWindow(second);
+        }
+    }
+
+    /// A new host without a size yet gets the window, which takes the host's size once it has one.
+    #[test]
+    fn a_second_host_without_a_size_yet_gets_the_pane_when_it_has_one() {
+        let (_init, preview) = loaded_preview("1 1 0 rg 0 0 50 50 re f");
+        // SAFETY: COM calls on interfaces this test owns; both host windows live until the end.
+        unsafe {
+            let first = preview_host_window(100, 100).expect("a first host window");
+            let second = preview_host_window(0, 0).expect("a second host window without a size");
+            preview.SetWindow(first, &RECT { left: 0, top: 0, right: 100, bottom: 100 }).unwrap();
+            preview.DoPreview().unwrap();
+            assert!(wait_until(|| child_of(first).is_some()));
+            let pane = child_of(first).unwrap();
+            preview.SetWindow(second, &RECT::default()).unwrap();
+            assert!(wait_until(|| child_of(second) == Some(pane)), "the window moved to the new host");
+            MoveWindow(second, 0, 0, 200, 150, false).unwrap();
+            assert!(wait_until(|| client_size(pane) == (200, 150)), "the window takes the host's size once it has one");
             preview.Unload().unwrap();
             assert!(wait_until(|| child_of(second).is_none()));
             let _ = DestroyWindow(first);
