@@ -139,9 +139,10 @@ fn coded_samples(
     defaults: bool,
     budget: &mut ImageBudget,
 ) -> Option<(Vec<u8>, usize, Option<&'static str>)> {
-    // Data in another file: a reader may draw it instead of the copy cleared here, so the covered
-    // pixels would stay on the page.
-    if matches!(s.dict.get(b"ImageMask"), Some(Object::Bool(true))) || data_elsewhere(doc, s) {
+    // Where panics abort (the web build) the decoders give nothing, so the image is removed before
+    // it pays: a payment past the allowance would refuse the whole run. Data in another file: a
+    // reader may draw it instead of the copy cleared here, so the covered pixels would stay.
+    if cfg!(panic = "abort") || matches!(s.dict.get(b"ImageMask"), Some(Object::Bool(true))) || data_elsewhere(doc, s) {
         return None;
     }
     let pixels = (w as u64).saturating_mul(h as u64);
