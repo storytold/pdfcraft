@@ -38,5 +38,5 @@ pdfcraft-testkit = { workspace = true }
 pdfcraft-render = { workspace = true }
 
 [features]
-default = ["wingman"]
+default = []
 wingman = []

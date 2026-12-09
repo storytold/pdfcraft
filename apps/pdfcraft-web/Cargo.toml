@@ -28,4 +28,4 @@ js-sys = "0.3"
 
 [features]
 default = ["wingman"]
-wingman = []
+wingman = ["pdfcraft-ui-egui/wingman"]

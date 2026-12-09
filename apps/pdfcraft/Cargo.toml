@@ -83,4 +83,4 @@ craft-update = { workspace = true }
 
 [features]
 default = ["wingman"]
-wingman = []
+wingman = ["pdfcraft-automation/wingman", "pdfcraft-engine/wingman", "pdfcraft-ui-egui/wingman"]

@@ -71,5 +71,5 @@ pdfcraft-testkit = { workspace = true }
 pdfcraft-filters = { workspace = true }
 
 [features]
-default = ["wingman"]
-wingman = []
+default = []
+wingman = ["pdfcraft-redact/wingman", "pdfcraft-render/wingman", "pdfcraft-sign/wingman"]

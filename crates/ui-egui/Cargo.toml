@@ -128,5 +128,5 @@ craft-update = { workspace = true, features = ["screen-testing"] }
 tempfile = "3.27"
 
 [features]
-default = ["wingman"]
-wingman = []
+default = []
+wingman = ["pdfcraft-engine/wingman", "pdfcraft-render/wingman"]

@@ -48,5 +48,5 @@ pdfcraft-testkit = { workspace = true }
 flate2 = { workspace = true }
 
 [features]
-default = ["wingman"]
+default = []
 wingman = []

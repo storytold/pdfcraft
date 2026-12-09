@@ -28,8 +28,8 @@ craft-mcp-server = { workspace = true, optional = true }
 
 
 [features]
-wingman = []
-default = ["mcp", "wingman"]
+wingman = ["pdfcraft-engine/wingman", "pdfcraft-render/wingman"]
+default = ["mcp"]
 # The MCP server module. Opt-in at run time either way; disable to leave it out of the build.
 mcp = ["dep:base64", "dep:craft-jsonrpc", "dep:craft-mcp-server"]
 
