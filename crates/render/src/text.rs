@@ -711,10 +711,10 @@ impl PageText {
         let mut previous: Option<(usize, &TextGlyph)> = None;
         for &i in glyphs {
             let (Some(g), Some(&line)) = (self.glyphs.get(i), self.line_of.get(i)) else { continue };
-            let apart = previous.is_some_and(|(k, p)| {
-                let h = (p.rect[3] - p.rect[1]).max(g.rect[3] - g.rect[1]);
-                let known = matches!((cell(k), cell(i)), (Some(a), Some(b)) if a != b);
-                g.rect[0] - p.rect[2] >= CELL_GAP * h || known
+            // Two glyphs in cells the graph knows are apart exactly when the cells differ; else a wide gap parts them.
+            let apart = previous.is_some_and(|(k, p)| match (cell(k), cell(i)) {
+                (Some(a), Some(b)) => a != b,
+                _ => g.rect[0] - p.rect[2] >= CELL_GAP * (p.rect[3] - p.rect[1]).max(g.rect[3] - g.rect[1]),
             });
             previous = Some((i, g));
             match (lines.last_mut(), line_ids.last()) {

@@ -513,7 +513,12 @@ fn finish(req: RenderRequest, start: Stopwatch, r: Result<Output, (String, bool)
     }
 }
 
-fn warning_settings(settings: &InterpreterSettings, warnings: Arc<Mutex<Vec<RenderWarning>>>) -> InterpreterSettings {
+/// `undrawn`, when given, is set when an image could not be decoded (which is no warning of a page's render).
+fn warning_settings(
+    settings: &InterpreterSettings,
+    warnings: Arc<Mutex<Vec<RenderWarning>>>,
+    undrawn: Option<Arc<std::sync::atomic::AtomicBool>>,
+) -> InterpreterSettings {
     let target = warnings.clone();
     let extended_target = warnings;
     InterpreterSettings {
@@ -522,7 +527,13 @@ fn warning_settings(settings: &InterpreterSettings, warnings: Arc<Mutex<Vec<Rend
             // exhausted budget: each warning is recorded once per page.
             let warning = match warning {
                 InterpreterWarning::ContentTruncated => RenderWarning::ContentTruncated,
-                InterpreterWarning::UnsupportedFont | InterpreterWarning::ImageDecodeFailure => return,
+                InterpreterWarning::ImageDecodeFailure => {
+                    if let Some(undrawn) = &undrawn {
+                        undrawn.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    return;
+                }
+                InterpreterWarning::UnsupportedFont => return,
             };
             let mut warnings = lock(&target);
             if !warnings.contains(&warning) {
@@ -615,10 +626,12 @@ impl PageRenderer {
         let settings = detector.settings();
         let config = std::mem::replace(&mut self.config, detector);
         let settings = std::mem::replace(&mut self.settings, settings);
-        let raster = self.render(RenderRequest { page, scale, ..RenderRequest::default() });
+        // A picture that couldn't be decoded is missing from the raster: what the model saw is not the page.
+        let undrawn = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let raster = self.render_noting(RenderRequest { page, scale, ..RenderRequest::default() }, Some(undrawn.clone()));
         self.config = config;
         self.settings = settings;
-        if raster.error.is_some() || !raster.warnings.is_empty() {
+        if raster.error.is_some() || !raster.warnings.is_empty() || undrawn.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(VisionError::Raster);
         }
         let rgb = opaque_rgb(raster.width, raster.height, &raster.rgba)?;
@@ -637,6 +650,11 @@ impl PageRenderer {
 
     /// Render one page. Never panics.
     pub fn render(&mut self, req: RenderRequest) -> RenderedPage {
+        self.render_noting(req, None)
+    }
+
+    /// [`Self::render`], setting `undrawn` when an image could not be decoded.
+    fn render_noting(&mut self, req: RenderRequest, undrawn: Option<Arc<std::sync::atomic::AtomicBool>>) -> RenderedPage {
         let start = Stopwatch::start();
         if self.pdf.is_some() {
             self.stats.render_requests += 1;
@@ -656,7 +674,7 @@ impl PageRenderer {
         };
         let cache = RenderCache::new();
         let warnings = Arc::new(Mutex::new(Vec::new()));
-        let settings = warning_settings(&self.settings, warnings.clone());
+        let settings = warning_settings(&self.settings, warnings.clone(), undrawn);
         let r = render_page(pdf, &cache, &settings, &self.config, req);
         let warnings = take_warnings(&warnings);
         if matches!(r, Err((_, true))) {

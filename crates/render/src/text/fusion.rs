@@ -6,7 +6,7 @@
 //! native ones, and a line no region claims keeps its native region.
 
 use super::graph::Zone;
-use super::{LayoutLine, PageLayout, PageText, RegionKind};
+use super::{LayoutLine, PageLayout, PageText, RegionKind, TextGlyph};
 use crate::vision::{LayoutClass, VisionRegion};
 
 /// Predictions looked at, at most (the model's own output limit).
@@ -46,16 +46,25 @@ impl PageText {
     /// above any region of another kind that does too. Ties go to the earlier prediction.
     fn zone_of(&self, line: &LayoutLine, candidates: &[Candidate]) -> Option<Zone> {
         let glyphs = self.glyphs.get(line.glyphs.clone())?;
-        let step = glyphs.len().div_ceil(SAMPLES).max(1);
-        let samples: Vec<[Point; 4]> =
-            glyphs.iter().step_by(step).filter(|g| !g.text.trim().is_empty()).map(|g| g.quad.map(|p| p.map(f64::from))).collect();
-        if samples.is_empty() {
+        // Up to SAMPLES of the line's inked glyphs, spread along it (blanks are dropped first, so a line of spaces
+        // between its letters is still sampled at its letters), each weighed by its area.
+        let inked: Vec<&TextGlyph> = glyphs.iter().filter(|g| !g.text.trim().is_empty()).collect();
+        let step = inked.len().div_ceil(SAMPLES).max(1);
+        let samples: Vec<([Point; 4], f64)> = inked
+            .iter()
+            .step_by(step)
+            .map(|g| g.quad.map(|p| p.map(f64::from)))
+            .map(|q| (q, signed_area(&q).abs()))
+            .filter(|(_, area)| area.is_finite())
+            .collect();
+        let total: f64 = samples.iter().map(|(_, area)| area).sum();
+        if samples.is_empty() || total <= 0.0 || !total.is_finite() {
             return None;
         }
         let mut best: Option<(&Candidate, f64)> = None;
         let mut rival = 0.0_f64;
         for candidate in candidates.iter().filter(|c| intersection(line.bounds, c.bounds) > 0.0) {
-            let cover = samples.iter().map(|q| coverage(q, &candidate.quad)).sum::<f64>() / samples.len() as f64;
+            let cover = samples.iter().map(|(q, area)| coverage(q, &candidate.quad) * area).sum::<f64>() / total;
             if cover < COVERED {
                 continue;
             }

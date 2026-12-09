@@ -4769,6 +4769,41 @@ fn a_jbig2_image_drawn_on_its_own_that_a_limit_refuses_is_a_failed_image() {
     assert_eq!(warnings(raster, (65535, 65535)), failed, "an image past the renderer's bound on pixels");
 }
 
+/// A layout model is not run on a raster missing a picture that could not be decoded: what it would see is not the
+/// page. The page's own render still draws the rest of it, without a warning.
+#[test]
+fn layout_detection_refuses_a_raster_missing_an_undecodable_image() {
+    use crate::vision::{LayoutProvider, VisionError, VisionImage, VisionRegion};
+    struct Never;
+    impl LayoutProvider for Never {
+        fn revision(&self) -> &'static str {
+            "never"
+        }
+        fn detect(&self, _: VisionImage<'_>) -> Result<Vec<VisionRegion>, VisionError> {
+            Ok(Vec::new())
+        }
+    }
+    let content = "q 20 0 0 20 5 5 cm /Im Do Q";
+    // A damaged JPEG.
+    let data = b"not a JPEG";
+    let mut pdf = format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Contents 4 0 R /Resources << /XObject << /Im 5 0 R >> >> >> endobj\n\
+         4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n\
+         5 0 obj << /Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /DCTDecode /Length {} >> stream\n",
+        content.len(),
+        data.len()
+    )
+    .into_bytes();
+    pdf.extend_from_slice(data);
+    pdf.extend_from_slice(b"\nendstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n");
+    let bytes = Arc::new(pdf);
+    let page = PageRenderer::new(bytes.clone(), RenderConfig::default()).render(RenderRequest::default());
+    assert!(page.error.is_none() && page.warnings.is_empty(), "{page:?}");
+    let detected = PageRenderer::new(bytes, RenderConfig::default()).detect_layout(0, &Never);
+    assert!(matches!(detected, Err(VisionError::Raster)), "{detected:?}");
+}
+
 /// What refused one image says nothing of the next: after a picture one of the decoder's limits
 /// refused, a stencil mask and a soft mask whose filters fail before JBIG2 is reached (LZW data that
 /// doesn't decode) are bad, not refused by a limit, on that page and on the next. The decoder's

@@ -74,6 +74,9 @@ pub(super) struct Evidence {
     draws: Vec<NativeGlyph>,
     rulings: Vec<Ruling>,
     marks: Vec<(usize, i32)>,
+    /// The depth of the outermost open marked-content ID too deeply nested to be kept: the glyphs inside it are
+    /// attributed to no ID, not to the one outside it.
+    dropped: Option<usize>,
     pub(super) ordinal: u64,
     pub(super) annotation: bool,
     truncated: bool,
@@ -81,14 +84,19 @@ pub(super) struct Evidence {
 
 impl Evidence {
     pub(super) fn mark(&mut self, depth: usize, mcid: Option<i32>) {
-        if depth <= MAX_MARKED_DEPTH
-            && let Some(id) = mcid.filter(|&id| id >= 0)
-        {
+        let Some(id) = mcid.filter(|&id| id >= 0) else { return };
+        if depth <= MAX_MARKED_DEPTH {
             self.marks.push((depth, id));
+        } else {
+            self.truncated = true;
+            self.dropped.get_or_insert(depth);
         }
     }
 
     pub(super) fn unmark(&mut self, depth: usize) {
+        if self.dropped == Some(depth) {
+            self.dropped = None;
+        }
         if self.marks.last().is_some_and(|&(at, _)| at == depth) {
             self.marks.pop();
         }
@@ -96,6 +104,7 @@ impl Evidence {
 
     pub(super) fn begin_annotations(&mut self) {
         self.marks.clear();
+        self.dropped = None;
         self.annotation = true;
     }
 
@@ -105,7 +114,7 @@ impl Evidence {
             return GlyphSource::default();
         }
         let start = self.draws.len() as u32;
-        draw.mcid = self.marks.last().map(|&(_, id)| id);
+        draw.mcid = if self.dropped.is_some() { None } else { self.marks.last().map(|&(_, id)| id) };
         self.draws.push(draw);
         GlyphSource { draws: start..start + 1, actual_text: false }
     }

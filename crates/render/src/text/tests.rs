@@ -4943,6 +4943,43 @@ fn labels_over_a_table_make_no_gutter_between_its_cells() {
     }
 }
 
+/// Glyphs on one baseline but sheared differently are not merged into a quad that leaves a corner of either out.
+#[test]
+fn selection_quads_keep_every_corner_of_glyphs_sheared_differently() {
+    let quads: [selection::TextQuad; 2] =
+        [[[0.0, 0.0], [10.0, 0.0], [13.5, -10.0], [3.5, -10.0]], [[10.0, 0.0], [12.0, 0.0], [12.0, -10.0], [10.0, -10.0]]];
+    let mut glyphs = Vec::new();
+    set(&mut glyphs, "ab", 0.0, 0.0, 10.0);
+    for (g, q) in glyphs.iter_mut().zip(quads) {
+        g.quad = q;
+        g.rect = [q.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min), -10.0, q.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max), 0.0];
+    }
+    let t = page_of(vec![glyphs]);
+    let merged = t.selection_quads(0..2);
+    // Whether `p` lies in convex quad `q` (either winding), allowing for rounding.
+    let inside = |q: &selection::TextQuad, p: [f32; 2]| {
+        let sides: Vec<f32> =
+            (0..4).map(|i| (q[(i + 1) % 4][0] - q[i][0]) * (p[1] - q[i][1]) - (q[(i + 1) % 4][1] - q[i][1]) * (p[0] - q[i][0])).collect();
+        sides.iter().all(|&s| s >= -1e-3) || sides.iter().all(|&s| s <= 1e-3)
+    };
+    for corner in quads.iter().flatten() {
+        assert!(merged.iter().any(|q| inside(q, *corner)), "{corner:?} left out of {merged:?}");
+    }
+}
+
+/// A glyph inside a marked-content ID nested too deeply to be kept is attributed to no ID, not to the one outside it,
+/// and the snapshot says its evidence is incomplete.
+#[test]
+fn a_glyph_under_a_mark_nested_too_deeply_takes_no_outer_id() {
+    let content =
+        format!("/P <</MCID 3>> BDC {} /P <</MCID 7>> BDC BT /F1 12 Tf 20 250 Td (A) Tj ET EMC {} EMC", "/Span BMC ".repeat(140), "EMC ".repeat(140));
+    let pdf = marked_pages(&[&content]);
+    let snapshot = extract_page_snapshot(&pdf, 0, &InterpreterSettings::default()).unwrap();
+    let draw = snapshot.sources[0].draws.clone().next().and_then(|d| snapshot.draws.get(d as usize)).expect("a draw for the glyph");
+    assert_ne!(draw.mcid, Some(3));
+    assert!(snapshot.evidence_truncated);
+}
+
 /// The text snapshot ties each glyph to the draw that made it: the marked-content ID it was drawn under, its paint
 /// (an invisible OCR-style layer too), and the rules drawn beside it.
 #[test]
@@ -5169,6 +5206,47 @@ fn a_footer_whose_lines_line_up_in_cells_is_no_table() {
     let fused = t.layout_graph_with_vision(&[over_rows(crate::vision::LayoutClass::Footer, 0..3)]);
     assert!(fused.tables().is_empty(), "{:?}", fused.tables());
     assert!(fused.lines().iter().all(|line| fused.regions()[line.region].kind == RegionKind::Footer));
+}
+
+/// A model's region holds a line when it covers its ink: a line of letters with a space drawn between each two is
+/// sampled at its letters, not at its spaces only.
+#[test]
+fn a_line_spaced_out_with_drawn_spaces_is_sampled_at_its_letters() {
+    let mut line = Vec::new();
+    set(&mut line, &" a".repeat(24), 40.0, 100.0, 10.0);
+    let t = page_of(vec![line]);
+    let quad = [[30.0, 85.0], [300.0, 85.0], [300.0, 105.0], [30.0, 105.0]];
+    let fused = t.layout_graph_with_vision(&[crate::vision::VisionRegion { class: crate::vision::LayoutClass::Table, confidence: 0.95, quad }]);
+    let kinds: Vec<RegionKind> = fused.lines().iter().map(|line| fused.regions()[line.region].kind).collect();
+    assert_eq!(kinds, [RegionKind::Table]);
+}
+
+/// How much of a line a model's region covers is weighed by the glyphs' areas: a large glyph it covers outweighs a
+/// small one it leaves out.
+#[test]
+fn a_models_region_covers_a_line_by_the_area_of_its_glyphs() {
+    let mut line = Vec::new();
+    set(&mut line, "W", 40.0, 140.0, 60.0);
+    set(&mut line, "x", 75.0, 140.0, 8.0);
+    let t = page_of(vec![line]);
+    // Over the large glyph only.
+    let quad = [[35.0, 85.0], [72.0, 85.0], [72.0, 155.0], [35.0, 155.0]];
+    let fused = t.layout_graph_with_vision(&[crate::vision::VisionRegion { class: crate::vision::LayoutClass::Table, confidence: 0.95, quad }]);
+    let kinds: Vec<RegionKind> = fused.lines().iter().map(|line| fused.regions()[line.region].kind).collect();
+    assert_eq!(kinds, [RegionKind::Table]);
+}
+
+/// Two glyphs of one cell the graph knows stay together in Copy, however wide the gap between them; glyphs of two
+/// known cells are parted by a tab however narrow it is.
+#[test]
+fn copy_parts_glyphs_by_their_known_cells_not_by_the_gap() {
+    let mut line = Vec::new();
+    set(&mut line, "a", 40.0, 100.0, 5.0);
+    set(&mut line, "b", 63.0, 100.0, 5.0);
+    let t = page_of(vec![line]);
+    assert!(t.cell_text(&[0, 1], |_| None).contains('\t'), "geometry alone parts them");
+    assert!(!t.cell_text(&[0, 1], |_| Some((0, 0))).contains('\t'), "one known cell keeps them together");
+    assert!(t.cell_text(&[0, 1], |i| Some((0, i))).contains('\t'), "two known cells part them");
 }
 
 /// A long schedule of two columns, figures in its first rows and text in the rest, is too few figures to be a table

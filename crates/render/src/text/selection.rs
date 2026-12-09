@@ -375,7 +375,11 @@ fn extend(span: &mut TextQuad, next: TextQuad) -> bool {
     if forwards <= 0.0 || gap > height * 0.8 || offsets.iter().any(|&d| d > slack) {
         return false;
     }
-    if offsets.iter().all(|&d| d <= ALIGNED * height) {
+    // How far each side edge leans along the writing: a glyph sheared unlike the span can't take over its edge.
+    let lean = |q: &TextQuad, a: usize, b: usize| dot(sub(q[b], q[a]), along);
+    let same_shear =
+        (lean(span, 1, 2) - lean(&next, 1, 2)).abs() <= ALIGNED * height && (lean(span, 0, 3) - lean(&next, 0, 3)).abs() <= ALIGNED * height;
+    if same_shear && offsets.iter().all(|&d| d <= ALIGNED * height) {
         // One baseline and one height: the span's edges run on through the glyph, slanted with it if it is sheared.
         if dot(sub(next[1], span[1]), along) > 0.0 {
             span[1] = next[1];

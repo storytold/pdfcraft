@@ -219,7 +219,7 @@ fn a_picture_left_out_for_the_pages_allowance_draws_on_the_next_page() {
         (0..count)
             .map(|page| {
                 let warnings = Arc::new(Mutex::new(Vec::new()));
-                let settings = warning_settings(&config.settings(), warnings.clone());
+                let settings = warning_settings(&config.settings(), warnings.clone(), None);
                 let req = RenderRequest { page, kind: RequestKind::Pixels, tile: None, scale: 1.0, tag: 0, ..Default::default() };
                 let (_, _, rgba, _) = render_page(&pdf, &cache, &settings, &config, req).expect("renders");
                 (rgba[..].to_vec(), take_warnings(&warnings))

@@ -292,7 +292,8 @@ fn valleys(mut spans: Vec<(f32, f32)>) -> Vec<(f32, f32)> {
 /// The stretches of the line that at most `k` of intervals `spans` cover, as `(start, end)`, left to right, the margins
 /// before the first and after the last unbounded: the valleys a few lines may run through.
 fn thin(spans: impl Iterator<Item = (f32, f32)>, k: usize) -> Vec<(f32, f32)> {
-    let mut events: Vec<(f32, i32)> = spans.flat_map(|(lo, hi)| [(lo, 1), (hi, -1)]).collect();
+    // A span with no length covers no stretch: one that started a depth it never ended would hide every valley after it.
+    let mut events: Vec<(f32, i32)> = spans.filter(|(lo, hi)| hi > lo).flat_map(|(lo, hi)| [(lo, 1), (hi, -1)]).collect();
     // At one x, intervals end before others start: touching intervals leave no stretch between them.
     events.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     let (mut out, mut depth, mut open) = (Vec::new(), 0usize, Some(f32::NEG_INFINITY));
@@ -604,5 +605,16 @@ impl Cutter<'_> {
             }
         }
         self.next = self.next.saturating_add(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// A span of no length (an empty glyph) hides no valley after it.
+    #[test]
+    fn a_span_of_no_length_hides_no_valley() {
+        let spans = [(0.0, 0.0), (5.0, 10.0), (20.0, 30.0)];
+        let valleys = super::thin(spans.into_iter(), 0);
+        assert!(valleys.contains(&(10.0, 20.0)), "{valleys:?}");
     }
 }
