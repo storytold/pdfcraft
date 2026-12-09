@@ -451,6 +451,59 @@ fn invalid_ranges_are_explained_in_the_preview() {
     assert!(h.preview_says_why(1), "the preview says why");
 }
 
+/// A range typed into the Pages field is what prints: the field takes the keyboard while All is chosen
+/// and typing in it chooses Pages (it was disabled then, so it took no typing and the whole document printed).
+#[test]
+fn a_range_typed_into_the_pages_field_is_what_prints() {
+    use pdfcraft_ui_egui::PrintWhich;
+    let mut h = harness();
+    let bytes = h.state().session.create_blank(200.0, 300.0, 10).unwrap();
+    let ctx_h = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx_h, "ten.pdf", None, bytes.as_ref().clone()).unwrap();
+    h.run_steps(3);
+    h.open();
+    h.pick(None);
+    assert_eq!(h.state().print_draft.which, PrintWhich::All);
+    h.get_by_role_and_label(Role::TextInput, "Pages").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::TextInput, "Pages").type_text("5-6");
+    h.run_steps(3);
+    assert_eq!(h.state().print_draft.which, PrintWhich::Range);
+    assert_eq!(h.state().print_draft.range, "5-6");
+    h.ok();
+    assert!(!h.is_open());
+    let doc = pdfcraft_cos::Document::open(h.saved(0)).unwrap();
+    assert_eq!(pdfcraft_model::pages(&doc).len(), 2);
+}
+
+/// Tabbing onto and past the Pages field is not choosing Pages: an empty range would print every
+/// page instead of the Selected pages or Current page that was picked.
+#[test]
+fn tabbing_past_the_pages_field_keeps_the_earlier_choice() {
+    use pdfcraft_ui_egui::PrintWhich;
+    for (start, id) in [(PrintWhich::Selected, "selected"), (PrintWhich::Current, "current")] {
+        let mut h = harness();
+        let bytes = h.state().session.create_blank(200.0, 300.0, 5).unwrap();
+        let ctx_h = h.ctx.clone();
+        h.state_mut().open_bytes(&ctx_h, "five.pdf", None, bytes.as_ref().clone()).unwrap();
+        h.run_steps(3);
+        let tab = h.state().views.len() - 1;
+        h.state_mut().views[tab].select_pages(&[1, 3]);
+        h.open();
+        h.set("which", json!(id));
+        assert_eq!(h.state().print_draft.which, start);
+        let mut reached = false;
+        for _ in 0..40 {
+            h.key_press(egui::Key::Tab);
+            h.run_steps(2);
+            reached |= h.get_by_role_and_label(Role::TextInput, "Pages").accesskit_node().is_focused();
+            assert_eq!(h.state().print_draft.which, start);
+        }
+        assert!(reached, "Tab never reached the Pages field");
+        assert_eq!(h.state().print_draft.range, "");
+    }
+}
+
 #[test]
 fn print_is_disabled_while_the_page_range_is_invalid() {
     let mut h = harness();
