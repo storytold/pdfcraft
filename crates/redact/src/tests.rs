@@ -6420,6 +6420,8 @@ fn mismatched_jpeg_dimensions_and_dct_filter_chains_fail_closed() {
         // A `/BPC` that renderer reads before `/BitsPerComponent`, ignored for the JPEG but not for
         // a Flate copy.
         ("/Filter /DCTDecode /BPC 1", jpeg.as_slice()),
+        // An `/H` that renderer reads before `/Height`, which would size the Flate copy's rows.
+        ("/Filter /DCTDecode /H 8", jpeg.as_slice()),
     ] {
         let img = stream(&format!("/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace /DeviceGray /BitsPerComponent 8 {filter}"), data);
         let mut doc = one_page(b"q 300 0 0 300 0 0 cm /Im0 Do Q", "/XObject << /Im0 7 0 R >>", vec![img]);
@@ -6500,6 +6502,8 @@ fn a_jpeg_2000_scan_is_cleared_not_removed() {
     for dict in [
         "/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /JPXDecode",
         "/Type /XObject /Subtype /Image /Width 16 /Height 16 /Filter /JPXDecode",
+        // `/W` and `/H` that agree with `/Width` and `/Height`.
+        "/Type /XObject /Subtype /Image /Width 16 /Height 16 /W 16 /H 16 /Filter /JPXDecode",
     ] {
         let mut doc = one_page(b"q 300 0 0 300 0 0 cm /Im0 Do Q", "/XObject << /Im0 7 0 R >>", vec![stream(dict, jp2)]);
         mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
@@ -6522,7 +6526,8 @@ fn a_jpeg_2000_scan_is_cleared_not_removed() {
 /// an image mask (by reference, or `/IM`, which PdfCraft's renderer reads first), one whose file
 /// is another size than its dictionary says, one with a `/Decode` (which PdfCraft's renderer
 /// applies and a reader keeping to the standard ignores), or with a depth other than 8 (to which
-/// that renderer rescales the samples, `/BPC` first), is removed whole as before: its copy
+/// that renderer rescales the samples, `/BPC` first) or a `/W` other than its `/Width` (which that
+/// renderer sizes it by), is removed whole as before: its copy
 /// couldn't draw as it did.
 #[test]
 fn a_jpeg_2000_image_that_cannot_be_cleared_is_removed_whole() {
@@ -6536,6 +6541,7 @@ fn a_jpeg_2000_image_that_cannot_be_cleared_is_removed_whole() {
         "/Width 16 /Decode [1 0 1 0 1 0]",
         "/Width 16 /BitsPerComponent 1",
         "/Width 16 /ColorSpace /DeviceRGB /BPC 1 /BitsPerComponent 8",
+        "/Width 16 /ColorSpace /DeviceRGB /W 8",
     ] {
         let full = format!("/Type /XObject /Subtype /Image /Height 16 {dict} /Filter /JPXDecode");
         let mut doc = one_page(b"q 300 0 0 300 0 0 cm /Im0 Do Q", "/XObject << /Im0 7 0 R >>", vec![stream(&full, jp2), b"true".to_vec()]);
