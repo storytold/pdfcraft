@@ -255,7 +255,12 @@ impl SelectionLayout {
         };
         if !self.flows.get(&anchor_flow).is_some_and(|flow| flow.prose) {
             let glyph = self.press(text, at)?;
-            return Some((DragHit { glyph, flow: self.flow_of(glyph)? }, by_rows(glyph)));
+            let flow = self.flow_of(glyph)?;
+            // From a table out into running text beside it, reading order carries on into the text, as from running
+            // text into another column: rows would read each of the text's lines beside a row of the table.
+            let into_prose = table.as_ref().is_some_and(|t| !t.contains(&glyph)) && self.flows.get(&flow).is_some_and(|f| f.prose);
+            let selected = if into_prose { Selected::Range(range(glyph)) } else { by_rows(glyph) };
+            return Some((DragHit { glyph, flow }, selected));
         }
         let hit = self.focus(text, at, active.unwrap_or(anchor_flow))?;
         if hit.flow == anchor_flow {

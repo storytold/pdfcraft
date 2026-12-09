@@ -117,9 +117,12 @@ pub(super) fn join_grid_rows(segs: Vec<Seg>, glyphs: &[&TextGlyph]) -> Vec<Seg> 
         while k < rows.len() {
             let mut end = k + 1;
             let mut pitch: Option<f32> = None;
+            // Whether the run stopped at a row that lines up but at another pitch: a grid may start at its last row.
+            let mut repitched = false;
             while let Some(next) = rows.get(end).filter(|next| lined_up(&segs, &rows[end - 1], next)) {
                 let step = baseline(&segs[next[0]]) - baseline(&segs[rows[end - 1][0]]);
                 if pitch.is_some_and(|p| (step - p).abs() > GRID_EVEN * p) {
+                    repitched = true;
                     break;
                 }
                 pitch = Some(step);
@@ -127,8 +130,14 @@ pub(super) fn join_grid_rows(segs: Vec<Seg>, glyphs: &[&TextGlyph]) -> Vec<Seg> 
             }
             if end - k >= GRID_ROWS && rows[k].len() >= GRID_COLUMNS && !running_text(&segs, glyphs, &rows, k..end) {
                 joined.extend(rows[k..end].iter().cloned());
+                k = end;
+            } else if repitched && end - k < GRID_ROWS {
+                // Too short to be a grid: tried again from its last row, at the pitch the next row sets (a run
+                // this short is read again at most GRID_ROWS times).
+                k = end - 1;
+            } else {
+                k = end;
             }
-            k = end;
         }
     }
     let mut slots: Vec<Option<Seg>> = segs.into_iter().map(Some).collect();

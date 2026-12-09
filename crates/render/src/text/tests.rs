@@ -4943,6 +4943,24 @@ fn labels_over_a_table_make_no_gutter_between_its_cells() {
     }
 }
 
+/// A grid whose rows change pitch after its first row is still found from its second: three rows of figures 20 points
+/// apart under one 12 points above them read across, row by row, though the cells were drawn column by column.
+#[test]
+fn a_grid_is_found_from_the_row_where_its_pitch_settles() {
+    let bases = [100.0, 112.0, 132.0, 152.0];
+    let mut v = Vec::new();
+    for (column, x) in [40.0, 160.0, 280.0].into_iter().enumerate() {
+        for (row, base) in bases.iter().enumerate() {
+            set(&mut v, &format!("{}.{}{}", row + 1, column, row), x, *base, 10.0);
+        }
+    }
+    let lines = text_lines(&layout(v));
+    for row in 1..4 {
+        let cells: Vec<String> = (0..3).map(|column| format!("{}.{}{}", row + 1, column, row)).collect();
+        assert!(lines.iter().any(|l| cells.iter().all(|c| l.contains(c.as_str()))), "row {row} reads across: {lines:?}");
+    }
+}
+
 /// Glyphs on one baseline but sheared differently are not merged into a quad that leaves a corner of either out.
 #[test]
 fn selection_quads_keep_every_corner_of_glyphs_sheared_differently() {
@@ -5422,6 +5440,30 @@ fn a_drag_across_a_known_table_leaves_a_sidebar_beside_it_out() {
     let (_, selected) = layout.drag(&t, anchor, at, None).expect("a selection");
     let copied = selected.text(&t);
     assert!(copied.contains("Beta 1") && !copied.contains("Sidebar"), "{copied:?}");
+}
+
+/// A drag from a table the layout graph knows out into a column of running text beside it keeps reading order: the
+/// table's rows and then the column's lines, not each row with the column's line beside it.
+#[test]
+fn a_drag_from_a_known_table_into_running_text_beside_it_keeps_reading_order() {
+    let mut lines = three_column_rows(3);
+    let mut prose = Vec::new();
+    for row in 0..5 {
+        let mut line = Vec::new();
+        prose.push(prose_line(&mut line, &format!("p{row}"), 420.0, 100.0 + row as f32 * 14.0, 60));
+        lines.push(line);
+    }
+    let t = page_of(lines);
+    let layout = selection::SelectionLayout::new(&t);
+    let anchor = t.find("Alpha 0").first().map(|r| r.start).expect("the table's first cell");
+    assert!(layout.is_table_at(anchor));
+    let head = t.find(&prose[2]).first().map(|r| r.start + 10).expect("the third line of the column");
+    let g = &t.glyphs[head];
+    let at = [(g.rect[0] + g.rect[2]) / 2.0, (g.rect[1] + g.rect[3]) / 2.0];
+    let (_, selected) = layout.drag(&t, anchor, at, None).expect("a selection");
+    let copied = selected.text(&t);
+    let (table_end, prose_start) = (copied.find("Gamma 2"), copied.find("p0"));
+    assert!(table_end.is_some() && prose_start.is_some() && table_end < prose_start, "{copied:?}");
 }
 
 /// Two glyphs on one line, the second a little higher than the first: the highlight quads hold every corner of both.
