@@ -5092,10 +5092,10 @@ fn a_model_table_over_some_rows_of_a_native_table_keeps_the_whole_table() {
     assert_eq!(tables, [(3, 3)]);
 }
 
-/// A scan from a row before a model's table, too few figures to be a table, does not skip the scan from the model
-/// table's first row when that row's zone turns away a later row of the run: a model table over rows 1-3 and another
-/// over row 5, the run from row 0 stopped by a row set apart, leave rows 1-4 a table with their cells, and Copy of a
-/// row tab-separates its cells though they are only 20 points apart.
+/// A scan from a row before a model's table stops at the next table the model tells apart: a model table over rows
+/// 1-3 and another over row 5 leave rows 0-4 a table with their cells (the rows in no zone on either side of the
+/// first agree with it), not a run on through the second table to the row set apart, too few figures to be a table.
+/// Copy of a row tab-separates its cells though they are only 20 points apart.
 #[test]
 fn a_model_table_in_a_run_of_too_few_figures_is_scanned_from_its_own_first_row() {
     let lines = (0..9)
@@ -5114,7 +5114,7 @@ fn a_model_table_in_a_run_of_too_few_figures_is_scanned_from_its_own_first_row()
     let table = crate::vision::LayoutClass::Table;
     let fused = t.layout_graph_with_vision(&[over_rows(table, 1..4), over_rows(table, 5..6)]);
     let tables: Vec<Vec<usize>> = fused.tables().iter().map(|table| table.rows.iter().map(|row| row.line).collect()).collect();
-    assert_eq!(tables, [vec![1, 2, 3, 4]]);
+    assert_eq!(tables, [vec![0, 1, 2, 3, 4]]);
     let layout = selection::SelectionLayout::from_graph(&t, fused);
     let anchor = t.find("0001").first().map(|r| r.start).expect("row 1's first cell");
     let head = t.find("0007").first().map(|r| r.end - 1).expect("row 1's last cell");
@@ -5124,16 +5124,69 @@ fn a_model_table_in_a_run_of_too_few_figures_is_scanned_from_its_own_first_row()
     assert_eq!(layout.text(&t, &selected), "0001\t0007");
 }
 
+/// Two-cell rows 14 pt apart from y 100: words in the rows `words` covers, figures in the others.
+fn two_cell_rows(rows: usize, words: impl Fn(usize) -> bool) -> Vec<Vec<TextGlyph>> {
+    (0..rows)
+        .map(|row| {
+            let base = 100.0 + row as f32 * 14.0;
+            let (left, right) = if words(row) { ("abcd".into(), "efgh".into()) } else { (format!("{row:04}"), format!("{:04}", row * 7)) };
+            let mut line = Vec::new();
+            set(&mut line, &left, 40.0, base, 10.0);
+            set(&mut line, &right, 80.0, base, 10.0);
+            line
+        })
+        .collect()
+}
+
+/// A model table whose first rows are too few figures to be a table from its first row still gets the cells of the
+/// rows after them that are one: the rows of figures are a table whose cells are known, not rows of a table without.
+#[test]
+fn a_model_table_whose_first_rows_are_words_keeps_the_cells_of_its_rows_of_figures() {
+    let t = page_of(two_cell_rows(6, |row| row < 3));
+    let fused = t.layout_graph_with_vision(&[over_rows(crate::vision::LayoutClass::Table, 0..6)]);
+    let tables: Vec<Vec<usize>> = fused.tables().iter().map(|table| table.rows.iter().map(|row| row.line).collect()).collect();
+    assert!(tables.iter().any(|rows| (3..6).all(|l| rows.contains(&l))), "the rows of figures keep their cells: {tables:?}");
+}
+
+/// Two tables the model tells apart are not joined by rows in no zone between them, though every row lines up.
+#[test]
+fn rows_in_no_zone_do_not_join_two_model_tables() {
+    let t = page_of(two_cell_rows(6, |_| false));
+    let table = crate::vision::LayoutClass::Table;
+    let fused = t.layout_graph_with_vision(&[over_rows(table, 1..3), over_rows(table, 4..6)]);
+    let tables: Vec<Vec<usize>> = fused.tables().iter().map(|table| table.rows.iter().map(|row| row.line).collect()).collect();
+    assert!(!tables.is_empty());
+    for rows in &tables {
+        assert!(!(rows.iter().any(|l| (1..3).contains(l)) && rows.iter().any(|l| (4..6).contains(l))), "one table over both: {tables:?}");
+    }
+}
+
+/// Lines a model takes for a footer are not a table, though they line up in cells.
+#[test]
+fn a_footer_whose_lines_line_up_in_cells_is_no_table() {
+    let t = page_of(three_column_rows(3));
+    assert!(!t.layout_graph().tables().is_empty(), "the native table");
+    let fused = t.layout_graph_with_vision(&[over_rows(crate::vision::LayoutClass::Footer, 0..3)]);
+    assert!(fused.tables().is_empty(), "{:?}", fused.tables());
+    assert!(fused.lines().iter().all(|line| fused.regions()[line.region].kind == RegionKind::Footer));
+}
+
 /// A long schedule of two columns, figures in its first rows and text in the rest, is too few figures to be a table
 /// from any of its rows: it is found so once, not by a scan from each row of figures to its end. So too when every
 /// other row is set a little to the right, and when a row after it, set apart, ends it.
 #[test]
 fn a_long_two_column_schedule_of_too_few_figures_is_scanned_once() {
-    for (drift, set_apart) in [(0.0, false), (4.0, false), (0.0, true)] {
+    for (drift, set_apart, tail) in [(0.0, false, 0.0), (4.0, false, 0.0), (0.0, true, 0.0), (0.0, false, 4.0)] {
         let lines = (0..6000)
             .map(|row| {
                 let base = 100.0 + row as f32 * 14.0;
-                let x = if row == 5999 && set_apart { 60.0 } else { 40.0 + if row % 2 == 1 { drift } else { 0.0 } };
+                // `tail`: only the last two rows drift, one to each side.
+                let tail = match row {
+                    5998 => -tail,
+                    5999 => tail,
+                    _ => 0.0,
+                };
+                let x = if row == 5999 && set_apart { 60.0 } else { 40.0 + tail + if row % 2 == 1 { drift } else { 0.0 } };
                 let mut line = Vec::new();
                 if row < 2000 {
                     set(&mut line, &format!("{row:06}"), x, base, 10.0);
@@ -5149,7 +5202,7 @@ fn a_long_two_column_schedule_of_too_few_figures_is_scanned_once() {
         super::graph::TABLE_ROWS_SCANNED.with(|c| c.set(0));
         let graph = t.layout_graph();
         let scanned = super::graph::TABLE_ROWS_SCANNED.with(std::cell::Cell::get);
-        assert!(scanned < 3 * 6000, "drift {drift}, set apart {set_apart}: {scanned} rows scanned for 6000 lines");
+        assert!(scanned < 3 * 6000, "drift {drift}, set apart {set_apart}, tail {tail}: {scanned} rows scanned for 6000 lines");
         assert!(graph.tables().is_empty());
     }
 }

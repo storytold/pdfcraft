@@ -104,13 +104,23 @@ fn same_zone(a: Option<Zone>, b: Option<Zone>) -> bool {
     }
 }
 
-/// Whether two lines may be rows of one table whose cells the lines show: [`same_zone`], or both in no zone, body
-/// text or a table (a model's table over only some of the rows agrees with the rows it leaves out), unless they are
-/// two different tables the model tells apart. A footer, a caption or a heading on a row ends the table there.
+/// Whether a line's zone lets it be a row of a table whose cells the lines show: no zone, body text or a table (a
+/// model's table over only some of the rows agrees with the rows it leaves out). A footer, a caption or a heading is
+/// not one, though its lines line up in cells.
+fn tabular(z: Option<Zone>) -> bool {
+    z.is_none_or(|z| z.body || matches!(z.kind, RegionKind::Table | RegionKind::Contents))
+}
+
+/// Whether two lines may be rows of one table whose cells the lines show: both [`tabular`], unless they are two
+/// different tables the model tells apart. A footer, a caption or a heading on a row ends the table there.
 fn table_zone(a: Option<Zone>, b: Option<Zone>) -> bool {
-    let tabular = |z: Option<Zone>| z.is_none_or(|z| z.body || matches!(z.kind, RegionKind::Table | RegionKind::Contents));
     let two_tables = matches!((a, b), (Some(a), Some(b)) if !a.body && !b.body && a.id != b.id);
-    same_zone(a, b) || (tabular(a) && tabular(b) && !two_tables)
+    tabular(a) && tabular(b) && !two_tables
+}
+
+/// The model table a line's zone puts it in, if any (not body text, which runs on into other regions).
+fn model_table(z: Option<Zone>) -> Option<usize> {
+    z.filter(|z| !z.body).map(|z| z.id)
 }
 
 /// Regions looked back over for the flow a line of running text continues after an interruption ...
@@ -207,9 +217,22 @@ impl PageLayout {
                 }
             }
             // A table the model sees that the lines' own cells do not show (cells of running text, or merged): its
-            // lines are one table region, each line a row whose cells are not known.
+            // lines are one table region, each line a row whose cells are not known. It ends where a later row of it
+            // starts a table whose cells the lines do show (which may run on past the model's rows), so that table
+            // keeps its cells.
             if let Some(z) = zone(line).filter(|z| matches!(z.kind, RegionKind::Table | RegionKind::Contents)) {
-                let end = (line..layout.lines.len()).find(|&l| zone(l) != Some(z)).unwrap_or(layout.lines.len());
+                let run = (line..layout.lines.len()).find(|&l| zone(l) != Some(z)).unwrap_or(layout.lines.len());
+                let mut end = line + 1;
+                while end < run {
+                    if end >= no_table_before {
+                        match repeated_cells(&analysed, &layout.lines, end, zone) {
+                            Scan::Table(..) => break,
+                            Scan::Retry(from) => no_table_before = from,
+                            Scan::None => {}
+                        }
+                    }
+                    end += 1;
+                }
                 let region = layout.append_region(line..end, z.kind);
                 layout.append_paragraph(region, line..end);
                 line = end;
@@ -508,14 +531,18 @@ fn repeated_cells(analysed: &[Option<Cells>], lines: &[LayoutLine], first: usize
     let mut least = f32::INFINITY;
     // The line placed as the run's next row that the first row's cells, or its zone, turned away.
     let mut stop = None;
+    // The model table the run's rows are in: rows in no zone between two of them don't join two tables into one.
+    let mut table = model_table(zone(first));
     for index in first + 1..lines.len() {
         #[cfg(test)]
         TABLE_ROWS_SCANNED.with(|c| c.set(c.get() + 1));
         let Some(row) = analysed.get(index).and_then(Option::as_ref).filter(|r| placed(index, r)) else { break };
-        if !(aligned(index, row, first_cells) && fits(first, index)) {
+        let other_table = model_table(zone(index)).filter(|id| table.is_some_and(|t| t != *id));
+        if !(aligned(index, row, first_cells) && fits(first, index)) || other_table.is_some() {
             stop = Some((index, row));
             break;
         }
+        table = table.or(model_table(zone(index)));
         least = least.min(tolerance(index));
         for (e, b) in edges.iter_mut().zip(&row.bounds) {
             *e = [e[0].min(b[0]), e[1].max(b[0]), e[2].min(b[2]), e[3].max(b[2])];
@@ -543,21 +570,30 @@ fn repeated_cells(analysed: &[Option<Cells>], lines: &[LayoutLine], first: usize
         let rows = (first..first + count).filter_map(|l| analysed.get(l).and_then(Option::as_ref).map(|c| c.row.clone())).collect();
         return Scan::Table(kind, rows);
     }
-    // A later row lines its run up on its own cells. Every row of this run lines up with every other one when, in each
-    // column, its left edges or its right edges lie closer together than the least tolerance; else a scan from a later
-    // row may find more rows, or fewer.
-    if edges.iter().any(|e| e[1] - e[0] >= least && e[3] - e[2] >= least) {
+    // A later row lines its run up on its own cells. It takes every later row of this run when, in each column, its
+    // left edge or its right edge lies closer than the least tolerance to every row's; else a scan from it may find
+    // more rows, or fewer, and is not one of this scan's tails. (When the run's edges all lie that close together,
+    // every row of it is such a row, and the run is looked at once; when only a few rows drift, from both sides, the
+    // scans from the rows before the first of them are still its tails.)
+    let end = first + count;
+    let covered = |start: usize| {
+        analysed.get(start).and_then(Option::as_ref).is_some_and(|c| {
+            c.bounds.iter().zip(&edges).all(|(b, e)| (e[1] - b[0] < least && b[0] - e[0] < least) || (e[3] - b[2] < least && b[2] - e[2] < least))
+        })
+    };
+    let differs = (first + 1..end).find(|&start| !covered(start)).unwrap_or(end);
+    if differs == first + 1 {
         return Scan::None;
     }
     // A scan from a later row then takes the same rows up to the line that stopped this one, and that line too if it
     // lines up with the later row's cells (and its zone lets it): the scans from the rows before the first such row
     // are this one's tails.
-    let end = first + count;
     let reach = stop.map_or(end, |(index, row)| {
         (first + 1..end)
             .find(|&start| analysed.get(start).and_then(Option::as_ref).is_some_and(|c| aligned(index, row, c) && fits(start, index)))
             .unwrap_or(end)
     });
+    let reach = reach.min(differs);
     // ... so long as the later row's zone lets it take each row after it in the run as well: `table_zone` is not
     // transitive, and a row the first row's zone agrees with may stop a scan from a later row, which may then find a
     // shorter table. A later row in a zone already found to agree with every row after it needs no check; on an
