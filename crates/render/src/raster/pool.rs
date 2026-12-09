@@ -350,10 +350,15 @@ impl RenderPool {
         self.wake_workers();
     }
 
-    /// Calls `callback` from a worker thread whenever [`RenderPool::try_recv`] has something to
-    /// do: a result is waiting, or work was requeued. A UI can then wake itself instead of
-    /// polling while requests are pending. It is called often and from several threads, so it
-    /// should be cheap (asking for a repaint) and must not call back into the pool.
+    /// Calls `callback` whenever [`RenderPool::try_recv`] has something to do: a result is
+    /// waiting, or work was requeued. A UI can then wake itself instead of polling while
+    /// requests are pending. It is called often and from several threads: usually a worker's,
+    /// but also the thread calling `try_recv` when its watchdog requeues or gives up on a
+    /// render. So it should be cheap (asking for a repaint) and must not call back into the pool.
+    /// If a result is already waiting, it is called once as soon as it is set.
+    ///
+    /// Several calls can be answered by one wake, so on waking call `try_recv` until it returns
+    /// nothing, not once.
     ///
     /// The watchdog runs only inside `try_recv`, so a render that hangs produces no call: poll
     /// now and then while requests are pending (about once a second is enough for

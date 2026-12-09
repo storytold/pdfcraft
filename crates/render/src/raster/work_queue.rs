@@ -138,14 +138,19 @@ impl Default for WorkQueue {
 impl WorkQueue {
     pub(super) fn set_on_ready(&self, callback: Option<ReadyCallback>) {
         *lock(&self.on_ready) = callback;
+        // A result that arrived before the callback was set announced itself to no one.
+        if !lock(&self.state).results.is_empty() {
+            self.ready();
+        }
     }
 
     /// Tells the consumer to call `try_recv`: a result is waiting, or work was requeued, which
-    /// only `try_recv` wakes the workers for. Never called with the state locked.
+    /// only `try_recv` wakes the workers for. Never called with the state locked. A panic in the
+    /// callback is caught: it must not take down the worker that published the result.
     fn ready(&self) {
         let callback = lock(&self.on_ready).clone();
         if let Some(callback) = callback {
-            callback();
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback()));
         }
     }
 
