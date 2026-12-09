@@ -340,8 +340,8 @@ fn mark_relationship(doc: &Document, level: Level, d: &mut Dict) -> bool {
     let mark = level == Level::A3b && has_embedded_files(doc, d) && !has_af_relationship(doc, d);
     if mark {
         let kept = d.get(b"AFRelationship").map(|v| doc.resolve(v)).and_then(|v| {
-            let b = &v.as_string()?.bytes;
-            RELATIONSHIPS.contains(&b.as_slice()).then(|| b.clone())
+            let text = v.as_string()?.to_text();
+            RELATIONSHIPS.iter().find(|r| **r == text.as_bytes()).map(|r| r.to_vec())
         });
         d.set(b"AFRelationship".to_vec(), Object::Name(kept.unwrap_or_else(|| b"Unspecified".to_vec())));
     }
