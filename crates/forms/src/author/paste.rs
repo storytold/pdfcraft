@@ -25,7 +25,7 @@ const BOUND_ACTIONS: [&[u8]; 6] = [b"Thread", b"GoTo3DView", b"Rendition", b"Mov
 
 /// Paste field `name` of `src` (its widgets `widgets`, indices in [`Field::widgets`]; every widget
 /// when empty) into `doc` on `page` (0-based), moved by `offset` in user space: a field of its own,
-/// as [`copy_field`](super::copy_field) makes one within a document. It keeps its last name part
+/// as [`paste_field`](super::paste_field) makes one within a document. It keeps its last name part
 /// when `doc` has no field by it, else takes the next free one ("Text1" → "Text2").
 ///
 /// `carry` copies what the field and its widgets refer to into `doc`. Each widget's appearance
@@ -35,7 +35,7 @@ const BOUND_ACTIONS: [&[u8]; 6] = [b"Thread", b"GoTo3DView", b"Rendition", b"Mov
 /// name that. Actions that go to a page of `src` or act on its objects by reference are left out
 /// (with the actions after them); ones that name fields by object name them by name. A layer
 /// (`/OC`) is not carried. Returns the new field's name.
-pub fn paste_field(
+pub fn paste_field_from(
     doc: &mut Document,
     src: &Document,
     name: &str,
@@ -268,14 +268,14 @@ impl<'a> Detach<'a> {
 }
 
 /// What pasting field `name` of `src` into another document leaves out: the action chains cut
-/// (see [`paste_field`]) and whether a widget's layer (`/OC`) is dropped.
+/// (see [`paste_field_from`]) and whether a widget's layer (`/OC`) is dropped.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LeftOut {
     pub actions: usize,
     pub layer: bool,
 }
 
-/// What [`paste_field`] would leave out of field `name` of `src`.
+/// What [`paste_field_from`] would leave out of field `name` of `src`.
 pub fn left_out(src: &Document, name: &str) -> Result<LeftOut, FormError> {
     let all = fields(src);
     let f = all.iter().find(|f| f.name == name).ok_or_else(|| FormError::NoSuchField(name.into()))?;

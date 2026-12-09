@@ -176,8 +176,8 @@ pub struct PrepareView {
     copied: Vec<(String, Option<pdfcraft_cos::ObjRef>)>,
     /// The text Copy put on the clipboard.
     clip: String,
-    /// How many times the copied fields have been pasted: each paste lands one step further.
-    pastes: u32,
+    /// Paste count per destination page: each paste there lands one step further.
+    pastes: std::collections::HashMap<usize, u32>,
     gesture: Gesture,
     outcome: PrepareOutcome,
 }

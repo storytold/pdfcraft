@@ -117,7 +117,7 @@ pub(super) fn copy_base(name: &str) -> &str {
 /// on `page` (0-based) and moved by `offset` in user space. Type, flags, options, value,
 /// appearance and actions come along; a signature's value doesn't. The name is the first free
 /// one after the original's ("Check Box1" → "Check Box2"). Returns it.
-pub fn copy_field(doc: &mut Document, name: &str, widgets: &[usize], page: usize, offset: [f64; 2]) -> Result<String, FormError> {
+pub fn paste_field(doc: &mut Document, name: &str, widgets: &[usize], page: usize, offset: [f64; 2]) -> Result<String, FormError> {
     let all = fields(doc);
     let f = all.iter().find(|f| f.name == name).ok_or_else(|| FormError::NoSuchField(name.into()))?;
     let page_ref = *page_refs(doc).get(page).ok_or_else(|| FormError::Invalid(format!("page {} does not exist", page + 1)))?;
@@ -197,7 +197,7 @@ pub(super) fn field_half(doc: &Document, f: &Field, own: &Dict, picked: &[&Widge
     }
     let moved = if matches!(f.kind, FieldKind::CheckBox | FieldKind::Radio) { copy_opt(doc, f, picked, &mut field) } else { HashMap::new() };
     // Radio buttons copied without the selected one: none of the copies is selected.
-    if f.kind == FieldKind::Radio && !f.value.iter().any(|v| picked.iter().any(|w| w.on_state.as_ref() == Some(v))) {
+    if f.kind == FieldKind::Radio && !f.value.iter().any(|v| picked.iter().any(|w| w.on_state.as_ref() == Some(v) && w.state.as_ref() == Some(v))) {
         field.set(b"V".to_vec(), Object::name("Off"));
     }
     (field, moved)

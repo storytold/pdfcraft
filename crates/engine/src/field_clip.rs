@@ -2,7 +2,7 @@
 //!
 //! A copy ([`FieldClip`]) names the fields and holds a snapshot of the document they came from,
 //! so it can be pasted into any open document, also after the original changes or closes. A
-//! paste ([`pdfcraft_forms::paste_field`]) carries what the fields refer to across
+//! paste ([`pdfcraft_forms::paste_field_from`]) carries what the fields refer to across
 //! ([`pdfcraft_organize::import_value`]) within a size limit.
 
 use std::sync::Arc;
@@ -123,7 +123,7 @@ pub(crate) fn paste(doc: &mut pdfcraft_cos::Document, page: usize, clip: &FieldC
         pdfcraft_organize::import_value(dst, src, value).map_err(refused)
     };
     for (name, widgets) in &clip.fields {
-        pdfcraft_forms::paste_field(doc, src, name, widgets, page, offset, &mut carry)?;
+        pdfcraft_forms::paste_field_from(doc, src, name, widgets, page, offset, &mut carry)?;
     }
     Ok(())
 }

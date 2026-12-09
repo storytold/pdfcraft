@@ -267,6 +267,13 @@ pub enum Edit {
         rect: Option<[f64; 4]>,
         open: Option<bool>,
     },
+    /// Change the text a highlight, underline, strikethrough or squiggly underline marks: its new
+    /// text area, a `/QuadPoints` quadrilateral per line (user space).
+    SetMarkupRange {
+        page: usize,
+        index: usize,
+        quads: Vec<[f64; 8]>,
+    },
     /// Resize a rectangle, oval or text box.
     ResizeAnnotation {
         page: usize,
@@ -365,11 +372,19 @@ pub enum Edit {
     },
     /// Copy and paste a field: a new, independent field made of copies of its widgets
     /// `widgets` (all when empty), on `page`, moved by `offset` (user space).
-    CopyField {
+    PasteField {
         name: String,
         widgets: Vec<usize>,
         page: usize,
         offset: [f64; 2],
+    },
+    /// Copy one widget into a separately named field on a page.
+    CopyField {
+        source: String,
+        widget: usize,
+        page: usize,
+        rect: [f64; 4],
+        name: String,
     },
     /// Paste fields copied in another document ([`Document::copy_fields`](crate::Document::copy_fields)):
     /// each a new field of this one with what it refers to, on `page`, moved by `offset` (user space).

@@ -16,7 +16,7 @@ pub(crate) fn copy_selected(prepare: &mut PrepareView, form: &[FormField]) -> Op
     prepare.selected.as_ref()?;
     let object = |name: &str, wi: usize| form.iter().find(|f| f.name == name).and_then(|f| f.widgets.get(wi)).map(|w| w.obj);
     prepare.copied = prepare.selected.iter().chain(prepare.also.iter()).map(|(n, wi)| (n.clone(), object(n, *wi))).collect();
-    prepare.pastes = 0;
+    prepare.pastes.clear();
     prepare.clip = prepare.names().join("\n");
     Some(prepare.clip.clone())
 }
@@ -49,8 +49,7 @@ pub(crate) fn paste_copied(view: &mut DocView, form: &[FormField], pages: &[Page
     if sources.is_empty() {
         return None;
     }
-    let steps = prepare.pastes.saturating_add(u32::from(from_page == Some(current)));
-    prepare.pastes = prepare.pastes.saturating_add(1);
+    let steps = paste_steps(&mut prepare.pastes, from_page, current);
     let d = PASTE_STEP * f64::from(steps);
     let (dx, dy) = unturned_step(d, rotation);
     let offset = match pages.get(current) {
@@ -60,7 +59,7 @@ pub(crate) fn paste_copied(view: &mut DocView, form: &[FormField], pages: &[Page
         }
         None => [dx, -dy],
     };
-    let mut edits: Vec<Edit> = sources.into_iter().map(|(name, widgets)| Edit::CopyField { name, widgets, page: current, offset }).collect();
+    let mut edits: Vec<Edit> = sources.into_iter().map(|(name, widgets)| Edit::PasteField { name, widgets, page: current, offset }).collect();
     prepare.selected = None;
     prepare.also.clear();
     prepare.select_pasted = Some(form.len());
@@ -68,6 +67,14 @@ pub(crate) fn paste_copied(view: &mut DocView, form: &[FormField], pages: &[Page
         return edits.pop();
     }
     Some(Edit::Batch { label: "Paste fields".into(), edits })
+}
+
+/// Count pastes independently so visiting another destination starts in place.
+fn paste_steps(pastes: &mut std::collections::HashMap<usize, u32>, from_page: Option<usize>, current: usize) -> u32 {
+    let count = pastes.entry(current).or_default();
+    let steps = count.saturating_add(u32::from(from_page == Some(current)));
+    *count = count.saturating_add(1);
+    steps
 }
 
 /// The step right and down by `d` on screen, in the page's unturned view, for a view turned
@@ -83,7 +90,17 @@ fn unturned_step(d: f64, rotation: u16) -> (f64, f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::unturned_step;
+    use super::{paste_steps, unturned_step};
+
+    #[test]
+    fn paste_displacement_progresses_separately_on_each_page() {
+        let mut pastes = Default::default();
+        assert_eq!(paste_steps(&mut pastes, Some(0), 0), 1);
+        assert_eq!(paste_steps(&mut pastes, Some(0), 1), 0);
+        assert_eq!(paste_steps(&mut pastes, Some(0), 0), 2);
+        assert_eq!(paste_steps(&mut pastes, Some(0), 1), 1);
+        assert_eq!(paste_steps(&mut pastes, Some(0), 2), 0);
+    }
 
     /// Turned clockwise by the view rotation, the unturned step is right and down again.
     #[test]

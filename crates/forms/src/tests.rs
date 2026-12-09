@@ -4,6 +4,21 @@ use pdfcraft_cos::{Document, Object, SaveOptions, write_incremental};
 
 use super::*;
 
+#[test]
+fn grid_copy_and_clipboard_paste_create_independent_fields_in_one_document() {
+    let mut doc = fixture();
+    set_value(&mut doc, "notes", &FieldValue::Text("source".into())).unwrap();
+    copy_field(&mut doc, "notes", 0, 0, [50.0, 400.0, 250.0, 480.0], "grid_copy").unwrap();
+    let pasted = paste_field(&mut doc, "notes", &[], 0, [0.0, -100.0]).unwrap();
+    assert_ne!(pasted, "grid_copy");
+    set_value(&mut doc, "grid_copy", &FieldValue::Text("grid".into())).unwrap();
+    set_value(&mut doc, &pasted, &FieldValue::Text("pasted".into())).unwrap();
+    let all = fields(&doc);
+    assert_eq!(field(&all, "notes").value, ["source"]);
+    assert_eq!(field(&all, "grid_copy").value, ["grid"]);
+    assert_eq!(field(&all, &pasted).value, ["pasted"]);
+}
+
 /// One page with a form: text fields (plain, multiline, comb, password, read-only, nested),
 /// a check box with appearances, one without, a radio group, a combo and a multi-select list,
 /// and a push button.
@@ -37,6 +52,278 @@ fn fixture() -> Document {
         "<< /Type /Annot /Subtype /Widget /FT /Btn /T (bare) /Rect [400 700 415 715] /P 3 0 R /Foo (kept) >>".into(), // 26 check box without AP
     ];
     document(&objs)
+}
+
+#[test]
+fn grid_copy_preserves_properties_and_has_an_independent_value() {
+    let mut doc = fixture();
+    let source = field(&fields(&doc), "notes").clone();
+    copy_field(&mut doc, "notes", 0, 0, [50.0, 400.0, 250.0, 480.0], "notes_1").unwrap();
+    let copied = field(&fields(&doc), "notes_1").clone();
+    assert_eq!(copied.kind, source.kind);
+    assert_eq!(copied.flags, source.flags);
+    assert_eq!(copied.da, source.da);
+    assert_eq!(copied.widgets[0].rect, [50.0, 400.0, 250.0, 480.0]);
+    set_value(&mut doc, "notes_1", &FieldValue::Text("new value".into())).unwrap();
+    let reopened = reopen(&doc);
+    let all = fields(&reopened);
+    assert_eq!(field(&all, "notes_1").value, ["new value"]);
+    assert_ne!(field(&all, "notes").value, ["new value"]);
+}
+
+#[test]
+fn grid_copy_checkbox_preserves_appearance_and_rejects_taken_names() {
+    let mut doc = fixture();
+    copy_field(&mut doc, "agree", 0, 0, [350.0, 400.0, 370.0, 420.0], "agree_copy").unwrap();
+    let all = fields(&doc);
+    assert_eq!(field(&all, "agree_copy").kind, FieldKind::CheckBox);
+    assert_eq!(field(&all, "agree_copy").widgets[0].on_state, field(&all, "agree").widgets[0].on_state);
+    let (copied, source) = (normal_states(&doc, field(&all, "agree_copy")), normal_states(&doc, field(&all, "agree")));
+    assert_eq!(copied.len(), source.len(), "every appearance state is copied");
+    for ((state, copy_ref), (source_state, source_ref)) in copied.iter().zip(&source) {
+        assert_eq!(state, source_state);
+        assert_ne!(copy_ref, source_ref, "the copy has a stream of its own");
+        assert_eq!(doc.get(*copy_ref), doc.get(*source_ref), "and it draws the same custom look");
+    }
+    set_value(&mut doc, "agree_copy", &FieldValue::Check(true)).unwrap();
+    let reopened = reopen(&doc);
+    let all = fields(&reopened);
+    assert_ne!(field(&all, "agree_copy").value, field(&all, "agree").value);
+    let before = all.len();
+    assert!(copy_field(&mut doc, "agree", 0, 0, [0.0, 0.0, 20.0, 20.0], "agree_copy").is_err());
+    assert_eq!(fields(&doc).len(), before);
+    assert!(copy_field(&mut doc, "size", 0, 0, [0.0, 0.0, 20.0, 20.0], "radio_copy").is_err());
+}
+
+#[test]
+fn grid_copy_does_not_share_indirect_appearance_dictionaries() {
+    let mut doc = fixture();
+    let source = field(&fields(&doc), "name").obj;
+    let source_dict = doc.get(source).as_dict().unwrap().clone();
+    let mk = doc.add(source_dict.get(b"MK").unwrap().clone());
+    let mut bs = pdfcraft_cos::Dict::new();
+    bs.set(b"W".to_vec(), Object::Real(1.0));
+    let bs = doc.add(Object::Dict(bs));
+    doc.update_dict(source, |d| {
+        d.set(b"MK".to_vec(), Object::Ref(mk));
+        d.set(b"BS".to_vec(), Object::Ref(bs));
+    })
+    .unwrap();
+    copy_field(&mut doc, "name", 0, 0, [50.0, 400.0, 250.0, 420.0], "name_copy").unwrap();
+    let before = look(&doc, field(&fields(&doc), "name"));
+    let props = FieldProps {
+        appearance: Some(LookPatch { fill: Some(Some([0.0, 0.0, 1.0])), width: Some(3.0), ..Default::default() }),
+        ..Default::default()
+    };
+    set_props(&mut doc, "name_copy", &props).unwrap();
+    let all = fields(&doc);
+    assert_eq!(look(&doc, field(&all, "name")), before);
+    assert_ne!(look(&doc, field(&all, "name_copy")), before);
+}
+
+#[test]
+fn grid_copy_preserves_inherited_properties_and_rejects_invalid_geometry() {
+    let mut doc = fixture();
+    let source = field(&fields(&doc), "address.city").obj;
+    let parent = doc.get(source).as_dict().unwrap().reference(b"Parent").unwrap();
+    doc.update_dict(source, |d| {
+        d.remove(b"FT");
+    })
+    .unwrap();
+    doc.update_dict(parent, |d| {
+        d.set(b"FT".to_vec(), Object::name("Tx"));
+        d.set(b"Ff".to_vec(), Object::Int(i64::from(flags::MULTILINE)));
+    })
+    .unwrap();
+    copy_field(&mut doc, "address.city", 0, 0, [50.0, 400.0, 250.0, 420.0], "city_copy").unwrap();
+    let all = fields(&doc);
+    assert!(field(&all, "city_copy").has(flags::MULTILINE));
+    let before = all.len();
+    for rect in [[f64::NAN, 0.0, 20.0, 20.0], [0.0, 0.0, f64::INFINITY, 20.0], [-f64::MAX, 0.0, f64::MAX, 20.0], [0.0; 4]] {
+        assert!(copy_field(&mut doc, "address.city", 0, 0, rect, "invalid_copy").is_err());
+        assert_eq!(fields(&doc).len(), before);
+    }
+}
+
+#[test]
+fn grid_copy_keeps_widget_overrides_when_field_and_widget_are_separate() {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>".into(),
+        "<< /Fields [5 0 R] >>".into(),
+        "<< /FT /Tx /T (source) /DA (/Helv 12 Tf 0 g) /Kids [6 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /Parent 5 0 R /P 3 0 R /Rect [20 300 120 320] /DA (/Helv 8 Tf 1 0 0 rg) /Foo (kept) /NM (unique) >>".into(),
+    ];
+    let mut doc = document(&objs);
+    copy_field(&mut doc, "source", 0, 0, [20.0, 250.0, 120.0, 270.0], "copy").unwrap();
+    let all = fields(&doc);
+    let copy = field(&all, "copy");
+    let object = doc.get(copy.obj);
+    let dict = object.as_dict().unwrap();
+    assert!(dict.contains(b"Foo"));
+    assert!(!dict.contains(b"NM"), "an annotation name must not be duplicated");
+    assert_eq!(copy.da, "/Helv 8 Tf 1 0 0 rg");
+}
+
+/// One page with a check box `box` of two widgets drawing on states `first` and `second`, with
+/// `opt` (`/Opt`, PDF array body) when given.
+fn two_widget_box(first: &str, second: &str, opt: Option<&str>) -> Document {
+    let opt = opt.map_or(String::new(), |o| format!(" /Opt [{o}]"));
+    let kid = |state: &str, x: u32| {
+        format!(
+            "<< /Type /Annot /Subtype /Widget /Parent 4 0 R /AS /Off /Rect [{x} 300 {} 315] /P 3 0 R /AP << /N << /{state} 7 0 R /Off 7 0 R >> >> >>",
+            x + 15
+        )
+    };
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R] >>".into(),
+        format!("<< /FT /Btn /T (box) /V /Off{opt} /Kids [5 0 R 6 0 R] >>"),
+        kid(first, 20),
+        kid(second, 60),
+        "<< /Length 0 >>
+stream
+
+endstream"
+            .into(),
+    ];
+    document(&objs)
+}
+
+#[test]
+fn grid_copy_refuses_a_check_box_whose_widgets_export_different_values() {
+    for doc in [two_widget_box("A", "B", None), two_widget_box("Yes", "Yes", Some("(A) (B)"))] {
+        let mut doc = doc;
+        let before = fields(&doc).len();
+        assert!(copy_field(&mut doc, "box", 0, 0, [20.0, 200.0, 35.0, 215.0], "box_copy").is_err());
+        assert_eq!(fields(&doc).len(), before);
+    }
+}
+
+#[test]
+fn grid_copy_takes_a_check_box_whose_widgets_export_one_value() {
+    let mut doc = two_widget_box("Yes", "Yes", Some("(X) (X)"));
+    copy_field(&mut doc, "box", 1, 0, [20.0, 200.0, 35.0, 215.0], "box_copy").unwrap();
+    let all = fields(&doc);
+    let copy = field(&all, "box_copy");
+    assert_eq!(copy.export_of(0), Some("X"), "the copy exports what its source widget did");
+    assert_eq!(copy.export_of(0), field(&all, "box").export_of(1));
+}
+
+#[test]
+fn grid_copy_of_a_check_box_exports_its_on_state_when_opt_is_not_one_per_widget() {
+    let mut doc = two_widget_box("Yes", "Yes", Some("(A) (B) (C)"));
+    assert_eq!(field(&fields(&doc), "box").export_of(1), Some("Yes"));
+    copy_field(&mut doc, "box", 1, 0, [20.0, 200.0, 35.0, 215.0], "box_copy").unwrap();
+    assert_eq!(field(&fields(&doc), "box_copy").export_of(0), Some("Yes"), "a stray /Opt entry must not become the copy's export value");
+}
+
+#[test]
+fn grid_copy_of_a_check_box_exports_the_value_its_widget_did_past_an_unreadable_opt_entry() {
+    let mut doc = two_widget_box("Yes", "Yes", Some("5 (X) (X)"));
+    assert_eq!(field(&fields(&doc), "box").export_of(0), Some("X"));
+    copy_field(&mut doc, "box", 0, 0, [20.0, 200.0, 35.0, 215.0], "box_copy").unwrap();
+    assert_eq!(field(&fields(&doc), "box_copy").export_of(0), Some("X"));
+}
+
+#[test]
+fn grid_copy_keeps_a_widget_that_is_read_only_on_its_own() {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>".into(),
+        "<< /Fields [5 0 R] >>".into(),
+        format!("<< /FT /Tx /T (source) /Ff {} /DA (/Helv 12 Tf 0 g) /Kids [6 0 R] >>", flags::MULTILINE),
+        "<< /Type /Annot /Subtype /Widget /Parent 5 0 R /Ff 1 /P 3 0 R /Rect [20 300 120 320] >>".into(),
+    ];
+    let mut doc = document(&objs);
+    assert!(field(&fields(&doc), "source").widgets[0].read_only);
+    copy_field(&mut doc, "source", 0, 0, [20.0, 250.0, 120.0, 270.0], "copy").unwrap();
+    let all = fields(&doc);
+    let copy = field(&all, "copy");
+    assert!(copy.widgets[0].read_only && copy.read_only(), "the copy is read-only as its source widget was");
+    assert!(copy.has(flags::MULTILINE), "and keeps the field's own flags");
+}
+
+#[test]
+fn grid_copy_of_a_check_box_ignores_its_widgets_button_kind_bits() {
+    for bits in [flags::RADIO, flags::PUSH_BUTTON] {
+        let ff = bits | flags::READ_ONLY;
+        let objs: Vec<String> = vec![
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>".into(),
+            "<< /Fields [5 0 R] >>".into(),
+            "<< /FT /Btn /T (box) /V /Off /Kids [6 0 R] >>".into(),
+            format!("<< /Type /Annot /Subtype /Widget /Parent 5 0 R /Ff {ff} /AS /Off /P 3 0 R /Rect [20 300 35 315] >>"),
+        ];
+        let mut doc = document(&objs);
+        assert_eq!(field(&fields(&doc), "box").kind, FieldKind::CheckBox);
+        copy_field(&mut doc, "box", 0, 0, [20.0, 250.0, 35.0, 265.0], "box_copy").unwrap();
+        let all = fields(&doc);
+        let copy = field(&all, "box_copy");
+        assert_eq!(copy.kind, FieldKind::CheckBox, "widget /Ff {ff} must not change the copy's kind");
+        assert!(copy.read_only(), "the widget's read-only bit still reaches the copy");
+    }
+}
+
+#[test]
+fn grid_copy_keeps_a_transparent_borderless_multiline_look() {
+    let mut doc = fixture();
+    let bare = FieldProps {
+        appearance: Some(LookPatch { fill: Some(None), border: Some(None), width: Some(0.0), ..Default::default() }),
+        ..Default::default()
+    };
+    set_props(&mut doc, "notes", &bare).unwrap();
+    let source = field(&fields(&doc), "notes").clone();
+    let styled = look(&doc, &source);
+    assert!(source.has(flags::MULTILINE) && styled.fill.is_none() && styled.border.is_none());
+    copy_field(&mut doc, "notes", 0, 0, [50.0, 400.0, 250.0, 480.0], "notes_2").unwrap();
+    set_value(&mut doc, "notes_2", &FieldValue::Text("one\ntwo".into())).unwrap();
+    let reopened = reopen(&doc);
+    let all = fields(&reopened);
+    let copy = field(&all, "notes_2");
+    assert!(copy.has(flags::MULTILINE), "the copy stays multi-line");
+    assert_eq!(look(&reopened, copy), styled, "the copy keeps no background and no border");
+}
+
+#[test]
+fn grid_copy_is_no_longer_part_of_an_xfa_template() {
+    let mut doc = fixture();
+    let source = field(&fields(&doc), "notes").obj;
+    doc.update_dict(source, |d| d.set(b"PCSom".to_vec(), Object::String(PdfString::text("form1[0].notes[0]")))).unwrap();
+    copy_field(&mut doc, "notes", 0, 0, [50.0, 400.0, 250.0, 480.0], "notes_3").unwrap();
+    let all = fields(&doc);
+    assert!(doc.get(field(&all, "notes").obj).as_dict().unwrap().contains(b"PCSom"));
+    assert!(!doc.get(field(&all, "notes_3").obj).as_dict().unwrap().contains(b"PCSom"), "a new layout would drop a copy bound to the template");
+}
+
+#[test]
+fn grid_copy_redraws_its_own_appearance_not_the_sources() {
+    let mut doc = fixture();
+    // A password field's edited appearance is redrawn in place.
+    set_value(&mut doc, "pin", &FieldValue::Text("12".into())).unwrap();
+    copy_field(&mut doc, "pin", 0, 0, [50.0, 400.0, 150.0, 420.0], "pin_copy").unwrap();
+    let source = normal(&doc, field(&fields(&doc), "pin"));
+    let before = doc.get(source);
+    set_value(&mut doc, "pin_copy", &FieldValue::Text("123456".into())).unwrap();
+    assert_eq!(normal(&doc, field(&fields(&doc), "pin")), source);
+    assert_eq!(doc.get(source), before, "setting the copy leaves the source's look as it was");
+}
+
+/// The widget's `/AP /N` stream.
+fn normal(doc: &Document, f: &Field) -> pdfcraft_cos::ObjRef {
+    let ap = doc.resolve(doc.get(f.widgets[0].obj).as_dict().unwrap().get(b"AP").unwrap());
+    ap.as_dict().unwrap().reference(b"N").unwrap()
+}
+
+/// The widget's `/AP /N` states and their streams.
+fn normal_states(doc: &Document, f: &Field) -> Vec<(Vec<u8>, pdfcraft_cos::ObjRef)> {
+    let ap = doc.resolve(doc.get(f.widgets[0].obj).as_dict().unwrap().get(b"AP").unwrap());
+    let states = doc.resolve(ap.as_dict().unwrap().get(b"N").unwrap());
+    states.as_dict().unwrap().iter().map(|(k, v)| (k.clone(), v.as_ref().unwrap())).collect()
 }
 
 /// A PDF of the given objects (numbered from 1).
@@ -3859,6 +4146,23 @@ fn check_box_redraw_keeps_down_states_it_still_draws() {
     let d = d.as_dict().unwrap();
     assert!(d.contains(on.as_bytes()) && d.contains(b"Off"));
     assert!(!d.contains(b"Gone"), "a state the box no longer draws");
+}
+
+/// A script that sets a check box keeps its on and off appearances: only text and combo boxes are
+/// redrawn through a Format script.
+#[test]
+fn a_check_box_a_script_sets_keeps_its_state_appearances() {
+    let mut doc = one_page();
+    add_field(&mut doc, 0, [10.0, 40.0, 30.0, 60.0], &NewField::CheckBox, Some("agree")).unwrap();
+    let change = FieldChange { name: "agree".into(), value: Some(vec!["Yes".into()]), formatted: true, ..Default::default() };
+    apply_script_changes(&mut doc, &[change], &mut NoScripts).unwrap();
+
+    let widget = fields(&doc).into_iter().find(|f| f.name == "agree").unwrap().widgets[0].obj;
+    let d = doc.get(widget).as_dict().unwrap().clone();
+    assert_eq!(d.name(b"AS"), Some(b"Yes".as_slice()), "the box is drawn checked");
+    let ap = d.get(b"AP").map(|a| doc.resolve(a)).unwrap();
+    let normal = ap.as_dict().unwrap().get(b"N").map(|n| doc.resolve(n)).unwrap();
+    assert!(normal.as_dict().is_some_and(|n| n.contains(b"Yes") && n.contains(b"Off")), "{normal:?}");
 }
 
 #[test]
@@ -7830,12 +8134,12 @@ fn copying_a_field_makes_an_independent_field() {
         d.set(b"Ff".to_vec(), Object::Int(flags::READ_ONLY as i64));
     })
     .unwrap();
-    let city = copy_field(&mut doc, "address.city", &[], 0, [0.0, -40.0]).unwrap();
+    let city = paste_field(&mut doc, "address.city", &[], 0, [0.0, -40.0]).unwrap();
     assert_eq!(city, "city1", "a top-level field named after the original's own name");
     set_value(&mut doc, "size", &FieldValue::Radio(Some("L".into()))).unwrap();
     // One button of a radio group: the selected one stays behind, so the copy has no choice.
-    let small = copy_field(&mut doc, "size", &[0], 0, [0.0, -40.0]).unwrap();
-    let both = copy_field(&mut doc, "size", &[], 0, [0.0, -80.0]).unwrap();
+    let small = paste_field(&mut doc, "size", &[0], 0, [0.0, -40.0]).unwrap();
+    let both = paste_field(&mut doc, "size", &[], 0, [0.0, -80.0]).unwrap();
     assert_eq!((small.as_str(), both.as_str()), ("size1", "size2"));
     set_value(&mut doc, &both, &FieldValue::Radio(Some("S".into()))).unwrap();
     let doc = reopen(&doc);
@@ -7855,8 +8159,8 @@ fn copying_a_field_makes_an_independent_field() {
         "values are separate"
     );
     assert_eq!(field(&all, "size").widgets.len(), 2, "the original keeps its buttons");
-    assert!(copy_field(&mut doc.clone(), "size", &[2], 0, [0.0, 0.0]).is_err());
-    assert!(copy_field(&mut doc.clone(), "size", &[], 3, [0.0, 0.0]).is_err());
+    assert!(paste_field(&mut doc.clone(), "size", &[2], 0, [0.0, 0.0]).is_err());
+    assert!(paste_field(&mut doc.clone(), "size", &[], 3, [0.0, 0.0]).is_err());
 }
 
 #[test]
@@ -7869,7 +8173,7 @@ fn copying_a_field_keeps_an_inherited_character_limit() {
     })
     .unwrap();
     assert_eq!(field(&fields(&doc), "address.city").max_len, Some(5), "pdfcraft reads MaxLen as inherited");
-    let copy = copy_field(&mut doc, "address.city", &[], 0, [0.0, -40.0]).unwrap();
+    let copy = paste_field(&mut doc, "address.city", &[], 0, [0.0, -40.0]).unwrap();
     let all = fields(&doc);
     let c = field(&all, &copy);
     assert!(c.has(flags::COMB), "the comb flag came along");
@@ -7884,7 +8188,7 @@ fn copying_one_radio_button_keeps_its_export_value() {
     })
     .unwrap();
     assert_eq!(field(&fields(&doc), "size").export_of(1), Some("Large"));
-    let copy = copy_field(&mut doc, "size", &[1], 0, [0.0, -40.0]).unwrap();
+    let copy = paste_field(&mut doc, "size", &[1], 0, [0.0, -40.0]).unwrap();
     let all = fields(&doc);
     let c = field(&all, &copy);
     assert_eq!(c.widgets.len(), 1);
@@ -7910,7 +8214,7 @@ fn copying_a_radio_button_keeps_an_inherited_export_value() {
         d.set(b"Fields".to_vec(), Object::Array(listed));
     })
     .unwrap();
-    let copy = copy_field(&mut doc, "sizes.size", &[1], 0, [0.0, -40.0]).unwrap();
+    let copy = paste_field(&mut doc, "sizes.size", &[1], 0, [0.0, -40.0]).unwrap();
     let all = fields(&doc);
     let c = field(&all, &copy);
     assert_eq!(c.options, [("Large".to_string(), "Large".to_string())], "the parent's /Opt, cut to the copied button");
@@ -7941,9 +8245,27 @@ fn numbered_radio() -> Document {
 }
 
 #[test]
+fn copying_shared_state_radios_keeps_selection_only_with_the_selected_widget() {
+    let mut doc = radio_groups();
+    set_value(&mut doc, "plain", &FieldValue::Widget(0)).unwrap();
+    let off = paste_field(&mut doc, "plain", &[1], 0, [0.0, -40.0]).unwrap();
+    let on = paste_field(&mut doc, "plain", &[0], 0, [0.0, -80.0]).unwrap();
+    let all = paste_field(&mut doc, "plain", &[], 0, [0.0, -120.0]).unwrap();
+    let doc = reopen(&doc);
+    let fields = fields(&doc);
+    assert!(field(&fields, &off).value.is_empty());
+    assert_eq!(field(&fields, &off).widgets[0].state.as_deref(), Some("Off"));
+    assert_eq!(field(&fields, &on).value, ["Yes"]);
+    assert_eq!(field(&fields, &on).widgets[0].state.as_deref(), Some("Yes"));
+    assert_eq!(field(&fields, &all).value, ["Yes"]);
+    assert_eq!(field(&fields, &all).widgets[0].state.as_deref(), Some("Yes"));
+    assert_eq!(field(&fields, &all).widgets[1].state.as_deref(), Some("Off"));
+}
+
+#[test]
 fn copying_a_numbered_radio_button_renumbers_its_state() {
     let mut doc = numbered_radio();
-    let copy = copy_field(&mut doc, "pick", &[2], 0, [0.0, -40.0]).unwrap();
+    let copy = paste_field(&mut doc, "pick", &[2], 0, [0.0, -40.0]).unwrap();
     let all = fields(&doc);
     let c = field(&all, &copy);
     assert_eq!(c.widgets.len(), 1);
@@ -7962,7 +8284,7 @@ fn copying_a_numbered_radio_button_renumbers_its_state() {
 #[test]
 fn copying_an_unselected_numbered_radio_button_copies_it_off() {
     let mut doc = numbered_radio();
-    let copy = copy_field(&mut doc, "pick", &[1], 0, [0.0, -40.0]).unwrap();
+    let copy = paste_field(&mut doc, "pick", &[1], 0, [0.0, -40.0]).unwrap();
     let c = doc.get(field(&fields(&doc), &copy).obj).as_dict().cloned().unwrap();
     assert_eq!((c.name(b"V"), c.name(b"DV")), (Some(&b"Off"[..]), Some(&b"Off"[..])), "/2 isn't one of the copied buttons");
     assert_eq!(c.name(b"AS"), Some(&b"Off"[..]));
@@ -7973,7 +8295,7 @@ fn copying_an_unselected_numbered_radio_button_copies_it_off() {
 #[test]
 fn a_radio_copy_without_its_default_button_still_resets() {
     let mut doc = fixture();
-    let copy = copy_field(&mut doc, "size", &[1], 0, [0.0, -40.0]).unwrap();
+    let copy = paste_field(&mut doc, "size", &[1], 0, [0.0, -40.0]).unwrap();
     let c = doc.get(field(&fields(&doc), &copy).obj).as_dict().cloned().unwrap();
     assert_eq!(c.name(b"DV"), Some(&b"Off"[..]), "no copied button is /S");
     set_value(&mut doc, &copy, &FieldValue::Radio(Some("L".into()))).unwrap();
@@ -7987,7 +8309,7 @@ fn a_radio_copy_without_its_default_button_still_resets() {
 #[test]
 fn a_radio_copy_with_its_default_button_keeps_it() {
     let mut doc = fixture();
-    let copy = copy_field(&mut doc, "size", &[0], 0, [0.0, -40.0]).unwrap();
+    let copy = paste_field(&mut doc, "size", &[0], 0, [0.0, -40.0]).unwrap();
     let c = doc.get(field(&fields(&doc), &copy).obj).as_dict().cloned().unwrap();
     assert_eq!(c.name(b"DV"), Some(&b"S"[..]));
 }
@@ -8008,7 +8330,7 @@ fn hash_named_check_box() -> Document {
 #[test]
 fn a_copy_keeps_a_default_whose_name_has_a_hash() {
     let mut doc = hash_named_check_box();
-    let copy = copy_field(&mut doc, "agree", &[0], 0, [0.0, -40.0]).unwrap();
+    let copy = paste_field(&mut doc, "agree", &[0], 0, [0.0, -40.0]).unwrap();
     let c = doc.get(field(&fields(&doc), &copy).obj).as_dict().cloned().unwrap();
     assert_eq!(c.name(b"DV"), Some(&b"A#B"[..]), "the copied button is the default");
 }
@@ -8026,7 +8348,7 @@ fn copying_a_numbered_radio_button_renames_its_rollover_look() {
         d.set(b"AP".to_vec(), Object::Dict(ap));
     })
     .unwrap();
-    let copy = copy_field(&mut doc, "pick", &[2], 0, [0.0, -40.0]).unwrap();
+    let copy = paste_field(&mut doc, "pick", &[2], 0, [0.0, -40.0]).unwrap();
     let all = fields(&doc);
     let w = doc.get(field(&all, &copy).widgets[0].obj).as_dict().cloned().unwrap();
     let rollover = w.get(b"AP").and_then(|a| a.as_dict().and_then(|a| a.get(b"R").cloned())).unwrap();
@@ -8054,7 +8376,7 @@ fn a_single_widget_copy_keeps_the_field_and_widget_triggers() {
     };
     doc.update_dict(pick, |d| d.set(b"AA".to_vec(), aa(b"C", "calc()"))).unwrap();
     doc.update_dict(ObjRef::new(8, 0), |d| d.set(b"AA".to_vec(), aa(b"U", "up()"))).unwrap();
-    let copy = copy_field(&mut doc, "pick", &[2], 0, [0.0, -40.0]).unwrap();
+    let copy = paste_field(&mut doc, "pick", &[2], 0, [0.0, -40.0]).unwrap();
     let c = doc.get(field(&fields(&doc), &copy).obj).as_dict().cloned().unwrap();
     let keys: Vec<String> = c.get(b"AA").and_then(|a| a.as_dict()).unwrap().iter().map(|(k, _)| name_text(k)).collect();
     assert!(keys.contains(&"C".to_string()) && keys.contains(&"U".to_string()), "{keys:?}");
@@ -8078,7 +8400,7 @@ fn a_copied_signed_signature_field_is_drawn_blank() {
         );
     })
     .unwrap();
-    let copy = copy_field(&mut doc, &name, &[], 0, [0.0, -60.0]).unwrap();
+    let copy = paste_field(&mut doc, &name, &[], 0, [0.0, -60.0]).unwrap();
     let all = fields(&doc);
     let c = field(&all, &copy);
     let w = doc.get(c.widgets[0].obj).as_dict().cloned().unwrap();
@@ -8109,7 +8431,7 @@ fn a_pasted_field_does_not_share_its_look_with_the_source() {
         d.set(b"BS".to_vec(), Object::Ref(bs));
     })
     .unwrap();
-    let copy = copy_field(&mut doc, "name", &[], 0, [0.0, -300.0]).unwrap();
+    let copy = paste_field(&mut doc, "name", &[], 0, [0.0, -300.0]).unwrap();
     let before = look(&doc, field(&fields(&doc), "name"));
     assert_eq!(look(&doc, field(&fields(&doc), &copy)), before, "the copy looks like the source");
     let props = FieldProps {
@@ -8123,7 +8445,7 @@ fn a_pasted_field_does_not_share_its_look_with_the_source() {
 
     // A password field's appearance is redrawn in place when its value changes.
     set_value(&mut doc, "pin", &FieldValue::Text("12".into())).unwrap();
-    let pin = copy_field(&mut doc, "pin", &[], 0, [0.0, -300.0]).unwrap();
+    let pin = paste_field(&mut doc, "pin", &[], 0, [0.0, -300.0]).unwrap();
     let all = fields(&doc);
     let (source, copied) = (normal_look(&doc, field(&all, "pin")).unwrap(), normal_look(&doc, field(&all, &pin)).unwrap());
     assert_ne!(source, copied, "the copy has an appearance stream of its own");
@@ -8149,7 +8471,7 @@ fn a_transparent_borderless_multiline_field_pastes_onto_another_page_as_it_was()
         "<< /Type /Page /Parent 2 0 R >>".into(),
     ];
     let mut doc = document(&objs);
-    let copy = copy_field(&mut doc, "Mon1", &[], 1, [0.0, 0.0]).unwrap();
+    let copy = paste_field(&mut doc, "Mon1", &[], 1, [0.0, 0.0]).unwrap();
     assert_eq!(copy, "Mon2", "the next free name");
     let doc = reopen(&doc);
     let all = fields(&doc);

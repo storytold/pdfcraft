@@ -27,8 +27,8 @@ pub mod table;
 pub use actions::{FieldAction, Trigger, field_action_chains, field_actions, set_field_actions, widget_scripts};
 pub use author::{
     BorderStyle, Carry, CheckStyle, FieldFont, FieldProps, LeftOut, Look, LookPatch, MIN_FIELD_SIDE, NewField, add_field, check_style, copy_field,
-    delete_field, delete_field_object, delete_widget, duplicate_field, left_out, look, paste_field, redraw_field, redraw_fields, set_button_icon,
-    set_button_icon_target, set_props,
+    copyable_widget, delete_field, delete_field_object, delete_widget, duplicate_field, left_out, look, paste_field, paste_field_from, redraw_field,
+    redraw_fields, set_button_icon, set_button_icon_target, set_props,
 };
 pub use calc_order::{CalculatedField, CalculationIssue, CalculationOrder, calculation_order, set_calculation_order};
 pub use scripting::{
