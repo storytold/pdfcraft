@@ -1997,6 +1997,16 @@ fn a_caption_across_narrow_gutter_columns_keeps_them_apart() {
     );
 }
 
+/// A caption in the body's own size set across the first gutter in place of two rows, too short to be masked as
+/// cross-layout: the gutter it crosses still parts the columns, and the caption reads in the left column.
+#[test]
+fn a_body_size_caption_across_a_narrow_gutter_keeps_the_columns_apart() {
+    let mut v = Vec::new();
+    let mut expected = Vec::new();
+    prose_columns(&mut v, &mut expected, "a", 100.0, 8, NARROW, Some((3, 9.0, 95.0)));
+    assert_eq!(text_lines(&layout(v)), expected);
+}
+
 /// `text` set from `x` on the baseline `base` in a `size` pt face half an em wide, spaces drawn as glyphs.
 fn set(v: &mut Vec<TextGlyph>, text: &str, x: f32, base: f32, size: f32) {
     for (i, c) in text.chars().enumerate() {
@@ -2173,6 +2183,25 @@ fn a_heading_reads_just_before_its_columns_not_before_a_sidebar_beside_them() {
     let lines = text_lines(&layout(v));
     let at = |s: &str| lines.iter().position(|l| l == s).unwrap_or_else(|| panic!("{s:?} in {lines:#?}"));
     assert_eq!(at(heading) + 1, at(&article[0]), "{lines:#?}");
+}
+
+/// A superscript hung into a gutter, drawn after both columns, reads with the line it sits on though the line drawn
+/// just before it is in the other column: it is found among the lines near it when the one before it is not its host.
+#[test]
+fn a_superscript_drawn_after_both_columns_reads_with_its_host_line() {
+    let mut v = Vec::new();
+    let mut left = Vec::new();
+    for row in 0..4 {
+        let top = 100.0 + row as f32 * 12.0;
+        left.push(prose_line(&mut v, &format!("l{row}"), 100.0, top + 8.0, 20));
+    }
+    for row in 0..4 {
+        let top = 103.0 + row as f32 * 12.0;
+        prose_line(&mut v, &format!("r{row}"), 208.0, top + 8.0, 20);
+    }
+    v.push(em_box("9", 205.0, 99.0, 207.0, 104.0));
+    let lines = text_lines(&layout(v));
+    assert!(lines.iter().any(|l| l.starts_with("l0") && l.ends_with('9')), "{lines:#?}");
 }
 
 /// Rows of a short label and a long figure, in two narrow-gutter halves: the label makes no row running text, so the
@@ -5010,7 +5039,7 @@ fn a_glyph_under_a_mark_nested_too_deeply_takes_no_outer_id() {
         format!("/P <</MCID 3>> BDC {} /P <</MCID 7>> BDC BT /F1 12 Tf 20 250 Td (A) Tj ET EMC {} EMC", "/Span BMC ".repeat(140), "EMC ".repeat(140));
     let pdf = marked_pages(&[&content]);
     let snapshot = extract_page_snapshot(&pdf, 0, &InterpreterSettings::default()).unwrap();
-    let draw = snapshot.sources[0].draws.clone().next().and_then(|d| snapshot.draws.get(d as usize)).expect("a draw for the glyph");
+    let draw = snapshot.sources[0].records().next().and_then(|d| snapshot.draws.get(d as usize)).expect("a draw for the glyph");
     assert_ne!(draw.mcid, Some(3));
     assert!(snapshot.evidence_truncated);
 }
@@ -5024,7 +5053,7 @@ fn a_text_snapshot_ties_glyphs_to_their_draws() {
     let snapshot = extract_page_snapshot(&pdf, 0, &InterpreterSettings::default()).unwrap();
     assert_eq!(snapshot.text.plain_text(), "Ab\nC");
     assert_eq!(snapshot.sources.len(), snapshot.text.glyphs.len());
-    let draw = |i: usize| snapshot.sources[i].draws.clone().next().and_then(|d| snapshot.draws.get(d as usize)).expect("a draw for each glyph");
+    let draw = |i: usize| snapshot.sources[i].records().next().and_then(|d| snapshot.draws.get(d as usize)).expect("a draw for each glyph");
     assert_eq!((draw(0).mcid, draw(1).mcid, draw(2).mcid), (Some(3), Some(3), None));
     assert_eq!((draw(0).paint, draw(2).paint), (GlyphPaint::Fill, GlyphPaint::Invisible));
     assert!(draw(0).draw_ordinal < draw(1).draw_ordinal);

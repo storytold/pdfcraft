@@ -75,6 +75,9 @@ const GRID_GAP: f32 = 0.5;
 /// How many of the widest valleys are tried as a gutter, a grid break or the columns under a cross-layout item, which
 /// bounds the work on a page of many small columns.
 const TRIES: usize = 8;
+
+/// How many lines may run through a valley that is still a gutter, when no valley is clear.
+const CROSSED: usize = 2;
 /// How many text sizes besides the body's are looked at for a gutter, most used first.
 const SIZES: usize = 4;
 /// Rows of running text on each side of a gutter ...
@@ -433,12 +436,24 @@ impl Cutter<'_> {
             return Vec::new();
         }
         let rows = self.by_row(sized);
-        valleys(sized.iter().map(|&i| (self.items[i].bbox[0], self.items[i].bbox[2])).collect())
-            .into_iter()
-            .filter(|v| v.1 - v.0 >= GUTTER * h)
-            .take(TRIES)
-            .filter_map(|v| self.is_gutter(&rows, v, h).map(|extent| (v, extent)))
-            .collect()
+        let spans = || sized.iter().map(|&i| (self.items[i].bbox[0], self.items[i].bbox[2]));
+        let found = |valleys: Vec<(f32, f32)>| -> Vec<((f32, f32), (f32, f32))> {
+            valleys
+                .into_iter()
+                .filter(|v| v.1 - v.0 >= GUTTER * h)
+                .take(TRIES)
+                .filter_map(|v| self.is_gutter(&rows, v, h).map(|extent| (v, extent)))
+                .collect()
+        };
+        let clear = found(valleys(spans().collect()));
+        if !clear.is_empty() {
+            return clear;
+        }
+        // A caption or a line in the body's own size, too short to be cross-layout, may cross a gutter: a valley a
+        // few lines run through is a gutter too when running text stands on both sides of it.
+        let mut crossed: Vec<(f32, f32)> = thin(spans(), CROSSED).into_iter().filter(|v| v.0.is_finite() && v.1.is_finite()).collect();
+        crossed.sort_by(|a, b| (b.1 - b.0).total_cmp(&(a.1 - a.0)));
+        found(crossed)
     }
 
     /// Of `gutters`, the widest one that neither an item of region `ink` nor a deferred heading spans, else the widest
