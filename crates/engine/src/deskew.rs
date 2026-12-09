@@ -1,6 +1,7 @@
-//! Scan & OCR ▸ Deskew pages: straighten a scanned page's skew by rotating its picture about
-//! the page centre. The page keeps its size, its margins and everything that is not the picture
-//! (invisible OCR text, comments, links), so a straightened page looks like the page it was.
+//! Scan & OCR ▸ Deskew pages: straighten a scanned page's skew by placing what the page draws
+//! with a matrix about its centre. Nothing is re-encoded and nothing is replaced: the scan keeps
+//! its pixels, the invisible text of an OCR layer turns with it and stays searchable, and the
+//! page keeps its size.
 //!
 //! The angle comes from the same estimator OCR preprocessing uses (projection profile over row
 //! bands), so the two agree; a page that is straight, blank, or unclear is left alone.
@@ -9,7 +10,7 @@ use std::sync::Arc;
 
 use pdfcraft_render::{RenderConfig, RenderRequest};
 
-use crate::{DocId, Edit, EditError, ImageResolution, Session};
+use crate::{DocId, Edit, EditError, Session};
 
 /// The densest a page is read at: 600 dpi, as for OCR.
 const MAX_SCALE: f32 = 600.0 / 72.0;
@@ -17,8 +18,6 @@ const MAX_SCALE: f32 = 600.0 / 72.0;
 const DEFAULT_SCALE: f32 = 300.0 / 72.0;
 /// The most pixels the page is rendered with.
 const MAX_PIXELS: f64 = 40_000_000.0;
-/// JPEG quality of the rotated picture.
-const QUALITY: u8 = 90;
 /// Beyond this the estimate is not a skew but a different orientation: leave the page alone.
 const MAX_ANGLE: f64 = 10.0;
 
@@ -49,100 +48,6 @@ fn refine_angle(coarse: f64, coarse_score: f64, score: impl Fn(f64) -> f64) -> (
     }
     best
 }
-
-/// Skew from the page's long straight rules (table borders, frames), for pages where the text
-/// lines are too sparse to judge (a photo page with a caption frame): only pixels that belong to
-/// a long horizontal run are scored, so photographs contribute nothing. Returns the angle in the
-/// same convention as [`pdfcraft_ocr::preprocess::estimate_skew`], and only when the winning
-/// angle beats 0° by the same margin that estimator asks for.
-fn estimate_skew_by_rules(rgba: &[u8], w: u32, h: u32) -> Option<f64> {
-    let (w, h) = (w as usize, h as usize);
-    if w < 64 || h < 64 || rgba.len() < w * h * 4 {
-        return None;
-    }
-    let gray: Vec<u8> = rgba.chunks_exact(4).map(|px| ((u32::from(px[0]) * 299 + u32::from(px[1]) * 587 + u32::from(px[2]) * 114) / 1000) as u8).collect();
-    let (mut lo, mut hi) = (255u8, 0u8);
-    for &g in &gray {
-        lo = lo.min(g);
-        hi = hi.max(g);
-    }
-    if hi <= lo + 8 {
-        return None; // a blank page has no skew
-    }
-    let t = (u32::from(lo) + u32::from(hi)) / 2;
-    let ink = |x: usize, y: usize| u32::from(gray[y * w + x]) < t;
-    // A rule is ink that is thin: a photograph's blotches are tall runs of ink, so they are
-    // dropped before anything is measured.
-    const THICK: usize = 9;
-    let thin = |x: usize, y: usize| -> bool {
-        if !ink(x, y) {
-            return false;
-        }
-        let top = y.saturating_sub(THICK / 2);
-        let bottom = (y + THICK / 2).min(h - 1);
-        !((top..=bottom).all(|yy| ink(x, yy)) && bottom - top + 1 >= THICK)
-    };
-    let min_run = (w / 25).max(24);
-    let mut keep = vec![false; w * h];
-    for y in 0..h {
-        let mut x = 0;
-        while x < w {
-            if !thin(x, y) {
-                x += 1;
-                continue;
-            }
-            let start = x;
-            while x < w && thin(x, y) {
-                x += 1;
-            }
-            if x - start >= min_run {
-                for i in start..x {
-                    keep[y * w + i] = true;
-                }
-            }
-        }
-    }
-    if keep.iter().filter(|&&k| k).count() < 200 {
-        return None;
-    }
-    let cx = w as f64 / 2.0;
-    let max_shift = (cx * 5f64.to_radians().tan()).ceil() as i64 + 2;
-    let score = |phi_deg: f64| -> f64 {
-        let slope = phi_deg.to_radians().tan();
-        let mut profile = vec![0u64; h + 2 * max_shift as usize + 1];
-        for y in 0..h {
-            for x in 0..w {
-                if !keep[y * w + x] {
-                    continue;
-                }
-                let r = y as f64 - (x as f64 - cx) * slope;
-                let idx = r.round() as i64 + max_shift;
-                if let Some(p) = profile.get_mut(idx as usize) {
-                    *p += 1;
-                }
-            }
-        }
-        profile.iter().map(|p| (*p as f64).powi(2)).sum()
-    };
-    let flat = score(0.0);
-    let mut best = (0.0f64, flat);
-    let mut phi = -5.0;
-    while phi <= 5.0 + 1e-9 {
-        let v = score(phi);
-        if v > best.1 {
-            best = (phi, v);
-        }
-        phi += 0.25;
-    }
-    let (angle, best_score) = refine_angle(best.0, best.1, score);
-    // Rules are unambiguous evidence (a photograph cannot make a long horizontal run), so the
-    // bar is lower than the text estimator's.
-    if best_score < 1.005 * flat || angle.abs() < 0.1 {
-        return None;
-    }
-    Some(angle)
-}
-
 
 /// Skew from the strongest straight edges on the page (table rules, frames), for the pages whose
 /// text is too sparse for [`pdfcraft_ocr::preprocess::estimate_skew_detail`] — a photograph
@@ -246,8 +151,6 @@ fn measure(image: &pdfcraft_ocr::OcrImage) -> Option<f64> {
 #[derive(Clone)]
 pub struct DeskewInputs {
     pages: Vec<PageInputs>,
-    /// Pages left out because they already carry searchable text, with the reason to report.
-    skipped: Vec<(usize, &'static str)>,
     min_angle: f64,
 }
 
@@ -256,18 +159,16 @@ struct PageInputs {
     page: usize,
     bytes: Arc<Vec<u8>>,
     password: Option<Arc<str>>,
-    width: f64,
     scale: f32,
 }
 
-/// A page measured, and rotated and encoded when it needed it: ready to be put back.
+/// A page measured: what to do with it is the outcome, and the angle it carries is the one to
+/// place its content by.
 pub struct Prepared {
     pub page: usize,
     pub outcome: Deskewed,
     /// Why the page could not be measured, when that is known.
     pub error: Option<String>,
-    /// The straightened page as JPEG, and the dpi that keeps its physical size.
-    raster: Option<(Vec<u8>, f64)>,
 }
 
 impl DeskewInputs {
@@ -278,7 +179,7 @@ impl DeskewInputs {
         let threads = 1;
         #[cfg(not(target_arch = "wasm32"))]
         let threads = threads.max(1).min(self.pages.len().max(1));
-        let mut done: Vec<Prepared> = Vec::with_capacity(self.pages.len() + self.skipped.len());
+        let mut done: Vec<Prepared> = Vec::with_capacity(self.pages.len());
         if threads == 1 || self.pages.len() <= 1 {
             for input in &self.pages {
                 done.push(prepare_page(input, self.min_angle));
@@ -302,32 +203,27 @@ impl DeskewInputs {
                     page: input.page,
                     outcome: Deskewed::Unmeasured,
                     error: Some("the page was not prepared".into()),
-                    raster: None,
                 }));
             }
-        }
-        for (page, why) in &self.skipped {
-            done.push(Prepared { page: *page, outcome: Deskewed::Unmeasured, error: Some((*why).into()), raster: None });
         }
         done.sort_by_key(|p| p.page);
         done
     }
 }
 
-/// How a page is rasterised for straightening: comments are left out, so a markup annotation is
-/// not baked into the picture that replaces the page and then drawn again over it, in the wrong
-/// place. Anything else about the render is the default.
+/// How a page is read to measure it: comments are left out, so a markup's ink does not vote on
+/// the skew of the text beneath it. Anything else about the render is the default.
 fn deskew_render_config(password: &Option<std::sync::Arc<str>>) -> RenderConfig {
     RenderConfig { password: password.clone(), hide_comments: true, ..Default::default() }
 }
 
-/// Measure one page and, when it needs it, rotate and encode it. Touches nothing, so two threads
-/// can run this on different pages of the same document.
+/// Measure one page: how far it is turned, or why it cannot be judged. Touches nothing, so two
+/// threads can run this on different pages of the same document.
 fn prepare_page(input: &PageInputs, min_angle: f64) -> Prepared {
     let mut r = pdfcraft_render::PageRenderer::new(input.bytes.clone(), deskew_render_config(&input.password));
     let shot = r.render(RenderRequest { page: input.page, scale: input.scale, ..Default::default() });
     if let Some(e) = shot.error {
-        return Prepared { page: input.page, outcome: Deskewed::Unmeasured, error: Some(format!("the page could not be rendered: {e}")), raster: None };
+        return Prepared { page: input.page, outcome: Deskewed::Unmeasured, error: Some(format!("the page could not be rendered: {e}")) };
     }
     if shot.warnings.iter().any(|w| matches!(w, pdfcraft_render::RenderWarning::ContentTruncated)) {
         // Part of the page was left out of the raster: measuring it would replace the page with
@@ -335,14 +231,13 @@ fn prepare_page(input: &PageInputs, min_angle: f64) -> Prepared {
         return Prepared {
             page: input.page,
             outcome: Deskewed::Unmeasured,
-            error: Some("the page did not render completely, so straightening it would drop the part that was left out".into()),
-            raster: None,
+            error: Some("the page did not render completely, so it cannot be measuredft out".into()),
         };
     }
     let image = match pdfcraft_ocr::OcrImage::new(shot.width, shot.height, shot.rgba.to_vec()) {
         Ok(image) => image,
         Err(e) => {
-            return Prepared { page: input.page, outcome: Deskewed::Unmeasured, error: Some(format!("the page could not be read as a picture: {e}")), raster: None };
+            return Prepared { page: input.page, outcome: Deskewed::Unmeasured, error: Some(format!("the page could not be read as a picture: {e}")) };
         }
     };
     let angle = match measure(&image) {
@@ -351,39 +246,18 @@ fn prepare_page(input: &PageInputs, min_angle: f64) -> Prepared {
             // Nothing to act on. A hint of a real tilt without the confidence to act on it is
             // worth the user's eye; anything else is straight as far as this can tell.
             let hint = other.is_none() && hint_of_tilt(&image).is_some_and(|a| a.abs() >= 1.0);
-            return Prepared { page: input.page, outcome: if hint { Deskewed::Unmeasured } else { Deskewed::AlreadyStraight }, error: None, raster: None };
+            return Prepared { page: input.page, outcome: if hint { Deskewed::Unmeasured } else { Deskewed::AlreadyStraight }, error: None };
         }
     };
+    // Check the correction before asking for it: a real one leaves less than 60% of the skew
+    // behind, so a misread page is dropped rather than made worse.
     let (rotated, _) = pdfcraft_ocr::preprocess::deskew_rotate(&image, angle);
-    // Check the correction on the rotated picture itself: a real one leaves less than 60% of the
-    // skew behind, so a misread page is dropped rather than made worse.
     if let Some(left) = measure(&rotated)
         && left.abs() > angle.abs() * 0.6
     {
-        return Prepared { page: input.page, outcome: Deskewed::Unmeasured, error: None, raster: None };
+        return Prepared { page: input.page, outcome: Deskewed::Unmeasured, error: None };
     }
-    let (rw, rh) = (rotated.width(), rotated.height());
-    let mut rgb = Vec::with_capacity(rw as usize * rh as usize * 3);
-    for px in rotated.rgba().chunks_exact(4) {
-        let a = f32::from(px[3]) / 255.0;
-        for &c in &px[..3] {
-            rgb.push((f32::from(c) + 255.0 * (1.0 - a)).round().clamp(0.0, 255.0) as u8);
-        }
-    }
-    let mut encoded = Vec::new();
-    if let Err(e) = image::ImageEncoder::write_image(
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut encoded, QUALITY),
-        &rgb,
-        rw,
-        rh,
-        image::ExtendedColorType::Rgb8,
-    ) {
-        return Prepared { page: input.page, outcome: Deskewed::Unmeasured, error: Some(format!("the straightened page could not be encoded: {e}")), raster: None };
-    }
-    // The picture keeps its pixel count, so the page keeps its physical size.
-    let k = shot.width as f64 / input.width.max(1e-3);
-    let dpi = (k * 72.0).clamp(1.0, 1200.0);
-    Prepared { page: input.page, outcome: Deskewed::Straightened(angle), error: None, raster: Some((encoded, dpi)) }
+    Prepared { page: input.page, outcome: Deskewed::Straightened(angle), error: None }
 }
 
 /// The angle an estimator would act on if it were sure, for a page it cannot judge.
@@ -407,9 +281,9 @@ impl Session {
     /// Gather what the deskew pass needs for `pages`, without changing the document. Plain data,
     /// so the measuring can happen on another thread.
     ///
-    /// A page that already carries searchable text is left out: it is straightened by rotating its
-    /// picture, which replaces the page's content, and the invisible text of an OCR layer would go
-    /// with it. Such pages are reported with the reason instead.
+    /// Every page is measured, including the ones that carry searchable text: what it draws is
+    /// placed by a matrix, so the invisible text of an OCR layer turns with the scan and stays
+    /// searchable.
     pub fn deskew_inputs(&self, id: DocId, pages: &[usize], min_angle: f64) -> Result<DeskewInputs, EditError> {
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
         if let Some(why) = &doc.read_only_reason {
@@ -417,22 +291,8 @@ impl Session {
         }
         let password: Option<Arc<str>> = doc.password.as_deref().map(Arc::from);
         let mut inputs = Vec::with_capacity(pages.len());
-        let mut skipped = Vec::new();
-        let mut text_renderer = None;
         for &page in pages {
             let info = doc.info.pages.get(page).ok_or_else(|| EditError::Invalid(format!("there is no page {}", page.saturating_add(1))))?;
-            let has_text = {
-                let r = text_renderer.get_or_insert_with(|| {
-                    pdfcraft_render::PageRenderer::new(doc.bytes.clone(), RenderConfig { password: password.clone(), ..Default::default() })
-                });
-                r.render(RenderRequest { page, kind: pdfcraft_render::RequestKind::Text, scale: 1.0, ..Default::default() })
-                    .text
-                    .is_some_and(|t| !t.plain_text().trim().is_empty())
-            };
-            if has_text {
-                skipped.push((page, "the page has searchable text, which replacing its picture would drop"));
-                continue;
-            }
             let native = doc
                 .page_images(page)
                 .iter()
@@ -447,9 +307,9 @@ impl Session {
             let area = (info.width.max(1.0) as f64) * (info.height.max(1.0) as f64);
             let cap = (MAX_PIXELS / area).sqrt() as f32;
             let scale = native.unwrap_or(DEFAULT_SCALE).clamp(1.0, MAX_SCALE).min(cap).max(0.01);
-            inputs.push(PageInputs { page, bytes: doc.bytes.clone(), password: password.clone(), width: f64::from(info.width), scale });
+            inputs.push(PageInputs { page, bytes: doc.bytes.clone(), password: password.clone(), scale });
         }
-        Ok(DeskewInputs { pages: inputs, skipped, min_angle })
+        Ok(DeskewInputs { pages: inputs, min_angle })
     }
 
     /// Measure and rotate `pages` without touching the document; see [`Session::deskew_inputs`].
@@ -457,12 +317,20 @@ impl Session {
         Ok(self.deskew_inputs(id, pages, min_angle)?.prepare(threads))
     }
 
-    /// Put one prepared page back, as one undoable step.
+    /// Put one measured page back, as one undoable step: its content is placed by the angle the
+    /// measurement found, about the page's centre.
     pub fn apply_prepared(&mut self, id: DocId, prepared: Prepared) -> Result<Deskewed, EditError> {
-        let Some((raster, dpi)) = prepared.raster else { return Ok(prepared.outcome) };
-        let bytes = self.create_from_images_with_resolution(&[("deskew.jpg".into(), raster)], ImageResolution::Dpi(dpi))?;
-        let replace = Edit::ReplacePages { pages: vec![prepared.page], name: "deskew.pdf".into(), bytes, src_pages: vec![0] };
-        self.apply(id, Edit::Batch { label: "Deskew page".into(), edits: vec![replace] })?;
+        let Deskewed::Straightened(angle) = prepared.outcome else { return Ok(prepared.outcome) };
+        let (w, h) = {
+            let page = self
+                .get(id)
+                .and_then(|d| d.info.pages.get(prepared.page))
+                .ok_or_else(|| EditError::Invalid(format!("there is no page {}", prepared.page.saturating_add(1))))?;
+            (page.width, page.height)
+        };
+        let transform = turn_about(angle, f64::from(w) / 2.0, f64::from(h) / 2.0);
+        let turn = Edit::TransformPageContent { page: prepared.page, transform };
+        self.apply(id, Edit::Batch { label: "Deskew page".into(), edits: vec![turn] })?;
         Ok(prepared.outcome)
     }
 
@@ -480,18 +348,26 @@ impl Session {
     }
 
     /// Straighten page `page` (0-based) of document `id`: find the skew of its text lines and
-    /// rotate the page's picture by it about the centre, white fill, the same pixels and so the
-    /// same page size. Skew under `min_angle` degrees leaves the page untouched.
+    /// place what the page draws by it about the centre. The page keeps its size and its pixels.
+    /// Skew under `min_angle` degrees leaves the page untouched.
     pub fn deskew_page(&mut self, id: DocId, page: usize, min_angle: f64) -> Result<Deskewed, EditError> {
         Ok(self.deskew_page_report(id, page, min_angle)?.0)
     }
 
     /// [`Session::deskew_page`], with the reason a page was left alone when there is one (a page
-    /// that carries searchable text, or one that did not render completely).
+    /// that did not render completely, for instance).
     pub fn deskew_page_report(&mut self, id: DocId, page: usize, min_angle: f64) -> Result<(Deskewed, Option<String>), EditError> {
         let mut done = self.deskew_pages(id, &[page], min_angle, 1)?;
         Ok(done.pop().map_or((Deskewed::AlreadyStraight, None), |(_, d, why)| (d, why)))
     }
+}
+
+/// The matrix that turns points `degrees` about `(cx, cy)`, in PDF space: what the page draws is
+/// placed by it, and the page's box is left where it was.
+fn turn_about(degrees: f64, cx: f64, cy: f64) -> [f64; 6] {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    // A rotation about the origin, then the translation that puts `(cx, cy)` back on itself.
+    [cos, sin, -sin, cos, cx - cos * cx + sin * cy, cy - sin * cx - cos * cy]
 }
 
 #[cfg(test)]
@@ -512,9 +388,9 @@ mod tests {
     }
 
     #[test]
-    fn the_page_is_rasterised_without_its_comments() {
+    fn the_page_is_measured_without_its_comments() {
         let config = deskew_render_config(&None);
-        assert!(config.hide_comments, "a comment must not be baked into the picture that replaces the page");
+        assert!(config.hide_comments, "a markup's ink must not vote on the skew of the text under it");
     }
 
     #[test]
