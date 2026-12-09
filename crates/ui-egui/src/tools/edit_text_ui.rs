@@ -1272,8 +1272,9 @@ fn editor_session(
     let xf = session.page_xform(page, geo)?;
     info.pages.get(page)?;
     let block = session.line_editor.as_ref()?.block;
-    // The PDF draft raster shows the paragraph as Apply writes it, an OCR word's scan cover included.
-    let background_ready = session.text_background.ready(page, block);
+    // The PDF draft raster shows the paragraph as Apply writes it, an OCR word's scan cover included,
+    // where the draft's PDF layout places the caret on its glyphs.
+    let background_ready = session.text_background.places_draft(page, block);
     let preview_error = session.text_background.error_for(page, block).map(str::to_owned);
     // The measured extent of this paragraph's draft: a click straight from another paragraph
     // opens this one after the frame's measuring, which was the other one's.
@@ -1337,7 +1338,8 @@ fn editor_session(
     };
     ed.selection = Some(selection);
     // PDF rasters supply the visible glyphs, including while typing: the draft's layout is drawn
-    // unseen, keeping only its geometry. Without a raster of the changed text the editor draws it.
+    // unseen, keeping only its geometry. Without a raster of the changed text, or without the PDF
+    // geometry that puts the caret on its glyphs, the editor draws it.
     let drawn = if ed.has_changes() && !background_ready { galley } else { unseen(galley) };
     ParagraphText::new(origin, drawn, text_color).show_at(ui, page_clip);
     if let Some(error) = preview_error {

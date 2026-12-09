@@ -232,6 +232,15 @@ impl TextBackground {
         self.key.is_some_and(|(_, p, target)| (p, target) == (page, TextTarget::Block(block))) && self.shown.is_some()
     }
 
+    /// The draft raster can go under paragraph `block`'s editor: it is [`ready`](Self::ready), and the
+    /// draft's PDF layout places its characters, so the caret and the selection sit on the raster's
+    /// glyphs. A draft that layout can't place (vertical, turned or ambiguous text) is laid out in the
+    /// editor's own faces, whose places the raster's glyphs aren't at: the editor draws that draft
+    /// itself instead, over the page's own text, as it does before the raster comes.
+    pub fn places_draft(&self, page: usize, block: usize) -> bool {
+        self.ready(page, block) && self.draft_layout.as_ref().is_some_and(|layout| !layout.rows.is_empty())
+    }
+
     pub fn ready_added(&self, page: usize, index: usize) -> bool {
         self.key.is_some_and(|(_, p, target)| (p, target) == (page, TextTarget::Added(index))) && self.shown.is_some()
     }
@@ -248,7 +257,7 @@ impl TextBackground {
         editor: Option<&LineEditor>,
         draft: Option<&crate::content_ui::TextDraft>,
     ) {
-        let for_editor = editor.is_some_and(|ed| ed.page == page && ed.has_changes() && self.ready(page, ed.block));
+        let for_editor = editor.is_some_and(|ed| ed.page == page && ed.has_changes() && self.places_draft(page, ed.block));
         // A zoom or a turn of the view since the paragraph was applied would misplace its rows:
         // the page raster (with the old text) shows until the new one arrives instead.
         let settled =

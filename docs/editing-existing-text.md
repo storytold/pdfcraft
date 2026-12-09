@@ -31,7 +31,8 @@ supplies the visible text, while the editor draws the caret and selection over i
 logically ordered text, caret positions and line breaks use the draft's PDF character advances,
 including character spacing, horizontal scaling and kerning. Ligature advances are divided
 between their Unicode scalars. Vertical, rotated or ambiguous reading-order mappings retain
-the existing editor geometry. The frame shows the live extent as text grows or shrinks.
+the existing editor geometry: a changed draft of such text is drawn by the editor in its own
+faces, so the caret stays on the glyphs. The frame shows the live extent as text grows or shrinks.
 Rows a text edit doesn't reach keep their original operators, so their kerning, `TJ` word
 gaps and glyph widths stay exactly as they were. Only rows whose characters changed, or that
 moved because an earlier row wrapped, are rewritten, and formatting a selection rewrites
@@ -168,7 +169,7 @@ resource to `text_edit.font_resource`. `text_edit.ranges` holds selected range f
 editor uses this PDF rendering while typing, so fonts unavailable to the interface renderer
 keep their PDF appearance. While a new raster is pending, the last preview stays visible.
 Caret and selection use PDF character positions when the draft has an unambiguous upright
-mapping; unsupported mappings retain the editor's font metrics.
+mapping; for unsupported mappings the editor draws the draft and places the caret in its own faces.
 All file inputs respect CLI root confinement; importing a font and applying text are undoable.
 
 On a scanned page, recognised text (Scan & OCR) is an invisible layer over the picture. Edit
