@@ -46,7 +46,8 @@ selection. Content streams must decode completely within 64 MiB each and 128 MiB
 a 1,024-level graphics-state limit and 100,000 content operations. These limits apply to both the
 original page and the moved result; unreadable or missing streams are refused. Moving between pages,
 arbitrary paths, inline images, group resizing, align/distribute,
-and vertical or clipping text are outside this operation's scope. A refusal changes nothing.
+and vertical or clipping text are outside this operation's scope. Changing a styled paragraph's
+width reflows its text within the new box; its old rows do not become hard line breaks. A refusal changes nothing.
 
 Added streams move by changing their outer placement, preserving drawing bytes, fonts, crop paths,
 and image transforms even if the page was rotated after the item was added. Their original local
