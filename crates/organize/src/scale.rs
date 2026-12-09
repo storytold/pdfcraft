@@ -49,6 +49,16 @@ pub struct ScaleRequest {
     pub orientation: ScaleOrientation,
 }
 
+impl ScaleRequest {
+    /// Whether the size can be scaled to; the refusal [`scale_pages`] gives for a bad one.
+    pub fn check(&self) -> Result<(), OrganizeError> {
+        if ![self.width, self.height].iter().all(|v| v.is_finite() && *v >= 1.0) {
+            return Err(OrganizeError::InvalidBox("the new page size must be at least a point each way".into()));
+        }
+        Ok(())
+    }
+}
+
 /// What [`scale_pages`] did.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ScaleReport {
@@ -624,9 +634,7 @@ impl DestScan<'_> {
 /// the page has or inherits one. Sizes are in points as the page is shown, so a turned page and
 /// a `/UserUnit` page get the size asked for. Everything is checked before anything is written.
 pub fn scale_pages(doc: &mut Document, pages: &[usize], request: ScaleRequest) -> Result<ScaleReport, OrganizeError> {
-    if ![request.width, request.height].iter().all(|v| v.is_finite() && *v >= 1.0) {
-        return Err(OrganizeError::InvalidBox("the new page size must be at least a point each way".into()));
-    }
+    request.check()?;
     let all = walk(doc)?;
     check(pages, all.len())?;
     let boxes = page_boxes(doc)?;
