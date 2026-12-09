@@ -119,10 +119,22 @@ fn merge(drawn: &[Drawn], text: String) -> Option<Drawn> {
     let rect = quad.iter().fold([f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY], |r, p| {
         [r[0].min(p[0]), r[1].min(p[1]), r[2].max(p[0]), r[3].max(p[1])]
     });
-    let start = drawn.iter().find(|d| !d.3.draws.is_empty()).map_or(0, |d| d.3.draws.start);
-    let end = drawn.iter().rfind(|d| !d.3.draws.is_empty()).map_or(start, |d| d.3.draws.end);
-    let source = GlyphSource { draws: start..end, actual_text: true };
+    let source = GlyphSource { draws: runs(drawn.iter().flat_map(|d| d.3.draws.iter().cloned())), actual_text: true };
     Some((quarter, u, TextGlyph { text, rect, quad, direction: first.2.direction }, source))
+}
+
+/// `ranges` of draw records as the runs of consecutive records they make, in order: a record no range holds parts two.
+fn runs(ranges: impl Iterator<Item = std::ops::Range<u32>>) -> Vec<std::ops::Range<u32>> {
+    let mut ranges: Vec<std::ops::Range<u32>> = ranges.filter(|r| !r.is_empty()).collect();
+    ranges.sort_by_key(|r| r.start);
+    let mut out: Vec<std::ops::Range<u32>> = Vec::with_capacity(ranges.len());
+    for r in ranges {
+        match out.last_mut() {
+            Some(last) if r.start <= last.end => last.end = last.end.max(r.end),
+            _ => out.push(r),
+        }
+    }
+    out
 }
 
 /// The widest or tallest box (view-space points) a glyph, or the paint standing in for one, may
@@ -892,4 +904,28 @@ fn turned_lines_in_place(glyphs: &[Drawn], flows: &mut [Flow]) -> (Option<usize>
     }
     lines.sort_by_key(|l| l.at);
     (Some(main), lines.into_iter().peekable(), place)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A replacement's draw records are those of the glyphs it stands for: a record drawn between them that is no
+    /// part of it (suppressed under an empty `/ActualText`) is left out.
+    #[test]
+    fn a_replacement_claims_only_the_draws_it_stands_for() {
+        let glyph = |x: f32, record: u32| {
+            let g = TextGlyph {
+                text: "x".into(),
+                rect: [x, 0.0, x + 5.0, 10.0],
+                quad: [[x, 10.0], [x + 5.0, 10.0], [x + 5.0, 0.0], [x, 0.0]],
+                direction: [1.0, 0.0],
+            };
+            (0, [1.0, 0.0], g, GlyphSource::drawn_by(record))
+        };
+        let merged = merge(&[glyph(0.0, 0), glyph(5.0, 2)], "xy".into()).expect("one line");
+        assert_eq!(merged.3.records().collect::<Vec<_>>(), [0, 2]);
+        let merged = merge(&[glyph(0.0, 0), glyph(5.0, 1)], "xy".into()).expect("one line");
+        assert_eq!((merged.3.draws.len(), merged.3.records().collect::<Vec<_>>()), (1, vec![0, 1]), "no gap: one run");
+    }
 }

@@ -19,9 +19,23 @@ pub struct NativePageText {
 
 #[derive(Clone, Debug, Default)]
 pub struct GlyphSource {
-    /// Contributing draw records, empty for an outline or image with `/ActualText`.
-    pub draws: Range<u32>,
+    /// Contributing draw records, as runs of consecutive records: one run, unless a record drawn between two of them
+    /// is no part of the glyph (an `/ActualText` replacement whose draws another, suppressed, draw interrupts). None
+    /// for an outline or image with `/ActualText`.
+    pub draws: Vec<Range<u32>>,
     pub actual_text: bool,
+}
+
+impl GlyphSource {
+    /// The source of a glyph drawn by the one record `record`.
+    pub(super) fn drawn_by(record: u32) -> Self {
+        Self { draws: std::iter::once(record..record + 1).collect(), actual_text: false }
+    }
+
+    /// The contributing draw records, in order.
+    pub fn records(&self) -> impl Iterator<Item = u32> + '_ {
+        self.draws.iter().flat_map(Clone::clone)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -116,7 +130,7 @@ impl Evidence {
         let start = self.draws.len() as u32;
         draw.mcid = if self.dropped.is_some() { None } else { self.marks.last().map(|&(_, id)| id) };
         self.draws.push(draw);
-        GlyphSource { draws: start..start + 1, actual_text: false }
+        GlyphSource::drawn_by(start)
     }
 
     pub(super) fn rule(&mut self, rect: Rect, mode: &PathDrawMode) {
