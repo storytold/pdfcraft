@@ -3480,6 +3480,14 @@ fn timestamping_with_a_request_answered_outside_the_app_through_tools() {
         other => panic!("a reply for the document before it changed is refused: {other:?}"),
     }
     assert!(!dir.join("again.pdf").exists());
+    // A reply too large to hold a token that fits is refused before it is read whole.
+    let doc = ok(&mut a, "doc_open", json!({ "path": "b.pdf" }))["doc"].as_u64().unwrap();
+    std::fs::write(dir.join("huge.tsr"), vec![0u8; 1024 * 1024 + 1]).unwrap();
+    match a.call("sign_timestamp_attach", &json!({ "doc": doc, "reply": "huge.tsr", "out": "huge.pdf" })) {
+        Err(ToolError::InvalidArgs(m)) => assert!(m.contains("at most 1 MiB"), "{m}"),
+        other => panic!("an oversized reply is the caller's to fix: {other:?}"),
+    }
+    assert!(!dir.join("huge.pdf").exists());
 }
 
 #[test]

@@ -72,7 +72,7 @@ use pages::{FIND_FIRST_BATCH, FIND_MAX_WARNING_BYTES, FIND_MAX_WARNINGS, extract
 #[cfg(test)]
 pub(crate) use paths::MAX_INPUT;
 use paths::{child, lexical, write_atomic};
-pub(crate) use paths::{read_input, read_input_bytes};
+pub(crate) use paths::{read_input, read_input_bytes, read_input_capped};
 
 struct OcrReview {
     handle: u64,

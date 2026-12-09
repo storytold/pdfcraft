@@ -94,6 +94,10 @@ pub(crate) fn cert_json(c: &Certificate) -> Value {
     })
 }
 
+/// Largest timestamp reply `sign_timestamp_attach` reads (1 MiB). The token in it has to fit a 16 KiB
+/// placeholder, so no reply an authority sends comes near it.
+const MAX_TIMESTAMP_REPLY: u64 = 1024 * 1024;
+
 impl Automation {
     fn sig_json(&self, a: &Args, s: &SignatureInfo) -> Result<Value> {
         let doc = self.doc(a)?;
@@ -365,11 +369,20 @@ impl Automation {
     /// and save the timestamped file to `out`.
     pub(crate) fn sign_timestamp_attach(&mut self, a: &Args) -> Result<Value> {
         let doc_id = self.doc(a)?.id;
-        let reply = crate::read_input(&self.resolve(a.str("reply")?, false)?)?;
+        let reply_path = self.resolve(a.str("reply")?, false)?;
+        // Its token has to fit a 16 KiB placeholder: a reply past the cap is refused before it is read whole.
+        let reply = crate::read_input_capped(&reply_path, MAX_TIMESTAMP_REPLY, "a timestamp reply is at most 1 MiB").map_err(|e| {
+            let message = format!("{}: {e}", reply_path.display());
+            if e.kind() == std::io::ErrorKind::InvalidData { bad(message) } else { failed(message) }
+        })?;
         let out = self.resolve(a.str("out")?, true)?;
         let stamped = self.session.attach_timestamp(doc_id, &reply).map_err(|e| match e {
             // A reply that doesn't fit, or isn't one, is the caller's to fix.
-            pdfcraft_engine::EditError::Sign(m) if ["the timestamp response", "malformed data", "not supported"].iter().any(|p| m.starts_with(p)) => {
+            pdfcraft_engine::EditError::Sign(m)
+                if ["the timestamp response", "the timestamp token does not fit", "malformed data", "not supported"]
+                    .iter()
+                    .any(|p| m.starts_with(p)) =>
+            {
                 bad(m)
             }
             e => failed(e),
