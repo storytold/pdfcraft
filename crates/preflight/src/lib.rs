@@ -325,6 +325,11 @@ fn objects(doc: &Document) -> Vec<(ObjRef, std::sync::Arc<Object>)> {
         .collect()
 }
 
+/// Whether `o` is a dictionary whose `/EF` is a dictionary, whatever its `/Type` says.
+fn is_file_spec(doc: &Document, o: &Object) -> bool {
+    matches!(o, Object::Dict(d) if d.get(b"EF").is_some_and(|ef| doc.resolve(ef).as_dict().is_some()))
+}
+
 fn dict_of(o: &Object) -> Option<&Dict> {
     match o {
         Object::Dict(d) => Some(d),
@@ -1089,8 +1094,7 @@ fn check_one_object(
     if let Object::Stream(stream) = object {
         check_stream(doc, stream, subtype, issue);
     }
-    // Any dictionary holding /EF is a file specification, whatever its /Type says.
-    if dict.get(b"EF").is_some() {
+    if is_file_spec(doc, object) {
         check_embedded_file(level, dict, issue);
     }
 }
@@ -1582,7 +1586,7 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos:
             }
             continue;
         }
-        if level == Level::A3b && d.get(b"EF").is_some() && d.get(b"AFRelationship").is_none() {
+        if level == Level::A3b && is_file_spec(doc, &o) && d.get(b"AFRelationship").is_none() {
             let mut nd = d.clone();
             nd.set(b"AFRelationship".to_vec(), Object::name("Unspecified"));
             doc.set_existing(r, Object::Dict(nd))?;

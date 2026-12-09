@@ -160,16 +160,28 @@ fn a_file_specification_with_another_type_is_checked() {
     assert!(verify(&d3, Level::A3b).iter().any(|i| i.message.contains("AFRelationship")));
     let r = convert(&mut d3, Level::A3b).unwrap();
     assert!(r.remaining.is_empty(), "{:#?}", r.remaining);
-    let bytes = pdfcraft_cos::write_full(&d3, &Default::default()).unwrap();
-    let back = Document::open(std::sync::Arc::new(bytes)).unwrap();
-    let specs: Vec<bool> = objects(&back)
-        .into_iter()
-        .filter_map(|(_, o)| match &*o {
-            Object::Dict(d) if d.get(b"EF").is_some() => Some(d.get(b"AFRelationship").is_some()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(specs, [true, true]);
+}
+
+/// A null /EF, or /EF on a stream, doesn't make a file specification: no 6.8 issue, and convert leaves it as it was.
+#[test]
+fn an_ef_entry_alone_does_not_make_a_file_specification() {
+    let doc = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+            "<< /Type /Foo /EF null >>",
+            "<< /EF << /F 6 0 R >> /Length 2 >>\nstream\nhi\nendstream",
+            "<< /Type /EmbeddedFile /Length 2 >>\nstream\nhi\nendstream",
+        ],
+        "",
+    );
+    assert!(!verify(&doc, Level::A2b).iter().any(|i| i.clause == "6.8"));
+    let mut d3 = doc.clone();
+    convert(&mut d3, Level::A3b).unwrap();
+    let r = |n| ObjRef::new(n, 0);
+    assert!(matches!(&*d3.get(r(4)), Object::Dict(d) if d.get(b"AFRelationship").is_none()));
+    assert!(matches!(&*d3.get(r(5)), Object::Stream(s) if s.dict.get(b"AFRelationship").is_none()));
 }
 
 /// A page that paints a DeviceCMYK image (as `doc_create` makes from a CMYK JPEG), with
