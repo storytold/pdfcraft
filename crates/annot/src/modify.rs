@@ -318,11 +318,14 @@ pub fn set_contents(doc: &mut Document, page: usize, index: usize, text: &str, m
             if old == new || old.is_empty() {
                 return false;
             }
-            let width = (displayed_sides(&before, rect).0 - 2.0 * (2.0 + appearance::border_width(&before))).max(1.0);
+            let (width, height) = displayed_sides(&before, rect);
+            let pad = 2.0 + appearance::border_width(&before);
+            let width = (width - 2.0 * pad).max(1.0);
             let measure = |s: &str, size| appearance::text_width_in(style.face, s, size);
             let old = pdfcraft_fonts::wrap_with(&old, style.size, width, measure);
             let new = pdfcraft_fonts::wrap_with(&new, style.size, width, measure);
-            old.len() == new.len()
+            fitted_text_height(&new, style.size, pad) <= height + 0.01
+                && old.len() == new.len()
                 && old
                     .iter()
                     .zip(&new)
@@ -395,8 +398,12 @@ fn fitted_box(doc: &Document, r: ObjRef, text: &str) -> Option<[f64; 4]> {
         let longest = text.lines().map(|l| measure(l, size)).fold(0.0, f64::max);
         (longest + 2.0 * pad + 4.0).clamp(40.0, 300.0)
     };
-    let height = appearance::text_lines_height(&pdfcraft_fonts::wrap_with(text, size, (w - 2.0 * pad).max(1.0), measure), size);
-    Some([x0, top - height - 2.0 * pad - 2.0, x0 + w, top])
+    let lines = pdfcraft_fonts::wrap_with(text, size, (w - 2.0 * pad).max(1.0), measure);
+    Some([x0, top - fitted_text_height(&lines, size, pad), x0 + w, top])
+}
+
+fn fitted_text_height(lines: &[String], size: f64, pad: f64) -> f64 {
+    appearance::text_lines_height(lines, size) + 2.0 * pad + 2.0
 }
 
 /// Reply to a comment; returns the reply's index in the page's `/Annots`.

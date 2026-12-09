@@ -410,6 +410,10 @@ impl CommentView {
     pub(crate) fn history_stepped(&mut self) {
         self.clear_selection();
         self.panel.editing = None;
+        if self.composer.as_ref().is_some_and(|draft| matches!(draft.kind, ComposerKind::Edit(_))) {
+            self.composer = None;
+            self.inline_editor_focused = false;
+        }
         self.popup_drafts.clear();
         self.popup_ids.clear();
     }

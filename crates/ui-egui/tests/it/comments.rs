@@ -4688,6 +4688,31 @@ fn note_edit_composer_keeps_trimming_trailing_whitespace() {
     edit_composer_preserves_freetext_whitespace(2);
 }
 
+#[test]
+fn undo_discards_an_off_screen_freetext_draft() {
+    use pdfcraft_engine::{Edit, NewAnnotation, Shape, Style};
+    use pdfcraft_ui_egui::comments::{Composer, ComposerKind};
+    let mut h = harness(|app| {
+        let ctx = egui::Context::default();
+        app.set_option(&ctx, "layout", "single").unwrap();
+        let shape = Shape::TextBox { rect: [40.0, 40.0, 180.0, 90.0], font_size: 10.0 };
+        let style = Style::default_for(&shape);
+        assert!(
+            app.apply_edit(&ctx, Edit::AddAnnotation(NewAnnotation { page: 1, shape, style, contents: "Original".into(), author: "Tester".into() }))
+        );
+        assert!(app.apply_edit(&ctx, Edit::SetAnnotationContents { page: 1, index: 0, text: "Revised".into() }));
+        app.views[0].session.comments.composer =
+            Some(Composer { page: 1, at: [40.0, 90.0], kind: ComposerKind::Edit(0), text: "Revised".into(), focus: true });
+    });
+    assert!(h.state().views[0].session.comments.composer.is_some());
+    undo(&mut h);
+    h.run_steps(3);
+    assert!(h.state().views[0].session.comments.composer.is_none(), "undo closes the old draft");
+    h.state_mut().views[0].go_to_page(1);
+    h.run_steps(4);
+    assert_eq!(comments(&h)[0].contents.as_deref(), Some("Original"));
+}
+
 /// ⌘-click (Ctrl on Linux and Windows) adds comments to the selection and takes one out again;
 /// Delete removes every selected comment as one undo step.
 #[test]
