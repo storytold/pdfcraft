@@ -128,15 +128,12 @@ fn the_open_button_on_the_tab_strip_is_in_the_interface_language() {
         return;
     }
     let de = pdfcraft_ui_egui::i18n::Lang::from_code("de").unwrap();
-    // The button follows the file.open command's own `@id` row, not the generic "Open" string: the two may differ.
-    let row = pdfcraft_ui_egui::i18n::tr_ctx(de, "@id", "file.open");
-    if row == "file.open" {
-        eprintln!("skipping: German has no @id translation for file.open");
-        return;
-    }
-    let expected = row.strip_suffix('…').map_or(row, str::trim_end).to_owned();
+    // The button follows the file.open command's translation, not the generic "Open" string: its own `@id` row when
+    // German has one, else the translation of its English label "Open…", as the menu item does.
+    let label = pdfcraft_ui_egui::i18n::tr_id(de, "file.open", "Open…");
+    let expected = label.strip_suffix('…').map_or(label, str::trim_end).to_owned();
     if expected == "Open" {
-        eprintln!("skipping: the German file.open row equals the English label");
+        eprintln!("skipping: German has no translation for the file.open command");
         return;
     }
     let mut h = harness(|_| {});
