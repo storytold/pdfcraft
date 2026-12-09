@@ -198,6 +198,28 @@ usage = "UI icon, embedded via crates/ui-egui/src/icons.rs"
 sha256 = "765ebd1031367e2fd2a940b62f4402fac8976dea0210b0e3b1e59a2c75897928"
 
 [[asset]]
+path = "assets/icons/chevrons-down.svg"
+title = "Lucide icon \"chevrons-down\""
+author = "Lucide Contributors (portions Cole Bemis, Feather)"
+source = "https://github.com/lucide-icons/lucide (npm lucide-static 1.49.0, icons/chevrons-down.svg)"
+licence = "ISC AND MIT"
+licence_file = "assets/icons/LICENSE-lucide.txt"
+kind = "icon"
+usage = "UI icon, embedded via crates/ui-egui/src/icons.rs"
+sha256 = "f6fb7f1c3d539665c0d4c6ea5c13436ef1eb1a0df8e6c9f0de65fb960cc27083"
+
+[[asset]]
+path = "assets/icons/chevrons-up.svg"
+title = "Lucide icon \"chevrons-up\""
+author = "Lucide Contributors (portions Cole Bemis, Feather)"
+source = "https://github.com/lucide-icons/lucide (npm lucide-static 1.49.0, icons/chevrons-up.svg)"
+licence = "ISC AND MIT"
+licence_file = "assets/icons/LICENSE-lucide.txt"
+kind = "icon"
+usage = "UI icon, embedded via crates/ui-egui/src/icons.rs"
+sha256 = "36890150a699c3c16fbc28fce1ee2582c0b74c7fe3f4ff30c6917960933051af"
+
+[[asset]]
 path = "assets/icons/circle-check.svg"
 title = "Lucide icon \"circle-check\""
 author = "Lucide Contributors (portions Cole Bemis, Feather)"
@@ -473,6 +495,17 @@ usage = "UI icon, embedded via crates/ui-egui/src/icons.rs"
 sha256 = "76d62eb7796ce6c7e303c437464923de2d1ae19a5c8d010f8b36dfc1d6180890"
 
 [[asset]]
+path = "assets/icons/freehand-highlighter.svg"
+title = "Freehand highlighter"
+author = "Combiler01"
+source = "https://github.com/Combiler01/pdfcraft/blob/e41d774aaad35956985cd084b781a4c4b9e41587/assets/icons/freehand-highlighter.svg"
+licence = "CC0-1.0"
+licence_file = "assets/icons/LICENSE-freehand-highlighter.txt"
+kind = "icon"
+usage = "UI icon, embedded via crates/ui-egui/src/icons.rs"
+sha256 = "6198c9cbdb182132b00ad25e8782ac7c7d237d0736c1d1c1f2f94dd6b8b87132"
+
+[[asset]]
 path = "assets/icons/git-compare.svg"
 title = "Lucide icon \"git-compare\""
 author = "Lucide Contributors (portions Cole Bemis, Feather)"
@@ -647,6 +680,17 @@ licence_file = "assets/icons/LICENSE-lucide.txt"
 kind = "icon"
 usage = "UI icon, embedded via crates/ui-egui/src/icons.rs"
 sha256 = "195939cbf88689334dc3a9d64bd0b3f459ce1de7d71e53620f6b0448b958f9c8"
+
+[[asset]]
+path = "assets/icons/pin-off.svg"
+title = "Lucide icon \"pin-off\""
+author = "Lucide Contributors (portions Cole Bemis, Feather)"
+source = "https://github.com/lucide-icons/lucide (npm lucide-static 1.49.0, icons/pin-off.svg)"
+licence = "ISC AND MIT"
+licence_file = "assets/icons/LICENSE-lucide.txt"
+kind = "icon"
+usage = "UI icon, embedded via crates/ui-egui/src/icons.rs"
+sha256 = "4c9c29a91905ccc7473f7c62061092abab0c89697f9ab7f7041631a53720d67a"
 
 [[asset]]
 path = "assets/icons/presentation.svg"
@@ -1606,6 +1650,50 @@ usage = "Embedded in pdfcraft.exe by apps/pdfcraft/build.rs (Explorer, taskbar, 
 sha256 = "709271d66e07710a3f785ea21b0c85c5228eaf8bebe5058bc0f71f9ef20749eb"
 
 [[asset]]
+path = "assets/app-icon/pdfcraft-nightly-1024.png"
+title = "PdfCraft Nightly app icon, 1024 px on Apple's icon grid"
+author = "PdfCraft contributors (derived from assets/app-icon/pdfcraft-1024.png)"
+source = "Contributor-original (see assets/app-icon/nightly-provenance.json)"
+licence = "MIT OR Apache-2.0"
+licence_file = "assets/app-icon/LICENSE.txt"
+kind = "icon"
+usage = "Runtime window/Dock icon for PdfCraft Nightly on macOS (apps/pdfcraft/src/main.rs)"
+sha256 = "7a9ef45c0a3239584f28517740587a8ab029c11bd1462ea708e5875c96e2fe53"
+
+[[asset]]
+path = "assets/app-icon/pdfcraft-nightly.icns"
+title = "PdfCraft Nightly app icon (macOS .icns)"
+author = "PdfCraft contributors (derived from assets/app-icon/pdfcraft-1024.png)"
+source = "Contributor-original (see assets/app-icon/nightly-provenance.json)"
+licence = "MIT OR Apache-2.0"
+licence_file = "assets/app-icon/LICENSE.txt"
+kind = "icon"
+usage = "macOS PdfCraft Nightly app bundle icon (packaging/macos/nightly.sh)"
+sha256 = "51392518f539474c67aa3aa6e119eb814ea9aa221e0841baf90f8ebb1c168e8d"
+
+[[asset]]
+path = "assets/app-icon/pdfcraft-nightly.ico"
+title = "PdfCraft Nightly app icon (Windows .ico, 16-256 px)"
+author = "PdfCraft contributors (derived from assets/app-icon/pdfcraft-1024.png)"
+source = "Contributor-original (see assets/app-icon/nightly-provenance.json)"
+licence = "MIT OR Apache-2.0"
+licence_file = "assets/app-icon/LICENSE.txt"
+kind = "icon"
+usage = "Embedded in Nightly pdfcraft.exe by apps/pdfcraft/build.rs"
+sha256 = "b984192f9417a11a5f7fbfdbaaaf1a1f2a33cb714e7fa2079aa4be01ac2f6c17"
+
+[[asset]]
+path = "assets/app-icon/pdfcraft-nightly.png"
+title = "PdfCraft Nightly app icon (256 px PNG)"
+author = "PdfCraft contributors (derived from assets/app-icon/pdfcraft-1024.png)"
+source = "Contributor-original (see assets/app-icon/nightly-provenance.json)"
+licence = "MIT OR Apache-2.0"
+licence_file = "assets/app-icon/LICENSE.txt"
+kind = "icon"
+usage = "Runtime window icon and Linux/AppImage/Flatpak icon for PdfCraft Nightly"
+sha256 = "d73ed05f534074cd0cc267fcfcac07b66919331d4331c060521721b77e00b800"
+
+[[asset]]
 path = "assets/app-icon/pdfcraft-document.svg"
 title = "PdfCraft PDF document icon (master vector)"
 author = "Lucide Icons and Contributors (document outline); PdfCraft contributors (PDF badge, lettering and composition)"
@@ -2020,24 +2108,24 @@ sha256 = "86c145c2edb96c8caed5b1ebb8f44d706408922211451c309c625157dd6061c5"
 [[build_input]]
 name = "craft-i18n"
 option = "CRAFT_I18N_DIR"
-title = "Interface translations: the craft-i18n catalogs (locales/<code>/common.tsv and pdfcraft.tsv) of the 34 languages PdfCraft offers besides English"
+title = "Interface translations: craft-i18n catalogs (locales/<code>/common.tsv and pdfcraft.tsv) for the 36 non-English interface languages registered in PdfCraft"
 author = "The craft-i18n translators, including every translator of PdfCraft's former in-repo catalogs (crates/ui-egui/src/i18n/*.tsv, migrated at pdfcraft@ecdd1e6)"
 source = "https://github.com/storytold/craft-i18n (pinned by commit in craft-i18n.rev, which CI, releases and the flatpak manifests read)"
 licence = "MIT OR Apache-2.0"
 attribution = "https://github.com/storytold/craft-i18n/blob/main/ATTRIBUTION.md"
 kind = "translation"
-usage = "Interface text in languages other than English, embedded by crates/ui-egui/build.rs and looked up through craft-libs' craft-i18n crate; a build without CRAFT_I18N_DIR is English only. Clean-room translations from PdfCraft's English interface labels"
+usage = "Interface text in PdfCraft's registered languages other than English, including Hebrew (עברית), embedded by crates/ui-egui/build.rs and looked up through craft-libs' craft-i18n crate; the Hebrew catalog is present in the revision pinned by craft-i18n.rev. A build without CRAFT_I18N_DIR is English only. Clean-room translations from PdfCraft's English interface labels"
 
 [[build_input]]
 name = "craft-fonts"
 option = "CRAFT_FONTS_DIR"
-title = "Japanese fonts: BIZ UDPGothic (Regular, Bold), Shippori Mincho, BIZ UDMincho; native Simplified Chinese font: LXGW WenKai Lite; Arabic font: Noto Sans Arabic"
-author = "The BIZ UDGothic and BIZ UDMincho Project Authors (Morisawa Inc.), The Shippori Mincho Project Authors (FONTDASU), LXGW and the original Klee Project Authors / Fontworks (LXGW WenKai Lite), The Noto Project Authors (Noto Sans Arabic)"
+title = "Japanese fonts: BIZ UDPGothic (Regular, Bold), Shippori Mincho, BIZ UDMincho; native Simplified Chinese font: LXGW WenKai Lite; Arabic and Hebrew fonts: Noto Sans Arabic and Noto Sans Hebrew"
+author = "The BIZ UDGothic and BIZ UDMincho Project Authors (Morisawa Inc.), The Shippori Mincho Project Authors (FONTDASU), LXGW and the original Klee Project Authors / Fontworks (LXGW WenKai Lite), The Noto Project Authors (Noto Sans Arabic and Noto Sans Hebrew)"
 source = "https://github.com/storytold/craft-fonts (pinned by commit in .github/workflows/release.yml and .github/workflows/ci.yml); LXGW WenKai Lite from https://github.com/lxgw/LxgwWenKai-Lite/releases/tag/v1.530 (commit b712c83d98acf977bacfb7fb010207802808bda9)"
 licence = "OFL-1.1"
 attribution = "https://github.com/storytold/craft-fonts/blob/main/ATTRIBUTION.md"
 kind = "font"
-usage = "Japanese fallback in the interface (BIZ UDPGothic first) and Japanese glyphs in edited PDF text (Shippori Mincho); Simplified Chinese interface fallback on native builds only (LXGW WenKai Lite Regular, font SHA-256 f799a538a3355877e597a0ae04050e897932c9ae7689eb9227c2953c5dd549ea, OFL SHA-256 0333a85fe077b6849f8e417acc44e8bd879442ceb681e271acf93e2d57fd4e2e, read from fonts/simplified-chinese-manifest.txt and never embedded on wasm); Arabic interface text, file names and document titles (Noto Sans Arabic); status captions of named-layer signatures in Arabic, Japanese, Thai and Devanagari, drawn as filled outlines into the display copy by crates/sign/src/status_layers.rs; the web build embeds BIZ UDPGothic Regular and the pinned small Arabic, Hebrew, Thai and Devanagari faces; the selected craft-fonts revision contains no Telugu face. Other non-Japanese CJK faces retain the general 4 MiB cap; the reviewed native-only LXGW fallback has a separate 16 MiB cap. Open-source OFL releases are permitted under current AGENTS.md §1.1"
+usage = "Japanese fallback in the interface (BIZ UDPGothic first) and Japanese glyphs in edited PDF text (Shippori Mincho); Simplified Chinese interface fallback on native builds only (LXGW WenKai Lite Regular, font SHA-256 f799a538a3355877e597a0ae04050e897932c9ae7689eb9227c2953c5dd549ea, OFL SHA-256 0333a85fe077b6849f8e417acc44e8bd879442ceb681e271acf93e2d57fd4e2e, read from fonts/simplified-chinese-manifest.txt and never embedded on wasm); Arabic interface text, file names and document titles (Noto Sans Arabic); Hebrew interface text and glyph fallback on native and web builds (Noto Sans Hebrew Regular, OFL-1.1; per-font licence and attribution are maintained in craft-fonts); status captions of named-layer signatures in Arabic, Japanese, Thai and Devanagari (Hebrew and Chinese status captions intentionally use the English fallback), drawn as filled outlines into the display copy by crates/sign/src/status_layers.rs; the web build embeds BIZ UDPGothic Regular and the pinned small Arabic, Hebrew, Thai and Devanagari faces; the selected craft-fonts revision contains no Telugu face. Other non-Japanese CJK faces retain the general 4 MiB cap; the reviewed native-only LXGW fallback has a separate 16 MiB cap. Open-source OFL releases are permitted under current AGENTS.md §1.1"
 
 [[asset]]
 path = "crates/sign/tests/data/x509-rsa-sha1.pdf"

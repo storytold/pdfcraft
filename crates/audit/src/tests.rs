@@ -1091,7 +1091,7 @@ fn repeated_stream_references_share_one_decode_budget() {
     let mut doc = Document::new_empty();
     let spaces = doc.add(Stream::flate(Dict::new(), &vec![b' '; 1 << 20]));
     let contents: Dict = [(b"Contents".to_vec(), Object::Array(vec![Object::Ref(spaces); 300]))].into_iter().collect();
-    assert!(crate::cover::filled_rects(&doc, &contents).is_err(), "repeated content streams");
+    assert!(crate::cover::filled_rects(&doc, &contents, &Default::default()).is_err(), "repeated content streams");
 
     let form_dict: Dict = [(b"Subtype".to_vec(), Object::Name(b"Form".to_vec()))].into_iter().collect();
     let form = doc.add(Stream::flate(form_dict, &vec![b' '; 1 << 20]));
@@ -1099,7 +1099,7 @@ fn repeated_stream_references_share_one_decode_budget() {
     let xobjects: Dict = [(b"X".to_vec(), Object::Ref(form))].into_iter().collect();
     let resources: Dict = [(b"XObject".to_vec(), Object::Dict(xobjects))].into_iter().collect();
     let page: Dict = [(b"Contents".to_vec(), Object::Ref(draws)), (b"Resources".to_vec(), Object::Dict(resources))].into_iter().collect();
-    assert!(crate::cover::filled_rects(&doc, &page).is_err(), "repeated form draws");
+    assert!(crate::cover::filled_rects(&doc, &page, &Default::default()).is_err(), "repeated form draws");
 }
 
 #[test]
@@ -1113,7 +1113,207 @@ fn form_entries_past_the_page_allowance_fail_the_audit() {
     let xobjects: Dict = [(b"X".to_vec(), Object::Ref(form))].into_iter().collect();
     let resources: Dict = [(b"XObject".to_vec(), Object::Dict(xobjects))].into_iter().collect();
     let page: Dict = [(b"Contents".to_vec(), Object::Ref(draws)), (b"Resources".to_vec(), Object::Dict(resources))].into_iter().collect();
-    assert!(matches!(crate::cover::filled_rects(&doc, &page), Err(crate::AuditError::TooManyForms)));
+    assert!(matches!(crate::cover::filled_rects(&doc, &page, &Default::default()), Err(crate::AuditError::TooManyForms)));
+}
+
+/// One fill of rectangles side by side hides the word they span, though each alone covers a quarter
+/// of it.
+#[test]
+fn rectangles_of_one_fill_side_by_side_cover_a_word_together() {
+    let content = "BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\n0 g\n95 688 50 32 re 145 688 50 32 re 195 688 50 32 re 245 688 50 32 re f\n";
+    let findings = audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].covered_text, "SECRET DATA 123");
+}
+
+/// A page of far more rectangles in one path than the audit compares is refused before they are all
+/// kept, not after.
+#[test]
+fn a_path_of_a_million_rectangles_is_refused_before_it_is_kept() {
+    let mut content = b"0 g\n".to_vec();
+    for _ in 0..70_000 {
+        content.extend_from_slice(b"1 1 2 2 re\n");
+    }
+    content.extend_from_slice(b"f\n");
+    let doc = open(one_page(&content, ""));
+    let page = pdfcraft_model::pages(&doc).remove(0).dict;
+    assert!(matches!(crate::cover::filled_rects(&doc, &page, &Default::default()), Err(crate::AuditError::TooManyComparisons)));
+}
+
+/// The path bound holds for closed `m`/`l` rectangles too, but only a fill that would keep them
+/// is refused: a clip or an unfilled path of as many rectangles costs the page nothing.
+#[test]
+fn the_path_bound_counts_closed_quads_and_only_when_filled() {
+    let quads = "1 1 m 3 1 l 3 2 l 1 2 l h\n".repeat(70_000);
+    let page_of = |content: String| {
+        let doc = open(one_page(content.as_bytes(), ""));
+        let page = pdfcraft_model::pages(&doc).remove(0).dict;
+        (doc, page)
+    };
+    let (doc, page) = page_of(format!("0 g\n{quads}f\n"));
+    assert!(matches!(crate::cover::filled_rects(&doc, &page, &Default::default()), Err(crate::AuditError::TooManyComparisons)));
+    for tail in ["W n", "n", "S"] {
+        let (doc, page) = page_of(format!("0 g\n{}{tail}\n", "1 1 2 2 re\n".repeat(70_000)));
+        assert!(crate::cover::filled_rects(&doc, &page, &Default::default()).expect("nothing is filled").is_empty(), "{tail}");
+    }
+}
+
+/// A closed rectangle stays a cover when a segment or curve starts the next subpath, as the
+/// renderer fills it.
+#[test]
+fn a_closed_quad_is_a_cover_when_a_line_or_curve_follows_it() {
+    let quad = "100 688 m 320 688 l 320 720 l 100 720 l h";
+    for next in ["100 688 100 688 100 688 c", "0 0 l", "100 688 100 688 v", "100 688 100 688 y"] {
+        let content = format!("BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\n0 g\n{quad} {next} f\n");
+        let findings = audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run");
+        assert_eq!(findings.len(), 1, "{next}: {findings:?}");
+    }
+}
+
+/// `cm` takes its matrix from the last six operands, as the renderer does.
+#[test]
+fn cm_with_surplus_operands_is_read_from_the_end() {
+    let content = "BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\n0 g\n9 1 0 0 1 0 600 cm 100 88 220 32 re f\n";
+    let findings = audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+}
+
+/// A fill whose overlaps take more grid work than the page's bound fails the audit, naming that
+/// bound.
+#[test]
+fn grid_work_past_the_page_bound_is_refused() {
+    let mut work = usize::MAX;
+    let rects = vec![([0.0, 0.0, 2.0, 2.0], 1), ([1.0, 1.0, 3.0, 3.0], -1)];
+    let result = crate::cover::painted(rects, true, &mut work);
+    assert!(matches!(result, Err(crate::AuditError::TooMuchPathWork)), "{result:?}");
+}
+
+/// The renderer takes an operator's operands from the end and ignores surplus ones before them:
+/// `0 1 g` paints white, `1 0 g` black. The audit reads the same operand, so surplus operands do
+/// not turn a black cover white, or a white one black.
+#[test]
+fn surplus_gray_operands_are_read_from_the_end() {
+    for (fill, expected) in [("1 0 g", FindingKind::CoveredText), ("0 1 g", FindingKind::HiddenUnderWhite)] {
+        let content = format!("BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\n{fill}\n100 688 220 32 re f\n");
+        let findings = audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run");
+        assert_eq!(findings.len(), 1, "{fill}: {findings:?}");
+        assert_eq!(findings[0].kind, expected, "{fill}: {findings:?}");
+    }
+}
+
+/// `Do` and `gs` act on their last operand: a surplus name before it must not make the audit
+/// inspect another form or graphics state than the one the page draws with.
+#[test]
+fn surplus_name_operands_are_read_from_the_end() {
+    let page = |content: &[u8]| {
+        let mut b = Builder::new();
+        b.add("<< /Type /Catalog /Pages 2 0 R >>");
+        b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        b.add(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> \
+             /XObject << /Empty 6 0 R /Cover 7 0 R >> /ExtGState << /Clear << /ca 0.2 >> /Solid << /ca 1 >> >> >> >>",
+        );
+        b.add_stream(content);
+        b.add(FONT);
+        b.add_stream_with(b"", "/Type /XObject /Subtype /Form /BBox [0 0 612 792]");
+        b.add_stream_with(b"0 g\n100 688 220 32 re f\n", "/Type /XObject /Subtype /Form /BBox [0 0 612 792]");
+        b.build()
+    };
+    let text = "BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\n";
+    for (draw, expected) in [
+        ("/Empty /Cover Do", 1),
+        ("/Cover /Empty Do", 0),
+        ("/Clear /Solid gs 0 g 100 688 220 32 re f", 1),
+        ("/Solid /Clear gs 0 g 100 688 220 32 re f", 0),
+    ] {
+        let findings = audit_redactions(&open(page(format!("{text}{draw}\n").as_bytes()))).expect("audit must run");
+        assert_eq!(findings.len(), expected, "{draw}: {findings:?}");
+    }
+}
+
+/// One fill paints every subpath of its path: a cover drawn before another rectangle in the
+/// same path is still a cover, however the rectangles are drawn.
+#[test]
+fn every_rectangle_in_a_compound_path_is_a_cover() {
+    let covers: [&[u8]; 4] = [
+        b"0 g\n100 688 220 32 re 400 100 10 10 re f\n",
+        b"0 g\n100 688 220 32 re 400 100 10 10 re f*\n",
+        b"0 g\n100 688 m 320 688 l 320 720 l 100 720 l h 400 100 10 10 re f\n",
+        b"0 g\n100 688 220 32 re 400 100 m 410 100 l 410 110 l 400 110 l h f\n",
+    ];
+    for cover in covers {
+        let mut content = b"BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\n".to_vec();
+        content.extend_from_slice(cover);
+        let findings = audit_redactions(&open(one_page(&content, ""))).expect("audit must run");
+        assert_eq!(findings.len(), 1, "{:?}: {findings:?}", String::from_utf8_lossy(cover));
+        assert_eq!(findings[0].rect, [100.0, 688.0, 320.0, 720.0], "{:?}", String::from_utf8_lossy(cover));
+        assert_eq!(findings[0].covered_text, "SECRET DATA 123");
+    }
+}
+
+/// Where compound subpaths overlap, the fill rule decides what is painted: a hole the even-odd
+/// rule, or a subpath winding the other way under the nonzero rule, cuts out of a cover leaves the
+/// text in it visible, while the same rectangles winding one way under the nonzero rule paint
+/// their union.
+#[test]
+fn holes_in_a_compound_path_are_not_covers() {
+    let outer = "90 680 240 50 re";
+    let cases: [(String, usize); 4] = [
+        // Even-odd: the inner rectangle is a hole.
+        (format!("{outer} 100 688 220 32 re f*"), 0),
+        // Nonzero, inner drawn clockwise (negative width): a hole.
+        (format!("{outer} 320 688 -220 32 re f"), 0),
+        // Nonzero, both counterclockwise: the union, the outer frame and all, is painted.
+        (format!("{outer} 100 688 220 32 re f"), 1),
+        // A cover beside the hole is still found.
+        (format!("{outer} 100 688 220 32 re 100 600 220 32 re f*"), 1),
+    ];
+    for (path, expected) in cases {
+        let content = format!("BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\nBT /F1 24 Tf 100 610 Td (OTHER) Tj ET\n0 g\n{path}\n");
+        let findings = audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run");
+        assert_eq!(findings.len(), expected, "{path}: {findings:?}");
+    }
+}
+
+/// The painted region of a compound path, rectangle by rectangle: an even-odd frame is four
+/// strips around its hole.
+#[test]
+fn an_even_odd_frame_paints_four_strips() {
+    let mut work = 0;
+    let frame = vec![([0.0, 0.0, 10.0, 10.0], 1), ([2.0, 2.0, 8.0, 8.0], 1)];
+    let mut strips = crate::cover::painted(frame, true, &mut work).expect("within the bound");
+    strips.sort_by(|a, b| a.partial_cmp(b).expect("finite"));
+    assert_eq!(strips, [[0.0, 0.0, 10.0, 2.0], [0.0, 2.0, 2.0, 8.0], [0.0, 8.0, 10.0, 10.0], [8.0, 2.0, 10.0, 8.0]]);
+    assert!(work > 0);
+}
+
+/// A `gs` whose dictionary has no `/ca` leaves the fill alpha as it was: a translucent box drawn
+/// after it is no cover.
+#[test]
+fn a_gs_without_ca_keeps_the_current_alpha() {
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> \
+         /ExtGState << /Clear << /ca 0.2 >> /NoCa << /LW 2 >> >> >> >>",
+    );
+    b.add_stream(b"BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\n/Clear gs /NoCa gs 0 g 100 688 220 32 re f\n");
+    b.add(FONT);
+    let findings = audit_redactions(&open(b.build())).expect("audit must run");
+    assert!(findings.is_empty(), "{findings:?}");
+}
+
+/// A rectangle under a shear is kept as its bounding box, which overstates a hole it cuts: text
+/// under the frame's real ink, inside the inner box's bounds, is still reported.
+#[test]
+fn a_skewed_hole_does_not_hide_text_under_the_frame() {
+    // Shear x by 0.1 y: at y = 715 the real inner edge is at x = 171.5, its bounding box starts
+    // at 168.8. The text sits between them, under the frame's ink.
+    let content = b"BT /F1 4 Tf 169.3 715 Td (I) Tj ET\n0 g 1 0 0.1 1 0 0 cm 90 680 240 50 re 100 688 220 32 re f*\n";
+    let findings = audit_redactions(&open(one_page(content, ""))).expect("audit must run");
+    // Both rectangles now count as painted, so each reports the text it covers.
+    assert!(!findings.is_empty() && findings.iter().all(|f| f.covered_text == "I"), "{findings:?}");
 }
 
 /// Copying a covered line's text walks all of it, padding included, so a long padded line under
@@ -1163,4 +1363,202 @@ fn every_finding_record_counts_against_the_output_bound() {
     assert_eq!(crate::audit(&doc, exact).expect("within the budget").len(), 3);
     let short = crate::Limits { covered_text: 3 * one - 1, ..exact };
     assert!(matches!(crate::audit(&doc, short), Err(crate::AuditError::TooMuchOutput)));
+}
+
+#[test]
+fn clipping_path_prunes_clipped_out_box() {
+    // Negative control (#3118): box is drawn outside the active clip, so it hides nothing.
+    let content = b"BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\nq 0 0 10 10 re W n 0 g 100 688 220 32 re f Q\n";
+    let findings = audit_redactions(&open(one_page(content, ""))).expect("audit must run");
+    assert!(findings.is_empty(), "{findings:?}");
+
+    // Paired positive control: clipping path contains the box, so the cover is detected.
+    let content = b"BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\nq 90 680 240 50 re W n 0 g 100 688 220 32 re f Q\n";
+    let findings = audit_redactions(&open(one_page(content, ""))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].kind, FindingKind::CoveredText);
+    assert!(findings[0].covered_text.contains("SECRET"));
+
+    // Disjoint clips leave an empty intersection so nothing visible is painted.
+    let content = b"BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\nq 0 0 10 10 re W n 50 50 10 10 re W n 0 g 100 688 220 32 re f Q\n";
+    let findings = audit_redactions(&open(one_page(content, ""))).expect("audit must run");
+    assert!(findings.is_empty(), "disjoint clips leave nothing visible: {findings:?}");
+
+    // A clip that is not an axis-aligned rectangle fails closed as unknown and keeps the candidate cover.
+    let content = b"BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\nq 0 0 m 612 0 l 306 792 l h W n 0 g 100 688 220 32 re f Q\n";
+    let findings = audit_redactions(&open(one_page(content, ""))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "non-rectangular clip path fails closed: {findings:?}");
+    assert!(findings[0].covered_text.contains("SECRET"));
+}
+
+#[test]
+fn form_bbox_clips_contained_drawing() {
+    // Negative control (#3118): form BBox does not reach the text.
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 6 0 R >> /XObject << /Fm 5 0 R >> >> >>");
+    b.add_stream(b"BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\n/Fm Do\n");
+    b.add_stream_with(b"0 g\n100 688 220 32 re f\n", "/Type /XObject /Subtype /Form /BBox [0 0 10 10]");
+    b.add(FONT);
+    let findings = audit_redactions(&open(b.build())).expect("audit must run");
+    assert!(findings.is_empty(), "{findings:?}");
+
+    // Paired positive control: form BBox covers the text.
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 6 0 R >> /XObject << /Fm 5 0 R >> >> >>");
+    b.add_stream(b"BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\n/Fm Do\n");
+    b.add_stream_with(b"0 g\n100 688 220 32 re f\n", "/Type /XObject /Subtype /Form /BBox [0 0 612 792]");
+    b.add(FONT);
+    let findings = audit_redactions(&open(b.build())).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert!(findings[0].covered_text.contains("SECRET"));
+}
+
+#[test]
+fn optional_content_hidden_layer_is_not_reported() {
+    // Negative control (#3118): box is drawn inside a layer that is default OFF.
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R] /D << /OFF [6 0 R] >> >> >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /Properties << /L1 6 0 R >> >> >>",
+    );
+    b.add_stream(b"BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\n/OC /L1 BDC\n0 g\n100 688 220 32 re f\nEMC\n");
+    b.add(FONT);
+    b.add("<< /Type /OCG /Name (Hidden) >>");
+    let findings = audit_redactions(&open(b.build())).expect("audit must run");
+    assert!(findings.is_empty(), "{findings:?}");
+
+    // Paired positive control: box is drawn inside a layer that is visible.
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R] /D << /Order [6 0 R] >> >> >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /Properties << /L1 6 0 R >> >> >>",
+    );
+    b.add_stream(b"BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\n/OC /L1 BDC\n0 g\n100 688 220 32 re f\nEMC\n");
+    b.add(FONT);
+    b.add("<< /Type /OCG /Name (Visible) >>");
+    let findings = audit_redactions(&open(b.build())).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert!(findings[0].covered_text.contains("SECRET"));
+}
+
+#[test]
+fn text_clipping_mode_fill_is_not_reported_as_cover() {
+    // Negative control (#3118): fill through Tr 7 text clip fills the glyphs, not a page cover.
+    let content = b"q BT /F1 24 Tf 7 Tr 100 700 Td (SECRET DATA 123) Tj ET 0 0 0.5 rg 0 0 612 792 re f Q\n";
+    let findings = audit_redactions(&open(one_page(content, ""))).expect("audit must run");
+    assert!(findings.is_empty(), "{findings:?}");
+
+    // Paired positive control: after Q restores normal clipping (or with 0 Tr), fill is detected.
+    let content = b"q BT /F1 24 Tf 7 Tr 100 700 Td (SECRET DATA 123) Tj ET Q 0 g 100 688 220 32 re f\n";
+    let findings = audit_redactions(&open(one_page(content, ""))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert!(findings[0].covered_text.contains("SECRET"));
+
+    // 4 Tr clips like 7 Tr: text clipping modes 4..=7 fill glyphs, not a page cover.
+    let content = b"q BT /F1 24 Tf 4 Tr 100 700 Td (SECRET DATA 123) Tj ET 0 g 0 0 612 792 re f Q\n";
+    let findings = audit_redactions(&open(one_page(content, ""))).expect("audit must run");
+    assert!(findings.is_empty(), "Tr 4 text clip fills glyphs: {findings:?}");
+
+    // 3 Tr (neither stroke nor fill) does not clip: a black box over invisible, extractable text is still a cover.
+    let content = b"BT /F1 24 Tf 3 Tr 100 700 Td (SECRET DATA 123) Tj ET\n0 g 100 688 220 32 re f\n";
+    let findings = audit_redactions(&open(one_page(content, ""))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "Tr 3 text does not clip: {findings:?}");
+    assert!(findings[0].covered_text.contains("SECRET"));
+}
+
+#[test]
+fn white_cover_distinguishes_painted_and_clip_only_glyph_sources() {
+    let doc = open(one_page(b"BT /F1 24 Tf 100 700 Td (Sample) Tj ET", ""));
+    let lines = pdfcraft_edit::glyph_text_lines(&doc, &pdfcraft_model::pages(&doc)[0]).expect("text");
+    let line = &lines[0];
+    let mut cover = crate::cover::FilledRect {
+        rect: line.rect,
+        rgb: [1.0; 3],
+        pos: (0, 10),
+        glyph_source: Some(crate::cover::GlyphSource { operators: 0..5, painted: false }),
+    };
+
+    assert!(!crate::hides(&cover, line));
+    cover.glyph_source.as_mut().unwrap().painted = true;
+    assert!(crate::hides(&cover, line));
+}
+
+#[test]
+fn glyph_clipping_keeps_covers_over_independent_text() {
+    let content = b"BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET q BT /F1 24 Tf 7 Tr 100 700 Td (MASK) Tj ET 0 g 100 688 220 32 re f Q";
+    let findings = audit_redactions(&open(one_page(content, ""))).expect("audit must run");
+    assert!(findings.iter().any(|finding| finding.covered_text.contains("SECRET")), "{findings:?}");
+}
+
+#[test]
+fn empty_glyph_shows_leave_clipping_unchanged() {
+    let blank = r#"BT /F1 24 Tf 7 Tr () Tj [() 120 ()] TJ () ' 0 0 () " /F1 0 Tf (TEXT) Tj ET"#;
+    let fill = "0 g 100 688 220 32 re f";
+    let content = format!("BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET {blank} {fill}");
+    let findings = audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert!(findings[0].covered_text.contains("SECRET"));
+
+    let content = format!("BT /F1 24 Tf 7 Tr 100 700 Td (MASK) Tj ET {blank} {fill}");
+    let findings = audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run");
+    assert!(findings.is_empty(), "a blank show must preserve the previous text clip: {findings:?}");
+}
+
+#[test]
+fn unclosed_oc_in_form_xobject_does_not_leak_to_parent() {
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R] /D << /OFF [6 0 R] >> >> >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /XObject << /Fm 7 0 R >> /Properties << /L1 6 0 R >> >> >>",
+    );
+    // Page: text, then /Fm Do (which has unclosed /OC /L1 BDC), then genuine cover over text.
+    b.add_stream(b"BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\n/Fm Do\n0 g\n100 688 220 32 re f\n");
+    b.add(FONT);
+    b.add("<< /Type /OCG /Name (Hidden) >>");
+    // Form Fm leaves /OC /L1 unclosed (no EMC)
+    b.add_stream_with(
+        b"/OC /L1 BDC\n0 g\n0 0 10 10 re f\n",
+        "/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /Properties << /L1 6 0 R >> >>",
+    );
+    let findings = audit_redactions(&open(b.build())).expect("audit must run");
+    assert_eq!(findings.len(), 1, "genuine cover following unclosed form OC must not be suppressed: {findings:?}");
+    assert!(findings[0].covered_text.contains("SECRET"));
+}
+
+#[test]
+fn rotated_re_cover_detection() {
+    // 90-degree axis-aligned rotation: (x_user, y_user) = (800 - y, x)
+    // with rect [688, 480, 32, 220] mapping to user space [100, 688, 320, 720] over the text.
+    let content = b"BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\nq 0 1 -1 0 800 0 cm 0 g 688 480 32 220 re f Q\n";
+    let findings = audit_redactions(&open(one_page(content, ""))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "90-deg rotated axis-aligned rect is detected: {findings:?}");
+    assert!(findings[0].covered_text.contains("SECRET"));
+
+    // 45-degree rotation: keep the conservative bounding-box result.
+    let content = b"BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\nq 0.7071 0.7071 -0.7071 0.7071 200 550 cm 0 g 10 10 160 160 re f Q\n";
+    let findings = audit_redactions(&open(one_page(content, ""))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "the rotated cover must still be reported: {findings:?}");
+}
+
+#[test]
+fn nested_marked_content_inside_hidden_oc_is_not_reported() {
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R] /D << /OFF [6 0 R] >> >> >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /Properties << /L1 6 0 R >> >> >>",
+    );
+    // Nested marked content (/Span) inside hidden layer (/OC /L1): box remains on hidden layer after inner EMC.
+    b.add_stream(b"BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\n/OC /L1 BDC\n/Span << >> BDC\nEMC\n0 g\n100 688 220 32 re f\nEMC\n");
+    b.add(FONT);
+    b.add("<< /Type /OCG /Name (Hidden) >>");
+    let findings = audit_redactions(&open(b.build())).expect("audit must run");
+    assert!(findings.is_empty(), "box inside nested marked content on hidden OC layer must not be reported: {findings:?}");
 }

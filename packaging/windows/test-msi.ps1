@@ -249,6 +249,16 @@ if ($pdfCheckbox[2] -notmatch '&Edit' -or $pdfCheckbox[2] -notmatch 'Combine fil
 $pdfChecked = Read-Row 'SELECT `Value` FROM `CheckBox` WHERE `Property` = ''INSTALLPDFCONTEXTMENU''' 1
 Assert-Equal $pdfChecked[0] '1' 'Welcome PDF context-menu value'
 Assert-NoRow 'SELECT `Registry` FROM `Registry` WHERE `Key` = ''Software\Classes\.pdf'' AND `Name` IS NULL' '.pdf default app'
+# No custom action runs PowerShell: Defender blocks hidden PowerShell that P/Invokes shell32 as
+# malicious (it did for #1080's SHChangeNotify action), and the user sees a security alert.
+$actionView = $Database.OpenView('SELECT `Action`, `Target` FROM `CustomAction`')
+try {
+  [void] $actionView.Execute()
+  while ($record = $actionView.Fetch()) {
+    if ($record.StringData(2) -like '*powershell*') { throw "custom action runs PowerShell: $($record.StringData(1))" }
+  }
+} finally { [void] $actionView.Close() }
+
 # "Combine files in PdfCraft" (#585): in the PDF menu's component, so the one switch covers both
 # verbs. Each selected file starts `pdfcraft --combine "<file>"` (Document), and the running
 # PdfCraft collects them into its Combine files tab.
