@@ -1180,6 +1180,12 @@ mod xfa_model {
         );
         assert_eq!(o.error, None, "{o:?}");
         assert_eq!(o.result.as_deref(), Some("0:0:1/1"));
+        // A nearer field that shares only the plain name keeps `page1`, but not the subform's `_page1`.
+        let mut f = optional_page_form();
+        f.children[0].children.push(field("page1", "form1[0].page1[0].page1[0]", "near", false));
+        let o = run_xfa("[page1.rawValue, _page1.count, _page1.max].join('/')", &ev, &XfaDoc::default(), &f, Limits::default());
+        assert_eq!(o.error, None, "{o:?}");
+        assert_eq!(o.result.as_deref(), Some("near/1/1"));
     }
 
     /// `xfa.host`, `xfa.layout`, `xfa.event` and `app` calls become effects, and messages keep

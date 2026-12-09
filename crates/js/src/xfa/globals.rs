@@ -405,20 +405,23 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
                 .unwrap_or_default()
         };
         for (c, name, managed) in kids {
-            if !is_identifier(&name) || defined.contains(&name) {
+            if !is_identifier(&name) {
                 continue;
             }
-            let obj = node_object(ctx, c)?;
-            ctx.register_global_property(JsString::from(name.as_str()), obj, rw)?;
-            // The instance manager's name is resolved nearest first too: a nearer `_name`
-            // keeps it, and a farther one doesn't replace it.
+            if !defined.contains(&name) {
+                let obj = node_object(ctx, c)?;
+                ctx.register_global_property(JsString::from(name.as_str()), obj, rw)?;
+                defined.insert(name.clone());
+            }
+            // The instance manager's name is resolved nearest first too, on its own: a nearer
+            // `_name` keeps it, a farther one doesn't replace it, and a nearer node that only
+            // shares the plain `name` doesn't hide it.
             let alias = format!("_{name}");
             if managed && !defined.contains(&alias) {
                 let im = instance_manager(ctx, scope, &name)?;
                 ctx.register_global_property(JsString::from(alias.as_str()), im, rw)?;
                 defined.insert(alias);
             }
-            defined.insert(name);
         }
     }
     Ok(())
