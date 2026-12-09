@@ -406,9 +406,11 @@ pub(crate) fn page_tool<'a>(
         QuickTool::AddText => {
             Arm::Area(Box::new(crate::tools::content_ui::AddTextTool::new(session, cx.doc, cx.pages, cx.text_style, cx.text_font_page)))
         }
-        QuickTool::EditText => {
-            Arm::Area(Box::new(EditTextTool::new(session, cx.doc, cx.info, cx.pages, press, cx.geometry()).button_held(cx.button_held).over_pages_panel(cx.over_pages_panel)))
-        }
+        QuickTool::EditText => Arm::Area(Box::new(
+            EditTextTool::new(session, cx.doc, cx.info, cx.pages, press, cx.geometry())
+                .button_held(cx.button_held)
+                .over_pages_panel(cx.over_pages_panel),
+        )),
         QuickTool::Stamp(kind) => {
             Arm::Stamp(StampTool::new(StampChoice::Builtin(kind), cx.by_line.to_owned(), None, cx.author.to_owned(), map, &mut session.stamp_press))
         }

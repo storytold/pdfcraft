@@ -68,9 +68,9 @@ fn quick_toolbar_restored_from_pixel_width_fits_its_controls() {
     for clipped in &h.output().shapes {
         plates(&clipped.shape, clipped.clip_rect, &mut found);
     }
-    let plate = found.iter().find(|(shape, _)| {
-        shape.fill.a() == 255 && (shape.rect.min - select.min).length() < 1.0 && (shape.rect.max - select.max).length() < 1.0
-    });
+    let plate = found
+        .iter()
+        .find(|(shape, _)| shape.fill.a() == 255 && (shape.rect.min - select.min).length() < 1.0 && (shape.rect.max - select.max).length() < 1.0);
     let (_, plate_clip) = plate.expect("the selected tool is painted");
     assert!(plate_clip.expand(0.75).contains_rect(select), "the restored toolbar clips {select:?} to {plate_clip:?}");
 }
