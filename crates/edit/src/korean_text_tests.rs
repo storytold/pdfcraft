@@ -38,3 +38,25 @@ fn added_korean_text_is_drawn_and_retyped_after_reopen() {
     assert_eq!(list_added(&doc)[0].content, Content::Text(changed.clone()));
     assert_eq!(page_text(&doc), format!("Untouched neighbour{}", changed.text));
 }
+
+/// Add Text with Korean and a Hanja the Korean face lacks: the Hanja comes from the next face
+/// that has it, as in Edit Text, instead of refusing the item for want of one face that has both.
+#[test]
+fn added_korean_text_takes_a_hanja_its_face_lacks_from_another_face() {
+    let Some(korean) = pdfcraft_fonts::document_korean_font() else {
+        eprintln!("built without a craft-fonts Korean face: the fallback is checked with CRAFT_FONTS_DIR");
+        return;
+    };
+    // 働 is a Japanese-made character, outside the Korean character sets the Korean face covers.
+    if pdfcraft_fonts::japanese_glyph_from(korean, '働').is_ok() || pdfcraft_fonts::document_japanese_font().is_none() {
+        eprintln!("the Korean face has 働, or there is no Japanese face: the fallback isn't exercised");
+        return;
+    }
+    let mut doc = text_page("BT /F1 12 Tf 72 650 Td (Untouched neighbour) Tj ET");
+    let mut item = AddedText { text: "한글 働".into(), rect: [72.0, 480.0, 560.0, 520.0], size: 16.0, ..Default::default() };
+    item.rect = text_rect(&item);
+    assert_eq!(first_undrawable(&item), None);
+    add_content(&mut doc, 0, &Content::Text(item.clone())).unwrap();
+    let doc = reopen(&doc);
+    assert_eq!(page_text(&doc), format!("Untouched neighbour{}", item.text));
+}

@@ -17,6 +17,12 @@ fn is_hangul(ch: char) -> bool {
     matches!(u32::from(ch), 0xAC00..=0xD7A3 | 0x3131..=0x318E)
 }
 
+/// Whether PDF word spacing (`Tw`) widens `ch` in the Latin font: it applies to byte 32, which a
+/// space and a tab are both written as.
+pub(super) fn stretched(ch: char) -> bool {
+    matches!(ch, ' ' | '\t')
+}
+
 fn missing(ch: char) -> EditError {
     EditError::Invalid(format!(
         "the bundled CJK fonts can't draw \"{ch}\" (U+{:04X}); use a build with a covering craft-fonts face \
@@ -64,12 +70,25 @@ impl CjkText {
             return Err((missing(hangul), hangul));
         }
         let text: String = chars.iter().collect();
-        let (faces, _) = type3_faces(&text, t.family, t.bold).map_err(|e| (e, first))?;
-        let face = fallback_face(&faces, &chars, |face, ch| pdfcraft_fonts::face_has(face.bytes, ch)).ok_or_else(|| (missing(first), first))?;
+        let (faces, script_first) = type3_faces(&text, t.family, t.bold).map_err(|e| (e, first))?;
+        // As in Edit Text: Korean text keeps its face and takes a character it lacks (a Hanja,
+        // a Simplified Chinese character) from the next face that has it; other text uses the
+        // best face that has every character.
+        let face =
+            if script_first { faces.first().copied() } else { fallback_face(&faces, &chars, |face, ch| pdfcraft_fonts::face_has(face.bytes, ch)) }
+                .ok_or_else(|| (missing(first), first))?;
+        let others = if script_first { faces.get(1..).unwrap_or_default() } else { &[] };
         let mut glyphs = Vec::with_capacity(chars.len());
         let mut widths = HashMap::with_capacity(chars.len());
         for (i, ch) in chars.into_iter().enumerate() {
-            let (path, width) = type3_glyph(face, ch).map_err(|e| (e, ch))?.ok_or_else(|| (missing(ch), ch))?;
+            let mut drawn = type3_glyph(face, ch).map_err(|e| (e, ch))?;
+            for other in others {
+                if drawn.is_some() {
+                    break;
+                }
+                drawn = type3_glyph(other, ch).map_err(|e| (e, ch))?;
+            }
+            let (path, width) = drawn.ok_or_else(|| (missing(ch), ch))?;
             let code = u8::try_from(i % pdfcraft_fonts::MAX_TYPE3_GLYPHS + 1).map_err(|_| (crate::undrawable(ch), ch))?;
             widths.insert(ch, (width * 1000.0).round() / 1000.0);
             glyphs.push(Type3Glyph { code, ch, path, width });
@@ -130,9 +149,9 @@ impl CjkText {
                 Some((font, bytes, advance, spaces)) if *font == name => {
                     bytes.push(code);
                     *advance += width;
-                    *spaces += usize::from(ch == ' ');
+                    *spaces += usize::from(stretched(ch));
                 }
-                _ => runs.push((name, vec![code], width, usize::from(ch == ' '))),
+                _ => runs.push((name, vec![code], width, usize::from(stretched(ch)))),
             }
         }
         Ok(runs)

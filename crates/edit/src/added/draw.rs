@@ -109,7 +109,8 @@ pub(super) fn draw_laid_shaped(
         // explicitly, including marks, ligatures, digits and mixed-script punctuation.
         let logical: String = line.encode_utf16().map(|u| format!("{u:04X}")).collect();
         out.extend(format!("/Span <</ActualText <FEFF{logical}>>> BDC\n").bytes());
-        let spaces = line.matches(' ').count();
+        // A tab is written as byte 32 too, so word spacing widens it as it does a space.
+        let spaces = line.chars().filter(|ch| super::cjk::stretched(*ch)).count();
         let (x, tw) = placed(t, r, &paragraphs, i, *w, spaces, *rtl);
         let y = r[3] - (i as f64 * 1.2 + 0.95) * t.size;
         let mut pen = x;
