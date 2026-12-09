@@ -82,14 +82,17 @@ impl Host {
             Request::LaunchUrl(u) => Request::LaunchUrl(xfa::clip(u)),
             Request::Submit(u) => Request::Submit(xfa::clip(u)),
             Request::Focus(n) => Request::Focus(xfa::clip(n)),
+            Request::OpenDoc(p) => Request::OpenDoc(xfa::clip(p)),
+            // Template names are looked up exactly, so they are never clipped: a cut name could
+            // name another template. Their whole length is charged below.
             Request::FocusField { name, object_id } => Request::FocusField { name: xfa::clip(name), object_id },
             other => other,
         };
         let bytes = match &r {
             Request::Reset(names) => names.iter().fold(0usize, |n, s| n.saturating_add(s.len()).saturating_add(std::mem::size_of::<String>())),
-            Request::LaunchUrl(u) | Request::Submit(u) | Request::Focus(u) => u.len(),
+            Request::LaunchUrl(u) | Request::Submit(u) | Request::Focus(u) | Request::OpenDoc(u) => u.len(),
+            Request::SpawnTemplate { name, .. } | Request::SetTemplateHidden { name, .. } | Request::OpenAttachment { name, .. } => name.len(),
             Request::FocusField { name, .. } => name.len(),
-            Request::OpenAttachment { name, .. } => name.len(),
             _ => 0,
         };
         let kept = self.room(bytes);
@@ -246,12 +249,24 @@ pub(crate) fn read(ctx: &Context, name: &FieldKey) -> JsResult<FieldState> {
 }
 
 pub(crate) fn write(ctx: &Context, name: &FieldKey, change: impl FnOnce(&mut FieldState)) -> JsResult<()> {
+    write_index(ctx, name, change).map(|_| ())
+}
+
+/// [`write`] a new value, which the field shows through its Format script, as it shows a
+/// calculated one.
+pub(crate) fn write_value(ctx: &Context, name: &FieldKey, vals: Vec<String>) -> JsResult<()> {
+    let i = write_index(ctx, name, |f| f.value = vals)?;
+    host(ctx)?.borrow_mut().formatted.insert(i);
+    Ok(())
+}
+
+fn write_index(ctx: &Context, name: &FieldKey, change: impl FnOnce(&mut FieldState)) -> JsResult<usize> {
     let i = field_index(ctx, name)?;
     let mut h = host(ctx)?.borrow_mut();
     let field = Arc::make_mut(&mut h.fields).get_mut(i).ok_or_else(|| error("the field is no longer available"))?;
     change(field);
     h.changed.insert(i);
-    Ok(())
+    Ok(i)
 }
 
 pub(crate) fn value_of(f: &FieldState, ctx: &mut Context) -> JsValue {
