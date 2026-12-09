@@ -10,26 +10,36 @@ pub(crate) const PDFA_ID: &str = "http://www.aiim.org/pdfa/ns/id/";
 pub(crate) const PDFUA_ID: &str = "http://www.aiim.org/pdfua/ns/id/";
 /// Namespace URI of the PDF/X identification schema (ISO 15930-7).
 pub(crate) const PDFX_ID: &str = "http://www.npes.org/pdfx/ns/id/";
+/// Dublin Core, XMP basic (whose older prefix is `xap`) and XMP media management (`xapMM`).
+pub(crate) const DC: &str = "http://purl.org/dc/elements/1.1/";
+pub(crate) const XMP_BASIC: &str = "http://ns.adobe.com/xap/1.0/";
+pub(crate) const XMP_MM: &str = "http://ns.adobe.com/xap/1.0/mm/";
+const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 
 /// Read an identification property by its expanded XML name, not its arbitrary prefix. A packet
 /// that is not well-formed XML (an undeclared prefix, an illegal character) or is too deep or wide
 /// to parse safely is read by the conventional prefix (`pdfaid:`, `pdfuaid:`, `pdfxid:`) instead, as
 /// before.
 pub(crate) fn identifier(xmp: &str, namespace: &str, local: &str) -> Option<String> {
+    let prefix = match namespace {
+        PDFA_ID => "pdfaid",
+        PDFUA_ID => "pdfuaid",
+        PDFX_ID => "pdfxid",
+        _ => return None,
+    };
+    property(xmp, namespace, local, &[prefix])
+}
+
+/// Read a property by its expanded XML name, whatever prefix the packet binds to its namespace:
+/// a simple value, or the first item of an `rdf:Alt`, `rdf:Seq` or `rdf:Bag`. A packet that can't
+/// be parsed safely is read by the conventional `prefixes` instead (the first that has it).
+pub(crate) fn property(xmp: &str, namespace: &str, local: &str, prefixes: &[&str]) -> Option<String> {
     if xmp.len() > MAX_XMP_BYTES {
         return None;
     }
     match parsed_identifier(xmp, namespace, local) {
         Ok(found) => found,
-        Err(()) => {
-            let prefix = match namespace {
-                PDFA_ID => "pdfaid",
-                PDFUA_ID => "pdfuaid",
-                PDFX_ID => "pdfxid",
-                _ => return None,
-            };
-            value(xmp, &format!("{prefix}:{local}"))
-        }
+        Err(()) => prefixes.iter().find_map(|prefix| value(xmp, &format!("{prefix}:{local}"))),
     }
 }
 
@@ -104,7 +114,7 @@ fn parsed_identifier(xmp: &str, namespace: &str, local: &str) -> Result<Option<S
             return Ok(Some(value.trim().to_owned()));
         }
         if scope.is(el, namespace, local) {
-            return Ok(Some(el.text().trim().to_owned()));
+            return Ok(Some(first_item(el, &scope).unwrap_or_else(|| el.text().trim().to_owned())));
         }
         for child in el.elements() {
             if let Some(found) = walk(child, &scope, namespace, local)? {
@@ -112,6 +122,13 @@ fn parsed_identifier(xmp: &str, namespace: &str, local: &str) -> Result<Option<S
             }
         }
         Ok(None)
+    }
+    /// The text of the first `rdf:li` in an array value.
+    fn first_item<'a>(el: &'a craft_xml::El, parent: &NsScope<'a>) -> Option<String> {
+        el.elements().find_map(|child| {
+            let scope = parent.child(child);
+            if scope.is(child, RDF, "li") { Some(child.text().trim().to_owned()) } else { first_item(child, &scope) }
+        })
     }
     let root = parse(xmp).ok_or(())?;
     walk(&root, &NsScope::root(), namespace, local)

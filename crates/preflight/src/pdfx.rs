@@ -325,7 +325,8 @@ fn info_object(doc: &Document, key: &[u8]) -> Option<Arc<Object>> {
 }
 
 fn identification(doc: &Document, level: Level, f: &mut Findings) {
-    let version = super::info(doc, "GTS_PDFXVersion");
+    // A blank entry declares nothing, as `declared_version` reads it.
+    let version = super::info(doc, "GTS_PDFXVersion").filter(|v| !v.trim().is_empty());
     if !level.is_x4() {
         let conforms = version.as_deref() == Some(level.version_key())
             && (level != Level::X1a2001 || super::info(doc, "GTS_PDFXConformance").as_deref() == Some(Level::X1a2001.label()));
@@ -345,18 +346,19 @@ fn identification(doc: &Document, level: Level, f: &mut Findings) {
     if version.is_some_and(|v| v != level.version_key()) {
         f.add(IDENTIFICATION, "The document information and the metadata name different PDF/X versions", None, None, None);
     }
-    // The title, the dates and the document's identity (older packets use the `xap` prefixes).
-    for (property, older) in [
-        ("dc:title", None),
-        ("xmp:CreateDate", Some("xap:CreateDate")),
-        ("xmp:ModifyDate", Some("xap:ModifyDate")),
-        ("xmpMM:DocumentID", Some("xapMM:DocumentID")),
-        ("xmpMM:VersionID", Some("xapMM:VersionID")),
-        ("xmpMM:RenditionClass", Some("xapMM:RenditionClass")),
+    // The title, the dates and the document's identity, found by namespace whatever prefix the
+    // packet binds to it (older packets use `xap` and `xapMM`; a packet that can't be parsed is
+    // read by those conventional prefixes).
+    for (namespace, local, prefixes) in [
+        (xmp::DC, "title", &["dc"][..]),
+        (xmp::XMP_BASIC, "CreateDate", &["xmp", "xap"]),
+        (xmp::XMP_BASIC, "ModifyDate", &["xmp", "xap"]),
+        (xmp::XMP_MM, "DocumentID", &["xmpMM", "xapMM"]),
+        (xmp::XMP_MM, "VersionID", &["xmpMM", "xapMM"]),
+        (xmp::XMP_MM, "RenditionClass", &["xmpMM", "xapMM"]),
     ] {
-        let present = |key: &str| xmp::value(&x, key).is_some_and(|v| !v.trim().is_empty());
-        if !present(property) && !older.is_some_and(present) {
-            f.add(METADATA, "The metadata has no {}", Some(property.to_owned()), None, None);
+        if !xmp::property(&x, namespace, local, prefixes).is_some_and(|v| !v.trim().is_empty()) {
+            f.add(METADATA, "The metadata has no {}", Some(format!("{}:{local}", prefixes[0])), None, None);
         }
     }
 }
@@ -482,11 +484,20 @@ fn read_profile(data: &[u8]) -> Option<Profile> {
     Some(Profile { class, space, to_pcs })
 }
 
-/// Whether an output intent points at a characterization in the ICC registry.
+/// Whether an output intent points at a characterization in the ICC registry: its
+/// `RegistryName` is a URL (or bare host) on `color.org` or one of its subdomains.
 fn registered(doc: &Document, oi: &Dict) -> bool {
-    oi.get(b"RegistryName")
-        .and_then(|r| doc.resolve(r).as_string().map(|s| s.to_text()))
-        .is_some_and(|r| r.to_ascii_lowercase().contains("color.org"))
+    oi.get(b"RegistryName").and_then(|r| doc.resolve(r).as_string().map(|s| s.to_text())).is_some_and(|r| is_icc_registry(&r))
+}
+
+fn is_icc_registry(name: &str) -> bool {
+    let name = name.trim().to_ascii_lowercase();
+    let rest = name.strip_prefix("https://").or_else(|| name.strip_prefix("http://")).unwrap_or(&name);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    // Past any user information, and without a port or the root's trailing dot.
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    let host = host.split(':').next().unwrap_or_default().trim_end_matches('.');
+    host == "color.org" || host.ends_with(".color.org")
 }
 
 fn output_intent(doc: &Document, level: Level, f: &mut Findings) -> Option<Intent> {
@@ -652,12 +663,32 @@ fn annotations(doc: &Document, pages: &[pdfcraft_model::Page], f: &mut Findings)
     }
 }
 
-/// Every font embedded (CGATS notes 2.18), as PDF/A's check decides it.
+/// Every font the document draws with embedded (CGATS notes 2.18), as PDF/A's check decides
+/// it: the fonts the resources of pages, forms, patterns, Type3 fonts and appearances list. The
+/// interactive form's default resources (`/DR`) are a palette for filling fields in, and a font
+/// nothing lists is never drawn, so neither is checked.
 fn fonts(doc: &Document, objs: &[(ObjRef, Arc<Object>)], f: &mut Findings) {
+    let form = super::catalog(doc).get(b"AcroForm").map(|a| doc.resolve(a));
+    let palette = form.as_deref().and_then(Object::as_dict).and_then(|a| a.get(b"DR")).and_then(Object::as_ref);
+    let mut checked = HashSet::new();
     for (r, o) in objs {
+        if Some(*r) == palette {
+            continue;
+        }
         let Some(d) = super::dict_of(o) else { continue };
-        if d.name(b"Type") == Some(b"Font") || d.get(b"BaseFont").is_some() && d.name(b"Subtype").is_some() {
-            super::check_font(doc, d, &mut |_clause, pattern, value, _page, _fixable| f.add(FONTS, pattern, value, None, Some(*r)));
+        for holder in resource_holders(d).into_iter().flatten() {
+            let Some(list) = holder.get(b"Font").map(|l| doc.resolve(l)) else { continue };
+            for (_, entry) in list.as_dict().into_iter().flat_map(Dict::iter) {
+                // A font held by reference is checked once, however many lists name it.
+                let at = match entry.as_ref() {
+                    Some(font) if !checked.insert(font) => continue,
+                    Some(font) => font,
+                    None => *r,
+                };
+                if let Some(font) = doc.resolve(entry).as_dict() {
+                    super::check_font(doc, font, &mut |_clause, pattern, value, _page, _fixable| f.add(FONTS, pattern, value, None, Some(at)));
+                }
+            }
         }
     }
 }
@@ -746,20 +777,22 @@ fn actions(doc: &Document, pages: &[pdfcraft_model::Page], objs: &[(ObjRef, Arc<
 }
 
 /// Check one graphics state for transparency.
-fn graphics_state(g: &Dict, at: ObjRef, f: &mut Findings) {
-    if g.get(b"SMask").is_some_and(|m| m.as_name() != Some(b"None")) {
+fn graphics_state(doc: &Document, g: &Dict, at: ObjRef, f: &mut Findings) {
+    // Each entry may be held by reference.
+    let entry = |key: &[u8]| g.get(key).map(|v| doc.resolve(v));
+    if entry(b"SMask").is_some_and(|m| m.as_name() != Some(b"None")) {
         f.add(TRANSPARENCY, "A graphics state uses a soft mask", None, None, Some(at));
     }
-    if [b"CA".as_slice(), b"ca".as_slice()].iter().any(|k| g.get(k).and_then(Object::as_f64).is_some_and(|a| a < 1.0)) {
+    if [b"CA".as_slice(), b"ca".as_slice()].iter().any(|k| entry(k).and_then(|a| a.as_f64()).is_some_and(|a| a < 1.0)) {
         f.add(TRANSPARENCY, "A graphics state sets an opacity below 1", None, None, Some(at));
     }
-    let modes: Vec<&[u8]> = match g.get(b"BM") {
-        Some(Object::Name(n)) => vec![n.as_slice()],
-        Some(Object::Array(a)) => a.iter().filter_map(Object::as_name).collect(),
+    let modes: Vec<Vec<u8>> = match entry(b"BM").as_deref() {
+        Some(Object::Name(n)) => vec![n.clone()],
+        Some(Object::Array(a)) => a.iter().filter_map(|m| doc.resolve(m).as_name().map(<[u8]>::to_vec)).collect(),
         _ => Vec::new(),
     };
-    if let Some(mode) = modes.into_iter().find(|m| !matches!(*m, b"Normal" | b"Compatible")) {
-        f.add(TRANSPARENCY, "A graphics state uses the {} blend mode", Some(String::from_utf8_lossy(mode).into_owned()), None, Some(at));
+    if let Some(mode) = modes.into_iter().find(|m| !matches!(m.as_slice(), b"Normal" | b"Compatible")) {
+        f.add(TRANSPARENCY, "A graphics state uses the {} blend mode", Some(String::from_utf8_lossy(&mode).into_owned()), None, Some(at));
     }
 }
 
@@ -782,7 +815,7 @@ fn transparency(doc: &Document, objs: &[(ObjRef, Arc<Object>)], f: &mut Findings
             let Some(states) = holder.get(b"ExtGState").map(|s| doc.resolve(s)) else { continue };
             for (_, g) in states.as_dict().into_iter().flat_map(Dict::iter) {
                 if let Some(state) = doc.resolve(g).as_dict() {
-                    graphics_state(state, g.as_ref().unwrap_or(*r), f);
+                    graphics_state(doc, state, g.as_ref().unwrap_or(*r), f);
                 }
             }
         }
@@ -858,7 +891,9 @@ struct SpaceUse {
     family: &'static str,
     at: ObjRef,
     page: Option<usize>,
-    /// The `Default` spaces the resource dictionaries it was found in define.
+    /// The `Default` spaces that apply where it is drawn: those of the resource dictionary that
+    /// lists it, or for an image's or a shading's own space, those of every resource dictionary
+    /// that draws the image or shading ([`drawn_under`]).
     local: Defaults,
 }
 
@@ -873,9 +908,16 @@ struct Defaults {
 
 impl Defaults {
     /// The `Default` spaces `resources` defines in its `/ColorSpace` list.
+    /// A `Default` space counts only when it is a CIE-based colour space (ISO 32000 8.6.5.6): one
+    /// that is missing, malformed or itself a device space maps nothing.
     fn of(doc: &Document, resources: &Dict) -> Defaults {
         let list = resources.get(b"ColorSpace").map(|c| doc.resolve(c));
-        let has = |key: &[u8]| list.as_deref().and_then(Object::as_dict).is_some_and(|l| l.get(key).is_some());
+        let has = |key: &[u8]| {
+            let Some(space) = list.as_deref().and_then(Object::as_dict).and_then(|l| l.get(key)) else { return false };
+            let mut found = Vec::new();
+            families(doc, space, 0, &mut found);
+            !found.is_empty() && found.iter().all(|fam| INDEPENDENT.contains(fam))
+        };
         Defaults { gray: has(b"DefaultGray"), rgb: has(b"DefaultRGB"), cmyk: has(b"DefaultCMYK") }
     }
 
@@ -897,46 +939,128 @@ impl Defaults {
     }
 }
 
-/// The `Default` spaces every resource scope defines: each page's resources and the own resources
-/// of every form, tiling pattern and Type3 font. Only those map device colour whose scope isn't
-/// known (colour that content operators set); none when there is no scope at all.
-fn everywhere(doc: &Document, objs: &[(ObjRef, Arc<Object>)], pages: &[pdfcraft_model::Page]) -> Defaults {
-    let resources_of = |d: &Dict| d.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned());
-    let pages = pages.iter().map(|p| resources_of(&p.dict).map(|r| Defaults::of(doc, &r)).unwrap_or_default());
-    // A form or a pattern without resources of its own draws in its page's, so adds no scope.
-    let others = objs.iter().filter_map(|(_, o)| {
-        let d = super::dict_of(o)?;
-        let scope = d.name(b"Subtype") == Some(b"Form") || d.get(b"PatternType").is_some() || d.name(b"Subtype") == Some(b"Type3");
-        if !scope {
-            return None;
+/// The `Default` spaces that apply where each object is drawn: those every resource dictionary
+/// that names it (in its `/XObject`, `/Pattern`, `/Shading` or `/Font` list) defines. An object no
+/// resource dictionary names is drawn where no `Default` space reaches it.
+fn drawn_under(doc: &Document, objs: &[(ObjRef, Arc<Object>)]) -> HashMap<ObjRef, Defaults> {
+    let mut out: HashMap<ObjRef, Defaults> = HashMap::new();
+    for (_, o) in objs {
+        let Some(d) = super::dict_of(o) else { continue };
+        for holder in resource_holders(d).into_iter().flatten() {
+            let defaults = Defaults::of(doc, holder);
+            for key in [&b"XObject"[..], b"Pattern", b"Shading", b"Font"] {
+                let Some(list) = holder.get(key).map(|l| doc.resolve(l)) else { continue };
+                // A shading or pattern written in place is not a list of them.
+                let Some(list) = list.as_dict().filter(|l| l.get(b"ShadingType").is_none() && l.get(b"PatternType").is_none()) else {
+                    continue;
+                };
+                for r in list.iter().filter_map(|(_, entry)| entry.as_ref()) {
+                    out.entry(r).and_modify(|seen| *seen = seen.and(defaults)).or_insert(defaults);
+                }
+            }
         }
-        resources_of(d).map(|r| Defaults::of(doc, &r))
-    });
-    pages.chain(others).reduce(Defaults::and).unwrap_or_default()
+    }
+    out
+}
+
+/// The device colour one place's content operators set, and the `Default` spaces that apply there.
+struct ContentScope {
+    at: ObjRef,
+    page: Option<usize>,
+    used: super::DeviceColour,
+    defaults: Defaults,
+}
+
+/// Device colour content operators set where it is drawn: on each page, and in each form, tiling
+/// pattern and Type3 font, with the `Default` spaces that apply there (its own resources', or
+/// for one without, those of the resource dictionaries that draw it). Also whether some content
+/// couldn't be read.
+fn content_scopes(
+    doc: &Document,
+    objs: &[(ObjRef, Arc<Object>)],
+    pages: &[pdfcraft_model::Page],
+    drawn: &HashMap<ObjRef, Defaults>,
+) -> (Vec<ContentScope>, bool) {
+    let mut budget = pdfcraft_cos::DecodeBudget::new(super::MAX_COLOUR_DECODED, usize::MAX);
+    let mut incomplete = false;
+    let mut read = |refs: &[ObjRef], used: &mut super::DeviceColour| {
+        for r in refs {
+            if let Object::Stream(s) = &*doc.get(*r) {
+                match budget.decode(s) {
+                    Ok(data) => {
+                        let _ = super::content_colour(&data, used);
+                    }
+                    Err(_) => incomplete = true,
+                }
+            }
+        }
+    };
+    let own = |d: &Dict| d.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().map(|r| Defaults::of(doc, r)));
+    let mut out = Vec::new();
+    for (i, page) in pages.iter().enumerate() {
+        let contents: Vec<ObjRef> = match page.dict.get(b"Contents").map(|c| doc.resolve(c)).as_deref() {
+            Some(Object::Array(a)) => a.iter().filter_map(Object::as_ref).collect(),
+            Some(Object::Stream(_)) => page.dict.get(b"Contents").and_then(Object::as_ref).into_iter().collect(),
+            _ => Vec::new(),
+        };
+        let mut used = super::DeviceColour::default();
+        read(&contents, &mut used);
+        out.push(ContentScope { at: page.obj, page: Some(i), used, defaults: own(&page.dict).unwrap_or_default() });
+    }
+    for (r, o) in objs {
+        let Some(d) = super::dict_of(o) else { continue };
+        let defaults = || own(d).or_else(|| drawn.get(r).copied()).unwrap_or_default();
+        let mut used = super::DeviceColour::default();
+        if matches!(&**o, Object::Stream(_)) && (d.name(b"Subtype") == Some(b"Form") || d.int(b"PatternType") == Some(1)) {
+            read(&[*r], &mut used);
+        } else if d.name(b"Subtype") == Some(b"Type3")
+            && let Some(procs) = d.get(b"CharProcs").map(|p| doc.resolve(p))
+            && let Some(procs) = procs.as_dict()
+        {
+            let procs: Vec<ObjRef> = procs.iter().filter_map(|(_, p)| p.as_ref()).collect();
+            read(&procs, &mut used);
+        } else {
+            continue;
+        }
+        out.push(ContentScope { at: *r, page: None, used, defaults: defaults() });
+    }
+    (out, incomplete)
 }
 
 /// The colour spaces the document defines: images' and shadings' own, and every space a resource
 /// dictionary lists (listed counts as used, whether or not content selects it).
-fn defined_spaces(doc: &Document, objs: &[(ObjRef, Arc<Object>)], pages: &[pdfcraft_model::Page]) -> Vec<SpaceUse> {
+fn defined_spaces(
+    doc: &Document,
+    objs: &[(ObjRef, Arc<Object>)],
+    pages: &[pdfcraft_model::Page],
+    drawn: &HashMap<ObjRef, Defaults>,
+) -> Vec<SpaceUse> {
     let page_of: HashMap<ObjRef, usize> = pages.iter().enumerate().map(|(i, p)| (p.obj, i)).collect();
     let mut uses = Vec::new();
     for (r, o) in objs {
         let Some(d) = super::dict_of(o) else { continue };
-        let mut found = Vec::new();
-        let mut local = Defaults::default();
-        // An image's or a shading's own space (a resource dictionary's /ColorSpace is a list).
+        // An image's or a shading's own space (a resource dictionary's /ColorSpace is a list), and
+        // a pattern's shading written into it: drawn where the image, shading or pattern is.
+        let mut own = Vec::new();
         if let Some(cs) = d.get(b"ColorSpace")
             && doc.resolve(cs).as_dict().is_none()
         {
-            families(doc, cs, 0, &mut found);
+            families(doc, cs, 0, &mut own);
         }
-        // A pattern's shading, written into it.
         if let Some(Object::Dict(shading)) = d.get(b"Shading")
             && shading.get(b"ShadingType").is_some()
             && let Some(cs) = shading.get(b"ColorSpace")
         {
-            families(doc, cs, 0, &mut found);
+            families(doc, cs, 0, &mut own);
         }
+        own.sort_unstable();
+        own.dedup();
+        let page = page_of.get(r).copied();
+        let where_drawn = drawn.get(r).copied().unwrap_or_default();
+        uses.extend(own.into_iter().map(|family| SpaceUse { family, at: *r, page, local: where_drawn }));
+        // The spaces a resource dictionary lists, under its own `Default` spaces.
+        let mut found = Vec::new();
+        let mut local = Defaults::default();
         for holder in resource_holders(d).into_iter().flatten() {
             local = local.or(Defaults::of(doc, holder));
             if let Some(list) = holder.get(b"ColorSpace").map(|c| doc.resolve(c))
@@ -961,7 +1085,7 @@ fn defined_spaces(doc: &Document, objs: &[(ObjRef, Arc<Object>)], pages: &[pdfcr
         }
         found.sort_unstable();
         found.dedup();
-        uses.extend(found.into_iter().map(|family| SpaceUse { family, at: *r, page: page_of.get(r).copied(), local }));
+        uses.extend(found.into_iter().map(|family| SpaceUse { family, at: *r, page, local }));
     }
     uses
 }
@@ -970,16 +1094,20 @@ fn defined_spaces(doc: &Document, objs: &[(ObjRef, Arc<Object>)], pages: &[pdfcr
 /// colour in the output intent's colour space, or DeviceGray under a CMYK one, unless a `Default`
 /// space maps it; device-independent colour needs the output intent to embed its profile (5.1).
 fn colour(doc: &Document, level: Level, objs: &[(ObjRef, Arc<Object>)], pages: &[pdfcraft_model::Page], intent: Option<Intent>, f: &mut Findings) {
-    let uses = defined_spaces(doc, objs, pages);
-    let everywhere = everywhere(doc, objs, pages);
-    let content = super::uses_device_colour(doc, objs);
+    let drawn = drawn_under(doc, objs);
+    let uses = defined_spaces(doc, objs, pages, &drawn);
+    // PDF/X-1a forbids RGB wherever it is; the later levels check each place content draws.
+    let (content, scopes) = if level.cmyk_only() {
+        (super::uses_device_colour(doc, objs), Vec::new())
+    } else {
+        let (scopes, incomplete) = content_scopes(doc, objs, pages, &drawn);
+        (super::DeviceColour { incomplete, ..Default::default() }, scopes)
+    };
     // Content that couldn't be read may use colour nothing below saw.
     if content.incomplete {
         f.add(COLOUR, "Some content could not be read for device colour", None, None, None);
     }
     let defined = |family: &str| uses.iter().any(|u| u.family == family);
-    // Device colour that no definition explains was set by content operators.
-    let set_by_content = [("DeviceGray", content.gray), ("DeviceRGB", content.rgb), ("DeviceCMYK", content.cmyk)];
     // At every level: what such a space draws in can't be checked against any rule below.
     for u in uses.iter().filter(|u| u.family == TOO_DEEP) {
         f.add(COLOUR, "A colour space is nested too deeply for the spaces under it to be checked", None, u.page, Some(u.at));
@@ -1005,7 +1133,7 @@ fn colour(doc: &Document, level: Level, objs: &[(ObjRef, Arc<Object>)], pages: &
     }
     // Without a profile there is no colour space to match device colour against.
     let Some(target) = intent.family else { return };
-    // Device colour fits the output intent's space, or a `Default` space maps it where it is used.
+    // Device colour fits the output intent's space, or a `Default` space maps it where it is drawn.
     let fits = |family: &str, defaults: Defaults| {
         defaults.maps(family)
             || match family {
@@ -1015,14 +1143,21 @@ fn colour(doc: &Document, level: Level, objs: &[(ObjRef, Arc<Object>)], pages: &
                 _ => true,
             }
     };
-    for u in uses.iter().filter(|u| DEVICE.contains(&u.family) && !fits(u.family, u.local.or(everywhere))) {
+    for u in uses.iter().filter(|u| DEVICE.contains(&u.family) && !fits(u.family, u.local)) {
         f.add(COLOUR, "{} colour doesn't match the output intent's colour space", Some(u.family.into()), u.page, Some(u.at));
     }
-    // Content operators' colour is checked where its scope isn't known: a `Default` space maps it
-    // only when every scope defines one.
-    for (family, used) in set_by_content {
-        if used && !defined(family) && !fits(family, everywhere) {
-            f.add(COLOUR, "Content uses {} colour, which doesn't match the output intent's colour space", Some(family.into()), None, None);
+    // Content operators' colour, checked where it is drawn.
+    for s in &scopes {
+        for (family, set) in [("DeviceGray", s.used.gray), ("DeviceRGB", s.used.rgb), ("DeviceCMYK", s.used.cmyk)] {
+            if set && !fits(family, s.defaults) {
+                f.add(
+                    COLOUR,
+                    "Content uses {} colour, which doesn't match the output intent's colour space",
+                    Some(family.into()),
+                    s.page,
+                    Some(s.at),
+                );
+            }
         }
     }
 }

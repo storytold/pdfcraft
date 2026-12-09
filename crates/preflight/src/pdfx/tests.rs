@@ -175,6 +175,11 @@ fn only(fixture: &Fixture, rule: &str, pattern: &str) -> Finding {
     found.into_iter().find(|f| f.pattern == pattern).unwrap_or_else(|| panic!("{}: no {pattern:?}", level.label()))
 }
 
+/// The findings of one rule.
+fn only_rule(fixture: &Fixture, rule: &str) -> Vec<Finding> {
+    findings(&fixture.doc(), fixture.level).into_iter().filter(|f| f.rule == rule).collect()
+}
+
 #[track_caller]
 fn clean(fixture: &Fixture) {
     let found = findings(&fixture.doc(), fixture.level);
@@ -249,6 +254,22 @@ fn pdfx4_metadata_has_its_title_dates_and_identity() {
     f.xmp = f.xmp.replace("xmp:", "xap:").replace("xmpMM:", "xapMM:").replace("xmlns:xmp=", "xmlns:xap=").replace("xmlns:xmpMM=", "xmlns:xapMM=");
     assert!(crate::xmp::parse(&f.xmp).is_some(), "the packet must stay well-formed: {}", f.xmp);
     clean(&f);
+    // A property is found by its namespace, whatever prefix the packet binds to it.
+    let mut f = Fixture::new(Level::X4);
+    f.xmp = f
+        .xmp
+        .replace("xmp:", "t:")
+        .replace("xmpMM:", "mm:")
+        .replace("dc:", "d:")
+        .replace("xmlns:xmp=", "xmlns:t=")
+        .replace("xmlns:xmpMM=", "xmlns:mm=")
+        .replace("xmlns:dc=", "xmlns:d=");
+    assert!(crate::xmp::parse(&f.xmp).is_some(), "the packet must stay well-formed: {}", f.xmp);
+    clean(&f);
+    // and only by its namespace: the right prefix bound to another namespace isn't the property.
+    let mut f = Fixture::new(Level::X4);
+    f.xmp = f.xmp.replace("xmlns:xmpMM=\"http://ns.adobe.com/xap/1.0/mm/\"", "xmlns:xmpMM=\"http://example.com/other/\"");
+    assert_eq!(only_rule(&f, "pdfx.metadata").len(), 3, "the three xmpMM properties are missing");
     // An empty title is no title.
     let mut f = Fixture::new(Level::X4);
     f.xmp = f.xmp.replace(">Proof<", "><");
@@ -344,6 +365,21 @@ fn the_output_intent_embeds_its_profile_or_names_a_registered_one() {
             "pdfx.output-intent",
             "The PDF/X output intent has neither an embedded profile nor a characterization in the ICC registry",
         );
+    }
+    // The registry is the host color.org (or one of its subdomains), not a name that contains it.
+    for (name, registered) in [
+        ("https://www.color.org/", true),
+        ("http://color.org", true),
+        ("www.color.org", true),
+        ("http://color.org.example.com", false),
+        ("http://evilcolor.org", false),
+        ("http://example.com/color.org", false),
+        ("http://www.color.org@example.com/", false),
+    ] {
+        let mut f = without(Level::X3_2003, true);
+        f.intent = f.intent.replace("http://www.color.org", name);
+        let found = only_rule(&f, "pdfx.output-intent");
+        assert_eq!(found.is_empty(), registered, "{name}: {found:?}");
     }
     // Unless PDF/X-3 content uses device-independent colour.
     let mut f = without(Level::X3_2003, true);
@@ -642,6 +678,17 @@ fn transparency_only_in_pdfx4() {
             }
         }
     }
+    // Entries held by reference are read through it.
+    let indirect = |state: &str, values: &[&str]| {
+        with(
+            Level::X3_2003,
+            "/ExtGState << /GS0 11 0 R >>",
+            std::iter::once(state.as_bytes().to_vec()).chain(values.iter().map(|v| v.as_bytes().to_vec())).collect(),
+        )
+    };
+    clean(&indirect("<< /SMask 12 0 R /ca 13 0 R /BM 14 0 R >>", &["/None", "1", "/Normal"]));
+    only(&indirect("<< /ca 12 0 R >>", &["0.5"]), "pdfx.transparency", "A graphics state sets an opacity below 1");
+    only(&indirect("<< /BM 12 0 R >>", &["[13 0 R]", "/Multiply"]), "pdfx.transparency", "A graphics state uses the {} blend mode");
     // Opaque, normal blending and no soft mask is not transparency.
     clean(&with(Level::X1a2003, "/ExtGState << /GS0 << /ca 1 /CA 1.0 /BM /Normal /SMask /None >> /GS1 << /BM [/Compatible] >> >>", vec![]));
 }
@@ -819,6 +866,32 @@ fn a_page_box_with_a_non_number_is_malformed() {
 
 /// A font file entry embeds a font only when it is a stream.
 #[test]
+fn only_fonts_something_draws_with_are_checked() {
+    let helvetica = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec();
+    // A font only the interactive form's default resources list, or that nothing lists, isn't drawn.
+    let mut f = Fixture::new(Level::X4);
+    f.catalog = "/AcroForm << /Fields [] /DR 11 0 R >>".into();
+    f.extra = vec![b"<< /Font << /Helv 12 0 R >> >>".to_vec(), helvetica.clone(), helvetica.clone()];
+    clean(&f);
+    // One a page draws with is, though the default resources list it too.
+    f.resources = "/Font << /F1 5 0 R /F2 12 0 R >>".into();
+    f.extra = vec![b"<< /Font << /Helv 12 0 R >> >>".to_vec(), helvetica.clone()];
+    let found = only(&f, "pdfx.fonts", "The font {} isn't embedded");
+    assert_eq!((found.value.as_deref(), found.object), (Some("Helvetica"), Some(12)));
+    // So is one a field's appearance draws with (the field on the slug, outside the bleed).
+    f.resources = String::new();
+    f.page = "/Annots [13 0 R]".into();
+    f.extra = vec![
+        b"<< /Font << /Helv 12 0 R >> >>".to_vec(),
+        helvetica,
+        b"<< /Type /Annot /Subtype /Widget /FT /Tx /Rect [0 0 0.5 0.5] /F 4 /AP << /N 14 0 R >> >>".to_vec(),
+        stream("/Type /XObject /Subtype /Form /BBox [0 0 20 10] /Resources << /Font << /Helv 12 0 R >> >>", b"BT /Helv 9 Tf (A) Tj ET"),
+    ];
+    let found = only(&f, "pdfx.fonts", "The font {} isn't embedded");
+    assert_eq!(found.object, Some(12));
+}
+
+#[test]
 fn a_font_file_entry_must_be_a_stream() {
     let mut f = Fixture::new(Level::X4);
     f.font = "<< /Type /Font /Subtype /TrueType /BaseFont /Sans /FirstChar 32 /LastChar 126 /FontDescriptor 11 0 R >>".into();
@@ -886,15 +959,65 @@ fn a_default_space_maps_colour_only_in_its_own_resources() {
         f.extra = vec![rgb_profile(), image(), form];
         let found = only(&f, "pdfx.colour", "{} colour doesn't match the output intent's colour space");
         assert_eq!((found.value.as_deref(), found.object), (Some("DeviceRGB"), Some(12)));
-        // and so is RGB set by content, whose scope isn't known, once a scope lacks DefaultRGB.
+        // and so is RGB set by that form's content, though the page's own RGB content is covered.
         let form = stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << >>", b"1 0 0 rg 0 0 1 1 re f");
         f.content = "1 0 0 rg 0 0 1 1 re f /Fm0 Do".into();
         f.extra = vec![rgb_profile(), stream("", b""), form];
-        only(&f, "pdfx.colour", "Content uses {} colour, which doesn't match the output intent's colour space");
+        let found = only(&f, "pdfx.colour", "Content uses {} colour, which doesn't match the output intent's colour space");
+        assert_eq!((found.value.as_deref(), found.object), (Some("DeviceRGB"), Some(13)));
         f.extra = vec![rgb_profile(), image(), form_with_default()];
         f.content = "/Fm0 Do".into();
         // The form's own DefaultRGB covers what it draws.
         clean(&f);
+    }
+}
+
+/// A blank `GTS_PDFXVersion` in the document information declares nothing, so PDF/X-4 declared
+/// in the metadata alone doesn't disagree with it.
+#[test]
+fn a_blank_info_version_does_not_conflict_with_the_metadata() {
+    let mut f = Fixture::new(Level::X4);
+    f.info = f.info.replace("/GTS_PDFXVersion (PDF/X-4)", "/GTS_PDFXVersion ( )");
+    assert_eq!(declared(&f.doc()), Some(Level::X4));
+    clean(&f);
+}
+
+/// A `Default` space maps device colour only when it is a colour space, and a CIE-based one.
+#[test]
+fn a_default_space_that_is_not_a_cie_space_maps_nothing() {
+    for (default, extra) in [("42", None), ("/DeviceRGB", None), ("11 0 R", Some(b"(not a space)".to_vec())), ("[/Pattern]", None)] {
+        let mut f = Fixture::new(Level::X4);
+        f.resources = format!("/ColorSpace << /DefaultRGB {default} >>");
+        f.content = "1 0 0 rg 0 0 10 10 re f".into();
+        f.extra = extra.into_iter().collect();
+        let found = only(&f, "pdfx.colour", "Content uses {} colour, which doesn't match the output intent's colour space");
+        assert_eq!(found.value.as_deref(), Some("DeviceRGB"), "{default}");
+    }
+}
+
+/// Device colour is checked where it is drawn: other scopes of the file, drawn or not, neither
+/// hide it nor make it fail.
+#[test]
+fn device_colour_is_checked_where_it_is_drawn() {
+    let rgb_profile = || stream("/N 3", &icc(b"mntr", b"RGB ", &[b"A2B0"]));
+    let image = || stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8", b"\0\0\0");
+    for level in [Level::X3_2003, Level::X4] {
+        // An RGB image drawn only on a page whose DefaultRGB maps it conforms, though a form the
+        // page never draws has no DefaultRGB.
+        let mut f = Fixture::new(level);
+        f.resources = "/ColorSpace << /DefaultRGB [/ICCBased 11 0 R] >> /XObject << /Im0 12 0 R >>".into();
+        f.content = "/Im0 Do".into();
+        let unused = stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << >>", b"0 0 1 1 re f");
+        f.extra = vec![rgb_profile(), image(), unused];
+        clean(&f);
+        // RGB a form without DefaultRGB sets is reported, though the page that draws it lists a
+        // DeviceRGB space its own DefaultRGB covers.
+        let form = stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << >>", b"1 0 0 rg 0 0 1 1 re f");
+        f.resources = "/ColorSpace << /DefaultRGB [/ICCBased 11 0 R] /CS0 /DeviceRGB >> /XObject << /Fm0 13 0 R >>".into();
+        f.content = "/CS0 cs 1 0 0 sc 0 0 1 1 re f /Fm0 Do".into();
+        f.extra = vec![rgb_profile(), stream("", b""), form];
+        let found = only(&f, "pdfx.colour", "Content uses {} colour, which doesn't match the output intent's colour space");
+        assert_eq!((found.value.as_deref(), found.object), (Some("DeviceRGB"), Some(13)));
     }
 }
 
