@@ -166,7 +166,8 @@ fn compact(s: &Stream, settings: &Settings, budget: &mut ImageBudget) -> Outcome
     }
     let Some(keep) = redundant(&ops) else { return Outcome::Kept };
     let kept: Vec<&Op> = ops.iter().zip(&keep).filter(|(_, k)| **k).map(|(op, _)| op).collect();
-    let Some(out) = write(&kept, data.first().is_some_and(|b| is_ws(*b))) else { return Outcome::Kept };
+    // A comment is a separator too: dropped, it must leave one behind.
+    let Some(out) = write(&kept, data.first().is_some_and(|b| is_ws(*b) || *b == b'%')) else { return Outcome::Kept };
     if !reads_back(&out, &kept) {
         return Outcome::Kept;
     }

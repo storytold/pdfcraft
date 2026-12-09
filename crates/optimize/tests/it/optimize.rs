@@ -6042,3 +6042,27 @@ fn page_content_pieces_are_left_whole_when_one_cannot_be_read() {
     assert_eq!(optimize(&mut doc, &settings).unwrap().content_streams, 0);
     assert_eq!((stream(&doc, a), stream(&doc, b)), (first, second));
 }
+
+/// Page contents in two pieces, `first` then `second`, with compaction on.
+fn compact_pieces(first: &[u8], second: &[u8]) -> (Document, ObjRef, ObjRef, pdfcraft_optimize::Report) {
+    let mut doc = Document::new_empty();
+    let pg = page(&mut doc, &[], "");
+    let a = doc.add(Object::Stream(Stream::from_raw(Dict::new(), first.to_vec())));
+    let b = doc.add(Object::Stream(Stream::from_raw(Dict::new(), second.to_vec())));
+    doc.update_dict(pg, |d| d.set(b"Contents".to_vec(), Object::Array(vec![Object::Ref(a), Object::Ref(b)]))).unwrap();
+    let r = optimize(&mut doc, &Settings { optimize_content: true, flate_unencoded: false, ..Settings::default() }).unwrap();
+    (doc, a, b, r)
+}
+
+/// A piece that starts with a comment loses the comment, not the separator it was: after a
+/// piece that ends in an operator, the two still read as the same operators when joined
+/// without a separator.
+#[test]
+fn a_piece_starting_with_a_comment_keeps_a_separator_before_it() {
+    let first = b"0 0 m 9 9 l S".as_slice();
+    let (doc, _, b, r) = compact_pieces(first, b"% note\n0 0 m   5 5 l   S  ");
+    assert_eq!(r.content_streams, 1, "{r:?}");
+    let second = stream(&doc, b).decoded_strict().unwrap();
+    let joined = |sep: &[u8]| content_ops(&[first, sep, &second].concat());
+    assert_eq!(joined(b""), joined(b" "));
+}
