@@ -48,6 +48,7 @@ pub(super) struct WrappedLine {
     pub(super) painted: String,
     pub(super) logical: String,
     pub(super) rtl: bool,
+    pub(super) inter: bool,
     pub(super) paragraph: usize,
 }
 
@@ -55,26 +56,28 @@ pub(super) fn wrapped(t: &AddedText) -> Vec<WrappedLine> {
     #[cfg(test)]
     WRAP_CALLS.with(|c| c.set(c.get().saturating_add(1)));
     let width = (t.rect[2] - t.rect[0]).max(t.size);
-    let shaped_item = shaped_by_a_face(t);
+    let shaped_item = shaped_by_a_face(t) || t.text.chars().any(is_thai);
     let mut out = Vec::new();
     for (index, para) in t.text.split('\n').enumerate() {
         // Arabic or Hebrew: laid out with the bidirectional algorithm and shaped.
         let rtl_script = para.chars().any(|c| is_arabic(c) || is_hebrew(c));
         let thai = para.chars().any(is_thai);
+        let inter = needs_inter_face(para);
         if thai
             && !rtl_script
-            && let Ok(lines) = thai_lines(t, para, width)
+            && let Ok(lines) = thai_lines(t, para, width, inter)
         {
-            out.extend(lines.into_iter().map(|(painted, logical)| WrappedLine { painted, logical, rtl: false, paragraph: index }));
+            out.extend(lines.into_iter().map(|(painted, logical)| WrappedLine { painted, logical, rtl: false, inter, paragraph: index }));
             continue;
         }
         let rtl = rtl_script && unicode_bidi::get_base_direction(para) == unicode_bidi::Direction::Rtl;
         // Arabic words are shaped one by one (joining stops at spaces), so a line's width is the
-        // sum of its words' and shaping stays linear in the paragraph's length. The space is the
-        // paragraph's; a space between Latin words is drawn in the item's font, a few hundredths
-        // of an em apart.
-        let shape = rtl_script || thai || shaped_item && needs_inter_face(para);
-        let measure = |s: &str| if shape { shaped_width(t, s, rtl) } else { latin_width(t, s) };
+        // sum of its words' and shaping stays linear in the paragraph's length. Mixed Inter
+        // paragraphs use the same face for their spaces and Latin text during wrapping and drawing.
+        let shape = rtl_script || thai || shaped_item && inter;
+        let measure = |s: &str| {
+            if shape { shaped_layout(t, s, rtl, inter).map_or_else(|_| latin_width(t, s), |(_, w)| w) } else { latin_width(t, s) }
+        };
         let space = measure(" ");
         let (mut line, mut line_w) = (String::new(), 0.0);
         let (mut start, mut word_start) = (0usize, 0usize);
@@ -89,6 +92,7 @@ pub(super) fn wrapped(t: &AddedText) -> Vec<WrappedLine> {
                     painted: std::mem::take(&mut line),
                     logical: para.get(start..word_start).unwrap_or_default().to_owned(),
                     rtl,
+                    inter,
                     paragraph: index,
                 });
                 start = word_start;
@@ -103,7 +107,7 @@ pub(super) fn wrapped(t: &AddedText) -> Vec<WrappedLine> {
             }
             word_start = word_start.saturating_add(word.len()).saturating_add(1);
         }
-        out.push(WrappedLine { painted: line, logical: para.get(start..).unwrap_or_default().to_owned(), rtl, paragraph: index });
+        out.push(WrappedLine { painted: line, logical: para.get(start..).unwrap_or_default().to_owned(), rtl, inter, paragraph: index });
     }
     out
 }
@@ -113,8 +117,8 @@ pub(super) fn wrapped(t: &AddedText) -> Vec<WrappedLine> {
 /// spaces where a row ends are dropped, as in the Latin wrapper. Only a word wider than the row is
 /// broken inside, at shaped cluster boundaries, which never detach a tone or vowel mark from its
 /// base.
-fn thai_lines(t: &AddedText, para: &str, width: f64) -> Result<Vec<(String, String)>, EditError> {
-    let (pieces, _) = shaped_layout(t, para, false)?;
+fn thai_lines(t: &AddedText, para: &str, width: f64, inter: bool) -> Result<Vec<(String, String)>, EditError> {
+    let (pieces, _) = shaped_layout(t, para, false, inter)?;
     let mut atoms = Vec::new();
     for piece in pieces {
         match piece {
@@ -325,8 +329,8 @@ fn mirrored(c: char) -> char {
 }
 
 /// A line of a shaped-text item in drawing order (the Unicode bidirectional algorithm, UAX #9), and
-/// its width at the item's size. `rtl` is its paragraph's direction.
-pub(super) fn shaped_layout(t: &AddedText, line: &str, rtl: bool) -> Result<(Vec<Piece>, f64), EditError> {
+/// its width at the item's size. `rtl` and `inter` come from the whole paragraph.
+pub(super) fn shaped_layout(t: &AddedText, line: &str, rtl: bool, inter: bool) -> Result<(Vec<Piece>, f64), EditError> {
     // unicode-bidi indexes the first level of a line, so an empty one would panic.
     if line.is_empty() {
         return Ok((Vec::new(), 0.0));
@@ -345,7 +349,9 @@ pub(super) fn shaped_layout(t: &AddedText, line: &str, rtl: bool) -> Result<(Vec
         let mut segments: Vec<(Option<ShapedScript>, String)> = Vec::new();
         for c in text.chars().filter(|c| !is_bidi_control(*c)) {
             let after_hebrew = segments.last().is_some_and(|(kind, _)| *kind == Some(ShapedScript::Hebrew));
-            let script = if is_thai(c) {
+            let script = if inter && c == ' ' {
+                None
+            } else if is_thai(c) {
                 Some(ShapedScript::Thai)
             } else if is_hebrew(c) || (run_rtl && after_hebrew && !c.is_alphanumeric() && pdfcraft_fonts::hebrew_has(c)) {
                 Some(ShapedScript::Hebrew)
@@ -374,7 +380,7 @@ pub(super) fn shaped_layout(t: &AddedText, line: &str, rtl: bool) -> Result<(Vec
                     }
                 };
                 Piece::Shaped(shaped)
-            } else if needs_inter_face(&s) {
+            } else if inter {
                 let face = pdfcraft_fonts::document_latin_fonts(t.bold)
                     .into_iter()
                     .next()
@@ -402,7 +408,7 @@ pub(super) fn shaped_layout(t: &AddedText, line: &str, rtl: bool) -> Result<(Vec
 /// The width of `s` in a shaped-text item; the item's font's estimate if it can't be shaped (drawing
 /// then reports why).
 pub(crate) fn shaped_width(t: &AddedText, s: &str, rtl: bool) -> f64 {
-    shaped_layout(t, s, rtl).map(|(_, w)| w).unwrap_or_else(|_| latin_width(t, s))
+    shaped_layout(t, s, rtl, needs_inter_face(s)).map_or_else(|_| latin_width(t, s), |(_, w)| w)
 }
 
 pub(super) fn arabic_error(e: GlyphError, text: &str) -> EditError {

@@ -2370,6 +2370,61 @@ fn inter_review_keeps_direction_marks_without_an_arabic_face() {
     assert_eq!(added_inter_glyph_text(&doc), "Привет ?");
 }
 
+#[test]
+fn inter_followup_wraps_with_the_painted_separator_width() {
+    if pdfcraft_fonts::document_hebrew_font(false).is_none() {
+        return;
+    }
+    let item =
+        AddedText { text: "Ж Ж\nב".into(), rect: [72.0, 450.0, 302.0, 700.0], size: 100.0, family: added::Family::Courier, ..Default::default() };
+    let mut doc = fixture();
+    add_content(&mut doc, 0, &Content::Text(item)).unwrap();
+    let lines: Vec<_> = text::text_lines(&reopen(&doc), 0).unwrap().into_iter().filter(|line| line.text != "Hi").map(|line| line.text).collect();
+    assert_eq!(lines, ["Ж Ж", "ב"]);
+}
+
+#[test]
+fn inter_followup_justifies_type0_spaces_on_nonfinal_rows() {
+    let item = AddedText { text: "Ж Ж Ж Ж".into(), rect: [72.0, 550.0, 108.0, 700.0], align: Align::Justify, ..Default::default() };
+    let mut doc = fixture();
+    add_content(&mut doc, 0, &Content::Text(item.clone())).unwrap();
+    let lines: Vec<_> = text::text_lines(&reopen(&doc), 0).unwrap().into_iter().filter(|line| line.text != "Hi").collect();
+    assert_eq!(lines.len(), 2);
+    assert!((lines[0].rect[2] - item.rect[2]).abs() < 0.05, "the first line must reach the right edge: {:?}", lines[0].rect);
+    assert!(lines[1].rect[2] + 1.0 < item.rect[2], "the last line must stay unstretched");
+}
+
+#[test]
+fn inter_followup_applies_bidi_overrides_to_fallback_glyph_order() {
+    if pdfcraft_fonts::document_arabic_font().is_some() {
+        return;
+    }
+    let original = "А\u{202E}БВ\u{202C} ب";
+    let mut doc = fixture();
+    let item = AddedText { text: "Привет".into(), rect: [72.0, 550.0, 250.0, 700.0], ..Default::default() };
+    let index = add_content(&mut doc, 0, &Content::Text(item.clone())).unwrap();
+    update_content(&mut doc, 0, index, &Content::Text(AddedText { text: original.into(), ..item })).unwrap();
+    let doc = reopen(&doc);
+    assert!(text::text_lines(&doc, 0).unwrap().iter().any(|line| line.text == original));
+    assert_eq!(added_inter_glyph_text(&doc), "АВБ ?");
+}
+
+#[test]
+fn inter_followup_retains_other_items_font_when_deleting_literal_text() {
+    if pdfcraft_fonts::document_hebrew_font(false).is_none() {
+        return;
+    }
+    let mut doc = fixture();
+    let item = AddedText { text: "Жב".into(), rect: [72.0, 600.0, 250.0, 700.0], ..Default::default() };
+    add_content(&mut doc, 0, &Content::Text(item)).unwrap();
+    let fonts = embedded_faces_by_resource(&doc);
+    let resource = fonts.keys().next().unwrap();
+    let other = AddedText { text: format!("literal /{resource} name"), rect: [72.0, 500.0, 250.0, 580.0], ..Default::default() };
+    let index = add_content(&mut doc, 0, &Content::Text(other)).unwrap();
+    delete_content(&mut doc, 0, index).unwrap();
+    assert_eq!(embedded_faces_by_resource(&reopen(&doc)), fonts);
+}
+
 /// #9016: mixed Hebrew + Greek text is drawn with the Hebrew shaped face and the Greek with the
 /// bundled Inter face (embedded), not WinAnsi `?` (which the pre-fix code produced for the Greek).
 #[test]

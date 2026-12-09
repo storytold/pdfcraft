@@ -67,11 +67,11 @@ fn placed(t: &AddedText, r: [f64; 4], paragraphs: &[usize], i: usize, w: f64, sp
 
 /// Draw a text item that has Arabic, Hebrew or Thai in it. Each line is laid out in display order; their glyphs
 /// come from Type 3 fonts drawn from the craft-fonts face's outlines (no font file is embedded),
-/// with a ToUnicode map for copy and search. Other text uses the item's standard font.
+/// with a ToUnicode map for copy and search. Other text uses the item's standard font or Inter.
 fn draw_shaped(doc: &mut Document, t: &AddedText, taken: &Dict, fonts: &mut Dict, out: &mut Vec<u8>) -> Result<(), EditError> {
     let laid = wrapped(t)
         .into_iter()
-        .map(|line| shaped_layout(t, &line.painted, line.rtl).map(|(pieces, w)| (line.logical, line.rtl, line.paragraph, pieces, w)))
+        .map(|line| shaped_layout(t, &line.painted, line.rtl, line.inter).map(|(pieces, w)| (line.logical, line.rtl, line.paragraph, pieces, w)))
         .collect::<Result<Vec<_>, _>>()?;
     draw_laid_shaped(doc, t, &laid, taken, fonts, out, shaped_glyph)
 }
@@ -262,13 +262,17 @@ fn draw_mapped_shaped(
     mut out: Vec<u8>,
 ) -> Result<DrawnItem, EditError> {
     let measure = |s: &str| {
-        if missing_arabic {
-            let painted: String = s.chars().filter(|&c| !is_bidi_control(c)).map(|c| if shaped_arabic(c) { '?' } else { c }).collect();
-            shape(bytes, &painted)
-        } else {
-            shape(bytes, s)
+        if !missing_arabic {
+            return shape(bytes, s).map_err(EditError::Invalid);
         }
-        .map_err(EditError::Invalid)
+        let painted: String = s.chars().map(|c| if shaped_arabic(c) { '?' } else { c }).collect();
+        let mut run = shape(bytes, &painted).map_err(EditError::Invalid)?;
+        // Let bidi controls steer shaping, then leave them out of the painted glyph map.
+        run.glyphs.retain(|g| g.text.is_empty() || !g.text.chars().all(is_bidi_control));
+        for glyph in &mut run.glyphs {
+            glyph.text.retain(|c| !is_bidi_control(c));
+        }
+        Ok(run)
     };
     let lines = wrap_measured(t, |word| measure(word).map(|run| inter_run_width(t, &run)))?;
     let runs = lines.iter().map(|line| measure(line.painted)).collect::<Result<Vec<_>, _>>()?;
@@ -360,24 +364,42 @@ fn draw_inter_face(doc: &mut Document, t: &AddedText, taken: &Dict, missing_arab
         out.extend(format!("{} Tc\n", n(t.char_spacing)).bytes());
     }
     let paragraphs: Vec<usize> = all.iter().map(|line| line.paragraph).collect();
-    const HEX_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
+    let space_code = metrics.encode(" ").and_then(|bytes| metrics.codes(&bytes).first().map(|&(code, _)| code));
     for (i, line) in all.iter().enumerate() {
         let encoded = metrics.encode(&show(line.painted)).ok_or_else(|| {
             let unencodable = line.painted.chars().find(|c| metrics.encode(&show(&c.to_string())).is_none()).unwrap_or('?');
             EditError::Invalid(format!("the bundled Inter face cannot show '{unencodable}' (U+{:04X})", u32::from(unencodable)))
         })?;
-        let glyph_w: f64 = metrics.codes(&encoded).iter().map(|(c, _)| metrics.width(*c) * t.size).sum();
+        let codes = metrics.codes(&encoded);
+        let glyph_w: f64 = codes.iter().map(|(c, _)| metrics.width(*c) * t.size).sum();
         let w = glyph_w + t.char_spacing * line.painted.chars().count() as f64;
         let spaces = line.painted.matches(' ').count();
         let (x, tw) = placed(t, r, &paragraphs, i, w, spaces, false);
         let y = r[3] - (i as f64 * 1.2 + 0.95) * t.size;
         begin_actual_text(&mut out, line.logical);
-        out.extend(format!("1 0 0 1 {} {} Tm {} Tw <", n(x), n(y), n(tw)).bytes());
-        for &b in &encoded {
-            out.push(HEX_DIGITS[(b >> 4) as usize]);
-            out.push(HEX_DIGITS[(b & 0x0F) as usize]);
-        }
-        out.extend_from_slice(b"> Tj\nEMC\n");
+        out.extend(format!("1 0 0 1 {} {} Tm\n", n(x), n(y)).bytes());
+        let text = |bytes| Object::String(PdfString { bytes, hex: true });
+        let op = if tw > 0.0 {
+            // Tw only applies to the single-byte code 0x20. Inter uses two-byte CIDs.
+            let mut chunks = Vec::new();
+            let (mut start, mut end) = (0, 0);
+            for (code, len) in codes {
+                end += len;
+                if Some(code) == space_code {
+                    chunks.push(text(encoded[start..end].to_vec()));
+                    chunks.push(pdfcraft_content::num(-1000.0 * tw / t.size));
+                    start = end;
+                }
+            }
+            if start < encoded.len() {
+                chunks.push(text(encoded[start..].to_vec()));
+            }
+            pdfcraft_content::Op::new("TJ", vec![Object::Array(chunks)])
+        } else {
+            pdfcraft_content::Op::new("Tj", vec![text(encoded)])
+        };
+        out.extend(pdfcraft_content::serialize_ops(&[op]));
+        out.extend_from_slice(b"EMC\n");
     }
     out.extend_from_slice(b"ET\n");
     out.extend_from_slice(b"Q\n");
