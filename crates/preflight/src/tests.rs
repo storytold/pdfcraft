@@ -190,6 +190,29 @@ fn an_untyped_embedded_file_gets_the_unknown_mime_type() {
     );
 }
 
+/// A MIME type written as a string stays the same type, as a name, when convert fixes it.
+#[test]
+fn a_string_mime_type_becomes_a_name_of_the_same_type() {
+    let mut doc = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(points.csv) 4 0 R] >> >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+            "<< /Type /Filespec /F (points.csv) /AFRelationship /Data /EF << /F 5 0 R >> >>",
+            "<< /Type /EmbeddedFile /Subtype (text/csv) /Length 2 >>\nstream\nhi\nendstream",
+        ],
+        "",
+    );
+    assert!(verify(&doc, Level::A3b).iter().any(|i| i.message == "An embedded file has no MIME type"));
+    convert(&mut doc, Level::A3b).unwrap();
+    let subtype = objects(&doc).into_iter().find_map(|(_, o)| match &*o {
+        Object::Stream(s) if s.dict.name(b"Type") == Some(b"EmbeddedFile") => s.dict.name(b"Subtype").map(<[u8]>::to_vec),
+        _ => None,
+    });
+    assert_eq!(subtype.as_deref(), Some(&b"text/csv"[..]));
+    assert!(!verify(&doc, Level::A3b).iter().any(|i| i.clause == "6.8"));
+}
+
 /// A page that paints a DeviceCMYK image (as `doc_create` makes from a CMYK JPEG), with
 /// `intent` as the catalog's extra entries and `extra` as more objects (from object 6 on).
 fn cmyk_page(intent: &str, content: &str, extra: &[&str]) -> Document {

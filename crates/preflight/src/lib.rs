@@ -1227,6 +1227,15 @@ fn untyped_embedded_files(doc: &Document, filespec: &Dict) -> Vec<ObjRef> {
     out
 }
 
+/// The bytes of a `/Subtype` written as a string that spell a MIME type, if it is one.
+fn string_mime_type(doc: &Document, stream: &Dict) -> Option<Vec<u8>> {
+    let t = doc.resolve(stream.get(b"Subtype")?);
+    let b = &t.as_string()?.bytes;
+    let slashes = b.iter().filter(|&&c| c == b'/').count();
+    let plain = b.iter().all(|&c| c > b' ' && c != 0x7f);
+    (slashes == 1 && plain && b.first() != Some(&b'/') && b.last() != Some(&b'/')).then(|| b.clone())
+}
+
 fn check_font(doc: &Document, d: &Dict, issue: &mut impl FnMut(&'static str, &'static str, Option<String>, Option<usize>, bool)) {
     let sub = d.name(b"Subtype");
     if sub == Some(b"Type3") {
@@ -1615,7 +1624,8 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos:
             for f in untyped_embedded_files(doc, &d) {
                 if let Object::Stream(s) = &*doc.get(f) {
                     let mut ns = s.clone();
-                    ns.dict.set(b"Subtype".to_vec(), Object::name("application/octet-stream"));
+                    let mime = string_mime_type(doc, &ns.dict).map_or_else(|| Object::name("application/octet-stream"), Object::Name);
+                    ns.dict.set(b"Subtype".to_vec(), mime);
                     doc.set_existing(f, Object::Stream(ns))?;
                     typed += 1;
                 }
