@@ -110,6 +110,17 @@ fn select_after_edit(
         // A group moved together stays selected (its positions don't change), so it
         // can be moved or copied again; anything else in a batch clears the selection.
         Edit::Batch { edits, .. } if edits.iter().all(|e| matches!(e, Edit::MoveAnnotation { .. })) => {}
+        // A comment let go of on another page is selected again where it arrived: its /NM names it
+        // there, since its old (page, index) key named the page it left.
+        Edit::MoveAnnotationToPage { page, index, to_page, .. } => {
+            let name = annots_before.iter().find(|a| (a.page, a.index) == (*page, *index)).and_then(|a| a.name.clone());
+            view.session.comments.clear_selection();
+            if let Some(name) = name
+                && let Some(a) = info.annotations.iter().find(|a| a.page == *to_page && a.name.as_deref() == Some(name.as_str()))
+            {
+                view.session.comments.select_keys(&[(*to_page, a.index)]);
+            }
+        }
         // Set Page Boxes over pages with different /UserUnit is a batch too; like one SetPageBox it keeps the selection.
         Edit::Batch { edits, .. } if edits.iter().all(|e| matches!(e, Edit::SetPageBox { .. })) => {}
         Edit::Batch { .. } => view.session.comments.clear_selection(),
@@ -206,6 +217,8 @@ impl PdfCraftApp {
             (Edit::DeleteAnnotation { page, .. } | Edit::PasteComments { page, .. }, Some(d)) => {
                 d.info.annotations.iter().filter(|a| a.page == *page).cloned().collect()
             }
+            // A comment moved to another page is selected again by the name it had before it left.
+            (Edit::MoveAnnotationToPage { .. }, Some(d)) => d.info.annotations.clone(),
             _ => Vec::new(),
         };
         // The comments the pop-ups hold unsaved text or a drag for, to see afterwards whether
@@ -245,6 +258,11 @@ impl PdfCraftApp {
                 let one_page = comment_page(&edit).or_else(|| content_page(&edit));
                 if signatures_before.is_some_and(|before| crate::canvas::signature_states_changed(&before, &doc.signatures)) {
                     signatures_changed_after_edit(ctx, view, &edit, info, &annots_before, form_edit.map(|(_, u)| u), one_page);
+                } else if let Some((from, to)) = comment_moved(&edit) {
+                    // A comment let go of on another page changes both the page it left and the one it joined.
+                    view.page_changed(from);
+                    view.page_changed(to);
+                    view.session.comments.document_changed(info);
                 } else if let Some(page) = one_page {
                     // Comment and content edits change one page: keep every other raster.
                     one_page_changed(view, &edit, page, &annots_before, info);
@@ -1271,6 +1289,14 @@ fn one_page_changed(
         view.session.comments.annotation_deleted(annots_before, info, (*page, *index));
     } else {
         view.session.comments.document_changed(info);
+    }
+}
+
+/// The two pages a comment move changes, when it lets the comment go of on another page.
+fn comment_moved(edit: &Edit) -> Option<(usize, usize)> {
+    match edit {
+        Edit::MoveAnnotationToPage { page, to_page, .. } if page != to_page => Some((*page, *to_page)),
+        _ => None,
     }
 }
 

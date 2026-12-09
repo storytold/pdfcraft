@@ -340,7 +340,7 @@ fn an_arrow_is_created_as_a_line_with_an_open_arrow_end() {
             aspect: None,
             handle_rule: Default::default(),
         };
-        bridge::edit(AnnotationEdit::Create(drawn), &map, &mut view.session.comments, &info, &prefs)
+        bridge::edit(AnnotationEdit::Create(drawn), &map, &mut view.session.comments, &info, &prefs, None)
     };
     assert!(matches!(
         created(craft::review::AnnotationKind::Arrow),
@@ -483,7 +483,7 @@ fn stale_comment_state_is_cleared_and_delete_never_hits_non_comment_slots() {
     let map = page_map(&placed, &shifted, 0);
     let prefs = CommentPrefs::default();
     for bad_index in [0, 2] {
-        let edit = bridge::edit(AnnotationEdit::Delete(vec![bridge::id_of(0, bad_index)]), &map, &mut view.session.comments, &shifted, &prefs);
+        let edit = bridge::edit(AnnotationEdit::Delete(vec![bridge::id_of(0, bad_index)]), &map, &mut view.session.comments, &shifted, &prefs, None);
         assert_eq!(edit, None, "index {bad_index} must not emit DeleteAnnotation");
     }
 }
@@ -503,7 +503,8 @@ fn an_unnamed_shift_clears_state_for_the_old_index() {
     let xf = PageXform { rect: Rect::from_min_size(Pos2::ZERO, vec2(300.0, 400.0)), rot: 0, pw: 300.0, ph: 400.0 };
     let placed = [placed_page(&xf, 1.0)];
     let map = page_map(&placed, &info, 0);
-    let deleted = bridge::edit(AnnotationEdit::Delete(vec![bridge::id_of(0, 1)]), &map, &mut view.session.comments, &info, &CommentPrefs::default());
+    let deleted =
+        bridge::edit(AnnotationEdit::Delete(vec![bridge::id_of(0, 1)]), &map, &mut view.session.comments, &info, &CommentPrefs::default(), None);
     assert!(deleted.is_some(), "the unnamed comment is deletable");
     let mut shifted = info.clone();
     shifted.annotations = vec![annot(1)];
@@ -610,6 +611,7 @@ fn an_annotation_round_trips_through_the_page_map_on_turned_and_zoomed_pages() {
             &mut view.session.comments,
             &info,
             &CommentPrefs::default(),
+            None,
         );
         let Some(Edit::MoveAnnotation { dx, dy, .. }) = moved else { panic!("{case}: a move is one MoveAnnotation, got {moved:?}") };
         let origin = map.to_doc(0, [50.0, 80.0]);

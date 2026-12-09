@@ -252,6 +252,15 @@ pub enum Edit {
         dx: f64,
         dy: f64,
     },
+    /// Move the comment at `index` of page `page` to `to_page`, by `(dx, dy)` points on that page,
+    /// with its replies and pop-up.
+    MoveAnnotationToPage {
+        page: usize,
+        index: usize,
+        to_page: usize,
+        dx: f64,
+        dy: f64,
+    },
     /// Reshape a line, connected lines, a polygon or a cloud: its points in user space (a line's
     /// two ends, the others' corners).
     ReshapeAnnotation {

@@ -783,6 +783,29 @@ fn move_shifts_all_geometry_and_the_popup() {
 }
 
 #[test]
+fn a_comment_moves_to_another_page_with_its_reply_and_popup() {
+    let mut doc = fixture();
+    let n = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 100.0], icon: NoteIcon::Note }), &meta("n")).unwrap();
+    add_reply(&mut doc, 0, n, "a reply", "Bob", &meta("r")).unwrap();
+    move_annotation_to_page(&mut doc, 0, n, 1, 10.0, -5.0, &meta("m")).unwrap();
+    let mut doc = reopen(&doc);
+    let on = |page: usize, nm: &str| list(&doc, page).into_iter().find(|d| text(d, b"NM") == nm);
+    assert!(on(0, "n").is_none() && on(0, "r").is_none(), "the page it left keeps neither");
+    let moved = on(1, "n").expect("the note moved");
+    let pages = page_refs(&doc).unwrap();
+    assert_eq!(rect(&moved), [110.0, 75.0, 130.0, 95.0], "shifted on the page it joined");
+    assert_eq!(moved.reference(b"P"), Some(pages[1]), "/P names the page it joined");
+    let reply = on(1, "r").expect("its reply moved with it");
+    assert_eq!(reply.reference(b"P"), Some(pages[1]), "a reply follows its comment");
+    let popup = moved.reference(b"Popup").expect("its pop-up");
+    assert_eq!(rect(&doc.get(popup).as_dict().cloned().unwrap())[0], 140.0, "the pop-up follows too");
+    // A locked comment stays where it is, as a move within its page does. Page 2 lists the stamp
+    // first, so the moved note is at index 1 there.
+    set_locked(&mut doc, 1, 1, true).unwrap();
+    assert!(move_annotation_to_page(&mut doc, 1, 1, 0, 0.0, 0.0, &meta("")).is_err(), "a locked comment stays");
+}
+
+#[test]
 fn restyle_and_resize_redraw_the_appearance() {
     let mut doc = fixture();
     let r = add_annotation(&mut doc, &new(0, Shape::Rectangle { rect: [10.0, 10.0, 110.0, 60.0] }), &meta("r")).unwrap();

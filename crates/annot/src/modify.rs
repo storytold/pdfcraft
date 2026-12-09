@@ -618,6 +618,23 @@ pub fn move_annotation(doc: &mut Document, page: usize, index: usize, dx: f64, d
     }
     let (_, r) = annot_ref(doc, page, index)?;
     unlocked(doc, r)?;
+    let popup = annot_dict(doc, r).reference(b"Popup");
+    doc.update_dict(r, |d| {
+        shift_geometry(d, dx, dy);
+        touch(d, meta);
+    })?;
+    if let Some(p) = popup
+        && doc.get(p).as_dict().is_some()
+    {
+        doc.update_dict(p, |d| shift_geometry(d, dx, dy))?;
+    }
+    Ok(())
+}
+
+/// The comment's own geometry moved by `(dx, dy)` points: its rectangle, a markup's quadrilaterals,
+/// a line's ends (`/L`), a callout's line (`/CL`), a polygon's or cloud's corners (`/Vertices`), an
+/// ink drawing's strokes (`/InkList`), and a pop-up's window (`/Rect`).
+fn shift_geometry(d: &mut Dict, dx: f64, dy: f64) {
     let shift = |o: &Object, every: bool| -> Option<Object> {
         let a = o.as_array()?;
         Some(Object::Array(
@@ -630,28 +647,72 @@ pub fn move_annotation(doc: &mut Document, page: usize, index: usize, dx: f64, d
                 .collect(),
         ))
     };
-    let popup = annot_dict(doc, r).reference(b"Popup");
-    doc.update_dict(r, |d| {
-        for (k, every) in [(&b"Rect"[..], false), (b"QuadPoints", true), (b"L", false), (b"CL", true), (b"Vertices", true)] {
-            if let Some(v) = d.get(k).and_then(|o| shift(o, every)) {
-                d.set(k.to_vec(), v);
-            }
+    for (k, every) in [(&b"Rect"[..], false), (b"QuadPoints", true), (b"L", false), (b"CL", true), (b"Vertices", true)] {
+        if let Some(v) = d.get(k).and_then(|o| shift(o, every)) {
+            d.set(k.to_vec(), v);
         }
-        if let Some(Object::Array(list)) = d.get(b"InkList").cloned() {
-            let moved = list.iter().map(|s| shift(s, true).unwrap_or_else(|| s.clone())).collect();
-            d.set(b"InkList".to_vec(), Object::Array(moved));
-        }
-        touch(d, meta);
-    })?;
-    if let Some(p) = popup
-        && doc.get(p).as_dict().is_some()
-    {
-        doc.update_dict(p, |d| {
-            if let Some(v) = d.get(b"Rect").and_then(|o| shift(o, false)) {
-                d.set(b"Rect".to_vec(), v);
-            }
-        })?;
     }
+    if let Some(Object::Array(list)) = d.get(b"InkList").cloned() {
+        let moved = list.iter().map(|s| shift(s, true).unwrap_or_else(|| s.clone())).collect();
+        d.set(b"InkList".to_vec(), Object::Array(moved));
+    }
+}
+
+/// Move a comment to page `to_page`, with its replies and pop-up, by `(dx, dy)` points on that
+/// page: its `/P` names the page it joins and it is appended there, its thread with it. A locked
+/// comment, or one with a locked reply, stays where it is. Moving to the page it is on is
+/// [`move_annotation`].
+pub fn move_annotation_to_page(
+    doc: &mut Document,
+    page: usize,
+    index: usize,
+    to_page: usize,
+    dx: f64,
+    dy: f64,
+    meta: &Meta,
+) -> Result<(), AnnotError> {
+    if !finite(&[dx, dy]) {
+        return Err(AnnotError::Invalid("invalid offset".into()));
+    }
+    if page == to_page {
+        return move_annotation(doc, page, index, dx, dy, meta);
+    }
+    let from = page_ref(doc, page)?;
+    let to = page_ref(doc, to_page)?;
+    let (_, primary) = annot_ref(doc, page, index)?;
+    unlocked(doc, primary)?;
+    let list = annots(doc, from);
+    // What goes along: the comment, what it answers and pops up for, its replies at any depth and
+    // its pop-up (the same thread `delete_annotation` takes).
+    let going = with_replies_and_popups(doc, &list, seed(doc, &list[index]));
+    for r in &going {
+        if doc.get(*r).as_dict().is_some() {
+            unlocked(doc, *r)?;
+        }
+    }
+    let (mut moving, kept): (Vec<Object>, Vec<Object>) = list.into_iter().partition(|e| goes_with(doc, e, &going));
+    // A reply written inline moves in the list; the referenced entries move in the document.
+    for e in &mut moving {
+        if let Object::Dict(d) = e {
+            shift_geometry(d, dx, dy);
+            d.set(b"P".to_vec(), Object::Ref(to));
+        }
+    }
+    for r in &going {
+        if doc.get(*r).as_dict().is_some() {
+            doc.update_dict(*r, |d| {
+                shift_geometry(d, dx, dy);
+                d.set(b"P".to_vec(), Object::Ref(to));
+                if *r == primary {
+                    touch(d, meta);
+                }
+            })?;
+        }
+    }
+    change_annots(doc, from, kept)?;
+    let mut joined = annots(doc, to);
+    joined.extend(moving);
+    change_annots(doc, to, joined)?;
     Ok(())
 }
 
