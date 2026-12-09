@@ -7661,6 +7661,61 @@ fn a_right_aligned_paragraph_keeps_its_right_edge_when_rewritten() {
     }
 }
 
+/// Each row's (left start, right end) after a rewrite (a row may be drawn in several runs).
+fn row_extents(doc: &Document) -> Vec<(f64, f64, f64)> {
+    let mut rows: Vec<(f64, f64, f64)> = Vec::new();
+    for l in text::text_lines(&reopen(doc), 0).unwrap() {
+        match rows.iter_mut().find(|(y, _, _)| (*y - l.rect[1]).abs() < 2.0) {
+            Some(row) => {
+                row.1 = row.1.min(l.rect[0]);
+                row.2 = row.2.max(l.rect[2]);
+            }
+            None => rows.push((l.rect[1], l.rect[0], l.rect[2])),
+        }
+    }
+    rows
+}
+
+#[test]
+fn a_right_aligned_paragraph_given_a_width_or_an_overlong_word_or_a_stretched_matrix() {
+    let width = |s: &str| {
+        let r = text::text_lines(&text_page(&format!("BT /F1 10 Tf 1 0 0 1 72 700 Tm ({s}) Tj ET")), 0).unwrap()[0].rect;
+        r[2] - r[0]
+    };
+    let (top, bottom) = ("Survey office", "Plans and sections of the site");
+    let src = format!("BT /F1 10 Tf 1 0 0 1 {} 700 Tm ({top}) Tj 1 0 0 1 {} 688 Tm ({bottom}) Tj ET", 500.0 - width(top), 500.0 - width(bottom));
+    let times = text::BlockStyle { family: Some((added::Family::Times, false, false)), ..Default::default() };
+
+    // A width alone (the resize handle) keeps the left-aligned layout, on the styled path as on
+    // the single-style one: the rows share one left edge instead of moving to the new box's right.
+    for family in [None, times.family] {
+        let mut doc = text_page(&src);
+        let style = text::BlockStyle { width: Some(300.0), family, ..Default::default() };
+        text::rewrite_block(&mut doc, 0, 0, Some("Survey and design office\nPlans of the site"), &style).unwrap();
+        let rows = row_extents(&doc);
+        for (y, start, _) in &rows {
+            assert!((start - rows[0].1).abs() < 1.0, "{family:?}: the row at {y} starts at {start}, the first at {}", rows[0].1);
+        }
+    }
+
+    // A word wider than the box keeps the right edge and runs out on the left.
+    let mut doc = text_page(&src);
+    let right = text::text_blocks(&doc, 0).unwrap()[0].rect[2];
+    text::rewrite_block(&mut doc, 0, 0, Some("Survey\nAbcdefghijklmnopqrstuvwxyzabcdefghijklmnop"), &times).unwrap();
+    for (y, _, end) in row_extents(&doc) {
+        assert!((end - right).abs() < 1.0, "the row at {y} ends at {end}, not {right}");
+    }
+
+    // A text matrix stretched horizontally (2 0 0 1) is not taken for right-aligned: the rows
+    // stay within the old box rather than ending past it.
+    let mut doc = text_page("BT /F2 10 Tf 2 0 0 1 380 700 Tm (aaaaaaaaaaaa) Tj 2 0 0 1 220 688 Tm (aaaaaaaaaaaaaaaaaaaaaaaaaaaa) Tj ET");
+    let before = text::text_blocks(&doc, 0).unwrap()[0].clone();
+    assert_eq!(before.lines.len(), 2, "one paragraph of two rows: {:?}", before.text);
+    text::rewrite_block(&mut doc, 0, 0, Some("aaaaaa\naaaaaaaaaaaa"), &times).unwrap();
+    for (y, _, end) in row_extents(&doc) {
+        assert!(end <= before.rect[2] + 1.0, "the row at {y} ends at {end}, past {}", before.rect[2]);
+    }
+}
 #[test]
 fn a_new_paragraph_colour_does_not_spill_into_the_text_after_it() {
     let mut doc = text_page("BT /F1 10 Tf 72 700 Td (First paragraph) Tj 0 -40 Td (Second paragraph) Tj ET");

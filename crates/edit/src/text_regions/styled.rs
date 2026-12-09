@@ -2054,7 +2054,7 @@ pub(crate) fn rewrite_styled_block(
     let crop = p.crop(doc);
     let centered = is_centred(block, lines, (crop[0] + crop[2]) / 2.0, first.size);
     // Rows set flush right keep their right edge, as centred ones keep their centre.
-    let right_aligned = !centered && is_right_aligned(block, lines, first.size);
+    let right_aligned = !centered && style.width.is_none() && is_right_aligned(block, lines, first.size);
     let source_leading = block
         .rows
         .windows(2)

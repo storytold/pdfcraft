@@ -699,6 +699,14 @@ fn underline_ops(fill: &[Op], tm: &[f64; 6], size: f64, underlines: &[(f64, f64,
     ops
 }
 
+/// The line's text space is scaled alike in x and y, so `k` (the y scale) also converts its
+/// horizontal distances, which the right-alignment arithmetic relies on.
+fn same_scale(line: &TextLine) -> bool {
+    let m = Matrix(line.origin.tm).then(&Matrix(line.origin.ctm)).0;
+    let (x, y) = (m[0].hypot(m[1]), m[2].hypot(m[3]));
+    y > 0.0 && (x - y).abs() <= y * 1e-3
+}
+
 /// Alignment: each line's offset from the left edge.
 struct Alignment {
     width: f64,
@@ -720,7 +728,8 @@ impl Alignment {
             Some(crate::added::Align::Center) => free / 2.0,
             // A right-to-left line anchored at its right edge may start left of the old box.
             Some(crate::added::Align::Right) if self.anchored_right => (self.right_edge - visible) / self.k,
-            Some(crate::added::Align::Right) => free - self.set_in,
+            // A row wider than the box keeps the right edge and runs out on the left.
+            Some(crate::added::Align::Right) => (self.width - visible) / self.k - self.set_in,
             // A justified right-to-left paragraph ends its last line at the right edge.
             Some(crate::added::Align::Justify) if self.rtl => free,
             _ => 0.0,
@@ -1158,7 +1167,13 @@ pub(crate) fn rewrite_block_from(
     let geometry = ParaGeometry { rect: b.rect, frame, crop, upright, k, size, dx, single_line: members.len() == 1, anchored_right, centred };
     let width = geometry.width(style.width)?;
     // Rows set flush right keep their right edge in the same way.
-    let right_aligned = upright && !rtl && !centred && style.width.is_none() && style.align.is_none() && is_right_aligned(&b, &lines, first.size);
+    let right_aligned = upright
+        && !rtl
+        && !centred
+        && style.width.is_none()
+        && style.align.is_none()
+        && same_scale(first)
+        && is_right_aligned(&b, &lines, first.size);
     let align = if centred {
         Some(crate::added::Align::Center)
     } else if right_aligned {
