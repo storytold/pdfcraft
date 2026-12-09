@@ -54,11 +54,25 @@ fn quick_toolbar_restored_from_pixel_width_fits_its_controls() {
         app.dock = Arc::new(serde_json::from_str(&saved).expect("restore the old dock"));
     });
     let select = h.get_by_role_and_label(Role::Button, "Select").rect();
-    let plate = h.output().shapes.iter().find(|clipped| {
-        matches!(&clipped.shape, egui::Shape::Rect(shape) if shape.fill.a() == 255 && (shape.rect.min - select.min).length() < 1.0 && (shape.rect.max - select.max).length() < 1.0)
+    // The plate is painted inside recorded shape groups (a paint chunk keeps its own clips), so look through them,
+    // under the clip each level adds.
+    fn plates(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<(egui::epaint::RectShape, egui::Rect)>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| plates(shape, clip, out)),
+            egui::Shape::PaintChunk(chunk) => chunk.iter().for_each(|inner| plates(&inner.shape, clip.intersect(inner.clip_rect), out)),
+            egui::Shape::Rect(shape) => out.push((shape.clone(), clip)),
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    for clipped in &h.output().shapes {
+        plates(&clipped.shape, clipped.clip_rect, &mut found);
+    }
+    let plate = found.iter().find(|(shape, _)| {
+        shape.fill.a() == 255 && (shape.rect.min - select.min).length() < 1.0 && (shape.rect.max - select.max).length() < 1.0
     });
-    let plate = plate.expect("the selected tool is painted");
-    assert!(plate.clip_rect.expand(0.75).contains_rect(select), "the restored toolbar clips {select:?} to {:?}", plate.clip_rect);
+    let (_, plate_clip) = plate.expect("the selected tool is painted");
+    assert!(plate_clip.expand(0.75).contains_rect(select), "the restored toolbar clips {select:?} to {plate_clip:?}");
 }
 
 /// A wide saved toolbar fits its rows, then fits a full column when narrowed.
