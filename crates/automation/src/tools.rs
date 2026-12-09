@@ -1469,7 +1469,7 @@ pub fn tools() -> Vec<ToolDef> {
                 "anchor_generation": { "type": "integer", "minimum": 0, "maximum": 65535 },
                 "placement": { "type": "string", "enum": ["before", "after"] },
             }), &["doc", "object", "generation", "anchor", "anchor_generation", "placement"])),
-        t("form_merge_data", "Merge data files into spreadsheet", "Collect the field values of form data files (FDF, XFDF) or filled-in PDF forms into one CSV file at path (UTF-8 with a byte order mark): a column per field name, a row per file. delimiter: comma (default) or semicolon (what spreadsheet programs set up for a decimal comma split on). Returns the row and column counts.")
+        t("form_merge_data", "Merge data files into spreadsheet", "Collect the field values of form data files (FDF, XFDF) or filled-in PDF forms into one CSV file at path (UTF-8 with a byte order mark): a column per field name, a row per file. delimiter: comma (default) or semicolon (what spreadsheet programs set up for a decimal comma split on); only comma output imports back with doc_import_data, which splits CSV on commas. Returns the row and column counts.")
             .cmd("form.merge_data")
             .with(schema(
                 json!({

@@ -1990,6 +1990,21 @@ fn merged_spreadsheet_can_be_split_on_semicolons() {
     assert_eq!(craft_csv::records(text, ';', '"', 10, 10), [["Lieu", "Cote"], ["Nantes; agence", "12,5"]]);
 }
 
+/// With `;`, a signed number written with a decimal comma is a number in the spreadsheet it is
+/// meant for, so it gets no `'`; a formula-like value still does, and comma output is unchanged.
+#[test]
+fn signed_decimal_comma_numbers_are_not_guarded_in_semicolon_output() {
+    let row = vec![
+        ("A".to_string(), vec!["-12,5".to_string()]),
+        ("B".to_string(), vec!["+0,25".to_string()]),
+        ("C".to_string(), vec!["-2+3".to_string()]),
+        ("D".to_string(), vec!["-1,2,3".to_string()]),
+    ];
+    let (csv, _) = merge_csv_delimited(std::slice::from_ref(&row), ';');
+    assert_eq!(csv.lines().nth(1), Some("-12,5;+0,25;'-2+3;'-1,2,3"), "{csv:?}");
+    let (csv, _) = merge_csv_delimited(&[row], ',');
+    assert_eq!(csv.lines().nth(1), Some("\"'-12,5\",\"'+0,25\",'-2+3,\"'-1,2,3\""), "{csv:?}");
+}
 /// `merge_csv`'s text after its byte order mark.
 fn merged(files: &[Vec<(String, Vec<String>)>]) -> String {
     let csv = merge_csv(files);

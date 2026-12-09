@@ -221,7 +221,10 @@ pub fn merge_csv_delimited(files: &[Vec<(String, Vec<String>)>], delimiter: char
             }
         }
     }
-    let literal = |s: &str| if runs_as_formula(s) { format!("'{s}") } else { s.to_string() };
+    // A spreadsheet set up for a decimal comma reads `-12,5` as a number: no guard for it there.
+    let literal = |s: &str| {
+        if runs_as_formula(s) && !(delimiter == ';' && is_signed_decimal_comma(s)) { format!("'{s}") } else { s.to_string() }
+    };
     let q = |s: &str| {
         let s = literal(s);
         if s.contains('\t') {
@@ -260,6 +263,15 @@ fn runs_as_formula(s: &str) -> bool {
     }
 }
 
+/// Whether `s` is a signed number written with a decimal comma, such as `-12,5` or `+0,25`: a
+/// spreadsheet program set up for a decimal comma reads it as a number, not as a formula.
+fn is_signed_decimal_comma(s: &str) -> bool {
+    let t = s.trim();
+    let Some(digits) = t.strip_prefix(['+', '-']) else { return false };
+    digits.split_once(',').is_some_and(|(int, frac)| {
+        !int.is_empty() && !frac.is_empty() && int.bytes().all(|b| b.is_ascii_digit()) && frac.bytes().all(|b| b.is_ascii_digit())
+    })
+}
 /// Whether Export Data writes CSV cell `s` with a leading `'`: it runs as a formula, or it already
 /// starts with `'` in front of one. That second case gets one more `'`, so [`csv_text`] can take
 /// exactly one off on import and every value comes back unchanged.
