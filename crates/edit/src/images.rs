@@ -2496,7 +2496,9 @@ fn remove_image_crop(doc: &mut Document, p: &pdfcraft_model::Page, all: &[Conten
 /// on the page, or binding it there would make that content draw an image too. Names the content
 /// binds itself count as well, which costs only a suffix. Each object is read once (a cycle ends),
 /// within one page's [`pdfcraft_cos::DecodeBudget`]: past it an error, as content left unread may
-/// use any name. A stream that doesn't decode draws nothing and uses none.
+/// use any name. A stream that doesn't decode draws nothing and uses none. A table many places
+/// share by reference (a resource category, glyph procedures, appearance states) is looked
+/// through once for each use it has, so the walk is as long as the file, not its square.
 fn inherited_xobject_names(doc: &Document, page: &Dict) -> Result<std::collections::HashSet<Vec<u8>>, EditError> {
     struct Walk<'a> {
         doc: &'a Document,
@@ -2504,11 +2506,26 @@ fn inherited_xobject_names(doc: &Document, page: &Dict) -> Result<std::collectio
         names: std::collections::HashSet<Vec<u8>>,
         /// Resource dictionaries still to look through.
         pending: Vec<Object>,
+        /// The shared objects already looked through, with what they were read as.
+        read_as: std::collections::HashSet<(ObjRef, &'static [u8])>,
     }
     impl Walk<'_> {
         /// Whether `o` is a reference already walked; from the first time on, it is.
         fn seen(&mut self, o: &Object) -> bool {
             o.as_ref().is_some_and(|r| !self.budget.first_visit(r))
+        }
+        /// Whether `o` is to be looked through as `what`: a direct object always, a reference the
+        /// first time it is read as that.
+        fn first(&mut self, o: &Object, what: &'static [u8]) -> bool {
+            o.as_ref().is_none_or(|r| self.read_as.insert((r, what)))
+        }
+        /// The values of dictionary `o` read as `what`; none when it was already read as that.
+        fn entries(&mut self, o: Option<&Object>, what: &'static [u8]) -> Vec<Object> {
+            let Some(o) = o.filter(|o| self.first(o, what)) else { return Vec::new() };
+            let entries: Vec<Object> = self.doc.resolve(o).as_dict().map(|d| d.iter().map(|(_, o)| o.clone()).collect()).unwrap_or_default();
+            #[cfg(test)]
+            INHERITED_NAME_ENTRIES.with(|n| n.set(n.get() + entries.len()));
+            entries
         }
         /// Read stream `o` for its names when `content` says it is content, and queue its
         /// resources.
@@ -2542,20 +2559,24 @@ fn inherited_xobject_names(doc: &Document, page: &Dict) -> Result<std::collectio
         budget: pdfcraft_cos::DecodeBudget::page(),
         names: Default::default(),
         pending: page.get(b"Resources").cloned().into_iter().collect(),
+        read_as: Default::default(),
     };
     let annots = value(page, b"Annots");
     for annot in annots.as_deref().and_then(Object::as_array).into_iter().flatten() {
+        if !walk.first(annot, b"Annot") {
+            continue;
+        }
         let annot = doc.resolve(annot);
-        let Some(ap) = annot.as_dict().and_then(|a| value(a, b"AP")) else { continue };
+        let Some(ap) = annot.as_dict().and_then(|a| a.get(b"AP")).filter(|ap| walk.first(ap, b"AP")) else { continue };
+        let ap = doc.resolve(ap);
         let Some(normal) = ap.as_dict().and_then(|ap| ap.get(b"N")) else { continue };
         // One appearance, or one for each state.
-        match &*doc.resolve(normal) {
-            Object::Dict(states) => {
-                for (_, o) in states.iter() {
-                    walk.read(o, any)?;
-                }
+        if matches!(&*doc.resolve(normal), Object::Dict(_)) {
+            for o in walk.entries(Some(normal), b"N") {
+                walk.read(&o, any)?;
             }
-            _ => walk.read(normal, any)?,
+        } else {
+            walk.read(normal, any)?;
         }
     }
     while let Some(o) = walk.pending.pop() {
@@ -2564,19 +2585,19 @@ fn inherited_xobject_names(doc: &Document, page: &Dict) -> Result<std::collectio
         }
         let resources = doc.resolve(&o);
         let Some(resources) = resources.as_dict() else { continue };
-        let entries = |key: &[u8]| -> Vec<Object> {
-            value(resources, key).and_then(|d| d.as_dict().map(|d| d.iter().map(|(_, o)| o.clone()).collect())).unwrap_or_default()
-        };
-        for o in entries(b"XObject") {
+        for o in walk.entries(resources.get(b"XObject"), b"XObject") {
             walk.read(&o, |d| name_is(d, b"Subtype", b"Form"))?;
         }
-        for o in entries(b"Pattern") {
+        for o in walk.entries(resources.get(b"Pattern"), b"Pattern") {
             walk.read(&o, |d| value(d, b"PatternType").is_some_and(|t| t.as_int() == Some(1)))?;
         }
         // The fonts `Tf` selects, then those `gs` does: an ExtGState's `/Font` is `[font size]`.
         // A font in both is read once.
-        let mut fonts = entries(b"Font");
-        for o in entries(b"ExtGState") {
+        let mut fonts = walk.entries(resources.get(b"Font"), b"Font");
+        for o in walk.entries(resources.get(b"ExtGState"), b"ExtGState") {
+            if !walk.first(&o, b"gs") {
+                continue;
+            }
             let gs = doc.resolve(&o);
             let Some(gs) = gs.as_dict() else { continue };
             let mask = value(gs, b"SMask");
@@ -2593,13 +2614,18 @@ fn inherited_xobject_names(doc: &Document, page: &Dict) -> Result<std::collectio
                 continue;
             }
             walk.pending.extend(font.get(b"Resources").cloned());
-            let procs = value(font, b"CharProcs");
-            for (_, o) in procs.as_deref().and_then(Object::as_dict).into_iter().flat_map(Dict::iter) {
-                walk.read(o, any)?;
+            for o in walk.entries(font.get(b"CharProcs"), b"CharProcs") {
+                walk.read(&o, any)?;
             }
         }
     }
     Ok(walk.names)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many table values [`inherited_xobject_names`] looked through on this thread.
+    pub(crate) static INHERITED_NAME_ENTRIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Change image `index` (from [`page_images`]) on `page`.

@@ -5272,6 +5272,100 @@ fn replacing_an_image_leaves_names_inherited_by_nested_content_unbound() {
     }
 }
 
+/// How the things in [`shared_table_page`] share its table.
+#[derive(Clone, Copy, Debug)]
+enum Sharing {
+    /// Forms whose own resources are the page's table, which lists them.
+    Resources,
+    /// Type 3 fonts with one set of glyph procedures.
+    Glyphs,
+    /// Annotations with one set of appearance states.
+    AppearanceStates,
+    /// Annotations with one appearance dictionary.
+    AppearanceDictionary,
+    /// One annotation listed again and again.
+    Annotation,
+    /// Forms whose resources each list one graphics state, which selects a Type 3 font.
+    GraphicsState,
+}
+
+/// A page drawing image `/Im0` (object 5; object 6 is a replacement) whose names `n` things
+/// share in one table, object 7, the way `shape` says; object 8 is what the table's entries hold.
+fn shared_table_page(shape: Sharing, n: usize) -> Vec<String> {
+    let list = |entry: &dyn Fn(usize) -> String| (0..n).map(entry).collect::<Vec<_>>().join(" ");
+    let sharers = |i| format!("/S{i} {} 0 R", 9 + i);
+    let glyphs = list(&|i| format!("/g{i} 8 0 R"));
+    let states = list(&|i| format!("/s{i} 8 0 R"));
+    let type3 = |procs: &str| {
+        format!(
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] /CharProcs {procs} /Encoding << /Type /Encoding /Differences [0 /g0] >> /FirstChar 0 /LastChar 0 /Widths [1] >>"
+        )
+    };
+    let form = |resources: &str| stream(&format!("/Type /XObject /Subtype /Form /BBox [0 0 1 1] {resources}"), "");
+    let annot = |ap: &str| format!("<< /Type /Annot /Subtype /Square /Rect [0 0 1 1] /AP {ap} >>");
+    let annots = |entry: &dyn Fn(usize) -> String| format!("/Resources << /XObject << /Im0 5 0 R >> >> /Annots [{}]", list(entry));
+    let (page, table, leaf, sharer) = match shape {
+        Sharing::Resources => (
+            "/Resources << /XObject 7 0 R >>".into(),
+            format!("<< /Im0 5 0 R {} >>", list(&sharers)),
+            "<< >>".into(),
+            form("/Resources << /XObject 7 0 R >>"),
+        ),
+        Sharing::Glyphs => (
+            format!("/Resources << /XObject << /Im0 5 0 R >> /Font << {} >> >>", list(&sharers)),
+            format!("<< {glyphs} >>"),
+            stream("", "1 0 d0"),
+            type3("7 0 R"),
+        ),
+        Sharing::AppearanceStates => (annots(&|i| format!("{} 0 R", 9 + i)), format!("<< {states} >>"), form(""), annot("<< /N 7 0 R >>")),
+        Sharing::AppearanceDictionary => (annots(&|i| format!("{} 0 R", 9 + i)), format!("<< /N << {states} >> >>"), form(""), annot("7 0 R")),
+        Sharing::Annotation => (annots(&|_| "7 0 R".into()), annot(&format!("<< /N << {states} >> >>")), form(""), "<< >>".into()),
+        Sharing::GraphicsState => (
+            format!("/Resources << /XObject << /Im0 5 0 R {} >> >>", list(&sharers)),
+            format!("<< /Font [{} 1] >>", type3(&format!("<< {glyphs} >>"))),
+            stream("", "1 0 d0"),
+            form("/Resources << /ExtGState << /G 7 0 R >> >>"),
+        ),
+    };
+    let image = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /Filter /ASCIIHexDecode";
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R {page} >>"),
+        stream("", "q 10 0 0 10 0 0 cm /Im0 Do Q"),
+        stream(&format!("{image} /ColorSpace /DeviceGray"), "00>"),
+        stream(&format!("{image} /ColorSpace /DeviceRGB"), "FF0000>"),
+        table,
+        leaf,
+    ];
+    objects.extend(std::iter::repeat_n(sharer, n));
+    objects
+}
+
+/// #7767 review: choosing the replacement's name looks through a table that many places share
+/// by reference once, not once for each place, so twice as many places sharing a table twice as
+/// long take about twice the reading, not four times.
+#[test]
+fn choosing_a_replacement_name_reads_a_shared_table_once() {
+    let reads = |shape: Sharing, n: usize| {
+        let objects = shared_table_page(shape, n);
+        let mut doc = build(&objects.iter().map(String::as_str).collect::<Vec<_>>());
+        images::INHERITED_NAME_ENTRIES.with(|c| c.set(0));
+        images::change_image(&mut doc, 0, 0, &images::ImageChange::Replace(pdfcraft_cos::ObjRef::new(6, 0))).unwrap();
+        images::INHERITED_NAME_ENTRIES.with(std::cell::Cell::get)
+    };
+    for shape in
+        [Sharing::Resources, Sharing::Glyphs, Sharing::AppearanceStates, Sharing::AppearanceDictionary, Sharing::Annotation, Sharing::GraphicsState]
+    {
+        let (small, large) = (reads(shape, 40), reads(shape, 80));
+        assert!(small >= 40, "{shape:?}: the shared table is read ({small} values)");
+        assert!(
+            large < 3 * small,
+            "{shape:?}: {large} values read for twice the places and entries against {small}: the table is read once for each place sharing it"
+        );
+    }
+}
+
 /// Arrange, Crop and Remove crop as the engine asks for them, through [`images::change_image`].
 fn arrange(doc: &mut Document, page: usize, index: usize, order: images::ArrangeOrder) -> Result<(), EditError> {
     images::change_image(doc, page, index, &images::ImageChange::Arrange(order))
