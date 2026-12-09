@@ -58,8 +58,8 @@ pub(crate) struct Counts {
 
 /// One stream's result.
 enum Outcome {
-    /// The stream couldn't be read for certain: its filters, damage, or an inline image whose
-    /// end is a guess. A neighbouring piece of the same page contents may then start inside an
+    /// The stream couldn't be read for certain: its filters, damage, an inline image whose end
+    /// is a guess, or more operators than are read. A neighbouring piece of the same page contents may then start inside an
     /// operator, so none of that page's pieces is rewritten.
     Unreadable,
     /// Read, but left as it is: nothing to gain, or something this doesn't rewrite.
@@ -227,12 +227,13 @@ fn compact_decoded(s: &Stream, chain: &[(Filter, Params)], data: &[u8], settings
     }
 }
 
-/// Every operator of `data`, unless some bytes can't be read for certain ([`Outcome::Unreadable`])
-/// or there are more than `max` operators or operands ([`Outcome::Kept`]). The parser holds
-/// operands until their operator comes, so the tokens are counted before anything is read.
+/// Every operator of `data`, unless some bytes can't be read for certain or there are more than
+/// `max` operators or operands; either way [`Outcome::Unreadable`], as a stream not read to its
+/// end may end inside a token. The parser holds operands until their operator comes, so the
+/// tokens are counted before anything is read.
 fn read_all(data: &[u8], max: usize) -> Result<Vec<Op>, Outcome> {
     if !tokens_at_most(data, max.saturating_mul(2)) {
-        return Err(Outcome::Kept);
+        return Err(Outcome::Unreadable);
     }
     let mut reader = read(data);
     let mut ops = Vec::new();
@@ -240,7 +241,7 @@ fn read_all(data: &[u8], max: usize) -> Result<Vec<Op>, Outcome> {
     for op in reader.by_ref() {
         operands = operands.saturating_add(op.operands.len());
         if ops.len() >= max || operands > max {
-            return Err(Outcome::Kept);
+            return Err(Outcome::Unreadable);
         }
         ops.push(op);
     }
@@ -655,12 +656,12 @@ mod tests {
     #[test]
     fn a_stream_with_more_operators_than_the_cap_is_left_as_it_is() {
         assert!(read_all(b"n n n", 3).is_ok());
-        assert!(matches!(read_all(b"n n n n", 3), Err(Outcome::Kept)));
-        assert!(matches!(read_all(b"1 2 3 4 m", 3), Err(Outcome::Kept)), "operands count too");
+        assert!(matches!(read_all(b"n n n n", 3), Err(Outcome::Unreadable)));
+        assert!(matches!(read_all(b"1 2 3 4 m", 3), Err(Outcome::Unreadable)), "operands count too");
         assert!(matches!(read_all(b"n ) n", 3), Err(Outcome::Unreadable)));
         // Operands with no operator after them are held until the end: counted before reading.
-        assert!(matches!(read_all(b"1 1 1 1 1 1 1", 3), Err(Outcome::Kept)));
-        assert!(matches!(read_all(b"[1 1 1 1 1 1] n", 3), Err(Outcome::Kept)), "array elements count");
+        assert!(matches!(read_all(b"1 1 1 1 1 1 1", 3), Err(Outcome::Unreadable)));
+        assert!(matches!(read_all(b"[1 1 1 1 1 1] n", 3), Err(Outcome::Unreadable)), "array elements count");
     }
 
     #[test]

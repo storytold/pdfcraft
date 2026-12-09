@@ -6073,6 +6073,22 @@ fn page_content_pieces_split_inside_a_comment_or_operator_are_left_whole() {
     assert_eq!(r.content_streams, 2, "an ended comment");
 }
 
+/// A piece with more tokens than are read is left unread, so it proves nothing about where it
+/// ends: here its last line opens a string the next piece closes. The next piece, compacted
+/// alone, would drop the `)` with its comment; beside a piece read to its end, it compacts.
+#[test]
+fn a_piece_past_the_token_cap_leaves_its_neighbours_whole() {
+    let mut first = b"%".to_vec();
+    first.extend(std::iter::repeat_n(b'/', 4_000_001));
+    first.extend_from_slice(b"\nBT /F1 12 Tf (hello ");
+    let second = b" q Q % ) Tj ET\n".as_slice();
+    let (doc, a, b, r) = compact_pieces(&first, second);
+    assert_eq!(r.content_streams, 0, "{r:?}");
+    assert_eq!((&stream(&doc, a).raw[..], &stream(&doc, b).raw[..]), (&first[..], second));
+    let (doc, _, b, _) = compact_pieces(b"0 0 m 9 9 l S\n", second);
+    assert_ne!(&stream(&doc, b).raw[..], second, "beside a piece read to its end it compacts");
+}
+
 /// A piece that starts with a comment loses the comment, not the separator it was: after a
 /// piece that ends in an operator, the two still read as the same operators when joined
 /// without a separator.
