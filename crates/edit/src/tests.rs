@@ -7717,6 +7717,60 @@ fn a_right_aligned_paragraph_given_a_width_or_an_overlong_word_or_a_stretched_ma
     }
 }
 #[test]
+fn right_alignment_is_not_inferred_for_sheared_mirrored_or_mid_line_text() {
+    let times = text::BlockStyle { family: Some((added::Family::Times, false, false)), ..Default::default() };
+    let (a12, a28) = ("a".repeat(12), "a".repeat(28));
+    // Sheared rows, and rows drawn right to left by a negative horizontal scale, whose boxes end
+    // at one right edge: rewritten in the source style and in Times, no row ends past that edge.
+    for src in [
+        format!("BT /F2 10 Tf 1 0 0.6 0.8 440 700 Tm ({a12}) Tj 1 0 0.6 0.8 360 688 Tm ({a28}) Tj ET"),
+        format!("BT /F2 10 Tf -100 Tz 1 0 0 1 500 700 Tm ({a12}) Tj 1 0 0 1 500 688 Tm ({a28}) Tj ET"),
+    ] {
+        for style in [text::BlockStyle::default(), times.clone()] {
+            let mut doc = text_page(&src);
+            let before = text::text_blocks(&doc, 0).unwrap()[0].clone();
+            assert_eq!(before.lines.len(), 2, "{src}: {:?}", before.text);
+            text::rewrite_block(&mut doc, 0, 0, Some("aaaaaa\naaaaaaaaaaaa"), &style).unwrap();
+            for (y, _, end) in row_extents(&doc) {
+                assert!(end <= before.rect[2] + 1.0, "{src} {:?}: the row at {y} ends at {end}, past {}", style.family, before.rect[2]);
+            }
+        }
+    }
+    // The end of a paragraph that starts mid-line, after the sentence before it, with its last
+    // row reaching the margin: it is not right-aligned, and its first row does not move onto
+    // that sentence.
+    let width = |s: &str| {
+        let r = text::text_lines(&text_page(&format!("BT /F1 10 Tf 1 0 0 1 72 700 Tm ({s}) Tj ET")), 0).unwrap()[0].rect;
+        r[2] - r[0]
+    };
+    let (start, next) = ("then the second sentence starts", "and runs on to the next row of the text, which reaches back to the left margin here");
+    let x = 500.0 - width(start);
+    let src = format!(
+        "BT /F1 10 Tf 1 0 0 1 {} 700 Tm (End of the first one.) Tj ET BT /F1 10 Tf 1 0 0 1 {x} 700 Tm ({start}) Tj 1 0 0 1 {} 688 Tm ({next}) Tj ET",
+        x - 20.0 - width("End of the first one."),
+        500.0 - width(next)
+    );
+    let mut doc = text_page(&src);
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    let n = blocks.iter().position(|b| b.text.starts_with("then")).unwrap_or_else(|| panic!("{blocks:#?}"));
+    assert_eq!(blocks[n].rows.len(), 2, "{:?}", blocks[n].text);
+    let before_sentence = blocks.iter().filter(|b| b.text.starts_with("End")).map(|b| b.rect[2]).fold(f64::NEG_INFINITY, f64::max);
+    text::rewrite_block(
+        &mut doc,
+        0,
+        n,
+        Some("then the second, rather longer sentence starts and runs on to the next row of the text, which reaches back to the left margin here"),
+        &times,
+    )
+    .unwrap();
+    // The rewritten text on the sentence's line starts after it, not over it.
+    for l in text::text_lines(&reopen(&doc), 0).unwrap() {
+        if (l.rect[1] - 697.5).abs() < 3.0 && !l.text.starts_with("End") {
+            assert!(l.rect[0] >= before_sentence - 0.5, "{:?} starts at {}, the sentence before ends at {before_sentence}", l.text, l.rect[0]);
+        }
+    }
+}
+#[test]
 fn a_new_paragraph_colour_does_not_spill_into_the_text_after_it() {
     let mut doc = text_page("BT /F1 10 Tf 72 700 Td (First paragraph) Tj 0 -40 Td (Second paragraph) Tj ET");
     let style = text::BlockStyle { color: Some([1.0, 0.0, 0.0]), ..Default::default() };
