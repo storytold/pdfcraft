@@ -58,6 +58,8 @@ pub(crate) const OBJECT_STREAMS: &str = "object_streams";
 const CUSTOM: &str = "custom";
 /// Remove unused objects: always on, shown disabled.
 const UNUSED_OBJECTS: &str = "unused_objects";
+/// Unembed fonts a reader can substitute: off unless chosen.
+pub(crate) const UNEMBED_FONTS: &str = "unembed_fonts";
 
 /// The key of `field` in the image block `block`.
 pub(crate) fn key(block: &str, field: &str) -> String {
@@ -70,6 +72,8 @@ enum Effect {
     Setting(fn(&Settings) -> bool, fn(&mut Settings, bool)),
     /// A Remove Hidden Information category.
     Discard(Hidden),
+    /// [`OptimizeDraft::unembed_fonts`], which is not one of the optimizer's settings.
+    UnembedFonts,
 }
 
 /// A check box of the Discard Objects (1), Discard User Data (2) or Clean Up (3) tab.
@@ -80,7 +84,7 @@ struct Toggle {
     effect: Effect,
 }
 
-static TOGGLES: [Toggle; 20] = [
+static TOGGLES: [Toggle; 21] = [
     Toggle {
         tab: 1,
         key: "linksactionsscripts",
@@ -156,6 +160,7 @@ static TOGGLES: [Toggle; 20] = [
         label: "Remove unreferenced named destinations",
         effect: Effect::Setting(|s| s.remove_unreferenced_dests, |s, on| s.remove_unreferenced_dests = on),
     },
+    Toggle { tab: 3, key: UNEMBED_FONTS, label: "Unembed fonts a reader can substitute", effect: Effect::UnembedFonts },
 ];
 
 /// Compress document structure: its shown value is the effective one, which a PDF 1.4 target forces off.
@@ -176,6 +181,8 @@ pub struct OptimizeDraft {
     pub settings: Settings,
     /// Remove Hidden Information categories to discard.
     pub discard: Vec<Hidden>,
+    /// Take the programs out of fonts a reader can substitute.
+    pub unembed_fonts: bool,
 }
 
 fn quality_id(compression: Compression) -> String {
@@ -268,6 +275,7 @@ impl OptimizeDraft {
             let on = match &toggle.effect {
                 Effect::Setting(get, _) => get(s),
                 Effect::Discard(h) => self.discard.contains(h),
+                Effect::UnembedFonts => self.unembed_fonts,
             };
             fields.set(toggle.key, on);
         }
@@ -287,15 +295,17 @@ impl OptimizeDraft {
         read_image(fields, GRAY, &mut s.gray);
         read_mono(fields, &mut s.mono);
         let mut discard = Vec::new();
+        let mut unembed_fonts = false;
         for toggle in toggles() {
             let Some(on) = fields.bool(toggle.key) else { continue };
             match &toggle.effect {
                 Effect::Setting(_, set) => set(&mut s, on),
                 Effect::Discard(h) if on => discard.push(*h),
                 Effect::Discard(_) => {}
+                Effect::UnembedFonts => unembed_fonts = on,
             }
         }
-        Self { settings: s, discard }
+        Self { settings: s, discard, unembed_fonts }
     }
 }
 
@@ -385,7 +395,7 @@ fn toggle_rows(tab: usize) -> Vec<Param> {
         .map(|t| {
             let on = match &t.effect {
                 Effect::Setting(get, _) => get(&defaults),
-                Effect::Discard(_) => false,
+                Effect::Discard(_) | Effect::UnembedFonts => false,
             };
             let row = bool_row(t.key, t.label, on);
             if t.key == OBJECT_STREAMS {
@@ -672,6 +682,9 @@ fn summary(r: &OptimizeReport) -> String {
     if discarded > 0 {
         parts.push(crate::i18n::trn(lang, discarded as u64, "{n} item discarded", "{n} items discarded"));
     }
+    if r.unembedded_fonts > 0 {
+        parts.push(crate::i18n::trn(lang, r.unembedded_fonts as u64, "{n} font unembedded", "{n} fonts unembedded"));
+    }
     if parts.is_empty() { String::new() } else { format!("; {}", parts.join(", ")) }
 }
 
@@ -698,26 +711,18 @@ impl PdfCraftApp {
 
     /// Optimize PDF with the dialog's choices in the background; the copy is saved when done.
     pub(crate) fn optimize_with_draft(&mut self, ctx: &egui::Context, draft: &OptimizeDraft) {
-        self.start_optimize(ctx, OptimizeKind::Advanced, &draft.settings, &draft.discard);
+        self.start_optimize(ctx, OptimizeKind::Advanced, draft);
     }
 
     /// Run an optimization of the active document in the background, showing its progress; the
     /// copy is saved when it is done.
-    pub(crate) fn start_optimize(&mut self, ctx: &egui::Context, kind: OptimizeKind, settings: &Settings, discard: &[Hidden]) {
+    pub(crate) fn start_optimize(&mut self, ctx: &egui::Context, kind: OptimizeKind, draft: &OptimizeDraft) {
         let Some((_, id)) = self.active_ids() else { return };
-        self.run_optimize(ctx, id, kind, settings, discard, None);
+        self.run_optimize(ctx, id, kind, draft, None);
     }
 
     /// [`Self::start_optimize`] for document `id`, saving to `destination` if that's known already.
-    pub(crate) fn run_optimize(
-        &mut self,
-        ctx: &egui::Context,
-        id: DocId,
-        kind: OptimizeKind,
-        settings: &Settings,
-        discard: &[Hidden],
-        destination: Option<String>,
-    ) {
+    pub(crate) fn run_optimize(&mut self, ctx: &egui::Context, id: DocId, kind: OptimizeKind, draft: &OptimizeDraft, destination: Option<String>) {
         // What's typed in a form field is part of the document (#166).
         if !self.commit_form_typing(ctx) {
             return;
@@ -731,8 +736,8 @@ impl PdfCraftApp {
             self.notify_tr("Scanned pages are already being enhanced");
             return;
         }
-        let job = match self.session.optimize_job(id, settings, discard) {
-            Ok(job) => job,
+        let job = match self.session.optimize_job(id, &draft.settings, &draft.discard) {
+            Ok(job) => job.unembed_fonts(draft.unembed_fonts),
             Err(e) => return self.save_optimized(id, kind, Err(e), destination),
         };
         let progress = Arc::new(JobCount::default());
@@ -808,6 +813,17 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn the_unembed_switch_is_off_by_default_and_survives_the_dialog() {
+        assert!(!OptimizeDraft::default().unembed_fonts);
+        assert_eq!(OptimizeDraft::from_fields(&OptimizeDraft::default().to_fields()), OptimizeDraft::default());
+        let on = OptimizeDraft { unembed_fonts: true, ..OptimizeDraft::default() };
+        let back = OptimizeDraft::from_fields(&on.to_fields());
+        assert!(back.unembed_fonts, "the choice was lost between the dialog and the draft");
+        assert_eq!(back.settings, on.settings, "the switch must not move any optimizer setting");
+        assert_eq!(back.discard, on.discard);
+    }
+
     /// Cancelling while a queued optimization is waiting must reach its worker before it saves a copy.
     #[test]
     fn cancelling_a_queued_optimization_stops_the_worker() {
@@ -817,7 +833,7 @@ mod tests {
         let ctx = egui::Context::default();
         app.open_bytes(&ctx, "notes.txt", None, b"hello".to_vec()).unwrap();
         let (_, id) = app.active_ids().unwrap();
-        app.run_optimize(&ctx, id, OptimizeKind::Advanced, &Settings::default(), &[], None);
+        app.run_optimize(&ctx, id, OptimizeKind::Advanced, &OptimizeDraft::default(), None);
         app.cancel_optimize();
         jobs.run_all();
         let done = app.optimize_jobs.try_recv().expect("the optimization reported its outcome");
