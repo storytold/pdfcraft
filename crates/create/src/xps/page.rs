@@ -157,6 +157,12 @@ impl<'a> Renderer<'a> {
             (Some(Brush::Solid(f)), Some(Brush::Solid(s))) => Some((f.alpha, s.alpha)),
             _ => None,
         };
+        // A path's Opacity is the opacity of the whole path: painted on its own, the fill and the
+        // stroke would each take it and overlap twice as opaque. That needs a transparency group.
+        let together = both_solid && alphas.is_some_and(|(f, s)| f == s);
+        if opacity < 1.0 && stroke.is_some() && fill.is_some() && !together && !geometry.path_ops(true).is_empty() {
+            return Err("Opacity on a Path whose fill and stroke are painted apart isn't supported yet".into());
+        }
         if let Some(Brush::Solid(color)) = &fill {
             let ops = geometry.path_ops(true);
             if !ops.is_empty() {
@@ -164,7 +170,7 @@ impl<'a> Renderer<'a> {
                 self.content.extend_from_slice(color.rgb_operands().as_bytes());
                 self.content.push(b'\n');
                 self.content.extend_from_slice(ops.as_bytes());
-                if both_solid && alphas.is_some_and(|(f, s)| f == s) {
+                if together {
                     self.stroke_state(el)?;
                     if let Some(Brush::Solid(stroke)) = &stroke {
                         self.content.extend_from_slice(stroke.stroke_operands().as_bytes());
@@ -269,12 +275,9 @@ impl<'a> Renderer<'a> {
 
     /// The geometry of the `Data`-like attribute `value` or property element `property`.
     fn geometry(&self, value: Option<&str>, property: Option<&El>) -> Result<Geometry, String> {
-        let mut depth = 0usize;
-        let mut resolve = |key: &str| {
-            depth = depth.saturating_add(1);
-            if depth > 16 { None } else { resource_in(&self.scopes, key) }
-        };
-        let element = property.and_then(|property| property.elements().find(|el| el.local().ends_with("Geometry")));
+        // `Geometry::from_data` bounds how deep references nest.
+        let mut resolve = |key: &str| resource_in(&self.scopes, key);
+        let element = property.and_then(|property| property.elements().find(|el| el.local().ends_with("Geometry") || el.local() == "GeometryGroup"));
         Geometry::from_data(element, value, &mut resolve)
     }
 

@@ -435,3 +435,71 @@ fn an_image_brush_transform_property_element_is_applied() {
     let doc = xps_to_pdf("image-transform.oxps", &bytes).unwrap();
     assert!(contents(&doc).contains("5 138.3333 cm"), "the brush transform moved the image by 5,5: {}", contents(&doc));
 }
+
+#[test]
+fn small_matrix_coefficients_keep_their_significant_digits() {
+    use super::geom::num;
+    // A scale that shrinks a 100,000-unit path to 5.1 units keeps its 51, not a rounded 0.0001.
+    for value in [0.000051, -0.000051, 0.00001, 1.23e-9, 5e-38] {
+        let parsed: f64 = num(value).parse().unwrap();
+        assert!((parsed - value).abs() <= value.abs() * 1e-5, "{value} became {}", num(value));
+        assert!(!num(value).contains('e'), "no exponent notation: {}", num(value));
+    }
+    // Coordinates keep four decimals.
+    assert_eq!(num(816.123456), "816.1235");
+}
+
+#[test]
+fn sibling_resource_references_are_not_counted_as_nesting() {
+    // Twenty children of one group each refer to a resource: no reference sits inside another.
+    let children = r##"<PathGeometry Figures="{StaticResource Dot}" />"##.repeat(20);
+    let content = format!(
+        r##"<Canvas><Canvas.Resources><ResourceDictionary><PathGeometry x:Key="Dot" Figures="M 0,0 L 1,0 1,1 z" /></ResourceDictionary></Canvas.Resources><Path Fill="#000000"><Path.Data><GeometryGroup>{children}</GeometryGroup></Path.Data></Path></Canvas>"##
+    );
+    let doc = xps_to_pdf("siblings.oxps", &package(&content, &[])).unwrap();
+    let drawn = contents(&doc);
+    assert_eq!(drawn.matches(" m\n").count(), 20, "every child is drawn: {drawn}");
+    // A resource that refers to itself is still refused.
+    let looping =
+        craft_xml::parse(br##"<PathGeometry xmlns="http://schemas.microsoft.com/xps/2005/06" Figures="{StaticResource Loop}" />"##).unwrap();
+    let mut resolve = |key: &str| (key == "Loop").then(|| looping.clone());
+    assert!(Geometry::from_data(Some(&looping), None, &mut resolve).is_err());
+}
+
+#[test]
+fn malformed_segment_point_lists_and_rectangles_are_errors() {
+    let geometry = |figure: &str| {
+        let xml = format!(
+            r##"<PathGeometry xmlns="http://schemas.microsoft.com/xps/2005/06"><PathFigure StartPoint="0,0">{figure}</PathFigure></PathGeometry>"##
+        );
+        let el = craft_xml::parse(xml.as_bytes()).unwrap();
+        Geometry::from_data(Some(&el), None, &mut |_: &str| None)
+    };
+    assert!(geometry(r##"<LineSegment Point="1,1" />"##).is_ok());
+    assert!(geometry(r##"<LineSegment Point="1,1 2,2" />"##).is_err(), "a second point is not dropped");
+    assert!(geometry(r##"<BezierSegment Point1="1,1" Point2="2,2 3,3" Point3="4,4" />"##).is_err());
+    assert!(geometry(r##"<PolyBezierSegment Points="1,1 2,2 3,3" />"##).is_ok());
+    assert!(geometry(r##"<PolyBezierSegment Points="1,1 2,2 3,3 4,4" />"##).is_err(), "a part curve is not dropped");
+    assert!(geometry(r##"<PolyQuadraticBezierSegment Points="1,1 2,2 3,3" />"##).is_err());
+    let rectangle = |rect: &str| {
+        let xml = format!(r##"<RectangleGeometry xmlns="http://schemas.microsoft.com/xps/2005/06" Rect="{rect}" RadiusX="2" RadiusY="2" />"##);
+        Geometry::from_data(Some(&craft_xml::parse(xml.as_bytes()).unwrap()), None, &mut |_: &str| None)
+    };
+    assert!(rectangle("0,0,10,10").is_ok());
+    assert!(rectangle("0,0,-10,10").is_err() && rectangle("0,0,10,-10").is_err(), "a negative size is malformed");
+}
+
+#[test]
+fn path_opacity_over_a_fill_and_stroke_painted_apart_is_refused() {
+    let convert = |attrs: &str| {
+        let content = format!(r##"<Path Data="M 0,0 L 10,0 10,10 z" StrokeThickness="2" {attrs} />"##);
+        xps_to_pdf("opacity.oxps", &package(&content, &[]))
+    };
+    // Painted together (one `B`), or with no stroke to overlap, the opacity is right.
+    assert!(convert(r##"Opacity="0.5" Fill="#FF0000" Stroke="#0000FF""##).is_ok());
+    assert!(convert(r##"Opacity="0.5" Fill="#FF0000""##).is_ok());
+    // Fill and stroke of different alphas paint apart: they would overlap twice as opaque.
+    let error = convert(r##"Opacity="0.5" Fill="#80FF0000" Stroke="#0000FF""##).unwrap_err().to_string();
+    assert!(error.contains("Opacity"), "{error}");
+    assert!(convert(r##"Fill="#80FF0000" Stroke="#0000FF""##).is_ok(), "without Opacity each paints with its own alpha");
+}

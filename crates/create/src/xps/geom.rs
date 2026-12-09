@@ -171,11 +171,18 @@ impl Geometry {
     /// `GeometryGroup`, an abbreviated geometry string, or a `{StaticResource}` reference
     /// resolved by `resolve`.
     pub fn from_data(el: Option<&El>, value: Option<&str>, resolve: &mut dyn FnMut(&str) -> Option<El>) -> Result<Geometry, String> {
+        Geometry::from_data_at(el, value, resolve, 0)
+    }
+
+    /// [`Geometry::from_data`] inside `depth` resource references: a reference past
+    /// [`MAX_RESOURCE_DEPTH`] is refused (a resource that refers to itself), however many
+    /// siblings each make one.
+    fn from_data_at(el: Option<&El>, value: Option<&str>, resolve: &mut dyn FnMut(&str) -> Option<El>, depth: usize) -> Result<Geometry, String> {
         if let Some(value) = value {
             return match resource_key(value) {
                 Some(key) => {
-                    let el = resolve(key).ok_or_else(|| format!("the geometry resource {key:?} is not defined"))?;
-                    Geometry::from_data(Some(&el), None, resolve)
+                    let el = resolve_nested(key, resolve, depth)?;
+                    Geometry::from_data_at(Some(&el), None, resolve, depth + 1)
                 }
                 None => parse_abbreviated(value),
             };
@@ -184,7 +191,7 @@ impl Geometry {
             return Ok(Geometry::default());
         };
         match el.local() {
-            "PathGeometry" => parse_path_geometry(el, resolve),
+            "PathGeometry" => parse_path_geometry(el, resolve, depth),
             "RectangleGeometry" => parse_rectangle(el),
             "EllipseGeometry" => {
                 let center = el.attr("Center").map(Point::parse).transpose()?.unwrap_or_default();
@@ -204,7 +211,7 @@ impl Geometry {
                 let fill_rule = el.attr("FillRule").map(FillRule::parse).transpose()?.unwrap_or_default();
                 let mut figures = Vec::new();
                 for child in el.elements().filter(|e| e.local().ends_with("Geometry") || e.local() == "GeometryGroup") {
-                    figures.extend(Geometry::from_data(Some(child), None, resolve)?.figures);
+                    figures.extend(Geometry::from_data_at(Some(child), None, resolve, depth)?.figures);
                 }
                 let mut geometry = Geometry { figures, fill_rule };
                 if let Some(transform) = el.attr("Transform") {
@@ -342,14 +349,25 @@ pub fn resource_key(value: &str) -> Option<&str> {
     Some(inner.trim())
 }
 
+/// How deep geometry resources may refer to one another.
+const MAX_RESOURCE_DEPTH: usize = 16;
+
+/// The geometry resource `key`, looked up from inside `depth` other references.
+fn resolve_nested(key: &str, resolve: &mut dyn FnMut(&str) -> Option<El>, depth: usize) -> Result<El, String> {
+    if depth >= MAX_RESOURCE_DEPTH {
+        return Err(format!("the geometry resource {key:?} is reached through more than {MAX_RESOURCE_DEPTH} other resources"));
+    }
+    resolve(key).ok_or_else(|| format!("the geometry resource {key:?} is not defined"))
+}
+
 /// `<PathGeometry>`: its `Figures` attribute or `<PathFigure>` children, `FillRule` and
 /// `Transform` (§11.2.1.1).
-fn parse_path_geometry(el: &El, resolve: &mut dyn FnMut(&str) -> Option<El>) -> Result<Geometry, String> {
+fn parse_path_geometry(el: &El, resolve: &mut dyn FnMut(&str) -> Option<El>, depth: usize) -> Result<Geometry, String> {
     let mut geometry = if let Some(figures) = el.attr("Figures") {
         match resource_key(figures) {
             Some(key) => {
-                let target = resolve(key).ok_or_else(|| format!("the geometry resource {key:?} is not defined"))?;
-                Geometry::from_data(Some(&target), None, resolve)?
+                let target = resolve_nested(key, resolve, depth)?;
+                Geometry::from_data_at(Some(&target), None, resolve, depth + 1)?
             }
             None => parse_figures(figures)?,
         }
@@ -394,40 +412,40 @@ fn parse_segment(el: &El, figure: &mut Figure) -> Result<(), String> {
         let text = el.attr(attr).ok_or_else(|| format!("<{}> has no {attr}", el.local()))?;
         points(text)
     };
+    // One point, for a `Point`-like attribute: a list of more is malformed, not cut short.
+    let one = |attr: &str| -> Result<Point, String> {
+        match points(attr)?.as_slice() {
+            [p] => Ok(*p),
+            other => Err(format!("<{}> {attr} needs one point, found {}", el.local(), other.len())),
+        }
+    };
+    // Points in groups of `n`, for a `Points` list: a part group left over is malformed.
+    let groups = |n: usize| -> Result<Vec<Point>, String> {
+        let values = points("Points")?;
+        if values.is_empty() || !values.len().is_multiple_of(n) {
+            return Err(format!("<{}> Points needs a multiple of {n} points, found {}", el.local(), values.len()));
+        }
+        Ok(values)
+    };
     // IsStroked affects only the stroke; a false segment stays in the fill and clip.
     let stroked = el.attr_bool("IsStroked").unwrap_or(true);
     match el.local() {
-        "LineSegment" => {
-            let p = points("Point")?.first().copied().ok_or("a LineSegment has no Point")?;
-            figure.segments.push(Segment::Line(p, stroked));
-        }
+        "LineSegment" => figure.segments.push(Segment::Line(one("Point")?, stroked)),
         "PolyLineSegment" => figure.segments.extend(points("Points")?.into_iter().map(|p| Segment::Line(p, stroked))),
-        "BezierSegment" => {
-            let p = points("Point1")?;
-            let q = points("Point2")?;
-            let r = points("Point3")?;
-            let (Some(p), Some(q), Some(r)) = (p.first(), q.first(), r.first()) else {
-                return Err("a BezierSegment needs Point1, Point2 and Point3".into());
-            };
-            figure.segments.push(Segment::Cubic([*p, *q, *r], stroked));
-        }
+        "BezierSegment" => figure.segments.push(Segment::Cubic([one("Point1")?, one("Point2")?, one("Point3")?], stroked)),
         "PolyBezierSegment" => {
-            let values = points("Points")?;
+            let values = groups(3)?;
             for [p, q, r] in values.as_chunks::<3>().0 {
                 figure.segments.push(Segment::Cubic([*p, *q, *r], stroked));
             }
         }
         "QuadraticBezierSegment" => {
-            let p = points("Point1")?;
-            let q = points("Point2")?;
-            let (Some(p), Some(q)) = (p.first(), q.first()) else {
-                return Err("a QuadraticBezierSegment needs Point1 and Point2".into());
-            };
+            let (p, q) = (one("Point1")?, one("Point2")?);
             let from = figure.end();
-            figure.segments.push(quadratic(from, *p, *q, stroked));
+            figure.segments.push(quadratic(from, p, q, stroked));
         }
         "PolyQuadraticBezierSegment" => {
-            let values = points("Points")?;
+            let values = groups(2)?;
             for [p, q] in values.as_chunks::<2>().0 {
                 let from = figure.end();
                 figure.segments.push(quadratic(from, *p, *q, stroked));
@@ -523,6 +541,9 @@ fn parse_rectangle(el: &El) -> Result<Geometry, String> {
         return Err(format!("a Rect needs 4 numbers, found {}", rect.len()));
     };
     let (x, y, w, h) = (*x, *y, *w, *h);
+    if w < 0.0 || h < 0.0 {
+        return Err(format!("a Rect's width and height can't be negative, found {w} by {h}"));
+    }
     let rx = number_attr(el, "RadiusX")?.unwrap_or(0.0).abs().min(w / 2.0);
     let ry = number_attr(el, "RadiusY")?.unwrap_or(0.0).abs().min(h / 2.0);
     let mut figure = Figure { start: Point::new(x, y), segments: Vec::new(), closed: true, filled: true };
@@ -919,8 +940,10 @@ fn number_attr(el: &El, name: &str) -> Result<Option<f64>, String> {
     }
 }
 
-/// A number as a PDF operand: trimmed, never `-0`, never `NaN` or infinite. A small nonzero
-/// value keeps enough decimals to stay nonzero (PDF numbers have no exponent notation).
+/// A number as a PDF operand: trimmed, never `-0`, never `NaN` or infinite, with no exponent
+/// notation (PDF numbers have none). Four decimals, or more for a value below 1 until it keeps
+/// five significant digits, so a small matrix coefficient keeps its size, not only its sign.
+/// Below PDF's smallest real (about 1.2e-38) a reader takes it as 0 anyway.
 pub fn num(value: f64) -> String {
     if !value.is_finite() || value == 0.0 {
         return "0".into();
@@ -928,10 +951,11 @@ pub fn num(value: f64) -> String {
     let mut precision = 4;
     loop {
         let text = format!("{value:.precision$}");
-        if text.parse::<f64>().is_ok_and(|parsed| parsed != 0.0) || precision >= 40 {
+        let close = text.parse::<f64>().is_ok_and(|parsed| value.abs() >= 1.0 || (parsed - value).abs() <= value.abs() * 1e-5);
+        if close || precision >= 48 {
             return trim(text);
         }
-        precision += 4;
+        precision += 1;
     }
 }
 
