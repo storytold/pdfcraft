@@ -226,6 +226,25 @@ fn a_null_af_relationship_is_missing() {
     assert!(matches!(&*doc.get(ObjRef::new(6, 0)), Object::Dict(d) if d.get(b"AFRelationship") == Some(&Object::Ref(ObjRef::new(8, 0)))));
 }
 
+/// A string /AFRelationship that names a relationship stays that relationship, as a name, when convert fixes it.
+#[test]
+fn a_string_af_relationship_becomes_a_name_of_the_same_relationship() {
+    let mut doc = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(a.txt) 4 0 R] >> >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+            "<< /Type /Filespec /F (a.txt) /AFRelationship (Data) /EF << /F 5 0 R >> >>",
+            "<< /Type /EmbeddedFile /Subtype /text#2Fplain /Length 2 >>\nstream\nhi\nendstream",
+        ],
+        "",
+    );
+    assert!(verify(&doc, Level::A3b).iter().any(|i| i.message.contains("AFRelationship")));
+    convert(&mut doc, Level::A3b).unwrap();
+    assert!(matches!(&*doc.get(ObjRef::new(4, 0)), Object::Dict(d) if d.name(b"AFRelationship") == Some(&b"Data"[..])));
+    assert!(!verify(&doc, Level::A3b).iter().any(|i| i.clause == "6.8"));
+}
+
 /// A page that paints a DeviceCMYK image (as `doc_create` makes from a CMYK JPEG), with
 /// `intent` as the catalog's extra entries and `extra` as more objects (from object 6 on).
 fn cmyk_page(intent: &str, content: &str, extra: &[&str]) -> Document {
