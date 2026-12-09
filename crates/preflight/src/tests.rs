@@ -213,6 +213,38 @@ fn a_string_mime_type_becomes_a_name_of_the_same_type() {
     assert!(!verify(&doc, Level::A3b).iter().any(|i| i.clause == "6.8"));
 }
 
+#[test]
+fn a_string_mime_type_is_kept_only_when_it_is_a_valid_one() {
+    let long = format!("application/x-{}", "a".repeat(114));
+    assert_eq!(long.len(), 128);
+    let mut doc = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(a) 4 0 R (b) 6 0 R (c) 8 0 R] >> >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+            "<< /Type /Filespec /F (a) /AFRelationship /Data /EF << /F 5 0 R >> >>",
+            "<< /Type /EmbeddedFile /Subtype (text/csv) /Length 2 >>\nstream\nhi\nendstream",
+            "<< /Type /Filespec /F (b) /AFRelationship /Data /EF << /F 7 0 R >> >>",
+            "<< /Type /EmbeddedFile /Subtype (text/csv@) /Length 2 >>\nstream\nhi\nendstream",
+            "<< /Type /Filespec /F (c) /AFRelationship /Data /EF << /F 9 0 R >> >>",
+            &format!("<< /Type /EmbeddedFile /Subtype ({long}) /Length 2 >>\nstream\nhi\nendstream"),
+        ],
+        "",
+    );
+    let report = convert(&mut doc, Level::A3b).unwrap();
+    let mut subtypes: Vec<Vec<u8>> = objects(&doc)
+        .into_iter()
+        .filter_map(|(_, o)| match &*o {
+            Object::Stream(s) if s.dict.name(b"Type") == Some(b"EmbeddedFile") => s.dict.name(b"Subtype").map(<[u8]>::to_vec),
+            _ => None,
+        })
+        .collect();
+    subtypes.sort();
+    assert_eq!(subtypes, vec![b"application/octet-stream".to_vec(), b"application/octet-stream".to_vec(), b"text/csv".to_vec()]);
+    assert!(report.fixed.iter().any(|f| f == "1: turned embedded files' MIME types written as strings into names"));
+    assert!(report.fixed.iter().any(|f| f == "2: gave embedded files the MIME type application/octet-stream"));
+}
+
 /// A page that paints a DeviceCMYK image (as `doc_create` makes from a CMYK JPEG), with
 /// `intent` as the catalog's extra entries and `extra` as more objects (from object 6 on).
 fn cmyk_page(intent: &str, content: &str, extra: &[&str]) -> Document {

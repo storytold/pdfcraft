@@ -1227,13 +1227,44 @@ fn untyped_embedded_files(doc: &Document, filespec: &Dict) -> Vec<ObjRef> {
     out
 }
 
-/// The bytes of a `/Subtype` written as a string that spell a MIME type, if it is one.
+/// The longest name, in bytes (Table C.1), which bounds a MIME type written as a name.
+const MAX_MIME_NAME: usize = 127;
+
+/// Whether `b` is an RFC 2045 token: one or more bytes in 0x21..=0x7E other than the tspecials.
+fn is_mime_token(b: &[u8]) -> bool {
+    !b.is_empty() && b.iter().all(|&c| (0x21..=0x7e).contains(&c) && !b"()<>@,;:\\\"/[]?=".contains(&c))
+}
+
+/// The bytes of a `/Subtype` written as a string that spell a valid MIME type, if it is one.
 fn string_mime_type(doc: &Document, stream: &Dict) -> Option<Vec<u8>> {
     let t = doc.resolve(stream.get(b"Subtype")?);
     let b = &t.as_string()?.bytes;
-    let slashes = b.iter().filter(|&&c| c == b'/').count();
-    let plain = b.iter().all(|&c| c > b' ' && c != 0x7f);
-    (slashes == 1 && plain && b.first() != Some(&b'/') && b.last() != Some(&b'/')).then(|| b.clone())
+    let at = b.iter().position(|&c| c == b'/')?;
+    let (ty, sub) = (&b[..at], &b[at + 1..]);
+    (b.len() <= MAX_MIME_NAME && is_mime_token(ty) && is_mime_token(sub)).then(|| b.clone())
+}
+
+/// The MIME type name to give an embedded file, and whether it came from a valid string.
+fn embedded_file_mime(doc: &Document, stream: &Dict) -> (Object, bool) {
+    match string_mime_type(doc, stream) {
+        Some(m) => (Object::Name(m), true),
+        None => (Object::name("application/octet-stream"), false),
+    }
+}
+
+/// Gives a filespec's untyped embedded files a MIME type name; returns how many kept a string type and how many got the default.
+fn type_embedded_files(doc: &mut Document, filespec: &Dict) -> Result<(usize, usize), pdfcraft_cos::CosError> {
+    let (mut kept, mut typed) = (0, 0);
+    for f in untyped_embedded_files(doc, filespec) {
+        if let Object::Stream(s) = &*doc.get(f) {
+            let mut ns = s.clone();
+            let (mime, was_string) = embedded_file_mime(doc, &ns.dict);
+            *if was_string { &mut kept } else { &mut typed } += 1;
+            ns.dict.set(b"Subtype".to_vec(), mime);
+            doc.set_existing(f, Object::Stream(ns))?;
+        }
+    }
+    Ok((kept, typed))
 }
 
 fn check_font(doc: &Document, d: &Dict, issue: &mut impl FnMut(&'static str, &'static str, Option<String>, Option<usize>, bool)) {
@@ -1567,7 +1598,7 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos:
     doc.update_dict(root, |c| *c = cat)?;
 
     // Pages, annotations, fields, images, embedded files.
-    let (mut actions, mut flags, mut images, mut removed, mut files, mut typed) = (0, 0, 0, 0, 0, 0);
+    let (mut actions, mut flags, mut images, mut removed, mut files, mut typed, mut kept) = (0, 0, 0, 0, 0, 0, 0);
     let page_annots = page_annot_refs(doc);
     for p in pdfcraft_model::pages(doc) {
         let mut changed = false;
@@ -1621,15 +1652,8 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos:
                 doc.set_existing(r, Object::Dict(nd))?;
                 files += 1;
             }
-            for f in untyped_embedded_files(doc, &d) {
-                if let Object::Stream(s) = &*doc.get(f) {
-                    let mut ns = s.clone();
-                    let mime = string_mime_type(doc, &ns.dict).map_or_else(|| Object::name("application/octet-stream"), Object::Name);
-                    ns.dict.set(b"Subtype".to_vec(), mime);
-                    doc.set_existing(f, Object::Stream(ns))?;
-                    typed += 1;
-                }
-            }
+            let (k, t) = type_embedded_files(doc, &d)?;
+            (kept, typed) = (kept + k, typed + t);
         }
     }
     remove_from_pages(doc, &forbidden_annots)?;
@@ -1655,6 +1679,7 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos:
         (images, "cleared image interpolation and alternates"),
         (removed, "removed multimedia annotations"),
         (files, "marked embedded files' relationship"),
+        (kept, "turned embedded files' MIME types written as strings into names"),
         (typed, "gave embedded files the MIME type application/octet-stream"),
     ] {
         if n > 0 {
