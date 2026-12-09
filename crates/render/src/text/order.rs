@@ -201,7 +201,7 @@ pub(super) fn gutters(segs: &[Seg]) -> Vec<Gutter> {
         for b in &columns {
             let (top, bottom) = (a.top.max(b.top), a.bottom.min(b.bottom));
             if a.left < b.left && a.right < b.left && top < bottom {
-                out.push(Gutter { x: b.left - tolerance, top, bottom });
+                out.push(Gutter { x: (a.right + b.left) / 2.0, top, bottom });
             }
         }
     }

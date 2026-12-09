@@ -182,9 +182,9 @@ pub(super) fn union(a: &mut [f32; 4], b: &[f32; 4]) {
 ///    A smaller glyph right next to the previous one (a sub- or superscript) stays in the segment.
 ///    Segments on the same baseline that nearly touch are merged (text drawn out of order), and so
 ///    is a table cell padded with spaces with the next cell of its row (`PADDED_FIELD`).
-///    Neither merge crosses a gutter: a strip between a column of lines starting at one left edge
-///    and another column whose lines all start right of where the first column's lines end, however
-///    narrow (`gutters`).
+///    Nearly touching segments don't merge across a gutter: a strip between a column of lines
+///    starting at one left edge and another column whose lines all start right of where the first
+///    column's lines end, however narrow (`gutters`). A padded cell still joins the next of its row.
 /// 2. *Blocks:* segments stacked with line-sized gaps and overlapping horizontally.
 /// 3. *Block order:* repeatedly take the top-most remaining block, preferring a block to its left
 ///    that overlaps it vertically (so columns read left, then right). A column goes on first (#3658):
@@ -446,8 +446,9 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
                 let (sa, sb) = (&segs[a], &segs[b]);
                 let h = sa.h.min(sb.h);
                 let gap = (sb.bbox[0] - sa.bbox[2]).max(sa.bbox[0] - sb.bbox[2]);
-                let joined = (gap < h * 1.2 || sa.padded_towards(sb, h)) && sa.barcode == sb.barcode && !across_gutter(&gutters, sa, sb);
-                if (sa.cy() - sb.cy()).abs() < h * 0.3 && (sa.h / sb.h - 1.0).abs() < 0.35 && joined {
+                let level = (sa.cy() - sb.cy()).abs() < h * 0.3 && (sa.h / sb.h - 1.0).abs() < 0.35 && sa.barcode == sb.barcode;
+                // A cell padded towards the next of its row joins it even across a gutter: a table's columns make one.
+                if level && (sa.padded_towards(sb, h) || (gap < h * 1.2 && !across_gutter(&gutters, sa, sb))) {
                     let sb = segs.remove(b);
                     let a = if b < a { a - 1 } else { a };
                     segs[a].merge(sb);

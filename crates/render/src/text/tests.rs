@@ -1854,20 +1854,22 @@ fn a_column_reads_on_past_a_paragraph_gap() {
 
 #[test]
 fn columns_with_a_narrow_gutter_read_column_by_column() {
-    // Two columns 6 pt apart, less than a line height: the left column's long lines end almost at the right
-    // column. The right column ends a paragraph on the left column's first two baselines, then starts the next
-    // half a line lower, off them. Neither the lines on shared baselines nor the offset ones interleave.
+    // Two columns 6 pt, then 2 pt apart, less than a line height: the left column's long lines end almost at the
+    // right column. The right column ends a paragraph on the left column's first two baselines, then starts the
+    // next half a line lower, off them. Neither the lines on shared baselines nor the offset ones interleave.
     let left = ["Aonexxxxxxxxxxx", "Atwoxxxxxxxxxxx", "Athreexx", "Afourxxxxxxxxxx", "Afivexxxxxxxxxx", "Asixxxxxxx"];
     let right = ["Bend1xxxxxxx", "Bend2xxx"];
     let next = ["Cone", "Ctwo", "Cthree", "Cfour"];
-    let mut at = Vec::new();
-    at.extend(left.iter().enumerate().map(|(k, s)| (*s, 10.0, 10.0 + 14.0 * k as f32)));
-    at.extend(right.iter().enumerate().map(|(k, s)| (*s, 106.0, 10.0 + 14.0 * k as f32)));
-    at.extend(next.iter().enumerate().map(|(k, s)| (*s, 106.0, 45.0 + 14.0 * k as f32)));
-    let text = lines(&at);
-    let read: Vec<&str> = text.lines().collect();
-    let expected: Vec<&str> = left.iter().chain(&right).chain(&next).copied().collect();
-    assert_eq!(read, expected, "{text:?}");
+    for column in [106.0, 102.0] {
+        let mut at = Vec::new();
+        at.extend(left.iter().enumerate().map(|(k, s)| (*s, 10.0, 10.0 + 14.0 * k as f32)));
+        at.extend(right.iter().enumerate().map(|(k, s)| (*s, column, 10.0 + 14.0 * k as f32)));
+        at.extend(next.iter().enumerate().map(|(k, s)| (*s, column, 45.0 + 14.0 * k as f32)));
+        let text = lines(&at);
+        let read: Vec<&str> = text.lines().collect();
+        let expected: Vec<&str> = left.iter().chain(&right).chain(&next).copied().collect();
+        assert_eq!(read, expected, "right column at {column}: {text:?}");
+    }
 }
 
 #[test]
@@ -3115,6 +3117,14 @@ fn a_cell_padded_with_spaces_joins_the_next_cell_of_its_row() {
     assert!(line_of_cells("Item    ", 120.0), "padded to x 58, the amount 62 further on");
     assert!(!line_of_cells("Item", 120.0), "unpadded, the gap is a column gap");
     assert!(!line_of_cells("Item    ", 160.0), "padded, but the next cell is too far");
+    // Three such rows make two columns with a gutter between them; each amount still reads with its row.
+    let mut v = Vec::new();
+    for y in [10.0, 24.0, 38.0] {
+        word(&mut v, "Item    ", 10.0, y, 6.0);
+        word(&mut v, "9.00", 120.0, y, 6.0);
+    }
+    let text = layout(v).plain_text();
+    assert_eq!(text.lines().filter(|row| row.contains("Item") && row.contains("9.00")).count(), 3, "{text:?}");
 }
 
 /// Past the end of a short row, the pointer stays on that row: a longer row just below,
