@@ -417,6 +417,43 @@ fn an_arc_whose_centre_scales_past_finite_is_not_written_as_an_arc() {
     assert!(sp.control.iter().flatten().all(|v| v.is_finite()), "{sp:?}");
 }
 
+/// A loose circle whose points stay finite at a scale where its radius does not: it is written
+/// as one curve per quarter, never as a CIRCLE with an infinite radius.
+#[test]
+fn a_circle_whose_radius_scales_past_finite_is_not_written_as_a_circle() {
+    let (r, h) = (1000.0_f64, 10.0);
+    let at = |a: f64| [r * a.cos(), r * a.sin()];
+    let mut content = String::new();
+    for i in 0..4 {
+        let (a0, a1) = (
+            std::f64::consts::FRAC_PI_4 + f64::from(i) * std::f64::consts::FRAC_PI_2,
+            std::f64::consts::FRAC_PI_4 + f64::from(i + 1) * std::f64::consts::FRAC_PI_2,
+        );
+        let (p0, p3) = (at(a0), at(a1));
+        if i == 0 {
+            content.push_str(&format!("{} {} m ", p0[0], p0[1]));
+        }
+        let p1 = [p0[0] - h * a0.sin(), p0[1] + h * a0.cos()];
+        let p2 = [p3[0] + h * a1.sin(), p3[1] - h * a1.cos()];
+        content.push_str(&format!("{} {} {} {} {} {} c ", p1[0], p1[1], p2[0], p2[1], p3[0], p3[1]));
+    }
+    content.push_str("h S");
+    let loose = DxfOptions { tolerance: r, ..POINTS };
+    let (file, _) = export(&content, &loose);
+    assert!(matches!(entities(&file).as_slice(), [EntityKind::Circle { .. }]), "{:?}", entities(&file));
+    // Points and page reach 717 and 792 times the scale; the radius 1000 times it.
+    let big = DxfOptions { scale: 72.0 * 1.9e305, ..loose };
+    let (file, outcome) = export(&content, &big);
+    let found = entities(&file);
+    assert_eq!(outcome.circles, 0, "{found:?}");
+    assert_eq!(found.iter().filter(|k| matches!(k, EntityKind::Spline(_))).count(), 4, "{found:?}");
+    for k in &found {
+        if let EntityKind::Spline(sp) = k {
+            assert!(sp.control.iter().flatten().all(|v| v.is_finite()), "{sp:?}");
+        }
+    }
+}
+
 #[test]
 fn a_form_drawing_itself_under_two_names_is_entered_once() {
     let f = form("0 0 m 1 0 l S /F Do /G Do", "/Resources << /XObject << /F 5 0 R /G 5 0 R >> >>");

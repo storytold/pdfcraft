@@ -90,7 +90,7 @@ pub(crate) fn subpath(sp: &Subpath, fit: &Fit, out: &mut Out) {
     }
     if fit.fit_arcs
         && sp.closed
-        && let Some((c, r)) = circle_fit(sp, fit.tolerance)
+        && let Some((c, r)) = circle_fit(sp, fit.tolerance).filter(|(c, r)| scales_finite(*c, *r, fit.scale))
     {
         if out.push(EntityKind::Circle { center: scaled(c, fit.scale), radius: r * fit.scale }, 1) {
             out.outcome.circles = out.outcome.circles.saturating_add(1);
@@ -134,7 +134,7 @@ fn curve(q: [Pt; 4], fit: &Fit, run: &mut Vec<Pt>, out: &mut Out) -> bool {
     let arc = if fit.fit_arcs { arc_fit(q, fit.tolerance) } else { None };
     // A shallow arc's centre can lie far outside its points: an arc that does not scale to
     // finite numbers is written as a spline or chords instead.
-    let arc = arc.filter(|(c, r, ..)| scaled(*c, fit.scale).iter().all(|v| v.is_finite()) && (r * fit.scale).is_finite());
+    let arc = arc.filter(|(c, r, ..)| scales_finite(*c, *r, fit.scale));
     if let Some((c, r, a0, a1)) = arc {
         flush(run, false, fit.scale, out);
         let arc = EntityKind::Arc { center: scaled(c, fit.scale), radius: r * fit.scale, start_angle: a0, end_angle: a1 };
@@ -272,6 +272,11 @@ fn circle_fit(sp: &Subpath, tol: f64) -> Option<(Pt, f64)> {
     // The arcs go once round, either way, ending where they began.
     let round = (sweep.abs() - 360.0).abs() <= 1.0;
     circle.filter(|_| round && dist(at, sp.start) <= tol)
+}
+
+/// Whether a circle or arc about `c` of radius `r` is still finite at scale `s`.
+fn scales_finite(c: Pt, r: f64, s: f64) -> bool {
+    scaled(c, s).iter().all(|v| v.is_finite()) && (r * s).is_finite()
 }
 
 fn scaled(p: Pt, s: f64) -> [f64; 3] {
