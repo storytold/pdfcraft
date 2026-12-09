@@ -52,6 +52,7 @@ pub(crate) struct CommentsTool<'a> {
     hidden: bool,
     caret: Option<CaretSnap>,
     image_aspect: Option<(craft::review::AnnotationId, f64)>,
+    direct_press: bool,
 }
 
 impl<'a> CommentsTool<'a> {
@@ -80,6 +81,7 @@ impl<'a> CommentsTool<'a> {
             hidden: false,
             caret: None,
             image_aspect: None,
+            direct_press: false,
         }
     }
 
@@ -132,6 +134,25 @@ impl<'a> CommentsTool<'a> {
     pub(crate) fn caret_snap(mut self, snap: impl Fn(Point) -> Option<(Point, f64)> + Send + 'static) -> Self {
         self.caret = Some(Box::new(snap));
         self
+    }
+
+    /// Whether the pass's press reached the canvas directly (`Down`, or a single-pass `Release` click)
+    /// rather than as a drag handed over from a page part.
+    pub(crate) fn direct_press(mut self, direct: bool) -> Self {
+        self.direct_press = direct;
+        self
+    }
+
+    /// A text-markup comment (or its marker) under `pos`, when a direct double-click reached the canvas
+    /// tool instead of `PageParts` (for example after `PointerGone` or without a prior hover pass) and
+    /// `AnnotateTool::press` ignored it under `MarkupPress::ClickOnly`.
+    fn markup_at(&self, pos: Pos2, cx: &ToolContext<'_>) -> Option<craft::review::AnnotationId> {
+        let space = cx.space()?;
+        let at = space.view.to_doc(pos);
+        let (tolerance, icon_side) = (space.view.doc_len(cx.slop), space.view.doc_len(cx.icon_side()));
+        let markers = bridge::marker_boxes(&self.map, &self.annotate.annotations, icon_side);
+        let id = craft::review::annotate::pick_at(&self.annotate.annotations, at, tolerance, icon_side, &markers)?;
+        self.annotate.annotations.iter().any(|a| a.id == id && a.kind.is_markup()).then_some(id)
     }
 
     fn page_under(&self, at: Pos2) -> Option<usize> {
@@ -275,6 +296,17 @@ impl CanvasTool for CommentsTool<'_> {
             self.annotate.annotations = if self.hidden { Vec::new() } else { self.annotations(page) };
         }
         let action = self.annotate.press(pointer, cx);
+        if action == ToolAction::Ignored
+            && self.direct_press
+            && self.quick == QuickTool::Select
+            && pointer.button == PointerButton::Primary
+            && pointer.clicks >= 2
+            && let Some(id) = self.markup_at(pointer.pos, cx)
+        {
+            let words = cx.words::<AnnotateWords>();
+            self.annotate.click(id, pointer.mods, pointer.clicks, &words);
+            return ToolAction::Done;
+        }
         *self.pressed = action != ToolAction::Ignored;
         // A press on no comment passes through to the tool beneath (`EmptyPress::PassThrough`): it leaves the comments
         // selected only while Shift or Cmd adds to the selection. A press that began off the pages is no page's and
