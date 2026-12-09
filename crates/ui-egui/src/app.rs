@@ -607,7 +607,9 @@ impl PdfCraftApp {
             .mode(self.theme_preference)
             .density(craft::theme::Size::Comfortable)
             .direction(direction)
-            .scale(Scale::new(crate::ui_scale::zoom(self.ui_scale, system, native)));
+            .scale(Scale::new(crate::ui_scale::zoom(self.ui_scale, system, native)))
+            // Wheel notches scale through the canvas's wheel line; touchpad points through this gain (#1904).
+            .wheel_speed(WheelSpeed::new(1.0, self.scroll_speed.touchpad_gain()));
         // The theme picked in Appearance for the mode in effect, else PdfCraft's Graphite (#8919).
         let dark = match self.theme_preference {
             craft::theme::ModeChoice::Dark => true,
