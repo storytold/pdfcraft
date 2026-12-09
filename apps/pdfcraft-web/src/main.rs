@@ -49,6 +49,11 @@ fn main() {
                         // JavaScript reports minutes west of UTC; the session uses seconds east.
                         || (-js_sys::Date::new_0().get_timezone_offset() * 60.0) as i64,
                     );
+                    // What the About window's Copy button reports (packaging/web/package.sh exports both).
+                    app.build_commit = option_env!("PDFCRAFT_BUILD_SHA").map(str::to_owned);
+                    app.build_date = option_env!("PDFCRAFT_BUILD_DATE").map(str::to_owned);
+                    // The web host always draws with eframe's WebGL (glow) renderer.
+                    app.renderer = Some("WebGL (glow)".to_owned());
                     app.apply_settings(&settings.get());
                     app.attach_settings(settings);
                     // `?embedded`: hide external community links when framed without `allow-popups` (#2490).
