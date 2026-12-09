@@ -782,6 +782,73 @@ fn move_shifts_all_geometry_and_the_popup() {
     assert_eq!(rect(popup)[0], 140.0);
 }
 
+/// A one-page document whose only annotation is `annot`, written inline in `/Annots`.
+fn annotation_page(annot: &str) -> Document {
+    document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+        format!("<< /Type /Page /Parent 2 0 R /Annots [{annot}] >>").as_bytes(),
+    ])
+}
+
+/// A one-page document whose annotations are the dictionaries `annots`, each an indirect object
+/// listed in `/Annots`.
+fn annotations_page(annots: &[&str]) -> Document {
+    let listed: Vec<String> = (0..annots.len()).map(|i| format!("{} 0 R", 4 + i)).collect();
+    let mut objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>".to_vec(),
+        format!("<< /Type /Page /Parent 2 0 R /Annots [{}] >>", listed.join(" ")).into_bytes(),
+    ];
+    objs.extend(annots.iter().map(|a| a.as_bytes().to_vec()));
+    let objs: Vec<&[u8]> = objs.iter().map(Vec::as_slice).collect();
+    document_of(&objs)
+}
+
+#[test]
+fn a_quarter_turn_maps_a_square_by_its_corners() {
+    let mut doc = annotations_page(&["<< /Type /Annot /Subtype /Square /Rect [10 10 60 60] /C [1 0 0] >>"]);
+    transform_annotations(&mut doc, 0, [0.0, 1.0, -1.0, 0.0, 0.0, 0.0]).unwrap();
+    let doc = reopen(&doc);
+    assert_eq!(rect(&list(&doc, 0)[0]), [-60.0, 10.0, -10.0, 60.0]);
+}
+
+#[test]
+fn a_turned_highlight_maps_every_quad_point() {
+    let mut doc = annotation_page(
+        "<< /Type /Annot /Subtype /Highlight /Rect [10 10 100 90] /QuadPoints [10 10 100 10 10 90 100 90] /C [1 1 0] >>",
+    );
+    transform_annotations(&mut doc, 0, [0.0, 1.0, -1.0, 0.0, 0.0, 0.0]).unwrap();
+    let doc = reopen(&doc);
+    let points: Vec<f64> =
+        list(&doc, 0)[0].get(b"QuadPoints").unwrap().as_array().unwrap().iter().map(|o| o.as_f64().unwrap()).collect();
+    assert_eq!(points, [-10.0, 10.0, -10.0, 100.0, -90.0, 10.0, -90.0, 100.0]);
+}
+
+#[test]
+fn a_turned_line_and_drawing_keep_their_points() {
+    let mut doc = annotations_page(&[
+        "<< /Type /Annot /Subtype /Line /Rect [10 10 60 60] /L [10 10 60 60] /C [0 0 1] >>",
+        "<< /Type /Annot /Subtype /Ink /Rect [10 10 30 30] /InkList [[10 10 20 20 30 10]] /C [1 0 0] >>",
+    ]);
+    transform_annotations(&mut doc, 0, [0.0, 1.0, -1.0, 0.0, 0.0, 0.0]).unwrap();
+    let doc = reopen(&doc);
+    let all = list(&doc, 0);
+    let line: Vec<f64> = all[0].get(b"L").unwrap().as_array().unwrap().iter().map(|o| o.as_f64().unwrap()).collect();
+    assert_eq!(line, [-10.0, 10.0, -60.0, 60.0]);
+    let ink: Vec<f64> =
+        all[1].get(b"InkList").unwrap().as_array().unwrap()[0].as_array().unwrap().iter().map(|o| o.as_f64().unwrap()).collect();
+    assert_eq!(ink, [-10.0, 10.0, -20.0, 20.0, -10.0, 30.0]);
+}
+
+#[test]
+fn turning_a_page_leaves_the_comment_date_alone() {
+    let mut doc = annotations_page(&["<< /Type /Annot /Subtype /Square /Rect [10 10 60 60] /M (D:20260101120000Z) >>"]);
+    transform_annotations(&mut doc, 0, [0.0, 1.0, -1.0, 0.0, 0.0, 0.0]).unwrap();
+    let doc = reopen(&doc);
+    assert_eq!(text(&list(&doc, 0)[0], b"M"), "D:20260101120000Z");
+}
+
 #[test]
 fn restyle_and_resize_redraw_the_appearance() {
     let mut doc = fixture();
