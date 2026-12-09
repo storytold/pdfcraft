@@ -264,15 +264,21 @@ fn text_value(text: &str) -> Option<String> {
     (!text.contains('<')).then(|| unescape(text))
 }
 
-/// The `rdf:li` items of a property's content: each one's `xml:lang` (if any) and its text.
+/// The `rdf:li` items of a property's content: each one's `xml:lang` (if any) and its text. Only
+/// real tags count: an `rdf:li` written inside a comment, CDATA section or processing instruction
+/// is text (see [`tag_starts`]).
 fn list_items(inner: &str) -> Vec<(Option<String>, &str)> {
+    const OPEN: &str = "<rdf:li";
     let mut items = Vec::new();
-    let mut rest = inner;
-    while let Some(i) = rest.find("<rdf:li") {
-        let Some(after) = rest.get(i + "<rdf:li".len()..) else { break };
+    // Where the last item ended: a tag inside an item's text is that item's, not a new one.
+    let mut from = 0;
+    for i in tag_starts(inner) {
+        if i < from {
+            continue;
+        }
+        let Some(after) = inner.get(i..).and_then(|s| s.strip_prefix(OPEN)) else { continue };
         // `<rdf:li` must end there: not `<rdf:link`.
         if !after.starts_with(|c: char| c == '>' || c == '/' || c.is_whitespace()) {
-            rest = after;
             continue;
         }
         let Some(tag_end) = after.find('>') else { break };
@@ -283,15 +289,16 @@ fn list_items(inner: &str) -> Vec<(Option<String>, &str)> {
             let v = v.get(1..)?;
             Some(v.get(..v.find(quote)?)?.to_string())
         });
-        let Some(body) = after.get(tag_end + 1..) else { break };
+        let body_at = i + OPEN.len() + tag_end + 1;
+        let Some(body) = inner.get(body_at..) else { break };
         if tag.ends_with('/') {
             items.push((lang, ""));
-            rest = body;
+            from = body_at;
             continue;
         }
         let Some((close, _)) = end_tag(body, "rdf:li") else { break };
         items.push((lang, body.get(..close).unwrap_or_default()));
-        rest = body.get(close..).unwrap_or_default();
+        from = body_at + close;
     }
     items
 }
@@ -693,6 +700,17 @@ mod tests {
             assert!(out.find("<pdf:Keywords>").unwrap() < out.find("</rdf:RDF>").unwrap(), "{out}");
             // One never closed hides everything after it.
             assert_eq!(end_tag(&format!("{open} </dc:title>"), "dc:title"), None);
+        }
+    }
+
+    #[test]
+    fn list_items_inside_comments_cdata_and_processing_instructions_are_not_items() {
+        for (open, close) in NOT_MARKUP {
+            // A decoy item, with an end tag XML would accept, written out before the real one.
+            let packet = format!(
+                "<x:xmpmeta><rdf:RDF><rdf:Description rdf:about=\"\" xmlns:dc=\"{DC}\"><dc:title><rdf:Alt>{open} <rdf:li xml:lang=\"x-default\">Decoy</rdf:li > {close}<rdf:li xml:lang=\"x-default\">Real</rdf:li></rdf:Alt></dc:title></rdf:Description></rdf:RDF></x:xmpmeta>"
+            );
+            assert_eq!(get_property(&packet, "dc:title", Shape::LangAlt).as_deref(), Some("Real"), "{packet}");
         }
     }
 
