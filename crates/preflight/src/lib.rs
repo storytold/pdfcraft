@@ -1089,7 +1089,8 @@ fn check_one_object(
     if let Object::Stream(stream) = object {
         check_stream(doc, stream, subtype, issue);
     }
-    if ty == Some(b"Filespec") && dict.get(b"EF").is_some() {
+    // Any dictionary holding /EF is a file specification, whatever its /Type says.
+    if dict.get(b"EF").is_some() {
         check_embedded_file(level, dict, issue);
     }
 }
@@ -1581,7 +1582,7 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos:
             }
             continue;
         }
-        if level == Level::A3b && ty.as_deref() == Some(b"Filespec") && d.get(b"EF").is_some() && d.get(b"AFRelationship").is_none() {
+        if level == Level::A3b && d.get(b"EF").is_some() && d.get(b"AFRelationship").is_none() {
             let mut nd = d.clone();
             nd.set(b"AFRelationship".to_vec(), Object::name("Unspecified"));
             doc.set_existing(r, Object::Dict(nd))?;

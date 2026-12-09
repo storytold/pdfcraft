@@ -140,6 +140,38 @@ fn embedded_files_differ_between_parts() {
     assert!(r.remaining.is_empty(), "{:#?}", r.remaining);
 }
 
+/// A file specification whose /Type isn't /Filespec gets the 6.8 checks and fixes too.
+#[test]
+fn a_file_specification_with_another_type_is_checked() {
+    let doc = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(a.xml) 4 0 R (b.xml) 6 0 R] >> >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+            "<< /Type /F /F (a.xml) /EF << /F 5 0 R >> >>",
+            "<< /Type /EmbeddedFile /Length 2 >>\nstream\nhi\nendstream",
+            "<< /F (b.xml) /EF << /F 7 0 R >> >>",
+            "<< /Type /EmbeddedFile /Length 2 >>\nstream\nhi\nendstream",
+        ],
+        "",
+    );
+    assert!(verify(&doc, Level::A2b).iter().any(|i| i.clause == "6.8" && !i.fixable));
+    let mut d3 = doc.clone();
+    assert!(verify(&d3, Level::A3b).iter().any(|i| i.message.contains("AFRelationship")));
+    let r = convert(&mut d3, Level::A3b).unwrap();
+    assert!(r.remaining.is_empty(), "{:#?}", r.remaining);
+    let bytes = pdfcraft_cos::write_full(&d3, &Default::default()).unwrap();
+    let back = Document::open(std::sync::Arc::new(bytes)).unwrap();
+    let specs: Vec<bool> = objects(&back)
+        .into_iter()
+        .filter_map(|(_, o)| match &*o {
+            Object::Dict(d) if d.get(b"EF").is_some() => Some(d.get(b"AFRelationship").is_some()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(specs, [true, true]);
+}
+
 /// A page that paints a DeviceCMYK image (as `doc_create` makes from a CMYK JPEG), with
 /// `intent` as the catalog's extra entries and `extra` as more objects (from object 6 on).
 fn cmyk_page(intent: &str, content: &str, extra: &[&str]) -> Document {
