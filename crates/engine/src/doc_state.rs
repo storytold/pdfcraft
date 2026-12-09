@@ -42,7 +42,7 @@ pub fn merge_data_files_with_columns(files: &[(String, Vec<u8>)]) -> Result<(Str
     merge_data_files_delimited(files, ',')
 }
 
-/// [`merge_data_files_with_columns`] with `delimiter` between cells (`,`, `;` or a tab).
+/// [`merge_data_files_with_columns`] with `delimiter` between cells (`,` or `;`).
 pub fn merge_data_files_delimited(files: &[(String, Vec<u8>)], delimiter: char) -> Result<(String, usize), String> {
     let rows =
         files.iter().map(|(name, bytes)| pdfcraft_xfdf::data_values(bytes).map_err(|e| format!("{name}: {e}"))).collect::<Result<Vec<_>, _>>()?;

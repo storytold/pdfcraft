@@ -210,7 +210,7 @@ pub fn merge_csv_with_columns(files: &[Vec<(String, Vec<String>)>]) -> (String, 
 }
 
 /// [`merge_csv_with_columns`] with `delimiter` between cells: `;` for a spreadsheet program set up
-/// for a decimal comma, which splits a CSV file on semicolons (#9509), or a tab.
+/// for a decimal comma, which splits a CSV file on semicolons (#9509).
 pub fn merge_csv_delimited(files: &[Vec<(String, Vec<String>)>], delimiter: char) -> (String, usize) {
     let mut columns: Vec<&str> = Vec::new();
     let mut known: HashSet<&str> = HashSet::new();

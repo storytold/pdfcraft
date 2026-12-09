@@ -264,8 +264,7 @@ impl Automation {
         let delimiter = match a.opt_str("delimiter")?.unwrap_or("comma") {
             "comma" => ',',
             "semicolon" => ';',
-            "tab" => '\t',
-            other => return Err(ToolError::InvalidArgs(format!("delimiter must be comma, semicolon or tab, not {other:?}"))),
+            other => return Err(ToolError::InvalidArgs(format!("delimiter must be comma or semicolon, not {other:?}"))),
         };
         let mut files = Vec::new();
         for p in a.strs("paths")? {

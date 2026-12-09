@@ -10545,7 +10545,7 @@ fn merging_form_data_into_a_spreadsheet() {
 }
 
 #[test]
-fn merging_form_data_with_a_semicolon_or_a_tab() {
+fn merging_form_data_with_a_semicolon() {
     let dir = workdir("merge-data-delimiter");
     let mut a = auto(&dir);
     // A decimal comma in a value: with a semicolon between cells it is no reason to quote.
@@ -10554,7 +10554,8 @@ fn merging_form_data_with_a_semicolon_or_a_tab() {
         r#"<?xml version="1.0" encoding="UTF-8"?><xfdf xmlns="http://ns.adobe.com/xfdf/"><fields><field name="City"><value>Nantes</value></field><field name="Amount"><value>12,5</value></field></fields></xfdf>"#,
     )
     .unwrap();
-    for (delimiter, file, sep) in [("semicolon", "semi.csv", ';'), ("tab", "tab.csv", '\t')] {
+    {
+        let (delimiter, file, sep) = ("semicolon", "semi.csv", ';');
         let r = ok(&mut a, "form_merge_data", json!({ "paths": ["one.xfdf"], "path": file, "delimiter": delimiter }));
         assert_eq!((r["rows"].as_u64(), r["columns"].as_u64()), (Some(1), Some(2)), "{delimiter}: {r}");
         let text = std::fs::read_to_string(dir.join(file)).unwrap();
@@ -10567,9 +10568,13 @@ fn merging_form_data_with_a_semicolon_or_a_tab() {
     // The default is still a comma, so the decimal comma is quoted.
     ok(&mut a, "form_merge_data", json!({ "paths": ["one.xfdf"], "path": "comma.csv" }));
     assert!(std::fs::read_to_string(dir.join("comma.csv")).unwrap().contains("\"12,5\""));
-    // Anything else is refused, and nothing is written.
-    err(&mut a, "form_merge_data", json!({ "paths": ["one.xfdf"], "path": "pipe.csv", "delimiter": "pipe" }));
-    assert!(!dir.join("pipe.csv").exists());
+    // Anything else is refused, and nothing is written: a tab-delimited file would not import back
+    // (tab-delimited import keeps quotes literally).
+    for other in ["tab", "pipe"] {
+        let file = format!("{other}.csv");
+        err(&mut a, "form_merge_data", json!({ "paths": ["one.xfdf"], "path": file, "delimiter": other }));
+        assert!(!dir.join(&file).exists(), "{other}");
+    }
 }
 #[test]
 fn merging_form_data_counts_a_quoted_header_as_one_column() {
