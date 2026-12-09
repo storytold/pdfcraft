@@ -7630,6 +7630,38 @@ fn a_one_row_title_keeps_its_centre_when_it_grows_and_when_it_wraps() {
 }
 
 #[test]
+fn a_right_aligned_paragraph_keeps_its_right_edge_when_rewritten() {
+    // Two rows set flush right at x = 500, as in a title block, the first the shorter.
+    let width = |s: &str| {
+        let r = text::text_lines(&text_page(&format!("BT /F1 10 Tf 1 0 0 1 72 700 Tm ({s}) Tj ET")), 0).unwrap()[0].rect;
+        r[2] - r[0]
+    };
+    let (top, bottom) = ("Survey office", "Plans and sections of the site");
+    let src = format!("BT /F1 10 Tf 1 0 0 1 {} 700 Tm ({top}) Tj 1 0 0 1 {} 688 Tm ({bottom}) Tj ET", 500.0 - width(top), 500.0 - width(bottom));
+    // In the source's style (the styled rewrite) and in another face (the single-style rewrite).
+    let styles = [text::BlockStyle::default(), text::BlockStyle { family: Some((added::Family::Times, false, false)), ..Default::default() }];
+    for style in &styles {
+        let mut doc = text_page(&src);
+        let before = text::text_blocks(&doc, 0).unwrap()[0].clone();
+        assert_eq!(before.lines.len(), 2, "one paragraph of two rows: {:?}", before.text);
+        let right = before.rect[2];
+        text::rewrite_block(&mut doc, 0, 0, Some("Survey and design office\nPlans of the site"), style).unwrap();
+        // Each row's right end (a row may be drawn in several runs).
+        let mut rows: Vec<(f64, f64)> = Vec::new();
+        for l in text::text_lines(&reopen(&doc), 0).unwrap() {
+            match rows.iter_mut().find(|(y, _)| (*y - l.rect[1]).abs() < 2.0) {
+                Some(row) => row.1 = row.1.max(l.rect[2]),
+                None => rows.push((l.rect[1], l.rect[2])),
+            }
+        }
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        for (y, end) in rows {
+            assert!((end - right).abs() < 1.0, "{:?}: the row at {y} ends at {end}, not {right}", style.family);
+        }
+    }
+}
+
+#[test]
 fn a_new_paragraph_colour_does_not_spill_into_the_text_after_it() {
     let mut doc = text_page("BT /F1 10 Tf 72 700 Td (First paragraph) Tj 0 -40 Td (Second paragraph) Tj ET");
     let style = text::BlockStyle { color: Some([1.0, 0.0, 0.0]), ..Default::default() };

@@ -112,6 +112,16 @@ pub(crate) fn is_centred(block: &TextBlock, lines: &[TextLine], page_centre: f64
         .is_some_and(|left| (centre - page_centre).abs() < size && neighbour_left(lines, block).is_none_or(|edge| (*left - edge).abs() > size * 0.5))
 }
 
+/// Whether a block reads as right-aligned (an address or a title block set flush right), and so
+/// must keep its right edge when it is rewritten. Several rows whose left edges disagree while
+/// their right edges agree are right-aligned; a one row block cannot say so.
+pub(crate) fn is_right_aligned(block: &TextBlock, lines: &[TextLine], size: f64) -> bool {
+    let rows: Vec<[f64; 4]> = block.rows.iter().filter_map(|r| row_rect(r, lines)).collect();
+    let span =
+        |edge: usize| rows.iter().map(|r| r[edge]).fold(f64::NEG_INFINITY, f64::max) - rows.iter().map(|r| r[edge]).fold(f64::INFINITY, f64::min);
+    rows.len() > 1 && rows.len() == block.rows.len() && span(0) > size * 0.5 && span(2) < size * 0.25
+}
+
 pub(crate) fn group_blocks(lines: &[TextLine]) -> Vec<TextBlock> {
     group_layout(lines, true)
 }
