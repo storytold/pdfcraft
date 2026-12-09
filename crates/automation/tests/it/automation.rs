@@ -3484,6 +3484,68 @@ fn protecting_through_tools() {
     ok(&mut c, "doc_open", json!({ "path": "open.pdf" }));
 }
 
+#[test]
+fn unlocking_an_open_document_through_tools() {
+    let dir = workdir("unlock");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    ok(
+        &mut a,
+        "doc_protect",
+        json!({ "doc": doc, "open_password": "open-secret", "permissions_password": "owner-secret", "changes": "comment-fill-sign" }),
+    );
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "locked.pdf" }));
+
+    let mut b = auto(&dir);
+    let re = ok(&mut b, "doc_open", json!({ "path": "locked.pdf", "password": "open-secret" }))["doc"].as_u64().unwrap();
+    assert_eq!(ok(&mut b, "doc_info", json!({ "doc": re }))["security"]["opened_as_owner"], false);
+    // command_list maps protect.unlock to doc_unlock and enables it while restricted.
+    let list = ok(&mut b, "command_list", json!({ "doc": re, "filter": "protect.unlock" }));
+    let entry = list["commands"].as_array().unwrap().iter().find(|c| c["id"] == "protect.unlock").expect("protect.unlock listed");
+    assert_eq!((entry["tool"].as_str(), entry["enabled"].as_bool()), (Some("doc_unlock"), Some(true)));
+
+    // An allowed edit stays dirty and on the undo stack after unlocking.
+    ok(&mut b, "comment_add", json!({ "doc": re, "page": 1, "type": "note", "at": [10, 10], "contents": "before unlock" }));
+    assert!(matches!(b.call("text_extract", &json!({ "doc": re })), Err(ToolError::Failed(_))));
+    assert!(matches!(b.call("doc_unprotect", &json!({ "doc": re })), Err(ToolError::Failed(_))));
+
+    // Wrong passwords (including the open password and empty string) are refused and never echoed.
+    for wrong in ["", "wrong-secret", "open-secret"] {
+        match b.call("doc_unlock", &json!({ "doc": re, "password": wrong })) {
+            Err(ToolError::Failed(m)) => {
+                if !wrong.is_empty() {
+                    assert!(!m.contains(wrong), "error echoed password {wrong:?}: {m}");
+                }
+            }
+            other => panic!("wrong password {wrong:?} must be refused: {other:?}"),
+        }
+    }
+    assert_eq!(ok(&mut b, "doc_info", json!({ "doc": re }))["security"]["opened_as_owner"], false);
+
+    // The permissions password lifts restrictions without adding an undo step or echoing the secret.
+    let unlocked = ok(&mut b, "doc_unlock", json!({ "doc": re, "password": "owner-secret" }));
+    assert!(!unlocked.to_string().contains("owner-secret"), "passwords are never echoed: {unlocked}");
+    assert_eq!(unlocked["dirty"], true);
+    assert_eq!(unlocked["security"]["opened_as_owner"], true);
+    assert_eq!(unlocked["security"]["copy"], true);
+    assert_eq!(unlocked["security"]["extract_pages"], true);
+    assert!(ok(&mut b, "text_extract", json!({ "doc": re }))["pages"][0]["text"].as_str().is_some_and(|t| t.contains("Page")));
+    // Saving keeps owner rights, and doc_unprotect now succeeds.
+    ok(&mut b, "doc_save", json!({ "doc": re }));
+    assert_eq!(ok(&mut b, "doc_info", json!({ "doc": re }))["security"]["opened_as_owner"], true);
+    assert_eq!(ok(&mut b, "doc_unprotect", json!({ "doc": re }))["security"]["protected"], false);
+
+    // command_run drives protect.unlock too, and unlocking an unencrypted document is a clean no-op.
+    let mut c = auto(&dir);
+    let locked_again = ok(&mut c, "doc_open", json!({ "path": "locked.pdf", "password": "open-secret" }))["doc"].as_u64().unwrap();
+    let via_cmd = ok(&mut c, "command_run", json!({ "id": "protect.unlock", "params": { "doc": locked_again, "password": "owner-secret" } }));
+    assert_eq!(via_cmd["dirty"], false);
+    assert_eq!(via_cmd["security"]["opened_as_owner"], true);
+    let plain = ok(&mut c, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let plain_res = ok(&mut c, "doc_unlock", json!({ "doc": plain, "password": "anything" }));
+    assert_eq!((plain_res["dirty"].as_bool(), plain_res["security"]["protected"].as_bool()), (Some(false), Some(false)));
+}
+
 /// A refused `doc_split` or separate-file `page_extract` leaves no output directory behind
 /// (#5081), whether the protection allows no page changes ("Any except extracting pages") or
 /// page changes without copying; with copying allowed as well, the user may extract.

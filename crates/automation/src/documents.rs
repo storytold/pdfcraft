@@ -1020,4 +1020,18 @@ impl Automation {
         out["security"] = security(self.doc(a)?);
         Ok(out)
     }
+
+    pub(crate) fn doc_unlock(&mut self, a: &Args) -> Result<Value> {
+        let id = self.doc(a)?.id;
+        let password = a.str("password")?;
+        self.session.unlock(id, password).map_err(failed)?;
+        let doc = self.session.get(id).ok_or_else(|| failed("the document vanished"))?;
+        let mut out = summary(doc);
+        let mut sec = security(doc);
+        if let Some(s) = doc.security_summary() {
+            sec["opened_as_owner"] = json!(s.owner);
+        }
+        out["security"] = sec;
+        Ok(out)
+    }
 }
