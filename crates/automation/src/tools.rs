@@ -317,7 +317,7 @@ pub fn tools() -> Vec<ToolDef> {
                 }),
                 &["doc", "page"],
             )),
-        t("page_deskew", "Deskew pages", "Straighten skewed scanned pages by themselves (no corners to drag): the skew of the page's text lines is measured the way OCR measures it, and the page's picture is rotated about its centre by that angle, over white. The picture keeps its pixel count, so the page keeps its size. Comments are not drawn into the picture. A page that already has searchable text is left alone and reported in skipped: replacing its picture would drop that text. Pages already straighter than min_angle (default 0.15 degrees) are left alone. Returns the pages straightened (1-based) with the angle corrected on each, the pages that came out already straight, the pages whose skew could not be judged, and the pages left alone with the reason. One undoable step per page.")
+        t("page_deskew", "Deskew pages", "Straighten skewed scanned pages by themselves (no corners to drag): the skew of the page's text lines is measured the way OCR measures it, and what the page draws is placed by that angle about its centre. Nothing is re-encoded: the scan keeps its pixels, the invisible words of a recognised page turn with it and stay searchable, and the page keeps its size. A page that is already straight, or whose skew cannot be judged, is left alone and reported.")
             .cmd("ocr.deskew")
             .with(schema(
                 json!({

@@ -11804,6 +11804,37 @@ fn deskew_page_straightens_a_skewed_scan_and_keeps_the_page() {
 }
 
 #[test]
+fn a_page_with_recognised_text_is_straightened_and_keeps_it() {
+    use crate::ocr::{OcrPage, PlacedWord};
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = open_ruled(&mut s, 2.0);
+    // A searchable scan: the invisible words are part of what the page draws, so turning the
+    // page turns them too. Straightening it used to be refused for exactly this reason.
+    let word = PlacedWord {
+        text: "HELLO".into(),
+        origin: [40.0, 40.0],
+        across: [60.0, 0.0],
+        up: [0.0, 20.0],
+        confidence: None,
+        source: "ocrs".into(),
+    };
+    assert_eq!(
+        s.apply_ocr(id, &[OcrPage { page: 0, words: vec![word], already_on_page: 0, skipped: None, notes: Vec::new() }]).unwrap(),
+        1
+    );
+    let before = s.get(id).unwrap().info.pages[0].clone();
+    let words = page_texts(&s, id);
+    assert!(words[0].contains("HELLO"), "{words:?}");
+    match s.deskew_page(id, 0, 0.15).unwrap() {
+        crate::deskew::Deskewed::Straightened(angle) => assert!((angle - 2.0).abs() < 0.8, "measured {angle}"),
+        other => panic!("expected a straightened page, got {other:?}"),
+    }
+    assert_eq!(page_texts(&s, id), words, "the words turn with the scan and stay searchable");
+    let after = &s.get(id).unwrap().info.pages[0];
+    assert!((f64::from(after.width) - f64::from(before.width)).abs() < 0.01, "{:?} → {:?}", before, after);
+}
+
+#[test]
 fn deskew_page_leaves_a_straight_page_alone() {
     let mut s = Session::new().with_clock(|| 1_700_000_000);
     let id = open_ruled(&mut s, 0.0);
@@ -11823,6 +11854,8 @@ fn deskew_page_does_not_guess_on_a_blank_page() {
     assert_eq!(s.deskew_page(id, 0, 0.15).unwrap(), crate::deskew::Deskewed::AlreadyStraight);
     assert_eq!(s.get(id).unwrap().can_undo(), None);
     assert!(matches!(s.deskew_page(DocId(999), 0, 0.15), Err(EditError::NoDocument)));
+}
+
 /// The decoded content streams of a page as the editor holds them.
 fn content_streams(s: &Session, id: DocId, page: usize) -> Vec<Vec<u8>> {
     let doc = s.get(id).unwrap();
