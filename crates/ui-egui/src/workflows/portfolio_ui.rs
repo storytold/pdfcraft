@@ -131,7 +131,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp) -> PortfolioAsk {
                     {
                         down = Some(i);
                     }
-                    if ui.add(egui::Button::new("✕").small()).accessible_name(remove_name).on_hover_text(tl!("Remove")).clicked() {
+                    if ui.add(egui::Button::new("×").small()).accessible_name(remove_name).on_hover_text(tl!("Remove")).clicked() {
                         remove = Some(i);
                     }
                 });
