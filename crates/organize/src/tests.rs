@@ -5025,11 +5025,12 @@ fn a_portfolio_lists_its_files_in_order_with_exhibits_and_dates() {
     let answer = add_attachment(&mut doc, "Answer.docx", b"PK", None, None, None).unwrap();
     let spec = PortfolioSpec {
         items: vec![
-            PortfolioItem { key: complaint.clone(), exhibit: Some("Exhibit A".into()), document_date: Some("D:20260301".into()) },
-            PortfolioItem { key: answer.clone(), exhibit: Some("Exhibit B".into()), document_date: None },
+            PortfolioItem { key: complaint.clone(), exhibit: Some("Exhibit A".into()), document_date: Some("D:20260301".into()), folder: None },
+            PortfolioItem { key: answer.clone(), exhibit: Some("Exhibit B".into()), document_date: None, folder: None },
         ],
         layout: PortfolioLayout::Tile,
         initial: Some(complaint.clone()),
+        ..Default::default()
     };
     set_portfolio(&mut doc, &spec).unwrap();
     let doc = save_and_reopen(&doc);
@@ -5082,6 +5083,137 @@ fn a_portfolio_refuses_unknown_repeated_or_missing_files_and_changes_nothing() {
     let catalog = doc.get(doc.root().unwrap()).as_dict().cloned().unwrap();
     assert!(catalog.get(b"Collection").is_none());
     assert!(portfolio_value(&doc, "a.pdf", b"Order").is_none());
+}
+
+/// A portfolio's folders, found by walking `/Folders` from the top through `/Child` and `/Next`:
+/// each as (ID, name, parent's ID), the top-level folder first.
+fn portfolio_folders(doc: &Document) -> Vec<(i64, String, Option<i64>)> {
+    let catalog = doc.get(doc.root().unwrap()).as_dict().cloned().unwrap();
+    let collection = doc.resolve(catalog.get(b"Collection").unwrap()).as_dict().cloned().unwrap();
+    let mut out = Vec::new();
+    let mut stack = vec![(collection.get(b"Folders").cloned().unwrap(), None)];
+    while let Some((folder, parent)) = stack.pop() {
+        let dict = doc.resolve(&folder).as_dict().cloned().unwrap();
+        assert_eq!(dict.get(b"Type"), Some(&Object::name("Folder")));
+        let id = doc.resolve(dict.get(b"ID").unwrap()).as_int().unwrap();
+        let name = doc.resolve(dict.get(b"Name").unwrap()).as_string().map(PdfString::to_text).unwrap();
+        // Only the top-level folder has no parent, and only it lists the free IDs.
+        assert_eq!(dict.get(b"Parent").is_none(), parent.is_none(), "{name}");
+        assert_eq!(dict.get(b"Free").is_some(), parent.is_none(), "{name}");
+        if let Some(next) = dict.get(b"Next") {
+            stack.push((next.clone(), parent));
+        }
+        if let Some(child) = dict.get(b"Child") {
+            stack.push((child.clone(), Some(id)));
+        }
+        out.push((id, name, parent));
+    }
+    out
+}
+
+/// The file name (`/UF`) of the attachment `key`.
+fn attachment_file_name(doc: &Document, key: &str) -> String {
+    let root = doc.root().unwrap();
+    let names = doc.get(root).as_dict().unwrap().get(b"Names").cloned().unwrap();
+    let tree = doc.resolve(&names).as_dict().unwrap().get(b"EmbeddedFiles").cloned().unwrap();
+    let pairs = doc.resolve(&tree).as_dict().unwrap().get(b"Names").cloned().unwrap();
+    let pairs = doc.resolve(&pairs).as_array().cloned().unwrap();
+    let spec = pairs.chunks(2).find(|p| p[0].as_string().map(PdfString::to_text).as_deref() == Some(key)).map(|p| p[1].clone()).unwrap();
+    let spec = doc.resolve(&spec).as_dict().cloned().unwrap();
+    doc.resolve(spec.get(b"UF").unwrap()).as_string().map(PdfString::to_text).unwrap()
+}
+
+/// The folder path of the attachment `key`, from the folder ID its key starts with.
+fn folder_path_of(folders: &[(i64, String, Option<i64>)], key: &str) -> Vec<String> {
+    let mut at = key.strip_prefix('<').and_then(|k| k.split_once('>')).and_then(|(id, _)| id.parse::<i64>().ok());
+    let mut path = Vec::new();
+    while let Some((_, name, parent)) = at.and_then(|id| folders.iter().find(|f| f.0 == id && f.2.is_some())) {
+        path.push(name.clone());
+        at = *parent;
+    }
+    path.reverse();
+    path
+}
+
+#[test]
+fn portfolio_folders_nest_and_each_file_is_found_in_its_own() {
+    let mut doc = Document::open(Arc::new(fixture())).unwrap();
+    let folders = vec![
+        PortfolioFolder { name: "Pleadings".into(), parent: None },
+        PortfolioFolder { name: "Discovery".into(), parent: None },
+        PortfolioFolder { name: "Depositions".into(), parent: Some(1) },
+    ];
+    // Two files named report.pdf in different folders, one at the top level.
+    let files = [("Complaint.pdf", Some(0)), ("report.pdf", Some(2)), ("report.pdf", Some(0)), ("Cover letter.pdf", None)];
+    let prefixes: Vec<String> = files.iter().map(|(_, f)| f.map(portfolio_folder_prefix).unwrap_or_default()).collect();
+    let new: Vec<NewAttachment<'_>> =
+        files.iter().zip(&prefixes).map(|((name, _), prefix)| NewAttachment { name, bytes: name.as_bytes(), prefix, ..Default::default() }).collect();
+    let keys = add_attachments(&mut doc, &new).unwrap();
+    let items = keys.iter().zip(&files).map(|(key, (_, folder))| PortfolioItem { key: key.clone(), folder: *folder, ..Default::default() }).collect();
+    set_portfolio(&mut doc, &PortfolioSpec { items, folders, root_name: "Smith v. Jones".into(), ..Default::default() }).unwrap();
+    let doc = save_and_reopen(&doc);
+
+    let tree = portfolio_folders(&doc);
+    assert_eq!(tree.len(), 4, "{tree:?}");
+    assert_eq!(tree[0].1, "Smith v. Jones");
+    // IDs are distinct, so every file's key names one folder.
+    let ids: std::collections::HashSet<i64> = tree.iter().map(|f| f.0).collect();
+    assert_eq!(ids.len(), tree.len());
+    let paths: Vec<Vec<String>> = keys.iter().map(|k| folder_path_of(&tree, k)).collect();
+    assert_eq!(paths, [vec!["Pleadings"], vec!["Discovery", "Depositions"], vec!["Pleadings"], vec![]]);
+    // The same name in two folders needs no suffix, and the files keep their own names.
+    assert_ne!(keys[1], keys[2]);
+    let names: Vec<String> = keys.iter().map(|k| attachment_file_name(&doc, k)).collect();
+    assert_eq!(names, ["Complaint.pdf", "report.pdf", "report.pdf", "Cover letter.pdf"]);
+
+    // A folder sorts where its first file does: Pleadings before the top-level cover letter.
+    let catalog = doc.get(doc.root().unwrap()).as_dict().cloned().unwrap();
+    let collection = doc.resolve(catalog.get(b"Collection").unwrap()).as_dict().cloned().unwrap();
+    let top = doc.resolve(collection.get(b"Folders").unwrap()).as_dict().cloned().unwrap();
+    let pleadings = doc.resolve(top.get(b"Child").unwrap()).as_dict().cloned().unwrap();
+    let order = doc.resolve(pleadings.get(b"CI").unwrap()).as_dict().and_then(|ci| ci.get(b"Order").and_then(Object::as_int)).unwrap();
+    let letter: i64 = portfolio_value(&doc, &keys[3], b"Order").unwrap().parse().unwrap();
+    assert!(order < letter);
+    // Readers older than PDF 2.0 are told folders are in use.
+    let extensions = doc.resolve(catalog.get(b"Extensions").unwrap()).as_dict().cloned().unwrap();
+    let adbe = doc.resolve(extensions.get(b"ADBE").unwrap()).as_dict().cloned().unwrap();
+    assert!(adbe.get(b"ExtensionLevel").and_then(Object::as_int).unwrap() >= 3);
+}
+
+#[test]
+fn portfolio_folders_that_make_no_tree_or_keys_that_miss_their_folder_are_refused() {
+    let mut doc = Document::open(Arc::new(fixture())).unwrap();
+    let in_folder =
+        add_attachments(&mut doc, &[NewAttachment { name: "a.pdf", bytes: b"x", prefix: &portfolio_folder_prefix(0), ..Default::default() }])
+            .unwrap()
+            .remove(0);
+    let top = add_attachment(&mut doc, "b.pdf", b"x", None, None, None).unwrap();
+    // Looks like a file in folder 1, but is not in any.
+    let lookalike = add_attachment(&mut doc, "<1>c.pdf", b"x", None, None, None).unwrap();
+    let folder = |name: &str, parent| PortfolioFolder { name: name.into(), parent };
+    let item = |key: &str, folder| PortfolioItem { key: key.into(), folder, ..Default::default() };
+    let refuse = |doc: &mut Document, items: Vec<PortfolioItem>, folders: Vec<PortfolioFolder>| {
+        let spec = PortfolioSpec { items, folders, ..Default::default() };
+        assert!(matches!(set_portfolio(doc, &spec), Err(OrganizeError::Invalid(_))), "{spec:?}");
+    };
+    let one = || vec![folder("Exhibits", None)];
+    refuse(&mut doc, vec![item(&in_folder, Some(0))], vec![folder("  ", None)]);
+    refuse(&mut doc, vec![item(&in_folder, Some(0))], vec![folder("Exhibits", Some(0))]);
+    refuse(&mut doc, vec![item(&in_folder, Some(0))], vec![folder("Exhibits", None), folder("exhibits", None)]);
+    refuse(&mut doc, vec![item(&in_folder, Some(1))], one());
+    refuse(&mut doc, vec![item(&top, Some(0))], one());
+    refuse(&mut doc, vec![item(&in_folder, Some(0)), item(&lookalike, None)], one());
+    refuse(&mut doc, vec![item(&in_folder, Some(0))], Vec::new());
+    let catalog = doc.get(doc.root().unwrap()).as_dict().cloned().unwrap();
+    assert!(catalog.get(b"Collection").is_none());
+    assert!(catalog.get(b"Extensions").is_none());
+    // The same names in different folders are fine.
+    let spec = PortfolioSpec {
+        items: vec![item(&in_folder, Some(0)), item(&top, None)],
+        folders: vec![folder("Exhibits", None), folder("Exhibits", Some(0))],
+        ..Default::default()
+    };
+    set_portfolio(&mut doc, &spec).unwrap();
 }
 
 #[test]

@@ -41,6 +41,39 @@ fn the_portfolio_dialog_bundles_the_files_into_a_new_portfolio() {
 }
 
 #[test]
+fn a_folder_typed_for_a_file_puts_it_in_that_folder() {
+    use egui::accesskit::Role;
+    let mut h = harness();
+    // The field is found by the name a screen reader gives it, and typed into from the keyboard.
+    let field = h.get_by_role_and_label(Role::TextInput, "Folder for Lease.docx");
+    field.focus();
+    field.type_text("Discovery/Leases");
+    h.run_steps(2);
+    assert_eq!(h.state().portfolio_draft.as_ref().map(|d| d.rows[1].folder.as_str()), Some("Discovery/Leases"));
+    h.get_by_label("Create").click();
+    h.run_steps(3);
+    let docs = h.state().session.docs();
+    assert_eq!(docs.len(), 1);
+    let pdf = pdfcraft_cos::Document::open(docs[0].bytes.clone()).unwrap();
+    let catalog = pdf.get(pdf.root().unwrap()).as_dict().cloned().unwrap();
+    let collection = pdf.resolve(catalog.get(b"Collection").unwrap()).as_dict().cloned().unwrap();
+    assert!(collection.get(b"Folders").is_some(), "no folders");
+    // Only the Word file is in a folder: only its key starts with a folder ID.
+    let keys: Vec<String> = docs[0]
+        .info
+        .attachments
+        .iter()
+        .filter_map(|a| match &a.source {
+            pdfcraft_render::AttachmentSource::Document { key } => Some(key.clone()),
+            _ => None,
+        })
+        .collect();
+    let in_folder: Vec<&String> = keys.iter().filter(|k| k.starts_with('<')).collect();
+    assert_eq!(in_folder.len(), 1, "{keys:?}");
+    assert!(in_folder[0].ends_with("Lease.docx"), "{keys:?}");
+}
+
+#[test]
 fn a_date_it_cannot_read_keeps_the_dialog_open_with_the_reason() {
     let mut h = harness();
     if let Some(d) = h.state_mut().portfolio_draft.as_mut() {

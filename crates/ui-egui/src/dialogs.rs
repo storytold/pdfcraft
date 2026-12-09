@@ -163,7 +163,7 @@ fn dialogs(app: &mut PdfCraftApp, ctx: &egui::Context) {
             Dialog::FieldProps | Dialog::BulkFieldProps => 600.0,
             Dialog::Preferences => 610.0,
             Dialog::About => 820.0,
-            Dialog::CreatePortfolio => 760.0,
+            Dialog::CreatePortfolio => 880.0,
             Dialog::PinTool => 540.0,
             _ => 520.0,
         });

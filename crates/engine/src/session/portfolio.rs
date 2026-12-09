@@ -1,9 +1,9 @@
 //! Create a PDF ▸ Portfolio: several files of any type bundled, unchanged, into one PDF portfolio
 //! (ISO 32000-2 §7.11.6) with a cover sheet that indexes them, as for a case file or an exhibit
 //! packet. The files are embedded as they are, never converted, so a Word draft or an email stays
-//! itself inside the portfolio.
+//! itself inside the portfolio. Files can be put in folders, nested as deep as needed.
 
-use pdfcraft_organize::{ExhibitStyle, PortfolioItem, PortfolioLayout, PortfolioSpec, exhibit_label};
+use pdfcraft_organize::{ExhibitStyle, PortfolioFolder, PortfolioItem, PortfolioLayout, PortfolioSpec, exhibit_label, portfolio_folder_prefix};
 
 use super::{Arc, EditError, Session};
 
@@ -21,6 +21,52 @@ pub struct PortfolioFile {
     pub document_date: Option<String>,
     /// The file's last modification, in Unix seconds; `None` uses the time of creation.
     pub modified: Option<i64>,
+    /// The folder it goes in, as a path: `Pleadings`, or `Discovery/Depositions` for a folder
+    /// inside another. `None` or blank keeps it at the top level. See [`folder_path`].
+    pub folder: Option<String>,
+}
+
+/// The folder names of a folder path as the person typed it, outermost first: the parts between
+/// `/`, trimmed, blank ones dropped (`" Discovery / Depositions/"` gives `Discovery`,
+/// `Depositions`). Empty for the top level.
+pub fn folder_path(text: &str) -> Vec<&str> {
+    text.split('/').map(str::trim).filter(|p| !p.is_empty()).collect()
+}
+
+/// The folders `files` name, each once (names that differ only in case are one folder, spelt as
+/// it first appears), parents before children in the order they first appear, and each file's
+/// folder as an index into them.
+fn portfolio_folders(files: &[PortfolioFile]) -> (Vec<PortfolioFolder>, Vec<Option<usize>>) {
+    let mut folders: Vec<PortfolioFolder> = Vec::new();
+    let mut index: std::collections::HashMap<(Option<usize>, String), usize> = std::collections::HashMap::new();
+    let placed = files
+        .iter()
+        .map(|file| {
+            let mut at = None;
+            for name in folder_path(file.folder.as_deref().unwrap_or("")) {
+                let next = *index.entry((at, name.to_lowercase())).or_insert_with(|| {
+                    folders.push(PortfolioFolder { name: name.to_string(), parent: at });
+                    folders.len() - 1
+                });
+                at = Some(next);
+            }
+            at
+        })
+        .collect();
+    (folders, placed)
+}
+
+/// The folder path of folder `at`, outermost first, as the cover sheet shows it.
+fn folder_label(folders: &[PortfolioFolder], at: usize) -> String {
+    let mut names = Vec::new();
+    let mut next = Some(at);
+    // Parents come before children, so each step goes to a smaller index and the walk ends.
+    while let Some((f, folder)) = next.and_then(|f| folders.get(f).map(|folder| (f, folder))) {
+        names.push(folder.name.as_str());
+        next = folder.parent.filter(|&p| p < f);
+    }
+    names.reverse();
+    names.join(" / ")
 }
 
 /// How a portfolio is labelled and shown.
@@ -93,29 +139,31 @@ impl Session {
         let labels: Vec<Option<String>> = (0..files.len()).map(|i| exhibit_label(options.exhibits, &options.prefix, i)).collect();
 
         // Each file's name in the portfolio, settled before the cover sheet indexes it: two files
-        // with the same name become "report.pdf" and "report.pdf (2)" on the cover as in the file
-        // list.
-        let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
-        let keys = pdfcraft_organize::unique_attachment_keys(&[], &names)?;
-        let (mut doc, _escaped) = pdfcraft_create::from_text_escaped(
-            title,
-            &cover_sheet(title, options.note.as_deref(), files, &keys, &labels, &dates),
-            pdfcraft_create::LETTER,
-            11.0,
-        )?;
+        // with the same name in one folder become "report.pdf" and "report.pdf (2)" on the cover
+        // as in the file list. A file in a folder has its folder's prefix in its key only.
+        let (folders, placed) = portfolio_folders(files);
+        let prefixes: Vec<String> = placed.iter().map(|f| f.map(portfolio_folder_prefix).unwrap_or_default()).collect();
+        let names: Vec<(&str, &str)> = prefixes.iter().zip(files).map(|(p, f)| (p.as_str(), f.name.as_str())).collect();
+        let keys = pdfcraft_organize::unique_prefixed_attachment_keys(&[], &names)?;
+        let shown: Vec<&str> = keys.iter().zip(&prefixes).map(|(k, p)| k.strip_prefix(p.as_str()).unwrap_or(k)).collect();
+        let index = CoverIndex { files, names: &shown, labels: &labels, dates: &dates, folders: &folders, placed: &placed };
+        let (mut doc, _escaped) =
+            pdfcraft_create::from_text_escaped(title, &cover_sheet(title, options.note.as_deref(), &index), pdfcraft_create::LETTER, 11.0)?;
 
         let now = self.now();
         let modified: Vec<Option<String>> = files.iter().map(|f| f.modified.or(now).map(pdfcraft_cos::pdf_date)).collect();
         let new: Vec<pdfcraft_organize::NewAttachment<'_>> = files
             .iter()
-            .zip(&keys)
+            .zip(&shown)
+            .zip(&prefixes)
             .zip(&modified)
-            .map(|((file, key), modified)| pdfcraft_organize::NewAttachment {
-                name: key,
+            .map(|(((file, name), prefix), modified)| pdfcraft_organize::NewAttachment {
+                name,
                 bytes: &file.bytes,
                 description: file.description.as_deref(),
                 mime: pdfcraft_organize::mime_for_name(&file.name),
                 date: modified.as_deref(),
+                prefix,
             })
             .collect();
         // The cover sheet holds no attachments, so these are the keys it already names.
@@ -124,23 +172,37 @@ impl Session {
             .into_iter()
             .zip(labels)
             .zip(&dates)
-            .map(|((key, exhibit), date)| PortfolioItem { key, exhibit, document_date: date.map(|d| d.format("D:%Y%m%d").to_string()) })
+            .zip(&placed)
+            .map(|(((key, exhibit), date), folder)| PortfolioItem {
+                key,
+                exhibit,
+                document_date: date.map(|d| d.format("D:%Y%m%d").to_string()),
+                folder: *folder,
+            })
             .collect();
         let initial = options.initial.and_then(|i| items.get(i)).map(|item| item.key.clone());
-        pdfcraft_organize::set_portfolio(&mut doc, &PortfolioSpec { items, layout: options.layout, initial })?;
+        let spec = PortfolioSpec { items, folders, root_name: title.to_string(), layout: options.layout, initial };
+        pdfcraft_organize::set_portfolio(&mut doc, &spec)?;
         self.write_new(&doc)
     }
 }
 
-/// The cover sheet's text: the title and note, a line on what a portfolio is, and the index.
-fn cover_sheet(
-    title: &str,
-    note: Option<&str>,
-    files: &[PortfolioFile],
-    keys: &[String],
-    labels: &[Option<String>],
-    dates: &[Option<chrono::NaiveDate>],
-) -> String {
+/// What the cover sheet indexes: each file with its name in the portfolio, exhibit label, date
+/// and folder.
+struct CoverIndex<'a> {
+    files: &'a [PortfolioFile],
+    names: &'a [&'a str],
+    labels: &'a [Option<String>],
+    dates: &'a [Option<chrono::NaiveDate>],
+    folders: &'a [PortfolioFolder],
+    placed: &'a [Option<usize>],
+}
+
+/// The cover sheet's text: the title and note, a line on what a portfolio is, and the index, in
+/// list order. With folders, a heading names the folder wherever the next file is in another
+/// one than the file before it.
+fn cover_sheet(title: &str, note: Option<&str>, index: &CoverIndex<'_>) -> String {
+    let files = index.files;
     let mut text = format!("{title}\n");
     if let Some(note) = note.map(str::trim).filter(|n| !n.is_empty()) {
         text.push_str(note);
@@ -151,10 +213,19 @@ fn cover_sheet(
         "\nThis PDF portfolio holds {count}. Each one is attached to this file unchanged: open it in a PDF \
          reader that shows portfolios, or open the Attachments panel, to read them.\n\nIndex\n"
     ));
+    // The folder whose heading was written last; `None` before any file.
+    let mut heading: Option<Option<usize>> = None;
     for (i, file) in files.iter().enumerate() {
+        let folder = index.placed.get(i).copied().flatten();
+        // Files at the top level need a heading only after a folder's files.
+        if heading != Some(folder) && (folder.is_some() || heading.is_some()) {
+            let name = folder.map_or_else(|| "Not in a folder".to_string(), |f| folder_label(index.folders, f));
+            text.push_str(&format!("\nFolder: {name}\n"));
+        }
+        heading = Some(folder);
         // The name the file has in the portfolio, as its Attachments panel lists it.
-        let name = keys.get(i).map_or(file.name.as_str(), String::as_str);
-        let head = match labels.get(i).cloned().flatten() {
+        let name = index.names.get(i).copied().unwrap_or(file.name.as_str());
+        let head = match index.labels.get(i).cloned().flatten() {
             Some(label) => format!("{label}: {name}"),
             None => format!("{}. {name}", i.saturating_add(1)),
         };
@@ -165,7 +236,7 @@ fn cover_sheet(
         if let Some(d) = file.description.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
             detail.push(d.to_string());
         }
-        if let Some(date) = dates.get(i).copied().flatten() {
+        if let Some(date) = index.dates.get(i).copied().flatten() {
             detail.push(date.format("%B %-d, %Y").to_string());
         }
         if !detail.is_empty() {

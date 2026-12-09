@@ -1,5 +1,5 @@
 //! Create a PDF ▸ PDF portfolio: pick files of any type, give each an exhibit label, a
-//! description and a document date, and bundle them, unchanged, into one PDF portfolio with an
+//! description, a document date and a folder, and bundle them, unchanged, into one PDF portfolio with an
 //! indexed cover sheet (a case file or an exhibit packet). The new portfolio opens as an unsaved
 //! tab, where the Attachments panel lists its files.
 
@@ -20,6 +20,9 @@ pub struct PortfolioRow {
     pub description: String,
     /// As typed: `2026-03-01`, `3/1/2026` or `March 1, 2026`.
     pub date: String,
+    /// The folder it goes in, as typed: `Pleadings`, or `Discovery/Depositions` for a folder
+    /// inside another; blank for the top level.
+    pub folder: String,
 }
 
 /// The Create PDF portfolio dialog's settings.
@@ -104,11 +107,12 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp) -> PortfolioAsk {
     ui.label(crate::i18n::fmt(tl!("Files: {count}"), &[("count", &d.rows.len().to_string())]));
     let (mut up, mut down, mut remove) = (None, None, None);
     egui::ScrollArea::vertical().max_height(260.0).auto_shrink([false, true]).show(ui, |ui| {
-        egui::Grid::new("portfolio-files").num_columns(5).striped(true).spacing([8.0, 4.0]).show(ui, |ui| {
+        egui::Grid::new("portfolio-files").num_columns(6).striped(true).spacing([8.0, 4.0]).show(ui, |ui| {
             ui.strong(tl!("Label"));
             ui.strong(tl!("File"));
             ui.strong(tl!("Description"));
             ui.strong(tl!("Document date"));
+            ui.strong(tl!("Folder"));
             ui.label("");
             ui.end_row();
             let last = d.rows.len().saturating_sub(1);
@@ -122,6 +126,9 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp) -> PortfolioAsk {
                     .accessible_name(named(tl!("Description for {name}")));
                 ui.add(egui::TextEdit::singleline(&mut row.date).hint_text("2026-03-01").desired_width(96.0))
                     .accessible_name(named(tl!("Document date for {name}")));
+                ui.add(egui::TextEdit::singleline(&mut row.folder).hint_text(tl!("None")).desired_width(130.0))
+                    .accessible_name(named(tl!("Folder for {name}")))
+                    .on_hover_text(tl!("Type / between names for a folder inside another, as in Discovery/Depositions"));
                 let (up_name, down_name, remove_name) = (named(tl!("Move {name} up")), named(tl!("Move {name} down")), named(tl!("Remove {name}")));
                 ui.horizontal(|ui| {
                     if ui.add_enabled(i > 0, egui::Button::new("↑").small()).accessible_name(up_name).on_hover_text(tl!("Move up")).clicked() {
@@ -149,6 +156,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp) -> PortfolioAsk {
         d.rows.remove(i);
     }
     ask.add_files = widgets::pill_button(ui, tl!("Add files…"), false).clicked();
+    ui.label(tl!("Files with the same folder name are grouped in that folder; leave Folder blank to keep a file at the top."));
 
     ui.add_space(8.0);
     ui.horizontal(|ui| {
@@ -209,6 +217,7 @@ impl PdfCraftApp {
             modified,
             description: String::new(),
             date: String::new(),
+            folder: String::new(),
         }));
         draft.error = None;
         self.dialog = Some(crate::Dialog::CreatePortfolio);
@@ -230,6 +239,7 @@ impl PdfCraftApp {
                     description: Some(row.description.clone()).filter(|s| !s.trim().is_empty()),
                     document_date: Some(row.date.clone()).filter(|s| !s.trim().is_empty()),
                     modified: row.modified,
+                    folder: Some(row.folder.clone()).filter(|s| !s.trim().is_empty()),
                 })
                 .collect();
             let title = if draft.title.trim().is_empty() { tl!("PDF Portfolio").to_string() } else { draft.title.trim().to_string() };

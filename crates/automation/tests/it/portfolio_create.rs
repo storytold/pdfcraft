@@ -93,6 +93,73 @@ fn files_with_the_same_name_stay_apart_on_the_cover_and_in_the_portfolio() {
 }
 
 #[test]
+fn files_go_in_the_folders_named_for_them_and_the_cover_sheet_heads_each_folder() {
+    let dir = case_files();
+    let mut a = Automation::new().with_root(dir.path()).unwrap();
+    tool(
+        &mut a,
+        "doc_create_portfolio",
+        json!({
+            "paths": ["Complaint.pdf", "Lease.docx", "Notice.eml"],
+            "title": "Case file",
+            // The third names the first's folder in another case: it is the same folder.
+            "folders": ["Pleadings", " Discovery / Leases ", "pleadings"],
+            "out": "case.pdf",
+        }),
+    );
+    let doc = tool(&mut a, "doc_open", json!({ "path": "case.pdf" }))["doc"].as_u64().unwrap();
+    let cover = tool(&mut a, "text_extract", json!({ "doc": doc, "pages": [1] })).to_string();
+    for line in ["Folder: Pleadings", "Folder: Discovery / Leases", "Exhibit B: Lease.docx"] {
+        assert!(cover.contains(line), "{line} missing: {cover}");
+    }
+
+    // Walk the folder tree: each folder's ID and path.
+    let pdf = pdfcraft_cos::Document::open(std::sync::Arc::new(std::fs::read(dir.path().join("case.pdf")).unwrap())).unwrap();
+    let dict = |o: &pdfcraft_cos::Object| pdf.resolve(o).as_dict().cloned().unwrap();
+    let catalog = pdf.get(pdf.root().unwrap()).as_dict().cloned().unwrap();
+    let collection = dict(catalog.get(b"Collection").unwrap());
+    let mut paths = std::collections::HashMap::new();
+    let mut stack = vec![(dict(collection.get(b"Folders").unwrap()), String::new())];
+    while let Some((folder, parent)) = stack.pop() {
+        let id = folder.get(b"ID").and_then(pdfcraft_cos::Object::as_int).unwrap();
+        let name = folder.get(b"Name").and_then(pdfcraft_cos::Object::as_string).map(pdfcraft_cos::PdfString::to_text).unwrap();
+        let path = if id == 0 {
+            String::new()
+        } else if parent.is_empty() {
+            name
+        } else {
+            format!("{parent}/{name}")
+        };
+        if let Some(next) = folder.get(b"Next") {
+            stack.push((dict(next), parent.clone()));
+        }
+        if let Some(child) = folder.get(b"Child") {
+            stack.push((dict(child), path.clone()));
+        }
+        paths.insert(id, path);
+    }
+    let mut all: Vec<&String> = paths.values().filter(|p| !p.is_empty()).collect();
+    all.sort();
+    assert_eq!(all, ["Discovery", "Discovery/Leases", "Pleadings"]);
+    // Each file's key starts with its folder's ID.
+    let folder_of = |key: &str| {
+        let id: i64 = key.strip_prefix('<').and_then(|k| k.split_once('>')).and_then(|(id, _)| id.parse().ok()).unwrap_or(0);
+        paths.get(&id).cloned().unwrap_or_default()
+    };
+    let keys = pdfcraft_organize::attachment_keys(&pdf);
+    let key_for = |name: &str| keys.iter().find(|k| k.ends_with(name)).unwrap_or_else(|| panic!("{name} missing: {keys:?}"));
+    assert_eq!(folder_of(key_for("Complaint.pdf")), "Pleadings");
+    assert_eq!(folder_of(key_for("Lease.docx")), "Discovery/Leases");
+    assert_eq!(folder_of(key_for("Notice.eml")), "Pleadings");
+    // The files keep their own names and bytes.
+    let embedded = embedded_files(&dir.path().join("case.pdf"));
+    for name in ["Complaint.pdf", "Lease.docx", "Notice.eml"] {
+        let source = std::fs::read(dir.path().join(name)).unwrap();
+        assert_eq!(embedded.iter().find(|(n, _)| n == name).map(|(_, b)| b), Some(&source), "{name} changed or renamed");
+    }
+}
+
+#[test]
 fn a_portfolio_with_a_blank_title_is_named_like_its_cover_sheet() {
     let dir = case_files();
     let mut a = Automation::new().with_root(dir.path()).unwrap();
@@ -126,6 +193,7 @@ fn a_portfolio_refuses_what_it_cannot_honour() {
     };
     refuses(json!({ "paths": [] }));
     refuses(json!({ "paths": ["Complaint.pdf"], "descriptions": ["a", "b"] }));
+    refuses(json!({ "paths": ["Complaint.pdf"], "folders": ["a", "b"] }));
     refuses(json!({ "paths": ["Complaint.pdf"], "exhibits": "roman" }));
     refuses(json!({ "paths": ["Complaint.pdf"], "view": "grid" }));
     refuses(json!({ "paths": ["Complaint.pdf"], "initial": 2 }));

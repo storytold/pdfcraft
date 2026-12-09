@@ -381,7 +381,7 @@ pub fn tools() -> Vec<ToolDef> {
                 }),
                 &["paths"],
             )),
-        t("doc_create_portfolio", "Create a PDF portfolio", "Bundle several files of any type (PDFs, Word and Excel files, images, emails…), unchanged and in order, into one PDF portfolio, as for a case file or an exhibit packet. Its own page is a cover sheet with title, note and an index of the files; each file is embedded and listed with its exhibit label (exhibits: \"letters\" (default) gives Exhibit A, B…; \"numbers\" 1, 2…; \"none\"; prefix replaces the word \"Exhibit\"), its description and its document date (descriptions and dates go with paths, item for item, a string or null; dates like 2026-03-01, 3/1/2026 or March 1, 2026). view is how the file list first shows (details, tile or hidden); initial is the file (1-based) presented first instead of the cover sheet.")
+        t("doc_create_portfolio", "Create a PDF portfolio", "Bundle several files of any type (PDFs, Word and Excel files, images, emails…), unchanged and in order, into one PDF portfolio, as for a case file or an exhibit packet. Its own page is a cover sheet with title, note and an index of the files; each file is embedded and listed with its exhibit label (exhibits: \"letters\" (default) gives Exhibit A, B…; \"numbers\" 1, 2…; \"none\"; prefix replaces the word \"Exhibit\"), its description and its document date (descriptions and dates go with paths, item for item, a string or null; dates like 2026-03-01, 3/1/2026 or March 1, 2026). folders, also item for item, puts each file in a folder of the portfolio: a folder name, or a path such as \"Discovery/Depositions\" for a folder inside another; null or blank keeps it at the top level. Exhibit labels run on in list order across folders. view is how the file list first shows (details, tile or hidden); initial is the file (1-based) presented first instead of the cover sheet.")
             .cmd("create.portfolio")
             .with(schema(
                 json!({
@@ -390,6 +390,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "note": { "type": "string", "description": "Lines under the heading: case number, court, prepared by." },
                     "descriptions": { "type": "array", "items": { "type": ["string", "null"] } },
                     "dates": { "type": "array", "items": { "type": ["string", "null"] } },
+                    "folders": { "type": "array", "items": { "type": ["string", "null"] }, "description": "Each file's folder, item for item with paths: a name, or a path with / for a folder inside another." },
                     "exhibits": { "type": "string", "enum": ["letters", "numbers", "none"] },
                     "prefix": { "type": "string", "description": "The word before each exhibit mark; default \"Exhibit\"." },
                     "view": { "type": "string", "enum": ["details", "tile", "hidden"] },

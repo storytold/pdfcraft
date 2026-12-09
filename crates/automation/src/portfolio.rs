@@ -9,7 +9,7 @@ use super::{Arc, Automation, Value};
 
 impl Automation {
     /// Bundle `paths`, unchanged and in order, into one PDF portfolio with a cover sheet that
-    /// indexes them; `descriptions` and `dates` go with `paths`, item for item.
+    /// indexes them; `descriptions`, `dates` and `folders` go with `paths`, item for item.
     pub(crate) fn doc_create_portfolio(&mut self, a: &Args) -> Result<Value> {
         let paths = a.strs("paths")?;
         if paths.is_empty() {
@@ -17,6 +17,7 @@ impl Automation {
         }
         let descriptions = per_file(a, "descriptions", paths.len())?;
         let dates = per_file(a, "dates", paths.len())?;
+        let folders = per_file(a, "folders", paths.len())?;
         let exhibits = match a.opt_str("exhibits")? {
             None => ExhibitStyle::Letters,
             Some(s) => ExhibitStyle::parse(s)
@@ -41,7 +42,7 @@ impl Automation {
             initial,
         };
         let mut files = Vec::with_capacity(paths.len());
-        for ((p, description), date) in paths.into_iter().zip(descriptions).zip(dates) {
+        for (((p, description), date), folder) in paths.into_iter().zip(descriptions).zip(dates).zip(folders) {
             let path = self.resolve(p, false)?;
             let bytes = read_input(&path)?;
             let modified = std::fs::metadata(&path)
@@ -50,7 +51,7 @@ impl Automation {
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .and_then(|d| i64::try_from(d.as_secs()).ok());
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            files.push(PortfolioFile { name, bytes: Arc::new(bytes), description, document_date: date, modified });
+            files.push(PortfolioFile { name, bytes: Arc::new(bytes), description, document_date: date, modified, folder });
         }
         let bytes = self.session.create_portfolio(&files, &options).map_err(failed)?;
         // The same fallback the cover sheet uses, so a blank title never names the file ".pdf".

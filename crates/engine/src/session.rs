@@ -25,7 +25,7 @@ mod portfolio;
 mod save;
 mod view;
 
-pub use portfolio::{PortfolioFile, PortfolioOptions, parse_document_date};
+pub use portfolio::{PortfolioFile, PortfolioOptions, folder_path, parse_document_date};
 
 #[derive(Default)]
 pub struct Session {

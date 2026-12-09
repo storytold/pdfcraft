@@ -28,7 +28,7 @@ pub fn add_attachment(
     mime: Option<&str>,
     date: Option<&str>,
 ) -> Result<String, OrganizeError> {
-    let mut keys = add_attachments(doc, &[NewAttachment { name, bytes, description, mime, date }])?;
+    let mut keys = add_attachments(doc, &[NewAttachment { name, bytes, description, mime, date, prefix: "" }])?;
     keys.pop().ok_or_else(|| OrganizeError::Invalid("the attachment was not added".into()))
 }
 
@@ -40,17 +40,23 @@ pub struct NewAttachment<'a> {
     pub description: Option<&'a str>,
     pub mime: Option<&'a str>,
     pub date: Option<&'a str>,
+    /// Put before the name in the name-tree key only, such as a portfolio folder's `<3>`
+    /// (ISO 32000-2 §7.11.6.1); the file's own name (`/F`, `/UF`) stays without it. Usually empty.
+    pub prefix: &'a str,
 }
 
 /// Attach several files at once, in order, each as [`add_attachment`] would, and return their
-/// keys. The keys are the ones [`unique_attachment_keys`] gives for these names after the
-/// attachments already there, and the name tree is written once, however many files there are.
+/// keys. The keys are the ones [`unique_prefixed_attachment_keys`] gives for these names and
+/// prefixes after the attachments already there, and the name tree is written once, however many
+/// files there are.
 pub fn add_attachments(doc: &mut Document, files: &[NewAttachment<'_>]) -> Result<Vec<String>, OrganizeError> {
-    let names: Vec<&str> = files.iter().map(|f| f.name).collect();
+    let names: Vec<(&str, &str)> = files.iter().map(|f| (f.prefix, f.name)).collect();
     let mut all = entries(doc);
     let taken: Vec<String> = all.iter().map(|(k, _)| PdfString::literal(k.clone()).to_text()).collect();
-    let keys = unique_attachment_keys(&taken, &names)?;
+    let keys = unique_prefixed_attachment_keys(&taken, &names)?;
     for (file, key) in files.iter().zip(&keys) {
+        // The file's own name is the key without its prefix (a suffix such as " (2)" stays).
+        let own = key.strip_prefix(file.prefix).unwrap_or(key);
         let mut params = Dict::new();
         params.set(b"Size".to_vec(), Object::Int(i64::try_from(file.bytes.len()).unwrap_or(i64::MAX)));
         if let Some(d) = file.date {
@@ -66,8 +72,8 @@ pub fn add_attachments(doc: &mut Document, files: &[NewAttachment<'_>]) -> Resul
 
         let mut spec = Dict::new();
         spec.set(b"Type".to_vec(), Object::name("Filespec"));
-        spec.set(b"F".to_vec(), Object::String(PdfString::text(key)));
-        spec.set(b"UF".to_vec(), Object::String(PdfString::text(key)));
+        spec.set(b"F".to_vec(), Object::String(PdfString::text(own)));
+        spec.set(b"UF".to_vec(), Object::String(PdfString::text(own)));
         if let Some(d) = file.description.map(str::trim).filter(|d| !d.is_empty()) {
             spec.set(b"Desc".to_vec(), Object::String(PdfString::text(d)));
         }
@@ -87,14 +93,24 @@ pub fn add_attachments(doc: &mut Document, files: &[NewAttachment<'_>]) -> Resul
 /// one gives. Each name's next suffix is remembered, so many files with the same name cost no
 /// more than distinct ones. A blank name is an error.
 pub fn unique_attachment_keys(taken: &[String], names: &[&str]) -> Result<Vec<String>, OrganizeError> {
+    let names: Vec<(&str, &str)> = names.iter().map(|n| ("", *n)).collect();
+    unique_prefixed_attachment_keys(taken, &names)
+}
+
+/// The keys `(prefix, name)` pairs get as attachments after the keys in `taken`, as
+/// [`unique_attachment_keys`] gives them for the names alone, with each prefix (a portfolio
+/// folder's `<3>`, say) put before its name. The same name under two prefixes needs no suffix;
+/// under one prefix it gets " (2)", " (3)"….
+pub fn unique_prefixed_attachment_keys(taken: &[String], names: &[(&str, &str)]) -> Result<Vec<String>, OrganizeError> {
     let mut used: HashSet<String> = taken.iter().cloned().collect();
     let mut next: HashMap<String, usize> = HashMap::new();
     let mut keys = Vec::with_capacity(names.len());
-    for raw in names {
+    for (prefix, raw) in names {
         let name = file_name(raw);
         if name.is_empty() {
             return Err(OrganizeError::Invalid("the attachment needs a file name".into()));
         }
+        let name = format!("{prefix}{name}");
         let mut key = name.clone();
         if used.contains(&key) {
             // Suffixes only ever pass taken keys, and keys are never freed here, so resuming
