@@ -335,14 +335,21 @@ fn has_embedded_files(doc: &Document, d: &Dict) -> bool {
     d.get(b"EF").is_some_and(|ef| doc.resolve(ef).as_dict().is_some())
 }
 
-/// Under PDF/A-3b, sets `/AFRelationship /Unspecified` on file specification dictionary `d` unless its `/AFRelationship` is a name.
+/// Under PDF/A-3b, makes `d`'s `/AFRelationship` a name when it isn't one: the string's own if it names a relationship, else `/Unspecified`.
 fn mark_relationship(doc: &Document, level: Level, d: &mut Dict) -> bool {
     let mark = level == Level::A3b && has_embedded_files(doc, d) && !has_af_relationship(doc, d);
     if mark {
-        d.set(b"AFRelationship".to_vec(), Object::name("Unspecified"));
+        let kept = d.get(b"AFRelationship").map(|v| doc.resolve(v)).and_then(|v| {
+            let b = &v.as_string()?.bytes;
+            RELATIONSHIPS.contains(&b.as_slice()).then(|| b.clone())
+        });
+        d.set(b"AFRelationship".to_vec(), Object::Name(kept.unwrap_or_else(|| b"Unspecified".to_vec())));
     }
     mark
 }
+
+/// The values the PDF/A-3 `/AFRelationship` name may take.
+const RELATIONSHIPS: [&[u8]; 8] = [b"Source", b"Data", b"Alternative", b"Supplement", b"EncryptedPayload", b"FormData", b"Schema", b"Unspecified"];
 
 /// Whether `d`'s `/AFRelationship` is a name, given directly or by reference.
 fn has_af_relationship(doc: &Document, d: &Dict) -> bool {
