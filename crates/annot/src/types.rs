@@ -517,8 +517,12 @@ pub const REDACT_KEEP_KEY: &[u8] = b"PCKeep";
 /// The up-to-four strips that cover `outer` minus `keep`, as quads in [`rect_quad`]'s order: the
 /// bottom and top strips span `outer`'s full width, the left and right ones fill the band between
 /// them. `keep` is clamped to `outer`, and a strip without area is left out, so a `keep` that covers
-/// `outer` gives none. Both rectangles are `[x0 y0 x1 y1]` in the same space.
+/// `outer` gives none, and so does a non-finite coordinate in either. Both rectangles are
+/// `[x0 y0 x1 y1]` in the same space.
 pub fn outside_quads(keep: [f64; 4], outer: [f64; 4]) -> Vec<[f64; 8]> {
+    if !keep.iter().chain(&outer).all(|v| v.is_finite()) {
+        return Vec::new();
+    }
     let [ox0, oy0, ox1, oy1] = normalize(outer);
     let [kx0, ky0, kx1, ky1] = normalize(keep);
     let (kx0, kx1) = (kx0.clamp(ox0, ox1), kx1.clamp(ox0, ox1));

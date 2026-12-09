@@ -6102,3 +6102,14 @@ fn a_kept_box_over_everything_leaves_nothing() {
     // Corners given the other way round are the same box.
     assert_eq!(outside_quads([30.0, 40.0, 10.0, 20.0], [0.0, 0.0, 100.0, 100.0]).len(), 4);
 }
+
+#[test]
+fn a_nan_outer_box_gives_no_strips_and_is_refused() {
+    let keep = [10.0, 20.0, 30.0, 40.0];
+    for outer in [[f64::NAN, 0.0, f64::NAN, 100.0], [0.0, f64::NAN, 100.0, f64::NAN], [0.0, 0.0, f64::INFINITY, 100.0]] {
+        assert!(outside_quads(keep, outer).is_empty(), "{outer:?}");
+        let mut doc = fixture();
+        let made = add_annotation(&mut doc, &new(0, Shape::RedactOutside { keep, outer }), &meta("x"));
+        assert!(matches!(made, Err(AnnotError::Invalid(_))), "{outer:?}: {made:?}");
+    }
+}
