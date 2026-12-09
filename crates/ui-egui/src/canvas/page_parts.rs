@@ -35,6 +35,9 @@ pub(crate) enum Owner {
     Picture { index: usize },
     /// Edit text: the objects selected together, by index in the selection.
     Objects { index: usize },
+    /// Edit text: an inline vector graphic the page paints with its own path operators, by its index among the
+    /// page's (`Document::page_graphics`). It has no single-object tool: a press selects it as an object.
+    Graphic { index: usize },
     /// Edit text: one side of the frame band of the paragraph open for typing, by the paragraph's index and side (0..4).
     Frame { block: usize, side: usize },
     /// Added text or a picture placed on the page, by its index among the page's.
@@ -53,6 +56,7 @@ const PREPARE_FIELD: PartKey = PartKey::new("prepare_field");
 const PARAGRAPH: PartKey = PartKey::new("paragraph");
 const PICTURE: PartKey = PartKey::new("picture");
 const OBJECTS: PartKey = PartKey::new("objects");
+const GRAPHIC: PartKey = PartKey::new("graphic");
 /// The page-part control's identity also lets the view cancel its captured press on leaving.
 pub(crate) fn control_id(view_key: u64) -> egui::Id {
     egui::Id::unique(("page-parts", view_key))
@@ -91,6 +95,7 @@ impl Owner {
             Owner::Paragraph { block } => (PARAGRAPH, pack(page, block)?),
             Owner::Picture { index } => (PICTURE, pack(page, index)?),
             Owner::Objects { index } => (OBJECTS, pack(page, index)?),
+            Owner::Graphic { index } => (GRAPHIC, pack(page, index)?),
             Owner::Frame { block, side } => (FRAME, pack(page, block.checked_shl(2)? | (side & 3))?),
             Owner::Added { index } => (ADDED, pack(page, index)?),
             Owner::SignTab { field } => (SIGN_TAB, pack(page, field)?),
@@ -114,6 +119,7 @@ impl Owner {
             PARAGRAPH => paged(Owner::Paragraph { block: low }),
             PICTURE => paged(Owner::Picture { index: low }),
             OBJECTS => paged(Owner::Objects { index: low }),
+            GRAPHIC => paged(Owner::Graphic { index: low }),
             FRAME => paged(Owner::Frame { block: low >> 2, side: low & 3 }),
             ADDED => paged(Owner::Added { index: low }),
             SIGN_TAB => paged(Owner::SignTab { field: low }),
@@ -128,6 +134,9 @@ impl Owner {
 /// editor outrank everything on the page body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum PageLayer {
+    /// Edit text's inline vector graphics: under everything else on the page, so the text and pictures painted over
+    /// artwork stay reachable.
+    Graphic,
     /// Edit text's pictures.
     Picture,
     /// Edit text's paragraphs.
@@ -150,6 +159,7 @@ impl PageLayer {
     /// The layer's rank in the framework's hit resolution: a higher `(level, sub)` wins where parts overlap.
     pub(crate) fn priority(self) -> HitPriority {
         let (level, sub) = match self {
+            PageLayer::Graphic => (HitLevel::Body, 0),
             PageLayer::Picture => (HitLevel::Body, 1),
             PageLayer::Text => (HitLevel::Body, 2),
             PageLayer::Link => (HitLevel::Body, 3),

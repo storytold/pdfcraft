@@ -4,6 +4,8 @@ use pdfcraft_cos::{Document, SaveOptions, write_full, write_incremental};
 
 use super::*;
 
+#[path = "graphic_tests.rs"]
+mod graphic_tests;
 #[path = "mark_transaction_tests.rs"]
 mod mark_transactions;
 #[path = "paragraph_grouping_tests.rs"]

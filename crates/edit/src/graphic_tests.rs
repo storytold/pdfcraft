@@ -1,0 +1,425 @@
+//! Regression tests for the review of restacking, vector graphics edits and reflow.
+
+use super::*;
+
+/// The operators of a page's streams, joined as a renderer joins them.
+fn page_ops(doc: &Document) -> Vec<pdfcraft_content::Op> {
+    pdfcraft_content::parse(streams(doc, 0).join(" ").as_bytes()).ops
+}
+
+fn graphic(index: usize) -> ObjectTarget {
+    ObjectTarget { kind: ObjectKind::Graphic, index }
+}
+
+fn bytes(doc: &Document) -> Vec<u8> {
+    write_full(doc, &SaveOptions::default()).unwrap()
+}
+
+/// The depth of `q` nesting before operator `at`.
+fn depth_before(ops: &[pdfcraft_content::Op], at: usize) -> usize {
+    ops.iter().take(at).fold(0usize, |d, op| {
+        if op.is("q") {
+            d + 1
+        } else if op.is("Q") {
+            d.saturating_sub(1)
+        } else {
+            d
+        }
+    })
+}
+
+fn final_depth(ops: &[pdfcraft_content::Op]) -> usize {
+    depth_before(ops, ops.len())
+}
+
+/// A scope ends where the run before it ended: its transform must not leak into the caption.
+#[test]
+fn moving_a_path_and_a_scope_together_leaves_the_caption() {
+    let mut doc = text_page("BT /F1 12 Tf 50 600 Td (Head) Tj ET 0 0 10 10 re f q 20 0 10 10 re f Q BT /F1 12 Tf 50 300 Td (Caption) Tj ET");
+    let lines = |d: &Document| text::text_lines(d, 0).unwrap().into_iter().map(|l| (l.text, l.rect)).collect::<Vec<_>>();
+    let before = lines(&doc);
+    let all: Vec<_> = editable_objects(&doc, 0).unwrap().into_iter().filter(|o| o.target.kind == ObjectKind::Graphic).map(|o| o.target).collect();
+    assert_eq!(all.len(), 2);
+    move_objects(&mut doc, 0, &all, [15.0, 0.0]).unwrap();
+    let doc = reopen(&doc);
+    for ((text, rect), (text2, rect2)) in before.iter().zip(lines(&doc)) {
+        assert_eq!(*text, text2);
+        assert!(close(*rect, rect2), "{text} moved: {rect:?} -> {rect2:?}");
+    }
+    let graphics = page_graphics(&doc, 0).unwrap();
+    assert!(close(graphics[0].rect, [15.0, 0.0, 25.0, 10.0]) && close(graphics[1].rect, [35.0, 0.0, 45.0, 10.0]), "{graphics:?}");
+}
+
+/// A scope that ends the stream is closed again, and repeated nudges don't nest deeper.
+#[test]
+fn moving_a_scope_at_the_end_of_the_content_stays_balanced_and_flat() {
+    let mut doc = text_page("BT /F1 12 Tf 50 600 Td (Keep) Tj ET q 0 0 10 10 re f Q");
+    move_objects(&mut doc, 0, &[graphic(0)], [5.0, 0.0]).unwrap();
+    let ops = page_ops(&doc);
+    assert_eq!(final_depth(&ops), 0, "the wrapper's q has no Q");
+    assert_eq!(ops.iter().filter(|op| op.is("q")).count(), ops.iter().filter(|op| op.is("Q")).count());
+    resize_graphic(&mut doc, 0, 0, [10.0, 0.0, 40.0, 30.0]).unwrap();
+    let ops = page_ops(&doc);
+    assert_eq!(ops.iter().filter(|op| op.is("q")).count(), ops.iter().filter(|op| op.is("Q")).count());
+    let after_two = q_depth(&doc);
+    for _ in 0..2_000 {
+        move_objects(&mut doc, 0, &[graphic(0)], [0.1, 0.0]).unwrap();
+    }
+    assert_eq!(q_depth(&doc), after_two, "each nudge nested one more scope");
+    let rect = page_graphics(&doc, 0).unwrap()[0].rect;
+    assert!((rect[0] - 210.0).abs() < 0.5 && (rect[2] - 240.0).abs() < 0.5, "{rect:?}");
+}
+
+/// A path that ends the stream gets its closing `cm` too.
+#[test]
+fn moving_a_path_at_the_end_of_the_content_closes_its_transform() {
+    let mut doc = text_page("BT /F1 12 Tf 50 600 Td (Keep) Tj ET 0 0 10 10 re f");
+    move_objects(&mut doc, 0, &[graphic(0)], [5.0, 0.0]).unwrap();
+    let cms: Vec<_> = page_ops(&doc).into_iter().filter(|op| op.is("cm")).collect();
+    assert_eq!(cms.len(), 2, "{cms:?}");
+    let product = cms.iter().fold(pdfcraft_content::Matrix::IDENTITY, |m, op| pdfcraft_content::Matrix(op.nums::<6>().unwrap()).then(&m));
+    assert!(close(product.0[..4].try_into().unwrap(), [1.0, 0.0, 0.0, 1.0]) && product.0[4].abs() < 1e-9, "the change leaks: {product:?}");
+}
+
+/// Artwork that can't be listed does not take the text and images with it.
+#[test]
+fn too_many_graphics_leave_the_text_selectable() {
+    let content = format!("BT /F1 12 Tf 50 600 Td (Keep) Tj ET {}", "q 0 0 1 1 re f Q ".repeat(12_000));
+    let doc = text_page(&content);
+    let inventory = object_inventory(&doc, 0).unwrap();
+    assert!(inventory.graphics_omitted);
+    assert!(inventory.objects.iter().any(|o| o.text.as_deref() == Some("Keep")));
+    assert!(inventory.objects.iter().all(|o| o.target.kind != ObjectKind::Graphic));
+    assert!(!object_inventory(&text_page("q 0 0 10 10 re f Q"), 0).unwrap().graphics_omitted);
+}
+
+/// The parser reads an inline image as one operator: what follows it is still scanned.
+#[test]
+fn an_icon_after_an_inline_image_is_listed() {
+    let doc = text_page("q 10 0 0 10 100 100 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \u{1} EI Q q 300 300 20 20 re f Q");
+    let graphics = page_graphics(&doc, 0).unwrap();
+    assert_eq!(graphics.len(), 1, "{graphics:?}");
+    assert!(close(graphics[0].rect, [300.0, 300.0, 320.0, 320.0]));
+}
+
+/// A stroked graphic is resized by its coordinates, so the line keeps its width and dashes.
+#[test]
+fn resizing_a_stroked_graphic_keeps_its_line_width() {
+    let mut doc = text_page("q 4 w [3] 0 d 0 0 1 RG 100 100 50 20 re S Q");
+    resize_graphic(&mut doc, 0, 0, [100.0, 100.0, 200.0, 120.0]).unwrap();
+    let doc = reopen(&doc);
+    let ops = page_ops(&doc);
+    assert!(!ops.iter().any(|op| op.is("cm")), "a cm would scale the line: {ops:?}");
+    assert!(ops.iter().any(|op| op.is("w") && op.operands.first().and_then(Object::as_f64) == Some(4.0)));
+    let xs: Vec<f64> = ops.iter().filter(|op| op.is("m") || op.is("l")).filter_map(|op| op.operands.first().and_then(Object::as_f64)).collect();
+    assert!(xs.iter().any(|x| (x - 200.0).abs() < 1e-6) && xs.iter().all(|x| (100.0..=200.0).contains(x)), "{xs:?}");
+    assert!(close(page_graphics(&doc, 0).unwrap()[0].rect, [100.0, 100.0, 200.0, 120.0]));
+
+    // A clip of its own can't follow a rewritten path: refused.
+    let mut doc = text_page("q 10 10 200 200 re W n 5 w 20 20 50 50 re S Q");
+    let before = bytes(&doc);
+    assert!(resize_graphic(&mut doc, 0, 0, [20.0, 20.0, 120.0, 90.0]).is_err());
+    assert_eq!(bytes(&doc), before);
+}
+
+/// A clip shared with later content stays where it is when the icon in it moves.
+#[test]
+fn moving_an_icon_keeps_a_clip_shared_with_a_badge() {
+    let mut doc = text_page("q 10 10 20 20 re W n q 10 10 20 20 re f Q 12 12 5 5 re f BT /F1 12 Tf 50 600 Td (x) Tj ET Q");
+    let icon = page_graphics(&doc, 0).unwrap().iter().position(|g| g.rect[2] - g.rect[0] > 15.0).unwrap();
+    move_objects(&mut doc, 0, &[graphic(icon)], [100.0, 0.0]).unwrap();
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(content.contains("q 10 10 20 20 re W n"), "the shared clip was rewritten: {content}");
+}
+
+/// The separate fill operators of one icon (Chrome prints each bar of a menu icon as its own
+/// path) group into one graphic when a pure-graphics `q … Q` holds them, and deleting it takes
+/// the whole scope with its saved state while the text and other artwork stay.
+#[test]
+fn vector_icons_group_into_one_graphic_and_delete_as_a_whole() {
+    let icon = "q 1 0 0 1 100 100 cm 0 0 10 20 re f 20 0 10 20 re f 40 0 10 20 re f Q";
+    let mut doc = text_page(&format!("BT /F1 12 Tf 50 600 Td (Keep) Tj ET {icon} q 300 300 20 20 re f Q"));
+    let objects = editable_objects(&doc, 0).unwrap();
+    let graphics: Vec<_> = objects.iter().filter(|o| o.target.kind == ObjectKind::Graphic).collect();
+    assert_eq!(graphics.len(), 2, "{objects:?}");
+    assert!(close(graphics[0].rect, [100.0, 100.0, 150.0, 120.0]), "{:?}", graphics[0].rect);
+    assert!(close(graphics[1].rect, [300.0, 300.0, 320.0, 320.0]), "{:?}", graphics[1].rect);
+    assert_eq!(objects.iter().filter(|o| o.target.kind == ObjectKind::Text).count(), 1);
+    delete_graphic(&mut doc, 0, 0).unwrap();
+    let doc = reopen(&doc);
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(!content.contains("0 0 10 20"), "{content}");
+    assert!(content.contains("(Keep)"), "{content}");
+    assert!(content.contains("300 300 20 20"), "{content}");
+    let after = editable_objects(&doc, 0).unwrap();
+    assert_eq!(after.iter().filter(|o| o.target.kind == ObjectKind::Graphic).count(), 1, "{after:?}");
+    assert_eq!(after.iter().filter(|o| o.target.kind == ObjectKind::Text).count(), 1);
+}
+
+/// Paths painted in a scope that also holds text (or an image) are one graphic each, and a
+/// clip-only run (`re W n`) is not selectable artwork at all.
+#[test]
+fn paths_in_a_shared_scope_are_one_graphic_each_and_clips_are_not() {
+    let doc = text_page("q 0 0 30 30 re f BT /F1 12 Tf 50 600 Td (A) Tj ET q 100 100 10 10 re f Q");
+    let objects = editable_objects(&doc, 0).unwrap();
+    let graphics: Vec<_> = objects.iter().filter(|o| o.target.kind == ObjectKind::Graphic).collect();
+    assert_eq!(graphics.len(), 2, "{objects:?}");
+    assert!(close(graphics[0].rect, [0.0, 0.0, 30.0, 30.0]), "{:?}", graphics[0].rect);
+    assert!(close(graphics[1].rect, [100.0, 100.0, 110.0, 110.0]), "{:?}", graphics[1].rect);
+    let doc = image_page_with("q 10 10 20 20 re W n Q q 100 100 200 100 cm /Im0 Do");
+    assert!(page_graphics(&doc, 0).unwrap().is_empty(), "{:?}", page_graphics(&doc, 0));
+    assert_eq!(images::page_images(&doc, 0).unwrap().len(), 1, "the image is still listed");
+}
+
+/// A path covering the page is background artwork, not an object to click; smaller paths
+/// printed inside the same content stay selectable.
+#[test]
+fn a_page_sized_background_path_is_not_selectable_but_smaller_ones_are() {
+    let doc = image_page_with("0 0 600 800 re f q 10 10 20 20 re f Q 100 100 200 100 cm /Im0 Do");
+    let graphics = page_graphics(&doc, 0).unwrap();
+    assert_eq!(graphics.len(), 1, "{graphics:?}");
+    assert!(close(graphics[0].rect, [10.0, 10.0, 30.0, 30.0]), "{:?}", graphics[0].rect);
+}
+
+/// Deleting a path painted in a shared scope removes only its path and paint operators: the
+/// colour set before it stays in effect for the content that follows.
+#[test]
+fn deleting_a_shared_path_keeps_the_state_around_it() {
+    let mut doc = text_page("1 0 0 rg 0 0 20 20 re f 0 1 0 rg 35 0 20 20 re f BT /F1 12 Tf 50 600 Td (T) Tj ET");
+    delete_graphic(&mut doc, 0, 0).unwrap();
+    let doc = reopen(&doc);
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(content.contains("1 0 0 rg"), "{content}");
+    assert!(content.contains("0 1 0 rg 35 0 20 20"), "{content}");
+    assert!(!content.contains("0 0 20 20"), "{content}");
+    let graphics = page_graphics(&doc, 0).unwrap();
+    assert_eq!(graphics.len(), 1, "{graphics:?}");
+    assert!(close(graphics[0].rect, [35.0, 0.0, 55.0, 20.0]), "{:?}", graphics[0].rect);
+}
+
+/// Marked content (Chrome wraps each region in `/Div <</MCID n>> BDC … EMC`, often opening it
+/// outside the icon's own scope) stays balanced: deleting a graphic keeps its tags.
+#[test]
+fn deleting_a_graphic_keeps_marked_content_balanced() {
+    let content =
+        "q /Div <</MCID 0>> BDC 0 0 60 60 re f Q q 1 0 0 1 10 10 cm /P <</MCID 1>> BDC 0 0 20 20 re f EMC Q BT /F1 12 Tf 50 600 Td (T) Tj ET";
+    let mut doc = text_page(content);
+    let before = page_content_bytes(&doc, 0);
+    let tags = |bytes: &[u8]| String::from_utf8_lossy(bytes).split_whitespace().filter(|t| matches!(*t, "BDC" | "EMC")).count();
+    assert_eq!(tags(&before), 3, "{}", String::from_utf8_lossy(&before));
+    delete_graphic(&mut doc, 0, 1).unwrap();
+    let doc = reopen(&doc);
+    let after = page_content_bytes(&doc, 0);
+    assert_eq!(tags(&after), tags(&before), "marked content stays balanced: {}", String::from_utf8_lossy(&after));
+    let graphics = page_graphics(&doc, 0).unwrap();
+    assert_eq!(graphics.len(), 1, "{graphics:?}");
+    assert!(close(graphics[0].rect, [0.0, 0.0, 60.0, 60.0]), "{:?}", graphics[0].rect);
+}
+
+/// A full-page background painted inside the same pure scope as an icon does not hide it: the
+/// background is left out, the icon is listed on its own, and deleting it keeps the background.
+#[test]
+fn an_icon_inside_a_full_page_background_scope_is_still_selectable_and_deletable() {
+    let mut doc = image_page_with("q 0 0 600 800 re f 1 0 0 rg 10 10 20 20 re f Q q 100 100 200 100 cm /Im0 Do");
+    let graphics = page_graphics(&doc, 0).unwrap();
+    assert_eq!(graphics.len(), 1, "{graphics:?}");
+    assert!(close(graphics[0].rect, [10.0, 10.0, 30.0, 30.0]), "{:?}", graphics[0].rect);
+    delete_graphic(&mut doc, 0, 0).unwrap();
+    let doc = reopen(&doc);
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(content.contains("0 0 600 800 re f"), "the background stays: {content}");
+    assert!(!content.contains("10 10 20 20"), "only the icon goes: {content}");
+    assert_eq!(page_graphics(&doc, 0).unwrap(), Vec::new());
+    assert_eq!(images::page_images(&doc, 0).unwrap().len(), 1, "the picture is untouched");
+}
+
+#[test]
+fn a_group_move_of_an_unclipped_image_leaves_later_content_alone() {
+    // No `q … Q` of its own: the translation must be wrapped, or it would move the caption too.
+    let mut doc = image_page_with("200 0 0 100 100 100 cm /Im0 Do BT /F1 12 Tf 72 700 Td (Caption) Tj ET");
+    let caption =
+        |doc: &Document| crate::objects::editable_objects(doc, 0).unwrap().into_iter().find(|o| o.text.as_deref() == Some("Caption")).unwrap().rect;
+    let text = caption(&doc);
+    for _ in 0..3 {
+        images::translate_images(&mut doc, 0, &[0], [30.0, -20.0]).unwrap();
+    }
+    assert!(close(images::page_images(&doc, 0).unwrap()[0].rect, [190.0, 40.0, 390.0, 140.0]));
+    assert_eq!(caption(&doc), text, "the caption after the image does not move");
+    assert_eq!(q_depth(&doc), 1, "one wrapper, reused by later moves");
+}
+
+#[test]
+fn a_group_move_takes_the_path_clip_that_belongs_to_the_image() {
+    // A picture from a design export sits under nested section clips and a curved path clip of
+    // its own. Moving it without that clip used to erase it from the page.
+    let content = "q 20 20 380 260 re W n 30 30 m 340 30 l 340 260 l 30 260 l h W n \
+                   q 200 0 0 100 100 100 cm /Im0 Do Q Q BT /F1 12 Tf 72 700 Td (Caption) Tj ET";
+    let mut doc = image_page_with(content);
+    let before = images::page_images(&doc, 0).unwrap()[0].clone();
+    assert!(before.visible_rect.is_some());
+    let operators = |doc: &Document| pdfcraft_content::parse(&page_content_bytes(doc, 0)).ops.len();
+    let expected = [before.rect[0] + 60.0, before.rect[1] - 40.0, before.rect[2] + 60.0, before.rect[3] - 40.0];
+    images::translate_images(&mut doc, 0, &[0], [60.0, -40.0]).unwrap();
+    let first = operators(&doc);
+    let now = images::page_images(&doc, 0).unwrap()[0].clone();
+    assert!(close(now.rect, expected), "{:?}", now.rect);
+    assert!(close(now.visible_rect.unwrap_or_default(), expected), "the image's own clip moves with it: {:?}", now.visible_rect);
+    for _ in 0..5 {
+        images::translate_images(&mut doc, 0, &[0], [1.0, -2.0]).unwrap();
+        assert!(images::page_images(&doc, 0).unwrap()[0].visible_rect.is_some());
+    }
+    assert_eq!(operators(&doc), first, "repeated group moves add no more operators than one");
+    let doc = reopen(&doc);
+    let after = images::page_images(&doc, 0).unwrap()[0].clone();
+    assert!(close(after.rect, [expected[0] + 5.0, expected[1] - 10.0, expected[2] + 5.0, expected[3] - 10.0]));
+    assert!(after.visible_rect.is_some(), "the moved clip survives saving");
+}
+
+/// A graphic in the mixed inventory moves with the paragraphs beside it: text keeps its glyphs,
+/// the artwork keeps its own operators and gains one user-space translation.
+#[test]
+fn a_group_move_moves_a_graphic_with_the_text_beside_it() {
+    let mut doc = text_page("BT /F1 12 Tf 50 600 Td (T) Tj ET q 100 100 20 20 re f Q");
+    let objects = editable_objects(&doc, 0).unwrap();
+    let text = objects.iter().find(|o| o.target.kind == ObjectKind::Text).unwrap().clone();
+    let icon = objects.iter().find(|o| o.target.kind == ObjectKind::Graphic).unwrap().clone();
+    move_objects(&mut doc, 0, &[text.target, icon.target], [10.0, 5.0]).unwrap();
+    let doc = reopen(&doc);
+    let after = editable_objects(&doc, 0).unwrap();
+    let moved = after.iter().find(|o| o.target.kind == ObjectKind::Graphic).unwrap();
+    assert!(close(moved.rect, [110.0, 105.0, 130.0, 125.0]), "{:?}", moved.rect);
+    let moved_text = after.iter().find(|o| o.target.kind == ObjectKind::Text).unwrap();
+    assert!(close(moved_text.rect, [text.rect[0] + 10.0, text.rect[1] + 5.0, text.rect[2] + 10.0, text.rect[3] + 5.0]), "{:?}", moved_text.rect);
+    assert!(String::from_utf8_lossy(&page_content_bytes(&doc, 0)).contains("(T)"));
+}
+
+/// A whole `q … Q` graphic translates as a unit: its own saved state, nested paths and the
+/// artwork and caption after it keep their place.
+#[test]
+fn moving_a_whole_graphic_scope_leaves_the_neighbouring_artwork_in_place() {
+    let mut doc = text_page("q 1 0 0 1 100 100 cm 0 0 10 20 re f 20 0 10 20 re f Q q 300 300 20 20 re f Q BT /F1 12 Tf 50 600 Td (Keep) Tj ET");
+    let icon = editable_objects(&doc, 0).unwrap().into_iter().find(|o| o.target.kind == ObjectKind::Graphic).unwrap().target;
+    move_objects(&mut doc, 0, &[icon], [10.0, -5.0]).unwrap();
+    let doc = reopen(&doc);
+    let graphics = page_graphics(&doc, 0).unwrap();
+    assert_eq!(graphics.len(), 2, "{graphics:?}");
+    assert!(close(graphics[0].rect, [110.0, 95.0, 140.0, 115.0]), "{:?}", graphics[0].rect);
+    assert!(close(graphics[1].rect, [300.0, 300.0, 320.0, 320.0]), "{:?}", graphics[1].rect);
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(content.contains("(Keep)"), "{content}");
+}
+
+/// A path painted in a scope that also holds other content moves on its own: its translation is
+/// handed back after its paint, so the path and colour set after it stay where they were.
+#[test]
+fn moving_a_path_in_a_shared_scope_leaves_the_paths_around_it() {
+    let mut doc = text_page("1 0 0 rg 0 0 20 20 re f 0 1 0 rg 35 0 20 20 re f BT /F1 12 Tf 50 600 Td (T) Tj ET");
+    let objects = editable_objects(&doc, 0).unwrap();
+    let first = objects
+        .iter()
+        .find(|o| o.target.kind == ObjectKind::Graphic && close(o.rect, [0.0, 0.0, 20.0, 20.0]))
+        .expect("the first path is listed")
+        .target;
+    move_objects(&mut doc, 0, &[first], [10.0, 5.0]).unwrap();
+    let doc = reopen(&doc);
+    let after = editable_objects(&doc, 0).unwrap();
+    let moved = after.iter().find(|o| o.target == first).expect("the moved path is listed");
+    assert!(close(moved.rect, [10.0, 5.0, 30.0, 25.0]), "{:?}", moved.rect);
+    let other = after.iter().find(|o| o.target.kind == ObjectKind::Graphic && o.target != first).expect("the other path is listed");
+    assert!(close(other.rect, [35.0, 0.0, 55.0, 20.0]), "{:?}", other.rect);
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(content.contains("1 0 0 rg"), "the colour state stays: {content}");
+    assert!(content.contains("0 1 0 rg 35 0 20 20"), "the second path stays: {content}");
+}
+
+/// Resizing maps the old box onto the new one exactly, scales the drawn geometry about its
+/// top-left corner and leaves stroke widths and the caption untouched.
+#[test]
+fn resizing_a_graphic_maps_its_box_and_keeps_stroke_widths() {
+    let mut doc = text_page("q 0 0 1 RG 2 w 0 0 50 20 re f Q BT /F1 12 Tf 50 600 Td (Keep) Tj ET");
+    resize_graphic(&mut doc, 0, 0, [120.0, 150.0, 180.0, 190.0]).unwrap();
+    let doc = reopen(&doc);
+    let graphics = page_graphics(&doc, 0).unwrap();
+    assert_eq!(graphics.len(), 1, "{graphics:?}");
+    assert!(close(graphics[0].rect, [120.0, 150.0, 180.0, 190.0]), "{:?}", graphics[0].rect);
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(content.contains("2 w"), "stroke width does not scale: {content}");
+    assert!(content.contains("(Keep)"), "{content}");
+}
+
+/// Artwork pasted or exported inside its own clip box (`re W n q … Q`) moves with that box.
+/// Moving only the paths would leave the clip behind, so the object would be cut off — or,
+/// moved far enough, vanish completely.
+#[test]
+fn moving_a_clipped_graphic_takes_its_clip_box_along() {
+    let mut doc = text_page("q 50 50 40 40 re W n q 2 0 0 2 55 55 cm 0 0 10 10 re f Q Q BT /F1 12 Tf 50 600 Td (Keep) Tj ET");
+    let before = page_graphics(&doc, 0).unwrap();
+    assert_eq!(before.len(), 1, "{before:?}");
+    assert!(close(before[0].rect, [55.0, 55.0, 75.0, 75.0]), "{:?}", before[0].rect);
+    let icon = editable_objects(&doc, 0).unwrap().into_iter().find(|o| o.target.kind == ObjectKind::Graphic).unwrap().target;
+    move_objects(&mut doc, 0, &[icon], [60.0, 40.0]).unwrap();
+    let doc = reopen(&doc);
+    let after = page_graphics(&doc, 0).unwrap();
+    assert_eq!(after.len(), 1, "the moved artwork is still listed: {after:?}");
+    assert!(close(after[0].rect, [115.0, 95.0, 135.0, 115.0]), "the clip moved too: {:?}", after[0].rect);
+    assert!(String::from_utf8_lossy(&page_content_bytes(&doc, 0)).contains("(Keep)"));
+}
+
+/// Resizing artwork inside its own clip box grows the box with it, so the enlarged object is not
+/// cut off at the old square.
+#[test]
+fn resizing_a_clipped_graphic_grows_past_its_old_clip_box() {
+    let mut doc = text_page("q 50 50 40 40 re W n q 2 0 0 2 55 55 cm 0 0 10 10 re f Q Q");
+    assert_eq!(page_graphics(&doc, 0).unwrap().len(), 1);
+    resize_graphic(&mut doc, 0, 0, [55.0, 55.0, 110.0, 120.0]).unwrap();
+    let doc = reopen(&doc);
+    let after = page_graphics(&doc, 0).unwrap();
+    assert_eq!(after.len(), 1, "{after:?}");
+    assert!(close(after[0].rect, [55.0, 55.0, 110.0, 120.0]), "the whole enlarged box is listed: {:?}", after[0].rect);
+}
+
+/// Resizing one icon among several touches only its own box: the icon beside it keeps its place.
+#[test]
+fn resizing_one_of_two_whole_scope_icons_leaves_the_other() {
+    let mut doc = text_page("q 1 0 0 1 20 200 cm 0 0 0 rg 0 0 10 20 re f Q q 1 0 0 1 120 200 cm .5 .5 .5 rg 0 0 20 20 re f Q");
+    let before = page_graphics(&doc, 0).unwrap();
+    assert_eq!(before.len(), 2, "{before:?}");
+    resize_graphic(&mut doc, 0, 0, [40.0, 160.0, 100.0, 200.0]).unwrap();
+    let doc = reopen(&doc);
+    let after = page_graphics(&doc, 0).unwrap();
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert_eq!(after.len(), 2, "{after:?} in {content}");
+    assert!(close(after[0].rect, [40.0, 160.0, 100.0, 200.0]), "{:?} in {content}", after[0].rect);
+    assert!(close(after[1].rect, [120.0, 200.0, 140.0, 220.0]), "{:?} in {content}", after[1].rect);
+}
+
+/// A graphic drawn inside a scaled placement still moves and resizes in page points: the edit
+/// conjugates its user-space change through the placement, so a 10-point move moves it 10 points
+/// on the page rather than 10 points in the icon's own coordinates.
+#[test]
+fn moving_and_resizing_a_graphic_inside_a_scaled_placement_use_page_points() {
+    let mut doc = text_page("q 2 0 0 2 100 100 cm 0 0 10 20 re f Q");
+    let icon = editable_objects(&doc, 0).unwrap().into_iter().find(|o| o.target.kind == ObjectKind::Graphic).unwrap();
+    assert!(close(icon.rect, [100.0, 100.0, 120.0, 140.0]), "{:?}", icon.rect);
+    move_objects(&mut doc, 0, &[icon.target], [10.0, 5.0]).unwrap();
+    let mut doc = reopen(&doc);
+    let after_move = page_graphics(&doc, 0).unwrap();
+    assert!(close(after_move[0].rect, [110.0, 105.0, 130.0, 145.0]), "{:?}", after_move[0].rect);
+    resize_graphic(&mut doc, 0, 0, [120.0, 120.0, 160.0, 200.0]).unwrap();
+    let doc = reopen(&doc);
+    let after_resize = page_graphics(&doc, 0).unwrap();
+    assert!(close(after_resize[0].rect, [120.0, 120.0, 160.0, 200.0]), "{:?}", after_resize[0].rect);
+}
+
+/// A resize names a graphic in the current inventory, needs a finite, positive box and refuses
+/// a box the graphic already has; a refusal changes nothing.
+#[test]
+fn resizing_a_graphic_refuses_a_missing_index_a_degenerate_box_and_a_no_op() {
+    let mut doc = text_page("q 100 100 20 20 re f Q");
+    let original = pdfcraft_cos::write_full(&doc, &SaveOptions::default()).unwrap();
+    assert!(resize_graphic(&mut doc, 0, 9, [0.0, 0.0, 10.0, 10.0]).unwrap_err().to_string().contains("has no graphic"));
+    assert!(resize_graphic(&mut doc, 0, 0, [0.0, 0.0, 0.0, 10.0]).is_err());
+    assert!(resize_graphic(&mut doc, 0, 0, [100.0, 100.0, 120.0, 120.0]).unwrap_err().to_string().contains("already"));
+    assert!(resize_graphic(&mut doc, 0, 0, [0.0, 0.0, 1e13, 1e13]).is_err(), "an out-of-range box is refused");
+    assert_eq!(pdfcraft_cos::write_full(&doc, &SaveOptions::default()).unwrap(), original);
+}

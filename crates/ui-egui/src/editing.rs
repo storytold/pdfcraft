@@ -175,25 +175,7 @@ impl PdfCraftApp {
         // Taken whatever happens to this edit, so it never carries over to another.
         let across_pages = std::mem::take(&mut self.views[i].session.marks_across_pages).filter(|_| annotated_pages(&edit).is_some());
         let label = edit.label();
-        let target_arrange_image = match &edit {
-            Edit::EditPageImage { page, index, change: pdfcraft_engine::ImageEdit::Arrange(_) } => {
-                let doc = self.session.get(id);
-                let target = doc.and_then(|d| d.page_images(*page).get(*index).cloned());
-                let ambiguous = doc.is_some_and(|d| {
-                    if let Some(t) = &target {
-                        d.page_images(*page)
-                            .iter()
-                            .filter(|img| img.name == t.name && img.object == t.object && rect_matches(img.rect, t.rect))
-                            .count()
-                            > 1
-                    } else {
-                        false
-                    }
-                });
-                target.map(|t| (t, ambiguous))
-            }
-            _ => None,
-        };
+        let target_arrange_image = arrange_image_target(self.session.get(id), &edit);
         let (form_before, page_count_before, had_xfa, signatures_before) = if let Some(d) = self.session.get(id) {
             (Some(std::sync::Arc::clone(&d.form)), d.info.pages.len(), d.xfa.is_some(), Some(std::sync::Arc::clone(&d.signatures)))
         } else {
@@ -1169,6 +1151,17 @@ fn rect_matches(a: [f64; 4], b: [f64; 4]) -> bool {
     a.iter().zip(b.iter()).all(|(x, y)| (x - y).abs() < 1e-3)
 }
 
+/// The picture an arrange edit moves, and whether another picture on its page looks the same
+/// (same name, object and box), before the edit is applied.
+fn arrange_image_target(doc: Option<&pdfcraft_engine::Document>, edit: &Edit) -> Option<(pdfcraft_engine::PageImage, bool)> {
+    let Edit::EditPageImage { page, index, change: pdfcraft_engine::ImageEdit::Arrange(_) } = edit else { return None };
+    let images = doc?.page_images(*page);
+    let target = images.get(*index).cloned()?;
+    let ambiguous =
+        images.iter().filter(|img| img.name == target.name && img.object == target.object && rect_matches(img.rect, target.rect)).count() > 1;
+    Some((target, ambiguous))
+}
+
 fn re_resolve_image_selection(
     view: &mut crate::DocView,
     page: usize,
@@ -1221,7 +1214,9 @@ fn content_page(edit: &Edit) -> Option<usize> {
         | Edit::UpdateContent { page, .. }
         | Edit::DeleteContent { page, .. }
         | Edit::ReplaceImage { page, .. }
-        | Edit::PasteObjects { page, .. } => Some(*page),
+        | Edit::PasteObjects { page, .. }
+        | Edit::ResizePageGraphic { page, .. }
+        | Edit::DeletePageGraphic { page, .. } => Some(*page),
         _ => None,
     }
 }
@@ -1838,6 +1833,10 @@ mod content_page_tests {
     fn single_page_content_edits_map_to_their_page() {
         let moved = Edit::MoveObjects { page: 3, objects: vec![ObjectTarget { kind: ObjectKind::Text, index: 0 }], offset: [1.0, 0.0] };
         assert_eq!(content_page(&moved), Some(3));
+        // Resizing and deleting artwork rewrite one page's content only.
+        for edit in [Edit::ResizePageGraphic { page: 2, index: 0, rect: [0.0, 0.0, 1.0, 1.0] }, Edit::DeletePageGraphic { page: 2, index: 0 }] {
+            assert_eq!(content_page(&edit), Some(2), "{edit:?}");
+        }
         assert_eq!(content_page(&Edit::RotatePages { pages: vec![0], degrees: 90 }), None);
         assert_eq!(content_page(&Edit::SetInfo { key: "Title".into(), value: "x".into() }), None);
     }
