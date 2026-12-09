@@ -129,5 +129,9 @@ fn shown_sheet(
             notes.push(lbl(tl!("Drawing scale changes. Use Actual size for full-scale plans.")));
         }
     }
+    // The sheet preview draws no free text, so text printed on the sheet (poster tile labels) is listed under it.
+    for t in &shown.texts {
+        notes.push(lbl(crate::i18n::fmt(tl!("Printed on this sheet: {text}"), &[("text", &t.text)])));
+    }
     PrintSheet::pages(paper, pages, readout).borders(borders).cuts(cuts).notes(notes)
 }
