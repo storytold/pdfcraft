@@ -9524,8 +9524,8 @@ milestone = "M12"
 status = "shipped"
 commands = ["doc.compare"]
 tools = ["doc_compare"]
-evidence = ["crates/compare/src/lib.rs::finds_changed_regions", "crates/compare/src/similarity.rs::identical_pictures_score_highest_and_more_damage_scores_lower", "crates/engine/src/tests.rs::comparing_two_versions_of_a_document", "crates/automation/tests/it/automation.rs::comparing_documents_through_tools"]
-notes = "Pages rendered at 72 dpi and compared page by page; differing regions shaded orange where no text change explains them. Automation also reports each page's structural similarity (SSIM on luma), null for a page that could not be compared; the GUI does not show it yet."
+evidence = ["crates/compare/src/lib.rs::finds_changed_regions", "crates/compare/src/similarity.rs::identical_pictures_score_highest_and_more_damage_scores_lower", "crates/engine/src/tests.rs::comparing_two_versions_of_a_document", "crates/automation/tests/it/automation.rs::comparing_documents_through_tools", "crates/ui-egui/tests/it/compare.rs::compare_panel_shows_each_pages_similarity", "crates/ui-egui/tests/it/compare.rs::compare_panel_says_how_many_pages_were_not_scored", "crates/ui-egui/src/workflows/compare_ui.rs::percent_never_reads_100_for_a_page_with_a_listed_difference"]
+notes = "Pages rendered at 72 dpi and compared page by page; differing regions shaded orange where no text change explains them. Automation also reports each page's structural similarity (SSIM on luma), null for a page that could not be compared. The Compare panel keeps a \"Page similarity\" section, collapsed at first, with one row per scored page (\"New file, page n: x% alike\"), never 100% for a page that differs or has a listed visual difference (the score is on luma, so a colour-only change can score 1), and a line saying how many pages in the compared range were not scored."
 
 [[feature]]
 id = "misc.compare-side-by-side"
