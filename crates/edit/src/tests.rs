@@ -7725,6 +7725,7 @@ fn right_alignment_is_not_inferred_for_sheared_mirrored_or_mid_line_text() {
     for src in [
         format!("BT /F2 10 Tf 1 0 0.6 0.8 440 700 Tm ({a12}) Tj 1 0 0.6 0.8 360 688 Tm ({a28}) Tj ET"),
         format!("BT /F2 10 Tf -100 Tz 1 0 0 1 500 700 Tm ({a12}) Tj 1 0 0 1 500 688 Tm ({a28}) Tj ET"),
+        format!("BT /F2 10 Tf -8 Tc 1 0 0 1 500 700 Tm ({a12}) Tj 1 0 0 1 500 688 Tm ({a28}) Tj ET"),
     ] {
         for style in [text::BlockStyle::default(), times.clone()] {
             let mut doc = text_page(&src);
@@ -7736,37 +7737,42 @@ fn right_alignment_is_not_inferred_for_sheared_mirrored_or_mid_line_text() {
             }
         }
     }
-    // The end of a paragraph that starts mid-line, after the sentence before it, with its last
-    // row reaching the margin: it is not right-aligned, and its first row does not move onto
-    // that sentence.
+    // The end of a paragraph that starts mid-line, with its last row reaching the margin: after
+    // the sentence before it, or after a label whose box takes in the space and so ends a little
+    // past the paragraph's start (a bold label in pdf.js bug1997343.pdf; a larger size here keeps it a
+    // block of its own). It is not right-aligned, and its first row does not move onto the text before it.
     let width = |s: &str| {
         let r = text::text_lines(&text_page(&format!("BT /F1 10 Tf 1 0 0 1 72 700 Tm ({s}) Tj ET")), 0).unwrap()[0].rect;
         r[2] - r[0]
     };
     let (start, next) = ("then the second sentence starts", "and runs on to the next row of the text, which reaches back to the left margin here");
     let x = 500.0 - width(start);
-    let src = format!(
-        "BT /F1 10 Tf 1 0 0 1 {} 700 Tm (End of the first one.) Tj ET BT /F1 10 Tf 1 0 0 1 {x} 700 Tm ({start}) Tj 1 0 0 1 {} 688 Tm ({next}) Tj ET",
-        x - 20.0 - width("End of the first one."),
-        500.0 - width(next)
-    );
-    let mut doc = text_page(&src);
-    let blocks = text::text_blocks(&doc, 0).unwrap();
-    let n = blocks.iter().position(|b| b.text.starts_with("then")).unwrap_or_else(|| panic!("{blocks:#?}"));
-    assert_eq!(blocks[n].rows.len(), 2, "{:?}", blocks[n].text);
-    let before_sentence = blocks.iter().filter(|b| b.text.starts_with("End")).map(|b| b.rect[2]).fold(f64::NEG_INFINITY, f64::max);
-    text::rewrite_block(
-        &mut doc,
-        0,
-        n,
-        Some("then the second, rather longer sentence starts and runs on to the next row of the text, which reaches back to the left margin here"),
-        &times,
-    )
-    .unwrap();
-    // The rewritten text on the sentence's line starts after it, not over it.
-    for l in text::text_lines(&reopen(&doc), 0).unwrap() {
-        if (l.rect[1] - 697.5).abs() < 3.0 && !l.text.starts_with("End") {
-            assert!(l.rect[0] >= before_sentence - 0.5, "{:?} starts at {}, the sentence before ends at {before_sentence}", l.text, l.rect[0]);
+    for (before, size, end) in [("End of the first one.", 10.0, x - 20.0), ("Theorem 1. ", 12.0, x + 3.8)] {
+        let src = format!(
+            "BT /F1 {size} Tf 1 0 0 1 {} 700 Tm ({before}) Tj ET BT /F1 10 Tf 1 0 0 1 {x} 700 Tm ({start}) Tj 1 0 0 1 {} 688 Tm ({next}) Tj ET",
+            end - width(before) * size / 10.0,
+            500.0 - width(next)
+        );
+        let mut doc = text_page(&src);
+        let blocks = text::text_blocks(&doc, 0).unwrap();
+        let n = blocks.iter().position(|b| b.text.starts_with("then")).unwrap_or_else(|| panic!("{before}: {blocks:#?}"));
+        assert_eq!(blocks[n].rows.len(), 2, "{before}: {:?}", blocks[n].text);
+        let before_end = blocks.iter().filter(|b| b.text.starts_with(&before[..3])).map(|b| b.rect[2]).fold(f64::NEG_INFINITY, f64::max);
+        text::rewrite_block(
+            &mut doc,
+            0,
+            n,
+            Some(
+                "then the second, rather longer sentence starts and runs on to the next row of the text, which reaches back to the left margin here",
+            ),
+            &times,
+        )
+        .unwrap();
+        // The rewritten text on that line starts after the text before it, not over it.
+        for l in text::text_lines(&reopen(&doc), 0).unwrap() {
+            if (l.rect[1] - 697.5).abs() < 3.0 && !l.text.starts_with(&before[..3]) {
+                assert!(l.rect[0] >= before_end - 5.0, "{before}: {:?} starts at {}, the text before ends at {before_end}", l.text, l.rect[0]);
+            }
         }
     }
 }

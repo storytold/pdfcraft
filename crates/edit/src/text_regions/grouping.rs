@@ -127,24 +127,32 @@ pub(crate) fn is_right_aligned(block: &TextBlock, lines: &[TextLine], size: f64)
         && !starts_mid_line(block, lines, size)
 }
 
-/// Whether `line` is set on an upright text space scaled alike in x and y, without shear and with a
-/// positive horizontal scale (`Tz`): only there do a row's advance and its box agree, which placing
-/// rewritten rows against a right edge relies on.
+/// Whether `line` is set on an upright text space scaled alike in x and y, without shear, with a
+/// positive horizontal scale (`Tz`) and advancing forward from its origin (a negative `Tc` can draw it
+/// backward): only there do a row's advance and its box agree, which placing rewritten rows against a
+/// right edge relies on.
 fn evenly_set(line: &TextLine) -> bool {
     let m = pdfcraft_content::Matrix(line.origin.tm).then(&pdfcraft_content::Matrix(line.origin.ctm)).0;
     let (x, y) = (m[0].hypot(m[1]), m[2].hypot(m[3]));
     let shear = (m[0] * m[2] + m[1] * m[3]).abs();
-    y > 0.0 && (x - y).abs() <= y * 1e-3 && shear <= x * y * 1e-3 && m[0] * m[3] - m[1] * m[2] > 0.0 && line.origin.state.scale > 0.0
+    y > 0.0
+        && (x - y).abs() <= y * 1e-3
+        && shear <= x * y * 1e-3
+        && m[0] * m[3] - m[1] * m[2] > 0.0
+        && line.origin.state.scale > 0.0
+        && m[4] <= line.rect[0] + line.size * y * 0.5
 }
 
-/// Whether other text ends just left of the block's first row, on the same line: the block then
-/// starts mid-line, as the end of a paragraph does after the sentence before it, and its ragged left
-/// edge says nothing about alignment.
+/// Whether other text starts left of the block's first row, on the same line, and ends just before
+/// its start or at most half the size past it (both boxes can take in the space between them): the
+/// block then starts mid-line, as the end of a paragraph does after the sentence before it or a
+/// statement after its label, and its ragged left edge says nothing about alignment.
 fn starts_mid_line(block: &TextBlock, lines: &[TextLine], size: f64) -> bool {
     let Some(first) = block.rows.first().and_then(|r| row_rect(r, lines)) else { return false };
     lines.iter().enumerate().any(|(i, l)| {
         !block.lines.contains(&i)
-            && l.rect[2] <= first[0] + size * 0.25
+            && l.rect[0] < first[0]
+            && l.rect[2] <= first[0] + size * 0.5
             && l.rect[2] >= first[0] - size * 3.0
             && l.rect[1].max(first[1]) < l.rect[3].min(first[3])
     })
