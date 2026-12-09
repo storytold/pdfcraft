@@ -112,6 +112,8 @@ pub enum Edit {
     DeleteBookmark {
         path: Vec<usize>,
     },
+    /// Delete every bookmark (#9406).
+    DeleteAllBookmarks,
     /// Move a bookmark to child `index` of `to_parent` (indices after removing it).
     MoveBookmark {
         from: Vec<usize>,

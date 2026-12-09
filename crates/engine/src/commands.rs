@@ -446,6 +446,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("bookmark.from_structure", "New bookmarks from structure", PAGES, None, Assembly, "list"),
     // Bookmarks from the lines set in chosen text styles, for headings that aren't tagged (#1693).
     c("bookmark.from_text_styles", "New bookmarks from text styles…", PAGES, None, Assembly, "list"),
+    // Every bookmark at once, as one undo step (#9406).
+    c("bookmark.delete_all", "Delete all bookmarks", PAGES, None, Assembly, "trash-2"),
     c("page.rotate", "Rotate pages clockwise", PAGES, None, Assembly, "rotate_cw"),
     c("page.rotate_ccw", "Rotate pages counterclockwise", PAGES, None, Assembly, "rotate_ccw"),
     c("page.delete", "Delete pages", PAGES, None, Assembly, "trash-2"),

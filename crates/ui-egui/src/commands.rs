@@ -679,6 +679,7 @@ impl PdfCraftApp {
             "bookmark.add" => self.bookmark_action(ctx, crate::panels::BmAction::New),
             "bookmark.from_structure" => self.bookmark_action(ctx, crate::panels::BmAction::FromStructure),
             "bookmark.from_text_styles" => self.bookmark_action(ctx, crate::panels::BmAction::FromTextStyles),
+            "bookmark.delete_all" => self.bookmark_action(ctx, crate::panels::BmAction::DeleteAll),
             "page.organize" => {
                 if let Some(v) = active.and_then(|i| self.views.get_mut(i)) {
                     if v.organize {
