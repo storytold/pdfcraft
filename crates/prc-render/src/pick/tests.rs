@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::{Projection, RenderOptions, render};
-use pdfcraft_prc::TriangleMesh;
+use craft_prc::TriangleMesh;
 
 /// A cube of half-size 1 at the origin, each face wound counter-clockwise from outside: faces
 /// +x, -x, +y, -y, +z, -z, two triangles each.

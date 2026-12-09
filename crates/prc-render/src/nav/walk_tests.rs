@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use pdfcraft_prc::TriangleMesh;
+use craft_prc::TriangleMesh;
 
 use super::*;
 use crate::nav::Axis;
