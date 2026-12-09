@@ -4,9 +4,9 @@
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use freakreader_engine::Edit;
-use freakreader_render::DestView;
-use freakreader_ui_egui::FreakReaderApp;
+use pidf_engine::Edit;
+use pidf_render::DestView;
+use pidf_ui_egui::PiDFApp;
 
 /// Three 300×400 pages, each with a line of Helvetica text at (40, 150), the first optionally
 /// turned by `rotate` (the others upright).
@@ -45,9 +45,9 @@ fn fixture_of(sizes: &[(u32, u32)], rotate: u16) -> Vec<u8> {
     out
 }
 
-fn harness(rotate: u16) -> Harness<'static, FreakReaderApp> {
+fn harness(rotate: u16) -> Harness<'static, PiDFApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
-        let mut app = FreakReaderApp::new();
+        let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("text.pdf", None, fixture(rotate)).expect("opens");
         app.set_option("left", "closed").unwrap();
@@ -60,7 +60,7 @@ fn harness(rotate: u16) -> Harness<'static, FreakReaderApp> {
 }
 
 /// Make a bookmark with ⌘B, as the Bookmarks button does, and say what it goes to.
-fn new_bookmark(h: &mut Harness<'static, FreakReaderApp>) -> (Option<usize>, DestView) {
+fn new_bookmark(h: &mut Harness<'static, PiDFApp>) -> (Option<usize>, DestView) {
     h.key_press_modifiers(Modifiers::COMMAND, Key::B);
     h.run_steps(3);
     let id = h.state().views[0].id;
@@ -137,7 +137,7 @@ fn a_bookmark_made_on_a_turned_page_pins_the_axis_the_window_scrolls_along() {
 }
 
 /// Turn the view a quarter at a time (View ▸ Rotate View) and let the layout settle.
-fn rotate_view(h: &mut Harness<'static, FreakReaderApp>, degrees: u16) {
+fn rotate_view(h: &mut Harness<'static, PiDFApp>, degrees: u16) {
     h.state_mut().views[0].rotation = degrees;
     h.run_steps(3);
     crate::support::settle(h);
@@ -193,10 +193,10 @@ fn a_bookmark_made_with_text_selected_in_a_turned_view_goes_to_the_corner_shown_
 
 #[test]
 fn a_bookmark_in_a_spread_of_unequal_pages_goes_to_the_page_crossing_the_top_of_the_window() {
-    use freakreader_ui_egui::canvas::PageLayout;
+    use pidf_ui_egui::canvas::PageLayout;
     // Pages 1 and 2 share a row; page 1 is shorter, so it is centred and starts below page 2's top.
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
-        let mut app = FreakReaderApp::new();
+        let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("spread.pdf", None, fixture_of(&[(300, 200), (300, 400), (300, 400)], 0)).expect("opens");
         app.set_option("left", "closed").unwrap();

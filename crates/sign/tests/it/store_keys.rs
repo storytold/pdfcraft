@@ -2,9 +2,9 @@
 //! checked on every platform: which certificate keys it lists, and how a CNG signature becomes
 //! the one a CMS signature carries.
 
-use freakreader_sign::keys::{DigestAlg, Scheme, StoreKey};
-use freakreader_sign::{PublicKey, SignError};
 use p256::ecdsa::signature::hazmat::PrehashSigner;
+use pidf_sign::keys::{DigestAlg, Scheme, StoreKey};
+use pidf_sign::{PublicKey, SignError};
 
 /// One key of every kind, with what the store must hold to sign for it.
 fn every_kind() -> Vec<(PublicKey, Option<StoreKey>)> {

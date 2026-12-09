@@ -8,7 +8,7 @@
 //! - `report [ARGS]` scores the analysis (`crates/render/examples/layout_oracle.rs`).
 //! - `test` runs the layout oracle's tests.
 //!
-//! The truth comes from DVI ([`freakreader_oracle::tex::layout`]): structure is bracketed by
+//! The truth comes from DVI ([`pidf_oracle::tex::layout`]): structure is bracketed by
 //! `\special`s that `dvitype` lists in shipping order. Each PDF is compiled again with the bracket
 //! package reduced to empty macros and must come out byte-identical, so the specials and the patches
 //! that place them moved nothing; every embedded font must be an AMS Type 1 font (OFL-1.1).
@@ -16,8 +16,8 @@
 use crate::gates::root;
 use crate::tex_oracle::{build_with, cargo};
 use anyhow::{Context, bail};
-use freakreader_oracle::tex::layout::{self, Kind, LayoutTruth, PaperInfo};
-use freakreader_oracle::tex::{Tex, WorkDir};
+use pidf_oracle::tex::layout::{self, Kind, LayoutTruth, PaperInfo};
+use pidf_oracle::tex::{Tex, WorkDir};
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 
 /// The paper list and the generated files, relative to the repository root.
 pub const DATA_DIR: &str = "crates/render/tests/data/layout/oracle";
-pub(crate) const PACKAGE: &str = "freakreaderlayout.sty";
+pub(crate) const PACKAGE: &str = "pidflayout.sty";
 /// Most pages one paper may have.
 const MAX_PAGES: usize = 12;
 
@@ -53,10 +53,10 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let rest = args.get(1..).unwrap_or_default();
     match args.first().map(String::as_str) {
         Some("generate") => generate(rest),
-        Some("report") => cargo(&["run", "-q", "-p", "freakreader-render", "--example", "layout_oracle", "--"], rest),
+        Some("report") => cargo(&["run", "-q", "-p", "pidf-render", "--example", "layout_oracle", "--"], rest),
         Some("test") => {
             let extra: Vec<String> = std::iter::once("--include-ignored".to_owned()).chain(rest.iter().cloned()).collect();
-            cargo(&["test", "-p", "freakreader-render", "--test", "it", "layout_", "--"], &extra)
+            cargo(&["test", "-p", "pidf-render", "--test", "it", "layout_", "--"], &extra)
         }
         _ => bail!("usage: cargo xtask layout-oracle generate [--check] [--keep] | report [ARGS] | test"),
     }
@@ -285,7 +285,7 @@ impl Writer<'_> {
         };
         let body = if env == "wide" && self.twocolumn { body.replacen("\\le", "\\\\ \\le", 1) } else { body.to_owned() };
         // On lines of their own so that no space lands beside a bracket.
-        let _ = write!(self.out, "%\n{open}\\freakreaderbegin{{{id}}}%\n{body}%\n\\freakreaderend{{{id}}}{close}\n");
+        let _ = write!(self.out, "%\n{open}\\pidfbegin{{{id}}}%\n{body}%\n\\pidfend{{{id}}}{close}\n");
         Ok(())
     }
 
@@ -310,8 +310,8 @@ impl Writer<'_> {
             }
             format!("\\begin{{tabular}}{{lrr}}\\hline\nname & size & count \\\\ \\hline\n{rows}\\hline\n\\end{{tabular}}")
         };
-        let cap = format!("\\freakreaderopen{{caption}}%\n\\caption{{{caption}}}\\par\n\\freakreaderclose{{caption}}%\n");
-        let body = format!("\\freakreaderopen{{float}}%\n{content}\\par\n\\freakreaderclose{{float}}%\n");
+        let cap = format!("\\pidfopen{{caption}}%\n\\caption{{{caption}}}\\par\n\\pidfclose{{caption}}%\n");
+        let body = format!("\\pidfopen{{float}}%\n{content}\\par\n\\pidfclose{{float}}%\n");
         // A table's caption goes above it, a figure's below.
         let inner = if what == "table" { format!("{cap}{body}") } else { format!("{body}{cap}") };
         let _ = write!(self.out, "\\begin{{{env}}}[{placement}]\\centering\n{inner}\\end{{{env}}}\n");
@@ -369,7 +369,7 @@ impl Writer<'_> {
                     bail!("`{line}`: itemize or enumerate");
                 }
                 let n = args.get(1).and_then(|n| n.parse::<usize>().ok()).unwrap_or(3);
-                let _ = writeln!(self.out, "\\begin{{{env}}}\\freakreaderenv{{item}}");
+                let _ = writeln!(self.out, "\\begin{{{env}}}\\pidfenv{{item}}");
                 for _ in 0..n {
                     let k = 1 + self.rng.below(2);
                     let _ = writeln!(self.out, "\\item {}", sentences(&mut self.rng, k));
@@ -393,7 +393,7 @@ fn source(paper: &Paper) -> anyhow::Result<String> {
     if let Some(g) = &paper.geometry {
         let _ = writeln!(w.out, "\\usepackage[{g}]{{geometry}}");
     }
-    let _ = write!(w.out, "\\usepackage{{freakreaderlayout}}\n\\pagestyle{{{}}}\n", paper.pagestyle);
+    let _ = write!(w.out, "\\usepackage{{pidflayout}}\n\\pagestyle{{{}}}\n", paper.pagestyle);
     // No inline formula breaks across lines, so a line's mathematics stays on it.
     // The item bullet from CMSY: the kernel's \\textbullet would load a TS1 (cm-super) font.
     w.out.push_str("\\renewcommand\\labelitemi{$\\bullet$}\n");
@@ -465,7 +465,7 @@ fn generate_in(args: &[String], scratch: &Path) -> anyhow::Result<()> {
         let pages = layout::build(&paper.id, &built.pages).with_context(|| format!("paper `{}`", paper.id))?;
         for p in &pages {
             let glyphs_unowned =
-                p.unowned.iter().filter(|&&i| matches!(p.items.get(i).map(|i| &i.mark), Some(freakreader_oracle::tex::Mark::Glyph { .. }))).count();
+                p.unowned.iter().filter(|&&i| matches!(p.items.get(i).map(|i| &i.mark), Some(pidf_oracle::tex::Mark::Glyph { .. }))).count();
             if glyphs_unowned > 0 {
                 bail!("paper `{}` page {}: {glyphs_unowned} glyphs belong to no block", paper.id, p.page);
             }
@@ -486,7 +486,7 @@ fn generate_in(args: &[String], scratch: &Path) -> anyhow::Result<()> {
     }
     let header = format!(
         "Generated by `cargo xtask layout-oracle generate` from papers.toml with {}. Do not edit.\n\
-         Rows: see freakreader_oracle::tex::layout::LayoutTruth. Positions in sp from the DVI origin.",
+         Rows: see pidf_oracle::tex::layout::LayoutTruth. Positions in sp from the DVI origin.",
         tex.version()
     );
     files.push(("truth.tsv".to_owned(), truth.to_tsv(&header).into_bytes()));

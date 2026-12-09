@@ -1,4 +1,4 @@
-//! Bridging the COS object model and `freakreader-crypt`: reading `/Encrypt` dictionaries and
+//! Bridging the COS object model and `pidf-crypt`: reading `/Encrypt` dictionaries and
 //! decrypting / encrypting the strings and streams of an object (§7.6.2).
 //!
 //! Not encrypted, per the spec: the `/Encrypt` dictionary itself, cross-reference streams, the
@@ -9,8 +9,8 @@
 
 use std::cell::Cell;
 
-use freakreader_crypt::{EncryptDict, Method, SecurityHandler, StreamKind};
-use freakreader_filters::MAX_CHAIN;
+use pidf_crypt::{EncryptDict, Method, SecurityHandler, StreamKind};
+use pidf_filters::MAX_CHAIN;
 
 use crate::document::Held;
 use crate::{Dict, Document, Object, PdfString, Stream};

@@ -1,13 +1,13 @@
 //! Organize ▸ Split two-page spreads: a scanned page that holds two book pages side by side
-//! becomes two pages, each cropped to one half (see `freakreader_organize::split_pages_in_two`).
+//! becomes two pages, each cropped to one half (see `pidf_organize::split_pages_in_two`).
 //!
 //! This module decides which pages to split and where: the visible page as displayed (its crop
 //! box, `/Rotate` and `/UserUnit`), a fixed fraction of its width or a gutter found in a small
 //! raster of it, and the margin each half keeps away from the split line. The halves are then
 //! worked out in the page's own user space, which is all the organize layer sees.
 
-use freakreader_organize::{PageSplit, SplitAxis};
-use freakreader_render::{PageRenderer, RenderConfig, RenderRequest, RequestKind};
+use pidf_organize::{PageSplit, SplitAxis};
+use pidf_render::{PageRenderer, RenderConfig, RenderRequest, RequestKind};
 
 use crate::{DocId, EditError, Session};
 
@@ -216,9 +216,9 @@ pub fn gutter_of_page(renderer: &mut PageRenderer, page: usize, size: (f64, f64)
 /// The pages `options` chooses, 0-based: the range (every page when none is given), less those
 /// that aren't wider than `min_ratio` when only landscape pages are wanted. A page taller than it
 /// is wide is split only when the range names it and only-landscape is off.
-pub fn chosen_pages(doc: &freakreader_cos::Document, options: &SpreadOptions) -> Result<Vec<usize>, EditError> {
+pub fn chosen_pages(doc: &pidf_cos::Document, options: &SpreadOptions) -> Result<Vec<usize>, EditError> {
     check_options(options)?;
-    let pages = freakreader_model::pages(doc);
+    let pages = pidf_model::pages(doc);
     let n = pages.len();
     let range: Vec<usize> = match &options.pages {
         Some(p) => {
@@ -318,10 +318,10 @@ impl Session {
         if let Some(only) = only {
             chosen.retain(|p| only.contains(p));
         }
-        if chosen.len() > freakreader_organize::MAX_SPLIT_PAGES {
+        if chosen.len() > pidf_organize::MAX_SPLIT_PAGES {
             return Err(EditError::Invalid(format!(
                 "at most {} pages can be split at once; {} were chosen: choose a smaller page range",
-                freakreader_organize::MAX_SPLIT_PAGES,
+                pidf_organize::MAX_SPLIT_PAGES,
                 chosen.len()
             )));
         }
@@ -333,7 +333,7 @@ impl Session {
             )),
             SplitPosition::Fixed(_) => None,
         };
-        let pages = freakreader_model::pages(cos);
+        let pages = pidf_model::pages(cos);
         let mut plans = Vec::with_capacity(chosen.len());
         for i in chosen {
             let plan = match (options.position, renderer.as_mut()) {
@@ -370,11 +370,7 @@ impl Session {
     /// Split two-page spreads: plan as [`Session::plan_spreads`], then split every planned page
     /// in one undoable [`crate::Edit::SplitSpreads`]. Returns the plans and what became of each
     /// page. Choosing no page is refused.
-    pub fn split_spreads(
-        &mut self,
-        id: DocId,
-        options: &SpreadOptions,
-    ) -> Result<(Vec<SpreadPlan>, Vec<freakreader_organize::SplitPage>), EditError> {
+    pub fn split_spreads(&mut self, id: DocId, options: &SpreadOptions) -> Result<(Vec<SpreadPlan>, Vec<pidf_organize::SplitPage>), EditError> {
         let plans = self.plan_spreads(id, options)?;
         if plans.is_empty() {
             return Err(EditError::Invalid(if options.landscape_only {
@@ -392,21 +388,21 @@ impl Session {
 
 /// Run [`crate::Edit::SplitSpreads`] on a working copy.
 pub(crate) fn run(
-    doc: &mut freakreader_cos::Document,
+    doc: &mut pidf_cos::Document,
     splits: &[(usize, f64)],
     margin: f64,
     order: ReadingOrder,
-) -> Result<Vec<freakreader_organize::SplitPage>, EditError> {
+) -> Result<Vec<pidf_organize::SplitPage>, EditError> {
     if !(margin.is_finite() && (0.0..=MAX_SPLIT_MARGIN).contains(&margin)) {
         return Err(EditError::Invalid(format!("the margin must be between 0 and {MAX_SPLIT_MARGIN} points")));
     }
-    let pages = freakreader_model::pages(doc);
+    let pages = pidf_model::pages(doc);
     let mut cuts = Vec::with_capacity(splits.len());
     for (page, fraction) in splits {
         let p = pages.get(*page).ok_or_else(|| EditError::Invalid(format!("page {} does not exist", page.saturating_add(1))))?;
         cuts.push(split_of(p.crop(doc), p.rotation(doc), p.user_unit(doc), *page, *fraction, margin, order)?);
     }
-    let out = freakreader_organize::split_pages_in_two(doc, &cuts)?;
+    let out = pidf_organize::split_pages_in_two(doc, &cuts)?;
     for p in &out {
         for line in &p.first_only {
             doc.note_repair(format!("split page {}: {line}", p.page.saturating_add(1)));

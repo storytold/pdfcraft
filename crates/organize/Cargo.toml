@@ -1,5 +1,5 @@
 [package]
-name = "freakreader-organize"
+name = "pidf-organize"
 description = "Page and document-structure edits: rotate, delete, move, insert pages; document info"
 version.workspace = true
 edition.workspace = true
@@ -9,10 +9,10 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-freakreader-content = { workspace = true }
-freakreader-cos = { workspace = true }
+pidf-content = { workspace = true }
+pidf-cos = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
-freakreader-oracle = { workspace = true }
+pidf-oracle = { workspace = true }
 hayro-syntax = { workspace = true }

@@ -106,37 +106,37 @@ pub struct InterpreterSettings {
     /// Note that this feature is currently not fully implemented yet, so some
     /// annotations might be missing.
     pub render_annotations: bool,
-    /// FreakReader patch: hide comments (markup annotations) but keep form fields (`/Widget`)
+    /// PiDF patch: hide comments (markup annotations) but keep form fields (`/Widget`)
     /// and links, for the viewer's "Hide all comments".
     pub hide_comments: bool,
-    /// FreakReader patch: viewer overrides for optional content groups (object number, generation,
+    /// PiDF patch: viewer overrides for optional content groups (object number, generation,
     /// visible), applied on top of the document's default configuration (Layers panel toggles).
     pub ocg_overrides: Arc<Vec<(i32, i32, bool)>>,
-    /// FreakReader patch (103): apply the default configuration's auto state for the View event
+    /// PiDF patch (103): apply the default configuration's auto state for the View event
     /// (`/AS` usage applications with `/Event /View`, ISO 32000-2 §8.11.4.4) before
     /// `ocg_overrides`. On by default: that is the state for viewing. Off for output made for
     /// printing, which the View event is not.
     pub view_auto_state: bool,
-    /// FreakReader patch (105): viewer overrides for annotations (object number, generation, shown),
+    /// PiDF patch (105): viewer overrides for annotations (object number, generation, shown),
     /// applied in place of their Hidden and NoView flags: what a document's scripts show and
     /// hide while it is read (frames of an animation), without changing the document.
     pub annotation_overrides: Arc<Vec<(i32, i32, bool)>>,
-    /// FreakReader patch (106): annotations the viewer draws with a form XObject as their normal
+    /// PiDF patch (106): annotations the viewer draws with a form XObject as their normal
     /// appearance (object number and generation of the annotation, then of the form), in their
     /// own `/Rect`: a push button a document's script gave another icon (`buttonSetIcon`) while
     /// it is read, without changing the document. An override naming an object that isn't a form
     /// draws nothing (the script cleared the icon).
     pub appearance_overrides: Arc<Vec<(i32, i32, i32, i32)>>,
-    /// FreakReader patch: once this is `true`, interpretation stops before the next content
+    /// PiDF patch: once this is `true`, interpretation stops before the next content
     /// operator. What was drawn is then incomplete, so only set it when the output will be
     /// thrown away (a viewer's render whose result nobody can receive any more).
     pub cancelled: Option<Arc<AtomicBool>>,
-    /// FreakReader patch: a low-detail render for previews (page backdrops, thumbnails). Images
+    /// PiDF patch: a low-detail render for previews (page backdrops, thumbnails). Images
     /// that would cover only a few device pixels are skipped: redrawing them at full detail
     /// costs a decode and a resample each for pixels nobody can see. Never set it for a final
     /// render (tiles, whole pages, print, export).
     pub preview: bool,
-    /// FreakReader patch (73): the steps of JBIG2 decoding a page's images may take between them
+    /// PiDF patch (73): the steps of JBIG2 decoding a page's images may take between them
     /// ([`hayro_syntax::MAX_PAGE_JBIG2_WORK`] by default). Images past it aren't drawn, nor images
     /// whose masks are past it, each with [`InterpreterWarning::ContentTruncated`].
     pub jbig2_work: u64,
@@ -179,26 +179,26 @@ pub enum InterpreterWarning {
     UnsupportedFont,
     /// An image failed to decode.
     ImageDecodeFailure,
-    /// FreakReader patch (18): a page content stream was skipped after exhausting its safety budget.
+    /// PiDF patch (18): a page content stream was skipped after exhausting its safety budget.
     /// Patch (73): or an image was left out for the page's JBIG2 allowance, or because its JBIG2
     /// mask is past the allowance or one of the decoder's limits.
     ContentTruncated,
-    /// FreakReader patch (55): a colour could not be computed (a colour space that cannot be
+    /// PiDF patch (55): a colour could not be computed (a colour space that cannot be
     /// read, or a Separation or DeviceN tint transform that cannot be evaluated) and was painted
     /// in a fallback colour. Reported at most once per content stream.
     ColorFallback,
-    /// FreakReader patch (80): an image's `/Indexed` colour space is malformed (ISO 32000-2
+    /// PiDF patch (80): an image's `/Indexed` colour space is malformed (ISO 32000-2
     /// §8.6.6.3). The image was drawn recovered (indices past a short lookup table in black, a
     /// `hival` past 255 taken as 255, a real one truncated), or, with a `hival` below zero or not a
     /// number, in DeviceGray; with no lookup table at all it was not drawn.
     MalformedIndexedImage,
-    /// FreakReader patch (90): a Type 3 font without `/Widths` (or `/FirstChar`/`/LastChar`),
+    /// PiDF patch (90): a Type 3 font without `/Widths` (or `/FirstChar`/`/LastChar`),
     /// which ISO 32000-2 Table 110 requires, was selected; its glyphs advance by the widths
     /// their glyph procedures set with `d0`/`d1`. Reported each time such a font is selected.
     Type3WidthsMissing,
 }
 
-/// FreakReader patch (73): ends a page's JBIG2 allowance with the page, so that what decodes on its
+/// PiDF patch (73): ends a page's JBIG2 allowance with the page, so that what decodes on its
 /// thread afterwards has no page to run out on.
 struct PageJbig2Work;
 
@@ -214,12 +214,12 @@ pub fn interpret_page<'a>(
     context: &mut Context<'a>,
     device: &mut impl Device<'a>,
 ) {
-    // FreakReader patch (73): a context used again is another page.
+    // PiDF patch (73): a context used again is another page.
     hayro_syntax::set_page_jbig2_work(context.settings.jbig2_work);
     let _allowance = PageJbig2Work;
     let resources = page.resources();
     let mut content = page.content_reader();
-    // FreakReader patch: the page's own contents count against its content budget too, where they
+    // PiDF patch: the page's own contents count against its content budget too, where they
     // are decoded whole. Streamed content is only ever held a window at a time.
     crate::context::charge_content(content.materialized_len());
     interpret_content(&mut content, resources, context, device);
@@ -227,14 +227,14 @@ pub fn interpret_page<'a>(
     if context.settings.render_annotations
         && let Some(annot_arr) = page.raw().get::<Array<'_>>(ANNOTS)
     {
-        // FreakReader patch (29): bracket the annotations so devices can tell their paints from
+        // PiDF patch (29): bracket the annotations so devices can tell their paints from
         // the document's own (the reading-colours setting recolours the document, not comments).
         device.begin_annotations();
-        // FreakReader patch (86): form fields' widgets are drawn after the page's other
+        // PiDF patch (86): form fields' widgets are drawn after the page's other
         // annotations, each group in `/Annots` order, as other readers draw them: a filled
         // comment listed after a check box covered the box. ISO 32000-2 doesn't order the two.
         // Two passes over the array, so nothing is held for every entry of a long one.
-        // FreakReader patch (105): each annotation with its object, so the viewer can show or hide
+        // PiDF patch (105): each annotation with its object, so the viewer can show or hide
         // it by its object (`annotation_overrides`). An entry that isn't a dictionary is
         // skipped; it no longer ends the list.
         let xref = context.xref;
@@ -251,8 +251,8 @@ pub fn interpret_page<'a>(
             let flags = annot.get::<u32>(F).unwrap_or(0);
 
             // Annotation should be hidden (Hidden = bit 2, NoView = bit 6).
-            // FreakReader patch: NoView was not honoured upstream.
-            // FreakReader patch (105): the viewer's override, when it has one, decides instead.
+            // PiDF patch: NoView was not honoured upstream.
+            // PiDF patch (105): the viewer's override, when it has one, decides instead.
             let overridden = obj.and_then(|r| {
                 context
                     .settings
@@ -264,7 +264,7 @@ pub fn interpret_page<'a>(
             if overridden.unwrap_or(flags & (2 | 32) != 0) {
                 continue;
             }
-            // FreakReader patch (56): Invisible (bit 1) hides an annotation of a type that isn't one
+            // PiDF patch (56): Invisible (bit 1) hides an annotation of a type that isn't one
             // of the standard ones (ISO 32000-2 Table 167), and a popup has no appearance of its
             // own (§12.5.6.14): the viewer shows it as a window for its parent, not on the page.
             let subtype = annot.get::<hayro_syntax::object::Name<'_>>(SUBTYPE);
@@ -273,7 +273,7 @@ pub fn interpret_page<'a>(
             {
                 continue;
             }
-            // FreakReader patch (81): a reply of type R (a markup annotation with an `/IRT` to the
+            // PiDF patch (81): a reply of type R (a markup annotation with an `/IRT` to the
             // annotation it answers and an `/RT` other than `/Group`; R is the default, so a
             // missing, unknown or malformed `/RT` reads as R) is not drawn, whatever its
             // appearance or flags: "Interactive PDF processors shall not display replies to an
@@ -286,16 +286,16 @@ pub fn interpret_page<'a>(
             {
                 continue;
             }
-            // FreakReader patch: "Hide all comments" keeps widgets and links.
+            // PiDF patch: "Hide all comments" keeps widgets and links.
             if context.settings.hide_comments
                 && !matches!(annot.get::<hayro_syntax::object::Name<'_>>(SUBTYPE).as_deref(), Some(b"Widget" | b"Link"))
             {
                 continue;
             }
 
-            // FreakReader patch: `/N` may be a stream or a dictionary of appearance states selected
+            // PiDF patch: `/N` may be a stream or a dictionary of appearance states selected
             // by `/AS` (checkboxes, radio buttons, …). Upstream only handled the stream form.
-            // FreakReader patch (106): the viewer may draw it with another form instead
+            // PiDF patch (106): the viewer may draw it with another form instead
             // (`appearance_overrides`).
             // An override naming an object that isn't a form draws nothing: a script cleared the
             // button's icon.
@@ -349,7 +349,7 @@ pub fn interpret_page<'a>(
                 // corner with the greatest x and y coordinates) of the
                 // transformed appearance box to the corresponding corners
                 // of the annotation’s rectangle.
-                // FreakReader patch: the translation is taken after scaling (it was
+                // PiDF patch: the translation is taken after scaling (it was
                 // `/Rect.x0 - box.x0`, right only for a box at the origin or a scale of 1).
                 let (sx, sy) = (
                     annot_rect.width() / transformed_rect.width(),
@@ -363,7 +363,7 @@ pub fn interpret_page<'a>(
                     annot_rect.x0 - sx * transformed_rect.x0,
                     annot_rect.y0 - sy * transformed_rect.y0,
                 ]);
-                // FreakReader patch (59): NoRotate (bit 5) keeps the appearance upright as the page is
+                // PiDF patch (59): NoRotate (bit 5) keeps the appearance upright as the page is
                 // displayed (ISO 32000-2 §12.5.3).
                 let affine = if flags & 16 != 0 && no_rotate_applies(&annot) {
                     no_rotate_turn(page.rotation(), &annot_rect) * affine
@@ -371,7 +371,7 @@ pub fn interpret_page<'a>(
                     affine
                 };
 
-                // FreakReader patch: a /BBox or /Matrix that collapses the appearance box to a line
+                // PiDF patch: a /BBox or /Matrix that collapses the appearance box to a line
                 // or a point leaves nothing to map onto /Rect: the scales above divide by zero,
                 // and the infinite or NaN matrix reached the device with everything the
                 // appearance draws. Clipped to such a box the appearance shows nothing, so skip
@@ -395,7 +395,7 @@ pub fn interpret_page<'a>(
                 context.pop_root_transform();
                 context.restore_state(device);
             } else if annot.get::<hayro_syntax::object::Name<'_>>(SUBTYPE).as_deref() == Some(b"Highlight") {
-                // FreakReader patch: a Highlight without a usable normal appearance was not drawn.
+                // PiDF patch: a Highlight without a usable normal appearance was not drawn.
                 draw_highlight_without_appearance(&annot, context, device);
             }
         }
@@ -404,7 +404,7 @@ pub fn interpret_page<'a>(
     }
 }
 
-/// FreakReader patch (56): whether `subtype` is one of the standard annotation types of
+/// PiDF patch (56): whether `subtype` is one of the standard annotation types of
 /// ISO 32000-2 Table 171.
 fn is_standard_annotation_type(subtype: &[u8]) -> bool {
     matches!(
@@ -440,8 +440,8 @@ fn is_standard_annotation_type(subtype: &[u8]) -> bool {
     )
 }
 
-/// FreakReader patch (59): whether the NoRotate flag turns this annotation's appearance. Form fields
-/// and links are left in `/Rect`: FreakReader takes their click targets from it.
+/// PiDF patch (59): whether the NoRotate flag turns this annotation's appearance. Form fields
+/// and links are left in `/Rect`: PiDF takes their click targets from it.
 fn no_rotate_applies(annot: &Dict<'_>) -> bool {
     !matches!(
         annot.get::<hayro_syntax::object::Name<'_>>(SUBTYPE).as_deref(),
@@ -449,7 +449,7 @@ fn no_rotate_applies(annot: &Dict<'_>) -> bool {
     )
 }
 
-/// FreakReader patch (59): the user-space turn that keeps a NoRotate annotation upright on a page
+/// PiDF patch (59): the user-space turn that keeps a NoRotate annotation upright on a page
 /// with `/Rotate`. The page is shown turned clockwise, so the appearance (already fitted to
 /// `/Rect`) is turned as far counterclockwise about the rectangle's upper-left corner, which stays
 /// where it is on the page (ISO 32000-2 §12.5.3). Its width then runs across the displayed page
@@ -465,8 +465,8 @@ fn no_rotate_turn(rotation: Rotation, rect: &kurbo::Rect) -> Affine {
     Affine::new([cos, sin, -sin, cos, x - (cos * x - sin * y), y - (sin * x + cos * y)])
 }
 
-/// FreakReader patch: the normal appearance of a Highlight annotation that has none (ISO 32000-2
-/// §12.5.6.10), drawn as FreakReader draws its own highlights (freakreader-annot): each /QuadPoints
+/// PiDF patch: the normal appearance of a Highlight annotation that has none (ISO 32000-2
+/// §12.5.6.10), drawn as PiDF draws its own highlights (pidf-annot): each /QuadPoints
 /// quadrilateral filled with /C at /CA opacity, blended with Multiply so the marked-up content
 /// stays legible. /QuadPoints that aren't groups of eight numbers, or a /C that isn't a gray, RGB
 /// or CMYK colour (absent or empty means transparent), draw nothing.
@@ -519,7 +519,7 @@ fn draw_highlight_without_appearance<'a>(
     context.restore_state(device);
 }
 
-/// FreakReader patch (38): the colour space `cs` or `CS` selects by `name`: a device space, else
+/// PiDF patch (38): the colour space `cs` or `CS` selects by `name`: a device space, else
 /// the `/ColorSpace` resource `name`. A device space, named directly or by a resource, is
 /// replaced by its default from `defaults` (ISO 32000-2 §8.6.5.6).
 fn named_color_space<'a>(
@@ -552,44 +552,44 @@ fn interpret_window<'a>(
     context: &mut Context<'a>,
     device: &mut impl Device<'a>,
 ) {
-    // FreakReader patch (38): the resources' DefaultGray, DefaultRGB and DefaultCMYK replace the
+    // PiDF patch (38): the resources' DefaultGray, DefaultRGB and DefaultCMYK replace the
     // device spaces that colour operators and images select (ISO 32000-2 §8.6.5.6).
     let defaults = DefaultColorSpaces::new(resources, &context.interpreter_cache.object_cache);
     while let Some(op) = ops.next() {
-        // FreakReader patch: stop when the caller cancelled (see `InterpreterSettings::cancelled`).
+        // PiDF patch: stop when the caller cancelled (see `InterpreterSettings::cancelled`).
         if context.settings.cancelled.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {
             break;
         }
         match op {
             TypedInstruction::SaveState(_) => context.save_state(),
-            // FreakReader patch (68): in a form or an appearance stream, a `Q` with no `q` of that
+            // PiDF patch (68): in a form or an appearance stream, a `Q` with no `q` of that
             // stream to match is ignored, so it cannot pop the states of the content that drew
             // it. Page content keeps its old behaviour (`stream_floor` stays 0 there).
             TypedInstruction::RestoreState(_) if context.stream_floor_reached() => {
                 warn!("ignored a `Q` with no matching `q` in its content stream");
             }
             TypedInstruction::StrokeColorDeviceRgb(s) => {
-                // FreakReader patch (38): DeviceRGB, or the DefaultRGB that replaces it.
+                // PiDF patch (38): DeviceRGB, or the DefaultRGB that replaces it.
                 context.get_mut().graphics_state.stroke_cs = defaults.device(DeviceFamily::Rgb);
                 context.get_mut().graphics_state.stroke_color =
                     smallvec![s.0.as_f32(), s.1.as_f32(), s.2.as_f32()];
                 context.get_mut().graphics_state.stroke_pattern = None;
             }
             TypedInstruction::StrokeColorDeviceGray(s) => {
-                // FreakReader patch (38): DeviceGray, or the DefaultGray that replaces it.
+                // PiDF patch (38): DeviceGray, or the DefaultGray that replaces it.
                 context.get_mut().graphics_state.stroke_cs = defaults.device(DeviceFamily::Gray);
                 context.get_mut().graphics_state.stroke_color = smallvec![s.0.as_f32()];
                 context.get_mut().graphics_state.stroke_pattern = None;
             }
             TypedInstruction::StrokeColorCmyk(s) => {
-                // FreakReader patch (38): DeviceCMYK, or the DefaultCMYK that replaces it.
+                // PiDF patch (38): DeviceCMYK, or the DefaultCMYK that replaces it.
                 context.get_mut().graphics_state.stroke_cs = defaults.device(DeviceFamily::Cmyk);
                 context.get_mut().graphics_state.stroke_color =
                     smallvec![s.0.as_f32(), s.1.as_f32(), s.2.as_f32(), s.3.as_f32()];
                 context.get_mut().graphics_state.stroke_pattern = None;
             }
             TypedInstruction::LineWidth(w) => {
-                // FreakReader patch (61): see `convert_line_width`.
+                // PiDF patch (61): see `convert_line_width`.
                 context.get_mut().graphics_state.stroke_props.line_width =
                     convert_line_width(w.0.as_f32());
             }
@@ -649,20 +649,20 @@ fn interpret_window<'a>(
                 fill_stroke_path(context, device, FillRule::NonZero);
             }
             TypedInstruction::NonStrokeColorDeviceGray(s) => {
-                // FreakReader patch (38): DeviceGray, or the DefaultGray that replaces it.
+                // PiDF patch (38): DeviceGray, or the DefaultGray that replaces it.
                 context.get_mut().graphics_state.none_stroke_cs = defaults.device(DeviceFamily::Gray);
                 context.get_mut().graphics_state.non_stroke_color = smallvec![s.0.as_f32()];
                 context.get_mut().graphics_state.non_stroke_pattern = None;
             }
             TypedInstruction::NonStrokeColorDeviceRgb(s) => {
-                // FreakReader patch (38): DeviceRGB, or the DefaultRGB that replaces it.
+                // PiDF patch (38): DeviceRGB, or the DefaultRGB that replaces it.
                 context.get_mut().graphics_state.none_stroke_cs = defaults.device(DeviceFamily::Rgb);
                 context.get_mut().graphics_state.non_stroke_color =
                     smallvec![s.0.as_f32(), s.1.as_f32(), s.2.as_f32()];
                 context.get_mut().graphics_state.non_stroke_pattern = None;
             }
             TypedInstruction::NonStrokeColorCmyk(s) => {
-                // FreakReader patch (38): DeviceCMYK, or the DefaultCMYK that replaces it.
+                // PiDF patch (38): DeviceCMYK, or the DefaultCMYK that replaces it.
                 context.get_mut().graphics_state.none_stroke_cs = defaults.device(DeviceFamily::Cmyk);
                 context.get_mut().graphics_state.non_stroke_color =
                     smallvec![s.0.as_f32(), s.1.as_f32(), s.2.as_f32(), s.3.as_f32()];
@@ -671,7 +671,7 @@ fn interpret_window<'a>(
             TypedInstruction::LineTo(m) => {
                 if !context.path().elements().is_empty() {
                     begin_subpath_after_close(context);
-                    // FreakReader patch (61): a segment to the point it starts from is kept as it
+                    // PiDF patch (61): a segment to the point it starts from is kept as it
                     // is. Upstream nudged its end a ten-thousandth of a point to the right so
                     // round caps drew a dot, which also gave butt and square caps a direction
                     // to draw in; `stroke_path_impl` now handles degenerate subpaths.
@@ -755,10 +755,10 @@ fn interpret_window<'a>(
                 // Ignore for now.
             }
             TypedInstruction::ColorSpaceStroke(c) => {
-                // FreakReader patch (38): see `named_color_space`.
-                // FreakReader patch (55): a space that cannot be read is drawn in DeviceGray, as
+                // PiDF patch (38): see `named_color_space`.
+                // PiDF patch (55): a space that cannot be read is drawn in DeviceGray, as
                 // before, and the fallback is reported.
-                // FreakReader patch (80): an Indexed space with no lookup table counts as one that
+                // PiDF patch (80): an Indexed space with no lookup table counts as one that
                 // cannot be read, as upstream.
                 let cs = named_color_space(c.0, resources, &defaults, context)
                     .filter(|cs| !cs.is_tableless_indexed())
@@ -766,7 +766,7 @@ fn interpret_window<'a>(
                         crate::color::note_color_fallback();
                         ColorSpace::device_gray()
                     });
-                // FreakReader patch (80): so is an Indexed space drawn recovered (indices past a
+                // PiDF patch (80): so is an Indexed space drawn recovered (indices past a
                 // short table drawn black, a `hival` clamped or truncated; see `Indexed::new`).
                 if cs.is_recovered_indexed() {
                     crate::color::note_color_fallback();
@@ -779,10 +779,10 @@ fn interpret_window<'a>(
                 context.get_mut().graphics_state.stroke_cs = cs;
             }
             TypedInstruction::ColorSpaceNonStroke(c) => {
-                // FreakReader patch (38): see `named_color_space`.
-                // FreakReader patch (55): a space that cannot be read is drawn in DeviceGray, as
+                // PiDF patch (38): see `named_color_space`.
+                // PiDF patch (55): a space that cannot be read is drawn in DeviceGray, as
                 // before, and the fallback is reported.
-                // FreakReader patch (80): an Indexed space with no lookup table counts as one that
+                // PiDF patch (80): an Indexed space with no lookup table counts as one that
                 // cannot be read, as upstream.
                 let cs = named_color_space(c.0, resources, &defaults, context)
                     .filter(|cs| !cs.is_tableless_indexed())
@@ -790,7 +790,7 @@ fn interpret_window<'a>(
                         crate::color::note_color_fallback();
                         ColorSpace::device_gray()
                     });
-                // FreakReader patch (80): so is an Indexed space drawn recovered (indices past a
+                // PiDF patch (80): so is an Indexed space drawn recovered (indices past a
                 // short table drawn black, a `hival` clamped or truncated; see `Indexed::new`).
                 if cs.is_recovered_indexed() {
                     crate::color::note_color_fallback();
@@ -804,7 +804,7 @@ fn interpret_window<'a>(
             }
             TypedInstruction::DashPattern(p) => {
                 context.get_mut().graphics_state.stroke_props.dash_offset = p.1.as_f32();
-                // FreakReader patch (61): see `convert_dash_array`.
+                // PiDF patch (61): see `convert_dash_array`.
                 context.get_mut().graphics_state.stroke_props.dash_array =
                     convert_dash_array(p.0.iter::<f32>());
             }
@@ -863,7 +863,7 @@ fn interpret_window<'a>(
 
                 device.begin_marked_content(bdc.0, mcid);
 
-                // FreakReader patch (25): hand the device the sequence's `/ActualText`, from an inline
+                // PiDF patch (25): hand the device the sequence's `/ActualText`, from an inline
                 // property list or one named in the resources' `/Properties`.
                 let actual = dict_or_stream(bdc.1)
                     .map(|(props, _)| props.clone())
@@ -1024,7 +1024,7 @@ fn interpret_window<'a>(
             TypedInstruction::ShapeGlyph(_) => {}
             TypedInstruction::XObject(x) => {
                 let cache = context.interpreter_cache.object_cache.clone();
-                // FreakReader patch: decoded images are cached per quality (preview or final).
+                // PiDF patch: decoded images are cached per quality (preview or final).
                 let decoded_cache = context
                     .interpreter_cache
                     .decoded_cache
@@ -1037,7 +1037,7 @@ fn interpret_window<'a>(
                         &cache,
                         Some(&decoded_cache),
                         transfer_function.clone(),
-                        // FreakReader patch (38): an image in a device space draws in its default.
+                        // PiDF patch (38): an image in a device space draws in its default.
                         &defaults,
                     )
                 }) {
@@ -1048,7 +1048,7 @@ fn interpret_window<'a>(
                 let warning_sink = context.settings.warning_sink.clone();
                 let transfer_function = context.get().graphics_state.transfer_function.clone();
                 let cache = context.interpreter_cache.object_cache.clone();
-                // FreakReader patch (80): an inline image naming a resource colour space that is an
+                // PiDF patch (80): an inline image naming a resource colour space that is an
                 // Indexed space whose `hival` has no reading is reported, as `ImageXObject::new`
                 // reports one given in place; the image falls back as upstream. Only the array's
                 // name and `hival` are read here, never its lookup table: a recovered space is
@@ -1066,8 +1066,8 @@ fn interpret_window<'a>(
                 {
                     warning_sink(InterpreterWarning::MalformedIndexedImage);
                 }
-                // FreakReader patch: inline images are not cached (see `DecodedImageKey`).
-                // FreakReader patch (38): an inline image in a device space, named directly or by a
+                // PiDF patch: inline images are not cached (see `DecodedImageKey`).
+                // PiDF patch (38): an inline image in a device space, named directly or by a
                 // resource, draws in its default.
                 if let Some(x_object) = ImageXObject::new(
                     i.0,
@@ -1096,7 +1096,7 @@ fn interpret_window<'a>(
                     .get_shading(s.0)
                     .and_then(|o| {
                         let (dict, stream) = dict_or_stream(&o)?;
-                        // FreakReader patch (38): a shading in a device space draws in its default.
+                        // PiDF patch (38): a shading in a device space draws in its default.
                         Shading::new(
                             dict,
                             stream,
@@ -1166,21 +1166,21 @@ pub fn interpret<'a>(
         context.restore_state(device);
     }
     context.leave_stream(outer_floor);
-    // FreakReader patch (18): say that content was skipped, so a truncated page isn't a clean render.
+    // PiDF patch (18): say that content was skipped, so a truncated page isn't a clean render.
     if crate::context::content_was_truncated() {
         (context.settings.warning_sink)(InterpreterWarning::ContentTruncated);
     }
-    // FreakReader patch (55): and that a colour was painted in a fallback colour.
+    // PiDF patch (55): and that a colour was painted in a fallback colour.
     if crate::color::take_color_fallback() {
         (context.settings.warning_sink)(InterpreterWarning::ColorFallback);
     }
 }
 
-/// FreakReader patch: the bytes of a window of page content. A window grows only while an instruction
+/// PiDF patch: the bytes of a window of page content. A window grows only while an instruction
 /// at its end is incomplete.
 const CONTENT_WINDOW: usize = 64 << 10;
 
-/// FreakReader patch: interprets the content of a page a window at a time, so the decoded content is
+/// PiDF patch: interprets the content of a page a window at a time, so the decoded content is
 /// never all in memory (see `ContentReader`). A window ends at an instruction that is not complete
 /// yet: its bytes are kept, and the next window starts with them.
 fn interpret_content<'a>(
@@ -1228,11 +1228,11 @@ fn interpret_content<'a>(
     while context.num_states() > num_states {
         context.restore_state(device);
     }
-    // FreakReader patch (18): say that content was skipped, so a truncated page isn't a clean render.
+    // PiDF patch (18): say that content was skipped, so a truncated page isn't a clean render.
     if cut || content.truncated() || crate::context::content_was_truncated() {
         (context.settings.warning_sink)(InterpreterWarning::ContentTruncated);
     }
-    // FreakReader patch (55): and that a colour was painted in a fallback colour.
+    // PiDF patch (55): and that a colour was painted in a fallback colour.
     if crate::color::take_color_fallback() {
         (context.settings.warning_sink)(InterpreterWarning::ColorFallback);
     }

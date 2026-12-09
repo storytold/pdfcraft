@@ -1,5 +1,5 @@
 [package]
-name = "freakreader-content"
+name = "pidf-content"
 description = "Content streams (ISO 32000-2 §7.8, §8–9): operators with source spans, inline images, serializer, matrices"
 version.workspace = true
 edition.workspace = true
@@ -9,7 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-freakreader-cos = { workspace = true }
-# The renderer's content tokenizer, already in the tree through freakreader-cos: inline images end
+pidf-cos = { workspace = true }
+# The renderer's content tokenizer, already in the tree through pidf-cos: inline images end
 # where the renderer ends them.
 hayro-syntax = { workspace = true }

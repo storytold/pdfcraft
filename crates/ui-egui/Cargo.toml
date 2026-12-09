@@ -1,6 +1,6 @@
 [package]
-name = "freakreader-ui-egui"
-description = "The egui shell of FreakReader"
+name = "pidf-ui-egui"
+description = "The egui shell of PiDF"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -20,14 +20,14 @@ craft-i18n = { workspace = true }
 # Quit from the menus asks the window to close, so the unsaved-changes check runs; on macOS a window
 # close also quits through `terminate:` (the Touch Bar crash, #1136).
 craft-quit = { workspace = true, features = ["egui"] }
-freakreader-fonts = { workspace = true }
-freakreader-engine = { workspace = true }
-freakreader-cos = { workspace = true }
-freakreader-content = { workspace = true }
-freakreader-ocr = { workspace = true }
-freakreader-render = { workspace = true }
-freakreader-model = { workspace = true }
-freakreader-platform = { workspace = true }
+pidf-fonts = { workspace = true }
+pidf-engine = { workspace = true }
+pidf-cos = { workspace = true }
+pidf-content = { workspace = true }
+pidf-ocr = { workspace = true }
+pidf-render = { workspace = true }
+pidf-model = { workspace = true }
+pidf-platform = { workspace = true }
 egui = { workspace = true, features = ["bytemuck", "default_fonts", "monochrome_emoji_fonts"] }
 egui_extras = { workspace = true }
 # `glow` is always on: `eframe::App::on_exit` takes a GL context when that feature is enabled.
@@ -67,7 +67,7 @@ pollster = "1.0"
 fontconfig-parser = "0.5.8"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# Safe AppKit calls for drag coordinates and repairing an existing per-file FreakReader binding.
+# Safe AppKit calls for drag coordinates and repairing an existing per-file PiDF binding.
 # The Objective-C wrappers and block support are already in the tree through arboard and rfd.
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSEvent", "NSScreen", "NSWorkspace", "block2"] }
@@ -75,7 +75,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 block2 = "0.6"
 plist = "1.10"
 # A plain fsync where a volume refuses the full flush `sync_all` asks for (SMB, FUSE); already in
-# the tree through freakreader-cli.
+# the tree through pidf-cli.
 rustix = { version = "1", features = ["fs"] }
 
 [target.'cfg(windows)'.dependencies]
@@ -93,15 +93,15 @@ js-sys = "0.3"
 web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlElement", "HtmlAnchorElement", "Blob", "BlobPropertyBag", "Url", "HtmlIFrameElement", "HtmlImageElement", "HtmlCollection", "Node", "EventTarget", "Navigator", "RequestCache", "RequestInit", "Response", "Worker", "WorkerOptions", "WorkerType", "MessageEvent"] }
 
 [dev-dependencies]
-freakreader-xfa = { workspace = true }
+pidf-xfa = { workspace = true }
 # A content stream that inflates past the renderer's limits, for the cut-content notice test.
 flate2 = { workspace = true }
 egui_kittest = { workspace = true, features = ["eframe", "wgpu"] }
-# Tests draw FreakReader text without a system provider: the bundled and monochrome emoji faces must
+# Tests draw PiDF text without a system provider: the bundled and monochrome emoji faces must
 # be enabled on the test graph itself (a dependency's dev-features do not propagate).
 egui = { workspace = true, features = ["default_fonts", "monochrome_emoji_fonts"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
-# Glyph-coverage test of the interface fonts; the same skrifa freakreader-fonts already uses.
+# Glyph-coverage test of the interface fonts; the same skrifa pidf-fonts already uses.
 skrifa = "0.44"
 proptest = { workspace = true }
 

@@ -31,7 +31,7 @@
 
 use std::sync::Arc;
 
-use freakreader_render::{PageRenderer, RenderConfig, RenderRequest, RequestKind};
+use pidf_render::{PageRenderer, RenderConfig, RenderRequest, RequestKind};
 
 const SIZE: u32 = 200;
 

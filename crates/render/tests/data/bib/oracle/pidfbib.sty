@@ -1,0 +1,34 @@
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{pidfbib}[2026/11/18 PiDF bibliography oracle brackets]
+\RequirePackage{pidflayout}
+\def\pidf@x#1{\special{pidf:layout:x:#1}}
+\newcount\pidf@citeno
+\global\let\pidf@bibnext\@empty
+\global\let\pidf@bibopen\@empty
+\global\let\pidf@headnext\@empty
+% The list's heading is the first paragraph in it; an entry is the paragraph its \bibitem opens.
+\AddToHook{para/begin}{\ifx\pidf@headnext\@empty\else\pidf@x{bib:head}\global\let\pidf@headnext\@empty\fi
+\ifx\pidf@bibnext\@empty\else\pidf@x{bib:begin:\pidf@bibnext}\global\let\pidf@bibnext\@empty\gdef\pidf@bibopen{1}\fi}
+\AddToHook{para/end}{\ifx\pidf@bibopen\@empty\else\pidf@x{bib:end}\global\let\pidf@bibopen\@empty\fi}
+\AtBeginEnvironment{thebibliography}{\gdef\pidf@headnext{1}}
+\def\pidf@bibitem#1{\gdef\pidf@bibnext{#1}\pidf@obibitem{#1}}
+\def\pidf@lbibitem[#1]#2{\gdef\pidf@bibnext{#2}\pidf@olbibitem[#1]{#2}}
+% \cite: the box of each key's label.
+\def\pidf@citefmt#1{\global\advance\pidf@citeno\@ne\pidf@x{cite:begin:\the\pidf@citeno:\@citeb}\pidf@ofmt{#1}\pidf@x{cite:end}}
+% natbib: where hyperref puts its links.
+\def\pidf@nls#1{\global\advance\pidf@citeno\@ne\pidf@x{cite:begin:\the\pidf@citeno:#1}\pidf@onls{#1}}
+\def\pidf@nle{\pidf@onle\pidf@x{cite:end}}
+\def\pidf@nlb#1#2{\pidf@x{cite:end}\pidf@onlb{#1}{#2}\pidf@x{cite:resume:\the\pidf@citeno}}
+\AtBeginDocument{%
+\let\pidf@obibitem\@bibitem\let\@bibitem\pidf@bibitem
+\let\pidf@olbibitem\@lbibitem\let\@lbibitem\pidf@lbibitem
+\@ifpackageloaded{natbib}{%
+\let\pidf@onls\hyper@natlinkstart\let\hyper@natlinkstart\pidf@nls
+\let\pidf@onle\hyper@natlinkend\let\hyper@natlinkend\pidf@nle
+\let\pidf@onlb\hyper@natlinkbreak\let\hyper@natlinkbreak\pidf@nlb}%
+{\let\pidf@ofmt\@cite@ofmt\let\@cite@ofmt\pidf@citefmt}}
+\newcommand*\pidftrap[1]{\pidf@x{trap:begin:#1}}
+\newcommand*\pidftrapend{\pidf@x{trap:end}}
+% A citation typed by hand: its key and its text.
+\newcommand*\pidfhand[2]{\global\advance\pidf@citeno\@ne\pidf@x{cite:begin:\the\pidf@citeno:#1}#2\pidf@x{cite:end}}
+\newcommand*\pidfrange[2]{\nocite{#1,#2}\leavevmode[{\global\advance\pidf@citeno\@ne\pidf@x{cite:begin:\the\pidf@citeno:#1}\hbox{\csname b@#1\endcsname}\pidf@x{cite:end}--\global\advance\pidf@citeno\@ne\pidf@x{cite:begin:\the\pidf@citeno:#2}\hbox{\csname b@#2\endcsname}\pidf@x{cite:end}}]}

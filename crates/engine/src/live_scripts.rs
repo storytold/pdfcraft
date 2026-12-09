@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use freakreader_js::{Outcome, Request};
+use pidf_js::{Outcome, Request};
 
 use crate::js::{JsOutput, Runtime, calculation_scripts, field_state};
 use crate::{DocId, Document, EditError, Session};
@@ -33,7 +33,7 @@ pub(crate) struct LiveView {
     timers: Vec<Due>,
     /// The realm the timers were set in: a fresh realm (an edit's reset, Revert, a full
     /// save) starts without them.
-    timers_of: Option<std::sync::Weak<std::sync::Mutex<freakreader_js::session::ScriptSession>>>,
+    timers_of: Option<std::sync::Weak<std::sync::Mutex<pidf_js::session::ScriptSession>>>,
     /// `display` page actions and timers gave fields, by name, over the document's own flags.
     shown: BTreeMap<String, i32>,
     /// Icons page actions and timers gave push buttons (`buttonSetIcon`), by name: the icon's
@@ -56,7 +56,7 @@ impl LiveView {
 
     /// Keep the timers realm `runtime` reported after a run: new ones count from the clock,
     /// cleared ones go.
-    fn schedule(&mut self, runtime: &Runtime, reported: &[freakreader_js::Timer]) {
+    fn schedule(&mut self, runtime: &Runtime, reported: &[pidf_js::Timer]) {
         let clock = self.clock;
         let timers = self.timers(runtime);
         timers.retain(|d| reported.iter().any(|t| t.id == d.id));
@@ -91,19 +91,14 @@ impl ScriptRun {
 }
 
 /// The document's layers as scripts see them (`getOCGs`), in the viewer's order.
-pub(crate) fn js_layers(info: &freakreader_render::DocInfo) -> Vec<freakreader_js::Layer> {
-    info.layers.iter().map(|l| freakreader_js::Layer { name: l.name.clone(), on: l.visible, initial: l.initial }).collect()
+pub(crate) fn js_layers(info: &pidf_render::DocInfo) -> Vec<pidf_js::Layer> {
+    info.layers.iter().map(|l| pidf_js::Layer { name: l.name.clone(), on: l.visible, initial: l.initial }).collect()
 }
 
 /// A field as scripts see it: as the document has it, but shown as page actions and timers
 /// left it (its `display` and push button icon), so a button stepping an animation steps from
 /// the frame on screen.
-pub(crate) fn live_state(
-    doc: &Document,
-    cos: &freakreader_cos::Document,
-    f: &freakreader_forms::Field,
-    info: &freakreader_js::DocInfo,
-) -> freakreader_js::FieldState {
+pub(crate) fn live_state(doc: &Document, cos: &pidf_cos::Document, f: &pidf_forms::Field, info: &pidf_js::DocInfo) -> pidf_js::FieldState {
     let mut s = field_state(cos, f, info);
     if let Some(d) = doc.live.shown.get(&f.name) {
         s.display = *d;
@@ -116,22 +111,22 @@ pub(crate) fn live_state(
 
 /// Whether a field with this `display` shows on screen.
 fn on_screen(display: i32) -> bool {
-    display == freakreader_js::DISPLAY_VISIBLE || display == freakreader_js::DISPLAY_NO_PRINT
+    display == pidf_js::DISPLAY_VISIBLE || display == pidf_js::DISPLAY_NO_PRINT
 }
 
 /// A widget's object as the renderer names it, when its number fits.
-fn object(w: &freakreader_forms::Widget) -> Option<(i32, i32)> {
+fn object(w: &pidf_forms::Widget) -> Option<(i32, i32)> {
     Some((i32::try_from(w.obj.num).ok()?, i32::from(w.obj.generation)))
 }
 
 /// The viewer's render configuration: the document's, with installed fonts, and the fields as
 /// page actions and timers show them. Exports and printing use `doc.config`, without them.
-pub(crate) fn screen_config(doc: &Document) -> freakreader_render::RenderConfig {
+pub(crate) fn screen_config(doc: &Document) -> pidf_render::RenderConfig {
     with_live_view(doc, crate::display_config(&doc.config))
 }
 
 /// `config` with the fields as page actions and timers show them.
-pub(crate) fn with_live_view(doc: &Document, config: freakreader_render::RenderConfig) -> freakreader_render::RenderConfig {
+pub(crate) fn with_live_view(doc: &Document, config: pidf_render::RenderConfig) -> pidf_render::RenderConfig {
     let live = &doc.live;
     let annotations: Vec<(i32, i32, bool)> = doc
         .form
@@ -150,12 +145,12 @@ pub(crate) fn with_live_view(doc: &Document, config: freakreader_render::RenderC
         })
         .flatten()
         .collect();
-    freakreader_render::RenderConfig { annotations: std::sync::Arc::new(annotations), appearances: std::sync::Arc::new(appearances), ..config }
+    pidf_render::RenderConfig { annotations: std::sync::Arc::new(annotations), appearances: std::sync::Arc::new(appearances), ..config }
 }
 
 /// Draw the viewer with how fields show now.
 fn use_live_view(doc: &mut Document) {
-    doc.renderer = freakreader_render::RenderPool::new(doc.display.clone(), crate::render_threads(), screen_config(doc));
+    doc.renderer = pidf_render::RenderPool::new(doc.display.clone(), crate::render_threads(), screen_config(doc));
 }
 
 /// Turn layers on or off as a script set them (`ocg.state`), as the Layers panel does: how the
@@ -181,7 +176,7 @@ type IconChanges = Vec<(String, Option<u64>)>;
 
 /// The `display` and icon changes in `o`, against the fields as they were (`states`), taken out
 /// of it: shown in the view instead of written into the document.
-fn take_view_changes(states: &[freakreader_js::FieldState], o: &mut Outcome) -> (Vec<(String, i32)>, IconChanges) {
+fn take_view_changes(states: &[pidf_js::FieldState], o: &mut Outcome) -> (Vec<(String, i32)>, IconChanges) {
     let mut shown = Vec::new();
     let mut icons = Vec::new();
     for a in &mut o.changed {
@@ -227,19 +222,19 @@ impl Session {
         &mut self,
         id: DocId,
         script: &str,
-        event: freakreader_js::Event,
+        event: pidf_js::Event,
         timer: Option<u32>,
-    ) -> Result<(std::sync::Arc<Vec<freakreader_js::FieldState>>, Outcome), EditError> {
+    ) -> Result<(std::sync::Arc<Vec<pidf_js::FieldState>>, Outcome), EditError> {
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
         let cos = doc.editor.as_ref().map(|e| e.cos.clone()).ok_or_else(|| EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()))?;
         let mut runner = crate::js::JsRunner::new(&cos, &doc.name, self.field_highlight);
         runner.doc.zoom = doc.js_zoom;
         runner.doc.page = doc.live.page.unwrap_or(doc.js_page);
         runner.doc.layers = js_layers(&doc.info);
-        let fields = freakreader_forms::fields(&cos);
+        let fields = pidf_forms::fields(&cos);
         let states: Vec<_> = fields.iter().map(|f| live_state(doc, &cos, f, &runner.doc)).collect();
         let states = std::sync::Arc::new(states);
-        let job = freakreader_js::session::Job {
+        let job = pidf_js::session::Job {
             script: script.into(),
             event,
             doc: runner.doc,
@@ -257,7 +252,7 @@ impl Session {
     /// a reset, changes the document (one undoable step). A timer runs unasked and again and
     /// again, so what it asks of the viewer (alerts, printing, navigation, links) goes to the
     /// console instead.
-    fn live_step(&mut self, id: DocId, script: &str, event: freakreader_js::Event, timer: Option<u32>, run: &mut ScriptRun) {
+    fn live_step(&mut self, id: DocId, script: &str, event: pidf_js::Event, timer: Option<u32>, run: &mut ScriptRun) {
         let (states, mut o) = match self.run_live(id, script, event, timer) {
             Ok(r) => r,
             Err(e) => return run.output.errors.push(e.to_string()),
@@ -331,14 +326,14 @@ impl Session {
         }
         let before = doc.live.page.replace(page);
         let Some(cos) = doc.editor.as_ref().map(|e| e.cos.clone()) else { return run };
-        use freakreader_forms::PageEvent;
-        let mut scripts: Vec<(&str, freakreader_forms::PageScript)> = Vec::new();
+        use pidf_forms::PageEvent;
+        let mut scripts: Vec<(&str, pidf_forms::PageScript)> = Vec::new();
         if let Some(p) = before {
-            scripts.extend(freakreader_forms::page_scripts(&cos, p, PageEvent::Close).into_iter().map(|s| ("Close", s)));
+            scripts.extend(pidf_forms::page_scripts(&cos, p, PageEvent::Close).into_iter().map(|s| ("Close", s)));
         }
-        scripts.extend(freakreader_forms::page_scripts(&cos, page, PageEvent::Open).into_iter().map(|s| ("Open", s)));
+        scripts.extend(pidf_forms::page_scripts(&cos, page, PageEvent::Open).into_iter().map(|s| ("Open", s)));
         for (name, s) in scripts {
-            let event = freakreader_js::Event { kind: "Page".into(), target: s.field, ..freakreader_js::Event::doc(name) };
+            let event = pidf_js::Event { kind: "Page".into(), target: s.field, ..pidf_js::Event::doc(name) };
             self.live_step(id, &s.script, event, None, &mut run);
         }
         run
@@ -389,7 +384,7 @@ impl Session {
                 timers.remove(i);
             }
             run.ran += 1;
-            let event = freakreader_js::Event { kind: "App".into(), ..freakreader_js::Event::doc("Timer") };
+            let event = pidf_js::Event { kind: "App".into(), ..pidf_js::Event::doc("Timer") };
             self.live_step(id, "", event, Some(due.id), &mut run);
         }
         run

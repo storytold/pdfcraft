@@ -2,11 +2,11 @@
 //! right-hand panels (Comments, Bookmarks, Pages, Fields, Layers, Attachments).
 
 use egui::{Align, Align2, Color32, CornerRadius, Layout, Rect, Sense, Stroke, pos2, vec2};
-use freakreader_engine::catalog::{self, Availability, ToolGroup, ToolItem};
-use freakreader_render::{DocInfo, FieldKind, OutlineItem};
+use pidf_engine::catalog::{self, Availability, ToolGroup, ToolItem};
+use pidf_render::{DocInfo, FieldKind, OutlineItem};
 
 use crate::theme::{self, Tokens};
-use crate::{FreakReaderApp, LeftPanel, RightPanel, icons, widgets};
+use crate::{LeftPanel, PiDFApp, RightPanel, icons, widgets};
 
 mod bookmark_list;
 mod bookmarks;
@@ -33,9 +33,9 @@ pub(crate) use tools::panel_header;
 pub(crate) enum Nav {
     Page(usize),
     /// A bookmark's destination: its page and where on it.
-    Dest(usize, freakreader_render::DestView),
+    Dest(usize, pidf_render::DestView),
     /// A bookmark's action that goes nowhere in this document, run as a link's is.
-    Action(freakreader_render::LinkTarget),
+    Action(pidf_render::LinkTarget),
     Flash(usize, [f32; 4]),
 }
 

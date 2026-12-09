@@ -2,7 +2,7 @@
 //! word and character error rates a recogniser's reading scores against them.
 //!
 //! A benchmark page wraps each paragraph in `\ocrpar{…}` ([`MACROS`]), which ships a
-//! `\special{freakreader:layout:w}` after every word. The words are then the glyph runs between those
+//! `\special{pidf:layout:w}` after every word. The words are then the glyph runs between those
 //! specials, in the order TeX shipped them (so a two-column page's truth reads the first column,
 //! then the second), and each glyph's character comes from its font's encoding: Computer Modern's
 //! OT1 text fonts and the math italic's Greek. An accent glyph combines with the letter shipped
@@ -15,7 +15,7 @@ use super::{DviPage, Mark, TexError};
 /// paragraph and marks the end of each word. Words are split at spaces, so a word must not hold
 /// one (math and accents are fine: `$\alpha\beta$`, `Erd\H{o}s`).
 pub const MACROS: &str = r"\def\ocrpar#1{\ocrwords#1 \ocrend\par}
-\def\ocrwords#1 #2\ocrend{#1\special{freakreader:layout:w}\def\ocrrest{#2}\ifx\ocrrest\empty\else\space\ocrwords#2\ocrend\fi}
+\def\ocrwords#1 #2\ocrend{#1\special{pidf:layout:w}\def\ocrrest{#2}\ifx\ocrrest\empty\else\space\ocrwords#2\ocrend\fi}
 ";
 
 /// The special [`MACROS`] ship after each word, as [`DviPage::events`] keeps it.

@@ -1,0 +1,28 @@
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{pidfrefs}[2026/11/17 PiDF reference oracle brackets]
+\RequirePackage{pidflayout}
+\def\pidf@x#1{\special{pidf:layout:x:#1}}
+\global\let\pidf@thmnext\@empty
+\global\let\pidf@leave\@empty
+\global\let\pidf@marknext\@empty
+% A statement ends where the next paragraph or display begins.
+\def\pidf@flush{\ifx\pidf@leave\@empty\else\pidf@x{thm:end}\global\let\pidf@leave\@empty\fi}
+\AddToHook{para/begin}{\pidf@flush
+\ifx\pidf@marknext\@empty\else\pidf@x{target:\pidf@marknext}\global\let\pidf@marknext\@empty\fi
+\ifx\pidf@thmnext\@empty\else\pidf@x{thm:begin:\pidf@thmnext:\@currentlabel}\global\let\pidf@thmnext\@empty\fi}
+\newcommand*\pidfthm[1]{\gdef\pidf@thmnext{#1}}
+\newcommand*\pidfthmend{\gdef\pidf@leave{1}}
+\newcommand*\pidfmark[1]{\gdef\pidf@marknext{#1}}
+\newcommand*\pidfmarkhere[1]{\pidf@x{target:#1}}
+\newcommand*\pidfref[1]{\pidf@x{ref:begin:#1}}
+\newcommand*\pidfrefend{\pidf@x{ref:end}}
+\newcommand*\pidfextra{\pidf@x{extra:begin}}
+\newcommand*\pidfextraend{\pidf@x{extra:end}}
+\renewcommand*\pidfbegin[1]{\pidf@flush\special{pidf:eq:#1:begin}}
+% An empty paragraph after a display is dropped by TeX unless something is in it.
+\RemoveFromHook{para/end}[pidflayout]
+\AddToHook{para/end}{\ifnum\lastnodetype=-1 \else\pidf@s{par:end:\the\currentgrouplevel}\fi}
+% \eqref's number is a mention, not an equation's tag: amsmath's own \eqref with \maketag@@@ as it was.
+\expandafter\let\expandafter\pidf@eqref\csname eqref \endcsname
+\def\pidf@plaintag#1{\hbox{\m@th\normalfont#1}}
+\DeclareRobustCommand{\eqref}[1]{{\let\maketag@@@\pidf@plaintag\pidf@eqref{#1}}}

@@ -15,7 +15,7 @@
   timestamp server, ...). Optional overrides: WINDOWS_TIMESTAMP_URL, SIGNTOOL (path to signtool.exe).
 
 .EXAMPLE
-  pwsh packaging/windows/sign.ps1 dist/freakreader.exe dist/FreakReader.msi
+  pwsh packaging/windows/sign.ps1 dist/pidf.exe dist/PiDF.msi
 #>
 param(
   [Parameter(Mandatory = $true, ValueFromRemainingArguments = $true)]
@@ -55,8 +55,8 @@ if (-not $haveCert -and -not $haveAzure) {
 }
 
 $script:SignTool = Find-SignTool
-$common = @('sign', '/v', '/fd', 'SHA256', '/td', 'SHA256', '/d', 'FreakReader', '/du', 'https://github.com/SourishManiyar/freakreader')
-$tmp = Join-Path ([IO.Path]::GetTempPath()) "freakreader-sign-$([IO.Path]::GetRandomFileName())"
+$common = @('sign', '/v', '/fd', 'SHA256', '/td', 'SHA256', '/d', 'PiDF', '/du', 'https://github.com/SourishManiyar/pidf')
+$tmp = Join-Path ([IO.Path]::GetTempPath()) "pidf-sign-$([IO.Path]::GetRandomFileName())"
 New-Item -ItemType Directory -Path $tmp | Out-Null
 
 try {

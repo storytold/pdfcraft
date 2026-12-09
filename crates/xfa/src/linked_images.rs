@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use freakreader_cos::{Document, ObjRef, Object};
+use pidf_cos::{Document, ObjRef, Object};
 
 use crate::model::{Field, Node, Subform, Template, Value};
 

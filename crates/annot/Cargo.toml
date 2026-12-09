@@ -1,5 +1,5 @@
 [package]
-name = "freakreader-annot"
+name = "pidf-annot"
 description = "Annotations (comments): builders, appearance streams and edits, ISO 32000-2 §12.5"
 version.workspace = true
 edition.workspace = true
@@ -9,11 +9,11 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-freakreader-cos = { workspace = true }
-freakreader-fonts = { workspace = true }
+pidf-cos = { workspace = true }
+pidf-fonts = { workspace = true }
 # The usable-quad rule `/QuadPoints` readers share.
-freakreader-geom = { workspace = true }
-freakreader-model = { workspace = true }
+pidf-geom = { workspace = true }
+pidf-model = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]

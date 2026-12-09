@@ -2,7 +2,7 @@
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use freakreader_ui_egui::{Dialog, FreakReaderApp};
+use pidf_ui_egui::{Dialog, PiDFApp};
 
 /// Page 1 a landscape spread (two blocks of text either side of the middle), page 2 a portrait page.
 const FIXTURE: &[u8] = b"%PDF-1.7
@@ -17,9 +17,9 @@ endstream endobj
 trailer << /Root 1 0 R >>
 %%EOF";
 
-fn harness() -> Harness<'static, FreakReaderApp> {
+fn harness() -> Harness<'static, PiDFApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
-        let mut app = FreakReaderApp::new();
+        let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("spread.pdf", None, FIXTURE.to_vec()).unwrap();
         app.set_option("left", "closed").unwrap();
@@ -29,7 +29,7 @@ fn harness() -> Harness<'static, FreakReaderApp> {
     h
 }
 
-fn sizes(h: &Harness<'static, FreakReaderApp>) -> Vec<(f32, f32)> {
+fn sizes(h: &Harness<'static, PiDFApp>) -> Vec<(f32, f32)> {
     let s = h.state();
     s.session.get(s.views[0].id).unwrap().info.pages.iter().map(|p| (p.width, p.height)).collect()
 }
@@ -59,9 +59,9 @@ fn split_two_page_spreads_dialog_splits_the_landscape_page_only() {
 
 #[test]
 fn the_split_is_refused_when_page_assembly_is_forbidden() {
-    let mut doc = freakreader_cos::Document::open(std::sync::Arc::new(FIXTURE.to_vec())).unwrap();
-    doc.set_encryption(&freakreader_cos::NewEncryption {
-        algorithm: freakreader_cos::Algorithm::Aes256,
+    let mut doc = pidf_cos::Document::open(std::sync::Arc::new(FIXTURE.to_vec())).unwrap();
+    doc.set_encryption(&pidf_cos::NewEncryption {
+        algorithm: pidf_cos::Algorithm::Aes256,
         user_password: "",
         owner_password: "owner",
         permissions: 0b0100,
@@ -69,9 +69,9 @@ fn the_split_is_refused_when_page_assembly_is_forbidden() {
         seed: [5; 32],
     })
     .unwrap();
-    let bytes = freakreader_cos::write_full(&doc, &Default::default()).unwrap();
+    let bytes = pidf_cos::write_full(&doc, &Default::default()).unwrap();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_| {
-        let mut app = FreakReaderApp::new();
+        let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("restricted.pdf", None, bytes).unwrap();
         app

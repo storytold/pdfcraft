@@ -1,21 +1,21 @@
 //! The scanned-paper OCR benchmark (`tests/data/ocr_bench/README.md`).
 //!
 //! Each `.tex` page is typeset twice by pdfTeX: to DVI, where `dvitype` lists every glyph and the
-//! word ends `\ocrpar` marks, which spell the truth (`freakreader_oracle::tex::ocr`), and to PDF,
-//! which FreakReader renders at 300 dpi and degrades the way a scanner does (a 0.5° turn, blur,
+//! word ends `\ocrpar` marks, which spell the truth (`pidf_oracle::tex::ocr`), and to PDF,
+//! which PiDF renders at 300 dpi and degrades the way a scanner does (a 0.5° turn, blur,
 //! noise, JPEG). The configured recogniser reads each raster, and its reading is scored by word
 //! and character error rate against the truth. The truth is never read from the PDF.
 //!
 //! `ocr_benchmark` needs TeX (`pdflatex`, `dvitype`) and the OCR models, so it is `#[ignore]`d in
-//! the plain run: `cargo test -p freakreader-engine --test it ocr_bench -- --ignored --nocapture`.
-//! A missing TeX is a declared skip, or a failure when `FREAKREADER_ORACLES_REQUIRED` is set.
-//! `FREAKREADER_OCR_BENCH_ENGINE` picks the engine (the default engine when unset).
+//! the plain run: `cargo test -p pidf-engine --test it ocr_bench -- --ignored --nocapture`.
+//! A missing TeX is a declared skip, or a failure when `PIDF_ORACLES_REQUIRED` is set.
+//! `PIDF_OCR_BENCH_ENGINE` picks the engine (the default engine when unset).
 
-use freakreader_engine::ocr::{EngineChoice, OcrSettings, recognizers};
-use freakreader_ocr::{OcrImage, RecognizeOptions};
-use freakreader_oracle::tex::ocr::{MACROS, Score, char_errors, page_words, special_words_found, split_words, word_errors};
-use freakreader_oracle::tex::{Output, Tex, WorkDir};
-use freakreader_render::{PageRenderer, RenderRequest};
+use pidf_engine::ocr::{EngineChoice, OcrSettings, recognizers};
+use pidf_ocr::{OcrImage, RecognizeOptions};
+use pidf_oracle::tex::ocr::{MACROS, Score, char_errors, page_words, special_words_found, split_words, word_errors};
+use pidf_oracle::tex::{Output, Tex, WorkDir};
+use pidf_render::{PageRenderer, RenderRequest};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -206,13 +206,13 @@ fn pct(s: Score) -> String {
 #[test]
 #[ignore = "needs TeX and the OCR models; run with --ignored"]
 fn ocr_benchmark() {
-    let tex = freakreader_oracle::or_skip!(Tex::find());
-    let engine = std::env::var("FREAKREADER_OCR_BENCH_ENGINE").map(|e| EngineChoice::parse(&e)).unwrap_or_default();
+    let tex = pidf_oracle::or_skip!(Tex::find());
+    let engine = std::env::var("PIDF_OCR_BENCH_ENGINE").map(|e| EngineChoice::parse(&e)).unwrap_or_default();
     let settings = OcrSettings { engine, ..Default::default() };
     let recognizers = match recognizers(&settings) {
         Ok(r) => r,
         Err(why) => {
-            assert!(std::env::var_os("FREAKREADER_OCR_BENCH_REQUIRED").is_none(), "{why}");
+            assert!(std::env::var_os("PIDF_OCR_BENCH_REQUIRED").is_none(), "{why}");
             eprintln!("ocr_benchmark skipped: {why}");
             return;
         }
@@ -245,7 +245,7 @@ fn ocr_benchmark() {
                 special: special_words_found(&p.truth, &read),
                 seconds,
             };
-            if std::env::var_os("FREAKREADER_OCR_BENCH_VERBOSE").is_some() && ci == 0 {
+            if std::env::var_os("PIDF_OCR_BENCH_VERBOSE").is_some() && ci == 0 {
                 eprintln!("--- {} truth\n{}\n--- read\n{}", p.doc, p.truth.join(" "), read.join(" "));
             }
             per_doc.push((format!("{} / {}", c.name, p.doc), t));

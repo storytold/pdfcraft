@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use freakreader_cos::{Document, ObjRef, Object, SaveOptions, write_full};
+use pidf_cos::{Document, ObjRef, Object, SaveOptions, write_full};
 
 use super::*;
 
@@ -58,7 +58,7 @@ fn r(n: u32) -> Object {
     Object::Ref(ObjRef::new(n, 0))
 }
 
-fn dict(doc: &Document, o: &Object) -> freakreader_cos::Dict {
+fn dict(doc: &Document, o: &Object) -> pidf_cos::Dict {
     doc.resolve(o).as_dict().cloned().unwrap()
 }
 

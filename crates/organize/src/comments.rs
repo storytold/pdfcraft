@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use freakreader_cos::{Dict, Document, ObjRef, Object};
+use pidf_cos::{Dict, Document, ObjRef, Object};
 
 use crate::import::{Copier, register_layers};
 use crate::{OrganizeError, walk};
@@ -345,7 +345,7 @@ impl PageAnnots {
 mod tests {
     use std::sync::Arc;
 
-    use freakreader_cos::{SaveOptions, write_full};
+    use pidf_cos::{SaveOptions, write_full};
 
     use super::*;
 

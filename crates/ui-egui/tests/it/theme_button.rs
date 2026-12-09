@@ -3,11 +3,11 @@
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use freakreader_ui_egui::FreakReaderApp;
+use pidf_ui_egui::PiDFApp;
 
-fn harness() -> Harness<'static, FreakReaderApp> {
+fn harness() -> Harness<'static, PiDFApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
-        let mut app = FreakReaderApp::new();
+        let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
         app
     });
@@ -15,7 +15,7 @@ fn harness() -> Harness<'static, FreakReaderApp> {
     h
 }
 
-fn preference(h: &Harness<'static, FreakReaderApp>) -> String {
+fn preference(h: &Harness<'static, PiDFApp>) -> String {
     format!("{:?}", h.state().theme_preference)
 }
 

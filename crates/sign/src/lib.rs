@@ -50,5 +50,5 @@ pub enum SignError {
     #[error("{0}")]
     Pdf(String),
     #[error(transparent)]
-    Cos(#[from] freakreader_cos::CosError),
+    Cos(#[from] pidf_cos::CosError),
 }

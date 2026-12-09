@@ -1,11 +1,11 @@
-//! Rendering checks for form fields. They live here, not in freakreader-forms, because forms and
+//! Rendering checks for form fields. They live here, not in pidf-forms, because forms and
 //! render are both layer 3 and may not depend on each other, not even for tests.
 
 use std::sync::Arc;
 
-use freakreader_cos::{Dict, Document, Object, SaveOptions, write_incremental};
-use freakreader_forms::{FieldProps, FieldValue, NewField, add_field, set_props, set_value};
-use freakreader_render::{PageRenderer, RenderConfig, RenderRequest, RequestKind};
+use pidf_cos::{Dict, Document, Object, SaveOptions, write_incremental};
+use pidf_forms::{FieldProps, FieldValue, NewField, add_field, set_props, set_value};
+use pidf_render::{PageRenderer, RenderConfig, RenderRequest, RequestKind};
 
 fn one_page() -> Document {
     let mut doc = Document::new_empty();

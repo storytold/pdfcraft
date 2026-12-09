@@ -2,12 +2,12 @@
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use freakreader_ui_egui::FreakReaderApp;
-use freakreader_ui_egui::theme::{ThemeKind, ThemePreference, Tokens};
+use pidf_ui_egui::PiDFApp;
+use pidf_ui_egui::theme::{ThemeKind, ThemePreference, Tokens};
 
-fn harness() -> Harness<'static, FreakReaderApp> {
+fn harness() -> Harness<'static, PiDFApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1100.0, 800.0)).build_eframe(|_cc| {
-        let mut app = FreakReaderApp::new();
+        let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
         app
     });
@@ -16,7 +16,7 @@ fn harness() -> Harness<'static, FreakReaderApp> {
     h
 }
 
-fn assert_theme(h: &Harness<'static, FreakReaderApp>, preference: ThemePreference, kind: ThemeKind) {
+fn assert_theme(h: &Harness<'static, PiDFApp>, preference: ThemePreference, kind: ThemeKind) {
     assert_eq!(h.state().theme_preference, preference);
     assert_eq!(h.state().theme, kind);
     assert_eq!(Tokens::get(&h.ctx).kind, kind);
@@ -30,12 +30,12 @@ fn assert_theme(h: &Harness<'static, FreakReaderApp>, preference: ThemePreferenc
 }
 
 /// A click on the title bar's theme button cycles Light, Dark, System.
-fn click_toolbar(h: &mut Harness<'static, FreakReaderApp>, label: &str) {
+fn click_toolbar(h: &mut Harness<'static, PiDFApp>, label: &str) {
     h.get_by_label(&format!("Display theme: {label}")).click();
     h.run_steps(3);
 }
 
-fn open_view_menu(h: &mut Harness<'static, FreakReaderApp>) {
+fn open_view_menu(h: &mut Harness<'static, PiDFApp>) {
     crate::support::open_menu(h, "View");
     assert!(h.query_by_label("Switch light / dark theme").is_none());
     crate::support::menu_row(h, "Display theme").hover();
@@ -52,13 +52,13 @@ fn a_fresh_install_follows_the_system_theme() {
     let h = harness();
     assert_theme(&h, ThemePreference::System, ThemeKind::Dark);
     let mut quiet = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(|_cc| {
-        let mut app = FreakReaderApp::new();
+        let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
         app
     });
     quiet.run_steps(4);
     assert_theme(&quiet, ThemePreference::System, ThemeKind::Light);
-    let mut app = FreakReaderApp::new();
+    let mut app = PiDFApp::new();
     app.restore(r#"{"theme":"Light"}"#);
     assert_eq!(app.theme_preference, ThemePreference::Light, "a saved choice wins over the default");
 }
@@ -103,16 +103,16 @@ fn toolbar_and_view_menu_share_three_state_preferences() {
 #[test]
 fn saved_preferences_restore_with_legacy_light_dark_settings() {
     for (value, preference) in [("light", ThemePreference::Light), ("dark", ThemePreference::Dark), ("system", ThemePreference::System)] {
-        let mut app = FreakReaderApp::new();
+        let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
         app.set_option("theme", value).unwrap();
         let saved = app.persist();
-        let mut restored = FreakReaderApp::new();
+        let mut restored = PiDFApp::new();
         restored.set_option("language", "en").unwrap();
         restored.restore(&saved);
         assert_eq!(restored.theme_preference, preference);
     }
-    let mut app = FreakReaderApp::new();
+    let mut app = PiDFApp::new();
     app.set_option("language", "en").unwrap();
     app.restore(r#"{"theme":"Dark"}"#);
     assert_eq!(app.theme_preference, ThemePreference::Dark);
@@ -127,7 +127,7 @@ fn saved_preferences_restore_with_legacy_light_dark_settings() {
 
 #[test]
 fn commands_and_options_apply_before_the_first_frame() {
-    let mut app = FreakReaderApp::new();
+    let mut app = PiDFApp::new();
     app.set_option("language", "en").unwrap();
     app.run_command("view.theme.dark");
     assert_eq!(app.theme_preference, ThemePreference::Dark);
@@ -149,7 +149,7 @@ fn commands_and_options_apply_before_the_first_frame() {
 #[test]
 fn restored_system_tracks_native_input_without_rewriting_saved_preference() {
     let mut h = Harness::builder().with_size(egui::vec2(1100.0, 800.0)).build_eframe(|_cc| {
-        let mut app = FreakReaderApp::new();
+        let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
         app.restore(r#"{"theme":"System"}"#);
         app
@@ -177,7 +177,7 @@ fn restored_system_tracks_native_input_without_rewriting_saved_preference() {
 
 #[test]
 fn unknown_system_uses_light_after_a_manual_dark_choice() {
-    let mut app = FreakReaderApp::new();
+    let mut app = PiDFApp::new();
     app.set_theme_preference(ThemePreference::Dark);
     app.set_theme_preference(ThemePreference::System);
     assert_eq!(app.theme, ThemeKind::Light);
@@ -205,7 +205,7 @@ fn native_appearance_remains_inherited_for_every_saved_choice() {
         let observed = commands.clone();
         let mut h = Harness::builder().with_size(egui::vec2(1100.0, 800.0)).build_eframe(move |cc| {
             cc.egui_ctx.add_plugin(commands);
-            let mut app = FreakReaderApp::new();
+            let mut app = PiDFApp::new();
             app.set_option("language", "en").unwrap();
             app.set_theme_preference(preference);
             app
@@ -228,7 +228,7 @@ fn native_appearance_remains_inherited_for_every_saved_choice() {
 #[test]
 fn preferences_theme_cards_and_use_system_setting_stay_in_sync() {
     use egui::accesskit::Role;
-    fn mode_shown(h: &Harness<'static, FreakReaderApp>) -> String {
+    fn mode_shown(h: &Harness<'static, PiDFApp>) -> String {
         let combo =
             h.get_by(|n| n.role() == Role::ComboBox && n.value().is_some_and(|v| ["Use system setting", "Light", "Dark"].contains(&v.as_str())));
         combo.value().unwrap_or_default()

@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use freakreader_cos::{Dict, Document, Object, PdfString, Stream};
+use pidf_cos::{Dict, Document, Object, PdfString, Stream};
 
 use crate::{GlyphError, GlyphOutline, ShapedCluster, ShapedScript, literal, shape_thai, shaped_glyph};
 
@@ -294,11 +294,7 @@ pub fn thai_refusal(text: &str) -> Option<String> {
 
 /// [`type3_font`] written into `doc`, with its glyphs, descriptor and ToUnicode as objects of their
 /// own: for content that draws `clusters` (at most [`GLYPHS_PER_FONT`]) as codes 1… directly.
-pub fn add_type3_font(
-    doc: &mut Document,
-    clusters: &[&ShapedCluster],
-    outlines: &HashMap<(ShapedScript, u32), GlyphOutline>,
-) -> freakreader_cos::ObjRef {
+pub fn add_type3_font(doc: &mut Document, clusters: &[&ShapedCluster], outlines: &HashMap<(ShapedScript, u32), GlyphOutline>) -> pidf_cos::ObjRef {
     let font = type3_font(clusters, outlines, &mut |o| Object::Ref(doc.add(o)));
     doc.add(Object::Dict(font))
 }
@@ -364,7 +360,7 @@ fn type3_font(clusters: &[&ShapedCluster], outlines: &HashMap<(ShapedScript, u32
             },
             |f| f.family,
         ),
-        None => "FreakReader Shaped Text",
+        None => "PiDF Shaped Text",
     };
     let mut descriptor = Dict::new();
     descriptor.set(b"Type".to_vec(), Object::name("FontDescriptor"));

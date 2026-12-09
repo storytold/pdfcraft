@@ -15,7 +15,7 @@ use crate::window::Theme;
 
 use super::util;
 
-// FreakReader patch: `pub(crate)`, for the Windows 11 check in `WM_DPICHANGED` (event_loop.rs).
+// PiDF patch: `pub(crate)`, for the Windows 11 check in `WM_DPICHANGED` (event_loop.rs).
 pub(crate) static WIN10_BUILD_VERSION: Lazy<Option<u32>> = Lazy::new(|| {
     type RtlGetVersion = unsafe extern "system" fn(*mut OSVERSIONINFOW) -> NTSTATUS;
     let handle = get_function!("ntdll.dll", RtlGetVersion);

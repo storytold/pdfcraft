@@ -7,7 +7,7 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
-use freakreader_cos::{Dict, Lexer, Object, PdfString, serialize};
+use pidf_cos::{Dict, Lexer, Object, PdfString, serialize};
 
 #[cfg(test)]
 mod tests;

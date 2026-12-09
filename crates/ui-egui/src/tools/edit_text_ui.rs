@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use egui::{Color32, CornerRadius, FontFamily, FontId, Pos2, Rect, Stroke, pos2};
-use freakreader_engine::{Edit, ObjectKind, ObjectTarget};
-use freakreader_render::DocInfo;
+use pidf_engine::{Edit, ObjectKind, ObjectTarget};
+use pidf_render::DocInfo;
 
 use crate::canvas::{DocView, PageToolContext, PageXform};
 use crate::page_cursor::Layer;
@@ -49,17 +49,13 @@ enum TextTarget {
 pub(crate) const MAX_OUTLINES: usize = 250;
 
 /// Format text ▸ Superscript or Subscript on `text`: on the `selection` (bytes of `text`), or all
-/// of it without one ([`freakreader_engine::text_script::toggle`]). A selection follows the
+/// of it without one ([`pidf_engine::text_script::toggle`]). A selection follows the
 /// converted characters. Whether the text changed.
-pub(crate) fn toggle_script(
-    text: &mut String,
-    selection: &mut Option<std::ops::Range<usize>>,
-    script: freakreader_engine::text_script::Script,
-) -> bool {
+pub(crate) fn toggle_script(text: &mut String, selection: &mut Option<std::ops::Range<usize>>, script: pidf_engine::text_script::Script) -> bool {
     if selection.as_ref().is_some_and(|r| r.is_empty()) {
         *selection = None;
     }
-    let Some((toggled, range)) = freakreader_engine::text_script::toggle(text, selection.as_ref(), script) else { return false };
+    let Some((toggled, range)) = pidf_engine::text_script::toggle(text, selection.as_ref(), script) else { return false };
     *text = toggled;
     if selection.is_some() {
         *selection = Some(range);
@@ -81,7 +77,7 @@ pub struct LineEditor {
     /// stays attached while the page is zoomed, scrolled, or rotated.
     source_rect: [f32; 4],
     multiline: bool,
-    source: Option<(freakreader_engine::TextBlock, Vec<freakreader_engine::TextLine>)>,
+    source: Option<(pidf_engine::TextBlock, Vec<pidf_engine::TextLine>)>,
     pub(crate) fonts: BTreeMap<String, String>,
     /// The draft extends outside the source container; its frame follows the live draft bounds.
     pub overflow: bool,
@@ -95,8 +91,8 @@ pub struct LineEditor {
     /// ([`lost_focus_once`]).
     had_focus: bool,
     /// The Format text panel's values, and what the paragraph had (to send only changes).
-    pub look: freakreader_engine::AddedText,
-    look0: freakreader_engine::AddedText,
+    pub look: pidf_engine::AddedText,
+    look0: pidf_engine::AddedText,
     /// A standard family was picked from the font list. The family guessed from a PDF font name
     /// (Calibri reads as Helvetica) can be the one picked, so comparing `look` with `look0` alone
     /// would miss the choice.
@@ -127,13 +123,13 @@ pub(crate) fn input_id(place: crate::panes::Place) -> egui::Id {
 /// caret) aside, and gets it back on its return, so its typing can still be undone there. Each
 /// box claims the text box when it is drawn, and Undo and Redo from the menu claim it first too,
 /// since they can run before the box is drawn again after a tab switch.
-pub(crate) fn forget_typing_before(ctx: &egui::Context, id: egui::Id, doc: freakreader_engine::DocId, from: &mut Option<String>, text: &str) {
+pub(crate) fn forget_typing_before(ctx: &egui::Context, id: egui::Id, doc: pidf_engine::DocId, from: &mut Option<String>, text: &str) {
     let owner = id.with("typing-doc");
-    let last = ctx.data(|d| d.get_temp::<freakreader_engine::DocId>(owner));
+    let last = ctx.data(|d| d.get_temp::<pidf_engine::DocId>(owner));
     if from.as_deref() == Some(text) && last == Some(doc) {
         return;
     }
-    let aside = |doc: freakreader_engine::DocId| id.with(("typing-aside", doc));
+    let aside = |doc: pidf_engine::DocId| id.with(("typing-aside", doc));
     let aligns = id.with(ALIGN_HISTORY);
     if let Some(left) = last.filter(|l| *l != doc)
         && let Some(state) = egui::TextEdit::load_state(ctx, id)
@@ -164,7 +160,7 @@ pub(crate) fn forget_typing_before(ctx: &egui::Context, id: egui::Id, doc: freak
 
 /// Each text a page box has shown through its own typing, with its rows' alignments then, oldest
 /// last: egui's history keeps only the text and the caret.
-type AlignHistory = Vec<(String, Vec<Vec<Option<freakreader_engine::TextAlign>>>)>;
+type AlignHistory = Vec<(String, Vec<Vec<Option<pidf_engine::TextAlign>>>)>;
 const ALIGN_HISTORY: &str = "aligns-by-text";
 /// As many texts as egui's own history keeps.
 const ALIGN_HISTORY_LEN: usize = 100;
@@ -172,15 +168,9 @@ const ALIGN_HISTORY_LEN: usize = 100;
 /// The page text box `id` went from `before` to `after` through its own typing (typing, Undo or
 /// Redo), and each list of row alignments in `aligns` follows. A text the box showed before gets
 /// back the alignments it had then, so Undo bringing back a deleted row brings back its
-/// alignment; a new text follows the edit ([`freakreader_engine::paragraph_align::remap`]). An
+/// alignment; a new text follows the edit ([`pidf_engine::paragraph_align::remap`]). An
 /// alignment picked since makes the older texts' alignments stale, and they are dropped.
-pub(crate) fn follow_typing(
-    ctx: &egui::Context,
-    id: egui::Id,
-    before: &str,
-    after: &str,
-    aligns: &mut [&mut Vec<Option<freakreader_engine::TextAlign>>],
-) {
+pub(crate) fn follow_typing(ctx: &egui::Context, id: egui::Id, before: &str, after: &str, aligns: &mut [&mut Vec<Option<pidf_engine::TextAlign>>]) {
     let now: Vec<Vec<_>> = aligns.iter().map(|a| a.to_vec()).collect();
     // Where the edit left the caret, as a byte of `after`: it says which of two same rows changed.
     let caret = egui::TextEdit::load_state(ctx, id)
@@ -194,7 +184,7 @@ pub(crate) fn follow_typing(
         remember(seen, before, now.clone());
         let next = match seen.iter().rev().find(|(text, _)| text == after) {
             Some((_, was)) if was.len() == now.len() => was.clone(),
-            _ => now.iter().map(|a| freakreader_engine::paragraph_align::remap_at(before, after, a, caret)).collect(),
+            _ => now.iter().map(|a| pidf_engine::paragraph_align::remap_at(before, after, a, caret)).collect(),
         };
         remember(seen, after, next.clone());
         next
@@ -204,7 +194,7 @@ pub(crate) fn follow_typing(
     }
 }
 
-fn remember(seen: &mut AlignHistory, text: &str, aligns: Vec<Vec<Option<freakreader_engine::TextAlign>>>) {
+fn remember(seen: &mut AlignHistory, text: &str, aligns: Vec<Vec<Option<pidf_engine::TextAlign>>>) {
     seen.retain(|(t, _)| t != text);
     seen.push((text.to_owned(), aligns));
     if seen.len() > ALIGN_HISTORY_LEN {
@@ -251,7 +241,7 @@ impl LineEditor {
         }
         let base = self.source.as_ref().map(|(block, _)| block.base_font.as_str()).unwrap_or_default();
         // "ABCDEF+Calibri" is a subset of Calibri.
-        let name = freakreader_engine::strip_subset_tag(base);
+        let name = pidf_engine::strip_subset_tag(base);
         if name.is_empty() { tl!("Keep source fonts").to_string() } else { name.to_string() }
     }
 
@@ -264,7 +254,7 @@ impl LineEditor {
 
     /// A standard family picked from the font list, replacing the paragraph's font even when it
     /// is the family the paragraph's font name reads as.
-    pub(crate) fn choose_family(&mut self, family: freakreader_engine::FontFamily) {
+    pub(crate) fn choose_family(&mut self, family: pidf_engine::FontFamily) {
         self.font_resource = None;
         self.look.family = family;
         self.family_chosen = true;
@@ -290,9 +280,9 @@ impl LineEditor {
     }
 
     /// The formatting the panel changed.
-    pub fn style(&self) -> freakreader_engine::BlockStyle {
+    pub fn style(&self) -> pidf_engine::BlockStyle {
         let (l, o) = (&self.look, &self.look0);
-        let mut style = freakreader_engine::BlockStyle {
+        let mut style = pidf_engine::BlockStyle {
             resource: self.font_resource.clone(),
             family: (l.family != o.family || self.family_chosen || l.bold != o.bold || l.italic != o.italic).then_some((l.family, l.bold, l.italic)),
             size: (self.size_chosen || l.size != o.size).then_some(l.size),
@@ -310,7 +300,7 @@ impl LineEditor {
         // Rows aligned on their own, sent with every rewrite of the paragraph while it is open
         // (a colour or size change too): nothing in the page records them, so a rewrite without
         // them would undo them. Alone, they are sent only when they changed.
-        if l.aligns != o.aligns || self.text != self.original || style != freakreader_engine::BlockStyle::default() {
+        if l.aligns != o.aligns || self.text != self.original || style != pidf_engine::BlockStyle::default() {
             style.aligns = l.aligns.clone();
         }
         if let Some(range) = &self.selection
@@ -322,7 +312,7 @@ impl LineEditor {
                 || style.char_spacing.is_some()
                 || style.scale.is_some())
         {
-            style.ranges.push(freakreader_engine::RangeStyle {
+            style.ranges.push(pidf_engine::RangeStyle {
                 range: range.clone(),
                 family: style.family.take(),
                 resource: style.resource.take(),
@@ -360,12 +350,12 @@ impl LineEditor {
 
     /// Take the shared text box for this paragraph ([`forget_typing_before`]): its own history,
     /// or none once the page has its text.
-    pub(crate) fn claim_typing(&mut self, ctx: &egui::Context, doc: freakreader_engine::DocId, place: crate::panes::Place) {
+    pub(crate) fn claim_typing(&mut self, ctx: &egui::Context, doc: pidf_engine::DocId, place: crate::panes::Place) {
         forget_typing_before(ctx, input_id(place), doc, &mut self.typing_from, &self.original);
     }
 
     /// Adopt the rewritten paragraph's current geometry before the next overlay frame.
-    pub(crate) fn refresh_source(&mut self, block: &freakreader_engine::TextBlock, lines: Vec<freakreader_engine::TextLine>) {
+    pub(crate) fn refresh_source(&mut self, block: &pidf_engine::TextBlock, lines: Vec<pidf_engine::TextLine>) {
         self.source_rect = block.rect.map(|v| v as f32);
         self.multiline = block.rows.len() > 1;
         self.source = Some((block.clone(), lines));
@@ -395,7 +385,7 @@ impl LineEditor {
         };
 
         let spans = block.edited_spans(&self.text);
-        let matching_lines: Vec<&freakreader_engine::TextLine> = match &self.selection {
+        let matching_lines: Vec<&pidf_engine::TextLine> = match &self.selection {
             Some(range) if range.start < range.end => {
                 spans.iter().filter(|(span, _)| span.start < range.end && span.end > range.start).filter_map(|(_, idx)| lines.get(*idx)).collect()
             }
@@ -406,12 +396,12 @@ impl LineEditor {
             return self.current_formatting(sources);
         };
 
-        let line_font = |l: &freakreader_engine::TextLine| -> String {
+        let line_font = |l: &pidf_engine::TextLine| -> String {
             if let Some((_, face)) = sources.iter().find(|(res, _)| res == &l.font) {
                 return face.clone();
             }
             let base = l.base_font.as_str();
-            let name = freakreader_engine::strip_subset_tag(base);
+            let name = pidf_engine::strip_subset_tag(base);
             if let Some((_, face)) = sources.iter().find(|(_, face)| face.as_str() == name) {
                 return face.clone();
             }
@@ -501,7 +491,7 @@ impl LineEditor {
     /// The text changed from `before`: rows aligned on their own keep their alignment.
     pub(crate) fn follow_rows(&mut self, before: &str) {
         for look in [&mut self.look, &mut self.look0] {
-            look.aligns = freakreader_engine::paragraph_align::remap(before, &self.text, &look.aligns);
+            look.aligns = pidf_engine::paragraph_align::remap(before, &self.text, &look.aligns);
         }
     }
 }
@@ -510,13 +500,13 @@ impl LineEditor {
 pub struct SelectionFormatting {
     pub font_shown: String,
     pub size: Option<f64>,
-    pub family: Option<freakreader_engine::FontFamily>,
+    pub family: Option<pidf_engine::FontFamily>,
     pub bold: Option<bool>,
     pub italic: Option<bool>,
     pub color: Option<[f64; 3]>,
 }
 
-fn look_of_line(l: &freakreader_engine::TextLine) -> freakreader_engine::AddedText {
+fn look_of_line(l: &pidf_engine::TextLine) -> pidf_engine::AddedText {
     source_look(&l.base_font, l.size, l.color, l.bold, l.italic)
 }
 
@@ -598,7 +588,7 @@ fn paragraph_box(xf: &PageXform, info: &DocInfo, page: usize, rect: [f64; 4]) ->
 
 /// Whether `p` lies in the box of one of the paragraphs `lines` on `page`, its edge grips there
 /// included, not beside it: where Add text acts on the page's own paragraphs.
-pub(crate) fn over_paragraph(xf: &PageXform, info: &DocInfo, page: usize, lines: &[freakreader_engine::TextBlock], p: Pos2) -> bool {
+pub(crate) fn over_paragraph(xf: &PageXform, info: &DocInfo, page: usize, lines: &[pidf_engine::TextBlock], p: Pos2) -> bool {
     lines.iter().any(|l| paragraph_box(xf, info, page, l.rect).contains(p))
 }
 
@@ -613,14 +603,7 @@ fn has_edges(info: &DocInfo, page: usize) -> bool {
 /// arrow says so; a click still opens it for typing) and its edge rewraps it, from a little way
 /// outside the box (the handle is drawn half outside it, #2276); the open one takes the text
 /// cursor. `active` is the paragraph open for typing on this page.
-pub(crate) fn hit(
-    xf: &PageXform,
-    info: &DocInfo,
-    page: usize,
-    lines: &[freakreader_engine::TextBlock],
-    active: Option<usize>,
-    p: Pos2,
-) -> Option<Hit> {
+pub(crate) fn hit(xf: &PageXform, info: &DocInfo, page: usize, lines: &[pidf_engine::TextBlock], active: Option<usize>, p: Pos2) -> Option<Hit> {
     if !xf.rect.contains(p) {
         return None;
     }
@@ -646,7 +629,7 @@ pub(crate) fn user_box(xf: &PageXform, info: &DocInfo, page: usize, r: Rect) -> 
 
 /// Open `block` on `page` in the inline editor. The box's geometry and source are read from the
 /// `lines` handed in, so callers pass the document's current inventory.
-fn open_editor(cx: PageToolContext<'_>, lines: &[freakreader_engine::TextBlock], boxes: &[Rect], block: usize, view: &mut DocView) {
+fn open_editor(cx: PageToolContext<'_>, lines: &[pidf_engine::TextBlock], boxes: &[Rect], block: usize, view: &mut DocView) {
     let PageToolContext { ui, xf, doc, page, .. } = cx;
     view.pending_text_open = None;
     let (Some(l), Some(b)) = (lines.get(block), boxes.get(block)) else { return };
@@ -697,13 +680,13 @@ pub(crate) struct ParagraphCx<'a> {
     pub hover: Option<&'a Hit>,
     /// With Add text, the page's added content: a click on a paragraph finishes the text being
     /// typed before it opens the paragraph.
-    pub adding: Option<&'a [freakreader_engine::Added]>,
+    pub adding: Option<&'a [pidf_engine::Added]>,
 }
 
 /// Lines and their screen boxes for a page: the paragraph under the pointer is outlined, and the
 /// press that is a paragraph's (`press`) moves it, rewraps it or, a click, opens it in the editor.
 /// Returns `true` when the pointer was used.
-pub(crate) fn page_input(cx: PageToolContext<'_>, lines: &[freakreader_engine::TextBlock], pcx: ParagraphCx<'_>, view: &mut DocView) -> bool {
+pub(crate) fn page_input(cx: PageToolContext<'_>, lines: &[pidf_engine::TextBlock], pcx: ParagraphCx<'_>, view: &mut DocView) -> bool {
     let PageToolContext { ui, resp, xf, ptr, page, doc, .. } = cx;
     let ParagraphCx { press, gate, hover, adding } = pcx;
     let info = &doc.info;
@@ -779,8 +762,7 @@ pub(crate) fn page_input(cx: PageToolContext<'_>, lines: &[freakreader_engine::T
                 // edge) moves the paragraph with it.
                 let width = (l.rect[2] - l.rect[0]) + (to[2] - to[0]) - (from[2] - from[0]);
                 let shift = to[0] - from[0];
-                let style =
-                    freakreader_engine::BlockStyle { width: Some(width), offset: (shift != 0.0).then_some([shift, 0.0]), ..Default::default() };
+                let style = pidf_engine::BlockStyle { width: Some(width), offset: (shift != 0.0).then_some([shift, 0.0]), ..Default::default() };
                 // `editor_text` has a newline for every visual row, so a wrap would come back as a
                 // hard break and a wider box would not reflow it. `reflow_text` rejoins a wrap
                 // and keeps a newline that was typed.
@@ -863,13 +845,13 @@ pub(crate) fn page_input(cx: PageToolContext<'_>, lines: &[freakreader_engine::T
             }
             if let Some(old) = view.line_editor.take() {
                 let style = old.style();
-                if old.text != old.original || style != freakreader_engine::BlockStyle::default() {
+                if old.text != old.original || style != pidf_engine::BlockStyle::default() {
                     view.applied_editor = Some(old.clone());
                     view.pending_edit = Some(Edit::EditTextBlock { page: old.page, block: old.block, text: old.text, style });
                 }
             }
             // The clicked box opens next frame, from the document with that edit applied.
-            view.pending_text_open = lines.get(hit).map(|l| (page, freakreader_engine::BlockKey::of(l)));
+            view.pending_text_open = lines.get(hit).map(|l| (page, pidf_engine::BlockKey::of(l)));
             return true;
         }
         open_editor(cx, lines, &boxes, hit, view);
@@ -1093,7 +1075,7 @@ pub(crate) fn overlay(ctx: &egui::Context, keys: PageKeys, view: &mut DocView, i
 /// The edit a closed paragraph editor applies, or `None` when nothing in it changed.
 pub(crate) fn finished_edit(ed: LineEditor) -> Option<Edit> {
     let style = ed.style();
-    (ed.text != ed.original || style != freakreader_engine::BlockStyle::default()).then_some(Edit::EditTextBlock {
+    (ed.text != ed.original || style != pidf_engine::BlockStyle::default()).then_some(Edit::EditTextBlock {
         page: ed.page,
         block: ed.block,
         text: ed.text,
@@ -1147,7 +1129,7 @@ mod tests {
     /// past the format can't bring back an alignment from before it (FredApps on bfc6f8b1).
     #[test]
     fn formatting_applied_restarts_the_alignments_by_text() {
-        use freakreader_engine::{DocId, TextAlign::Right};
+        use pidf_engine::{DocId, TextAlign::Right};
         let (ctx, id) = (egui::Context::default(), egui::Id::unique("box"));
         let mut from = None;
         forget_typing_before(&ctx, id, DocId(1), &mut from, "A\nB");
@@ -1157,7 +1139,7 @@ mod tests {
         from = None;
         forget_typing_before(&ctx, id, DocId(1), &mut from, "A");
         follow_typing(&ctx, id, "A", "A\nB", &mut [&mut aligns]);
-        assert_eq!(aligns, freakreader_engine::paragraph_align::remap("A", "A\nB", &[None]), "the row before the format doesn't come back aligned");
+        assert_eq!(aligns, pidf_engine::paragraph_align::remap("A", "A\nB", &[None]), "the row before the format doesn't come back aligned");
     }
 
     /// The rows' alignments by text go aside with the box's history when another tab's box takes
@@ -1165,7 +1147,7 @@ mod tests {
     /// alignment, while the other tab's box starts with none.
     #[test]
     fn alignments_by_text_survive_a_trip_to_another_tab() {
-        use freakreader_engine::{DocId, TextAlign::Right};
+        use pidf_engine::{DocId, TextAlign::Right};
         let (ctx, id) = (egui::Context::default(), egui::Id::unique("box"));
         let (mut a_from, mut b_from) = (None, None);
         forget_typing_before(&ctx, id, DocId(1), &mut a_from, "A\nB");
@@ -1186,7 +1168,7 @@ mod tests {
     /// Undo never takes back the pick.
     #[test]
     fn typing_history_restores_alignments_unless_one_was_picked_since() {
-        use freakreader_engine::TextAlign::{Center, Right};
+        use pidf_engine::TextAlign::{Center, Right};
         let (ctx, id) = (egui::Context::default(), egui::Id::unique("box"));
         let mut aligns = vec![None, Some(Center), Some(Right)];
         follow_typing(
@@ -1236,7 +1218,7 @@ C",
         );
         assert_eq!(
             aligns,
-            freakreader_engine::paragraph_align::remap(
+            pidf_engine::paragraph_align::remap(
                 "A
 C", "A
 B
@@ -1287,8 +1269,8 @@ C", &picked
     }
 
     /// An app with one text document open, and an editor on its first paragraph.
-    fn preview_app() -> (crate::FreakReaderApp, LineEditor) {
-        let mut app = crate::FreakReaderApp::new();
+    fn preview_app() -> (crate::PiDFApp, LineEditor) {
+        let mut app = crate::PiDFApp::new();
         let bytes = app.session.create_from_text("Preview", "Preview text").unwrap();
         app.open_bytes("preview.pdf", None, bytes.as_ref().clone()).unwrap();
         let doc = app.session.get(app.views[0].id).unwrap();
@@ -1340,7 +1322,7 @@ C", &picked
     fn review_a_caret_only_script_formats_the_whole_draft() {
         let mut text = "x2".to_string();
         let mut caret = Some(1..1);
-        assert!(toggle_script(&mut text, &mut caret, freakreader_engine::text_script::Script::Super));
+        assert!(toggle_script(&mut text, &mut caret, pidf_engine::text_script::Script::Super));
         assert_eq!(text, "ˣ²");
         assert_eq!(caret, None);
     }
@@ -1384,7 +1366,7 @@ C", &picked
         let (mut app, mut ed) = preview_app();
         ed.text = "Text preview".into();
         app.views[0].line_editor = Some(ed);
-        let dir = std::env::temp_dir().join(format!("freakreader-ui-open-paragraph-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("pidf-ui-open-paragraph-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         app.save_override = Some(dir.join("out.pdf").to_string_lossy().into_owned());
@@ -1424,7 +1406,7 @@ C", &picked
     /// at the phrase's one size, as the engine redraws it (#3313); each word used its own.
     #[test]
     fn typing_in_an_ocr_phrase_lays_every_word_out_at_one_size() {
-        use freakreader_engine::ocr::PlacedWord;
+        use pidf_engine::ocr::PlacedWord;
         // A word box as OCR draws it around capitals: the cap height of a `size` pt word.
         let word = |text: &str, x0: f64, x1: f64, size: f64| PlacedWord {
             text: text.into(),
@@ -1434,8 +1416,8 @@ C", &picked
             confidence: None,
             source: "ppocr".into(),
         };
-        let mut app = crate::FreakReaderApp::new();
-        let png = freakreader_engine::export::encode_png(200, 100, &[235u8; 200 * 100 * 4]).unwrap();
+        let mut app = crate::PiDFApp::new();
+        let png = pidf_engine::export::encode_png(200, 100, &[235u8; 200 * 100 * 4]).unwrap();
         let bytes = app.session.create_from_images(&[("scan.png".into(), png)]).unwrap();
         app.open_bytes("scan.pdf", None, bytes.as_ref().clone()).unwrap();
         let id = app.views[0].id;
@@ -1548,7 +1530,7 @@ C", &picked
 
     #[test]
     fn superscript_and_subscript_conversion() {
-        use freakreader_engine::text_script::Script;
+        use pidf_engine::text_script::Script;
         let (mut text, mut selection) = ("E = mc2".to_string(), Some(6..7));
         assert!(toggle_script(&mut text, &mut selection, Script::Super));
         assert_eq!((text.as_str(), selection.clone()), ("E = mc²", Some(6..8)), "the selection follows the converted character");
@@ -1584,8 +1566,8 @@ C", &picked
             size_chosen: false,
             focus: true,
             had_focus: false,
-            look: freakreader_engine::AddedText::default(),
-            look0: freakreader_engine::AddedText::default(),
+            look: pidf_engine::AddedText::default(),
+            look0: pidf_engine::AddedText::default(),
             extras: Extras { line_spacing: 1.33, underline: true, ..Default::default() },
             extras0: Extras::default(),
             typing_from: None,

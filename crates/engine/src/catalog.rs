@@ -14,7 +14,7 @@ pub enum Availability {
     Ready,
     /// Planned; ships in the named milestone.
     Planned(&'static str),
-    /// Cloud-only in Acrobat; FreakReader offers an optional pluggable provider instead.
+    /// Cloud-only in Acrobat; PiDF offers an optional pluggable provider instead.
     Provider,
 }
 

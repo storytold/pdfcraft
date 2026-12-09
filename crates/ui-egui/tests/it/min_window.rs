@@ -4,11 +4,11 @@
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use freakreader_ui_egui::{FreakReaderApp, MIN_WINDOW_SIZE};
+use pidf_ui_egui::{MIN_WINDOW_SIZE, PiDFApp};
 
-fn harness(size: egui::Vec2) -> Harness<'static, FreakReaderApp> {
+fn harness(size: egui::Vec2) -> Harness<'static, PiDFApp> {
     let mut h = Harness::builder().with_size(size).build_eframe(|_cc| {
-        let mut app = FreakReaderApp::new();
+        let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
         app
     });
@@ -69,12 +69,12 @@ fn fixture(n: usize) -> Vec<u8> {
 }
 
 fn protected(user: &str, owner: &str, permissions: i32) -> Vec<u8> {
-    protected_with(freakreader_cos::Algorithm::Aes256, user, owner, permissions)
+    protected_with(pidf_cos::Algorithm::Aes256, user, owner, permissions)
 }
 
-fn protected_with(algorithm: freakreader_cos::Algorithm, user: &str, owner: &str, permissions: i32) -> Vec<u8> {
-    let mut doc = freakreader_cos::Document::open(std::sync::Arc::new(fixture(2))).unwrap();
-    doc.set_encryption(&freakreader_cos::NewEncryption {
+fn protected_with(algorithm: pidf_cos::Algorithm, user: &str, owner: &str, permissions: i32) -> Vec<u8> {
+    let mut doc = pidf_cos::Document::open(std::sync::Arc::new(fixture(2))).unwrap();
+    doc.set_encryption(&pidf_cos::NewEncryption {
         algorithm,
         user_password: user,
         owner_password: owner,
@@ -83,21 +83,21 @@ fn protected_with(algorithm: freakreader_cos::Algorithm, user: &str, owner: &str
         seed: [4; 32],
     })
     .unwrap();
-    freakreader_cos::write_full(&doc, &Default::default()).unwrap()
+    pidf_cos::write_full(&doc, &Default::default()).unwrap()
 }
 
 /// A narrow window: the stacked notice bar keeps both buttons inside the window and apart.
 #[test]
 fn the_stacked_notice_keeps_its_buttons_in_view() {
     let mut h = Harness::builder().with_size(egui::vec2(MIN_WINDOW_SIZE[0], MIN_WINDOW_SIZE[1])).build_eframe(|_cc| {
-        let mut app = FreakReaderApp::new();
+        let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("locked.pdf", None, protected("", "owner", 0b0100)).unwrap();
         app
     });
     h.run_steps(8);
     // A tool's pane beside the pages leaves the notice a narrow document area.
-    h.state_mut().left = freakreader_ui_egui::LeftPanel::Tool("protect");
+    h.state_mut().left = pidf_ui_egui::LeftPanel::Tool("protect");
     h.state_mut().left_open = true;
     h.run_steps(8);
     let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(MIN_WINDOW_SIZE[0], MIN_WINDOW_SIZE[1]));

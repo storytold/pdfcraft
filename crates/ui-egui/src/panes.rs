@@ -1,15 +1,15 @@
 //! Split view (`view.split-window`): the main window's page area in two panes, and which pane
 //! shows each tab.
 //!
-//! Every tab is a [`DocView`](crate::DocView) in `FreakReaderApp::views`, and its [`Place`] says where
+//! Every tab is a [`DocView`](crate::DocView) in `PiDFApp::views`, and its [`Place`] says where
 //! it shows. The window's tab strip holds the [`Place::Main`] tabs; split view adds a second pane,
 //! to the right or below, with a small strip of its own ([`Place::Second`]). Each pane shows the
-//! tab of it that was active last, and `FreakReaderApp::active` is the tab of the pane last clicked:
+//! tab of it that was active last, and `PiDFApp::active` is the tab of the pane last clicked:
 //! menus, keyboard shortcuts and the side panels act on it.
 //!
 //! One document can show in both panes at once (page 2 beside page 40): two views with one
 //! `DocId`. The document, its edits and its undo history are the session's, so an edit made in one
-//! view is the other's too ([`FreakReaderApp::settle_panes`] refreshes the other view), while each view
+//! view is the other's too ([`PiDFApp::settle_panes`] refreshes the other view), while each view
 //! keeps its own scroll, zoom and selection. Closing one of them closes only that view.
 //!
 //! Nothing here is kept across restarts: the second pane's tabs are ordinary tabs, so the last
@@ -18,10 +18,10 @@
 use std::collections::{HashMap, HashSet};
 
 use egui::{Pos2, Rect, Sense, Stroke, vec2};
-use freakreader_engine::DocId;
+use pidf_engine::DocId;
 
 use crate::theme::Tokens;
-use crate::{CloseRequest, FreakReaderApp};
+use crate::{CloseRequest, PiDFApp};
 
 /// Where a tab is shown.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -128,7 +128,7 @@ fn layout(area: Rect, split: Split) -> (Rect, Rect, Rect) {
     }
 }
 
-impl FreakReaderApp {
+impl PiDFApp {
     /// The tabs shown in `place`, in their strip's order (indexes into `views`).
     pub fn tabs_in(&self, place: Place) -> Vec<usize> {
         self.views.iter().enumerate().filter(|(_, v)| v.pane.place == place).map(|(i, _)| i).collect()
@@ -490,7 +490,7 @@ impl FreakReaderApp {
 
 /// Once a frame, before anything is drawn: the panes settle (and a quit or Close all asks about
 /// each document once).
-pub(crate) fn frame(app: &mut FreakReaderApp) {
+pub(crate) fn frame(app: &mut PiDFApp) {
     if matches!(app.close_request, Some(CloseRequest::Quit | CloseRequest::All)) {
         app.one_tab_per_document();
     }
@@ -499,7 +499,7 @@ pub(crate) fn frame(app: &mut FreakReaderApp) {
 
 /// The page area: the main pane's tab (Home or Combine files while it has none, a comparison's
 /// two halves), or split view's two panes.
-pub(crate) fn page_area(app: &mut FreakReaderApp, ui: &mut egui::Ui) {
+pub(crate) fn page_area(app: &mut PiDFApp, ui: &mut egui::Ui) {
     app.panes.page_rect = Some(ui.max_rect());
     app.panes.drawing = Place::Main;
     if let Some(hint) = app.panes.drop_hint.take() {
@@ -515,7 +515,7 @@ pub(crate) fn page_area(app: &mut FreakReaderApp, ui: &mut egui::Ui) {
 }
 
 /// What the main pane shows: tab `main`, or Home or Combine files while it has none.
-fn main_pane(app: &mut FreakReaderApp, main: Option<usize>, ui: &mut egui::Ui) {
+fn main_pane(app: &mut PiDFApp, main: Option<usize>, ui: &mut egui::Ui) {
     match main {
         None if app.combine_showing() => crate::combine_ui::page(app, ui),
         None => crate::home::show(app, ui),
@@ -546,7 +546,7 @@ fn pressed_in(ui: &egui::Ui, rect: Rect, place: Place, view: Option<&crate::DocV
 
 /// Split view: the main pane, the divider and the second pane with its strip. A press in a pane
 /// makes it the active one before it is drawn, so the click acts there.
-fn split_area(app: &mut FreakReaderApp, split: Split, main: Option<usize>, second: usize, ui: &mut egui::Ui) {
+fn split_area(app: &mut PiDFApp, split: Split, main: Option<usize>, second: usize, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
     let area = ui.max_rect();
     let (first, divider, other) = layout(area, split);
@@ -580,7 +580,7 @@ fn split_area(app: &mut FreakReaderApp, split: Split, main: Option<usize>, secon
 }
 
 /// One pane of split view: the second has its own tab strip above its page area.
-fn pane(app: &mut FreakReaderApp, ui: &mut egui::Ui, rect: Rect, place: Place, front: Option<usize>, active: bool) {
+fn pane(app: &mut PiDFApp, ui: &mut egui::Ui, rect: Rect, place: Place, front: Option<usize>, active: bool) {
     let t = Tokens::get(ui.ctx());
     let salt = if place == Place::Second { "second-pane" } else { "main-pane" };
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt(salt));

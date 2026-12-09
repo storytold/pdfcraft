@@ -13,10 +13,10 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use freakreader_content::{Matrix, Op, Pieces, parse, serialize_ops};
-use freakreader_cos::{DecodeBudget, Dict, Document, Object, PdfString, Stream};
-use freakreader_fonts::pdf::Metrics;
-use freakreader_fonts::{CraftFont, GlyphError, japanese_glyph_from};
+use pidf_content::{Matrix, Op, Pieces, parse, serialize_ops};
+use pidf_cos::{DecodeBudget, Dict, Document, Object, PdfString, Stream};
+use pidf_fonts::pdf::Metrics;
+use pidf_fonts::{CraftFont, GlyphError, japanese_glyph_from};
 
 use crate::EditError;
 

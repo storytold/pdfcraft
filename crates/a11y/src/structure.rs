@@ -13,8 +13,8 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
 use std::sync::Arc;
 
-use freakreader_cos::{Dict, Document, ObjRef, Object};
-use freakreader_model::Page;
+use pidf_cos::{Dict, Document, ObjRef, Object};
+use pidf_model::Page;
 
 use crate::{Finding, MAX_FINDINGS, Rule};
 

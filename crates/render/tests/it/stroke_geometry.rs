@@ -4,7 +4,6 @@
 
 use std::sync::Arc;
 
-use freakreader_render::{PageRenderer, RenderConfig, RenderRequest, RenderedPage, RequestKind};
 use hayro::hayro_interpret::font::Glyph;
 use hayro::hayro_interpret::hayro_syntax::Pdf;
 use hayro::hayro_interpret::{
@@ -12,6 +11,7 @@ use hayro::hayro_interpret::{
     TransformExt, interpret_page,
 };
 use kurbo::{Affine, BezPath, Rect};
+use pidf_render::{PageRenderer, RenderConfig, RenderRequest, RenderedPage, RequestKind};
 
 const WHITE: [u8; 4] = [255, 255, 255, 255];
 const BLUE: [u8; 4] = [0, 0, 255, 255];

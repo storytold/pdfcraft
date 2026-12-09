@@ -8,8 +8,8 @@ Computer Modern fonts have no accented Greek), and ordinary English prose in one
 Hyphenation is off, so every word of the truth is whole.
 
 `crates/engine/tests/it/ocr_bench.rs` typesets each page twice. To DVI, where `dvitype` lists every
-glyph and the end of every word (`\ocrpar`, from `freakreader_oracle::tex::ocr::MACROS`, ships a
-`\special` after each word), which spells the truth; and to PDF, which FreakReader renders at 300 dpi
+glyph and the end of every word (`\ocrpar`, from `pidf_oracle::tex::ocr::MACROS`, ships a
+`\special` after each word), which spells the truth; and to PDF, which PiDF renders at 300 dpi
 and degrades like a scanner: a 0.5° turn, a 3×3 blur, seeded noise, a JPEG round trip at quality 40,
 and all four together. The truth is never read from the PDF. The recogniser's reading is scored by
 word error rate (WER) and character error rate (CER), both in reading order, so a two-column page
@@ -19,10 +19,10 @@ The benchmark needs TeX Live (`pdflatex`, `dvitype`) and the OCR models (`cargo 
 is ignored in the plain run:
 
 ```bash
-RUST_TEST_THREADS=1 cargo test -j 2 -p freakreader-engine --test it ocr_bench -- --ignored --nocapture
+RUST_TEST_THREADS=1 cargo test -j 2 -p pidf-engine --test it ocr_bench -- --ignored --nocapture
 ```
 
-A missing TeX is a declared skip, or a failure when `FREAKREADER_ORACLES_REQUIRED` is set; missing
-models are a skip, or a failure when `FREAKREADER_OCR_BENCH_REQUIRED` is set.
-`FREAKREADER_OCR_BENCH_ENGINE` picks the engine, and `FREAKREADER_OCR_BENCH_VERBOSE` prints each clean
+A missing TeX is a declared skip, or a failure when `PIDF_ORACLES_REQUIRED` is set; missing
+models are a skip, or a failure when `PIDF_OCR_BENCH_REQUIRED` is set.
+`PIDF_OCR_BENCH_ENGINE` picks the engine, and `PIDF_OCR_BENCH_VERBOSE` prints each clean
 page's truth and reading.

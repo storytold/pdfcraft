@@ -12,8 +12,8 @@
 //! display time waits at most `MAX_DISPLAY`.
 
 use egui::{Color32, CornerRadius, Painter, Pos2, Rect, TextureHandle, pos2};
-use freakreader_render::transition::{self, Effect, Piece};
-use freakreader_render::{DocInfo, PageTransition};
+use pidf_render::transition::{self, Effect, Piece};
+use pidf_render::{DocInfo, PageTransition};
 
 use super::{DocView, PageLayout};
 
@@ -257,7 +257,7 @@ mod tests {
 
     #[test]
     fn only_a_visible_effect_with_a_length_plays() {
-        use freakreader_render::TransitionStyle;
+        use pidf_render::TransitionStyle;
         let t = |style, duration| PageTransition {
             page: 1,
             style,

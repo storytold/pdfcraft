@@ -5,7 +5,7 @@
 use crate::file_filter::AddFilterAnyCase as _;
 use std::sync::Arc;
 
-use crate::FreakReaderApp;
+use crate::PiDFApp;
 use crate::widgets;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -22,7 +22,7 @@ pub struct ImageImport {
     pub dpi: f64,
 }
 
-pub(crate) fn image_import_body(ui: &mut egui::Ui, app: &mut FreakReaderApp) -> (bool, bool) {
+pub(crate) fn image_import_body(ui: &mut egui::Ui, app: &mut PiDFApp) -> (bool, bool) {
     ui.heading(tl!("Create PDF from images"));
     let Some(draft) = app.image_import.as_mut() else { return (false, true) };
     ui.label(crate::i18n::fmt(tl!("Selected image files: {count}"), &[("count", &draft.images.len().to_string())]));
@@ -84,14 +84,14 @@ fn stem(name: &str) -> &str {
     name.rsplit_once('.').map_or(name, |(s, _)| s)
 }
 
-impl FreakReaderApp {
+impl PiDFApp {
     /// Convert a non-PDF file (image, text, Office document) into a new tab. Returns `None` when
     /// `bytes` is not something Create understands (the caller then tries to open it as a PDF).
     /// An Office document blocks while LibreOffice runs: File ▸ Open converts it on the open
     /// worker instead ([`Self::open_converted_pdf`]), leaving this for startup and inline opens.
     pub(crate) fn open_converted(&mut self, name: &str, bytes: &[u8]) -> Option<Result<(), String>> {
-        use freakreader_engine::SourceKind;
-        if !matches!(freakreader_engine::source_kind(name, bytes), Some(SourceKind::Image | SourceKind::Text | SourceKind::Office)) {
+        use pidf_engine::SourceKind;
+        if !matches!(pidf_engine::source_kind(name, bytes), Some(SourceKind::Image | SourceKind::Text | SourceKind::Office)) {
             return None;
         }
         let created = self.session.convert_to_pdf(name, &Arc::new(bytes.to_vec())).map(|(_, pdf)| pdf);
@@ -190,7 +190,7 @@ impl FreakReaderApp {
 
     /// One new document from images (tests and automation call this directly).
     pub fn create_from_images(&mut self, images: Vec<(String, Vec<u8>)>) {
-        self.create_from_images_with_resolution(images, freakreader_engine::ImageResolution::Embedded);
+        self.create_from_images_with_resolution(images, pidf_engine::ImageResolution::Embedded);
     }
 
     /// Stage selected images for the DPI chooser; no document is created until confirmed.
@@ -221,15 +221,15 @@ impl FreakReaderApp {
     pub(crate) fn finish_image_import(&mut self) {
         let Some(draft) = self.image_import.take() else { return };
         let resolution = match draft.choice {
-            ResolutionChoice::Image => freakreader_engine::ImageResolution::Embedded,
-            ResolutionChoice::Default72 => freakreader_engine::ImageResolution::Dpi(72.0),
-            ResolutionChoice::Custom => freakreader_engine::ImageResolution::Dpi(draft.dpi),
+            ResolutionChoice::Image => pidf_engine::ImageResolution::Embedded,
+            ResolutionChoice::Default72 => pidf_engine::ImageResolution::Dpi(72.0),
+            ResolutionChoice::Custom => pidf_engine::ImageResolution::Dpi(draft.dpi),
         };
         self.create_from_images_with_resolution(draft.images, resolution);
     }
 
     /// Create directly at the requested resolution (also used by UI tests).
-    pub fn create_from_images_with_resolution(&mut self, images: Vec<(String, Vec<u8>)>, resolution: freakreader_engine::ImageResolution) {
+    pub fn create_from_images_with_resolution(&mut self, images: Vec<(String, Vec<u8>)>, resolution: pidf_engine::ImageResolution) {
         if images.is_empty() {
             return;
         }
@@ -246,7 +246,7 @@ impl FreakReaderApp {
     /// the background with a progress bar, like the PDF Optimizer.
     pub(crate) fn reduce_file_size(&mut self) {
         use crate::optimize_ui::OptimizeKind::Reduce;
-        let settings = freakreader_engine::optimize::Settings::default();
+        let settings = pidf_engine::optimize::Settings::default();
         #[cfg(target_arch = "wasm32")]
         self.start_optimize(Reduce, &settings, &[]);
         #[cfg(not(target_arch = "wasm32"))]
@@ -281,9 +281,9 @@ impl FreakReaderApp {
     /// (#490).
     pub(crate) fn save_optimized(
         &mut self,
-        id: freakreader_engine::DocId,
+        id: pidf_engine::DocId,
         kind: crate::optimize_ui::OptimizeKind,
-        result: Result<(Arc<Vec<u8>>, String), freakreader_engine::EditError>,
+        result: Result<(Arc<Vec<u8>>, String), pidf_engine::EditError>,
         destination: Option<String>,
     ) {
         let Some(doc) = self.session.get(id) else { return };
@@ -305,7 +305,7 @@ impl FreakReaderApp {
             );
             return;
         }
-        let saved = move |app: &mut FreakReaderApp, place: String| {
+        let saved = move |app: &mut PiDFApp, place: String| {
             let (b, a) = (crate::panels::human_size(before), crate::panels::human_size(after));
             if after < before {
                 let pct = 100.0 * (1.0 - after as f64 / before.max(1) as f64);

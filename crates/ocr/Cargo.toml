@@ -1,5 +1,5 @@
 [package]
-name = "freakreader-ocr"
+name = "pidf-ocr"
 description = "Scan & OCR: recognise text in page images (PP-OCRv5 on rten) and write it as an invisible, searchable text layer"
 version.workspace = true
 edition.workspace = true
@@ -11,7 +11,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-freakreader-fonts = { workspace = true }
+pidf-fonts = { workspace = true }
 rten = { version = "0.26.0", default-features = false, features = ["onnx_format"] }
 rten-imageproc = "0.26.0"
 rten-tensor = "0.26.0"

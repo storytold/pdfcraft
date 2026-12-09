@@ -6,8 +6,8 @@ use std::time::{Duration, SystemTime};
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use freakreader_ui_egui::FreakReaderApp;
-use freakreader_ui_egui::folders_ui::{MAX_PINNED, SHOWN};
+use pidf_ui_egui::PiDFApp;
+use pidf_ui_egui::folders_ui::{MAX_PINNED, SHOWN};
 
 /// A one-page PDF.
 const FIXTURE: &[u8] = b"%PDF-1.7
@@ -22,7 +22,7 @@ struct TempFolder(PathBuf);
 
 impl TempFolder {
     fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("freakreader-pinned-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("pidf-pinned-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         Self(dir)
@@ -48,9 +48,9 @@ impl Drop for TempFolder {
     }
 }
 
-fn harness(setup: impl FnOnce(&mut FreakReaderApp) + 'static) -> Harness<'static, FreakReaderApp> {
+fn harness(setup: impl FnOnce(&mut PiDFApp) + 'static) -> Harness<'static, PiDFApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 1400.0)).build_eframe(move |_cc| {
-        let mut app = FreakReaderApp::new();
+        let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
         // List folders on the frame that asks, not on a worker thread.
         app.run_inline = true;
@@ -62,7 +62,7 @@ fn harness(setup: impl FnOnce(&mut FreakReaderApp) + 'static) -> Harness<'static
     h
 }
 
-fn listed(h: &Harness<'static, FreakReaderApp>, folder: &str) -> Vec<String> {
+fn listed(h: &Harness<'static, PiDFApp>, folder: &str) -> Vec<String> {
     h.state().pinned.listing(folder).map(|l| l.files.iter().map(|f| f.name.clone()).collect()).unwrap_or_default()
 }
 
@@ -132,7 +132,7 @@ fn unpinning_removes_the_folder_but_not_its_files() {
         app.pin_folder(&pin);
     });
     h.run_steps(2);
-    let name = freakreader_ui_egui::folders_ui::folder_name(&folder);
+    let name = pidf_ui_egui::folders_ui::folder_name(&folder);
     h.get_by_label(&format!("Unpin {name}")).click();
     h.run_steps(2);
     assert!(h.state().pinned.folders.is_empty());
@@ -154,7 +154,7 @@ fn a_pinned_folder_collapses_to_its_heading_and_stays_collapsed_after_a_restart(
         app.pin_folder(&pins.1);
     });
     h.run_steps(2);
-    let name = freakreader_ui_egui::folders_ui::folder_name(&a);
+    let name = pidf_ui_egui::folders_ui::folder_name(&a);
     h.get_by_label(&format!("Collapse {name}")).click();
     h.run_steps(2);
     assert!(h.query_by_label("alpha.pdf").is_none(), "a collapsed folder lists nothing");
@@ -162,7 +162,7 @@ fn a_pinned_folder_collapses_to_its_heading_and_stays_collapsed_after_a_restart(
     h.get_by_label(&format!("Unpin {name}"));
     assert_eq!(h.state().pinned.collapsed, std::slice::from_ref(&a));
 
-    let mut restarted = FreakReaderApp::new();
+    let mut restarted = PiDFApp::new();
     restarted.restore(&h.state().persist());
     assert_eq!(restarted.pinned.collapsed, std::slice::from_ref(&a));
 
@@ -195,12 +195,12 @@ fn folders_of_the_same_name_have_buttons_that_tell_them_apart() {
     });
     h.run_steps(2);
     for (folder, other) in [(&a, &b), (&b, &a)] {
-        let named = format!("Scans ({})", freakreader_ui_egui::folders_ui::location(folder));
-        assert_ne!(named, format!("Scans ({})", freakreader_ui_egui::folders_ui::location(other)));
+        let named = format!("Scans ({})", pidf_ui_egui::folders_ui::location(folder));
+        assert_ne!(named, format!("Scans ({})", pidf_ui_egui::folders_ui::location(other)));
         h.get_by_label(&format!("Collapse {named}"));
         h.get_by_label(&format!("Unpin {named}"));
     }
-    h.get_by_label(&format!("Collapse Scans ({})", freakreader_ui_egui::folders_ui::location(&a))).click();
+    h.get_by_label(&format!("Collapse Scans ({})", pidf_ui_egui::folders_ui::location(&a))).click();
     h.run_steps(2);
     assert_eq!(h.state().pinned.collapsed, std::slice::from_ref(&a), "the button folds its own folder");
 }
@@ -209,10 +209,10 @@ fn folders_of_the_same_name_have_buttons_that_tell_them_apart() {
 fn pinned_folders_survive_a_restart() {
     let dir = TempFolder::new("restart");
     let folder = dir.path();
-    let mut a = FreakReaderApp::new();
+    let mut a = PiDFApp::new();
     a.set_option("language", "en").unwrap();
     assert!(a.pin_folder(&folder));
-    let mut b = FreakReaderApp::new();
+    let mut b = PiDFApp::new();
     b.set_option("language", "en").unwrap();
     b.restore(&a.persist());
     assert_eq!(b.pinned.folders, [folder]);
@@ -224,7 +224,7 @@ fn pinned_folders_survive_a_restart() {
 
 #[test]
 fn an_unavailable_folder_says_so_and_stays_pinned() {
-    let missing = std::env::temp_dir().join(format!("freakreader-pinned-gone-{}", std::process::id()));
+    let missing = std::env::temp_dir().join(format!("pidf-pinned-gone-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&missing);
     let folder = missing.to_string_lossy().into_owned();
     let pin = folder.clone();
@@ -292,7 +292,7 @@ fn a_long_pdf_name_is_cut_before_its_date_and_size() {
 
 #[test]
 fn pinning_is_limited_and_never_duplicates() {
-    let mut app = FreakReaderApp::new();
+    let mut app = PiDFApp::new();
     app.set_option("language", "en").unwrap();
     assert!(!app.pin_folder("relative/scans"), "a relative path is refused");
     let root = if cfg!(windows) { "C:\\" } else { "/" };

@@ -84,7 +84,7 @@ pub enum Edit {
         pages: Option<Vec<usize>>,
         at: usize,
         /// How a form field whose name the document already uses is kept separate.
-        field_conflicts: freakreader_organize::FieldConflicts,
+        field_conflicts: pidf_organize::FieldConflicts,
     },
     /// Add a bookmark to `page` as child `index` of the bookmark at `parent` (`[]` = top level).
     /// It goes to the user-space point (`left`, `top`) of the page at the reader's zoom, and
@@ -130,20 +130,20 @@ pub enum Edit {
     },
     /// Write `bookmarks` as children of `parent` from child `index` on, or with `replace` in
     /// place of the whole outline (`parent` must then be `[]`). A bookmark whose page this
-    /// document lacks is kept without a destination (see [`freakreader_organize::import_outline`]).
+    /// document lacks is kept without a destination (see [`pidf_organize::import_outline`]).
     ImportBookmarks {
         parent: Vec<usize>,
         index: usize,
-        bookmarks: Vec<freakreader_organize::OutlineNode>,
+        bookmarks: Vec<pidf_organize::OutlineNode>,
         replace: bool,
     },
     /// Write the whole outline from a list, as the Bookmarks panel's list editor and Create Table
     /// of Contents do: rows naming an existing bookmark keep everything the row doesn't change
-    /// (see [`freakreader_organize::rewrite_outline`]), and bookmarks no row names are removed.
+    /// (see [`pidf_organize::rewrite_outline`]), and bookmarks no row names are removed.
     /// `toc` names the step "Create table of contents"; its titles are the document's own text,
     /// so it also needs the permission to copy text.
     EditBookmarks {
-        rows: Vec<freakreader_organize::OutlineRow>,
+        rows: Vec<pidf_organize::OutlineRow>,
         toc: bool,
     },
     /// Bookmarks for the lines set in `levels`' styles (the first is level 1, the next nests
@@ -155,7 +155,7 @@ pub enum Edit {
     NumberPages {
         from: usize,
         to: usize,
-        style: freakreader_organize::LabelStyle,
+        style: pidf_organize::LabelStyle,
         prefix: String,
         first: u32,
     },
@@ -191,7 +191,7 @@ pub enum Edit {
         rect: [f64; 4],
         model: Arc<Vec<u8>>,
         poster: Option<MarkFile>,
-        activation: freakreader_annot::Activation3d,
+        activation: pidf_annot::Activation3d,
         name: String,
     },
     /// Delete the comment at `index` in the page's `/Annots`, with its pop-up and replies.
@@ -280,7 +280,7 @@ pub enum Edit {
         opacity: Option<f64>,
         width: Option<f64>,
         /// Line or polyline: two endings. Callout: one. `None` leaves `/LE` unchanged.
-        endings: Option<Vec<freakreader_annot::LineEnding>>,
+        endings: Option<Vec<pidf_annot::LineEnding>>,
     },
     /// Fill a rectangle, oval or polygon comment, or remove its fill (`None`).
     FillAnnotation {
@@ -355,7 +355,7 @@ pub enum Edit {
     /// Set the picture of one exact push-button field; legacy name-only calls remain available.
     SetFieldImageTarget {
         name: String,
-        object: freakreader_cos::ObjRef,
+        object: pidf_cos::ObjRef,
         image: Arc<Vec<u8>>,
     },
     /// Duplicate a field onto other pages (same field, shared value).
@@ -408,7 +408,7 @@ pub enum Edit {
     /// Print production ▸ Convert colours: every colour on the pages in grayscale, RGB or CMYK.
     ConvertColours {
         pages: Vec<usize>,
-        settings: freakreader_edit::ConvertColours,
+        settings: pidf_edit::ConvertColours,
     },
     /// Change or clear only `/Desc` on a document-level attachment's file specification.
     EditAttachmentDescription {
@@ -427,14 +427,14 @@ pub enum Edit {
     AutoTagFormFields,
     /// Change one property on a reachable indirect structure tag.
     SetTagProperty {
-        object: freakreader_cos::ObjRef,
+        object: pidf_cos::ObjRef,
         property: a11y::TagProperty,
         value: Option<String>,
     },
     /// Move a structure tag before or after a direct sibling in reading order.
     MoveTag {
-        object: freakreader_cos::ObjRef,
-        anchor: freakreader_cos::ObjRef,
+        object: pidf_cos::ObjRef,
+        anchor: pidf_cos::ObjRef,
         placement: a11y::TagPlacement,
     },
     /// Add alternate text ▸ Decorative figure: the figure's content becomes an artifact.
@@ -443,12 +443,12 @@ pub enum Edit {
     },
     /// Tags panel ▸ Mark as artifact: retire a leaf tag and mark its content as an artifact.
     MarkTagArtifact {
-        object: freakreader_cos::ObjRef,
+        object: pidf_cos::ObjRef,
     },
     /// A layout table as plain blocks: the table, its row groups and rows become Div tags and its
     /// cells P tags (Div when they hold tags), without their Table attributes.
     LayoutTableToBlocks {
-        object: freakreader_cos::ObjRef,
+        object: pidf_cos::ObjRef,
     },
     /// Document JavaScripts: add, replace (`script`) or remove (`None`) the document-level
     /// script `name`.
@@ -466,7 +466,7 @@ pub enum Edit {
     /// Standards ▸ Save as PDF/A: fix what can be fixed for `level` (metadata, output intent,
     /// forbidden actions, annotation flags, …).
     ConvertPdfA {
-        level: freakreader_preflight::Level,
+        level: pidf_preflight::Level,
     },
     /// Remove what identifies the document as meeting `standard` (PDF/A or PDF/X).
     RemoveStandardId {
@@ -475,7 +475,7 @@ pub enum Edit {
     /// What a script (button or console) changed in form fields: values, appearance colours,
     /// read-only, required and visibility.
     ApplyScriptChanges {
-        changes: Vec<freakreader_forms::FieldChange>,
+        changes: Vec<pidf_forms::FieldChange>,
     },
     /// An XFA form's scripted event (a button's `click`, say) on the object at `som`: what the
     /// script changes (values, rows, visibility) is applied and the form laid out again.
@@ -487,14 +487,14 @@ pub enum Edit {
     /// image (from [`ocr::OcrJob::run`](crate::ocr::OcrJob::run)).
     AddOcrText {
         page: usize,
-        words: Vec<freakreader_ocr::PlacedWord>,
+        words: Vec<pidf_ocr::PlacedWord>,
     },
     /// Scan & OCR ▸ Enhance ▸ Scanned document: put the scan images
     /// [`ScanCleanJob::run`](crate::scan_clean::ScanCleanJob::run) cleaned in place of the old
     /// ones (each object must still be an image). Built by
     /// [`Session::apply_scan_clean`](crate::Session::apply_scan_clean).
     EnhanceScan {
-        images: Vec<(freakreader_cos::ObjRef, freakreader_cos::Stream)>,
+        images: Vec<(pidf_cos::ObjRef, pidf_cos::Stream)>,
     },
     /// Edit a PDF ▸ Edit text: replace the text of line `line` (from `Document::text_lines`) on
     /// `page`, in its own font when it can show it, else in Helvetica.
@@ -529,7 +529,7 @@ pub enum Edit {
         block: usize,
         text: String,
         /// Formatting changes (font, size, colour, alignment); default keeps the paragraph's.
-        style: freakreader_edit::BlockStyle,
+        style: pidf_edit::BlockStyle,
     },
     /// Expose supported grouped source text on one page for direct editing.
     PrepareText {
@@ -677,7 +677,7 @@ pub enum Edit {
     /// Sanitize Document: every category, then a full rewrite on save.
     Sanitize,
     /// An XFA form made an ordinary (static) PDF form: the XFA packets, `/NeedsRendering` and
-    /// FreakReader's private keys go, the pages as laid out and the fields with their values
+    /// PiDF's private keys go, the pages as laid out and the fields with their values
     /// stay, so every viewer shows the same form and none lays it out again. Its scripts no
     /// longer run.
     XfaToStatic,

@@ -4,9 +4,9 @@
 //! the tool, a text's size and border). There is no
 //! floating toolbar: the other tools are in the Tools panel, the menus and the command search.
 use egui::{Rect, Sense, Stroke, vec2};
-use freakreader_engine::Edit;
+use pidf_engine::Edit;
 
-use crate::{FreakReaderApp, QuickTool, comments, icons, theme, theme::Tokens};
+use crate::{PiDFApp, QuickTool, comments, icons, theme, theme::Tokens};
 
 /// The quick tools' buttons, in the navigation bar's 30 pt cells.
 const CELL: f32 = 30.0;
@@ -14,7 +14,7 @@ const CELL: f32 = 30.0;
 const COMMENT_GROUP: usize = 0;
 
 /// Select, Hand and the Comment group, then the controls of the tool in use, left to right.
-pub(crate) fn show(ui: &mut egui::Ui, app: &mut FreakReaderApp) {
+pub(crate) fn show(ui: &mut egui::Ui, app: &mut PiDFApp) {
     let t = Tokens::get(ui.ctx());
     if icons::button(ui, "mouse-pointer-2", CELL, app.quick_tool == QuickTool::Select, tl!("Select (V)")).clicked() {
         app.quick_tool = QuickTool::Select;
@@ -40,7 +40,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut FreakReaderApp) {
 
 /// The Comment group's button: a click picks its last-used tool, a second click (or a
 /// right-click) opens the group below it.
-fn comment_group(ui: &mut egui::Ui, app: &mut FreakReaderApp, t: &Tokens) {
+fn comment_group(ui: &mut egui::Ui, app: &mut PiDFApp, t: &Tokens) {
     let Some(group) = comments::GROUPS.get(COMMENT_GROUP) else { return };
     let Some(&current) = app.comment_prefs.group_tool.get(COMMENT_GROUP) else { return };
     let active = matches!(app.quick_tool, QuickTool::Comment(tool) if tool.group() == COMMENT_GROUP);
@@ -90,7 +90,7 @@ fn controls_divider(ui: &mut egui::Ui, t: &Tokens) {
     ui.painter().vline(r.center().x, r.y_range().shrink(4.0), Stroke::new(1.0, t.divider));
 }
 
-fn selected_fill_text(app: &FreakReaderApp) -> Option<(usize, usize)> {
+fn selected_fill_text(app: &PiDFApp) -> Option<(usize, usize)> {
     let (index, id) = app.active_ids()?;
     let (page, annotation) = app.views.get(index)?.comments.selected?;
     let doc = app.session.get(id).filter(|doc| doc.allows_annotation())?;
@@ -103,10 +103,10 @@ fn selected_fill_text(app: &FreakReaderApp) -> Option<(usize, usize)> {
 
 /// Fill & Sign's Border controls for typed text: its width, colour and shape, for the selected
 /// text (`picked`), or for new text when none is selected. The width's label is its tooltip.
-fn fill_text_border_controls(ui: &mut egui::Ui, app: &mut FreakReaderApp, picked: Option<(usize, usize)>) {
+fn fill_text_border_controls(ui: &mut egui::Ui, app: &mut PiDFApp, picked: Option<(usize, usize)>) {
     // The selected text's own border (Comment Properties may have changed it
     // since): the controls below show it and change only it. Without one they
-    // set what new text gets until FreakReader quits; Make Current Properties
+    // set what new text gets until PiDF quits; Make Current Properties
     // Default on typed text keeps it.
     let selected = picked.and_then(|(page, annotation)| {
         let p = app.active_ids().and_then(|(_, id)| app.session.get(id))?.comment_props(page, annotation)?;
@@ -142,7 +142,7 @@ fn fill_text_border_controls(ui: &mut egui::Ui, app: &mut FreakReaderApp, picked
             .selected_text(tl!(was.shape.name()))
             .width(96.0)
             .show_ui(ui, |ui| {
-                for shape in freakreader_engine::BorderShape::ALL {
+                for shape in pidf_engine::BorderShape::ALL {
                     ui.selectable_value(&mut border.shape, shape, tl!(shape.name()));
                 }
             })
@@ -152,7 +152,7 @@ fn fill_text_border_controls(ui: &mut egui::Ui, app: &mut FreakReaderApp, picked
     // No border, no shape: an oval or a circle left without its line would
     // keep its box grown around a shape that isn't drawn.
     if border.width <= 0.0 {
-        border.shape = freakreader_engine::BorderShape::Rectangle;
+        border.shape = pidf_engine::BorderShape::Rectangle;
     }
     match selected {
         Some((page, index, _)) => {
@@ -183,7 +183,7 @@ fn fill_text_border_controls(ui: &mut egui::Ui, app: &mut FreakReaderApp, picked
 }
 
 /// Extra controls rendered below/beside the buttons when a comment or fill tool is active.
-fn active_tool_controls(ui: &mut egui::Ui, app: &mut FreakReaderApp, t: &Tokens) {
+fn active_tool_controls(ui: &mut egui::Ui, app: &mut PiDFApp, t: &Tokens) {
     let current_fill = match app.quick_tool {
         QuickTool::Fill(f) => Some(f),
         _ => None,

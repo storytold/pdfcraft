@@ -1,14 +1,14 @@
 use super::*;
-use freakreader_engine::print::names as print_names;
+use pidf_engine::print::names as print_names;
 
-/// [`FreakReaderApp::date_text`] for callers that already borrow other parts of the app.
+/// [`PiDFApp::date_text`] for callers that already borrow other parts of the app.
 pub(crate) fn date_text(session: &Session, fmt: Option<&str>) -> Result<String, String> {
     let lang = session.date_language().unwrap_or(i18n::current().code());
     session.today_text(fmt, Some(lang))
 }
 
 /// Today in Preferences ▸ Date format for stamping into a PDF; refused when it has characters
-/// Fill & Sign can't write yet (see [`freakreader_engine::dates::unwritable`]).
+/// Fill & Sign can't write yet (see [`pidf_engine::dates::unwritable`]).
 pub(crate) fn date_text_for_pdf(session: &Session) -> Result<String, String> {
     let lang = session.date_language().unwrap_or(i18n::current().code());
     session.today_text_for_pdf(None, Some(lang))
@@ -36,7 +36,7 @@ fn rgb_triple(v: &serde_json::Value) -> Option<[f64; 3]> {
     Some(out)
 }
 
-impl FreakReaderApp {
+impl PiDFApp {
     /// Sets the user's interface theme preference (Light, Dark, or System).
     pub fn set_theme_preference(&mut self, preference: ThemePreference) {
         self.theme_preference = preference;
@@ -51,7 +51,7 @@ impl FreakReaderApp {
     /// The app-wide reading-colours preference: sets it and applies it to every open document,
     /// not just the active one (Preferences ▸ Reading colours, Acrobat's Replace Document
     /// Colors). A document the change actually touches re-renders.
-    pub fn set_reading_colors(&mut self, colors: freakreader_render::ReadingColors) {
+    pub fn set_reading_colors(&mut self, colors: pidf_render::ReadingColors) {
         self.reading_colors = colors;
         for i in 0..self.views.len() {
             // Idempotent per document: the engine says whether anything changed.
@@ -72,20 +72,16 @@ impl FreakReaderApp {
     /// Turn the documents' dark mode on, at the last gamma chosen, or off (back to the
     /// documents' own colours).
     pub fn set_dark_documents(&mut self, on: bool) {
-        self.set_reading_colors(if on {
-            freakreader_render::ReadingColors::dark(self.dark_gamma)
-        } else {
-            freakreader_render::ReadingColors::default()
-        });
+        self.set_reading_colors(if on { pidf_render::ReadingColors::dark(self.dark_gamma) } else { pidf_render::ReadingColors::default() });
     }
 
     /// Set the dark mode's gamma (hundredths, kept to its range); the documents re-render when
     /// they are shown dark.
     pub fn set_dark_gamma(&mut self, gamma: u16) {
-        self.dark_gamma = gamma.clamp(freakreader_render::DARK_GAMMA_RANGE.0, freakreader_render::DARK_GAMMA_RANGE.1);
+        self.dark_gamma = gamma.clamp(pidf_render::DARK_GAMMA_RANGE.0, pidf_render::DARK_GAMMA_RANGE.1);
         if let Some(mut colors) = self.reading_colors.params.filter(|p| p.gamma.is_some()) {
             colors.gamma = Some(self.dark_gamma);
-            self.set_reading_colors(freakreader_render::ReadingColors { params: Some(colors) });
+            self.set_reading_colors(pidf_render::ReadingColors { params: Some(colors) });
         }
     }
 
@@ -104,7 +100,7 @@ impl FreakReaderApp {
 
     /// Serialize the user's persistent state (recent files, theme). Local only.
     pub fn persist(&self) -> String {
-        let trusted: Vec<String> = self.session.trusted_certificates().iter().map(freakreader_engine::sign::x509::to_pem).collect();
+        let trusted: Vec<String> = self.session.trusted_certificates().iter().map(pidf_engine::sign::x509::to_pem).collect();
         // The Print dialog's choices that describe how this computer prints (#2001), named as
         // `doc_print` names them. Copies, pages, layout and orientation are one job's.
         let print = serde_json::json!({
@@ -302,7 +298,7 @@ impl FreakReaderApp {
             let mut tools = Vec::new();
             for item in items {
                 if let Some(id) = item.as_str()
-                    && freakreader_engine::catalog::group(id).is_some()
+                    && pidf_engine::catalog::group(id).is_some()
                     && !tools.iter().any(|t| t == id)
                 {
                     tools.push(id.to_string());
@@ -363,7 +359,7 @@ impl FreakReaderApp {
                 .iter()
                 .position(|(n, s)| n == name && saved_size.is_none_or(|sz| (s.0 - sz.0).abs() <= 1.0 && (s.1 - sz.1).abs() <= 1.0))
                 .or_else(|| {
-                    freakreader_engine::print::PAPERS.iter().position(|(canonical, s)| {
+                    pidf_engine::print::PAPERS.iter().position(|(canonical, s)| {
                         *canonical == name && saved_size.is_none_or(|sz| (s.0 - sz.0).abs() <= 1.0 && (s.1 - sz.1).abs() <= 1.0)
                     })
                 })
@@ -468,7 +464,7 @@ impl FreakReaderApp {
         if let Some(width) = v["fill_text_border"].as_f64().and_then(fill_sign::valid_text_border) {
             self.fill_text_default.width = width;
         }
-        if let Some(shape) = v["fill_text_border_shape"].as_str().and_then(freakreader_engine::BorderShape::parse) {
+        if let Some(shape) = v["fill_text_border_shape"].as_str().and_then(pidf_engine::BorderShape::parse) {
             self.fill_text_default.shape = shape;
         }
         // `null` is a saved "the text's colour"; a missing or malformed one keeps the setting.
@@ -495,13 +491,13 @@ impl FreakReaderApp {
     fn restore_view_prefs(&mut self, v: &serde_json::Value) {
         // Settings are untrusted: an unreadable value (a colour that isn't three bytes, say)
         // fails to deserialize and keeps Off.
-        if let Ok(colors) = serde_json::from_value::<freakreader_render::ReadingColors>(v["reading_colors"].clone()) {
+        if let Ok(colors) = serde_json::from_value::<pidf_render::ReadingColors>(v["reading_colors"].clone()) {
             self.reading_colors = colors.checked();
         }
         // Settings are untrusted: a gamma out of range is kept to it.
         self.dark_gamma = self.reading_colors.dark_gamma().unwrap_or_else(|| {
-            v["dark_gamma"].as_u64().map_or(freakreader_render::DARK_GAMMA_DEFAULT, |g| {
-                u16::try_from(g).unwrap_or(u16::MAX).clamp(freakreader_render::DARK_GAMMA_RANGE.0, freakreader_render::DARK_GAMMA_RANGE.1)
+            v["dark_gamma"].as_u64().map_or(pidf_render::DARK_GAMMA_DEFAULT, |g| {
+                u16::try_from(g).unwrap_or(u16::MAX).clamp(pidf_render::DARK_GAMMA_RANGE.0, pidf_render::DARK_GAMMA_RANGE.1)
             })
         });
         // Settings are untrusted: a size out of range follows the system instead.
@@ -576,7 +572,7 @@ impl FreakReaderApp {
                     }
                     None => {}
                 }
-                if let Some(shape) = e["border_shape"].as_str().and_then(freakreader_engine::BorderShape::parse) {
+                if let Some(shape) = e["border_shape"].as_str().and_then(pidf_engine::BorderShape::parse) {
                     self.comment_prefs.set_border_shape(tool, shape);
                 }
             }
@@ -620,7 +616,7 @@ impl FreakReaderApp {
             self.session.set_javascript(on);
         }
         if let Ok(pems) = serde_json::from_value::<Vec<String>>(v["trusted"].clone()) {
-            let certs = pems.iter().filter_map(|p| freakreader_engine::sign::x509::load_certificates(p.as_bytes()).ok()).flatten().collect();
+            let certs = pems.iter().filter_map(|p| pidf_engine::sign::x509::load_certificates(p.as_bytes()).ok()).flatten().collect();
             self.apply_trusted_certificates(certs);
         }
     }

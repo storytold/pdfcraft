@@ -1,7 +1,7 @@
 //! Shared Field Properties for Prepare a form. Each property is opt-in, and appearance
 //! changes are merged per field so a mixed selection keeps everything the user did not edit.
 
-use freakreader_engine::{BorderStyle, CheckStyle, DocId, Edit, FieldFont, FieldLookPatch, FieldProps, FormFieldKind, field_flags};
+use pidf_engine::{BorderStyle, CheckStyle, DocId, Edit, FieldFont, FieldLookPatch, FieldProps, FormFieldKind, field_flags};
 
 use crate::{prepare, theme, widgets};
 
@@ -69,7 +69,7 @@ pub struct Draft {
 
 impl Draft {
     /// The draft for editing `names` together, or why they can't be (a message for `tl!`).
-    pub fn new(doc: &freakreader_engine::Document, names: Vec<String>) -> Result<Self, &'static str> {
+    pub fn new(doc: &pidf_engine::Document, names: Vec<String>) -> Result<Self, &'static str> {
         const MISSING: &str = "The selected fields could not be found. Select them again.";
         let fields = names.iter().map(|name| doc.form.iter().find(|f| &f.name == name)).collect::<Option<Vec<_>>>().ok_or(MISSING)?;
         let looks = names
@@ -83,12 +83,7 @@ impl Draft {
         Self::build(doc, names, &fields, &looks).ok_or(MISSING)
     }
 
-    fn build(
-        doc: &freakreader_engine::Document,
-        names: Vec<String>,
-        fields: &[&freakreader_engine::FormField],
-        looks: &[freakreader_engine::FieldLook],
-    ) -> Option<Self> {
+    fn build(doc: &pidf_engine::Document, names: Vec<String>, fields: &[&pidf_engine::FormField], looks: &[pidf_engine::FieldLook]) -> Option<Self> {
         let text_fields = fields.iter().all(|f| f.kind == FormFieldKind::Text);
         let choice_fields = fields.iter().all(|f| matches!(f.kind, FormFieldKind::Combo | FormFieldKind::List));
         let check_fields = fields.iter().all(|f| matches!(f.kind, FormFieldKind::CheckBox | FormFieldKind::Radio));
@@ -157,7 +152,7 @@ impl Draft {
 
     /// Resolve only the chosen changes against the current document. This also preserves
     /// unrelated appearance changes made since the dialog opened (e.g. through UI control).
-    pub fn edits(&self, doc: &freakreader_engine::Document) -> Result<Vec<Edit>, String> {
+    pub fn edits(&self, doc: &pidf_engine::Document) -> Result<Vec<Edit>, String> {
         if doc.id != self.doc {
             return Err("The document changed while you were editing field properties.".into());
         }
@@ -211,7 +206,7 @@ fn row<T>(ui: &mut egui::Ui, label: &str, c: &mut Change<T>, edit: impl FnOnce(&
     ui.end_row();
 }
 
-impl crate::FreakReaderApp {
+impl crate::PiDFApp {
     pub(crate) fn apply_bulk_field_props(&mut self) -> bool {
         let result = self.bulk_field_props.as_ref().ok_or("The field properties dialog is no longer open.".to_string()).and_then(|d| {
             if self.active_ids().map(|(_, id)| id) != Some(d.doc) {

@@ -5,8 +5,8 @@ use egui::accesskit::Role;
 use egui::{Pos2, pos2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use freakreader_render::Annotation;
-use freakreader_ui_egui::{FreakReaderApp, QuickTool};
+use pidf_render::Annotation;
+use pidf_ui_egui::{PiDFApp, QuickTool};
 
 use crate::support;
 
@@ -26,27 +26,27 @@ endstream endobj
 trailer << /Root 1 0 R >>
 %%EOF";
 
-fn harness(setup: impl FnOnce(&mut FreakReaderApp) + 'static) -> Harness<'static, FreakReaderApp> {
+fn harness(setup: impl FnOnce(&mut PiDFApp) + 'static) -> Harness<'static, PiDFApp> {
     harness_with_bytes(TEXT_FIXTURE.to_vec(), setup)
 }
 
-fn harness_with_bytes(bytes: Vec<u8>, setup: impl FnOnce(&mut FreakReaderApp) + 'static) -> Harness<'static, FreakReaderApp> {
+fn harness_with_bytes(bytes: Vec<u8>, setup: impl FnOnce(&mut PiDFApp) + 'static) -> Harness<'static, PiDFApp> {
     sized_harness(egui::vec2(1400.0, 900.0), bytes, setup)
 }
 
 /// A window tall enough to show the whole of page 1 at fit width while no Tools pane narrows the
 /// pages, for tests that draw or drag near its bottom edge.
-fn tall_harness(setup: impl FnOnce(&mut FreakReaderApp) + 'static) -> Harness<'static, FreakReaderApp> {
+fn tall_harness(setup: impl FnOnce(&mut PiDFApp) + 'static) -> Harness<'static, PiDFApp> {
     tall_harness_with_bytes(TEXT_FIXTURE.to_vec(), setup)
 }
 
-fn tall_harness_with_bytes(bytes: Vec<u8>, setup: impl FnOnce(&mut FreakReaderApp) + 'static) -> Harness<'static, FreakReaderApp> {
+fn tall_harness_with_bytes(bytes: Vec<u8>, setup: impl FnOnce(&mut PiDFApp) + 'static) -> Harness<'static, PiDFApp> {
     sized_harness(egui::vec2(1400.0, 1100.0), bytes, setup)
 }
 
-fn sized_harness(size: egui::Vec2, bytes: Vec<u8>, setup: impl FnOnce(&mut FreakReaderApp) + 'static) -> Harness<'static, FreakReaderApp> {
+fn sized_harness(size: egui::Vec2, bytes: Vec<u8>, setup: impl FnOnce(&mut PiDFApp) + 'static) -> Harness<'static, PiDFApp> {
     let mut h = Harness::builder().with_size(size).build_eframe(move |_cc| {
-        let mut app = FreakReaderApp::new();
+        let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("text.pdf", None, bytes).expect("opens");
         app.set_option("left", "closed").unwrap();
@@ -60,12 +60,12 @@ fn sized_harness(size: egui::Vec2, bytes: Vec<u8>, setup: impl FnOnce(&mut Freak
 }
 
 /// A point on page 1 in PDF user space → screen (no rotation; MediaBox 300×200).
-fn at(h: &Harness<'static, FreakReaderApp>, x: f32, y: f32) -> Pos2 {
+fn at(h: &Harness<'static, PiDFApp>, x: f32, y: f32) -> Pos2 {
     let r = h.state().views[0].page_screen_rect(0).expect("page 1 on screen");
     pos2(r.left() + x / 300.0 * r.width(), r.top() + (200.0 - y) / 200.0 * r.height())
 }
 
-fn drag(h: &mut Harness<'static, FreakReaderApp>, from: Pos2, to: Pos2) {
+fn drag(h: &mut Harness<'static, PiDFApp>, from: Pos2, to: Pos2) {
     h.hover_at(from);
     h.run_steps(1);
     h.drag_at(from);
@@ -78,7 +78,7 @@ fn drag(h: &mut Harness<'static, FreakReaderApp>, from: Pos2, to: Pos2) {
     h.run_steps(3);
 }
 
-fn click(h: &mut Harness<'static, FreakReaderApp>, p: Pos2) {
+fn click(h: &mut Harness<'static, PiDFApp>, p: Pos2) {
     h.hover_at(p);
     h.run_steps(1);
     h.drag_at(p);
@@ -88,18 +88,18 @@ fn click(h: &mut Harness<'static, FreakReaderApp>, p: Pos2) {
 }
 
 /// Drag between two page points (user space).
-fn drag_pt(h: &mut Harness<'static, FreakReaderApp>, a: (f32, f32), b: (f32, f32)) {
+fn drag_pt(h: &mut Harness<'static, PiDFApp>, a: (f32, f32), b: (f32, f32)) {
     let (a, b) = (at(h, a.0, a.1), at(h, b.0, b.1));
     drag(h, a, b);
 }
 
 /// Click a page point (user space).
-fn click_pt(h: &mut Harness<'static, FreakReaderApp>, p: (f32, f32)) {
+fn click_pt(h: &mut Harness<'static, PiDFApp>, p: (f32, f32)) {
     let p = at(h, p.0, p.1);
     click(h, p);
 }
 /// Click a page point with modifier keys held (⌘-click adds a comment to the selection).
-fn click_pt_with(h: &mut Harness<'static, FreakReaderApp>, p: (f32, f32), modifiers: egui::Modifiers) {
+fn click_pt_with(h: &mut Harness<'static, PiDFApp>, p: (f32, f32), modifiers: egui::Modifiers) {
     let p = at(h, p.0, p.1);
     h.hover_at(p);
     h.event(egui::Event::ModifiersChanged(modifiers));
@@ -113,11 +113,11 @@ fn click_pt_with(h: &mut Harness<'static, FreakReaderApp>, p: (f32, f32), modifi
 }
 
 /// A text field by its placeholder ("Add a comment", "Add a reply").
-fn field<'a>(h: &'a Harness<'static, FreakReaderApp>, placeholder: &'a str) -> egui_kittest::Node<'a> {
+fn field<'a>(h: &'a Harness<'static, PiDFApp>, placeholder: &'a str) -> egui_kittest::Node<'a> {
     h.query_all_by(|n| n.placeholder() == Some(placeholder)).next().unwrap_or_else(|| panic!("no field {placeholder:?}"))
 }
 
-fn comments(h: &Harness<'static, FreakReaderApp>) -> Vec<Annotation> {
+fn comments(h: &Harness<'static, PiDFApp>) -> Vec<Annotation> {
     let s = h.state();
     s.session.get(s.views[0].id).unwrap().info.annotations.clone()
 }
@@ -131,10 +131,10 @@ fn sidebar_comment_centres_the_annotation_at_high_zoom() {
             app.set_option("layout", layout).unwrap();
             app.set_option("zoom", "800").unwrap();
             app.views[0].rotation = rotation;
-            let shape = freakreader_engine::Shape::Note { at: [150.0, 90.0], icon: freakreader_engine::NoteIcon::Comment };
-            assert!(app.apply_edit(freakreader_engine::Edit::AddAnnotation(freakreader_engine::NewAnnotation {
+            let shape = pidf_engine::Shape::Note { at: [150.0, 90.0], icon: pidf_engine::NoteIcon::Comment };
+            assert!(app.apply_edit(pidf_engine::Edit::AddAnnotation(pidf_engine::NewAnnotation {
                 page: 1,
-                style: freakreader_engine::Style::default_for(&shape),
+                style: pidf_engine::Style::default_for(&shape),
                 shape,
                 contents: "Reveal this note".into(),
                 author: "Tester".into(),
@@ -161,7 +161,7 @@ fn sidebar_comment_centres_the_annotation_at_high_zoom() {
         assert!((view.zoom - 8.0).abs() < 0.01, "revealing a comment preserves zoom");
         if layout == "continuous"
             && rotation == 0
-            && let Ok(dir) = std::env::var("FREAKREADER_SHOTS")
+            && let Ok(dir) = std::env::var("PIDF_SHOTS")
         {
             let _gpu = crate::gpu();
             crate::support::settle(&mut h);
@@ -182,15 +182,15 @@ fn double_clicking_a_cards_text_edits_it() {
 fn double_click_a_cards_text(selected: bool) {
     // Frames 1/60 s apart, so two clicks make a double-click.
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_eframe(move |_cc| {
-        let mut app = FreakReaderApp::new();
+        let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("text.pdf", None, TEXT_FIXTURE.to_vec()).expect("opens");
         app.set_option("left", "closed").unwrap();
         app.set_option("panel", "comments").unwrap();
-        let shape = freakreader_engine::Shape::Note { at: [150.0, 90.0], icon: freakreader_engine::NoteIcon::Comment };
-        assert!(app.apply_edit(freakreader_engine::Edit::AddAnnotation(freakreader_engine::NewAnnotation {
+        let shape = pidf_engine::Shape::Note { at: [150.0, 90.0], icon: pidf_engine::NoteIcon::Comment };
+        assert!(app.apply_edit(pidf_engine::Edit::AddAnnotation(pidf_engine::NewAnnotation {
             page: 0,
-            style: freakreader_engine::Style::default_for(&shape),
+            style: pidf_engine::Style::default_for(&shape),
             shape,
             contents: "Edit this note".into(),
             author: "Tester".into(),
@@ -229,7 +229,7 @@ fn dragging_over_text_with_the_highlighter_highlights_it() {
     assert_eq!(c.len(), 1, "{c:?}");
     assert_eq!((c[0].subtype.as_str(), c[0].author.as_deref(), c[0].quads.len()), ("Highlight", Some("Tester"), 1));
     assert_eq!(h.state().views[0].comments.selected, Some((0, 0)), "the new comment is selected");
-    assert_eq!(h.state().quick_tool, QuickTool::Comment(freakreader_ui_egui::comments::CommentTool::Highlight), "the highlighter stays on");
+    assert_eq!(h.state().quick_tool, QuickTool::Comment(pidf_ui_egui::comments::CommentTool::Highlight), "the highlighter stays on");
     // The Comments panel opened with the tool and lists it.
     h.get_by_label_contains("Comments");
     assert_eq!(h.state().session.get(h.state().views[0].id).unwrap().can_undo(), Some("Add highlight"));
@@ -237,7 +237,7 @@ fn dragging_over_text_with_the_highlighter_highlights_it() {
 
 #[test]
 fn the_quick_bar_colour_changes_the_selected_comment() {
-    use freakreader_ui_egui::comments::CommentTool;
+    use pidf_ui_egui::comments::CommentTool;
 
     let mut h = harness(|app| app.set_option("quick", "highlight").unwrap());
     let (a, b) = {
@@ -261,7 +261,7 @@ fn the_quick_bar_colour_changes_the_selected_comment() {
 
 #[test]
 fn the_quick_bar_colour_changes_the_selected_arrow() {
-    use freakreader_ui_egui::comments::CommentTool;
+    use pidf_ui_egui::comments::CommentTool;
 
     // Arrows are saved as Line annotations; the Arrow tool's colour must still reach them.
     let mut h = tall_harness(|app| app.set_option("quick", "arrow").unwrap());
@@ -283,7 +283,7 @@ fn the_quick_bar_colour_changes_the_selected_arrow() {
 
 #[test]
 fn the_quick_bar_colour_skips_the_selected_comment_when_commenting_is_forbidden() {
-    use freakreader_ui_egui::comments::CommentTool;
+    use pidf_ui_egui::comments::CommentTool;
 
     // One page with a yellow highlight, encrypted to allow printing only (no commenting).
     let plain = b"%PDF-1.7
@@ -293,9 +293,9 @@ fn the_quick_bar_colour_skips_the_selected_comment_when_commenting_is_forbidden(
 4 0 obj << /Type /Annot /Subtype /Highlight /Rect [20 140 120 165] /QuadPoints [20 165 120 165 20 140 120 140] /C [1 0.94 0] >> endobj
 trailer << /Root 1 0 R >>
 %%EOF";
-    let mut doc = freakreader_cos::Document::open(std::sync::Arc::new(plain.to_vec())).expect("fixture parses");
-    doc.set_encryption(&freakreader_cos::NewEncryption {
-        algorithm: freakreader_cos::Algorithm::Aes256,
+    let mut doc = pidf_cos::Document::open(std::sync::Arc::new(plain.to_vec())).expect("fixture parses");
+    doc.set_encryption(&pidf_cos::NewEncryption {
+        algorithm: pidf_cos::Algorithm::Aes256,
         user_password: "",
         owner_password: "owner",
         permissions: 0b0100,
@@ -303,7 +303,7 @@ trailer << /Root 1 0 R >>
         seed: [5; 32],
     })
     .expect("encrypts");
-    let bytes = freakreader_cos::write_full(&doc, &Default::default()).expect("writes");
+    let bytes = pidf_cos::write_full(&doc, &Default::default()).expect("writes");
     let mut h = harness(move |app| {
         app.open_bytes("restricted.pdf", None, bytes).expect("opens restricted");
         app.set_option("quick", "highlight").unwrap();
@@ -351,17 +351,17 @@ fn a_new_highlight_opens_its_note_for_typing() {
 }
 
 /// The Comments panel's editor for a comment's note (the reply field is the other multiline one).
-fn note_editor<'a>(h: &'a Harness<'static, FreakReaderApp>) -> egui_kittest::Node<'a> {
+fn note_editor<'a>(h: &'a Harness<'static, PiDFApp>) -> egui_kittest::Node<'a> {
     h.query_all_by(|n| n.role() == egui::accesskit::Role::MultilineTextInput && n.placeholder() != Some("Add a reply")).next().expect("note editor")
 }
 
 /// The text in the open note editor.
-fn note(h: &Harness<'static, FreakReaderApp>) -> Option<String> {
+fn note(h: &Harness<'static, PiDFApp>) -> Option<String> {
     h.state().views[0].comments.editing.as_ref().map(|(_, _, text)| text.clone())
 }
 
 /// A letter key as a keyboard sends it: the key goes down, types its letter and comes up.
-fn type_key(h: &mut Harness<'static, FreakReaderApp>, key: egui::Key, letter: &str) {
+fn type_key(h: &mut Harness<'static, PiDFApp>, key: egui::Key, letter: &str) {
     h.key_down(key);
     h.event(egui::Event::Text(letter.into()));
     h.key_up(key);
@@ -369,7 +369,7 @@ fn type_key(h: &mut Harness<'static, FreakReaderApp>, key: egui::Key, letter: &s
 }
 
 /// Highlight glyphs `from..to` of page 1's text with the highlighter.
-fn highlight_text(h: &mut Harness<'static, FreakReaderApp>, from: usize, to: usize) {
+fn highlight_text(h: &mut Harness<'static, PiDFApp>, from: usize, to: usize) {
     let (a, b) = {
         let v = &h.state().views[0];
         (v.glyph_screen_pos(0, from).expect("text layer"), v.glyph_screen_pos(0, to).expect("glyph"))
@@ -411,7 +411,7 @@ fn clicking_the_page_gives_the_keyboard_back_from_a_highlight_note() {
 fn drawing_another_comment_takes_the_keyboard_from_a_highlight_note() {
     // #2669: a highlight's note kept the keyboard while rectangles and ovals were drawn (a drag
     // is not a click, so the editor never let go), and V and H were typed into it.
-    use freakreader_ui_egui::comments::CommentTool;
+    use pidf_ui_egui::comments::CommentTool;
     let mut h = harness(|app| {
         app.set_option("quick", "highlight").unwrap();
         app.set_option("panel", "comments").unwrap();
@@ -628,10 +628,7 @@ fn selected_text_comment_action_opens_note_composer() {
     h.run_steps(3);
     h.get_by_label("Add comment").click();
     h.run_steps(2);
-    assert!(matches!(
-        h.state().views[0].comments.composer.as_ref().map(|c| &c.kind),
-        Some(freakreader_ui_egui::comments::ComposerKind::TextNote { .. })
-    ));
+    assert!(matches!(h.state().views[0].comments.composer.as_ref().map(|c| &c.kind), Some(pidf_ui_egui::comments::ComposerKind::TextNote { .. })));
     h.get_by_label("Add comment");
     assert!(h.query_by_label("Sticky note").is_none());
     assert!(h.state().views[0].selected_text().is_none());
@@ -662,7 +659,7 @@ fn selection_note_replaced_by_sticky_note_posts_at_the_new_anchor() {
 
 #[test]
 fn selection_note_posts_highlight_and_hovers_author_and_comment() {
-    let _gpu = std::env::var_os("FREAKREADER_SHOTS").map(|_| crate::gpu());
+    let _gpu = std::env::var_os("PIDF_SHOTS").map(|_| crate::gpu());
     let mut h = harness(|_| {});
     h.state_mut().views[0].select_text(0, 4, 8);
     let selected = h.state().views[0].selected_text().unwrap();
@@ -691,7 +688,7 @@ fn selection_note_posts_highlight_and_hovers_author_and_comment() {
     h.run_steps(3);
     h.get_by_label(&hover);
     assert!(h.query_by_label_contains(&selected).is_none(), "hover omits the selected text");
-    if let Ok(dir) = std::env::var("FREAKREADER_SHOTS") {
+    if let Ok(dir) = std::env::var("PIDF_SHOTS") {
         h.render().unwrap().save(format!("{dir}/selection-comment-hover.png")).unwrap();
     }
 }
@@ -719,7 +716,7 @@ fn shapes_and_ink_are_drawn_by_dragging() {
 /// Press, drag and release a stroke, running only one frame after the release. Finished
 /// renders are held back from the view (`hold_rasters`), so the raster the commit asks for can't
 /// arrive before the test looks, however fast it renders; a test lets it through by clearing it.
-fn stroke_without_settling(h: &mut Harness<'static, FreakReaderApp>, a: (f32, f32), b: (f32, f32)) {
+fn stroke_without_settling(h: &mut Harness<'static, PiDFApp>, a: (f32, f32), b: (f32, f32)) {
     h.state_mut().views[0].hold_rasters = true;
     let (from, to) = (at(h, a.0, a.1), at(h, b.0, b.1));
     h.hover_at(from);
@@ -775,7 +772,7 @@ fn pen_strokes_stay_unselected_so_writing_continues() {
     let kinds: Vec<&str> = c.iter().map(|a| a.subtype.as_str()).collect();
     assert_eq!(kinds, ["Ink", "Ink"], "{c:?}");
     assert_eq!(h.state().views[0].comments.selected, None, "nothing is selected after drawing");
-    assert_eq!(h.state().quick_tool, QuickTool::Comment(freakreader_ui_egui::comments::CommentTool::Ink), "the pen stays on");
+    assert_eq!(h.state().quick_tool, QuickTool::Comment(pidf_ui_egui::comments::CommentTool::Ink), "the pen stays on");
     // Other drawn shapes are still selected when made.
     h.state_mut().set_option("quick", "square").unwrap();
     drag_pt(&mut h, (180.0, 100.0), (260.0, 40.0));
@@ -810,7 +807,7 @@ fn sticky_note_composer_posts_and_returns_to_select() {
 #[test]
 fn a_sticky_note_on_a_turned_page_is_picked_where_it_is_drawn() {
     let mut h = harness(|app| {
-        app.apply_edit(freakreader_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
+        app.apply_edit(pidf_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
         app.set_option("quick", "note").unwrap();
     });
     crate::support::settle(&mut h);
@@ -845,7 +842,7 @@ fn the_composer_hides_while_its_comment_is_scrolled_away() {
     click_pt(&mut h, (250.0, 180.0));
     field(&h, "Add a comment").type_text("Draft");
     h.run_steps(2);
-    let editors = |h: &Harness<'static, FreakReaderApp>| -> Vec<egui::Rect> {
+    let editors = |h: &Harness<'static, PiDFApp>| -> Vec<egui::Rect> {
         h.query_all_by(|n| n.role() == egui::accesskit::Role::MultilineTextInput).map(|n| n.rect()).collect()
     };
     let viewport = h.state().views[0].viewport_rect();
@@ -871,10 +868,10 @@ fn the_edit_composer_shows_while_part_of_its_comment_is_on_screen() {
     let mut h = harness(|app| app.set_option("quick", "square").unwrap());
     drag_pt(&mut h, (20.0, 190.0), (280.0, 10.0));
     // What "Edit text…" opens: the composer anchored at the comment's top-right corner.
-    h.state_mut().views[0].comments.composer = Some(freakreader_ui_egui::comments::Composer {
+    h.state_mut().views[0].comments.composer = Some(pidf_ui_egui::comments::Composer {
         page: 0,
         at: [280.0, 190.0],
-        kind: freakreader_ui_egui::comments::ComposerKind::Edit(0),
+        kind: pidf_ui_egui::comments::ComposerKind::Edit(0),
         text: String::new(),
         focus: true,
     });
@@ -900,7 +897,7 @@ fn the_composer_takes_the_keyboard_back_after_its_page_was_off_screen() {
     field(&h, "Add a comment").type_text("Draft");
     h.run_steps(2);
     let editor_focused =
-        |h: &Harness<'static, FreakReaderApp>| h.query_all_by(|n| n.role() == egui::accesskit::Role::MultilineTextInput).any(|n| n.is_focused());
+        |h: &Harness<'static, PiDFApp>| h.query_all_by(|n| n.role() == egui::accesskit::Role::MultilineTextInput).any(|n| n.is_focused());
     assert!(editor_focused(&h), "the new note's editor has the keyboard");
     let viewport = h.state().views[0].viewport_rect();
     h.state_mut().views[0].goto = Some((1, 0.6));
@@ -914,13 +911,13 @@ fn the_composer_takes_the_keyboard_back_after_its_page_was_off_screen() {
 }
 
 /// The rectangle of the comment whose text starts with `text`.
-fn rect_of(h: &Harness<'static, FreakReaderApp>, text: &str) -> [f32; 4] {
+fn rect_of(h: &Harness<'static, PiDFApp>, text: &str) -> [f32; 4] {
     let c = comments(h);
     c.iter().find(|a| a.contents.as_deref().is_some_and(|t| t.starts_with(text))).unwrap_or_else(|| panic!("no comment {text:?}: {c:?}")).rect
 }
 
 /// Post `text` in the open text box composer.
-fn post_text(h: &mut Harness<'static, FreakReaderApp>, text: &str) {
+fn post_text(h: &mut Harness<'static, PiDFApp>, text: &str) {
     field(h, "Type text").type_text(text);
     h.run_steps(2);
     h.get_by_label("Post").click();
@@ -944,7 +941,7 @@ fn a_text_box_is_sized_by_dragging() {
     h.hover_at(to);
     h.run_steps(2);
     assert!(
-        matches!(&h.state().views[0].comments.gesture, Some(freakreader_ui_egui::comments::Gesture::Draw { points, .. }) if points.len() == 2),
+        matches!(&h.state().views[0].comments.gesture, Some(pidf_ui_egui::comments::Gesture::Draw { points, .. }) if points.len() == 2),
         "the box shows while it is dragged"
     );
     h.drop_at(to);
@@ -969,14 +966,14 @@ fn a_text_box_is_sized_by_dragging() {
     assert!(near(r, [150.0, 180.0, 250.0, 190.0]), "{r:?}");
 
     // Drags of two and four pixels are clicks: the box fits its text.
-    let fitted = freakreader_ui_egui::comments::text_box_rect([0.0, 0.0], "Hi", 12.0, 0);
+    let fitted = pidf_ui_egui::comments::text_box_rect([0.0, 0.0], "Hi", 12.0, 0);
     for (text, x, d) in [("Hi", 200.0, 2.0), ("Hi again", 270.0, 4.0)] {
         h.state_mut().set_option("quick", "freetext").unwrap();
         let p = at(&h, x, 40.0);
         drag(&mut h, p, p + egui::vec2(d, d));
         post_text(&mut h, text);
         let r = rect_of(&h, text).map(f64::from);
-        let fitted = if text == "Hi" { fitted } else { freakreader_ui_egui::comments::text_box_rect([0.0, 0.0], text, 12.0, 0) };
+        let fitted = if text == "Hi" { fitted } else { pidf_ui_egui::comments::text_box_rect([0.0, 0.0], text, 12.0, 0) };
         assert!((r[2] - r[0] - (fitted[2] - fitted[0])).abs() < 1.0 && (r[3] - r[1] - (fitted[3] - fitted[1])).abs() < 1.0, "{text}: {r:?}");
     }
 }
@@ -993,7 +990,7 @@ fn a_dragged_text_box_follows_a_rotated_view() {
         h.state_mut().set_option("zoom", "150").unwrap();
         h.run_steps(3);
         crate::support::settle(&mut h);
-        let screen = |h: &Harness<'static, FreakReaderApp>, x: f32, y: f32| {
+        let screen = |h: &Harness<'static, PiDFApp>, x: f32, y: f32| {
             let r = h.state().views[0].page_screen_rect(0).expect("page 1 on screen");
             let (u, v) = (x / 300.0, (200.0 - y) / 200.0);
             let (a, b) = if rotation == 90 { (1.0 - v, u) } else { (v, 1.0 - u) };
@@ -1011,13 +1008,13 @@ fn a_dragged_text_box_follows_a_rotated_view() {
 /// border does not cut off the last line.
 #[test]
 fn a_dragged_text_box_wraps_inside_its_border() {
-    use freakreader_ui_egui::comments::CommentTool;
+    use pidf_ui_egui::comments::CommentTool;
     let mut h = harness(|app| {
         app.set_option("quick", "freetext").unwrap();
         app.comment_prefs.set_width(CommentTool::TextBox, 3.0);
     });
     // Wide enough for "word word" inside a 2 pt padding, not inside 2 + 3 pt.
-    let w = freakreader_engine::annot_text::text_width("word word", 12.0) as f32 + 6.0;
+    let w = pidf_engine::annot_text::text_width("word word", 12.0) as f32 + 6.0;
     drag_pt(&mut h, (20.0, 190.0), (20.0 + w, 180.0));
     post_text(&mut h, "word word");
     let r = rect_of(&h, "word word");
@@ -1055,7 +1052,7 @@ fn line_ends_are_dragged_to_change_length_and_angle() {
     drag_pt(&mut h, (40.0, 100.0), (140.0, 100.0));
     let line = comments(&h).into_iter().find(|a| a.subtype == "Line").expect("a line");
     assert_eq!(line.points.len(), 2);
-    let ends = |h: &Harness<'static, FreakReaderApp>| comments(h).into_iter().find(|a| a.index == line.index).unwrap().points;
+    let ends = |h: &Harness<'static, PiDFApp>| comments(h).into_iter().find(|a| a.index == line.index).unwrap().points;
     // With the line tool, a drag from the end just drawn draws another line.
     let first = ends(&h);
     drag_pt(&mut h, (first[1][0], first[1][1]), (140.0, 40.0));
@@ -1203,11 +1200,11 @@ fn the_rubber_band_shows_the_closing_side_with_shift_held() {
 #[test]
 fn shift_holds_new_lines_and_sides_level_or_plumb() {
     let mut h = tall_harness(|app| app.set_option("quick", "line").unwrap());
-    let shift = |h: &mut Harness<'static, FreakReaderApp>, on: bool| {
+    let shift = |h: &mut Harness<'static, PiDFApp>, on: bool| {
         h.event(egui::Event::ModifiersChanged(if on { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE }));
         h.run_steps(1);
     };
-    let points = |h: &Harness<'static, FreakReaderApp>, subtype: &str| {
+    let points = |h: &Harness<'static, PiDFApp>, subtype: &str| {
         // In the order drawn: the list isn't sorted by index.
         let mut drawn: Vec<_> = comments(h).into_iter().filter(|a| a.subtype == subtype).collect();
         drawn.sort_by_key(|a| a.index);
@@ -1250,7 +1247,7 @@ fn shift_holds_new_lines_and_sides_level_or_plumb() {
 #[test]
 fn a_shape_just_drawn_resizes_from_its_handles_without_the_select_tool() {
     // #2338: the new shape showed its handles, but only the Select tool answered them.
-    let square = QuickTool::Comment(freakreader_ui_egui::comments::CommentTool::Rectangle);
+    let square = QuickTool::Comment(pidf_ui_egui::comments::CommentTool::Rectangle);
     let mut h = harness(|app| app.set_option("quick", "square").unwrap());
     drag_pt(&mut h, (40.0, 100.0), (140.0, 40.0));
     assert_eq!(h.state().views[0].comments.selected, Some((0, 0)), "the new rectangle is selected");
@@ -1295,8 +1292,8 @@ fn the_panel_posts_comments_and_replies() {
 }
 
 /// The side panel's width as egui keeps it from one frame to the next.
-fn panel_width(h: &Harness<'static, FreakReaderApp>) -> f32 {
-    h.ctx.data(|data| data.get_temp::<egui::Rect>(egui::Id::unique("freakreader-inspector-body"))).expect("the inspector body is shown").width()
+fn panel_width(h: &Harness<'static, PiDFApp>) -> f32 {
+    h.ctx.data(|data| data.get_temp::<egui::Rect>(egui::Id::unique("pidf-inspector-body"))).expect("the inspector body is shown").width()
 }
 
 #[test]
@@ -1345,8 +1342,8 @@ fn line_ending_properties_change_and_undo() {
     h.run_steps(1);
     {
         let d = h.state_mut().comment_props.as_mut().expect("open");
-        assert_eq!(d.edited.endings.as_deref(), Some(&[freakreader_engine::LineEnding::None, freakreader_engine::LineEnding::None][..]));
-        d.edited.endings = Some(vec![freakreader_engine::LineEnding::None, freakreader_engine::LineEnding::Diamond]);
+        assert_eq!(d.edited.endings.as_deref(), Some(&[pidf_engine::LineEnding::None, pidf_engine::LineEnding::None][..]));
+        d.edited.endings = Some(vec![pidf_engine::LineEnding::None, pidf_engine::LineEnding::Diamond]);
     }
     h.get_by_label("OK").click();
     h.run_steps(3);
@@ -1356,15 +1353,12 @@ fn line_ending_properties_change_and_undo() {
         assert_eq!(doc.can_undo(), Some("Change comment properties"));
         doc.comment_props(0, 0).unwrap().endings
     };
-    assert_eq!(endings.as_deref(), Some(&[freakreader_engine::LineEnding::None, freakreader_engine::LineEnding::Diamond][..]));
+    assert_eq!(endings.as_deref(), Some(&[pidf_engine::LineEnding::None, pidf_engine::LineEnding::Diamond][..]));
     h.state_mut().execute("edit.undo");
     h.run_steps(2);
     let s = h.state();
     let doc = s.session.get(s.views[0].id).unwrap();
-    assert_eq!(
-        doc.comment_props(0, 0).unwrap().endings.as_deref(),
-        Some(&[freakreader_engine::LineEnding::None, freakreader_engine::LineEnding::None][..])
-    );
+    assert_eq!(doc.comment_props(0, 0).unwrap().endings.as_deref(), Some(&[pidf_engine::LineEnding::None, pidf_engine::LineEnding::None][..]));
 }
 
 #[test]
@@ -1397,7 +1391,7 @@ fn comment_properties_change_appearance_and_author() {
 /// and from Properties for existing ones; "No fill" takes it away again.
 #[test]
 fn shapes_take_a_fill_colour_from_the_quick_bar_and_properties() {
-    use freakreader_ui_egui::comments::CommentTool;
+    use pidf_ui_egui::comments::CommentTool;
     let mut h = harness(|app| app.set_option("quick", "square").unwrap());
     h.run_steps(2);
     // No fill by default; the quick bar says so.
@@ -1408,7 +1402,7 @@ fn shapes_take_a_fill_colour_from_the_quick_bar_and_properties() {
     assert_eq!(h.state().comment_prefs.style(CommentTool::Line).fill, None);
     h.run_steps(2);
     drag_pt(&mut h, (40.0, 100.0), (140.0, 40.0));
-    let fill_of = |h: &Harness<'static, FreakReaderApp>, index: usize| {
+    let fill_of = |h: &Harness<'static, PiDFApp>, index: usize| {
         let s = h.state();
         let doc = s.session.get(s.views[0].id).unwrap();
         let p = doc.comment_props(0, index).unwrap();
@@ -1455,13 +1449,13 @@ fn shapes_take_a_fill_colour_from_the_quick_bar_and_properties() {
 /// callout has none to choose. Make Properties Default carries it into the Text box tool.
 #[test]
 fn text_box_properties_choose_the_border_shape() {
-    use freakreader_engine::BorderShape;
-    use freakreader_ui_egui::comments::CommentTool;
+    use pidf_engine::BorderShape;
+    use pidf_ui_egui::comments::CommentTool;
     let mut h = harness(|_| {});
-    let shape = freakreader_engine::Shape::TextBox { rect: [40.0, 120.0, 200.0, 160.0], font_size: 12.0 };
-    let mut style = freakreader_engine::Style::default_for(&shape);
+    let shape = pidf_engine::Shape::TextBox { rect: [40.0, 120.0, 200.0, 160.0], font_size: 12.0 };
+    let mut style = pidf_engine::Style::default_for(&shape);
     style.width = 1.0;
-    assert!(h.state_mut().apply_edit(freakreader_engine::Edit::AddAnnotation(freakreader_engine::NewAnnotation {
+    assert!(h.state_mut().apply_edit(pidf_engine::Edit::AddAnnotation(pidf_engine::NewAnnotation {
         page: 0,
         shape,
         style,
@@ -1491,20 +1485,20 @@ fn text_box_properties_choose_the_border_shape() {
 /// the toolbar, and a default made from it draws no circle either.
 #[test]
 fn no_thickness_in_text_box_properties_takes_the_circle_away() {
-    use freakreader_engine::BorderShape;
-    use freakreader_ui_egui::comments::CommentTool;
+    use pidf_engine::BorderShape;
+    use pidf_ui_egui::comments::CommentTool;
     let mut h = harness(|_| {});
-    let shape = freakreader_engine::Shape::TextBox { rect: [40.0, 120.0, 200.0, 160.0], font_size: 12.0 };
-    let mut style = freakreader_engine::Style::default_for(&shape);
+    let shape = pidf_engine::Shape::TextBox { rect: [40.0, 120.0, 200.0, 160.0], font_size: 12.0 };
+    let mut style = pidf_engine::Style::default_for(&shape);
     style.width = 1.0;
-    assert!(h.state_mut().apply_edit(freakreader_engine::Edit::AddAnnotation(freakreader_engine::NewAnnotation {
+    assert!(h.state_mut().apply_edit(pidf_engine::Edit::AddAnnotation(pidf_engine::NewAnnotation {
         page: 0,
         shape,
         style,
         contents: "Pos. 3".into(),
         author: "Tester".into(),
     })));
-    assert!(h.state_mut().apply_edit(freakreader_engine::Edit::BorderShapeAnnotation { page: 0, index: 0, shape: BorderShape::Circle }));
+    assert!(h.state_mut().apply_edit(pidf_engine::Edit::BorderShapeAnnotation { page: 0, index: 0, shape: BorderShape::Circle }));
     h.state_mut().comment_prefs.set_border_shape(CommentTool::TextBox, BorderShape::Circle);
     h.run_steps(2);
     h.state_mut().open_comment_props(0, 0);
@@ -1530,12 +1524,12 @@ fn no_thickness_in_text_box_properties_takes_the_circle_away() {
 /// the next rectangle is drawn with a see-through fill and an opaque line.
 #[test]
 fn comment_properties_set_each_parts_opacity() {
-    use freakreader_ui_egui::comments::CommentTool;
+    use pidf_ui_egui::comments::CommentTool;
     let mut h = harness(|app| app.set_option("quick", "square").unwrap());
     h.state_mut().comment_prefs.set_fill(CommentTool::Rectangle, Some([1.0, 1.0, 0.0]));
     h.run_steps(2);
     drag_pt(&mut h, (40.0, 100.0), (140.0, 40.0));
-    let props = |h: &Harness<'static, FreakReaderApp>, index: usize| {
+    let props = |h: &Harness<'static, PiDFApp>, index: usize| {
         let s = h.state();
         let p = s.session.get(s.views[0].id).unwrap().comment_props(0, index).unwrap();
         (p.opacity, p.fill_opacity, p.text_opacity)
@@ -1562,10 +1556,10 @@ fn comment_properties_set_each_parts_opacity() {
     assert_eq!(props(&h, 1), (1.0, Some(0.3), None), "the next rectangle takes the default");
 
     // A text box with a border and a fill: its text, border and fill.
-    let shape = freakreader_engine::Shape::TextBox { rect: [40.0, 120.0, 200.0, 160.0], font_size: 12.0 };
-    let mut style = freakreader_engine::Style::default_for(&shape);
+    let shape = pidf_engine::Shape::TextBox { rect: [40.0, 120.0, 200.0, 160.0], font_size: 12.0 };
+    let mut style = pidf_engine::Style::default_for(&shape);
     (style.width, style.fill) = (1.0, Some([1.0, 1.0, 0.6]));
-    assert!(h.state_mut().apply_edit(freakreader_engine::Edit::AddAnnotation(freakreader_engine::NewAnnotation {
+    assert!(h.state_mut().apply_edit(pidf_engine::Edit::AddAnnotation(pidf_engine::NewAnnotation {
         page: 0,
         shape,
         style,
@@ -1579,7 +1573,7 @@ fn comment_properties_set_each_parts_opacity() {
     for label in ["Text opacity", "Border opacity", "Fill opacity"] {
         h.get_by_role_and_label(egui::accesskit::Role::Slider, label);
     }
-    if let Ok(dir) = std::env::var("FREAKREADER_SHOTS") {
+    if let Ok(dir) = std::env::var("PIDF_SHOTS") {
         let _gpu = crate::gpu();
         h.render().unwrap().save(format!("{dir}/comment-part-opacity.png")).unwrap();
     }
@@ -1628,7 +1622,7 @@ fn the_panel_filters_and_sorts() {
     assert_eq!(h.query_all_by_label("Oval").count(), ovals - 1, "the oval's card is filtered out");
     assert!(h.query_all_by_label("Rectangle").count() >= 1);
     h.state_mut().views[0].comments.hidden_types.clear();
-    h.state_mut().views[0].comments.sort = freakreader_ui_egui::comments::SortBy::Type;
+    h.state_mut().views[0].comments.sort = pidf_ui_egui::comments::SortBy::Type;
     h.run_steps(2);
     // Grouped by type: a group header names each type.
     assert_eq!(h.query_all_by_label("Oval").count(), ovals + 1, "a group header was added");
@@ -1776,7 +1770,7 @@ trailer << /Root 1 0 R >>
 
 /// The "…" of the reply row that shows `text`: the last one above it (it sits on the row's
 /// author line).
-fn reply_options<'a>(h: &'a Harness<'static, FreakReaderApp>, text: &str) -> egui_kittest::Node<'a> {
+fn reply_options<'a>(h: &'a Harness<'static, PiDFApp>, text: &str) -> egui_kittest::Node<'a> {
     let y = h.get_by_label(text).rect().top();
     h.query_all_by_label("Options for this reply")
         .filter(|b| b.rect().top() <= y)
@@ -1794,7 +1788,7 @@ fn one_reply_is_deleted_from_its_menu_and_the_thread_stays() {
         app.set_option("panel", "comments").unwrap();
         app.views[0].comments.selected = Some((0, 2));
     });
-    let texts = |h: &Harness<'static, FreakReaderApp>| -> Vec<String> { comments(h).iter().filter_map(|a| a.contents.clone()).collect() };
+    let texts = |h: &Harness<'static, PiDFApp>| -> Vec<String> { comments(h).iter().filter_map(|a| a.contents.clone()).collect() };
     let all = ["Wrong reply", "The comment", "Right reply", "Answer to the wrong reply", "Accepted set by Ben"];
     assert_eq!(texts(&h), all);
     assert_eq!(h.query_all_by_label("Options for this reply").count(), 3, "each reply has one; the status is a badge");
@@ -1871,7 +1865,7 @@ trailer << /Root 1 0 R >>
 
 /// Opens the inline editor on the reply that shows `text`, from its "…" menu, and types `draft`
 /// into it without saving.
-fn draft_reply(h: &mut Harness<'static, FreakReaderApp>, text: &str, draft: &str) {
+fn draft_reply(h: &mut Harness<'static, PiDFApp>, text: &str, draft: &str) {
     reply_options(h, text).click();
     h.run_steps(2);
     h.query_all_by_label("Edit").last().expect("the reply menu's Edit, after the toolbar tab").click();
@@ -1893,7 +1887,7 @@ fn undo_and_redo_close_a_reply_editor_left_open() {
         app.set_option("panel", "comments").unwrap();
         app.views[0].comments.selected = Some((0, 0));
     });
-    let texts = |h: &Harness<'static, FreakReaderApp>| -> Vec<String> { comments(h).iter().filter_map(|a| a.contents.clone()).collect() };
+    let texts = |h: &Harness<'static, PiDFApp>| -> Vec<String> { comments(h).iter().filter_map(|a| a.contents.clone()).collect() };
     let all = ["The comment", "Reply A", "Reply B", "Reply C"];
     assert_eq!(texts(&h), all);
 
@@ -2007,7 +2001,7 @@ fn replies_that_lead_nowhere_stay_comments_and_deeper_replies_join_their_thread(
 #[test]
 fn arrow_keys_leave_a_reply_to_an_unnamed_comment_where_it_is() {
     let mut h = harness_with_bytes(THREAD_EDGES.to_vec(), |app| app.set_option("quick", "select").unwrap());
-    let rect = |h: &Harness<'static, FreakReaderApp>, text: &str| comments(h).into_iter().find(|a| a.contents.as_deref() == Some(text)).unwrap().rect;
+    let rect = |h: &Harness<'static, PiDFApp>, text: &str| comments(h).into_iter().find(|a| a.contents.as_deref() == Some(text)).unwrap().rect;
     let (reply, parent) = (rect(&h, "Direct reply"), rect(&h, "Unnamed parent"));
     h.state_mut().views[0].comments.selected = Some((0, 1));
     h.key_press(egui::Key::ArrowRight);
@@ -2106,7 +2100,7 @@ fn the_panel_reveals_edits_and_reopens_a_late_thread_without_changing_its_replie
         );
     }
     assert_eq!(after.iter().find(|a| a.name.as_deref() == Some("late-reply")).unwrap().in_reply_to.as_deref(), Some("late"));
-    reopened.state_mut().views[0].comments.sort = freakreader_ui_egui::comments::SortBy::Author;
+    reopened.state_mut().views[0].comments.sort = pidf_ui_egui::comments::SortBy::Author;
     reopened.run_steps(2);
     assert_eq!(reopened.query_all_by_label("Delta").count(), 2, "the author group and its card remain visible after sorting");
     reopened.get_by_label("Late root edited exactly");
@@ -2117,10 +2111,10 @@ fn the_panel_reveals_edits_and_reopens_a_late_thread_without_changing_its_replie
 fn page_groups_collapse_and_expand() {
     let mut h = harness(|app| app.set_option("panel", "comments").unwrap());
     for (page, text) in [(0, "First page note"), (1, "Second page note")] {
-        let shape = freakreader_engine::Shape::Note { at: [100.0, 100.0], icon: freakreader_engine::NoteIcon::Comment };
-        h.state_mut().apply_edit(freakreader_engine::Edit::AddAnnotation(freakreader_engine::NewAnnotation {
+        let shape = pidf_engine::Shape::Note { at: [100.0, 100.0], icon: pidf_engine::NoteIcon::Comment };
+        h.state_mut().apply_edit(pidf_engine::Edit::AddAnnotation(pidf_engine::NewAnnotation {
             page,
-            style: freakreader_engine::Style::default_for(&shape),
+            style: pidf_engine::Style::default_for(&shape),
             shape,
             contents: text.into(),
             author: "Tester".into(),
@@ -2128,7 +2122,7 @@ fn page_groups_collapse_and_expand() {
     }
     h.state_mut().views[0].comments.selected = None;
     h.run_steps(3);
-    let shown = |h: &Harness<'static, FreakReaderApp>, text: &str| h.query_all_by_label_contains(text).count() > 0;
+    let shown = |h: &Harness<'static, PiDFApp>, text: &str| h.query_all_by_label_contains(text).count() > 0;
     assert!(shown(&h, "First page note") && shown(&h, "Second page note"));
     assert_eq!(h.query_all_by_label("Collapse").count(), 2, "one chevron per page group");
 
@@ -2175,10 +2169,10 @@ fn flatten_comments_from_the_page_menu_and_the_panel_menu() {
         app.set_option("panel", "comments").unwrap();
         app.set_option("quick", "select").unwrap();
     });
-    let shape = freakreader_engine::Shape::Rectangle { rect: [20.0, 20.0, 80.0, 60.0] };
-    h.state_mut().apply_edit(freakreader_engine::Edit::AddAnnotation(freakreader_engine::NewAnnotation {
+    let shape = pidf_engine::Shape::Rectangle { rect: [20.0, 20.0, 80.0, 60.0] };
+    h.state_mut().apply_edit(pidf_engine::Edit::AddAnnotation(pidf_engine::NewAnnotation {
         page: 0,
-        style: freakreader_engine::Style::default_for(&shape),
+        style: pidf_engine::Style::default_for(&shape),
         shape,
         contents: "Reviewed".into(),
         author: "Tester".into(),
@@ -2225,7 +2219,7 @@ fn comments_take_checkmarks_lock_hide_and_summarize() {
     h.get_by_label("Remove checkmark");
 
     // "…" ▸ Copy text puts the comment's text on the clipboard.
-    h.state_mut().apply_edit(freakreader_engine::Edit::SetAnnotationContents { page: 0, index: 0, text: "Copy me".into() });
+    h.state_mut().apply_edit(pidf_engine::Edit::SetAnnotationContents { page: 0, index: 0, text: "Copy me".into() });
     h.run_steps(2);
     h.get_by_label("More").click();
     h.run_steps(2);
@@ -2334,9 +2328,9 @@ fn polygons_clouds_connected_lines_callouts_and_inserted_text() {
     assert_eq!(h.state().quick_tool, QuickTool::Select);
 }
 
-fn drawn_points(h: &Harness<'static, FreakReaderApp>) -> usize {
+fn drawn_points(h: &Harness<'static, PiDFApp>) -> usize {
     match &h.state().views[0].comments.gesture {
-        Some(freakreader_ui_egui::comments::Gesture::Draw { points, .. }) => points.len(),
+        Some(pidf_ui_egui::comments::Gesture::Draw { points, .. }) => points.len(),
         _ => 0,
     }
 }
@@ -2413,7 +2407,7 @@ fn the_panel_filters_by_colour_and_checkmark() {
     h.state_mut().set_option("quick", "circle").unwrap();
     drag_pt(&mut h, (160.0, 100.0), (260.0, 40.0));
     h.state_mut().set_option("quick", "select").unwrap();
-    h.state_mut().apply_edit(freakreader_engine::Edit::StyleAnnotation {
+    h.state_mut().apply_edit(pidf_engine::Edit::StyleAnnotation {
         page: 0,
         index: 1,
         color: Some([0.0, 0.47, 0.84]),
@@ -2421,9 +2415,9 @@ fn the_panel_filters_by_colour_and_checkmark() {
         width: None,
         endings: None,
     });
-    h.state_mut().apply_edit(freakreader_engine::Edit::MarkAnnotation { page: 0, index: 0, marked: true, author: "Tester".into() });
+    h.state_mut().apply_edit(pidf_engine::Edit::MarkAnnotation { page: 0, index: 0, marked: true, author: "Tester".into() });
     h.run_steps(2);
-    let cards = |h: &Harness<'static, FreakReaderApp>| (h.query_all_by_label("Rectangle").count(), h.query_all_by_label("Oval").count());
+    let cards = |h: &Harness<'static, PiDFApp>| (h.query_all_by_label("Rectangle").count(), h.query_all_by_label("Oval").count());
     // The filter menu lists the colours by name (counted with it open: it names the types too).
     h.get_by_label("Filter comments").click();
     h.run_steps(2);
@@ -2454,15 +2448,15 @@ fn the_panel_shows_each_reviewers_status_and_only_my_checkmark() {
     let me = h.state().comment_prefs.author.clone();
     let other = format!("{me} (other)");
     for (state, author) in [
-        (freakreader_engine::ReviewState::Accepted, "Bob"),
-        (freakreader_engine::ReviewState::Completed, "Carol"),
-        (freakreader_engine::ReviewState::Rejected, "Bob"),
-        (freakreader_engine::ReviewState::Completed, "Dan"),
-        (freakreader_engine::ReviewState::None, "Dan"),
+        (pidf_engine::ReviewState::Accepted, "Bob"),
+        (pidf_engine::ReviewState::Completed, "Carol"),
+        (pidf_engine::ReviewState::Rejected, "Bob"),
+        (pidf_engine::ReviewState::Completed, "Dan"),
+        (pidf_engine::ReviewState::None, "Dan"),
     ] {
-        h.state_mut().apply_edit(freakreader_engine::Edit::SetAnnotationStatus { page: 0, index: 0, state, author: author.into() });
+        h.state_mut().apply_edit(pidf_engine::Edit::SetAnnotationStatus { page: 0, index: 0, state, author: author.into() });
     }
-    h.state_mut().apply_edit(freakreader_engine::Edit::MarkAnnotation { page: 0, index: 0, marked: true, author: other.clone() });
+    h.state_mut().apply_edit(pidf_engine::Edit::MarkAnnotation { page: 0, index: 0, marked: true, author: other.clone() });
     h.state_mut().views[0].comments.selected = Some((0, 0));
     h.run_steps(2);
     h.get_by_label("Bob: Rejected");
@@ -2479,7 +2473,7 @@ fn the_panel_shows_each_reviewers_status_and_only_my_checkmark() {
     h.state_mut().set_option("quick", "select").unwrap();
     h.state_mut().views[0].comments.selected = None;
     h.run_steps(2);
-    let cards = |h: &Harness<'static, FreakReaderApp>| (h.query_all_by_label("Rectangle").count(), h.query_all_by_label("Oval").count());
+    let cards = |h: &Harness<'static, PiDFApp>| (h.query_all_by_label("Rectangle").count(), h.query_all_by_label("Oval").count());
     let shown = cards(&h);
     h.state_mut().views[0].comments.hidden_statuses = vec!["Rejected".into()];
     h.run_steps(2);
@@ -2510,7 +2504,7 @@ fn make_current_properties_default() {
     });
     drag_pt(&mut h, (40.0, 100.0), (140.0, 40.0));
     h.state_mut().set_option("quick", "select").unwrap();
-    h.state_mut().apply_edit(freakreader_engine::Edit::StyleAnnotation {
+    h.state_mut().apply_edit(pidf_engine::Edit::StyleAnnotation {
         page: 0,
         index: 0,
         color: Some([0.0, 0.47, 0.84]),
@@ -2523,14 +2517,14 @@ fn make_current_properties_default() {
     h.run_steps(2);
     h.get_by_label("Make Current Properties Default").click();
     h.run_steps(3);
-    let st = h.state().comment_prefs.style(freakreader_ui_egui::comments::CommentTool::Rectangle);
+    let st = h.state().comment_prefs.style(pidf_ui_egui::comments::CommentTool::Rectangle);
     assert_eq!((st.color, st.opacity, st.width), ([0.0, 0.47, 0.84], 0.5, 5.0));
     // The default survives a restart (#340): a fresh app reads the persisted settings and its
     // next rectangle still takes the style.
     let json = h.state().persist();
-    let mut fresh = FreakReaderApp::new();
+    let mut fresh = PiDFApp::new();
     fresh.restore(&json);
-    let st = fresh.comment_prefs.style(freakreader_ui_egui::comments::CommentTool::Rectangle);
+    let st = fresh.comment_prefs.style(pidf_ui_egui::comments::CommentTool::Rectangle);
     assert_eq!((st.color, st.opacity, st.width), ([0.0, 0.47, 0.84], 0.5, 5.0), "the tool default persisted");
     // The next rectangle takes it.
     h.state_mut().set_option("quick", "square").unwrap();
@@ -2544,7 +2538,7 @@ fn make_current_properties_default() {
 /// the tool's default (here a strikethrough's colour); without it, only the comment changes.
 #[test]
 fn properties_dialog_makes_the_strikethrough_colour_default() {
-    use freakreader_ui_egui::comments::CommentTool;
+    use pidf_ui_egui::comments::CommentTool;
     let mut h = harness(|app| app.set_option("quick", "strikeout").unwrap());
     let green = [0.18, 0.62, 0.36];
     let blue = [0.0, 0.47, 0.84];
@@ -2577,7 +2571,7 @@ fn properties_dialog_makes_the_strikethrough_colour_default() {
     let st = h.state().comment_prefs.style(CommentTool::StrikeOut);
     assert_eq!((st.color, st.opacity), (green, 0.1));
     let fresh = {
-        let mut fresh = FreakReaderApp::new();
+        let mut fresh = PiDFApp::new();
         fresh.restore(&h.state().persist());
         fresh.comment_prefs.style(CommentTool::StrikeOut).color
     };
@@ -2593,8 +2587,8 @@ fn properties_dialog_makes_the_strikethrough_colour_default() {
 /// at, the one Comment Properties shows, not the comment's /CA.
 #[test]
 fn a_text_only_text_box_made_default_gives_the_tool_its_texts_opacity() {
-    use freakreader_engine::{Edit, NewAnnotation, Shape, Style};
-    use freakreader_ui_egui::comments::CommentTool;
+    use pidf_engine::{Edit, NewAnnotation, Shape, Style};
+    use pidf_ui_egui::comments::CommentTool;
     let mut h = harness(|_| {});
     let shape = Shape::TextBox { rect: [100.0, 600.0, 220.0, 630.0], font_size: 12.0 };
     let style = Style { width: 0.0, fill: None, ..Style::default_for(&shape) };
@@ -2610,7 +2604,7 @@ fn a_text_only_text_box_made_default_gives_the_tool_its_texts_opacity() {
     // As the automation's comment_edit sets it.
     assert!(h.state_mut().apply_edit(Edit::PartOpacity { page: 0, index, fill: None, text: Some(0.5) }));
     h.run_steps(2);
-    let opacity = |h: &Harness<'static, FreakReaderApp>| h.state().comment_prefs.style(CommentTool::TextBox).opacity;
+    let opacity = |h: &Harness<'static, PiDFApp>| h.state().comment_prefs.style(CommentTool::TextBox).opacity;
     assert!((opacity(&h) - 1.0).abs() < 1e-6);
     h.state_mut().open_comment_props(0, index);
     h.run_steps(2);
@@ -2629,8 +2623,8 @@ fn a_text_only_text_box_made_default_gives_the_tool_its_texts_opacity() {
 /// that colour.
 #[test]
 fn a_text_box_made_default_gives_the_tool_its_border_colour() {
-    use freakreader_engine::{Edit, NewAnnotation, Shape, Style};
-    use freakreader_ui_egui::comments::CommentTool;
+    use pidf_engine::{Edit, NewAnnotation, Shape, Style};
+    use pidf_ui_egui::comments::CommentTool;
     let mut h = harness(|_| {});
     let shape = Shape::TextBox { rect: [100.0, 600.0, 220.0, 630.0], font_size: 12.0 };
     let style = Style { width: 1.0, ..Style::default_for(&shape) };
@@ -2659,7 +2653,7 @@ fn a_text_box_made_default_gives_the_tool_its_border_colour() {
 /// (Comment Properties may have given it one), and the tool's again with none selected.
 #[test]
 fn the_border_colour_button_shows_the_selected_text_boxs_colour() {
-    use freakreader_engine::{Edit, NewAnnotation, Shape, Style};
+    use pidf_engine::{Edit, NewAnnotation, Shape, Style};
     let mut h = harness(|app| app.set_option("quick", "freetext").unwrap());
     let shape = Shape::TextBox { rect: [100.0, 600.0, 220.0, 630.0], font_size: 12.0 };
     let style = Style { width: 1.0, ..Style::default_for(&shape) };
@@ -2676,7 +2670,7 @@ fn the_border_colour_button_shows_the_selected_text_boxs_colour() {
     assert!(h.state_mut().apply_edit(Edit::BorderColorAnnotation { page: 0, index, color: Some([0.0, 0.47, 0.84]) }));
     h.run_steps(2);
     // The colour the button's square is drawn in.
-    let shown = |h: &Harness<'static, FreakReaderApp>| {
+    let shown = |h: &Harness<'static, PiDFApp>| {
         let button = h.get_by_label("Border colour").rect();
         h.output().shapes.iter().find_map(|s| match &s.shape {
             egui::Shape::Rect(r) if r.stroke.width == 3.0 && button.contains_rect(r.rect) => Some(r.stroke.color),
@@ -2699,7 +2693,7 @@ fn the_border_colour_button_shows_the_selected_text_boxs_colour() {
 /// #1302: making an arrow's properties the default updates the Arrow tool, not later plain lines.
 #[test]
 fn an_arrows_default_does_not_restyle_lines() {
-    use freakreader_ui_egui::comments::CommentTool;
+    use pidf_ui_egui::comments::CommentTool;
 
     let mut h = harness(|app| {
         app.set_option("panel", "comments").unwrap();
@@ -2707,7 +2701,7 @@ fn an_arrows_default_does_not_restyle_lines() {
     });
     drag_pt(&mut h, (20.0, 40.0), (140.0, 80.0));
     h.state_mut().set_option("quick", "select").unwrap();
-    h.state_mut().apply_edit(freakreader_engine::Edit::StyleAnnotation {
+    h.state_mut().apply_edit(pidf_engine::Edit::StyleAnnotation {
         page: 0,
         index: 0,
         color: Some([0.0, 0.47, 0.84]),
@@ -2799,7 +2793,7 @@ trailer << /Root 1 0 R >>
 fn replacing_text_strikes_it_and_adds_a_caret() {
     let mut h = harness(|app| app.set_option("quick", "replace").unwrap());
     // Review on #5689 (CodeRabbit): both parts take the Replace text tool's style.
-    h.state_mut().comment_prefs.set_color(freakreader_ui_egui::comments::CommentTool::ReplaceText, [0.1, 0.6, 0.2]);
+    h.state_mut().comment_prefs.set_color(pidf_ui_egui::comments::CommentTool::ReplaceText, [0.1, 0.6, 0.2]);
     drag_pt(&mut h, (20.0, 155.0), (120.0, 155.0));
     assert!(h.state().views[0].comments.composer.is_some(), "the composer asks for the replacement");
     field(&h, "Replacement text").type_text("slow red");
@@ -2818,8 +2812,8 @@ fn replacing_text_strikes_it_and_adds_a_caret() {
     assert_eq!(h.state().quick_tool, QuickTool::Select);
     // Both members are the Replace text tool's, not Strikethrough's or Insert text's (#3947), so
     // Make Current Properties Default updates the Replace text tool.
-    assert_eq!(freakreader_ui_egui::comments::tool_for(strike), Some(freakreader_ui_egui::comments::CommentTool::ReplaceText));
-    assert_eq!(freakreader_ui_egui::comments::tool_for(caret), Some(freakreader_ui_egui::comments::CommentTool::ReplaceText));
+    assert_eq!(pidf_ui_egui::comments::tool_for(strike), Some(pidf_ui_egui::comments::CommentTool::ReplaceText));
+    assert_eq!(pidf_ui_egui::comments::tool_for(caret), Some(pidf_ui_egui::comments::CommentTool::ReplaceText));
     // The panel's card is the caret's, the group's primary: it shows the replacement, and
     // nothing is named Strikethrough.
     h.state_mut().set_option("panel", "comments").unwrap();
@@ -2827,7 +2821,7 @@ fn replacing_text_strikes_it_and_adds_a_caret() {
     // One card, the caret's, showing the replacement text; sorted by type, its group is named
     // Replace text (not Insert text, and no Strikethrough).
     assert_eq!(h.query_all_by_label("slow red").count(), 1, "one comment with the replacement text");
-    h.state_mut().views[0].comments.sort = freakreader_ui_egui::comments::SortBy::Type;
+    h.state_mut().views[0].comments.sort = pidf_ui_egui::comments::SortBy::Type;
     h.run_steps(3);
     assert!(h.query_by_role_and_label(egui::accesskit::Role::Label, "Replace text").is_some(), "the panel names the comment Replace text");
     assert!(h.query_by_role_and_label(egui::accesskit::Role::Label, "Insert text").is_none(), "not Insert text");
@@ -2877,9 +2871,9 @@ fn attachment_comment_fixture() -> Vec<u8> {
     out
 }
 
-fn attachment_harness(setup: impl FnOnce(&mut FreakReaderApp) + 'static) -> Harness<'static, FreakReaderApp> {
+fn attachment_harness(setup: impl FnOnce(&mut PiDFApp) + 'static) -> Harness<'static, PiDFApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
-        let mut app = FreakReaderApp::new();
+        let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("annexed.pdf", None, attachment_comment_fixture()).expect("opens");
         app.set_option("left", "closed").unwrap();
@@ -2891,7 +2885,7 @@ fn attachment_harness(setup: impl FnOnce(&mut FreakReaderApp) + 'static) -> Harn
     h
 }
 
-fn open_tab_names(h: &Harness<'static, FreakReaderApp>) -> Vec<String> {
+fn open_tab_names(h: &Harness<'static, PiDFApp>) -> Vec<String> {
     let s = h.state();
     s.views.iter().filter_map(|v| s.session.get(v.id)).map(|d| d.name.clone()).collect()
 }
@@ -2934,7 +2928,7 @@ fn an_attachment_comment_opens_its_file_from_the_card_menu() {
 }
 
 /// Drag with the middle button (the mouse wheel) in small steps.
-fn middle_drag(h: &mut Harness<'static, FreakReaderApp>, from: Pos2, to: Pos2) {
+fn middle_drag(h: &mut Harness<'static, PiDFApp>, from: Pos2, to: Pos2) {
     let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Middle, pressed, modifiers: egui::Modifiers::NONE };
     h.event(egui::Event::PointerMoved(from));
     h.run_steps(1);
@@ -3001,7 +2995,7 @@ fn the_eraser_rubs_as_wide_as_its_thickness_setting() {
         assert_eq!(comments(&h).len(), 1);
         let zoom = h.state().views[0].page_screen_rect(0).expect("page 1 on screen").width() / 300.0;
         let app = h.state_mut();
-        app.comment_prefs.set_width(freakreader_ui_egui::comments::CommentTool::Eraser, width);
+        app.comment_prefs.set_width(pidf_ui_egui::comments::CommentTool::Eraser, width);
         app.set_option("quick", "eraser").unwrap();
         // Along the whole drawing, 20 pixels above it: out of reach of the default eraser
         // (6 pixels), within reach of the largest (36).
@@ -3014,7 +3008,7 @@ fn the_eraser_rubs_as_wide_as_its_thickness_setting() {
 }
 
 /// The widths of the eraser preview's strokes drawn in the last frame.
-fn eraser_preview_widths(h: &Harness<'static, FreakReaderApp>) -> Vec<f32> {
+fn eraser_preview_widths(h: &Harness<'static, PiDFApp>) -> Vec<f32> {
     fn walk(shape: &egui::Shape, out: &mut Vec<f32>) {
         let preview = egui::Color32::from_gray(128).gamma_multiply(0.35);
         match shape {
@@ -3036,7 +3030,7 @@ fn the_eraser_preview_is_as_wide_as_it_rubs() {
     // (twice its radius, three pixels per point of thickness): 12 pixels by default, 72 at 12 pt.
     for (width, across) in [(2.0, 12.0), (12.0, 72.0)] {
         let mut h = harness(move |app| {
-            app.comment_prefs.set_width(freakreader_ui_egui::comments::CommentTool::Eraser, width);
+            app.comment_prefs.set_width(pidf_ui_egui::comments::CommentTool::Eraser, width);
             app.set_option("quick", "eraser").unwrap();
         });
         let (from, to) = (at(&h, 60.0, 100.0), at(&h, 240.0, 100.0));
@@ -3063,7 +3057,7 @@ fn hovering_a_comment_shows_its_author_and_text() {
         "8 0 obj << /Type /Annot /Subtype /Square /Rect [50 50 150 120] /C [1 0 0] /T (Ada) /Contents (Check this figure) >> endobj\ntrailer",
     );
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
-        let mut app = FreakReaderApp::new();
+        let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("hover.pdf", None, pdf.into_bytes()).expect("opens");
         app.set_option("left", "closed").unwrap();
@@ -3094,7 +3088,7 @@ fn preference_hides_author_only_highlight_hover_previews() {
         "8 0 obj << /Type /Annot /Subtype /Highlight /Rect [50 50 150 120] /C [1 1 0] /T (Ada) /QuadPoints [50 120 150 120 50 50 150 50] >> endobj\ntrailer",
     );
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
-        let mut app = FreakReaderApp::new();
+        let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("highlight_hover.pdf", None, pdf.into_bytes()).expect("opens");
         app.set_option("left", "closed").unwrap();
@@ -3135,12 +3129,12 @@ fn markup_hover_fixture(subtype: &str, rotation: u16, extra: &str, refs: &str) -
         .into_bytes()
 }
 
-fn markup_hover_harness(pdf: Vec<u8>, view_rotation: u16) -> Harness<'static, FreakReaderApp> {
+fn markup_hover_harness(pdf: Vec<u8>, view_rotation: u16) -> Harness<'static, PiDFApp> {
     // Give the fixture a complete xref so byte comparisons do not measure repair-on-save.
-    let doc = freakreader_cos::Document::open(std::sync::Arc::new(pdf)).expect("synthetic fixture parses");
-    let pdf = freakreader_cos::write_full(&doc, &Default::default()).expect("writes complete fixture");
+    let doc = pidf_cos::Document::open(std::sync::Arc::new(pdf)).expect("synthetic fixture parses");
+    let pdf = pidf_cos::write_full(&doc, &Default::default()).expect("writes complete fixture");
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
-        let mut app = FreakReaderApp::new();
+        let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("markup.pdf", None, pdf).expect("opens synthetic markup");
         app.set_option("left", "closed").unwrap();
@@ -3157,13 +3151,13 @@ fn markup_hover_harness(pdf: Vec<u8>, view_rotation: u16) -> Harness<'static, Fr
 }
 
 /// Includes the document's crop/rotation and the independent Rotate View transform.
-fn hover_markup_at(h: &mut Harness<'static, FreakReaderApp>, x: f32, y: f32) {
+fn hover_markup_at(h: &mut Harness<'static, PiDFApp>, x: f32, y: f32) {
     let p = {
         let app = h.state();
         let v = &app.views[0];
         let info = &app.session.get(v.id).unwrap().info;
         let page = &info.pages[0];
-        let xf = freakreader_ui_egui::canvas::PageXform {
+        let xf = pidf_ui_egui::canvas::PageXform {
             rect: v.page_screen_rect(0).expect("page on screen"),
             rot: v.rotation,
             pw: page.width,
@@ -3179,7 +3173,7 @@ fn hover_markup_at(h: &mut Harness<'static, FreakReaderApp>, x: f32, y: f32) {
 
 #[test]
 fn imported_commented_markup_keeps_author_at_rotated_zoomed_page_edges() {
-    let _gpu = std::env::var_os("FREAKREADER_SHOTS").map(|_| crate::gpu());
+    let _gpu = std::env::var_os("PIDF_SHOTS").map(|_| crate::gpu());
     for subtype in ["Highlight", "Underline", "StrikeOut", "Squiggly"] {
         for (page_rotation, view_rotation) in [(0, 0), (90, 0), (0, 90), (90, 90)] {
             for zoom in ["50", "125"] {
@@ -3198,7 +3192,7 @@ fn imported_commented_markup_keeps_author_at_rotated_zoomed_page_edges() {
                 h.get_by_label("Ada\nFirst multiline comment");
                 if subtype == "Highlight"
                     && matches!((page_rotation, view_rotation, zoom), (0, 0, "50") | (90, 90, "125"))
-                    && let Ok(dir) = std::env::var("FREAKREADER_SHOTS")
+                    && let Ok(dir) = std::env::var("PIDF_SHOTS")
                 {
                     h.render().unwrap().save(format!("{dir}/edge-comment-{page_rotation}-{view_rotation}-{zoom}.png")).unwrap();
                 }
@@ -3318,13 +3312,13 @@ fn the_squiggly_tool_marks_selected_text() {
     assert_eq!(c.len(), 1, "{c:?}");
     assert_eq!((c[0].subtype.as_str(), c[0].quads.len()), ("Squiggly", 1));
     // It sits with the other text markup in the Highlight ▸ flyout, and edits as itself.
-    assert!(freakreader_ui_egui::comments::GROUPS[1].contains(&freakreader_ui_egui::comments::CommentTool::Squiggly));
-    assert_eq!(freakreader_ui_egui::comments::tool_for(&c[0]), Some(freakreader_ui_egui::comments::CommentTool::Squiggly));
+    assert!(pidf_ui_egui::comments::GROUPS[1].contains(&pidf_ui_egui::comments::CommentTool::Squiggly));
+    assert_eq!(pidf_ui_egui::comments::tool_for(&c[0]), Some(pidf_ui_egui::comments::CommentTool::Squiggly));
 }
 
 #[test]
 fn the_opacity_set_for_a_tool_goes_into_its_new_comments() {
-    use freakreader_ui_egui::comments::CommentTool;
+    use pidf_ui_egui::comments::CommentTool;
     let mut h = harness(|app| app.comment_prefs.set_opacity(CommentTool::StrikeOut, 0.5));
     // Clamped: an invisible comment can't be found again.
     h.state_mut().comment_prefs.set_opacity(CommentTool::Underline, 0.0);
@@ -3336,7 +3330,7 @@ fn the_opacity_set_for_a_tool_goes_into_its_new_comments() {
     assert_eq!(c.len(), 1, "{c:?}");
     // The new comment carries /CA 0.5 (read back from the document's bytes).
     let bytes = h.state().session.get(h.state().views[0].id).unwrap().bytes.as_ref().clone();
-    let doc = freakreader_cos::Document::open(std::sync::Arc::new(bytes)).unwrap();
+    let doc = pidf_cos::Document::open(std::sync::Arc::new(bytes)).unwrap();
     let opacities: Vec<f64> = doc
         .object_numbers()
         .into_iter()
@@ -3356,7 +3350,7 @@ fn the_opacity_set_for_a_tool_goes_into_its_new_comments() {
 /// across restarts, until they open it again.
 #[test]
 fn a_closed_comments_panel_stays_closed_when_picking_comment_tools() {
-    use freakreader_ui_egui::RightPanel;
+    use pidf_ui_egui::RightPanel;
     let mut h = harness(|_| {});
     assert_eq!(h.state().right, None);
     assert!(h.state_mut().execute("comment.highlight"));
@@ -3374,7 +3368,7 @@ fn a_closed_comments_panel_stays_closed_when_picking_comment_tools() {
         h.run_steps(2);
         assert_eq!(h.state().right, None, "{tool} reopened the closed Comments panel");
     }
-    let mut again = FreakReaderApp::new();
+    let mut again = PiDFApp::new();
     again.restore(&h.state().persist());
     assert!(again.comments_panel_closed, "the choice survives a restart");
     // Opening it again from the rail lets the tools open it once more.
@@ -3396,7 +3390,7 @@ fn a_closed_comments_panel_stays_closed_when_picking_comment_tools() {
 /// with the new /DA size as one undo step, and shapes without text have no such control.
 #[test]
 fn text_box_properties_change_the_font_size() {
-    use freakreader_engine::{Edit, NewAnnotation, Shape};
+    use pidf_engine::{Edit, NewAnnotation, Shape};
     let mut h = harness(|_| {});
     let tb = NewAnnotation {
         page: 0,
@@ -3425,8 +3419,8 @@ fn text_box_properties_change_the_font_size() {
 
 #[test]
 fn text_box_and_callout_properties_include_fill_and_thickness() {
-    use freakreader_engine::{Edit, LineEnding, NewAnnotation, Shape};
-    use freakreader_ui_egui::comments::CommentTool;
+    use pidf_engine::{Edit, LineEnding, NewAnnotation, Shape};
+    use pidf_ui_egui::comments::CommentTool;
     let mut h = harness(|_| {});
     for (tool, shape) in [
         (CommentTool::TextBox, Shape::TextBox { rect: [40.0, 600.0, 240.0, 640.0], font_size: 12.0 }),
@@ -3472,11 +3466,11 @@ fn text_box_and_callout_properties_include_fill_and_thickness() {
 
 #[test]
 fn text_comments_can_save_a_zero_width_default() {
-    use freakreader_engine::{Edit, NewAnnotation, Shape};
-    use freakreader_ui_egui::comments::CommentTool;
+    use pidf_engine::{Edit, NewAnnotation, Shape};
+    use pidf_ui_egui::comments::CommentTool;
     let mut h = harness(|_| {});
     let shape = Shape::TextBox { rect: [40.0, 600.0, 240.0, 640.0], font_size: 12.0 };
-    let mut style = freakreader_engine::Style::default_for(&shape);
+    let mut style = pidf_engine::Style::default_for(&shape);
     style.width = 0.0;
     h.state_mut().apply_edit(Edit::AddAnnotation(NewAnnotation { page: 0, shape, style, contents: "Hello".into(), author: "Ada".into() }));
     h.run_steps(2);
@@ -3491,7 +3485,7 @@ fn text_comments_can_save_a_zero_width_default() {
     h.state_mut().comment_prefs.set_width(CommentTool::Rectangle, 0.0);
     assert_eq!(h.state().comment_prefs.style(CommentTool::Callout).width, 0.0);
     assert_eq!(h.state().comment_prefs.style(CommentTool::Rectangle).width, 0.5);
-    let mut restored = FreakReaderApp::new();
+    let mut restored = PiDFApp::new();
     restored.restore(&h.state().persist());
     assert_eq!(restored.comment_prefs.style(CommentTool::TextBox).width, 0.0);
     assert_eq!(restored.comment_prefs.style(CommentTool::Callout).width, 0.0);
@@ -3505,11 +3499,8 @@ fn a_moved_comment_is_drawn_where_it_goes_before_release() {
     let _gpu = crate::gpu();
     let mut h = harness(|_| {});
     let id = h.state().views[0].id;
-    for shape in [
-        freakreader_engine::Shape::Rectangle { rect: [30.0, 30.0, 70.0, 70.0] },
-        freakreader_engine::Shape::Oval { rect: [230.0, 30.0, 270.0, 70.0] },
-    ] {
-        let style = freakreader_engine::Style {
+    for shape in [pidf_engine::Shape::Rectangle { rect: [30.0, 30.0, 70.0, 70.0] }, pidf_engine::Shape::Oval { rect: [230.0, 30.0, 270.0, 70.0] }] {
+        let style = pidf_engine::Style {
             color: [1.0, 0.0, 0.0],
             opacity: 1.0,
             width: 2.0,
@@ -3517,9 +3508,9 @@ fn a_moved_comment_is_drawn_where_it_goes_before_release() {
             fill_opacity: None,
             text_opacity: None,
             border_color: None,
-            border_shape: freakreader_engine::BorderShape::Rectangle,
+            border_shape: pidf_engine::BorderShape::Rectangle,
         };
-        assert!(h.state_mut().apply_edit(freakreader_engine::Edit::AddAnnotation(freakreader_engine::NewAnnotation {
+        assert!(h.state_mut().apply_edit(pidf_engine::Edit::AddAnnotation(pidf_engine::NewAnnotation {
             page: 0,
             shape,
             style,
@@ -3639,12 +3630,8 @@ fn an_upright_comment_on_a_turned_page_is_drawn_where_it_goes_before_release() {
         let a = info.annotations.iter().find(|a| a.subtype == "Square").expect("the square");
         assert!(a.no_rotate, "kept upright");
         let page = &info.pages[0];
-        let xf = freakreader_ui_egui::canvas::PageXform {
-            rect: v.page_screen_rect(0).expect("on screen"),
-            rot: v.rotation,
-            pw: page.width,
-            ph: page.height,
-        };
+        let xf =
+            pidf_ui_egui::canvas::PageXform { rect: v.page_screen_rect(0).expect("on screen"), rot: v.rotation, pw: page.width, ph: page.height };
         xf.user_rect(info, 0, a.shown_rect(page.rotation))
     };
     let red = |v: [u8; 4]| v[0] > 200 && v[1] < 80 && v[2] < 80;
@@ -3739,7 +3726,7 @@ fn a_group_is_one_comment_in_the_panel_and_on_the_page() {
 /// reply and the Circle stays, a comment of its own.
 #[test]
 fn delete_deletes_the_group_member_clicked() {
-    let shapes = |h: &Harness<'static, FreakReaderApp>| -> Vec<(String, bool)> {
+    let shapes = |h: &Harness<'static, PiDFApp>| -> Vec<(String, bool)> {
         let mut out: Vec<(String, bool)> = comments(h).iter().filter(|a| a.subtype != "Text").map(|a| (a.subtype.clone(), a.is_comment())).collect();
         out.sort();
         out
@@ -3767,7 +3754,7 @@ fn delete_deletes_the_group_member_clicked() {
 /// the page click remembered.
 #[test]
 fn choosing_the_groups_card_makes_delete_act_on_the_card_not_the_member_clicked() {
-    let shapes = |h: &Harness<'static, FreakReaderApp>| -> Vec<String> {
+    let shapes = |h: &Harness<'static, PiDFApp>| -> Vec<String> {
         let mut out: Vec<String> = comments(h).iter().filter(|a| a.subtype != "Text").map(|a| a.subtype.clone()).collect();
         out.sort();
         out
@@ -3795,7 +3782,7 @@ const CALLOUT_FIXTURE: &[u8] = b"%PDF-1.7
 trailer << /Root 1 0 R >>
 %%EOF";
 
-fn callout(h: &Harness<'static, FreakReaderApp>) -> Annotation {
+fn callout(h: &Harness<'static, PiDFApp>) -> Annotation {
     comments(h).into_iter().find(|a| a.subtype == "FreeText").expect("the callout")
 }
 
@@ -3803,7 +3790,7 @@ fn near_pt(p: [f32; 2], x: f32, y: f32) -> bool {
     (p[0] - x).abs() < 1.5 && (p[1] - y).abs() < 1.5
 }
 
-fn last_edit(h: &Harness<'static, FreakReaderApp>) -> Option<String> {
+fn last_edit(h: &Harness<'static, PiDFApp>) -> Option<String> {
     h.state().session.get(h.state().views[0].id).unwrap().can_undo().map(str::to_owned)
 }
 
@@ -3875,9 +3862,9 @@ fn a_pop_up_is_editable_where_comments_are_allowed_but_changes_are_not() {
 5 0 obj << /Type /Annot /Subtype /Popup /Parent 4 0 R /Rect [60 60 260 160] /Open true >> endobj
 trailer << /Root 1 0 R >>
 %%EOF";
-    let mut doc = freakreader_cos::Document::open(std::sync::Arc::new(plain.to_vec())).unwrap();
-    doc.set_encryption(&freakreader_cos::NewEncryption {
-        algorithm: freakreader_cos::Algorithm::Aes256,
+    let mut doc = pidf_cos::Document::open(std::sync::Arc::new(plain.to_vec())).unwrap();
+    doc.set_encryption(&pidf_cos::NewEncryption {
+        algorithm: pidf_cos::Algorithm::Aes256,
         user_password: "",
         owner_password: "owner",
         // Everything but bit 4, modifying the document.
@@ -3886,7 +3873,7 @@ trailer << /Root 1 0 R >>
         seed: [4; 32],
     })
     .unwrap();
-    let bytes = freakreader_cos::write_full(&doc, &Default::default()).unwrap();
+    let bytes = pidf_cos::write_full(&doc, &Default::default()).unwrap();
     let mut h = harness(move |app| {
         app.open_bytes("restricted.pdf", None, bytes).expect("opens");
         // Only the restricted document, so it is the first view.
@@ -3933,7 +3920,7 @@ trailer << /Root 1 0 R >>
 /// A Replace Text proposal: a strikeout and a caret grouped by `/IRT` and `/RT /Group`, with the
 /// pop-up `open`. `caret_first` writes the caret as the group's primary, holding the replacement,
 /// with the strikeout grouped under it; otherwise the strikeout is the primary and the
-/// replacement is on the caret grouped under it, as FreakReader used to write it.
+/// replacement is on the caret grouped under it, as PiDF used to write it.
 fn replace_text_pdf(caret_first: bool, open: bool) -> Vec<u8> {
     let primary = if caret_first { 4 } else { 5 };
     let strike = format!(
@@ -4010,7 +3997,7 @@ fn a_double_click_on_a_replace_text_opens_its_one_window() {
     for (caret_first, on_caret) in [(true, true), (false, false)] {
         let pdf = replace_text_pdf(caret_first, false);
         let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_eframe(move |_cc| {
-            let mut app = FreakReaderApp::new();
+            let mut app = PiDFApp::new();
             app.set_option("language", "en").unwrap();
             app.open_bytes("replace.pdf", None, pdf.clone()).expect("opens");
             app.set_option("left", "closed").unwrap();
@@ -4045,7 +4032,7 @@ fn a_double_click_on_a_replace_text_opens_its_one_window() {
 fn a_double_click_opens_a_notes_pop_up_which_drags_and_closes() {
     // Frames a sixtieth apart, so two clicks land within egui's double-click time.
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_eframe(move |_cc| {
-        let mut app = FreakReaderApp::new();
+        let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("text.pdf", None, TEXT_FIXTURE.to_vec()).expect("opens");
         app.set_option("left", "closed").unwrap();
@@ -4149,7 +4136,7 @@ trailer << /Root 1 0 R >>
 
 /// What the connectors of comments in colour `color` painted in the last frame: each wedge
 /// (its point, the two ends of its base, its colour: `color`, faded).
-fn connectors(h: &Harness<'static, FreakReaderApp>, color: egui::Color32) -> Vec<(Pos2, [Pos2; 2], egui::Color32)> {
+fn connectors(h: &Harness<'static, PiDFApp>, color: egui::Color32) -> Vec<(Pos2, [Pos2; 2], egui::Color32)> {
     fn walk(shape: &egui::Shape, color: egui::Color32, out: &mut Vec<(Pos2, [Pos2; 2], egui::Color32)>) {
         match shape {
             egui::Shape::Mesh(m) => {
@@ -4242,7 +4229,7 @@ fn a_pop_up_threads_its_replies_and_takes_a_new_one() {
     let (_, window) = h.state().views[0].comments.popup_rects.first().copied().expect("the pop-up is open");
     h.get_by_label("Note – Alpha");
     // Each reply's text box, inside the window.
-    let rect = |h: &Harness<'static, FreakReaderApp>, text: &str| {
+    let rect = |h: &Harness<'static, PiDFApp>, text: &str| {
         let found: Vec<egui::Rect> = h.query_all_by(|n| shows_text(n, text)).map(|n| n.rect()).filter(|r| window.contains_rect(*r)).collect();
         assert_eq!(found.len(), 1, "{text:?} once in the window: {found:?}");
         found[0]
@@ -4255,7 +4242,7 @@ fn a_pop_up_threads_its_replies_and_takes_a_new_one() {
     );
     assert!((third.left() - second.left()).abs() < 1.0, "replies to the note line up: {second:?} {third:?}");
     // The Reply buttons, top to bottom: the note's, then each reply's.
-    let replies = |h: &Harness<'static, FreakReaderApp>| {
+    let replies = |h: &Harness<'static, PiDFApp>| {
         let mut b: Vec<egui::Rect> =
             h.query_all_by(|n| n.role() == Role::Button && n.label().as_deref() == Some("Reply")).map(|n| n.rect()).collect();
         b.sort_by(|x, y| x.top().total_cmp(&y.top()));
@@ -4424,9 +4411,9 @@ fn posting_from_the_composer_keeps_a_pop_ups_unsaved_text() {
 /// (page, index) naming another; other edits keep it.
 #[test]
 fn a_pop_ups_unsaved_work_follows_its_comment_or_is_dropped() {
-    use freakreader_engine::Edit;
+    use pidf_engine::Edit;
     let mut h = harness_with_bytes(NOTE_WITH_A_THREAD.to_vec(), |_| {});
-    let key = |h: &Harness<'static, FreakReaderApp>, text: &str| {
+    let key = |h: &Harness<'static, PiDFApp>, text: &str| {
         comments(h).into_iter().find(|a| a.contents.as_deref() == Some(text)).map(|a| (a.page, a.index)).expect(text)
     };
     let (second, third) = (key(&h, "Second"), key(&h, "Third"));
@@ -4551,7 +4538,7 @@ fn a_card_out_of_view_that_grows_moves_the_cards_below_it() {
     assert!(h.query_by_label("Card 1").is_none(), "card 1 is out of view");
     let before = h.get_by_label("Card 61").rect().top();
     for text in ["A first reply", "A second reply"] {
-        h.state_mut().apply_edit(freakreader_engine::Edit::ReplyToAnnotation { page: 0, index: 0, text: text.into(), author: "Bo".into() });
+        h.state_mut().apply_edit(pidf_engine::Edit::ReplyToAnnotation { page: 0, index: 0, text: text.into(), author: "Bo".into() });
     }
     h.run_steps(4);
     let after = h.get_by_label("Card 61").rect().top();
@@ -4588,8 +4575,8 @@ fn freehand_highlighter_draws_translucent_yellow_ink() {
     assert_eq!(props.color, Some([1.0, 0.94, 0.0]));
     assert!((props.opacity - 0.35).abs() < 0.001);
     assert_eq!(props.width, Some(14.0));
-    assert_eq!(h.state().quick_tool, QuickTool::Comment(freakreader_ui_egui::comments::CommentTool::FreehandHighlight));
-    h.state_mut().comment_prefs.set_width(freakreader_ui_egui::comments::CommentTool::FreehandHighlight, 100.0);
+    assert_eq!(h.state().quick_tool, QuickTool::Comment(pidf_ui_egui::comments::CommentTool::FreehandHighlight));
+    h.state_mut().comment_prefs.set_width(pidf_ui_egui::comments::CommentTool::FreehandHighlight, 100.0);
     drag_pt(&mut h, (40.0, 160.0), (240.0, 160.0));
     let c = comments(&h);
     assert_eq!(c.len(), 2);
@@ -4599,9 +4586,9 @@ fn freehand_highlighter_draws_translucent_yellow_ink() {
 }
 
 fn edit_composer_preserves_only_typewriter_whitespace(kind: u8) {
-    let shots = std::env::var_os("FREAKREADER_COMPOSER_SHOTS").is_some();
+    let shots = std::env::var_os("PIDF_COMPOSER_SHOTS").is_some();
     let _gpu = shots.then(crate::gpu);
-    use freakreader_engine::{Edit, NewAnnotation, NoteIcon, Shape, Style};
+    use pidf_engine::{Edit, NewAnnotation, NoteIcon, Shape, Style};
     let mut h = harness(move |app| {
         app.set_option("layout", "single").unwrap();
         app.set_option("panel", "comments").unwrap();
@@ -4638,7 +4625,7 @@ fn edit_composer_preserves_only_typewriter_whitespace(kind: u8) {
     if kind == 2 {
         // A double-click on a sticky note opens its pop-up window, as in Acrobat; its edit
         // composer is the page menu's "Edit text…".
-        let popup_open = |h: &Harness<'static, FreakReaderApp>| {
+        let popup_open = |h: &Harness<'static, PiDFApp>| {
             let s = h.state();
             let doc = s.session.get(s.views[0].id).unwrap();
             doc.info.annotations.iter().find(|a| a.page == 1 && a.index == 0).unwrap().popup.is_some_and(|p| p.open)
@@ -4655,7 +4642,7 @@ fn edit_composer_preserves_only_typewriter_whitespace(kind: u8) {
     }
     let c = h.state().views[0].comments.composer.as_ref().expect("the edit composer is open");
     assert_eq!(c.page, 1);
-    assert_eq!(c.kind, freakreader_ui_egui::comments::ComposerKind::Edit(0));
+    assert_eq!(c.kind, pidf_ui_egui::comments::ComposerKind::Edit(0));
     h.input_mut().events.push(egui::Event::Text(" edited\n\n".into()));
     let ctx = h.ctx.clone();
     let mut raw = std::mem::take(h.input_mut());
@@ -4673,14 +4660,14 @@ fn edit_composer_preserves_only_typewriter_whitespace(kind: u8) {
     let id = h.state().views[0].id;
     let bytes = h.state().session.save_bytes(id).unwrap();
     // Check the raw saved string: ordinary-comment reader trimming must not hide a bad post.
-    let cos = freakreader_cos::Document::open(bytes.clone()).unwrap();
-    let pages = freakreader_model::pages(&cos);
+    let cos = pidf_cos::Document::open(bytes.clone()).unwrap();
+    let pages = pidf_model::pages(&cos);
     let annots = cos.resolve(pages[1].dict.get(b"Annots").unwrap());
     let annot = cos.resolve(&annots.as_array().unwrap()[0]);
     let contents = cos.resolve(annot.as_dict().unwrap().get(b"Contents").unwrap());
     let expected = if kind == 0 { "Original edited\n\n" } else { "Original edited" };
     assert_eq!(contents.as_string().unwrap().to_text(), expected, "only a typewriter edit preserves trailing blank lines");
-    let mut reopened = freakreader_engine::Session::new();
+    let mut reopened = pidf_engine::Session::new();
     let again = reopened.open("edited.pdf", None, bytes, None).unwrap();
     let saved = reopened.get(again).unwrap().info.annotations.iter().find(|a| a.page == 1 && a.index == 0).unwrap();
     assert_eq!(saved.contents.as_deref(), Some(expected));
@@ -4768,7 +4755,7 @@ fn dragging_any_selected_comment_moves_the_whole_selection() {
     assert_eq!(h.state().session.get(id).unwrap().can_undo(), Some("Move comments"));
     // A locked one in the selection stays where it is; the others still move (it would refuse
     // the whole step otherwise, and nothing would move).
-    assert!(h.state_mut().apply_edit(freakreader_engine::Edit::LockAnnotation { page: 0, index: 1, locked: true }));
+    assert!(h.state_mut().apply_edit(pidf_engine::Edit::LockAnnotation { page: 0, index: 1, locked: true }));
     h.run_steps(2);
     assert_eq!(h.state().views[0].comments.selection().len(), 3);
     let before = comments(&h);
@@ -4791,12 +4778,12 @@ fn dragging_any_selected_comment_moves_the_whole_selection() {
 /// tool or a stamp tool still on, the click places the bundle and opens no text box or stamp.
 #[test]
 fn copied_comments_take_the_click_from_the_tool_that_is_on() {
-    use freakreader_ui_egui::fill_sign::FillTool;
+    use pidf_ui_egui::fill_sign::FillTool;
     let mut h = harness(|_| {});
     let id = h.state().views[0].id;
-    let shape = freakreader_engine::Shape::Rectangle { rect: [20.0, 20.0, 60.0, 60.0] };
-    let style = freakreader_engine::Style::default_for(&shape);
-    assert!(h.state_mut().apply_edit(freakreader_engine::Edit::AddAnnotation(freakreader_engine::NewAnnotation {
+    let shape = pidf_engine::Shape::Rectangle { rect: [20.0, 20.0, 60.0, 60.0] };
+    let style = pidf_engine::Style::default_for(&shape);
+    assert!(h.state_mut().apply_edit(pidf_engine::Edit::AddAnnotation(pidf_engine::NewAnnotation {
         page: 0,
         shape,
         style,
@@ -4806,9 +4793,8 @@ fn copied_comments_take_the_click_from_the_tool_that_is_on() {
     h.run_steps(2);
     h.state_mut().views[0].comments.select_only((0, 0));
     assert!(h.state_mut().execute("comment.copy"));
-    let count = |h: &Harness<'static, FreakReaderApp>| h.state().session.get(id).unwrap().info.annotations.len();
-    for (tool, at) in [(QuickTool::Fill(FillTool::Text), (150.0, 100.0)), (QuickTool::Stamp(freakreader_engine::StampKind::Approved), (200.0, 160.0))]
-    {
+    let count = |h: &Harness<'static, PiDFApp>| h.state().session.get(id).unwrap().info.annotations.len();
+    for (tool, at) in [(QuickTool::Fill(FillTool::Text), (150.0, 100.0)), (QuickTool::Stamp(pidf_engine::StampKind::Approved), (200.0, 160.0))] {
         h.state_mut().quick_tool = tool;
         h.run_steps(2);
         let before = count(&h);
@@ -4829,11 +4815,11 @@ fn copied_comments_take_the_click_from_the_tool_that_is_on() {
 }
 
 /// Two boxes on page 1 of the active document, and a reply to the first.
-fn add_two_boxes_and_a_reply(h: &mut Harness<'static, FreakReaderApp>) {
+fn add_two_boxes_and_a_reply(h: &mut Harness<'static, PiDFApp>) {
     for rect in [[20.0, 20.0, 60.0, 60.0], [100.0, 20.0, 140.0, 60.0]] {
-        let shape = freakreader_engine::Shape::Rectangle { rect };
-        let style = freakreader_engine::Style::default_for(&shape);
-        assert!(h.state_mut().apply_edit(freakreader_engine::Edit::AddAnnotation(freakreader_engine::NewAnnotation {
+        let shape = pidf_engine::Shape::Rectangle { rect };
+        let style = pidf_engine::Style::default_for(&shape);
+        assert!(h.state_mut().apply_edit(pidf_engine::Edit::AddAnnotation(pidf_engine::NewAnnotation {
             page: 0,
             shape,
             style,
@@ -4841,12 +4827,7 @@ fn add_two_boxes_and_a_reply(h: &mut Harness<'static, FreakReaderApp>) {
             author: "Tester".into(),
         })));
     }
-    assert!(h.state_mut().apply_edit(freakreader_engine::Edit::ReplyToAnnotation {
-        page: 0,
-        index: 0,
-        text: "Reply".into(),
-        author: "Tester".into()
-    }));
+    assert!(h.state_mut().apply_edit(pidf_engine::Edit::ReplyToAnnotation { page: 0, index: 0, text: "Reply".into(), author: "Tester".into() }));
     h.run_steps(2);
 }
 
@@ -4875,9 +4856,9 @@ fn copied_comments_paste_into_another_document() {
     h.state_mut().active = Some(1);
     h.run_steps(2);
     assert!(h.state_mut().execute("comment.paste"));
-    let count = |h: &Harness<'static, FreakReaderApp>| h.state().session.get(target).unwrap().info.annotations.len();
+    let count = |h: &Harness<'static, PiDFApp>| h.state().session.get(target).unwrap().info.annotations.len();
     assert_eq!(count(&h), 0, "nothing placed yet");
-    assert!(matches!(h.state().views[1].comments.gesture, Some(freakreader_ui_egui::comments::Gesture::Place { count: 2, .. })));
+    assert!(matches!(h.state().views[1].comments.gesture, Some(pidf_ui_egui::comments::Gesture::Place { count: 2, .. })));
     click_pt(&mut h, (150.0, 100.0));
     let pasted = h.state().session.get(target).unwrap().info.annotations.clone();
     assert_eq!(pasted.len(), 3, "two comments and the reply: {pasted:?}");
@@ -4920,7 +4901,7 @@ fn copied_comments_paste_into_another_document() {
     h.run_steps(3);
     assert!(h.state().views[1].comments.gesture.is_none(), "plain text is not a paste of comments");
     // Nor when comments were copied earlier: a word copied in another app since is that word.
-    h.state_mut().comment_clipboard = Some(freakreader_ui_egui::CommentClip { xfdf, count: 2 });
+    h.state_mut().comment_clipboard = Some(pidf_ui_egui::CommentClip { xfdf, count: 2 });
     h.event(egui::Event::Paste("a word from elsewhere".into()));
     h.run_steps(3);
     assert!(h.state().views[1].comments.gesture.is_none(), "the old comments don't hang on the pointer");
@@ -4939,7 +4920,7 @@ fn connected_lines_are_completed_from_the_context_menu() {
         click_pt(&mut h, p);
     }
     assert_eq!(comments(&h).len(), 0, "still drawing");
-    let right_click = |h: &mut Harness<'static, FreakReaderApp>, p: (f32, f32)| {
+    let right_click = |h: &mut Harness<'static, PiDFApp>, p: (f32, f32)| {
         let p = at(h, p.0, p.1);
         h.hover_at(p);
         h.run_steps(1);
@@ -4978,7 +4959,7 @@ fn connected_lines_are_completed_from_the_context_menu() {
     h.state_mut().set_option("zoom", "50").unwrap();
     crate::support::settle(&mut h);
     assert!(h.state().views[0].page_screen_rect(0).is_some(), "page 1 is on screen too");
-    let at2 = |h: &Harness<'static, FreakReaderApp>, x: f32, y: f32| {
+    let at2 = |h: &Harness<'static, PiDFApp>, x: f32, y: f32| {
         let r = h.state().views[0].page_screen_rect(1).expect("page 2 on screen");
         pos2(r.left() + x / 300.0 * r.width(), r.top() + (200.0 - y) / 200.0 * r.height())
     };
@@ -5008,7 +4989,7 @@ fn connected_lines_are_completed_from_the_context_menu() {
 /// a locked one stays as it is. One undo step. Colouring the selection works the same way.
 #[test]
 fn properties_change_every_selected_comment_where_it_applies() {
-    use freakreader_engine::{Edit, NewAnnotation, Shape, Style};
+    use pidf_engine::{Edit, NewAnnotation, Shape, Style};
     let mut h = harness(|_| {});
     let shapes = [
         Shape::Rectangle { rect: [20.0, 20.0, 60.0, 60.0] },
@@ -5044,7 +5025,7 @@ fn properties_change_every_selected_comment_where_it_applies() {
     }
     h.get_by_label("OK").click();
     h.run_steps(3);
-    let props = |h: &Harness<'static, FreakReaderApp>, index: usize| {
+    let props = |h: &Harness<'static, PiDFApp>, index: usize| {
         let s = h.state();
         s.session.get(s.views[0].id).unwrap().comment_props(0, index).unwrap()
     };
@@ -5081,7 +5062,7 @@ fn properties_change_every_selected_comment_where_it_applies() {
 /// whose one opacity is the whole comment's, as it was.
 #[test]
 fn part_opacity_changes_every_selected_comment_that_shows_the_part() {
-    use freakreader_engine::{Edit, NewAnnotation, Shape, Style};
+    use pidf_engine::{Edit, NewAnnotation, Shape, Style};
     let mut h = harness(|_| {});
     for (n, width) in [1.0, 1.0, 0.0].into_iter().enumerate() {
         let x = 20.0 + 100.0 * n as f64;
@@ -5095,7 +5076,7 @@ fn part_opacity_changes_every_selected_comment_that_shows_the_part() {
             author: "Tester".into()
         })));
     }
-    let props = |h: &Harness<'static, FreakReaderApp>, index: usize| {
+    let props = |h: &Harness<'static, PiDFApp>, index: usize| {
         let s = h.state();
         s.session.get(s.views[0].id).unwrap().comment_props(0, index).unwrap()
     };
@@ -5123,7 +5104,7 @@ fn part_opacity_changes_every_selected_comment_that_shows_the_part() {
 /// then drops the tool.
 #[test]
 fn escape_with_a_fill_tool_deselects_every_comment_then_drops_the_tool() {
-    use freakreader_ui_egui::fill_sign::FillTool;
+    use pidf_ui_egui::fill_sign::FillTool;
     let mut h = harness(|_| {});
     add_two_boxes_and_a_reply(&mut h);
     h.state_mut().quick_tool = QuickTool::Fill(FillTool::Text);
@@ -5144,7 +5125,7 @@ fn escape_with_a_fill_tool_deselects_every_comment_then_drops_the_tool() {
 }
 
 /// A square drawn and selected with the Select tool.
-fn selected_square() -> Harness<'static, FreakReaderApp> {
+fn selected_square() -> Harness<'static, PiDFApp> {
     let mut h = harness(|app| app.set_option("quick", "square").unwrap());
     drag_pt(&mut h, (40.0, 100.0), (140.0, 40.0));
     h.state_mut().set_option("quick", "select").unwrap();
@@ -5158,7 +5139,7 @@ fn selected_square() -> Harness<'static, FreakReaderApp> {
 /// Both deleted it.
 #[test]
 fn delete_under_a_dialog_leaves_the_selected_comment() {
-    use freakreader_ui_egui::Dialog;
+    use pidf_ui_egui::Dialog;
     for (dialog, key) in [(Dialog::Shortcuts, egui::Key::Delete), (Dialog::About, egui::Key::Backspace)] {
         let mut h = selected_square();
         h.state_mut().dialog = Some(dialog);
@@ -5175,7 +5156,7 @@ fn delete_under_a_dialog_leaves_the_selected_comment() {
 #[test]
 fn escape_under_a_dialog_closes_it_and_keeps_the_selected_comment() {
     let mut h = selected_square();
-    h.state_mut().dialog = Some(freakreader_ui_egui::Dialog::Shortcuts);
+    h.state_mut().dialog = Some(pidf_ui_egui::Dialog::Shortcuts);
     h.run_steps(3);
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
@@ -5327,7 +5308,7 @@ fn undo_with_a_card_menu_open_leaves_the_page_keys() {
     drag_pt(&mut h, (170.0, 180.0), (270.0, 120.0));
     assert_eq!(comments(&h).len(), 2);
     h.state_mut().set_option("quick", "select").unwrap();
-    h.state_mut().right = Some(freakreader_ui_egui::RightPanel::Comments);
+    h.state_mut().right = Some(pidf_ui_egui::RightPanel::Comments);
     h.run_steps(3);
     click_pt(&mut h, (250.0, 20.0));
     click_pt(&mut h, (90.0, 70.0));
@@ -5375,7 +5356,7 @@ fn an_arrow_on_the_ocr_verify_screen_leaves_the_selected_comment() {
 fn properties_dialog_makes_the_text_box_font_size_default() {
     let blue = [0.0, 0.47, 0.84];
     let mut h = harness(|_| {});
-    let font_size_of_last = |h: &Harness<'static, FreakReaderApp>| {
+    let font_size_of_last = |h: &Harness<'static, PiDFApp>| {
         let s = h.state();
         let doc = s.session.get(s.views[0].id).unwrap();
         let last = doc.info.annotations.len() - 1;

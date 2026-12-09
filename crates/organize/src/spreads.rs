@@ -16,13 +16,13 @@
 //! field, and the page's article beads (`/B`), structure (`/StructParents`), thumbnail (`/Thumb`)
 //! and application data (`/PieceInfo`), which stay with the first page.
 //!
-//! The caller works out the geometry (see `freakreader_engine`): which half comes first, where the
+//! The caller works out the geometry (see `pidf_engine`): which half comes first, where the
 //! split line is in user space, and both crop boxes. Here the document is only changed once every
 //! requested page has been checked, so a bad page leaves it as it was.
 
 use std::collections::{HashMap, HashSet};
 
-use freakreader_cos::{Dict, Document, ObjRef, Object};
+use pidf_cos::{Dict, Document, ObjRef, Object};
 
 use crate::{INHERITABLE, OrganizeError, check, rebuild, walk};
 

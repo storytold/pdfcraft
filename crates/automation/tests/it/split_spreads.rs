@@ -1,7 +1,7 @@
 //! `page_split_spreads` end to end: a synthetic scanned spread split by the gutter it finds, both
 //! halves rendered with the renderer `page_render` uses, undo, and arguments it refuses.
 
-use freakreader_automation::{Automation, Content, ToolError};
+use pidf_automation::{Automation, Content, ToolError};
 use serde_json::{Value, json};
 
 const SW: usize = 396;

@@ -1,23 +1,23 @@
 //! Acrobat JavaScript in documents: field scripts run during form edits ([`JsRunner`], wired
-//! into `forms` through its [`freakreader_forms::Scripts`] hook), and button actions and console
+//! into `forms` through its [`pidf_forms::Scripts`] hook), and button actions and console
 //! input run on request ([`Session::run_javascript`]). What scripts ask of the viewer (alerts,
 //! printing, navigation, links) is kept for the front end in [`JsOutput`].
 //!
 //! Preferences ▸ JavaScript ▸ Enable Acrobat JavaScript is [`Session::set_javascript`]; with it
 //! off, scripts don't run and AF calls keep working natively.
 
-use freakreader_forms::{Field, FieldChange, FieldEvent, FieldKind, FieldProps, ScriptResult, Scripts};
-pub use freakreader_js::{Limits, Message, MessageButtons, MessageIcon, Outcome, Panel, Request};
+use pidf_forms::{Field, FieldChange, FieldEvent, FieldKind, FieldProps, ScriptResult, Scripts};
+pub use pidf_js::{Limits, Message, MessageButtons, MessageIcon, Outcome, Panel, Request};
 
 use crate::{DocId, Edit, EditError, Session};
 
 /// Reset writeback does two full passes (preview and commit); reject amplification before either.
-const MAX_SCRIPT_RESETS: usize = freakreader_js::MAX_RESET_CALLS;
+const MAX_SCRIPT_RESETS: usize = pidf_js::MAX_RESET_CALLS;
 const MAX_SCRIPT_RESET_SELECTORS: usize = 4096;
 const MAX_SCRIPT_RESET_WORK: usize = 1 << 24;
 
 /// Bound request count, selector storage/scans and estimated form/calculation visits before cloning a PDF.
-fn validate_reset_work(fields: &[Field], states: &[freakreader_js::FieldState], requests: &[Request]) -> Result<(), EditError> {
+fn validate_reset_work(fields: &[Field], states: &[pidf_js::FieldState], requests: &[Request]) -> Result<(), EditError> {
     let invalid = || EditError::Invalid("script reset work limit exceeded; use fewer reset calls or combine field selections".into());
     let (mut resets, mut selectors, mut bytes) = (0usize, 0usize, 0usize);
     for request in requests {
@@ -36,7 +36,7 @@ fn validate_reset_work(fields: &[Field], states: &[freakreader_js::FieldState], 
     let count = fields.len().max(states.len());
     let (mut calculations, mut references, mut source_bytes) = (0usize, 0usize, 0usize);
     for field in fields {
-        use freakreader_forms::af::Calculate;
+        use pidf_forms::af::Calculate;
         if field.actions.calculate != Calculate::None || field.actions.scripts.calculate.is_some() {
             calculations = calculations.saturating_add(1);
         }
@@ -107,7 +107,7 @@ pub struct JsOutput {
 }
 
 /// Console lines one output keeps, from every script an edit runs together (a form's
-/// calculations, say): each run's own cap ([`freakreader_js::xfa::MAX_CONSOLE`]) would otherwise
+/// calculations, say): each run's own cap ([`pidf_js::xfa::MAX_CONSOLE`]) would otherwise
 /// be multiplied by the number of fields a document declares.
 pub const MAX_CONSOLE_LINES: usize = 10_000;
 /// Bytes of console text one output keeps, for the same reason.
@@ -251,8 +251,8 @@ impl Session {
     }
 }
 
-fn kind(k: FieldKind) -> freakreader_js::FieldType {
-    use freakreader_js::FieldType as T;
+fn kind(k: FieldKind) -> pidf_js::FieldType {
+    use pidf_js::FieldType as T;
     match k {
         FieldKind::Text => T::Text,
         FieldKind::CheckBox => T::CheckBox,
@@ -265,21 +265,21 @@ fn kind(k: FieldKind) -> freakreader_js::FieldType {
 }
 
 /// `field.display` from the first widget's annotation flags.
-fn display(doc: &freakreader_cos::Document, f: &Field) -> i32 {
+fn display(doc: &pidf_cos::Document, f: &Field) -> i32 {
     let flags = f.widgets.first().and_then(|w| doc.get(w.obj).as_dict().and_then(|d| d.int(b"F"))).unwrap_or(4);
     if flags & 2 != 0 {
-        freakreader_js::DISPLAY_HIDDEN
+        pidf_js::DISPLAY_HIDDEN
     } else if flags & 32 != 0 {
-        freakreader_js::DISPLAY_NO_VIEW
+        pidf_js::DISPLAY_NO_VIEW
     } else if flags & 4 == 0 {
-        freakreader_js::DISPLAY_NO_PRINT
+        pidf_js::DISPLAY_NO_PRINT
     } else {
-        freakreader_js::DISPLAY_VISIBLE
+        pidf_js::DISPLAY_VISIBLE
     }
 }
 
 /// Document-local PDF field identity used by snapshots, tools and native hit tests.
-pub fn field_object_id(object: freakreader_cos::ObjRef) -> u64 {
+pub fn field_object_id(object: pidf_cos::ObjRef) -> u64 {
     (u64::from(object.num) << 16) | u64::from(object.generation)
 }
 
@@ -295,15 +295,15 @@ fn validate_script_target(target: Option<&str>, identity: Option<u64>, fields: &
 
 /// Snapshot a current form field using page geometry already read once for this runner.
 /// Values/appearances come from `doc` and `f`, never from the cached calculation plan.
-pub fn field_state(doc: &freakreader_cos::Document, f: &Field, geometry: &freakreader_js::DocInfo) -> freakreader_js::FieldState {
-    let mut s = freakreader_js::FieldState::new(f.name.clone(), kind(f.kind), f.value.clone());
+pub fn field_state(doc: &pidf_cos::Document, f: &Field, geometry: &pidf_js::DocInfo) -> pidf_js::FieldState {
+    let mut s = pidf_js::FieldState::new(f.name.clone(), kind(f.kind), f.value.clone());
     s.object_id = Some(field_object_id(f.obj));
     s.default = f.default.clone();
-    s.default_known = freakreader_forms::default_value_known(doc, f);
+    s.default_known = pidf_forms::default_value_known(doc, f);
     s.readonly = f.read_only();
-    s.required = f.has(freakreader_forms::flags::REQUIRED);
+    s.required = f.has(pidf_forms::flags::REQUIRED);
     s.display = display(doc, f);
-    let look = freakreader_forms::look(doc, f);
+    let look = pidf_forms::look(doc, f);
     s.text_color = Some(std::iter::once("RGB".to_string()).chain(look.text.map(|v| v.to_string())).collect());
     s.char_limit = f.max_len;
     s.options = match f.kind {
@@ -314,11 +314,11 @@ pub fn field_state(doc: &freakreader_cos::Document, f: &Field, geometry: &freakr
     s.caption_mixed = f.widgets.iter().any(|w| w.caption != s.caption);
     s.line_width = look.width;
     s.border_style = match look.style {
-        freakreader_forms::BorderStyle::Solid => "solid",
-        freakreader_forms::BorderStyle::Dashed => "dashed",
-        freakreader_forms::BorderStyle::Beveled => "beveled",
-        freakreader_forms::BorderStyle::Inset => "inset",
-        freakreader_forms::BorderStyle::Underline => "underline",
+        pidf_forms::BorderStyle::Solid => "solid",
+        pidf_forms::BorderStyle::Dashed => "dashed",
+        pidf_forms::BorderStyle::Beveled => "beveled",
+        pidf_forms::BorderStyle::Inset => "inset",
+        pidf_forms::BorderStyle::Underline => "underline",
     }
     .into();
     s.stroke_color = Some(
@@ -344,12 +344,12 @@ pub fn field_state(doc: &freakreader_cos::Document, f: &Field, geometry: &freakr
         let page = w.page.unwrap_or(0);
         s.page_rotation = geometry.page_rotations.get(page).copied().unwrap_or(0);
         s.page_crop = geometry.page_boxes.get(page).map_or([0.0; 4], |boxes| boxes[1]);
-        s.rect = Some(freakreader_js::rotate_rect(w.rect, s.page_crop, s.page_rotation));
+        s.rect = Some(pidf_js::rotate_rect(w.rect, s.page_crop, s.page_rotation));
         s.icon = doc
             .get(w.obj)
             .as_dict()
             .and_then(|d| d.get(b"MK").map(|v| doc.resolve(v)))
-            .and_then(|v| v.as_dict().and_then(|d| d.get(b"I")).and_then(freakreader_cos::Object::as_ref))
+            .and_then(|v| v.as_dict().and_then(|d| d.get(b"I")).and_then(pidf_cos::Object::as_ref))
             .map(|r| ((r.num as u64) << 16) | r.generation as u64);
     }
 
@@ -358,7 +358,7 @@ pub fn field_state(doc: &freakreader_cos::Document, f: &Field, geometry: &freakr
             .get(w.obj)
             .as_dict()
             .and_then(|d| d.get(b"MK").map(|v| doc.resolve(v)))
-            .and_then(|v| v.as_dict().and_then(|d| d.get(b"I")).and_then(freakreader_cos::Object::as_ref))
+            .and_then(|v| v.as_dict().and_then(|d| d.get(b"I")).and_then(pidf_cos::Object::as_ref))
             .map(field_object_id);
         icon != s.icon
     });
@@ -366,11 +366,7 @@ pub fn field_state(doc: &freakreader_cos::Document, f: &Field, geometry: &freakr
 }
 
 /// The changes a script made, against the fields as they were.
-fn changes(
-    before: &[freakreader_js::FieldState],
-    after: &[freakreader_js::FieldState],
-    formatted: &std::collections::BTreeSet<String>,
-) -> Vec<FieldChange> {
+fn changes(before: &[pidf_js::FieldState], after: &[pidf_js::FieldState], formatted: &std::collections::BTreeSet<String>) -> Vec<FieldChange> {
     if after.is_empty() {
         return Vec::new();
     }
@@ -390,16 +386,13 @@ fn changes(
             let b = if let Some(id) = a.object_id { by_id.get(&id)? } else { by_name.get(a.name.as_str())? };
             let c = FieldChange {
                 name: a.name.clone(),
-                object: a
-                    .object_id
-                    .filter(|_| duplicates.contains(a.name.as_str()))
-                    .map(|id| freakreader_cos::ObjRef::new((id >> 16) as u32, id as u16)),
+                object: a.object_id.filter(|_| duplicates.contains(a.name.as_str())).map(|id| pidf_cos::ObjRef::new((id >> 16) as u32, id as u16)),
                 value: (a.value != b.value).then(|| a.value.clone()),
                 formatted: a.value != b.value && formatted.contains(&a.name),
                 read_only: (a.readonly != b.readonly).then_some(a.readonly),
                 required: (a.required != b.required).then_some(a.required),
                 display: (a.display != b.display).then_some(a.display),
-                rect: (a.rect != b.rect).then(|| a.rect.map(|r| freakreader_js::unrotate_rect(r, b.page_crop, b.page_rotation))).flatten(),
+                rect: (a.rect != b.rect).then(|| a.rect.map(|r| pidf_js::unrotate_rect(r, b.page_crop, b.page_rotation))).flatten(),
                 stroke_color: a.stroke_color.as_deref().filter(|_| a.stroke_color != b.stroke_color).map(<[_]>::to_vec),
                 text_size: (a.text_size != b.text_size).then_some(a.text_size),
                 line_width: (a.line_width != b.line_width).then_some(a.line_width),
@@ -434,7 +427,7 @@ fn changes(
 }
 
 /// Runs field scripts with the document's object model and keeps what they print or ask for.
-pub type Runtime = std::sync::Arc<std::sync::Mutex<freakreader_js::session::ScriptSession>>;
+pub type Runtime = std::sync::Arc<std::sync::Mutex<pidf_js::session::ScriptSession>>;
 
 /// Invalidate pending results while retaining the document's native worker reservation.
 pub(crate) fn replace_runtime(runtime: &mut Runtime) {
@@ -446,7 +439,7 @@ pub(crate) fn replace_runtime(runtime: &mut Runtime) {
 
 pub struct JsRunner {
     pub runtime: Runtime,
-    pub doc: freakreader_js::DocInfo,
+    pub doc: pidf_js::DocInfo,
     pub doc_scripts: Vec<String>,
     pub output: JsOutput,
     pub(crate) refused: Option<String>,
@@ -457,10 +450,10 @@ pub struct JsRunner {
     calculations: Option<Vec<(usize, String)>>,
     // Cache at most 4,096 field identities in the current edit. Entries only survive value-only
     // callbacks. Appearance and structural edits clear them before the next snapshot.
-    snapshot_fields: std::collections::HashMap<freakreader_cos::ObjRef, freakreader_js::FieldState>,
+    snapshot_fields: std::collections::HashMap<pidf_cos::ObjRef, pidf_js::FieldState>,
     // The last callback's snapshot. A calculation chain changes one or two values per callback,
     // so the next callback patches those entries instead of rebuilding every field.
-    last_snapshot: Option<std::sync::Arc<Vec<freakreader_js::FieldState>>>,
+    last_snapshot: Option<std::sync::Arc<Vec<pidf_js::FieldState>>>,
 }
 
 impl JsRunner {
@@ -469,16 +462,16 @@ impl JsRunner {
         self.last_snapshot = None;
     }
 
-    fn callback_fields(&mut self, doc: &freakreader_cos::Document, fields: &[Field]) -> std::sync::Arc<Vec<freakreader_js::FieldState>> {
+    fn callback_fields(&mut self, doc: &pidf_cos::Document, fields: &[Field]) -> std::sync::Arc<Vec<pidf_js::FieldState>> {
         if let Some(snapshot) = self.last_snapshot.as_mut()
             && snapshot.len() == fields.len()
             && snapshot.iter().zip(fields).all(|(state, field)| state.object_id == Some(field_object_id(field.obj)))
         {
-            let stale = |state: &freakreader_js::FieldState, field: &Field| {
+            let stale = |state: &pidf_js::FieldState, field: &Field| {
                 state.name != field.name
                     || state.value != field.value
                     || state.readonly != field.read_only()
-                    || state.required != field.has(freakreader_forms::flags::REQUIRED)
+                    || state.required != field.has(pidf_forms::flags::REQUIRED)
             };
             if snapshot.iter().zip(fields).any(|(state, field)| stale(state, field)) {
                 for (state, field) in std::sync::Arc::make_mut(snapshot).iter_mut().zip(fields) {
@@ -486,7 +479,7 @@ impl JsRunner {
                         state.name.clone_from(&field.name);
                         state.value.clone_from(&field.value);
                         state.readonly = field.read_only();
-                        state.required = field.has(freakreader_forms::flags::REQUIRED);
+                        state.required = field.has(pidf_forms::flags::REQUIRED);
                     }
                 }
             }
@@ -510,7 +503,7 @@ impl JsRunner {
                 state.name.clone_from(&field.name);
                 state.value.clone_from(&field.value);
                 state.readonly = field.read_only();
-                state.required = field.has(freakreader_forms::flags::REQUIRED);
+                state.required = field.has(pidf_forms::flags::REQUIRED);
                 state
             })
             .collect();
@@ -529,7 +522,7 @@ impl JsRunner {
 
     /// Refresh structural/document sources between batch children, retaining the realm,
     /// accumulated output and the current viewer snapshot. Ordinary value edits reuse caches.
-    pub(crate) fn refresh_after_batch_edit(&mut self, cos: &freakreader_cos::Document, edit: &Edit) {
+    pub(crate) fn refresh_after_batch_edit(&mut self, cos: &pidf_cos::Document, edit: &Edit) {
         if matches!(edit, Edit::SetFieldValue { .. } | Edit::ResetForm { .. } | Edit::ApplyScriptChanges { .. } | Edit::Batch { .. }) {
             return;
         }
@@ -546,20 +539,20 @@ impl JsRunner {
     /// A runner for `cos`: what scripts read about the document (pages, info, whether it is
     /// an XFA form) and its document-level scripts, read once. `highlight`: whether the viewer
     /// highlights form fields (`app.runtimeHighlight`).
-    pub fn new(cos: &freakreader_cos::Document, file_name: &str, highlight: bool) -> JsRunner {
-        let xfa = freakreader_xfa::xfa_shape(cos).is_some();
+    pub fn new(cos: &pidf_cos::Document, file_name: &str, highlight: bool) -> JsRunner {
+        let xfa = pidf_xfa::xfa_shape(cos).is_some();
         #[cfg(test)]
         SNAPSHOT_WORK.with(|c| {
             let (g, p) = c.get();
             c.set((g + 1, p));
         });
-        let pages = freakreader_model::pages(cos);
-        let doc = freakreader_js::DocInfo {
+        let pages = pidf_model::pages(cos);
+        let doc = pidf_js::DocInfo {
             file_name: file_name.to_string(),
             num_pages: pages.len(),
             page: 0,
             info: info(cos),
-            page_boxes: freakreader_organize::page_boxes(cos).unwrap_or_default(),
+            page_boxes: pidf_organize::page_boxes(cos).unwrap_or_default(),
             page_rotations: pages.iter().map(|page| page.rotation(cos)).collect(),
             xfa,
             zoom: 100.0,
@@ -572,8 +565,8 @@ impl JsRunner {
         // Keep them in the file and in Document JavaScripts, but do not initialize an
         // AcroForm context with them: a viewer-compatibility alert would be misleading.
         // Packets alone are not enough: static XFA and an unlaid-out shell keep their scripts.
-        let xfa_active = xfa && freakreader_xfa::existing_layout(cos).is_some();
-        let doc_scripts = if xfa_active { Vec::new() } else { freakreader_forms::document_scripts(cos) };
+        let xfa_active = xfa && pidf_xfa::existing_layout(cos).is_some();
+        let doc_scripts = if xfa_active { Vec::new() } else { pidf_forms::document_scripts(cos) };
         JsRunner {
             doc,
             doc_scripts,
@@ -596,22 +589,22 @@ impl JsRunner {
 }
 
 /// Index calculation sources by PDF object identity, retaining their matching snapshot positions.
-pub(crate) fn calculation_scripts(cos: &freakreader_cos::Document, fields: &[Field]) -> Vec<(usize, String)> {
+pub(crate) fn calculation_scripts(cos: &pidf_cos::Document, fields: &[Field]) -> Vec<(usize, String)> {
     #[cfg(test)]
     SNAPSHOT_WORK.with(|c| {
         let (g, p) = c.get();
         c.set((g, p + 1));
     });
     let by_object: std::collections::HashMap<_, _> = fields.iter().enumerate().map(|(i, f)| (f.obj, (i, f))).collect();
-    freakreader_forms::calculation_order(cos, fields)
+    pidf_forms::calculation_order(cos, fields)
         .fields
         .iter()
         .filter_map(|ordered| {
             let (index, field) = by_object.get(&ordered.obj)?;
             let script = field.actions.scripts.calculate.clone().or_else(|| {
-                let source = freakreader_forms::af::calculate_js(&field.actions.calculate)?;
+                let source = pidf_forms::af::calculate_js(&field.actions.calculate)?;
                 Some(match &field.actions.calculate {
-                    freakreader_forms::af::Calculate::Simple { .. } => format!("event.value = {source}"),
+                    pidf_forms::af::Calculate::Simple { .. } => format!("event.value = {source}"),
                     _ => source,
                 })
             })?;
@@ -629,11 +622,11 @@ fn last_highlight(requests: &[Request]) -> Option<bool> {
 }
 
 /// The Info dictionary as `this.info` keys (lower-case).
-fn info(cos: &freakreader_cos::Document) -> Vec<(String, String)> {
+fn info(cos: &pidf_cos::Document) -> Vec<(String, String)> {
     let Some(d) = cos.trailer().get(b"Info").map(|i| cos.resolve(i)).and_then(|i| i.as_dict().cloned()) else { return Vec::new() };
     d.iter()
         .filter_map(|(k, v)| match &*cos.resolve(v) {
-            freakreader_cos::Object::String(s) => Some((String::from_utf8_lossy(k).to_lowercase(), s.to_text())),
+            pidf_cos::Object::String(s) => Some((String::from_utf8_lossy(k).to_lowercase(), s.to_text())),
             _ => None,
         })
         .collect()
@@ -646,15 +639,7 @@ impl Scripts for JsRunner {
 
     /// Run field `target`'s script for `event` over the form's fields, keeping what it showed and
     /// asked for; a refusal carries its last message.
-    fn run(
-        &mut self,
-        event: FieldEvent,
-        script: &str,
-        target: &Field,
-        value: &str,
-        fields: &[Field],
-        doc: &freakreader_cos::Document,
-    ) -> ScriptResult {
+    fn run(&mut self, event: FieldEvent, script: &str, target: &Field, value: &str, fields: &[Field], doc: &pidf_cos::Document) -> ScriptResult {
         let unchanged = || ScriptResult { rc: true, value: value.to_string(), value_set: false, changes: Vec::new(), message: None };
         if self.stopped() {
             return unchanged();
@@ -665,10 +650,10 @@ impl Scripts for JsRunner {
             return unchanged();
         }
         let states = self.callback_fields(doc, fields);
-        let mut ev = freakreader_js::Event::field(event.name(), &target.name, value);
+        let mut ev = pidf_js::Event::field(event.name(), &target.name, value);
         ev.target_id = Some((u64::from(target.obj.num) << 16) | u64::from(target.obj.generation));
         let calculations = self.calculations.get_or_insert_with(|| calculation_scripts(doc, fields)).clone();
-        let job = freakreader_js::session::Job {
+        let job = pidf_js::session::Job {
             script: script.into(),
             event: ev,
             doc: self.doc.clone(),
@@ -737,7 +722,7 @@ impl Scripts for JsRunner {
         target: &Field,
         value: &str,
         fields: &[Field],
-        doc: &freakreader_cos::Document,
+        doc: &pidf_cos::Document,
     ) -> Option<ScriptResult> {
         if self.stopped() {
             return None;
@@ -748,16 +733,16 @@ impl Scripts for JsRunner {
             return None;
         }
         let states = self.callback_fields(doc, fields);
-        let mut ev = freakreader_js::Event::field(event.name(), &target.name, value);
+        let mut ev = pidf_js::Event::field(event.name(), &target.name, value);
         ev.target_id = Some(field_object_id(target.obj));
         let calculations = self.calculations.get_or_insert_with(|| calculation_scripts(doc, fields));
         #[cfg(target_arch = "wasm32")]
-        let o = freakreader_js::with_english_printd(true, || {
-            freakreader_js::run_shared_calculations(script, &ev, &self.doc, states, &self.doc_scripts, calculations, Limits::default())
+        let o = pidf_js::with_english_printd(true, || {
+            pidf_js::run_shared_calculations(script, &ev, &self.doc, states, &self.doc_scripts, calculations, Limits::default())
         });
         #[cfg(not(target_arch = "wasm32"))]
         let o = {
-            let job = freakreader_js::session::Job {
+            let job = pidf_js::session::Job {
                 script: script.into(),
                 event: ev,
                 doc: self.doc.clone(),
@@ -788,19 +773,19 @@ impl Scripts for JsRunner {
 }
 
 /// A document-level JavaScript: its name and source.
-pub fn document_scripts(cos: &freakreader_cos::Document) -> Vec<(String, String)> {
-    freakreader_forms::document_scripts_named(cos)
+pub fn document_scripts(cos: &pidf_cos::Document) -> Vec<(String, String)> {
+    pidf_forms::document_scripts_named(cos)
 }
 
 impl crate::Document {
     /// Field Properties ▸ Actions: field `name`'s action per trigger.
-    pub fn field_actions(&self, name: &str) -> Vec<(freakreader_forms::Trigger, freakreader_forms::FieldAction)> {
-        self.editor.as_ref().and_then(|e| freakreader_forms::field_actions(&e.cos, name).ok()).unwrap_or_default()
+    pub fn field_actions(&self, name: &str) -> Vec<(pidf_forms::Trigger, pidf_forms::FieldAction)> {
+        self.editor.as_ref().and_then(|e| pidf_forms::field_actions(&e.cos, name).ok()).unwrap_or_default()
     }
 
     /// Field Properties ▸ Actions: how many actions are chained after each trigger's first one.
-    pub fn field_action_chains(&self, name: &str) -> Vec<(freakreader_forms::Trigger, usize)> {
-        self.editor.as_ref().and_then(|e| freakreader_forms::field_action_chains(&e.cos, name).ok()).unwrap_or_default()
+    pub fn field_action_chains(&self, name: &str) -> Vec<(pidf_forms::Trigger, usize)> {
+        self.editor.as_ref().and_then(|e| pidf_forms::field_action_chains(&e.cos, name).ok()).unwrap_or_default()
     }
 
     /// Document JavaScripts (name, source), in name order.
@@ -846,11 +831,11 @@ impl DocumentScriptEvent {
     }
 
     /// Where the catalog keeps this event's actions.
-    fn trigger(self) -> freakreader_forms::DocumentTrigger {
+    fn trigger(self) -> pidf_forms::DocumentTrigger {
         match self {
-            Self::CatalogOpen => freakreader_forms::DocumentTrigger::Open,
-            Self::WillSave => freakreader_forms::DocumentTrigger::WillSave,
-            Self::WillPrint => freakreader_forms::DocumentTrigger::WillPrint,
+            Self::CatalogOpen => pidf_forms::DocumentTrigger::Open,
+            Self::WillSave => pidf_forms::DocumentTrigger::WillSave,
+            Self::WillPrint => pidf_forms::DocumentTrigger::WillPrint,
         }
     }
 }
@@ -922,11 +907,11 @@ impl Session {
             return Ok(false);
         }
         let doc = self.doc_mut(id)?;
-        let Some(tpl) = doc.xfa_template.clone().filter(|t| freakreader_xfa::has_focus_scripts(t)) else {
+        let Some(tpl) = doc.xfa_template.clone().filter(|t| pidf_xfa::has_focus_scripts(t)) else {
             // An AcroForm widget's own On Focus / On Blur JavaScript (#269).
             let trigger = match focus {
-                FieldFocus::Enter => freakreader_forms::Trigger::OnFocus,
-                FieldFocus::Exit => freakreader_forms::Trigger::OnBlur,
+                FieldFocus::Enter => pidf_forms::Trigger::OnFocus,
+                FieldFocus::Exit => pidf_forms::Trigger::OnBlur,
             };
             return self.field_trigger_target(id, name, target, widget, trigger);
         };
@@ -967,7 +952,7 @@ impl Session {
     /// print, open Save As or show a panel; Mouse Down and Mouse Up come from a click and may.
     /// Nothing runs on an XFA form (its own events run instead), with JavaScript off, or for a
     /// widget with no JavaScript for the trigger.
-    pub fn field_trigger(&mut self, id: DocId, name: &str, widget: usize, trigger: freakreader_forms::Trigger) -> Result<bool, EditError> {
+    pub fn field_trigger(&mut self, id: DocId, name: &str, widget: usize, trigger: pidf_forms::Trigger) -> Result<bool, EditError> {
         self.field_trigger_target(id, name, None, widget, trigger)
     }
 
@@ -979,9 +964,9 @@ impl Session {
         name: &str,
         target: Option<u64>,
         widget: usize,
-        trigger: freakreader_forms::Trigger,
+        trigger: pidf_forms::Trigger,
     ) -> Result<bool, EditError> {
-        use freakreader_forms::Trigger;
+        use pidf_forms::Trigger;
         if self.js_off {
             return Ok(false);
         }
@@ -996,7 +981,7 @@ impl Session {
             .find(|f| f.name == name && target.is_none_or(|t| field_object_id(f.obj) == t))
             .ok_or_else(|| EditError::Invalid(format!("there is no field named {name:?}")))?;
         let Some(w) = field.widgets.get(widget) else { return Ok(false) };
-        let scripts = freakreader_forms::widget_scripts(cos, w.obj, trigger);
+        let scripts = pidf_forms::widget_scripts(cos, w.obj, trigger);
         if scripts.is_empty() {
             return Ok(false);
         }
@@ -1113,11 +1098,7 @@ impl Session {
         }
         let Some(doc) = self.get(id).filter(|d| d.info.xfa.is_none()) else { return };
         let has_document_scripts = !doc.document_scripts().is_empty();
-        let opens = doc
-            .editor
-            .as_ref()
-            .map(|e| freakreader_forms::document_action_scripts(&e.cos, freakreader_forms::DocumentTrigger::Open))
-            .unwrap_or_default();
+        let opens = doc.editor.as_ref().map(|e| pidf_forms::document_action_scripts(&e.cos, pidf_forms::DocumentTrigger::Open)).unwrap_or_default();
         if !has_document_scripts && opens.is_empty() {
             return;
         }
@@ -1147,7 +1128,7 @@ impl Session {
             return JsOutput::default();
         }
         let Some(doc) = self.get(id).filter(|d| d.info.xfa.is_none()) else { return JsOutput::default() };
-        let scripts = doc.editor.as_ref().map(|e| freakreader_forms::document_action_scripts(&e.cos, event.trigger())).unwrap_or_default();
+        let scripts = doc.editor.as_ref().map(|e| pidf_forms::document_action_scripts(&e.cos, event.trigger())).unwrap_or_default();
         self.run_actions(id, event, &scripts)
     }
 
@@ -1184,7 +1165,7 @@ impl Session {
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
         let cos = doc.editor.as_ref().map(|e| e.cos.clone()).ok_or_else(|| EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()))?;
         validate_script_target(target, target_id, &doc.form)?;
-        // A button FreakReader generated from an XFA template runs its XFA click script.
+        // A button PiDF generated from an XFA template runs its XFA click script.
         if let Some(t) = target
             && event_name.is_none_or(|n| n == "Mouse Up")
             && let Some(tpl) = doc.xfa_template.clone()
@@ -1207,18 +1188,16 @@ impl Session {
         runner.doc.zoom = doc.js_zoom;
         runner.doc.page = doc.js_page;
         runner.doc.layers = crate::live_scripts::js_layers(&doc.info);
-        let fields = freakreader_forms::fields(&cos);
+        let fields = pidf_forms::fields(&cos);
         let states = std::sync::Arc::new(fields.iter().map(|f| crate::live_scripts::live_state(doc, &cos, f, &runner.doc)).collect::<Vec<_>>());
         let event = match target {
-            Some(t) => {
-                freakreader_js::Event { will_commit: false, target_id, ..freakreader_js::Event::field(event_name.unwrap_or("Mouse Up"), t, "") }
-            }
-            None => freakreader_js::Event::doc(event_name.unwrap_or("Console")),
+            Some(t) => pidf_js::Event { will_commit: false, target_id, ..pidf_js::Event::field(event_name.unwrap_or("Mouse Up"), t, "") },
+            None => pidf_js::Event::doc(event_name.unwrap_or("Console")),
         };
         let calculations = calculation_scripts(&cos, &fields);
         let runtime = doc.js_runtime.clone();
         let o = runtime.lock().map_err(|_| EditError::Invalid("document script runtime is unavailable".into()))?.run(
-            freakreader_js::session::Job {
+            pidf_js::session::Job {
                 script: script.into(),
                 event,
                 doc: runner.doc,
@@ -1241,7 +1220,7 @@ impl Session {
     pub(crate) fn apply_script_outcome(
         &mut self,
         id: DocId,
-        states: &[freakreader_js::FieldState],
+        states: &[pidf_js::FieldState],
         mut o: Outcome,
         opening: bool,
     ) -> Result<Outcome, EditError> {
@@ -1289,7 +1268,7 @@ impl Session {
                 .then(|| states.iter().filter(|field| reset_name_matches(&field.name, &names)).map(|field| field.name.clone()).collect::<Vec<_>>());
             if let Some(doc) = reset_document.as_mut() {
                 // The preview includes dependent calculation writes as well as direct resets.
-                let (reset, recalculated) = freakreader_forms::reset_with_counts(doc, names.as_deref())?;
+                let (reset, recalculated) = pidf_forms::reset_with_counts(doc, names.as_deref())?;
                 if !opening || reset != 0 || recalculated != 0 {
                     edits.push(Edit::ResetForm { names });
                 }
@@ -1297,7 +1276,7 @@ impl Session {
         }
         if let Some(doc) = reset_document {
             let mut values = std::collections::HashMap::new();
-            for field in freakreader_forms::fields(&doc) {
+            for field in pidf_forms::fields(&doc) {
                 values.entry((u64::from(field.obj.num) << 16) | u64::from(field.obj.generation)).or_insert(field.value);
             }
             for field in baseline.to_mut() {
@@ -1322,13 +1301,13 @@ impl Session {
 
 /// A page's words for form-field detection, in user space (underscore runs split from the
 /// text around them).
-fn detection_words(text: &freakreader_render::PageText, info: &freakreader_render::PageInfo) -> Vec<freakreader_forms::detect::Word> {
-    page_words(text, info).into_iter().map(|(text, rect)| freakreader_forms::detect::Word { text, rect }).collect()
+fn detection_words(text: &pidf_render::PageText, info: &pidf_render::PageInfo) -> Vec<pidf_forms::detect::Word> {
+    page_words(text, info).into_iter().map(|(text, rect)| pidf_forms::detect::Word { text, rect }).collect()
 }
 
 /// A page's words in reading order, in user space ([x0, y0, x1, y1]); runs of underscores are
 /// words of their own.
-pub(crate) fn page_words(text: &freakreader_render::PageText, info: &freakreader_render::PageInfo) -> Vec<(String, [f64; 4])> {
+pub(crate) fn page_words(text: &pidf_render::PageText, info: &pidf_render::PageInfo) -> Vec<(String, [f64; 4])> {
     words_with(text, |x, y| info.view_to_user(x, y))
         .into_iter()
         .map(|(text, r)| (text, [f64::from(r[0]), f64::from(r[1]), f64::from(r[2]), f64::from(r[3])]))
@@ -1343,7 +1322,7 @@ thread_local! {
 
 /// A page's words in reading order, their boxes mapped from view space by `map` (and ordered
 /// again, so that [x0, y0, x1, y1] holds whatever way `map` turns them).
-pub(crate) fn words_with(text: &freakreader_render::PageText, map: impl Fn(f32, f32) -> [f32; 2]) -> Vec<(String, [f32; 4])> {
+pub(crate) fn words_with(text: &pidf_render::PageText, map: impl Fn(f32, f32) -> [f32; 2]) -> Vec<(String, [f32; 4])> {
     let mut words: Vec<(String, [f32; 4])> = Vec::new();
     let mut last_line = u32::MAX;
     // A space glyph ends the word before it.
@@ -1390,23 +1369,23 @@ impl Session {
     /// Prepare a form ▸ automatic field detection: the fields `pages` (0-based; empty = all)
     /// seem to ask for, named from their labels, as (page, candidate). Scanned pages (a picture
     /// and no drawn shapes) are read from their pixels, see [`crate::scan_fields`].
-    pub fn detect_fields(&self, id: DocId, pages: &[usize]) -> Vec<(usize, freakreader_forms::detect::Candidate)> {
+    pub fn detect_fields(&self, id: DocId, pages: &[usize]) -> Vec<(usize, pidf_forms::detect::Candidate)> {
         self.detect_fields_turned(id, pages).into_iter().map(|(page, c, _)| (page, c)).collect()
     }
 
     /// [`Self::detect_fields`], with how far each field turns (`/MK /R`) to read upright.
-    fn detect_fields_turned(&self, id: DocId, pages: &[usize]) -> Vec<(usize, freakreader_forms::detect::Candidate, i64)> {
+    fn detect_fields_turned(&self, id: DocId, pages: &[usize]) -> Vec<(usize, pidf_forms::detect::Candidate, i64)> {
         let Some(doc) = self.get(id) else { return Vec::new() };
         let Some(cos) = doc.editor.as_ref().map(|e| &e.cos) else { return Vec::new() };
-        let config = freakreader_render::RenderConfig { password: doc.password.as_deref().map(std::sync::Arc::from), ..Default::default() };
-        let mut r = freakreader_render::PageRenderer::new(doc.bytes.clone(), config);
+        let config = pidf_render::RenderConfig { password: doc.password.as_deref().map(std::sync::Arc::from), ..Default::default() };
+        let mut r = pidf_render::PageRenderer::new(doc.bytes.clone(), config);
         let mut taken: Vec<String> = doc.form.iter().map(|f| f.name.clone()).collect();
         let all = doc.info.pages.len();
         let list: Vec<usize> = if pages.is_empty() { (0..all).collect() } else { pages.iter().copied().filter(|p| *p < all).collect() };
         let mut out = Vec::new();
         for page in list {
             let Some(info) = doc.info.pages.get(page) else { continue };
-            let shapes = freakreader_forms::detect::page_shapes(cos, page);
+            let shapes = pidf_forms::detect::page_shapes(cos, page);
             let existing: Vec<[f64; 4]> = doc.form.iter().flat_map(|f| f.widgets.iter()).filter(|w| w.page == Some(page)).map(|w| w.rect).collect();
             let (found, turn) = if shapes.boxes.is_empty() && shapes.rules.is_empty() && crate::scan_fields::is_scan(doc, page, info) {
                 // Labels come from the page's own text. Words that only /ActualText names (a stamp
@@ -1414,14 +1393,9 @@ impl Session {
                 let own = crate::ocr::own_text(&mut r, page).ok();
                 self.detect_on_scan(id, &mut r, page, own.as_ref(), &existing, &taken)
             } else {
-                let res = r.render(freakreader_render::RenderRequest {
-                    page,
-                    kind: freakreader_render::RequestKind::Text,
-                    scale: 1.0,
-                    ..Default::default()
-                });
+                let res = r.render(pidf_render::RenderRequest { page, kind: pidf_render::RequestKind::Text, scale: 1.0, ..Default::default() });
                 let words = res.text.map(|t| detection_words(&t, info)).unwrap_or_default();
-                (freakreader_forms::detect::detect(&words, &shapes, &existing, &taken), 0)
+                (pidf_forms::detect::detect(&words, &shapes, &existing, &taken), 0)
             };
             for c in found {
                 taken.push(c.name.clone());
@@ -1442,14 +1416,14 @@ impl Session {
         for (page, c, turn) in found {
             let tall = if turn % 180 == 0 { c.rect[3] - c.rect[1] } else { c.rect[2] - c.rect[0] };
             let (kind, comb) = match c.kind {
-                freakreader_forms::detect::Kind::Text => (freakreader_forms::NewField::Text { multiline: tall > 30.0 }, None),
-                freakreader_forms::detect::Kind::CheckBox => (freakreader_forms::NewField::CheckBox, None),
-                freakreader_forms::detect::Kind::Comb { cells } => (freakreader_forms::NewField::Text { multiline: false }, Some(cells)),
+                pidf_forms::detect::Kind::Text => (pidf_forms::NewField::Text { multiline: tall > 30.0 }, None),
+                pidf_forms::detect::Kind::CheckBox => (pidf_forms::NewField::CheckBox, None),
+                pidf_forms::detect::Kind::Comb { cells } => (pidf_forms::NewField::Text { multiline: false }, Some(cells)),
             };
             // The page already draws the line or box the field sits on, so the field gets no
             // border or fill of its own: an opaque fill would hide the printed form (#294, #2831).
             let mut props = FieldProps {
-                appearance: Some(freakreader_forms::LookPatch { border: Some(None), fill: Some(None), ..Default::default() }),
+                appearance: Some(pidf_forms::LookPatch { border: Some(None), fill: Some(None), ..Default::default() }),
                 ..Default::default()
             };
             if turn != 0 {
@@ -1459,7 +1433,7 @@ impl Session {
             }
             if let Some(cells) = comb {
                 props.max_len = Some(Some(cells));
-                props.flags = vec![(freakreader_forms::flags::COMB, true)];
+                props.flags = vec![(pidf_forms::flags::COMB, true)];
             }
             edits.push(Edit::AddField { page, rect: c.rect, kind, name: Some(c.name.clone()) });
             edits.push(Edit::SetFieldProps { name: c.name, props: Box::new(props) });
@@ -1478,7 +1452,7 @@ mod review_tests {
     #[test]
     fn a_click_returns_its_alert_when_the_waiting_output_is_full() {
         let mut s = Session::new();
-        let pdf = freakreader_xfa::fixtures::shell(&freakreader_xfa::fixtures::scripted_template());
+        let pdf = pidf_xfa::fixtures::shell(&pidf_xfa::fixtures::scripted_template());
         let id = s.open("xfa.pdf", None, std::sync::Arc::new(pdf), None).unwrap();
         s.take_js_output(id);
         s.docs.iter_mut().find(|d| d.id == id).unwrap().js_output.alert(vec![Message::plain("waiting"); MAX_ALERTS]);
@@ -1493,7 +1467,7 @@ mod review_tests {
     #[test]
     fn output_limits_count_only_the_operations_own_output() {
         let mut s = Session::new();
-        let pdf = freakreader_xfa::fixtures::shell(&freakreader_xfa::fixtures::scripted_template());
+        let pdf = pidf_xfa::fixtures::shell(&pidf_xfa::fixtures::scripted_template());
         let id = s.open("xfa.pdf", None, std::sync::Arc::new(pdf), None).unwrap();
         s.take_js_output(id);
         fn output(s: &mut Session, id: DocId) -> &mut JsOutput {
@@ -1549,7 +1523,7 @@ mod review_tests {
     #[test]
     fn a_long_underscore_run_is_read_in_one_pass() {
         let n = 10_000;
-        let glyph = |i: usize, t: &str| freakreader_render::TextGlyph {
+        let glyph = |i: usize, t: &str| pidf_render::TextGlyph {
             text: t.into(),
             rect: [i as f32, 0.0, i as f32 + 1.0, 10.0],
             quad: [[0.0; 2]; 4],
@@ -1558,7 +1532,7 @@ mod review_tests {
         let mut glyphs: Vec<_> = (0..n).map(|i| glyph(i, "_")).collect();
         glyphs.push(glyph(n, "x"));
         // Built by hand, not read from a page the renderer cut short, so the text is complete.
-        let text = freakreader_render::PageText { line_of: vec![0; glyphs.len()], space_before: vec![false; glyphs.len()], glyphs, truncated: false };
+        let text = pidf_render::PageText { line_of: vec![0; glyphs.len()], space_before: vec![false; glyphs.len()], glyphs, truncated: false };
         UNDERSCORE_CHARS_READ.with(|c| c.set(0));
         let words = words_with(&text, |x, y| [x, y]);
         assert_eq!(words.iter().map(|(w, _)| w.len()).collect::<Vec<_>>(), [n, 1]);
@@ -1594,27 +1568,22 @@ mod review_tests {
 
     #[test]
     fn duplicate_field_names_diff_against_first_original() {
-        let first = freakreader_js::FieldState::new("duplicate", freakreader_js::FieldType::Text, vec!["first".into()]);
+        let first = pidf_js::FieldState::new("duplicate", pidf_js::FieldType::Text, vec!["first".into()]);
         let mut second = first.clone();
         second.value = vec!["second".into()];
-        second.display = freakreader_js::DISPLAY_HIDDEN;
+        second.display = pidf_js::DISPLAY_HIDDEN;
         let before = vec![first.clone(), second.clone()];
         let formatted = std::collections::BTreeSet::new();
         assert!(changes(&before, std::slice::from_ref(&first), &formatted).is_empty());
         let actual = changes(&before, std::slice::from_ref(&second), &formatted);
         assert_eq!(
             actual,
-            vec![FieldChange {
-                name: "duplicate".into(),
-                value: Some(second.value),
-                display: Some(freakreader_js::DISPLAY_HIDDEN),
-                ..Default::default()
-            }]
+            vec![FieldChange { name: "duplicate".into(), value: Some(second.value), display: Some(pidf_js::DISPLAY_HIDDEN), ..Default::default() }]
         );
-        let outcome = freakreader_js::run_shared(
+        let outcome = pidf_js::run_shared(
             "event.value = getField('duplicate').value; getField('duplicate').value = 'updated';",
-            &freakreader_js::Event::field("Calculate", "duplicate", ""),
-            &freakreader_js::DocInfo::default(),
+            &pidf_js::Event::field("Calculate", "duplicate", ""),
+            &pidf_js::DocInfo::default(),
             std::sync::Arc::new(before.clone()),
             &[],
             Limits::default(),
@@ -1640,14 +1609,14 @@ mod caption_tests {
     #[test]
     /// A setter matching widget zero still updates other widgets whose normal captions differ.
     fn setting_the_first_widgets_caption_still_emits_a_field_wide_change() {
-        let mut button = freakreader_js::FieldState::new("go", freakreader_js::FieldType::Button, vec![]);
+        let mut button = pidf_js::FieldState::new("go", pidf_js::FieldType::Button, vec![]);
         button.caption = Some("First".into());
         button.caption_mixed = true;
         let before = vec![button];
-        let outcome = freakreader_js::run(
+        let outcome = pidf_js::run(
             "getField('go').buttonSetCaption('First');",
-            &freakreader_js::Event::field("Mouse Up", "go", ""),
-            &freakreader_js::DocInfo { file_name: "buttons.pdf".into(), num_pages: 1, page: 0, info: vec![], xfa: false, ..Default::default() },
+            &pidf_js::Event::field("Mouse Up", "go", ""),
+            &pidf_js::DocInfo { file_name: "buttons.pdf".into(), num_pages: 1, page: 0, info: vec![], xfa: false, ..Default::default() },
             &before,
             &[],
             Limits::default(),
@@ -1664,8 +1633,8 @@ pub struct PendingScript {
     pub id: DocId,
     generation: u64,
     runtime: Runtime,
-    states: std::sync::Arc<Vec<freakreader_js::FieldState>>,
-    pub receiver: std::sync::mpsc::Receiver<freakreader_js::interaction::InteractiveEvent>,
+    states: std::sync::Arc<Vec<pidf_js::FieldState>>,
+    pub receiver: std::sync::mpsc::Receiver<pidf_js::interaction::InteractiveEvent>,
 }
 #[cfg(not(target_arch = "wasm32"))]
 impl Session {
@@ -1694,14 +1663,14 @@ impl Session {
         runner.doc.zoom = doc.js_zoom;
         runner.doc.page = doc.js_page;
         runner.doc.layers = crate::live_scripts::js_layers(&doc.info);
-        let fields = freakreader_forms::fields(cos);
+        let fields = pidf_forms::fields(cos);
         validate_script_target(target, target_id, &fields)?;
         let states = std::sync::Arc::new(fields.iter().map(|f| crate::live_scripts::live_state(doc, cos, f, &runner.doc)).collect::<Vec<_>>());
-        let job = freakreader_js::session::Job {
+        let job = pidf_js::session::Job {
             script: script.into(),
             event: target.map_or_else(
-                || freakreader_js::Event::doc("Console"),
-                |t| freakreader_js::Event { will_commit: false, target_id, ..freakreader_js::Event::field("Mouse Up", t, "") },
+                || pidf_js::Event::doc("Console"),
+                |t| pidf_js::Event { will_commit: false, target_id, ..pidf_js::Event::field("Mouse Up", t, "") },
             ),
             doc: runner.doc,
             fields: states.clone(),
@@ -1747,7 +1716,7 @@ impl Session {
         result
     }
 }
-pub use freakreader_js::interaction::{InteractiveEvent, MenuItem, Prompt};
+pub use pidf_js::interaction::{InteractiveEvent, MenuItem, Prompt};
 impl Session {
     /// Supply current viewer state for script getters, clamping invalid zoom to the supported range.
     pub fn set_javascript_view(&mut self, id: DocId, zoom: f64, highlight: bool, page: usize) {
@@ -1900,7 +1869,7 @@ mod snapshot_review_tests {
         }
 
         let cos = &session.get(id).unwrap().editor.as_ref().unwrap().cos;
-        let mut fields = freakreader_forms::fields(cos);
+        let mut fields = pidf_forms::fields(cos);
         fields[1].name = fields[0].name.clone();
         let mut runner = JsRunner::new(cos, "cache.pdf", false);
         let initial = runner.callback_fields(cos, &fields);
@@ -1930,7 +1899,7 @@ mod snapshot_review_tests {
             session.apply(id, Edit::AddField { page: 0, rect, kind: crate::NewField::Text { multiline: false }, name: Some(name.into()) }).unwrap();
         }
         let cos = &session.get(id).unwrap().editor.as_ref().unwrap().cos;
-        let mut fields = freakreader_forms::fields(cos);
+        let mut fields = pidf_forms::fields(cos);
         let mut runner = JsRunner::new(cos, "patch.pdf", false);
         let first = runner.callback_fields(cos, &fields);
         let first_ptr = std::sync::Arc::as_ptr(&first);
@@ -1974,7 +1943,7 @@ mod snapshot_review_tests {
                 .unwrap();
         }
         let cos = &session.get(id).unwrap().editor.as_ref().unwrap().cos;
-        let mut fields = freakreader_forms::fields(cos);
+        let mut fields = pidf_forms::fields(cos);
         fields[1].actions.scripts.calculate = Some("event.value=Number(getField('f0').value)+1;".into());
         SNAPSHOT_WORK.with(|c| c.set((0, 0)));
         let mut runner = JsRunner::new(cos, "synthetic.pdf", false);
@@ -1993,8 +1962,8 @@ mod snapshot_review_tests {
 #[cfg(test)]
 mod reset_budget_review_tests {
     use super::*;
-    fn state(name: String) -> freakreader_js::FieldState {
-        freakreader_js::FieldState::new(name, freakreader_js::FieldType::Text, Vec::new())
+    fn state(name: String) -> pidf_js::FieldState {
+        pidf_js::FieldState::new(name, pidf_js::FieldType::Text, Vec::new())
     }
     #[test]
     fn reset_budget_accepts_one_selected_field_in_a_large_form() {
@@ -2030,8 +1999,8 @@ mod widget_budget_review_tests {
     use super::*;
     #[test]
     fn reset_budget_charges_all_widgets() {
-        let widget = freakreader_forms::Widget {
-            obj: freakreader_cos::ObjRef { num: 1, generation: 0 },
+        let widget = pidf_forms::Widget {
+            obj: pidf_cos::ObjRef { num: 1, generation: 0 },
             page: None,
             rect: [0.0; 4],
             on_state: None,
@@ -2079,20 +2048,13 @@ mod icon_mixed_review_tests {
     #[test]
     fn mixed_icons_emit_only_after_an_explicit_setter() {
         for icon in [None, Some(7)] {
-            let mut before = freakreader_js::FieldState::new("go", freakreader_js::FieldType::Button, vec![]);
+            let mut before = pidf_js::FieldState::new("go", pidf_js::FieldType::Button, vec![]);
             before.icon = icon;
             before.icon_mixed = true;
             let fields = vec![before.clone()];
             let script =
                 if icon.is_some() { "getField('go').buttonSetIcon(getField('go').buttonGetIcon());" } else { "getField('go').buttonSetIcon(null);" };
-            let out = freakreader_js::run(
-                script,
-                &freakreader_js::Event::doc("Test"),
-                &freakreader_js::DocInfo::default(),
-                &fields,
-                &[],
-                freakreader_js::Limits::default(),
-            );
+            let out = pidf_js::run(script, &pidf_js::Event::doc("Test"), &pidf_js::DocInfo::default(), &fields, &[], pidf_js::Limits::default());
             assert_eq!(out.error, None);
             assert_eq!(changes(&[before.clone()], &out.changed, &out.formatted)[0].icon, Some(icon));
             assert!(changes(&[before.clone()], &[before], &Default::default()).is_empty());

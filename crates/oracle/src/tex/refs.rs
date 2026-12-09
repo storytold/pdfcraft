@@ -5,16 +5,16 @@
 //!
 //! The method is the layout oracle's ([`super::layout`]), on top of it: the document is compiled to
 //! DVI with brackets, `dvitype` lists every glyph and rule with the brackets in shipping order, and
-//! the layout truth is built as before. The brackets here are `\special{freakreader:layout:x:…}`,
+//! the layout truth is built as before. The brackets here are `\special{pidf:layout:x:…}`,
 //! which the layout truth ignores:
 //!
 //! - `x:thm:begin:ID:LABEL` and `x:thm:end` around a statement or proof, emitted at the start of the
-//!   paragraph that follows `\freakreaderthm{ID}` and `\freakreaderthmend` in the source (or at the next
+//!   paragraph that follows `\pidfthm{ID}` and `\pidfthmend` in the source (or at the next
 //!   display), so no whatsit lands anywhere a paragraph's hook does not already put one. `LABEL` is
 //!   `\@currentlabel` there: the number amsthm just stepped.
-//! - `x:target:ID` at the start of the paragraph after `\freakreadermark{ID}`: a heading a label
-//!   names; or where `\freakreadermarkhere{ID}` stands, beside a caption's own layout bracket (a short
-//!   caption is a box, not a paragraph). Equations are known by their own `freakreader:eq:ID` brackets.
+//! - `x:target:ID` at the start of the paragraph after `\pidfmark{ID}`: a heading a label
+//!   names; or where `\pidfmarkhere{ID}` stands, beside a caption's own layout bracket (a short
+//!   caption is a box, not a paragraph). Equations are known by their own `pidf:eq:ID` brackets.
 //! - `x:ref:begin:ID`, `x:ref:end` around the part of a mention that should be clickable, and
 //!   `x:extra:begin`, `x:extra:end` around what may go with it either way (the `(ii)` of
 //!   "Proposition 2.1(ii)").
@@ -50,45 +50,45 @@ pub const TARGET_F1: f64 = 0.5;
 /// Longest id or label read from a bracket.
 pub const MAX_ID_BYTES: usize = 64;
 
-/// The LaTeX package `freakreaderrefs` (load it after `amsmath`, `amsthm` and `hyperref`; it
-/// loads `freakreaderlayout`). With `specials` false it defines the source macros as nothing.
+/// The LaTeX package `pidfrefs` (load it after `amsmath`, `amsthm` and `hyperref`; it
+/// loads `pidflayout`). With `specials` false it defines the source macros as nothing.
 pub fn package(specials: bool) -> String {
-    let head = "\\NeedsTeXFormat{LaTeX2e}\n\\ProvidesPackage{freakreaderrefs}[2026/11/17 FreakReader reference oracle brackets]\n\\RequirePackage{freakreaderlayout}\n";
+    let head = "\\NeedsTeXFormat{LaTeX2e}\n\\ProvidesPackage{pidfrefs}[2026/11/17 PiDF reference oracle brackets]\n\\RequirePackage{pidflayout}\n";
     if !specials {
         return format!(
             "{head}% The brackets expand to nothing: the PDF must come out byte-identical with them.\n\
-             \\newcommand*\\freakreaderthm[1]{{}}\n\\newcommand*\\freakreaderthmend{{}}\n\\newcommand*\\freakreadermark[1]{{}}\n\
-             \\newcommand*\\freakreadermarkhere[1]{{}}\n\
-             \\newcommand*\\freakreaderref[1]{{}}\n\\newcommand*\\freakreaderrefend{{}}\n\
-             \\newcommand*\\freakreaderextra{{}}\n\\newcommand*\\freakreaderextraend{{}}\n"
+             \\newcommand*\\pidfthm[1]{{}}\n\\newcommand*\\pidfthmend{{}}\n\\newcommand*\\pidfmark[1]{{}}\n\
+             \\newcommand*\\pidfmarkhere[1]{{}}\n\
+             \\newcommand*\\pidfref[1]{{}}\n\\newcommand*\\pidfrefend{{}}\n\
+             \\newcommand*\\pidfextra{{}}\n\\newcommand*\\pidfextraend{{}}\n"
         );
     }
     format!(
-        "{head}\\def\\freakreader@x#1{{\\special{{freakreader:layout:x:#1}}}}\n\
-         \\global\\let\\freakreader@thmnext\\@empty\n\
-         \\global\\let\\freakreader@leave\\@empty\n\
-         \\global\\let\\freakreader@marknext\\@empty\n\
+        "{head}\\def\\pidf@x#1{{\\special{{pidf:layout:x:#1}}}}\n\
+         \\global\\let\\pidf@thmnext\\@empty\n\
+         \\global\\let\\pidf@leave\\@empty\n\
+         \\global\\let\\pidf@marknext\\@empty\n\
          % A statement ends where the next paragraph or display begins.\n\
-         \\def\\freakreader@flush{{\\ifx\\freakreader@leave\\@empty\\else\\freakreader@x{{thm:end}}\\global\\let\\freakreader@leave\\@empty\\fi}}\n\
-         \\AddToHook{{para/begin}}{{\\freakreader@flush\n\
-         \\ifx\\freakreader@marknext\\@empty\\else\\freakreader@x{{target:\\freakreader@marknext}}\\global\\let\\freakreader@marknext\\@empty\\fi\n\
-         \\ifx\\freakreader@thmnext\\@empty\\else\\freakreader@x{{thm:begin:\\freakreader@thmnext:\\@currentlabel}}\\global\\let\\freakreader@thmnext\\@empty\\fi}}\n\
-         \\newcommand*\\freakreaderthm[1]{{\\gdef\\freakreader@thmnext{{#1}}}}\n\
-         \\newcommand*\\freakreaderthmend{{\\gdef\\freakreader@leave{{1}}}}\n\
-         \\newcommand*\\freakreadermark[1]{{\\gdef\\freakreader@marknext{{#1}}}}\n\
-         \\newcommand*\\freakreadermarkhere[1]{{\\freakreader@x{{target:#1}}}}\n\
-         \\newcommand*\\freakreaderref[1]{{\\freakreader@x{{ref:begin:#1}}}}\n\
-         \\newcommand*\\freakreaderrefend{{\\freakreader@x{{ref:end}}}}\n\
-         \\newcommand*\\freakreaderextra{{\\freakreader@x{{extra:begin}}}}\n\
-         \\newcommand*\\freakreaderextraend{{\\freakreader@x{{extra:end}}}}\n\
-         \\renewcommand*\\freakreaderbegin[1]{{\\freakreader@flush\\special{{freakreader:eq:#1:begin}}}}\n\
+         \\def\\pidf@flush{{\\ifx\\pidf@leave\\@empty\\else\\pidf@x{{thm:end}}\\global\\let\\pidf@leave\\@empty\\fi}}\n\
+         \\AddToHook{{para/begin}}{{\\pidf@flush\n\
+         \\ifx\\pidf@marknext\\@empty\\else\\pidf@x{{target:\\pidf@marknext}}\\global\\let\\pidf@marknext\\@empty\\fi\n\
+         \\ifx\\pidf@thmnext\\@empty\\else\\pidf@x{{thm:begin:\\pidf@thmnext:\\@currentlabel}}\\global\\let\\pidf@thmnext\\@empty\\fi}}\n\
+         \\newcommand*\\pidfthm[1]{{\\gdef\\pidf@thmnext{{#1}}}}\n\
+         \\newcommand*\\pidfthmend{{\\gdef\\pidf@leave{{1}}}}\n\
+         \\newcommand*\\pidfmark[1]{{\\gdef\\pidf@marknext{{#1}}}}\n\
+         \\newcommand*\\pidfmarkhere[1]{{\\pidf@x{{target:#1}}}}\n\
+         \\newcommand*\\pidfref[1]{{\\pidf@x{{ref:begin:#1}}}}\n\
+         \\newcommand*\\pidfrefend{{\\pidf@x{{ref:end}}}}\n\
+         \\newcommand*\\pidfextra{{\\pidf@x{{extra:begin}}}}\n\
+         \\newcommand*\\pidfextraend{{\\pidf@x{{extra:end}}}}\n\
+         \\renewcommand*\\pidfbegin[1]{{\\pidf@flush\\special{{pidf:eq:#1:begin}}}}\n\
          % An empty paragraph after a display is dropped by TeX unless something is in it.\n\
-         \\RemoveFromHook{{para/end}}[freakreaderlayout]\n\
-         \\AddToHook{{para/end}}{{\\ifnum\\lastnodetype=-1 \\else\\freakreader@s{{par:end:\\the\\currentgrouplevel}}\\fi}}\n\
+         \\RemoveFromHook{{para/end}}[pidflayout]\n\
+         \\AddToHook{{para/end}}{{\\ifnum\\lastnodetype=-1 \\else\\pidf@s{{par:end:\\the\\currentgrouplevel}}\\fi}}\n\
          % \\eqref's number is a mention, not an equation's tag: amsmath's own \\eqref with \\maketag@@@ as it was.\n\
-         \\expandafter\\let\\expandafter\\freakreader@eqref\\csname eqref \\endcsname\n\
-         \\def\\freakreader@plaintag#1{{\\hbox{{\\m@th\\normalfont#1}}}}\n\
-         \\DeclareRobustCommand{{\\eqref}}[1]{{{{\\let\\maketag@@@\\freakreader@plaintag\\freakreader@eqref{{#1}}}}}}\n"
+         \\expandafter\\let\\expandafter\\pidf@eqref\\csname eqref \\endcsname\n\
+         \\def\\pidf@plaintag#1{{\\hbox{{\\m@th\\normalfont#1}}}}\n\
+         \\DeclareRobustCommand{{\\eqref}}[1]{{{{\\let\\maketag@@@\\pidf@plaintag\\pidf@eqref{{#1}}}}}}\n"
     )
 }
 
@@ -143,7 +143,7 @@ pub enum Anchor {
     Statement(String),
     /// The layout block that holds the first item after `x:target:ID` for the target's id.
     Mark,
-    /// The layout block that holds the equation bracketed `freakreader:eq:ID`.
+    /// The layout block that holds the equation bracketed `pidf:eq:ID`.
     Equation(String),
 }
 

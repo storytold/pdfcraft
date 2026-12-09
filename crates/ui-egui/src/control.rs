@@ -8,7 +8,7 @@
 //! - [`ControlPlugin`], an egui plugin, keeps a copy of the AccessKit tree from every frame's
 //!   output (the widget tree with ids, roles, labels, rects and states) and injects queued input
 //!   events (AccessKit click actions, pointer events, keys, text) at the start of later frames.
-//! - Requests reach the app through a channel; `FreakReaderApp` answers them at the start of a
+//! - Requests reach the app through a channel; `PiDFApp` answers them at the start of a
 //!   frame, so they see and change exactly what the user would.
 //!
 //! Methods (JSON in, JSON out):
@@ -224,7 +224,7 @@ pub fn attach(ctx: &egui::Context) -> (Control, ControlClient) {
     (Control { rx, shared, pending: Vec::new(), deferred: VecDeque::new() }, ControlClient { tx, ctx: ctx.clone() })
 }
 
-/// What a request needs from the app (implemented by `FreakReaderApp`).
+/// What a request needs from the app (implemented by `PiDFApp`).
 pub(crate) trait Host {
     /// Return the UI-state snapshot reported by `ui.state`.
     fn state(&self) -> Value;
@@ -473,7 +473,7 @@ mod pointer_tests {
         struct Probe {
             control: Option<Control>,
             client: Option<ControlClient>,
-            host: crate::FreakReaderApp,
+            host: crate::PiDFApp,
             primary: usize,
             secondary: usize,
             disabled: usize,
@@ -497,12 +497,12 @@ mod pointer_tests {
         let slow_dt = (max_duration + 0.25) as f32;
         assert!(f64::from(slow_dt) > max_duration);
         for discard in [false, true] {
-            // This probe draws its own UI with the harness's fonts, not FreakReaderApp::ui.
+            // This probe draws its own UI with the harness's fonts, not PiDFApp::ui.
             // Exercise the readiness gate explicitly before allowing this host's input.
             let state = Probe {
                 control: None,
                 client: None,
-                host: crate::FreakReaderApp::new(),
+                host: crate::PiDFApp::new(),
                 primary: 0,
                 secondary: 0,
                 disabled: 0,

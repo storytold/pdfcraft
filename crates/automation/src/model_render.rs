@@ -1,9 +1,9 @@
 //! `model_render`: a page's 3D model (ISO 32000-2 §13.6) drawn to a PNG, without a viewer.
 
-use freakreader_engine::model3d::Model3dKind;
-use freakreader_prc::PrcFile;
-use freakreader_prc_render::nav::{Axis, NamedView, Orbit, Upright, reach};
-use freakreader_prc_render::{Bounds, Camera, RenderOptions, WorldMesh, assemble, render};
+use pidf_engine::model3d::Model3dKind;
+use pidf_prc::PrcFile;
+use pidf_prc_render::nav::{Axis, NamedView, Orbit, Upright, reach};
+use pidf_prc_render::{Bounds, Camera, RenderOptions, WorldMesh, assemble, render};
 use serde_json::Value;
 
 use super::Automation;

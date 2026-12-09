@@ -7,9 +7,9 @@
 //! shipping order. The brackets come from [`package`], a LaTeX package that hooks paragraphs
 //! (`para/begin`, `para/end`), `\@startsection` (headings and their level), `\@maketitle`, the
 //! `abstract` environment, `\@footnotetext`, `\footnoterule` and the header and footer of
-//! `\@outputpage`. Floats, captions and lists are bracketed in the source by `\freakreaderopen`,
-//! `\freakreaderclose` and `\freakreaderenv`, and display equations by
-//! `\freakreaderbegin`/`\freakreaderend` and an equation-number patch. With `specials` false the package
+//! `\@outputpage`. Floats, captions and lists are bracketed in the source by `\pidfopen`,
+//! `\pidfclose` and `\pidfenv`, and display equations by
+//! `\pidfbegin`/`\pidfend` and an equation-number patch. With `specials` false the package
 //! only defines those source macros as nothing: the generator compiles the PDF both ways and
 //! requires identical bytes, which proves neither the specials nor the patches moved anything.
 //!
@@ -149,43 +149,43 @@ impl fmt::Display for Kind {
     }
 }
 
-/// The LaTeX package `freakreaderlayout` (load it after `amsmath`). With `specials` false it defines
+/// The LaTeX package `pidflayout` (load it after `amsmath`). With `specials` false it defines
 /// the source macros and nothing else.
 pub fn package(specials: bool) -> String {
-    let head = "\\NeedsTeXFormat{LaTeX2e}\n\\ProvidesPackage{freakreaderlayout}[2026/11/17 FreakReader layout oracle brackets]\n";
+    let head = "\\NeedsTeXFormat{LaTeX2e}\n\\ProvidesPackage{pidflayout}[2026/11/17 PiDF layout oracle brackets]\n";
     if !specials {
         return format!(
             "{head}% The brackets expand to nothing: the PDF must come out byte-identical with them.\n\
-             \\newcommand*\\freakreaderopen[1]{{}}\n\\newcommand*\\freakreaderclose[1]{{}}\n\\newcommand*\\freakreaderenv[1]{{}}\n\
-             \\newcommand*\\freakreaderbegin[1]{{}}\n\\newcommand*\\freakreaderend[1]{{}}\n"
+             \\newcommand*\\pidfopen[1]{{}}\n\\newcommand*\\pidfclose[1]{{}}\n\\newcommand*\\pidfenv[1]{{}}\n\
+             \\newcommand*\\pidfbegin[1]{{}}\n\\newcommand*\\pidfend[1]{{}}\n"
         );
     }
     format!(
         "{head}\\RequirePackage{{etoolbox}}\n\
-         \\def\\freakreader@s#1{{\\special{{freakreader:layout:#1}}}}\n\
-         \\newcommand*\\freakreaderopen[1]{{\\freakreader@s{{open:#1}}}}\n\
-         \\newcommand*\\freakreaderclose[1]{{\\freakreader@s{{close:#1}}}}\n\
-         \\newcommand*\\freakreaderenv[1]{{\\def\\freakreader@env{{#1}}}}\n\
-         \\newcommand*\\freakreaderbegin[1]{{\\special{{freakreader:eq:#1:begin}}}}\n\
-         \\newcommand*\\freakreaderend[1]{{\\special{{freakreader:eq:#1:end}}}}\n\
+         \\def\\pidf@s#1{{\\special{{pidf:layout:#1}}}}\n\
+         \\newcommand*\\pidfopen[1]{{\\pidf@s{{open:#1}}}}\n\
+         \\newcommand*\\pidfclose[1]{{\\pidf@s{{close:#1}}}}\n\
+         \\newcommand*\\pidfenv[1]{{\\def\\pidf@env{{#1}}}}\n\
+         \\newcommand*\\pidfbegin[1]{{\\special{{pidf:eq:#1:begin}}}}\n\
+         \\newcommand*\\pidfend[1]{{\\special{{pidf:eq:#1:end}}}}\n\
          % The kind of the next paragraph: a one-shot (heading, title, footnote) or the environment's.\n\
-         \\def\\freakreader@env{{par}}\n\
-         \\global\\let\\freakreader@next\\@empty\n\
-         \\def\\freakreader@kind{{\\ifx\\freakreader@next\\@empty\\freakreader@env\\else\\freakreader@next\\fi}}\n\
-         \\AddToHook{{para/begin}}{{\\freakreader@s{{par:begin:\\freakreader@kind:\\the\\currentgrouplevel}}\\global\\let\\freakreader@next\\@empty}}\n\
-         \\AddToHook{{para/end}}{{\\freakreader@s{{par:end:\\the\\currentgrouplevel}}}}\n\
-         \\def\\freakreader@fail#1{{\\PackageError{{freakreaderlayout}}{{cannot patch #1}}{{}}}}\n\
-         \\pretocmd\\@startsection{{\\gdef\\freakreader@next{{heading#2}}}}{{}}{{\\freakreader@fail{{startsection}}}}\n\
-         \\pretocmd\\@maketitle{{\\gdef\\freakreader@next{{title}}\\def\\freakreader@env{{other}}}}{{}}{{\\freakreader@fail{{maketitle}}}}\n\
-         \\pretocmd\\@footnotetext{{\\gdef\\freakreader@next{{footnote}}}}{{}}{{\\freakreader@fail{{footnotetext}}}}\n\
-         \\AtBeginEnvironment{{abstract}}{{\\def\\freakreader@env{{abstract}}}}\n\
-         \\let\\freakreader@footnoterule\\footnoterule\n\
-         \\def\\footnoterule{{\\freakreader@s{{open:skip}}\\freakreader@footnoterule\\freakreader@s{{close:skip}}}}\n\
-         \\patchcmd\\@outputpage{{{{\\@thehead}}}}{{{{\\freakreader@s{{open:head}}\\freakreader@numbered\\@thehead\\freakreader@s{{close:head}}}}}}{{}}{{\\freakreader@fail{{head}}}}\n\
-         \\patchcmd\\@outputpage{{{{\\@thefoot}}}}{{{{\\freakreader@s{{open:foot}}\\freakreader@numbered\\@thefoot\\freakreader@s{{close:foot}}}}}}{{}}{{\\freakreader@fail{{foot}}}}\n\
-         \\def\\freakreader@numbered{{\\let\\freakreader@thepage\\thepage\\def\\thepage{{\\freakreader@s{{open:pagenum}}\\freakreader@thepage\\freakreader@s{{close:pagenum}}}}}}\n\
+         \\def\\pidf@env{{par}}\n\
+         \\global\\let\\pidf@next\\@empty\n\
+         \\def\\pidf@kind{{\\ifx\\pidf@next\\@empty\\pidf@env\\else\\pidf@next\\fi}}\n\
+         \\AddToHook{{para/begin}}{{\\pidf@s{{par:begin:\\pidf@kind:\\the\\currentgrouplevel}}\\global\\let\\pidf@next\\@empty}}\n\
+         \\AddToHook{{para/end}}{{\\pidf@s{{par:end:\\the\\currentgrouplevel}}}}\n\
+         \\def\\pidf@fail#1{{\\PackageError{{pidflayout}}{{cannot patch #1}}{{}}}}\n\
+         \\pretocmd\\@startsection{{\\gdef\\pidf@next{{heading#2}}}}{{}}{{\\pidf@fail{{startsection}}}}\n\
+         \\pretocmd\\@maketitle{{\\gdef\\pidf@next{{title}}\\def\\pidf@env{{other}}}}{{}}{{\\pidf@fail{{maketitle}}}}\n\
+         \\pretocmd\\@footnotetext{{\\gdef\\pidf@next{{footnote}}}}{{}}{{\\pidf@fail{{footnotetext}}}}\n\
+         \\AtBeginEnvironment{{abstract}}{{\\def\\pidf@env{{abstract}}}}\n\
+         \\let\\pidf@footnoterule\\footnoterule\n\
+         \\def\\footnoterule{{\\pidf@s{{open:skip}}\\pidf@footnoterule\\pidf@s{{close:skip}}}}\n\
+         \\patchcmd\\@outputpage{{{{\\@thehead}}}}{{{{\\pidf@s{{open:head}}\\pidf@numbered\\@thehead\\pidf@s{{close:head}}}}}}{{}}{{\\pidf@fail{{head}}}}\n\
+         \\patchcmd\\@outputpage{{{{\\@thefoot}}}}{{{{\\pidf@s{{open:foot}}\\pidf@numbered\\@thefoot\\pidf@s{{close:foot}}}}}}{{}}{{\\pidf@fail{{foot}}}}\n\
+         \\def\\pidf@numbered{{\\let\\pidf@thepage\\thepage\\def\\thepage{{\\pidf@s{{open:pagenum}}\\pidf@thepage\\pidf@s{{close:pagenum}}}}}}\n\
          % amsmath's \\maketag@@@, with the equation number bracketed as the math oracle brackets it.\n\
-         \\@ifpackageloaded{{amsmath}}{{\\def\\maketag@@@#1{{\\hbox{{\\m@th\\normalfont\\special{{freakreader:tag:begin}}#1\\special{{freakreader:tag:end}}}}}}}}{{}}\n"
+         \\@ifpackageloaded{{amsmath}}{{\\def\\maketag@@@#1{{\\hbox{{\\m@th\\normalfont\\special{{pidf:tag:begin}}#1\\special{{pidf:tag:end}}}}}}}}{{}}\n"
     )
 }
 
@@ -1117,7 +1117,7 @@ mod tests {
     fn the_package_brackets_only_with_specials() {
         let on = package(true);
         let off = package(false);
-        for m in ["\\freakreaderopen", "\\freakreaderclose", "\\freakreaderenv", "\\freakreaderbegin", "\\freakreaderend"] {
+        for m in ["\\pidfopen", "\\pidfclose", "\\pidfenv", "\\pidfbegin", "\\pidfend"] {
             assert!(on.contains(m) && off.contains(m), "{m}");
         }
         assert!(!off.contains("special") && !off.contains("Hook") && !off.contains("patchcmd"));

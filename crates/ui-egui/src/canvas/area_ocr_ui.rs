@@ -12,10 +12,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
 use egui::{Color32, CornerRadius, Stroke};
-use freakreader_engine::DocId;
-use freakreader_engine::ocr::{AreaJob, AreaReading, ConfidenceBand, OcrSettings};
+use pidf_engine::DocId;
+use pidf_engine::ocr::{AreaJob, AreaReading, ConfidenceBand, OcrSettings};
 
-use crate::FreakReaderApp;
+use crate::PiDFApp;
 use crate::canvas::{DocView, PageXform};
 use crate::page_cursor::Layer;
 use crate::page_pointer::PagePointer;
@@ -108,7 +108,7 @@ pub(crate) fn own_text_outcome(text: String) -> Outcome {
     }
 }
 
-impl FreakReaderApp {
+impl PiDFApp {
     /// A rectangle was dragged with Recognize text in area on page `page` of view `index`
     /// (view-space points).
     pub(crate) fn start_area_ocr(&mut self, index: usize, page: usize, region: [f32; 4]) {
@@ -116,7 +116,7 @@ impl FreakReaderApp {
         // A newer drag replaces the older one, whatever comes of it.
         self.cancel_area_ocr();
         let [x0, y0, x1, y1] = region;
-        let small = freakreader_engine::ocr::MIN_AREA_SIDE;
+        let small = pidf_engine::ocr::MIN_AREA_SIDE;
         if !region.iter().all(|v| v.is_finite()) || (x1 - x0).abs() < small || (y1 - y0).abs() < small {
             self.notify_tr("Drag a rectangle around the text to recognise. Esc to finish.");
             return;
@@ -127,7 +127,7 @@ impl FreakReaderApp {
         }
         let settings = OcrSettings { dpi: AREA_DPI, ..self.ocr_draft.settings() };
         // An answer known at once is delivered at the end of this frame, like a read one.
-        let answer_now = |app: &mut FreakReaderApp, out: Outcome| {
+        let answer_now = |app: &mut PiDFApp, out: Outcome| {
             let (tx, rx) = mpsc::channel();
             let _ = tx.send(out);
             app.area_ocr = Some(AreaOcr { doc: id, rx, cancel: Arc::new(AtomicBool::new(false)), fresh: true });
@@ -138,7 +138,7 @@ impl FreakReaderApp {
             Err(e) => return answer_now(self, outcome(Err(e))),
         };
         // Models missing (or Tesseract chosen and absent): say how to fix it before reading.
-        if let Some(why) = freakreader_engine::ocr::engine_unavailable_reason(job.settings.engine) {
+        if let Some(why) = pidf_engine::ocr::engine_unavailable_reason(job.settings.engine) {
             #[cfg(target_arch = "wasm32")]
             if let Some(ctx) = self.ctx.clone() {
                 crate::ocr_web::start(ctx);
@@ -149,12 +149,12 @@ impl FreakReaderApp {
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let read = move |stop: &AtomicBool| -> Option<Outcome> {
-            let engines = match freakreader_engine::ocr::recognizers(&job.settings) {
+            let engines = match pidf_engine::ocr::recognizers(&job.settings) {
                 Ok(e) => e,
                 Err(e) => return Some(outcome(Err(e))),
             };
             let found = job.run(&engines, |_, _| !stop.load(Ordering::Relaxed));
-            (!stop.load(Ordering::Relaxed)).then(|| outcome(freakreader_engine::ocr::area_reading(&found)))
+            (!stop.load(Ordering::Relaxed)).then(|| outcome(pidf_engine::ocr::area_reading(&found)))
         };
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -268,7 +268,7 @@ mod tests {
         let out = outcome(reading("", 0, None));
         assert_eq!(out.copy, None);
         assert!(out.message.contains("unchanged"), "{}", out.message);
-        let why = freakreader_engine::ocr::OcrError::NoModels.to_string();
+        let why = pidf_engine::ocr::OcrError::NoModels.to_string();
         let out = outcome(Err(why.clone()));
         assert_eq!(out.copy, None);
         assert!(out.message.contains(&why) && out.message.contains("unchanged"), "{}", out.message);

@@ -1,5 +1,5 @@
 [package]
-name = "freakreader-audit"
+name = "pidf-audit"
 description = "Verification tooling: audit documents for faux redactions (opaque covers over extractable text)"
 version.workspace = true
 edition.workspace = true
@@ -11,10 +11,10 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-freakreader-cos = { workspace = true }
-freakreader-content = { workspace = true }
-freakreader-edit = { workspace = true }
-freakreader-model = { workspace = true }
+pidf-cos = { workspace = true }
+pidf-content = { workspace = true }
+pidf-edit = { workspace = true }
+pidf-model = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]

@@ -1,5 +1,5 @@
 [package]
-name = "freakreader-measure"
+name = "pidf-measure"
 description = "Calibrated 2D PDF measurements, viewports and snapping"
 version.workspace = true
 edition.workspace = true
@@ -9,12 +9,12 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-freakreader-cos = { workspace = true }
-freakreader-model = { workspace = true }
-freakreader-content = { workspace = true }
-freakreader-annot = { workspace = true }
+pidf-cos = { workspace = true }
+pidf-model = { workspace = true }
+pidf-content = { workspace = true }
+pidf-annot = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
-freakreader-testkit = { workspace = true }
+pidf-testkit = { workspace = true }

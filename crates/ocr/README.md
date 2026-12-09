@@ -1,4 +1,4 @@
-# freakreader-ocr
+# pidf-ocr
 
 Layer L4 (may use `fonts` for the text layers' metrics): Scan & OCR — recognising the words in
 a page raster and turning them back into page content (execution plan M10).
@@ -9,7 +9,7 @@ let image = OcrImage::new(w, h, rgba)?;                  // validated by constru
 let lines = recognizer.recognize(&image, &options)?;     // Vec<Line>: words in reading order
 let placed: Vec<PlacedWord> = …;                         // PlacedWord::place maps boxes to user space
 // The editable output draws real glyphs: plan the words, register the display faces into the
-// plan (`freakreader_edit::add_type3_fonts`), then generate the layer. An unregistered plan falls
+// plan (`pidf_edit::add_type3_fonts`), then generate the layer. An unregistered plan falls
 // back to WinAnsi, and characters no registered face has become '?'.
 let plan = TextPlan::for_words(placed.iter().map(|w| w.text.as_str()));
 add_type3_fonts(&mut doc, page, &mut plan)?;             // names the plan's fonts on the page
@@ -21,7 +21,7 @@ let layer = visible_text_layer(&placed, &plan);          // visible text: the ed
 - **Engines behind one trait.** A [`Recognizer`] reports its `id`, whether it is `available`,
   the languages it reads, and reads `Vec<Line>` from an image. Two exist: the built-in
   `PpOcrRecognizer` (id `ppocr`: PaddleOCR's PP-OCRv5 mobile models, Apache-2.0, run on the
-  pure-Rust `rten` runtime; fetched by `cargo xtask models`; found via `$FREAKREADER_MODELS` or
+  pure-Rust `rten` runtime; fetched by `cargo xtask models`; found via `$PIDF_MODELS` or
   `models/` beside the executable — see ATTRIBUTION.toml and "The PP-OCR engine" below), and —
   off the web build —
   `tesseract::TesseractCli`, which drives an installed `tesseract` binary as an external

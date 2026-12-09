@@ -1,5 +1,5 @@
 [package]
-name = "freakreader-create"
+name = "pidf-create"
 description = "Create PDFs: blank documents, from images (PNG, JPEG) and from plain text"
 version.workspace = true
 edition.workspace = true
@@ -9,12 +9,12 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-freakreader-cos = { workspace = true }
-freakreader-filters = { workspace = true }
-freakreader-model = { workspace = true }
-freakreader-fonts = { workspace = true }
+pidf-cos = { workspace = true }
+pidf-filters = { workspace = true }
+pidf-model = { workspace = true }
+pidf-fonts = { workspace = true }
 # For `image::bmp_with_pixel_offset`, shared with XFA pictures.
-freakreader-xfa = { workspace = true }
+pidf-xfa = { workspace = true }
 png = "0.18"
 tiff = "0.11"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg"] }
@@ -25,7 +25,7 @@ thiserror = { workspace = true }
 encoding_rs = "0.8"
 
 [target.'cfg(unix)'.dependencies]
-# Already in the graph (freakreader-platform, ui-egui); stops a timed-out LibreOffice's whole process
+# Already in the graph (pidf-platform, ui-egui); stops a timed-out LibreOffice's whole process
 # group, soffice.bin included, without unsafe code.
 rustix = { version = "1", features = ["process"] }
 
@@ -34,4 +34,4 @@ rustix = { version = "1", features = ["process"] }
 hayro-ccitt.workspace = true
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg"] }
 hayro-syntax = { workspace = true }
-freakreader-filters = { workspace = true }
+pidf-filters = { workspace = true }

@@ -3,8 +3,8 @@
 
 use std::sync::Arc;
 
-use freakreader_cos::{SaveOptions, write_incremental};
-use freakreader_render::{PageRenderer, RenderConfig, RenderPool, RenderRequest, RenderedPage};
+use pidf_cos::{SaveOptions, write_incremental};
+use pidf_render::{PageRenderer, RenderConfig, RenderPool, RenderRequest, RenderedPage};
 
 use crate::{Document, guard};
 
@@ -70,14 +70,14 @@ impl Document {
                 return Ok(None);
             }
             let mut stamp = editor.cos.clone();
-            if !freakreader_annot::isolate_annotation(&mut stamp, page, index).map_err(|e| e.to_string())? {
+            if !pidf_annot::isolate_annotation(&mut stamp, page, index).map_err(|e| e.to_string())? {
                 return Ok(None);
             }
             let mut background = editor.cos.clone();
-            freakreader_annot::lift_annotation(&mut background, page, index).map_err(|e| e.to_string())?;
+            pidf_annot::lift_annotation(&mut background, page, index).map_err(|e| e.to_string())?;
             // The page beneath as it is displayed: comments without an appearance get theirs.
-            let background = freakreader_annot::with_missing_appearances(&background).unwrap_or(background);
-            let write = |cos: &freakreader_cos::Document| write_incremental(cos, &SaveOptions::default()).map(Arc::new).map_err(|e| e.to_string());
+            let background = pidf_annot::with_missing_appearances(&background).unwrap_or(background);
+            let write = |cos: &pidf_cos::Document| write_incremental(cos, &SaveOptions::default()).map(Arc::new).map_err(|e| e.to_string());
             Ok(Some(StampPreview { page, background: write(&background)?, stamp: write(&stamp)?, config: self.config.clone() }))
         })?
     }
@@ -129,8 +129,8 @@ impl Document {
             if indices.is_empty() || !indices.iter().all(|&i| self.info.annotations.iter().any(|a| a.page == page && a.index == i)) {
                 return Ok(None);
             }
-            let mut alone = freakreader_annot::with_missing_appearances(&editor.cos).unwrap_or_else(|| editor.cos.clone());
-            if !freakreader_annot::isolate_annotations(&mut alone, page, indices).map_err(|e| e.to_string())? {
+            let mut alone = pidf_annot::with_missing_appearances(&editor.cos).unwrap_or_else(|| editor.cos.clone());
+            if !pidf_annot::isolate_annotations(&mut alone, page, indices).map_err(|e| e.to_string())? {
                 return Ok(None);
             }
             let bytes = write_incremental(&alone, &SaveOptions::default()).map(Arc::new).map_err(|e| e.to_string())?;

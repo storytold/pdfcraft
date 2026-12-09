@@ -1,5 +1,5 @@
 [package]
-name = "freakreader-redact"
+name = "pidf-redact"
 description = "Redaction (architecture §11.2): marks, apply (glyphs, images, vectors, XObjects, annotations, fields), verification"
 version.workspace = true
 edition.workspace = true
@@ -10,28 +10,28 @@ workspace = true
 
 [dependencies]
 aho-corasick = "1"
-freakreader-cos = { workspace = true }
-freakreader-content = { workspace = true }
-freakreader-fonts = { workspace = true }
+pidf-cos = { workspace = true }
+pidf-content = { workspace = true }
+pidf-fonts = { workspace = true }
 # The usable-quad rule `/QuadPoints` readers share.
-freakreader-geom = { workspace = true }
-freakreader-model = { workspace = true }
-freakreader-forms = { workspace = true }
-freakreader-edit = { workspace = true }
-freakreader-annot = { workspace = true }
-freakreader-xfa = { workspace = true }
+pidf-geom = { workspace = true }
+pidf-model = { workspace = true }
+pidf-forms = { workspace = true }
+pidf-edit = { workspace = true }
+pidf-annot = { workspace = true }
+pidf-xfa = { workspace = true }
 # CCITT Group 4 and JBIG2 encoding for cleared one-bit images.
-freakreader-filters = { workspace = true }
+pidf-filters = { workspace = true }
 regex = { workspace = true }
 thiserror = { workspace = true }
-# NFKC for the metadata check; already in the build through freakreader-crypt (stringprep).
+# NFKC for the metadata check; already in the build through pidf-crypt (stringprep).
 unicode-normalization = "0.1"
-# Reads the PDF/A and PDF/UA identification by namespace; already in the build through freakreader-xfa.
+# Reads the PDF/A and PDF/UA identification by namespace; already in the build through pidf-xfa.
 roxmltree = "0.21"
 sha2 = "0.11"
 
 [dev-dependencies]
-freakreader-testkit = { workspace = true }
+pidf-testkit = { workspace = true }
 # The redacted page is rendered in `tests::a_page_whose_pruned_pattern_is_still_selected_renders`:
 # layer 3 from layer 4, a dev dependency only.
-freakreader-render = { workspace = true }
+pidf-render = { workspace = true }

@@ -1,4 +1,4 @@
-FreakReader PDF document icon (freakreader-document.svg and freakreader-document.ico).
+PiDF PDF document icon (pidf-document.svg and pidf-document.ico).
 SPDX-License-Identifier: ISC AND (MIT OR Apache-2.0)
 
 The document outline and fold are adapted from Lucide file-text (lucide-static 1.49.0):

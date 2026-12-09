@@ -1,4 +1,4 @@
-//! Action Wizard: the actions (FreakReader's and your own), running one over files in the
+//! Action Wizard: the actions (PiDF's and your own), running one over files in the
 //! background, and creating or editing an action's steps. Your actions are remembered.
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -6,10 +6,10 @@ use crate::file_filter::AddFilterAnyCase as _;
 use std::sync::{Arc, Mutex};
 
 use egui::{Align, Layout};
-use freakreader_engine::actions::{Action, Step, builtin};
+use pidf_engine::actions::{Action, Step, builtin};
 
 use crate::theme::{self, Tokens};
-use crate::{FreakReaderApp, widgets};
+use crate::{PiDFApp, widgets};
 
 /// The Action Wizard's state.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -60,7 +60,7 @@ fn write_result(dir: &std::path::Path, name: &str, bytes: &[u8]) -> std::io::Res
     Err(Error::from(ErrorKind::AlreadyExists))
 }
 
-impl FreakReaderApp {
+impl PiDFApp {
     /// Built-in actions, then the user's.
     pub fn all_actions(&self) -> Vec<Action> {
         let mut v = builtin();
@@ -107,7 +107,7 @@ impl FreakReaderApp {
                 if let Ok(mut s) = p.lock() {
                     s.done = i;
                 }
-                let r = freakreader_engine::actions::run_on(&action, &name, Arc::new(bytes), javascript, |_, _| {}).and_then(|r| {
+                let r = pidf_engine::actions::run_on(&action, &name, Arc::new(bytes), javascript, |_, _| {}).and_then(|r| {
                     #[cfg(not(target_arch = "wasm32"))]
                     write_result(&dir, &name, &r.bytes).map_err(|e| e.to_string())?;
                     #[cfg(target_arch = "wasm32")]
@@ -134,7 +134,7 @@ impl FreakReaderApp {
         if self.run_inline {
             work();
         } else {
-            std::thread::Builder::new().name("freakreader-action".into()).spawn(work).ok();
+            std::thread::Builder::new().name("pidf-action".into()).spawn(work).ok();
         }
         #[cfg(target_arch = "wasm32")]
         work();
@@ -234,7 +234,7 @@ pub fn decode(v: &serde_json::Value) -> Vec<Action> {
 }
 
 /// The Action Wizard dialog. Returns `true` to close.
-pub(crate) fn body(ui: &mut egui::Ui, app: &mut FreakReaderApp, t: &Tokens) -> bool {
+pub(crate) fn body(ui: &mut egui::Ui, app: &mut PiDFApp, t: &Tokens) -> bool {
     if app.wizard.editing.is_some() {
         return edit_body(ui, app, t);
     }
@@ -307,7 +307,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut FreakReaderApp, t: &Tokens) -> b
 
 /// Draw the custom-action editor: name, description and ordered steps; Save stays disabled until the name is
 /// unique and non-empty and at least one step exists.
-fn edit_body(ui: &mut egui::Ui, app: &mut FreakReaderApp, t: &Tokens) -> bool {
+fn edit_body(ui: &mut egui::Ui, app: &mut PiDFApp, t: &Tokens) -> bool {
     let Some((original, a)) = app.wizard.editing.as_mut() else { return false };
     ui.label(egui::RichText::new(if original.is_some() { tl!("Edit Action") } else { tl!("New Action") }).font(theme::semibold(18.0)));
     ui.add_space(8.0);

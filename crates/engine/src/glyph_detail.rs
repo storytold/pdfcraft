@@ -1,11 +1,11 @@
 //! Glyph-level page data for reading mathematics: character codes, font and glyph names, exact ink
 //! boxes, baselines and rules, kept beside (not instead of) the text layer. Read-only, one page at a
-//! time, without rasterizing it. The record is `freakreader_render::text::math`'s; this is the engine's
+//! time, without rasterizing it. The record is `pidf_render::text::math`'s; this is the engine's
 //! entry point for it, which the `text_glyph_details` tool calls.
 
 use std::collections::HashSet;
 
-use freakreader_render::{PageRenderer, text::math::MathPage};
+use pidf_render::{PageRenderer, text::math::MathPage};
 
 use crate::export::ExportSource;
 

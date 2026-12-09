@@ -60,15 +60,15 @@ use vello_cpu::color::palette::css::WHITE;
 use vello_cpu::{Level, Pixmap, RenderMode};
 
 mod renderer;
-/// FreakReader patch: exported for its regression test.
+/// PiDF patch: exported for its regression test.
 pub use renderer::{image_resampling_size, tiling_cell_pixels, tiling_cell_scale, usable_cell_scale};
-/// FreakReader patch: exported for its regression test.
+/// PiDF patch: exported for its regression test.
 #[doc(hidden)]
 pub use renderer::set_skip_offscreen_paths;
-/// FreakReader patch (27): exported for its regression test.
+/// PiDF patch (27): exported for its regression test.
 #[doc(hidden)]
 pub use renderer::set_cmyk_band_pixels;
-/// FreakReader patch (30): exported for its regression tests.
+/// PiDF patch (30): exported for its regression tests.
 #[doc(hidden)]
 pub use renderer::{OffscreenDraws, offscreen_draws};
 
@@ -92,7 +92,7 @@ impl<'a> RenderCache<'a> {
     }
 }
 
-/// FreakReader patch: replacement colours for the "reading colours" view setting (Acrobat's
+/// PiDF patch: replacement colours for the "reading colours" view setting (Acrobat's
 /// "Replace Document Colors"). Solid paints are mapped by luminance: dark paints move towards
 /// `text`, light paints towards `background`. Images, shadings and patterns never pass through
 /// the mapping.
@@ -107,12 +107,12 @@ pub struct ColorReplacement {
     pub only_black: bool,
     /// When `true`, line-art paints are mapped in addition to text paints.
     pub line_art: bool,
-    /// FreakReader patch (32): paints keep their hue and colourfulness and only their lightness is
+    /// PiDF patch (32): paints keep their hue and colourfulness and only their lightness is
     /// turned over (the document's dark mode): white goes to `background`, black to `text`, and
     /// the lightness in between in proportion, in OKLab, so a red line stays red and a pale blue
     /// box becomes a dark blue one. `false` keeps the two-colour mapping above.
     pub invert_lightness: bool,
-    /// FreakReader patch (32): every paint the mapping would change is drawn fully transparent,
+    /// PiDF patch (32): every paint the mapping would change is drawn fully transparent,
     /// and not drawn at all, so what is left on a transparent page is what keeps its own
     /// colours (images, shadings, patterns, annotations): the pass that finds where those are,
     /// so the dark mode's gamma can leave them alone.
@@ -156,7 +156,7 @@ impl ColorReplacement {
     }
 }
 
-/// FreakReader patch (32): `rgb` with its OKLab lightness turned over between `background` (for
+/// PiDF patch (32): `rgb` with its OKLab lightness turned over between `background` (for
 /// white) and `text` (for black), keeping its own hue and chroma. Total: every input gives an
 /// in-gamut colour.
 fn invert_lightness(rgb: [u8; 3], text: [u8; 3], background: [u8; 3]) -> [u8; 3] {
@@ -183,7 +183,7 @@ fn invert_lightness(rgb: [u8; 3], text: [u8; 3], background: [u8; 3]) -> [u8; 3]
     from_oklab([lightness, a * lo, b * lo]).unwrap_or_else(|| clamp_oklab([lightness, a * lo, b * lo]))
 }
 
-/// FreakReader patch (32): sRGB bytes in OKLab (`[L, a, b]`, L in `0.0..=1.0`).
+/// PiDF patch (32): sRGB bytes in OKLab (`[L, a, b]`, L in `0.0..=1.0`).
 fn oklab(rgb: [u8; 3]) -> [f32; 3] {
     let linear = |v: u8| {
         let c = f32::from(v) / 255.0;
@@ -204,7 +204,7 @@ fn oklab(rgb: [u8; 3]) -> [f32; 3] {
     ]
 }
 
-/// FreakReader patch (32): linear sRGB of an OKLab colour, which may be outside `0.0..=1.0`.
+/// PiDF patch (32): linear sRGB of an OKLab colour, which may be outside `0.0..=1.0`.
 fn oklab_linear(lab: [f32; 3]) -> [f32; 3] {
     let [lightness, a, b] = lab;
     let l = (lightness + 0.396_337_78 * a + 0.215_803_76 * b).powi(3);
@@ -217,7 +217,7 @@ fn oklab_linear(lab: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-/// FreakReader patch (32): the sRGB bytes of an OKLab colour, or `None` when it is outside the
+/// PiDF patch (32): the sRGB bytes of an OKLab colour, or `None` when it is outside the
 /// gamut (beyond a rounding's worth) or not a number.
 fn from_oklab(lab: [f32; 3]) -> Option<[u8; 3]> {
     let linear = oklab_linear(lab);
@@ -229,7 +229,7 @@ fn from_oklab(lab: [f32; 3]) -> Option<[u8; 3]> {
     }
 }
 
-/// FreakReader patch (32): the sRGB bytes of an OKLab colour, each channel clamped into range
+/// PiDF patch (32): the sRGB bytes of an OKLab colour, each channel clamped into range
 /// (a NaN channel becomes 0).
 fn clamp_oklab(lab: [f32; 3]) -> [u8; 3] {
     oklab_linear(lab).map(|c| {
@@ -260,15 +260,15 @@ pub struct RenderSettings {
     /// The background color. Determines the color of the base
     /// rectangle during rendering to a pixmap.
     pub bg_color: AlphaColor<Srgb>,
-    /// FreakReader patch: top-left corner of the rendered region, in device pixels of the scaled
+    /// PiDF patch: top-left corner of the rendered region, in device pixels of the scaled
     /// page. Together with `width`/`height` this renders one tile of a large page.
     pub x_offset: f32,
     /// See `x_offset`.
     pub y_offset: f32,
-    /// FreakReader patch: when set, solid text and line-art paint colours are remapped while
+    /// PiDF patch: when set, solid text and line-art paint colours are remapped while
     /// rendering; `None` renders exactly as without the patch.
     pub color_replacement: Option<ColorReplacement>,
-    /// FreakReader patch (31): the most coverage values the rasterizer keeps for the page; paths
+    /// PiDF patch (31): the most coverage values the rasterizer keeps for the page; paths
     /// past it are left out, with `InterpreterWarning::ContentTruncated`. `None` keeps as many
     /// as a strip's index reaches (2^31).
     pub max_coverage: Option<usize>,
@@ -309,7 +309,7 @@ pub fn render<'a>(
     pixmap
 }
 
-/// FreakReader patch: the size in pixels of what [`render`] produces with these settings.
+/// PiDF patch: the size in pixels of what [`render`] produces with these settings.
 pub fn render_size(page: &Page<'_>, render_settings: &RenderSettings) -> (u16, u16) {
     let (width, height) = page.render_dimensions();
     let (scaled_width, scaled_height) = (
@@ -324,7 +324,7 @@ pub fn render_size(page: &Page<'_>, render_settings: &RenderSettings) -> (u16, u
     )
 }
 
-/// FreakReader patch (33): what a render found out about the page while drawing it.
+/// PiDF patch (33): what a render found out about the page while drawing it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RenderReport {
     /// Something was drawn that a pass with [`ColorReplacement::hide_paints`] would draw too
@@ -335,7 +335,7 @@ pub struct RenderReport {
     pub kept_paints: bool,
 }
 
-/// FreakReader patch: [`render`] into `buffer`, premultiplied RGBA8 rows of [`render_size`]
+/// PiDF patch: [`render`] into `buffer`, premultiplied RGBA8 rows of [`render_size`]
 /// pixels, so the caller chooses the allocation (one aligned to whole pixels can then become
 /// texture data without a copy). `buffer.len()` must be width × height × 4; any other length
 /// leaves `buffer` untouched (vello_cpu asserts on the length, and a panic must not be reachable).
@@ -349,7 +349,7 @@ pub fn render_into<'a>(
     render_into_reporting(page, cache, interpreter_settings, render_settings, buffer);
 }
 
-/// FreakReader patch (33): [`render_into`], saying what it found out ([`RenderReport`]). A
+/// PiDF patch (33): [`render_into`], saying what it found out ([`RenderReport`]). A
 /// `buffer` of the wrong length is left untouched and reports `kept_paints: true`, the answer
 /// that never lets a caller skip a pass it needs.
 pub fn render_into_reporting<'a>(
@@ -398,7 +398,7 @@ pub fn render_into_reporting<'a>(
         device.ctx.set_max_coverage(max);
     }
 
-    // FreakReader patch (18): the page renders as one transparency group (the page group). Its
+    // PiDF patch (18): the page renders as one transparency group (the page group). Its
     // objects composite with an initially transparent backdrop, and the group is then put on
     // the paper (ISO 32000-2, page group), so a blend mode only blends where something was
     // drawn: a /BM /Screen fill over an empty part of the page keeps its colour (#2970).
@@ -428,7 +428,7 @@ pub fn render_into_reporting<'a>(
     }
 
     interpret_page(page, &mut state, &mut device);
-    // FreakReader patch (31): what the rasterizer left out once its coverage was full (a page that
+    // PiDF patch (31): what the rasterizer left out once its coverage was full (a page that
     // paints the same content millions of times over) is content left out, said as such.
     if device.ctx.coverage_full() {
         (interpreter_settings.warning_sink)(hayro_interpret::InterpreterWarning::ContentTruncated);
@@ -501,7 +501,7 @@ pub(crate) fn derive_settings(settings: &vello_cpu::RenderSettings) -> vello_cpu
     }
 }
 
-// FreakReader patch: unit tests for the reading-colours mapping.
+// PiDF patch: unit tests for the reading-colours mapping.
 #[cfg(test)]
 mod color_replacement_tests {
     use super::ColorReplacement;
@@ -632,7 +632,7 @@ mod color_replacement_tests {
     }
 }
 
-// FreakReader patch: end-to-end test for the reading-colours renderer hook.
+// PiDF patch: end-to-end test for the reading-colours renderer hook.
 #[cfg(test)]
 mod color_replacement_render_tests {
     use super::{ColorReplacement, InterpreterSettings, Pdf, Pixmap, render_pdf};
@@ -904,7 +904,7 @@ mod color_replacement_render_tests {
     }
 }
 
-/// FreakReader patch (19): a mesh shading paints its triangles alone (`EncodedShadingPattern::extent`),
+/// PiDF patch (19): a mesh shading paints its triangles alone (`EncodedShadingPattern::extent`),
 /// and one with no triangle on the canvas paints nothing.
 #[cfg(test)]
 mod mesh_extent_tests {

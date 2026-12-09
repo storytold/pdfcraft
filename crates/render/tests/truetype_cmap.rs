@@ -3,8 +3,8 @@
 
 use std::sync::Arc;
 
-use freakreader_render::{PageRenderer, RenderConfig, RenderRequest, RequestKind};
 use lopdf::{Document, Object, Stream, dictionary};
+use pidf_render::{PageRenderer, RenderConfig, RenderRequest, RequestKind};
 
 const INTER_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
 

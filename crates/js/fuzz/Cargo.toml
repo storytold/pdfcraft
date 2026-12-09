@@ -1,5 +1,5 @@
 [package]
-name = "freakreader-js-fuzz"
+name = "pidf-js-fuzz"
 version = "0.0.0"
 publish = false
 edition = "2024"
@@ -8,13 +8,13 @@ license = "MIT OR Apache-2.0"
 [package.metadata]
 cargo-fuzz = true
 
-# Detached from the FreakReader workspace: run with `cargo +nightly fuzz run run_script`
+# Detached from the PiDF workspace: run with `cargo +nightly fuzz run run_script`
 # from crates/js/.
 [workspace]
 
 [dependencies]
 libfuzzer-sys = "0.4"
-freakreader-js = { path = ".." }
+pidf-js = { path = ".." }
 
 [[bin]]
 name = "run_script"

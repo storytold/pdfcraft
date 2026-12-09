@@ -1,5 +1,5 @@
 [package]
-name = "freakreader-forms"
+name = "pidf-forms"
 description = "Interactive forms (AcroForm): field model, filling, appearances, reset (ISO 32000-2 §12.7)"
 version.workspace = true
 edition.workspace = true
@@ -9,10 +9,10 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-freakreader-cos = { workspace = true }
-freakreader-fonts = { workspace = true }
-freakreader-content = { workspace = true }
-freakreader-model = { workspace = true }
+pidf-cos = { workspace = true }
+pidf-fonts = { workspace = true }
+pidf-content = { workspace = true }
+pidf-model = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]

@@ -2,7 +2,7 @@
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use freakreader_ui_egui::{Dialog, FreakReaderApp, QuickTool};
+use pidf_ui_egui::{Dialog, PiDFApp, QuickTool};
 
 const FIXTURE: &[u8] = b"%PDF-1.7
 1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
@@ -12,9 +12,9 @@ const FIXTURE: &[u8] = b"%PDF-1.7
 trailer << /Root 1 0 R >>
 %%EOF";
 
-fn harness() -> Harness<'static, FreakReaderApp> {
+fn harness() -> Harness<'static, PiDFApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
-        let mut app = FreakReaderApp::new();
+        let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("doc.pdf", None, FIXTURE.to_vec()).unwrap();
         app.set_option("left", "closed").unwrap();
@@ -25,7 +25,7 @@ fn harness() -> Harness<'static, FreakReaderApp> {
     h
 }
 
-fn size(h: &Harness<'static, FreakReaderApp>, page: usize) -> (f32, f32) {
+fn size(h: &Harness<'static, PiDFApp>, page: usize) -> (f32, f32) {
     let s = h.state();
     let p = &s.session.get(s.views[0].id).unwrap().info.pages[page];
     (p.width, p.height)
@@ -42,9 +42,9 @@ fn the_crop_tool_crops_to_the_dragged_rectangle_then_returns_to_select() {
 
 #[test]
 fn crop_is_refused_when_page_assembly_is_forbidden() {
-    let mut doc = freakreader_cos::Document::open(std::sync::Arc::new(FIXTURE.to_vec())).unwrap();
-    doc.set_encryption(&freakreader_cos::NewEncryption {
-        algorithm: freakreader_cos::Algorithm::Aes256,
+    let mut doc = pidf_cos::Document::open(std::sync::Arc::new(FIXTURE.to_vec())).unwrap();
+    doc.set_encryption(&pidf_cos::NewEncryption {
+        algorithm: pidf_cos::Algorithm::Aes256,
         user_password: "",
         owner_password: "owner",
         permissions: 0b0100,
@@ -52,9 +52,9 @@ fn crop_is_refused_when_page_assembly_is_forbidden() {
         seed: [5; 32],
     })
     .unwrap();
-    let bytes = freakreader_cos::write_full(&doc, &Default::default()).unwrap();
+    let bytes = pidf_cos::write_full(&doc, &Default::default()).unwrap();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_| {
-        let mut app = FreakReaderApp::new();
+        let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("restricted.pdf", None, bytes).unwrap();
         app.set_option("left", "closed").unwrap();
@@ -66,7 +66,7 @@ fn crop_is_refused_when_page_assembly_is_forbidden() {
     assert_eq!(size(&h, 0), (300.0, 400.0));
 }
 
-fn crop_middle_half(h: &mut Harness<'static, FreakReaderApp>) {
+fn crop_middle_half(h: &mut Harness<'static, PiDFApp>) {
     let r = h.state().views[0].page_screen_rect(0).unwrap();
     // The middle half of the page in both directions.
     let (a, b) = (r.min + r.size() * 0.25, r.min + r.size() * 0.75);

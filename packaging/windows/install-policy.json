@@ -1,12 +1,12 @@
 {
-  "id": "freakreader",
-  "name": "FreakReader",
+  "id": "pidf",
+  "name": "PiDF",
   "upgradeCode": "91AB6D34-2F72-4841-9ABF-49EA44019617",
   "sources": [
-    "freakreader.wxs",
+    "pidf.wxs",
     "installer-ui.wxs"
   ],
-  "icon": "assets/app-icon/freakreader.ico",
+  "icon": "assets/app-icon/pidf.ico",
   "localization": [],
   "extensions": [],
   "payloads": [
@@ -14,315 +14,315 @@
     "LICENSE-MIT",
     "LICENSE-document.txt",
     "NOTICE",
-    "freakreader-cli.exe",
-    "freakreader.exe"
+    "pidf-cli.exe",
+    "pidf.exe"
   ],
   "registry": [
     [
       "-1",
-      "Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\freakreader.exe",
+      "Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\pidf.exe",
       "",
-      "[#FreakReaderExe]"
+      "[#PiDFExe]"
     ],
     [
       "-1",
-      "Software\\Classes\\FreakReader.Document",
+      "Software\\Classes\\PiDF.Document",
       "",
       "PDF Document"
     ],
     [
       "-1",
-      "Software\\Classes\\FreakReader.Document\\DefaultIcon",
+      "Software\\Classes\\PiDF.Document\\DefaultIcon",
       "",
-      "\"[#FreakReaderExe]\",-2"
+      "\"[#PiDFExe]\",-2"
     ],
     [
       "-1",
-      "Software\\Classes\\FreakReader.Document\\shell\\open\\command",
+      "Software\\Classes\\PiDF.Document\\shell\\open\\command",
       "",
-      "\"[#FreakReaderExe]\" \"%1\""
+      "\"[#PiDFExe]\" \"%1\""
     ],
     [
       "-1",
-      "Software\\Classes\\FreakReader.Document",
+      "Software\\Classes\\PiDF.Document",
       "TypeOverlay",
       ""
     ],
     [
       "-1",
       "Software\\Classes\\.pdf\\OpenWithProgids",
-      "FreakReader.Document",
+      "PiDF.Document",
       ""
     ],
     [
       "-1",
-      "Software\\Classes\\Applications\\freakreader.exe",
+      "Software\\Classes\\Applications\\pidf.exe",
       "FriendlyAppName",
-      "FreakReader"
+      "PiDF"
     ],
     [
       "-1",
-      "Software\\Classes\\Applications\\freakreader.exe\\DefaultIcon",
+      "Software\\Classes\\Applications\\pidf.exe\\DefaultIcon",
       "",
-      "\"[#FreakReaderExe]\",-2"
+      "\"[#PiDFExe]\",-2"
     ],
     [
       "-1",
-      "Software\\Classes\\Applications\\freakreader.exe\\SupportedTypes",
+      "Software\\Classes\\Applications\\pidf.exe\\SupportedTypes",
       ".pdf",
       ""
     ],
     [
       "-1",
-      "Software\\Classes\\Applications\\freakreader.exe\\shell\\open\\command",
+      "Software\\Classes\\Applications\\pidf.exe\\shell\\open\\command",
       "",
-      "\"[#FreakReaderExe]\" \"%1\""
+      "\"[#PiDFExe]\" \"%1\""
     ],
     [
       "-1",
-      "Software\\FreakReader\\Capabilities",
+      "Software\\PiDF\\Capabilities",
       "ApplicationName",
-      "FreakReader"
+      "PiDF"
     ],
     [
       "-1",
-      "Software\\FreakReader\\Capabilities",
+      "Software\\PiDF\\Capabilities",
       "ApplicationDescription",
       "Open-source PDF workbench"
     ],
     [
       "-1",
-      "Software\\FreakReader\\Capabilities",
+      "Software\\PiDF\\Capabilities",
       "ApplicationIcon",
-      "[#FreakReaderExe],0"
+      "[#PiDFExe],0"
     ],
     [
       "-1",
-      "Software\\FreakReader\\Capabilities\\FileAssociations",
+      "Software\\PiDF\\Capabilities\\FileAssociations",
       ".pdf",
-      "FreakReader.Document"
+      "PiDF.Document"
     ],
     [
       "-1",
       "Software\\RegisteredApplications",
-      "FreakReader",
-      "Software\\FreakReader\\Capabilities"
+      "PiDF",
+      "Software\\PiDF\\Capabilities"
     ],
     [
       "-1",
-      "Software\\FreakReader\\Shortcuts",
+      "Software\\PiDF\\Shortcuts",
       "StartMenu",
       "#1"
     ],
     [
       "-1",
-      "Software\\FreakReader\\Shortcuts",
+      "Software\\PiDF\\Shortcuts",
       "Desktop",
       "#1"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.pdf\\shell\\FreakReader.Edit",
+      "Software\\Classes\\SystemFileAssociations\\.pdf\\shell\\PiDF.Edit",
       "",
-      "Edit with FreakReader"
+      "Edit with PiDF"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.pdf\\shell\\FreakReader.Edit",
+      "Software\\Classes\\SystemFileAssociations\\.pdf\\shell\\PiDF.Edit",
       "Icon",
-      "\"[#FreakReaderExe]\",0"
+      "\"[#PiDFExe]\",0"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.pdf\\shell\\FreakReader.Edit",
+      "Software\\Classes\\SystemFileAssociations\\.pdf\\shell\\PiDF.Edit",
       "MultiSelectModel",
       "Document"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.pdf\\shell\\FreakReader.Edit\\command",
+      "Software\\Classes\\SystemFileAssociations\\.pdf\\shell\\PiDF.Edit\\command",
       "",
-      "\"[#FreakReaderExe]\" \"%1\""
+      "\"[#PiDFExe]\" \"%1\""
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.png\\shell\\FreakReader.CreatePdf",
+      "Software\\Classes\\SystemFileAssociations\\.png\\shell\\PiDF.CreatePdf",
       "",
-      "Create PDF with FreakReader\u2026"
+      "Create PDF with PiDF\u2026"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.png\\shell\\FreakReader.CreatePdf",
+      "Software\\Classes\\SystemFileAssociations\\.png\\shell\\PiDF.CreatePdf",
       "MultiSelectModel",
       "Single"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.png\\shell\\FreakReader.CreatePdf\\command",
+      "Software\\Classes\\SystemFileAssociations\\.png\\shell\\PiDF.CreatePdf\\command",
       "",
-      "\"[#FreakReaderExe]\" --create-images \"%1\""
+      "\"[#PiDFExe]\" --create-images \"%1\""
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.jpg\\shell\\FreakReader.CreatePdf",
+      "Software\\Classes\\SystemFileAssociations\\.jpg\\shell\\PiDF.CreatePdf",
       "",
-      "Create PDF with FreakReader\u2026"
+      "Create PDF with PiDF\u2026"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.jpg\\shell\\FreakReader.CreatePdf",
+      "Software\\Classes\\SystemFileAssociations\\.jpg\\shell\\PiDF.CreatePdf",
       "MultiSelectModel",
       "Single"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.jpg\\shell\\FreakReader.CreatePdf\\command",
+      "Software\\Classes\\SystemFileAssociations\\.jpg\\shell\\PiDF.CreatePdf\\command",
       "",
-      "\"[#FreakReaderExe]\" --create-images \"%1\""
+      "\"[#PiDFExe]\" --create-images \"%1\""
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.jpeg\\shell\\FreakReader.CreatePdf",
+      "Software\\Classes\\SystemFileAssociations\\.jpeg\\shell\\PiDF.CreatePdf",
       "",
-      "Create PDF with FreakReader\u2026"
+      "Create PDF with PiDF\u2026"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.jpeg\\shell\\FreakReader.CreatePdf",
+      "Software\\Classes\\SystemFileAssociations\\.jpeg\\shell\\PiDF.CreatePdf",
       "MultiSelectModel",
       "Single"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.jpeg\\shell\\FreakReader.CreatePdf\\command",
+      "Software\\Classes\\SystemFileAssociations\\.jpeg\\shell\\PiDF.CreatePdf\\command",
       "",
-      "\"[#FreakReaderExe]\" --create-images \"%1\""
+      "\"[#PiDFExe]\" --create-images \"%1\""
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.tif\\shell\\FreakReader.CreatePdf",
+      "Software\\Classes\\SystemFileAssociations\\.tif\\shell\\PiDF.CreatePdf",
       "",
-      "Create PDF with FreakReader\u2026"
+      "Create PDF with PiDF\u2026"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.tif\\shell\\FreakReader.CreatePdf",
+      "Software\\Classes\\SystemFileAssociations\\.tif\\shell\\PiDF.CreatePdf",
       "MultiSelectModel",
       "Single"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.tif\\shell\\FreakReader.CreatePdf\\command",
+      "Software\\Classes\\SystemFileAssociations\\.tif\\shell\\PiDF.CreatePdf\\command",
       "",
-      "\"[#FreakReaderExe]\" --create-images \"%1\""
+      "\"[#PiDFExe]\" --create-images \"%1\""
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.tiff\\shell\\FreakReader.CreatePdf",
+      "Software\\Classes\\SystemFileAssociations\\.tiff\\shell\\PiDF.CreatePdf",
       "",
-      "Create PDF with FreakReader\u2026"
+      "Create PDF with PiDF\u2026"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.tiff\\shell\\FreakReader.CreatePdf",
+      "Software\\Classes\\SystemFileAssociations\\.tiff\\shell\\PiDF.CreatePdf",
       "MultiSelectModel",
       "Single"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.tiff\\shell\\FreakReader.CreatePdf\\command",
+      "Software\\Classes\\SystemFileAssociations\\.tiff\\shell\\PiDF.CreatePdf\\command",
       "",
-      "\"[#FreakReaderExe]\" --create-images \"%1\""
+      "\"[#PiDFExe]\" --create-images \"%1\""
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.gif\\shell\\FreakReader.CreatePdf",
+      "Software\\Classes\\SystemFileAssociations\\.gif\\shell\\PiDF.CreatePdf",
       "",
-      "Create PDF with FreakReader\u2026"
+      "Create PDF with PiDF\u2026"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.gif\\shell\\FreakReader.CreatePdf",
+      "Software\\Classes\\SystemFileAssociations\\.gif\\shell\\PiDF.CreatePdf",
       "MultiSelectModel",
       "Single"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.gif\\shell\\FreakReader.CreatePdf\\command",
+      "Software\\Classes\\SystemFileAssociations\\.gif\\shell\\PiDF.CreatePdf\\command",
       "",
-      "\"[#FreakReaderExe]\" --create-images \"%1\""
+      "\"[#PiDFExe]\" --create-images \"%1\""
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.bmp\\shell\\FreakReader.CreatePdf",
+      "Software\\Classes\\SystemFileAssociations\\.bmp\\shell\\PiDF.CreatePdf",
       "",
-      "Create PDF with FreakReader\u2026"
+      "Create PDF with PiDF\u2026"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.bmp\\shell\\FreakReader.CreatePdf",
+      "Software\\Classes\\SystemFileAssociations\\.bmp\\shell\\PiDF.CreatePdf",
       "MultiSelectModel",
       "Single"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.bmp\\shell\\FreakReader.CreatePdf\\command",
+      "Software\\Classes\\SystemFileAssociations\\.bmp\\shell\\PiDF.CreatePdf\\command",
       "",
-      "\"[#FreakReaderExe]\" --create-images \"%1\""
+      "\"[#PiDFExe]\" --create-images \"%1\""
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.jp2\\shell\\FreakReader.CreatePdf",
+      "Software\\Classes\\SystemFileAssociations\\.jp2\\shell\\PiDF.CreatePdf",
       "",
-      "Create PDF with FreakReader\u2026"
+      "Create PDF with PiDF\u2026"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.jp2\\shell\\FreakReader.CreatePdf",
+      "Software\\Classes\\SystemFileAssociations\\.jp2\\shell\\PiDF.CreatePdf",
       "MultiSelectModel",
       "Single"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.jp2\\shell\\FreakReader.CreatePdf\\command",
+      "Software\\Classes\\SystemFileAssociations\\.jp2\\shell\\PiDF.CreatePdf\\command",
       "",
-      "\"[#FreakReaderExe]\" --create-images \"%1\""
+      "\"[#PiDFExe]\" --create-images \"%1\""
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.j2k\\shell\\FreakReader.CreatePdf",
+      "Software\\Classes\\SystemFileAssociations\\.j2k\\shell\\PiDF.CreatePdf",
       "",
-      "Create PDF with FreakReader\u2026"
+      "Create PDF with PiDF\u2026"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.j2k\\shell\\FreakReader.CreatePdf",
+      "Software\\Classes\\SystemFileAssociations\\.j2k\\shell\\PiDF.CreatePdf",
       "MultiSelectModel",
       "Single"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.j2k\\shell\\FreakReader.CreatePdf\\command",
+      "Software\\Classes\\SystemFileAssociations\\.j2k\\shell\\PiDF.CreatePdf\\command",
       "",
-      "\"[#FreakReaderExe]\" --create-images \"%1\""
+      "\"[#PiDFExe]\" --create-images \"%1\""
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.jpx\\shell\\FreakReader.CreatePdf",
+      "Software\\Classes\\SystemFileAssociations\\.jpx\\shell\\PiDF.CreatePdf",
       "",
-      "Create PDF with FreakReader\u2026"
+      "Create PDF with PiDF\u2026"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.jpx\\shell\\FreakReader.CreatePdf",
+      "Software\\Classes\\SystemFileAssociations\\.jpx\\shell\\PiDF.CreatePdf",
       "MultiSelectModel",
       "Single"
     ],
     [
       "-1",
-      "Software\\Classes\\SystemFileAssociations\\.jpx\\shell\\FreakReader.CreatePdf\\command",
+      "Software\\Classes\\SystemFileAssociations\\.jpx\\shell\\PiDF.CreatePdf\\command",
       "",
-      "\"[#FreakReaderExe]\" --create-images \"%1\""
+      "\"[#PiDFExe]\" --create-images \"%1\""
     ]
   ],
   "mode": "dualScope"

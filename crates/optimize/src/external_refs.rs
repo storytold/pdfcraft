@@ -18,7 +18,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use freakreader_cos::{Dict, Document, ObjRef, Object};
+use pidf_cos::{Dict, Document, ObjRef, Object};
 
 use crate::OptimizeError;
 

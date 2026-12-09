@@ -2,8 +2,8 @@
 use serde_json::{Value, json};
 
 use crate::{Args, Automation, Content, Result, ToolError, failed, info, rendered_content, tools};
-use freakreader_engine::commands;
-use freakreader_render::{RenderRequest, RequestKind};
+use pidf_engine::commands;
+use pidf_render::{RenderRequest, RequestKind};
 
 /// The most steps one `command_batch` runs.
 pub(crate) const MAX_BATCH_STEPS: usize = 1000;

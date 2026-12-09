@@ -15,8 +15,8 @@
 //! the joined stream)`; rectangles inside a form XObject carry the `Do` operator's position.
 //! Positions compare lexicographically in paint order.
 
-use freakreader_content::{Matrix, Op, Pieces, ops};
-use freakreader_cos::{DecodeBudget, Dict, Document, Object};
+use pidf_content::{Matrix, Op, Pieces, ops};
+use pidf_cos::{DecodeBudget, Dict, Document, Object};
 
 use crate::AuditError;
 

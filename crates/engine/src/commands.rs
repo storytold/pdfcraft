@@ -438,8 +438,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("prepress.hairlines", "Fix hairlines…", None, None, Modification, "minus"),
     c("page.properties", "Page properties…", PAGES, None, Modification, "info"),
     c("help.shortcuts", "Keyboard shortcuts", HELP, None, Nothing, "circle-help"),
-    c("help.github", "FreakReader on GitHub", HELP, None, Nothing, "code-xml"),
-    c("help.about", "About FreakReader", HELP, None, Nothing, "info"),
+    c("help.github", "PiDF on GitHub", HELP, None, Nothing, "code-xml"),
+    c("help.about", "About PiDF", HELP, None, Nothing, "info"),
 ];
 
 pub fn command(id: &str) -> Option<&'static CommandSpec> {

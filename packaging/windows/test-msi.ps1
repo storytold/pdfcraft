@@ -2,7 +2,7 @@
 .SYNOPSIS
   Check the compiled MSI's install scope, publisher, shortcuts, native UI and OCR models, without installing it.
 .EXAMPLE
-  pwsh packaging/windows/test-msi.ps1 dist/release/freakreader-0.2.1-windows-x64.msi
+  pwsh packaging/windows/test-msi.ps1 dist/release/pidf-0.2.1-windows-x64.msi
 #>
 param(
   [Parameter(Mandatory)] [string] $Path,
@@ -44,7 +44,7 @@ function Assert-NoRow([string] $Sql, [string] $What) {
 if ($LASTEXITCODE -ne 0) { throw 'Dual-scope installer contract failed.' }
 $Installer.UILevel = 2
 $manufacturer = Read-Row 'SELECT `Value` FROM `Property` WHERE `Property` = ''Manufacturer''' 1
-Assert-Equal $manufacturer[0] 'FreakReader' 'MSI manufacturer'
+Assert-Equal $manufacturer[0] 'PiDF' 'MSI manufacturer'
 
 # Embedded craft-fonts must ship their OFL notices; a build without them must not claim any.
 # Check the compiled File table, not only the WiX source, so a staging or component-group mistake
@@ -73,15 +73,15 @@ $status = Read-Row 'SELECT `Text` FROM `Control` WHERE `Dialog_` = ''InstallProg
 Assert-Equal $status[0] 'Please wait while setup completes.' 'Persistent progress message'
 Assert-NoRow 'SELECT `Event` FROM `EventMapping` WHERE `Dialog_` = ''InstallProgress'' AND `Control_` = ''Status''' 'progress text subscription'
 
-# Plain (non-advertised) shortcuts to freakreader.exe, each in its own component and with no Icon
+# Plain (non-advertised) shortcuts to pidf.exe, each in its own component and with no Icon
 # table entry, so the shell takes the exe's own icon and a pin keeps it across updates. The
 # desktop one is gated by INSTALLDESKTOPSHORTCUT, which is secure so the UI choice reaches the
 # elevated install.
-foreach ($entry in @(@('StartMenuShortcut', 'ProgramMenuFolder', 'FreakReaderStartMenuShortcut', ''),
-                     @('DesktopShortcut', 'DesktopFolder', 'FreakReaderDesktopShortcut', 'INSTALLDESKTOPSHORTCUT = 1'))) {
+foreach ($entry in @(@('StartMenuShortcut', 'ProgramMenuFolder', 'PiDFStartMenuShortcut', ''),
+                     @('DesktopShortcut', 'DesktopFolder', 'PiDFDesktopShortcut', 'INSTALLDESKTOPSHORTCUT = 1'))) {
   $row = Read-Row ('SELECT `Directory_`, `Target`, `Icon_`, `WkDir`, `Component_` FROM `Shortcut` WHERE `Shortcut` = ''' + $entry[0] + '''') 5
   Assert-Equal $row[0] $entry[1] "$($entry[0]) directory"
-  Assert-Equal $row[1] '[#FreakReaderExe]' "$($entry[0]) target"
+  Assert-Equal $row[1] '[#PiDFExe]' "$($entry[0]) target"
   Assert-Equal $row[2] '' "$($entry[0]) icon"
   Assert-Equal $row[3] 'INSTALLFOLDER' "$($entry[0]) working directory"
   Assert-Equal $row[4] $entry[2] "$($entry[0]) component"
@@ -132,7 +132,7 @@ function Assert-KeptOnUpdate([string] $Property, [string] $Release, [string] $Fo
     if ($session) { [void] [Runtime.InteropServices.Marshal]::FinalReleaseComObject($session) }
   }
 }
-Assert-KeptOnUpdate 'INSTALLDESKTOPSHORTCUT' 'WIX_UPGRADE_DETECTED' 'EXISTINGDESKTOPSHORTCUT' 'C:\Users\Public\Desktop\FreakReader.lnk' 'FreakReaderDesktopShortcut' 'Desktop shortcut'
+Assert-KeptOnUpdate 'INSTALLDESKTOPSHORTCUT' 'WIX_UPGRADE_DETECTED' 'EXISTINGDESKTOPSHORTCUT' 'C:\Users\Public\Desktop\PiDF.lnk' 'PiDFDesktopShortcut' 'Desktop shortcut'
 $secure = Read-Row 'SELECT `Value` FROM `Property` WHERE `Property` = ''SecureCustomProperties''' 1
 if (($secure[0] -split ';') -notcontains 'INSTALLDESKTOPSHORTCUT') { throw "INSTALLDESKTOPSHORTCUT is not secure: '$($secure[0])'" }
 $checkbox = Read-Row 'SELECT `Type`, `Property`, `Text` FROM `Control` WHERE `Dialog_` = ''InstallWelcome'' AND `Control` = ''DesktopShortcut''' 3
@@ -141,8 +141,8 @@ Assert-Equal $checkbox[1] 'INSTALLDESKTOPSHORTCUT' 'Welcome checkbox property'
 if ($checkbox[2] -notmatch 'desktop shortcut') { throw "Welcome checkbox label: '$($checkbox[2])'" }
 $checked = Read-Row 'SELECT `Value` FROM `CheckBox` WHERE `Property` = ''INSTALLDESKTOPSHORTCUT''' 1
 Assert-Equal $checked[0] '1' 'Welcome checkbox value'
-$app = Read-Row 'SELECT `KeyPath` FROM `Component` WHERE `Component` = ''FreakReaderApp''' 1
-Assert-Equal $app[0] 'FreakReaderExe' 'Shortcut executable key path'
+$app = Read-Row 'SELECT `KeyPath` FROM `Component` WHERE `Component` = ''PiDFApp''' 1
+Assert-Equal $app[0] 'PiDFExe' 'Shortcut executable key path'
 $scope = Read-Row 'SELECT `Value` FROM `Property` WHERE `Property` = ''ALLUSERS''' 1
 Assert-Equal $scope[0] '2' 'Dual-scope shortcut package'
 
@@ -177,7 +177,7 @@ function Assert-MenuSearch([string] $Found, [string] $Key, [string] $Release, [s
   if (($secure[0] -split ';') -notcontains $Release) { throw "$Release is not secure: '$($secure[0])'" }
 }
 # The old version is removed before the new one is installed, so rows that moved between components
-# (the image menu left FreakReaderApp after 0.7.1) are removed with it rather than orphaned.
+# (the image menu left PiDFApp after 0.7.1) are removed with it rather than orphaned.
 $validate = Read-Row 'SELECT `Sequence` FROM `InstallExecuteSequence` WHERE `Action` = ''InstallValidate''' 1
 $remove = Read-Row 'SELECT `Sequence` FROM `InstallExecuteSequence` WHERE `Action` = ''RemoveExistingProducts''' 1
 $initialize = Read-Row 'SELECT `Sequence` FROM `InstallExecuteSequence` WHERE `Action` = ''InstallInitialize''' 1
@@ -188,58 +188,58 @@ if ([int] $remove[0] -le [int] $validate[0] -or [int] $remove[0] -ge [int] $init
 # Image context menu (#190) opens the DPI chooser. Its own component, gated by INSTALLIMAGECONTEXTMENU
 # (on for a first install, kept on update only while present, secure), with the .png label as key
 # path so uninstall removes every row. No image default association is changed.
-$imageKey = 'Software\Classes\SystemFileAssociations\.png\shell\FreakReader.CreatePdf'
+$imageKey = 'Software\Classes\SystemFileAssociations\.png\shell\PiDF.CreatePdf'
 foreach ($ext in @('png', 'jpg', 'jpeg', 'tif', 'tiff', 'gif', 'bmp', 'jp2', 'j2k', 'jpx')) {
-  $key = 'Software\Classes\SystemFileAssociations\.' + $ext + '\shell\FreakReader.CreatePdf'
+  $key = 'Software\Classes\SystemFileAssociations\.' + $ext + '\shell\PiDF.CreatePdf'
   $menu = Read-Row ('SELECT `Value`, `Component_`, `Root` FROM `Registry` WHERE `Key` = ''' + $key + ''' AND `Name` IS NULL') 3
-  Assert-Equal $menu[0] 'Create PDF with FreakReader…' "$ext context menu label"
-  Assert-Equal $menu[1] 'FreakReaderImageContextMenu' "$ext context menu component"
+  Assert-Equal $menu[0] 'Create PDF with PiDF…' "$ext context menu label"
+  Assert-Equal $menu[1] 'PiDFImageContextMenu' "$ext context menu component"
   Assert-Equal $menu[2] '-1' "$ext context menu context-sensitive root"
   $command = Read-Row ('SELECT `Value`, `Component_` FROM `Registry` WHERE `Key` = ''' + $key + '\command''') 2
-  Assert-Equal $command[0] '"[#FreakReaderExe]" --create-images "%1"' "$ext context menu command"
-  Assert-Equal $command[1] 'FreakReaderImageContextMenu' "$ext context menu command component"
+  Assert-Equal $command[0] '"[#PiDFExe]" --create-images "%1"' "$ext context menu command"
+  Assert-Equal $command[1] 'PiDFImageContextMenu' "$ext context menu command component"
   $selection = Read-Row ('SELECT `Value`, `Component_` FROM `Registry` WHERE `Key` = ''' + $key + ''' AND `Name` = ''MultiSelectModel''') 2
   Assert-Equal $selection[0] 'Single' "$ext context menu selection"
-  Assert-Equal $selection[1] 'FreakReaderImageContextMenu' "$ext context menu selection component"
+  Assert-Equal $selection[1] 'PiDFImageContextMenu' "$ext context menu selection component"
 }
-$view = $Database.OpenView('SELECT `Key` FROM `Registry` WHERE `Component_` = ''FreakReaderApp''')
+$view = $Database.OpenView('SELECT `Key` FROM `Registry` WHERE `Component_` = ''PiDFApp''')
 try {
   [void] $view.Execute()
   while ($record = $view.Fetch()) {
-    if ($record.StringData(1) -match 'FreakReader\.CreatePdf') { throw "image menu row left in FreakReaderApp: $($record.StringData(1))" }
+    if ($record.StringData(1) -match 'PiDF\.CreatePdf') { throw "image menu row left in PiDFApp: $($record.StringData(1))" }
   }
 } finally { [void] $view.Close() }
 $imageKeyPath = Read-Row ('SELECT `Registry` FROM `Registry` WHERE `Key` = ''' + $imageKey + ''' AND `Name` IS NULL') 1
-$imageComponent = Read-Row 'SELECT `KeyPath`, `Attributes` FROM `Component` WHERE `Component` = ''FreakReaderImageContextMenu''' 2
+$imageComponent = Read-Row 'SELECT `KeyPath`, `Attributes` FROM `Component` WHERE `Component` = ''PiDFImageContextMenu''' 2
 Assert-Equal $imageComponent[0] $imageKeyPath[0] 'Image context menu key path'
 # msidbComponentAttributesRegistryKeyPath (4).
 if (([int] $imageComponent[1] -band 4) -eq 0) { throw "Image context menu key path is not a registry value: attributes $($imageComponent[1])" }
-Assert-KeptOnUpdate 'INSTALLIMAGECONTEXTMENU' 'IMAGECONTEXTMENURELEASE' 'EXISTINGIMAGECONTEXTMENU' 'Create PDF with FreakReader…' 'FreakReaderImageContextMenu' 'Image context menu'
+Assert-KeptOnUpdate 'INSTALLIMAGECONTEXTMENU' 'IMAGECONTEXTMENURELEASE' 'EXISTINGIMAGECONTEXTMENU' 'Create PDF with PiDF…' 'PiDFImageContextMenu' 'Image context menu'
 Assert-MenuSearch 'EXISTINGIMAGECONTEXTMENU' $imageKey 'IMAGECONTEXTMENURELEASE' '0.4.0' 'Image context menu'
 if (($secure[0] -split ';') -notcontains 'INSTALLIMAGECONTEXTMENU') { throw "INSTALLIMAGECONTEXTMENU is not secure: '$($secure[0])'" }
 
-# PDF context menu (#682): "Edit with FreakReader" opens the file in FreakReader. Its own component, gated
+# PDF context menu (#682): "Edit with PiDF" opens the file in PiDF. Its own component, gated
 # by INSTALLPDFCONTEXTMENU (on for a first install, kept on update only while present, secure, welcome
-# checkbox), with its menu value as key path so uninstall removes it. Several selected PDFs each start freakreader.exe "%1" (Document), which the
+# checkbox), with its menu value as key path so uninstall removes it. Several selected PDFs each start pidf.exe "%1" (Document), which the
 # single-instance hand-off opens as tabs. The .pdf default is never set, so the user's default app
 # stays.
-$pdfKey = 'Software\Classes\SystemFileAssociations\.pdf\shell\FreakReader.Edit'
+$pdfKey = 'Software\Classes\SystemFileAssociations\.pdf\shell\PiDF.Edit'
 $pdfMenu = Read-Row ('SELECT `Registry`, `Value`, `Component_`, `Root` FROM `Registry` WHERE `Key` = ''' + $pdfKey + ''' AND `Name` IS NULL') 4
-Assert-Equal $pdfMenu[1] 'Edit with FreakReader' 'PDF context menu label'
-Assert-Equal $pdfMenu[2] 'FreakReaderPdfContextMenu' 'PDF context menu component'
+Assert-Equal $pdfMenu[1] 'Edit with PiDF' 'PDF context menu label'
+Assert-Equal $pdfMenu[2] 'PiDFPdfContextMenu' 'PDF context menu component'
 Assert-Equal $pdfMenu[3] '-1' 'PDF context menu context-sensitive root'
-foreach ($value in @(@('Icon', '"[#FreakReaderExe]",0'), @('MultiSelectModel', 'Document'))) {
+foreach ($value in @(@('Icon', '"[#PiDFExe]",0'), @('MultiSelectModel', 'Document'))) {
   $row = Read-Row ('SELECT `Value`, `Component_` FROM `Registry` WHERE `Key` = ''' + $pdfKey + ''' AND `Name` = ''' + $value[0] + '''') 2
   Assert-Equal $row[0] $value[1] "PDF context menu $($value[0])"
-  Assert-Equal $row[1] 'FreakReaderPdfContextMenu' "PDF context menu $($value[0]) component"
+  Assert-Equal $row[1] 'PiDFPdfContextMenu' "PDF context menu $($value[0]) component"
 }
 $pdfCommand = Read-Row ('SELECT `Value`, `Component_` FROM `Registry` WHERE `Key` = ''' + $pdfKey + '\command''') 2
-Assert-Equal $pdfCommand[0] '"[#FreakReaderExe]" "%1"' 'PDF context menu command'
-Assert-Equal $pdfCommand[1] 'FreakReaderPdfContextMenu' 'PDF context menu command component'
-$pdfComponent = Read-Row 'SELECT `Condition`, `KeyPath` FROM `Component` WHERE `Component` = ''FreakReaderPdfContextMenu''' 2
+Assert-Equal $pdfCommand[0] '"[#PiDFExe]" "%1"' 'PDF context menu command'
+Assert-Equal $pdfCommand[1] 'PiDFPdfContextMenu' 'PDF context menu command component'
+$pdfComponent = Read-Row 'SELECT `Condition`, `KeyPath` FROM `Component` WHERE `Component` = ''PiDFPdfContextMenu''' 2
 Assert-Equal $pdfComponent[0] 'INSTALLPDFCONTEXTMENU = 1' 'PDF context menu condition'
 Assert-Equal $pdfComponent[1] $pdfMenu[0] 'PDF context menu key path'
-Assert-KeptOnUpdate 'INSTALLPDFCONTEXTMENU' 'PDFCONTEXTMENURELEASE' 'EXISTINGPDFCONTEXTMENU' 'Edit with FreakReader' 'FreakReaderPdfContextMenu' 'PDF context menu'
+Assert-KeptOnUpdate 'INSTALLPDFCONTEXTMENU' 'PDFCONTEXTMENURELEASE' 'EXISTINGPDFCONTEXTMENU' 'Edit with PiDF' 'PiDFPdfContextMenu' 'PDF context menu'
 Assert-MenuSearch 'EXISTINGPDFCONTEXTMENU' $pdfKey 'PDFCONTEXTMENURELEASE' '0.7.1' 'PDF context menu'
 if (($secure[0] -split ';') -notcontains 'INSTALLPDFCONTEXTMENU') { throw "INSTALLPDFCONTEXTMENU is not secure: '$($secure[0])'" }
 $pdfCheckbox = Read-Row 'SELECT `Type`, `Property`, `Text` FROM `Control` WHERE `Dialog_` = ''InstallWelcome'' AND `Control` = ''PdfContextMenu''' 3
@@ -249,22 +249,22 @@ if ($pdfCheckbox[2] -notmatch '&Edit' -or $pdfCheckbox[2] -notmatch 'Combine fil
 $pdfChecked = Read-Row 'SELECT `Value` FROM `CheckBox` WHERE `Property` = ''INSTALLPDFCONTEXTMENU''' 1
 Assert-Equal $pdfChecked[0] '1' 'Welcome PDF context-menu value'
 Assert-NoRow 'SELECT `Registry` FROM `Registry` WHERE `Key` = ''Software\Classes\.pdf'' AND `Name` IS NULL' '.pdf default app'
-# "Combine files in FreakReader" (#585): in the PDF menu's component, so the one switch covers both
-# verbs. Each selected file starts `freakreader --combine "<file>"` (Document), and the running
-# FreakReader collects them into its Combine files tab.
-$combineKey = 'Software\Classes\SystemFileAssociations\.pdf\shell\FreakReader.Combine'
+# "Combine files in PiDF" (#585): in the PDF menu's component, so the one switch covers both
+# verbs. Each selected file starts `pidf --combine "<file>"` (Document), and the running
+# PiDF collects them into its Combine files tab.
+$combineKey = 'Software\Classes\SystemFileAssociations\.pdf\shell\PiDF.Combine'
 $combineMenu = Read-Row ('SELECT `Value`, `Component_`, `Root` FROM `Registry` WHERE `Key` = ''' + $combineKey + ''' AND `Name` IS NULL') 3
-Assert-Equal $combineMenu[0] 'Combine files in FreakReader' 'Combine verb label'
-Assert-Equal $combineMenu[1] 'FreakReaderPdfContextMenu' 'Combine verb component'
+Assert-Equal $combineMenu[0] 'Combine files in PiDF' 'Combine verb label'
+Assert-Equal $combineMenu[1] 'PiDFPdfContextMenu' 'Combine verb component'
 Assert-Equal $combineMenu[2] '-1' 'Combine verb context-sensitive root'
-foreach ($value in @(@('Icon', '"[#FreakReaderExe]",0'), @('MultiSelectModel', 'Document'))) {
+foreach ($value in @(@('Icon', '"[#PiDFExe]",0'), @('MultiSelectModel', 'Document'))) {
   $row = Read-Row ('SELECT `Value`, `Component_` FROM `Registry` WHERE `Key` = ''' + $combineKey + ''' AND `Name` = ''' + $value[0] + '''') 2
   Assert-Equal $row[0] $value[1] "Combine verb $($value[0])"
-  Assert-Equal $row[1] 'FreakReaderPdfContextMenu' "Combine verb $($value[0]) component"
+  Assert-Equal $row[1] 'PiDFPdfContextMenu' "Combine verb $($value[0]) component"
 }
 $combineCommand = Read-Row ('SELECT `Value`, `Component_` FROM `Registry` WHERE `Key` = ''' + $combineKey + '\command''') 2
-Assert-Equal $combineCommand[0] '"[#FreakReaderExe]" --combine "%1"' 'Combine verb command'
-Assert-Equal $combineCommand[1] 'FreakReaderPdfContextMenu' 'Combine verb command component'
+Assert-Equal $combineCommand[0] '"[#PiDFExe]" --combine "%1"' 'Combine verb command'
+Assert-Equal $combineCommand[1] 'PiDFPdfContextMenu' 'Combine verb command component'
 
 # Install folder (#1139): the welcome dialog's "Install to" row (a PathEdit, and Browse… into a
 # native folder browser) changes the folder install-policy.wxi chose for the scope. Its secure
@@ -305,7 +305,7 @@ foreach ($exit in @(@('InstallComplete', '-1'), @('InstallCancelled', '-2'), @('
 }
 $title = Read-Row 'SELECT `Text` FROM `Control` WHERE `Dialog_` = ''InstallComplete'' AND `Control` = ''Title''' 1
 if ($title[0] -notmatch 'completed successfully') { throw 'Success dialog does not confirm completion' }
-# OCR models (#103): installed into models\ beside freakreader.exe, where the app looks for them.
+# OCR models (#103): installed into models\ beside pidf.exe, where the app looks for them.
 $modelsDir = Read-Row 'SELECT `Directory_Parent`, `DefaultDir` FROM `Directory` WHERE `Directory` = ''ModelsFolder''' 2
 Assert-Equal $modelsDir[0] 'INSTALLFOLDER' 'OCR models folder parent'
 # DefaultDir is `models`, or `SHORT|models` with a generated 8.3 name.

@@ -1,5 +1,5 @@
 [package]
-name = "freakreader-redact-fuzz"
+name = "pidf-redact-fuzz"
 version = "0.0.0"
 publish = false
 edition = "2024"
@@ -8,14 +8,14 @@ license = "MIT OR Apache-2.0"
 [package.metadata]
 cargo-fuzz = true
 
-# Detached from the FreakReader workspace: run with `cargo +nightly fuzz run apply`
+# Detached from the PiDF workspace: run with `cargo +nightly fuzz run apply`
 # from crates/redact/.
 [workspace]
 
 [dependencies]
 libfuzzer-sys = "0.4"
-freakreader-cos = { path = "../../cos" }
-freakreader-redact = { path = ".." }
+pidf-cos = { path = "../../cos" }
+pidf-redact = { path = ".." }
 
 [[bin]]
 name = "apply"

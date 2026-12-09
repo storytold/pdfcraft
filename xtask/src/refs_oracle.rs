@@ -10,8 +10,8 @@
 //! - `report [ARGS]` scores the analysis (`crates/render/examples/refs_oracle.rs`).
 //! - `test` runs the reference oracle's tests.
 //!
-//! The truth comes from DVI ([`freakreader_oracle::tex::refs`] on top of
-//! [`freakreader_oracle::tex::layout`]). Each PDF is compiled again with both bracket packages reduced
+//! The truth comes from DVI ([`pidf_oracle::tex::refs`] on top of
+//! [`pidf_oracle::tex::layout`]). Each PDF is compiled again with both bracket packages reduced
 //! to empty macros and must come out byte-identical; every embedded font must be an AMS Type 1 font
 //! (OFL-1.1); no reference may be left undefined.
 
@@ -19,9 +19,9 @@ use crate::gates::root;
 use crate::layout_oracle::{ADJ, ALIGNS, EQUATIONS, MATH, NOUN, PACKAGE as LAYOUT_PACKAGE, Rng, TITLE_WORDS, sentence, sentences};
 use crate::tex_oracle::{AMS_FONT_DIR, cargo};
 use anyhow::{Context, bail};
-use freakreader_oracle::tex::layout::{self, LayoutTruth, PaperInfo};
-use freakreader_oracle::tex::refs::{self, Anchor, MentionSpec, RefsPaper, RefsTruth, StatementSpec, TargetKind, TargetSpec};
-use freakreader_oracle::tex::{DviPage, Mark, Output, Tex, WorkDir};
+use pidf_oracle::tex::layout::{self, LayoutTruth, PaperInfo};
+use pidf_oracle::tex::refs::{self, Anchor, MentionSpec, RefsPaper, RefsTruth, StatementSpec, TargetKind, TargetSpec};
+use pidf_oracle::tex::{DviPage, Mark, Output, Tex, WorkDir};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -30,7 +30,7 @@ use std::time::Duration;
 
 /// The paper list and the generated files, relative to the repository root.
 pub const DATA_DIR: &str = "crates/render/tests/data/refs/oracle";
-const PACKAGE: &str = "freakreaderrefs.sty";
+const PACKAGE: &str = "pidfrefs.sty";
 /// Most pages one paper may have.
 const MAX_PAGES: usize = 12;
 /// How far the brackets may move a glyph of a paper that loads hyperref, in sp (0.2 pt); without
@@ -73,8 +73,8 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let rest = args.get(1..).unwrap_or_default();
     match args.first().map(String::as_str) {
         Some("generate") => generate(rest),
-        Some("report") => cargo(&["run", "-q", "-p", "freakreader-render", "--example", "refs_oracle", "--"], rest),
-        Some("test") => cargo(&["test", "-p", "freakreader-render", "--test", "it", "refs_oracle", "--"], rest),
+        Some("report") => cargo(&["run", "-q", "-p", "pidf-render", "--example", "refs_oracle", "--"], rest),
+        Some("test") => cargo(&["test", "-p", "pidf-render", "--test", "it", "refs_oracle", "--"], rest),
         _ => bail!("usage: cargo xtask refs-oracle generate [--check] [--keep] [--freeze] | report [ARGS] | test"),
     }
 }
@@ -165,11 +165,11 @@ impl Writer<'_> {
         self.labels.get(key).cloned().with_context(|| format!("paper `{}`: label `{key}` is used before it is set", self.paper.id))
     }
 
-    /// `\freakreaderref{ID}TEXT\freakreaderrefend{}`, recorded.
+    /// `\pidfref{ID}TEXT\pidfrefend{}`, recorded.
     fn bracket(&mut self, text: &str, target: Option<&str>, form: &str) -> String {
         let id = self.mention_id();
         self.mentions.push(MentionSpec { id: id.clone(), target: target.map(str::to_owned), form: form.to_owned() });
-        format!("\\freakreaderref{{{id}}}{text}\\freakreaderrefend{{}}")
+        format!("\\pidfref{{{id}}}{text}\\pidfrefend{{}}")
     }
 
     /// The words of a mention of `key`: `Lemma~\ref{key}`, `Lem.~\ref{key}`, `\eqref{key}`, …
@@ -273,7 +273,7 @@ impl Writer<'_> {
                 let words = self.words(first, form)?;
                 let m = if form == "extra" {
                     let roman = self.rng.pick(&["i", "ii", "iii"]);
-                    format!("{}\\freakreaderextra({roman})\\freakreaderextraend{{}}", self.bracket(&words, Some(first), "extra"))
+                    format!("{}\\pidfextra({roman})\\pidfextraend{{}}", self.bracket(&words, Some(first), "extra"))
                 } else {
                     self.bracket(&words, Some(first), form)
                 };
@@ -301,7 +301,7 @@ impl Writer<'_> {
             proves: None,
             end_mark: false,
         });
-        let _ = write!(self.out, "\n\n\\freakreaderthm{{{id}}}\\begin{{{env}}}");
+        let _ = write!(self.out, "\n\n\\pidfthm{{{id}}}\\begin{{{env}}}");
         if let Some(n) = &name {
             let _ = write!(self.out, "[{n}]");
         }
@@ -354,7 +354,7 @@ impl Writer<'_> {
             proves,
             end_mark: mark,
         });
-        let _ = write!(self.out, "\n\n\\freakreaderthm{{{id}}}\\begin{{proof}}");
+        let _ = write!(self.out, "\n\n\\pidfthm{{{id}}}\\begin{{proof}}");
         if let Some(h) = head {
             let _ = write!(self.out, "[{h}]");
         }
@@ -405,7 +405,7 @@ impl Writer<'_> {
             let _ = write!(tail, "\\label{{{key}}}");
         }
         // On lines of their own so that no space lands beside a bracket.
-        let _ = write!(self.out, "%\n{open}\\freakreaderbegin{{{id}}}%\n{body}%\n\\freakreaderend{{{id}}}{tail}{close}\n");
+        let _ = write!(self.out, "%\n{open}\\pidfbegin{{{id}}}%\n{body}%\n\\pidfend{{{id}}}{tail}{close}\n");
         Ok(())
     }
 
@@ -430,11 +430,11 @@ impl Writer<'_> {
         if let Some(key) = arg(args, "label") {
             let word = if what == "figure" { "Figure" } else { "Table" };
             self.set_label(key, TargetKind::Float, word, Anchor::Mark)?;
-            mark = format!("\\freakreadermarkhere{{{key}}}");
+            mark = format!("\\pidfmarkhere{{{key}}}");
             label = format!("\\label{{{key}}}");
         }
-        let cap = format!("\\freakreaderopen{{caption}}{mark}%\n\\caption{{{caption}}}{label}\\par\n\\freakreaderclose{{caption}}%\n");
-        let body = format!("\\freakreaderopen{{float}}%\n{content}\\par\n\\freakreaderclose{{float}}%\n");
+        let cap = format!("\\pidfopen{{caption}}{mark}%\n\\caption{{{caption}}}{label}\\par\n\\pidfclose{{caption}}%\n");
+        let body = format!("\\pidfopen{{float}}%\n{content}\\par\n\\pidfclose{{float}}%\n");
         let inner = if what == "table" { format!("{cap}{body}") } else { format!("{body}{cap}") };
         let _ = write!(self.out, "\\begin{{{env}}}[{placement}]\\centering\n{inner}\\end{{{env}}}\n");
         Ok(())
@@ -468,7 +468,7 @@ impl Writer<'_> {
                 self.out.push('\n');
                 if let Some(key) = label {
                     self.set_label(key, TargetKind::Heading, "Section", Anchor::Mark)?;
-                    let _ = write!(self.out, "\\freakreadermark{{{key}}}");
+                    let _ = write!(self.out, "\\pidfmark{{{key}}}");
                 }
                 let _ = write!(self.out, "\\{word}{{{title}}}");
                 if let Some(key) = label {
@@ -503,7 +503,7 @@ impl Writer<'_> {
                     bail!("`{line}`: itemize or enumerate");
                 }
                 let n = args.get(1).and_then(|n| n.parse::<usize>().ok()).unwrap_or(3);
-                let _ = write!(self.out, "\n\\begin{{{env}}}\\freakreaderenv{{item}}");
+                let _ = write!(self.out, "\n\\begin{{{env}}}\\pidfenv{{item}}");
                 if args.contains(&"paren") {
                     self.out.push_str("\\renewcommand\\labelenumi{(\\arabic{enumi})}");
                 }
@@ -519,7 +519,7 @@ impl Writer<'_> {
             "proof" => self.proof(&args)?,
             "end" => {
                 let Some(open) = self.open.take() else { bail!("paper `{}`: `end` with nothing open", self.paper.id) };
-                let _ = write!(self.out, "\n\\end{{{}}}\\freakreaderthmend\n", open.env);
+                let _ = write!(self.out, "\n\\end{{{}}}\\pidfthmend\n", open.env);
             }
             "newpage" => self.out.push_str("\n\\newpage\n"),
             other => bail!("paper `{}`: unknown directive `{other}`", self.paper.id),
@@ -547,7 +547,7 @@ fn preamble(paper: &Paper) -> String {
     if paper.hyperref {
         s.push_str("\\usepackage{hyperref}\n");
     }
-    s.push_str("\\usepackage{freakreaderrefs}\n");
+    s.push_str("\\usepackage{pidfrefs}\n");
     let _ = writeln!(s, "\\pagestyle{{{}}}", paper.pagestyle);
     s.push_str("\\renewcommand\\labelitemi{$\\bullet$}\n");
     match paper.heads.as_str() {
@@ -826,7 +826,7 @@ fn generate_in(args: &[String], scratch: &Path) -> anyhow::Result<()> {
     }
     let header = format!(
         "Generated by `cargo xtask refs-oracle generate` from papers.toml with {}. Do not edit.\n\
-         Rows: see freakreader_oracle::tex::refs::RefsTruth. Positions in sp from the DVI origin.",
+         Rows: see pidf_oracle::tex::refs::RefsTruth. Positions in sp from the DVI origin.",
         tex.version()
     );
     let tsv = truth.to_tsv(&header);

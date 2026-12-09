@@ -10,9 +10,9 @@ pub const STAGING_ATTEMPTS: usize = 16;
 /// Where the suffix goes in a staging name. Each caller keeps the form it has always used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StagingName {
-    /// `.{name}.{suffix}.freakreader-tmp`, used by the automation tools.
+    /// `.{name}.{suffix}.pidf-tmp`, used by the automation tools.
     SuffixThenTag,
-    /// `.{name}.freakreader-{suffix}.tmp`, used by the desktop app's save.
+    /// `.{name}.pidf-{suffix}.tmp`, used by the desktop app's save.
     TagThenSuffix,
 }
 
@@ -54,8 +54,8 @@ fn create_staging_as(
     }
     for suffix in suffixes.into_iter().take(STAGING_ATTEMPTS) {
         let tmp = dir.join(match form {
-            StagingName::SuffixThenTag => format!(".{stem}.{suffix:016x}.freakreader-tmp"),
-            StagingName::TagThenSuffix => format!(".{stem}.freakreader-{suffix:016x}.tmp"),
+            StagingName::SuffixThenTag => format!(".{stem}.{suffix:016x}.pidf-tmp"),
+            StagingName::TagThenSuffix => format!(".{stem}.pidf-{suffix:016x}.tmp"),
         });
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);

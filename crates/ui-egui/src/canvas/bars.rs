@@ -67,7 +67,7 @@ pub(super) enum Notice {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn notices(
     view: &mut DocView,
-    doc: &freakreader_engine::Document,
+    doc: &pidf_engine::Document,
     secured: bool,
     repaired: bool,
     lock_offer: bool,
@@ -195,19 +195,19 @@ pub(super) fn notices(
             text.push('.');
         }
         Some(("text-cursor-input", text, true))
-    } else if info.xfa == Some(freakreader_render::Xfa::Dynamic) {
+    } else if info.xfa == Some(pidf_render::Xfa::Dynamic) {
         Some((
             "triangle-alert",
-            tl!("This is a dynamic XFA form, which FreakReader can't display yet. What you see is the file's placeholder page.").to_string(),
+            tl!("This is a dynamic XFA form, which PiDF can't display yet. What you see is the file's placeholder page.").to_string(),
             false,
         ))
-    } else if info.xfa == Some(freakreader_render::Xfa::Static) {
+    } else if info.xfa == Some(pidf_render::Xfa::Static) {
         Some((
             "text-cursor-input",
             tl!("XFA form: its fields and its XFA data are kept in step, so other viewers show what you fill in.").to_string(),
             true,
         ))
-    } else if info.fields.iter().any(|f| f.kind != freakreader_render::FieldKind::PushButton) {
+    } else if info.fields.iter().any(|f| f.kind != pidf_render::FieldKind::PushButton) {
         // Push buttons alone (LaTeX `animate` frames, navigation buttons) leave nothing to fill in.
         Some((
             "text-cursor-input",
@@ -287,15 +287,13 @@ fn cut_pages_bar(view: &mut DocView, ui: &mut egui::Ui, t: &Tokens) {
     let n = view.cut_pages.len();
     let text = if n == 1 {
         crate::i18n::fmt(
-            tl!(
-                "Page {page} holds more content than FreakReader can read: part of it isn't drawn, and only part of its text can be found or copied."
-            ),
+            tl!("Page {page} holds more content than PiDF can read: part of it isn't drawn, and only part of its text can be found or copied."),
             &[("page", &page)],
         )
     } else {
         crate::i18n::fmt(
             tl!(
-                "{n} pages hold more content than FreakReader can read, page {page} first: parts of them aren't drawn, and only part of their text can be found or copied."
+                "{n} pages hold more content than PiDF can read, page {page} first: parts of them aren't drawn, and only part of their text can be found or copied."
             ),
             &[("n", &n.to_string()), ("page", &page)],
         )
@@ -318,17 +316,17 @@ fn warned_pages_bar(view: &mut DocView, ui: &mut egui::Ui, t: &Tokens) {
     let what = kinds
         .iter()
         .map(|kind| match kind {
-            freakreader_render::RenderWarning::ColourFallback => {
+            pidf_render::RenderWarning::ColourFallback => {
                 tl!("a colour couldn't be computed, so part of the page is painted in a fallback colour")
             }
-            freakreader_render::RenderWarning::MalformedIndexedImage => {
+            pidf_render::RenderWarning::MalformedIndexedImage => {
                 tl!("an image's colour table is malformed, so it may be drawn wrongly or not at all")
             }
-            freakreader_render::RenderWarning::Type3WidthsMissing => {
+            pidf_render::RenderWarning::Type3WidthsMissing => {
                 tl!("a Type 3 font has no widths, so its glyphs are spaced by their procedures")
             }
             // Content truncation has its own bar above, which also covers search and copy.
-            freakreader_render::RenderWarning::ContentTruncated => tl!("part of the content isn't drawn"),
+            pidf_render::RenderWarning::ContentTruncated => tl!("part of the content isn't drawn"),
         })
         .collect::<Vec<_>>()
         .join("; ");

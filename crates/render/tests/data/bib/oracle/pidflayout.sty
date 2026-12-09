@@ -1,0 +1,27 @@
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{pidflayout}[2026/11/17 PiDF layout oracle brackets]
+\RequirePackage{etoolbox}
+\def\pidf@s#1{\special{pidf:layout:#1}}
+\newcommand*\pidfopen[1]{\pidf@s{open:#1}}
+\newcommand*\pidfclose[1]{\pidf@s{close:#1}}
+\newcommand*\pidfenv[1]{\def\pidf@env{#1}}
+\newcommand*\pidfbegin[1]{\special{pidf:eq:#1:begin}}
+\newcommand*\pidfend[1]{\special{pidf:eq:#1:end}}
+% The kind of the next paragraph: a one-shot (heading, title, footnote) or the environment's.
+\def\pidf@env{par}
+\global\let\pidf@next\@empty
+\def\pidf@kind{\ifx\pidf@next\@empty\pidf@env\else\pidf@next\fi}
+\AddToHook{para/begin}{\pidf@s{par:begin:\pidf@kind:\the\currentgrouplevel}\global\let\pidf@next\@empty}
+\AddToHook{para/end}{\pidf@s{par:end:\the\currentgrouplevel}}
+\def\pidf@fail#1{\PackageError{pidflayout}{cannot patch #1}{}}
+\pretocmd\@startsection{\gdef\pidf@next{heading#2}}{}{\pidf@fail{startsection}}
+\pretocmd\@maketitle{\gdef\pidf@next{title}\def\pidf@env{other}}{}{\pidf@fail{maketitle}}
+\pretocmd\@footnotetext{\gdef\pidf@next{footnote}}{}{\pidf@fail{footnotetext}}
+\AtBeginEnvironment{abstract}{\def\pidf@env{abstract}}
+\let\pidf@footnoterule\footnoterule
+\def\footnoterule{\pidf@s{open:skip}\pidf@footnoterule\pidf@s{close:skip}}
+\patchcmd\@outputpage{{\@thehead}}{{\pidf@s{open:head}\pidf@numbered\@thehead\pidf@s{close:head}}}{}{\pidf@fail{head}}
+\patchcmd\@outputpage{{\@thefoot}}{{\pidf@s{open:foot}\pidf@numbered\@thefoot\pidf@s{close:foot}}}{}{\pidf@fail{foot}}
+\def\pidf@numbered{\let\pidf@thepage\thepage\def\thepage{\pidf@s{open:pagenum}\pidf@thepage\pidf@s{close:pagenum}}}
+% amsmath's \maketag@@@, with the equation number bracketed as the math oracle brackets it.
+\@ifpackageloaded{amsmath}{\def\maketag@@@#1{\hbox{\m@th\normalfont\special{pidf:tag:begin}#1\special{pidf:tag:end}}}}{}

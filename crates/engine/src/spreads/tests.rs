@@ -3,8 +3,8 @@
 
 use std::sync::Arc;
 
-use freakreader_cos::{Document as Cos, ObjRef, Object};
-use freakreader_testkit::Pdf;
+use pidf_cos::{Document as Cos, ObjRef, Object};
+use pidf_testkit::Pdf;
 
 use super::*;
 
@@ -111,7 +111,7 @@ fn cos(s: &Session, id: DocId) -> &Cos {
 
 fn crops(s: &Session, id: DocId) -> Vec<[f64; 4]> {
     let doc = cos(s, id);
-    freakreader_model::pages(doc).iter().map(|p| p.crop(doc)).collect()
+    pidf_model::pages(doc).iter().map(|p| p.crop(doc)).collect()
 }
 
 fn close(a: [f64; 4], b: [f64; 4], tol: f64) -> bool {
@@ -119,7 +119,7 @@ fn close(a: [f64; 4], b: [f64; 4], tol: f64) -> bool {
 }
 
 fn annot_rects(doc: &Cos, page: usize) -> Vec<[f64; 4]> {
-    let pages = freakreader_model::pages(doc);
+    let pages = pidf_model::pages(doc);
     let Some(p) = pages.get(page) else { return Vec::new() };
     let list = p.dict.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
     list.iter()
@@ -249,12 +249,12 @@ fn check_crops(s: &Session, id: DocId, plans: &[SpreadPlan]) {
 }
 
 /// Left stays, right moves, across is on both.
-fn check_annotations(s: &Session, id: DocId, done: &[freakreader_organize::SplitPage]) {
+fn check_annotations(s: &Session, id: DocId, done: &[pidf_organize::SplitPage]) {
     let doc = cos(s, id);
     assert_eq!(annot_rects(doc, 0), [[100.0, 300.0, 200.0, 320.0], [300.0, 300.0, 420.0, 320.0]]);
     assert_eq!(annot_rects(doc, 1), [[500.0, 300.0, 600.0, 320.0], [300.0, 300.0, 420.0, 320.0]]);
     assert_eq!((done[0].moved, done[0].on_both), (1, 1));
-    let pages = freakreader_model::pages(doc);
+    let pages = pidf_model::pages(doc);
     let second = pages[1].obj;
     let annots: Vec<ObjRef> = pages[1].dict.get(b"Annots").and_then(Object::as_array).unwrap().iter().filter_map(Object::as_ref).collect();
     assert!(annots.iter().all(|a| doc.get(*a).as_dict().unwrap().reference(b"P") == Some(second)), "/P names the new page");
@@ -264,21 +264,21 @@ fn check_annotations(s: &Session, id: DocId, done: &[freakreader_organize::Split
 /// Bookmarks, links and labels go to a split page's first half.
 fn check_destinations(s: &Session, id: DocId) {
     let doc = cos(s, id);
-    let pages = freakreader_model::pages(doc);
-    let marks = freakreader_organize::bookmarks(doc);
+    let pages = pidf_model::pages(doc);
+    let marks = pidf_organize::bookmarks(doc);
     let targets: Vec<Option<usize>> = marks.iter().map(|b| b.page).collect();
     assert_eq!(targets, [Some(0), Some(3)], "{marks:?}");
     assert_eq!(annot_rects(doc, 3), [[100.0, 100.0, 200.0, 120.0]], "the link stays on the first half of its page");
     let link = pages[3].dict.get(b"Annots").and_then(Object::as_array).and_then(|a| a.first()).and_then(Object::as_ref).unwrap();
     let dest = doc.get(link).as_dict().unwrap().get(b"Dest").and_then(Object::as_array).and_then(|a| a.first()).and_then(Object::as_ref);
     assert_eq!(dest, Some(pages[0].obj), "a link to a split page goes to its first half");
-    assert_eq!(freakreader_organize::page_labels(doc).unwrap(), ["i", "ii", "1", "2", "3", "4", "5", "6", "7"]);
+    assert_eq!(pidf_organize::page_labels(doc).unwrap(), ["i", "ii", "1", "2", "3", "4", "5", "6", "7"]);
 }
 
 /// The scans are shared, not copied.
 fn check_shared(s: &Session, id: DocId, images_before: usize) {
     let doc = cos(s, id);
-    let pages = freakreader_model::pages(doc);
+    let pages = pidf_model::pages(doc);
     assert_eq!(image_objects(doc), images_before);
     for (a, b) in [(0, 1), (3, 4), (5, 6), (7, 8)] {
         assert_eq!(pages[a].dict.get(b"Contents"), pages[b].dict.get(b"Contents"), "{a}");
@@ -314,7 +314,7 @@ fn spreads_become_two_pages_each_and_everything_follows() {
     assert_eq!(s2.get(id2).unwrap().info.pages.len(), 9);
     assert_eq!(crops(&s2, id2), crops(&s, id));
     assert_eq!(annot_rects(cos(&s2, id2), 1), annot_rects(cos(&s, id), 1));
-    assert_eq!(freakreader_organize::page_labels(cos(&s2, id2)).unwrap().len(), 9);
+    assert_eq!(pidf_organize::page_labels(cos(&s2, id2)).unwrap().len(), 9);
     let full = s.save_full_bytes(id).unwrap();
     let (s3, id3) = open(full.to_vec());
     assert_eq!(image_objects(cos(&s3, id3)), images_before, "a full rewrite stores each scan once");

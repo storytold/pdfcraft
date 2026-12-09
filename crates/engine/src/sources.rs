@@ -20,18 +20,18 @@ pub struct Combined {
 /// process for seconds, so callers keep it off the frame thread. Desktop only: on the web it
 /// returns an error.
 pub fn office_to_pdf(name: &str, bytes: &Arc<Vec<u8>>) -> Result<Arc<Vec<u8>>, EditError> {
-    let pdf = Arc::new(freakreader_create::office_to_pdf(name, bytes)?);
+    let pdf = Arc::new(pidf_create::office_to_pdf(name, bytes)?);
     open_source(name, &pdf)?;
     Ok(pdf)
 }
 
 /// Parse another PDF to copy pages from.
-pub(crate) fn open_source(name: &str, bytes: &Arc<Vec<u8>>) -> Result<freakreader_cos::Document, EditError> {
+pub(crate) fn open_source(name: &str, bytes: &Arc<Vec<u8>>) -> Result<pidf_cos::Document, EditError> {
     open_source_with(name, bytes, None)
 }
 
 /// [`open_source`], authenticating with `password` (user or owner) for an encrypted file.
-pub(crate) fn open_source_with(name: &str, bytes: &Arc<Vec<u8>>, password: Option<&str>) -> Result<freakreader_cos::Document, EditError> {
+pub(crate) fn open_source_with(name: &str, bytes: &Arc<Vec<u8>>, password: Option<&str>) -> Result<pidf_cos::Document, EditError> {
     source_document(bytes, password).map_err(|p| EditError::Source(format!("{name}: {p}")))
 }
 
@@ -39,34 +39,34 @@ pub(crate) fn open_source_with(name: &str, bytes: &Arc<Vec<u8>>, password: Optio
 /// allows assembly is accepted when `dest` will be saved under the very same protection (file
 /// key and `/Encrypt` values), as when pages cut or copied from a document are pasted back into
 /// it: they never leave its protection (#5081).
-pub(crate) fn open_source_into(name: &str, bytes: &Arc<Vec<u8>>, dest: &freakreader_cos::Document) -> Result<freakreader_cos::Document, EditError> {
-    let same_protection = |src: &freakreader_cos::Document| match (src.security(), dest.output_handler()) {
+pub(crate) fn open_source_into(name: &str, bytes: &Arc<Vec<u8>>, dest: &pidf_cos::Document) -> Result<pidf_cos::Document, EditError> {
+    let same_protection = |src: &pidf_cos::Document| match (src.security(), dest.output_handler()) {
         (Some(s), Some(d)) => s.file_key() == d.file_key() && s.dict() == d.dict(),
         _ => false,
     };
-    let permitted = |src: &freakreader_cos::Document| src.permissions().is_none_or(|p| p.extract_pages() || (p.assemble() && same_protection(src)));
+    let permitted = |src: &pidf_cos::Document| src.permissions().is_none_or(|p| p.extract_pages() || (p.assemble() && same_protection(src)));
     source_document_if(bytes, None, permitted).map_err(|p| EditError::Source(format!("{name}: {p}")))
 }
 
 /// Import the comments of `src` onto the pages of `doc` with the same numbers.
-pub(crate) fn import_pdf_comments(doc: &mut freakreader_cos::Document, src: &freakreader_cos::Document) -> Result<(), EditError> {
-    if freakreader_organize::import_comments(doc, src)? == 0 {
-        return Err(freakreader_xfdf::DataError::NothingImported.into());
+pub(crate) fn import_pdf_comments(doc: &mut pidf_cos::Document, src: &pidf_cos::Document) -> Result<(), EditError> {
+    if pidf_organize::import_comments(doc, src)? == 0 {
+        return Err(pidf_xfdf::DataError::NothingImported.into());
     }
     Ok(())
 }
 
 /// Parse another PDF to import comments from, whatever its permissions allow.
-pub(crate) fn comment_source(bytes: &Arc<Vec<u8>>) -> Result<freakreader_cos::Document, SourceProblem> {
-    match std::panic::catch_unwind(|| freakreader_cos::Document::open(bytes.clone())) {
+pub(crate) fn comment_source(bytes: &Arc<Vec<u8>>) -> Result<pidf_cos::Document, SourceProblem> {
+    match std::panic::catch_unwind(|| pidf_cos::Document::open(bytes.clone())) {
         Ok(Ok(d)) => Ok(d),
-        Ok(Err(freakreader_cos::CosError::NeedsPassword)) => Err(SourceProblem::Password),
+        Ok(Err(pidf_cos::CosError::NeedsPassword)) => Err(SourceProblem::Password),
         Ok(Err(e)) => Err(SourceProblem::Unreadable(e.to_string())),
         Err(_) => Err(SourceProblem::Unreadable("the file could not be read".into())),
     }
 }
 
-fn source_document(bytes: &Arc<Vec<u8>>, password: Option<&str>) -> Result<freakreader_cos::Document, SourceProblem> {
+fn source_document(bytes: &Arc<Vec<u8>>, password: Option<&str>) -> Result<pidf_cos::Document, SourceProblem> {
     source_document_if(bytes, password, |d| d.permissions().is_none_or(|p| p.extract_pages()))
 }
 
@@ -74,13 +74,13 @@ fn source_document(bytes: &Arc<Vec<u8>>, password: Option<&str>) -> Result<freak
 fn source_document_if(
     bytes: &Arc<Vec<u8>>,
     password: Option<&str>,
-    permitted: impl Fn(&freakreader_cos::Document) -> bool,
-) -> Result<freakreader_cos::Document, SourceProblem> {
-    match std::panic::catch_unwind(|| freakreader_cos::Document::open_with_password(bytes.clone(), password)) {
+    permitted: impl Fn(&pidf_cos::Document) -> bool,
+) -> Result<pidf_cos::Document, SourceProblem> {
+    match std::panic::catch_unwind(|| pidf_cos::Document::open_with_password(bytes.clone(), password)) {
         Ok(Ok(d)) if !permitted(&d) => Err(SourceProblem::NotPermitted),
         Ok(Ok(d)) => Ok(d),
-        Ok(Err(freakreader_cos::CosError::NeedsPassword)) => Err(SourceProblem::Password),
-        Ok(Err(freakreader_cos::CosError::WrongPassword)) => Err(SourceProblem::WrongPassword),
+        Ok(Err(pidf_cos::CosError::NeedsPassword)) => Err(SourceProblem::Password),
+        Ok(Err(pidf_cos::CosError::WrongPassword)) => Err(SourceProblem::WrongPassword),
         Ok(Err(e)) => Err(SourceProblem::Unreadable(e.to_string())),
         Err(_) => Err(SourceProblem::Unreadable("the file could not be read".into())),
     }
@@ -96,6 +96,6 @@ pub fn combine_source_check(bytes: &Arc<Vec<u8>>, password: Option<&str>) -> Res
 /// The number of pages of `bytes`, opened with `password` (user or owner) if given, whatever
 /// its permissions allow; `None` when it can't be read.
 pub fn source_page_count(bytes: &Arc<Vec<u8>>, password: Option<&str>) -> Option<usize> {
-    let doc = std::panic::catch_unwind(|| freakreader_cos::Document::open_with_password(bytes.clone(), password)).ok()?.ok()?;
-    freakreader_organize::page_count(&doc).ok()
+    let doc = std::panic::catch_unwind(|| pidf_cos::Document::open_with_password(bytes.clone(), password)).ok()?.ok()?;
+    pidf_organize::page_count(&doc).ok()
 }

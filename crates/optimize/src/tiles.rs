@@ -9,8 +9,8 @@
 use std::collections::HashSet;
 use std::fmt::Write as _;
 
-use freakreader_cos::{Dict, Document, ImageBudget, Object, Stream};
-use freakreader_filters::Filter;
+use pidf_cos::{Dict, Document, ImageBudget, Object, Stream};
+use pidf_filters::Filter;
 
 use crate::images::{self, MAX_PIXELS};
 

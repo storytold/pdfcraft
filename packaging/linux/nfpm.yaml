@@ -3,25 +3,25 @@
 # exports VERSION, RELEASE and NFPM_ARCH.
 #
 #   nfpm package -f packaging/linux/nfpm.yaml -p deb -t dist/release/
-name: freakreader
+name: pidf
 arch: ${NFPM_ARCH}
 platform: linux
 version: ${VERSION}
 # semver: 0.2.0-rc.1 becomes 0.2.0~rc.1 in deb/rpm, so pre-releases sort before the release.
 version_schema: semver
-# 1 for releases; 1.<label> for a labelled local build (FREAKREADER_BUILD_LABEL), which sorts after
+# 1 for releases; 1.<label> for a labelled local build (PIDF_BUILD_LABEL), which sorts after
 # the release of the same version and before the next one.
 release: ${RELEASE}
 section: graphics
 priority: optional
-maintainer: ${FREAKREADER_MAINTAINER}
-vendor: FreakReader
-homepage: https://github.com/SourishManiyar/freakreader
+maintainer: ${PIDF_MAINTAINER}
+vendor: PiDF
+homepage: https://github.com/SourishManiyar/pidf
 license: MIT OR Apache-2.0
 description: |-
   Open-source, native PDF workbench: read, comment, fill and sign forms,
   organize, combine, split, edit, redact, protect and export PDFs.
-  Includes freakreader-cli, a headless command runner and opt-in MCP server.
+  Includes pidf-cli, a headless command runner and opt-in MCP server.
 
 # The binaries link only glibc and libgcc_s directly. Windowing (X11/Wayland, xkbcommon) and the
 # GPU (Vulkan, EGL/GL) are loaded at runtime, so they are dependencies/recommendations here
@@ -67,11 +67,11 @@ overrides:
       - xdg-desktop-portal
 
 contents:
-  - src: ${STAGE}/usr/bin/freakreader
-    dst: /usr/bin/freakreader
+  - src: ${STAGE}/usr/bin/pidf
+    dst: /usr/bin/pidf
     file_info: { mode: 0755 }
-  - src: ${STAGE}/usr/bin/freakreader-cli
-    dst: /usr/bin/freakreader-cli
+  - src: ${STAGE}/usr/bin/pidf-cli
+    dst: /usr/bin/pidf-cli
     file_info: { mode: 0755 }
   - src: ${STAGE}/usr/share/
     dst: /usr/share/

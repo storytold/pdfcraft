@@ -527,9 +527,9 @@ pub(super) fn selection_actions(
             let Some(kind) = tool.markup() else { return false };
             view.clear_selection();
             let edits = marks.into_iter().map(|(page, quads)| {
-                Edit::AddAnnotation(freakreader_engine::NewAnnotation {
+                Edit::AddAnnotation(pidf_engine::NewAnnotation {
                     page,
-                    shape: freakreader_engine::Shape::TextMarkup { kind, quads },
+                    shape: pidf_engine::Shape::TextMarkup { kind, quads },
                     style: prefs.style(tool),
                     contents: String::new(),
                     author: prefs.author.clone(),

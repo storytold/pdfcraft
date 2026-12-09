@@ -16,7 +16,7 @@ image = { workspace = true, features = ["png"] }
 bytemuck = { workspace = true, features = ["bytemuck_derive"] }
 vello_cpu = { workspace = true }
 pic-scale = { workspace = true }
-# FreakReader patch: report image resampling fallbacks through the application's logger.
+# PiDF patch: report image resampling fallbacks through the application's logger.
 log = { workspace = true }
 
 [dev-dependencies]

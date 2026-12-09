@@ -4,23 +4,23 @@
 //! document that withholds copying reads nothing.
 
 use egui_kittest::Harness;
-use freakreader_engine::{ImageResolution, Session};
-use freakreader_ui_egui::{FreakReaderApp, QuickTool};
+use pidf_engine::{ImageResolution, Session};
+use pidf_ui_egui::{PiDFApp, QuickTool};
 
 /// A typed page holding `text`, and the same page scanned at 300 dpi (an image, no text).
 fn pages(text: &str) -> (Vec<u8>, Vec<u8>) {
     let mut s = Session::new();
     let typed = s.create_from_text("t", text).unwrap();
     let id = s.open("typed.pdf", None, typed.clone(), None).unwrap();
-    let png = freakreader_engine::export::Exporter::new(s.get(id).unwrap()).png(0, 300.0).unwrap();
+    let png = pidf_engine::export::Exporter::new(s.get(id).unwrap()).png(0, 300.0).unwrap();
     let scan = s.create_from_images_with_resolution(&[("scan.png".into(), png)], ImageResolution::Dpi(300.0)).unwrap();
     (typed.to_vec(), scan.to_vec())
 }
 
-fn harness(name: &str, bytes: Vec<u8>) -> Harness<'static, FreakReaderApp> {
+fn harness(name: &str, bytes: Vec<u8>) -> Harness<'static, PiDFApp> {
     let name = name.to_string();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_eframe(move |_cc| {
-        let mut app = FreakReaderApp::new();
+        let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes(&name, None, bytes).expect("opens");
         app.set_option("left", "closed").unwrap();
@@ -31,13 +31,13 @@ fn harness(name: &str, bytes: Vec<u8>) -> Harness<'static, FreakReaderApp> {
     h
 }
 
-fn notice(h: &Harness<'static, FreakReaderApp>) -> String {
+fn notice(h: &Harness<'static, PiDFApp>) -> String {
     h.state().toast.as_ref().map(|t| t.0.clone()).unwrap_or_default()
 }
 
 /// Drag across the top quarter of page 1 (where the typed line is), then wait for the answer.
 /// Returns every text put on the clipboard meanwhile.
-fn drag_top(h: &mut Harness<'static, FreakReaderApp>) -> Vec<String> {
+fn drag_top(h: &mut Harness<'static, PiDFApp>) -> Vec<String> {
     let shown = crate::support::step_until(h, |h| h.state().views[0].page_screen_rect(0).is_some() && !h.state().render_pending());
     assert!(shown, "page 1 on screen");
     h.run_steps(2);
@@ -45,7 +45,7 @@ fn drag_top(h: &mut Harness<'static, FreakReaderApp>) -> Vec<String> {
     let at = |fx: f32, fy: f32| egui::pos2(r.left() + fx * r.width(), r.top() + fy * r.height());
     let (a, b) = (at(0.03, 0.02), at(0.97, 0.25));
     let mut copied = Vec::new();
-    let mut take = |h: &Harness<'static, FreakReaderApp>| {
+    let mut take = |h: &Harness<'static, PiDFApp>| {
         for c in &h.output().platform_output.commands {
             if let egui::OutputCommand::CopyText(t) = c {
                 copied.push(t.clone());
@@ -76,7 +76,7 @@ fn drag_top(h: &mut Harness<'static, FreakReaderApp>) -> Vec<String> {
 
 #[test]
 fn an_area_of_a_scan_is_recognised_onto_the_clipboard() {
-    if freakreader_engine::ocr::Models::find().is_none() {
+    if pidf_engine::ocr::Models::find().is_none() {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -108,9 +108,9 @@ fn a_page_with_its_own_text_copies_that_text() {
 #[test]
 fn a_document_that_withholds_copying_is_not_read() {
     let (typed, _) = pages("Secret words");
-    let mut doc = freakreader_cos::Document::open(std::sync::Arc::new(typed)).unwrap();
-    doc.set_encryption(&freakreader_cos::NewEncryption {
-        algorithm: freakreader_cos::Algorithm::Aes256,
+    let mut doc = pidf_cos::Document::open(std::sync::Arc::new(typed)).unwrap();
+    doc.set_encryption(&pidf_cos::NewEncryption {
+        algorithm: pidf_cos::Algorithm::Aes256,
         user_password: "",
         owner_password: "owner",
         permissions: -1 ^ 0b1_0000,
@@ -118,7 +118,7 @@ fn a_document_that_withholds_copying_is_not_read() {
         seed: [4; 32],
     })
     .unwrap();
-    let mut h = harness("locked.pdf", freakreader_cos::write_full(&doc, &Default::default()).unwrap());
+    let mut h = harness("locked.pdf", pidf_cos::write_full(&doc, &Default::default()).unwrap());
     // The command is disabled; the tool chosen on another tab still refuses here.
     assert!(!h.state_mut().execute("edit.recognize_area"));
     h.state_mut().set_option("quick", "recognize-area").unwrap();

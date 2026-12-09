@@ -1,11 +1,11 @@
 //! Prepare a form ▸ Text field table: one undoable edit adding a [`FieldTable`]'s cells as text
-//! fields. The table is laid out and named in `freakreader_forms::table`; this maps its cells from
+//! fields. The table is laid out and named in `pidf_forms::table`; this maps its cells from
 //! view space onto the page and refuses, before anything is added, what `add_field` would refuse.
 
-pub use freakreader_forms::table::*;
+pub use pidf_forms::table::*;
 
-use freakreader_forms::MIN_FIELD_SIDE;
-use freakreader_render::PageInfo;
+use pidf_forms::MIN_FIELD_SIDE;
+use pidf_render::PageInfo;
 
 use crate::{Edit, FormField, NewField};
 

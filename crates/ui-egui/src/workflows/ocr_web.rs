@@ -2,7 +2,7 @@
 //!
 //! There are no model files to find: the first time recognition is needed the page downloads
 //! them from `models/` beside itself (packaging/web/package.sh puts them there) and installs the
-//! recogniser they load. Pages are then read by Web Workers (apps/freakreader-ocr-worker), so the
+//! recogniser they load. Pages are then read by Web Workers (apps/pidf-ocr-worker), so the
 //! page keeps responding and two pages are read at once: the page renders a page, hands its
 //! pixels to an idle worker and places the lines that come back. Where workers can't run (the
 //! worker files are missing, the browser refuses them, they never get ready) the page reads the
@@ -14,7 +14,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use crate::ocr_route::{Inbox, Router};
-use freakreader_engine::ocr::{
+use pidf_engine::ocr::{
     DETECTION_MODEL, FileJob, Line, Ocr, OcrImage, OcrPage, OcrSettings, OcrShot, OcrSteps, Opened, RECOGNITION_DICTIONARY, RECOGNITION_MODEL,
     StrategyOutcome,
 };
@@ -31,7 +31,7 @@ const START_TIMEOUT_MS: f64 = 60_000.0;
 /// Workers with nothing to do are closed after this, giving their memory back.
 const IDLE_CLOSE_MS: f64 = 60_000.0;
 /// The `<meta>` naming the worker's loader script (xtask/src/web.rs writes it).
-const WORKER_META: &str = "meta[name=\"freakreader-ocr-worker\"]";
+const WORKER_META: &str = "meta[name=\"pidf-ocr-worker\"]";
 
 fn now() -> f64 {
     js_sys::Date::now()
@@ -70,7 +70,7 @@ pub fn start(ctx: egui::Context) {
     wasm_bindgen_futures::spawn_local(async move {
         let next = match load().await {
             Ok((ocr, files)) => {
-                freakreader_engine::ocr::install(ocr);
+                pidf_engine::ocr::install(ocr);
                 MODELS.with_borrow_mut(|m| *m = Some(files));
                 State::NotStarted
             }
@@ -127,7 +127,7 @@ enum Slot {
     Dead,
 }
 
-/// What a worker said (see apps/freakreader-ocr-worker for the messages).
+/// What a worker said (see apps/pidf-ocr-worker for the messages).
 enum Event {
     Ready,
     Loaded,
@@ -184,10 +184,9 @@ impl Event {
             Some("ready") => Event::Ready,
             Some("loaded") => Event::Loaded,
             Some("lines") => match id {
-                Some(id) => Event::Lines(
-                    id,
-                    freakreader_engine::ocr::lines_from_json(&text("lines"), freakreader_engine::ocr::ENGINE_ID).map_err(|e| e.to_string()),
-                ),
+                Some(id) => {
+                    Event::Lines(id, pidf_engine::ocr::lines_from_json(&text("lines"), pidf_engine::ocr::ENGINE_ID).map_err(|e| e.to_string()))
+                }
                 None => Event::Failed(None, "a result without its page".into()),
             },
             Some("failed") => Event::Failed(id, text("error")),
@@ -418,7 +417,7 @@ impl Pages {
                             }
                             // No worker can take it: read it here, with the job's engines.
                             None => {
-                                let page = match freakreader_engine::ocr::recognizers(self.steps.settings()) {
+                                let page = match pidf_engine::ocr::recognizers(self.steps.settings()) {
                                     Ok(r) => shot.read(&r),
                                     Err(e) => shot.place(Err(e)),
                                 };

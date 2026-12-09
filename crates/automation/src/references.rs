@@ -2,10 +2,10 @@
 //! proofs, numbered headings, displays and floats, and bibliography entries when asked),
 //! `doc_references` (where the text mentions or cites them, from links and from the text) and
 //! `doc_bibliography` (the reference list, its entries and their fields, and the citations of each),
-//! see `freakreader_engine::references`.
+//! see `pidf_engine::references`.
 
-use freakreader_engine::references::{BlockKind, Extent, RefBlock, RefMention, ReferenceGraph, Source, reference_graph};
-use freakreader_render::text::page_layout::bib::{Entry, Field};
+use pidf_engine::references::{BlockKind, Extent, RefBlock, RefMention, ReferenceGraph, Source, reference_graph};
+use pidf_render::text::page_layout::bib::{Entry, Field};
 use serde_json::{Value, json};
 
 use crate::{Args, Automation, Result, ToolError, failed};

@@ -17,7 +17,7 @@ impl ImageColorSpace {
     }
 }
 
-/// FreakReader patch (47): the most pixels a codestream may decode to (2^28, the renderer's
+/// PiDF patch (47): the most pixels a codestream may decode to (2^28, the renderer's
 /// `MAX_IMAGE_PIXELS` and hayro-interpret's `image_size_ok`). Its size comes from the SIZ marker,
 /// not the image dictionary, and the decoder allocates it infallibly: a tiny file could ask for
 /// tens of gigabytes and abort the process (#5078).
@@ -44,7 +44,7 @@ fn decode_with_pixel_limit(
     use crate::object::stream::ImageColorSpace;
 
     let settings = DecodeSettings {
-        // FreakReader patch: (#3179) with no /ColorSpace in the image dictionary the colours come from
+        // PiDF patch: (#3179) with no /ColorSpace in the image dictionary the colours come from
         // the JP2 header (ISO 32000-2 §7.4.9), so its palette (`pclr`) is applied here; with a
         // /ColorSpace the header colour data is ignored, and an /Indexed space takes the raw indices.
         // A /ColorSpace that does not resolve also leaves `num_components` unset: the header's
@@ -52,7 +52,7 @@ fn decode_with_pixel_limit(
         // would be drawn as gray).
         resolve_palette_indices: params.num_components.is_none(),
         strict: false,
-        // FreakReader patch (review on #3884): `hayro-jpeg2000` 0.3.5 places a reduced resolution's
+        // PiDF patch (review on #3884): `hayro-jpeg2000` 0.3.5 places a reduced resolution's
         // samples using the image area's offset on the reference grid unscaled, so with an offset
         // it leaves rows out or slices past a row (a panic); such an image is decoded at full size.
         target_resolution: params
@@ -60,12 +60,12 @@ fn decode_with_pixel_limit(
             .filter(|_| image_area_offset(data) == Some((0, 0))),
     };
 
-    // FreakReader patch (21): a JP2 colour specification naming an enumerated colour space the
+    // PiDF patch (21): a JP2 colour specification naming an enumerated colour space the
     // decoder refuses (CIEJab, enum 19, in a veraPDF fixture; YCbCr, PhotoYCC, …) made the whole
     // image fail, so the page drew blank (#3306). Then it is decoded as if it had no colour
     // specification, as MuPDF and Poppler draw it: grey, RGB or CMYK by its component count.
     //
-    // FreakReader patch (47): the header is read at full resolution first, because
+    // PiDF patch (47): the header is read at full resolution first, because
     // `target_resolution` shrinks `width()` and `height()` but each tile's coefficients are still
     // allocated at full size (review on #5086); see `MAX_PIXELS`.
     let full_resolution = DecodeSettings {
@@ -91,7 +91,7 @@ fn decode_with_pixel_limit(
 
     let width = image.width();
     let height = image.height();
-    // FreakReader patch: (#3179) a resolved palette gives colours, decoded to 8 bits like every
+    // PiDF patch: (#3179) a resolved palette gives colours, decoded to 8 bits like every
     // sample; the codestream's precision is that of the indices (1 bit, say), and rescaling the
     // colours to it kept only 0 or 255 per channel (review on #3184).
     let palette_resolved = settings.resolve_palette_indices && has_palette(data);
@@ -154,7 +154,7 @@ fn decode_with_pixel_limit(
     })
 }
 
-/// FreakReader patch: (#3179) whether JP2 file `data` has a palette box (`pclr`) in its header box
+/// PiDF patch: (#3179) whether JP2 file `data` has a palette box (`pclr`) in its header box
 /// (`jp2h`, ISO 15444-1 I.5.3.4). A raw codestream has none.
 fn has_palette(data: &[u8]) -> bool {
     boxes(data)
@@ -163,7 +163,7 @@ fn has_palette(data: &[u8]) -> bool {
         .is_some_and(|header| boxes(header).any(|(kind, _, _)| kind == *b"pclr"))
 }
 
-/// FreakReader patch (review on #3884): the offset of the image area on the reference grid
+/// PiDF patch (review on #3884): the offset of the image area on the reference grid
 /// (`XOsiz`, `YOsiz`) in the SIZ marker segment (ISO 15444-1 A.5.1) of raw codestream or JP2 file
 /// `data`, whose codestream is the contents of its `jp2c` box (I.5.4). `None` when it can't be read.
 fn image_area_offset(data: &[u8]) -> Option<(u32, u32)> {
@@ -183,7 +183,7 @@ fn image_area_offset(data: &[u8]) -> Option<(u32, u32)> {
 /// handles: CMYK, CIELab, sRGB, greyscale, sYCC, e-sRGB and ROMM-RGB.
 const DECODED_ENUMERATED: [u32; 7] = [12, 14, 16, 17, 18, 20, 21];
 
-/// FreakReader patch (21): a copy of JP2 file `data` whose colour specification boxes (`colr`, in
+/// PiDF patch (21): a copy of JP2 file `data` whose colour specification boxes (`colr`, in
 /// the `jp2h` header box) that name an enumerated colour space outside [`DECODED_ENUMERATED`]
 /// name the space the decoder assumes without one instead: greyscale, sRGB or CMYK for 1, 3 or
 /// 4 components (`ihdr`). `None` when there is nothing to change or the boxes can't be read.
@@ -271,7 +271,7 @@ fn scale(
         return None;
     }
 
-    // FreakReader patch: normalize all supported bit widths without an overflowing
+    // PiDF patch: normalize all supported bit widths without an overflowing
     // shift or floating-point endpoint rounding, including no_std builds.
     let max_sample = u64::from(bit_mask(bit_per_component));
 

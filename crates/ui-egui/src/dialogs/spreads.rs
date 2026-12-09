@@ -1,5 +1,5 @@
 //! Organize ▸ Split two-page spreads: scanned pages that hold two book pages side by side become
-//! two pages each (see `freakreader_engine::spreads`).
+//! two pages each (see `pidf_engine::spreads`).
 //!
 //! The pages, only-landscape pages, the split position (found automatically or a fixed fraction),
 //! a margin from the split line and the reading order. A preview draws the split line on the first
@@ -8,14 +8,14 @@
 use std::collections::HashMap;
 
 use egui::{Align, Color32, CornerRadius, Layout, Rect, Stroke, pos2, vec2};
-use freakreader_engine::spreads::{
+use pidf_engine::spreads::{
     DEFAULT_LANDSCAPE_RATIO, MAX_SPLIT_MARGIN, ReadingOrder, SPLIT_FRACTION_RANGE, SplitPosition, SplitSource, SpreadOptions, SpreadPlan,
 };
-use freakreader_engine::{DocId, Edit};
+use pidf_engine::{DocId, Edit};
 
 use crate::pageboxes::{Range, Unit};
 use crate::theme::{self, Tokens};
-use crate::{FreakReaderApp, widgets};
+use crate::{PiDFApp, widgets};
 
 /// The longest side of a preview page, in points on screen.
 const PREVIEW_SIDE: f32 = 150.0;
@@ -81,15 +81,14 @@ pub struct SpreadsPreview {
     textures_for: Option<(DocId, u64)>,
 }
 
-fn texture(app: &FreakReaderApp, ctx: &egui::Context, id: DocId, page: usize) -> Option<egui::TextureHandle> {
+fn texture(app: &PiDFApp, ctx: &egui::Context, id: DocId, page: usize) -> Option<egui::TextureHandle> {
     let doc = app.session.get(id)?;
     let p = doc.info.pages.get(page)?;
     let scale = PREVIEW_SIDE * ctx.pixels_per_point() / p.width.max(p.height).max(1.0);
     // Shown on screen only, like the viewer (AGENTS.md §1.4); nothing is saved from it.
-    let config = freakreader_render::RenderConfig { password: doc.password.as_deref().map(std::sync::Arc::from), ..Default::default() }.on_screen();
-    let mut r = freakreader_render::PageRenderer::new(doc.display.clone(), config);
-    let out =
-        r.render(freakreader_render::RenderRequest { page, kind: freakreader_render::RequestKind::Pixels, tile: None, scale, tag: 0, preview: true });
+    let config = pidf_render::RenderConfig { password: doc.password.as_deref().map(std::sync::Arc::from), ..Default::default() }.on_screen();
+    let mut r = pidf_render::PageRenderer::new(doc.display.clone(), config);
+    let out = r.render(pidf_render::RenderRequest { page, kind: pidf_render::RequestKind::Pixels, tile: None, scale, tag: 0, preview: true });
     if out.error.is_some() || out.width == 0 || out.height == 0 {
         return None;
     }
@@ -98,7 +97,7 @@ fn texture(app: &FreakReaderApp, ctx: &egui::Context, id: DocId, page: usize) ->
 }
 
 /// Bring the preview up to date with `options`.
-fn refresh(app: &mut FreakReaderApp, ctx: &egui::Context, id: DocId, current: usize, options: &SpreadOptions) {
+fn refresh(app: &mut PiDFApp, ctx: &egui::Context, id: DocId, current: usize, options: &SpreadOptions) {
     let Some(generation) = app.session.get(id).map(|d| d.edit_generation()) else { return };
     let count = app.session.get(id).map_or(0, |d| d.info.pages.len());
     let key = (id, generation, options.clone());
@@ -133,7 +132,7 @@ fn refresh(app: &mut FreakReaderApp, ctx: &egui::Context, id: DocId, current: us
 }
 
 /// Draw the dialog body; returns (apply, cancel).
-pub(crate) fn body(ui: &mut egui::Ui, app: &mut FreakReaderApp, t: &Tokens) -> (bool, bool) {
+pub(crate) fn body(ui: &mut egui::Ui, app: &mut PiDFApp, t: &Tokens) -> (bool, bool) {
     let Some((i, id)) = app.active_ids() else { return (false, true) };
     let current = app.views[i].current;
     let count = app.session.get(id).map_or(0, |d| d.info.pages.len()).max(1);
@@ -253,7 +252,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut FreakReaderApp, t: &Tokens) -> (
 }
 
 /// The pages shown, each with its split line (and the margin either side of it) when it would be split.
-fn preview(ui: &mut egui::Ui, app: &FreakReaderApp, t: &Tokens, id: DocId) {
+fn preview(ui: &mut egui::Ui, app: &PiDFApp, t: &Tokens, id: DocId) {
     let p = &app.spreads_preview;
     if let Some(e) = &p.error {
         ui.label(egui::RichText::new(e).color(t.text));
@@ -303,7 +302,7 @@ fn preview(ui: &mut egui::Ui, app: &FreakReaderApp, t: &Tokens, id: DocId) {
 }
 
 /// Split the pages the draft chooses, as one undoable edit, and say what happened.
-pub(crate) fn apply(app: &mut FreakReaderApp) {
+pub(crate) fn apply(app: &mut PiDFApp) {
     let Some((i, id)) = app.active_ids() else { return };
     let count = app.session.get(id).map_or(0, |d| d.info.pages.len());
     let options = app.spreads_draft.options(app.views[i].current, count);

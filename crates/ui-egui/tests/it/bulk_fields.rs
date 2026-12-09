@@ -1,8 +1,8 @@
 //! Shared properties and multi-selection through the real Prepare-a-form shell.
 
 use egui_kittest::{Harness, kittest::Queryable};
-use freakreader_engine::{Edit, FieldFont, FieldProps, FieldValue, NewField, Session, field_flags};
-use freakreader_ui_egui::{Dialog, FreakReaderApp, bulk_fields::Tab};
+use pidf_engine::{Edit, FieldFont, FieldProps, FieldValue, NewField, Session, field_flags};
+use pidf_ui_egui::{Dialog, PiDFApp, bulk_fields::Tab};
 
 fn fixture() -> Vec<u8> {
     let mut s = Session::new();
@@ -43,9 +43,9 @@ fn fixture() -> Vec<u8> {
     s.save_bytes(id).unwrap().as_ref().clone()
 }
 
-fn harness() -> Harness<'static, FreakReaderApp> {
+fn harness() -> Harness<'static, PiDFApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_eframe(|_| {
-        let mut app = FreakReaderApp::new();
+        let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
         // Saves stamp /ModDate from the clock; pinned, two saves compare equal across a second.
         app.session = std::mem::take(&mut app.session).with_clock(|| 1_700_000_000);
@@ -58,16 +58,16 @@ fn harness() -> Harness<'static, FreakReaderApp> {
     h
 }
 
-fn doc<'a>(h: &'a Harness<'static, FreakReaderApp>) -> &'a freakreader_engine::Document {
+fn doc<'a>(h: &'a Harness<'static, PiDFApp>) -> &'a pidf_engine::Document {
     let s = h.state();
     s.session.get(s.views[0].id).unwrap()
 }
 
-fn bytes(h: &Harness<'static, FreakReaderApp>) -> Vec<u8> {
+fn bytes(h: &Harness<'static, PiDFApp>) -> Vec<u8> {
     h.state().session.save_bytes(h.state().views[0].id).unwrap().as_ref().clone()
 }
 
-fn select(h: &mut Harness<'static, FreakReaderApp>, names: &[&str]) {
+fn select(h: &mut Harness<'static, PiDFApp>, names: &[&str]) {
     let p = &mut h.state_mut().views[0].prepare;
     p.selected = names.first().map(|n| (n.to_string(), 0));
     p.also = names.iter().skip(1).map(|n| (n.to_string(), 0)).collect();
@@ -349,7 +349,7 @@ fn shared_properties_preserve_unchecked_changes_made_after_the_dialog_opened() {
     h.state_mut().apply_edit(Edit::SetFieldProps {
         name: "beta".into(),
         props: Box::new(FieldProps {
-            appearance: Some(freakreader_engine::FieldLookPatch { fill: Some(Some([0.3, 0.7, 0.1])), ..Default::default() }),
+            appearance: Some(pidf_engine::FieldLookPatch { fill: Some(Some([0.3, 0.7, 0.1])), ..Default::default() }),
             ..Default::default()
         }),
     });

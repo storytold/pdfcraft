@@ -1,6 +1,6 @@
 //! XFA scripting in the engine: a form's scripted events (initialize and calculate on open,
 //! exit, validate and calculate after a field changes, click for buttons) run through
-//! [`freakreader_js::xfa`] over the live form tree [`freakreader_xfa::form_tree`] builds, and what
+//! [`pidf_js::xfa`] over the live form tree [`pidf_xfa::form_tree`] builds, and what
 //! they change or ask for is applied here: values go to the fields (and so to the datasets),
 //! presence and access changes become overrides kept in the PDF, added or removed rows change
 //! the datasets, and any of those lays the form out again.
@@ -8,10 +8,10 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use freakreader_js::xfa::{XfaDoc, XfaEffect, XfaEvent, XfaKind, XfaNode, XfaProp, XfaProps};
-use freakreader_js::xfa_session::{Script, XfaSession};
-use freakreader_xfa::model::{Prop, Props, Template};
-use freakreader_xfa::{FormNode, LiveForm, NodeKind, ScriptEvent};
+use pidf_js::xfa::{XfaDoc, XfaEffect, XfaEvent, XfaKind, XfaNode, XfaProp, XfaProps};
+use pidf_js::xfa_session::{Script, XfaSession};
+use pidf_xfa::model::{Prop, Props, Template};
+use pidf_xfa::{FormNode, LiveForm, NodeKind, ScriptEvent};
 
 use crate::js::JsOutput;
 use crate::js::Request;
@@ -31,10 +31,10 @@ const EVENT_BUDGET_MS: u64 = 5_000;
 
 /// Engine limits for one script: initialize, calculate and validate scripts run without the
 /// user asking (on open, on every change), so they get fewer loop iterations than a click.
-fn limits_for(activity: &str) -> freakreader_js::Limits {
+fn limits_for(activity: &str) -> pidf_js::Limits {
     match activity {
-        "click" | "change" | "exit" | "enter" => freakreader_js::Limits::default(),
-        _ => freakreader_js::Limits { loop_iterations: 100_000, recursion: 64 },
+        "click" | "change" | "exit" | "enter" => pidf_js::Limits::default(),
+        _ => pidf_js::Limits { loop_iterations: 100_000, recursion: 64 },
     }
 }
 
@@ -126,7 +126,7 @@ pub(crate) struct XfaRun<'a> {
     pub page_count: usize,
     pub out: &'a mut JsOutput,
     /// The datasets stream this edit already wrote, replaced in place by later writes.
-    pub datasets: Option<freakreader_cos::ObjRef>,
+    pub datasets: Option<pidf_cos::ObjRef>,
     /// A script ran past its time limit and was abandoned: the form's scripts should stay off.
     pub ran_away: bool,
     /// Whether the viewer highlights form fields, for `app.runtimeHighlight`.
@@ -140,7 +140,7 @@ pub(crate) struct XfaRun<'a> {
 /// The script engine's copies of a form's property trees, by the address of the tree each was
 /// made from: made the first time a script of the form needs one, then shared by every later
 /// script and event of that form. They are kept in the form's template
-/// ([`freakreader_xfa::model::TemplateCache`]), so they go with it when the form is closed, and
+/// ([`pidf_xfa::model::TemplateCache`]), so they go with it when the form is closed, and
 /// the lock is the form's own. Each entry holds a weak reference to its tree, which keeps the
 /// address from being reused while the entry exists; entries whose tree is gone (a tree of a
 /// copy of the template, such as one with a script's overrides applied) are dropped each time
@@ -245,7 +245,7 @@ fn to_js_with(n: &FormNode, copies: &HashMap<usize, Arc<XfaProps>>, depth: usize
         index: n.index,
         children: if depth > 256 { Vec::new() } else { n.children.iter().map(|c| to_js_with(c, copies, depth + 1)).collect() },
         props: copies.get(&(Arc::as_ptr(&n.props) as usize)).cloned().unwrap_or_else(|| Arc::new(convert_props(&n.props))),
-        formatted: n.display_picture.as_deref().and_then(|p| freakreader_xfa::formatted_value(p, &n.value)),
+        formatted: n.display_picture.as_deref().and_then(|p| pidf_xfa::formatted_value(p, &n.value)),
     }
 }
 
@@ -319,9 +319,9 @@ fn count_instances(root: &FormNode, parent_som: &str, name: &str) -> usize {
 }
 
 /// An instance SOM (`…table[0].row[2]`) split into its parent's data path (areas left out,
-/// see [`freakreader_xfa::data_path`]) and SOM, its name and its index.
-fn split_instance(tpl: &Template, som: &str) -> Option<(freakreader_xfa::DataPath, String, String, usize)> {
-    let mut path = freakreader_xfa::data_path(tpl, som);
+/// see [`pidf_xfa::data_path`]) and SOM, its name and its index.
+fn split_instance(tpl: &Template, som: &str) -> Option<(pidf_xfa::DataPath, String, String, usize)> {
+    let mut path = pidf_xfa::data_path(tpl, som);
     let (name, index) = path.pop()?;
     let parent_som = som.rsplit_once('.').map(|(p, _)| p).unwrap_or("").to_string();
     Some((path, parent_som, name, index))
@@ -415,19 +415,19 @@ impl ResetTargets {
 /// A generated field as the runner tracks it: kind, value and on state.
 #[derive(Clone)]
 struct FieldInfo {
-    kind: freakreader_forms::FieldKind,
+    kind: pidf_forms::FieldKind,
     value: Vec<String>,
     on_state: String,
     /// List boxes that take several values (one per line in the data).
     multi: bool,
 }
 
-fn field_infos(doc: &freakreader_cos::Document) -> HashMap<String, FieldInfo> {
-    freakreader_forms::fields(doc)
+fn field_infos(doc: &pidf_cos::Document) -> HashMap<String, FieldInfo> {
+    pidf_forms::fields(doc)
         .into_iter()
         .map(|f| {
             let on_state = f.widgets.first().and_then(|w| w.on_state.clone()).unwrap_or_else(|| "1".into());
-            let multi = f.kind == freakreader_forms::FieldKind::List && f.has(freakreader_forms::flags::MULTI_SELECT);
+            let multi = f.kind == pidf_forms::FieldKind::List && f.has(pidf_forms::flags::MULTI_SELECT);
             (f.name, FieldInfo { kind: f.kind, value: f.value, on_state, multi })
         })
         .collect()
@@ -436,7 +436,7 @@ fn field_infos(doc: &freakreader_cos::Document) -> HashMap<String, FieldInfo> {
 /// The data text of a field's value.
 fn data_text(info: &FieldInfo) -> String {
     match info.kind {
-        freakreader_forms::FieldKind::CheckBox => {
+        pidf_forms::FieldKind::CheckBox => {
             if info.value.is_empty() {
                 String::new()
             } else {
@@ -451,7 +451,7 @@ fn data_text(info: &FieldInfo) -> String {
 /// they change is kept in memory (data, field values, overrides) and written once, when the
 /// event ends or the form has to be laid out again.
 struct Runner<'a, 'b> {
-    doc: &'a mut freakreader_cos::Document,
+    doc: &'a mut pidf_cos::Document,
     tpl: &'a Template,
     run: &'a mut XfaRun<'b>,
     clock: Clock,
@@ -466,17 +466,17 @@ struct Runner<'a, 'b> {
     relayout_owed: bool,
     dropped_output: usize,
     truncated_warned: bool,
-    data: Option<freakreader_xfa::DataNode>,
-    ov: freakreader_xfa::Overrides,
+    data: Option<pidf_xfa::DataNode>,
+    ov: pidf_xfa::Overrides,
     ov_dirty: bool,
-    pending: Vec<freakreader_xfa::DataOp>,
+    pending: Vec<pidf_xfa::DataOp>,
     /// Field values to write, by name (the last wins).
     field_changes: std::collections::BTreeMap<String, Vec<String>>,
     by_som: Option<HashMap<String, String>>,
-    objects_by_som: HashMap<String, freakreader_cos::ObjRef>,
+    objects_by_som: HashMap<String, pidf_cos::ObjRef>,
     focus_requests: Vec<(usize, Option<String>)>,
     /// Widget names by the data node they bind to (built with `by_som`).
-    by_path: Option<HashMap<freakreader_xfa::DataPath, Vec<String>>>,
+    by_path: Option<HashMap<pidf_xfa::DataPath, Vec<String>>>,
     fields: Option<HashMap<String, FieldInfo>>,
     /// The live form as last built; dropped when a script changed the form.
     cached: Option<LiveForm>,
@@ -499,9 +499,9 @@ struct Runner<'a, 'b> {
 
 impl<'a, 'b> Runner<'a, 'b> {
     /// A runner for one event on `doc` and its template, its scripts sharing `budget_ms`.
-    fn new(doc: &'a mut freakreader_cos::Document, tpl: &'a Template, run: &'a mut XfaRun<'b>, budget_ms: u64) -> Self {
-        let data = freakreader_xfa::data_of(doc);
-        let ov = freakreader_xfa::overrides(doc);
+    fn new(doc: &'a mut pidf_cos::Document, tpl: &'a Template, run: &'a mut XfaRun<'b>, budget_ms: u64) -> Self {
+        let data = pidf_xfa::data_of(doc);
+        let ov = pidf_xfa::overrides(doc);
         let budget_ms = budget_ms.saturating_mul(u64::from(run.time_scale));
         Runner {
             doc,
@@ -552,14 +552,14 @@ impl<'a, 'b> Runner<'a, 'b> {
     /// Give the object at `som` the value `text` in the data and in the live form (refreshed
     /// in place, as the tree builder would set it; a value changes nothing else, so the tree
     /// is not rebuilt for it).
-    fn value_op(&mut self, som: &str, path: freakreader_xfa::DataPath, text: String) {
-        let op = freakreader_xfa::DataOp::Value { path, text };
+    fn value_op(&mut self, som: &str, path: pidf_xfa::DataPath, text: String) {
+        let op = pidf_xfa::DataOp::Value { path, text };
         self.data.get_or_insert_with(Default::default).apply(&op);
         self.pending.push(op);
         // The value changes in the live form below: the scripts' copy is made again.
         self.js_root = None;
         let refreshed = match self.cached.as_mut() {
-            Some(live) => freakreader_xfa::refresh_value(&mut live.root, self.tpl, self.data.as_ref(), som).is_some(),
+            Some(live) => pidf_xfa::refresh_value(&mut live.root, self.tpl, self.data.as_ref(), som).is_some(),
             None => true,
         };
         if !refreshed {
@@ -569,13 +569,13 @@ impl<'a, 'b> Runner<'a, 'b> {
 
     fn live(&mut self) -> &LiveForm {
         if self.cached.is_none() {
-            let uses = freakreader_xfa::page_area_uses(self.doc, self.tpl);
-            let live = freakreader_xfa::form_tree_paged(self.tpl, self.data.as_ref(), &self.ov, &uses);
+            let uses = pidf_xfa::page_area_uses(self.doc, self.tpl);
+            let live = pidf_xfa::form_tree_paged(self.tpl, self.data.as_ref(), &self.ov, &uses);
             if live.truncated && !self.truncated_warned {
                 self.truncated_warned = true;
                 self.error(format!(
                     "The form has more than {} objects or 20000 scripted events; its scripts see only the first ones",
-                    freakreader_xfa::MAX_FORM_NODES
+                    pidf_xfa::MAX_FORM_NODES
                 ));
             }
             self.cached = Some(live);
@@ -587,13 +587,13 @@ impl<'a, 'b> Runner<'a, 'b> {
         if self.by_som.is_none() {
             let mut by_som = HashMap::new();
             self.objects_by_som.clear();
-            for (som, (name, object)) in freakreader_xfa::field_objects_by_som(self.doc) {
+            for (som, (name, object)) in pidf_xfa::field_objects_by_som(self.doc) {
                 self.objects_by_som.insert(som.clone(), object);
                 by_som.insert(som, name);
             }
-            let mut by_path: HashMap<freakreader_xfa::DataPath, Vec<String>> = HashMap::new();
+            let mut by_path: HashMap<pidf_xfa::DataPath, Vec<String>> = HashMap::new();
             for (som, name) in &by_som {
-                by_path.entry(freakreader_xfa::data_path(self.tpl, som)).or_default().push(name.clone());
+                by_path.entry(pidf_xfa::data_path(self.tpl, som)).or_default().push(name.clone());
             }
             for names in by_path.values_mut() {
                 names.sort();
@@ -605,7 +605,7 @@ impl<'a, 'b> Runner<'a, 'b> {
     }
 
     /// The widgets bound to the data node at `path`, in name order.
-    fn widgets_at(&mut self, path: &freakreader_xfa::DataPath) -> Vec<String> {
+    fn widgets_at(&mut self, path: &pidf_xfa::DataPath) -> Vec<String> {
         self.by_som();
         self.by_path.as_ref().and_then(|m| m.get(path)).cloned().unwrap_or_default()
     }
@@ -647,7 +647,7 @@ impl<'a, 'b> Runner<'a, 'b> {
 
     /// Change the data's structure (and the in-memory copy scripts read): the form is rebuilt
     /// for the next script.
-    fn data_op(&mut self, op: freakreader_xfa::DataOp) {
+    fn data_op(&mut self, op: pidf_xfa::DataOp) {
         self.data.get_or_insert_with(Default::default).apply(&op);
         self.pending.push(op);
         self.invalidate();
@@ -657,11 +657,11 @@ impl<'a, 'b> Runner<'a, 'b> {
     /// that data node (each valued by its own kind: a check box by its on state, a list box by
     /// lines). Returns whether anything changed.
     fn set_value(&mut self, som: &str, value: &str) -> bool {
-        use freakreader_forms::FieldKind as K;
-        let path = freakreader_xfa::data_path(self.tpl, som);
+        use pidf_forms::FieldKind as K;
+        let path = pidf_xfa::data_path(self.tpl, som);
         // A floating field shows the value of its data node in the text that embeds it (XFA 3.3
         // pp. 221–222): a page area's, or one another field shares, as well.
-        let embedded = freakreader_xfa::path_is_embedded(self.tpl, &path);
+        let embedded = pidf_xfa::path_is_embedded(self.tpl, &path);
         let names = self.widgets_at(&path);
         // The data text: the widget at `som` says how its kind writes the value; without one,
         // the first widget bound to the node, else the value itself.
@@ -672,7 +672,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             let Some(info) = self.fields().get(name).cloned() else { continue };
             let new_value: Vec<String> = match info.kind {
                 K::CheckBox => {
-                    if freakreader_xfa::data::is_on(value, &info.on_state) || value == info.on_state {
+                    if pidf_xfa::data::is_on(value, &info.on_state) || value == info.on_state {
                         vec![info.on_state.clone()]
                     } else {
                         Vec::new()
@@ -722,7 +722,7 @@ impl<'a, 'b> Runner<'a, 'b> {
         let mut wrote = false;
         if !self.pending.is_empty() {
             let ops = std::mem::take(&mut self.pending);
-            let r = freakreader_xfa::write_data_ops(self.doc, &ops, self.run.datasets).map_err(|e| e.to_string())?;
+            let r = pidf_xfa::write_data_ops(self.doc, &ops, self.run.datasets).map_err(|e| e.to_string())?;
             if r.stream.is_some() {
                 self.run.datasets = r.stream;
             }
@@ -730,20 +730,20 @@ impl<'a, 'b> Runner<'a, 'b> {
             wrote = true;
         }
         if !self.field_changes.is_empty() {
-            let changes: Vec<freakreader_forms::FieldChange> = std::mem::take(&mut self.field_changes)
+            let changes: Vec<pidf_forms::FieldChange> = std::mem::take(&mut self.field_changes)
                 .into_iter()
-                .map(|(name, value)| freakreader_forms::FieldChange { name, value: Some(value), ..Default::default() })
+                .map(|(name, value)| pidf_forms::FieldChange { name, value: Some(value), ..Default::default() })
                 .collect();
-            freakreader_forms::apply_script_changes(self.doc, &changes, &mut freakreader_forms::NoScripts).map_err(|e| e.to_string())?;
+            pidf_forms::apply_script_changes(self.doc, &changes, &mut pidf_forms::NoScripts).map_err(|e| e.to_string())?;
             self.fields = None;
         }
         if self.ov_dirty {
-            freakreader_xfa::set_overrides(self.doc, &self.ov).map_err(|e| e.to_string())?;
+            pidf_xfa::set_overrides(self.doc, &self.ov).map_err(|e| e.to_string())?;
             self.ov_dirty = false;
         }
         if wrote {
             // What the packet now holds (a value it could not take is reported above).
-            self.data = freakreader_xfa::data_of(self.doc);
+            self.data = pidf_xfa::data_of(self.doc);
             self.invalidate();
         }
         Ok(())
@@ -763,7 +763,7 @@ impl<'a, 'b> Runner<'a, 'b> {
         self.relayouts += 1;
         self.flush()?;
         self.embedded_changed = false;
-        let report = freakreader_xfa::rerender(self.doc, self.tpl).map_err(|e| e.to_string())?;
+        let report = pidf_xfa::rerender(self.doc, self.tpl).map_err(|e| e.to_string())?;
         self.console(report.warnings);
         crate::xfa_redraw(self.doc)?;
         self.console(crate::undrawn_field_warnings(self.doc));
@@ -787,11 +787,9 @@ impl<'a, 'b> Runner<'a, 'b> {
         let unshown: Vec<String> = {
             let live = self.live();
             let mut out = Vec::new();
-            let mut stack: Vec<&freakreader_xfa::FormNode> = vec![&live.root];
+            let mut stack: Vec<&pidf_xfa::FormNode> = vec![&live.root];
             while let Some(n) = stack.pop() {
-                if matches!(n.kind, Some(freakreader_xfa::NodeKind::Field | freakreader_xfa::NodeKind::ExclGroup))
-                    && !by_som.contains_key(&n.som)
-                    && wanted(&n.som)
+                if matches!(n.kind, Some(pidf_xfa::NodeKind::Field | pidf_xfa::NodeKind::ExclGroup)) && !by_som.contains_key(&n.som) && wanted(&n.som)
                 {
                     out.push(n.som.clone());
                 }
@@ -802,17 +800,17 @@ impl<'a, 'b> Runner<'a, 'b> {
         for som in unshown {
             // A floating field rich text embeds goes back to its default with every row that
             // holds it (below).
-            if freakreader_xfa::field_is_embedded(self.tpl, &som) {
+            if pidf_xfa::field_is_embedded(self.tpl, &som) {
                 continue;
             }
-            let Some(text) = freakreader_xfa::reset_default(self.tpl, &som) else { continue };
-            let path = freakreader_xfa::data_path(self.tpl, &som);
+            let Some(text) = pidf_xfa::reset_default(self.tpl, &som) else { continue };
+            let path = pidf_xfa::data_path(self.tpl, &som);
             self.reset_data(path, text);
         }
         // Names no widget answers to may still name a floating field (below).
         let widgets = !listed.as_ref().is_some_and(Vec::is_empty);
         if widgets {
-            freakreader_forms::reset(self.doc, listed.as_deref()).map_err(|e| e.to_string())?;
+            pidf_forms::reset(self.doc, listed.as_deref()).map_err(|e| e.to_string())?;
         }
         self.fields = None;
         let infos = self.fields().clone();
@@ -822,25 +820,25 @@ impl<'a, 'b> Runner<'a, 'b> {
                 continue;
             }
             let Some(info) = infos.get(name) else { continue };
-            if matches!(info.kind, freakreader_forms::FieldKind::PushButton | freakreader_forms::FieldKind::Signature) {
+            if matches!(info.kind, pidf_forms::FieldKind::PushButton | pidf_forms::FieldKind::Signature) {
                 continue;
             }
-            let path = freakreader_xfa::data_path(self.tpl, som);
+            let path = pidf_xfa::data_path(self.tpl, som);
             self.reset_data(path, data_text(info));
         }
         // A floating field without a widget (a hidden one, as forms place them) goes back to
         // its default too, and the text that embeds it shows that.
-        for (som, default) in freakreader_xfa::embedded_fields(self.tpl) {
+        for (som, default) in pidf_xfa::embedded_fields(self.tpl) {
             if by_som.contains_key(&som) || !wanted(&som) {
                 continue;
             }
             // Every row that holds it, not only the first.
-            let names: Vec<String> = freakreader_xfa::data_path(self.tpl, &som).into_iter().map(|(name, _)| name).collect();
-            let paths = self.data.as_ref().map(|d| d.paths_named(&names, freakreader_xfa::MAX_FORM_NODES)).unwrap_or_default();
+            let names: Vec<String> = pidf_xfa::data_path(self.tpl, &som).into_iter().map(|(name, _)| name).collect();
+            let paths = self.data.as_ref().map(|d| d.paths_named(&names, pidf_xfa::MAX_FORM_NODES)).unwrap_or_default();
             for path in paths {
                 if self.data.as_ref().and_then(|d| d.text_at(&path)).unwrap_or("") != default {
                     self.embedded_changed = true;
-                    self.data_op(freakreader_xfa::DataOp::Value { path, text: default.clone() });
+                    self.data_op(pidf_xfa::DataOp::Value { path, text: default.clone() });
                     self.changes.values += 1;
                 }
             }
@@ -851,10 +849,10 @@ impl<'a, 'b> Runner<'a, 'b> {
 
     /// Put a reset's `text` in the data at `path`, unless it already holds it: a multi-select
     /// list's picks (`value` elements) are compared as its lines (the write replaces them).
-    fn reset_data(&mut self, path: freakreader_xfa::DataPath, text: String) {
+    fn reset_data(&mut self, path: pidf_xfa::DataPath, text: String) {
         if self.data.as_ref().and_then(|d| d.value_at(&path)).unwrap_or_default() != text {
-            self.embedded_changed |= freakreader_xfa::path_is_embedded(self.tpl, &path);
-            self.data_op(freakreader_xfa::DataOp::Value { path, text });
+            self.embedded_changed |= pidf_xfa::path_is_embedded(self.tpl, &path);
+            self.data_op(pidf_xfa::DataOp::Value { path, text });
             self.changes.values += 1;
         }
     }
@@ -917,11 +915,11 @@ impl<'a, 'b> Runner<'a, 'b> {
                     let have = counts.get(&key).copied().unwrap_or(0);
                     if matches!(e, XfaEffect::AddInstance { .. }) {
                         counts.insert(key, have + 1);
-                        self.data_op(freakreader_xfa::DataOp::Instances { parent, name, count: (index + 1).max(have + 1) });
+                        self.data_op(pidf_xfa::DataOp::Instances { parent, name, count: (index + 1).max(have + 1) });
                     } else {
                         // The data holds every shown instance before one is taken out.
                         counts.insert(key, have.saturating_sub(1));
-                        self.data_op(freakreader_xfa::DataOp::Instances { parent: parent.clone(), name: name.clone(), count: have });
+                        self.data_op(pidf_xfa::DataOp::Instances { parent: parent.clone(), name: name.clone(), count: have });
                         // SOM indexes after the removed instance shift down. A focus on
                         // the deleted instance itself must never reach its replacement.
                         if let Some((prefix, removed)) = indexed_som_tail(som) {
@@ -931,7 +929,7 @@ impl<'a, 'b> Runner<'a, 'b> {
                         }
                         let mut path = parent;
                         path.push((name, index));
-                        self.data_op(freakreader_xfa::DataOp::Remove(path));
+                        self.data_op(pidf_xfa::DataOp::Remove(path));
                     }
                     self.changes.rows += 1;
                     relayout = true;
@@ -972,7 +970,7 @@ impl<'a, 'b> Runner<'a, 'b> {
 
     /// Run one event script against the form as it is now. `None`: it was skipped (the
     /// event's budget is spent).
-    fn run(&mut self, ev: &ScriptEvent, new_text: &str) -> Result<Option<freakreader_js::xfa::XfaOutcome>, String> {
+    fn run(&mut self, ev: &ScriptEvent, new_text: &str) -> Result<Option<pidf_js::xfa::XfaOutcome>, String> {
         if self.runs >= MAX_SCRIPTS_PER_EVENT || self.clock.spent() || self.run.ran_away {
             self.skipped += 1;
             return Ok(None);
@@ -1100,8 +1098,8 @@ impl Runner<'_, '_> {
     #[cfg(test)]
     fn check_live(&mut self) {
         let Some(live) = self.cached.as_ref() else { return };
-        let uses = freakreader_xfa::page_area_uses(self.doc, self.tpl);
-        let fresh = freakreader_xfa::form_tree_paged(self.tpl, self.data.as_ref(), &self.ov, &uses);
+        let uses = pidf_xfa::page_area_uses(self.doc, self.tpl);
+        let fresh = pidf_xfa::form_tree_paged(self.tpl, self.data.as_ref(), &self.ov, &uses);
         let (mut have, mut want) = (Vec::new(), Vec::new());
         collect_fields(&live.root, &mut have, 0);
         collect_fields(&fresh.root, &mut want, 0);
@@ -1135,18 +1133,18 @@ fn collect_fields(n: &FormNode, out: &mut Vec<(String, String, String, String)>,
 /// their existing geometry; forms without scripts parse their template only when needed.
 /// `Some` means pages/widgets were rebuilt and the caller must fully refresh its snapshot.
 pub(crate) fn relayout_changed_text(
-    doc: &mut freakreader_cos::Document,
+    doc: &mut pidf_cos::Document,
     cached: Option<&Template>,
-    before: &[freakreader_forms::Field],
+    before: &[pidf_forms::Field],
 ) -> Result<Option<Vec<String>>, String> {
-    if freakreader_xfa::existing_layout(doc).is_none() {
+    if pidf_xfa::existing_layout(doc).is_none() {
         return Ok(None);
     }
     let current = &*doc;
     let mut changed = before
         .iter()
         .filter(|f| {
-            use freakreader_forms::FieldKind as K;
+            use pidf_forms::FieldKind as K;
             matches!(f.kind, K::Text | K::Combo | K::List | K::CheckBox)
         })
         .filter_map(|f| {
@@ -1155,7 +1153,7 @@ pub(crate) fn relayout_changed_text(
             if value_unchanged(current, f, dict.get(b"V")) {
                 return None;
             }
-            dict.get(freakreader_xfa::SOM_KEY).and_then(|s| current.resolve(s).as_string().map(|s| s.to_text()))
+            dict.get(pidf_xfa::SOM_KEY).and_then(|s| current.resolve(s).as_string().map(|s| s.to_text()))
         })
         .peekable();
     if changed.peek().is_none() {
@@ -1163,14 +1161,14 @@ pub(crate) fn relayout_changed_text(
     }
     let template = match cached {
         Some(tpl) => std::borrow::Cow::Borrowed(tpl),
-        None => std::borrow::Cow::Owned(freakreader_xfa::template_of(current).map_err(|e| e.to_string())?),
+        None => std::borrow::Cow::Owned(pidf_xfa::template_of(current).map_err(|e| e.to_string())?),
     };
-    let reflow = changed.any(|som| freakreader_xfa::field_grows_with_text(&template, &som) || freakreader_xfa::field_is_embedded(&template, &som));
+    let reflow = changed.any(|som| pidf_xfa::field_grows_with_text(&template, &som) || pidf_xfa::field_is_embedded(&template, &som));
     drop(changed);
     if !reflow {
         return Ok(None);
     }
-    let report = freakreader_xfa::rerender(doc, &template).map_err(|e| e.to_string())?;
+    let report = pidf_xfa::rerender(doc, &template).map_err(|e| e.to_string())?;
     crate::xfa_redraw(doc)?;
     Ok(Some(report.warnings))
 }
@@ -1179,9 +1177,9 @@ pub(crate) fn relayout_changed_text(
 /// picks are an array, a check box's state a name (Off for none, as the field's value has
 /// none), and of a text field only the first value counts. Compared in place, so an edit costs
 /// no copy of every field's value.
-fn value_unchanged(doc: &freakreader_cos::Document, f: &freakreader_forms::Field, v: Option<&freakreader_cos::Object>) -> bool {
-    use freakreader_cos::Object as O;
-    let text = f.kind == freakreader_forms::FieldKind::Text;
+fn value_unchanged(doc: &pidf_cos::Document, f: &pidf_forms::Field, v: Option<&pidf_cos::Object>) -> bool {
+    use pidf_cos::Object as O;
+    let text = f.kind == pidf_forms::FieldKind::Text;
     let first = f.value.first().map_or("", String::as_str);
     // The value is the one string `is` accepts.
     let one = |is: &dyn Fn(&str) -> bool| if text { is(first) } else { matches!(f.value.as_slice(), [old] if is(old)) };
@@ -1236,7 +1234,7 @@ fn value_unchanged(doc: &freakreader_cos::Document, f: &freakreader_forms::Field
 /// say); a viewer runs it after every layout. Every layout:ready script runs, but a field that
 /// numbers pages keeps the number the layout gave each page: the value a script writes to it is
 /// dropped (one value would put the same number on every page).
-pub(crate) fn on_open(doc: &mut freakreader_cos::Document, tpl: &Template, run: &mut XfaRun) -> Result<Changes, String> {
+pub(crate) fn on_open(doc: &mut pidf_cos::Document, tpl: &Template, run: &mut XfaRun) -> Result<Changes, String> {
     let mut r = Runner::new(doc, tpl, run, OPEN_BUDGET_MS);
     // The scripts read the live form (template, data and overrides), not the pages, so the
     // pages are laid out once, after the last of them. Laying a large form out after every
@@ -1254,11 +1252,8 @@ pub(crate) fn on_open(doc: &mut freakreader_cos::Document, tpl: &Template, run: 
         // The fields, gathered in one walk rather than one per script.
         let mut fields = HashSet::new();
         field_soms(&live.root, &mut fields, 0);
-        let numbered: HashSet<String> = ready
-            .iter()
-            .filter(|e| fields.contains(&e.som) && freakreader_xfa::numbers_pages(&e.script, e.formcalc))
-            .map(|e| e.som.clone())
-            .collect();
+        let numbered: HashSet<String> =
+            ready.iter().filter(|e| fields.contains(&e.som) && pidf_xfa::numbers_pages(&e.script, e.formcalc)).map(|e| e.som.clone()).collect();
         (ready, numbered)
     };
     r.numbered = numbered;
@@ -1275,7 +1270,7 @@ pub(crate) fn on_open(doc: &mut freakreader_cos::Document, tpl: &Template, run: 
 /// or fails, shows its message; the value stays, as Acrobat marks the field invalid rather
 /// than reverting it. The SOM paths whose exit scripts ran go into `exited`.
 pub(crate) fn on_changes(
-    doc: &mut freakreader_cos::Document,
+    doc: &mut pidf_cos::Document,
     tpl: &Template,
     names: &[String],
     run: &mut XfaRun,
@@ -1314,7 +1309,7 @@ pub(crate) fn on_changes(
 
 /// The form's data changed outside its scripts (a data file imported, a picture chosen): lay
 /// the form out again from the data, then, when `calculate`, run every calculation.
-pub(crate) fn on_data_replaced(doc: &mut freakreader_cos::Document, tpl: &Template, calculate: bool, run: &mut XfaRun) -> Result<(), String> {
+pub(crate) fn on_data_replaced(doc: &mut pidf_cos::Document, tpl: &Template, calculate: bool, run: &mut XfaRun) -> Result<(), String> {
     let mut r = Runner::new(doc, tpl, run, OPEN_BUDGET_MS);
     r.relayout()?;
     if calculate {
@@ -1324,29 +1319,29 @@ pub(crate) fn on_data_replaced(doc: &mut freakreader_cos::Document, tpl: &Templa
 }
 
 /// A text value typed into the laid-out XFA date field `name` by another of its edit picture's
-/// patterns, written in the first ([`freakreader_xfa::typed_date`]); `None` for anything else.
+/// patterns, written in the first ([`pidf_xfa::typed_date`]); `None` for anything else.
 /// `tpl` is the template the scripts use, when they run; otherwise it is read from `doc`.
 pub(crate) fn typed_date(
-    doc: &freakreader_cos::Document,
+    doc: &pidf_cos::Document,
     tpl: Option<&Template>,
     name: &str,
-    value: &freakreader_forms::FieldValue,
-) -> Option<freakreader_forms::FieldValue> {
-    let freakreader_forms::FieldValue::Text(text) = value else { return None };
-    let som = freakreader_xfa::fields_by_som(doc).into_iter().find_map(|(som, n)| (n == name).then_some(som))?;
+    value: &pidf_forms::FieldValue,
+) -> Option<pidf_forms::FieldValue> {
+    let pidf_forms::FieldValue::Text(text) = value else { return None };
+    let som = pidf_xfa::fields_by_som(doc).into_iter().find_map(|(som, n)| (n == name).then_some(som))?;
     let read;
     let tpl = match tpl {
         Some(t) => t,
         None => {
-            read = freakreader_xfa::template_of(doc).ok()?;
+            read = pidf_xfa::template_of(doc).ok()?;
             &read
         }
     };
-    freakreader_xfa::typed_date(tpl, &som, text).map(freakreader_forms::FieldValue::Text)
+    pidf_xfa::typed_date(tpl, &som, text).map(pidf_forms::FieldValue::Text)
 }
 
 /// A button's click script (or any event, by SOM path and activity), then calculations.
-pub(crate) fn on_event(doc: &mut freakreader_cos::Document, tpl: &Template, som: &str, activity: &str, run: &mut XfaRun) -> Result<(), String> {
+pub(crate) fn on_event(doc: &mut pidf_cos::Document, tpl: &Template, som: &str, activity: &str, run: &mut XfaRun) -> Result<(), String> {
     let mut r = Runner::new(doc, tpl, run, EVENT_BUDGET_MS);
     let events = r.events_of(som, activity);
     if events.is_empty() {
@@ -1364,7 +1359,7 @@ pub(crate) fn on_event(doc: &mut freakreader_cos::Document, tpl: &Template, som:
 /// A field gaining (`enter`) or losing (`exit`) focus: its scripts for that activity, then, when
 /// they changed something, the calculations. Returns what changed; nothing (and no error) when
 /// the field has no such script, so a focus change with nothing to run leaves the form alone.
-pub(crate) fn on_focus(doc: &mut freakreader_cos::Document, tpl: &Template, som: &str, activity: &str, run: &mut XfaRun) -> Result<Changes, String> {
+pub(crate) fn on_focus(doc: &mut pidf_cos::Document, tpl: &Template, som: &str, activity: &str, run: &mut XfaRun) -> Result<Changes, String> {
     let mut r = Runner::new(doc, tpl, run, EVENT_BUDGET_MS);
     let events = r.events_of(som, activity);
     if events.is_empty() {
@@ -1387,55 +1382,55 @@ pub(crate) fn on_focus(doc: &mut freakreader_cos::Document, tpl: &Template, som:
 /// and a field's copies on several pages share one. `None` when the field has no widget
 /// `widget`: the field's own path is only for a widget that records none, so a widget index
 /// out of range never reaches the field (for a radio field, the group).
-pub(crate) fn widget_som(doc: &freakreader_cos::Document, field: &freakreader_forms::Field, widget: usize) -> Option<String> {
-    let som_of = |obj: freakreader_cos::ObjRef| {
+pub(crate) fn widget_som(doc: &pidf_cos::Document, field: &pidf_forms::Field, widget: usize) -> Option<String> {
+    let som_of = |obj: pidf_cos::ObjRef| {
         let object = doc.get(obj);
-        object.as_dict()?.get(freakreader_xfa::SOM_KEY).map(|s| doc.resolve(s))?.as_string().map(|s| s.to_text())
+        object.as_dict()?.get(pidf_xfa::SOM_KEY).map(|s| doc.resolve(s))?.as_string().map(|s| s.to_text())
     };
     let w = field.widgets.get(widget)?;
     som_of(w.obj).or_else(|| som_of(field.obj))
 }
 
 /// Does the live form give SOM path `som` an `activity` script?
-pub(crate) fn has_event(doc: &freakreader_cos::Document, tpl: &Template, som: &str, activity: &str) -> bool {
+pub(crate) fn has_event(doc: &pidf_cos::Document, tpl: &Template, som: &str, activity: &str) -> bool {
     // Page-master copies have a SOM path of their own on each page (`master[1]…`).
-    let uses = freakreader_xfa::page_area_uses(doc, tpl);
-    let live = freakreader_xfa::form_tree_paged(tpl, freakreader_xfa::data_of(doc).as_ref(), &freakreader_xfa::overrides(doc), &uses);
+    let uses = pidf_xfa::page_area_uses(doc, tpl);
+    let live = pidf_xfa::form_tree_paged(tpl, pidf_xfa::data_of(doc).as_ref(), &pidf_xfa::overrides(doc), &uses);
     live.events.iter().any(|e| e.som == som && e.activity == activity)
 }
 
 /// The SOM path of a generated field whose template has a click script.
-pub(crate) fn clickable_som(doc: &freakreader_cos::Document, tpl: &Template, field: &freakreader_forms::Field) -> Option<String> {
+pub(crate) fn clickable_som(doc: &pidf_cos::Document, tpl: &Template, field: &pidf_forms::Field) -> Option<String> {
     scripted_som(doc, tpl, field, "click")
 }
 
 /// The SOM path of a generated field whose template has an `activity` script.
-pub(crate) fn scripted_som(doc: &freakreader_cos::Document, tpl: &Template, field: &freakreader_forms::Field, activity: &str) -> Option<String> {
+pub(crate) fn scripted_som(doc: &pidf_cos::Document, tpl: &Template, field: &pidf_forms::Field, activity: &str) -> Option<String> {
     // The field's own SOM path: each page-master copy has one of its own (`master[1]…`).
     let object = doc.get(field.obj);
-    let som = object.as_dict()?.get(freakreader_xfa::SOM_KEY).map(|s| doc.resolve(s))?.as_string()?.to_text();
-    let uses = freakreader_xfa::page_area_uses(doc, tpl);
-    let live = freakreader_xfa::form_tree_paged(tpl, freakreader_xfa::data_of(doc).as_ref(), &freakreader_xfa::overrides(doc), &uses);
+    let som = object.as_dict()?.get(pidf_xfa::SOM_KEY).map(|s| doc.resolve(s))?.as_string()?.to_text();
+    let uses = pidf_xfa::page_area_uses(doc, tpl);
+    let live = pidf_xfa::form_tree_paged(tpl, pidf_xfa::data_of(doc).as_ref(), &pidf_xfa::overrides(doc), &uses);
     live.events.iter().any(|e| e.som == som && e.activity == activity).then_some(som)
 }
 
 /// The parsed template of a laid-out XFA form, kept for the document's life, when it has
 /// scripts to run (`None` otherwise: nothing about the form is scripted).
-pub(crate) fn template(doc: &freakreader_cos::Document) -> Option<Arc<Template>> {
-    freakreader_xfa::template_of(doc).ok().filter(freakreader_xfa::has_scripts).map(Arc::new)
+pub(crate) fn template(doc: &pidf_cos::Document) -> Option<Arc<Template>> {
+    pidf_xfa::template_of(doc).ok().filter(pidf_xfa::has_scripts).map(Arc::new)
 }
 
-/// Push buttons FreakReader generated for XFA click scripts carry no PDF action (the script is
+/// Push buttons PiDF generated for XFA click scripts carry no PDF action (the script is
 /// XFA's, not Acrobat JavaScript): give them one that runs the script by the field's SOM path.
-pub(crate) fn mark_script_buttons(doc: &freakreader_cos::Document, fields: &mut [freakreader_forms::Field]) {
+pub(crate) fn mark_script_buttons(doc: &pidf_cos::Document, fields: &mut [pidf_forms::Field]) {
     for f in fields.iter_mut() {
-        if f.kind == freakreader_forms::FieldKind::PushButton
+        if f.kind == pidf_forms::FieldKind::PushButton
             && f.button.is_none()
             && std::iter::once(f.obj)
                 .chain(f.widgets.iter().map(|w| w.obj))
-                .any(|r| doc.get(r).as_dict().is_some_and(|d| d.contains(freakreader_xfa::CLICK_KEY)))
+                .any(|r| doc.get(r).as_dict().is_some_and(|d| d.contains(pidf_xfa::CLICK_KEY)))
         {
-            f.button = Some(freakreader_forms::af::ButtonAction::Script(String::new()));
+            f.button = Some(pidf_forms::af::ButtonAction::Script(String::new()));
         }
     }
 }
@@ -1495,7 +1490,7 @@ mod tests {
     /// Verify that a shared layout name cannot cause a data-binding index to redirect pending focus.
     #[test]
     fn focus_shift_uses_the_som_index_when_data_binding_omits_the_segment() {
-        let (tpl, _) = freakreader_xfa::parse(
+        let (tpl, _) = pidf_xfa::parse(
             r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
                 <subform name="form"><area name="row"/><subform name="row"><occur min="1" max="4"/></subform></subform>
             </template>"#,
@@ -1549,13 +1544,13 @@ mod tests {
         let xml = format!(
             r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">{fields}</subform></template>"#
         );
-        let (tpl, _) = freakreader_xfa::parse(&xml).unwrap();
-        let live = freakreader_xfa::form_tree(&tpl, None, &Default::default());
+        let (tpl, _) = pidf_xfa::parse(&xml).unwrap();
+        let live = pidf_xfa::form_tree(&tpl, None, &Default::default());
         let a = to_js(&live.root, &tpl);
         let b = to_js(&live.root, &tpl);
         // A tree built again (with a script's overrides) is still the form's: same copies.
-        let copy = freakreader_xfa::apply_overrides(&tpl, &Default::default());
-        let c = to_js(&freakreader_xfa::form_tree(&copy, None, &Default::default()).root, &tpl);
+        let copy = pidf_xfa::apply_overrides(&tpl, &Default::default());
+        let c = to_js(&pidf_xfa::form_tree(&copy, None, &Default::default()).root, &tpl);
         assert_eq!(a.children.len(), 2_000);
         for ((x, y), z) in a.children.iter().zip(&b.children).zip(&c.children) {
             assert!(Arc::ptr_eq(&x.props, &y.props) && Arc::ptr_eq(&x.props, &z.props));
@@ -1572,15 +1567,15 @@ mod tests {
                 r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb"><field name="{name}"><border><edge/></border></field></subform></template>"#
             )
         };
-        let (closed, _) = freakreader_xfa::parse(&xml("a")).unwrap();
-        let (open, _) = freakreader_xfa::parse(&xml("b")).unwrap();
-        let live = freakreader_xfa::form_tree(&closed, None, &Default::default());
+        let (closed, _) = pidf_xfa::parse(&xml("a")).unwrap();
+        let (open, _) = pidf_xfa::parse(&xml("b")).unwrap();
+        let live = pidf_xfa::form_tree(&closed, None, &Default::default());
         let snapshot = to_js(&live.root, &closed);
         let copy = Arc::downgrade(&snapshot.children[0].props);
         drop(snapshot);
         assert!(copy.upgrade().is_some(), "kept for the form's next snapshot");
         // Another form's snapshot neither keeps nor needs this form's copies.
-        let other = to_js(&freakreader_xfa::form_tree(&open, None, &Default::default()).root, &open);
+        let other = to_js(&pidf_xfa::form_tree(&open, None, &Default::default()).root, &open);
         assert!(!Arc::ptr_eq(&other.children[0].props, &copy.upgrade().unwrap_or_default()));
         drop(live);
         drop(closed);
@@ -1657,14 +1652,14 @@ mod tests {
     #[test]
     fn the_map_does_not_grow_with_trees_that_are_gone() {
         let xml = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb"><field name="a"><border><edge/></border></field><field name="b"/></subform></template>"#;
-        let (tpl, _) = freakreader_xfa::parse(xml).unwrap();
-        let live = freakreader_xfa::form_tree(&tpl, None, &Default::default());
+        let (tpl, _) = pidf_xfa::parse(xml).unwrap();
+        let live = pidf_xfa::form_tree(&tpl, None, &Default::default());
         drop(to_js(&live.root, &tpl));
         let own = props_copies(&tpl).map_or(0, |c| c.len());
         assert!(own >= 3, "{own}");
         for _ in 0..500 {
-            let (again, _) = freakreader_xfa::parse(xml).unwrap();
-            drop(to_js(&freakreader_xfa::form_tree(&again, None, &Default::default()).root, &tpl));
+            let (again, _) = pidf_xfa::parse(xml).unwrap();
+            drop(to_js(&pidf_xfa::form_tree(&again, None, &Default::default()).root, &tpl));
         }
         assert_eq!(props_copies(&tpl).map_or(0, |c| c.len()), own);
     }
@@ -1674,7 +1669,7 @@ mod tests {
     /// nothing on the form.
     #[test]
     fn a_click_script_reads_field_properties() {
-        let template = freakreader_xfa::fixtures::scripted_template()
+        let template = pidf_xfa::fixtures::scripted_template()
             .replace(
                 r#"<field name="hello" w="1in" h="0.3in"><ui><button/></ui>"#,
                 r#"<field name="hello" w="1in" h="0.3in"><ui><button/></ui><border><fill><color value="200,200,255"/></fill></border>"#,
@@ -1684,7 +1679,7 @@ mod tests {
                 r#"qty.validate.nullTest = "error"; xfa.host.messageBox([this.ui.oneOfChild.className, this.border.fill.color.value, this.border.presence, qty.ui.oneOfChild.className, qty.validate.message.text.value, qty.validate.nullTest, table.row.occur.max, more.ui.oneOfChild.className, this.isPropertySpecified("border"), qty.isPropertySpecified("border")].join("|"));"#,
             );
         let mut s = crate::Session::new();
-        let id = s.open("props.pdf", None, Arc::new(freakreader_xfa::fixtures::shell(&template)), None).unwrap();
+        let id = s.open("props.pdf", None, Arc::new(pidf_xfa::fixtures::shell(&template)), None).unwrap();
         let _ = s.take_js_output(id);
         let fields =
             |s: &crate::Session| s.get(id).unwrap().form.iter().map(|f| (f.name.clone(), f.value.clone(), f.read_only())).collect::<Vec<_>>();
@@ -1693,14 +1688,14 @@ mod tests {
         assert!(out.error.is_none(), "{out:?}");
         assert_eq!(
             out.alerts,
-            [freakreader_js::Message::plain("button|200,200,255|visible|numericEdit|Quantity must be 100 or less|error|-1|checkButton|true|false")]
+            [pidf_js::Message::plain("button|200,200,255|visible|numericEdit|Quantity must be 100 or less|error|-1|checkButton|true|false")]
         );
         assert!(s.take_js_output(id).errors.is_empty());
         assert_eq!(fields(&s), before, "a property write changes nothing yet");
     }
 
-    fn field(obj: freakreader_cos::ObjRef, kind: freakreader_forms::FieldKind, value: &[&str]) -> freakreader_forms::Field {
-        freakreader_forms::Field {
+    fn field(obj: pidf_cos::ObjRef, kind: pidf_forms::FieldKind, value: &[&str]) -> pidf_forms::Field {
+        pidf_forms::Field {
             name: "f".into(),
             obj,
             kind,
@@ -1715,28 +1710,28 @@ mod tests {
             quadding: 0,
             tooltip: None,
             widgets: Vec::new(),
-            actions: freakreader_forms::af::Actions::default(),
+            actions: pidf_forms::af::Actions::default(),
             button: None,
         }
     }
 
     /// A field dictionary whose `/V` is `v`, with a SOM path.
-    fn field_dict(doc: &mut freakreader_cos::Document, v: Option<freakreader_cos::Object>) -> freakreader_cos::ObjRef {
-        let mut d = freakreader_cos::Dict::new();
+    fn field_dict(doc: &mut pidf_cos::Document, v: Option<pidf_cos::Object>) -> pidf_cos::ObjRef {
+        let mut d = pidf_cos::Dict::new();
         if let Some(v) = v {
             d.set(b"V".to_vec(), v);
         }
-        d.set(freakreader_xfa::SOM_KEY.to_vec(), freakreader_cos::Object::String(freakreader_cos::PdfString::text("form[0].f[0]")));
+        d.set(pidf_xfa::SOM_KEY.to_vec(), pidf_cos::Object::String(pidf_cos::PdfString::text("form[0].f[0]")));
         doc.add(d)
     }
 
     #[test]
     fn changed_values_are_found_in_place() {
-        use freakreader_cos::{Object as O, PdfString};
-        use freakreader_forms::FieldKind as K;
+        use pidf_cos::{Object as O, PdfString};
+        use pidf_forms::FieldKind as K;
         let s = |t: &str| O::String(PdfString::text(t));
-        let mut doc = freakreader_cos::Document::new_empty();
-        let same = |doc: &mut freakreader_cos::Document, kind, old: &[&str], v: Option<O>| {
+        let mut doc = pidf_cos::Document::new_empty();
+        let same = |doc: &mut pidf_cos::Document, kind, old: &[&str], v: Option<O>| {
             let r = field_dict(doc, v);
             let dict = doc.get(r);
             value_unchanged(doc, &field(r, kind, old), dict.as_dict().and_then(|d| d.get(b"V")))
@@ -1777,18 +1772,18 @@ mod tests {
 
     #[test]
     fn unchanged_values_return_before_the_template_is_read() {
-        use freakreader_cos::{Object as O, PdfString};
-        use freakreader_forms::FieldKind as K;
+        use pidf_cos::{Object as O, PdfString};
+        use pidf_forms::FieldKind as K;
         // Laid out, but with no XFA packets: reading the template fails.
-        let mut doc = freakreader_cos::Document::new_empty();
-        let mut acro = freakreader_cos::Dict::new();
-        acro.set(freakreader_xfa::LAYOUT_KEY.to_vec(), freakreader_cos::Dict::new());
+        let mut doc = pidf_cos::Document::new_empty();
+        let mut acro = pidf_cos::Dict::new();
+        acro.set(pidf_xfa::LAYOUT_KEY.to_vec(), pidf_cos::Dict::new());
         let acro = doc.add(acro);
         let root = doc.root().unwrap_or_else(|| panic!("no catalog"));
         let mut catalog = doc.get(root).as_dict().cloned().unwrap_or_default();
         catalog.set(b"AcroForm".to_vec(), O::Ref(acro));
         doc.set(root, catalog);
-        assert!(freakreader_xfa::existing_layout(&doc).is_some());
+        assert!(pidf_xfa::existing_layout(&doc).is_some());
         let text = field_dict(&mut doc, Some(O::String(PdfString::text("same"))));
         let list = field_dict(&mut doc, Some(O::Array(vec![O::String(PdfString::text("a")), O::String(PdfString::text("b"))])));
         let check = field_dict(&mut doc, Some(O::name("Yes")));

@@ -1,6 +1,6 @@
 //! Arbitrary bytes through every reader: an error or a value, never a panic.
 
-use freakreader_prc::{BitReader, PrcFile, Schema};
+use pidf_prc::{BitReader, PrcFile, Schema};
 use proptest::prelude::*;
 
 proptest! {

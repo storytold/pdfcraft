@@ -8,10 +8,10 @@
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use freakreader_engine::StampKind;
-use freakreader_ui_egui::comments::CommentTool;
-use freakreader_ui_egui::fill_sign::FillTool;
-use freakreader_ui_egui::{Dialog, FreakReaderApp, QuickTool, UnlockPrompt};
+use pidf_engine::StampKind;
+use pidf_ui_egui::comments::CommentTool;
+use pidf_ui_egui::fill_sign::FillTool;
+use pidf_ui_egui::{Dialog, PiDFApp, QuickTool, UnlockPrompt};
 
 use crate::support::input::{coalesced_click, double_click, one_frame, touch_drag, touch_tap};
 
@@ -185,9 +185,9 @@ fn button_pdf() -> Vec<u8> {
 
 /// The app with `pdf` open at `zoom` percent and its first frames run. The left panel stays
 /// open only where a test places the page relative to the window's chrome.
-fn open(pdf: Vec<u8>, zoom: &'static str, left_open: bool) -> Harness<'static, FreakReaderApp> {
+fn open(pdf: Vec<u8>, zoom: &'static str, left_open: bool) -> Harness<'static, PiDFApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
-        let mut app = FreakReaderApp::new();
+        let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("test.pdf", None, pdf).unwrap();
         if !left_open {
@@ -202,30 +202,30 @@ fn open(pdf: Vec<u8>, zoom: &'static str, left_open: bool) -> Harness<'static, F
     h
 }
 
-fn stamp_tool(h: &mut Harness<'_, FreakReaderApp>) {
+fn stamp_tool(h: &mut Harness<'_, PiDFApp>) {
     h.state_mut().quick_tool = QuickTool::Stamp(StampKind::DynApproved);
     h.run_steps(4);
 }
 
-fn page(h: &Harness<'_, FreakReaderApp>) -> egui::Rect {
+fn page(h: &Harness<'_, PiDFApp>) -> egui::Rect {
     h.state().views[0].page_screen_rect(0).expect("page on screen")
 }
 
 /// The screen point at PDF (x, y) on the 300×400 page.
-fn at(h: &Harness<'_, FreakReaderApp>, x: f32, y: f32) -> egui::Pos2 {
+fn at(h: &Harness<'_, PiDFApp>, x: f32, y: f32) -> egui::Pos2 {
     let r = page(h);
     let k = r.width() / 300.0;
     r.min + egui::vec2(x * k, (400.0 - y) * k)
 }
 
-fn cursor_at(h: &mut Harness<'_, FreakReaderApp>, p: egui::Pos2) -> egui::CursorIcon {
+fn cursor_at(h: &mut Harness<'_, PiDFApp>, p: egui::Pos2) -> egui::CursorIcon {
     h.hover_at(p);
     h.run_steps(2);
     h.output().platform_output.cursor_icon
 }
 
 /// A mouse click: press and release in frames of their own, as `drag_at` and `drop_at` send them.
-fn mouse_click(h: &mut Harness<'_, FreakReaderApp>, p: egui::Pos2) {
+fn mouse_click(h: &mut Harness<'_, PiDFApp>, p: egui::Pos2) {
     h.hover_at(p);
     h.run_steps(1);
     h.drag_at(p);
@@ -235,7 +235,7 @@ fn mouse_click(h: &mut Harness<'_, FreakReaderApp>, p: egui::Pos2) {
 }
 
 /// A mouse drag from `from` by `by`, held over two frames on the way.
-fn mouse_drag(h: &mut Harness<'_, FreakReaderApp>, from: egui::Pos2, by: egui::Vec2) {
+fn mouse_drag(h: &mut Harness<'_, PiDFApp>, from: egui::Pos2, by: egui::Vec2) {
     h.hover_at(from);
     h.run_steps(1);
     h.drag_at(from);
@@ -248,30 +248,30 @@ fn mouse_drag(h: &mut Harness<'_, FreakReaderApp>, from: egui::Pos2, by: egui::V
     }
 }
 
-fn stamps(h: &Harness<'_, FreakReaderApp>) -> usize {
+fn stamps(h: &Harness<'_, PiDFApp>) -> usize {
     let s = h.state();
     s.session.get(s.views[0].id).unwrap().info.annotations.iter().filter(|a| a.subtype == "Stamp").count()
 }
 
-fn square(h: &Harness<'_, FreakReaderApp>) -> Option<[f32; 4]> {
+fn square(h: &Harness<'_, PiDFApp>) -> Option<[f32; 4]> {
     let s = h.state();
     s.session.get(s.views[0].id).unwrap().info.annotations.iter().find(|a| a.subtype == "Square").map(|a| a.rect)
 }
 
-fn agree(h: &Harness<'_, FreakReaderApp>) -> Vec<String> {
+fn agree(h: &Harness<'_, PiDFApp>) -> Vec<String> {
     let s = h.state();
     s.session.get(s.views[0].id).unwrap().form.iter().find(|f| f.name == "agree").unwrap().value.clone()
 }
 
 /// Whether the page's hover tip shows and says `text`.
-fn tip_says(h: &Harness<'_, FreakReaderApp>, text: &str) -> bool {
+fn tip_says(h: &Harness<'_, PiDFApp>, text: &str) -> bool {
     let Some(tip) = h.ctx.memory(|m| m.area_rect(egui::Id::unique("canvas-hover"))).filter(|_| tip_shown(h)) else { return false };
     h.query_all_by_label_contains(text).any(|n| tip.contains(n.rect().center()))
 }
 
 /// Hovers `p` until `want` accepts the cursor there (text layers and paragraph boxes arrive from
 /// worker threads, `support::step_until`), and returns the last cursor seen.
-fn wait_for_cursor(h: &mut Harness<'static, FreakReaderApp>, p: egui::Pos2, want: impl Fn(egui::CursorIcon) -> bool) -> egui::CursorIcon {
+fn wait_for_cursor(h: &mut Harness<'static, PiDFApp>, p: egui::Pos2, want: impl Fn(egui::CursorIcon) -> bool) -> egui::CursorIcon {
     let mut cursor = egui::CursorIcon::Default;
     let _ = crate::support::step_until(h, |h| {
         cursor = cursor_at(h, p);
@@ -352,7 +352,7 @@ fn select_tool_over_a_comment_on_text_offers_the_move_arrow() {
 fn a_links_tip_shows_only_with_its_hand() {
     let mut h = open(link_pdf(), "150", false);
     let on_link = at(&h, 150.0, 325.0);
-    let hover = |h: &mut Harness<'_, FreakReaderApp>, tool: QuickTool, nudge: f32| {
+    let hover = |h: &mut Harness<'_, PiDFApp>, tool: QuickTool, nudge: f32| {
         h.state_mut().quick_tool = tool;
         h.run_steps(4);
         // A new position each time, so the hover is fresh.
@@ -430,7 +430,7 @@ fn a_comments_tip_shows_with_every_tool_beside_its_cursor() {
     let mut h = open(comment_on_text_pdf(), "150", false);
     // Inside the rectangle comment by "Reviewer": where there is no text, and over a word.
     let (blank, on_text) = (at(&h, 120.0, 315.0), at(&h, 60.0, 303.0));
-    let hover = |h: &mut Harness<'static, FreakReaderApp>, tool: QuickTool, p: egui::Pos2, want: egui::CursorIcon| {
+    let hover = |h: &mut Harness<'static, PiDFApp>, tool: QuickTool, p: egui::Pos2, want: egui::CursorIcon| {
         h.state_mut().quick_tool = tool;
         h.run_steps(4);
         let cursor = wait_for_cursor(h, p, |c| c == want);
@@ -589,7 +589,7 @@ fn a_dragged_panel_edge_passes_over_a_link_without_its_tip() {
 }
 
 /// Send one wheel event over the page and let its scrolling settle.
-fn wheel(h: &mut Harness<'_, FreakReaderApp>, delta: egui::Vec2) {
+fn wheel(h: &mut Harness<'_, PiDFApp>, delta: egui::Vec2) {
     h.hover_at(egui::pos2(800.0, 500.0));
     h.event(egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
@@ -621,13 +621,13 @@ fn stamp_cursor_stays_off_the_chrome_above_a_page_scrolled_under_it() {
 }
 
 /// Whether the page's hover tip was drawn in the last frame.
-fn tip_shown(h: &Harness<'_, FreakReaderApp>) -> bool {
+fn tip_shown(h: &Harness<'_, PiDFApp>) -> bool {
     let tip = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("canvas-hover"));
     h.ctx.memory(|m| m.areas().is_visible(&tip))
 }
 
 /// Opens the Unlock prompt, a dialog with a backdrop over the whole window, from the next frame.
-fn open_unlock_prompt(h: &mut Harness<'_, FreakReaderApp>) {
+fn open_unlock_prompt(h: &mut Harness<'_, PiDFApp>) {
     let doc = h.state().views[0].id;
     h.state_mut().unlock_prompt = Some(UnlockPrompt { doc, name: "test.pdf".into(), input: String::new(), error: None, then: None });
 }
@@ -772,7 +772,7 @@ fn coalesced_click_places_a_stamp() {
 }
 
 /// The value of the field named `name` on the first view's document.
-fn field_value(h: &Harness<'_, FreakReaderApp>, name: &str) -> Vec<String> {
+fn field_value(h: &Harness<'_, PiDFApp>, name: &str) -> Vec<String> {
     let s = h.state();
     s.session.get(s.views[0].id).unwrap().form.iter().find(|f| f.name == name).unwrap().value.clone()
 }
@@ -790,7 +790,7 @@ fn a_press_on_one_check_box_released_over_another_ticks_neither() {
 
 /// A click whose pointer slips from `press` to `release` before the button comes up (a click
 /// still, to egui, while they are close), in frames of their own as [`mouse_click`] sends them.
-fn slipping_click(h: &mut Harness<'_, FreakReaderApp>, press: egui::Pos2, release: egui::Pos2) {
+fn slipping_click(h: &mut Harness<'_, PiDFApp>, press: egui::Pos2, release: egui::Pos2) {
     h.hover_at(press);
     h.run_steps(1);
     h.drag_at(press);
@@ -1046,13 +1046,13 @@ fn note_over_link_pdf() -> Vec<u8> {
     ])
 }
 
-fn link_tool(h: &mut Harness<'_, FreakReaderApp>) {
+fn link_tool(h: &mut Harness<'_, PiDFApp>) {
     h.state_mut().quick_tool = QuickTool::Link;
     h.run_steps(4);
 }
 
 /// A right-click at `p`: press and release in frames of their own.
-fn right_click(h: &mut Harness<'_, FreakReaderApp>, p: egui::Pos2) {
+fn right_click(h: &mut Harness<'_, PiDFApp>, p: egui::Pos2) {
     h.hover_at(p);
     h.run_steps(1);
     for pressed in [true, false] {
@@ -1061,7 +1061,7 @@ fn right_click(h: &mut Harness<'_, FreakReaderApp>, p: egui::Pos2) {
     h.run_steps(3);
 }
 
-fn pending_url(h: &Harness<'_, FreakReaderApp>) -> Option<String> {
+fn pending_url(h: &Harness<'_, PiDFApp>) -> Option<String> {
     h.state().pending_link.as_ref().map(|l| l.url.clone())
 }
 
@@ -1207,7 +1207,7 @@ fn a_click_on_a_form_field_deselects_the_selected_comment() {
 }
 
 /// The camera tool's quadrilateral, corner by corner, in page view points.
-fn camera_corners(h: &Harness<'_, FreakReaderApp>) -> Option<[[f32; 2]; 4]> {
+fn camera_corners(h: &Harness<'_, PiDFApp>) -> Option<[[f32; 2]; 4]> {
     h.state().views[0].camera.map(|q| q.corners)
 }
 
@@ -1256,7 +1256,7 @@ fn commented_text_field_pdf() -> Vec<u8> {
 }
 
 /// Rests the pointer at `p` long enough for a tooltip.
-fn rest_at(h: &mut Harness<'_, FreakReaderApp>, p: egui::Pos2) {
+fn rest_at(h: &mut Harness<'_, PiDFApp>, p: egui::Pos2) {
     h.hover_at(p);
     for _ in 0..40 {
         h.step();
@@ -1361,7 +1361,7 @@ fn two_pages_pdf() -> Vec<u8> {
 
 /// Sets a tool up (`tool`), presses above page 1's bottom edge and drags onto page 2 in one frame,
 /// so egui sees the drag only once the pointer is on page 2, and returns the app after the release.
-fn drag_seen_only_past_page_ones_edge(tool: impl FnOnce(&mut FreakReaderApp)) -> Harness<'static, FreakReaderApp> {
+fn drag_seen_only_past_page_ones_edge(tool: impl FnOnce(&mut PiDFApp)) -> Harness<'static, PiDFApp> {
     let mut h = open(two_pages_pdf(), "100", false);
     tool(h.state_mut());
     h.run_steps(4);
@@ -1446,7 +1446,7 @@ fn a_right_click_on_a_comment_under_a_camera_corner_opens_the_comments_menu() {
 }
 
 /// A right-button drag from `a` to `b`, in frames of their own.
-fn right_drag(h: &mut Harness<'_, FreakReaderApp>, a: egui::Pos2, b: egui::Pos2) {
+fn right_drag(h: &mut Harness<'_, PiDFApp>, a: egui::Pos2, b: egui::Pos2) {
     let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE };
     h.hover_at(a);
     h.run_steps(1);
@@ -1510,7 +1510,7 @@ fn a_right_button_drag_leaves_the_camera_quadrilateral() {
 
 /// A text selection, then `tool` and a right-button drag across more of the line. The harness, and
 /// the text selected before the drag.
-fn right_drag_over_a_selection(tool: QuickTool) -> (Harness<'static, FreakReaderApp>, Option<String>) {
+fn right_drag_over_a_selection(tool: QuickTool) -> (Harness<'static, PiDFApp>, Option<String>) {
     let mut h = open(text_pdf(), "150", false);
     let (a, b) = (at(&h, 45.0, 303.0), at(&h, 120.0, 303.0));
     assert_eq!(wait_for_cursor(&mut h, a, |c| c == egui::CursorIcon::Text), egui::CursorIcon::Text, "the page's text has arrived");
@@ -1603,9 +1603,9 @@ fn a_right_click_with_edit_text_on_a_paragraph_under_a_comment_selects_the_comme
 fn a_right_click_with_edit_text_on_added_text_over_a_comment_selects_no_comment() {
     let mut h = open(comment_on_text_pdf(), "150", false);
     assert!(h.state_mut().execute("edit.edit_text"));
-    assert!(h.state_mut().apply_edit(freakreader_engine::Edit::AddText {
+    assert!(h.state_mut().apply_edit(pidf_engine::Edit::AddText {
         page: 0,
-        text: freakreader_engine::AddedText { rect: [110.0, 296.0, 190.0, 311.0], text: "Added".into(), ..Default::default() },
+        text: pidf_engine::AddedText { rect: [110.0, 296.0, 190.0, 311.0], text: "Added".into(), ..Default::default() },
     }));
     h.run_steps(4);
     let on_added = at(&h, 150.0, 303.0);
@@ -1669,9 +1669,9 @@ fn a_right_click_during_a_comment_move_keeps_the_moved_comment_selected() {
 #[test]
 fn a_click_on_added_text_deselects_the_selected_comment() {
     let mut h = open(comment_on_text_pdf(), "150", false);
-    assert!(h.state_mut().apply_edit(freakreader_engine::Edit::AddText {
+    assert!(h.state_mut().apply_edit(pidf_engine::Edit::AddText {
         page: 0,
-        text: freakreader_engine::AddedText { rect: [40.0, 195.0, 140.0, 210.0], text: "Added".into(), ..Default::default() },
+        text: pidf_engine::AddedText { rect: [40.0, 195.0, 140.0, 210.0], text: "Added".into(), ..Default::default() },
     }));
     // The Edit panel open, with the Select tool: added text is picked up.
     assert!(h.state_mut().execute("edit.text"));
@@ -1692,7 +1692,7 @@ fn a_click_on_added_text_deselects_the_selected_comment() {
 fn a_right_click_selects_its_comment_though_a_gesture_was_left_over() {
     let mut h = open(stacked_comments_pdf(), "150", false);
     let bottom = at(&h, 60.0, 160.0);
-    h.state_mut().views[0].comments.gesture = Some(freakreader_ui_egui::comments::Gesture::Move { page: 0, index: 0, from: bottom });
+    h.state_mut().views[0].comments.gesture = Some(pidf_ui_egui::comments::Gesture::Move { page: 0, index: 0, from: bottom });
     let top = at(&h, 190.0, 290.0);
     right_click(&mut h, top);
     assert_eq!(h.state().views[0].comments.selected, Some((0, 1)), "the note under the right-click is selected");
@@ -1704,13 +1704,13 @@ fn a_right_click_selects_its_comment_though_a_gesture_was_left_over() {
 #[test]
 fn a_comment_move_whose_release_the_pages_missed_ends_once_the_button_is_up() {
     let mut h = open(stacked_comments_pdf(), "150", false);
-    let rect = |h: &Harness<'_, FreakReaderApp>| {
+    let rect = |h: &Harness<'_, PiDFApp>| {
         let s = h.state();
         s.session.get(s.views[0].id).unwrap().info.annotations.iter().find(|a| a.index == 0).map(|a| a.rect)
     };
     let before = rect(&h);
     let bottom = at(&h, 60.0, 160.0);
-    h.state_mut().views[0].comments.gesture = Some(freakreader_ui_egui::comments::Gesture::Move { page: 0, index: 0, from: bottom });
+    h.state_mut().views[0].comments.gesture = Some(pidf_ui_egui::comments::Gesture::Move { page: 0, index: 0, from: bottom });
     let elsewhere = at(&h, 250.0, 100.0);
     h.hover_at(elsewhere);
     h.run_steps(2);
@@ -1799,9 +1799,9 @@ fn a_right_click_after_escape_cancelled_the_press_anchors_the_menu_on_its_page()
 #[test]
 fn a_right_click_with_edit_text_on_added_text_unselects_the_comment() {
     let mut h = open(comment_on_text_pdf(), "150", false);
-    assert!(h.state_mut().apply_edit(freakreader_engine::Edit::AddText {
+    assert!(h.state_mut().apply_edit(pidf_engine::Edit::AddText {
         page: 0,
-        text: freakreader_engine::AddedText { rect: [40.0, 195.0, 140.0, 210.0], text: "Added".into(), ..Default::default() },
+        text: pidf_engine::AddedText { rect: [40.0, 195.0, 140.0, 210.0], text: "Added".into(), ..Default::default() },
     }));
     h.state_mut().quick_tool = QuickTool::EditText;
     h.run_steps(4);
@@ -1813,7 +1813,7 @@ fn a_right_click_with_edit_text_on_added_text_unselects_the_comment() {
 
 /// Two pages with their gaps hidden, after `tool` set the tool up, and a point on the row of pixels
 /// where they touch, which lies on both.
-fn touching_pages(tool: impl FnOnce(&mut FreakReaderApp)) -> (Harness<'static, FreakReaderApp>, egui::Pos2) {
+fn touching_pages(tool: impl FnOnce(&mut PiDFApp)) -> (Harness<'static, PiDFApp>, egui::Pos2) {
     let mut h = open(two_pages_pdf(), "100", false);
     h.state_mut().views[0].show_page_gaps = false;
     tool(h.state_mut());
@@ -1828,7 +1828,7 @@ fn touching_pages(tool: impl FnOnce(&mut FreakReaderApp)) -> (Harness<'static, F
 }
 
 /// The pages the document's stamps are on.
-fn stamp_pages(h: &Harness<'_, FreakReaderApp>) -> Vec<usize> {
+fn stamp_pages(h: &Harness<'_, PiDFApp>) -> Vec<usize> {
     let s = h.state();
     s.session.get(s.views[0].id).unwrap().info.annotations.iter().filter(|a| a.subtype == "Stamp").map(|a| a.page).collect()
 }
@@ -1947,10 +1947,10 @@ fn a_shift_click_where_two_pages_touch_keeps_what_it_selected() {
 /// and opens the page's menu, whose field entries would only be refused.
 #[test]
 fn with_prepare_on_a_locked_document_a_right_click_on_a_field_selects_nothing() {
-    let locked = crate::editing::encrypted(comment_and_checkbox_pdf(), freakreader_cos::Algorithm::Aes256, "", "owner", -1 ^ 8);
+    let locked = crate::editing::encrypted(comment_and_checkbox_pdf(), pidf_cos::Algorithm::Aes256, "", "owner", -1 ^ 8);
     let mut h = open(locked, "150", false);
     // Prepare doesn't open on such a document; it stays open on a tab switched to one.
-    h.state_mut().left = freakreader_ui_egui::LeftPanel::Tool("form");
+    h.state_mut().left = pidf_ui_egui::LeftPanel::Tool("form");
     h.state_mut().left_open = true;
     h.run_steps(4);
     assert!(h.state().is_preparing(), "Prepare is open");
@@ -2048,7 +2048,7 @@ fn a_click_beside_the_picture_unselects_it_where_objects_cant_be_grouped() {
     let doc = s.session.get(s.views[0].id).unwrap();
     assert_eq!(doc.page_images(0).len(), 1, "the picture");
     assert!(doc.editable_objects(0).is_err(), "and no objects to group");
-    h.state_mut().views[0].image_selection = Some(freakreader_ui_egui::ImageSelection::at(0, 0));
+    h.state_mut().views[0].image_selection = Some(pidf_ui_egui::ImageSelection::at(0, 0));
     h.run_steps(2);
     let blank = at(&h, 150.0, 100.0);
     mouse_click(&mut h, blank);
@@ -2073,9 +2073,9 @@ fn a_drag_from_a_link_lets_the_picked_picture_go() {
 #[test]
 fn a_note_tool_click_on_added_text_starts_no_note() {
     let mut h = open(comment_on_text_pdf(), "150", false);
-    assert!(h.state_mut().apply_edit(freakreader_engine::Edit::AddText {
+    assert!(h.state_mut().apply_edit(pidf_engine::Edit::AddText {
         page: 0,
-        text: freakreader_engine::AddedText { rect: [40.0, 195.0, 140.0, 210.0], text: "Added".into(), ..Default::default() },
+        text: pidf_engine::AddedText { rect: [40.0, 195.0, 140.0, 210.0], text: "Added".into(), ..Default::default() },
     }));
     assert!(h.state_mut().execute("edit.text"));
     h.run_steps(3);
@@ -2094,7 +2094,7 @@ fn a_fill_and_sign_click_places_nothing_while_a_mark_is_moved() {
     let mut h = open(comment_on_text_pdf(), "150", false);
     h.state_mut().quick_tool = QuickTool::Fill(FillTool::Check);
     h.run_steps(4);
-    let marks = |h: &Harness<'_, FreakReaderApp>| {
+    let marks = |h: &Harness<'_, PiDFApp>| {
         let s = h.state();
         s.session.get(s.views[0].id).unwrap().info.annotations.len()
     };
@@ -2104,7 +2104,7 @@ fn a_fill_and_sign_click_places_nothing_while_a_mark_is_moved() {
     h.run_steps(1);
     h.drag_at(blank);
     h.run_steps(1);
-    h.state_mut().views[0].comments.gesture = Some(freakreader_ui_egui::comments::Gesture::Move { page: 0, index: 0, from: blank });
+    h.state_mut().views[0].comments.gesture = Some(pidf_ui_egui::comments::Gesture::Move { page: 0, index: 0, from: blank });
     h.drop_at(blank);
     h.run_steps(4);
     assert_eq!(marks(&h), before, "no mark is placed");
@@ -2168,7 +2168,7 @@ fn paste_from_a_right_click_where_two_pages_touch_keeps_to_the_first_page() {
         app.system_clipboard = false;
         app.quick_tool = QuickTool::EditText;
     });
-    let clip = || freakreader_ui_egui::Clip::Image { width: 60, height: 40, rgba: [50u8, 150, 250, 255].repeat(60 * 40) };
+    let clip = || pidf_ui_egui::Clip::Image { width: 60, height: 40, rgba: [50u8, 150, 250, 255].repeat(60 * 40) };
     h.state_mut().clipboard_override = Some(clip());
     assert!(h.state_mut().paste_image_at(1, [100.0, 400.0]), "a picture across page 2's top edge");
     h.state_mut().clipboard_override = Some(clip());
@@ -2260,7 +2260,7 @@ fn escape_under_a_dialog_closes_it_over_selected_edit_text_objects() {
     };
     mouse_click(&mut h, egui::pos2(one.min.x + 60.0, one.max.y - 8.0));
     mouse_drag(&mut h, egui::pos2(one.min.x + 60.0, two.min.y + 3.0), egui::vec2(200.0, 30.0));
-    let blocks = |h: &Harness<'_, FreakReaderApp>| {
+    let blocks = |h: &Harness<'_, PiDFApp>| {
         let s = h.state();
         s.session.get(s.views[0].id).unwrap().text_blocks(1).len()
     };
@@ -2302,7 +2302,7 @@ fn delete_with_a_menu_open_leaves_selected_edit_text_objects() {
     };
     mouse_click(&mut h, egui::pos2(one.min.x + 60.0, one.max.y - 8.0));
     mouse_drag(&mut h, egui::pos2(one.min.x + 60.0, two.min.y + 3.0), egui::vec2(200.0, 30.0));
-    let blocks = |h: &Harness<'_, FreakReaderApp>| {
+    let blocks = |h: &Harness<'_, PiDFApp>| {
         let s = h.state();
         s.session.get(s.views[0].id).unwrap().text_blocks(1).len()
     };
@@ -2338,7 +2338,7 @@ fn delete_with_a_menu_open_leaves_the_selected_picture() {
     let mut h = open(linked_picture_pdf(), "150", false);
     h.state_mut().quick_tool = QuickTool::EditText;
     h.run_steps(4);
-    h.state_mut().views[0].image_selection = Some(freakreader_ui_egui::ImageSelection::at(0, 0));
+    h.state_mut().views[0].image_selection = Some(pidf_ui_egui::ImageSelection::at(0, 0));
     h.run_steps(3);
     crate::support::open_menu(&mut h, "View");
     h.key_press(egui::Key::Delete);

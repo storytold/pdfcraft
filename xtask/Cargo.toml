@@ -9,8 +9,8 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-freakreader-oracle = { workspace = true }
-freakreader-cos = { workspace = true }
+pidf-oracle = { workspace = true }
+pidf-cos = { workspace = true }
 anyhow = "1"
 lopdf = "0.45"
 png = "0.18"

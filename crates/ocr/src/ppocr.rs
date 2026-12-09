@@ -189,7 +189,7 @@ pub struct Models {
 
 impl Models {
     pub fn dirs_beside_exe(exe_dir: &Path) -> Vec<PathBuf> {
-        vec![exe_dir.join("models"), exe_dir.join("../Resources/models"), exe_dir.join("../share/freakreader/models")]
+        vec![exe_dir.join("models"), exe_dir.join("../Resources/models"), exe_dir.join("../share/pidf/models")]
     }
 
     /// The models in `dir`: the detector and the Latin recogniser (both its files) must be there,
@@ -205,7 +205,7 @@ impl Models {
         (recognition.first().is_some_and(|(r, _, _)| r.id == "latin")).then_some(Models { detection, recognition })
     }
 
-    /// Look for the models: `$FREAKREADER_MODELS`, then `models/` beside the executable (and
+    /// Look for the models: `$PIDF_MODELS`, then `models/` beside the executable (and
     /// `Resources/models` in a macOS bundle), then the source tree's `assets/models/`.
     pub fn find() -> Option<Models> {
         Self::search_dirs().iter().find_map(|d| Self::in_dir(d))
@@ -214,7 +214,7 @@ impl Models {
     /// The directories [`Models::find`] looks in, in order.
     pub fn search_dirs() -> Vec<PathBuf> {
         let mut dirs = Vec::new();
-        if let Some(d) = std::env::var_os("FREAKREADER_MODELS") {
+        if let Some(d) = std::env::var_os("PIDF_MODELS") {
             dirs.push(PathBuf::from(d));
         }
         if let Some(exe) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {

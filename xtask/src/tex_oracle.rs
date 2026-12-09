@@ -4,7 +4,7 @@
 
 use crate::gates::root;
 use anyhow::{Context, bail};
-use freakreader_oracle::tex::{DviPage, Output, Tex};
+use pidf_oracle::tex::{DviPage, Output, Tex};
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;

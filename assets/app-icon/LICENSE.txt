@@ -1,8 +1,8 @@
-FreakReader app icon (freakreader.svg, freakreader-small.svg and every file derived from them in this
-directory: freakreader-1024.png, freakreader.icns, freakreader.ico, hicolor/).
+PiDF app icon (pidf.svg, pidf-small.svg and every file derived from them in this
+directory: pidf-1024.png, pidf.icns, pidf.ico, hicolor/).
 
 Original artwork made for this project by the project owner, drawn as a raster image and
-vectorised for FreakReader (no third-party material). Licensed like the rest of FreakReader, under either of
+vectorised for PiDF (no third-party material). Licensed like the rest of PiDF, under either of
 
   * Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0)
   * MIT license (https://opensource.org/licenses/MIT)

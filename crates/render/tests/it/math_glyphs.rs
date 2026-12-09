@@ -4,9 +4,9 @@
 //! `.truth.tsv` lists were not read from the PDFs: `generate.sh` runs the same source to DVI and
 //! lets `dvitype` list every glyph (font, character code, position) and rule as TeX placed it.
 
-use freakreader_render::text::TextFilter;
-use freakreader_render::text::math::{FontKind, GlyphDetail, MathPage};
-use freakreader_render::{PageRenderer, RenderConfig};
+use pidf_render::text::TextFilter;
+use pidf_render::text::math::{FontKind, GlyphDetail, MathPage};
+use pidf_render::{PageRenderer, RenderConfig};
 use std::sync::Arc;
 
 /// TeX points per big point: pdfTeX writes positions in bp.

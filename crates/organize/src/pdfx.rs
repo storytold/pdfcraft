@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 
-use freakreader_cos::{Dict, Document, ObjRef, Object, PdfString, Stream};
+use pidf_cos::{Dict, Document, ObjRef, Object, PdfString, Stream};
 
 use crate::OrganizeError;
 

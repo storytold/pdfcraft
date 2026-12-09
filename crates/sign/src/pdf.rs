@@ -14,7 +14,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use freakreader_cos::{Dict, Document, ObjRef, Object, PdfString, SaveOptions, Stream};
+use pidf_cos::{Dict, Document, ObjRef, Object, PdfString, SaveOptions, Stream};
 
 use crate::SignError;
 use crate::cms::SignedData;

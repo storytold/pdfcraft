@@ -1,6 +1,6 @@
 //! Preflight must preserve references accepted by the COS generation-repair policy.
-use freakreader_cos::{Document, Object, SaveOptions, write_full, write_incremental};
-use freakreader_preflight::{Level, convert};
+use pidf_cos::{Document, Object, SaveOptions, write_full, write_incremental};
+use pidf_preflight::{Level, convert};
 use std::sync::Arc;
 
 fn image_file(damaged: bool) -> Arc<Vec<u8>> {

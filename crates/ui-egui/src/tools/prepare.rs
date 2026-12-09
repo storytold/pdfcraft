@@ -6,9 +6,9 @@
 //! its name; clicks select fields instead of filling them in, as in Acrobat.
 
 use egui::{Color32, CornerRadius, Pos2, Rect, Stroke, vec2};
-use freakreader_engine::form_scripts::{CalcOp, Calculate, DATE_PRESETS, Format, TIME_PRESETS, Validate, format_value};
-use freakreader_engine::{BorderStyle, Document, Edit, FieldFont, FieldLook, FieldProps, FormField, FormFieldKind, NewField};
-use freakreader_render::DocInfo;
+use pidf_engine::form_scripts::{CalcOp, Calculate, DATE_PRESETS, Format, TIME_PRESETS, Validate, format_value};
+use pidf_engine::{BorderStyle, Document, Edit, FieldFont, FieldLook, FieldProps, FormField, FormFieldKind, NewField};
+use pidf_render::DocInfo;
 
 use crate::canvas::{DocView, PageToolContext, PageXform};
 use crate::comments;

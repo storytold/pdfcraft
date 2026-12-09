@@ -8,10 +8,10 @@
 
 pub(crate) mod harness;
 
-use freakreader_oracle::tex::refs::{FoundMention, FoundStatement, FoundTarget, RefsTally};
-use freakreader_render::text::page_layout::refs::{Target, Unresolved};
-use freakreader_render::{DestView, LinkTarget};
 use harness::{Analyser, EndlessProofs, EveryTag, Real, TrustNumbers, grouped, linked, load, papers};
+use pidf_oracle::tex::refs::{FoundMention, FoundStatement, FoundTarget, RefsTally};
+use pidf_render::text::page_layout::refs::{Target, Unresolved};
+use pidf_render::{DestView, LinkTarget};
 
 fn dev_and_holdout(analyser: &dyn Analyser) -> (RefsTally, RefsTally) {
     let truth = load().unwrap();

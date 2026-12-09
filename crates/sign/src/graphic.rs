@@ -5,8 +5,8 @@
 
 use std::sync::Arc;
 
-use freakreader_annot::appearance::smooth_segments;
-use freakreader_cos::{Dict, Document, ObjRef, Object, Stream};
+use pidf_annot::appearance::smooth_segments;
+use pidf_cos::{Dict, Document, ObjRef, Object, Stream};
 
 use crate::SignError;
 

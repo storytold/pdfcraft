@@ -334,7 +334,7 @@ impl Document {
     /// reference (`/Predictor 7 0 R`) resolved; `/JBIG2Globals` stays a reference. A `/Crypt`
     /// entry, which no decoder reads ([`Stream::filters`] leaves it out), is null. `s` itself
     /// when none of those is indirect, or when the other filters are more than any decoder takes
-    /// ([`freakreader_filters::MAX_CHAIN`]). Only small values are copied, so a file can't have a
+    /// ([`pidf_filters::MAX_CHAIN`]). Only small values are copied, so a file can't have a
     /// large object copied once for each key and filter.
     pub fn with_direct_parms<'s>(&self, s: &'s Stream) -> Cow<'s, Stream> {
         let Some(made) = self.direct_parms(s) else { return Cow::Borrowed(s) };
@@ -366,7 +366,7 @@ impl Document {
             Some(f) => vec![crypt(f)],
             None => Vec::new(),
         };
-        if filters.iter().filter(|c| !**c).count() > freakreader_filters::MAX_CHAIN {
+        if filters.iter().filter(|c| !**c).count() > pidf_filters::MAX_CHAIN {
             return None;
         }
         let mut changed = matches!(p, Object::Ref(_));
@@ -414,9 +414,9 @@ impl Document {
     /// `/DecodeParms` (resolved; the dictionary of a lone filter, or its entry in an array), with the
     /// defaults of ISO 32000-2 Table 11 for what that leaves out. `None` for another image, and for
     /// one whose `/Filter` isn't a name or an array of names.
-    pub fn fax_params(&self, s: &Stream) -> Option<freakreader_filters::CcittParams> {
+    pub fn fax_params(&self, s: &Stream) -> Option<pidf_filters::CcittParams> {
         let chain = s.readable_filters().ok()?;
-        if !matches!(chain.last(), Some((freakreader_filters::Filter::CcittFax, _))) {
+        if !matches!(chain.last(), Some((pidf_filters::Filter::CcittFax, _))) {
             return None;
         }
         let parms = self.last_filter_parms(s);
@@ -425,8 +425,8 @@ impl Document {
             Some(Object::Bool(b)) => *b,
             _ => default,
         };
-        let d = freakreader_filters::CcittParams::default();
-        Some(freakreader_filters::CcittParams {
+        let d = pidf_filters::CcittParams::default();
+        Some(pidf_filters::CcittParams {
             k: int(b"K", d.k),
             columns: int(b"Columns", d.columns),
             rows: int(b"Rows", d.rows),
@@ -474,29 +474,28 @@ impl Document {
     pub(crate) fn decoded_image_spending(&self, s: &Stream, max: usize, work: &mut u64) -> Result<Vec<u8>, CosError> {
         let max = max.min(MAX_DECODED);
         let s = &*self.with_direct_parms(s);
-        let filter = |e: freakreader_filters::FilterError| CosError::Filter(e.to_string());
+        let filter = |e: pidf_filters::FilterError| CosError::Filter(e.to_string());
         let chain = s.readable_filters().map_err(filter)?;
         // The filters before the image codec, such as ASCII85Decode, are undone first.
-        let undo = |before: &[(freakreader_filters::Filter, freakreader_filters::Params)], work: &mut u64| match before {
+        let undo = |before: &[(pidf_filters::Filter, pidf_filters::Params)], work: &mut u64| match before {
             [] => Ok(Cow::Borrowed(&s.raw[..])),
-            _ => freakreader_filters::decode_tolerant_within(before, &s.raw, max, work).map(Cow::Owned).map_err(filter),
+            _ => pidf_filters::decode_tolerant_within(before, &s.raw, max, work).map(Cow::Owned).map_err(filter),
         };
         // `/Width` and `/Height` are read as given directly, as every caller reads them first: one
         // given by reference has the image refused there, before it gets here.
         let height = s.dict.int(b"Height").and_then(|h| u32::try_from(h).ok());
-        if let Some(((freakreader_filters::Filter::Jbig2, _), before)) = chain.split_last() {
+        if let Some(((pidf_filters::Filter::Jbig2, _), before)) = chain.split_last() {
             let (Some(columns), Some(height)) = (s.dict.int(b"Width").and_then(|w| u32::try_from(w).ok()), height) else {
                 return Err(CosError::Filter("a JBIG2 image's /Width or /Height isn't a size".into()));
             };
             // Nothing to read for what can't be decoded: the images of a file share its globals.
             let globals = if *work == 0 { None } else { self.jbig2_globals(s, work)? };
             let data = if *work == 0 { Cow::Borrowed(&[][..]) } else { undo(before, work)? };
-            return freakreader_filters::decode_jbig2_within(&data, globals.as_deref().map(Vec::as_slice), columns, height, max, work)
-                .map_err(filter);
+            return pidf_filters::decode_jbig2_within(&data, globals.as_deref().map(Vec::as_slice), columns, height, max, work).map_err(filter);
         }
         let Some(p) = self.fax_params(s) else {
             // The last filter gives the image's rows: rows without the tags of the PNG predictor
-            // they declare are read as they are (`freakreader_filters::decode_image_tolerant_within`).
+            // they declare are read as they are (`pidf_filters::decode_image_tolerant_within`).
             return match height {
                 Some(rows) => s.decoded_image_rows_spending(max, rows, work),
                 None => s.decoded_spending(max, work),
@@ -504,14 +503,14 @@ impl Document {
         };
         // As many rows as the image has: a /Rows below /Height would cut the picture short, and
         // rows past /Height aren't drawn.
-        let p = freakreader_filters::CcittParams { rows: 0, ..p };
+        let p = pidf_filters::CcittParams { rows: 0, ..p };
         if s.dict.int(b"Width") != Some(p.columns) {
             return Err(CosError::Filter("a fax image's /Columns aren't its /Width".into()));
         }
         let stride = usize::try_from(p.columns).unwrap_or(usize::MAX).div_ceil(8).max(1);
         let rows = u32::try_from(max / stride).unwrap_or(u32::MAX).min(height.unwrap_or(0));
         let data = undo(chain.split_last().map_or(&[][..], |(_, before)| before), work)?;
-        freakreader_filters::decode_ccitt_within(&data, &p, rows, work).map_err(filter)
+        pidf_filters::decode_ccitt_within(&data, &p, rows, work).map_err(filter)
     }
 
     /// What the `/JBIG2Globals` stream of JBIG2 image `s` (in its last filter's `/DecodeParms`)

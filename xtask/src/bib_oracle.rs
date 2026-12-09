@@ -12,7 +12,7 @@
 //! - `report [ARGS]` scores the analysis (`crates/render/examples/bib_oracle.rs`).
 //! - `test` runs the bibliography oracle's tests.
 //!
-//! The truth comes from DVI ([`freakreader_oracle::tex::bib`] on top of [`freakreader_oracle::tex::layout`])
+//! The truth comes from DVI ([`pidf_oracle::tex::bib`] on top of [`pidf_oracle::tex::layout`])
 //! and, for the fields of each entry, from `library.bib` where the typeset entry shows the value (a
 //! style that prints no DOI has none to find). Each PDF is compiled again with both bracket packages
 //! reduced to source macros without specials and must come out byte-identical; every embedded font
@@ -22,9 +22,9 @@ use crate::gates::root;
 use crate::layout_oracle::{ADJ, MATH, NOUN, PACKAGE as LAYOUT_PACKAGE, Rng, TITLE_WORDS, sentence, sentences};
 use crate::tex_oracle::{AMS_FONT_DIR, cargo};
 use anyhow::{Context, bail};
-use freakreader_oracle::tex::bib::{self, BibPaper, BibTruth, CiteSpec, EntrySpec, FieldsTruth, TrapSpec, fold};
-use freakreader_oracle::tex::layout::{self, PaperInfo};
-use freakreader_oracle::tex::{DviPage, Mark, Output, Tex, WorkDir};
+use pidf_oracle::tex::bib::{self, BibPaper, BibTruth, CiteSpec, EntrySpec, FieldsTruth, TrapSpec, fold};
+use pidf_oracle::tex::layout::{self, PaperInfo};
+use pidf_oracle::tex::{DviPage, Mark, Output, Tex, WorkDir};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
@@ -33,7 +33,7 @@ use std::time::Duration;
 
 /// The paper list, the library and the generated files, relative to the repository root.
 pub const DATA_DIR: &str = "crates/render/tests/data/bib/oracle";
-const PACKAGE: &str = "freakreaderbib.sty";
+const PACKAGE: &str = "pidfbib.sty";
 const LIBRARY: &str = "library.bib";
 /// Most pages one paper may have.
 const MAX_PAGES: usize = 14;
@@ -78,8 +78,8 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let rest = args.get(1..).unwrap_or_default();
     match args.first().map(String::as_str) {
         Some("generate") => generate(rest),
-        Some("report") => cargo(&["run", "-q", "-p", "freakreader-render", "--example", "bib_oracle", "--"], rest),
-        Some("test") => cargo(&["test", "-p", "freakreader-render", "--test", "it", "bib_oracle", "--"], rest),
+        Some("report") => cargo(&["run", "-q", "-p", "pidf-render", "--example", "bib_oracle", "--"], rest),
+        Some("test") => cargo(&["test", "-p", "pidf-render", "--test", "it", "bib_oracle", "--"], rest),
         _ => bail!("usage: cargo xtask bib-oracle generate [--check] [--keep] [--freeze] | report [ARGS] | test"),
     }
 }
@@ -374,7 +374,7 @@ impl<'a> Writer<'a> {
                 self.record(std::slice::from_ref(a), "range");
                 self.record(std::slice::from_ref(b), "range");
                 self.ranges.push((a.clone(), b.clone()));
-                let c = format!("\\freakreaderrange{{{a}}}{{{b}}}");
+                let c = format!("\\pidfrange{{{a}}}{{{b}}}");
                 self.frame(&c)
             }
             "hand" => {
@@ -384,7 +384,7 @@ impl<'a> Writer<'a> {
                 for k in &keys {
                     let t = self.hand_text(k, form)?;
                     self.record(std::slice::from_ref(k), "hand");
-                    parts.push(format!("\\freakreaderhand{{{k}}}{{{t}}}"));
+                    parts.push(format!("\\pidfhand{{{k}}}{{{t}}}"));
                 }
                 let c = parts.join(", ");
                 if form == "t" { format!("{c} proved that {}.", self.clause()) } else { self.frame(&c) }
@@ -412,7 +412,7 @@ impl<'a> Writer<'a> {
             "trap" => {
                 let kind = args.first().copied().unwrap_or("interval");
                 let id = self.trap_id(kind);
-                let t = |body: &str| format!("\\freakreadertrap{{{id}}}{body}\\freakreadertrapend{{}}");
+                let t = |body: &str| format!("\\pidftrap{{{id}}}{body}\\pidftrapend{{}}");
                 let n = 2 + self.rng.below(2);
                 match kind {
                     "interval" => {
@@ -612,7 +612,7 @@ fn preamble(paper: &Paper) -> String {
     if paper.hyperref {
         s.push_str("\\usepackage{hyperref}\n");
     }
-    s.push_str("\\usepackage{freakreaderbib}\n");
+    s.push_str("\\usepackage{pidfbib}\n");
     let _ = writeln!(s, "\\pagestyle{{{}}}", paper.pagestyle);
     s.push_str("\\newtheorem{theorem}{Theorem}\n");
     if paper.hand == "numdot" {
@@ -875,7 +875,7 @@ fn info(paper: &Paper) -> (PaperInfo, BibPaper) {
 /// only, and no citation left undefined. Returns the pages, the PDF and the `.bbl`.
 fn build(
     tex: &Tex,
-    bibtex: Option<&freakreader_oracle::Oracle>,
+    bibtex: Option<&pidf_oracle::Oracle>,
     work: &Path,
     paper: &Paper,
     src: &str,
@@ -983,7 +983,7 @@ fn generate_in(args: &[String], scratch: &Path) -> anyhow::Result<()> {
     let library_text = std::fs::read_to_string(data.join(LIBRARY)).with_context(|| format!("reading {LIBRARY}"))?;
     let library = read_library(&library_text)?;
     let tex = Tex::find().map_err(|absent| anyhow::anyhow!("{absent}"))?;
-    let bibtex = freakreader_oracle::bibtex().map_err(|absent| anyhow::anyhow!("{absent}"))?;
+    let bibtex = pidf_oracle::bibtex().map_err(|absent| anyhow::anyhow!("{absent}"))?;
     let packages = [(LAYOUT_PACKAGE, layout::package(true), layout::package(false)), (PACKAGE, bib::package(true), bib::package(false))];
     let mut truth = BibTruth::default();
     let mut files: Vec<(String, Vec<u8>)> = packages.iter().map(|(n, on, _)| ((*n).to_owned(), on.clone().into_bytes())).collect();
@@ -1068,7 +1068,7 @@ fn generate_in(args: &[String], scratch: &Path) -> anyhow::Result<()> {
     }
     let header = format!(
         "Generated by `cargo xtask bib-oracle generate` from papers.toml and library.bib with {} and {}. Do not edit.\n\
-         Rows: see freakreader_oracle::tex::bib::BibTruth. Positions in sp from the DVI origin.",
+         Rows: see pidf_oracle::tex::bib::BibTruth. Positions in sp from the DVI origin.",
         tex.version(),
         bibtex.version()
     );

@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Weak};
 
-use freakreader_engine::DocId;
-use freakreader_render::{PageText, TextGlyph};
+use pidf_engine::DocId;
+use pidf_render::{PageText, TextGlyph};
 
 const BYTE_BUDGET: usize = 64 * 1024 * 1024;
 // Also bound bookkeeping for documents with thousands of empty pages.

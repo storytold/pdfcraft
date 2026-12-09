@@ -1,9 +1,9 @@
 //! Document Properties keeps its widget buffers local and commits one revision-bound draft.
 
 use edit_session::EditSession;
-use freakreader_engine::{DocId, Document, Edit, InitialView};
+use pidf_engine::{DocId, Document, Edit, InitialView};
 
-use crate::{CustomDraft, FreakReaderApp};
+use crate::{CustomDraft, PiDFApp};
 
 pub(crate) const INFO_KEYS: [&str; 4] = ["Title", "Author", "Subject", "Keywords"];
 
@@ -71,7 +71,7 @@ impl Context {
 
 pub(crate) type Draft = EditSession<Values, Context>;
 
-impl FreakReaderApp {
+impl PiDFApp {
     /// Discard local form buffers and their session, without issuing an engine command.
     pub(crate) fn discard_properties(&mut self) {
         self.props_session = None;
@@ -186,8 +186,8 @@ mod tests {
     use super::*;
 
     /// Create a one-page document with a pending title edit for direct commit-path regressions.
-    fn app() -> FreakReaderApp {
-        let mut app = FreakReaderApp::new();
+    fn app() -> PiDFApp {
+        let mut app = PiDFApp::new();
         let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
         app.open_bytes("properties.pdf", None, bytes.as_ref().clone()).unwrap();
         app.dialog = Some(crate::Dialog::Properties(crate::PropsTab::Description));

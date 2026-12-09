@@ -1,8 +1,8 @@
-//! freakreader-model — typed views over the PDF object graph (L2). See the README.
+//! pidf-model — typed views over the PDF object graph (L2). See the README.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
-use freakreader_cos::{Dict, Document, ObjRef, Object};
+use pidf_cos::{Dict, Document, ObjRef, Object};
 
 /// Attributes a page inherits from its ancestors (ISO 32000-2 §7.7.3.4).
 pub const INHERITABLE: [&[u8]; 4] = [b"Resources", b"MediaBox", b"CropBox", b"Rotate"];

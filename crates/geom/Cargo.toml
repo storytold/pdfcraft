@@ -1,6 +1,6 @@
 [package]
-name = "freakreader-geom"
-description = "Geometry primitives for FreakReader (points, rects, page transforms)"
+name = "pidf-geom"
+description = "Geometry primitives for PiDF (points, rects, page transforms)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

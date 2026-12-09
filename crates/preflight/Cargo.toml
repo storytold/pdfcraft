@@ -1,5 +1,5 @@
 [package]
-name = "freakreader-preflight"
+name = "pidf-preflight"
 description = "Standards: verify PDF/A (ISO 19005) conformance and convert documents to PDF/A-2b or 3b"
 version.workspace = true
 edition.workspace = true
@@ -11,9 +11,9 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-freakreader-content = { workspace = true }
-freakreader-cos = { workspace = true }
-freakreader-model = { workspace = true }
+pidf-content = { workspace = true }
+pidf-cos = { workspace = true }
+pidf-model = { workspace = true }
 roxmltree = "0.21"
 
 [dev-dependencies]

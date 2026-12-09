@@ -1,6 +1,6 @@
 [package]
-name = "freakreader-engine"
-description = "FreakReader engine façade: session, documents, command/tool catalogue"
+name = "pidf-engine"
+description = "PiDF engine façade: session, documents, command/tool catalogue"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,35 +10,35 @@ workspace = true
 
 [dependencies]
 craft-docpath = { workspace = true }
-freakreader-measure = { workspace = true }
+pidf-measure = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff"] }
-freakreader-render = { workspace = true }
-freakreader-cos = { workspace = true }
-freakreader-organize = { workspace = true }
-freakreader-annot = { workspace = true }
-freakreader-forms = { workspace = true }
-freakreader-xfa = { workspace = true }
-freakreader-edit = { workspace = true }
-freakreader-content = { workspace = true }
-freakreader-audit = { workspace = true }
-freakreader-redact = { workspace = true }
-freakreader-print = { workspace = true }
-freakreader-xfdf = { workspace = true }
-freakreader-sign = { workspace = true }
-freakreader-optimize = { workspace = true }
-freakreader-a11y = { workspace = true }
-freakreader-ocr = { workspace = true }
-freakreader-js = { workspace = true }
-freakreader-compare = { workspace = true }
-freakreader-preflight = { workspace = true }
-freakreader-export = { workspace = true }
-freakreader-fonts = { workspace = true }
-freakreader-create = { workspace = true }
-freakreader-model = { workspace = true }
-freakreader-geom = { workspace = true }
+pidf-render = { workspace = true }
+pidf-cos = { workspace = true }
+pidf-organize = { workspace = true }
+pidf-annot = { workspace = true }
+pidf-forms = { workspace = true }
+pidf-xfa = { workspace = true }
+pidf-edit = { workspace = true }
+pidf-content = { workspace = true }
+pidf-audit = { workspace = true }
+pidf-redact = { workspace = true }
+pidf-print = { workspace = true }
+pidf-xfdf = { workspace = true }
+pidf-sign = { workspace = true }
+pidf-optimize = { workspace = true }
+pidf-a11y = { workspace = true }
+pidf-ocr = { workspace = true }
+pidf-js = { workspace = true }
+pidf-compare = { workspace = true }
+pidf-preflight = { workspace = true }
+pidf-export = { workspace = true }
+pidf-fonts = { workspace = true }
+pidf-create = { workspace = true }
+pidf-model = { workspace = true }
+pidf-geom = { workspace = true }
 thiserror = { workspace = true }
 png = "0.18"
-# Already in the graph (through image and freakreader-create): image's TiffEncoder can't set the
+# Already in the graph (through image and pidf-create): image's TiffEncoder can't set the
 # resolution or the compression of an exported page.
 tiff = "0.11"
 # Already in the graph (url and idna through webbrowser, icu_properties through boa): they show
@@ -60,8 +60,8 @@ getrandom = { version = "0.4", features = ["wasm_js"] }
 [dev-dependencies]
 # Synthetic printer profiles for the app-managed print colour tests.
 craft-cms = { workspace = true }
-freakreader-testkit = { workspace = true }
+pidf-testkit = { workspace = true }
 # The scanned-paper OCR benchmark (tests/it/ocr_bench.rs): TeX typesets the pages and spells the truth.
-freakreader-oracle = { workspace = true }
+pidf-oracle = { workspace = true }
 # JBIG2 fixtures (`encode_jbig2_generic`).
-freakreader-filters = { workspace = true }
+pidf-filters = { workspace = true }

@@ -18,8 +18,8 @@ current view; the per-document toggle does not change the preference for future 
 Desktop launch options:
 
 ```sh
-freakreader --layout continuous --page-gaps off document.pdf
-freakreader --default-page-gaps off
+pidf --layout continuous --page-gaps off document.pdf
+pidf --default-page-gaps off
 ```
 
 The opt-in UI control channel accepts `set key=page-gaps value=off` for the active document

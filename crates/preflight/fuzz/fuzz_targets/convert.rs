@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use libfuzzer_sys::fuzz_target;
-use freakreader_cos::Document;
-use freakreader_preflight::{Level, convert};
+use pidf_cos::Document;
+use pidf_preflight::{Level, convert};
 
 /// Largest input the target parses; a longer input is dropped before `Document::open` copies it.
 const MAX_INPUT: usize = 16 << 20;
