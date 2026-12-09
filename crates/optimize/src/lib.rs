@@ -215,11 +215,11 @@ pub struct Settings {
     /// Black-and-white images, image masks, and pictures' one-bit masks.
     pub mono: MonoSettings,
     /// PNG prediction for the image samples the optimizer stores with Flate: colour and grey
-    /// images, the soft masks resampled with them, 1-bit Flate images, and unfiltered images
-    /// Clean Up compresses (`Off` by default, so existing output is unchanged). With anything but `Off`,
-    /// an 8-bit colour or grey image the optimizer can recompress and that is set to Flate is also
-    /// stored again when it isn't JPEG, kept only if smaller; other already-filtered images keep
-    /// their stream.
+    /// images, the soft mask of any colour or grey image it resamples (JPEG ones included),
+    /// 1-bit Flate images, and unfiltered images Clean Up compresses (`Off` by default, so
+    /// existing output is unchanged). With anything but `Off`, an 8-bit colour or grey image the
+    /// optimizer can recompress and that is set to Flate is also stored again when it isn't JPEG,
+    /// kept only if smaller; other already-filtered images keep their stream.
     pub flate_predictor: FlatePredictor,
     pub discard_thumbnails: bool,
     pub discard_alternate_images: bool,
