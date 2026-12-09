@@ -218,8 +218,9 @@ pub struct Settings {
     /// images, the soft mask of any colour or grey image it resamples (JPEG ones included),
     /// 1-bit Flate images, and unfiltered images Clean Up compresses (`Off` by default, so
     /// existing output is unchanged). With anything but `Off`, an 8-bit colour or grey image the
-    /// optimizer can recompress and that is set to Flate is also stored again when it isn't JPEG,
-    /// kept only if smaller; other already-filtered images keep their stream.
+    /// optimizer can recompress and that is set to Flate is also stored again at its size (a JPEG
+    /// one is converted to Flate in any case), kept only if smaller; other already-filtered
+    /// images keep their stream.
     pub flate_predictor: FlatePredictor,
     pub discard_thumbnails: bool,
     pub discard_alternate_images: bool,

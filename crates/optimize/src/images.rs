@@ -808,7 +808,8 @@ fn is_stencil(doc: &Document, mask: &Object) -> bool {
 
 /// One image: resample and/or recompress per `settings`; `ppi` is its effective resolution.
 /// Returns the new image and its new soft mask, if the result is smaller. With a `predictor`, an
-/// image set to Flate is stored again at its size when it isn't JPEG, to be predicted.
+/// image set to Flate is stored again at its size to be predicted; a JPEG one is converted to
+/// Flate even without one.
 fn process(
     doc: &Document,
     s: &Stream,
