@@ -1,18 +1,22 @@
-//! Project automation for PdfCraft, run via `cargo xtask <command>`.
+//! Project automation for FreakReader, run via `cargo xtask <command>`.
 
 use std::process::ExitCode;
 
 mod assets;
+mod bib_oracle;
 mod corpus;
 mod demo_pdf;
 mod fuzz;
 mod gates;
 mod layers;
+mod layout_oracle;
 mod license_check;
 mod macos_integration;
 mod netcheck;
 mod parity;
+mod refs_oracle;
 mod screenshots;
+mod tex_oracle;
 mod version;
 mod web;
 
@@ -34,7 +38,7 @@ const COMMANDS: &[(&str, &str, Command)] = &[
     ("license-check", "Offline source licence documents, attribution and metadata", license_check::run),
     ("assets", "Enforce the asset policy (AGENTS.md §1) against ATTRIBUTION.toml; --write regenerates ATTRIBUTION.md", assets::run),
     ("corpus", "Fetch the pinned pdf.js test corpus into corpus/ (git-ignored) and verify it; --update-pin re-records the pin", gates::corpus),
-    ("check", "Robustness sweep over corpus/ with pdfcraft-cli; fails on crashes or regressions vs xtask/baselines", gates::check),
+    ("check", "Robustness sweep over corpus/ with freakreader-cli; fails on crashes or regressions vs xtask/baselines", gates::check),
     ("fuzz", "Mutation fuzzing of open/render/edit/save in child processes; findings in fuzz-out/ (--time 300)", fuzz::run),
     ("parity", "Validate parity/acrobat-features.toml against the registry, tools and tests; report progress (--json, --partial)", parity::run),
     (
@@ -53,9 +57,24 @@ const COMMANDS: &[(&str, &str, Command)] = &[
         "Compare page rendering with Poppler over corpus/ (pixel disagreement rate; --dir, --dpi, --limit, --tolerance, --hide-annotations)",
         gates::render_oracle,
     ),
+    (
+        "layout-oracle",
+        "Page-layout oracle: `generate [--check]` typesets synthetic papers with block brackets (needs TeX Live), `report`, `test` (crates/render/tests/data/layout/oracle)",
+        layout_oracle::run,
+    ),
+    (
+        "refs-oracle",
+        "Statement and reference oracle: `generate [--check]` typesets synthetic papers with theorem, proof and mention brackets (needs TeX Live), `report`, `test` (crates/render/tests/data/refs/oracle)",
+        refs_oracle::run,
+    ),
+    (
+        "bib-oracle",
+        "Bibliography and citation oracle: `generate [--check]` typesets synthetic papers with BibTeX and entry and citation brackets (needs TeX Live), `report`, `test` (crates/render/tests/data/bib/oracle)",
+        bib_oracle::run,
+    ),
     ("screenshots", "Regenerate the README screenshots in docs/images/ and their ATTRIBUTION entries", screenshots::run),
     ("models", "Fetch the OCR models (ATTRIBUTION.toml kind = \"model\") into assets/models/, verified by SHA-256", assets::models),
-    ("demo-pdf", "Build dist/demo/pdfcraft-showcase.pdf (needs Google Chrome or Chromium)", demo_pdf::run),
+    ("demo-pdf", "Build dist/demo/freakreader-showcase.pdf (needs Google Chrome or Chromium)", demo_pdf::run),
     (
         "web-worker-link",
         "Hash the web build's OCR worker files and name the worker in index.html (a Trunk post-build hook runs it)",

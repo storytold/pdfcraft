@@ -3,11 +3,11 @@
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use pdfcraft_ui_egui::{Dialog, LeftPanel, PdfCraftApp};
+use freakreader_ui_egui::{Dialog, FreakReaderApp, LeftPanel};
 
-fn harness(setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, PdfCraftApp> {
+fn harness(setup: impl FnOnce(&mut FreakReaderApp) + 'static) -> Harness<'static, FreakReaderApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 1000.0)).build_eframe(move |_cc| {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.run_inline = true;
         setup(&mut app);
@@ -19,7 +19,7 @@ fn harness(setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, P
 
 #[test]
 fn state_operations_and_validation() {
-    let mut app = PdfCraftApp::new();
+    let mut app = FreakReaderApp::new();
     assert!(!app.is_tool_pinned("redact"));
 
     // Pinning a valid tool
@@ -61,14 +61,14 @@ fn state_operations_and_validation() {
 
 #[test]
 fn persistence_round_trip_and_sanitization() {
-    let mut app = PdfCraftApp::new();
+    let mut app = FreakReaderApp::new();
     app.pin_tool("protect");
     app.pin_tool("redact");
 
     let saved = app.persist();
     assert!(saved.contains("\"pinned_tools\""));
 
-    let mut restored = PdfCraftApp::new();
+    let mut restored = FreakReaderApp::new();
     restored.restore(&saved);
     assert_eq!(restored.pinned_tools, vec!["protect", "redact"]);
 
@@ -145,19 +145,16 @@ fn pin_tool_dialog_workflow() {
 }
 
 #[test]
-fn sidebar_pin_toggle_unpins_and_pins() {
+fn a_pinned_tools_card_unpins_it_from_home() {
     let mut h = harness(|app| {
         app.pin_tool("redact");
     });
     h.run_steps(2);
     assert!(h.state().is_tool_pinned("redact"));
-
-    // Since redact is pinned, the pin toggle is rendered in the sidebar with "Unpin from Home"
-    let unpin_btn = h.get_by_label("Unpin from Home");
-    unpin_btn.click();
+    // A pinned tool's card on Home has its own Unpin button (with no All tools list, the only one).
+    h.get_by_label("Unpin tool").click();
     h.run_steps(3);
-
     assert!(!h.state().is_tool_pinned("redact"));
-    // Left panel did not navigate away (still AllTools)
+    // Unpinning leaves the tool closed.
     assert_eq!(h.state().left, LeftPanel::AllTools);
 }

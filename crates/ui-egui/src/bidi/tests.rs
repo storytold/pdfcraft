@@ -242,7 +242,7 @@ fn rev(s: &str) -> String {
 fn egui_draws_lines_in_reading_order() {
     // Only with an Arabic-script face (the craft-fonts build input, as in CI); without one
     // egui has no shaper run to check.
-    if pdfcraft_fonts::ui_arabic_fonts().is_empty() {
+    if freakreader_fonts::ui_arabic_fonts().is_empty() {
         return;
     }
     assert_eq!(on_screen("من به مدرسه می\u{200C}روم"), [rev("من به مدرسه میروم")]);
@@ -257,7 +257,7 @@ fn egui_draws_lines_in_reading_order() {
 /// Arabic: with an explicit `LeftToRight` base, `.pdf` is right of every Arabic glyph.
 #[test]
 fn file_names_are_laid_out_left_to_right() {
-    if pdfcraft_fonts::ui_arabic_fonts().is_empty() {
+    if freakreader_fonts::ui_arabic_fonts().is_empty() {
         return;
     }
     let ctx = egui::Context::default();
@@ -279,7 +279,7 @@ fn file_names_are_laid_out_left_to_right() {
 /// strong character is Latin. With English the same text stays left to right.
 #[test]
 fn arabic_ui_labels_use_an_explicit_paragraph_direction() {
-    if pdfcraft_fonts::ui_arabic_fonts().is_empty() {
+    if freakreader_fonts::ui_arabic_fonts().is_empty() {
         return;
     }
     let previous = crate::i18n::current();

@@ -6,9 +6,9 @@
 //! its name; clicks select fields instead of filling them in, as in Acrobat.
 
 use egui::{Color32, CornerRadius, Pos2, Rect, Stroke, vec2};
-use pdfcraft_engine::form_scripts::{CalcOp, Calculate, DATE_PRESETS, Format, TIME_PRESETS, Validate, format_value};
-use pdfcraft_engine::{BorderStyle, Document, Edit, FieldFont, FieldLook, FieldProps, FormField, FormFieldKind, NewField};
-use pdfcraft_render::DocInfo;
+use freakreader_engine::form_scripts::{CalcOp, Calculate, DATE_PRESETS, Format, TIME_PRESETS, Validate, format_value};
+use freakreader_engine::{BorderStyle, Document, Edit, FieldFont, FieldLook, FieldProps, FormField, FormFieldKind, NewField};
+use freakreader_render::DocInfo;
 
 use crate::canvas::{DocView, PageToolContext, PageXform};
 use crate::comments;

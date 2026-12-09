@@ -11,12 +11,12 @@ sha256 = "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594"
 source = "LICENSE-MIT"
 licences = ["MIT"]
 destination = "LICENSE-MIT"
-sha256 = "cd7032ea33b71427f188e34ffb4aee9d6868a57fd196037c5c8b2be03a2a0352"
+sha256 = "6707c248cf7cf2f5a86dfe94c9ede95532993593af5133685049261056ea7851"
 
 [[document]]
 source = "NOTICE"
 destination = "NOTICE"
-sha256 = "a7620386409bc691c7e223917db186ec447362f655fd81a1196d9853dcac1330"
+sha256 = "5e9135fe96cd89f676a45b5ba77f6022b0ab55fa0298c250265ca6171be5cd89"
 
 [[document]]
 source = "vendor/edit-session/LICENSE-MIT"
@@ -33,12 +33,12 @@ sha256 = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
 [[document]]
 source = "assets/app-icon/LICENSE-document.txt"
 destination = "assets/app-icon/LICENSE-document.txt"
-sha256 = "64a3137e3d5cc41e5b78d2ad8dd9ddddd6588283f9f7b3128aa6a8a50852fb9a"
+sha256 = "61715326cee91a29d242a0d59450f6572a240920066a2d6fa25b9a38ed38bac0"
 
 [[document]]
 source = "assets/app-icon/LICENSE.txt"
 destination = "assets/app-icon/LICENSE.txt"
-sha256 = "b768acafe6cbad8247eedf86b5b5381feefcd4ee0f8c7808b86811bc687cf37b"
+sha256 = "e4638c941600891c6aa6d5c74ef1043cc5433ea6814a1f70d4ff37a08818adf8"
 
 [[document]]
 source = "assets/fonts/OFL-DancingScript.txt"
@@ -56,14 +56,15 @@ destination = "assets/fonts/OFL-JetBrainsMono.txt"
 sha256 = "a76abf002c49097d146e86740a3105a5d00450b1592e820a1109a8c5680cd697"
 
 [[document]]
+source = "crates/render/tests/data/math/OFL-AMSFonts.txt"
+licences = ["OFL-1.1"]
+destination = "crates/render/tests/data/math/OFL-AMSFonts.txt"
+sha256 = "aa783fdd47e92743bafe79277ac4067d20339344dc5b64a09c2d0f869b2999dc"
+
+[[document]]
 source = "assets/icons/LICENSE-lucide.txt"
 destination = "assets/icons/LICENSE-lucide.txt"
 sha256 = "b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57"
-
-[[document]]
-source = "docs/brand/LICENSE-brand.txt"
-destination = "docs/brand/LICENSE-brand.txt"
-sha256 = "0f33f48e7a96cd359d4e4e5b11424b13cebeb59cc70c77928186695e4173585c"
 
 [[document]]
 source = "licenses/CMap-LICENSE.txt"

@@ -1,4 +1,4 @@
-//! pdfcraft-render — page rasterization and document inspection.
+//! freakreader-render — page rasterization and document inspection.
 //!
 //! **Bootstrap status (see ADR-0004):** rasterization goes straight through the `hayro` crate
 //! (hayro-interpret + vello_cpu). Inspection uses the lazy `cos` reader with a read-only lopdf
@@ -20,16 +20,17 @@ pub mod transition;
 
 pub use inspect::{
     Annotation, Attachment, AttachmentSource, DestView, DocInfo, Field, FieldKind, FontInfo, Layer, LayerItem, LayerOp, LayerRow, Link, LinkTarget,
-    MAX_GROUP_DEPTH, OutlineItem, PageInfo, PageTransition, Popup, Portfolio, PortfolioView, RemoteDestination, ReviewStates, TransitionStyle, Xfa,
-    attachment_data, check_pages, fill_group_text, group_primaries, inspect, link_replies, named_destination, pretty_date, thread_tops,
+    MAX_DEST_NAME_BYTES, MAX_GROUP_DEPTH, MAX_NAMED_DESTINATIONS, NamedDestination, NamedDestinations, OutlineItem, PageInfo, PageTransition, Popup,
+    Portfolio, PortfolioView, RemoteDestination, ReviewStates, TransitionStyle, Xfa, attachment_data, check_pages, fill_group_text, group_primaries,
+    inspect, link_replies, named_destination, named_destinations, pretty_date, thread_tops,
 };
 pub use link_area::{MAX_LINK_QUADS, MAX_URI_BASE_BYTES, link_quads, quad_contains, resolve_uri};
 pub use pixels::Pixels;
 pub use raster::{
-    MAX_PIXELS, MAX_SIDE, PRINT_TAG, PageRenderer, RenderConfig, RenderPool, RenderRequest, RenderStats, RenderWarning, RenderedPage, RequestKind,
-    Retiring, Tile, device_pixels, effective_scale,
+    MAX_PIXELS, MAX_SIDE, PRINT_TAG, PageRenderer, PoolWatch, RenderConfig, RenderPool, RenderRequest, RenderStats, RenderWarning, RenderedPage,
+    RequestKind, Retiring, Tile, device_pixels, effective_scale,
 };
-pub use reading::{ReadingColors, ReadingParams};
+pub use reading::{DARK_GAMMA_DEFAULT, DARK_GAMMA_RANGE, ReadingColors, ReadingParams};
 pub use text::{PageText, TextGlyph};
 
 /// Errors surfaced to the user when a document cannot be opened.

@@ -4,9 +4,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use egui::Ui;
-use pdfcraft_cos::ObjRef;
-use pdfcraft_engine::a11y::{TagContentItem, TagInfo, TagPlacement, TagProperty};
-use pdfcraft_engine::{DocId, Edit};
+use freakreader_cos::ObjRef;
+use freakreader_engine::a11y::{TagContentItem, TagInfo, TagPlacement, TagProperty};
+use freakreader_engine::{DocId, Edit};
 
 use crate::{icons, theme::Tokens, widgets};
 
@@ -68,7 +68,7 @@ impl Draft {
 
 impl State {
     /// The selected tag's marked content, read again only after an edit or a new selection.
-    pub(crate) fn content(&mut self, doc: &pdfcraft_engine::Document) -> Arc<Vec<TagContentItem>> {
+    pub(crate) fn content(&mut self, doc: &freakreader_engine::Document) -> Arc<Vec<TagContentItem>> {
         let Some(object) = self.selected else { return Arc::default() };
         let generation = doc.edit_generation();
         if let Some((id, g, o, content)) = &self.content_cache
@@ -83,7 +83,7 @@ impl State {
         content
     }
     /// The document's tags, walked again only after an edit.
-    pub(crate) fn tags(&mut self, doc: &pdfcraft_engine::Document) -> Arc<Vec<TagInfo>> {
+    pub(crate) fn tags(&mut self, doc: &freakreader_engine::Document) -> Arc<Vec<TagInfo>> {
         let generation = doc.edit_generation();
         if let Some((id, g, tags)) = &self.cache
             && *id == doc.id
@@ -211,14 +211,15 @@ pub(crate) fn panel(
     let position = siblings.iter().position(|sibling| sibling.object == tag.object);
     let before = position.and_then(|position| position.checked_sub(1)).map(|position| siblings[position]);
     let after = position.and_then(|position| siblings.get(position + 1)).copied();
-    ui.horizontal(|ui| {
+    // The rows wrap, so a narrow panel or a long translation keeps every button inside it.
+    ui.horizontal_wrapped(|ui| {
         save = ui.add_enabled(can_edit && !state.draft.kind.is_empty() && edit.is_some(), egui::Button::new(tl!("Save tag properties"))).clicked();
         if ui.add_enabled(dirty, egui::Button::new(tl!("Revert changes"))).clicked() {
             state.draft = Draft::from_tag(tag);
         }
     });
     let (mut earlier, mut later, mut artifact) = (false, false, false);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         earlier = ui.add_enabled(can_edit && !dirty && before.is_some(), egui::Button::new(tl!("Move tag earlier"))).clicked();
         later = ui.add_enabled(can_edit && !dirty && after.is_some(), egui::Button::new(tl!("Move tag later"))).clicked();
         artifact = ui

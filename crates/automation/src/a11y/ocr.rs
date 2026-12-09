@@ -1,31 +1,34 @@
 use super::{Args, Automation, Result, ToolError, Value, child, failed, json, with_warnings, write_atomic};
 
+/// How a `region` argument is written.
+const REGION_FORMAT: &str = "region must be [x0, y0, x1, y1] in points";
+
 impl Automation {
     /// The settings every OCR tool shares: dpi, language, the engine/strategy choice, the four
     /// preprocessing flags, the skip flags and the output mode — each named exactly as its tool
     /// schema says. An unknown engine, strategy or mode is an honest error, never a silent
     /// fallback: a tool run must not quietly do something other than what it was asked.
-    pub(crate) fn ocr_settings(&self, a: &Args) -> Result<pdfcraft_engine::ocr::OcrSettings> {
-        use pdfcraft_engine::ocr::{EngineChoice, MergeStrategy, OutputMode};
-        let mut settings = pdfcraft_engine::ocr::OcrSettings::default();
+    pub(crate) fn ocr_settings(&self, a: &Args) -> Result<freakreader_engine::ocr::OcrSettings> {
+        use freakreader_engine::ocr::{EngineChoice, MergeStrategy, OutputMode};
+        let mut settings = freakreader_engine::ocr::OcrSettings::default();
         if let Some(d) = a.opt_num("dpi")? {
             settings.dpi = d.clamp(72.0, 600.0) as f32;
         }
         if let Some(l) = a.opt_str("language")? {
-            if !pdfcraft_engine::ocr::LANGUAGES.iter().any(|x| x.0 == l) {
+            if !freakreader_engine::ocr::LANGUAGES.iter().any(|x| x.0 == l) {
                 return Err(ToolError::InvalidArgs(format!(
                     "unsupported language {l:?} (supported: {})",
-                    pdfcraft_engine::ocr::LANGUAGES.iter().map(|(c, _)| *c).collect::<Vec<_>>().join(", ")
+                    freakreader_engine::ocr::LANGUAGES.iter().map(|(c, _)| *c).collect::<Vec<_>>().join(", ")
                 )));
             }
             settings.language = l.into();
         }
         if let Some(e) = a.opt_str("engine")? {
             settings.engine = match e.trim().to_ascii_lowercase().as_str() {
-                "ocrs" => EngineChoice::Ocrs,
+                "ppocr" => EngineChoice::PpOcr,
                 "tesseract" => EngineChoice::Tesseract,
                 "auto" | "automatic" | "ensemble" => EngineChoice::Auto,
-                other => return Err(ToolError::InvalidArgs(format!("unsupported engine {other:?} (ocrs, tesseract or auto)"))),
+                other => return Err(ToolError::InvalidArgs(format!("unsupported engine {other:?} (ppocr, tesseract or auto)"))),
             };
         }
         settings.strategy = match a.opt_str("strategy")? {
@@ -74,31 +77,69 @@ impl Automation {
     fn ocr_region(
         &self,
         a: &Args,
-        id: pdfcraft_engine::DocId,
+        id: freakreader_engine::DocId,
         page: usize,
-        settings: &pdfcraft_engine::ocr::OcrSettings,
+        settings: &freakreader_engine::ocr::OcrSettings,
     ) -> Result<Option<[f32; 4]>> {
-        const BAD: &str = "region must be [x0, y0, x1, y1] in points";
+        let Some(points) = Self::region_points(a)? else { return Ok(None) };
+        let job = self.session.ocr_job(id, &[page], settings.clone()).ok_or_else(|| failed("the document could not be read"))?;
+        // The same crop Edit ▸ Recognize text in area reads (`OcrJob::region_pixels`).
+        Ok(Some(job.region_pixels(page, points).ok_or_else(|| ToolError::InvalidArgs(REGION_FORMAT.into()))?))
+    }
+
+    /// The `region` argument as given: [x0, y0, x1, y1] in points, finite.
+    fn region_points(a: &Args) -> Result<Option<[f32; 4]>> {
         let Some(v) = a.get("region") else { return Ok(None) };
-        let arr = v.as_array().ok_or_else(|| ToolError::InvalidArgs(BAD.into()))?;
+        let arr = v.as_array().ok_or_else(|| ToolError::InvalidArgs(REGION_FORMAT.into()))?;
         if arr.len() != 4 {
-            return Err(ToolError::InvalidArgs(BAD.into()));
+            return Err(ToolError::InvalidArgs(REGION_FORMAT.into()));
         }
-        let mut pts = [0.0f64; 4];
+        let mut pts = [0.0f32; 4];
         for (i, x) in arr.iter().enumerate() {
-            pts[i] = x.as_f64().filter(|f| f.is_finite()).ok_or_else(|| ToolError::InvalidArgs(BAD.into()))?;
+            let v = x.as_f64().map(|f| f as f32).filter(|f| f.is_finite()).ok_or_else(|| ToolError::InvalidArgs(REGION_FORMAT.into()))?;
+            if let Some(slot) = pts.get_mut(i) {
+                *slot = v;
+            }
         }
-        let scale = f64::from(
-            self.session.ocr_job(id, &[page], settings.clone()).ok_or_else(|| failed("the document could not be read"))?.render_scale(page),
-        );
-        let px: Vec<f32> = pts.iter().map(|p| scale * p).map(|p| if p.is_finite() { p } else { 0.0 }).map(|p| p as f32).collect();
-        Ok(Some([px[0], px[1], px[2], px[3]]))
+        Ok(Some(pts))
+    }
+
+    /// Edit ▸ Recognize text in area, headless: the text in `region` of `page`. The page's own
+    /// text there is returned as it is (`source` "text_layer"); otherwise the area is recognised
+    /// with the configured engine and language (`source` the engine's id). Changes nothing.
+    pub(crate) fn ocr_area_text(&mut self, a: &Args) -> Result<Value> {
+        use freakreader_engine::ocr::{AreaJob, ConfidenceBand};
+        let settings = self.ocr_settings(a)?;
+        // The area's text goes out of the document: refused when it forbids copying.
+        let id = self.doc_to_copy(a)?.id;
+        let page = self.page(a)?;
+        let region = Self::region_points(a)?.ok_or_else(|| Args::missing("region"))?;
+        let job = self.session.area_job(id, page, region, settings).map_err(ToolError::InvalidArgs)?;
+        let band = |b: Option<ConfidenceBand>| match b {
+            Some(ConfidenceBand::High) => json!("high"),
+            Some(ConfidenceBand::Medium) => json!("medium"),
+            Some(ConfidenceBand::Low) => json!("low"),
+            None => Value::Null,
+        };
+        match job {
+            AreaJob::Text(text) => {
+                let words = text.split_whitespace().count();
+                Ok(json!({ "page": page + 1, "source": "text_layer", "text": text, "words": words, "lowest_band": null }))
+            }
+            AreaJob::Read(job) => {
+                let recognizers = freakreader_engine::ocr::recognizers(&job.settings).map_err(failed)?;
+                let source = recognizers.primary.id();
+                let found = job.run(&recognizers, |_, _| true);
+                let r = freakreader_engine::ocr::area_reading(&found).map_err(failed)?;
+                Ok(json!({ "page": page + 1, "source": source, "text": r.text, "words": r.words, "lowest_band": band(r.lowest) }))
+            }
+        }
     }
 
     /// The per-page result entries the OCR tools return: recognised text or why the page was
     /// passed over. The text itself is only echoed when the document allows copying; the
     /// counts and metadata always are.
-    fn ocr_pages_json(found: &[pdfcraft_engine::ocr::OcrPage], include_text: bool) -> Vec<Value> {
+    fn ocr_pages_json(found: &[freakreader_engine::ocr::OcrPage], include_text: bool) -> Vec<Value> {
         found
             .iter()
             .map(|p| match &p.skipped {
@@ -163,7 +204,7 @@ impl Automation {
             )));
         }
         // The engines are built (and named if they cannot be) before the first file is read.
-        let recognizers = pdfcraft_engine::ocr::recognizers(&settings).map_err(failed)?;
+        let recognizers = freakreader_engine::ocr::recognizers(&settings).map_err(failed)?;
         // Each file opens in its own session; it keeps this one's JavaScript preference.
         let javascript = self.session.javascript();
         let mut out = Vec::new();
@@ -173,7 +214,7 @@ impl Automation {
             let result =
                 self.resolve(p, false).map_err(|e| e.to_string()).and_then(|src| crate::read_input_bytes(&src).map_err(|e| e.to_string())).and_then(
                     |bytes| {
-                        pdfcraft_engine::ocr::recognize_file(
+                        freakreader_engine::ocr::recognize_file(
                             &name,
                             std::sync::Arc::new(bytes),
                             None,
@@ -202,7 +243,7 @@ impl Automation {
                     // The batch's low-confidence note: at or under the settings' threshold (60
                     // by default), on 1-based sorted pages.
                     let threshold = settings.low_confidence_threshold;
-                    if let Some((count, pages)) = pdfcraft_engine::ocr::low_confidence_pages(&r.pages, threshold) {
+                    if let Some((count, pages)) = freakreader_engine::ocr::low_confidence_pages(&r.pages, threshold) {
                         entry["low_confidence"] = json!({ "count": count, "pages": pages, "threshold": threshold });
                     }
                     out.push(entry);
@@ -214,7 +255,7 @@ impl Automation {
     }
 
     pub(crate) fn ocr_recognize(&mut self, a: &Args) -> Result<Value> {
-        use pdfcraft_engine::ocr::OutputMode;
+        use freakreader_engine::ocr::OutputMode;
         let mut settings = self.ocr_settings(a)?;
         let pages = if a.opt_ints("pages")?.is_some() { self.pages(a, "pages")? } else { Vec::new() };
         // Recognizing needs only permission to change the document; the words it found are
@@ -265,7 +306,7 @@ impl Automation {
         };
         // Honest up front: the engines are built (and named if they cannot be) before anything
         // is read or written.
-        let recognizers = pdfcraft_engine::ocr::recognizers(&settings).map_err(failed)?;
+        let recognizers = freakreader_engine::ocr::recognizers(&settings).map_err(failed)?;
         match out {
             None => {
                 let (found, out) = self.session.with_own_js_output(id, |s| s.recognize_text(id, &pages, settings)).map_err(failed)?;
@@ -310,20 +351,20 @@ impl Automation {
         if retain && !self.ocr_reviews.contains_key(&id) && self.ocr_reviews.len() >= 8 {
             return Err(failed("at most 8 OCR reviews may be retained; discard one first"));
         }
-        let recognizers = pdfcraft_engine::ocr::recognizers(&settings).map_err(failed)?;
+        let recognizers = freakreader_engine::ocr::recognizers(&settings).map_err(failed)?;
         let job = self.session.ocr_job(id, &pages, settings.clone()).ok_or_else(|| failed("the document could not be read"))?;
-        let infos: std::collections::HashMap<usize, pdfcraft_render::PageInfo> =
+        let infos: std::collections::HashMap<usize, freakreader_render::PageInfo> =
             self.session.get(id).map(|d| d.info.pages.clone()).unwrap_or_default().into_iter().enumerate().collect();
         let guard = job.guard.clone();
         let found = job.run(&recognizers, |_, _| true);
         if found.len() > 65536 {
             return Err(failed("at most 65536 OCR review pages are allowed"));
         }
-        pdfcraft_engine::ocr::validate_ocr_words(found.iter().flat_map(|p| &p.words)).map_err(failed)?;
-        let band_name = |band: pdfcraft_engine::ocr::ConfidenceBand| match band {
-            pdfcraft_engine::ocr::ConfidenceBand::High => "high",
-            pdfcraft_engine::ocr::ConfidenceBand::Medium => "medium",
-            pdfcraft_engine::ocr::ConfidenceBand::Low => "low",
+        freakreader_engine::ocr::validate_ocr_words(found.iter().flat_map(|p| &p.words)).map_err(failed)?;
+        let band_name = |band: freakreader_engine::ocr::ConfidenceBand| match band {
+            freakreader_engine::ocr::ConfidenceBand::High => "high",
+            freakreader_engine::ocr::ConfidenceBand::Medium => "medium",
+            freakreader_engine::ocr::ConfidenceBand::Low => "low",
         };
         let mut suspects = 0usize;
         let list: Vec<Value> = found
@@ -334,7 +375,7 @@ impl Automation {
                     .words
                     .iter()
                     .map(|w| {
-                        let suspect = pdfcraft_engine::ocr::is_suspect(w.confidence);
+                        let suspect = freakreader_engine::ocr::is_suspect(w.confidence);
                         if suspect {
                             suspects += 1;
                         }
@@ -358,7 +399,7 @@ impl Automation {
                             "text": w.text,
                             "box": [min_x, min_y, w_pt, h_pt],
                             "confidence": w.confidence.map(|c| (c * 10.0).round() / 10.0),
-                            "band": w.confidence.map(|c| band_name(pdfcraft_engine::ocr::band_for(c))),
+                            "band": w.confidence.map(|c| band_name(freakreader_engine::ocr::band_for(c))),
                             "suspect": suspect,
                             "source": w.source,
                         })
@@ -436,7 +477,7 @@ impl Automation {
                 w.text = text;
             }
         }
-        pdfcraft_engine::ocr::validate_ocr_words(pages.iter().flat_map(|p| &p.words)).map_err(failed)?;
+        freakreader_engine::ocr::validate_ocr_words(pages.iter().flat_map(|p| &p.words)).map_err(failed)?;
         for page in &mut pages {
             page.words.retain(|w| !w.text.trim().is_empty());
         }
@@ -482,7 +523,7 @@ impl Automation {
 
     /// Read/update the same per-language dictionary file used by OCR Verify.
     pub(crate) fn ocr_dictionary(&mut self, a: &Args) -> Result<Value> {
-        use pdfcraft_engine::ocr::dictionary;
+        use freakreader_engine::ocr::dictionary;
         use std::io::Read as _;
         for key in ["add", "remove"] {
             if let Some(value) = a.get(key) {
@@ -520,7 +561,7 @@ impl Automation {
     }
 
     pub(crate) fn ocr_status(&self) -> Result<Value> {
-        use pdfcraft_engine::ocr;
+        use freakreader_engine::ocr;
         let dirs: Vec<String> = ocr::Models::search_dirs().iter().map(|d| d.to_string_lossy().into_owned()).collect();
         let langs: Vec<Value> = ocr::LANGUAGES.iter().map(|(c, n)| json!({ "code": c, "name": n })).collect();
         let engines: Vec<Value> = ocr::engines_status()

@@ -5,10 +5,10 @@
 //! These go through `SignedData::parse`, the way a PDF's signature reaches it. Each CMS is built
 //! here as the signer builds it, so a case differs from a valid one only where it says.
 
-use pdfcraft_sign::cms::SignedData;
-use pdfcraft_sign::der::{self, tag};
-use pdfcraft_sign::keys::DigestAlg;
-use pdfcraft_sign::{SignError, pkcs12};
+use freakreader_sign::cms::SignedData;
+use freakreader_sign::der::{self, tag};
+use freakreader_sign::keys::DigestAlg;
+use freakreader_sign::{SignError, pkcs12};
 
 const SIGNED_DATA: &str = "1.2.840.113549.1.7.2";
 const DATA: &str = "1.2.840.113549.1.7.1";

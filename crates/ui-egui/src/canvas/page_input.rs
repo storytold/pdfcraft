@@ -2,7 +2,7 @@
 //! router, the text layer, and what is drawn over the page after its text.
 
 use egui::{Color32, CornerRadius, Pos2, Rect, Stroke};
-use pdfcraft_render::{DocInfo, LinkTarget, PageText};
+use freakreader_render::{DocInfo, LinkTarget, PageText};
 
 use super::area::{SignTab, paint_sign_tab, sign_tab_at, sign_tabs};
 use super::{
@@ -44,7 +44,7 @@ pub(crate) struct PageToolContext<'a> {
     pub xf: &'a PageXform,
     pub ptr: &'a PagePointer,
     pub page: usize,
-    pub doc: &'a pdfcraft_engine::Document,
+    pub doc: &'a freakreader_engine::Document,
     pub info: &'a DocInfo,
     /// This frame's keys as the pages see them.
     pub keys: PageKeys,
@@ -254,11 +254,17 @@ pub(super) fn page_tool_input(ui: &mut egui::Ui, view: &mut DocView, frame: &mut
     }
     let (link_owner, link_context) = (link_of(press.owner()), link_of(context));
     let on_link = tool == QuickTool::Link && can_modify && crate::link_ui::page_input(cx, press == PagePress::Free, link_owner, link_context, view);
+    // With the Select tool, a right-click on a link to a place in this document is its preview's
+    // (`link_peek`); on any other link it opens the link's menu, when the document may be changed.
+    // The Link tool keeps the menu for every link.
     if tool == QuickTool::Select
-        && can_modify
         && let Some(index) = link_context
     {
-        view.links.context = Some((i, index));
+        if view.presentation.is_none() && freakreader_engine::link_preview::link_preview(info, i, index).is_some() {
+            frame.peek_link = Some(super::link_peek::PeekSource::Link { page: i, index });
+        } else if can_modify {
+            view.links.context = Some((i, index));
+        }
     }
     // Comments, every frame: their own presses, a commenting tool's, and a click elsewhere that
     // leaves them unselected. A press nobody holds that another tool took this frame (Prepare's
@@ -267,6 +273,30 @@ pub(super) fn page_tool_input(ui: &mut egui::Ui, view: &mut DocView, frame: &mut
     let on_comment = comments::page_input(ui, resp, &pcx, press, taken, view);
     let consumed = taken || on_comment;
     let hover = pointer.and_then(|p| claim_under(&hits, view, p, frame.env.unobstructed));
+    // With the Select tool and no button down, the link to a place in this document that a press
+    // here would take: the reference preview opens on it after a rest (`link_peek::hover`).
+    if tool == QuickTool::Select
+        && !ptr.any_down
+        && view.presentation.is_none()
+        && let Some(index) = link_of(hover.as_ref().map(|h| h.owner))
+        && let Some(link) = info.links.iter().find(|l| l.page == i && l.index == index)
+        && freakreader_engine::link_preview::link_preview(info, i, index).is_some()
+    {
+        frame.hover_link = Some(super::link_peek::Pointed {
+            source: super::link_peek::PeekSource::Link { page: i, index },
+            on_screen: xf.user_rect(info, i, link.rect),
+        });
+    } else if tool == QuickTool::Select
+        && view.presentation.is_none()
+        && frame.env.inferred_previews
+        && hover.is_none()
+        && link_context.is_none()
+        && let Some(p) = pointer
+    {
+        // A mention the text makes without a link, where nothing else is: read from where the
+        // pointer is, never hit-tested, so links, selection and editing keep the page as it was.
+        mention_input(view, frame, doc, i, &xf, p, ptr.any_down, resp.secondary_clicked());
+    }
     PageInput {
         press,
         text_drag: !view.router.keeps_drag(),
@@ -282,8 +312,8 @@ pub(super) fn page_tool_input(ui: &mut egui::Ui, view: &mut DocView, frame: &mut
 /// signs; none unless `shown`.
 fn page_sign_tabs<'a>(
     ui: &egui::Ui,
-    doc: &'a pdfcraft_engine::Document,
-    form: &[pdfcraft_engine::FormField],
+    doc: &'a freakreader_engine::Document,
+    form: &[freakreader_engine::FormField],
     info: &DocInfo,
     slot: &PageSlot,
     can_fill: bool,
@@ -313,6 +343,35 @@ fn claim_under(hits: &PageHits<'_>, view: &mut DocView, p: Pos2, claim: bool) ->
         }
     }
     top(under, hits.tool)
+}
+
+/// The mention the text makes without a link under the pointer (`p`, on screen), from the
+/// document's reference graph, resolved surely enough to preview: the preview's on a rest (no
+/// button `down`), and a right-click's when no text is selected (the page's menu then keeps
+/// Copy).
+#[allow(clippy::too_many_arguments)]
+fn mention_input(
+    view: &DocView,
+    frame: &mut PageFrame<'_>,
+    doc: &freakreader_engine::Document,
+    page: usize,
+    xf: &PageXform,
+    p: Pos2,
+    down: bool,
+    right_click: bool,
+) {
+    use freakreader_engine::references::{PREVIEW_CONFIDENCE, Source};
+    let Some(graph) = view.refs.graph(doc.edit_generation()) else { return };
+    let (x, y) = xf.screen_to_view(p);
+    let Some(m) = graph.mention_at(page, x, y, PREVIEW_CONFIDENCE).filter(|m| m.source == Source::Inferred) else { return };
+    let source = super::link_peek::PeekSource::Mention { page, id: m.id };
+    let Some(on_screen) = m.extent.iter().filter(|e| e.page == page).map(|e| xf.view_rect(e.rect)).reduce(|a, b| a.union(b)) else { return };
+    if !down {
+        frame.hover_link = Some(super::link_peek::Pointed { source, on_screen });
+    }
+    if right_click && view.selected_text().is_none() {
+        frame.peek_link = Some(source);
+    }
 }
 
 /// The link `owner` is, by its `/Annots` index.
@@ -409,9 +468,11 @@ fn tool_input(
     if matches!(tool, QuickTool::SignArea { .. }) {
         crate::sign_ui::page_input(cx, free, view);
     }
-    if matches!(tool, QuickTool::MarqueeZoom | QuickTool::Snapshot) {
+    if matches!(tool, QuickTool::MarqueeZoom | QuickTool::Snapshot | QuickTool::RecognizeArea) {
         crate::zoom_snap::page_input(ui, resp, &xf, ptr, i, free, view);
     }
+    // An area being recognised stays outlined, with a spinner, whatever the tool now is.
+    crate::area_ocr_ui::page_input(ui, &xf, ptr, i, view);
     if tool == QuickTool::EnhanceCamera {
         crate::camera_ui::page_input(resp, &xf, ptr, i, view, can_modify, press);
     }
@@ -463,9 +524,9 @@ fn right_click(hits: &PageHits<'_>, under: &[crate::page_router::Hit], view: &mu
 /// Edit text's paragraphs and pictures on page `i`, kept while the document is unchanged.
 fn edit_inventory(
     view: &mut DocView,
-    doc: &pdfcraft_engine::Document,
+    doc: &freakreader_engine::Document,
     i: usize,
-) -> (Vec<pdfcraft_engine::TextBlock>, Vec<pdfcraft_engine::PageImage>) {
+) -> (Vec<freakreader_engine::TextBlock>, Vec<freakreader_engine::PageImage>) {
     let generation = doc.edit_generation();
     let lines = match view.edit_lines.get(&i) {
         Some((g, l)) if *g == generation => l.clone(),
@@ -486,9 +547,9 @@ struct PageHits<'a> {
     info: &'a DocInfo,
     tool: QuickTool,
     pcx: &'a comments::PageCx<'a>,
-    form: &'a [pdfcraft_engine::FormField],
+    form: &'a [freakreader_engine::FormField],
     /// Its document: what its scripts show while it is read (`Document::shown_by_scripts`).
-    doc: &'a pdfcraft_engine::Document,
+    doc: &'a freakreader_engine::Document,
     can_fill: bool,
     can_modify: bool,
     /// Edit a PDF is open: added text and pictures can be picked up.
@@ -497,11 +558,11 @@ struct PageHits<'a> {
     field_tool: Option<crate::prepare::FieldTool>,
     /// Prepare may draw and move fields (not while a table is being set up).
     prepare_allowed: bool,
-    added: &'a [pdfcraft_engine::Added],
+    added: &'a [freakreader_engine::Added],
     /// The document's links, as the engine lists them (the Link tool edits every one).
-    doc_links: &'a [pdfcraft_engine::LinkItem],
-    lines: &'a [pdfcraft_engine::TextBlock],
-    images: &'a [pdfcraft_engine::PageImage],
+    doc_links: &'a [freakreader_engine::LinkItem],
+    lines: &'a [freakreader_engine::TextBlock],
+    images: &'a [freakreader_engine::PageImage],
     /// The pages' visible area (the picture's rotate knob stays inside it).
     clip: Rect,
     /// Addresses written as plain page text open like links (#4207).
@@ -519,7 +580,7 @@ impl PageHits<'_> {
 
     /// The hits at `p`, bottom up ([`Self::hits`]). For a press with Shift or ⌘ in Edit text, the
     /// page's `objects` ([`crate::object_ui::ObjectSelection::inventory`]), which take it whole.
-    fn at(&self, view: &DocView, p: Pos2, objects: Option<&Result<Vec<pdfcraft_engine::EditableObject>, String>>) -> Vec<crate::page_router::Hit> {
+    fn at(&self, view: &DocView, p: Pos2, objects: Option<&Result<Vec<freakreader_engine::EditableObject>, String>>) -> Vec<crate::page_router::Hit> {
         self.hits(view, p, false, objects)
     }
 
@@ -570,7 +631,7 @@ impl PageHits<'_> {
         view: &DocView,
         p: Pos2,
         context: bool,
-        objects: Option<&Result<Vec<pdfcraft_engine::EditableObject>, String>>,
+        objects: Option<&Result<Vec<freakreader_engine::EditableObject>, String>>,
     ) -> Vec<crate::page_router::Hit> {
         let PageHits {
             page,
@@ -1068,14 +1129,21 @@ pub(super) fn page_overlays(ui: &mut egui::Ui, view: &mut DocView, frame: &mut P
     }
 }
 
-fn paint_field_highlights(painter: &egui::Painter, xf: &PageXform, info: &DocInfo, form: &[pdfcraft_engine::FormField], page: usize, enabled: bool) {
+fn paint_field_highlights(
+    painter: &egui::Painter,
+    xf: &PageXform,
+    info: &DocInfo,
+    form: &[freakreader_engine::FormField],
+    page: usize,
+    enabled: bool,
+) {
     if !enabled {
         return;
     }
     // A push button holds no value, so it is left as drawn (the frames and controls of a LaTeX
     // `animate` animation are push buttons).
-    for field in form.iter().filter(|f| f.kind != pdfcraft_engine::FormFieldKind::PushButton) {
-        let required = field.has(pdfcraft_engine::field_flags::REQUIRED);
+    for field in form.iter().filter(|f| f.kind != freakreader_engine::FormFieldKind::PushButton) {
+        let required = field.has(freakreader_engine::field_flags::REQUIRED);
         for widget in field.widgets.iter().filter(|widget| widget.page == Some(page) && !widget.hidden && !widget.read_only) {
             let rect = widget.rect;
             let screen_rect = xf.user_rect(info, page, [rect[0] as f32, rect[1] as f32, rect[2] as f32, rect[3] as f32]);

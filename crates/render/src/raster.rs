@@ -29,7 +29,7 @@ use hayro::hayro_interpret::{InterpreterSettings, InterpreterWarning};
 use hayro::hayro_syntax::Pdf;
 use hayro::vello_cpu::color::AlphaColor;
 use hayro::vello_cpu::color::palette::css::{TRANSPARENT, WHITE};
-use hayro::{RenderCache, RenderSettings, render_into, render_size};
+use hayro::{RenderCache, RenderSettings, render_into, render_into_reporting, render_size};
 
 use crate::{Pixels, ReadingColors};
 
@@ -38,7 +38,7 @@ mod pool;
 use pool::lock;
 #[cfg(test)]
 use pool::{BusyPublishGate, ParseGate, ParserState, PoolParser, RenderGate, Shared, same_request, worker, worker_settings};
-pub use pool::{RenderPool, Retiring};
+pub use pool::{PoolWatch, RenderPool, Retiring};
 
 /// Monotonic-ish timer that is safe on wasm32 (where `std::time::Instant` panics).
 #[derive(Clone, Copy)]
@@ -141,7 +141,7 @@ impl RenderConfig {
 /// A Japanese face from craft-fonts for a CID font of the Adobe-Japan1 collection that the PDF
 /// doesn't embed (`HeiseiMin-W3`, `KozGoPro-Medium`, …). hayro's own substitutes for fonts that
 /// aren't embedded are the Latin standard 14, so such text drew nothing. `None` for every other
-/// font, and when PdfCraft was built without craft-fonts. Only Japanese: no other CJK face is
+/// font, and when FreakReader was built without craft-fonts. Only Japanese: no other CJK face is
 /// embedded whole.
 fn japanese_fallback(query: &FontQuery) -> Option<(FontData, u32)> {
     let FontQuery::Fallback(f) = query else { return None };
@@ -152,12 +152,12 @@ fn japanese_fallback(query: &FontQuery) -> Option<(FontData, u32)> {
         // BIZ UDMincho before the document face (Shippori Mincho): it covers half-width katakana
         // (U+FF61–U+FF9F), which Shippori Mincho lacks, and a character the substitute lacks is
         // drawn as .notdef.
-        JapaneseFace::Mincho => pdfcraft_fonts::ui_japanese_fonts()
+        JapaneseFace::Mincho => freakreader_fonts::ui_japanese_fonts()
             .into_iter()
             .find(|c| c.family == "BIZ UDMincho" && c.style == "Regular")
-            .or_else(pdfcraft_fonts::document_japanese_font),
+            .or_else(freakreader_fonts::document_japanese_font),
         JapaneseFace::Gothic { bold } => {
-            let faces = pdfcraft_fonts::ui_japanese_fonts();
+            let faces = freakreader_fonts::ui_japanese_fonts();
             let style = if bold { "Bold" } else { "Regular" };
             faces.iter().find(|c| c.family == "BIZ UDPGothic" && c.style == style).or(faces.first()).copied()
         }
@@ -206,6 +206,11 @@ pub enum RequestKind {
     Pixels,
     /// The page's text layer (glyphs with Unicode and boxes); `scale` is ignored.
     Text,
+    /// The page's glyph-level data ([`crate::text::math::MathPage`], as
+    /// [`PageRenderer::glyph_details`] reads it): every glyph's ink box and baseline and every
+    /// rule, for laying out what a page shows (a reference preview's block); `scale` and `tile`
+    /// are ignored.
+    Glyphs,
 }
 
 /// A region of a scaled page, in device pixels (for tiled rendering of large pages).
@@ -272,6 +277,8 @@ pub struct RenderedPage {
     pub error: Option<String>,
     /// For `RequestKind::Text`.
     pub text: Option<Arc<crate::text::PageText>>,
+    /// For `RequestKind::Glyphs`.
+    pub glyphs: Option<Arc<crate::text::math::MathPage>>,
     /// Non-fatal conditions that made the result partial or otherwise noteworthy.
     pub warnings: Vec<RenderWarning>,
     pub millis: u32,
@@ -337,7 +344,7 @@ impl AtomicRenderStats {
                 self.page_interpretations.fetch_add(1, Ordering::Relaxed);
                 self.rasterizations.fetch_add(1, Ordering::Relaxed);
             }
-            RequestKind::Text => {
+            RequestKind::Text | RequestKind::Glyphs => {
                 self.text_interpretations.fetch_add(1, Ordering::Relaxed);
             }
         }
@@ -377,7 +384,7 @@ pub fn device_pixels(pt: f32, scale: f32) -> u32 {
 
 /// Render one page with a caller-owned parser and cache. Panics inside the renderer are caught
 /// and reported as `Err((message, panicked))`.
-type Output = (u32, u32, Pixels, Option<Arc<crate::text::PageText>>);
+type Output = (u32, u32, Pixels, Option<Arc<crate::text::PageText>>, Option<Arc<crate::text::math::MathPage>>);
 
 fn render_page<'a>(
     pdf: &'a Pdf,
@@ -412,9 +419,16 @@ fn render_page<'a>(
         (settings, cache)
     };
     let reading = request_reading(config, &req);
+    if req.kind == RequestKind::Glyphs {
+        return match catch_unwind(AssertUnwindSafe(|| crate::text::math::extract_math_page(pdf, req.page, settings))) {
+            Ok(Ok(m)) => Ok((0, 0, Pixels::default(), None, Some(Arc::new(m)))),
+            Ok(Err(e)) => Err((format!("the glyphs of page {} could not be read: {e}", req.page + 1), false)),
+            Err(panic) => Err((format!("glyph extraction crashed on page {}: {}", req.page + 1, panic_message(&panic)), true)),
+        };
+    }
     if req.kind == RequestKind::Text {
         return match catch_unwind(AssertUnwindSafe(|| crate::text::extract_page(pdf, req.page, settings))) {
-            Ok(Some(t)) => Ok((0, 0, Pixels::default(), Some(Arc::new(t)))),
+            Ok(Some(t)) => Ok((0, 0, Pixels::default(), Some(Arc::new(t)), None)),
             Ok(None) => Err((format!("page {} does not exist", req.page + 1), false)),
             Err(panic) => Err((format!("text extraction crashed on page {}: {}", req.page + 1, panic_message(&panic)), true)),
         };
@@ -484,8 +498,27 @@ fn render_page<'a>(
         preview_settings.preview = req.preview;
         // A print preview shows what prints, and printing is not the View event.
         preview_settings.view_auto_state &= req.tag & PRINT_TAG == 0;
-        render_into(page, cache, &preview_settings, &rs, pixels.bytes_mut());
-        Ok((w.into(), h.into(), pixels, None))
+        let report = render_into_reporting(page, cache, &preview_settings, &rs, pixels.bytes_mut());
+        // The dark mode's gamma shapes the rendered tones, but not pictures: a second pass draws
+        // only what keeps its own colours on a transparent page, and the gamma leaves alone
+        // what it covers. A gamma of 1, or a transparent page (laid over another raster), has
+        // nothing to shape. When the first pass drew nothing that keeps its colours (a page of
+        // text and line art), the second would draw nothing: it is skipped, and the gamma
+        // shapes every pixel, as an empty mask would have it do.
+        if let Some(params) = reading.params.filter(|p| p.gamma.is_some_and(|g| g != 100) && !config.transparent) {
+            if report.kept_paints {
+                let mut mask = Pixels::zeroed(w.into(), h.into()).ok_or_else(|| format!("page {} is too large to render", req.page + 1))?;
+                let hide = color_replacement.map(|r| hayro::ColorReplacement { hide_paints: true, ..r });
+                let mask_settings = RenderSettings { bg_color: TRANSPARENT, color_replacement: hide, ..rs };
+                render_into(page, cache, &preview_settings, &mask_settings, mask.bytes_mut());
+                #[cfg(test)]
+                MASK_PASSES.with(|n| n.set(n.get() + 1));
+                crate::reading::dark_gamma(pixels.bytes_mut(), Some(&*mask), &params);
+            } else {
+                crate::reading::dark_gamma(pixels.bytes_mut(), None, &params);
+            }
+        }
+        Ok((w.into(), h.into(), pixels, None, None))
     }));
     match result {
         Ok(Ok(v)) => Ok(v),
@@ -494,11 +527,19 @@ fn render_page<'a>(
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests: the dark mode's picture passes rendered on this thread.
+    pub(crate) static MASK_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn finish(req: RenderRequest, start: Stopwatch, r: Result<Output, (String, bool)>, warnings: Vec<RenderWarning>) -> RenderedPage {
     let millis = start.millis();
     match r {
-        Ok((width, height, rgba, text)) => RenderedPage { request: req, width, height, rgba, error: None, text, warnings, millis },
-        Err((e, _)) => RenderedPage { request: req, width: 0, height: 0, rgba: Pixels::default(), error: Some(e), text: None, warnings, millis },
+        Ok((width, height, rgba, text, glyphs)) => RenderedPage { request: req, width, height, rgba, error: None, text, glyphs, warnings, millis },
+        Err((e, _)) => {
+            RenderedPage { request: req, width: 0, height: 0, rgba: Pixels::default(), error: Some(e), text: None, glyphs: None, warnings, millis }
+        }
     }
 }
 
@@ -562,6 +603,16 @@ impl PageRenderer {
             .map_err(|e| format!("text extraction failed: {}", panic_message(&e)))?
     }
 
+    /// Every glyph and rule of one page for reading mathematics (character codes, font and glyph
+    /// names, exact ink boxes, baselines; unmapped glyphs kept), see [`crate::text::math`]. Never
+    /// rasterizes or panics: an interpreter panic comes back as an error.
+    pub fn glyph_details(&mut self, page: usize) -> Result<crate::text::math::MathPage, String> {
+        let pdf = self.pdf.as_ref().ok_or("the document could not be parsed")?;
+        self.stats.text_interpretations = self.stats.text_interpretations.saturating_add(1);
+        catch_unwind(AssertUnwindSafe(|| crate::text::math::extract_math_page(pdf, page, &self.settings)))
+            .map_err(|e| format!("glyph extraction crashed on page {}: {}", page.saturating_add(1), panic_message(&e)))?
+    }
+
     /// Render one page. Never panics.
     pub fn render(&mut self, req: RenderRequest) -> RenderedPage {
         let start = Stopwatch::start();
@@ -575,7 +626,7 @@ impl PageRenderer {
                     self.stats.page_interpretations += 1;
                     self.stats.rasterizations += 1;
                 }
-                RequestKind::Text => self.stats.text_interpretations += 1,
+                RequestKind::Text | RequestKind::Glyphs => self.stats.text_interpretations += 1,
             }
         }
         let Some(pdf) = self.pdf.as_ref() else {

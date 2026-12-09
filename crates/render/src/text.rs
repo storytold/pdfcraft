@@ -1,4 +1,4 @@
-//! Text extraction (bootstrap for `pdfcraft-text`, architecture §8).
+//! Text extraction (bootstrap for `freakreader-text`, architecture §8).
 //!
 //! A hayro `Device` that ignores paint and records every glyph: its Unicode value (ToUnicode →
 //! encoding → glyph name fallbacks, handled by hayro) and its box in *page view space*, i.e.
@@ -406,7 +406,9 @@ use hayro::hayro_interpret::TransformExt;
 
 mod device;
 mod layout;
+pub mod math;
 mod order;
+pub mod page_layout;
 
 use device::{CELL_GAP, WORD_GAP};
 #[cfg(test)]

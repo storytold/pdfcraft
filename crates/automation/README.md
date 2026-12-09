@@ -1,9 +1,9 @@
-# pdfcraft-automation
+# freakreader-automation
 
-Agent control for PdfCraft: a headless tool table over the engine, and an opt-in MCP server.
+Agent control for FreakReader: a headless tool table over the engine, and an opt-in MCP server.
 
 - **Layer:** L7 (architecture §13), but headless. It depends on `engine`, `render` and `organize`, never on a UI toolkit.
-- **Status:** over a hundred tools; `pdfcraft-cli tools` lists the current set with their schemas (the count isn't repeated here, so it can't go stale). They cover inspection, rendering, text, page edits and organizing, page labels, bookmarks, comments and their review, form filling and authoring (fields, properties, scripts, data exchange, detection), redaction and sanitizing, password protection and signatures, calibrated 2D measurements and CSV export, adding text, images, links and stamps, optimizing, OCR, printing, export, metadata, undo/redo, save, combine, extract and split. Comment tools take geometry in the same top-left-origin points as everything else, and `comment_add` can mark text by searching for it (`find`). The MCP server also serves the open documents as resources, page images included. The running app's UI is driven separately, through the `ui.*` control channel in `pdfcraft-ui-egui`.
+- **Status:** over a hundred tools; `freakreader-cli tools` lists the current set with their schemas (the count isn't repeated here, so it can't go stale). They cover inspection, rendering, text, page edits and organizing, page labels, bookmarks, comments and their review, form filling and authoring (fields, properties, scripts, data exchange, detection), redaction and sanitizing, password protection and signatures, calibrated 2D measurements and CSV export, adding text, images, links and stamps, optimizing, OCR, printing, export, metadata, undo/redo, save, combine, extract and split. Comment tools take geometry in the same top-left-origin points as everything else, and `comment_add` can mark text by searching for it (`find`). The MCP server also serves the open documents as resources, page images included. The running app's UI is driven separately, through the `ui.*` control channel in `freakreader-ui-egui`.
 
 `fill_sign_add` text accepts line breaks, including blank lines. Its typewriter box grows to hold all wrapped rows, and saving/reopening preserves the contents and appearance.
 
@@ -39,11 +39,26 @@ DeviceCMYK `k`), so text added to a print file can be 100 K black. `content_list
 - Pages and positions are **1-based**. Rectangles are PDF points with the origin at the top-left of the displayed page.
 - Unknown arguments are rejected, so typos fail loudly.
 - Tools that change a document return its summary (`doc`, `pages`, `dirty`, `undo`, `redo`, …).
-- `comment_image_preview` returns JSON and a PNG: `layer: "background"` (the default) gives the page without the selected image signature/initials; `layer: "image"` gives its embedded image with alpha. The metadata supplies its displayed rectangle, document rotation, `image_rotation` (how far clockwise the image is shown turned: 0 for one placed by PdfCraft, which keeps it upright as displayed) and annotation opacity. Each result can be saved with the CLI's `--out`. Cache the background and transform the image for live movement/resizing; `comment_edit` commits the final geometry in one undo step. Previewing never changes the document.
+- `comment_image_preview` returns JSON and a PNG: `layer: "background"` (the default) gives the page without the selected image signature/initials; `layer: "image"` gives its embedded image with alpha. The metadata supplies its displayed rectangle, document rotation, `image_rotation` (how far clockwise the image is shown turned: 0 for one placed by FreakReader, which keeps it upright as displayed) and annotation opacity. Each result can be saved with the CLI's `--out`. Cache the background and transform the image for live movement/resizing; `comment_edit` commits the final geometry in one undo step. Previewing never changes the document.
 - For proportional image signature resizing, use the embedded image layer's width/height ratio rather than a previously stretched annotation rectangle. The GUI preserves this ratio at corners with the opposite corner anchored; edge midpoint handles change only their own axis. `comment_edit` accepts the resulting rectangle.
 - `doc_close` refuses to drop unsaved changes unless `discard_changes: true`. `doc_save` writes atomically, incrementally in place, and in full for a new path. Atomic output writes call `sync_all` on the staging file before replacing the destination. A write or sync error leaves the destination intact, removes staging and leaves the document dirty for retry. A filesystem that does not support syncing returns an error; there is no unsynced fallback. This flushes file contents, but does not guarantee persistence of the parent-directory rename across power loss.
 - With a root set, every read and write path must resolve inside it (symlinks and `..` included). Relative paths resolve inside the root, and `..` is resolved by name before the check. Every path outside the root gets the same refusal (`<path> is outside the allowed directory <root>`), whether or not it exists, so a confined agent can't probe the rest of the disk; on Windows another network share or device path (`\\host\share`, `\\?\UNC\…`, `\\.\…`) is refused without being contacted. "Not found" and other filesystem errors are reported only for paths inside the root. Tools that write several files into a folder name them after the document or input file, with separators, colons and control characters replaced by `_`, so a name can't lead them out of the folder. The root itself must be a folder.
-- `Automation::with_automation_roots` holds a read folder and a write folder (`pdfcraft-cli mcp --automation-read-root DIR --automation-write-root DIR`, see [docs/mcp.md](../../docs/mcp.md)). Reads must lie inside the read root and writes inside the write root, links followed. A root left out grants none of its access. Refusals read `automation path rejected: outside the read root <root>: <path>`. As with a root set, on Windows a path on another network share or device path is refused with that refusal without being contacted (#4003). It applies on top of `with_root`.
+- `Automation::with_automation_roots` holds a read folder and a write folder (`freakreader-cli mcp --automation-read-root DIR --automation-write-root DIR`, see [docs/mcp.md](../../docs/mcp.md)). Reads must lie inside the read root and writes inside the write root, links followed. A root left out grants none of its access. Refusals read `automation path rejected: outside the read root <root>: <path>`. As with a root set, on Windows a path on another network share or device path is refused with that refusal without being contacted (#4003). It applies on top of `with_root`.
+
+## Glyph details for mathematics
+
+`text_glyph_details {doc, pages?}` reads pages glyph by glyph, beside the text layer (which it does
+not change): per glyph the character code, a font index (the page's `fonts` list base font, name
+without subset prefix, program kind and size), glyph id and name, Unicode (`text`, null with
+`unmapped: true` when there is none: text extraction drops such glyphs, this keeps them), the em size,
+the em box, the exact bounds of the outline (`ink`), the baseline segment and the writing direction;
+and per page the rules (thin axis-aligned filled rectangles and straight solid strokes: fraction bars,
+radical overlines, table lines). Coordinates are points from the top-left of the displayed page, in
+content order. Limits: 100,000 glyphs, 20,000 rules and 2,048 fonts per page (`capped: true`), 100,000
+glyphs per call in whole pages (`next_page`); a page that cannot be read fails the call. Symbols of
+fonts such as CMEX have private-use Unicode: key them by font name and code. Not a math parser; see
+`freakreader_render::text::math` for the record and `crates/render/tests/data/math` for the LaTeX test
+pages and the TeX-made ground truth they are checked against.
 
 ## Text search and cache limits
 
@@ -121,28 +136,94 @@ or fill colour. Names, rectangles, rotations and captions require the single-fie
 
 ## MCP server
 
-**Opt-in only.** Nothing starts it automatically, and it opens no port. It runs while `pdfcraft-cli mcp [--root DIR]` runs, normally launched by an agent from its MCP configuration. It stops when stdin closes. The CLI's `mcp` Cargo feature (on by default) compiles it out entirely when disabled.
+**Opt-in only.** Nothing starts it automatically, and it opens no port. It runs while `freakreader-cli mcp [--root DIR]` runs, normally launched by an agent from its MCP configuration. It stops when stdin closes. The CLI's `mcp` Cargo feature (on by default) compiles it out entirely when disabled.
 
-`pdfcraft-cli mcp --compact` (or `McpServer::with_compact(true)`) keeps `tools/list` short for agents with small context budgets. It lists only the core tools (`mcp::COMPACT_CORE_TOOLS`: open, info, save, close, render, text extract and find, combine, split, undo) plus the common command/inspection/preview tools and two meta tools: `tool_search` (optional `query` and `category`, the name prefix; or `name` for one tool's full `input_schema`) and `tool_call` (`name` and `arguments`, run through the same `Automation::call`). `tools/call` by name keeps working for every tool, and the server instructions mention the meta tools. Without the flag nothing changes.
+`freakreader-cli mcp --compact` (or `McpServer::with_compact(true)`) keeps `tools/list` short for agents with small context budgets. It lists only the core tools (`mcp::COMPACT_CORE_TOOLS`: open, info, save, close, render, text extract and find, combine, split, undo) plus the common command/inspection/preview tools and two meta tools: `tool_search` (optional `query` and `category`, the name prefix; or `name` for one tool's full `input_schema`) and `tool_call` (`name` and `arguments`, run through the same `Automation::call`). `tools/call` by name keeps working for every tool, and the server instructions mention the meta tools. Without the flag nothing changes.
 
-Implemented: `initialize` (protocol 2025-06-18, 2025-03-26, 2024-11-05), `ping`, `tools/list` (with `readOnlyHint`/`destructiveHint` annotations), `tools/call` (JSON results also returned as `structuredContent`; images as `image/png`), and `resources/list`, `resources/templates/list` and `resources/read`. The resources expose the open documents read-only: `pdfcraft://doc/{doc}/info` (JSON), `…/text`, `…/page/{page}/text` and `…/page/{page}/image{?dpi}` (PNG, 1–600 dpi). Tool failures come back as `isError: true` results, so the agent can read and recover from them.
+Implemented: `initialize` (protocol 2025-06-18, 2025-03-26, 2024-11-05), `ping`, `tools/list` (with `readOnlyHint`/`destructiveHint` annotations), `tools/call` (JSON results also returned as `structuredContent`; images as `image/png`), and `resources/list`, `resources/templates/list` and `resources/read`. The resources expose the open documents read-only: `freakreader://doc/{doc}/info` (JSON), `…/text`, `…/page/{page}/text` and `…/page/{page}/image{?dpi}` (PNG, 1–600 dpi). Tool failures come back as `isError: true` results, so the agent can read and recover from them.
 
 ### From an installed release
 
-The release packages ship `pdfcraft-cli` alongside the desktop app, so no build is needed:
+The release packages ship `freakreader-cli` alongside the desktop app, so no build is needed:
 
 | Install | CLI |
 |---|---|
-| Windows (MSI) | `%LOCALAPPDATA%\Programs\ArtCraft\PdfCraft\pdfcraft-cli.exe` by default (`C:\Program Files\ArtCraft\PdfCraft\pdfcraft-cli.exe` for an all-users install, under `Program Files (x86)` instead for the 32-bit build, or wherever you installed it otherwise), not on `PATH` |
-| Linux (deb, rpm) | `/usr/bin/pdfcraft-cli` |
-| macOS | the separate `pdfcraft-cli-<version>-macos-<arch>.zip` release asset (the `.app` holds only the desktop app) |
+| Windows (MSI) | `%LOCALAPPDATA%\Programs\FreakReader\freakreader-cli.exe` by default (`C:\Program Files\FreakReader\freakreader-cli.exe` for an all-users install, under `Program Files (x86)` instead for the 32-bit build, or wherever you installed it otherwise), not on `PATH` |
+| Linux (deb, rpm) | `/usr/bin/freakreader-cli` |
+| macOS | the separate `freakreader-cli-<version>-macos-<arch>.zip` release asset (the `.app` holds only the desktop app) |
 
 ```sh
 # Windows (PowerShell), default install folder
-claude mcp add pdfcraft -- "$env:LOCALAPPDATA\Programs\ArtCraft\PdfCraft\pdfcraft-cli.exe" mcp --root <dir>
+claude mcp add freakreader -- "$env:LOCALAPPDATA\Programs\FreakReader\freakreader-cli.exe" mcp --root <dir>
 # Linux, or macOS with the CLI unzipped onto PATH
-claude mcp add pdfcraft -- pdfcraft-cli mcp --root <dir>
+claude mcp add freakreader -- freakreader-cli mcp --root <dir>
 ```
+
+## Page layout and sections
+
+`page_layout {doc, pages?, text?, lines?}` analyses pages of a typeset document (a paper) from their
+geometry: `columns` (box, zone, index, how many side by side), `blocks` with `kind` (`title`,
+`abstract`, `heading`, `paragraph`, `display_equation`, `float`, `caption`, `footnote`,
+`running_header`, `running_footer`, `page_number`, `list_item`, `other`), box, place in
+`reading_order`, column, `confidence` and text, a heading's `level`, `number`, `level_guessed` and
+`appendix`, a display's `equation_tag`, and a float's caption (and back). `lines: true` adds each
+line's baseline and glyph indices. Each page carries `diagnostics` with a code (`no_text`,
+`columns_undecided`, `heading_level_guessed`, `running_unconfirmed`, …) for what it is unsure of; a
+scan or a blank page is an empty layout with `no_text`, not an error. Running heads and page numbers
+are confirmed by repetition across pages, reading neighbouring pages when fewer than five are asked
+for. At most 200 pages per call.
+
+`doc_sections {doc}` returns the section tree from the headings: page, block, level, number, title,
+parent, appendix and `level_guessed`, with the running elements found and how many pages were read
+(at most 2000). Both need copy permission and read the current snapshot, unsaved edits included.
+
+The analysis is scored by the layout oracle (`crates/render/tests/data/layout/oracle/README.md`):
+synthetic LaTeX papers whose structure TeX itself reports. `cargo run -p freakreader-engine --example
+layout_overlay -- IN.pdf PAGE OUT.png` draws what it found onto the page.
+
+## Statements and references
+
+`doc_blocks {doc, kinds?}` lists a typeset paper's referable blocks: theorem-like statements (the
+printed word as `label`, an open set read from the text: Theorem, Lemma, Definition, Remark, Main
+Theorem, …; `number` as printed; `name` in parentheses), proofs (`proves`: the statement their head
+names, else the one right before them; `end_mark`: `box`, `filled_square`, `square`, `qed`, or none),
+numbered headings, numbered displays, figures and tables, each with its extent page by page.
+`doc_references {doc, source?, min_confidence?, resolved?, page?}` lists where the text mentions them
+(`Lemma 2.1`, `Lemmas 2.1 and 2.3`, `Lemmas 2.1–2.3`, `Thm. 3`, `Section 3`, `§ 3`, `Figure 2`,
+`Eq. (3.4)`, `(3.4)` after `by`, `see`, `from`, `in`, …): each with its clickable extent, its `target`
+block (`null` with `unresolved` `external`, `missing` or `ambiguous` when it names another work, a
+block that is not there, or two), and its `source`: `link` where a link annotation covers it (the link
+decides; a `link_disagrees` diagnostic says when the text read otherwise) or `inferred`, with a
+`confidence` (the viewer previews inferred mentions at 0.7 or more). The kind always comes from the
+word, never from the number: Lemma 2.1 and Theorem 2.1 may share a counter. Both read at most 2000
+pages (`truncated`), are read-only and need copy permission. The analysis is
+`freakreader_render::text::page_layout::refs`, the graph `freakreader_engine::references`; scores against
+TeX's own answer are in `crates/render/tests/data/refs/oracle/README.md` (`cargo xtask refs-oracle
+report`). Citations of the bibliography are mentions too (below); `citations: false` leaves them out,
+and `doc_blocks` lists bibliography entries only when `kinds` names `bib_entry`.
+
+## Bibliography and citations
+
+`doc_bibliography {doc, citations?, entry?}` reads a paper's reference list without help from links:
+its `region` (the heading — References, Bibliography, Literature, Works cited, numbered or not — and
+its first and last page; `found: false` with a `no_bibliography` diagnostic when nothing names a list
+and the paper does not end with one numbered `[1]`, `[2]`, `[3]` in order), and its `entries` in
+order, each with its `label` (`12`, `BKM20`; `printed_label` `[12]`), `label_style`, `extent` per page
+and column, `text`, `parsed`, `confidence`, how often it is `cited`, and its `fields` — `authors`
+(family and given names), `et_al`, `title`, `venue`, `year` (with a suffix: `2020a`), `volume`,
+`number`, `pages`, `doi`, `arxiv`, `url`, `mr`, `zbl` — each a value with a confidence, or null when
+the entry does not show it (never guessed). The fields are shaped like a BibTeX record's.
+`citations: true` adds the citations; `entry` narrows to one entry. Citations also come through
+`doc_references` (`kind: "citation"`): brackets of the list's labels (`[12]`, `[1, 3–5]`, `[BKM20]`,
+`[12, Thm. 3.1]` with the locator apart) and, for a list without labels, a name with a year
+(`Smith (2020)`, `(Smith and Jones, 2020a; Kay et al., 2019)`), each citation of a group with its own
+`extent` and a shared `group`; the keys inside a range have no extent (`page: null`). A bracket in a
+mathematics font, after `Section` or `Figure`, or whose parts are no labels of the list is no
+citation; a key with no entry, or more than one, has no `target` (`unresolved`: `no_entry`,
+`ambiguous`). A `cite.KEY` link decides where it has one (`citation_link_disagrees` when the text read
+otherwise). Read-only; copy permission is required. The analysis is
+`freakreader_render::text::page_layout::bib`; scores against TeX's and BibTeX's own answer are in
+`crates/render/tests/data/bib/oracle/README.md` (`cargo xtask bib-oracle report`).
 
 ## Adding a tool
 
@@ -151,6 +232,38 @@ claude mcp add pdfcraft -- pdfcraft-cli mcp --root <dir>
 3. Handle it in `Automation::call`, validating pages and positions with the existing helpers.
 4. Add an end-to-end test in `tests/it/automation.rs`. `tool_table_is_well_formed` checks names, schemas and command links.
 
+
+## Splitting two-page spreads
+
+`page_split_spreads {doc, pages?, landscape_only?, min_ratio?, position?, margin?, order?, dry_run?}`
+turns each scanned page that holds two book pages side by side into two pages, as Organize ▸ Split
+two-page spreads does. Each half is a crop box on the same page content: nothing is re-encoded, the
+scan is stored once, and the other half stays in the file behind the crop box.
+
+| Argument | Default | Meaning |
+| --- | --- | --- |
+| `pages` | all | 1-based pages to consider. |
+| `landscape_only` | `true` | Only pages whose width ÷ height as displayed is above `min_ratio`. A portrait page is split only when `pages` names it and this is `false`. |
+| `min_ratio` | `1.2` | 1 to 10. |
+| `position` | `"auto"` | `"auto"` looks for the gutter in a render of at most 100 dpi (the emptiest column in the middle 40% of the width, or the centre when none stands out); a number is a fixed fraction of the width from the left edge, 0.1 to 0.9. |
+| `margin` | `0` | Points each half keeps from the split line, 0 to 1000. |
+| `order` | `"ltr"` | `"ltr"`: left half first; `"rtl"`: right half first. |
+| `dry_run` | `false` | Only report where each page would be split. |
+
+The result lists, per split page, its 1-based `page`, `position`, `confidence`, `source`
+(`gutter`, `centre` or `fixed`, with a `note` when it fell back to the centre), the new
+`first_page` and `second_page`, `moved_annotations`, `annotations_on_both` and `first_half_only`
+(what the second half does not carry, such as article beads or tagged structure). Bookmarks, links,
+named destinations and page labels that went to a split page go to its first half. The whole
+operation is one undo step, and a failure on any page leaves the document unchanged.
+
+```json
+[
+  { "tool": "doc_open", "args": { "path": "scan.pdf" } },
+  { "tool": "page_split_spreads", "args": { "doc": 1, "margin": 4 } },
+  { "tool": "doc_save", "args": { "doc": 1, "path": "book.pdf" } }
+]
+```
 
 ## Moving several page objects
 
@@ -195,7 +308,7 @@ reported as an internal tool error, and the server continues serving.
 Exports complete synchronously. `progressToken` and cancellation notifications are harmlessly
 ignored; no background-job or cancellation behavior is added.
 
-Session resources `pdfcraft://document` and `pdfcraft://commands`, and the refusal of unknown argument keys, are described in [docs/mcp.md](../../docs/mcp.md).
+Session resources `freakreader://document` and `freakreader://commands`, and the refusal of unknown argument keys, are described in [docs/mcp.md](../../docs/mcp.md).
 
 For inline editor previews, `page_render` accepts `hide_text_block` (a 1-based index from
 `text_paragraphs`). It renders the page without that paragraph’s source glyphs and leaves the
@@ -207,7 +320,7 @@ mutually exclusive with `hide_text_block`.
 
 When the renderer reports a warning for the page, `page_render` and `render_preview` return a
 JSON part after the PNG, `{ "page": 1, "warnings": [...] }`, with the sentences
-`pdfcraft-cli render` prints, such as "content past the page's safety budget, or a picture whose
+`freakreader-cli render` prints, such as "content past the page's safety budget, or a picture whose
 JBIG2 mask is past a decoder limit, was skipped" and "a colour that could not be computed was
 painted in a fallback colour". A page without warnings returns
 the PNG alone.
@@ -276,10 +389,30 @@ The desktop UI asks Allow/Cancel before following absolute GoToR targets and dis
 complete path. Relative links retain their existing behavior. Named destinations remain
 unapplied with a warning.
 
+## Reference previews and named destinations
+
+`link_list` reports, for a link that goes through a named destination, its `dest_name` with the
+`dest_kind` and `dest_number` its hyperref name gives (`equation.4.7` is an equation numbered
+4.7). `dest_list {doc, from?, limit?}` lists every named destination of the document in page
+order, with its page, page label, position, kind and number, at most `limit` (default 1000) per
+call. `link_preview {doc, page, index}` or `link_preview {doc, dest}` renders what the viewer's
+reference preview shows for a link or a destination: with `fit` (the default) the block the
+destination names, read from the target page's glyphs (an equation's display with every row of
+its `align`, a statement to its end, one bibliography entry, a heading and its first lines, a
+float with its caption), else the band below the destination. The result says which (`fitted`)
+and gives the window's caption (`Equation 4.7 · page 12`).
+
+The kinds come from hyperref's names: statements that share a counter (`\newtheorem{lemma}[theorem]`)
+are all `theorem.N`, so `theorem_like` cannot say Lemma or Theorem; the statement's own text does.
+A number is taken from a name only when it follows hyperref's `counter.number` pattern. A page
+the block cannot be read from (no text, a scan, rotated text) shows the band. The blocks are
+tuned on article-like LaTeX (`crates/render/tests/data/hyperref`); other classes and layouts may
+cut differently.
+
 ## Folder batches
 
 `doc_batch` runs conversion, OCR and compression over files and optionally recursive
-folders. The CLI also exposes it as `pdfcraft-cli batch`. See the
+folders. The CLI also exposes it as `freakreader-cli batch`. See the
 [batch guide](../../docs/cli-batch.md) for examples, output protection, errors and limits.
 
 ## Editing button export values
@@ -312,9 +445,9 @@ with an error, and the annotation's own views, lighting and render modes are not
 
 ## Viewer navigation history
 
-A running PdfCraft instance launched with `--control FILE` exposes its per-tab history through
-`pdfcraft-cli ui --control FILE command id=view.previous_view` and
-`pdfcraft-cli ui --control FILE command id=view.next_view`. `commands` reports whether each action
+A running FreakReader instance launched with `--control FILE` exposes its per-tab history through
+`freakreader-cli ui --control FILE command id=view.previous_view` and
+`freakreader-cli ui --control FILE command id=view.next_view`. `commands` reports whether each action
 is enabled for the active document. These are the same actions as the rail buttons, View → Page
 navigation, and Ctrl+[ / Ctrl+] (⌘[ / ⌘] on macOS).
 
@@ -363,3 +496,14 @@ updates the same one-word-per-UTF-8-line format OCR Verify uses. Omit add/remove
 The explicit path honors `--root`, including symlink confinement; choose the appropriate
 per-language file used by the UI. Entries are case-insensitive and duplicate-free. Invalid
 or oversized inputs fail before writing (65,536 words, 4 MiB, at most 1,024 bytes per word).
+
+## Recognizing text in an area
+
+`ocr_area_text {doc, page, region}` is Edit ▸ Recognize text in area without the GUI: the text
+inside `region` ([x0, y0, x1, y1] in points from the top-left of the displayed page). Where the
+page has its own text there it comes back as it is (`source: "text_layer"`); otherwise only that
+area is rendered and recognised with the given `engine`, `language` and `dpi` (`source` is the
+engine's id, `ppocr` by default), with `words` and `lowest_band` (`high`, `medium`, `low`, or
+null when no word reported a confidence). It changes nothing and is refused when the document
+forbids copying. The engine reads the area through the same crop as `ocr_recognize`'s and
+`ocr_words`'s `region` (`OcrJob::region_pixels`).

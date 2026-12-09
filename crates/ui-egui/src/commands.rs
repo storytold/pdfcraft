@@ -1,14 +1,14 @@
-//! What each registered command does in this frontend (`pdfcraft_engine::commands` says
+//! What each registered command does in this frontend (`freakreader_engine::commands` says
 //! what it is called, where it appears, which key runs it and when it is enabled).
 //!
 //! Menus, keyboard shortcuts, the palette, the tool panels and automation (`set_option`, and
-//! the control channel later) all call `PdfCraftApp::execute`.
+//! the control channel later) all call `FreakReaderApp::execute`.
 
-use pdfcraft_engine::Edit;
-use pdfcraft_engine::commands::{self, COMMANDS, CommandSpec, Shortcut};
+use freakreader_engine::Edit;
+use freakreader_engine::commands::{self, COMMANDS, CommandSpec, Shortcut};
 
 use crate::{
-    Dialog, Mode, PdfCraftApp, PropsTab, RightPanel, SaveTarget,
+    Dialog, FreakReaderApp, Mode, PropsTab, RightPanel, SaveTarget,
     theme::{ThemeKind, ThemePreference},
 };
 
@@ -79,7 +79,7 @@ pub(crate) fn command_tip(ctx: &egui::Context, template: &str, id: &str) -> Stri
     crate::i18n::fmt(template, &[("key", &command_shortcut_label(ctx, id))])
 }
 
-impl PdfCraftApp {
+impl FreakReaderApp {
     /// Whether a registered command can run now. The engine judges the document (security,
     /// contents, undo history); view state it can't see is checked here.
     pub(crate) fn command_enabled(&self, spec: &CommandSpec) -> bool {
@@ -113,7 +113,7 @@ impl PdfCraftApp {
     /// Last-resort guard (AGENTS.md §4): a command that panics is reported and the app, with its
     /// open documents, keeps running. Edits are applied to a copy, so the document is unchanged.
     pub fn execute(&mut self, id: &str) -> bool {
-        let done = match pdfcraft_engine::guard(|| self.execute_unguarded(id)) {
+        let done = match freakreader_engine::guard(|| self.execute_unguarded(id)) {
             Ok(done) => done,
             Err(m) => {
                 // A command stopped part way through closing or replacing a tab must not leave
@@ -140,10 +140,10 @@ impl PdfCraftApp {
             }
             commands::Needs::Marks(k) if self.active.is_some() => {
                 let kind = match k {
-                    pdfcraft_engine::MarkKind::HeaderFooter => tl!("header or footer"),
-                    pdfcraft_engine::MarkKind::Watermark => tl!("watermark"),
-                    pdfcraft_engine::MarkKind::Background => tl!("background"),
-                    pdfcraft_engine::MarkKind::PrinterMarks => tl!("printer marks"),
+                    freakreader_engine::MarkKind::HeaderFooter => tl!("header or footer"),
+                    freakreader_engine::MarkKind::Watermark => tl!("watermark"),
+                    freakreader_engine::MarkKind::Background => tl!("background"),
+                    freakreader_engine::MarkKind::PrinterMarks => tl!("printer marks"),
                 };
                 crate::i18n::fmt(tl!("This document has no {kind} to change"), &[("kind", kind)])
             }
@@ -230,8 +230,8 @@ impl PdfCraftApp {
                     self.notify_tr("Security will be removed when you save");
                 }
             }
-            link if pdfcraft_engine::links::for_command(link).is_some() => {
-                if let Some(l) = pdfcraft_engine::links::for_command(link) {
+            link if freakreader_engine::links::for_command(link).is_some() => {
+                if let Some(l) = freakreader_engine::links::for_command(link) {
                     self.open_url(l.url);
                 }
             }
@@ -262,7 +262,6 @@ impl PdfCraftApp {
             "optimize.reduce" => self.reduce_file_size(),
             "help.shortcuts" => self.dialog = Some(Dialog::Shortcuts),
             "help.about" => self.dialog = Some(Dialog::About),
-            "help.check_updates" => self.check_for_updates(),
             _ => return None,
         }
         Some(true)
@@ -346,6 +345,7 @@ impl PdfCraftApp {
                     None => self.apply_full_screen(on),
                 }
             }
+            "view.dark_mode" => self.set_dark_documents(!self.dark_documents()),
             "view.read_mode" => self.switch_mode(if self.mode == Mode::Read { Mode::AllTools } else { Mode::Read }, false),
             "view.split" => self.toggle_split(),
             crate::viewer_prefs::TOGGLE => self.toggle_interface(),
@@ -404,7 +404,8 @@ impl PdfCraftApp {
                 }
             }
             "bookmark.add" => self.bookmark_action(crate::panels::BmAction::New),
-            "bookmark.from_structure" => self.bookmark_action(crate::panels::BmAction::FromStructure),
+            "bookmark.create_toc" => self.bookmark_action(crate::panels::BmAction::CreateToc),
+            "bookmark.edit_list" => self.bookmark_action(crate::panels::BmAction::EditList),
             "bookmark.from_text_styles" => self.bookmark_action(crate::panels::BmAction::FromTextStyles),
             "page.organize" => {
                 if let Some(v) = active.and_then(|i| self.views.get_mut(i)) {
@@ -457,6 +458,10 @@ impl PdfCraftApp {
                 self.boxes_draft.seeded = None;
                 self.dialog = Some(Dialog::PageBoxes);
             }
+            "page.split_spreads" => {
+                self.spreads_draft.seeded = false;
+                self.dialog = Some(Dialog::SplitSpreads);
+            }
             "page.extract" => self.open_extract_dialog(),
             "page.rotate_dialog" => {
                 if let Some(i) = active {
@@ -500,8 +505,14 @@ impl PdfCraftApp {
                         self.views[i].clear_selection();
                         let style = self.comment_prefs.style(tool);
                         let author = self.comment_prefs.author.clone();
-                        let shape = pdfcraft_engine::Shape::TextMarkup { kind, quads };
-                        self.apply_edit(Edit::AddAnnotation(pdfcraft_engine::NewAnnotation { page, shape, style, contents: String::new(), author }));
+                        let shape = freakreader_engine::Shape::TextMarkup { kind, quads };
+                        self.apply_edit(Edit::AddAnnotation(freakreader_engine::NewAnnotation {
+                            page,
+                            shape,
+                            style,
+                            contents: String::new(),
+                            author,
+                        }));
                     }
                 }
             }
@@ -514,7 +525,7 @@ impl PdfCraftApp {
             | "edit.header_footer.update"
             | "edit.watermark.update"
             | "edit.background.update" => {
-                use pdfcraft_engine::MarkKind as K;
+                use freakreader_engine::MarkKind as K;
                 let kind = if id.starts_with("edit.header_footer") {
                     K::HeaderFooter
                 } else if id.starts_with("edit.watermark") {
@@ -536,11 +547,11 @@ impl PdfCraftApp {
                 }
                 self.marks_draft.focused_box = 5;
                 self.marks_draft.preview = None;
-                self.dialog = Some(Dialog::Marks(pdfcraft_engine::MarkKind::HeaderFooter));
+                self.dialog = Some(Dialog::Marks(freakreader_engine::MarkKind::HeaderFooter));
             }
             "prepress.marks" => self.dialog = Some(Dialog::PrinterMarks),
             "edit.header_footer.remove" | "edit.watermark.remove" | "edit.background.remove" | "prepress.marks.remove" => {
-                use pdfcraft_engine::MarkKind as K;
+                use freakreader_engine::MarkKind as K;
                 let kind = match id {
                     "edit.header_footer.remove" => K::HeaderFooter,
                     "edit.watermark.remove" => K::Watermark,
@@ -591,6 +602,10 @@ impl PdfCraftApp {
             "comment.export" => self.export_data_dialog(true, false),
             "comment.summarize" => self.dialog = Some(Dialog::SummarizeComments),
             "edit.column_select" => self.quick_tool = crate::QuickTool::ColumnSelect,
+            "edit.recognize_area" => {
+                self.quick_tool = crate::QuickTool::RecognizeArea;
+                self.notify_tr("Drag a rectangle around the text to recognise. Esc to finish.");
+            }
             "edit.snapshot" => {
                 self.quick_tool = crate::QuickTool::Snapshot;
                 self.notify_tr("Drag a rectangle around the area to copy");
@@ -618,10 +633,10 @@ impl PdfCraftApp {
                     }
                 }
             }
-            "export.docx" => self.export_office_dialog(pdfcraft_engine::compare::OfficeFormat::Docx),
-            "export.pptx" => self.export_office_dialog(pdfcraft_engine::compare::OfficeFormat::Pptx),
-            "export.html" => self.export_office_dialog(pdfcraft_engine::compare::OfficeFormat::Html),
-            "export.rtf" => self.export_office_dialog(pdfcraft_engine::compare::OfficeFormat::Rtf),
+            "export.docx" => self.export_office_dialog(freakreader_engine::compare::OfficeFormat::Docx),
+            "export.pptx" => self.export_office_dialog(freakreader_engine::compare::OfficeFormat::Pptx),
+            "export.html" => self.export_office_dialog(freakreader_engine::compare::OfficeFormat::Html),
+            "export.rtf" => self.export_office_dialog(freakreader_engine::compare::OfficeFormat::Rtf),
             "ocr.enhance_camera" => {
                 // The corners start on the document's edges when they can be found, else
                 // inset on the current page (camera_ui::page_input).
@@ -670,9 +685,9 @@ impl PdfCraftApp {
             }
             "form.tab_order.row" | "form.tab_order.column" | "form.tab_order.structure" => {
                 let order = match id {
-                    "form.tab_order.row" => pdfcraft_engine::TabOrder::Row,
-                    "form.tab_order.column" => pdfcraft_engine::TabOrder::Column,
-                    _ => pdfcraft_engine::TabOrder::Structure,
+                    "form.tab_order.row" => freakreader_engine::TabOrder::Row,
+                    "form.tab_order.column" => freakreader_engine::TabOrder::Column,
+                    _ => freakreader_engine::TabOrder::Structure,
                 };
                 let n = active.and_then(|i| self.session.get(self.views[i].id)).map_or(0, |d| d.info.pages.len());
                 self.apply_edit(Edit::SetTabOrder { pages: (0..n).collect(), order });
@@ -761,7 +776,7 @@ impl PdfCraftApp {
             }
             "a11y.report" => self.show_accessibility_report(),
             "a11y.autotag" => {
-                if self.apply_edit(pdfcraft_engine::Edit::AutoTagText) {
+                if self.apply_edit(freakreader_engine::Edit::AutoTagText) {
                     self.choose_right_panel(Some(RightPanel::Tags));
                 }
             }

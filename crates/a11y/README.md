@@ -1,4 +1,4 @@
-# pdfcraft-a11y
+# freakreader-a11y
 
 Layer L4: accessibility (execution plan M12.3). Today: the Accessibility Checker's full check.
 

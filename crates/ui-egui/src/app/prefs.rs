@@ -1,14 +1,14 @@
 use super::*;
-use pdfcraft_engine::print::names as print_names;
+use freakreader_engine::print::names as print_names;
 
-/// [`PdfCraftApp::date_text`] for callers that already borrow other parts of the app.
+/// [`FreakReaderApp::date_text`] for callers that already borrow other parts of the app.
 pub(crate) fn date_text(session: &Session, fmt: Option<&str>) -> Result<String, String> {
     let lang = session.date_language().unwrap_or(i18n::current().code());
     session.today_text(fmt, Some(lang))
 }
 
 /// Today in Preferences ▸ Date format for stamping into a PDF; refused when it has characters
-/// Fill & Sign can't write yet (see [`pdfcraft_engine::dates::unwritable`]).
+/// Fill & Sign can't write yet (see [`freakreader_engine::dates::unwritable`]).
 pub(crate) fn date_text_for_pdf(session: &Session) -> Result<String, String> {
     let lang = session.date_language().unwrap_or(i18n::current().code());
     session.today_text_for_pdf(None, Some(lang))
@@ -36,7 +36,7 @@ fn rgb_triple(v: &serde_json::Value) -> Option<[f64; 3]> {
     Some(out)
 }
 
-impl PdfCraftApp {
+impl FreakReaderApp {
     /// Sets the user's interface theme preference (Light, Dark, or System).
     pub fn set_theme_preference(&mut self, preference: ThemePreference) {
         self.theme_preference = preference;
@@ -51,13 +51,41 @@ impl PdfCraftApp {
     /// The app-wide reading-colours preference: sets it and applies it to every open document,
     /// not just the active one (Preferences ▸ Reading colours, Acrobat's Replace Document
     /// Colors). A document the change actually touches re-renders.
-    pub fn set_reading_colors(&mut self, colors: pdfcraft_render::ReadingColors) {
+    pub fn set_reading_colors(&mut self, colors: freakreader_render::ReadingColors) {
         self.reading_colors = colors;
         for i in 0..self.views.len() {
             // Idempotent per document: the engine says whether anything changed.
             if self.session.set_reading_colors(self.views[i].id, colors) {
                 self.views[i].invalidate_content();
             }
+        }
+        if let Some(gamma) = colors.dark_gamma() {
+            self.dark_gamma = gamma;
+        }
+    }
+
+    /// Whether the documents are shown in the dark mode (View ▸ Dark mode for documents).
+    pub fn dark_documents(&self) -> bool {
+        self.reading_colors.dark_gamma().is_some()
+    }
+
+    /// Turn the documents' dark mode on, at the last gamma chosen, or off (back to the
+    /// documents' own colours).
+    pub fn set_dark_documents(&mut self, on: bool) {
+        self.set_reading_colors(if on {
+            freakreader_render::ReadingColors::dark(self.dark_gamma)
+        } else {
+            freakreader_render::ReadingColors::default()
+        });
+    }
+
+    /// Set the dark mode's gamma (hundredths, kept to its range); the documents re-render when
+    /// they are shown dark.
+    pub fn set_dark_gamma(&mut self, gamma: u16) {
+        self.dark_gamma = gamma.clamp(freakreader_render::DARK_GAMMA_RANGE.0, freakreader_render::DARK_GAMMA_RANGE.1);
+        if let Some(mut colors) = self.reading_colors.params.filter(|p| p.gamma.is_some()) {
+            colors.gamma = Some(self.dark_gamma);
+            self.set_reading_colors(freakreader_render::ReadingColors { params: Some(colors) });
         }
     }
 
@@ -76,7 +104,7 @@ impl PdfCraftApp {
 
     /// Serialize the user's persistent state (recent files, theme). Local only.
     pub fn persist(&self) -> String {
-        let trusted: Vec<String> = self.session.trusted_certificates().iter().map(pdfcraft_engine::sign::x509::to_pem).collect();
+        let trusted: Vec<String> = self.session.trusted_certificates().iter().map(freakreader_engine::sign::x509::to_pem).collect();
         // The Print dialog's choices that describe how this computer prints (#2001), named as
         // `doc_print` names them. Copies, pages, layout and orientation are one job's.
         let print = serde_json::json!({
@@ -110,13 +138,19 @@ impl PdfCraftApp {
             "default_mode": self.default_mode,
             "default_layout": canvas::display_token(self.view_defaults.layout, self.view_defaults.continuous),
             "default_zoom": self.view_defaults.zoom_name(),
-            "always_default_view": self.always_default_view,
+            "default_view_always": self.always_default_view,
             "highlight_fields": self.view_defaults.highlight_fields,
             "units": self.units,
             "language": self.language,
             "reading_colors": self.reading_colors,
+            "dark_gamma": self.dark_gamma,
             // Null follows the system's text scaling.
             "ui_scale": self.ui_scale,
+            "text_size": self.text_size,
+            "ui_font": self.ui_font,
+            "link_preview_size": self.link_preview_size,
+            "link_preview_hover": self.link_preview_hover,
+            "inferred_previews": self.inferred_previews,
             "flatten_fill_sign": self.flatten_fill_sign_on_save,
             "ask_to_lock_signatures": self.ask_to_lock_signatures,
             "fill_text_size": self.fill_text_size,
@@ -180,10 +214,6 @@ impl PdfCraftApp {
         // The Print dialog's own paper sizes (print.page-setup).
         v["print_custom_papers"] = serde_json::json!(self.print_draft.custom_papers);
         v["show_page_edge_shadows"] = self.show_page_edge_shadows.into();
-        // Not `check_updates_at_start`: that key was an opt-in of its own, off unless chosen, and
-        // settings written then would turn this off unasked.
-        v["update_check_at_start"] = self.update_check_at_start.into();
-        v["hotbar"] = serde_json::to_value(&self.hotbar).unwrap_or_default();
         v["comment_tool_pinned"] = serde_json::Value::Bool(self.comment_prefs.pinned);
         v["show_secured_notice"] = serde_json::Value::Bool(self.show_secured_notice);
         v["text_links"] = serde_json::Value::Bool(self.text_links);
@@ -205,13 +235,6 @@ impl PdfCraftApp {
     /// Restore state written by `persist`. Unknown or malformed data is ignored.
     pub fn restore(&mut self, json: &str) {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return };
-        if let Ok(mut bar) = serde_json::from_value::<crate::hotbar::Hotbar>(v["hotbar"].clone()) {
-            if v["hotbar"].get("placed").is_none() {
-                bar.adopt_legacy();
-            }
-            bar.normalize();
-            self.hotbar = bar;
-        }
         let panels = side_panels::restore(&v);
         self.side_panels = panels.panels;
         if let Some(open) = panels.tools_open {
@@ -265,9 +288,6 @@ impl PdfCraftApp {
         if let Some(on) = v["reload_changed_files"].as_bool() {
             self.reload_changed_files = on;
         }
-        if let Some(on) = v["update_check_at_start"].as_bool() {
-            self.update_check_at_start = on;
-        }
         if let Some(on) = v["show_secured_notice"].as_bool() {
             self.show_secured_notice = on;
         }
@@ -280,7 +300,7 @@ impl PdfCraftApp {
             let mut tools = Vec::new();
             for item in items {
                 if let Some(id) = item.as_str()
-                    && pdfcraft_engine::catalog::group(id).is_some()
+                    && freakreader_engine::catalog::group(id).is_some()
                     && !tools.iter().any(|t| t == id)
                 {
                     tools.push(id.to_string());
@@ -328,7 +348,7 @@ impl PdfCraftApp {
                 .iter()
                 .position(|(n, s)| n == name && saved_size.is_none_or(|sz| (s.0 - sz.0).abs() <= 1.0 && (s.1 - sz.1).abs() <= 1.0))
                 .or_else(|| {
-                    pdfcraft_engine::print::PAPERS.iter().position(|(canonical, s)| {
+                    freakreader_engine::print::PAPERS.iter().position(|(canonical, s)| {
                         *canonical == name && saved_size.is_none_or(|sz| (s.0 - sz.0).abs() <= 1.0 && (s.1 - sz.1).abs() <= 1.0)
                     })
                 })
@@ -390,7 +410,10 @@ impl PdfCraftApp {
         if let Ok(units) = serde_json::from_value::<units::Unit>(v["units"].clone()) {
             self.units = units;
         }
-        if let Some(on) = v["always_default_view"].as_bool() {
+        // `always_default_view` was saved by versions where the switch was off by default, so
+        // its `false` is that old default, not a choice: only its `true` carries over. The
+        // switch is now saved as `default_view_always`, whose `false` is a choice.
+        if let Some(on) = v["default_view_always"].as_bool().or_else(|| v["always_default_view"].as_bool().filter(|on| *on)) {
             self.always_default_view = on;
         }
         self.restore_print_prefs(v);
@@ -432,7 +455,7 @@ impl PdfCraftApp {
         if let Some(width) = v["fill_text_border"].as_f64().and_then(fill_sign::valid_text_border) {
             self.fill_text_default.width = width;
         }
-        if let Some(shape) = v["fill_text_border_shape"].as_str().and_then(pdfcraft_engine::BorderShape::parse) {
+        if let Some(shape) = v["fill_text_border_shape"].as_str().and_then(freakreader_engine::BorderShape::parse) {
             self.fill_text_default.shape = shape;
         }
         // `null` is a saved "the text's colour"; a missing or malformed one keeps the setting.
@@ -459,11 +482,26 @@ impl PdfCraftApp {
     fn restore_view_prefs(&mut self, v: &serde_json::Value) {
         // Settings are untrusted: an unreadable value (a colour that isn't three bytes, say)
         // fails to deserialize and keeps Off.
-        if let Ok(colors) = serde_json::from_value::<pdfcraft_render::ReadingColors>(v["reading_colors"].clone()) {
-            self.reading_colors = colors;
+        if let Ok(colors) = serde_json::from_value::<freakreader_render::ReadingColors>(v["reading_colors"].clone()) {
+            self.reading_colors = colors.checked();
         }
+        // Settings are untrusted: a gamma out of range is kept to it.
+        self.dark_gamma = self.reading_colors.dark_gamma().unwrap_or_else(|| {
+            v["dark_gamma"].as_u64().map_or(freakreader_render::DARK_GAMMA_DEFAULT, |g| {
+                u16::try_from(g).unwrap_or(u16::MAX).clamp(freakreader_render::DARK_GAMMA_RANGE.0, freakreader_render::DARK_GAMMA_RANGE.1)
+            })
+        });
         // Settings are untrusted: a size out of range follows the system instead.
         self.ui_scale = v["ui_scale"].as_f64().and_then(ui_scale::valid);
+        // Settings are untrusted: a size the menus don't offer keeps 100%.
+        let offered = |key: &str, sizes: &[u16]| v[key].as_u64().and_then(|n| u16::try_from(n).ok()).filter(|n| sizes.contains(n)).unwrap_or(100);
+        self.text_size = offered("text_size", &theme::TEXT_SIZES);
+        // Settings are untrusted: an unknown face, or one this build lacks, is Inter.
+        self.ui_font = serde_json::from_value::<theme::UiFont>(v["ui_font"].clone()).ok().filter(|f| f.available()).unwrap_or_default();
+        self.link_preview_size = offered("link_preview_size", &crate::canvas::link_peek::PREVIEW_SIZES);
+        // Settings are untrusted: anything but a boolean keeps the default (on).
+        self.link_preview_hover = v["link_preview_hover"].as_bool().unwrap_or(true);
+        self.inferred_previews = v["inferred_previews"].as_bool().unwrap_or(true);
         // Settings are untrusted: an unusable pattern keeps the default.
         if let Some(f) = v["date_format"].as_str() {
             let _ = self.session.set_date_format(f);
@@ -525,7 +563,7 @@ impl PdfCraftApp {
                     }
                     None => {}
                 }
-                if let Some(shape) = e["border_shape"].as_str().and_then(pdfcraft_engine::BorderShape::parse) {
+                if let Some(shape) = e["border_shape"].as_str().and_then(freakreader_engine::BorderShape::parse) {
                     self.comment_prefs.set_border_shape(tool, shape);
                 }
             }
@@ -569,7 +607,7 @@ impl PdfCraftApp {
             self.session.set_javascript(on);
         }
         if let Ok(pems) = serde_json::from_value::<Vec<String>>(v["trusted"].clone()) {
-            let certs = pems.iter().filter_map(|p| pdfcraft_engine::sign::x509::load_certificates(p.as_bytes()).ok()).flatten().collect();
+            let certs = pems.iter().filter_map(|p| freakreader_engine::sign::x509::load_certificates(p.as_bytes()).ok()).flatten().collect();
             self.apply_trusted_certificates(certs);
         }
     }

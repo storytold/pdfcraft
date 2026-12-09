@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Build the browser version and zip it:  $DIST/pdfcraft-web-<version>.zip
+# Build the browser version and zip it:  $DIST/freakreader-web-<version>.zip
 #
 # Usage: packaging/web/package.sh [--skip-build]
 #
 # Needs: trunk (brew install trunk / cargo install trunk --locked), the wasm32-unknown-unknown
 # target and network access for the OCR models (cargo xtask models). The zip holds a
-# self-contained static site in pdfcraft-web-<version>/ that works from any URL path and inside
+# self-contained static site in freakreader-web-<version>/ that works from any URL path and inside
 # an <iframe>. Hosting notes: packaging/web/README.md.
 set -euo pipefail
 # shellcheck source=../env.sh
@@ -14,7 +14,7 @@ HERE="$ROOT/packaging/web"
 
 if [[ "${1:-}" != "--skip-build" ]]; then
   command -v trunk >/dev/null || { echo "error: trunk not found (cargo install trunk --locked)" >&2; exit 1; }
-  (cd "$ROOT/apps/pdfcraft-web" && trunk build --release)
+  (cd "$ROOT/apps/freakreader-web" && trunk build --release)
 fi
 
 SITE="$ROOT/dist/web"
@@ -25,7 +25,7 @@ if grep -Eq '(src|href)="/[^/]' "$SITE/index.html"; then
   exit 1
 fi
 
-NAME="pdfcraft-web-$VERSION"
+NAME="freakreader-web-$VERSION"
 WORK="$CARGO_TARGET_DIR/web-package"
 rm -rf "$WORK"
 mkdir -p "$WORK/$NAME"

@@ -1,7 +1,7 @@
 //! Field Properties ▸ Actions: what a field does on each trigger (§12.6.3, Table 197: the
 //! widget's `/A` for Mouse Up and its `/AA` D, E, X, Fo, Bl for the others).
 
-use pdfcraft_cos::{Dict, Document, Object, PdfString};
+use freakreader_cos::{Dict, Document, Object, PdfString};
 
 use crate::{FormError, fields};
 
@@ -97,7 +97,7 @@ impl FieldAction {
     }
 }
 
-fn read(doc: &Document, o: &Object, pages: &[pdfcraft_cos::ObjRef], scripts: &mut pdfcraft_cos::DecodeBudget) -> Option<FieldAction> {
+fn read(doc: &Document, o: &Object, pages: &[freakreader_cos::ObjRef], scripts: &mut freakreader_cos::DecodeBudget) -> Option<FieldAction> {
     let a = doc.resolve(o);
     let d = a.as_dict()?;
     Some(match d.name(b"S")? {
@@ -133,7 +133,7 @@ fn read(doc: &Document, o: &Object, pages: &[pdfcraft_cos::ObjRef], scripts: &mu
 /// JavaScript action, then those of the actions chained after it with `/Next`, in the order
 /// they run (bounded as [`crate::document_action_scripts`] is). Reads only the widget's own
 /// dictionary, so a pointer moving over a large form costs nothing per field.
-pub fn widget_scripts(doc: &Document, widget: pdfcraft_cos::ObjRef, trigger: Trigger) -> Vec<String> {
+pub fn widget_scripts(doc: &Document, widget: freakreader_cos::ObjRef, trigger: Trigger) -> Vec<String> {
     let w = doc.get(widget);
     let Some(wd) = w.as_dict() else { return Vec::new() };
     let action = match trigger.key() {
@@ -220,7 +220,7 @@ pub fn field_action_chains(doc: &Document, name: &str) -> Result<Vec<(Trigger, u
         .collect())
 }
 
-fn write(doc: &mut Document, a: &FieldAction, pages: &[pdfcraft_cos::ObjRef]) -> Result<Option<Object>, FormError> {
+fn write(doc: &mut Document, a: &FieldAction, pages: &[freakreader_cos::ObjRef]) -> Result<Option<Object>, FormError> {
     let mut d = Dict::new();
     d.set(b"Type".to_vec(), Object::name("Action"));
     let list = |v: &[String]| Object::Array(v.iter().map(|s| Object::String(PdfString::text(s))).collect());
@@ -277,8 +277,8 @@ struct TriggerUpdate<'a> {
 
 fn replace_trigger(
     doc: &mut Document,
-    pages: &[pdfcraft_cos::ObjRef],
-    scripts: &mut pdfcraft_cos::DecodeBudget,
+    pages: &[freakreader_cos::ObjRef],
+    scripts: &mut freakreader_cos::DecodeBudget,
     update: TriggerUpdate<'_>,
     aa: &mut Dict,
     a_entry: &mut Option<Object>,

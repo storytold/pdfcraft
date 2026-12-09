@@ -212,6 +212,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("view.layout.two_up", "Two-page view", None, None, Document, "columns-2"),
     c("view.continuous", "Continuous scrolling", None, None, Document, "arrow-up-down"),
     c("view.page_gaps", "Show gaps between pages", None, None, Document, "arrow-up-down"),
+    // Light text on a dark page, pictures in their own colours (reading colours' dark mode).
+    c("view.dark_mode", "Dark mode for documents", None, None, Nothing, "moon"),
     c("view.layout.cover", "Show cover page in two-page view", None, None, TwoPageView, "bookmark"),
     // Acrobat's view modes, a page display and a zoom at once (the rail's Page display menu).
     c("view.fit_width_scrolling", "Fit to width scrolling", None, None, Document, "arrow-left-right"),
@@ -231,6 +233,9 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("comment.paste", "Paste comments", EDIT, None, Annotate, "clipboard-paste"),
     c("edit.column_select", "Column select", EDIT, None, Document, "text-select"),
     c("edit.snapshot", "Take a snapshot", EDIT, None, Copying, "camera"),
+    // Drag a rectangle around text in a scan and copy the words recognised there (the
+    // ocr_area_text tool). Not an Acrobat command. No shortcut, as for Column select and Snapshot.
+    c("edit.recognize_area", "Recognize text in area", EDIT, None, Copying, "scan-text"),
     c("view.full_screen", "Full screen mode", VIEW, Some(Shortcut::cmd("L")), Document, "maximize"),
     c("view.read_mode", "Read mode", VIEW, Some(Shortcut { command: true, shift: false, mac_ctrl: true, key: "H" }), Document, "book-open"),
     // Split view (Acrobat's Window ▸ Split): the current document in two panes, or back to one;
@@ -404,7 +409,12 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("protect.properties", "Security properties…", FILE, None, Document, "shield-check"),
     c("page.organize", "Organize pages", PAGES, None, Document, "layout-grid"),
     c("bookmark.add", "New bookmark", PAGES, Some(Shortcut::cmd("B")), Assembly, "bookmark-plus"),
-    c("bookmark.from_structure", "New bookmarks from structure", PAGES, None, Assembly, "list"),
+    // Bookmarks from the document's own table of contents (else its tags, else its headings by
+    // how they look), reviewed in the Bookmarks panel's list editor before they are written.
+    c("bookmark.create_toc", "Create table of contents…", PAGES, None, Assembly, "list-ordered"),
+    // The whole outline as a list: titles, nesting and destinations edited together, applied as
+    // one step.
+    c("bookmark.edit_list", "Edit bookmarks as a list", PAGES, None, Assembly, "list"),
     // Bookmarks from the lines set in chosen text styles, for headings that aren't tagged (#1693).
     c("bookmark.from_text_styles", "New bookmarks from text styles…", PAGES, None, Assembly, "list"),
     c("page.rotate", "Rotate pages clockwise", PAGES, None, Assembly, "rotate-cw"),
@@ -415,6 +425,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("page.duplicate", "Duplicate pages", PAGES, None, Assembly, "copy-plus"),
     c("page.reverse", "Reverse pages", PAGES, None, Assembly, "arrow-up-down"),
     c("page.crop", "Crop pages", PAGES, None, Assembly, "crop"),
+    c("page.split_spreads", "Split two-page spreads…", PAGES, None, Assembly, "book-open"),
     c("page.boxes", "Set page boxes…", PAGES, None, Assembly, "square-dashed-mouse-pointer"),
     c("page.insert", "Insert pages from file…", PAGES, None, Assembly, "file-input"),
     c("page.replace", "Replace pages…", PAGES, None, Assembly, "replace"),
@@ -427,12 +438,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("prepress.hairlines", "Fix hairlines…", None, None, Modification, "minus"),
     c("page.properties", "Page properties…", PAGES, None, Modification, "info"),
     c("help.shortcuts", "Keyboard shortcuts", HELP, None, Nothing, "circle-help"),
-    c("help.discord", "Join the ArtCraft Discord", HELP, None, Nothing, "messages-square"),
-    c("help.app_page", "PdfCraft web page", HELP, None, Nothing, "globe"),
-    c("help.github", "PdfCraft on GitHub", HELP, None, Nothing, "code-xml"),
-    c("help.website", "ArtCraft website", HELP, None, Nothing, "external-link"),
-    c("help.check_updates", "Check for updates…", HELP, None, Nothing, "cloud"),
-    c("help.about", "About PdfCraft", HELP, None, Nothing, "info"),
+    c("help.github", "FreakReader on GitHub", HELP, None, Nothing, "code-xml"),
+    c("help.about", "About FreakReader", HELP, None, Nothing, "info"),
 ];
 
 pub fn command(id: &str) -> Option<&'static CommandSpec> {

@@ -1,5 +1,6 @@
 //! The crate's integration tests, linked into one test binary.
 
+mod bib_oracle;
 mod cid_cff_unusable_font_dict;
 mod cid_fallback_query;
 mod euro_width;
@@ -8,10 +9,13 @@ mod indexed_lookup;
 mod inline_image_ei;
 mod jbig2_invariants;
 mod knockout_backdrop;
+mod layout_oracle;
 mod luminosity_group_space;
+mod math_glyphs;
 mod named_form_properties;
 mod nonseparable_gray;
 mod open_type_cff_simple_font;
+mod refs_oracle;
 mod rotated_image_snap;
 mod search;
 mod separation_all;

@@ -12,7 +12,7 @@ pub(super) fn resolve_field_conflicts(dst: &mut Document, fields: &[ObjRef]) -> 
     let planned = plan_renames(dst, fields, &mut taken);
     let mut renamed = Vec::new();
     for (node, new_t, old, new) in planned {
-        dst.update_dict(node, |d| d.set(b"T".to_vec(), Object::String(pdfcraft_cos::PdfString::text(&new_t))))?;
+        dst.update_dict(node, |d| d.set(b"T".to_vec(), Object::String(freakreader_cos::PdfString::text(&new_t))))?;
         renamed.push((old, new));
     }
     Ok(renamed)
@@ -208,7 +208,7 @@ fn qualified_optional(prefix: &str, name: &str) -> String {
 
 /// Add `kid` to `field`'s `/Kids`, in the array object itself when `/Kids` is one, so the field
 /// keeps its other widgets.
-pub(super) fn add_kid(dst: &mut Document, field: ObjRef, kid: ObjRef) -> Result<(), OrganizeError> {
+pub(crate) fn add_kid(dst: &mut Document, field: ObjRef, kid: ObjRef) -> Result<(), OrganizeError> {
     match dst.get(field).as_dict().and_then(|f| f.get(b"Kids").cloned()) {
         Some(Object::Ref(list)) => {
             let mut kids = dst.get(list).as_array().cloned().unwrap_or_default();
@@ -224,7 +224,7 @@ pub(super) fn add_kid(dst: &mut Document, field: ObjRef, kid: ObjRef) -> Result<
     Ok(())
 }
 
-/// PdfCraft patch (#1810): split a widget that doubles as its own field into a parent field
+/// FreakReader patch (#1810): split a widget that doubles as its own field into a parent field
 /// holding the field keys (name, value, flags…) and a widget child holding the annotation keys
 /// (rectangle, appearance, page). The parent takes the widget's place among the top-level fields;
 /// later copies of the page add widget children of it, so every page has its own widget and the

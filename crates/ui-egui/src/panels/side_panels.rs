@@ -11,7 +11,7 @@ use craft_ui::panes::{Edge, PaneContent, PaneHost, PaneLabels, PaneRequest, Pane
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{Mode, PdfCraftApp};
+use crate::{FreakReaderApp, Mode};
 
 /// Default width of the Tools pane.
 pub const TOOLS_WIDTH: f32 = 272.0;
@@ -61,8 +61,8 @@ pub enum ToolsSide {
     Right,
 }
 
-/// The saved side panel layout. Which side panel is open stays in `PdfCraftApp::right` and the
-/// Tools pane's open state in `PdfCraftApp::left_open`.
+/// The saved side panel layout. Which side panel is open stays in `FreakReaderApp::right` and the
+/// Tools pane's open state in `FreakReaderApp::left_open`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SidePanels {
     /// The one setting that places the Tools pane; [`SidePanels::tools_edge`] is its only reader
@@ -285,7 +285,7 @@ fn migrate(old: &Value) -> Option<Restored> {
 }
 
 /// What `ui.panel` and `ui.state` report.
-pub fn state(app: &PdfCraftApp) -> Value {
+pub fn state(app: &FreakReaderApp) -> Value {
     let panels = &app.side_panels;
     json!({
         "tools_side": panels.tools_side,
@@ -298,7 +298,7 @@ pub fn state(app: &PdfCraftApp) -> Value {
 }
 
 /// `ui.panel {panel, open?, width?}` and `ui.dock.reset` (`reset`).
-pub fn command(app: &mut PdfCraftApp, reset: bool, params: &Value) -> Result<Value, String> {
+pub fn command(app: &mut FreakReaderApp, reset: bool, params: &Value) -> Result<Value, String> {
     if reset {
         app.side_panels = SidePanels::default();
         app.left_open = true;
@@ -327,7 +327,7 @@ pub fn command(app: &mut PdfCraftApp, reset: bool, params: &Value) -> Result<Val
 }
 
 struct Content<'a> {
-    app: &'a mut PdfCraftApp,
+    app: &'a mut FreakReaderApp,
 }
 
 impl PaneContent<Pane> for Content<'_> {
@@ -343,7 +343,7 @@ impl PaneContent<Pane> for Content<'_> {
         match pane {
             Pane::Tools => crate::panels::left_panel(self.app, ui),
             Pane::Side => {
-                ui.data_mut(|data| data.insert_temp(egui::Id::unique("pdfcraft-inspector-body"), ui.max_rect()));
+                ui.data_mut(|data| data.insert_temp(egui::Id::unique("freakreader-inspector-body"), ui.max_rect()));
                 crate::panels::right_panel(self.app, ui);
             }
         }
@@ -377,10 +377,13 @@ fn state_of(panels: &SidePanels, pane: Pane) -> PaneState {
 }
 
 /// The panes that show this frame, outermost first on a shared edge.
-fn open_panes(app: &PdfCraftApp) -> Vec<Pane> {
+fn open_panes(app: &FreakReaderApp) -> Vec<Pane> {
     let mut open = Vec::new();
-    // Read mode hides the tools, not the navigation panes.
-    if app.left_open && app.mode != Mode::Read {
+    // Read mode hides the tools, not the navigation panes. With no tool chosen there is nothing
+    // to show in the Tools pane (the tools are in View ▸ Tools, the command search and Home),
+    // unless the page grid shows, which brings Organize pages' panel.
+    let has_tool = app.left != crate::LeftPanel::AllTools || (app.active.is_some() && crate::organize_panel::showing(app));
+    if app.left_open && app.mode != Mode::Read && has_tool {
         open.push(Pane::Tools);
     }
     // Home and Combine files have no side panel; the choice is kept for the next document.
@@ -416,17 +419,13 @@ fn keep_resize_edges_off_scrollbars(ui: &mut egui::Ui, host: egui::Id, open: &[P
 }
 
 /// Draws the rail and the open panes. Call after the top bars and before the central panel.
-pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+pub fn show(app: &mut FreakReaderApp, ui: &mut egui::Ui) {
     if let Some(panel) = app.right {
         app.last_right = panel;
     }
     // The rail first: it is the outermost panel on the right.
     if app.active.is_some() {
         crate::chrome::right_rail(app, ui);
-    }
-    // The expanded All tools view covers the panes.
-    if app.mode == Mode::AllTools && app.all_tools_full {
-        return;
     }
     let open = open_panes(app);
     if open.is_empty() {
@@ -436,7 +435,7 @@ pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let labels = PaneLabels { resize: crate::i18n::t("Resize panels").to_owned(), ..PaneLabels::default() };
     let panels = app.side_panels;
     // Columns: both panes may share the right edge, Tools outermost, as `open` lists them.
-    let host = egui::Id::unique("pdfcraft-side-panels");
+    let host = egui::Id::unique("freakreader-side-panels");
     let output = PaneHost::new(host)
         .policy(SidePolicy::Columns)
         .f6(false)

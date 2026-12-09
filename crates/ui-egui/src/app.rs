@@ -24,13 +24,13 @@ pub(crate) use files::same_file;
 use frame::migrate_panel_state;
 pub(crate) use prefs::{MAX_AUTHOR_CHARS, date_text_for_pdf};
 
-impl Default for PdfCraftApp {
+impl Default for FreakReaderApp {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl PdfCraftApp {
+impl FreakReaderApp {
     /// The window's title and, on the web, the page's, from the active document (#3640). Done in
     /// `logic` too, which also runs while the window or browser tab is hidden: a document opened
     /// then (a `?file=` download finishing) still names the page an embedding host reads.
@@ -44,7 +44,7 @@ impl PdfCraftApp {
         let mark = if dirty { " •" } else { "" };
         let titled = |name: Option<String>| {
             name.or_else(|| self.combine_showing().then(|| tl!("Combine files").to_owned()))
-                .map_or_else(|| "PdfCraft".to_owned(), |name| format!("{name}{mark} — PdfCraft"))
+                .map_or_else(|| "FreakReader".to_owned(), |name| format!("{name}{mark} — FreakReader"))
         };
         let title = titled(front.and_then(|i| crate::canvas::tab_label(self, i)));
         // The web page's title is what an embedding host reads to tell which file opened, so it
@@ -97,11 +97,11 @@ impl PdfCraftApp {
             space_hand: None,
             full_screen_tool: None,
             comment_prefs: Default::default(),
-            hotbar: Default::default(),
             theme: ThemeKind::Light,
             // A fresh install follows the desktop's appearance (#1248); saved settings override.
             theme_preference: ThemePreference::System,
             reading_colors: Default::default(),
+            dark_gamma: freakreader_render::DARK_GAMMA_DEFAULT,
             show_page_edge_shadows: true,
             #[cfg(target_os = "linux")]
             desktop_theme: None,
@@ -113,6 +113,11 @@ impl PdfCraftApp {
             motion: motion::Motion::default(),
             language: i18n::AUTO.to_string(),
             ui_scale: None,
+            text_size: 100,
+            ui_font: theme::UiFont::Inter,
+            link_preview_size: 100,
+            link_preview_hover: true,
+            inferred_previews: true,
             system_text_scale: 1.0,
             ui_scale_applied: None,
             flatten_fill_sign_on_save: false,
@@ -126,10 +131,9 @@ impl PdfCraftApp {
             fill_text_color: [0.0; 3],
             fill_text_border: 0.0,
             fill_text_border_color: None,
-            fill_text_border_shape: pdfcraft_engine::BorderShape::Rectangle,
+            fill_text_border_shape: freakreader_engine::BorderShape::Rectangle,
             fill_text_default: fill_sign::TextBorder::NONE,
             dialog: None,
-            updates: updates::Updates::default(),
             printer_source: None,
             options_source: None,
             default_paper_source: None,
@@ -139,10 +143,6 @@ impl PdfCraftApp {
             print_tasks: print_ui::PrintTasks::default(),
             palette_open: false,
             palette_query: String::new(),
-            all_tools_expanded: false,
-            all_tools_full: false,
-            all_tools_query: String::new(),
-            all_tools_tab: (None, false),
             recent: Vec::new(),
             recent_limit: crate::RECENT_FILES_DEFAULT,
             reopen_last_session: false,
@@ -151,10 +151,9 @@ impl PdfCraftApp {
             last_session: Default::default(),
             quit_session: None,
             reload_changed_files: true,
-            update_check_at_start: true,
             show_secured_notice: true,
             text_links: true,
-            always_default_view: false,
+            always_default_view: true,
             #[cfg(not(target_arch = "wasm32"))]
             watch: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -192,6 +191,7 @@ impl PdfCraftApp {
             app_frame_shown: None,
             password_prompt: None,
             document_copy: None,
+            area_ocr: None,
             unlock_prompt: None,
             full_screen: false,
             inbox: Default::default(),
@@ -319,9 +319,13 @@ impl PdfCraftApp {
             styled: false,
             fonts_ready: false,
             fonts_cjk: theme::CjkPreference::Default,
+            fonts_ui: theme::UiFont::Inter,
             control: None,
             bookmark_rename: None,
             bookmark_clipboard: None,
+            bookmark_lists: std::collections::HashMap::new(),
+            toc_runs: std::collections::HashMap::new(),
+            toc_hold: None,
             last_opened_url: None,
             community_card_closed: false,
             pending_link: None,
@@ -331,6 +335,8 @@ impl PdfCraftApp {
             protect_draft: Default::default(),
             text_style_draft: Default::default(),
             boxes_draft: Default::default(),
+            spreads_draft: Default::default(),
+            spreads_preview: Default::default(),
             marks_draft: Default::default(),
             unmarked_page: Default::default(),
             export_draft: Default::default(),
@@ -358,7 +364,7 @@ impl PdfCraftApp {
             link_draft: None,
             text_style: content_ui::default_style(),
             replace_draft: None,
-            number_draft: NumberDraft { from: 1, to: 1, style: pdfcraft_engine::LabelStyle::Decimal, prefix: String::new(), start: 1 },
+            number_draft: NumberDraft { from: 1, to: 1, style: freakreader_engine::LabelStyle::Decimal, prefix: String::new(), start: 1 },
             word_count_draft: word_count_ui::Draft::default(),
             printer_marks_draft: Default::default(),
             convert_colours_draft: Default::default(),
@@ -390,22 +396,18 @@ impl PdfCraftApp {
     }
 
     /// Whether something over the pages has the keyboard: what covers them
-    /// ([`Self::covers_pages`]), the hotbar's tools window, a popup, a menu of the menu bar, or the
-    /// bar holding the keyboard (Alt, F10).
+    /// ([`Self::covers_pages`]), a popup, a menu of the menu bar, or the bar holding the keyboard
+    /// (Alt, F10).
     pub(crate) fn over_pages(&self, ctx: &egui::Context) -> bool {
-        self.covers_pages()
-            || self.hotbar.picker_over_pages(ctx)
-            || egui::Popup::is_any_open(ctx)
-            || craft_menu::bar::is_open(ctx)
-            || craft_menu::bar::is_focused(ctx)
+        self.covers_pages() || egui::Popup::is_any_open(ctx) || craft_menu::bar::is_open(ctx) || craft_menu::bar::is_focused(ctx)
     }
 
     /// Edit ▸ Copy, Cut, Select all and Delete stand for keys, and Edit ▸ Paste for the paste the
     /// platform answers with. They go where the user's would: to a text field that has the
     /// keyboard, else to the pages. They join the input once the menu bar has let go of the keys,
     /// which an in-window menu's click does a pass later (craft-menu stores the menu as open on
-    /// the pass its click closes it). A native menu's click leaves egui's popups and the Hotbar
-    /// tools window open, which hold the pages' keys; a click anywhere else closes them, and so
+    /// the pass its click closes it). A native menu's click leaves egui's popups open, which hold
+    /// the pages' keys; a click anywhere else closes them, and so
     /// does this. Edit ▸ Paste asks the platform for the clipboard only then, so its answer, on a
     /// later pass, is an ordinary paste. With a text field focused, a native click on Copy, Cut,
     /// Paste or Select all doesn't come here: craft-menu taps the shortcut for the field instead.
@@ -419,7 +421,6 @@ impl PdfCraftApp {
         }
         if !ctx.text_edit_focused() {
             egui::Popup::close_all(ctx);
-            self.hotbar.close_picker();
         }
         let events = std::mem::take(&mut self.menu_input);
         ctx.input_mut(|i| i.events.extend(events));
@@ -428,20 +429,15 @@ impl PdfCraftApp {
         }
     }
 
-    /// Read mode and full screen hide the hotbar (the quick tools), and its tools window with it.
-    pub(crate) fn hotbar_hidden(&self) -> bool {
-        self.mode == crate::Mode::Read || self.full_screen
-    }
-
     /// The pages are covered, and no page key reaches them, a menu click's included: by a dialog or
-    /// prompt that turns the menus off (`modal_open`), by the full-screen and update prompts, which
-    /// leave the menus on, by the palette, which turns them off, or by the OCR Verify screen, which
+    /// prompt that turns the menus off (`modal_open`), by the full-screen prompt, which
+    /// leaves the menus on, by the palette, which turns them off, or by the OCR Verify screen, which
     /// takes the pages' place.
     pub(crate) fn covers_pages(&self) -> bool {
         // Full screen draws the page alone: not the palette, nor the OCR Verify screen it was
         // entered over. Dialogs and prompts show there too.
         let shown = !(self.full_screen && self.active.is_some());
-        self.modal_open() || self.pending_full_screen.is_some() || self.updates.prompt_open() || (self.palette_open || self.ocr_verify.open) && shown
+        self.modal_open() || self.pending_full_screen.is_some() || (self.palette_open || self.ocr_verify.open) && shown
     }
 
     /// A dialog or prompt is open over the window: the keyboard is its own, and nothing may act
@@ -457,7 +453,6 @@ impl PdfCraftApp {
             || self.unlock_prompt.is_some()
             || self.pending_link.is_some()
             || self.pending_remote_link.is_some()
-            || self.updates.open
     }
 
     /// Show `msg` in the toast now, in place of whatever it showed. Script messages still waiting
@@ -497,12 +492,12 @@ impl PdfCraftApp {
 
     /// Pin a tool group to Home. Returns true if newly pinned.
     pub fn pin_tool(&mut self, id: &str) -> bool {
-        if pdfcraft_engine::catalog::group(id).is_none() {
+        if freakreader_engine::catalog::group(id).is_none() {
             return false;
         }
         if !self.is_tool_pinned(id) {
             self.pinned_tools.push(id.to_string());
-            if let Some(g) = pdfcraft_engine::catalog::group(id) {
+            if let Some(g) = freakreader_engine::catalog::group(id) {
                 self.notify_fmt("Pinned {tool} to Home", &[("tool", tl!(g.label))]);
             }
             return true;
@@ -514,7 +509,7 @@ impl PdfCraftApp {
     pub fn unpin_tool(&mut self, id: &str) {
         if let Some(pos) = self.pinned_tools.iter().position(|t| t == id) {
             self.pinned_tools.remove(pos);
-            if let Some(g) = pdfcraft_engine::catalog::group(id) {
+            if let Some(g) = freakreader_engine::catalog::group(id) {
                 self.notify_fmt("Unpinned {tool} from Home", &[("tool", tl!(g.label))]);
             }
         }
@@ -531,7 +526,7 @@ impl PdfCraftApp {
     }
 }
 
-impl eframe::App for PdfCraftApp {
+impl eframe::App for FreakReaderApp {
     /// While files are dragged over the window the system sends no pointer moves, so egui
     /// would keep the place the pointer entered at: tell it where the pointer really is, so the
     /// page grid can show (and use) the gap under it.
@@ -559,12 +554,7 @@ impl eframe::App for PdfCraftApp {
             let minimized = self.ctx.as_ref().is_some_and(|c| c.input(|i| i.viewport().minimized == Some(true)));
             self.window_state.keep(storage, minimized);
         }
-        storage.set_string("pdfcraft", self.persist());
-    }
-
-    /// Starts an update that waits for the exit. On macOS the process ends before the app is dropped.
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.updates.exiting();
+        storage.set_string("freakreader", self.persist());
     }
 
     /// Each frame's work before drawing: opens, operating-system and control-channel requests,
@@ -587,7 +577,7 @@ impl eframe::App for PdfCraftApp {
     }
 }
 
-impl PdfCraftApp {
+impl FreakReaderApp {
     fn logic_unguarded(&mut self, ctx: &egui::Context) {
         #[cfg(test)]
         self.injected_panic(crate::frame_guard::FramePart::Logic);
@@ -603,7 +593,7 @@ impl PdfCraftApp {
         self.apply_status_captions(lang);
         // Form date fields name months in the date language (Preferences ▸ Date format), which
         // follows the interface language until one is picked (#5303).
-        pdfcraft_engine::dates::use_form_date_language(self.session.date_language().unwrap_or(lang.code()));
+        freakreader_engine::dates::use_form_date_language(self.session.date_language().unwrap_or(lang.code()));
         #[cfg(not(target_arch = "wasm32"))]
         {
             if let Some(worker) = &self.open_worker {
@@ -614,23 +604,28 @@ impl PdfCraftApp {
             self.poll_pending_destinations();
         }
         self.check_restored_recent();
+        self.poll_toc_runs();
         // Chinese wants its own faces before the Japanese ones (one baseline per line).
         let cjk = theme::CjkPreference::for_language(lang.code());
         if !self.styled {
             egui_extras::install_image_loaders(ctx);
-            theme::install_fonts_for(ctx, cjk);
-            self.fonts_cjk = cjk;
+            theme::install_fonts_for(ctx, cjk, self.ui_font);
+            (self.fonts_cjk, self.fonts_ui) = (cjk, self.ui_font);
             theme::apply(ctx, self.theme);
             self.styled = true;
         } else {
             self.fonts_ready = true;
-            if cjk != self.fonts_cjk {
+            if cjk != self.fonts_cjk || self.ui_font != self.fonts_ui {
                 // Same family names as before, so named fonts stay valid while the new set loads.
-                theme::install_fonts_for(ctx, cjk);
-                self.fonts_cjk = cjk;
+                theme::install_fonts_for(ctx, cjk, self.ui_font);
+                (self.fonts_cjk, self.fonts_ui) = (cjk, self.ui_font);
             }
         }
         self.sync_theme(ctx);
+        // A new interface text size lays the styles out again at it.
+        if theme::set_text_scale(self.text_size) {
+            theme::apply(ctx, self.theme);
+        }
         let native = ctx.native_pixels_per_point().unwrap_or(1.0);
         ui_scale::sync(ctx, ui_scale::zoom(self.ui_scale, self.system_text_scale, native), &mut self.ui_scale_applied);
         // Remember user work even if its tab is subsequently closed or Home is selected.
@@ -745,7 +740,6 @@ impl PdfCraftApp {
                 report(dirty);
             }
         }
-        self.poll_updates();
         self.poll_print();
         // Shortcuts deferred last frame: the text field has taken that frame's typing since.
         let deferred = std::mem::take(&mut self.deferred_commands);
@@ -755,7 +749,6 @@ impl PdfCraftApp {
         // A command's chord pressed with the keyboard on the menu bar (Alt, F10) takes it off the
         // bar, so the chord runs in the same press, the pages' as well as the registry's.
         craft_menu::bar::leave_for_shortcut(ctx);
-        self.hotbar.close_hidden_picker(ctx, self.hotbar_hidden());
         self.page_keys = page_keys::PageKeys::new(self.over_pages(ctx));
         self.shortcuts(ctx);
         // Scrolling and group-drag previews are transient: never resume after changing tabs,
@@ -878,6 +871,9 @@ impl PdfCraftApp {
         if !hidden.mode_bar(self.native_menu.is_some()) {
             chrome::mode_bar(self, ui);
         }
+        if !hidden.toolbar {
+            chrome::nav_bar(self, ui);
+        }
         // Another mode or the Home tab puts the OCR Verify screen away, as Exit does; Correct
         // recognized text brings it back with its review as it was.
         if self.ocr_verify.open && (self.active.is_none() || self.ocr_verify.shown_in.is_some_and(|m| m != self.mode)) {
@@ -900,20 +896,12 @@ impl PdfCraftApp {
             }
             return;
         }
-        // Whichever way another tab came to the front, it shows instead of the expanded view.
-        if self.all_tools_full && self.all_tools_tab != self.shown_tab() {
-            self.all_tools_full = false;
-        }
         if !hidden.window_ui {
             side_panels::show(self, ui);
         }
         let t = theme::Tokens::get(&ctx);
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.pasteboard)).show(ui, |ui| {
-            if self.mode == Mode::AllTools && self.all_tools_full && !hidden.window_ui {
-                all_tools_ui::show(self, ui);
-            } else {
-                panes::page_area(self, ui);
-            }
+            panes::page_area(self, ui);
         });
         // FitWindow and CenterWindow, once the document just opened is laid out.
         self.window_preferences_frame(&ctx);

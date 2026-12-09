@@ -33,12 +33,12 @@ fn picture_hash(width: usize, height: usize, rgba: &[u8]) -> u64 {
     h.finish()
 }
 
-impl PdfCraftApp {
+impl FreakReaderApp {
     /// Whether text and images may be copied out of document `id`; says why not when they may
     /// not. Reading aloud and accessibility tools don't ask (assistive technology may read
     /// anything, §7.6.4.2).
     pub(crate) fn may_copy(&mut self, id: DocId) -> bool {
-        if self.session.get(id).is_none_or(pdfcraft_engine::Document::allows_copying) {
+        if self.session.get(id).is_none_or(freakreader_engine::Document::allows_copying) {
             return true;
         }
         self.notify(copy_refused().to_string());
@@ -106,18 +106,8 @@ impl PdfCraftApp {
             return;
         }
         if paste {
-            let has_override_image = matches!(self.clipboard_override, Some(crate::create_ui::Clip::Image { .. }));
-            #[cfg(not(target_arch = "wasm32"))]
-            let system_has_text = if !has_override_image && self.system_clipboard { crate::os_clipboard::has_text() } else { false };
-            #[cfg(target_arch = "wasm32")]
-            let system_has_text = false;
-
-            if !has_override_image && system_has_text {
-                self.last_copied_image = None;
-                self.last_copied_file = None;
-                return;
-            }
-
+            // Native validation (including text priority) happens once in paste_image,
+            // on a worker with a bounded wait, rather than probing text on this thread.
             let page = self.views.get(i).map_or(0, |v| v.current);
             self.paste_image(page, None);
         }
@@ -146,8 +136,11 @@ impl PdfCraftApp {
         // A newer copy wins over a whole-document copy still reading its pages.
         self.document_copy = None;
         let text = clip.text();
-        let picture =
-            clip.objects().iter().find(|o| o.target.kind == pdfcraft_engine::ObjectKind::Image && o.content_type == "image").map(|o| o.target.index);
+        let picture = clip
+            .objects()
+            .iter()
+            .find(|o| o.target.kind == freakreader_engine::ObjectKind::Image && o.content_type == "image")
+            .map(|o| o.target.index);
         self.object_clip_mark = if !text.is_empty() {
             ctx.copy_text(text.clone());
             ObjectClipMark::Text(text)
@@ -159,8 +152,8 @@ impl PdfCraftApp {
         } else {
             ObjectClipMark::None
         };
-        self.object_clipboard = Some(pdfcraft_engine::ObjectClipboard::new(clip));
-        if cut && let Some(delete) = pdfcraft_engine::Edit::delete_objects(page, targets) {
+        self.object_clipboard = Some(freakreader_engine::ObjectClipboard::new(clip));
+        if cut && let Some(delete) = freakreader_engine::Edit::delete_objects(page, targets) {
             self.apply_edit(delete);
         }
         true
@@ -171,7 +164,7 @@ impl PdfCraftApp {
     fn pastes_objects(&self, pastes: &[ClipboardPaste]) -> bool {
         pastes.iter().all(|paste| match (paste, &self.object_clip_mark) {
             (ClipboardPaste::Text(text), ObjectClipMark::Text(copied)) => text.replace("\r\n", "\n").trim_end() == copied.trim_end(),
-            (ClipboardPaste::Text(text), ObjectClipMark::None) => !pdfcraft_engine::is_xfdf_comments(text),
+            (ClipboardPaste::Text(text), ObjectClipMark::None) => !freakreader_engine::is_xfdf_comments(text),
             (ClipboardPaste::Image(image), ObjectClipMark::Picture(hash)) => {
                 let rgba: Vec<u8> = image.pixels.iter().flat_map(egui::Color32::to_srgba_unmultiplied).collect();
                 picture_hash(image.size[0], image.size[1], &rgba) == *hash
@@ -234,7 +227,7 @@ impl PdfCraftApp {
     /// nothing legible (a word copied in another app since is that word, not the comments copied
     /// before it).
     fn paste_comment_text(&mut self, i: usize, text: String) {
-        if pdfcraft_engine::is_xfdf_comments(&text) {
+        if freakreader_engine::is_xfdf_comments(&text) {
             self.paste_comments(i, Some(text), None);
         } else if text.trim().is_empty() && self.comment_clipboard.is_some() {
             self.paste_comments(i, None, None);
@@ -284,20 +277,20 @@ impl PdfCraftApp {
             self.notify_tr("The document's security settings don't allow this change");
             return false;
         }
-        let count = pdfcraft_engine::comment_count(&xfdf);
-        let Some(bounds) = pdfcraft_engine::comments_bounds(&xfdf).filter(|_| count > 0) else {
+        let count = freakreader_engine::comment_count(&xfdf);
+        let Some(bounds) = freakreader_engine::comments_bounds(&xfdf).filter(|_| count > 0) else {
             self.notify_tr("The clipboard holds no comments");
             return false;
         };
         match at {
             Some((page, [x, y])) => {
                 let offset = [x - (bounds[0] + bounds[2]) / 2.0, y - (bounds[1] + bounds[3]) / 2.0];
-                self.apply_edit(pdfcraft_engine::Edit::PasteComments { xfdf, page, offset: Some(offset) })
+                self.apply_edit(freakreader_engine::Edit::PasteComments { xfdf, page, offset: Some(offset) })
             }
             None => {
                 let Some(view) = self.views.get_mut(i) else { return false };
                 view.comments.clear_selection();
-                let outlines = pdfcraft_engine::comment_outlines(&xfdf);
+                let outlines = freakreader_engine::comment_outlines(&xfdf);
                 view.comments.gesture = Some(comments::Gesture::Place { xfdf, bounds, count, outlines });
                 self.notify_tr("Click where the copied comments go; Escape lets them go");
                 true
@@ -309,8 +302,10 @@ impl PdfCraftApp {
     /// After Select All of the document (#2639), pages whose text wasn't read for display are read
     /// off the UI thread ([`DocumentCopy`]), and the clipboard gets the text when they're done.
     pub(crate) fn copy_selected_text(&mut self, i: usize, ctx: &egui::Context) -> bool {
-        // A newer copy wins: a whole-document copy still reading must not replace it later.
+        // A newer copy wins: a whole-document copy or an area still being read must not replace it
+        // later.
         self.document_copy = None;
+        self.cancel_area_ocr();
         let Some(v) = self.views.get(i) else { return false };
         let id = v.id;
         if v.all_text && !v.pages_without_text().is_empty() {
@@ -402,15 +397,15 @@ mod review_tests {
         egui::Event::Key { key: egui::Key::V, physical_key: None, pressed, repeat: false, modifiers }
     }
 
-    fn image_app() -> PdfCraftApp {
-        let mut app = PdfCraftApp::new();
+    fn image_app() -> FreakReaderApp {
+        let mut app = FreakReaderApp::new();
         app.system_clipboard = false;
         app.create_blank();
         app.clipboard_override = Some(crate::create_ui::Clip::Image { width: 1, height: 1, rgba: vec![255, 0, 0, 255] });
         app
     }
 
-    fn frame(app: &mut PdfCraftApp, ctx: &egui::Context, time: f64, events: Vec<egui::Event>) -> usize {
+    fn frame(app: &mut FreakReaderApp, ctx: &egui::Context, time: f64, events: Vec<egui::Event>) -> usize {
         ctx.run_ui(egui::RawInput { time: Some(time), events, ..Default::default() }, |ui| app.clipboard_keys(0, ui.ctx()))
             .drop_without_applying_deltas();
         app.session.get(app.views[0].id).unwrap().page_images(0).len()
@@ -524,12 +519,12 @@ mod review_tests {
         app.views[0].organize = true;
         assert_eq!(frame(&mut app, &ctx, 2.0, vec![delivered()]), 0);
         app.views[0].organize = false;
-        app.apply_edit(pdfcraft_engine::Edit::Protect(pdfcraft_engine::Protection {
+        app.apply_edit(freakreader_engine::Edit::Protect(freakreader_engine::Protection {
             permissions_password: Some("owner".into()),
             ..Default::default()
         }));
         let bytes = app.session.save_bytes(app.views[0].id).unwrap();
-        let mut restricted = PdfCraftApp::new();
+        let mut restricted = FreakReaderApp::new();
         restricted.open_bytes("restricted.pdf", None, bytes.as_ref().clone()).unwrap();
         assert!(!restricted.session.get(restricted.views[0].id).unwrap().allows_modification());
         assert_eq!(frame(&mut restricted, &ctx, 3.0, vec![delivered()]), 0);
@@ -537,7 +532,7 @@ mod review_tests {
 
     #[test]
     fn review_an_image_less_release_is_silent_but_explicit_paste_explains() {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakReaderApp::new();
         app.system_clipboard = false;
         app.create_blank();
         app.toast = None;
@@ -563,7 +558,7 @@ mod review_tests {
 
     #[test]
     fn review_text_paste_release_is_silent_and_later_image_paste_still_works() {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakReaderApp::new();
         app.system_clipboard = false;
         app.create_blank();
         app.last_copied_image = Some((1, 1, vec![255, 0, 0, 255]));
@@ -599,7 +594,7 @@ mod review_tests {
 
     #[test]
     fn review_failed_keyboard_cut_keeps_the_image_selection() {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakReaderApp::new();
         app.system_clipboard = false;
         app.create_blank();
         app.views[0].image_selection = Some(crate::edit_text_ui::ImageSelection::at(0, 0));

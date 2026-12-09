@@ -461,7 +461,7 @@ fn worker_reuses_parser_and_releases_source_after_rendering() {
     let source = Arc::downgrade(&bytes);
     let pool = RenderPool::new(bytes, 1, RenderConfig::default());
     assert!(!pool.is_inline(), "the lifecycle check needs a native worker");
-    for (tag, kind) in [RequestKind::Pixels, RequestKind::Text, RequestKind::Pixels].into_iter().enumerate() {
+    for (tag, kind) in [RequestKind::Pixels, RequestKind::Text, RequestKind::Glyphs, RequestKind::Pixels].into_iter().enumerate() {
         pool.set_queue(vec![RenderRequest { page: 0, kind, scale: 1.0, tag: tag as u64, ..Default::default() }]);
         let page = pool.results.recv_timeout(std::time::Duration::from_secs(8)).expect("worker result");
         assert!(page.error.is_none(), "{:?}", page.error);
@@ -469,12 +469,13 @@ fn worker_reuses_parser_and_releases_source_after_rendering() {
         match kind {
             RequestKind::Pixels => assert_eq!((page.width, page.height), (100, 50)),
             RequestKind::Text => assert!(page.text.is_some()),
+            RequestKind::Glyphs => assert!(page.glyphs.is_some() && page.text.is_none() && page.width == 0),
         }
         assert_eq!(pool.shared.parses.load(std::sync::atomic::Ordering::Relaxed), 1, "requests reuse one parser");
     }
     assert_eq!(
         pool.stats(),
-        RenderStats { parser_builds: 1, page_interpretations: 2, render_requests: 3, tile_requests: 0, text_interpretations: 1, rasterizations: 2 }
+        RenderStats { parser_builds: 1, page_interpretations: 2, render_requests: 4, tile_requests: 0, text_interpretations: 2, rasterizations: 2 }
     );
     drop(pool);
     let until = std::time::Instant::now() + std::time::Duration::from_secs(8);
@@ -1142,8 +1143,8 @@ fn a_reference_to_a_reference_is_what_it_names() {
 
     let chain = "6 0 obj 1 endobj 7 0 obj 6 0 R endobj 8 0 obj 7 0 R endobj";
     assert_eq!(draw(file("[8 0 R 0]", chain)), grey, "stored on their own");
-    let doc = pdfcraft_cos::Document::open(Arc::new(file("[8 0 R 0]", chain))).unwrap();
-    let packed = pdfcraft_cos::write_full(&doc, &pdfcraft_cos::SaveOptions::default()).unwrap();
+    let doc = freakreader_cos::Document::open(Arc::new(file("[8 0 R 0]", chain))).unwrap();
+    let packed = freakreader_cos::write_full(&doc, &freakreader_cos::SaveOptions::default()).unwrap();
     assert!(packed.windows(7).any(|w| w == b"/ObjStm"), "the save packs them");
     assert_eq!(draw(packed), grey, "stored in an object stream");
     assert_eq!(draw(file("9 0 R", "9 0 obj 10 0 R endobj 10 0 obj [1 0] endobj")), grey, "not only numbers");
@@ -2503,7 +2504,7 @@ fn no_rotate_notes_stay_upright_at_their_corner_on_rotated_pages() {
             "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
             format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 140] /Rotate {rotation} /Annots [4 0 R 5 0 R] >>"),
-            // NoRotate (and Print), as PdfCraft and Acrobat save notes.
+            // NoRotate (and Print), as FreakReader and Acrobat save notes.
             "<< /Type /Annot /Subtype /Text /F 20 /Rect [40 50 70 70] /AP << /N 6 0 R >> >>".to_string(),
             // The same appearance without the flag.
             "<< /Type /Annot /Subtype /Text /F 4 /Rect [120 50 150 70] /AP << /N 6 0 R >> >>".to_string(),
@@ -2636,7 +2637,7 @@ trailer << /Root 1 0 R >>
 
 /// A Highlight annotation without an appearance stream (common in older and generated files)
 /// was not drawn at all. Vendored hayro-interpret patch: its /QuadPoints are filled with /C at
-/// /CA, blended with Multiply, as PdfCraft draws its own highlights (pdfcraft-annot); MuPDF,
+/// /CA, blended with Multiply, as FreakReader draws its own highlights (freakreader-annot); MuPDF,
 /// Poppler and PDFium draw these fixtures the same way. An /AP still wins, malformed
 /// /QuadPoints or no /C draw nothing, and Hidden, NoView and "Hide all comments" still apply.
 #[test]
@@ -5127,7 +5128,7 @@ fn jbig2_white_region(width: u32, height: u32) -> Vec<u8> {
     let mut region = jbig2_region_info(width, height);
     region.push(0x08); // arithmetic coding, template 0, typical prediction
     region.extend_from_slice(&[3, 0xff, 0xfd, 0xff, 2, 0xfe, 0xfe, 0xfe]); // AT pixels
-    // Every row typical, the first white: pdfcraft-filters' coding of a white 16,384 square.
+    // Every row typical, the first white: freakreader-filters' coding of a white 16,384 square.
     region.extend_from_slice(&[0xb6, 0xc2, 0x1f, 0xff, 0x7f, 0xff, 0xac]);
     region
 }
@@ -8533,6 +8534,60 @@ fn reading_colors_map_solid_paints_and_leave_images() {
     assert_eq!(pixel(&on, 150, 55), &[255, 255, 255, 255], "the image's white quadrant stays white");
 }
 
+/// Dark mode: the page clears dark, black ink turns light, a red line stays red (its lightness
+/// turned over, not its hue, as a plain inversion would make it cyan) and the picture's pixels
+/// are byte-identical to the plain render.
+#[test]
+fn dark_mode_turns_ink_over_keeps_hues_and_leaves_pictures() {
+    let content = "0 0 0 rg 10 10 30 20 re f\n1 0 0 rg 10 35 30 10 re f\nq 20 0 0 10 60 20 cm /Im Do Q";
+    let pdf = format!(
+        "%PDF-1.4\n\
+             1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+             2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+             3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 100 50] /Contents 4 0 R /Resources << /XObject << /Im 6 0 R >> >> >> endobj\n\
+             4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n\
+             6 0 obj << /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length 25 >> stream\nFF000000FF00000000FFFFFFFF>\nendstream endobj\n\
+             trailer << /Root 1 0 R >>\n%%EOF",
+        content.len()
+    )
+    .into_bytes();
+    let req = RenderRequest { page: 0, kind: RequestKind::Pixels, tile: None, scale: 2.0, tag: 0, preview: false };
+    let render = |reading_colors: ReadingColors| {
+        let mut r = PageRenderer::new(Arc::new(pdf.clone()), RenderConfig { reading_colors, ..Default::default() });
+        let page = r.render(req);
+        assert!(page.error.is_none(), "{:?}", page.error);
+        page
+    };
+    let off = render(ReadingColors::default());
+    let dark = render(ReadingColors::dark(crate::DARK_GAMMA_DEFAULT));
+    fn pixel(page: &RenderedPage, x: u32, y: u32) -> [u8; 4] {
+        let p = &page.rgba[((y * page.width + x) * 4) as usize..][..4];
+        [p[0], p[1], p[2], p[3]]
+    }
+    assert_eq!(pixel(&dark, 5, 5), [0x1e, 0x1e, 0x1e, 255], "the page is dark");
+    assert_eq!(pixel(&dark, 50, 60), [0xe6, 0xe6, 0xe6, 255], "black ink is light");
+    let red = pixel(&dark, 50, 20);
+    assert!(red[0] > red[1].saturating_add(60) && red[0] > red[2].saturating_add(60), "the red line is still red: {red:?}");
+    for y in 44..56u32 {
+        for x in 124..156u32 {
+            assert_eq!(pixel(&dark, x, y), pixel(&off, x, y), "picture pixel {x},{y}");
+        }
+    }
+    // Gamma shapes the tones between page and text: the ends are the same at any gamma, a
+    // higher one brightens what lies between (the red, and antialiased edges) and a lower one
+    // dims it, and the picture is the same at every gamma.
+    let (bold, thin) = (render(ReadingColors::dark(250)), render(ReadingColors::dark(50)));
+    for p in [&bold, &thin] {
+        assert_eq!((pixel(p, 5, 5), pixel(p, 50, 60)), (pixel(&dark, 5, 5), pixel(&dark, 50, 60)));
+        for y in 44..56u32 {
+            for x in 124..156u32 {
+                assert_eq!(pixel(p, x, y), pixel(&off, x, y), "picture pixel {x},{y}");
+            }
+        }
+    }
+    assert!(pixel(&bold, 50, 20)[0] > red[0] && pixel(&thin, 50, 20)[0] < red[0], "{:?} {red:?} {:?}", pixel(&bold, 50, 20), pixel(&thin, 50, 20));
+}
+
 /// #2975: a stencil mask (`/ImageMask true`) is painted in the fill colour at the fill
 /// opacity, once: at `ca 0.5` it is as opaque as a rectangle filled at `ca 0.5` beside it
 /// (it was a quarter as opaque, the opacity applied by both the image's group and its paint).
@@ -9987,7 +10042,7 @@ trailer << /Root 1 0 R >>
         let p = r.render(RenderRequest { page: 0, kind: RequestKind::Pixels, tile: None, scale: 1.0, tag: 0, ..Default::default() });
         assert!(p.error.is_none(), "{base_font}: {:?}", p.error);
         let inked = p.rgba.as_chunks::<4>().0.iter().filter(|c| c[0] < 128).count();
-        if pdfcraft_fonts::document_japanese_font().is_none() {
+        if freakreader_fonts::document_japanese_font().is_none() {
             eprintln!("built without craft-fonts (CRAFT_FONTS_DIR unset): no Japanese face to check");
             continue;
         }
@@ -10020,7 +10075,7 @@ trailer << /Root 1 0 R >>
 
 #[test]
 fn japanese_substitute_missing_spaces_draw_no_ink() {
-    if pdfcraft_fonts::document_japanese_font().is_none() {
+    if freakreader_fonts::document_japanese_font().is_none() {
         eprintln!("built without craft-fonts (CRAFT_FONTS_DIR unset): no Japanese face to check");
         return;
     }
@@ -10030,7 +10085,7 @@ fn japanese_substitute_missing_spaces_draw_no_ink() {
 
 #[test]
 fn japanese_substitute_spaces_keep_pdf_widths_and_unicode() {
-    if pdfcraft_fonts::document_japanese_font().is_none() {
+    if freakreader_fonts::document_japanese_font().is_none() {
         eprintln!("built without craft-fonts (CRAFT_FONTS_DIR unset): no Japanese face to check");
         return;
     }
@@ -10135,7 +10190,7 @@ fn mincho_substitute_covers_half_width_katakana() {
 /// the substitutes have, still draws.
 #[test]
 fn cids_a_substitute_lacks_are_not_drawn_as_other_glyphs() {
-    if pdfcraft_fonts::document_japanese_font().is_none() {
+    if freakreader_fonts::document_japanese_font().is_none() {
         eprintln!("built without craft-fonts (CRAFT_FONTS_DIR unset): no Japanese face to check");
         return;
     }
@@ -10199,7 +10254,7 @@ fn japanese_font_names_pick_mincho_or_gothic() {
 /// draws the substitute's glyph for that form now, and its 噂 for a form it doesn't have.
 #[test]
 fn variation_sequences_draw_their_kanji_in_a_substitute() {
-    if pdfcraft_fonts::document_japanese_font().is_none() {
+    if freakreader_fonts::document_japanese_font().is_none() {
         eprintln!("built without craft-fonts (CRAFT_FONTS_DIR unset): no Japanese face to check");
         return;
     }
@@ -10760,7 +10815,7 @@ fn renderer_and_model_pages(file: Vec<u8>) -> ((usize, (u32, u32)), i64) {
     let count = r.page_count();
     let page = r.render(RenderRequest { page: 0, kind: RequestKind::Pixels, tile: None, scale: 1.0, tag: 0, preview: false });
     assert!(page.error.is_none(), "{:?}", page.error);
-    let doc = pdfcraft_cos::Document::open(bytes).unwrap();
+    let doc = freakreader_cos::Document::open(bytes).unwrap();
     let catalog = doc.get(doc.root().unwrap());
     let pages = doc.resolve(catalog.as_dict().unwrap().get(b"Pages").unwrap());
     let model = pages.as_dict().and_then(|d| d.int(b"Count")).unwrap();
@@ -10809,7 +10864,7 @@ fn trailing_data_without_objects_reads_as_before() {
 
 /// The /MediaBox of the first page in the document model's page tree (its first /Kids entry).
 fn model_first_media_box(file: &[u8]) -> Vec<f64> {
-    let doc = pdfcraft_cos::Document::open(Arc::new(file.to_vec())).unwrap();
+    let doc = freakreader_cos::Document::open(Arc::new(file.to_vec())).unwrap();
     let catalog = doc.get(doc.root().unwrap());
     let pages = doc.resolve(catalog.as_dict().unwrap().get(b"Pages").unwrap());
     let kid = doc.resolve(pages.as_dict().unwrap().get(b"Kids").unwrap().as_array().unwrap().first().unwrap());
@@ -10938,7 +10993,7 @@ fn non_embedded_chinese_and_korean_cid_fonts_draw_with_an_installed_face() {
             ..FallbackFontQuery::default()
         });
         if super::system_fallback(&query).is_none() {
-            eprintln!("no installed face for {base_font} (or PDFCRAFT_SYSTEM_FONTS=0): skipped");
+            eprintln!("no installed face for {base_font} (or FREAKREADER_SYSTEM_FONTS=0): skipped");
             continue;
         }
         let content = format!("BT /F1 40 Tf 5 15 Td <{code}> Tj ET");
@@ -10996,7 +11051,7 @@ fn print_preview_excludes_installed_fonts_without_poisoning_viewer_cache() {
         ..Default::default()
     });
     if super::system_fallback(&query).is_none() {
-        eprintln!("no installed GB1 face (or PDFCRAFT_SYSTEM_FONTS=0): skipped");
+        eprintln!("no installed GB1 face (or FREAKREADER_SYSTEM_FONTS=0): skipped");
         return;
     }
     let content = "BT /F1 40 Tf 5 15 Td <D6D0CEC4> Tj ET";
@@ -11282,7 +11337,7 @@ fn a_long_chain_of_crypt_filters_takes_no_time() {
 #[test]
 fn a_filters_parameters_are_read_in_either_form() {
     use super::*;
-    use pdfcraft_cos::{Algorithm, Dict, Document, NewEncryption, Object, SaveOptions, Stream, write_full, write_incremental};
+    use freakreader_cos::{Algorithm, Dict, Document, NewEncryption, Object, SaveOptions, Stream, write_full, write_incremental};
     let content = b"1 0 0 rg 0 0 200 200 re f";
     let centre = |bytes: Vec<u8>| -> [u8; 4] {
         let page = PageRenderer::new(Arc::new(bytes), RenderConfig::default()).render(RenderRequest {
@@ -11365,7 +11420,7 @@ fn a_filters_parameters_are_read_in_either_form() {
 #[test]
 fn a_stream_with_a_crypt_filter_of_its_own_is_drawn() {
     use super::*;
-    use pdfcraft_cos::{Algorithm, Dict, Document, NewEncryption, Object, SaveOptions, Stream, write_full, write_incremental};
+    use freakreader_cos::{Algorithm, Dict, Document, NewEncryption, Object, SaveOptions, Stream, write_full, write_incremental};
     let content = "1 0 0 rg 0 0 200 200 re f";
     let page = format!(
         "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
@@ -11523,10 +11578,10 @@ endobj
 </pre>",
     );
     f.extend(std::iter::repeat_n(b' ', 5000));
-    let doc = pdfcraft_cos::Document::open(Arc::new(f.clone())).unwrap();
-    let page = doc.get(pdfcraft_cos::ObjRef::new(3, 0));
+    let doc = freakreader_cos::Document::open(Arc::new(f.clone())).unwrap();
+    let page = doc.get(freakreader_cos::ObjRef::new(3, 0));
     let model_box = page.as_dict().and_then(|d| d.get(b"MediaBox").cloned());
-    assert_eq!(model_box, Some(pdfcraft_cos::Object::Array([0, 0, 999, 999].map(pdfcraft_cos::Object::Int).to_vec())), "the model");
+    assert_eq!(model_box, Some(freakreader_cos::Object::Array([0, 0, 999, 999].map(freakreader_cos::Object::Int).to_vec())), "the model");
     let ((count, size), model) = renderer_and_model_pages(f);
     assert_eq!((count, size, model), (1, (999, 999), 1), "the renderer, as the model");
 }
@@ -11535,7 +11590,7 @@ endobj
 /// opened with the right one.
 #[test]
 fn an_encrypted_file_with_a_cut_off_update_still_needs_its_password() {
-    use pdfcraft_cos::{Algorithm, Document, NewEncryption, SaveOptions, write_full};
+    use freakreader_cos::{Algorithm, Document, NewEncryption, SaveOptions, write_full};
     let mut doc = Document::open(Arc::new(one_page_file())).unwrap();
     doc.set_encryption(&NewEncryption {
         algorithm: Algorithm::Aes128,
@@ -11564,7 +11619,7 @@ fn an_encrypted_file_with_a_cut_off_update_still_needs_its_password() {
 /// refused, and the right one opens the table the last `startxref` names, its content decrypted and drawn.
 #[test]
 fn a_rebuild_whose_trailer_lacks_the_encryption_dictionary_is_not_taken() {
-    use pdfcraft_cos::{Algorithm, Document, NewEncryption, SaveOptions, write_full};
+    use freakreader_cos::{Algorithm, Document, NewEncryption, SaveOptions, write_full};
     let plain = b"%PDF-1.4
 1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
 2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
@@ -11768,4 +11823,174 @@ fn a_to_unicode_cmap_reads_its_mappings_past_a_token_it_cannot_parse() {
     // hayro-postscript's `parse_object_or_skip_does_not_read_a_failed_read_again`.)
     let unclosed = format!("{body}{}{}", "(".repeat(4096), "x".repeat(1 << 16));
     assert!(CMap::parse(unclosed.as_bytes(), |_| None).is_some_and(|c| c.lookup_bf_string(0x48).is_some()));
+}
+
+/// A companion pool renders the same document on its own thread: its request is not dropped when
+/// its parent's queue is replaced, and a tile of the page comes back at the size asked for.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_companion_pool_renders_the_same_document_apart_from_its_parent() {
+    let parent = RenderPool::new(Arc::new(ONE_PAGE.to_vec()), 1, RenderConfig::default());
+    let companion = parent.companion();
+    assert!(!companion.is_inline());
+    let tile = super::Tile { x: 10, y: 5, w: 40, h: 20 };
+    companion.set_queue(vec![RenderRequest { tag: 5, scale: 1.0, tile: Some(tile), ..Default::default() }]);
+    parent.set_queue(Vec::new());
+    let page = receive_before_deadline(&companion);
+    assert!(page.error.is_none(), "{:?}", page.error);
+    assert_eq!((page.width, page.height, page.request.tag), (40, 20, 5));
+    assert_eq!(companion.threads(), 1);
+    // An inline parent has an inline companion, which renders as it is asked.
+    let inline = RenderPool::new_inline(Arc::new(ONE_PAGE.to_vec()), RenderConfig::default()).companion();
+    assert!(inline.is_inline());
+}
+
+/// One page `w` × `h` points with `content`, Helvetica as `/F1`, a 2×2 picture as `/Im`, a
+/// shading as `/Sh` and, when `annotation`, a square comment drawn in black, which the dark
+/// mode leaves black (comments keep their colours).
+fn dark_fixture(w: u32, h: u32, content: &str, annotation: bool) -> Vec<u8> {
+    let annots = if annotation { "/Annots [8 0 R]" } else { "" };
+    format!(
+        "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] /Contents 4 0 R {annots} /Resources << /Font << /F1 5 0 R >> /XObject << /Im 6 0 R >> /Shading << /Sh 7 0 R >> >> >> endobj\n\
+         4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n\
+         5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n\
+         6 0 obj << /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length 25 >> stream\nFF000000FF00000000FFFFFFFF>\nendstream endobj\n\
+         7 0 obj << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 {w} 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >> endobj\n\
+         8 0 obj << /Type /Annot /Subtype /Square /Rect [5 5 40 40] /C [1 0 0] /Border [0 0 3] /AP << /N 9 0 R >> >> endobj\n\
+         9 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 35 35] /Length 26 >> stream\n0 0 0 RG 3 w 2 2 31 31 re S\nendstream endobj\n\
+         trailer << /Root 1 0 R >>\n%%EOF",
+        content.len()
+    )
+    .into_bytes()
+}
+
+/// The dark mode's picture pass is skipped when it cannot change the result: on a page of text
+/// and line art, which the dark mode turns over entirely, the page is rendered once, and its
+/// bytes are what the gamma gives over an empty mask. Pictures, shadings, comments and paints
+/// the mapping leaves alone (`only_black`) still get their pass.
+#[test]
+fn dark_mode_skips_the_picture_pass_when_it_cannot_change_the_result() {
+    let text = "BT /F1 9 Tf 10 80 Td (Text and lines) Tj ET 0 0 0 RG 2 w 10 10 m 90 60 l S 0.2 0.3 0.8 rg 50 20 30 20 re f";
+    let req = RenderRequest { page: 0, kind: RequestKind::Pixels, tile: None, scale: 2.0, tag: 0, preview: false };
+    let render = |pdf: &[u8], reading_colors: ReadingColors| {
+        let before = MASK_PASSES.with(std::cell::Cell::get);
+        let page = PageRenderer::new(Arc::new(pdf.to_vec()), RenderConfig { reading_colors, ..Default::default() }).render(req);
+        assert!(page.error.is_none(), "{:?}", page.error);
+        (page, MASK_PASSES.with(std::cell::Cell::get) - before)
+    };
+    let plain = dark_fixture(100, 100, text, false);
+    let gamma = ReadingColors::dark(170);
+    let (shaped, passes) = render(&plain, gamma);
+    assert_eq!(passes, 0, "text and line art need no picture pass");
+    // The same bytes as the pass would have given: an all-transparent mask over the render at
+    // gamma 1.
+    let (mut expected, _) = render(&plain, ReadingColors::dark(100));
+    let params = gamma.params.expect("dark mode");
+    let empty = vec![0u8; expected.rgba.len()];
+    crate::reading::dark_gamma(expected.rgba.bytes_mut(), Some(&empty), &params);
+    assert_eq!(&*shaped.rgba, &*expected.rgba);
+    assert_ne!(&*shaped.rgba, &*render(&plain, ReadingColors::dark(100)).0.rgba, "the gamma did shape the page");
+    // A gamma of 1 never needs it, nor does a transparent page.
+    assert_eq!(render(&dark_fixture(100, 100, &format!("{text} q 20 0 0 10 60 20 cm /Im Do Q"), false), ReadingColors::dark(100)).1, 0);
+
+    let only_black = ReadingColors::parse_dark("dark", None, None, Some(true), None, Some(1.7)).unwrap();
+    for (what, pdf, colors) in [
+        ("a picture", dark_fixture(100, 100, &format!("{text} q 20 0 0 10 60 20 cm /Im Do Q"), false), gamma),
+        ("a shading", dark_fixture(100, 100, &format!("{text} q 10 10 20 20 re W n /Sh sh Q"), false), gamma),
+        ("a comment", dark_fixture(100, 100, text, true), gamma),
+        ("a colour only_black leaves alone", plain.clone(), only_black),
+    ] {
+        assert_eq!(render(&pdf, colors).1, 1, "{what} keeps its colours: the pass runs");
+    }
+}
+
+/// What the first pass reports is sound: whenever it says nothing was drawn that keeps its
+/// colours, the `hide_paints` pass draws nothing at all, so skipping it changes nothing.
+#[test]
+fn a_page_reported_without_kept_paints_has_an_empty_picture_pass() {
+    let text = "BT /F1 9 Tf 10 80 Td (Words) Tj ET 0 0 0 RG 2 w 10 10 m 90 60 l S 0 0 1 rg 50 20 30 20 re f";
+    let cases = [
+        (text.to_string(), false, false),
+        (format!("{text} 0 g 0 Tr BT /F1 20 Tf 5 5 Td (more) Tj ET"), false, false),
+        (format!("{text} q 20 0 0 10 60 20 cm /Im Do Q"), false, true),
+        (format!("{text} q 10 10 20 20 re W n /Sh sh Q"), false, true),
+        (text.to_string(), true, true),
+    ];
+    let config = RenderConfig::default();
+    let settings = config.settings();
+    for (content, annotation, kept) in cases {
+        let pdf = Pdf::new(dark_fixture(100, 100, &content, annotation)).expect("parses");
+        let pages = pdf.pages();
+        let page = pages.first().expect("one page");
+        let cache = RenderCache::new();
+        let replacement = hayro::ColorReplacement::from(ReadingColors::dark(170).params.expect("dark mode"));
+        let rs = RenderSettings {
+            x_scale: 2.0,
+            y_scale: 2.0,
+            width: Some(200),
+            height: Some(200),
+            color_replacement: Some(replacement),
+            ..Default::default()
+        };
+        let mut first = vec![0u8; 200 * 200 * 4];
+        let report = render_into_reporting(page, &cache, &settings, &rs, &mut first);
+        assert_eq!(report.kept_paints, kept, "{content} (comment: {annotation})");
+        let hide =
+            RenderSettings { bg_color: TRANSPARENT, color_replacement: Some(hayro::ColorReplacement { hide_paints: true, ..replacement }), ..rs };
+        let mut mask = vec![0u8; 200 * 200 * 4];
+        render_into(page, &cache, &settings, &hide, &mut mask);
+        assert_eq!(mask.iter().any(|b| *b != 0), kept, "{content} (comment: {annotation}): the pass draws exactly when reported");
+    }
+}
+
+/// Wait until `watch` says its pool's threads have exited.
+#[cfg(not(target_arch = "wasm32"))]
+fn wait_stopped(watch: &super::PoolWatch) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !watch.stopped() {
+        assert!(std::time::Instant::now() < deadline, "the pool's threads never exited");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+/// A companion pool (the reference preview's) has a thread of its own, holding the document's
+/// bytes: once the companion is dropped, idle or in the middle of a render, its thread exits and
+/// lets go of them, while the pool it came from keeps its own.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_dropped_companion_stops_its_thread_and_lets_go_of_the_document() {
+    let bytes = Arc::new(ONE_PAGE_TWICE.to_vec());
+    let pool = RenderPool::new(bytes.clone(), 1, RenderConfig::default());
+    let base = Arc::strong_count(&bytes);
+    // Idle.
+    let companion = pool.companion();
+    assert_eq!(companion.threads(), 1);
+    assert!(Arc::strong_count(&bytes) > base, "the companion and its thread hold the bytes");
+    let watch = companion.watch();
+    assert!(!watch.stopped());
+    drop(companion);
+    wait_stopped(&watch);
+    assert_eq!(Arc::strong_count(&bytes), base, "the document's bytes are let go");
+    // In the middle of a render: held while it parses, dropped, then let go.
+    let companion = pool.companion();
+    let gate = parse_gate();
+    *lock(&companion.shared.parse_gate) = Some(gate.clone());
+    companion.set_queue(vec![RenderRequest { page: 0, scale: 1.0, tag: 1, ..Default::default() }]);
+    gate.entered.wait();
+    let watch = companion.watch();
+    drop(companion);
+    assert!(!watch.stopped(), "its thread is still parsing");
+    gate.release.wait();
+    wait_stopped(&watch);
+    assert_eq!(Arc::strong_count(&bytes), base);
+    // The pool it came from still renders.
+    pool.set_queue(vec![RenderRequest { page: 1, scale: 1.0, tag: 2, ..Default::default() }]);
+    let page = receive_before_deadline(&pool);
+    assert!(page.error.is_none(), "{:?}", page.error);
+    let watch = pool.watch();
+    drop(pool);
+    wait_stopped(&watch);
+    assert_eq!(Arc::strong_count(&bytes), 1);
 }

@@ -143,7 +143,7 @@ fn hinting_test_fonts(platform: FontPolicyPlatform) -> Fonts {
 /// the top of the row.
 fn baselines(fallback: FontData, size: f32, text: &str) -> Vec<f32> {
     let mut defs = FontDefinitions::empty();
-    defs.font_data.insert("Inter".into(), Arc::new(FontData::from_static(pdfcraft_fonts::INTER_REGULAR)));
+    defs.font_data.insert("Inter".into(), Arc::new(FontData::from_static(freakreader_fonts::INTER_REGULAR)));
     defs.font_data.insert("fallback".into(), Arc::new(fallback));
     defs.families.insert(FontFamily::Proportional, vec!["Inter".into(), "fallback".into()]);
     let mut fonts = Fonts::new(TextOptions::default(), defs);
@@ -258,6 +258,17 @@ fn windows_hinting_improves_low_dpi_mono_raster_without_changing_layout_or_cover
     }
 }
 
+/// Every interface family draws U+FFFD. The app shows it on purpose, for text that isn't UTF-8
+/// (a custom property name in Document Properties); without a face for it, egui draws an empty
+/// box and its test harness panics.
+#[test]
+fn every_interface_family_draws_the_replacement_character() {
+    let mut fonts = hinting_test_fonts(FontPolicyPlatform::Other);
+    for (family, _) in primary_families() {
+        assert!(fonts.has_glyphs(&FontId::new(13.0, family.clone()), "Dept\u{FFFD}"), "{family:?}");
+    }
+}
+
 /// "Use system setting" draws what the operating system says, dark or light.
 #[test]
 fn following_the_system_draws_what_the_system_says() {
@@ -298,6 +309,69 @@ fn text_is_readable_on_every_surface() {
                 let r = contrast(fg, bg);
                 assert!(r >= 4.5, "{kind:?} {name} on {bg:?}: {r:.2}:1, WCAG AA needs 4.5:1");
             }
+        }
+    }
+}
+
+/// Every interface size lands on one of the ramp's few steps, in the order it was asked for, so a
+/// label asked for at 12.5 is never drawn larger than one asked for at 13.
+#[test]
+fn interface_sizes_sit_on_the_type_ramp_in_order() {
+    let asked = [11.0, 11.5, 12.0, 12.5, 13.0, 13.5, 14.0, 15.5, 16.0, 17.0, 18.0, 20.0, 22.0];
+    let steps = [12.0, 13.0, 14.0, 16.0, 18.0, 20.0, 24.0];
+    for size in asked {
+        assert!(steps.contains(&ui_size(size)), "{size} → {} is off the ramp", ui_size(size));
+        assert!(ui_size(size) >= size, "{size} shrank to {}", ui_size(size));
+    }
+    assert!(asked.windows(2).all(|w| ui_size(w[0]) <= ui_size(w[1])));
+    // Chip badges keep nearly their size; nonsense falls back to body text.
+    assert_eq!(ui_size(9.5), 10.0);
+    assert_eq!(ui_size(f32::NAN), 14.0);
+    assert_eq!(regular(13.0).size, 14.0);
+    assert_eq!(semibold(17.0).size, 18.0);
+}
+
+/// The interface text size scales every step and keeps them on half points, in order.
+#[test]
+fn the_interface_text_size_scales_the_ramp() {
+    assert_eq!(scaled(ramp(13.0), 1.0), 14.0);
+    assert_eq!(scaled(ramp(13.0), 1.2), 17.0);
+    assert_eq!(scaled(ramp(11.0), 0.9), 11.0);
+    assert_eq!(scaled(ramp(13.0), f32::NAN), 14.0);
+    for percent in TEXT_SIZES {
+        let scale = f32::from(percent) / 100.0;
+        let steps: Vec<f32> = [11.0, 12.5, 13.0, 15.0, 17.0, 18.0].iter().map(|s| scaled(ramp(*s), scale)).collect();
+        assert!(steps.windows(2).all(|w| w[0] < w[1]), "{percent}%: {steps:?}");
+        assert!(steps.iter().all(|s| (s * 2.0).fract() == 0.0), "{percent}%: {steps:?}");
+    }
+}
+
+/// Interface font: a chosen face leads the proportional, medium and semibold stacks with Inter
+/// right behind it for what it lacks; monospaced text keeps JetBrains Mono; Inter changes nothing.
+#[test]
+fn the_interface_font_leads_every_text_stack_with_inter_behind_it() {
+    let offered = UiFont::offered();
+    for face in [UiFont::Inter, UiFont::Ubuntu, UiFont::JetBrainsMono, UiFont::Hack] {
+        assert!(offered.contains(&face), "{face:?} ships with every build");
+    }
+    assert_eq!(offered.contains(&UiFont::BizUdpGothic), !freakreader_fonts::ui_japanese_fonts().is_empty(), "BIZ UDPGothic needs craft-fonts");
+    let plain = font_definitions();
+    let mut same = font_definitions();
+    UiFont::Inter.apply(&mut same);
+    assert_eq!(plain.families, same.families);
+    for (face, first) in [(UiFont::Ubuntu, "Ubuntu-Light"), (UiFont::Hack, "Hack"), (UiFont::JetBrainsMono, "JetBrainsMono")] {
+        let mut fonts = font_definitions();
+        face.apply(&mut fonts);
+        for family in [FontFamily::Proportional, FontFamily::Name("medium".into()), FontFamily::Name("semibold".into())] {
+            let stack = &fonts.families[&family];
+            assert_eq!(stack[0], first, "{face:?} {family:?}");
+            assert!(stack.iter().filter(|n| *n == first).count() == 1, "{face:?} {family:?} once: {stack:?}");
+        }
+        assert_eq!(fonts.families[&FontFamily::Proportional][1], "Inter", "{face:?}: Inter next");
+        assert_eq!(fonts.families[&FontFamily::Monospace][0], "JetBrainsMono", "{face:?}: code keeps its face");
+        // Every name in every stack is a face the definitions hold.
+        for stack in fonts.families.values() {
+            assert!(stack.iter().all(|n| fonts.font_data.contains_key(n)), "{face:?}: {stack:?}");
         }
     }
 }

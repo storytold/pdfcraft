@@ -8,6 +8,11 @@ use super::{
 /// font. Given less room than this, [`egui::Sides::truncate`] cannot cut any further and the label
 /// is painted back over the buttons, which is the defect of #5545; the title is left out instead.
 const TITLE_MIN_WIDTH: f32 = 16.0;
+/// Width of the settings column: its widest row (Size's three choices) fits at the interface's
+/// body size, so the column, and with it the dialog, keeps one width whichever choice is made.
+const SETTINGS_WIDTH: f32 = 530.0;
+/// The whole dialog: the settings, the preview and the gap between them.
+const PRINT_WIDTH: f32 = SETTINGS_WIDTH + 10.0 + PREVIEW_W + 20.0;
 
 /// The panel's own header: "Printer properties" on the left, Done and Reset on the right.
 ///
@@ -113,7 +118,7 @@ pub(crate) fn body(
     labels: &[String],
     thumb: &mut dyn FnMut(usize) -> Option<egui::TextureId>,
 ) -> (bool, bool) {
-    ui.set_width(820.0);
+    ui.set_width(PRINT_WIDTH);
     ui.label(egui::RichText::new(tl!("Print")).font(theme::semibold(18.0)));
     ui.add_space(8.0);
     let settings = d.settings(sizes.len(), labels);
@@ -139,7 +144,7 @@ pub(crate) fn body(
     ui.horizontal_top(|ui| {
         // Settings.
         ui.vertical(|ui| {
-            ui.set_width(470.0);
+            ui.set_width(SETTINGS_WIDTH);
             egui::Grid::new("print-top").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
                 let printer_caption = ui.label(tl!("Printer:"));
                 let before = d.printer.clone();
@@ -209,7 +214,7 @@ pub(crate) fn body(
                 }
                 ui.end_row();
                 // The spooler answered with no printer at all (#160): say so, rather than
-                // leaving Save as PDF looking like the only thing PdfCraft can do.
+                // leaving Save as PDF looking like the only thing FreakReader can do.
                 if !d.printers_loading && d.printers.is_empty() {
                     ui.label("");
                     ui.label(
@@ -745,7 +750,7 @@ mod tests {
 
     use super::*;
     use crate::i18n::Lang;
-    use crate::{Dialog, PdfCraftApp};
+    use crate::{Dialog, FreakReaderApp};
 
     /// The row the settings column really gives the header: `body` sets it to 470 px, less the
     /// frame's 10 px margins.
@@ -867,7 +872,7 @@ mod tests {
     fn the_print_dialog_keeps_its_buttons_within_a_short_screen() {
         let screen = egui::vec2(1000.0, 480.0); // shorter than the settings+preview column alone
         let mut h = Harness::builder().with_size(screen).build_eframe(|_cc| {
-            let mut app = PdfCraftApp::new();
+            let mut app = FreakReaderApp::new();
             app.set_option("language", "en").unwrap();
             let bytes = app.session.create_blank(612.0, 792.0, 1).unwrap();
             app.open_bytes("one-page.pdf", None, bytes.as_ref().clone()).unwrap();

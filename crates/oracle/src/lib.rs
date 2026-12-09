@@ -1,4 +1,4 @@
-//! External oracle processes: independent implementations PdfCraft checks its own output against.
+//! External oracle processes: independent implementations FreakReader checks its own output against.
 //!
 //! An oracle is only worth having when it runs. Before this crate every test that wanted one
 //! probed for it by hand and decided on its own what to do when it was missing, and the common
@@ -14,7 +14,7 @@
 //!
 //! ```no_run
 //! # fn main() {
-//! let qpdf = pdfcraft_oracle::or_skip!(pdfcraft_oracle::qpdf());
+//! let qpdf = freakreader_oracle::or_skip!(freakreader_oracle::qpdf());
 //! let out = qpdf.command().arg("--check").arg("f.pdf").output();
 //! # let _ = out;
 //! # }
@@ -26,6 +26,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 pub mod pixels;
+pub mod tex;
 
 use std::fmt;
 use std::process::Command;
@@ -36,7 +37,7 @@ use std::process::Command;
 /// Any value counts, including `0` — the same convention as `CRAFT_FONTS_REQUIRED`, which this
 /// deliberately mirrors. The surprising half of that convention errs toward *requiring* an oracle,
 /// which is the safe direction for a gate whose whole purpose is to stop absence passing quietly.
-pub const REQUIRED_VAR: &str = "PDFCRAFT_ORACLES_REQUIRED";
+pub const REQUIRED_VAR: &str = "FREAKREADER_ORACLES_REQUIRED";
 
 /// An external program found on `PATH`, ready to run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,6 +90,8 @@ impl Absent {
         match program {
             "qpdf" => "apt install qpdf / brew install qpdf",
             "pdftoppm" | "pdftotext" => "apt install poppler-utils / brew install poppler",
+            // amsmath, amssymb, geometry and the AMS Type 1 fonts come with these TeX Live sets.
+            "pdflatex" | "dvitype" | "bibtex" => "apt install texlive-latex-base / brew install --cask mactex-no-gui",
             _ => "install it and put it on PATH",
         }
     }
@@ -153,6 +156,23 @@ pub fn pdftotext() -> Result<Oracle, Absent> {
     find("pdftotext", "-v")
 }
 
+/// pdfTeX's `pdflatex`: typesets LaTeX to DVI and to PDF, the source of the TeX oracles' truth
+/// (`tex`).
+pub fn pdflatex() -> Result<Oracle, Absent> {
+    find("pdflatex", "--version")
+}
+
+/// TeX's `dvitype`: lists every glyph, rule and `\special` of a DVI file with its exact position.
+pub fn dvitype() -> Result<Oracle, Absent> {
+    find("dvitype", "--version")
+}
+
+/// BibTeX: makes a paper's reference list from its `.bib` file and a style, for the bibliography
+/// oracle (`tex::bib`).
+pub fn bibtex() -> Result<Oracle, Absent> {
+    find("bibtex", "--version")
+}
+
 /// Binds an oracle, or returns from the calling test after saying on stderr why it was skipped.
 ///
 /// When [`REQUIRED_VAR`] is set the absence fails the test instead. The panic is deliberate and is
@@ -204,12 +224,12 @@ mod tests {
     /// reason names the program.
     #[test]
     fn a_program_that_does_not_exist_is_absent_with_a_reason() {
-        let Err(absent) = find("pdfcraft-no-such-oracle-binary", "--version") else {
+        let Err(absent) = find("freakreader-no-such-oracle-binary", "--version") else {
             panic!("a nonexistent program must not be reported as present");
         };
-        assert_eq!(absent.program(), "pdfcraft-no-such-oracle-binary");
+        assert_eq!(absent.program(), "freakreader-no-such-oracle-binary");
         let text = absent.to_string();
-        assert!(text.contains("pdfcraft-no-such-oracle-binary"), "{text}");
+        assert!(text.contains("freakreader-no-such-oracle-binary"), "{text}");
         assert!(text.contains("not on PATH"), "{text}");
     }
 
@@ -230,7 +250,7 @@ mod tests {
     /// The install hint is specific per tool, so a skip notice is actionable.
     #[test]
     fn every_known_oracle_has_an_install_hint() {
-        for p in ["qpdf", "pdftoppm", "pdftotext"] {
+        for p in ["qpdf", "pdftoppm", "pdftotext", "pdflatex", "dvitype"] {
             let hint = Absent::install_hint(p);
             assert!(hint.contains("install"), "{p}: {hint}");
             assert_ne!(hint, Absent::install_hint("something-else"), "{p} needs its own hint");

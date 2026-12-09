@@ -1,4 +1,5 @@
 use crate::font::blob::{CffFontBlob, Type1FontBlob};
+use crate::font::outline::{FontProgram, FontProgramKind};
 use crate::font::standard_font::{StandardFont, StandardKind, select_standard_font};
 use crate::font::true_type::{Width, read_encoding, read_widths};
 use crate::font::{
@@ -20,7 +21,7 @@ pub(crate) struct Type1Font(
     u128,
     Kind,
     Option<CMap>,
-    /// PdfCraft patch: whether the font's numbered glyph names all name their own codes
+    /// FreakReader patch: whether the font's numbered glyph names all name their own codes
     /// (`numbered_names_name_their_codes`), worked out on first use.
     OnceLock<bool>,
 );
@@ -139,7 +140,7 @@ impl Type1Font {
         if let Some(c) = found {
             return Some(BfString::Char(c));
         }
-        // PdfCraft patch (#3169, #3170): a name outside the glyph list still reads by the
+        // FreakReader patch (#3169, #3170): a name outside the glyph list still reads by the
         // glyph list specification's full mapping (`f_i`, `hyphen.case`). A name that only
         // numbers the glyph (`C39`, `c251`) reads as the code's Latin-1 character only when its
         // number is that code (`C39` at 39) and every numbered name in the font names its own
@@ -164,6 +165,28 @@ impl Type1Font {
             Kind::Standard(s) => s.code_to_ps_name(code),
             Kind::Cff(c) => c.code_to_ps_name(code),
             Kind::Type1(t) => t.code_to_ps_name(code),
+        }
+    }
+
+    /// FreakReader patch (math extraction): the glyph name for `code` (the encoding's, else for a
+    /// CFF program the charset's name of glyph `gid`).
+    pub(crate) fn glyph_name(&self, code: u32, gid: GlyphId) -> Option<String> {
+        let by_code = u8::try_from(code).ok().and_then(|c| self.code_to_ps_name(c));
+        let name = match (&self.1, by_code) {
+            (_, Some(name)) => Some(name),
+            (Kind::Cff(c), None) => c.glyph_name_of(gid),
+            _ => None,
+        }?;
+        // `.notdef` is the absence of a name.
+        (name != ".notdef").then(|| name.to_string())
+    }
+
+    /// FreakReader patch (math extraction): the program, of whatever kind.
+    pub(crate) fn font_program(&self) -> FontProgram {
+        match &self.1 {
+            Kind::Standard(_) => FontProgram { kind: FontProgramKind::Standard, data: None },
+            Kind::Cff(c) => FontProgram { kind: FontProgramKind::Cff, data: Some(c.font.font_data()) },
+            Kind::Type1(t) => FontProgram { kind: FontProgramKind::Type1, data: Some(t.font.font_data()) },
         }
     }
 }
@@ -282,7 +305,7 @@ impl Type1Kind {
     }
 
     fn char_code_to_unicode(&self, code: u8) -> Option<char> {
-        // PdfCraft patch: an Annex D.2 alias code reads as the ordinary character; see
+        // FreakReader patch: an Annex D.2 alias code reads as the ordinary character; see
         // `Encoding::text_alias`. `code_to_ps_name` is shared with glyph lookup and stays as it
         // is, so the alias is applied here, after `/Differences` has had its say.
         if !self.encodings.contains_key(&code)
@@ -311,7 +334,7 @@ impl CffKind {
         let descriptor = dict.get::<Dict<'_>>(FONT_DESC)?;
         let data = descriptor.get::<Stream<'_>>(FONT_FILE3)?;
         let bytes = data.decoded().ok()?.to_vec();
-        // PdfCraft patch (69): an OpenType-wrapped program carries its CFF in a table.
+        // FreakReader patch (69): an OpenType-wrapped program carries its CFF in a table.
         let font = if bytes.starts_with(b"OTTO") {
             CffFontBlob::from_open_type(&bytes)?
         } else {
@@ -339,6 +362,13 @@ impl CffKind {
             gid_to_name,
             standard_font,
         })
+    }
+
+    /// FreakReader patch (math extraction): the charset's name of glyph `gid`.
+    fn glyph_name_of(&self, gid: GlyphId) -> Option<&str> {
+        self.gid_to_name
+            .get(usize::try_from(gid.to_u32()).ok()?)?
+            .as_deref()
     }
 
     fn map_code(&self, code: u8) -> GlyphId {
@@ -393,7 +423,7 @@ impl CffKind {
     }
 
     fn char_code_to_unicode(&self, code: u8) -> Option<char> {
-        // PdfCraft patch: an Annex D.2 alias code reads as the ordinary character; see
+        // FreakReader patch: an Annex D.2 alias code reads as the ordinary character; see
         // `Encoding::text_alias`. `code_to_ps_name` is shared with glyph lookup and stays as it
         // is, so the alias is applied here, after `/Differences` has had its say.
         if !self.encodings.contains_key(&code)

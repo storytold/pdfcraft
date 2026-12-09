@@ -1,8 +1,8 @@
 //! A batch run that fails a file publishes only the completed outputs, and a
 //! publish the file system refuses publishes nothing.
 
-use pdfcraft_automation::{Automation, Content};
-use pdfcraft_engine::Session;
+use freakreader_automation::{Automation, Content};
+use freakreader_engine::Session;
 use serde_json::{Value, json};
 
 fn result(auto: &mut Automation, args: Value) -> Value {

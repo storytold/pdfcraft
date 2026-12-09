@@ -1,14 +1,14 @@
 use super::*;
 
-impl PdfCraftApp {
+impl FreakReaderApp {
     /// Run a catalogue command. Commands that aren't implemented yet say which milestone ships them.
     pub fn run_command(&mut self, command: &str) {
-        if let Some(spec) = pdfcraft_engine::commands::command(command) {
-            use pdfcraft_engine::commands::Needs;
+        if let Some(spec) = freakreader_engine::commands::command(command) {
+            use freakreader_engine::commands::Needs;
             // A tool that needs a document, chosen with none open, asks for the file and then
             // runs on it, instead of only saying to open one first.
             let needs_document = !matches!(spec.needs, Needs::Nothing | Needs::Undo | Needs::Redo);
-            let is_tool = pdfcraft_engine::catalog::TOOL_GROUPS
+            let is_tool = freakreader_engine::catalog::TOOL_GROUPS
                 .iter()
                 .flat_map(|g| g.sections.iter().flat_map(|s| s.items.iter()))
                 .any(|i| i.command == spec.id);
@@ -20,14 +20,14 @@ impl PdfCraftApp {
             return;
         }
         // Not implemented yet: say which milestone ships it.
-        let when = pdfcraft_engine::catalog::TOOL_GROUPS
+        let when = freakreader_engine::catalog::TOOL_GROUPS
             .iter()
             .flat_map(|g| g.sections.iter().flat_map(|s| s.items.iter()))
             .find(|i| i.command == command)
             .map(|i| match i.availability {
-                pdfcraft_engine::catalog::Availability::Planned(m) => crate::i18n::fmt(tl!("ships in milestone {m}"), &[("m", m)]),
-                pdfcraft_engine::catalog::Availability::Provider => tl!("needs an AI provider (off by default)").to_string(),
-                pdfcraft_engine::catalog::Availability::Ready => tl!("is available").to_string(),
+                freakreader_engine::catalog::Availability::Planned(m) => crate::i18n::fmt(tl!("ships in milestone {m}"), &[("m", m)]),
+                freakreader_engine::catalog::Availability::Provider => tl!("needs an AI provider (off by default)").to_string(),
+                freakreader_engine::catalog::Availability::Ready => tl!("is available").to_string(),
             })
             .unwrap_or_else(|| tl!("is not available yet").to_string());
         self.notify_fmt("`{command}` {when}", &[("command", command), ("when", &when)]);
@@ -36,7 +36,7 @@ impl PdfCraftApp {
     /// Ask for a file to open, then run `spec` on it once it is open (or unlocked). Nothing runs
     /// when the picker is cancelled or the file doesn't open.
     #[cfg(not(target_arch = "wasm32"))]
-    fn open_then_run(&mut self, spec: &'static pdfcraft_engine::commands::CommandSpec) {
+    fn open_then_run(&mut self, spec: &'static freakreader_engine::commands::CommandSpec) {
         self.startup_superseded = true;
         let dialog = Self::open_picker().set_title(tl!(spec.label).trim_end_matches('…'));
         let command = spec.id;
@@ -48,7 +48,7 @@ impl PdfCraftApp {
 
     /// Browsers read the picked file asynchronously; it opens, and the tool can be chosen again.
     #[cfg(target_arch = "wasm32")]
-    fn open_then_run(&mut self, _spec: &'static pdfcraft_engine::commands::CommandSpec) {
+    fn open_then_run(&mut self, _spec: &'static freakreader_engine::commands::CommandSpec) {
         self.open_dialog();
     }
 
@@ -59,8 +59,6 @@ impl PdfCraftApp {
     /// Enter a tool from the catalogue, Home, palette or control channel. Organize is a
     /// workspace, so opening its panel also opens the page grid (without toggling it off).
     pub(crate) fn select_tool(&mut self, id: &'static str) {
-        // The tool's panel shows, not the expanded All tools view over it.
-        self.all_tools_full = false;
         // Edit a PDF turns on Edit text & images at once, as the Edit tab does (`enter_mode`), so
         // the page is editable without a second click. Leaving it for another tool from All tools
         // puts editing down again; under the Edit tab the workspace keeps it, as before. Read mode
@@ -110,10 +108,6 @@ impl PdfCraftApp {
     /// Edit puts the editing tools down again and applies a paragraph still open in the editor.
     pub(crate) fn enter_mode(&mut self, mode: Mode) {
         self.mode = mode;
-        // Another workspace puts the expanded All tools view away.
-        if mode != Mode::AllTools {
-            self.all_tools_full = false;
-        }
         if mode == Mode::Edit {
             self.quick_tool = QuickTool::EditText;
         } else if matches!(self.quick_tool, QuickTool::EditText | QuickTool::AddText) {
@@ -124,21 +118,6 @@ impl PdfCraftApp {
         if mode == Mode::Read {
             self.quick_tool = QuickTool::Select;
         }
-    }
-
-    /// Fill the workspace with the expanded All tools view, entering All tools the way the mode
-    /// bar does: leaving Read restores its right panel and leaving Edit puts the editing tool down.
-    pub(crate) fn expand_all_tools(&mut self) {
-        if self.mode != Mode::AllTools {
-            self.switch_mode(Mode::AllTools, true);
-        }
-        self.all_tools_full = true;
-        self.all_tools_tab = self.shown_tab();
-    }
-
-    /// The tab at the front: the active document, or else whether Combine files shows over Home.
-    pub(super) fn shown_tab(&self) -> (Option<DocId>, bool) {
-        (self.active.and_then(|i| self.views.get(i)).map(|v| v.id), self.combine_showing())
     }
 
     /// Back to the Select tool from an editing tool. A paragraph still open in the editor is

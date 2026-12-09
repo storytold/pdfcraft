@@ -5,7 +5,7 @@
 
 use serde_json::{Value, json};
 
-use pdfcraft_engine::REDACT_PATTERNS;
+use freakreader_engine::REDACT_PATTERNS;
 
 use crate::ToolError;
 
@@ -88,7 +88,7 @@ fn schema(props: Value, required: &[&str]) -> Value {
 /// The language codes the engines read, as the `language` enum — from the engine's own table,
 /// so the schema and the validator can never disagree.
 fn language_enum() -> Value {
-    Value::Array(pdfcraft_engine::ocr::LANGUAGES.iter().map(|(code, _)| json!(code)).collect())
+    Value::Array(freakreader_engine::ocr::LANGUAGES.iter().map(|(code, _)| json!(code)).collect())
 }
 
 struct T {
@@ -258,6 +258,50 @@ pub fn tools() -> Vec<ToolDef> {
             .with(schema(json!({ "doc": doc(), "pages": pages("to count (default: all)"),
                 "exclude_tables": { "type": "boolean" }, "exclude_code": { "type": "boolean" }, "exclude_images": { "type": "boolean" }
             }), &["doc"])),
+        t("text_glyph_details", "Glyph details for math", "Read selected pages (default all) glyph by glyph, for recognising typeset mathematics: what the text layer drops or boxes coarsely. Each glyph has its character code (the symbol's identity in a math font: CMMI 11 is alpha), a font index into the page's fonts (each with base_font as written, name without the subset prefix, kind type1|cff|opentype|standard|type3, and program_bytes), glyph_id, name (the glyph name the font's encoding gives the code), text (its Unicode, null when it has none), unmapped (true when it has none: kept here, though text extraction leaves such glyphs out), size (one em in points), rect (the em box as text extraction boxes the glyph), ink (the outline's own exact bounds, null for a space), baseline (from the glyph's origin to the end of its advance), direction and invisible (OCR text). Also every rule: thin axis-aligned filled rectangles and single straight solid strokes, where fraction bars, radical overlines and table lines are drawn (rect, thickness, horizontal, stroked). All boxes are [x0, y0, x1, y1] and all points [x, y], in points from the top-left of the displayed page, in content order; glyphs and rules wholly outside the page are left out. Symbols such as CMEX's extensible delimiter pieces carry private-use Unicode: key them by font name and code. A page carries truncated: true when its content was cut at the renderer's limits, and capped: true when it drew more than 100,000 glyphs, 20,000 rules or 2,048 fonts (the rest are left out). One call returns at most 100,000 glyphs across whole pages; next_page says where to go on. Copy permission is required. Fails rather than returning a partial page.")
+            .ro()
+            .with(schema(json!({ "doc": doc(), "pages": pages("to read (default: all)") }), &["doc"])),
+        t("page_layout", "Page layout", "Analyse the layout of pages of a typeset document (a paper): its columns, its blocks and their reading order. Geometry decides, not text: columns from the whitespace alleys between lines (one, two, or mixed on a page, with blocks that span them), lines from baselines (sub- and superscripts stay on their line), paragraphs from first-line indents, short last lines, gaps and changes of size or weight, displayed equations from centred or indented lines of mathematics with their number (equation_tag), floats from the frames and table rules drawn around them, footnotes below a footnote rule. kind is title, abstract, heading (heading: level, number, level_guessed, appendix), paragraph, display_equation, float (caption: its caption block), caption (float: its float), footnote, running_header, running_footer, page_number, list_item or other. Running heads, footers and page numbers are confirmed by what repeats at the same place on other pages (neighbouring pages are read when fewer than five are asked for). Each block has rect ([x0, y0, x1, y1] in points from the top-left of the displayed page), order (its place in reading_order), column (an index into columns, null when it spans them), confidence (0 to 1), line_count, size and, with text (default true), its text. lines: true also gives each line's baseline, box and glyph indices (into the page's glyphs in the order its content draws them) and the block's rules. Each page has diagnostics (code and message: no_text, invisible_text, other_direction, bad_glyphs, columns_undecided, heading_level_guessed, running_unconfirmed, float_without_caption, too_many_rules, truncated, capped, unreadable) saying what the analysis is unsure of or left out. A page without text (a scan) has no blocks and says so. Tuned and scored on synthetic LaTeX papers in Computer Modern (crates/render/tests/data/layout/oracle); other layouts may read less well. At most 200 pages per call (default: all). Copy permission is required.")
+            .ro()
+            .with(schema(
+                json!({ "doc": doc(), "pages": pages("to lay out (default: all, at most 200)"),
+                    "text": { "type": "boolean", "description": "Include each block's text (default true)." },
+                    "lines": { "type": "boolean", "description": "Include each block's lines (baseline, box, glyph indices) and rules (default false)." }
+                }),
+                &["doc"],
+            )),
+        t("doc_sections", "Section tree", "The section tree of a typeset document, inferred from the headings page_layout finds: per heading its 1-based page, block (its index in that page's page_layout blocks), level, number (3.2, A.1; null when unnumbered), title, parent (an index into sections), appendix, and level_guessed (true when it has no number and no numbered heading looks like it, so its level comes from its size and weight). Levels come from numbers (3.2 is level 2); an unnumbered heading takes the level of numbered headings set in the same size and weight. Also returns running (the running heads, footers and page numbers, with their confidence), pages_read, truncated (more than 2000 pages: the rest were not read) and diagnostics. Copy permission is required.")
+            .ro()
+            .with(schema(json!({ "doc": doc() }), &["doc"])),
+        t("doc_blocks", "Statements and blocks", "The referable blocks of a typeset document (a paper): theorem-like statements, proofs, numbered headings, numbered displayed equations, figures and tables, read from the page layout (page_layout) without help from links. A statement is found by its run-in head at the start of a paragraph, set in bold, small caps or italic and unlike the text after it, ending with a period or colon: label is the printed word (Theorem, Lemma, Definition, Remark, Main Theorem: an open set read from the text, never guessed from the number), number as printed (2.1, A.4; null when unnumbered), name the words in parentheses (Main theorem). Its extent runs through its paragraph, displays and list items in it, a paragraph going on after a display, and (when set in italic) further italic paragraphs; it ends at the next head, a heading, or upright text starting a paragraph. A proof (kind proof, label Proof, name the rest of its head: of Lemma 2.1, (sketch)) ends at its end mark (end_mark: box, filled_square, square or qed) or, without one, where the next paragraph is set apart or at the next head, with lower confidence; proves is the id of the statement its head names, else of the statement right before it. Each block: id, kind (statement, proof, heading, equation, float, or bib_entry when kinds asks for it: an entry of the bibliography, label its printed label such as [12] or, without labels, its first author and year), label, number, name, title, page (1-based), extent (per page its rect, [x0, y0, x1, y1] in points from the top-left of the displayed page), head (a statement's head), proves, end_mark, confidence (0 to 1). kinds filters (default all). Also pages_read, truncated (more than 2000 pages: the rest were not read) and diagnostics (statements_capped, statement_cut, proof_unended, proof_unattached, link_disagrees, truncated). Tuned and scored on synthetic LaTeX papers in Computer Modern with amsthm (crates/render/tests/data/refs/oracle); other styles may read less well. Copy permission is required.")
+            .ro()
+            .with(schema(
+                json!({ "doc": doc(),
+                    "kinds": { "type": "array", "items": { "type": "string", "enum": ["statement", "proof", "heading", "equation", "float", "bib_entry"] }, "description": "Only blocks of these kinds (default: all but bib_entry; doc_bibliography lists the entries with their fields)." }
+                }),
+                &["doc"],
+            )),
+        t("doc_references", "In-text references", "Where the text of a typeset document mentions its blocks (doc_blocks), and which block each mention points at: the document's reference graph. A mention is a kind word and a number (Theorem 2.1, Lemmas 2.1 and 2.3, Lemmas 2.1–2.3, Thm. 3, Section 3, § 3, Figure 2, Table 1, Eq. (3.4), equation (4), Proposition 2.1(ii) with the (ii) left out of the link), or an equation number alone ((3.4)) after a citing word (by, see, from, in, using, cf.) where a display has that number. It resolves to the one block of its kind and number, the kind from the word and never from the number; to nothing (target null) when it names another work (Theorem 3.1 in [5], Lemma 2 of [Smith], of the appendix of [3]: unresolved external), when no block has its number (missing) or more than one has (ambiguous). source is link when a link annotation of the document covers it (the link decides its target; where the text said otherwise a link_disagrees diagnostic says what), inferred when only the text says it. Each mention: id, kind (statement, section, equation, figure, table, or link for a link under which no mention was read), text, page, extent (the clickable part, per page its rect), target (a block id), target_title, target_page, source, confidence (1 for a link; the analysis's for an inferred mention, at least 0.7 where the viewer previews it; 0 without a target), unresolved, link (page and /Annots index). source (all, link or inferred), min_confidence (0 to 1), resolved (only mentions with a target) and page filter them. Also blocks (id, kind, title, page of every block), pages_read, truncated and diagnostics. Citations of the bibliography are mentions too (kind citation, target the entry's block, see doc_bibliography): a bracket of labels of the list ([12], [1, 3–5], [BKM20], [12, Thm. 3.1] with the locator left out of the link, in locator), or for a list without labels a family name and a year (Smith (2020), (Smith and Jones, 2020a; Kay et al., 2019)); each citation of a group has its own extent and shares group; the keys inside a range ([1–5]) have no extent and page null; a bracket in a mathematics font, after Section, Figure or Equation, or whose parts are no labels of the list is none; unresolved no_entry or ambiguous where no single entry has the label or the first author and year; a cite.KEY link decides where it has one (citation_link_disagrees when the text read otherwise). citations: false leaves them out. Copy permission is required.")
+            .ro()
+            .with(schema(
+                json!({ "doc": doc(),
+                    "source": { "type": "string", "enum": ["all", "link", "inferred"], "description": "Only mentions from links, or only from the text (default: all)." },
+                    "min_confidence": { "type": "number", "minimum": 0, "maximum": 1, "description": "Only mentions at least this sure (default 0)." },
+                    "resolved": { "type": "boolean", "description": "Only mentions with a target (default false)." },
+                    "page": { "type": "integer", "minimum": 1, "description": "Only mentions on this page." },
+                    "citations": { "type": "boolean", "description": "Include citations of the bibliography (default true)." }
+                }),
+                &["doc"],
+            )),
+        t("doc_bibliography", "Bibliography", "The reference list of a typeset document (a paper), read from its text without help from links: where it is (region: its heading, such as References, Bibliography, Literature or Works cited, numbered or not, and its first and last page; found false with a no_bibliography diagnostic when no heading names a list and the document does not end with one numbered [1], [2], [3] in order: no list is guessed from lone [1]s), and its entries in order. An entry is found by its label at the list's label edge ([12], [BKM20], 12.), or in a list without labels by its hanging indent, the space before it or its first author; it keeps one entry over lines, columns and pages, and a URL or DOI broken over lines whole. Each entry: id (from 0), block (its id in doc_blocks and doc_references), label as printed without brackets, printed_label ([12]), label_style (bracket, dot, paren, none), title (what previews call it), page and extent (per page and column its rect, [x0, y0, x1, y1] in points from the top-left of the displayed page), text (after the label, accents on their letters), parsed (false when no author, title or year was read: the text alone is reliable then), confidence, cited (how many citations name it), and fields, each with a value and a confidence and null when the entry does not show it (never guessed): authors (family and given as printed, in order), et_al, title (an italic or quoted run, else the sentence after the authors), venue (journal, book, or a book's publisher), year (with a suffix such as 2020a), volume, number, pages, doi, arxiv, url, mr (digits), zbl. The fields are shaped like a BibTeX record's. citations: true adds the document's citations (as doc_references gives them, kind citation); entry narrows entries and citations to one entry. Also citation_count, pages_read, truncated (more than 2000 pages) and diagnostics (no_bibliography, no_heading, entries_capped, entry_cut, entry_unparsed, citations_capped, range_capped, citation_unresolved, citation_ambiguous, labels_out_of_order, citation_link_disagrees). Tuned and scored on synthetic LaTeX papers in Computer Modern with BibTeX's standard and natbib styles and lists written by hand (crates/render/tests/data/bib/oracle); publisher styles, biblatex, superscript citations and other languages may read less well. Copy permission is required.")
+            .ro()
+            .with(schema(
+                json!({ "doc": doc(),
+                    "citations": { "type": "boolean", "description": "Also list the citations (default false)." },
+                    "entry": { "type": "integer", "minimum": 0, "description": "Only this entry (its id, from 0), and its citations." }
+                }),
+                &["doc"],
+            )),
         t("text_extract", "Extract text", "Extract the text of some or all pages, in reading order. With rect, only the text inside that rectangle on each page, as Column select takes it: one row per visual line, side-by-side pieces (table cells) separated by a tab. With format \"html\", each page also carries html, the same text as Copy with formatting puts on the clipboard (paragraphs, bold, italic, size, colour and font family), and styles_incomplete when some styles had to be left out. With rect, the html is that text in line order, not split into the column's rows and cells. A page whose content was cut at the renderer's limits carries truncated: true; its text is incomplete. The HTML of one call is capped at 32 MiB in total; pages past the cap carry empty html with styles_incomplete. html_truncated is set when that cap is reached or when a page's own copy was cut at its span or size cap.")
             .ro()
             .cmd("edit.column_select")
@@ -482,11 +526,59 @@ pub fn tools() -> Vec<ToolDef> {
             &["doc", "path"],
         )),
         t(
-            "bookmark_from_structure",
-            "New bookmarks from structure",
-            "Make bookmarks from the document's tagged headings (H, H1-H6), nested by level under a new first bookmark titled \"Untitled\". Fails if the document has no tagged headings. Returns the first page of the bookmark tree (see bookmark_list). Undoable.",
+            "bookmark_rows",
+            "List bookmarks as rows",
+            "The whole outline as a flat list in outline order, for bookmark_edit_rows: each row's level (1 = top level), path (1-based, what bookmark_edit_rows takes as from), title, page (1-based, null when it goes nowhere in this document), destination ({fit, left, top, zoom} in points from the top-left of the displayed page, as bookmark_list gives it) and its colour and bold or italic style when set. Fails when bookmarks nest deeper than 33 levels (they can't be edited as a list).",
         )
+        .ro()
         .with(schema(json!({ "doc": doc() }), &["doc"])),
+        t(
+            "bookmark_edit_rows",
+            "Edit bookmarks as a list",
+            "Write the whole outline from a list, as one undo step (\"Edit bookmarks\"). Give rows or text. rows: the new outline in order, each {level, title, page?, top?, left?, from?}: level 1 is the top level and a row is at most one level deeper than the row before; page is 1-based (null for nowhere); top and left are points from the top-left of the displayed page (left out keeps the reader's position that way); from is the 1-based path of the existing bookmark the row stands for (from bookmark_rows), which keeps its colour, style, action and other data, and a page left out then keeps its destination. Bookmarks no row names are removed. text: a plain-text outline, one bookmark per line, nested by indentation (a tab is four spaces), Markdown # marks or, without indentation, numbering such as 1.2; bullets are dropped and a number at the end of a line (after a space, tab or dot leader) is its page; roman numerals and labels name pages by their page labels. With text, keep puts the new bookmarks after the existing ones instead of replacing them, and printed maps the numbers as printed page numbers the way bookmark_create_toc does (lines whose page can't be found go nowhere and are listed in unplaced, 1-based). Every row is checked before anything is written; an error names the row (1-based) and what is wrong.",
+        )
+        .cmd("bookmark.edit_list")
+        .destructive()
+        .with(schema(
+            json!({
+                "doc": doc(),
+                "rows": {
+                    "type": "array",
+                    "maxItems": 100000,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "level": { "type": "integer", "minimum": 1 },
+                            "title": { "type": "string" },
+                            "page": { "type": ["integer", "null"], "minimum": 1 },
+                            "top": { "type": ["number", "null"] },
+                            "left": { "type": ["number", "null"] },
+                            "from": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "minItems": 1 }
+                        },
+                        "required": ["level", "title"]
+                    }
+                },
+                "text": { "type": "string", "description": "A plain-text outline (at most 4 MB)." },
+                "keep": { "type": "boolean", "description": "With text: add after the existing bookmarks (default false: replace them)." },
+                "printed": { "type": "boolean", "description": "With text: the page numbers are printed page numbers (default false: 1-based page numbers)." }
+            }),
+            &["doc"],
+        )),
+        t(
+            "bookmark_create_toc",
+            "Create table of contents",
+            "Find bookmarks in the document's own structure, for review: its table of contents (contents pages near the front or back found from the text layer: a Contents heading, or rows ending in page numbers after dot leaders; two-column and multi-page tables, wrapped titles, nesting by numbering such as 1.2.3 or by indent), else its tagged headings, else headings found by how they look (larger or bold rows, nested by numbering or style). Printed page numbers are mapped to pages by finding each title as a heading, by page labels, and by the offset the evidence agrees on (front matter, unnumbered pages). Returns source (contents, structure or headings), toc_pages (1-based), entries ({level, title, page, top, printed, verified}: page 1-based or null when it couldn't be placed, top in points from the top of the displayed page when the heading was found, printed as the table gives it, verified when the title was found on that page), unverified and unplaced counts. Nothing changes unless apply is true: then the entries replace the outline (or with keep come after the existing bookmarks) as one undo step (\"Create table of contents\"); to edit them first, pass them to bookmark_edit_rows instead. Needs the permissions to change pages and to copy text (titles are the document's text). Reads at most 80 pages looking for the table, 1500 checking pages and 1500 for headings.",
+        )
+        .cmd("bookmark.create_toc")
+        .destructive()
+        .with(schema(
+            json!({
+                "doc": doc(),
+                "apply": { "type": "boolean", "description": "Write the entries as the outline (default false: only report them)." },
+                "keep": { "type": "boolean", "description": "With apply: keep the existing bookmarks before the new ones (default false: replace them)." }
+            }),
+            &["doc"],
+        )),
         t(
             "text_styles",
             "List text styles",
@@ -537,7 +629,7 @@ pub fn tools() -> Vec<ToolDef> {
         t(
             "form_fill",
             "Fill in form fields",
-            "Set several fields at once (one undo step). values maps field names (from form_fields) to: a string for text fields, combo boxes and radio groups (an option), true/false for check boxes (or one of a check box's options, to check that widget and clear the others), an array of strings for multi-select lists; {\"widget\": n} turns on button n (1-based) of a check box or radio group and never turns it off (to clear, use null for a radio group that allows it, false for a check box); of radio buttons sharing an option only that one is on unless the group has RadiosInUnison. A radio option is an export value as form_fields lists it in options; where one button's on-state name equals another button's export value, the export value wins, and an on-state name that no export value matches still selects its button. A radio option may also be a JSON number: a whole number names the option spelled as that integer (1, 1.0 and 1e0 all name \"1\"), any other number only an option spelled exactly as JSON prints it (1.5). A value that names no option is refused with the options listed. Appearances are regenerated so every viewer shows the values. Thai the field's font can't hold is drawn from PdfCraft's built-in Thai face (a build without one refuses it). Any other value whose characters the field's font can't draw (Chinese in a Helvetica field) is still saved; `warnings` in the result names the field and character: PdfCraft draws `?` there and asks other viewers to redraw the field from its value.",
+            "Set several fields at once (one undo step). values maps field names (from form_fields) to: a string for text fields, combo boxes and radio groups (an option), true/false for check boxes (or one of a check box's options, to check that widget and clear the others), an array of strings for multi-select lists; {\"widget\": n} turns on button n (1-based) of a check box or radio group and never turns it off (to clear, use null for a radio group that allows it, false for a check box); of radio buttons sharing an option only that one is on unless the group has RadiosInUnison. A radio option is an export value as form_fields lists it in options; where one button's on-state name equals another button's export value, the export value wins, and an on-state name that no export value matches still selects its button. A radio option may also be a JSON number: a whole number names the option spelled as that integer (1, 1.0 and 1e0 all name \"1\"), any other number only an option spelled exactly as JSON prints it (1.5). A value that names no option is refused with the options listed. Appearances are regenerated so every viewer shows the values. Thai the field's font can't hold is drawn from FreakReader's built-in Thai face (a build without one refuses it). Any other value whose characters the field's font can't draw (Chinese in a Helvetica field) is still saved; `warnings` in the result names the field and character: FreakReader draws `?` there and asks other viewers to redraw the field from its value.",
         )
         .with(schema(json!({ "doc": doc(), "values": { "type": "object", "description": "Field name → value." } }), &["doc", "values"])),
         t(
@@ -878,10 +970,16 @@ pub fn tools() -> Vec<ToolDef> {
         t("content_delete", "Delete added content", "Delete an added item (page, index from content_list). Undoable.")
             .destructive()
             .with(schema(json!({ "doc": doc(), "page": { "type": "integer", "minimum": 1 }, "index": { "type": "integer", "minimum": 1 } }), &["doc", "page", "index"])),
-        t("link_list", "List links", "Every link: page, 1-based index (for link_edit/link_delete), rect (points from the top-left of the page), and where it goes (url, or to_page with its zoom). A relative url also has resolved_url, the address resolved against the document's base URI (catalog /URI /Base); a link active only in its /QuadPoints has active_areas, one rect per quadrilateral. With text_links: true, also the web and email addresses written as plain page text with no link over them, which the viewer opens on a click: page, rects (one per line), url, and blocked (why it won't open) when the link check refuses it. Only http, https and mailto addresses are found. At most 100 pages are read per call, from text_links_from (default 1); text_links_next_page then gives the page to continue from.")
+        t("link_list", "List links", "Every link: page, 1-based index (for link_edit/link_delete), rect (points from the top-left of the page), and where it goes (url, or to_page with its zoom, and for a named destination dest_name with the dest_kind and dest_number its hyperref name gives). A relative url also has resolved_url, the address resolved against the document's base URI (catalog /URI /Base); a link active only in its /QuadPoints has active_areas, one rect per quadrilateral. With text_links: true, also the web and email addresses written as plain page text with no link over them, which the viewer opens on a click: page, rects (one per line), url, and blocked (why it won't open) when the link check refuses it. Only http, https and mailto addresses are found. At most 100 pages are read per call, from text_links_from (default 1); text_links_next_page then gives the page to continue from.")
             .ro()
             .with(schema(json!({ "doc": doc(), "text_links": { "type": "boolean" }, "text_links_from": { "type": "integer", "minimum": 1 } }), &["doc"])),
-        t("link_open", "Open a linked PDF", "Follow a local GoToR link in PdfCraft: open the referenced PDF as a new document, respecting --root. page and index use link_list numbering. A named destination is looked up in the target, as the app does; one the target doesn't define is reported with a warning. Absolute file specifications require allow_absolute: true after reviewing the target; relative links need no opt-in.")
+        t("link_preview", "Preview a link's destination", "Render the place an in-document link (page and index, link_list numbering) or a named destination (dest, from dest_list) goes to, as the viewer's reference preview shows it when the pointer rests on a link or on a right-click with the Select tool. With fit (default true) the area is the block the destination names, read from the target page's glyphs: an equation's display (all rows of an align), a theorem-like statement to its end, one bibliography entry, a heading and its first lines, a figure or table with its caption. Otherwise, or when the page shows no block there (no text, a scan, a name that does not say what it is), it is a band the width of the target page starting just above the destination's position (the destination's own rectangle for a FitR destination, the top of the page when it gives no position). Returns a PNG (default 96 dpi, at most 600), then { page, label, caption, area, fitted, kind, name?, number?, warnings? }: the target page (1-based), its label, the window's caption (\"Equation 4.7 · page 12\"), the area in points from its top-left, whether it is the block, the hyperref kind (equation, citation, section, theorem_like, figure, table, item, page, unknown), the destination's name and the number it gives. A link to a web address, another file or a layer change has no preview. Does not modify the document.")
+            .ro()
+            .with(schema(json!({ "doc": doc(), "page": { "type": "integer", "minimum": 1 }, "index": { "type": "integer", "minimum": 1 }, "dest": { "type": "string", "description": "A named destination, instead of page and index." }, "fit": { "type": "boolean", "description": "Show the block the destination names (default true), not the fixed band." }, "dpi": { "type": "number", "minimum": 1, "maximum": 600 } }), &["doc"])),
+        t("dest_list", "List named destinations", "The document's named destinations (ISO 32000-2 12.3.2.4), as LaTeX's hyperref writes one for every reference target: name, page (1-based), page_label, destination (where on the page, as link_list reports it), kind (equation, citation, section, theorem_like, figure, table, item, page or unknown, from the name) and number (from the name, when it follows hyperref's counter.number pattern). Theorem-like names cannot tell a lemma from a theorem when they share a counter. In page order, top to bottom. At most limit (default 1000, up to 10000) from from (1-based, default 1); next_from gives where the next call starts. left_out counts names not listed (too long, or past 100000), unresolved those that go to no page of the document. Does not modify the document.")
+            .ro()
+            .with(schema(json!({ "doc": doc(), "from": { "type": "integer", "minimum": 1 }, "limit": { "type": "integer", "minimum": 1, "maximum": 10000 } }), &["doc"])),
+        t("link_open", "Open a linked PDF", "Follow a local GoToR link in FreakReader: open the referenced PDF as a new document, respecting --root. page and index use link_list numbering. A named destination is looked up in the target, as the app does; one the target doesn't define is reported with a warning. Absolute file specifications require allow_absolute: true after reviewing the target; relative links need no opt-in.")
             .with(schema(
                 json!({ "doc": doc(), "page": { "type": "integer", "minimum": 1 }, "index": { "type": "integer", "minimum": 1 }, "password": { "type": "string", "description": "Optional password for the linked PDF." }, "allow_absolute": { "type": "boolean", "description": "Explicitly allow an absolute local GoToR target (default false). Existing validation and --root confinement still apply." } }),
                 &["doc", "page", "index"],
@@ -943,7 +1041,7 @@ pub fn tools() -> Vec<ToolDef> {
             "Add a comment as Acrobat's commenting tools do. Geometry is in points with the origin at the top-left of the displayed page, y down (as in page_render images at 72 dpi and text_find rects). \
              note: `at` [x, y] (icon top-left). stamp: `at` [x, y] (its centre) and `stamp`: approved, completed, confidential, draft, final, for comment, for public release, information only, not approved, not for public release, preliminary results, void, accepted, initial here, rejected, sign here, witness; dynamic: true for the dynamic approved/confidential/received/reviewed/revised stamps with a By … at … line. highlight/underline/strikeout/squiggly: `find` (text on the page to mark; every match with all: true) or `quads`. \
              rectangle/oval/textbox: `rect` [x0, y0, x1, y1]. line/arrow: `from`, `to`. Optional `endings` (two names: start, end) for a line, arrow or polyline, or one name for a callout: None, Square, Circle, Diamond, OpenArrow, ClosedArrow, Butt, ROpenArrow, RClosedArrow, Slash. An arrow without endings is None then OpenArrow. ink: `strokes` [[[x, y], …], …]. \
-             polygon/cloud/polyline (connected lines): `points` [[x, y], …]. callout: `rect` (its text box), `to` (the point the arrow touches), optional `knee`. caret (inserted text): `at`, the insertion point on the baseline. replace (Replace Text): `find` or `quads` like highlight, `contents` the replacement. attachment: `path` (the file), `at`, optional `icon` (PushPin, Paperclip, Graph, Tag). Undoable. Thai in a text box or callout is drawn from PdfCraft's built-in Thai face (a build without one refuses it). Other text a text box, callout or stamp draws in the standard fonts that they can't draw (Chinese, Greek) is saved as typed and drawn as `?`; `warnings` in the result says so.",
+             polygon/cloud/polyline (connected lines): `points` [[x, y], …]. callout: `rect` (its text box), `to` (the point the arrow touches), optional `knee`. caret (inserted text): `at`, the insertion point on the baseline. replace (Replace Text): `find` or `quads` like highlight, `contents` the replacement. attachment: `path` (the file), `at`, optional `icon` (PushPin, Paperclip, Graph, Tag). Undoable. Thai in a text box or callout is drawn from FreakReader's built-in Thai face (a build without one refuses it). Other text a text box, callout or stamp draws in the standard fonts that they can't draw (Chinese, Greek) is saved as typed and drawn as `?`; `warnings` in the result says so.",
         )
         .with(schema(
             json!({
@@ -987,7 +1085,7 @@ pub fn tools() -> Vec<ToolDef> {
             comment_ref(json!({ "status": { "type": "string", "enum": ["none", "accepted", "rejected", "cancelled", "completed"] }, "author": { "type": "string" } })),
             &["doc", "status"],
         )),
-        t("sign_list", "List and validate signatures", "Every signature field with its validation: status (valid, unknown = intact but the signer isn't trusted, invalid, unsigned), signer and certificate, date, reason, location, certification level, page and rect, whether PdfCraft draws that state into the signature's own appearance as displayed (verdict_shown; never written to the file), the revision it covers and changes made after signing (none, allowed, disallowed), with Acrobat-style explanations.")
+        t("sign_list", "List and validate signatures", "Every signature field with its validation: status (valid, unknown = intact but the signer isn't trusted, invalid, unsigned), signer and certificate, date, reason, location, certification level, page and rect, whether FreakReader draws that state into the signature's own appearance as displayed (verdict_shown; never written to the file), the revision it covers and changes made after signing (none, allowed, disallowed), with Acrobat-style explanations.")
             .ro()
             .with(schema(json!({ "doc": doc() }), &["doc"])),
         t("sign_id_create", "Create a digital ID", "Create a self-signed digital ID and save it as a password-protected .p12 file (Acrobat: Configure a new digital ID ▸ Create a new digital ID ▸ Save to file). Default key: 2048-bit RSA, valid 5 years.").with(schema(
@@ -999,7 +1097,7 @@ pub fn tools() -> Vec<ToolDef> {
                 "country": { "type": "string", "description": "Two-letter country code." },
                 "key": { "type": "string", "enum": ["rsa2048", "rsa3072", "rsa4096", "p256"] },
                 "years": { "type": "integer", "minimum": 1, "maximum": 50 },
-                "password": { "type": "string", "minLength": pdfcraft_engine::sign::pkcs12::MIN_PASSWORD_CHARS },
+                "password": { "type": "string", "minLength": freakreader_engine::sign::pkcs12::MIN_PASSWORD_CHARS },
                 "path": { "type": "string", "description": "The .p12 file to write." },
             }),
             &["name", "password", "path"],
@@ -1087,16 +1185,17 @@ pub fn tools() -> Vec<ToolDef> {
         t("comments_hide", "Hide all comments", "Hide or show every comment on the page (fields and links still draw). A view setting: the file doesn't change.")
             .cmd("comment.hide_all")
             .with(schema(json!({ "doc": doc(), "hidden": { "type": "boolean", "description": "Default true." } }), &["doc"])),
-        t("view_reading_colors", "Set reading colours", "Set the document's reading colours (Acrobat's Replace Document Colors, in the Reading Options): solid text and line-art paints are remapped for readability and the page clears to the background colour in page_render. A view setting: the file doesn't change. mode is one of: off, black-on-white, white-on-black, yellow-on-black, green-on-black, or custom (which takes text and background as #RRGGBB). only_black maps only near-black paints (default false) and line_art also maps line-art paints (default true); both override the mode's preset. A flag that differs from the mode's preset default makes the returned mode read custom, because the resulting params no longer match any preset. Returns the resulting setting.")
+        t("view_reading_colors", "Set reading colours", "Set the document's reading colours (Acrobat's Replace Document Colors, in the Reading Options): solid text and line-art paints are remapped for readability and the page clears to the background colour in page_render. A view setting: the file doesn't change. mode is one of: off, dark (the dark mode: every paint keeps its hue and only its lightness turns over, light text on a dark page, while pictures, shadings and comments keep their own colours; gamma from 0.5 to 2.5, default 1, shapes the rendered tones between page and text outside pictures, higher making text bolder and brighter, and text and background, when given, replace its two ends), black-on-white, white-on-black, yellow-on-black, green-on-black, or custom (which takes text and background as #RRGGBB). only_black maps only near-black paints (default false) and line_art also maps line-art paints (default true); both override the mode's preset. A flag that differs from the mode's preset default makes the returned mode read custom, because the resulting params no longer match any preset. Returns the resulting setting.")
             .cmd("a11y.reading_options")
             .with(schema(
                 json!({
                     "doc": doc(),
-                    "mode": { "type": "string", "enum": ["off", "black-on-white", "white-on-black", "yellow-on-black", "green-on-black", "custom"] },
+                    "mode": { "type": "string", "enum": ["off", "dark", "black-on-white", "white-on-black", "yellow-on-black", "green-on-black", "custom"] },
                     "text": { "type": "string", "description": "With mode custom: the text colour, #RRGGBB." },
                     "background": { "type": "string", "description": "With mode custom: the background colour, #RRGGBB." },
                     "only_black": { "type": "boolean", "description": "Map only near-black paints. Default false." },
                     "line_art": { "type": "boolean", "description": "Also map line-art paints. Default true." },
+                    "gamma": { "type": "number", "minimum": 0.5, "maximum": 2.5, "description": "With mode dark: shapes the rendered tones between page and text, pictures aside, 0.5 to 2.5 (default 1; higher makes text bolder and brighter)." },
                 }),
                 &["doc", "mode"],
             )),
@@ -1218,9 +1317,28 @@ pub fn tools() -> Vec<ToolDef> {
             &["doc"],
         )),
         t(
+            "page_split_spreads",
+            "Split two-page spreads",
+            "Turn each page that holds two book pages side by side (a scanned spread) into two pages, first the left half then the right (order \"rtl\": right first). Each half is a crop box on the same page content, so nothing is re-encoded and the scan stays once in the file; the other half is still in the file behind each crop box, as with page_set_box. Pages: the range given (default all); with landscape_only (default true) only pages whose width ÷ height as displayed is above min_ratio (default 1.2), so covers and plates are left alone; a portrait page is split only when named in pages with landscape_only false. position: \"auto\" (default) finds the gutter in a 100 dpi render, the emptiest column in the middle 40% of the width, or the centre when none stands out (each split says which, with a confidence); or a fraction of the width from the left edge, 0.1 to 0.9. margin: points each half keeps from the split line (default 0). Annotations go to the half that holds them; one across the line is on both. Bookmarks, links, named destinations and page labels that went to a split page go to its first half; the second half takes the next label of its range. dry_run: true only reports where each page would be split. One undo step; a failure on any page leaves the document unchanged.",
+        )
+        .cmd("page.split_spreads")
+        .with(schema(
+            json!({
+                "doc": doc(),
+                "pages": pages("to consider (default: all)"),
+                "landscape_only": { "type": "boolean" },
+                "min_ratio": { "type": "number", "minimum": 1, "maximum": 10 },
+                "position": { "description": "\"auto\" or a fraction of the width, 0.1 to 0.9" },
+                "margin": { "type": "number", "minimum": 0, "maximum": 1000 },
+                "order": { "type": "string", "enum": ["ltr", "rtl"] },
+                "dry_run": { "type": "boolean" },
+            }),
+            &["doc"],
+        )),
+        t(
             "doc_header_footer",
             "Add header and footer",
-            "Add a header and/or footer to pages. Text boxes: header_left/center/right, footer_left/center/right. Tokens: <<1>> page number, <<n>> page count, <<1 of n>>, <<Page 1 of n>>, <<1/n>>, dates <<m/d/yyyy>> <<yyyy-mm-dd>> <<mmmm d, yyyy>> <<dd.mm.yyyy>> (and more), Bates <<Bates Number#6#1#PREFIX#SUFFIX>>. shrink: true scales the page content down evenly into the room the header and footer leave free, so they don't cover it. font: Helvetica (default), Times or Courier; Thai is drawn from PdfCraft's built-in Thai face beside it (a build without one refuses it). replace: true swaps out existing ones (Update). Undoable.",
+            "Add a header and/or footer to pages. Text boxes: header_left/center/right, footer_left/center/right. Tokens: <<1>> page number, <<n>> page count, <<1 of n>>, <<Page 1 of n>>, <<1/n>>, dates <<m/d/yyyy>> <<yyyy-mm-dd>> <<mmmm d, yyyy>> <<dd.mm.yyyy>> (and more), Bates <<Bates Number#6#1#PREFIX#SUFFIX>>. shrink: true scales the page content down evenly into the room the header and footer leave free, so they don't cover it. font: Helvetica (default), Times or Courier; Thai is drawn from FreakReader's built-in Thai face beside it (a build without one refuses it). replace: true swaps out existing ones (Update). Undoable.",
         )
         .cmd("edit.header_footer")
         .with(schema(
@@ -1239,7 +1357,7 @@ pub fn tools() -> Vec<ToolDef> {
             }),
             &["doc"],
         )),
-        t("doc_watermark", "Add watermark", "Add a watermark to pages: text, or a picture from `file` (an image, or page `file_page` of a PDF) at `scale` of the page (default 0.5); rotated (degrees counter-clockwise, default 45), semi-transparent (opacity 0–1, default 0.5), text fitted to the page unless font_size is given (Thai drawn from PdfCraft's built-in Thai face; a build without one refuses it), on top unless behind: true; moved from the page centre by `offset_x` (right) and `offset_y` (up) points (default 0). replace: true swaps out existing ones. Undoable.")
+        t("doc_watermark", "Add watermark", "Add a watermark to pages: text, or a picture from `file` (an image, or page `file_page` of a PDF) at `scale` of the page (default 0.5); rotated (degrees counter-clockwise, default 45), semi-transparent (opacity 0–1, default 0.5), text fitted to the page unless font_size is given (Thai drawn from FreakReader's built-in Thai face; a build without one refuses it), on top unless behind: true; moved from the page centre by `offset_x` (right) and `offset_y` (up) points (default 0). replace: true swaps out existing ones. Undoable.")
             .cmd("edit.watermark")
             .with(schema(
                 json!({
@@ -1284,7 +1402,7 @@ pub fn tools() -> Vec<ToolDef> {
             .ro()
             .cmd("edit.background")
             .with(schema(json!({ "doc": doc(), "pages": pages("to check (default: all)") }), &["doc"])),
-        t("doc_remove_marks", "Remove header & footer, watermark, background or printer marks", "Remove every header and footer, watermark, background or printer marks PdfCraft (or a compatible tool) added. Undoable.")
+        t("doc_remove_marks", "Remove header & footer, watermark, background or printer marks", "Remove every header and footer, watermark, background or printer marks FreakReader (or a compatible tool) added. Undoable.")
             .destructive()
             .with(schema(json!({ "doc": doc(), "kind": { "type": "string", "enum": ["header_footer", "watermark", "background", "printer_marks"] } }), &["doc", "kind"])),
         t("doc_export_images", "Export pages as images", "Write pages as PNG, JPEG or TIFF files (`<name>_page_<n>.png|jpg|tif`) into a folder, at a resolution (default 150 dpi). JPEG and TIFF are flattened onto white paper. A page too large for the renderer at that resolution is drawn at the most it allows, listed in `lower_dpi` ({page, dpi}). Includes unsaved edits.")
@@ -1527,7 +1645,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "pages": pages("to recognise (default: all)"),
                     "dpi": { "type": "number", "minimum": 72, "maximum": 600, "description": "Resolution pages are read at (default 300; a scanned page is read at most at its own resolution)." },
                     "language": { "type": "string", "enum": language_enum(), "description": "Document language (default en)." },
-                    "engine": { "type": "string", "enum": ["auto", "ocrs", "tesseract"], "description": "Which engine reads the pages (default ocrs). auto: ocrs first and tesseract as the second engine, combined by strategy (only the engines that can run take part)." },
+                    "engine": { "type": "string", "enum": ["auto", "ppocr", "tesseract"], "description": "Which engine reads the pages (default ppocr, the built-in PP-OCR engine). auto: ppocr first and tesseract as the second engine, combined by strategy (only the engines that can run take part)." },
                     "strategy": { "type": "string", "enum": ["primary", "confidence", "rover"], "description": "How two engines' readings combine: primary = the first engine alone; confidence = the second engine joins when the first reading's mean confidence is under 70 or unknown; rover = both always read, merged. Default: confidence with engine auto, primary otherwise." },
                     "output_mode": { "type": "string", "enum": ["searchable", "editable"], "description": "searchable (default): invisible text over the pages of the open document. editable: a NEW <document>_ocr-style file of visible text written to out; the source is not touched." },
                     "out": { "type": "string", "description": "Where the editable output is written (required with output_mode editable; a new file: never the source path, never an existing file)." },
@@ -1552,7 +1670,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "pages": pages("to read (default: all)"),
                     "dpi": { "type": "number", "minimum": 72, "maximum": 600 },
                     "language": { "type": "string", "enum": language_enum() },
-                    "engine": { "type": "string", "enum": ["auto", "ocrs", "tesseract"] },
+                    "engine": { "type": "string", "enum": ["auto", "ppocr", "tesseract"] },
                     "strategy": { "type": "string", "enum": ["primary", "confidence", "rover"] },
                     "auto_rotate": { "type": "boolean" },
                     "deskew": { "type": "boolean" },
@@ -1562,6 +1680,21 @@ pub fn tools() -> Vec<ToolDef> {
                     "force_ocr": { "type": "boolean", "description": "Read pages even when the skip options would leave them alone (default false)." },
                 }),
                 &["doc"],
+            )),
+        t("ocr_area_text", "Recognize text in an area", "Edit ▸ Recognize text in area: the text inside region ([x0, y0, x1, y1] in points from the top-left of the displayed page) of one page. Where the page has its own text there, that text is returned as it is (source text_layer: it is already selectable, nothing is recognised); otherwise just that area is rendered and read with the engine and language given (source: the engine's id), with the word count and the lowest confidence band among the words (high >= 90, medium 70–89, low < 70). Changes nothing; refused when the document forbids copying. Needs the engines for areas without text (ocr_status).")
+            .ro()
+            .cmd("edit.recognize_area")
+            .with(schema(
+                json!({
+                    "doc": doc(),
+                    "page": { "type": "integer", "minimum": 1 },
+                    "region": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4, "description": "[x0, y0, x1, y1] in points from the top-left of the displayed page." },
+                    "dpi": { "type": "number", "minimum": 72, "maximum": 600, "description": "Resolution the area is read at (default 300; a scan is read at most at its own resolution)." },
+                    "language": { "type": "string", "enum": language_enum() },
+                    "engine": { "type": "string", "enum": ["auto", "ppocr", "tesseract"] },
+                    "strategy": { "type": "string", "enum": ["primary", "confidence", "rover"] },
+                }),
+                &["doc", "page", "region"],
             )),
         t("ocr_review_apply", "Apply or discard reviewed OCR words", "Accept corrected recognition from ocr_words retain_review. Corrections use 1-based page/word positions and text only; empty text removes a word, omitted words keep their original text and boxes. The stored document guard refuses stale, foreign or consumed reviews. Searchable output is one undoable step; editable requires out and writes a new document (out must not exist yet; the review is kept when it does). discard releases the review without applying it. Input is capped at 65536 words and 4 MiB, never truncated.")
             .cmd("ocr.correct")
@@ -1579,7 +1712,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "folder": { "type": "string" },
                     "dpi": { "type": "number", "minimum": 72, "maximum": 600 },
                     "language": { "type": "string", "enum": language_enum() },
-                    "engine": { "type": "string", "enum": ["auto", "ocrs", "tesseract"] },
+                    "engine": { "type": "string", "enum": ["auto", "ppocr", "tesseract"] },
                     "strategy": { "type": "string", "enum": ["primary", "confidence", "rover"] },
                     "skip_text_pages": { "type": "boolean", "description": "Leave pages that already contain text alone (default true)." },
                     "skip_text_files": { "type": "boolean", "description": "Leave whole files that already contain text alone (default false)." },
@@ -1591,7 +1724,7 @@ pub fn tools() -> Vec<ToolDef> {
                 }),
                 &["paths", "folder"],
             )),
-        t("ocr_status", "OCR status", "Whether text recognition is available, where it looks for models (release packages include them; a source build fetches them with `cargo xtask models`; PDFCRAFT_MODELS overrides), its languages, and the engines: ocrs (built in, models) and tesseract (an installed program, with its path).")
+        t("ocr_status", "OCR status", "Whether text recognition is available, where it looks for models (release packages include them; a source build fetches them with `cargo xtask models`; FREAKREADER_MODELS overrides), its languages, and the engines: ppocr (built in, the PP-OCR models) and tesseract (an installed program, with its path).")
             .ro()
             .cmd("ocr.recognize")
             .with(schema(json!({}), &[])),
@@ -1612,7 +1745,7 @@ pub fn tools() -> Vec<ToolDef> {
         t(
             "fill_sign_add",
             "Fill & Sign: type text or place a mark",
-            "Fill in a form that has no fields, as Acrobat's Fill & Sign does: type text (`text`, default 10 pt; `font_size` 4–300 pt; optional `color` as #RRGGBB for text/date, default black; `border` 0–12 pt around it, default none, in its colour or `border_color`), place a check, cross, dot or line, today's date (in Preferences ▸ Date format, see fill_sign_date_format, or `format`; `font_size` also applies), or a signature or initials (either `text` drawn in a script font, or `path` to a local PNG/JPEG image up to 4 MiB and 32 megapixels, scaled down to 4 megapixels, preserving transparency; with `scan: true`, `path` is instead a photo of a signature on paper, within the same limits: the signature is found, and the paper, shadows and table around it are removed, with `sensitivity` 0–100, default 50, picking up fainter ink when higher). `at` [x, y] is in points from the top-left of the page: text's top-left, mark's centre, signature's left edge centred vertically. Image signatures fit within 150 pt wide and 32 pt tall (24 pt for initials). Creates movable, undoable annotations. Typed Thai is drawn from PdfCraft's built-in Thai face (a build without one refuses it); other typed text the standard fonts can't draw is saved and drawn as `?` (`warnings` in the result says so); a typed signature neither the script font nor its fallback can draw is refused (pass `path` instead).",
+            "Fill in a form that has no fields, as Acrobat's Fill & Sign does: type text (`text`, default 10 pt; `font_size` 4–300 pt; optional `color` as #RRGGBB for text/date, default black; `border` 0–12 pt around it, default none, in its colour or `border_color`), place a check, cross, dot or line, today's date (in Preferences ▸ Date format, see fill_sign_date_format, or `format`; `font_size` also applies), or a signature or initials (either `text` drawn in a script font, or `path` to a local PNG/JPEG image up to 4 MiB and 32 megapixels, scaled down to 4 megapixels, preserving transparency; with `scan: true`, `path` is instead a photo of a signature on paper, within the same limits: the signature is found, and the paper, shadows and table around it are removed, with `sensitivity` 0–100, default 50, picking up fainter ink when higher). `at` [x, y] is in points from the top-left of the page: text's top-left, mark's centre, signature's left edge centred vertically. Image signatures fit within 150 pt wide and 32 pt tall (24 pt for initials). Creates movable, undoable annotations. Typed Thai is drawn from FreakReader's built-in Thai face (a build without one refuses it); other typed text the standard fonts can't draw is saved and drawn as `?` (`warnings` in the result says so); a typed signature neither the script font nor its fallback can draw is refused (pass `path` instead).",
         )
         .cmd("sign.fill.text")
         .with(schema(
@@ -1695,7 +1828,7 @@ pub fn tools() -> Vec<ToolDef> {
             .ro()
             .cmd("edit.edit_text")
             .with(schema(json!({ "doc": doc(), "page": { "type": "integer", "minimum": 1 } }), &["doc", "page"])),
-        t("image_edit", "Edit an image", "Change one of a page's images (number from page_images): action move (rect: new full placement box in top-left-origin points, based on page_images.rect), crop (rect: the part to keep, top-left-origin points; the pixels stay in place and page_images.visible_rect shows the result; a later move carries the crop along), remove_crop (remove a crop created by PdfCraft while preserving clipping paths from the original document), rotate (quarters clockwise, default 1), rotate_by (degrees: any angle clockwise about the visible centre; the box in page_images then becomes the turned image's bounding box), transform (matrix: 6 numbers [a, b, c, d, e, f] in top-left-origin points, applied after the current placement so a point (x, y) of the image moves to (a·x + c·y + e, b·x + d·y + f); finite, with a·d − b·c not 0; the box in page_images becomes the transformed image's bounding box), flip_horizontal (reflect left/right on the displayed page), flip_vertical (reflect top/bottom on the displayed page; both flip actions follow the page rotation), replace (path: an image file, drawn in the same place), delete, ungroup (Form artwork only: its content is drawn in place, so its text becomes editable with text_paragraphs/text_edit and its pictures separate; refused for knockout groups and for transparency groups that blend inside, are drawn translucent or blend in a colour space other than the page's, which would composite differently, and for forms whose /DefaultGray, /DefaultRGB or /DefaultCMYK the page doesn't share, which would stop remapping their colours), or arrange: bring_to_front, send_to_back, bring_forward, send_backward (reorder stacking order among content on the page; errors when the image is already at the requested limit; arranging an added image converts it into an ordinary page image). Undoable. The selected image crop transforms with its pixels, isolating shared path scopes while retaining neighboring painting. Text-outline clips return a clear error. Rotation/flip use the visible centre. Form artwork supports move/resize/rotate/flip/delete as a group; replace and image_save only support raster images.")
+        t("image_edit", "Edit an image", "Change one of a page's images (number from page_images): action move (rect: new full placement box in top-left-origin points, based on page_images.rect), crop (rect: the part to keep, top-left-origin points; the pixels stay in place and page_images.visible_rect shows the result; a later move carries the crop along), remove_crop (remove a crop created by FreakReader while preserving clipping paths from the original document), rotate (quarters clockwise, default 1), rotate_by (degrees: any angle clockwise about the visible centre; the box in page_images then becomes the turned image's bounding box), transform (matrix: 6 numbers [a, b, c, d, e, f] in top-left-origin points, applied after the current placement so a point (x, y) of the image moves to (a·x + c·y + e, b·x + d·y + f); finite, with a·d − b·c not 0; the box in page_images becomes the transformed image's bounding box), flip_horizontal (reflect left/right on the displayed page), flip_vertical (reflect top/bottom on the displayed page; both flip actions follow the page rotation), replace (path: an image file, drawn in the same place), delete, ungroup (Form artwork only: its content is drawn in place, so its text becomes editable with text_paragraphs/text_edit and its pictures separate; refused for knockout groups and for transparency groups that blend inside, are drawn translucent or blend in a colour space other than the page's, which would composite differently, and for forms whose /DefaultGray, /DefaultRGB or /DefaultCMYK the page doesn't share, which would stop remapping their colours), or arrange: bring_to_front, send_to_back, bring_forward, send_backward (reorder stacking order among content on the page; errors when the image is already at the requested limit; arranging an added image converts it into an ordinary page image). Undoable. The selected image crop transforms with its pixels, isolating shared path scopes while retaining neighboring painting. Text-outline clips return a clear error. Rotation/flip use the visible centre. Form artwork supports move/resize/rotate/flip/delete as a group; replace and image_save only support raster images.")
             .cmd("edit.edit_text")
             .with(schema(
                 json!({
@@ -1735,7 +1868,7 @@ pub fn tools() -> Vec<ToolDef> {
             .ro()
             .cmd("edit.edit_text")
             .with(schema(json!({ "doc": doc(), "page": { "type": "integer", "minimum": 1 }, "paragraph": { "type": "integer", "minimum": 1 }, "text": { "type": "string" }, "size": { "type": "number" }, "width": { "type": "number" }, "font_resource":{"type":"string"}, "ranges":{"type":"array","maxItems":1024,"items":{"type":"object"}} }), &["doc", "page", "paragraph"])),
-        t("text_edit", "Edit text", "Replace the text of one paragraph (paragraph, from text_paragraphs: rewrapped to the paragraph's width with its line spacing) or one line (line, from text_lines) in place, keeping position, size and colour. For a mixed-style region, editor_text supplies visual row breaks; surviving text keeps its source-run styles and inserted text inherits the surrounding run. For a paragraph, also change its formatting: font (helvetica, times, courier) with bold/italic, size (points), color (#rrggbb), align (left, center, right, justify), underline, line_spacing (× size), char_spacing (points) and scale (horizontal, percent), or move it (dx, dy in points; up is +dy) and rewrap it to a new width (points); text may then be omitted. Its own font is reused when it can show every character and no font/weight change is requested; otherwise it uses a standard font matching the source style or, for text no standard font can show, real fallback outlines from PdfCraft's own faces, from the one that has every character: the craft-fonts Japanese faces (Mincho/Gothic matching the requested/source family and available weight) or, behind them, the bundled Inter face, which carries the Latin, Greek and Cyrillic letters they lack (Uzbek қ, Kazakh ә). The result shows the font used, and for a paragraph its text unless the document's security doesn't allow copying. Missing Japanese weights use Regular, not synthetic bold; the small web build has only Gothic Regular. Paragraph bold may be set without font to keep the source family. Text that no available font can show is refused. A paragraph number is refused when an earlier edit merged that paragraph into a neighbour (list the page again); the result's stale_paragraphs names the numbers gone. Undoable.")
+        t("text_edit", "Edit text", "Replace the text of one paragraph (paragraph, from text_paragraphs: rewrapped to the paragraph's width with its line spacing) or one line (line, from text_lines) in place, keeping position, size and colour. For a mixed-style region, editor_text supplies visual row breaks; surviving text keeps its source-run styles and inserted text inherits the surrounding run. For a paragraph, also change its formatting: font (helvetica, times, courier) with bold/italic, size (points), color (#rrggbb), align (left, center, right, justify), underline, line_spacing (× size), char_spacing (points) and scale (horizontal, percent), or move it (dx, dy in points; up is +dy) and rewrap it to a new width (points); text may then be omitted. Its own font is reused when it can show every character and no font/weight change is requested; otherwise it uses a standard font matching the source style or, for text no standard font can show, real fallback outlines from FreakReader's own faces, from the one that has every character: the craft-fonts Japanese faces (Mincho/Gothic matching the requested/source family and available weight) or, behind them, the bundled Inter face, which carries the Latin, Greek and Cyrillic letters they lack (Uzbek қ, Kazakh ә). The result shows the font used, and for a paragraph its text unless the document's security doesn't allow copying. Missing Japanese weights use Regular, not synthetic bold; the small web build has only Gothic Regular. Paragraph bold may be set without font to keep the source family. Text that no available font can show is refused. A paragraph number is refused when an earlier edit merged that paragraph into a neighbour (list the page again); the result's stale_paragraphs names the numbers gone. Undoable.")
             .cmd("edit.edit_text")
             .with(schema(
                 json!({ "doc": doc(), "page": { "type": "integer", "minimum": 1 }, "line": { "type": "integer", "minimum": 1 },
@@ -1806,13 +1939,13 @@ pub fn tools() -> Vec<ToolDef> {
         t(
             "xfa_to_static",
             "Convert an XFA form to a static form",
-            "Make an XFA form an ordinary PDF form: the XFA packets (template, data, scripts) and PdfCraft's private keys go; the pages as laid out and the fields with their values stay, so every viewer shows the same form and none lays it out again. Its scripts no longer run. Undoable until saved.",
+            "Make an XFA form an ordinary PDF form: the XFA packets (template, data, scripts) and FreakReader's private keys go; the pages as laid out and the fields with their values stay, so every viewer shows the same form and none lays it out again. Its scripts no longer run. Undoable until saved.",
         )
         .destructive()
         .with(schema(json!({ "doc": doc() }), &["doc"])),
         t("edit_undo", "Undo", "Undo the last edit of a document.").cmd("edit.undo").with(schema(json!({ "doc": doc() }), &["doc"])),
         t("edit_redo", "Redo", "Redo the last undone edit of a document.").cmd("edit.redo").with(schema(json!({ "doc": doc() }), &["doc"])),
-        t("command_list", "List commands", "Every registered PdfCraft command with its menu, shortcut, whether it is enabled now, and the tool that automates it.")
+        t("command_list", "List commands", "Every registered FreakReader command with its menu, shortcut, whether it is enabled now, and the tool that automates it.")
             .ro()
             .with(schema(json!({ "doc": doc(), "filter":{"type":"string"}, "enabled_only":{"type":"boolean"} }), &[])),
         t("command_run", "Run a command", "Run a registry command through its headless tool. Pass that tool's arguments in params (see command_list). Unknown params are ignored with warnings; path confinement still applies.")

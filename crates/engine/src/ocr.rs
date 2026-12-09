@@ -11,12 +11,13 @@ use std::sync::{Arc, Mutex};
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::{Duration, Instant};
 
-use pdfcraft_render::text::TextFilter;
-use pdfcraft_render::{PageInfo, PageRenderer, RenderConfig, RenderRequest, RequestKind};
+use freakreader_render::text::TextFilter;
+use freakreader_render::{PageInfo, PageRenderer, RenderConfig, RenderRequest, RequestKind};
 
-pub use pdfcraft_ocr::{
-    ConfidenceBand, DETECTION_MODEL, LANGUAGES, Line, MergeStrategy, Models, Ocr, OcrError, OcrImage, PlacedWord, RECOGNITION_MODEL, Recognizer,
-    StrategyOutcome, Word, band_for, is_suspect, lines_from_json, low_confidence,
+pub use freakreader_ocr::ppocr::ENGINE_ID;
+pub use freakreader_ocr::{
+    ConfidenceBand, DETECTION_MODEL, LANGUAGES, Line, MergeStrategy, Models, Ocr, OcrError, OcrImage, PlacedWord, RECOGNITION_DICTIONARY,
+    RECOGNITION_MODEL, Recognizer, StrategyOutcome, Word, band_for, is_suspect, lines_from_json, low_confidence,
 };
 
 use crate::{DocId, Edit, EditError, Session};
@@ -29,14 +30,14 @@ pub fn validate_ocr_words<'a>(words: impl IntoIterator<Item = &'a PlacedWord>) -
     layer::validate_words(words).map_err(|e| e.to_string())
 }
 
-/// Which recognition engine to use. The default is ocrs, the pure-Rust engine; "Automatic" is
-/// an ensemble — ocrs reading first, Tesseract as a second opinion, merged per the strategy —
+/// Which recognition engine to use. The default is PP-OCR, the built-in engine; "Automatic" is
+/// an ensemble — PP-OCR reading first, Tesseract as a second opinion, merged per the strategy —
 /// when both are available.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum EngineChoice {
-    /// The pure-Rust ocrs engine (the default).
+    /// The built-in PP-OCR engine (the default).
     #[default]
-    Ocrs,
+    PpOcr,
     /// The installed `tesseract` binary, as an external process.
     Tesseract,
     /// Ensemble: the default engine first, the other one as a secondary when available.
@@ -44,13 +45,14 @@ pub enum EngineChoice {
 }
 
 impl EngineChoice {
-    /// Parse a choice; unknown names fall back to the default (ocrs), like Acrobat's dialogs
+    /// Parse a choice; unknown names fall back to the default (PP-OCR), like Acrobat's dialogs
     /// fall back for unknown persisted values.
     pub fn parse(s: &str) -> EngineChoice {
         match s.trim().to_ascii_lowercase().as_str() {
             "tesseract" => EngineChoice::Tesseract,
             "auto" | "automatic" | "ensemble" => EngineChoice::Auto,
-            _ => EngineChoice::Ocrs,
+            // Everything else, including the retired "ocrs" a saved setting may still name.
+            _ => EngineChoice::PpOcr,
         }
     }
 
@@ -60,14 +62,14 @@ impl EngineChoice {
     pub fn default_strategy(self) -> MergeStrategy {
         match self {
             EngineChoice::Auto => MergeStrategy::ConfidenceWeighted,
-            EngineChoice::Ocrs | EngineChoice::Tesseract => MergeStrategy::PrimaryOnly,
+            EngineChoice::PpOcr | EngineChoice::Tesseract => MergeStrategy::PrimaryOnly,
         }
     }
 
     /// The name settings and tools use for this choice.
     pub fn name(self) -> &'static str {
         match self {
-            EngineChoice::Ocrs => "ocrs",
+            EngineChoice::PpOcr => ENGINE_ID,
             EngineChoice::Tesseract => "tesseract",
             EngineChoice::Auto => "auto",
         }
@@ -108,7 +110,8 @@ impl OutputMode {
 pub struct OcrSettings {
     /// Resolution pages are rendered at for recognition (Acrobat's "Downsample to" choices).
     pub dpi: f32,
-    /// Language code from [`LANGUAGES`] (the models read the Latin alphabet, whatever this says).
+    /// Language code from [`LANGUAGES`]: it picks the PP-OCR recogniser (Latin, Greek, Chinese)
+    /// and the Tesseract language pack.
     pub language: String,
     /// Leave pages that already have text alone (Acrobat reports "page contains renderable
     /// text" and skips them). When `false`, such pages are read too (a picture on a page that
@@ -148,7 +151,7 @@ pub struct OcrSettings {
     /// to the review overlay's bands, which use [`band_for`]).
     pub low_confidence_threshold: f32,
     /// Where the Tesseract program lives, when the user configured it (a preference — the
-    /// `PDFCRAFT_TESSERACT` environment variable is the fallback in the engine; never taken
+    /// `FREAKREADER_TESSERACT` environment variable is the fallback in the engine; never taken
     /// from document data). A configured path must be absolute to an existing, executable
     /// file; an invalid configuration makes the engine unavailable rather than silently
     /// searching the PATH. `None` means the PATH search decides.
@@ -165,7 +168,7 @@ const SHEET: f32 = 842.0;
 
 /// The text of `page`'s own: its glyphs, without the words drawn as outlines or pictures that only
 /// `/ActualText` names.
-pub(crate) fn own_text(r: &mut PageRenderer, page: usize) -> Result<pdfcraft_render::PageText, String> {
+pub(crate) fn own_text(r: &mut PageRenderer, page: usize) -> Result<freakreader_render::PageText, String> {
     r.filtered_text(page, TextFilter { painted: true, ..Default::default() })
 }
 
@@ -243,7 +246,7 @@ impl OcrPage {
     /// skipped words — which is review state, so this reports the indices and the reviewer
     /// filters them.
     pub fn suspects(&self) -> Vec<usize> {
-        self.words.iter().enumerate().filter(|(_, w)| pdfcraft_ocr::is_suspect(w.confidence)).map(|(i, _)| i).collect()
+        self.words.iter().enumerate().filter(|(_, w)| freakreader_ocr::is_suspect(w.confidence)).map(|(i, _)| i).collect()
     }
 }
 
@@ -255,24 +258,24 @@ pub struct Recognizers {
 }
 
 struct EngineCache {
-    ocrs: Option<Arc<dyn Recognizer>>,
+    ppocr: Option<Arc<dyn Recognizer>>,
 }
 
 /// The engines built so far (see [`recognizers`] and [`install`]).
 static ENGINES: Mutex<Option<EngineCache>> = Mutex::new(None);
 
-/// Share an ocrs recogniser loaded some other way than from the model files [`Models::find`]
+/// Share a PP-OCR recogniser loaded some other way than from the model files [`Models::find`]
 /// looks for: the web build downloads the models and loads them with [`Ocr::from_bytes`]. From
 /// then on [`recognizers`] hands it out and the engine counts as available.
 pub fn install(ocr: Ocr) -> Arc<dyn Recognizer> {
-    let ocrs: Arc<dyn Recognizer> = Arc::new(pdfcraft_ocr::OcrsRecognizer::from_ocr(ocr));
-    ENGINES.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(|| EngineCache { ocrs: None }).ocrs = Some(ocrs.clone());
-    ocrs
+    let ppocr: Arc<dyn Recognizer> = Arc::new(freakreader_ocr::PpOcrRecognizer::from_ocr(ocr));
+    ENGINES.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(|| EngineCache { ppocr: None }).ppocr = Some(ppocr.clone());
+    ppocr
 }
 
-/// Whether an ocrs recogniser has been loaded (from the model files, or by [`install`]).
-fn ocrs_loaded() -> bool {
-    ENGINES.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|c| c.ocrs.is_some())
+/// Whether a PP-OCR recogniser has been loaded (from the model files, or by [`install`]).
+fn ppocr_loaded() -> bool {
+    ENGINES.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|c| c.ppocr.is_some())
 }
 
 /// How long a negative engine probe (no program there) is remembered. A short TTL, not
@@ -311,7 +314,7 @@ static PROBING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 /// static mutex is held while the discovery process runs: the cache is read under the lock,
 /// released for the probe, and the result is written back when it arrives (concurrent probes
 /// of the same location may both run; the last write wins and both answers are valid). A
-/// user-configured path (`settings.tesseract_path`, else the `PDFCRAFT_TESSERACT`
+/// user-configured path (`settings.tesseract_path`, else the `FREAKREADER_TESSERACT`
 /// environment variable) is validated before any process starts; an invalid configuration is
 /// unavailable rather than a PATH fallback. This waits for the probe: the UI thread uses
 /// [`tesseract_engine_now`].
@@ -323,8 +326,8 @@ fn tesseract_engine(configured: Option<&str>) -> Option<Arc<dyn Recognizer>> {
     let key = configured.map(str::to_string);
     // The probe (a `--list-langs` process, up to the timeout) runs outside every static mutex.
     let found = match configured {
-        Some(path) => pdfcraft_ocr::tesseract::TesseractCli::at(std::path::PathBuf::from(path)).map(|t| Arc::new(t) as Arc<dyn Recognizer>),
-        None => pdfcraft_ocr::tesseract::TesseractCli::find().map(|t| Arc::new(t) as Arc<dyn Recognizer>),
+        Some(path) => freakreader_ocr::tesseract::TesseractCli::at(std::path::PathBuf::from(path)).map(|t| Arc::new(t) as Arc<dyn Recognizer>),
+        None => freakreader_ocr::tesseract::TesseractCli::find().map(|t| Arc::new(t) as Arc<dyn Recognizer>),
     };
     *TESSERACT_PROBE.lock().unwrap_or_else(|e| e.into_inner()) = Some(CachedTesseract { key, found: found.clone(), at: Instant::now() });
     found
@@ -364,7 +367,7 @@ fn tesseract_engine_now(configured: Option<&str>) -> Probe {
     };
     if !PROBING.swap(true, std::sync::atomic::Ordering::AcqRel) {
         let configured = configured.map(str::to_string);
-        let started = std::thread::Builder::new().name("pdfcraft-tesseract-probe".into()).spawn(move || {
+        let started = std::thread::Builder::new().name("freakreader-tesseract-probe".into()).spawn(move || {
             let _ = tesseract_engine(configured.as_deref());
             PROBING.store(false, std::sync::atomic::Ordering::Release);
         });
@@ -410,7 +413,7 @@ fn cache_lookup(slot: Option<&CachedTesseract>, configured: Option<&str>, now: I
     }
 }
 
-/// Whether the ocrs models are installed, remembered like the Tesseract probe (found: for the
+/// Whether the PP-OCR models are installed, remembered like the Tesseract probe (found: for the
 /// session; missing: for [`NEGATIVE_TTL`]), so per-frame UI checks do not search the disk.
 #[cfg(not(target_arch = "wasm32"))]
 fn models_installed_cached() -> bool {
@@ -430,7 +433,7 @@ fn models_installed_cached() -> bool {
 /// loaded the ones it downloaded.
 #[cfg(target_arch = "wasm32")]
 fn models_installed_cached() -> bool {
-    ocrs_loaded()
+    ppocr_loaded()
 }
 
 /// The program's `--version` line, remembered per program path for the session (`ocr_status`
@@ -444,7 +447,8 @@ fn tesseract_version(program: &str) -> Option<String> {
     }
     // Validated (absolute, existing, executable) before the process starts; run outside the lock.
     let path = std::path::PathBuf::from(program);
-    let version = pdfcraft_ocr::tesseract::program_is_usable(&path).then(|| pdfcraft_ocr::tesseract::TesseractCli::new(path).version()).flatten();
+    let version =
+        freakreader_ocr::tesseract::program_is_usable(&path).then(|| freakreader_ocr::tesseract::TesseractCli::new(path).version()).flatten();
     let mut cache = VERSIONS.lock().unwrap_or_else(|e| e.into_inner());
     if cache.len() < 16 && !cache.iter().any(|(p, _)| p == program) {
         cache.push((program.to_string(), version.clone()));
@@ -463,7 +467,7 @@ fn tesseract_version(program: &str) -> Option<String> {
 pub fn tesseract_program_path(configured: Option<&str>) -> Option<String> {
     match configured {
         Some(p) => Some(p.to_string()),
-        None => pdfcraft_ocr::tesseract::path_search().map(|p| p.to_string_lossy().into_owned()),
+        None => freakreader_ocr::tesseract::path_search().map(|p| p.to_string_lossy().into_owned()),
     }
 }
 
@@ -478,9 +482,9 @@ pub struct EngineStatus {
     pub version: Option<String>,
 }
 
-/// The engines' status, in the order the Engine dropdown lists them: ocrs (built in), then
+/// The engines' status, in the order the Engine dropdown lists them: PP-OCR (built in), then
 /// tesseract (the external program). Tesseract's availability is judged the same way
-/// [`recognizers`] judges it under the default settings: the `PDFCRAFT_TESSERACT` environment
+/// [`recognizers`] judges it under the default settings: the `FREAKREADER_TESSERACT` environment
 /// variable when set, else the PATH. This waits for the (cached) Tesseract probe; the tools
 /// and tests call it, never the UI thread.
 pub fn engines_status() -> Vec<EngineStatus> {
@@ -492,8 +496,8 @@ pub fn engines_status() -> Vec<EngineStatus> {
 /// takes a location, because an agent must not choose which program runs; the tools report the
 /// default settings.)
 pub fn engines_status_for(settings: &OcrSettings) -> Vec<EngineStatus> {
-    let ocrs = ocrs_loaded() || Models::find().is_some();
-    let mut out = vec![EngineStatus { id: "ocrs", available: ocrs, why_not: (!ocrs).then(models_missing), program: None, version: None }];
+    let ppocr = ppocr_loaded() || Models::find().is_some();
+    let mut out = vec![EngineStatus { id: ENGINE_ID, available: ppocr, why_not: (!ppocr).then(models_missing), program: None, version: None }];
     #[cfg(not(target_arch = "wasm32"))]
     {
         let configured = configured_tesseract(settings);
@@ -529,7 +533,7 @@ fn tesseract_engine(configured: Option<&str>) -> Option<Arc<dyn Recognizer>> {
 /// the fallback (a preference file rarely survives onto another machine). Both are user
 /// choices — this is never taken from document data.
 fn configured_tesseract(settings: &OcrSettings) -> Option<String> {
-    settings.tesseract_path.clone().or_else(|| std::env::var_os("PDFCRAFT_TESSERACT").map(|v| v.to_string_lossy().into_owned()))
+    settings.tesseract_path.clone().or_else(|| std::env::var_os("FREAKREADER_TESSERACT").map(|v| v.to_string_lossy().into_owned()))
 }
 
 /// The engine selector: builds each engine once and hands out the pair `settings.engine`
@@ -539,21 +543,21 @@ pub fn recognizers(settings: &OcrSettings) -> Result<Recognizers, String> {
     // The Tesseract probe (a `--list-langs` process) runs before any static mutex is taken, so
     // recognition on other threads is never blocked behind someone's discovery. A job that
     // names its engines never starts it: only Tesseract and Automatic read anything from it,
-    // so an ocrs-only job pays no process and no wait.
+    // so a PP-OCR-only job pays no process and no wait.
     let configured = configured_tesseract(settings);
     let tesseract =
         if matches!(settings.engine, EngineChoice::Tesseract | EngineChoice::Auto) { tesseract_engine(configured.as_deref()) } else { None };
     let mut slot = ENGINES.lock().unwrap_or_else(|e| e.into_inner());
-    let cache = slot.get_or_insert_with(|| EngineCache { ocrs: None });
-    if cache.ocrs.is_none() {
+    let cache = slot.get_or_insert_with(|| EngineCache { ppocr: None });
+    if cache.ppocr.is_none() {
         // Cheap to re-attempt while the models are missing; expensive work is cached forever.
-        cache.ocrs = pdfcraft_ocr::OcrsRecognizer::find().ok().map(|r| Arc::new(r) as Arc<dyn Recognizer>);
+        cache.ppocr = freakreader_ocr::PpOcrRecognizer::find().ok().map(|r| Arc::new(r) as Arc<dyn Recognizer>);
     }
-    let ocrs = cache.ocrs.clone();
+    let ppocr = cache.ppocr.clone();
     match settings.engine {
-        EngineChoice::Ocrs => Ok(Recognizers { primary: ocrs.ok_or_else(models_missing)?, secondary: None }),
+        EngineChoice::PpOcr => Ok(Recognizers { primary: ppocr.ok_or_else(models_missing)?, secondary: None }),
         EngineChoice::Tesseract => Ok(Recognizers { primary: tesseract.ok_or_else(tesseract_unavailable)?, secondary: None }),
-        EngineChoice::Auto => match (ocrs, tesseract) {
+        EngineChoice::Auto => match (ppocr, tesseract) {
             (Some(p), s) => Ok(Recognizers { primary: p, secondary: s }),
             (None, Some(p)) => Ok(Recognizers { primary: p, secondary: None }),
             (None, None) => Err(models_missing()),
@@ -573,19 +577,19 @@ fn tesseract_unavailable() -> String {
     "the tesseract engine is not available in the web build".into()
 }
 
-/// Why the ocrs engine cannot run, in the end-user wording the UI catalogs translate (the
-/// same text as [`pdfcraft_ocr::OcrError::NoModels`]: no developer commands in front of users).
+/// Why the PP-OCR engine cannot run, in the end-user wording the UI catalogs translate (the
+/// same text as [`freakreader_ocr::OcrError::NoModels`]: no developer commands in front of users).
 fn models_missing() -> String {
-    pdfcraft_ocr::OcrError::NoModels.to_string()
+    freakreader_ocr::OcrError::NoModels.to_string()
 }
 
-/// Whether recognition can run at all: the ocrs models are installed, or (off the web) a
+/// Whether recognition can run at all: the PP-OCR models are installed, or (off the web) a
 /// Tesseract program is found. This may run the Tesseract probe (a process, cached) and so
 /// waits for it: tools and tests call it; the UI asks [`engine_unavailable_reason`], which
 /// never waits.
 pub fn available() -> bool {
-    let configured = std::env::var_os("PDFCRAFT_TESSERACT").map(|v| v.to_string_lossy().into_owned());
-    ocrs_loaded() || Models::find().is_some() || tesseract_engine(configured.as_deref()).is_some()
+    let configured = std::env::var_os("FREAKREADER_TESSERACT").map(|v| v.to_string_lossy().into_owned());
+    ppocr_loaded() || Models::find().is_some() || tesseract_engine(configured.as_deref()).is_some()
 }
 
 /// Why `engine` cannot run right now, named for the UI's tooltips (the Engine dropdown
@@ -599,10 +603,10 @@ pub fn available() -> bool {
 /// first Tesseract probe lands the choice reads as "still checking" (see
 /// [`engine_probe_running`], to ask for another frame meanwhile).
 pub fn engine_unavailable_reason(engine: EngineChoice) -> Option<String> {
-    let ocrs = models_installed_cached();
+    let ppocr = models_installed_cached();
     #[cfg(not(target_arch = "wasm32"))]
     let tesseract = {
-        let configured = std::env::var_os("PDFCRAFT_TESSERACT").map(|v| v.to_string_lossy().into_owned());
+        let configured = std::env::var_os("FREAKREADER_TESSERACT").map(|v| v.to_string_lossy().into_owned());
         match tesseract_engine_now(configured.as_deref()) {
             Probe::Known(Some(_)) => Ok(()),
             Probe::Known(None) => Err(tesseract_unavailable()),
@@ -612,9 +616,9 @@ pub fn engine_unavailable_reason(engine: EngineChoice) -> Option<String> {
     #[cfg(target_arch = "wasm32")]
     let tesseract: Result<(), String> = Err(tesseract_unavailable());
     match engine {
-        EngineChoice::Ocrs => (!ocrs).then(models_missing),
+        EngineChoice::PpOcr => (!ppocr).then(models_missing),
         EngineChoice::Tesseract => tesseract.err(),
-        EngineChoice::Auto => match (ocrs, tesseract) {
+        EngineChoice::Auto => match (ppocr, tesseract) {
             (true, _) | (false, Ok(())) => None,
             (false, Err(why)) => Some(format!("{}; {why}", models_missing())),
         },
@@ -655,9 +659,13 @@ pub struct OcrJob {
 
 /// A page's "has text" probe for skip-text: at least one non-blank text run. A failed probe
 /// (the text layer could not be read) never enables a skip.
-fn page_has_text(text: Option<&Arc<pdfcraft_render::PageText>>) -> bool {
+fn page_has_text(text: Option<&Arc<freakreader_render::PageText>>) -> bool {
     text.is_some_and(|t| t.glyphs.iter().any(|g| !g.text.trim().is_empty()))
 }
+
+/// The widest region rendered as a tile: the renderer's tiles are at most this many pixels a
+/// side, so a larger region is rendered with its page and cropped.
+const MAX_TILE: u32 = 4096;
 
 /// Clamp a region to the image, snapping outward to whole pixels. `None` when nothing of it
 /// is inside the image (empty, inverted, NaN, or wholly outside).
@@ -705,6 +713,15 @@ impl OcrJob {
         // image, and no "Downsample to" choice could ask for less.
         let fit = self.infos.get(page).map_or(1.0, |i| (SHEET / i.width.max(i.height).max(1e-3)).min(1.0));
         native.clamp(fit, wanted * fit)
+    }
+
+    /// `region`, in points from the top-left of the displayed `page`, as the pixel crop this job
+    /// reads it at ([`OcrSettings::region`]); `None` when a coordinate is not finite. What
+    /// `ocr_recognize`'s `region` and Edit ▸ Recognize text in area both read.
+    pub fn region_pixels(&self, page: usize, region: [f32; 4]) -> Option<[f32; 4]> {
+        let scale = self.render_scale(page);
+        let px = region.map(|v| v * scale);
+        px.iter().all(|v| v.is_finite()).then_some(px)
     }
 
     /// Whether any of the job's pages already has text (at least one non-blank run): the
@@ -799,31 +816,57 @@ impl OcrSteps {
         // A scan is read at its own resolution (enlarging it only blurs the letters), at
         // most the chosen one.
         let scale = self.job.render_scale(page);
-        let shot = r.render(RenderRequest { page, scale, ..Default::default() });
-        if let Some(e) = shot.error {
-            return Err(skip(&e));
-        }
-        let full = pdfcraft_ocr::OcrImage::new(shot.width, shot.height, shot.rgba.to_vec()).map_err(|e| skip(&e.to_string()))?;
-        // The optional region: crop the rendered page, clamped; an empty region skips the
-        // page with a named reason (nothing was asked of it).
-        let (image, offset) = match settings.region {
-            None => (full, [0.0f32; 2]),
-            Some(region) => match clamp_region(region, shot.width, shot.height) {
-                Some([x0, y0, x1, y1]) => match crop(&full, x0, y0, x1, y1) {
-                    Some(c) => (c, [x0 as f32, y0 as f32]),
-                    None => return Err(skip("the selected region is empty")),
-                },
-                None => return Err(skip("the selected region is outside the page")),
-            },
+        // A region renders only itself when it can (a tile at the page's own scale); otherwise
+        // the page is rendered whole and cropped.
+        let tiled = settings.region.and_then(|region| {
+            if freakreader_render::effective_scale(info.width, info.height, scale) != scale {
+                return None;
+            }
+            let (w, h) = (freakreader_render::device_pixels(info.width, scale), freakreader_render::device_pixels(info.height, scale));
+            let [x0, y0, x1, y1] = clamp_region(region, w, h)?;
+            let (tw, th) = (x1 - x0, y1 - y0);
+            if tw > MAX_TILE || th > MAX_TILE {
+                return None;
+            }
+            let tile = freakreader_render::Tile { x: x0, y: y0, w: tw, h: th };
+            let shot = r.render(RenderRequest { page, scale, tile: Some(tile), ..Default::default() });
+            if shot.error.is_some() || shot.width != tw || shot.height != th {
+                return None;
+            }
+            let image = freakreader_ocr::OcrImage::new(tw, th, shot.rgba.to_vec()).ok()?;
+            Some((image, [x0 as f32, y0 as f32], w as f32 / info.width.max(1e-3)))
+        });
+        let (image, offset, pixels_per_point) = match tiled {
+            Some(t) => t,
+            None => {
+                let shot = r.render(RenderRequest { page, scale, ..Default::default() });
+                if let Some(e) = shot.error {
+                    return Err(skip(&e));
+                }
+                let full = freakreader_ocr::OcrImage::new(shot.width, shot.height, shot.rgba.to_vec()).map_err(|e| skip(&e.to_string()))?;
+                let ppp = shot.width as f32 / info.width.max(1e-3);
+                // The optional region: crop the rendered page, clamped; an empty region skips the
+                // page with a named reason (nothing was asked of it).
+                match settings.region {
+                    None => (full, [0.0f32; 2], ppp),
+                    Some(region) => match clamp_region(region, shot.width, shot.height) {
+                        Some([x0, y0, x1, y1]) => match crop(&full, x0, y0, x1, y1) {
+                            Some(c) => (c, [x0 as f32, y0 as f32], ppp),
+                            None => return Err(skip("the selected region is empty")),
+                        },
+                        None => return Err(skip("the selected region is outside the page")),
+                    },
+                }
+            }
         };
         // Preprocessing sits between the page raster and recognition; its word boxes come
         // back in processed coordinates and are mapped to the ORIGINAL raster's before
         // placement. The render dpi is the real one (pixels per point × 72), never a
         // fixed value.
-        let pre = pdfcraft_ocr::preprocess::preprocess(
+        let pre = freakreader_ocr::preprocess::preprocess(
             image,
             scale * 72.0,
-            &pdfcraft_ocr::preprocess::PreprocessOptions {
+            &freakreader_ocr::preprocess::PreprocessOptions {
                 auto_rotate: settings.auto_rotate,
                 deskew: settings.deskew,
                 denoise: settings.denoise,
@@ -836,11 +879,11 @@ impl OcrSteps {
             image: Some(pre.image),
             inverse: pre.inverse_transform,
             offset,
-            pixels_per_point: shot.width as f32 / info.width.max(1e-3),
+            pixels_per_point,
             info,
             existing,
             strategy: settings.strategy,
-            options: pdfcraft_ocr::RecognizeOptions { language: settings.language.clone() },
+            options: freakreader_ocr::RecognizeOptions { language: settings.language.clone() },
             output_mode: settings.output_mode,
         })
     }
@@ -854,7 +897,7 @@ pub struct OcrShot {
     /// preprocessed (`None` once [`OcrShot::take_image`] has handed them on).
     image: Option<OcrImage>,
     /// Processed pixels → the rendered raster's (the exact inverse of preprocessing).
-    inverse: pdfcraft_ocr::preprocess::InverseTransform,
+    inverse: freakreader_ocr::preprocess::InverseTransform,
     /// Where the region crop starts in the rendered raster.
     offset: [f32; 2],
     /// The rendered raster's pixels per point of page view space.
@@ -863,7 +906,7 @@ pub struct OcrShot {
     /// The boxes of the page's own text, in view space.
     existing: Vec<[f32; 4]>,
     strategy: MergeStrategy,
-    options: pdfcraft_ocr::RecognizeOptions,
+    options: freakreader_ocr::RecognizeOptions,
     output_mode: OutputMode,
 }
 
@@ -882,7 +925,7 @@ impl OcrShot {
     /// Recognise the image with `recognizers` (per the job's strategy) and place the words.
     pub fn read(&self, recognizers: &Recognizers) -> OcrPage {
         let Some(image) = &self.image else { return self.place(Err("the page's image was handed to another reader".into())) };
-        let outcome = pdfcraft_ocr::recognize_with_strategy(
+        let outcome = freakreader_ocr::recognize_with_strategy(
             recognizers.primary.as_ref(),
             recognizers.secondary.as_deref(),
             self.strategy,
@@ -934,7 +977,7 @@ impl OcrShot {
         // Only visible editable output needs display glyphs. Searchable output preserves
         // every Unicode character with empty Type3 programs and ToUnicode maps.
         if self.output_mode == OutputMode::EditableText && !words.is_empty() {
-            let missing = pdfcraft_fonts::TextPlan::for_words(words.iter().map(|w| w.text.as_str())).missing();
+            let missing = freakreader_fonts::TextPlan::for_words(words.iter().map(|w| w.text.as_str())).missing();
             if missing > 0 {
                 notes.push(format!("{missing} characters had no font that could show them and appear as ? in the output"));
             }
@@ -946,7 +989,7 @@ impl OcrShot {
 /// Whether a word's pixel box may reach the content stream: width and height (right − left,
 /// bottom − top) must be positive and finite. Anything else — a zero, negative, NaN or
 /// infinite size — is dropped before placement rather than written into the page.
-fn box_writable(word: &pdfcraft_ocr::Word) -> bool {
+fn box_writable(word: &freakreader_ocr::Word) -> bool {
     let [l, t, r, b] = word.rect;
     let (width, height) = (r - l, b - t);
     width > 0.0 && height > 0.0 && width.is_finite() && height.is_finite()
@@ -954,7 +997,7 @@ fn box_writable(word: &pdfcraft_ocr::Word) -> bool {
 
 /// Crop `[x0, y0, x1, y1]` out of `image` as a new [`OcrImage`] (the sides are already clamped
 /// by [`clamp_region`]).
-fn crop(image: &pdfcraft_ocr::OcrImage, x0: u32, y0: u32, x1: u32, y1: u32) -> Option<pdfcraft_ocr::OcrImage> {
+fn crop(image: &freakreader_ocr::OcrImage, x0: u32, y0: u32, x1: u32, y1: u32) -> Option<freakreader_ocr::OcrImage> {
     let (w, h) = (x1.checked_sub(x0)?, y1.checked_sub(y0)?);
     let stride = image.width() as usize * 4;
     let mut out = Vec::with_capacity((w as usize).checked_mul(h as usize)?.checked_mul(4)?);
@@ -963,7 +1006,7 @@ fn crop(image: &pdfcraft_ocr::OcrImage, x0: u32, y0: u32, x1: u32, y1: u32) -> O
         let row = image.rgba().get(start..start + (x1 - x0) as usize * 4)?;
         out.extend_from_slice(row);
     }
-    pdfcraft_ocr::OcrImage::new(w, h, out).ok()
+    freakreader_ocr::OcrImage::new(w, h, out).ok()
 }
 
 impl Session {
@@ -1078,22 +1121,22 @@ impl Session {
             })
             .collect();
         layer::validate_words(page_words.iter().flatten()).map_err(|e| e.to_string())?;
-        let mut plan = pdfcraft_fonts::TextPlan::for_words(page_words.iter().flat_map(|ws| ws.iter().map(|w| w.text.as_str())));
-        let pages: Vec<(f64, f64, pdfcraft_cos::Dict, Vec<u8>)> = (0..doc.info.pages.len())
+        let mut plan = freakreader_fonts::TextPlan::for_words(page_words.iter().flat_map(|ws| ws.iter().map(|w| w.text.as_str())));
+        let pages: Vec<(f64, f64, freakreader_cos::Dict, Vec<u8>)> = (0..doc.info.pages.len())
             .map(|p| {
                 let info = doc.info.pages.get(p);
-                (info.map_or(612.0, |i| f64::from(i.width)), info.map_or(792.0, |i| f64::from(i.height)), pdfcraft_cos::Dict::new(), Vec::new())
+                (info.map_or(612.0, |i| f64::from(i.width)), info.map_or(792.0, |i| f64::from(i.height)), freakreader_cos::Dict::new(), Vec::new())
             })
             .collect();
-        let mut created = pdfcraft_create::from_contents(&pages).map_err(|e| e.to_string())?;
+        let mut created = freakreader_create::from_contents(&pages).map_err(|e| e.to_string())?;
         // One shared Helvetica for every page: added once into the new document, then linked
         // from each page's resources as /PCHelv (the name the text layers draw with). The
         // plan's fonts are linked per page too; their objects are shared.
-        let mut font = pdfcraft_cos::Dict::new();
-        font.set(b"Type".to_vec(), pdfcraft_cos::Object::name("Font"));
-        font.set(b"Subtype".to_vec(), pdfcraft_cos::Object::name("Type1"));
-        font.set(b"BaseFont".to_vec(), pdfcraft_cos::Object::name("Helvetica"));
-        font.set(b"Encoding".to_vec(), pdfcraft_cos::Object::name("WinAnsiEncoding"));
+        let mut font = freakreader_cos::Dict::new();
+        font.set(b"Type".to_vec(), freakreader_cos::Object::name("Font"));
+        font.set(b"Subtype".to_vec(), freakreader_cos::Object::name("Type1"));
+        font.set(b"BaseFont".to_vec(), freakreader_cos::Object::name("Helvetica"));
+        font.set(b"Encoding".to_vec(), freakreader_cos::Object::name("WinAnsiEncoding"));
         let fr = created.add(font);
         // The page tree's kids, direct array or indirect reference (a fresh create document
         // keeps /Kids inline) — the output's pages are linked through them.
@@ -1103,29 +1146,29 @@ impl Session {
             .and_then(|d| d.reference(b"Pages"))
             .and_then(|p| created.get(p).as_dict().cloned())
             .and_then(|d| match d.get(b"Kids").map(|k| created.resolve(k)).as_deref() {
-                Some(pdfcraft_cos::Object::Array(a)) => Some(a.clone()),
-                Some(pdfcraft_cos::Object::Ref(r)) => created.get(*r).as_array().cloned(),
+                Some(freakreader_cos::Object::Array(a)) => Some(a.clone()),
+                Some(freakreader_cos::Object::Ref(r)) => created.get(*r).as_array().cloned(),
                 _ => None,
             });
         for (pi, kid) in kids.into_iter().flatten().enumerate() {
-            let pdfcraft_cos::Object::Ref(page) = kid else { continue };
+            let freakreader_cos::Object::Ref(page) = kid else { continue };
             let _ = created.update_dict(page, |d| {
                 let mut res = d.get(b"Resources").and_then(|o| o.as_dict().cloned()).unwrap_or_default();
                 let mut fonts = res.get(b"Font").and_then(|o| o.as_dict().cloned()).unwrap_or_default();
-                fonts.set(b"PCHelv".to_vec(), pdfcraft_cos::Object::Ref(fr));
-                res.set(b"Font".to_vec(), pdfcraft_cos::Object::Dict(fonts));
-                d.set(b"Resources".to_vec(), pdfcraft_cos::Object::Dict(res));
+                fonts.set(b"PCHelv".to_vec(), freakreader_cos::Object::Ref(fr));
+                res.set(b"Font".to_vec(), freakreader_cos::Object::Dict(fonts));
+                d.set(b"Resources".to_vec(), freakreader_cos::Object::Dict(res));
             });
             // The page's content is written after the fonts carry their resource names, so
             // the runs can reference them.
             if page_words.get(pi).is_some_and(|ws| !ws.is_empty()) {
-                pdfcraft_edit::add_type3_fonts(&mut created, pi, &mut plan).map_err(|e| e.to_string())?;
+                freakreader_edit::add_type3_fonts(&mut created, pi, &mut plan).map_err(|e| e.to_string())?;
                 let word_offset = page_words.iter().take(pi).map(Vec::len).sum();
-                let content = pdfcraft_ocr::visible_text_layer_at(&page_words[pi], &plan, word_offset);
-                let mut dict = pdfcraft_cos::Dict::new();
-                dict.set(b"PCMark".to_vec(), pdfcraft_cos::Object::name("OCR"));
-                let stream = created.add(pdfcraft_cos::Object::Stream(pdfcraft_cos::Stream::flate(dict, &content)));
-                let _ = created.update_dict(page, |d| d.set(b"Contents".to_vec(), pdfcraft_cos::Object::Ref(stream)));
+                let content = freakreader_ocr::visible_text_layer_at(&page_words[pi], &plan, word_offset);
+                let mut dict = freakreader_cos::Dict::new();
+                dict.set(b"PCMark".to_vec(), freakreader_cos::Object::name("OCR"));
+                let stream = created.add(freakreader_cos::Object::Stream(freakreader_cos::Stream::flate(dict, &content)));
+                let _ = created.update_dict(page, |d| d.set(b"Contents".to_vec(), freakreader_cos::Object::Ref(stream)));
             }
         }
         self.write_new(&created).map_err(|e| e.to_string())
@@ -1193,7 +1236,7 @@ pub fn low_confidence_pages(pages: &[OcrPage], threshold: f32) -> Option<(usize,
         if p.skipped.is_some() {
             continue;
         }
-        let on_page = p.words.iter().filter(|w| w.confidence.is_some_and(|c| pdfcraft_ocr::low_confidence(c, threshold))).count();
+        let on_page = p.words.iter().filter(|w| w.confidence.is_some_and(|c| freakreader_ocr::low_confidence(c, threshold))).count();
         if on_page > 0 {
             count += on_page;
             page_numbers.push(p.page + 1);
@@ -1293,17 +1336,217 @@ fn open_file(name: &str, bytes: Arc<Vec<u8>>, password: Option<&str>, javascript
     Ok((s, id))
 }
 
+// ---- Edit ▸ Recognize text in area -----------------------------------------------------------
+
+/// The smallest area read, in points a side: less is a click, not a rectangle.
+pub const MIN_AREA_SIDE: f32 = 2.0;
+
+/// What reading an area of a page needs.
+pub enum AreaJob {
+    /// The page has its own text in the area: it is already selectable, and this is its text
+    /// (rows top to bottom, as a column selection copies it). Nothing is recognised.
+    Text(String),
+    /// The area holds no text of the page's own: recognise it with this job (one page, its
+    /// [`OcrSettings::region`] set). [`OcrJob::run`] it anywhere, then [`area_reading`].
+    Read(OcrJob),
+}
+
+/// What was read in an area: the text, how many words, and the lowest confidence band among
+/// them (`None` when no word reported a confidence).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AreaReading {
+    pub text: String,
+    pub words: usize,
+    pub lowest: Option<ConfidenceBand>,
+}
+
+/// The reading of an area from what its job found: the words in reading order, a new line where
+/// a word's baseline leaves the previous word's line. A page that was skipped is an error naming
+/// why.
+pub fn area_reading(found: &[OcrPage]) -> Result<AreaReading, String> {
+    let Some(page) = found.first() else { return Err("nothing was read".into()) };
+    if let Some(why) = &page.skipped {
+        return Err(why.clone());
+    }
+    let mut text = String::new();
+    let mut previous: Option<&PlacedWord> = None;
+    for w in &page.words {
+        if let Some(p) = previous {
+            let height = p.up[0].hypot(p.up[1]).max(w.up[0].hypot(w.up[1]));
+            // How far this word's origin lies across the previous word's line.
+            let (ux, uy) = (p.up[0] / height.max(1e-6), p.up[1] / height.max(1e-6));
+            let across = (w.origin[0] - p.origin[0]) * ux + (w.origin[1] - p.origin[1]) * uy;
+            text.push(if across.abs() > 0.5 * height { '\n' } else { ' ' });
+        }
+        text.push_str(&w.text);
+        previous = Some(w);
+    }
+    let lowest = page.words.iter().filter_map(|w| w.confidence).map(band_for).min();
+    Ok(AreaReading { text, words: page.words.len(), lowest })
+}
+
+impl Session {
+    /// Edit ▸ Recognize text in area: what reading `region` (points from the top-left of the
+    /// displayed `page`, corners in either order) of document `id` takes. The page's own text
+    /// there wins: it is returned as it is. Otherwise a job reads just that area, at the
+    /// resolution `settings` ask for, through the same region crop `ocr_recognize` uses
+    /// ([`OcrJob::region_pixels`]).
+    pub fn area_job(&self, id: DocId, page: usize, region: [f32; 4], settings: OcrSettings) -> Result<AreaJob, String> {
+        if !region.iter().all(|v| v.is_finite()) {
+            return Err("the area is not a rectangle".into());
+        }
+        let region = [region[0].min(region[2]), region[1].min(region[3]), region[0].max(region[2]), region[1].max(region[3])];
+        if region[2] - region[0] < MIN_AREA_SIDE || region[3] - region[1] < MIN_AREA_SIDE {
+            return Err("the area is too small to hold text".into());
+        }
+        let doc = self.get(id).ok_or("the document is not open")?;
+        if page >= doc.info.pages.len() {
+            return Err(format!("page {} does not exist", page.saturating_add(1)));
+        }
+        let config = RenderConfig { password: doc.password.as_deref().map(Arc::from), ..Default::default() };
+        let mut r = PageRenderer::new(doc.bytes.clone(), config);
+        if let Ok(own) = own_text(&mut r, page) {
+            let glyphs: Vec<usize> =
+                own.glyphs_in(region).into_iter().filter(|&i| own.glyphs.get(i).is_some_and(|g| !g.text.trim().is_empty())).collect();
+            if !glyphs.is_empty() {
+                return Ok(AreaJob::Text(own.column_text(&glyphs)));
+            }
+        }
+        let mut job = self
+            .ocr_job(id, &[page], OcrSettings { skip_text_pages: false, force_ocr: true, region: None, ..settings })
+            .ok_or("the document could not be read")?;
+        job.settings.region = Some(job.region_pixels(page, region).ok_or("the area is not a rectangle")?);
+        Ok(AreaJob::Read(job))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::export;
+
+    /// A scan of `text` (a typed page exported at 300 dpi and placed back as an image), and where
+    /// the typed text sat: the page's own text box, in points from the top-left.
+    fn area_scan(s: &mut Session, text: &str) -> (DocId, [f32; 4]) {
+        let typed = s.create_from_text("t", text).unwrap();
+        let tid = s.open("typed.pdf", None, typed, None).unwrap();
+        let own = {
+            let d = s.get(tid).unwrap();
+            let mut r = PageRenderer::new(d.bytes.clone(), RenderConfig::default());
+            own_text(&mut r, 0).unwrap()
+        };
+        let mut b = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+        for g in own.glyphs.iter().filter(|g| !g.text.trim().is_empty()) {
+            b = [b[0].min(g.rect[0]), b[1].min(g.rect[1]), b[2].max(g.rect[2]), b[3].max(g.rect[3])];
+        }
+        let png = export::Exporter::new(s.get(tid).unwrap()).png(0, 300.0).unwrap();
+        let scan = s.create_from_images_with_resolution(&[("scan.png".into(), png)], crate::ImageResolution::Dpi(300.0)).unwrap();
+        (s.open("scan.pdf", None, scan, None).unwrap(), [b[0] - 6.0, b[1] - 6.0, b[2] + 6.0, b[3] + 6.0])
+    }
+
+    /// An area of a page that has its own text there gives that text, and nothing is recognised.
+    #[test]
+    fn an_area_with_its_own_text_gives_that_text() {
+        let mut s = Session::new();
+        let typed = s.create_from_text("t", "Already selectable words").unwrap();
+        let id = s.open("typed.pdf", None, typed, None).unwrap();
+        match s.area_job(id, 0, [0.0, 0.0, 600.0, 200.0], OcrSettings::default()).unwrap() {
+            AreaJob::Text(t) => assert!(t.contains("Already selectable words"), "{t:?}"),
+            AreaJob::Read(_) => panic!("the page's own text must win"),
+        }
+    }
+
+    /// Areas that are not rectangles, too small, or on a page that isn't there are refused with a
+    /// reason, never read.
+    #[test]
+    fn bad_areas_are_refused() {
+        let mut s = Session::new();
+        let (id, _) = area_scan(&mut s, "x");
+        for region in [[f32::NAN, 0.0, 10.0, 10.0], [0.0, 0.0, 1.0, 50.0], [5.0, 5.0, 5.0, 5.0], [0.0, 0.0, f32::INFINITY, 9.0]] {
+            assert!(s.area_job(id, 0, region, OcrSettings::default()).is_err(), "{region:?}");
+        }
+        let Err(e) = s.area_job(id, 7, [0.0, 0.0, 100.0, 100.0], OcrSettings::default()) else { panic!("no page 8") };
+        assert!(e.contains("page 8"), "{e}");
+        // Corners in either order are one rectangle; a scan has no text of its own, so it is read.
+        let AreaJob::Read(job) = s.area_job(id, 0, [100.0, 100.0, 10.0, 20.0], OcrSettings::default()).unwrap() else {
+            panic!("a scan has no text of its own")
+        };
+        let px = job.settings.region.unwrap();
+        assert!(px[0] < px[2] && px[1] < px[3], "{px:?}");
+        assert_eq!(job.pages, [0]);
+    }
+
+    /// A region renders only itself, and gives the same pixels as the page rendered whole and
+    /// cropped.
+    #[test]
+    fn a_region_renders_as_a_tile_with_the_pages_pixels() {
+        let mut s = Session::new();
+        let (id, area) = area_scan(&mut s, "Tiles and crops agree");
+        let AreaJob::Read(job) = s.area_job(id, 0, area, OcrSettings::default()).unwrap() else { panic!("a scan") };
+        let scale = job.render_scale(0);
+        let region = job.settings.region.unwrap();
+        let mut steps = job.steps();
+        let tiles_before = steps.renderer.stats().tile_requests;
+        let Some(Ok(shot)) = steps.next_page() else { panic!("the area is read") };
+        assert_eq!(steps.renderer.stats().tile_requests, tiles_before + 1, "the area was rendered as a tile");
+        let tile = shot.image().unwrap().clone();
+        let d = s.get(id).unwrap();
+        let full = PageRenderer::new(d.bytes.clone(), RenderConfig::default()).render(RenderRequest { page: 0, scale, ..Default::default() });
+        let full = freakreader_ocr::OcrImage::new(full.width, full.height, full.rgba.to_vec()).unwrap();
+        let [x0, y0, x1, y1] = clamp_region(region, full.width(), full.height()).unwrap();
+        let cropped = crop(&full, x0, y0, x1, y1).unwrap();
+        assert_eq!((tile.width(), tile.height()), (cropped.width(), cropped.height()));
+        let diff: u64 = tile.rgba().iter().zip(cropped.rgba()).map(|(a, b)| u64::from(a.abs_diff(*b))).sum();
+        assert!(diff as f64 / (tile.rgba().len() as f64) < 2.0, "mean difference {}", diff as f64 / tile.rgba().len() as f64);
+        assert_eq!(shot.offset, [x0 as f32, y0 as f32]);
+    }
+
+    /// The reading of an area: words in order, a new line where the baseline moves, the lowest
+    /// band among the confidences; a skipped page is an error naming why.
+    #[test]
+    fn an_area_reading_keeps_lines_and_the_lowest_band() {
+        let w = |text: &str, x: f64, y: f64, c: Option<f32>| PlacedWord {
+            text: text.into(),
+            origin: [x, y],
+            across: [20.0, 0.0],
+            up: [0.0, 10.0],
+            confidence: c,
+            source: "ppocr".into(),
+        };
+        let page = |words| OcrPage { page: 0, words, already_on_page: 0, skipped: None, notes: Vec::new() };
+        let r =
+            area_reading(&[page(vec![w("Hölder", 0.0, 100.0, Some(99.0)), w("bound", 30.0, 100.5, Some(75.0)), w("next", 0.0, 86.0, Some(95.0))])])
+                .unwrap();
+        assert_eq!(r, AreaReading { text: "Hölder bound\nnext".into(), words: 3, lowest: Some(ConfidenceBand::Medium) });
+        assert_eq!(area_reading(&[page(vec![w("a", 0.0, 0.0, None)])]).unwrap().lowest, None);
+        let skipped = OcrPage { skipped: Some("the selected region is outside the page".into()), ..page(Vec::new()) };
+        assert_eq!(area_reading(&[skipped]).unwrap_err(), "the selected region is outside the page");
+        assert!(area_reading(&[]).is_err());
+    }
+
+    /// With the models: an area of a scan with accented names is read, and only that area.
+    #[test]
+    fn an_area_of_a_scan_is_recognised() {
+        if Models::find().is_none() {
+            eprintln!("skipped: OCR models not installed");
+            return;
+        }
+        let mut s = Session::new();
+        let (id, area) = area_scan(&mut s, "Hölder and Lévy");
+        let AreaJob::Read(job) = s.area_job(id, 0, area, OcrSettings::default()).unwrap() else { panic!("a scan") };
+        let engines = recognizers(&job.settings).unwrap();
+        let r = area_reading(&job.run(&engines, |_, _| true)).unwrap();
+        assert_eq!(r.text, "Hölder and Lévy");
+        assert_eq!(r.words, 3);
+        assert!(r.lowest.is_some(), "PP-OCR reports confidences");
+    }
 
     /// #5080: [`recognize_file`] opens each file with the caller's JavaScript preference, so an
     /// XFA initialize script (it sets an empty `qty` to 2) runs only when that is on. This checks
     /// the open path without the recognition models, which the end-to-end test needs.
     #[test]
     fn files_open_for_recognition_with_the_callers_javascript_preference() {
-        let bytes = Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::scripted_template()));
+        let bytes = Arc::new(freakreader_xfa::fixtures::shell(&freakreader_xfa::fixtures::scripted_template()));
         let qty = |javascript| {
             let (s, id) = open_file("scripted.pdf", bytes.clone(), None, javascript).unwrap();
             s.get(id).unwrap().form.iter().find(|f| f.name == "qty").unwrap().value.clone()
@@ -1371,7 +1614,7 @@ mod tests {
         assert!((0.0..=1.0).contains(&c), "{c}");
     }
     use crate::tests::fixture;
-    use pdfcraft_render::TextGlyph;
+    use freakreader_render::TextGlyph;
 
     fn glyph(text: &str) -> TextGlyph {
         TextGlyph { text: text.into(), rect: [0.0, 0.0, 1.0, 1.0], quad: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], direction: [1.0, 0.0] }
@@ -1381,12 +1624,12 @@ mod tests {
     /// enables a skip.
     #[test]
     fn has_text_probe_needs_one_non_blank_run() {
-        let none: Option<Arc<pdfcraft_render::PageText>> = None;
+        let none: Option<Arc<freakreader_render::PageText>> = None;
         assert!(!page_has_text(none.as_ref()), "a failed probe never enables a skip");
-        assert!(!page_has_text(Some(Arc::new(pdfcraft_render::PageText::default())).as_ref()));
-        let blank = pdfcraft_render::PageText { glyphs: vec![glyph(" "), glyph("")], ..Default::default() };
+        assert!(!page_has_text(Some(Arc::new(freakreader_render::PageText::default())).as_ref()));
+        let blank = freakreader_render::PageText { glyphs: vec![glyph(" "), glyph("")], ..Default::default() };
         assert!(!page_has_text(Some(Arc::new(blank)).as_ref()));
-        let has = pdfcraft_render::PageText { glyphs: vec![glyph(" "), glyph("a")], ..Default::default() };
+        let has = freakreader_render::PageText { glyphs: vec![glyph(" "), glyph("a")], ..Default::default() };
         assert!(page_has_text(Some(Arc::new(has)).as_ref()));
     }
 
@@ -1403,9 +1646,10 @@ mod tests {
     fn engine_choice_parsing() {
         assert_eq!(EngineChoice::parse("tesseract"), EngineChoice::Tesseract);
         assert_eq!(EngineChoice::parse(" AUTO "), EngineChoice::Auto);
-        assert_eq!(EngineChoice::parse("ocrs"), EngineChoice::Ocrs);
-        assert_eq!(EngineChoice::parse("wat"), EngineChoice::Ocrs, "unknown names fall back to the default");
-        assert_eq!(EngineChoice::default().name(), "ocrs");
+        assert_eq!(EngineChoice::parse("ocrs"), EngineChoice::PpOcr);
+        assert_eq!(EngineChoice::parse("wat"), EngineChoice::PpOcr, "unknown names fall back to the default");
+        assert_eq!(EngineChoice::parse("ppocr"), EngineChoice::PpOcr);
+        assert_eq!(EngineChoice::default().name(), "ppocr");
     }
 
     /// Automatic reads with the second engine when the first is unsure unless a strategy was
@@ -1413,15 +1657,15 @@ mod tests {
     #[test]
     fn automatic_defaults_to_the_confidence_weighted_strategy() {
         assert_eq!(EngineChoice::Auto.default_strategy(), MergeStrategy::ConfidenceWeighted);
-        assert_eq!(EngineChoice::Ocrs.default_strategy(), MergeStrategy::PrimaryOnly);
+        assert_eq!(EngineChoice::PpOcr.default_strategy(), MergeStrategy::PrimaryOnly);
         assert_eq!(EngineChoice::Tesseract.default_strategy(), MergeStrategy::PrimaryOnly);
     }
 
-    /// Settings default to today's behavior: ocrs, PrimaryOnly, no preprocessing, searchable.
+    /// Settings default to today's behavior: PP-OCR, PrimaryOnly, no preprocessing, searchable.
     #[test]
-    fn settings_default_to_the_ocrs_status_quo() {
+    fn settings_default_to_the_ppocr_status_quo() {
         let s = OcrSettings::default();
-        assert_eq!(s.engine, EngineChoice::Ocrs);
+        assert_eq!(s.engine, EngineChoice::PpOcr);
         assert_eq!(s.strategy, MergeStrategy::PrimaryOnly);
         assert_eq!(s.output_mode, OutputMode::Searchable);
         assert!(!s.auto_rotate && !s.deskew && !s.denoise && !s.binarize);
@@ -1537,7 +1781,7 @@ mod tests {
             across: [1.0, 0.0],
             up: [0.0, 1.0],
             confidence: c,
-            source: "ocrs".into(),
+            source: "ppocr".into(),
         };
         let page = OcrPage {
             already_on_page: 0,
@@ -1568,7 +1812,7 @@ mod tests {
     /// non-finite is ever stamped onto the page.
     #[test]
     fn non_finite_and_negative_word_boxes_are_dropped_before_placement() {
-        let word = |rect: [f32; 4]| pdfcraft_ocr::Word::new("w", rect, "ocrs");
+        let word = |rect: [f32; 4]| freakreader_ocr::Word::new("w", rect, "ppocr");
         for (why, rect) in [
             ("NaN width", [f32::NAN, 0.0, 10.0, 10.0]),
             ("NaN height", [0.0, 0.0, 10.0, f32::NAN]),
@@ -1587,7 +1831,7 @@ mod tests {
     /// matter).
     #[test]
     fn crops_take_the_asked_pixels() {
-        let img = pdfcraft_ocr::OcrImage::new(3, 2, (0..6).flat_map(|p| vec![p as u8; 4]).collect()).unwrap();
+        let img = freakreader_ocr::OcrImage::new(3, 2, (0..6).flat_map(|p| vec![p as u8; 4]).collect()).unwrap();
         let c = crop(&img, 1, 0, 3, 2).unwrap();
         assert_eq!((c.width(), c.height()), (2, 2));
         assert_eq!(c.rgba()[0], 1, "the crop starts at x=1");
@@ -1677,7 +1921,7 @@ mod tests {
     }
 
     /// The selector refuses an unusable engine with its cause named, and resolves the ensemble
-    /// when both engines exist (here: whatever this machine has for ocrs and tesseract).
+    /// when both engines exist (here: whatever this machine has for PP-OCR and tesseract).
     #[test]
     fn selector_names_the_missing_engine() {
         let tesseract = OcrSettings { engine: EngineChoice::Tesseract, ..Default::default() };
@@ -1685,23 +1929,23 @@ mod tests {
             Ok(r) => assert_eq!(r.primary.id(), "tesseract"),
             Err(e) => assert!(e.contains("tesseract"), "{e}"),
         }
-        let ocrs = OcrSettings { engine: EngineChoice::Ocrs, ..Default::default() };
-        match recognizers(&ocrs) {
-            Ok(r) => assert_eq!(r.primary.id(), "ocrs"),
+        let ppocr = OcrSettings { engine: EngineChoice::PpOcr, ..Default::default() };
+        match recognizers(&ppocr) {
+            Ok(r) => assert_eq!(r.primary.id(), "ppocr"),
             Err(e) => assert!(e.contains("models"), "{e}"),
         }
     }
 
-    /// An ocrs-only choice never starts the Tesseract probe: the probe is a `--list-langs`
+    /// A PP-OCR-only choice never starts the Tesseract probe: the probe is a `--list-langs`
     /// process, and a job that names its engine needs no reading from Tesseract. The test's
     /// fake program touches a marker file when it runs, so the probe's start is observable;
     /// it needs a Unix shell, like the other process fixtures.
     #[cfg(unix)]
     #[test]
-    fn an_ocrs_only_choice_never_probes_tesseract() {
+    fn a_ppocr_only_choice_never_probes_tesseract() {
         use std::os::unix::fs::PermissionsExt;
         let probe = |name: &str| {
-            let dir = std::env::temp_dir().join(format!("pdfcraft-ocr-probe-{}-{name}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!("freakreader-ocr-probe-{}-{name}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
             let program = dir.join("fake-tesseract");
             std::fs::write(&program, "#!/bin/sh\ntouch \"$0.probed\"\nexit 1\n").unwrap();
@@ -1710,11 +1954,11 @@ mod tests {
             std::fs::set_permissions(&program, perms).unwrap();
             (dir.join("fake-tesseract.probed"), program.to_string_lossy().into_owned())
         };
-        // An ocrs-only job: the configured location stays untouched.
-        let (marker, program) = probe("ocrs-only");
-        let ocrs_only = OcrSettings { engine: EngineChoice::Ocrs, tesseract_path: Some(program), ..Default::default() };
-        let _ = recognizers(&ocrs_only);
-        assert!(!marker.exists(), "an ocrs-only job must not start the tesseract probe");
+        // A PP-OCR-only job: the configured location stays untouched.
+        let (marker, program) = probe("ppocr-only");
+        let ppocr_only = OcrSettings { engine: EngineChoice::PpOcr, tesseract_path: Some(program), ..Default::default() };
+        let _ = recognizers(&ppocr_only);
+        assert!(!marker.exists(), "a PP-OCR-only job must not start the tesseract probe");
         std::fs::remove_file(marker.parent().unwrap().join("fake-tesseract")).ok();
 
         // A Tesseract job does validate its program (that is how it is found usable).
@@ -1749,9 +1993,13 @@ mod tests {
         fn languages(&self) -> Vec<(String, String)> {
             vec![("en".into(), "English".into())]
         }
-        fn recognize(&self, _image: &pdfcraft_ocr::OcrImage, _options: &pdfcraft_ocr::RecognizeOptions) -> Result<Vec<pdfcraft_ocr::Line>, OcrError> {
+        fn recognize(
+            &self,
+            _image: &freakreader_ocr::OcrImage,
+            _options: &freakreader_ocr::RecognizeOptions,
+        ) -> Result<Vec<freakreader_ocr::Line>, OcrError> {
             self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(vec![pdfcraft_ocr::Line { words: vec![pdfcraft_ocr::Word::new("word", [1.0, 1.0, 9.0, 9.0], "fake").with_confidence(95.0)] }])
+            Ok(vec![freakreader_ocr::Line { words: vec![freakreader_ocr::Word::new("word", [1.0, 1.0, 9.0, 9.0], "fake").with_confidence(95.0)] }])
         }
     }
 
@@ -1836,7 +2084,7 @@ mod tests {
         let mut stepped = Vec::new();
         while let Some(next) = steps.next_page() {
             let shot = next.unwrap();
-            let json = pdfcraft_ocr::lines_to_json(&fake.recognize(shot.image().unwrap(), &pdfcraft_ocr::RecognizeOptions::default()).unwrap());
+            let json = freakreader_ocr::lines_to_json(&fake.recognize(shot.image().unwrap(), &freakreader_ocr::RecognizeOptions::default()).unwrap());
             let lines = lines_from_json(&json, "fake").map_err(|e| e.to_string());
             stepped.push(shot.place(lines.map(|lines| StrategyOutcome { lines, ..Default::default() })));
         }
@@ -1869,17 +2117,19 @@ mod tests {
     /// and from then on is the engine every job reads with.
     #[test]
     fn an_installed_recognizer_is_available_and_handed_out() {
-        let Some(models) = Models::find().filter(|m| m.detection.ends_with(DETECTION_MODEL)) else {
-            eprintln!("skipped: ONNX OCR models not installed");
+        let Some(models) = Models::find() else {
+            eprintln!("skipped: OCR models not installed");
             return;
         };
-        let ocr = Ocr::from_bytes(std::fs::read(&models.detection).unwrap(), std::fs::read(&models.recognition).unwrap()).unwrap();
+        let (_, model, dictionary) = &models.recognition[0];
+        let ocr =
+            Ocr::from_bytes(std::fs::read(&models.detection).unwrap(), std::fs::read(model).unwrap(), std::fs::read(dictionary).unwrap()).unwrap();
         let installed = install(ocr);
         assert!(installed.available());
         assert!(available());
         let r = recognizers(&OcrSettings::default()).unwrap();
         assert!(Arc::ptr_eq(&r.primary, &installed), "the installed recogniser is the one handed out");
-        assert!(engines_status().iter().any(|e| e.id == "ocrs" && e.available));
+        assert!(engines_status().iter().any(|e| e.id == "ppocr" && e.available));
     }
 
     /// The batch's halves: a file to read opens with its job, and [`FileJob::finish`] saves
@@ -1920,7 +2170,7 @@ mod tests {
             across: [1.0, 0.0],
             up: [0.0, 1.0],
             confidence: Some(c),
-            source: "ocrs".into(),
+            source: "ppocr".into(),
         };
         let page = |n: usize, confs: &[f32], skipped: Option<&str>| OcrPage {
             already_on_page: 0,
@@ -1961,7 +2211,7 @@ mod tests {
             across: [120.0, 0.0],
             up: [0.0, 12.0],
             confidence: Some(88.0),
-            source: "ocrs".into(),
+            source: "ppocr".into(),
         };
         let found = vec![
             OcrPage { already_on_page: 0, page: 0, words: vec![w], skipped: None, notes: Vec::new() },
@@ -2002,7 +2252,7 @@ mod tests {
             across: [f64::from(br[0] - o[0]), f64::from(br[1] - o[1])],
             up: [f64::from(tl[0] - o[0]), f64::from(tl[1] - o[1])],
             confidence: None,
-            source: "ocrs".into(),
+            source: "ppocr".into(),
         };
         let bytes = s.editable_ocr_bytes(id, &[OcrPage { already_on_page: 0, page: 0, words: vec![w], skipped: None, notes: Vec::new() }]).unwrap();
         let mut out = Session::new();
@@ -2026,7 +2276,7 @@ mod tests {
             across: [80.0, 0.0],
             up: [0.0, 10.0],
             confidence: None,
-            source: "ocrs".into(),
+            source: "ppocr".into(),
         };
         s.apply(id, Edit::AddOcrText { page: 0, words: vec![word] }).unwrap();
         let text = crate::tests::page_texts(&s, id)[0].clone();
@@ -2128,13 +2378,13 @@ mod tests {
             across: [80.0, 0.0],
             up: [0.0, 10.0],
             confidence: None,
-            source: "ocrs".into(),
+            source: "ppocr".into(),
         };
         let bytes = s.editable_ocr_bytes(id, &[OcrPage { already_on_page: 0, page: 0, words: vec![w], skipped: None, notes: Vec::new() }]).unwrap();
         let mut out = Session::new();
         let oid = out.open("ocr.pdf", None, bytes, None).unwrap();
         let text = crate::tests::page_texts(&out, oid)[0].clone();
-        if pdfcraft_fonts::CRAFT_FONTS.is_empty() {
+        if freakreader_fonts::CRAFT_FONTS.is_empty() {
             assert!(text.contains("??????"), "{text}");
         } else {
             assert!(text.contains("Привет"), "{text}");
@@ -2147,7 +2397,7 @@ mod tests {
     /// the Latin word elsewhere on the page stays.
     #[test]
     fn the_editable_type3_layer_is_redacted_end_to_end() {
-        if pdfcraft_fonts::CRAFT_FONTS.is_empty() {
+        if freakreader_fonts::CRAFT_FONTS.is_empty() {
             eprintln!("skipping: built without craft-fonts (set CRAFT_FONTS_DIR to run it)");
             return;
         }
@@ -2159,7 +2409,7 @@ mod tests {
             across: [w, 0.0],
             up: [0.0, 10.0],
             confidence: None,
-            source: "ocrs".into(),
+            source: "ppocr".into(),
         };
         let words = vec![word("Привет", 250.0, 80.0), word("Hello", 100.0, 50.0)];
         let bytes = s.editable_ocr_bytes(id, &[OcrPage { already_on_page: 0, page: 0, words, skipped: None, notes: Vec::new() }]).unwrap();
@@ -2168,7 +2418,7 @@ mod tests {
         let before = crate::tests::page_texts(&out, oid)[0].clone();
         assert!(before.contains("Привет") && before.contains("Hello"), "{before}");
         let shape = crate::Shape::Redact {
-            quads: vec![pdfcraft_annot::rect_quad([10.0, 240.0, 110.0, 270.0])],
+            quads: vec![freakreader_annot::rect_quad([10.0, 240.0, 110.0, 270.0])],
             overlay: String::new(),
             look: Default::default(),
         };
@@ -2197,7 +2447,7 @@ mod tests {
     /// shows page 1's text.
     #[test]
     fn editable_output_keeps_each_pages_own_words() {
-        if pdfcraft_fonts::CRAFT_FONTS.is_empty() {
+        if freakreader_fonts::CRAFT_FONTS.is_empty() {
             eprintln!("skipping: built without craft-fonts (set CRAFT_FONTS_DIR to run it)");
             return;
         }
@@ -2209,7 +2459,7 @@ mod tests {
             across: [80.0, 0.0],
             up: [0.0, 10.0],
             confidence: None,
-            source: "ocrs".into(),
+            source: "ppocr".into(),
         };
         // Different scripts, so each page's words live in different planned fonts (and page 2
         // would inherit page 1's codes under page-local indexing into the shared plan).
@@ -2238,18 +2488,18 @@ mod tests {
             across: [100.0, 0.0],
             up: [0.0, 10.0],
             confidence: None,
-            source: "ocrs".into(),
+            source: "ppocr".into(),
         };
         s.apply(id, Edit::AddOcrText { page: 0, words: vec![word] }).unwrap();
         assert!(crate::tests::page_texts(&s, id)[0].contains("日本語"));
-        let shape = pdfcraft_annot::Shape::Redact {
-            quads: vec![pdfcraft_annot::rect_quad([18.0, 248.0, 122.0, 262.0])],
+        let shape = freakreader_annot::Shape::Redact {
+            quads: vec![freakreader_annot::rect_quad([18.0, 248.0, 122.0, 262.0])],
             overlay: String::new(),
             look: Default::default(),
         };
-        let mark = Edit::AddAnnotation(pdfcraft_annot::NewAnnotation {
+        let mark = Edit::AddAnnotation(freakreader_annot::NewAnnotation {
             page: 0,
-            style: pdfcraft_annot::Style::default_for(&shape),
+            style: freakreader_annot::Style::default_for(&shape),
             shape,
             contents: String::new(),
             author: "Ada".into(),
@@ -2349,12 +2599,12 @@ mod tests {
         }
     }
 
-    /// The first and last letters of a line are read: ocrs' own 3-pixel margin clipped them at
-    /// 300 dpi ("The" read as "he", "and" as "an", full stops lost, about 4 % of the words).
+    /// The first and last letters of a line are read (#5058: the previous engine's 3-pixel
+    /// margin clipped them at 300 dpi: "The" read as "he", "and" as "an", full stops lost).
     /// Needs the OCR models (`cargo xtask models`).
     #[test]
     fn the_first_and_last_letters_of_a_line_are_read() {
-        // The default engine is ocrs: Tesseract alone makes `available()` true but cannot run it.
+        // The default engine is PP-OCR: Tesseract alone makes `available()` true but cannot run it.
         if Models::find().is_none() {
             eprintln!("skipped: OCR models not installed");
             return;

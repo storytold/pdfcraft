@@ -1,27 +1,27 @@
-//! The menus: one definition ([`PdfCraftApp::menu_bar`]) for the native macOS menu bar and the
+//! The menus: one definition ([`FreakReaderApp::menu_bar`]) for the native macOS menu bar and the
 //! in-window bar on Windows, Linux and the web, laid out for each platform by craft-menu.
 //!
-//! Items run registry commands (`pdfcraft_engine::commands`) by id, with the registry's label and
+//! Items run registry commands (`freakreader_engine::commands`) by id, with the registry's label and
 //! shortcut, so a menu click and its shortcut run the same command. A few items have menu-only
 //! ids: the zoom keys the document view handles itself, the side panel choices, the clipboard
-//! keys, the recent files and the open documents. [`PdfCraftApp::run_menu_command`] runs every
+//! keys, the recent files and the open documents. [`FreakReaderApp::run_menu_command`] runs every
 //! one of them, once per click, whichever bar it came from.
 
 use craft_keymap::{Key, Mods};
 use craft_menu::{
     Builtin, Chord, CommandRef, Document, Gate, Item, ItemRole, ItemState, Labeled, LayoutOptions, Menu, MenuBar, MenuRole, Node, Target,
 };
-use pdfcraft_engine::catalog::{Availability, TOOL_GROUPS};
-use pdfcraft_engine::commands::{self, Shortcut};
+use freakreader_engine::catalog::{Availability, TOOL_GROUPS};
+use freakreader_engine::commands::{self, Shortcut};
 
 use crate::canvas::{Fit, PageLayout};
 use crate::theme::ThemePreference;
-use crate::{PdfCraftApp, RightPanel};
+use crate::{FreakReaderApp, RightPanel};
 
 pub(super) mod tab_context;
 
 /// The app's name in the menus the layouts write (About, Hide, Quit).
-pub(crate) const APP_NAME: &str = "PdfCraft";
+pub(crate) const APP_NAME: &str = "FreakReader";
 
 /// The top bar's width after the menus: the mode tabs, the search box and the buttons.
 const ROW_AFTER_MENUS: f32 = 720.0;
@@ -38,6 +38,8 @@ pub(crate) const NO_RECENT: &str = "file.no_recent";
 pub(crate) const DOCUMENT: &str = "window.document";
 /// A side panel, `{"panel": name}` ([`PANELS`]).
 pub(crate) const PANEL: &str = "view.panel";
+/// A tool's panel, `{"tool": id}` (a catalogue group: View ▸ Tools ▸ its first item).
+pub(crate) const TOOL: &str = "view.tool";
 const ACTUAL_SIZE: &str = "view.zoom.actual_size";
 const PAGE_LEVEL: &str = "view.zoom.page_level";
 const FIT_WIDTH: &str = "view.zoom.fit_width";
@@ -152,6 +154,7 @@ const EDIT: &[&str] = &[
     SEP,
     "edit.column_select",
     "edit.snapshot",
+    "edit.recognize_area",
     SEP,
     "edit.attach",
     "form.clear",
@@ -174,7 +177,7 @@ const DISPLAY: &[&str] = &[
 const THEMES: &[&str] = &["view.theme.system", "view.theme.light", "view.theme.dark"];
 const PANES: &[&str] = &["view.side_panel", "view.tools_pane", "view.split"];
 const PANE_COMMANDS: &[&str] = &["comment.list", "form.fields", "ui.dock.reset"];
-const MODES: &[&str] = &["view.full_screen", "view.read_mode", crate::viewer_prefs::TOGGLE];
+const MODES: &[&str] = &["view.full_screen", "view.read_mode", crate::viewer_prefs::TOGGLE, "view.dark_mode"];
 const PAGES: &[&str] = &[
     "page.organize",
     SEP,
@@ -192,12 +195,14 @@ const PAGES: &[&str] = &[
     "page.reverse",
     SEP,
     "page.crop",
+    "page.split_spreads",
     "page.boxes",
     "page.number",
     "page.properties",
     SEP,
     "bookmark.add",
-    "bookmark.from_structure",
+    "bookmark.edit_list",
+    "bookmark.create_toc",
     "bookmark.from_text_styles",
 ];
 /// Sign ▸ Fill & Sign, with the short labels of the Fill & Sign toolbar.
@@ -227,8 +232,7 @@ const SIGN: &[&str] = &[
     "sign.panel",
 ];
 const WINDOW: &[&str] = &["view.next_tab", "view.previous_tab"];
-const HELP: &[&str] =
-    &["help.shortcuts", SEP, "help.app_page", "help.github", "help.website", "help.discord", SEP, "help.check_updates", SEP, "help.about"];
+const HELP: &[&str] = &["help.shortcuts", SEP, "help.github", SEP, "help.about"];
 
 /// A registry shortcut as a craft-keymap chord: `command` is ⌘ (Ctrl elsewhere) and `mac_ctrl`
 /// the Control key on macOS. `None` for a key craft-keymap doesn't name.
@@ -276,10 +280,10 @@ pub(crate) fn layout_options() -> LayoutOptions<'static> {
     LayoutOptions { label: &translate, ..LayoutOptions::new(APP_NAME) }
 }
 
-impl PdfCraftApp {
+impl FreakReaderApp {
     /// The app's menus for this frame, before the platform layout: every item's label, shortcut,
     /// enabled and checked state as the app is now. A modal dialog doesn't grey anything here;
-    /// that is the [`Gate`]'s job ([`PdfCraftApp::menu_gate`]).
+    /// that is the [`Gate`]'s job ([`FreakReaderApp::menu_gate`]).
     pub fn menu_bar(&self, ctx: &egui::Context) -> MenuBar {
         let mut used: Vec<&str> = Vec::new();
         let list = |ids: &[&'static str], used: &mut Vec<&'static str>| -> Vec<Node> {
@@ -384,7 +388,7 @@ impl PdfCraftApp {
 
     /// One item: a registry command with its live label (Undo names the edit) and shortcut, or a
     /// menu-only one. Radio and check items get their kind here, their state from
-    /// [`PdfCraftApp::menu_state`].
+    /// [`FreakReaderApp::menu_state`].
     fn menu_item(&self, id: &'static str, label: Option<&str>) -> Node {
         let (english, shortcut) = match commands::command(id) {
             Some(spec) => {
@@ -431,7 +435,9 @@ impl PdfCraftApp {
             .iter()
             .filter(|g| g.availability == Availability::Ready)
             .map(|group| {
-                let mut nodes = Vec::new();
+                // First the tool itself, which opens its panel, then its commands.
+                let open = Item::new(CommandRef::with_params(TOOL, serde_json::json!({ "tool": group.id })), tl!(group.label));
+                let mut nodes = vec![Node::from(open)];
                 let mut seen: Vec<&str> = Vec::new();
                 for section in group.sections {
                     nodes.push(Node::Separator);
@@ -495,12 +501,13 @@ impl PdfCraftApp {
                 "edit.copy" | CUT if edit_objects && view.is_some_and(|v| v.objects.count() > 0) => {
                     doc.is_some_and(|d| d.allows_copying() && (command.id != CUT || d.allows_modification()))
                 }
-                PASTE if edit_objects && self.object_clipboard.is_some() => doc.is_some_and(pdfcraft_engine::Document::allows_modification),
+                PASTE if edit_objects && self.object_clipboard.is_some() => doc.is_some_and(freakreader_engine::Document::allows_modification),
                 CUT => organize && enabled_id("page.cut"),
                 PASTE => organize && self.page_clipboard.is_some() && enabled_id("page.paste"),
                 SELECT_ALL | DELETE => has_doc,
                 ACTUAL_SIZE | PAGE_LEVEL | FIT_WIDTH | FIT_HEIGHT | ZOOM_IN | ZOOM_OUT | ROTATE_CW | ROTATE_CCW => has_doc,
                 PANEL => panel(command).is_some(),
+                TOOL => tool(command).is_some(),
                 id => enabled_id(id),
             };
         let checked = match command.id.as_str() {
@@ -511,6 +518,7 @@ impl PdfCraftApp {
             "view.layout.cover" => Some(view.is_some_and(|v| v.cover)),
             "view.full_screen" => Some(self.full_screen),
             "view.read_mode" => Some(self.mode == crate::Mode::Read),
+            "view.dark_mode" => Some(self.dark_documents()),
             "view.side_panel" => Some(self.right.is_some()),
             "view.tools_pane" => Some(self.left_open),
             "view.split" => Some(self.panes.split.is_some()),
@@ -524,7 +532,7 @@ impl PdfCraftApp {
     }
 
     /// Run a command chosen in either menu bar. Registry commands go through
-    /// [`PdfCraftApp::dispatch_command`], as their shortcuts do; the clipboard items act as
+    /// [`FreakReaderApp::dispatch_command`], as their shortcuts do; the clipboard items act as
     /// their keys would (⌘C is a Copy event, Delete a key press), so every place that handles the
     /// key handles the click. A command that can't run now (a dialog opened since the menu was
     /// drawn) does nothing.
@@ -557,6 +565,11 @@ impl PdfCraftApp {
             SELECT_ALL => self.menu_input.extend(key(egui::Key::A, egui::Modifiers::COMMAND)),
             DELETE => self.menu_input.extend(key(egui::Key::Delete, egui::Modifiers::NONE)),
             PANEL => self.choose_right_panel(panel(command)),
+            TOOL => {
+                if let Some(id) = tool(command) {
+                    self.select_tool(id);
+                }
+            }
             ACTUAL_SIZE | PAGE_LEVEL | FIT_WIDTH | FIT_HEIGHT | ZOOM_IN | ZOOM_OUT | ROTATE_CW | ROTATE_CCW => {
                 let Some(v) = self.active.and_then(|i| self.views.get_mut(i)) else { return };
                 match command.id.as_str() {
@@ -595,7 +608,7 @@ impl PdfCraftApp {
             .gate(gate)
             .label(&translate)
             .english(&english)
-            .id(egui::Id::unique("pdfcraft-menu-bar"))
+            .id(egui::Id::unique("freakreader-menu-bar"))
             .shrink_to_fit(fit)
             .show(ui);
         for command in chosen {
@@ -645,6 +658,12 @@ fn param_index(command: &CommandRef) -> Option<usize> {
     command.params.get("index").and_then(serde_json::Value::as_u64).and_then(|i| usize::try_from(i).ok())
 }
 
+/// The tool a [`TOOL`] command names: a catalogue group that works today.
+fn tool(command: &CommandRef) -> Option<&'static str> {
+    let id = command.params.get("tool").and_then(serde_json::Value::as_str)?;
+    TOOL_GROUPS.iter().find(|g| g.id == id && g.availability == Availability::Ready).map(|g| g.id)
+}
+
 /// The side panel a [`PANEL`] command names.
 fn panel(command: &CommandRef) -> Option<RightPanel> {
     let name = command.params.get("panel").and_then(serde_json::Value::as_str)?;
@@ -662,8 +681,8 @@ mod tests {
 
     const PDF: &[u8] = include_bytes!("../tests/data/form.pdf");
 
-    fn app(docs: &[&str]) -> (PdfCraftApp, egui::Context) {
-        let mut app = PdfCraftApp::new();
+    fn app(docs: &[&str]) -> (FreakReaderApp, egui::Context) {
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         for name in docs {
             app.open_bytes(name, None, PDF.to_vec()).unwrap();
@@ -671,12 +690,32 @@ mod tests {
         (app, egui::Context::default())
     }
 
-    fn linux(app: &PdfCraftApp, ctx: &egui::Context) -> MenuBar {
+    fn linux(app: &FreakReaderApp, ctx: &egui::Context) -> MenuBar {
         craft_menu::layout(&app.menu_bar(ctx), Target::Linux, &layout_options()).bar
     }
 
     fn item<'b>(bar: &'b MenuBar, command: &CommandRef) -> &'b Item {
         bar.find(command).unwrap_or_else(|| panic!("{} is in the menus", command.key()))
+    }
+
+    /// Every tool that works today is in View ▸ Tools, and its first item there opens its panel:
+    /// the way to a tool's panel from the menus, now that there is no All tools list.
+    #[test]
+    fn every_tool_opens_its_panel_from_view_tools() {
+        let (mut app, ctx) = app(&["a.pdf"]);
+        let bar = linux(&app, &ctx);
+        for g in TOOL_GROUPS.iter().filter(|g| g.availability == Availability::Ready) {
+            let open = CommandRef::with_params(TOOL, serde_json::json!({ "tool": g.id }));
+            assert_eq!(item(&bar, &open).label, g.label, "{}", g.id);
+            assert!(app.menu_state(&ctx, &open).enabled, "{}", g.id);
+            app.run_menu_command(&ctx, &open);
+            assert_eq!((app.left, app.left_open), (crate::LeftPanel::Tool(g.id), true), "{}", g.id);
+        }
+        // A tool that isn't ready, or no tool, opens nothing.
+        let planned = TOOL_GROUPS.iter().find(|g| g.availability != Availability::Ready);
+        for name in planned.map(|g| g.id).into_iter().chain(["no such tool"]) {
+            assert!(!app.menu_state(&ctx, &CommandRef::with_params(TOOL, serde_json::json!({ "tool": name }))).enabled, "{name}");
+        }
     }
 
     /// The bar's own overflow-menu sentinel is not rendered as typed: no font this app ships or
@@ -717,7 +756,7 @@ mod tests {
         for it in items {
             let id = it.command.id.as_str();
             assert!(
-                commands::command(id).is_some() || extra(id).is_some() || [PANEL, DOCUMENT].contains(&id) || Builtin::of(&it.command).is_some(),
+                commands::command(id).is_some() || extra(id).is_some() || [PANEL, TOOL, DOCUMENT].contains(&id) || Builtin::of(&it.command).is_some(),
                 "{id} runs something"
             );
         }
@@ -726,7 +765,7 @@ mod tests {
     #[test]
     fn check_and_radio_items_follow_the_app() {
         let (mut app, ctx) = app(&["a.pdf"]);
-        let kind = |app: &PdfCraftApp, id: &str| item(&linux(app, &ctx), &CommandRef::new(id)).kind;
+        let kind = |app: &FreakReaderApp, id: &str| item(&linux(app, &ctx), &CommandRef::new(id)).kind;
         assert_eq!(kind(&app, "view.layout.single"), ItemKind::Radio(true));
         assert_eq!(kind(&app, "view.layout.two_up"), ItemKind::Radio(false));
         let continuous = app.views[0].continuous();

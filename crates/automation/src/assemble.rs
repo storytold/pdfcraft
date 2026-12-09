@@ -12,7 +12,7 @@ impl Automation {
                 ("Untitled.pdf".to_string(), self.session.create_blank(w, h, n).map_err(failed)?)
             }
             "images" => {
-                let resolution = a.opt_num("dpi")?.map_or(pdfcraft_engine::ImageResolution::Embedded, pdfcraft_engine::ImageResolution::Dpi);
+                let resolution = a.opt_num("dpi")?.map_or(freakreader_engine::ImageResolution::Embedded, freakreader_engine::ImageResolution::Dpi);
                 let mut images = Vec::new();
                 for p in a.strs("paths")? {
                     let path = self.resolve(p, false)?;
@@ -32,15 +32,15 @@ impl Automation {
                     (None, Some(p)) => {
                         let path = self.resolve(p, false)?;
                         let t = read_input(&path)?;
-                        (path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), pdfcraft_engine::decode_text(&t))
+                        (path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), freakreader_engine::decode_text(&t))
                     }
                     (None, None) => return Err(ToolError::InvalidArgs("text needs `text` or `path`".into())),
                 };
                 // The page font is Helvetica/WinAnsi, or the bundled Inter face for Latin, Greek and
                 // Cyrillic letters WinAnsi lacks: text neither can draw is refused (with its line)
-                // by `pdfcraft_create::from_text`, as for every other caller.
+                // by `freakreader_create::from_text`, as for every other caller.
                 let bytes = self.session.create_from_text(&title, &text).map_err(|e| match e {
-                    pdfcraft_engine::EditError::Create(pdfcraft_engine::CreateError::Invalid(m)) => ToolError::InvalidArgs(m),
+                    freakreader_engine::EditError::Create(freakreader_engine::CreateError::Invalid(m)) => ToolError::InvalidArgs(m),
                     e => failed(e),
                 })?;
                 (format!("{title}.pdf"), bytes)
@@ -53,7 +53,7 @@ impl Automation {
     }
 
     pub(crate) fn page_transition_set(&mut self, a: &Args) -> Result<Value> {
-        use pdfcraft_engine::{Transition, TransitionSpec};
+        use freakreader_engine::{Transition, TransitionSpec};
         let n = self.doc(a)?.info.pages.len();
         let pages = match a.opt_ints("pages")? {
             Some(_) => self.pages(a, "pages")?,
@@ -105,7 +105,7 @@ impl Automation {
     }
 
     pub(crate) fn page_set_box(&mut self, a: &Args) -> Result<Value> {
-        use pdfcraft_engine::{BoxSpec, PageBox};
+        use freakreader_engine::{BoxSpec, PageBox};
         let doc = self.doc(a)?;
         let n = doc.info.pages.len();
         let pages = match a.opt_ints("pages")? {
@@ -143,6 +143,78 @@ impl Automation {
         Ok(out)
     }
 
+    /// `page_split_spreads`: each two-page spread becomes two pages, cropped to its halves.
+    pub(crate) fn page_split_spreads(&mut self, a: &Args) -> Result<Value> {
+        use freakreader_engine::spreads::{
+            DEFAULT_LANDSCAPE_RATIO, MAX_SPLIT_MARGIN, ReadingOrder, SPLIT_FRACTION_RANGE, SplitPosition, SplitSource, SpreadOptions,
+        };
+        let id = self.doc(a)?.id;
+        let pages = match a.opt_ints("pages")? {
+            Some(_) => Some(self.pages(a, "pages")?),
+            None => None,
+        };
+        let (lo, hi) = SPLIT_FRACTION_RANGE;
+        let position = match a.get("position") {
+            None => SplitPosition::Auto,
+            Some(v) if v.as_str() == Some("auto") => SplitPosition::Auto,
+            Some(v) => match v.as_f64().filter(|f| f.is_finite() && (lo..=hi).contains(f)) {
+                Some(f) => SplitPosition::Fixed(f),
+                None => {
+                    return Err(ToolError::InvalidArgs(format!(
+                        "position must be \"auto\" or a fraction of the page width from its left edge, between {lo} and {hi} (0.5 is the centre)"
+                    )));
+                }
+            },
+        };
+        let margin = a.opt_num("margin")?.unwrap_or(0.0);
+        if !(0.0..=MAX_SPLIT_MARGIN).contains(&margin) {
+            return Err(ToolError::InvalidArgs(format!("margin must be between 0 and {MAX_SPLIT_MARGIN} points")));
+        }
+        let min_ratio = a.opt_num("min_ratio")?.unwrap_or(DEFAULT_LANDSCAPE_RATIO);
+        if !(1.0..=10.0).contains(&min_ratio) {
+            return Err(ToolError::InvalidArgs("min_ratio must be between 1 and 10 (width ÷ height of the page as displayed)".into()));
+        }
+        let order = match a.opt_str("order")? {
+            None | Some("ltr") => ReadingOrder::LeftToRight,
+            Some("rtl") => ReadingOrder::RightToLeft,
+            Some(o) => {
+                return Err(ToolError::InvalidArgs(format!("order must be \"ltr\" (left half first) or \"rtl\" (right half first), not {o:?}")));
+            }
+        };
+        let options = SpreadOptions { pages, landscape_only: a.opt_bool("landscape_only")?.unwrap_or(true), min_ratio, position, margin, order };
+        let plan = |p: &freakreader_engine::spreads::SpreadPlan| {
+            json!({
+                "page": p.page + 1,
+                "position": (p.fraction * 10_000.0).round() / 10_000.0,
+                "confidence": (p.confidence * 100.0).round() / 100.0,
+                "source": match p.source { SplitSource::Fixed => "fixed", SplitSource::Gutter => "gutter", SplitSource::Centre => "centre" },
+                "note": p.note,
+            })
+        };
+        if a.opt_bool("dry_run")?.unwrap_or(false) {
+            let plans = self.session.plan_spreads(id, &options).map_err(failed)?;
+            return Ok(json!({ "dry_run": true, "splits": plans.iter().map(plan).collect::<Vec<_>>() }));
+        }
+        let (plans, done) = self.session.split_spreads(id, &options).map_err(failed)?;
+        let mut out = self.applied(a)?;
+        out["splits"] = json!(
+            plans
+                .iter()
+                .zip(&done)
+                .map(|(p, d)| {
+                    let mut v = plan(p);
+                    v["first_page"] = json!(d.first + 1);
+                    v["second_page"] = json!(d.first + 2);
+                    v["moved_annotations"] = json!(d.moved);
+                    v["annotations_on_both"] = json!(d.on_both);
+                    v["first_half_only"] = json!(d.first_only);
+                    v
+                })
+                .collect::<Vec<_>>()
+        );
+        Ok(out)
+    }
+
     pub(crate) fn insert_blank(&mut self, a: &Args) -> Result<Value> {
         let doc = self.doc(a)?;
         let at = self.position(a, "at")?;
@@ -163,7 +235,10 @@ impl Automation {
         let bytes = read_input(&path)?;
         let pages = a.opt_ints("pages")?.map(|p| one_based(&p)).transpose()?;
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        self.apply(a, Edit::InsertPagesFrom { name, bytes: Arc::new(bytes), pages, at, field_conflicts: pdfcraft_organize::FieldConflicts::Rename })
+        self.apply(
+            a,
+            Edit::InsertPagesFrom { name, bytes: Arc::new(bytes), pages, at, field_conflicts: freakreader_organize::FieldConflicts::Rename },
+        )
     }
 
     /// Write freshly created bytes to `out` and/or open them as a new document.
@@ -201,7 +276,7 @@ impl Automation {
             Some(_) => return Err(ToolError::InvalidArgs("pages must list a range (or null) for each path".into())),
         };
         // Each file is read, converted and copied in turn, so a long list holds one file at a time.
-        let sources = paths.into_iter().zip(ranges).map(|(p, range)| -> std::result::Result<pdfcraft_engine::CombineSource, ToolError> {
+        let sources = paths.into_iter().zip(ranges).map(|(p, range)| -> std::result::Result<freakreader_engine::CombineSource, ToolError> {
             let path = self.resolve(p, false)?;
             let bytes = read_input(&path)?;
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -227,7 +302,7 @@ impl Automation {
                 Ok((kind, stem, pdf))
             });
             out.push(match converted {
-                Ok((pdfcraft_engine::SourceKind::Pdf, ..)) => json!({ "path": p, "skipped": "already a PDF" }),
+                Ok((freakreader_engine::SourceKind::Pdf, ..)) => json!({ "path": p, "skipped": "already a PDF" }),
                 Ok((_, stem, pdf)) => {
                     let target = unused(&dir, &stem);
                     write_atomic(&target, &pdf)?;
@@ -266,7 +341,7 @@ impl Automation {
     /// resolved and made, so a refusal (the permissions refuse every page alike, #5081) leaves nothing
     /// behind; if a later page fails, the files this call created, and the directory if it made it,
     /// are removed.
-    fn extract_separate(&self, id: pdfcraft_engine::DocId, pages: &[usize], out_dir: &str, stem: &str) -> Result<Vec<String>> {
+    fn extract_separate(&self, id: freakreader_engine::DocId, pages: &[usize], out_dir: &str, stem: &str) -> Result<Vec<String>> {
         let Some(&first) = pages.first() else { return Ok(Vec::new()) };
         let mut first_bytes = Some(self.session.extract(id, &[first]).map_err(failed)?);
         let dir = self.resolve(out_dir, true)?;
@@ -334,8 +409,8 @@ impl Automation {
             Some(_) => return Err(ToolError::InvalidArgs("groups must list a number (or null) for each path".into())),
         };
         let field_conflicts = match a.opt_str("field_conflicts")? {
-            None | Some("rename") => pdfcraft_organize::FieldConflicts::Rename,
-            Some("merge") => pdfcraft_organize::FieldConflicts::Merge,
+            None | Some("rename") => freakreader_organize::FieldConflicts::Rename,
+            Some("merge") => freakreader_organize::FieldConflicts::Merge,
             Some(other) => {
                 return Err(ToolError::InvalidArgs(format!("field_conflicts must be \"rename\" or \"merge\", not {other:?}")));
             }
@@ -414,14 +489,14 @@ impl Automation {
             self.session.split_by_size(id, (mb * 1_048_576.0) as usize).map_err(failed)?
         } else {
             let by = match (a.opt_int("every")?, a.opt_ints("before")?) {
-                (Some(n), None) if n > 0 => pdfcraft_organize::SplitBy::PageCount(n as usize),
-                (None, Some(b)) => pdfcraft_organize::SplitBy::Before(one_based(&b)?),
+                (Some(n), None) if n > 0 => freakreader_organize::SplitBy::PageCount(n as usize),
+                (None, Some(b)) => freakreader_organize::SplitBy::Before(one_based(&b)?),
                 _ if bookmarks => {
                     titles = self.session.bookmark_splits(id);
                     if titles.is_empty() {
                         return Err(failed("the document has no top-level bookmarks"));
                     }
-                    pdfcraft_organize::SplitBy::Before(titles.iter().map(|t| t.0).collect())
+                    freakreader_organize::SplitBy::Before(titles.iter().map(|t| t.0).collect())
                 }
                 _ => return Err(ToolError::InvalidArgs("every must be a positive page count".into())),
             };

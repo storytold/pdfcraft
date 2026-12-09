@@ -3,7 +3,7 @@
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use pdfcraft_ui_egui::PdfCraftApp;
+use freakreader_ui_egui::FreakReaderApp;
 
 const PAGES: &[u8] = b"%PDF-1.7
 1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
@@ -14,9 +14,9 @@ const PAGES: &[u8] = b"%PDF-1.7
 trailer << /Root 1 0 R >>
 %%EOF";
 
-fn harness() -> Harness<'static, PdfCraftApp> {
+fn harness() -> Harness<'static, FreakReaderApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("pages.pdf", None, PAGES.to_vec()).expect("opens");
         app.set_option("left", "closed").unwrap();
@@ -27,9 +27,9 @@ fn harness() -> Harness<'static, PdfCraftApp> {
     h
 }
 
-fn outline(h: &Harness<'static, PdfCraftApp>) -> Vec<(String, Option<usize>, usize)> {
+fn outline(h: &Harness<'static, FreakReaderApp>) -> Vec<(String, Option<usize>, usize)> {
     let id = h.state().views[0].id;
-    fn flat(items: &[pdfcraft_render::OutlineItem], depth: usize, out: &mut Vec<(String, Option<usize>, usize)>) {
+    fn flat(items: &[freakreader_render::OutlineItem], depth: usize, out: &mut Vec<(String, Option<usize>, usize)>) {
         for i in items {
             out.push((i.title.clone(), i.page, depth));
             flat(&i.children, depth + 1, out);
@@ -41,12 +41,12 @@ fn outline(h: &Harness<'static, PdfCraftApp>) -> Vec<(String, Option<usize>, usi
 }
 
 /// The inline rename editor (the text field, not its inner text run).
-fn field<'a>(h: &'a Harness<'static, PdfCraftApp>, value: &'a str) -> egui_kittest::Node<'a> {
+fn field<'a>(h: &'a Harness<'static, FreakReaderApp>, value: &'a str) -> egui_kittest::Node<'a> {
     h.query_all_by_value(value).next().unwrap_or_else(|| panic!("no editor showing {value:?}"))
 }
 
 /// Add a bookmark with ⌘B at the current page and name it by typing.
-fn add(h: &mut Harness<'static, PdfCraftApp>, title: &str) {
+fn add(h: &mut Harness<'static, FreakReaderApp>, title: &str) {
     h.key_press_modifiers(Modifiers::COMMAND, Key::B);
     h.run_steps(3);
     field(h, "Untitled"); // the inline editor is open and focused
@@ -58,7 +58,7 @@ fn add(h: &mut Harness<'static, PdfCraftApp>, title: &str) {
     h.run_steps(3);
 }
 
-fn menu(h: &mut Harness<'static, PdfCraftApp>, bookmark: &str, item: &str) {
+fn menu(h: &mut Harness<'static, FreakReaderApp>, bookmark: &str, item: &str) {
     h.get_by_label(bookmark).click_secondary();
     h.run_steps(2);
     h.get_by_label(item).click();
@@ -100,8 +100,8 @@ fn new_rename_reorder_indent_delete_and_undo() {
 }
 
 /// The side panel's width as egui keeps it from one frame to the next.
-fn panel_width(h: &Harness<'static, PdfCraftApp>) -> f32 {
-    h.ctx.data(|data| data.get_temp::<egui::Rect>(egui::Id::unique("pdfcraft-inspector-body"))).expect("the inspector body is shown").width()
+fn panel_width(h: &Harness<'static, FreakReaderApp>) -> f32 {
+    h.ctx.data(|data| data.get_temp::<egui::Rect>(egui::Id::unique("freakreader-inspector-body"))).expect("the inspector body is shown").width()
 }
 
 #[test]
@@ -186,7 +186,7 @@ fn number_pages_dialog_labels_the_selected_pages() {
 
 #[test]
 fn search_finds_collapsed_bookmarks_and_keeps_original_paths() {
-    use pdfcraft_engine::Edit;
+    use freakreader_engine::Edit;
     let mut h = harness();
     for (parent, index, title, page) in
         [(vec![], 0, "Unrelated", 0), (vec![], 1, "Reports", 0), (vec![1], 0, "Other chapter", 1), (vec![1], 1, "Résumé results", 2)]
@@ -215,7 +215,7 @@ fn search_finds_collapsed_bookmarks_and_keeps_original_paths() {
     assert!(h.query_by_label("Unrelated").is_none());
     assert!(h.query_by_label("Other chapter").is_none());
     assert_eq!(h.state().session.save_full_bytes(id).unwrap(), before, "search doesn't edit the PDF");
-    if let Ok(dir) = std::env::var("PDFCRAFT_BOOKMARK_SHOTS") {
+    if let Ok(dir) = std::env::var("FREAKREADER_BOOKMARK_SHOTS") {
         let _gpu = crate::gpu();
         h.render().unwrap().save(std::path::Path::new(&dir).join("filtered-bookmarks.png")).unwrap();
     }
@@ -253,8 +253,10 @@ fn bookmark_search_is_per_document() {
     h.get_by_label("First document");
 }
 
+/// Create table of contents with no contents page falls back to the tagged headings, opens them
+/// in the list editor for review (nothing changes yet), and Apply writes them as one step.
 #[test]
-fn new_bookmarks_from_structure_nest_the_tagged_headings() {
+fn create_toc_opens_what_it_found_for_review_and_applies_it() {
     const TAGGED: &[u8] = b"%PDF-1.7
 1 0 obj << /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R >> endobj
 2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 400] >> endobj
@@ -270,18 +272,208 @@ trailer << /Root 1 0 R >>
     h.run_steps(3);
     h.get_by_label("Bookmark options").click();
     h.run_steps(2);
-    h.get_by_label("New bookmarks from structure").click();
+    h.get_by_label("Create table of contents…").click();
+    h.run_steps(1);
+    wait_for_toc(&mut h);
+    let id = h.state().active.and_then(|i| h.state().views.get(i)).unwrap().id;
+    h.get_by_label("No table of contents: found 2 tagged headings.");
+    field(&h, "Overview");
+    field(&h, "Method");
+    assert!(h.state().session.get(id).unwrap().info.outline.is_empty(), "nothing changes before Apply");
+    if let Ok(dir) = std::env::var("FREAKREADER_BOOKMARK_SHOTS") {
+        let _gpu = crate::gpu();
+        h.render().unwrap().save(std::path::Path::new(&dir).join("create-toc-review.png")).unwrap();
+    }
+    h.get_by_label("Apply").click();
+    h.run_steps(3);
+    assert_eq!(active_outline(&h), [("Overview".into(), Some(0), 0), ("Method".into(), Some(1), 1)]);
+    assert_eq!(h.state().session.get(id).unwrap().can_undo(), Some("Create table of contents"));
+    assert!(h.state().bookmark_lists.is_empty(), "the editor closed");
+    // The command does the same; on a document with nothing to find it says why.
+    h.state_mut().open_bytes("plain.pdf", None, PAGES.to_vec()).unwrap();
+    h.run_steps(3);
+    assert!(h.state_mut().execute("bookmark.create_toc"));
+    h.run_steps(1);
+    wait_for_toc(&mut h);
+    assert!(h.state().bookmark_lists.is_empty());
+}
+
+const TAGGED_TWO: &[u8] = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 400] >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R >> endobj
+4 0 obj << /Type /Page /Parent 2 0 R >> endobj
+5 0 obj << /Type /StructTreeRoot /K [6 0 R 7 0 R] >> endobj
+6 0 obj << /S /H1 /Pg 3 0 R /ActualText (Overview) >> endobj
+7 0 obj << /S /H2 /Pg 4 0 R /ActualText (Method) >> endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+
+/// Run frames until every Create table of contents has finished and been shown or dropped.
+fn wait_for_toc(h: &mut Harness<'static, FreakReaderApp>) {
+    let start = std::time::Instant::now();
+    while !h.state().toc_runs.is_empty() {
+        assert!(start.elapsed() < std::time::Duration::from_secs(20), "Create table of contents never finished");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.run_steps(1);
+    }
+    h.run_steps(3);
+}
+
+/// Open the tagged document and start Create table of contents on it, held before it reads
+/// anything until the returned sender sends or is dropped.
+fn start_held_toc(h: &mut Harness<'static, FreakReaderApp>) -> (freakreader_engine::DocId, std::sync::mpsc::Sender<()>) {
+    h.state_mut().open_bytes("tagged.pdf", None, TAGGED_TWO.to_vec()).unwrap();
+    h.run_steps(3);
+    let (release, hold) = std::sync::mpsc::channel();
+    h.state_mut().toc_hold = Some(hold);
+    assert!(h.state_mut().execute("bookmark.create_toc"));
     h.run_steps(3);
     let id = h.state().active.and_then(|i| h.state().views.get(i)).unwrap().id;
-    let titles: Vec<String> = h.state().session.get(id).unwrap().info.outline.iter().map(|o| o.title.clone()).collect();
-    assert_eq!(titles, ["Untitled"]);
-    h.get_by_label("Overview");
-    h.get_by_label("Method");
-    assert_eq!(h.state().session.get(id).unwrap().can_undo(), Some("New bookmarks from structure"));
-    if let Ok(dir) = std::env::var("PDFCRAFT_BOOKMARK_SHOTS") {
-        let _gpu = crate::gpu();
-        h.render().unwrap().save(std::path::Path::new(&dir).join("bookmarks-from-structure.png")).unwrap();
-    }
+    assert!(h.state().toc_runs.contains_key(&id), "it runs off the UI thread");
+    (id, release)
+}
+
+/// While it runs, the window keeps drawing and the Bookmarks panel shows its progress; Stop
+/// ends it and what it would have found never appears.
+#[test]
+fn create_toc_shows_progress_and_stop_drops_what_it_found() {
+    let mut h = harness();
+    let (id, release) = start_held_toc(&mut h);
+    h.get_by_label_contains("Creating table of contents…");
+    h.get_by_label("Stop").click();
+    h.run_steps(3);
+    assert!(h.state().toc_runs.is_empty(), "stopped");
+    assert!(h.query_by_label_contains("Creating table of contents…").is_none());
+    release.send(()).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    h.run_steps(5);
+    assert!(h.state().bookmark_lists.is_empty(), "nothing found is shown after Stop");
+    assert!(h.state().session.get(id).unwrap().info.outline.is_empty());
+    // It can be asked again, and then shows what it found.
+    assert!(h.state_mut().execute("bookmark.create_toc"));
+    h.run_steps(1);
+    wait_for_toc(&mut h);
+    field(&h, "Overview");
+}
+
+/// Closing the document while it runs stops it, and its result is dropped; so is the result for
+/// a document closed some other way.
+#[test]
+fn create_toc_result_is_dropped_when_its_document_closes() {
+    let mut h = harness();
+    let (id, release) = start_held_toc(&mut h);
+    let index = h.state().views.iter().position(|v| v.id == id).unwrap();
+    h.state_mut().close_tab(index);
+    h.run_steps(2);
+    assert!(h.state().toc_runs.is_empty(), "closing the tab stops it");
+    drop(release);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    h.run_steps(5);
+    assert!(h.state().bookmark_lists.is_empty());
+
+    let (id, release) = start_held_toc(&mut h);
+    h.state_mut().session.close(id);
+    drop(release);
+    wait_for_toc(&mut h);
+    assert!(h.state().bookmark_lists.is_empty(), "a closed document's result is never shown");
+}
+
+/// An edit made while it runs makes its result stale: it is dropped and the user is told.
+#[test]
+fn create_toc_result_is_dropped_when_its_document_changes() {
+    use freakreader_engine::Edit;
+    let mut h = harness();
+    let (id, release) = start_held_toc(&mut h);
+    h.state_mut().apply_edit(Edit::AddBookmark { parent: vec![], index: 0, title: "Mine".into(), page: 0, left: None, top: None });
+    drop(release);
+    wait_for_toc(&mut h);
+    assert!(h.state().bookmark_lists.is_empty(), "a stale result is not shown");
+    h.get_by_label_contains("The document changed while its table of contents was being made");
+    assert_eq!(active_outline(&h), [("Mine".into(), Some(0), 0)]);
+    assert!(h.state().session.get(id).is_some());
+}
+
+/// The list editor: Tab nests a row, typing renames, Enter adds a row whose page is typed, and
+/// Apply writes it all as one undo step that keeps what the rows don't show (the colour).
+#[test]
+fn the_list_editor_nests_renames_adds_and_applies_as_one_step() {
+    use freakreader_engine::Edit;
+    let mut h = harness();
+    add(&mut h, "Intro");
+    add(&mut h, "Results");
+    h.state_mut().apply_edit(Edit::SetBookmarkColor { path: vec![1], color: Some([1.0, 0.0, 0.0]) });
+    h.run_steps(2);
+    h.get_by_label("Edit bookmarks as a list").click();
+    h.run_steps(3);
+    field(&h, "Results").click();
+    h.run_steps(2);
+    h.key_press(Key::Tab);
+    h.run_steps(3);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    field(&h, "Results").type_text("Findings");
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    // The new row has the focus, at the level of the row above, going to its page.
+    h.get_all_by_label("Bookmark title").last().unwrap().type_text("Appendix");
+    h.run_steps(2);
+    let pages: Vec<_> = h.get_all_by_label("Bookmark page").collect();
+    assert_eq!(pages.len(), 3);
+    pages[2].click();
+    h.run_steps(1);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.get_all_by_label("Bookmark page").nth(2).unwrap().type_text("3");
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+    h.run_steps(3);
+    assert_eq!(outline(&h), [("Intro".into(), Some(0), 0), ("Results".into(), Some(0), 0)], "nothing changes before Apply");
+    h.get_by_label("Apply").click();
+    h.run_steps(3);
+    assert_eq!(outline(&h), [("Intro".into(), Some(0), 0), ("Findings".into(), Some(0), 1), ("Appendix".into(), Some(2), 0)]);
+    let id = h.state().views[0].id;
+    let doc = h.state().session.get(id).unwrap();
+    assert_eq!(doc.info.outline[0].children[0].color, Some([1.0, 0.0, 0.0]), "the colour is kept");
+    assert_eq!(doc.can_undo(), Some("Edit bookmarks"));
+    h.state_mut().undo();
+    h.run_steps(3);
+    assert_eq!(outline(&h), [("Intro".into(), Some(0), 0), ("Results".into(), Some(0), 0)]);
+}
+
+/// A bad page holds Apply back with the row marked; Cancel drops the list and changes nothing.
+/// A pasted outline becomes rows.
+#[test]
+fn the_list_editor_checks_pages_pastes_outlines_and_cancels() {
+    let mut h = harness();
+    add(&mut h, "Intro");
+    assert!(h.state_mut().execute("bookmark.edit_list"));
+    h.run_steps(3);
+    let page = h.get_by_label("Bookmark page");
+    page.click();
+    h.run_steps(1);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.get_by_label("Bookmark page").type_text("9");
+    h.run_steps(3);
+    h.get_by_label("Row 1: There is no page 9: this document has 3 pages.");
+    h.get_by_label("1 row needs fixing before Apply.");
+    h.get_by_label("Paste outline…").click();
+    h.run_steps(2);
+    let text = "Part one 1\n  Chapter 2\nPart two ..... 3";
+    h.get_by_label("Paste outline…"); // still there to close it again
+    let editor = h.get_all_by_role(egui::accesskit::Role::MultilineTextInput).next().expect("the outline field");
+    editor.click();
+    h.run_steps(1);
+    h.get_all_by_role(egui::accesskit::Role::MultilineTextInput).next().unwrap().type_text(text);
+    h.run_steps(2);
+    h.get_by_label("Insert").click();
+    h.run_steps(3);
+    field(&h, "Part one");
+    field(&h, "Chapter 2"); // "Chapter 2" is a title: its number names the chapter
+    field(&h, "Part two");
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(h.state().bookmark_lists.is_empty());
+    assert_eq!(outline(&h), [("Intro".into(), Some(0), 0)], "Cancel changes nothing");
 }
 
 /// Two pages whose chapter and section headings are set apart only by style (#1693).
@@ -323,14 +515,14 @@ fn new_bookmarks_from_text_styles_from_the_bookmark_options() {
     h.state_mut().open_bytes("styled.pdf", None, styled_pdf()).unwrap();
     h.run_steps(3);
     let id = h.state().active.and_then(|i| h.state().views.get(i)).unwrap().id;
-    let open = |h: &mut Harness<'static, PdfCraftApp>| {
+    let open = |h: &mut Harness<'static, FreakReaderApp>| {
         h.get_by_label("Bookmark options").click();
         h.run_steps(2);
         h.get_by_label("New bookmarks from text styles…").click();
         h.run_steps(3);
     };
     open(&mut h);
-    assert_eq!(h.state().dialog, Some(pdfcraft_ui_egui::Dialog::BookmarksFromTextStyles));
+    assert_eq!(h.state().dialog, Some(freakreader_ui_egui::Dialog::BookmarksFromTextStyles));
     assert_eq!(h.state().text_style_draft.levels, [Some(0), None, None, None], "the largest style is offered for level 1");
     // Cancel: nothing made.
     h.get_by_label("Cancel").click();
@@ -359,7 +551,7 @@ fn new_bookmarks_from_text_styles_from_the_bookmark_options() {
     assert_eq!(titles, [("Introduction", Some(0)), ("Results", Some(1))]);
     assert_eq!(outline[0].children[0].children[0].title, "Background");
     assert_eq!(h.state().session.get(id).unwrap().can_undo(), Some("New bookmarks from text styles"));
-    assert_eq!(h.state().right, Some(pdfcraft_ui_egui::RightPanel::Bookmarks));
+    assert_eq!(h.state().right, Some(freakreader_ui_egui::RightPanel::Bookmarks));
     // A document with no text: nothing to choose from.
     h.state_mut().open_bytes("pages.pdf", None, PAGES.to_vec()).unwrap();
     h.run_steps(3);
@@ -372,18 +564,18 @@ fn new_bookmarks_from_text_styles_from_the_bookmark_options() {
     // The command (Pages menu, command palette) opens it too.
     assert!(h.state_mut().execute("bookmark.from_text_styles"));
     h.run_steps(2);
-    assert_eq!(h.state().dialog, Some(pdfcraft_ui_egui::Dialog::BookmarksFromTextStyles));
+    assert_eq!(h.state().dialog, Some(freakreader_ui_egui::Dialog::BookmarksFromTextStyles));
 }
 
 #[test]
 fn expanding_and_collapsing_all_bookmarks() {
-    use pdfcraft_engine::Edit;
+    use freakreader_engine::Edit;
     let mut h = harness();
     for (parent, title) in [(vec![], "Part"), (vec![0], "Chapter"), (vec![0, 0], "Section")] {
         h.state_mut().apply_edit(Edit::AddBookmark { parent, index: 0, title: title.into(), page: 0, left: None, top: None });
     }
     h.run_steps(3);
-    let shown = |h: &Harness<'static, PdfCraftApp>, t: &str| h.query_by_label(t).is_some();
+    let shown = |h: &Harness<'static, FreakReaderApp>, t: &str| h.query_by_label(t).is_some();
     h.get_by_label("Bookmark options").click();
     h.run_steps(2);
     h.get_by_label("Expand all bookmarks").click();
@@ -407,12 +599,12 @@ fn expanding_and_collapsing_all_bookmarks() {
 fn style_and_colour_from_the_bookmark_menu() {
     let mut h = harness();
     add(&mut h, "Intro");
-    let look = |h: &Harness<'static, PdfCraftApp>| {
+    let look = |h: &Harness<'static, FreakReaderApp>| {
         let id = h.state().views[0].id;
         let b = &h.state().session.get(id).unwrap().info.outline[0];
         (b.bold, b.italic, b.color)
     };
-    let submenu = |h: &mut Harness<'static, PdfCraftApp>, menu: &str, item: &str| {
+    let submenu = |h: &mut Harness<'static, FreakReaderApp>, menu: &str, item: &str| {
         h.get_by_label("Intro").click_secondary();
         h.run_steps(2);
         // The submenu arrow is painted as an atom; the accessible name is the menu title.
@@ -460,14 +652,14 @@ trailer << /Root 1 0 R >>
     let mut h = harness();
     h.state_mut().open_bytes("outlined.pdf", None, OUTLINED.to_vec()).unwrap();
     h.run_steps(4);
-    let shown = |h: &Harness<'static, PdfCraftApp>, t: &str| h.query_by_label(t).is_some();
+    let shown = |h: &Harness<'static, FreakReaderApp>, t: &str| h.query_by_label(t).is_some();
     assert!(shown(&h, "Closed parent") && shown(&h, "Open parent") && shown(&h, "Uncounted parent"));
     assert!(!shown(&h, "Closed child A") && !shown(&h, "Closed child B"), "a negative /Count opens closed");
     assert!(shown(&h, "Open child A") && shown(&h, "Open child B"), "a positive /Count opens open");
     assert!(!shown(&h, "Uncounted child"), "only a positive /Count opens a bookmark");
 
     // The disclosure triangle at the row's left still opens and closes it.
-    let toggle = |h: &mut Harness<'static, PdfCraftApp>, title: &str| {
+    let toggle = |h: &mut Harness<'static, FreakReaderApp>, title: &str| {
         let row = h.get_by_label(title).rect();
         let at = egui::pos2(row.left() + 8.0, row.top() + 14.0);
         h.hover_at(at);
@@ -495,10 +687,10 @@ trailer << /Root 1 0 R >>
 }
 
 /// The active document's outline, flattened like [`outline`].
-fn active_outline(h: &Harness<'static, PdfCraftApp>) -> Vec<(String, Option<usize>, usize)> {
+fn active_outline(h: &Harness<'static, FreakReaderApp>) -> Vec<(String, Option<usize>, usize)> {
     let i = h.state().active.unwrap();
     let id = h.state().views[i].id;
-    fn flat(items: &[pdfcraft_render::OutlineItem], depth: usize, out: &mut Vec<(String, Option<usize>, usize)>) {
+    fn flat(items: &[freakreader_render::OutlineItem], depth: usize, out: &mut Vec<(String, Option<usize>, usize)>) {
         for i in items {
             out.push((i.title.clone(), i.page, depth));
             flat(&i.children, depth + 1, out);

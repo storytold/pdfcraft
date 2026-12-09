@@ -2,7 +2,7 @@
 //!
 //! There are no model files to find: the first time recognition is needed the page downloads
 //! them from `models/` beside itself (packaging/web/package.sh puts them there) and installs the
-//! recogniser they load. Pages are then read by Web Workers (apps/pdfcraft-ocr-worker), so the
+//! recogniser they load. Pages are then read by Web Workers (apps/freakreader-ocr-worker), so the
 //! page keeps responding and two pages are read at once: the page renders a page, hands its
 //! pixels to an idle worker and places the lines that come back. Where workers can't run (the
 //! worker files are missing, the browser refuses them, they never get ready) the page reads the
@@ -14,12 +14,14 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use crate::ocr_route::{Inbox, Router};
-use pdfcraft_engine::ocr::{
-    DETECTION_MODEL, FileJob, Line, Ocr, OcrImage, OcrPage, OcrSettings, OcrShot, OcrSteps, Opened, RECOGNITION_MODEL, StrategyOutcome,
+use freakreader_engine::ocr::{
+    DETECTION_MODEL, FileJob, Line, Ocr, OcrImage, OcrPage, OcrSettings, OcrShot, OcrSteps, Opened, RECOGNITION_DICTIONARY, RECOGNITION_MODEL,
+    StrategyOutcome,
 };
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 
-/// The models are about 12 MB together; a response far larger isn't one of them.
+/// The detector and the Latin recogniser are about 13 MB together; a response far larger isn't
+/// one of them.
 const MAX_MODEL_BYTES: u32 = 64 << 20;
 /// Each worker holds the models and needs about 600 MB while it reads a page (wasm memory never
 /// shrinks), so a few at most.
@@ -29,7 +31,7 @@ const START_TIMEOUT_MS: f64 = 60_000.0;
 /// Workers with nothing to do are closed after this, giving their memory back.
 const IDLE_CLOSE_MS: f64 = 60_000.0;
 /// The `<meta>` naming the worker's loader script (xtask/src/web.rs writes it).
-const WORKER_META: &str = "meta[name=\"pdfcraft-ocr-worker\"]";
+const WORKER_META: &str = "meta[name=\"freakreader-ocr-worker\"]";
 
 fn now() -> f64 {
     js_sys::Date::now()
@@ -49,7 +51,7 @@ static STATE: Mutex<State> = Mutex::new(State::NotStarted);
 
 thread_local! {
     /// The downloaded model files, kept to hand to each worker.
-    static MODELS: RefCell<Option<[js_sys::Uint8Array; 2]>> = const { RefCell::new(None) };
+    static MODELS: RefCell<Option<[js_sys::Uint8Array; 3]>> = const { RefCell::new(None) };
 }
 
 pub fn state() -> State {
@@ -68,7 +70,7 @@ pub fn start(ctx: egui::Context) {
     wasm_bindgen_futures::spawn_local(async move {
         let next = match load().await {
             Ok((ocr, files)) => {
-                pdfcraft_engine::ocr::install(ocr);
+                freakreader_engine::ocr::install(ocr);
                 MODELS.with_borrow_mut(|m| *m = Some(files));
                 State::NotStarted
             }
@@ -79,11 +81,15 @@ pub fn start(ctx: egui::Context) {
     });
 }
 
-async fn load() -> Result<(Ocr, [js_sys::Uint8Array; 2]), String> {
+/// The browser reads with the detector and the Latin recogniser (English and the accented Latin
+/// alphabets): the Greek and Chinese recognisers stay with the desktop app, to keep the download
+/// and each worker's memory down.
+async fn load() -> Result<(Ocr, [js_sys::Uint8Array; 3]), String> {
     let detection = fetch(DETECTION_MODEL).await?;
     let recognition = fetch(RECOGNITION_MODEL).await?;
-    let ocr = Ocr::from_bytes(detection.to_vec(), recognition.to_vec()).map_err(|e| e.to_string())?;
-    Ok((ocr, [detection, recognition]))
+    let dictionary = fetch(RECOGNITION_DICTIONARY).await?;
+    let ocr = Ocr::from_bytes(detection.to_vec(), recognition.to_vec(), dictionary.to_vec()).map_err(|e| e.to_string())?;
+    Ok((ocr, [detection, recognition, dictionary]))
 }
 
 /// `models/<name>`, relative to the page, so the site works under any path. The names carry no
@@ -121,7 +127,7 @@ enum Slot {
     Dead,
 }
 
-/// What a worker said (see apps/pdfcraft-ocr-worker for the messages).
+/// What a worker said (see apps/freakreader-ocr-worker for the messages).
 enum Event {
     Ready,
     Loaded,
@@ -178,7 +184,10 @@ impl Event {
             Some("ready") => Event::Ready,
             Some("loaded") => Event::Loaded,
             Some("lines") => match id {
-                Some(id) => Event::Lines(id, pdfcraft_engine::ocr::lines_from_json(&text("lines"), "ocrs").map_err(|e| e.to_string())),
+                Some(id) => Event::Lines(
+                    id,
+                    freakreader_engine::ocr::lines_from_json(&text("lines"), freakreader_engine::ocr::ENGINE_ID).map_err(|e| e.to_string()),
+                ),
                 None => Event::Failed(None, "a result without its page".into()),
             },
             Some("failed") => Event::Failed(id, text("error")),
@@ -250,8 +259,8 @@ impl Pool {
             match event {
                 Event::Ready if matches!(m.slot, Slot::Starting) => {
                     let sent = MODELS.with_borrow(|files| {
-                        let [d, r] = files.as_ref()?;
-                        m.worker.post_message(&message(&[("type", &"models".into()), ("detection", d), ("recognition", r)])).ok()
+                        let [d, r, c] = files.as_ref()?;
+                        m.worker.post_message(&message(&[("type", &"models".into()), ("detection", d), ("recognition", r), ("dictionary", c)])).ok()
                     });
                     if sent.is_some() {
                         m.slot = Slot::Loading;
@@ -409,7 +418,7 @@ impl Pages {
                             }
                             // No worker can take it: read it here, with the job's engines.
                             None => {
-                                let page = match pdfcraft_engine::ocr::recognizers(self.steps.settings()) {
+                                let page = match freakreader_engine::ocr::recognizers(self.steps.settings()) {
                                     Ok(r) => shot.read(&r),
                                     Err(e) => shot.place(Err(e)),
                                 };
@@ -436,7 +445,7 @@ impl Pages {
 }
 
 /// Place what a worker read: its one engine's reading (every strategy reads that way without a
-/// second engine, and the web build has only ocrs).
+/// second engine, and the web build has only PP-OCR).
 fn place(shot: &OcrShot, lines: Result<Vec<Line>, String>) -> OcrPage {
     shot.place(lines.map(|lines| StrategyOutcome { lines, ..Default::default() }))
 }

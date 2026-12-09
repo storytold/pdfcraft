@@ -4,8 +4,8 @@
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use pdfcraft_render::ReadingColors;
-use pdfcraft_ui_egui::PdfCraftApp;
+use freakreader_render::ReadingColors;
+use freakreader_ui_egui::FreakReaderApp;
 
 /// One valid page (proper xref, so no repair banner covers the dialog): black text on white.
 fn pdf() -> Vec<u8> {
@@ -25,7 +25,7 @@ fn pending_pages_use_document_reading_background() {
         (ReadingColors::GREEN_ON_BLACK, Color32::BLACK),
         (custom, Color32::from_rgb(0x18, 0x24, 0x30)),
     ] {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("pending.pdf", None, crate::support::fixtures::pdf_pages(3)).unwrap();
         let id = app.views[0].id;
@@ -38,7 +38,7 @@ fn pending_pages_use_document_reading_background() {
             // race the assertion or hide the pending-page background.
             let mut output =
                 ctx.run_ui(RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 600.0))), ..Default::default() }, |ui| {
-                    pdfcraft_ui_egui::canvas::document_area(&mut app, 0, ui);
+                    freakreader_ui_egui::canvas::document_area(&mut app, 0, ui);
                 });
             output.textures_delta.clear();
             let view = &app.views[0];
@@ -69,7 +69,7 @@ fn png() -> Vec<u8> {
 #[test]
 fn reading_colours_preference_round_trips() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.open_bytes("doc.pdf", None, pdf()).expect("opens");
         app.set_option("dialog", "preferences").unwrap();
@@ -90,11 +90,11 @@ fn reading_colours_preference_round_trips() {
     h.run_steps(1);
 
     // The choice survives a restart through the same path the settings file uses.
-    let mut restored = PdfCraftApp::new();
+    let mut restored = FreakReaderApp::new();
     restored.restore(&h.state().persist());
     assert_eq!(restored.reading_colors, ReadingColors::WHITE_ON_BLACK);
     // A settings file without the field keeps Off.
-    let mut fresh = PdfCraftApp::new();
+    let mut fresh = FreakReaderApp::new();
     fresh.restore(r#"{"theme": "dark"}"#);
     assert_eq!(fresh.reading_colors, ReadingColors::default());
     // A corrupt value fails to deserialize and falls back to Off instead of panicking.
@@ -107,7 +107,7 @@ fn reading_colours_preference_round_trips() {
 #[test]
 fn reading_presets_follow_appearance_and_do_not_change_the_interface_theme() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 1000.0)).build_eframe(|_cc| {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.set_option("dialog", "preferences").unwrap();
         app
@@ -134,7 +134,7 @@ fn reading_presets_follow_appearance_and_do_not_change_the_interface_theme() {
         assert_eq!(h.state().theme_preference, theme);
         assert_eq!(h.query_by_label("Original").is_some(), expected.params.is_none());
     }
-    if let Ok(path) = std::env::var("PDFCRAFT_READING_SHOT") {
+    if let Ok(path) = std::env::var("FREAKREADER_READING_SHOT") {
         h.render().unwrap().save(path).unwrap();
     }
 }
@@ -142,7 +142,7 @@ fn reading_presets_follow_appearance_and_do_not_change_the_interface_theme() {
 #[test]
 fn reading_colours_seed_on_open() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
-        let mut app = PdfCraftApp::new();
+        let mut app = FreakReaderApp::new();
         app.set_option("language", "en").unwrap();
         app.reading_colors = ReadingColors::WHITE_ON_BLACK;
         app.open_bytes("doc.pdf", None, pdf()).expect("opens");
@@ -162,7 +162,7 @@ fn reading_colours_seed_on_open() {
     // incremental save.
     {
         let s = &mut h.state_mut().session;
-        s.apply(id, pdfcraft_engine::Edit::SetInfo { key: "Title".into(), value: "Second".into() }).unwrap();
+        s.apply(id, freakreader_engine::Edit::SetInfo { key: "Title".into(), value: "Second".into() }).unwrap();
         let saved = s.save_bytes(id).unwrap();
         s.mark_saved(id, saved, None).unwrap();
     }
@@ -193,4 +193,67 @@ fn reading_colours_seed_on_open() {
     for view in &h.state().views {
         assert_eq!(h.state().session.reading_colors(view.id), Some(ReadingColors::default()));
     }
+}
+
+/// The documents' dark mode: the navigation bar's moon and View ▸ Dark mode for documents turn
+/// it on and off for every open document, Preferences ▸ Reading colours offers it with its
+/// gamma, and the gamma survives turning it off, a restart and a corrupt settings file.
+#[test]
+fn dark_mode_toggles_from_the_bar_and_menu_and_keeps_its_gamma() {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
+        let mut app = FreakReaderApp::new();
+        app.set_option("language", "en").unwrap();
+        app.open_bytes("a.pdf", None, pdf()).expect("opens");
+        app.open_bytes("b.pdf", None, pdf()).expect("opens");
+        app
+    });
+    h.run_steps(4);
+    let dark = ReadingColors::dark(freakreader_render::DARK_GAMMA_DEFAULT);
+    h.get_by(|n| n.role() == Role::Button && n.label().as_deref() == Some("Dark mode for documents")).click();
+    h.run_steps(2);
+    assert_eq!(h.state().reading_colors, dark);
+    for v in &h.state().views {
+        assert_eq!(h.state().session.reading_colors(v.id), Some(dark), "every open document turns dark");
+    }
+    // The same button, now pressed, turns it off.
+    h.get_by(|n| n.role() == Role::Button && n.label().as_deref() == Some("Show documents in their own colours")).click();
+    h.run_steps(2);
+    assert_eq!(h.state().reading_colors, ReadingColors::default());
+
+    // The menu command, and the gamma, which is kept while the mode is off.
+    assert!(h.state_mut().execute("view.dark_mode"));
+    h.state_mut().set_option("dark-gamma", "1.6").unwrap();
+    assert_eq!(h.state().reading_colors.dark_gamma(), Some(160));
+    assert!(h.state_mut().execute("view.dark_mode"));
+    assert_eq!(h.state().reading_colors, ReadingColors::default());
+    h.state_mut().set_option("dark-mode", "on").unwrap();
+    assert_eq!(h.state().reading_colors, ReadingColors::dark(160), "back on at the same gamma");
+    let bad = h.state_mut().set_option("dark-gamma", "4").unwrap_err();
+    assert!(bad.contains("0.5") && bad.contains("2.5"), "{bad}");
+
+    // Preferences offer it beside the other presets, with the gamma slider while it is on.
+    h.state_mut().set_option("dialog", "preferences").unwrap();
+    h.run_steps(4);
+    h.get_by(|n| n.role() == Role::Button && n.label().as_deref() == Some("Dark mode")).scroll_to_me();
+    h.run_steps(4);
+    assert!(h.query_by(|n| n.role() == Role::Slider && n.label().as_deref() == Some("Gamma")).is_some(), "the gamma slider shows");
+    h.get_by(|n| n.role() == Role::Button && n.label().as_deref() == Some("Off")).click();
+    h.run_steps(4);
+    assert!(h.query_by(|n| n.role() == Role::Slider && n.label().as_deref() == Some("Gamma")).is_none());
+    h.get_by(|n| n.role() == Role::Button && n.label().as_deref() == Some("Dark mode")).click();
+    h.run_steps(4);
+    assert_eq!(h.state().reading_colors, ReadingColors::dark(160));
+
+    // A restart keeps both; a gamma out of range in the file is kept to the range.
+    let mut restored = FreakReaderApp::new();
+    restored.restore(&h.state().persist());
+    assert_eq!((restored.reading_colors, restored.dark_gamma), (ReadingColors::dark(160), 160));
+    let mut fresh = FreakReaderApp::new();
+    fresh.restore(r#"{"dark_gamma": 9000}"#);
+    assert_eq!((fresh.reading_colors, fresh.dark_gamma), (ReadingColors::default(), freakreader_render::DARK_GAMMA_RANGE.1));
+    fresh.restore(
+        r#"{"reading_colors": {"params": {"text": [230, 230, 230], "background": [30, 30, 30], "only_black": false, "line_art": true, "gamma": 3}}}"#,
+    );
+    assert_eq!(fresh.reading_colors.dark_gamma(), Some(freakreader_render::DARK_GAMMA_RANGE.0));
+    assert_eq!(fresh.dark_gamma, freakreader_render::DARK_GAMMA_RANGE.0);
 }
