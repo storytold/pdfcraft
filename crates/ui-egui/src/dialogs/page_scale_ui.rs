@@ -13,7 +13,7 @@ use pdfcraft_engine::print::PAPERS;
 use pdfcraft_engine::{Edit, ScaleMode, ScaleOrientation, ScaleRequest};
 
 use crate::PdfCraftApp;
-use crate::pageboxes::unit_kind;
+use crate::pageboxes::{unit_id, unit_kind};
 use crate::print_paper::MAX_SIDE;
 use crate::units::Unit;
 
@@ -25,10 +25,6 @@ const CUSTOM: &str = "custom";
 
 /// A size is a paper of the list when it matches one to this many points, either way up.
 const SAME_PAPER: f64 = 0.5;
-
-fn unit_id(unit: Unit) -> &'static str {
-    unit.label()
-}
 
 /// The paper the size is, or [`CUSTOM`].
 fn paper_of(width: f64, height: f64) -> &'static str {
@@ -59,7 +55,7 @@ fn params(count: usize, current: usize) -> Vec<Param> {
     let unit_choices = Unit::ALL.iter().map(|u| (unit_id(*u).to_string(), u.label().into())).collect();
     let modes = vec![
         ("fit".to_string(), tl!("Fit: show the whole page inside the size").into()),
-        ("fill".to_string(), tl!("Fill: cover the size, clipping what overflows").into()),
+        ("fill".to_string(), tl!("Fill: cover the size, hiding what overflows").into()),
     ];
     let mut rows = vec![paper_row(), Param::new("unit", tl!("Units"), ParamKind::choice(unit_choices, Some(unit_id(Unit::Inches).to_string())))];
     for (key, label) in [("width", tl!("Width")), ("height", tl!("Height"))] {
@@ -86,8 +82,8 @@ fn request_of(fields: &DialogFields) -> Result<ScaleRequest, String> {
 }
 
 /// What stops OK, if anything: no pages, or no size the engine takes.
-fn refusal(fields: &DialogFields, count: usize, current: usize) -> Option<String> {
-    let pages = PageRangeOptions::value(fields, "range").map_or(0, |r| r.pages(count, current, &[]).len());
+fn refusal(fields: &DialogFields, count: usize, current: usize, selection: &[usize]) -> Option<String> {
+    let pages = PageRangeOptions::value(fields, "range").map_or(0, |r| r.pages(count, current, selection).len());
     if pages == 0 {
         return Some(tl!("Choose at least one page.").to_owned());
     }
@@ -100,6 +96,7 @@ impl PdfCraftApp {
         let Some((i, id)) = self.active_ids() else { return };
         let count = self.session.get(id).map_or(1, |d| d.info.pages.len());
         let current = self.views[i].current();
+        let selection = self.views[i].target_pages();
         let scope = if self.views[i].selected.items.is_empty() { PageScope::All } else { PageScope::Selection };
         let (w, h) = self.blank_paper.points();
         let mut fields = DialogFields::new();
@@ -108,7 +105,7 @@ impl PdfCraftApp {
         fields.set("height", h);
         fields.set("range", PageRangeOptions::field_value(&craft::pages::PageRange { scope, ..Default::default() }));
         let dialog = HostedParamDialog::new(ctx, KEY, fields, move |fields| {
-            let reason = refusal(fields, count, current);
+            let reason = refusal(fields, count, current, &selection);
             let shown = reason.clone();
             let mut dialog = ParamDialog::new(KEY, tl!("Scale Pages"), params(count, current))
                 .values(Bind::bound(fields))
@@ -118,7 +115,7 @@ impl PdfCraftApp {
                 .below(move |ui, _| {
                     match &shown {
                         Some(line) => Text::new(line.clone()).tone(Tone::Bad).show(ui),
-                        None => Text::new(tl!("Comments, links and measurements move with the content.")).show(ui),
+                        None => Text::new(tl!("Comments, links and measurements move with the content; geospatial measurements do not. What Fill hides stays in the file.")).show(ui),
                     };
                 });
             if let Some(reason) = reason {

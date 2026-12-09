@@ -57,7 +57,7 @@ fn content_scale(h: &Harness<'static, PdfCraftApp>, page: usize) -> f64 {
 }
 
 const FIT: &str = "Fit: show the whole page inside the size";
-const FILL: &str = "Fill: cover the size, clipping what overflows";
+const FILL: &str = "Fill: cover the size, hiding what overflows";
 
 fn open_dialog(h: &mut Harness<'static, PdfCraftApp>) {
     assert!(h.execute("page.scale"));
