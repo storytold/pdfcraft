@@ -69,3 +69,25 @@ fn a_page_attachment_keeps_the_media_type_and_date_a_document_attachment_gets() 
     assert_eq!(page_date, date(annot.get(b"M")), "by the comment's date");
     assert_eq!(params(&page_file).get(b"Size"), params(&doc_file).get(b"Size"), "and both measure the same file");
 }
+
+#[test]
+fn a_document_attachment_named_with_trailing_space_still_gets_its_media_type() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = pdfcraft_engine::Session::new();
+    let bytes = session.create_blank(300.0, 400.0, 1).unwrap();
+    std::fs::write(dir.path().join("a.pdf"), bytes.as_slice()).unwrap();
+    std::fs::write(dir.path().join("table.csv"), b"a,b\n1,2\n").unwrap();
+
+    let mut auto = Automation::new().with_root(dir.path()).unwrap();
+    let doc = tool(&mut auto, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let added = tool(&mut auto, "attachment_add", json!({ "doc": doc, "path": "table.csv", "name": "table.csv " }));
+    assert_eq!(added["name"], "table.csv", "the stored name drops the trailing space");
+    tool(&mut auto, "doc_save", json!({ "doc": doc, "path": "out.pdf" }));
+
+    let d = Document::open(Arc::new(std::fs::read(dir.path().join("out.pdf")).unwrap())).unwrap();
+    let catalog = dict(&d, &Object::Ref(d.root().unwrap()));
+    let names = dict(&d, catalog.get(b"Names").unwrap()).get(b"EmbeddedFiles").unwrap().clone();
+    let pairs = dict(&d, &names).get(b"Names").unwrap().clone();
+    let file = embedded(&d, &d.resolve(&pairs).as_array().unwrap()[1].clone());
+    assert!(name_of(&file, b"Subtype").is_some(), "the name it is stored under gives its media type: {file:?}");
+}

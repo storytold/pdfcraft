@@ -3,9 +3,9 @@
 /// A media type from the file's extension, for an embedded file stream's `/Subtype` (ISO
 /// 32000-2 §7.11.4); `None` when it is not one of the common kinds (the file is still fine
 /// without it). One table for both kinds of attachment: the document's `/EmbeddedFiles` and a
-/// FileAttachment comment's file.
+/// FileAttachment comment's file. Surrounding whitespace is ignored, as the stored name drops it.
 pub fn mime_for_name(name: &str) -> Option<&'static str> {
-    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase())?;
+    let ext = name.trim().rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase())?;
     Some(match ext.as_str() {
         "pdf" => "application/pdf",
         "txt" | "log" | "md" => "text/plain",
