@@ -1044,6 +1044,11 @@ impl PdfCraftApp {
 /// `AlreadyExists`, and the next number is tried, so nothing is ever replaced (#7997). A part
 /// whose bytes fail to write is removed again. Returns the name written, or the name tried and
 /// the error.
+///
+/// The create bypasses the host's file service, so each name is first put to the same write
+/// check the service makes ([`crate::agent_scope::check`], as in
+/// [`crate::confined_files::ConfinedFiles`]): while an agent's folders are in force, a name
+/// outside them is refused before anything is created there.
 #[cfg(not(target_arch = "wasm32"))]
 fn write_new_split_part(
     dir: &std::path::Path,
@@ -1058,6 +1063,9 @@ fn write_new_split_part(
     loop {
         if !used.contains(&target.to_lowercase()) {
             let path = dir.join(&target);
+            if let Err(why) = crate::agent_scope::check(&path, crate::agent_scope::FileUse::Write) {
+                return Err((target, std::io::Error::new(std::io::ErrorKind::PermissionDenied, why)));
+            }
             match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
                 Ok(mut file) => {
                     return match file.write_all(bytes) {
@@ -1195,6 +1203,39 @@ mod tests {
         let said = crate::notices::texts(&mut app, &egui::Context::default());
         assert!(said.iter().any(|t| t.contains(&format!("Couldn't write {long}"))), "{said:?}");
         assert!(said.iter().any(|t| t.contains("a.pdf") && t.contains("b.pdf")), "the written files are listed: {said:?}");
+
+        // A write the agent folders refuse fails before anything is made. Split creates its
+        // parts past the host's file service, so it makes the service's write check itself:
+        // while an agent's folders are in force, a folder outside them gets no part (nothing is
+        // created there), and one inside them gets the parts as before.
+        use crate::agent_scope::{self, FileUse};
+        let dir = SplitDir::new("agent-folders");
+        let (inside, outside) = (dir.0.join("agents"), dir.0.join("elsewhere"));
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let allowed = inside.clone();
+        let guard: agent_scope::Guard = Arc::new(move |path, use_| {
+            if use_ == FileUse::Write && path.starts_with(&allowed) { Ok(()) } else { Err(format!("outside the agent folders: {}", path.display())) }
+        });
+        let pdf = || Arc::new(b"%PDF".to_vec());
+        let parts = || vec![("a-1.pdf".to_owned(), pdf()), ("a-2.pdf".to_owned(), pdf())];
+        let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![outside.clone()]), Picked::Paths(vec![inside.clone()])]));
+        let mut app = app_with(files, Arc::new(ManualJobs::new()));
+
+        agent_scope::confine(Some(&guard), || {
+            app.write_split_files_then(None, parts(), "t");
+            app.process_picks(&egui::Context::default());
+        });
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "nothing was created outside the agent folders");
+        let said = crate::notices::texts(&mut app, &egui::Context::default());
+        assert!(said.iter().any(|t| t.contains("Couldn't write a-1.pdf") && t.contains("outside the agent folders")), "{said:?}");
+
+        agent_scope::confine(Some(&guard), || {
+            app.write_split_files_then(None, parts(), "t");
+            app.process_picks(&egui::Context::default());
+        });
+        assert_eq!(std::fs::read(inside.join("a-1.pdf")).unwrap(), b"%PDF");
+        assert_eq!(std::fs::read(inside.join("a-2.pdf")).unwrap(), b"%PDF");
     }
 
     fn font(name: &str) -> pdfcraft_engine::text_fonts::FontFile {
