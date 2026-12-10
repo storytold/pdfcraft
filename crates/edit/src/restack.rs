@@ -568,13 +568,18 @@ impl Sheet {
     fn text_state_leak(&self, ranges: &[Range<usize>]) -> bool {
         let selected = |i: usize| ranges.iter().any(|r| r.contains(&i));
         let mut font_setter: Option<usize> = None;
+        let mut saved: Vec<Option<usize>> = Vec::new();
         for (i, op) in self.ops.iter().enumerate() {
-            if op.is("Tf") {
-                font_setter = Some(i);
-            } else if matches!(op.op.as_slice(), b"Tj" | b"TJ" | b"'" | b"\"") && !selected(i) {
-                if font_setter.is_some_and(selected) {
-                    return true;
+            match op.op.as_slice() {
+                b"q" => saved.push(font_setter),
+                b"Q" => font_setter = saved.pop().flatten(),
+                b"Tf" => font_setter = Some(i),
+                b"Tj" | b"TJ" | b"'" | b"\"" if !selected(i) => {
+                    if font_setter.is_some_and(selected) {
+                        return true;
+                    }
                 }
+                _ => {}
             }
         }
         false
@@ -1044,7 +1049,9 @@ impl Sheet {
             }
             for seg in segments {
                 match &pending {
-                    Some((Place::Offset(at), parts)) if *at >= seg.start && *at <= seg.end => {
+                    // The cut can fall inside a removed range: then it is before the next retained
+                    // segment, not at the end of the page.
+                    Some((Place::Offset(at), parts)) if *at <= seg.end => {
                         let at = *at;
                         if seg.start < at {
                             append(&mut buf, &data[seg.start..at]);
@@ -1128,12 +1135,6 @@ pub fn restack_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget]
             _ => Vec::new(),
         })
         .collect();
-    // A following text object can inherit a font this move would take away.
-    if sheet.text_state_leak(&moved_ranges) {
-        return Err(EditError::Invalid(
-            "moving this text would take away a font that later text inherits; it can't be restacked alone".into(),
-        ));
-    }
     let (first, last) = (indexes[0], indexes[indexes.len() - 1]);
     // A group only counts as already at an end when its members are contiguous there: with
     // `A, B, C` selected as `A, C`, `B` lies between them and must still be crossed.
@@ -1142,16 +1143,28 @@ pub fn restack_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget]
     let behind = [crate::marks::MarkKind::Background.tag(), crate::marks::MarkKind::Watermark.tag()];
     let back_after = sheet.entries.iter().take_while(|e| crate::place::stream_tag(doc, e).is_some_and(|t| behind.contains(&t.as_str()))).count();
     let back_floor = sheet.entry_ops.get(back_after).copied().unwrap_or(sheet.ops.len());
+    let min_start = selected.iter().map(|l| l.first).min().unwrap_or(0);
+    let max_end = selected.iter().map(|l| l.end).max().unwrap_or(0);
+    let selected_op = |i: usize| moved_ranges.iter().any(|r| r.contains(&i));
     let paint_after = |end: usize| sheet.ops.iter().enumerate().skip(end).any(|(_, op)| is_paint(op));
     let paint_before = |start: usize| sheet.ops.iter().enumerate().take(start).skip(back_floor).any(|(_, op)| is_paint(op));
+    // Unselectable paint between two members is crossed by moving the group as one.
+    let paint_between = (min_start..max_end).any(|i| !selected_op(i) && sheet.ops.get(i).is_some_and(is_paint));
     let nothing_to_do = match direction {
-        Restack::Front => contiguous && last + 1 >= levels.len() && !paint_after(selected.iter().map(|l| l.end).max().unwrap_or(0)),
-        Restack::Back => contiguous && first == 0 && !paint_before(selected.iter().map(|l| l.first).min().unwrap_or(0)),
+        Restack::Front => contiguous && last + 1 >= levels.len() && !paint_between && !paint_after(max_end),
+        Restack::Back => contiguous && first == 0 && !paint_between && !paint_before(min_start),
         Restack::Forward => last + 1 >= levels.len(),
         Restack::Backward => first == 0,
     };
     if nothing_to_do {
         return Ok(false);
+    }
+    // A following text object can inherit a font this move would take away; the check is after the
+    // no-op branch so a request that changes nothing is still reported as unchanged.
+    if sheet.text_state_leak(&moved_ranges) {
+        return Err(EditError::Invalid(
+            "moving this text would take away a font that later text inherits; it can't be restacked alone".into(),
+        ));
     }
     let mut keep = BTreeSet::new();
     for level in &selected {
@@ -1204,9 +1217,16 @@ pub fn restack_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget]
         frame.paint.gs.iter().filter_map(|op| op.operands.first().and_then(Object::as_name).map(<[u8]>::to_vec)).collect()
     };
     let destination_gs = names(insert_frame);
-    for level in &selected {
+    let starts: Vec<usize> = selected
+        .iter()
+        .flat_map(|level| match &level.unit {
+            Unit::Ops(ranges) => ranges.iter().map(|r| r.start).collect(),
+            _ => vec![level.first],
+        })
+        .collect();
+    for start in starts {
         let source = frames
-            .get(&level.first)
+            .get(&start)
             .ok_or_else(|| EditError::Invalid("the page's content has a transform that can't be read".into()))?;
         // A clip added between where the object was and where it lands would cut it differently.
         if insert_frame.clips.iter().any(|c| !source.clips.iter().any(|s| same_clip(c, s))) {
@@ -1226,8 +1246,10 @@ pub fn restack_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget]
     let mut work = doc.clone();
     sheet.rebuild(&mut work, &selected, place, insert, &frames)?;
     // The moved object adds its wrapper operators: refuse before committing a page the next
-    // restack or the object inventory could no longer read.
+    // restack or the object inventory could no longer read. `Sheet::open` checks the operator
+    // count; the inventory also enforces its nesting and object limits.
     Sheet::open(&work, page)?;
+    crate::objects::editable_objects(&work, page)?;
     *doc = work;
     Ok(true)
 }

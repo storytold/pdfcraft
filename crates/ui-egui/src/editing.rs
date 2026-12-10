@@ -174,37 +174,54 @@ struct RestackSelection {
     rect: [f64; 4],
 }
 
-fn restack_selection(session: &crate::canvas::PageSession, doc: &pdfcraft_engine::Document, edit: &Edit) -> Option<RestackSelection> {
+fn restack_selection(session: &crate::canvas::PageSession, doc: &pdfcraft_engine::Document, edit: &Edit) -> Vec<RestackSelection> {
     use pdfcraft_engine::{ObjectKind, ObjectTarget};
     let page = match edit {
         Edit::RestackObject { page, .. } | Edit::RestackObjects { page, .. } => *page,
-        _ => return None,
+        _ => return Vec::new(),
     };
-    let target = if let Some(editor) = session.line_editor.as_ref().filter(|e| e.page == page) {
-        ObjectTarget { kind: ObjectKind::Text, index: editor.block }
-    } else if let Some(selection) = session.image_selection.as_ref().filter(|s| s.page == page) {
-        ObjectTarget { kind: ObjectKind::Image, index: selection.index }
-    } else {
-        let (_, index) = session.content.selected.filter(|(at, _)| *at == page)?;
-        ObjectTarget { kind: ObjectKind::Added, index }
-    };
-    let object = doc.editable_objects(page).ok()?.into_iter().find(|o| o.target == target)?;
-    Some(RestackSelection { page, kind: object.target.kind, content_type: object.content_type, text: object.text, rect: object.rect })
+    let Ok(objects) = doc.editable_objects(page) else { return Vec::new() };
+    let found = |target: ObjectTarget| objects.iter().find(|o| o.target == target).map(|object| RestackSelection {
+        page,
+        kind: object.target.kind,
+        content_type: object.content_type,
+        text: object.text.clone(),
+        rect: object.rect,
+    });
+    let mut out = Vec::new();
+    // Each tool's selection is followed separately: Manage levels can hold an added picture while
+    // the picture tool also holds one, and both must stay on what moved.
+    if let Some(editor) = session.line_editor.as_ref().filter(|e| e.page == page)
+        && let Some(selection) = found(ObjectTarget { kind: ObjectKind::Text, index: editor.block })
+    {
+        out.push(selection);
+    }
+    if let Some(selection) = session.image_selection.as_ref().filter(|s| s.page == page)
+        && let Some(found) = found(ObjectTarget { kind: ObjectKind::Image, index: selection.index })
+    {
+        out.push(found);
+    }
+    if let Some((_, index)) = session.content.selected.filter(|(at, _)| *at == page)
+        && let Some(selection) = found(ObjectTarget { kind: ObjectKind::Added, index })
+    {
+        out.push(selection);
+    }
+    out
 }
 
 /// After an applied edit: a restack only reorders the page's content, so the objects selected together stay
 /// selected (remapped by their unchanged geometry at the next refresh), and the single tool's selection follows its
 /// object to its new index.
-fn after_restack(session: &mut crate::canvas::PageSession, doc: &pdfcraft_engine::Document, edit: &Edit, before: Option<RestackSelection>, unchanged: bool) {
+fn after_restack(session: &mut crate::canvas::PageSession, doc: &pdfcraft_engine::Document, edit: &Edit, before: Vec<RestackSelection>, unchanged: bool) {
     if matches!(edit, Edit::RestackObject { .. } | Edit::RestackObjects { .. }) {
         session.objects.keep_after_restack();
     }
     // A no-op restack (the object was already at that end) leaves every index as it was: keep the
     // selection's index instead of matching it to a look-alike object.
-    if let Some(old) = before
-        && !unchanged
-    {
-        re_resolve_restacked_selection(session, doc, old);
+    if !unchanged {
+        for old in before {
+            re_resolve_restacked_selection(session, doc, old);
+        }
     }
 }
 
@@ -287,7 +304,7 @@ impl PdfCraftApp {
         // A restack changes indexes by reordering the page's content: note the single tool's
         // selection first, and follow it to its new index below.
         let generation_before = self.session.get(id).map(|d| d.edit_generation());
-        let restacked = self.views.get(i).zip(self.session.get(id)).and_then(|(view, doc)| restack_selection(&view.session, doc, &edit));
+        let restacked = self.views.get(i).zip(self.session.get(id)).map(|(view, doc)| restack_selection(&view.session, doc, &edit)).unwrap_or_default();
         match self.session.apply(id, edit.clone()) {
             Ok(()) => {
                 let Some(doc) = self.session.get(id) else { return Ok(()) };
