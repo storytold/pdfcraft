@@ -29,6 +29,8 @@ const BACKGROUND_SHARE: f64 = 0.9;
 pub struct PageGraphic {
     /// Its visible box in user space, clipped to the page and the active clips.
     pub rect: [f64; 4],
+    /// The painted box including the stroke width, before clipping to the crop or a clip.
+    painted_rect: [f64; 4],
     /// The painted path's box without the stroke width, for a resize that must move the path.
     path_rect: [f64; 4],
     /// The operators it occupies in the page's joined streams (zero-based, end exclusive).
@@ -106,6 +108,8 @@ struct Run {
     start: usize,
     end: usize,
     rect: [f64; 4],
+    /// The stroke-expanded box before clipping.
+    painted_rect: [f64; 4],
     /// The path box without a stroke's width.
     path_rect: [f64; 4],
     scope: usize,
@@ -416,7 +420,7 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
                     }
                     let scope = current(&stack);
                     scopes[scope].painted = true;
-                    runs.push(Run { start: path_start.unwrap_or(index), end: index + 1, rect, path_rect: path_box, scope, matrix: path_matrix, clip });
+                    runs.push(Run { start: path_start.unwrap_or(index), end: index + 1, rect, painted_rect: bounds, path_rect: path_box, scope, matrix: path_matrix, clip });
                 }
                 if pending_clip {
                     clip = intersection(clip, bounds).unwrap_or([0.0; 4]);
@@ -483,6 +487,7 @@ fn collect_graphics(runs: &[Run], scopes: &[Scope], crop: [f64; 4]) -> Vec<PageG
                 if !background(runs[i].rect, crop) {
                     out.push(PageGraphic {
                         rect: runs[i].rect,
+                        painted_rect: runs[i].painted_rect,
                         path_rect: runs[i].path_rect,
                         start: runs[i].start,
                         end: runs[i].end,
@@ -497,8 +502,10 @@ fn collect_graphics(runs: &[Run], scopes: &[Scope], crop: [f64; 4]) -> Vec<PageG
             let s = &scopes[scope];
             let paths = members.iter().map(|i| (runs[*i].start, runs[*i].end, runs[*i].matrix)).collect();
             let path_rect = members.iter().fold(runs[members[0]].path_rect, |u, i| union(u, runs[*i].path_rect));
+            let painted_rect = members.iter().fold(runs[members[0]].painted_rect, |u, i| union(u, runs[*i].painted_rect));
             out.push(PageGraphic {
                 rect,
+                painted_rect,
                 path_rect,
                 start: s.start,
                 end: s.end,
@@ -513,6 +520,7 @@ fn collect_graphics(runs: &[Run], scopes: &[Scope], crop: [f64; 4]) -> Vec<PageG
         if !background(runs[i].rect, crop) {
             out.push(PageGraphic {
                 rect: runs[i].rect,
+                painted_rect: runs[i].painted_rect,
                 path_rect: runs[i].path_rect,
                 start: runs[i].start,
                 end: runs[i].end,
@@ -965,7 +973,9 @@ pub fn resize_graphic(doc: &mut Document, page: usize, index: usize, rect: [f64;
     // one the UI shows, so inset it by the same reach before mapping the path into it.
     let [x0, y0, x1, y1] = if is_stroked { graphic.path_rect } else { graphic.rect };
     let reach = if is_stroked {
-        [graphic.path_rect[0] - graphic.rect[0], graphic.path_rect[1] - graphic.rect[1]]
+        // `rect` is crop-clipped while the path box is not: take the reach from the unclipped
+        // painted bounds so a graphic partly outside the page still resizes correctly.
+        [graphic.path_rect[0] - graphic.painted_rect[0], graphic.path_rect[1] - graphic.painted_rect[1]]
     } else {
         [0.0, 0.0]
     };
