@@ -454,6 +454,9 @@ impl Automation {
                 .ok_or_else(|| bad("index must be a positive integer from object_list"))?;
             Ok(ObjectTarget { kind, index })
         };
+        if a.get("objects").is_some() && (a.get("kind").is_some() || a.get("index").is_some()) {
+            return Err(bad("give either kind/index or objects, not both"));
+        }
         let mut targets = match a.get("objects") {
             Some(Value::Array(rows)) => {
                 if rows.is_empty() || rows.len() > 1_000 {
