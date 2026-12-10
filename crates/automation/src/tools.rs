@@ -1645,6 +1645,11 @@ pub fn tools() -> Vec<ToolDef> {
             .ro()
             .cmd("ocr.recognize")
             .with(schema(json!({}), &[])),
+        #[cfg(not(target_arch = "wasm32"))]
+        t("ocr_models", "OCR model add-ons", "List the OCR model add-ons found in folder, or in the ocr-addons folder of each model search directory (ocr_status) when folder is omitted. An add-on is a folder holding a pdfcraft-ocr-model.txt manifest (name, engine, label, languages, version, licence, SHA-256 per file); a folder named ocrs directly under a root is a bare ocrs model. Up to 3 folder levels are searched; links are not followed. Returns each model's name, engine, label, languages, version, licence and folder, and whether every listed file matches its SHA-256 (verified; unverified says why: a mismatch names the file and both digests; files over 1 GiB, or past 4 GiB in one call, are not checked). On a repeated name the first found wins; the others are listed under shadowed with shadowed_by. Folders skipped for a bad manifest, a link, unknown manifest keys or a limit are listed under notes. Roots and folders outside the automation read root are counted under outside, not read. verify false skips the hashing. Lists only: nothing is installed, downloaded or run, and recognition does not use add-ons yet.")
+            .ro()
+            .cmd("ocr.recognize")
+            .with(schema(json!({ "folder": { "type": "string" }, "verify": { "type": "boolean", "description": "Check each listed file's SHA-256 (default true)." } }), &[])),
         t("doc_export_all_images", "Export all images", "Write the images that pages use into a folder (`<name>_Page_<n>_Image_<k>.jpg|png`, n zero-padded to the page count's digits), each once: JPEG images unchanged, others as PNG with their soft mask as alpha. min_size skips images with fewer pixels on their shorter side. Images that can't be decoded yet (JPEG 2000, separations), or past what one export may decode or hold, are listed under skipped, with the reason. Includes unsaved edits.")
             .cmd("export.all_images")
             .with(schema(
