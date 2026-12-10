@@ -904,6 +904,41 @@ mod tests {
     /// The letter size of [`finds_small_print_on_a_large_page`], in pixels per dot of a 5×7 letter.
     const DOT: u32 = 2;
 
+    /// #9498: an A1 drawing scanned at 200 dpi, with lettering about as tall as the 1.8 mm of a
+    /// plan's labels. Cut in two along each axis, each tile was shrunk six times across: the
+    /// lines were found but most were misread (`IELLO`, `IFI IO WORIT`, `HELLO WOR`). In more
+    /// pieces each line is found once and most read right.
+    #[test]
+    fn finds_lettering_on_an_a1_sheet() {
+        let Some(models) = Models::find() else {
+            eprintln!("skipped: OCR models not installed");
+            return;
+        };
+        let ocr = Ocr::load(&models).unwrap();
+        let (w, h) = (6623u32, 4677u32);
+        // Away from the page's edges and from where it is cut, and astride a cut.
+        let at = [(400, 500), (2600, 1200), (4300, 3600), (5800, 2000), (1600, 2330), (3250, 4100)];
+        let px = test_image::hello_on(w, h, A1_DOT, &at);
+        let lines = ocr.recognize(&px, w, h).unwrap();
+        let words: Vec<&Word> = lines.iter().flat_map(|l| &l.words).collect();
+        let reach = 4.0 * A1_DOT as f32;
+        let read = |(x, y): (f32, f32)| {
+            let mut on_line: Vec<&&Word> =
+                words.iter().filter(|w| (w.rect[1] - y).abs() < reach && w.rect[0] > x - reach && w.rect[0] < x + (11 * 6 * A1_DOT) as f32).collect();
+            on_line.sort_by(|a, b| a.rect[0].total_cmp(&b.rect[0]));
+            on_line.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")
+        };
+        let right = at.iter().filter(|&&(x, y)| read((x as f32, y as f32)) == "HELLO WORLD").count();
+        assert!(right * 3 >= at.len() * 2, "{right} of {} lines read HELLO WORLD: {lines:?}", at.len());
+        for (x, y) in at.map(|(x, y)| (x as f32, y as f32)) {
+            let near = |w: &&&Word| (w.rect[0] - x).abs() < reach && (w.rect[1] - y).abs() < reach;
+            assert_eq!(words.iter().filter(near).count(), 1, "no first word, or two, at ({x}, {y}): {lines:?}");
+        }
+    }
+
+    /// The letter size of [`finds_lettering_on_an_a1_sheet`], in pixels per dot of a 5×7 letter.
+    const A1_DOT: u32 = 2;
+
     /// The recognised words name their engine.
     #[test]
     fn ocrs_recognizer_names_its_words() {
