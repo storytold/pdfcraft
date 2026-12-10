@@ -621,11 +621,35 @@ fn hex_group(s: &[char], mut j: usize) -> Option<usize> {
 }
 
 fn hex_tail(s: &[char], j: usize) -> bool {
-    s.get(j).is_some_and(|c| c.is_ascii_alphanumeric() || *c == ':')
+    word(s.get(j)) || s.get(j) == Some(&':')
+}
+
+/// The dotted IPv4 tail starting at `start`, whose first octet is the hex group just read:
+/// four decimal octets of at most three digits and at most 255, as in `ipv4`.
+fn ipv4_tail(s: &[char], start: usize) -> Option<usize> {
+    let mut j = start;
+    for octet in 0..4 {
+        let octet_start = j;
+        let mut value: u32 = 0;
+        while j < s.len() && digit(s.get(j)) && j - octet_start < 3 {
+            value = value * 10 + (s[j] as u32 - '0' as u32);
+            j += 1;
+        }
+        if j == octet_start || value > 255 || digit(s.get(j)) {
+            return None;
+        }
+        if octet < 3 {
+            if s.get(j) != Some(&'.') {
+                return None;
+            }
+            j += 1;
+        }
+    }
+    Some(j)
 }
 
 fn ipv6(s: &[char], i: usize) -> Option<usize> {
-    if i > 0 && (s[i - 1].is_ascii_hexdigit() || s[i - 1] == ':') {
+    if i > 0 && (word(s.get(i - 1)) || s[i - 1] == ':') {
         return None;
     }
     let mut j = i;
@@ -635,29 +659,20 @@ fn ipv6(s: &[char], i: usize) -> Option<usize> {
         if s.get(j + 1) != Some(&':') {
             return None;
         }
+        compressed = true;
         j += 2;
-        if let Some(end) = hex_group(s, j) {
-            groups += 1;
-            j = end;
-        } else if hex_tail(s, j) {
-            return None;
+        if !s.get(j).is_some_and(|c| c.is_ascii_hexdigit()) {
+            return (!hex_tail(s, j)).then_some(j - i);
         }
-        while s.get(j) == Some(&':') {
-            if s.get(j + 1) == Some(&':') {
-                return None;
-            }
-            j += 1;
-            let end = hex_group(s, j)?;
-            groups += 1;
-            j = end;
-        }
-        if groups > 8 || hex_tail(s, j) {
-            return None;
-        }
-        return (groups > 0).then_some(j - i);
     }
     loop {
+        let start = j;
         let end = hex_group(s, j)?;
+        if s.get(end) == Some(&'.') && digit(s.get(end + 1)) {
+            j = ipv4_tail(s, start)?;
+            groups += 2;
+            break;
+        }
         groups += 1;
         j = end;
         if s.get(j) != Some(&':') {
@@ -669,33 +684,21 @@ fn ipv6(s: &[char], i: usize) -> Option<usize> {
             }
             compressed = true;
             j += 2;
-            if s.get(j).is_some_and(|c| c.is_ascii_hexdigit()) {
-                let end = hex_group(s, j)?;
-                groups += 1;
-                j = end;
-            } else if s.get(j) == Some(&':') {
-                return None;
+            if !s.get(j).is_some_and(|c| c.is_ascii_hexdigit()) {
+                break;
             }
         } else {
             j += 1;
-            continue;
         }
-        while s.get(j) == Some(&':') {
-            if s.get(j + 1) == Some(&':') {
-                return None;
-            }
-            j += 1;
-            let end = hex_group(s, j)?;
-            groups += 1;
-            j = end;
-        }
-        break;
     }
     if compressed {
-        if groups > 8 || hex_tail(s, j) {
+        if groups >= 8 {
             return None;
         }
-    } else if groups != 8 || hex_tail(s, j) {
+    } else if groups != 8 {
+        return None;
+    }
+    if hex_tail(s, j) || s.get(j) == Some(&'.') && digit(s.get(j + 1)) {
         return None;
     }
     Some(j - i)
