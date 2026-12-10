@@ -614,15 +614,19 @@ impl CanvasPosition {
         Self { grid }
     }
 
+    /// The grid's whole cells by page, with their tops. A node's bounds are what shows of it, so a cell cut off by the
+    /// grid's edge is shorter than a whole one and its top is the edge's: it would hold the measure still.
     fn grid_cells(h: &Harness<'static, PdfCraftApp>) -> Vec<(usize, f32)> {
         use egui_kittest::kittest::NodeT;
-        let mut cells: Vec<_> = h
+        let cells: Vec<_> = h
             .query_all_by_label_contains("Page ")
             .filter_map(|node| {
                 let page = node.accesskit_node().label()?.strip_prefix("Page ")?.parse::<usize>().ok()?;
-                Some((page, node.rect().top()))
+                Some((page, node.rect()))
             })
             .collect();
+        let whole = cells.iter().map(|(_, rect)| rect.height()).fold(0.0, f32::max);
+        let mut cells: Vec<_> = cells.into_iter().filter(|(_, rect)| rect.height() >= whole - 0.5).map(|(page, rect)| (page, rect.top())).collect();
         cells.sort_unstable_by_key(|(page, _)| *page);
         cells
     }
