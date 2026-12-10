@@ -170,13 +170,23 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::PrepareText { .. }
         | Edit::RegisterTextFont { .. }
         | Edit::EditPageImage { .. }
-        | Edit::TransformPageContent { .. }
         | Edit::Flatten { .. }
         | Edit::FlattenFillSign => {
             if p.modify() {
                 Ok(())
             } else {
                 Err(EditError::NotPermitted("changes to the document"))
+            }
+        }
+        // A page transform moves the page's comments too (their `/Rect` and points), so it needs
+        // the annotation permission on top of changing the document.
+        Edit::TransformPageContent { .. } => {
+            if !p.modify() {
+                Err(EditError::NotPermitted("changes to the document"))
+            } else if !p.annotate() {
+                Err(EditError::NotPermitted("comments"))
+            } else {
+                Ok(())
             }
         }
         Edit::Batch { edits, .. } => edits.iter().try_for_each(|e| check_permission(e, p)),

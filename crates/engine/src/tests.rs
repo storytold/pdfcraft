@@ -12013,6 +12013,32 @@ fn transform_page_content_turns_a_comment_about_the_page_centre() {
 }
 
 #[test]
+fn transforming_a_page_needs_the_comment_permission_too() {
+    // Bit 4 lets the page's content change and bit 6 (comments) is withheld: a page transform
+    // moves the page's comments, so it must be refused, with the page left as it was.
+    let mut doc = pdfcraft_cos::Document::open(Arc::new(fixture(1))).unwrap();
+    doc.set_encryption_legacy(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "boss",
+        permissions: (1 << 3) | (1 << 8), // modify contents, and fill in form fields
+        encrypt_metadata: true,
+        seed: [11; 32],
+    })
+    .unwrap();
+    let bytes = Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap());
+    let mut s = Session::new();
+    let id = s.open("restricted.pdf", None, bytes, None).unwrap();
+    let permissions = s.get(id).unwrap().permissions().unwrap();
+    assert!(permissions.modify() && !permissions.annotate(), "/P={:#x}", permissions.bits);
+    let before = s.get(id).unwrap().bytes.clone();
+    let transform = turn(2.0, 100.0, 150.0);
+    assert_eq!(s.apply(id, Edit::TransformPageContent { page: 0, transform }), Err(EditError::NotPermitted("comments")));
+    assert_eq!(s.get(id).unwrap().bytes, before, "a refused transform leaves the page unchanged");
+    assert_eq!(s.get(id).unwrap().can_undo(), None);
+}
+
+#[test]
 fn transform_page_content_with_no_pages_does_nothing() {
     let (mut s, id) = session_with(1);
     let pages = format!("{:?}", s.get(id).unwrap().info.pages);
