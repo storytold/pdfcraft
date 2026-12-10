@@ -108,6 +108,16 @@ fn for_each_content_entry(doc: &Document, page: &pdfcraft_model::Page, mut visit
     });
 }
 
+/// The unit an item's `/PCAdded` coordinates were written in: the `/UserUnit` it records, or 1 for
+/// items written before display space followed `/UserUnit`.
+pub(crate) fn recorded_unit(doc: &Document, params: &Dict) -> f64 {
+    params
+        .get(b"UserUnit")
+        .and_then(|u| doc.resolve(u).as_f64())
+        .filter(|u| u.is_finite() && *u >= 1.0)
+        .map_or(1.0, |u| u.min(pdfcraft_model::MAX_USER_UNIT))
+}
+
 /// Finds page marks and editable added content in one pass over the page content entries.
 pub fn scan_markers(doc: &Document) -> MarkerScan {
     let mut scan = MarkerScan::default();
@@ -141,14 +151,9 @@ pub fn scan_markers(doc: &Document) -> MarkerScan {
                 with_resolved(doc, params_object, |resolved_params| {
                     let Some(params) = resolved_params.as_dict() else { return };
                     if let Some(content) = parse(doc, params) {
-                        // Display points depend on the page's /UserUnit. An item records the one it was
-                        // written for; none means 1, as for items written before display space followed
-                        // /UserUnit.
-                        let written = params
-                            .get(b"UserUnit")
-                            .and_then(Object::as_f64)
-                            .filter(|u| u.is_finite() && *u >= 1.0)
-                            .map_or(1.0, |u| u.min(pdfcraft_model::MAX_USER_UNIT));
+                        // Display points depend on the page's /UserUnit, and the item records the
+                        // one it was written for.
+                        let written = recorded_unit(doc, params);
                         scan.added.push(Added { page: pi, obj, content: content.scaled(page.user_unit(doc) / written) });
                     }
                 });

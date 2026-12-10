@@ -189,6 +189,39 @@ fn pattern_page() -> Document {
     pattern_page_with("[1 0 0 1 0 0]")
 }
 
+/// One page listing the same added-content stream twice.
+fn repeated_added_page() -> Document {
+    let body = "q 1 0 0 1 0 0 cm 10 10 30 20 re f Q";
+    document(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents [4 0 R 4 0 R] >>".to_vec(),
+        format!(
+            "<< /PCMark /Added /PCAdded << /Kind /Text /Text (Twice) /Size 12 /Rect [10 10 40 30] >> /Length {} >>\nstream\n{body}\nendstream",
+            body.len()
+        )
+        .into_bytes(),
+    ])
+}
+
+/// One page in units of two points, whose added item was written when the page was in units of
+/// one: the recorded coordinates are in the older unit.
+fn user_unit_added_page() -> Document {
+    // For /UserUnit 2 the `cm` maps display points to user space, so the content draws the
+    // recorded display box [20, 20, 80, 60], which is [10, 10, 40, 30] twice.
+    let body = "q 0.5 0 0 0.5 0 0 cm 20 20 60 40 re f Q";
+    document(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /UserUnit 2 >>".to_vec(),
+        format!(
+            "<< /PCMark /Added /PCAdded << /Kind /Text /Text (Scaled) /Size 12 /UserUnit 1 /Rect [10 10 40 30] >> /Length {} >>\nstream\n{body}\nendstream",
+            body.len()
+        )
+        .into_bytes(),
+    ])
+}
+
 #[test]
 fn a_quarter_turn_wraps_the_page_and_its_comment() {
     let mut doc = drawing_page("BT /F1 24 Tf 20 150 Td (Page 1) Tj ET", "<< /Type /Annot /Subtype /Square /Rect [10 10 60 60] /C [1 0 0] >>");
@@ -373,6 +406,37 @@ fn regenerating_an_item_cancels_its_recorded_placement() {
         [1.0, 0.0, 0.0, 1.0, 36.0, -36.0],
         "the record stays, so a later edit cancels the same wrapper again"
     );
+}
+
+#[test]
+fn a_stream_listed_twice_moves_once() {
+    let mut doc = repeated_added_page();
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap();
+    let doc = reopen(&doc);
+    let entries = content_entries(&doc, 0);
+    assert_eq!(entries.len(), 4, "the opener, both entries and the closer");
+    assert_eq!(entries[1].0, entries[2].0, "the duplicate entry stays, pointing at the one copy");
+    assert_ne!(entries[1].0, ObjRef::new(4, 0), "the page has its own copy of the stream");
+    assert_eq!(
+        numbers_in(&doc, &added_parameters(&doc, 0), b"Rect"),
+        [20.0, 30.0, 50.0, 50.0],
+        "the box moved by one translation, not two"
+    );
+}
+
+#[test]
+fn a_box_is_moved_in_the_unit_it_was_recorded_in() {
+    let mut doc = user_unit_added_page();
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap();
+    let doc = reopen(&doc);
+    // The record stays in its own unit, so a move of 10, 20 user units moves it by that much.
+    assert_eq!(numbers_in(&doc, &added_parameters(&doc, 0), b"Rect"), [20.0, 30.0, 50.0, 50.0]);
+    // The page shows the box at twice those numbers, which is where the drawing is.
+    let added = crate::list_added(&doc);
+    assert_eq!(added.len(), 1);
+    for (got, want) in added[0].content.rect().iter().zip([40.0, 60.0, 100.0, 100.0]) {
+        assert!((got - want).abs() < 1e-9, "{:?} is not where the drawing is", added[0].content.rect());
+    }
 }
 
 #[test]
