@@ -150,11 +150,17 @@ struct AddedGeometry {
 /// An added item's metadata is in the coordinate space it was written in, which can differ
 /// from today's page rotation/crop/UserUnit. Read its original placement, including graphics
 /// state from preceding streams. MoveOrigin retains that basis after a byte-preserving move.
+/// Its recorded box is display points, not item coordinates: see where `rect` is built below.
 fn added_geometry(doc: &Document, page: usize) -> Result<(Pieces, Vec<AddedGeometry>), EditError> {
     let added: Vec<_> = crate::list_added(doc).into_iter().filter(|a| a.page == page).collect();
     if added.is_empty() {
         return Ok((Pieces::default(), Vec::new()));
     }
+    let p = pdfcraft_model::pages(doc).into_iter().nth(page).ok_or(EditError::NoSuchPage(page))?;
+    // A recorded box is in display points, and this is the matrix from them to the user space an
+    // inventory reports (`EditableObject::rect`), with the unit those points are in.
+    let view = Matrix(p.view_matrix(doc));
+    let unit = p.user_unit(doc);
     let streams = checked_streams(doc, page)?;
     let pieces = crate::text::joined(&streams);
     let ops = pieces.parse().ops;
@@ -206,9 +212,23 @@ fn added_geometry(doc: &Document, page: usize) -> Result<(Pieces, Vec<AddedGeome
                 {
                     return Err(EditError::Invalid("an added item has invalid geometry".into()));
                 }
+                // The box an item records is where it draws, in display points: /UserUnit, the
+                // page's /Rotate and its crop origin are already in it (scan_markers scales it to
+                // today's unit by the same ratio), and a page transform has already mapped it by
+                // the `q … cm … Q` it wraps the page in (/PCPlacement records that wrapper). The
+                // page's CTM holds the wrapper a second time, so a placed record is read where it
+                // is and only converted to the user space an inventory reports, through the page's
+                // view matrix; an item no wrapper has placed still stores its own coordinates,
+                // and those are placed by the CTM as before.
+                let recorded = crate::added::recorded_unit(doc, &params);
+                let rect = if params.contains(b"PCPlacement") {
+                    view.bbox(local_rect.map(|v| v * unit / recorded))
+                } else {
+                    origin.then(&outside).bbox(local_rect)
+                };
                 geometry.insert(
                     stream,
-                    AddedGeometry { rect: origin.then(&outside).bbox(local_rect), local_rect, origin, outside, current, stream, op: index, params },
+                    AddedGeometry { rect, local_rect, origin, outside, current, stream, op: index, params },
                 );
             }
         }
