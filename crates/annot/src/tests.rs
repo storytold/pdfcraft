@@ -840,6 +840,23 @@ fn an_inline_reply_moves_with_its_comment_unless_it_is_locked() {
     assert_eq!(format!("{:?}", list(&doc, 0)), before, "nothing moved");
 }
 
+/// Review on #9117: a `/Popup` that names something that is no pop-up, and is listed on another page,
+/// puts that annotation in the thread the move rewrites; a locked one holds the move, as a locked reply
+/// does, so nothing changes.
+#[test]
+fn a_locked_annotation_a_popup_names_holds_the_move() {
+    let mut doc = fixture();
+    let n = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 100.0], icon: NoteIcon::Note }), &meta("n")).unwrap();
+    let stamp = annots(&doc, page_refs(&doc).unwrap()[1]).iter().find_map(Object::as_ref).expect("the stamp on page 2");
+    let (_, note) = annot_ref(&mut doc, 0, n).unwrap();
+    doc.update_dict(note, |d| d.set(b"Popup".to_vec(), Object::Ref(stamp))).unwrap();
+    set_locked(&mut doc, 1, 0, true).unwrap();
+    let before = (format!("{:?}", list(&doc, 0)), format!("{:?}", list(&doc, 1)));
+    let moved = move_annotation_to_page(&mut doc, 0, n, 1, 10.0, -5.0, &meta("m"));
+    assert_eq!(moved, Err(AnnotError::Invalid("a reply to it is locked".into())));
+    assert_eq!((format!("{:?}", list(&doc, 0)), format!("{:?}", list(&doc, 1))), before, "nothing changed");
+}
+
 /// A geometry array the file gives by reference (ISO 32000-2 §7.3.10) moves with the comment, as
 /// an inline one does, on its page and onto another.
 #[test]

@@ -720,6 +720,17 @@ pub fn move_annotation_to_page(
             return Err(AnnotError::Invalid("a reply to it is locked".into()));
         }
     }
+    // A comment's `/Popup` can name an annotation that is no pop-up, and one on another page (a file
+    // can get this wrong): it is in `going`, but not among the entries above, so a locked one would
+    // otherwise change in place and stay on its page while `/P` named the one it joins.
+    for r in &going {
+        if let Some(d) = doc.resolve(&Object::Ref(*r)).as_dict()
+            && d.name(b"Subtype") != Some(b"Popup".as_slice())
+            && annotation_flags(doc, d) & FLAG_LOCKED != 0
+        {
+            return Err(AnnotError::Invalid("a reply to it is locked".into()));
+        }
+    }
     // A reply written inline moves in the list; the referenced entries move in the document.
     for e in &mut moving {
         if let Object::Dict(d) = e {

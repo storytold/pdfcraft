@@ -148,6 +148,31 @@ fn a_kept_comment_is_found_where_a_delete_moved_it() {
     assert_eq!(view.panel.editing, None, "the editor closes with the reply it was open on");
 }
 
+/// Review on #9117: a pop-up names its messages by their place in the file, not by their place in the window, so a
+/// reply box open under a message still answers that message when another reply moves the window's list. The window
+/// lists replies by where they sit on the page, so a reply posted from the Comments panel is drawn above older ones
+/// whose rectangles sit lower than the comment's.
+#[test]
+fn a_pop_ups_reply_box_stays_on_its_message_when_the_window_reorders() {
+    let (a, b, new) = (listed(0, 0, "A", Some((0, 2))), listed(0, 1, "B", Some((0, 2))), listed(0, 3, "new", Some((0, 2))));
+    let root = listed(0, 2, "comment", None);
+    // The ids the window gives its messages (the comment 0, then each reply's) and the key each names.
+    let ids = |order: &[Annotation]| -> Vec<(u64, (usize, usize))> {
+        let info = DocInfo { annotations: order.to_vec(), ..Default::default() };
+        let (msgs, _) = popups::messages(&info, &pdfcraft_render::thread_tops(&info.annotations), &root, true);
+        msgs.iter().map(|m| (m.id, m.key)).collect()
+    };
+    let id_of = |msgs: &[(u64, (usize, usize))], key: (usize, usize)| msgs.iter().find(|(_, k)| *k == key).map(|(id, _)| *id);
+    // The window read [comment, A, B] when the box under B was opened.
+    let before = ids(&[a.clone(), b.clone()]);
+    // A reply posted from the panel is appended to the page but drawn above them: [comment, new, A, B].
+    let after = ids(&[new, a, b]);
+    let b_id = id_of(&before, (0, 1)).expect("B's id");
+    assert_eq!(id_of(&after, (0, 1)), Some(b_id), "B keeps the id its open reply box names");
+    assert_eq!(id_of(&after, (0, 0)), id_of(&before, (0, 0)), "as A does");
+    assert!(after.iter().all(|&(id, key)| key == (0, 1) || id != b_id), "no other message took B's id");
+}
+
 use pdfcraft_render::TextGlyph;
 
 /// One glyph per character, `w` points wide, on a line of `em`-point text whose baseline is at `y`, drawn
