@@ -263,18 +263,39 @@ fn translate_added(doc: &mut Document, page: usize, indexes: &[usize], offset: [
     let streams = checked_streams(doc, page)?;
     let (pieces, geometry) = added_geometry(doc, page)?;
     let ops = pieces.parse().ops;
-    let mut replacements = BTreeMap::new();
-    let mut parameters = Vec::new();
+    // The requested user-space move read in the frame whose matrix is `inverse`.
     let linear = |inverse: Matrix| {
         let [a, b, c, d, _, _] = inverse.0;
         [a * offset[0] + c * offset[1], b * offset[0] + d * offset[1]]
     };
+    // A record a page wrapper has placed is display points, while the caller moves in user space,
+    // so that move has to reach the record as a display-space one. The page's view matrix maps
+    // display space to user space; read the move back through its inverse. It always has one (a
+    // rotation and a `/UserUnit` scale), but a page geometry the model refused is still reported
+    // instead of guessed at.
+    let to_display = Matrix(p.view_matrix(doc)).invert().ok_or_else(|| EditError::Invalid("the page has no area".into()))?;
+    let display_delta = linear(to_display);
+    let unit = p.user_unit(doc);
+    let mut replacements = BTreeMap::new();
+    let mut parameters = Vec::new();
     for index in indexes {
         let g = geometry.get(*index).ok_or_else(|| EditError::Invalid("a selected added item no longer exists".into()))?;
-        let delta = linear(g.origin.then(&g.outside).invert().ok_or_else(|| EditError::Invalid("an added item has no area".into()))?);
+        let local_delta = linear(g.origin.then(&g.outside).invert().ok_or_else(|| EditError::Invalid("an added item has no area".into()))?);
         let outer_delta = linear(g.outside.invert().ok_or_else(|| EditError::Invalid("an added item has no area".into()))?);
         let current = g.current.then(&Matrix([1.0, 0.0, 0.0, 1.0, outer_delta[0], outer_delta[1]]));
         let r = g.local_rect;
+        // The stream's `cm` keeps taking the local delta, which moves the drawing by exactly the
+        // requested user-space amount whatever the record holds. The record itself needs a
+        // different delta: one the page wrapper has placed (`/PCPlacement`) is display points, so
+        // it takes the display delta converted into the unit it was written in, as `scan_markers`
+        // reads it back. An item no wrapper has placed still stores its own coordinates, and the
+        // local delta is what moves its record with the drawing.
+        let delta = if g.params.contains(b"PCPlacement") {
+            let recorded = crate::added::recorded_unit(doc, &g.params);
+            [display_delta[0] * recorded / unit, display_delta[1] * recorded / unit]
+        } else {
+            local_delta
+        };
         let rect = [r[0] + delta[0], r[1] + delta[1], r[2] + delta[0], r[3] + delta[1]];
         if !valid_rect(rect) || !current.0.iter().all(|v| v.is_finite() && v.abs() <= 1e12) {
             return Err(EditError::Invalid("the added item move is too large".into()));
