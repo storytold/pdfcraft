@@ -275,12 +275,29 @@ fn written_user_unit(params: &Dict) -> f64 {
     params.get(b"UserUnit").and_then(Object::as_f64).filter(|u| u.is_finite() && *u >= 1.0).map_or(1.0, |u| u.min(pdfcraft_model::MAX_USER_UNIT))
 }
 
+/// The page transform a stream's content has already been placed by, if any: the matrices of the
+/// page wrappers around it, composed in the order they are applied.
+fn placement(doc: &Document, obj: ObjRef) -> Option<[f64; 6]> {
+    let stream = doc.get(obj);
+    let params = stream.as_dict()?.get(b"PCAdded").map(|p| doc.resolve(p))?;
+    let array = params.as_dict()?.get(b"PCPlacement").map(|p| doc.resolve(p))?;
+    let values: Vec<f64> = array.as_array()?.iter().map(|v| doc.resolve(v).as_f64()).collect::<Option<_>>()?;
+    let m = <[f64; 6]>::try_from(values).ok()?;
+    m.iter().all(|v| v.is_finite()).then_some(m)
+}
+
 /// Write an item's stream (new, or replacing `obj`) and make its resources available to the page.
+///
+/// A stream that replaces one the page transform wrapped stays inside that wrapper, so the
+/// wrapper's matrix would place the fresh content a second time. The item's `/PCPlacement` says
+/// how much the wrapper has already applied, and the stream's own `cm` cancels it; the record
+/// stays on the item, so a second edit and later page transforms keep working from the same rule.
 fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> Result<ObjRef, EditError> {
     validate(c)?;
     let all = page_list(doc);
     check(&[page], all.len())?;
     let p = &all[page];
+    let already = obj.and_then(|r| placement(doc, r));
     let user_unit = p.user_unit(doc);
     // An item drawn for a view the page has since left (rotated or cropped after it was added) is
     // drawn again for that view, its box (given as the page shows it now) taken back to it, so a
@@ -304,6 +321,14 @@ fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> R
             view = now;
             c
         }
+    };
+    // A stream the page wrapper already placed is drawn through that wrapper again when it is
+    // regenerated, so the stream's leading `cm` cancels it: one placement, not two. The basis
+    // recorded below stays the page's own view, so a later edit cancels the same matrix once.
+    let basis_view = view;
+    let view = match already.and_then(crate::transform::inverted) {
+        Some(inverse) => crate::transform::followed(view, inverse),
+        None => view,
     };
     // The page gets its own copy of its resources with the item's fonts and images added, and
     // without the Arabic fonts of the version it replaces.
@@ -335,7 +360,11 @@ fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> R
         added.set(b"UserUnit".to_vec(), Object::Real(user_unit));
     }
     // The view it is drawn for, so a later list reads it here instead of inflating the stream.
-    added.set(b"DrawBasis".to_vec(), Object::Array(view.map(Object::Real).to_vec()));
+    added.set(b"DrawBasis".to_vec(), Object::Array(basis_view.map(Object::Real).to_vec()));
+    // The wrapper is still there, so a later edit has to cancel the same matrix again.
+    if let Some(placement) = already {
+        added.set(b"PCPlacement".to_vec(), Object::Array(placement.iter().map(|v| Object::Real(*v)).collect()));
+    }
     sd.set(b"PCAdded".to_vec(), Object::Dict(added));
     let stream = Stream::flate(sd, &drawn.stream);
     match obj {

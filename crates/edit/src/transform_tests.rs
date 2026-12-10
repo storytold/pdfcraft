@@ -81,6 +81,15 @@ fn numbers_in(doc: &Document, dict: &Dict, key: &[u8]) -> Vec<f64> {
     array.iter().map(|v| doc.resolve(v).as_f64().expect("a number")).collect()
 }
 
+/// The decoded content stream of the first added item of `page`.
+fn added_stream(doc: &Document, page: usize) -> String {
+    let (r, _) = content_entries(doc, page).into_iter().find(|(_, d)| d.name(b"PCMark") == Some(&b"Added"[..])).expect("an added item");
+    match &*doc.get(r) {
+        Object::Stream(s) => String::from_utf8_lossy(&s.decoded().expect("decodes")).into_owned(),
+        _ => unreachable!("an added item is a stream"),
+    }
+}
+
 /// The `/Rect` of the first annotation on page 0.
 fn annotation_rect(doc: &Document) -> Vec<f64> {
     let p = pdfcraft_model::pages(doc).swap_remove(0);
@@ -287,6 +296,33 @@ fn a_turn_keeps_an_items_recorded_box_and_records_its_placement() {
     }
     assert_eq!(numbers_in(&doc, &added_parameters(&doc, 0), b"PCPlacement"), m, "the wrapper's matrix is recorded for regeneration");
     assert_eq!(streams(&doc, 0).len(), 4, "the item's stream is still drawn exactly once");
+}
+
+#[test]
+fn regenerating_an_item_cancels_its_recorded_placement() {
+    let mut doc = added_page();
+    crate::add_content(&mut doc, 0, &text_item("One", [20.0, 200.0, 120.0, 260.0])).unwrap();
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 36.0, -36.0]).unwrap();
+    let mut doc = reopen(&doc);
+    let placed = crate::list_added(&doc).into_iter().next().expect("the item").content;
+    let crate::Content::Text(text) = placed.clone() else { unreachable!("a text item was added") };
+    crate::update_content(&mut doc, 0, 0, &crate::Content::Text(crate::AddedText { text: "Two".into(), ..text })).unwrap();
+    let doc = reopen(&doc);
+    let added = crate::list_added(&doc);
+    assert_eq!(added.len(), 1, "the item is still editable");
+    for (got, want) in added[0].content.rect().iter().zip(placed.rect()) {
+        assert!((got - want).abs() < 1e-9, "{:?} is not the recorded box {:?}", added[0].content.rect(), placed.rect());
+    }
+    let s = added_stream(&doc, 0);
+    assert_eq!(s.matches(" cm\n").count(), 1, "the stream carries one placement, not two: {s:?}");
+    // The page wrapper translates by (36, -36); the stream cancels it, so the fresh drawing lands
+    // at the box the item records rather than one translation further on.
+    assert!(s.starts_with("q 1 0 0 1 -36 36 cm\n"), "the placement cancels the page wrapper: {s:?}");
+    assert_eq!(
+        numbers_in(&doc, &added_parameters(&doc, 0), b"PCPlacement"),
+        [1.0, 0.0, 0.0, 1.0, 36.0, -36.0],
+        "the record stays, so a later edit cancels the same wrapper again"
+    );
 }
 
 #[test]
