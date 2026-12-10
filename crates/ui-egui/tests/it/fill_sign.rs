@@ -2597,10 +2597,12 @@ fn scroll_under_mode_tabs(h: &mut Harness<'static, PdfCraftApp>, what: impl Fn(&
     h.state_mut().views[0].view.go_to_fraction(0, 0.0);
     h.run_steps(4);
     let top = page(h).top();
+    // A node's bounds are what shows of it, and under the tabs nothing does: measure it in view and move it with the page.
+    let in_view = what(h);
     let fraction = f64::from((top - (tabs - y)) / page(h).height());
     h.state_mut().views[0].view.go_to_fraction(0, fraction);
     h.run_steps(4);
-    let under = what(h);
+    let under = in_view.translate(egui::vec2(0.0, page(h).top() - top));
     for label in ["All tools", "Edit", "Convert", "E-Sign"] {
         let at = mode_tab(h, label).center();
         assert!(under.contains(at), "{under:?} lies under {label} at {at:?}");
