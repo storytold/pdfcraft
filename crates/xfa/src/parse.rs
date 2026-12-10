@@ -898,8 +898,9 @@ fn parse_pdf417(n: XmlNode) -> Option<crate::barcode::Pdf417Options> {
     // ISO/IEC 15438 requires rows at least three times as high as the narrowest bar.
     let row_height = measure(n.attribute("moduleHeight").unwrap_or("5mm")).filter(|&height| height > 0.0)?.max(3.0 * module_width);
     let error_correction = n.attribute("errorCorrectionLevel").unwrap_or("2").trim().parse::<u8>().ok().filter(|&level| level <= 8)?;
-    let rows = n.attribute("dataRowCount").map(|value| value.trim().parse()).transpose().ok()?;
-    let columns = n.attribute("dataColumnCount").map(|value| value.trim().parse()).transpose().ok()?;
+    // Some form generators write zero instead of omitting an automatic dimension.
+    let rows = n.attribute("dataRowCount").map(|value| value.trim().parse::<u8>()).transpose().ok()?.filter(|&count| count != 0);
+    let columns = n.attribute("dataColumnCount").map(|value| value.trim().parse::<u8>()).transpose().ok()?.filter(|&count| count != 0);
     if rows.is_some() && columns.is_none() {
         return None;
     }

@@ -1707,6 +1707,36 @@ fn pdf417_follows_fixed_columns_and_pads_to_an_explicit_ratio() {
 }
 
 #[test]
+fn pdf417_zero_dimensions_match_omitted_automatic_dimensions() {
+    for (sizing, reference) in [
+        (r#"dataRowCount="0""#, ""),
+        (r#"dataColumnCount="0""#, ""),
+        (r#"dataRowCount="0" dataColumnCount="0""#, ""),
+        (r#"dataRowCount="0" dataColumnCount="4""#, r#"dataColumnCount="4""#),
+        (r#"dataRowCount="0" dataColumnCount="0" rowColumnRatio="10""#, r#"rowColumnRatio="10""#),
+        (r#"dataRowCount="0" dataColumnCount="2" rowColumnRatio="10""#, r#"dataColumnCount="2" rowColumnRatio="10""#),
+    ] {
+        let form = pdf417_fixture("ABCDEF", "", sizing);
+        let reference = pdf417_fixture("ABCDEF", "", reference);
+        let expected = pdf417_symbol(&reference).expect("the equivalent barcode was drawn");
+        assert!(pdf417_symbol(&form) == Some(expected), "{sizing} should match omitted automatic dimensions");
+    }
+
+    // Zero is special, but invalid dimensions and unsupported fixed rows alone still fall back.
+    for sizing in [
+        r#"dataRowCount="4" dataColumnCount="0""#,
+        r#"dataRowCount="1" dataColumnCount="4""#,
+        r#"dataRowCount="0" dataColumnCount="31""#,
+        r#"dataRowCount="0" dataColumnCount="-1""#,
+        r#"dataRowCount="invalid" dataColumnCount="0""#,
+    ] {
+        let form = pdf417_fixture("ABCDEF", "", sizing);
+        assert!(pdf417_symbol(&form).is_none(), "{sizing} should not produce a barcode");
+        assert!(texts(&form.pages[0]).iter().any(|text| text == "ABCDEF"), "{sizing} should preserve the text fallback");
+    }
+}
+
+#[test]
 fn pdf417_requires_display_pictures_to_format_the_value_before_encoding() {
     let unsupported = pdf417_fixture("2025550142", "<format><picture>text{999.999.9999}</picture></format>", "");
     assert!(pdf417_symbol(&unsupported).is_none());

@@ -13422,6 +13422,26 @@ fn scan_pdf417(session: &Session, id: DocId) -> rxing::RXingResult {
     PDF417Reader::new().decode(&mut bitmap).expect("rendered page contains a readable PDF417")
 }
 
+#[test]
+fn a_pdf417_barcode_with_zero_automatic_dimensions_can_be_scanned() {
+    let xdp = r#"
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="demo" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="code" w="4in" h="1in"><value><text>DEMO INVENTORY 12345</text></value>
+  <ui><barcode type="pdf417" errorCorrectionLevel="5" moduleWidth="0.338mm" moduleHeight="0.676mm" dataRowCount="0" dataColumnCount="0"/></ui>
+ </field>
+</subform>
+</template>
+</xdp:xdp>"#;
+    let mut session = Session::new();
+    let id = session.open("synthetic-auto-barcode.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).unwrap();
+    assert_eq!(scan_pdf417(&session, id).getText(), "DEMO INVENTORY 12345");
+    session.apply(id, Edit::Flatten { comments: false, fields: true }).unwrap();
+    assert_eq!(scan_pdf417(&session, id).getText(), "DEMO INVENTORY 12345");
+}
+
 /// This invented XFA form exercises a barcode that a button updates after the initial layout.
 #[test]
 fn a_pdf417_barcode_is_regenerated_when_an_xfa_script_changes_its_value() {
