@@ -1181,6 +1181,76 @@ fn image_signature_preview_follows_pointer_at_page_size_with_zoom_and_rotation()
     std::fs::remove_file(path).unwrap();
 }
 
+/// #9611: the check, cross, dot and line follow the pointer as what a click places there, so they line up with a
+/// printed box before the click. Compares the preview with the placed mark inside the mark's box.
+#[test]
+fn mark_preview_under_the_pointer_matches_the_placed_mark() {
+    let _gpu = gpu();
+    let (x, y) = (60.0, 250.0);
+    // The displayed size of each mark's box, in points across and up.
+    for (command, across, up) in
+        [("sign.fill.check", 12.0, 12.0), ("sign.fill.cross", 12.0, 12.0), ("sign.fill.dot", 12.0, 12.0), ("sign.fill.line", 36.0, 4.0)]
+    {
+        for (document_rotation, view_rotation, zoom) in [(0, 0, "200"), (90, 0, "150"), (0, 90, "150"), (270, 180, "100")] {
+            let mut h = harness();
+            if document_rotation != 0 {
+                let ctx_h = h.ctx.clone();
+                assert!(h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: document_rotation }));
+            }
+            while h.state().views[0].view.rotation != view_rotation {
+                turn_view(&mut h);
+            }
+            h.set_option("zoom", zoom).unwrap();
+            h.run_steps(3);
+            assert!(h.execute(command));
+            let pointer = at(&h, x, y);
+            h.hover_at(pointer);
+            h.run_steps(2);
+            let case = format!("{command} on a page turned {document_rotation} in a view turned {view_rotation}");
+            assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::None, "{case}: the mark replaces the crosshair");
+            // Probe a grid inside the box, away from the mouse cursor egui_kittest paints down and right of the pointer.
+            let probes: Vec<Pos2> = (0..9)
+                .flat_map(|i| (0..9).map(move |j| (-0.3 + 0.075 * i as f32, -0.3 + 0.075 * j as f32)))
+                .map(|(u, v)| shown(&h, x, y, u * across, v * up))
+                .filter(|p| !(p.x > pointer.x - 1.0 && p.x < pointer.x + 20.0 && p.y > pointer.y - 1.0 && p.y < pointer.y + 24.0))
+                .collect();
+            let dark_at = |pixels: &image::RgbaImage, x: i64, y: i64| pixels.get_pixel(x as u32, y as u32).0[..3].iter().all(|v| *v < 128);
+            let dark = |pixels: &image::RgbaImage| -> Vec<bool> { probes.iter().map(|p| dark_at(pixels, p.x as i64, p.y as i64)).collect() };
+            // The page raster and the preview may round an edge to neighbouring pixels.
+            let near = |pixels: &image::RgbaImage, p: Pos2, want: bool| {
+                (-1..=1).any(|dx| (-1..=1).any(|dy| dark_at(pixels, p.x as i64 + dx, p.y as i64 + dy) == want))
+            };
+            let shot = h.render().unwrap();
+            if document_rotation == 0
+                && view_rotation == 0
+                && let Ok(dir) = std::env::var("PDFCRAFT_SHOTS")
+            {
+                shot.save(format!("{dir}/{}-pointer.png", command.replace('.', "-"))).unwrap();
+            }
+            let preview = dark(&shot);
+            assert!(items(&h).is_empty(), "{case}: hovering never adds a mark");
+            click(&mut h, x, y);
+            assert_eq!(items(&h).len(), 1, "{case}: the click places the mark");
+            // Without the placed mark's selection handles, which would cover it.
+            h.state_mut().views[0].session.comments.clear_selection();
+            h.hover_at(pos2(5.0, 5.0));
+            let mut placed = h.render().unwrap();
+            for _ in 0..50 {
+                h.run_steps(2);
+                placed = h.render().unwrap();
+                if dark(&placed).iter().any(|d| *d) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(dark(&placed).iter().any(|d| *d), "{case}: the placed mark is drawn inside its box");
+            assert!(preview.iter().any(|d| *d) && preview.iter().any(|d| !*d), "{case}: the preview marks part of the box");
+            let differ: Vec<Pos2> = probes.iter().zip(&preview).filter(|(p, want)| !near(&placed, **p, **want)).map(|(p, _)| *p).collect();
+            assert!(differ.is_empty(), "{case}: the preview and the placed mark differ at {differ:?}");
+        }
+    }
+}
+
 #[test]
 fn image_signature_placement_selects_resize_handles_and_requires_reselecting_to_repeat() {
     let _gpu = gpu();

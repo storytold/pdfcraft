@@ -12,7 +12,7 @@ use craft::review::{SavedSignature, SignatureImage as SavedImage};
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, Props as _, SelectMode, Show as _, ShowCollection as _, Sizing};
 use craft::ui::list::ThumbAspect;
-use craft::ui::primitives::Draw;
+use craft::ui::primitives::{DataWidth, Draw, PaintShape};
 use craft::ui::style::DataColor;
 use craft::ui::tile_grid::{Tile, TileActionPlace, TileGrid, TilePartEvent};
 use egui::Pos2;
@@ -426,6 +426,17 @@ impl<'a> FillSignTool<'a> {
         Some((image, xf, p, rect))
     }
 
+    /// The mark the tool places and, for a pointer at `pos` on a page, the page's transform and info and the mark's
+    /// user-space box there: the box a click places it in.
+    fn mark_ghost(&self, pos: Pos2) -> Option<(FillMark, PageXform, &'a PageInfo, [f64; 4])> {
+        let mark = self.input.tool.mark()?;
+        let (page, xf) = self.page_at(pos)?;
+        let info: &'a DocInfo = self.info;
+        let p = info.pages.get(page)?;
+        let rect = mark.rect_at(to_user(&xf, info, page, pos), i64::from(p.rotation));
+        Some((mark, xf, p, rect))
+    }
+
     /// What a click at `pointer` on `page` makes. Typed text starts above the click, as displayed.
     fn click(&mut self, page: usize, xf: PageXform, pointer: Pos2) -> Option<FillOutcome> {
         let info = self.info;
@@ -516,9 +527,13 @@ impl CanvasTool for FillSignTool<'_> {
         true
     }
 
-    /// A saved image signature or initials follows the pointer at the size a click places it, upright as displayed
-    /// at every page and view rotation.
+    /// A saved image signature or initials, or the check, cross, dot or line, follows the pointer at the size and
+    /// in the colour a click places it, upright as displayed at every page and view rotation.
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
+        if let Some((mark, xf, p, rect)) = cx.pointer.and_then(|pointer| self.mark_ghost(pointer.pos)) {
+            paint_mark(draw, mark, &xf, p, rect);
+            return;
+        }
         let Some((image, xf, p, rect)) = cx.pointer.and_then(|pointer| self.ghost(pointer.pos)) else { return };
         let size = [image.width() as usize, image.height() as usize];
         // An image whose bytes don't fill its size paints nothing.
@@ -530,9 +545,9 @@ impl CanvasTool for FillSignTool<'_> {
         draw.texture_quad(xf.user_image_corners(p, rect, i64::from(p.rotation)), tex, whole);
     }
 
-    /// The image takes the pointer's place where it is shown.
+    /// The image or mark takes the pointer's place where it is shown.
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
-        if cx.pointer.is_some_and(|pointer| self.ghost(pointer.pos).is_some()) {
+        if cx.pointer.is_some_and(|pointer| self.ghost(pointer.pos).is_some() || self.mark_ghost(pointer.pos).is_some()) {
             return Cursor::System(CursorIcon::None);
         }
         Cursor::System(match self.input.tool {
@@ -543,6 +558,29 @@ impl CanvasTool for FillSignTool<'_> {
 
     fn command_form(&self) -> ToolPath {
         ToolPath::Command("the Fill & Sign commands")
+    }
+}
+
+/// `mark` as its appearance draws it in the user-space `rect` on page `p`: upright as displayed, with the pen and the
+/// colour a placed mark gets, scaled by the view's zoom.
+fn paint_mark(draw: &Draw<'_>, mark: FillMark, xf: &PageXform, p: &PageInfo, rect: [f64; 4]) {
+    let turn = i64::from(p.rotation);
+    let upright = crate::canvas::upright_box(rect, turn);
+    let color = DataColor::new(crate::comments::color32(Style::default_for(&Shape::Mark { rect, mark }).color));
+    let on_screen = |at: [f64; 2]| xf.upright_to_screen(p, rect, turn, at);
+    if mark == FillMark::Dot {
+        let radius = FillMark::dot_radius(upright) as f32 * xf.zoom();
+        draw.data_fill(&PaintShape::Circle(on_screen([upright[2] / 2.0, upright[3] / 2.0]), radius), color);
+        return;
+    }
+    let pen = mark.pen_width(upright) as f32 * xf.zoom();
+    for stroke in mark.strokes(upright) {
+        let points: Vec<Pos2> = stroke.into_iter().map(on_screen).collect();
+        draw.stroke(&PaintShape::Path(points.clone()), DataWidth::points(pen), color);
+        // The appearance strokes with round caps and joins.
+        for point in points {
+            draw.data_fill(&PaintShape::Circle(point, pen / 2.0), color);
+        }
     }
 }
 
