@@ -26,16 +26,24 @@ const HELVETICA: &str = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /En
 /// resources, with an appearance that names /F1 without resources of its own, and which goes to
 /// its own page when clicked.
 fn source() -> Arc<Vec<u8>> {
+    source_with("/F1 10 Tf 0 g", "<< /N 6 0 R >>", "null")
+}
+
+/// [`source`] with the field's `/DA` `da` and `/AP` `looks`, and an object 7.
+fn source_with(da: &str, looks: &str, seventh: &str) -> Arc<Vec<u8>> {
     let look = "/Tx BMC BT /F1 10 Tf 2 4 Td (Ada) Tj ET EMC";
     let ap = format!("<< /Type /XObject /Subtype /Form /BBox [0 0 160 20] /Length {} >>\nstream\n{look}\nendstream", look.len());
     pdf(&[
         "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /DA (/F1 0 Tf 0 g) /DR << /Font << /F1 5 0 R >> >> >> >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>",
         "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
-        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /V (Ada) /DA (/F1 10 Tf 0 g) /Rect [20 250 180 270] /P 3 0 R \
-         /AP << /N 6 0 R >> /A << /S /GoTo /D [3 0 R /Fit] >> >>",
+        &format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /V (Ada) /DA ({da}) /Rect [20 250 180 270] /P 3 0 R \
+             /AP {looks} /A << /S /GoTo /D [3 0 R /Fit] >> >>"
+        ),
         OBLIQUE,
         &ap,
+        seventh,
     ])
 }
 
@@ -279,4 +287,58 @@ endstream",
     let err = s.apply(b, paste).unwrap_err().to_string();
     assert!(err.contains("copy fewer objects"), "{err}");
     assert_eq!(s.get(b).unwrap().bytes, before, "nothing changed");
+}
+
+/// The document [`target`] is after the field "name" of `source` is pasted into it, and the
+/// pasted field.
+fn pasted_into_target(source: Arc<Vec<u8>>) -> (pdfcraft_cos::Document, pdfcraft_forms::Field) {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let a = s.open("a.pdf", None, source, None).unwrap();
+    let b = s.open("b.pdf", None, target(), None).unwrap();
+    let clip = s.get(a).unwrap().copy_fields(vec![("name".into(), Vec::new())]).unwrap();
+    let paste = FieldClipboard::new(clip).paste(s.get(b).unwrap(), 0).unwrap();
+    s.apply(b, paste).unwrap();
+    let doc = cos(&s, b);
+    let pasted = pdfcraft_forms::fields(&doc).into_iter().find(|f| f.name != "name").unwrap();
+    (doc, pasted)
+}
+
+#[test]
+fn a_font_named_with_an_escape_comes_along() {
+    let (doc, pasted) = pasted_into_target(source_with("/F#31 10 Tf 0 g", "<< /N 6 0 R >>", "null"));
+    let form = dict(&doc, doc.get(doc.root().unwrap()).as_dict().unwrap().get(b"AcroForm").unwrap());
+    let dr = dict(&doc, form.get(b"DR").unwrap());
+    assert_eq!(base_font(&doc, &dr, &da_font(&pasted.da)).as_deref(), Some(&b"Courier-Oblique"[..]), "{}", pasted.da);
+}
+
+#[test]
+fn looks_held_indirectly_keep_their_font() {
+    for (looks, seventh) in [("7 0 R", "<< /N 6 0 R >>"), ("<< /N 7 0 R >>", "<< /On 6 0 R >>")] {
+        let (doc, pasted) = pasted_into_target(source_with("/F1 10 Tf 0 g", looks, seventh));
+        let ap = dict(&doc, widget(&doc, &pasted).get(b"AP").unwrap());
+        let normal = ap.get(b"N").unwrap();
+        let state = normal.as_dict().and_then(|states| states.get(b"On"));
+        let look = doc.resolve(state.unwrap_or(normal));
+        let Object::Stream(look) = &*look else { panic!("not a stream") };
+        let res = dict(&doc, look.dict.get(b"Resources").unwrap());
+        assert_eq!(base_font(&doc, &res, b"F1").as_deref(), Some(&b"Courier-Oblique"[..]), "{looks}");
+    }
+}
+
+#[test]
+fn only_the_copied_widgets_count_as_left_out() {
+    let source = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R] >>",
+        "<< /FT /Tx /T (name) /Kids [5 0 R 6 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /Parent 4 0 R /Rect [20 200 40 220] /P 3 0 R >>",
+        "<< /Type /Annot /Subtype /Widget /Parent 4 0 R /Rect [50 200 70 220] /P 3 0 R /OC 7 0 R /A << /S /GoTo /D [3 0 R /Fit] >> >>",
+        "<< /Type /OCG /Name (Layer) >>",
+    ]);
+    let mut s = Session::new();
+    let a = s.open("a.pdf", None, source, None).unwrap();
+    let left_out = |widget: usize| s.get(a).unwrap().copy_fields(vec![("name".into(), vec![widget])]).unwrap().left_out();
+    assert_eq!(left_out(0), crate::PasteLeftOut::default());
+    assert_eq!(left_out(1), crate::PasteLeftOut { actions: 1, layer: true });
 }

@@ -127,3 +127,22 @@ fn a_go_to_keeps_its_named_destination_but_not_its_structure_destination() {
     assert_eq!(out.get(b"D"), Some(&text("chapter")));
     assert!(out.get(b"SD").is_none(), "{out:?}");
 }
+
+#[test]
+fn an_action_naming_a_field_by_an_indirect_string_keeps_its_target() {
+    let (mut doc, field, _) = setup();
+    let name = doc.add(text("other"));
+    let mut cx = detach(&doc, field);
+    for target in [Object::Ref(name), Object::Array(vec![Object::Ref(name)])] {
+        let out = cx.detached(&action(&[("S", s("Hide")), ("T", target)]), 0).unwrap();
+        assert_eq!(out.as_dict().and_then(|d| d.get(b"T")), Some(&Object::Array(vec![text("other")])));
+    }
+}
+
+#[test]
+fn a_renamed_font_is_found_and_written_as_an_escaped_name() {
+    let mut d = Dict::new();
+    d.set(b"DA".to_vec(), PdfString::literal(b"/My#20Font 9 Tf 0 g".to_vec()));
+    rename_da_font(&mut d, &HashMap::from([(b"My Font".to_vec(), b"My Font_1".to_vec())]));
+    assert_eq!(d.get(b"DA").and_then(Object::as_string).map(PdfString::to_text).as_deref(), Some("/My#20Font_1 9 Tf 0 g"));
+}

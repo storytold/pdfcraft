@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use super::copy::{Place, attach, copy_base, direct_style, field_half, own_streams, pick_widgets, put, widget_dict};
 use super::look::redraw_field;
 use super::tree::{add_to_fields, ensure_form, form_fonts, free_name, store_form_fonts, top_names};
-use super::{Dict, Document, Field, FormError, ObjRef, Object, PdfString, appearance, fields, invalid, page_refs};
+use super::{Dict, Document, Field, FormError, ObjRef, Object, PdfString, Widget, appearance, fields, invalid, page_refs};
 
 /// Copies a value of the source document into the target: everything it refers to, once, with
 /// its references renumbered for the target.
@@ -51,31 +51,11 @@ pub fn paste_field_from(
         return invalid("the offset must be a finite number");
     }
     let picked = pick_widgets(f, widgets)?;
-    let own = src.get(f.obj).as_dict().cloned().unwrap_or_default();
-    let (mut field, moved) = field_half(src, f, &own, &picked);
-    let signature = field.name(b"FT") == Some(&b"Sig"[..]);
-    form_defaults(src, &mut field);
-    // A field and its only widget share one dictionary: the layer is in this half then.
-    field.remove(b"OC");
-    direct_da(src, &mut field);
-    let mut cx = Detach::new(src, &all);
-    cx.actions(&mut field);
-    let mut kids = Vec::new();
-    let mut actions = Vec::new();
-    for w in &picked {
-        let mut d = widget_dict(src, f, &own, w, signature, &moved);
-        direct_style(src, &mut d);
-        direct_da(src, &mut d);
-        d.remove(b"OC");
-        cx.actions(&mut d);
-        // Carried on its own: the copier keeps an annotation's /A as it is.
-        actions.push(d.remove(b"A").unwrap_or(Object::Null));
-        kids.push(d);
-    }
+    let Prepared { field, kids, actions, signature, .. } = Prepared::new(src, &all, f, &picked);
     let fonts = da_fonts(src, std::iter::once(&field).chain(kids.iter()));
     // Only a stream without resources of its own needs the form's.
     let bare = |r: &ObjRef| matches!(&*src.get(*r), Object::Stream(s) if !s.dict.contains(b"Resources"));
-    let dr = match kids.iter().any(|d| look_refs(d).iter().any(bare)) {
+    let dr = match kids.iter().any(|d| look_refs(src, d).iter().any(bare)) {
         true => crate::acroform(src).and_then(|af| af.get(b"DR").cloned()).unwrap_or(Object::Null),
         false => Object::Null,
     };
@@ -114,6 +94,43 @@ pub fn paste_field_from(
         doc.update_dict(af, |d| d.set(b"CO".to_vec(), Object::Array(co)))?;
     }
     Ok(new_name)
+}
+
+/// A copied field and its widgets as they can go into another document, and what is left out.
+struct Prepared {
+    field: Dict,
+    kids: Vec<Dict>,
+    /// Each kid's `/A` (null where it has none).
+    actions: Vec<Object>,
+    signature: bool,
+    left_out: LeftOut,
+}
+
+impl Prepared {
+    fn new(src: &Document, all: &[Field], f: &Field, picked: &[&Widget]) -> Prepared {
+        let own = src.get(f.obj).as_dict().cloned().unwrap_or_default();
+        let (mut field, moved) = field_half(src, f, &own, picked);
+        let signature = field.name(b"FT") == Some(&b"Sig"[..]);
+        form_defaults(src, &mut field);
+        // A field and its only widget share one dictionary: the layer is in this half then.
+        let mut layer = field.remove(b"OC").is_some();
+        direct_da(src, &mut field);
+        let mut cx = Detach::new(src, all);
+        cx.actions(&mut field);
+        let mut kids = Vec::new();
+        let mut actions = Vec::new();
+        for w in picked {
+            let mut d = widget_dict(src, f, &own, w, signature, &moved);
+            direct_style(src, &mut d);
+            direct_da(src, &mut d);
+            layer |= d.remove(b"OC").is_some();
+            cx.actions(&mut d);
+            // Carried on its own: the copier keeps an annotation's /A as it is.
+            actions.push(d.remove(b"A").unwrap_or(Object::Null));
+            kids.push(d);
+        }
+        Prepared { field, kids, actions, signature, left_out: LeftOut { actions: cx.dropped, layer } }
+    }
 }
 
 /// What a pasted field takes from its source, carried in one go so objects it refers to more
@@ -275,19 +292,11 @@ pub struct LeftOut {
     pub layer: bool,
 }
 
-/// What [`paste_field_from`] would leave out of field `name` of `src`.
-pub fn left_out(src: &Document, name: &str) -> Result<LeftOut, FormError> {
+/// What [`paste_field_from`] would leave out of field `name` of `src`, copied with `widgets`.
+pub fn left_out(src: &Document, name: &str, widgets: &[usize]) -> Result<LeftOut, FormError> {
     let all = fields(src);
     let f = all.iter().find(|f| f.name == name).ok_or_else(|| FormError::NoSuchField(name.into()))?;
-    let mut cx = Detach::new(src, &all);
-    let mut layer = false;
-    let objs = std::iter::once(f.obj).chain(f.widgets.iter().map(|w| w.obj).filter(|o| *o != f.obj));
-    for obj in objs {
-        let mut d = src.get(obj).as_dict().cloned().unwrap_or_default();
-        layer |= d.contains(b"OC");
-        cx.actions(&mut d);
-    }
-    Ok(LeftOut { actions: cx.dropped, layer })
+    Ok(Prepared::new(src, &all, f, &pick_widgets(f, widgets)?).left_out)
 }
 
 /// Whether a go-to action's destination is a page of its own document, by reference.
@@ -300,12 +309,12 @@ fn goes_to_page(src: &Document, action: &Dict) -> bool {
 fn by_name(src: &Document, list: &Object, names: &HashMap<ObjRef, String>, excludes: bool) -> Option<Object> {
     let held = src.resolve(list);
     let entries = held.as_array().cloned().unwrap_or_else(|| vec![list.clone()]);
+    let text = |e: &Object| src.resolve(e).as_string().cloned().map(Object::String);
     let named: Vec<Object> = entries
         .iter()
         .filter_map(|e| match e {
-            Object::Ref(r) => names.get(r).map(|n| Object::String(PdfString::text(n))),
-            Object::String(_) => Some(e.clone()),
-            _ => None,
+            Object::Ref(r) => names.get(r).map(|n| Object::String(PdfString::text(n))).or_else(|| text(e)),
+            _ => text(e),
         })
         .collect();
     if named.is_empty() && !entries.is_empty() && !excludes {
@@ -314,10 +323,11 @@ fn by_name(src: &Document, list: &Object, names: &HashMap<ObjRef, String>, exclu
     Some(Object::Array(named))
 }
 
-/// The font resource name a default appearance string sets with `Tf`, if it sets one.
-fn da_font(d: &Dict) -> Option<String> {
+/// The font resource name a default appearance string sets with `Tf`, if it sets one, its `#xx`
+/// escapes read.
+fn da_font(d: &Dict) -> Option<Vec<u8>> {
     let da = d.get(b"DA").and_then(Object::as_string)?.to_text();
-    da.split_whitespace().any(|t| t == "Tf").then(|| appearance::parse_da(&da).font)
+    da.split_whitespace().any(|t| t == "Tf").then(|| crate::name_bytes(&appearance::parse_da(&da).font))
 }
 
 /// The `/DR /Font` entries of `src` that the default appearances of `dicts` name.
@@ -326,21 +336,21 @@ fn da_fonts<'a>(src: &Document, dicts: impl Iterator<Item = &'a Dict>) -> Dict {
     let Some(af) = crate::acroform(src) else { return out };
     let (_, fonts) = form_fonts(src, &af);
     for name in dicts.filter_map(da_font) {
-        if let Some(font) = fonts.get(name.as_bytes()) {
-            out.set(name.into_bytes(), font.clone());
+        if let Some(font) = fonts.get(&name) {
+            out.set(name, font.clone());
         }
     }
     out
 }
 
 /// The appearance streams of widget `w`, every state of each.
-fn look_refs(w: &Dict) -> Vec<ObjRef> {
+fn look_refs(doc: &Document, w: &Dict) -> Vec<ObjRef> {
     let mut refs = Vec::new();
-    let Some(ap) = w.get(b"AP").and_then(Object::as_dict) else { return refs };
+    let Some(ap) = w.get(b"AP").and_then(|o| doc.resolve(o).as_dict().cloned()) else { return refs };
     for (_, look) in ap.iter() {
-        match look {
+        match &*doc.resolve(look) {
             Object::Dict(states) => refs.extend(states.iter().filter_map(|(_, s)| s.as_ref())),
-            other => refs.extend(other.as_ref()),
+            _ => refs.extend(look.as_ref()),
         }
     }
     refs
@@ -359,7 +369,7 @@ fn give_resources(doc: &mut Document, w: &Dict, dr: &Object) {
     if matches!(dr, Object::Null) {
         return;
     }
-    for r in look_refs(w) {
+    for r in look_refs(doc, w) {
         let held = doc.get(r);
         if let Object::Stream(s) = &*held
             && !s.dict.contains(b"Resources")
@@ -374,7 +384,7 @@ fn give_resources(doc: &mut Document, w: &Dict, dr: &Object) {
 /// Add the carried `fonts` to the form `af`'s `/DR /Font`. A name `doc` already gives the same
 /// font stays; a font `doc` holds under another name takes that one; a name `doc` gives another
 /// font is taken as the first free `Name_1`, `Name_2`… Returns the renamed: old → new.
-fn install_fonts(doc: &mut Document, af: ObjRef, fonts: &Dict) -> Result<HashMap<String, String>, FormError> {
+fn install_fonts(doc: &mut Document, af: ObjRef, fonts: &Dict) -> Result<HashMap<Vec<u8>, Vec<u8>>, FormError> {
     let mut form = doc.get(af).as_dict().cloned().unwrap_or_default();
     let (dr, mut held) = form_fonts(doc, &form);
     let same = |doc: &Document, a: &Object, b: &Object| a == b || doc.resolve(a) == doc.resolve(b);
@@ -402,7 +412,7 @@ fn install_fonts(doc: &mut Document, af: ObjRef, fonts: &Dict) -> Result<HashMap
             held.set(to.clone(), font);
         }
         if to != *name {
-            renames.insert(String::from_utf8_lossy(name).into_owned(), String::from_utf8_lossy(&to).into_owned());
+            renames.insert(name.clone(), to);
         }
     }
     store_form_fonts(doc, &mut form, dr, held);
@@ -410,8 +420,14 @@ fn install_fonts(doc: &mut Document, af: ObjRef, fonts: &Dict) -> Result<HashMap
     Ok(renames)
 }
 
+/// A name's bytes as a content stream writes them after the `/` (ISO 32000-2 §7.3.5).
+fn written_name(bytes: &[u8]) -> String {
+    let regular = |b: u8| b.is_ascii_graphic() && !b"#/%()<>[]{}".contains(&b);
+    bytes.iter().map(|&b| if regular(b) { char::from(b).to_string() } else { format!("#{b:02X}") }).collect()
+}
+
 /// `d`'s default appearance naming the renamed fonts by their new names.
-fn rename_da_font(d: &mut Dict, renames: &HashMap<String, String>) {
+fn rename_da_font(d: &mut Dict, renames: &HashMap<Vec<u8>, Vec<u8>>) {
     let Some(da) = d.get(b"DA").and_then(Object::as_string).map(PdfString::to_text) else { return };
     let toks: Vec<&str> = da.split_whitespace().collect();
     let mut changed = false;
@@ -420,10 +436,10 @@ fn rename_da_font(d: &mut Dict, renames: &HashMap<String, String>) {
         .enumerate()
         .map(|(i, t)| {
             let sets_font = toks.get(i + 2) == Some(&"Tf");
-            match t.strip_prefix('/').and_then(|n| renames.get(n)).filter(|_| sets_font) {
+            match t.strip_prefix('/').and_then(|n| renames.get(&crate::name_bytes(n))).filter(|_| sets_font) {
                 Some(to) => {
                     changed = true;
-                    format!("/{to}")
+                    format!("/{}", written_name(to))
                 }
                 None => (*t).to_string(),
             }

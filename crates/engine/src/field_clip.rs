@@ -55,8 +55,8 @@ impl FieldClip {
     /// chains cut and whether a layer is dropped.
     pub fn left_out(&self) -> crate::PasteLeftOut {
         let mut all = crate::PasteLeftOut::default();
-        for (name, _) in &self.fields {
-            if let Ok(l) = pdfcraft_forms::left_out(&self.source, name) {
+        for (name, widgets) in &self.fields {
+            if let Ok(l) = pdfcraft_forms::left_out(&self.source, name, widgets) {
                 all.actions = all.actions.saturating_add(l.actions);
                 all.layer |= l.layer;
             }
