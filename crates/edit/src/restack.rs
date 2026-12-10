@@ -424,7 +424,8 @@ enum XObjectKind {
     /// A Form XObject inherits the invoking state, so every paint state can matter.
     Form,
     /// An ordinary image paints its own samples; it does not use the fill, stroke or line state.
-    Image,
+    /// Without its own `/Intent` it still takes the rendering intent from the graphics state.
+    Image { own_intent: bool },
     /// An image mask paints with the nonstroking colour.
     ImageMask,
 }
@@ -463,7 +464,7 @@ impl Sheet {
                         if s.dict.get(b"ImageMask").is_some_and(|m| matches!(*doc.resolve(m), Object::Bool(true))) {
                             XObjectKind::ImageMask
                         } else {
-                            XObjectKind::Image
+                            XObjectKind::Image { own_intent: s.dict.get(b"Intent").is_some() }
                         }
                     }
                     Object::Stream(s) if s.dict.name(b"Subtype") == Some(b"Form") => XObjectKind::Form,
@@ -666,7 +667,13 @@ impl Sheet {
                 // every paint state as a dependency of an unselected `Do`. An ordinary image
                 // paints its own samples and uses none of it; an image mask uses the fill colour.
                 b"Do" => match op.operands.first().and_then(|o| o.as_name()).and_then(|name| self.xobjects.get(name)) {
-                    Some(XObjectKind::Image) => (false, false, false),
+                    Some(XObjectKind::Image { own_intent }) => {
+                        // An image without its own `/Intent` uses the current rendering intent.
+                        if !own_intent && setters[LINE[5]].is_some_and(selected) {
+                            return true;
+                        }
+                        (false, false, false)
+                    }
                     Some(XObjectKind::ImageMask) => (true, false, false),
                     _ => (true, true, false),
                 },
