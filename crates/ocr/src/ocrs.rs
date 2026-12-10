@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rten_imageproc::{RectF, RotatedRect};
+use rten_imageproc::{BoundingRect, RectF, RotatedRect};
 
 use super::{Line, MAX_PIXELS, MAX_SIDE, OcrError, OcrImage, RecognizeOptions, Recognizer, Word};
 
@@ -187,6 +187,7 @@ impl Ocr {
         let source = ocrs::ImageSource::from_bytes(&rgb, (width, height)).map_err(|e| err(&e))?;
         let input = self.engine.prepare_input(source).map_err(|e| err(&e))?;
         let found = self.detect_words(&rgb, width, height, &input)?;
+        let (input, found) = self.without_squares(&rgb, width, height, found)?;
         let mut lines = self.engine.find_text_lines(&input, &found);
         let before: Vec<Option<RectF>> = lines.iter_mut().map(|l| pad_line(l)).collect();
         let read = self.engine.recognize_text(&input, &lines).map_err(|e| err(&e))?;
@@ -207,6 +208,46 @@ impl Ocr {
             })
             .filter(|l| !l.words.is_empty())
             .collect())
+    }
+
+    /// The page without its checkbox squares, prepared again, with the word boxes found — each
+    /// box that held a square shrunk to the ink left in it, or dropped when nothing is left — or the page and the boxes as they
+    /// are when it has no squares (or no words): a square is read as a letter otherwise, and
+    /// glued to the label beside it (`crate::squares`). The squares are measured against the
+    /// median height of the words found, and the words are read again from this input in the
+    /// boxes already found: finding them again would cost a second detection for boxes that
+    /// differ little.
+    fn without_squares(&self, rgb: &[u8], width: u32, height: u32, found: Vec<RotatedRect>) -> Result<(ocrs::OcrInput, Vec<RotatedRect>), OcrError> {
+        let page = || {
+            let err = |e: &dyn std::fmt::Display| OcrError::Recognize(e.to_string());
+            let source = ocrs::ImageSource::from_bytes(rgb, (width, height)).map_err(|e| err(&e))?;
+            self.engine.prepare_input(source).map_err(|e| err(&e))
+        };
+        let mut heights: Vec<f32> = found.iter().map(RotatedRect::height).filter(|h| h.is_finite() && *h > 0.0).collect();
+        heights.sort_by(f32::total_cmp);
+        let Some(&word_height) = heights.get(heights.len() / 2) else { return Ok((page()?, found)) };
+        let area = (width as usize).checked_mul(height as usize).filter(|&a| a > 0);
+        let channels = area.and_then(|a| rgb.len().is_multiple_of(a).then(|| rgb.len() / a)).unwrap_or(0);
+        let Some(erased) = crate::squares::erase_squares(rgb, width, height, channels, word_height) else { return Ok((page()?, found)) };
+        let pixel = |v: f32| v.max(0.0).round() as usize;
+        // A box that held a square shrinks to the ink left in it; a box that held nothing
+        // else goes, since the recogniser reads a blank box as a stray `?`.
+        let found = found
+            .into_iter()
+            .filter_map(|word| {
+                let r = word.bounding_rect();
+                let rect = [pixel(r.left()), pixel(r.top()), pixel(r.right()), pixel(r.bottom())];
+                if !erased.touches(rect) {
+                    return Some(word);
+                }
+                let [x0, y0, x1, y1] = crate::squares::ink_bounds(&erased.pixels, width, channels, erased.threshold, rect)?;
+                let centre = rten_imageproc::PointF::from_yx((y0 + y1) as f32 / 2.0, (x0 + x1) as f32 / 2.0);
+                Some(RotatedRect::new(centre, word.up_axis(), (x1 - x0) as f32, (y1 - y0) as f32))
+            })
+            .collect();
+        let err = |e: &dyn std::fmt::Display| OcrError::Recognize(e.to_string());
+        let source = ocrs::ImageSource::from_bytes(&erased.pixels, (width, height)).map_err(|e| err(&e))?;
+        Ok((self.engine.prepare_input(source).map_err(|e| err(&e))?, found))
     }
 
     /// The words in a page, `rgb` (1 or 3 bytes per pixel) prepared as `page`. A page at least
@@ -349,6 +390,44 @@ mod tests {
         assert_eq!(checked_len(2, 2).unwrap(), 16);
         // Exactly the area cap fits: 8000 × 8000 = 64 MP.
         assert_eq!(checked_len(8000, 8000).unwrap(), 8000usize * 8000 * 4);
+    }
+
+    /// A checkbox before a word reads as the word alone: the square (and the cross in it) is
+    /// erased, measured against the words found, before the words are read again. With the
+    /// square in the image the models read, it is read as a word of its own (`[`, `O`, `X`,
+    /// `[X`) or glued to the word beside it. The blocky letters' `D` reads `O` with or
+    /// without the square, so only the first word's text is claimed. Needs the models.
+    #[test]
+    fn a_checkbox_beside_a_word_is_not_read_as_a_letter() {
+        let Some(models) = Models::find() else {
+            eprintln!("skipped: OCR models not installed");
+            return;
+        };
+        let ocr = Ocr::load(&models).unwrap();
+        let (w, h, dot) = (400u32, 160u32, 4u32);
+        let (x0, y0) = (90u32, 66u32);
+        let mut px = crate::tests::test_image::hello_on(w, h, dot, &[(x0, y0)]);
+        let mut fill = |x: u32, y: u32, fw: u32, fh: u32| {
+            for yy in y..y + fh {
+                for xx in x..x + fw {
+                    px[((yy * w + xx) * 4) as usize..((yy * w + xx) * 4 + 3) as usize].fill(0);
+                }
+            }
+        };
+        // A ticked checkbox the letters' height (28 px), 3 px stroke, 8 px before the H: a
+        // millimetre at 200 dpi.
+        let (bx, by, side, t) = (x0 - 8 - 28, y0, 28u32, 3u32);
+        fill(bx, by, side, t);
+        fill(bx, by + side - t, side, t);
+        fill(bx, by, t, side);
+        fill(bx + side - t, by, t, side);
+        for k in 0..side - 2 * t {
+            fill(bx + t + k, by + t + k, 2, 2);
+            fill(bx + side - t - 2 - k, by + t + k, 2, 2);
+        }
+        let words: Vec<String> = ocr.recognize(&px, w, h).unwrap().iter().flat_map(|l| l.words.iter().map(|w| w.text.clone())).collect();
+        assert_eq!(words.len(), 2, "{words:?}");
+        assert_eq!(words.first().map(String::as_str), Some("HELLO"), "{words:?}");
     }
 
     /// The current ONNX pair wins when an installation also retains both legacy models.

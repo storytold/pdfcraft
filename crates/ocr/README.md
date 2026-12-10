@@ -54,6 +54,17 @@ let layer = visible_text_layer(&placed, &plan);          // visible text: the ed
   appended under their engine's name. A merge is capped at 100 M word-pair comparisons (over
   it, the primary reading stands alone), and a failing partner degrades to the primary with a
   recorded note — a page is never skipped because a partner could not read it.
+- **Checkbox squares are erased before the words are read.** A form's hollow square beside a
+  label was boxed as a word, or with the label a millimetre away, and read as letters (`[`,
+  `[]`, `I`, `O`, `X`, `ITerrasse`, `[XExploitation`). Once the detector has found the words, a
+  closed outline of four straight strokes 0.85 to 2 median word heights on a side, square to
+  within a fifth, no thicker than a quarter of a word height, with paper beyond each stroke and
+  mostly paper inside (`squares`) takes the paper grey inside it, together with the cross or
+  tick in it, and the words are read again from that copy in the boxes found, each box that
+  held a square shrunk to the ink left in it; letters, filled squares, frames and cells are
+  kept, a letter against a square leaves both as they are, and a page without squares is read
+  as it is. The page itself is untouched; the square's state (empty or ticked) is not yet
+  reported.
 - **Preprocessing between the raster and recognition**, a pure function in fixed order: DPI
   normalization to 300 (only when one of the steps below is on, since they are calibrated for
   it; with all of them off the raster is read exactly as rendered, and a scan at or above 300
