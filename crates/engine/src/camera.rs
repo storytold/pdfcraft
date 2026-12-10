@@ -203,11 +203,7 @@ impl Session {
         // One device pixel per `k` points keeps the page's physical size.
         let dpi = (k * 72.0).clamp(1.0, 1200.0);
         let bytes = if keep_page {
-            self.create_from_images_centred(
-                &[(name.into(), encoded)],
-                ImageResolution::Dpi(dpi),
-                (info.width as f64, info.height as f64),
-            )?
+            self.create_from_images_centred(&[(name.into(), encoded)], ImageResolution::Dpi(dpi), (info.width as f64, info.height as f64))?
         } else {
             self.create_from_images_with_resolution(&[(name.into(), encoded)], ImageResolution::Dpi(dpi))?
         };

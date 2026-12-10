@@ -36,9 +36,8 @@ pub fn transform_page_content(doc: &mut Document, page: usize, m: [f64; 6]) -> R
     // The annotations first: the matrix has been checked above, so this cannot refuse the edit
     // after `/Contents` changed, and a page wrapped while its comments stay put would show them in
     // the old place.
-    pdfcraft_annot::transform_annotations(doc, page, m).map_err(|e| {
-        EditError::Invalid(format!("the annotations of page {} could not be placed with it: {e}", page.saturating_add(1)))
-    })?;
+    pdfcraft_annot::transform_annotations(doc, page, m)
+        .map_err(|e| EditError::Invalid(format!("the annotations of page {} could not be placed with it: {e}", page.saturating_add(1))))?;
     // The wrapper gets two streams of its own. An added-content item's stream can be the page's
     // first or last (`added::store::write`), and deleting that item deletes its whole stream
     // (`added::store::delete_content`), which would take the matrix with it and leave the rest of
