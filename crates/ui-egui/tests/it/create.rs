@@ -288,7 +288,7 @@ fn separate_batch_command_picks_files_and_writes_to_the_chosen_folder() {
 #[test]
 fn multiple_files_open_as_one_document_in_the_page_grid() {
     let path = PathBuf::from("/saved/combined.pdf");
-    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![path.clone()])]));
+    let files = Arc::new(ScriptedFiles::answering([Picked::Saved { path: path.clone(), file_type: None }]));
     let jobs = Arc::new(ManualJobs::new());
     let mut h = scripted(files.clone(), jobs, egui::vec2(1000.0, 720.0), |app| {
         let sources = mixed_files(app);
