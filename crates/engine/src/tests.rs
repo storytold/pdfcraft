@@ -11803,6 +11803,73 @@ fn deskew_page_straightens_a_skewed_scan_and_keeps_the_page() {
     assert!((p.width - before.width).abs() < 0.01);
 }
 
+/// A one-page document whose page has `crop` in user space and is turned by `rotate` degrees,
+/// drawing one line of text.
+fn page_with_crop_and_turn(crop: [i64; 4], rotate: i64) -> Vec<u8> {
+    let mut objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [4 0 R] /Count 1 /MediaBox [0 0 400 400] >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+    ];
+    objs.push(
+        format!(
+            "<< /Type /Page /Parent 2 0 R /CropBox [{} {} {} {}] /Rotate {rotate} /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> >> >>",
+            crop[0], crop[1], crop[2], crop[3]
+        )
+        .into_bytes(),
+    );
+    let body = "BT /F1 24 Tf 20 150 Td (Page 1) Tj ET";
+    objs.push(format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()).into_bytes());
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(o);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    out
+}
+
+/// The matrix the page's content was wrapped in, read from its first content stream.
+fn wrapped_matrix(bytes: Arc<Vec<u8>>) -> [f64; 6] {
+    let doc = pdfcraft_cos::Document::open(bytes).expect("opens");
+    let page = pdfcraft_model::pages(&doc).swap_remove(0);
+    let contents = page.dict.get(b"Contents").map(|c| doc.resolve(c)).expect("contents");
+    let first = contents.as_array().expect("an array").first().and_then(pdfcraft_cos::Object::as_ref).expect("a stream");
+    let data = match &*doc.get(first) {
+        pdfcraft_cos::Object::Stream(s) => s.decoded().expect("decodes"),
+        _ => panic!("the wrapper is a stream"),
+    };
+    let text = String::from_utf8_lossy(&data);
+    let line = text.lines().nth(1).expect("the matrix line");
+    let values: Vec<f64> = line.split_whitespace().take(6).map(|v| v.parse().expect("a number")).collect();
+    values.try_into().expect("six numbers")
+}
+
+#[test]
+fn deskew_turns_a_page_about_the_centre_of_its_crop_box() {
+    // A page turned by a quarter, whose displayed size differs from its user-space one, and a
+    // crop box that does not start at the origin: the matrix must turn about the crop box centre
+    // in user space, or the page jumps while it straightens.
+    for (crop, rotate) in [([0, 0, 400, 200], 90), ([50, 60, 250, 360], 0)] {
+        let mut s = Session::new().with_clock(|| 1_700_000_000);
+        let id = s.open("turned.pdf", None, Arc::new(page_with_crop_and_turn(crop, rotate)), None).unwrap();
+        s.apply_prepared(id, crate::deskew::Prepared { page: 0, outcome: crate::deskew::Deskewed::Straightened(2.0), error: None }).unwrap();
+        let m = wrapped_matrix(s.get(id).unwrap().bytes.clone());
+        let [x0, y0, x1, y1] = crop.map(|v| v as f64);
+        let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+        let (x, y) = (m[0] * cx + m[2] * cy + m[4], m[1] * cx + m[3] * cy + m[5]);
+        assert!((x - cx).abs() < 0.01 && (y - cy).abs() < 0.01, "{crop:?} turned {rotate}: the centre moved to ({x}, {y})");
+    }
+}
+
 #[test]
 fn a_page_with_recognised_text_is_straightened_and_keeps_it() {
     use crate::ocr::{OcrPage, PlacedWord};

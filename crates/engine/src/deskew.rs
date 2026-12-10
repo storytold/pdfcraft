@@ -118,16 +118,7 @@ fn estimate_skew_by_edges(rgba: &[u8], w: u32, h: u32) -> Option<(f64, f64)> {
         }
         phi += 0.25;
     }
-    let (mut angle, mut best_score) = best;
-    let mut d = -0.25;
-    while d <= 0.25 + 1e-9 {
-        let v = score(angle + d);
-        if v > best_score {
-            best_score = v;
-            angle += d;
-        }
-        d += 0.05;
-    }
+    let (angle, best_score) = refine_angle(best.0, best.1, score);
     if angle.abs() < 0.05 || !best_score.is_finite() || !flat.is_finite() {
         return None;
     }
@@ -255,12 +246,12 @@ fn prepare_page(input: &PageInputs, min_angle: f64) -> Prepared {
         return Prepared { page: input.page, outcome: Deskewed::Unmeasured, error: Some(format!("the page could not be rendered: {e}")) };
     }
     if shot.warnings.iter().any(|w| matches!(w, pdfcraft_render::RenderWarning::ContentTruncated)) {
-        // Part of the page was left out of the raster: measuring it would replace the page with
-        // an incomplete picture, so it is left alone and says why.
+        // Part of the page was left out of the raster, so the picture shows less than the page:
+        // measuring it would measure an incomplete page, so it is left alone and says why.
         return Prepared {
             page: input.page,
             outcome: Deskewed::Unmeasured,
-            error: Some("the page did not render completely, so it cannot be measuredft out".into()),
+            error: Some("the page did not render completely, so it cannot be measured".into()),
         };
     }
     let image = match pdfcraft_ocr::OcrImage::new(shot.width, shot.height, shot.rgba.to_vec()) {
@@ -350,14 +341,18 @@ impl Session {
     /// measurement found, about the page's centre.
     pub fn apply_prepared(&mut self, id: DocId, prepared: Prepared) -> Result<Deskewed, EditError> {
         let Deskewed::Straightened(angle) = prepared.outcome else { return Ok(prepared.outcome) };
-        let (w, h) = {
+        // The matrix is a `cm` in user space, so the page turns about the centre of its crop box
+        // there; the displayed width and height are after `/Rotate` and `/UserUnit` and would put
+        // the centre somewhere else.
+        let (cx, cy) = {
             let page = self
                 .get(id)
                 .and_then(|d| d.info.pages.get(prepared.page))
                 .ok_or_else(|| EditError::Invalid(format!("there is no page {}", prepared.page.saturating_add(1))))?;
-            (page.width, page.height)
+            let [x0, y0, x1, y1] = page.crop.map(f64::from);
+            ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
         };
-        let transform = turn_about(angle, f64::from(w) / 2.0, f64::from(h) / 2.0);
+        let transform = turn_about(angle, cx, cy);
         let turn = Edit::TransformPageContent { page: prepared.page, transform };
         self.apply(id, Edit::Batch { label: "Deskew page".into(), edits: vec![turn] })?;
         Ok(prepared.outcome)
