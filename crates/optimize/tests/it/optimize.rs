@@ -5931,6 +5931,35 @@ fn the_encryption_dictionary_is_left_to_the_encryption_check() {
     // The encryption check accepts AES-256 at 1.7; this check names nothing in its dictionary.
     let report = newer_content(&doc, Compatibility::Pdf1_7);
     assert!(report.newer_content.is_empty(), "{:?}", report.newer_content);
+
+    // Nor in a crypt filter it holds by reference.
+    let Some(Object::Ref(held)) = doc.trailer().get(b"Encrypt").cloned() else { panic!("an indirect encryption dictionary") };
+    let encrypt = doc.get(held).as_dict().cloned().unwrap();
+    let mut filters = encrypt.get(b"CF").and_then(Object::as_dict).cloned().unwrap();
+    let filter = filters.get(b"StdCF").cloned().unwrap();
+    assert_eq!(filter.as_dict().and_then(|f| f.name(b"CFM")), Some(&b"AESV3"[..]));
+    filters.set(b"StdCF".to_vec(), Object::Ref(doc.add(filter)));
+    doc.update_dict(held, |d| d.set(b"CF".to_vec(), Object::Dict(filters))).unwrap();
+    let report = newer_content(&doc, Compatibility::Pdf1_7);
+    assert!(report.newer_content.is_empty(), "{:?}", report.newer_content);
+}
+
+#[test]
+fn a_reply_type_is_reported_once_as_its_key() {
+    for value in ["R", "Group"] {
+        let mut reply = Dict::new();
+        reply.set(b"Type".to_vec(), Object::name("Annot"));
+        reply.set(b"Subtype".to_vec(), Object::name("Text"));
+        reply.set(b"Rect".to_vec(), Object::Array(vec![0.into(), 0.into(), 10.into(), 10.into()]));
+        reply.set(b"RT".to_vec(), Object::name(value));
+        let (mut doc, p) = page_with(&[], "");
+        let a = doc.add(Object::Dict(reply));
+        doc.update_dict(p, |d| d.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(a)]))).unwrap();
+        let found = newer_content(&doc, Compatibility::Pdf1_4).newer_content;
+        let rows: Vec<_> = found.iter().filter(|r| r.construct.starts_with("/RT")).map(|r| (r.construct.as_str(), r.version)).collect();
+        assert_eq!(rows, [("/RT", "1.6")], "{value}: {found:?}");
+        assert!(newer_content(&doc, Compatibility::Pdf1_6).newer_content.is_empty(), "{value}");
+    }
 }
 
 #[test]

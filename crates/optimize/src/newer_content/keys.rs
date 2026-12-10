@@ -196,17 +196,11 @@ fn tagged(key: &[u8]) -> Option<Rule> {
 }
 
 /// The version a name `value` of key `key` needs, in a dictionary with
-/// context `bits` (filters §7.4, crypt filters §7.6.6, signatures §12.8,
-/// and the `/Type`, `/S`, `/Subtype` and enumerated names of §7-§14).
+/// context `bits` (filters §7.4, signatures §12.8, and the `/Type`, `/S`,
+/// `/Subtype` and enumerated names of §7-§14).
 pub(super) fn value(key: &[u8], value: &[u8], bits: u64) -> Option<u8> {
     match key {
         b"Filter" => filter(value),
-        b"CFM" => match value {
-            b"V2" => Some(15),
-            b"AESV2" => Some(16),
-            b"AESV3" => Some(20),
-            _ => None,
-        },
         b"SubFilter" if value == b"adbe.pkcs7.sha1" => Some(14),
         b"SubFilter" if value.starts_with(b"ETSI.") => Some(20),
         b"Type" => type_value(value),
@@ -279,7 +273,6 @@ fn subtype_value(value: &[u8], bits: u64) -> Option<u8> {
 
 fn enumerated(key: &[u8], value: &[u8], bits: u64) -> Option<u8> {
     match (key, value) {
-        (b"RT", b"Group" | b"R") => Some(15),
         (b"LE", b"Butt" | b"ROpenArrow" | b"RClosedArrow") => Some(15),
         (b"LE", b"Slash") => Some(16),
         (b"IT", b"PolyLineDimension" | b"PolygonDimension") => Some(17),
