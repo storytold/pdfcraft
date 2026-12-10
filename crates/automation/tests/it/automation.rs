@@ -2037,6 +2037,42 @@ fn the_advertised_redact_mark_schema_offers_every_pattern() {
     }
 }
 
+#[test]
+fn the_advertised_redact_mark_schema_offers_every_pattern_review_regression_1() {
+    let def = tools().into_iter().find(|t| t.name == "redact_mark").unwrap();
+    let description = def.description;
+    assert!(description.contains("ipv4"), "the description must name ipv4: {description}");
+    assert!(description.contains("ipv6"), "the description must name ipv6: {description}");
+    let advertised: Vec<&str> = def.input_schema["properties"]["pattern"]["enum"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(advertised.contains(&"ipv4"), "the advertised pattern enum must offer ipv4: {advertised:?}");
+    assert!(advertised.contains(&"ipv6"), "the advertised pattern enum must offer ipv6: {advertised:?}");
+
+    let dir = workdir("redact-ipv6-regression-1");
+    std::fs::write(
+        dir.join("addresses.txt"),
+        "valid ::1\nvalid ::\nvalid ::ffff:192.168.0.1\nvalid 1:2:3:4:5:6:7:8\nvalid ::1:2:3:4:5:6:7\nembedded xfe80::1\nembedded fe80::1é\ntoomany ::1:2:3:4:5:6:7:8\ntoomany 1:2:3:4:5:6:7:8::\n",
+    )
+    .unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_create", json!({ "from": "text", "path": "addresses.txt" }))["doc"].as_u64().unwrap();
+    let marked = ok(&mut a, "redact_mark", json!({ "doc": doc, "pattern": "ipv6" }));
+    assert_eq!(marked["marked"], 5, "only the five valid addresses are marked: {marked}");
+    assert_eq!(ok(&mut a, "redact_apply", json!({ "doc": doc }))["applied"], 5);
+    let text = page_text(&mut a, doc)[0].clone();
+    assert!(text.contains("xfe80::1"), "an address embedded after a word character stays: {text:?}");
+    assert!(text.contains("fe80::1é"), "an address embedded before a word character stays: {text:?}");
+    assert!(text.contains("::1:2:3:4:5:6:7:8"), "eight groups with a leading :: stays: {text:?}");
+    assert!(text.contains("1:2:3:4:5:6:7:8::"), "eight groups with a trailing :: stays: {text:?}");
+    assert!(!text.contains("192.168.0.1"), "the IPv4 tail is removed with its IPv6 address: {text:?}");
+    assert!(!text.contains("168.0.1"), "no part of the IPv4 tail is left behind: {text:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[cfg(feature = "mcp")]
 #[test]
 fn mcp_compact_lists_the_core_tools_and_two_meta_tools() {
