@@ -1899,6 +1899,51 @@ fn an_added_item_moves_between_pages() {
     assert!(move_content(&mut doc, 1, 0, 0, &image).is_err());
 }
 
+/// #4655 review: a page may already call one of its images `/PCImg<n>`. A moved image takes a free
+/// name there instead of taking that entry over, so the page's own picture keeps drawing.
+#[test]
+fn a_moved_image_does_not_take_the_target_pages_name() {
+    let mut doc = fixture();
+    let image = |doc: &mut Document, gray: u8, rect: [f64; 4]| {
+        let mut d = Dict::new();
+        d.set(b"Type".to_vec(), Object::name("XObject"));
+        d.set(b"Subtype".to_vec(), Object::name("Image"));
+        d.set(b"Width".to_vec(), Object::Int(1));
+        d.set(b"Height".to_vec(), Object::Int(1));
+        d.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+        d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        let obj = doc.add(Object::Stream(Stream::from_raw(d, vec![gray])));
+        (Content::Image(AddedImage::new(rect, obj)), obj)
+    };
+    let (moved, moved_ref) = image(&mut doc, 200, [10.0, 10.0, 110.0, 60.0]);
+    add_content(&mut doc, 0, &moved).unwrap();
+    let (_, target_ref) = image(&mut doc, 50, [0.0, 0.0, 1.0, 1.0]);
+    // The target page gives the moved image's name to a different picture.
+    let name = format!("PCImg{}", moved_ref.num);
+    let page = pdfcraft_model::pages(&doc)[1].obj;
+    let mut xo = Dict::new();
+    xo.set(name.clone().into_bytes(), Object::Ref(target_ref));
+    let mut res = Dict::new();
+    res.set(b"XObject".to_vec(), Object::Dict(xo));
+    doc.update_dict(page, |d| d.set(b"Resources".to_vec(), Object::Dict(res))).unwrap();
+
+    move_content(&mut doc, 0, 0, 1, &moved).unwrap();
+
+    let resources = pdfcraft_model::pages(&doc)[1]
+        .dict
+        .get(b"Resources")
+        .map(|r| doc.resolve(r))
+        .and_then(|r| r.as_dict().cloned())
+        .expect("the target page has resources");
+    let xobjects =
+        resources.get(b"XObject").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()).expect("the target page has an /XObject dictionary");
+    assert_eq!(xobjects.get(name.as_bytes()).and_then(Object::as_ref), Some(target_ref), "the page's own picture keeps its name");
+    let drawn = added_stream(&doc, 1).expect("the moved picture draws on its new page");
+    let used = drawn.split_whitespace().find_map(|t| t.strip_prefix('/')).expect("the moved picture's name");
+    assert_ne!(used, name, "the moved picture takes a free name: {drawn}");
+    assert_eq!(xobjects.get(used.as_bytes()).and_then(Object::as_ref), Some(moved_ref), "its name maps to the picture that moved");
+}
+
 /// #4655 review: text selected with a page-local font keeps that font when it moves to a page that
 /// names another font `/F1`, instead of failing or drawing in the target's face.
 #[test]

@@ -230,7 +230,8 @@ fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>, exis
         drop_fonts(doc, &mut pres, &own_fonts(doc, r));
     }
     let taken = pres.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
-    let drawn = draw(doc, c, view, &taken, existing)?;
+    let images = pres.get(b"XObject").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()).unwrap_or_default();
+    let drawn = draw(doc, c, view, &taken, &images, existing)?;
     if obj.is_none() {
         crate::check_on_top(doc, p)?;
     }

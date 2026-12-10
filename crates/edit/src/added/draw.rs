@@ -3,7 +3,7 @@ use super::layout::{
 };
 use super::types::{AddedText, Align, Family, Ink};
 use super::{
-    Content, Dict, Document, EditError, GlyphError, GlyphOutline, Object, PdfString, ShapedScript, align_code, literal, matrix_number, n,
+    Content, Dict, Document, EditError, GlyphError, GlyphOutline, ObjRef, Object, PdfString, ShapedScript, align_code, literal, matrix_number, n,
     shaped_glyph, win_ansi,
 };
 use pdfcraft_fonts::shaped_text::{self, ShapedFonts};
@@ -34,6 +34,20 @@ fn font_name(doc: &Document, t: &AddedText, taken: &Dict) -> String {
         name = format!("{base}{suffix}");
     }
     name
+}
+
+/// The name an image is drawn under on its page. The writer names it after the image object, which
+/// is unique in the file, so the name is free unless the page already gives it to another picture
+/// (a file may): then a suffixed name is used, so that page's own `/XObject` entry keeps its image.
+fn image_name(image: ObjRef, taken: &Dict) -> Result<String, EditError> {
+    let base = format!("PCImg{}", image.num);
+    if !taken.get(base.as_bytes()).is_some_and(|o| o.as_ref() != Some(image)) {
+        return Ok(base);
+    }
+    (1..)
+        .map(|i| format!("{base}_{i}"))
+        .find(|name| !taken.contains(name.as_bytes()))
+        .ok_or_else(|| EditError::Invalid("no free image name on the page".into()))
 }
 
 #[cfg(test)]
@@ -334,10 +348,10 @@ fn draw_inter_face(doc: &mut Document, t: &AddedText, taken: &Dict, mut out: Vec
 }
 
 /// Content and resources for an item; `view` maps display space to user space. `taken` holds the
-/// page's font names. `existing`: the item's text was already written (it is replaced, or moved to
-/// another page), so a build without the Arabic or Hebrew face keeps drawing that text as `?`, as
-/// before it was supported, rather than refusing the edit.
-pub(super) fn draw(doc: &mut Document, c: &Content, view: [f64; 6], taken: &Dict, existing: bool) -> Result<DrawnItem, EditError> {
+/// page's font names, `images` its `/XObject` names. `existing`: the item's text was already written
+/// (it is replaced, or moved to another page), so a build without the Arabic or Hebrew face keeps
+/// drawing that text as `?`, as before it was supported, rather than refusing the edit.
+pub(super) fn draw(doc: &mut Document, c: &Content, view: [f64; 6], taken: &Dict, images: &Dict, existing: bool) -> Result<DrawnItem, EditError> {
     let mut res = Dict::new();
     let mut out = format!(
         "q {} {} {} {} {} {} cm\n",
@@ -461,7 +475,7 @@ pub(super) fn draw(doc: &mut Document, c: &Content, view: [f64; 6], taken: &Dict
                 return Err(EditError::Invalid("not an image".into()));
             }
             let r = norm(i.rect);
-            let name = format!("PCImg{}", i.image.num);
+            let name = image_name(i.image, images)?;
             let mut xo = Dict::new();
             xo.set(name.clone().into_bytes(), Object::Ref(i.image));
             res.set(b"XObject".to_vec(), Object::Dict(xo));
