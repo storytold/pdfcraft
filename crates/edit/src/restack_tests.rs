@@ -134,6 +134,31 @@ fn moving_text_that_sets_line_width_for_later_strokes_is_refused() {
     assert!(error.to_string().contains("colour or graphics state"), "{error}");
 }
 
+/// An ordinary image paints its own samples, so line state set inside a moved paragraph is not a
+/// dependency of an unselected `Do`.
+#[test]
+fn moving_text_past_an_ordinary_image_is_allowed() {
+    let mut doc = image_page_with("BT 8 w /F1 12 Tf 72 700 Td (Label) Tj ET q 200 0 0 100 100 100 cm /Im0 Do Q");
+    assert!(restack_object(&mut doc, 0, ObjectTarget { kind: ObjectKind::Text, index: 0 }, Restack::Front).unwrap());
+}
+
+/// An image mask paints with the nonstroking colour, so fill state set inside a moved paragraph is
+/// still a dependency.
+#[test]
+fn moving_text_past_an_image_mask_still_refuses() {
+    let mut doc = stencil_page_with("BT 0 0 1 rg /F1 12 Tf 72 700 Td (Label) Tj ET q 200 0 0 100 100 100 cm /Im0 Do Q");
+    let error = restack_object(&mut doc, 0, ObjectTarget { kind: ObjectKind::Text, index: 0 }, Restack::Front).unwrap_err();
+    assert!(error.to_string().contains("colour or graphics state"), "{error}");
+}
+
+/// A Form XObject inherits the full graphics state, so the conservative dependency stays.
+#[test]
+fn moving_text_past_a_form_still_refuses() {
+    let mut doc = form_page_with("BT 8 w /F1 12 Tf 72 700 Td (Label) Tj ET q 200 0 0 100 100 100 cm /Fm0 Do Q");
+    let error = restack_object(&mut doc, 0, ObjectTarget { kind: ObjectKind::Text, index: 0 }, Restack::Front).unwrap_err();
+    assert!(error.to_string().contains("colour or graphics state"), "{error}");
+}
+
 /// Text state other than the font is inherited too: character spacing is not reset by `Tf`.
 #[test]
 fn moving_text_that_sets_character_spacing_for_later_text_is_refused() {

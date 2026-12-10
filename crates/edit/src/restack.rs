@@ -418,8 +418,21 @@ fn text_name(keyword: &[u8]) -> Option<&'static str> {
 }
 
 /// A page's content, ready to be rebuilt around a moved level.
+/// What an unselected `Do` operand paints, as far as the inherited paint state goes.
+#[derive(Clone, Copy)]
+enum XObjectKind {
+    /// A Form XObject inherits the invoking state, so every paint state can matter.
+    Form,
+    /// An ordinary image paints its own samples; it does not use the fill, stroke or line state.
+    Image,
+    /// An image mask paints with the nonstroking colour.
+    ImageMask,
+}
+
 struct Sheet {
     page: pdfcraft_model::Page,
+    /// The page's XObject resources by name, classified for the dependency check.
+    xobjects: BTreeMap<Vec<u8>, XObjectKind>,
     streams: Vec<crate::text::ContentStream>,
     pieces: Pieces,
     ops: Vec<Op>,
@@ -440,6 +453,26 @@ struct Sheet {
 impl Sheet {
     fn open(doc: &Document, index: usize) -> Result<Self, EditError> {
         let page = pdfcraft_model::pages(doc).into_iter().nth(index).ok_or(EditError::NoSuchPage(index))?;
+        let mut xobjects = BTreeMap::new();
+        if let Some(resources) = page.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned())
+            && let Some(dict) = resources.get(b"XObject").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned())
+        {
+            for (name, object) in dict.iter() {
+                let kind = match doc.resolve(object).as_ref() {
+                    Object::Stream(s) if s.dict.name(b"Subtype") == Some(b"Image") => {
+                        if s.dict.get(b"ImageMask").is_some_and(|m| matches!(*doc.resolve(m), Object::Bool(true))) {
+                            XObjectKind::ImageMask
+                        } else {
+                            XObjectKind::Image
+                        }
+                    }
+                    Object::Stream(s) if s.dict.name(b"Subtype") == Some(b"Form") => XObjectKind::Form,
+                    // An unknown resource is treated conservatively, like a Form.
+                    _ => XObjectKind::Form,
+                };
+                xobjects.insert(name.clone(), kind);
+            }
+        }
         let streams = content_streams(doc, &page.dict)?;
         if streams.len() > MAX_OPERATIONS {
             return Err(EditError::Invalid("this page has too many content streams to restack an object".into()));
@@ -489,7 +522,7 @@ impl Sheet {
             }
         }
         let scopes = Scopes::new(&ops)?;
-        Ok(Self { page, streams, pieces, ops, entries, tagged, base, starts, op_entry, entry_ops, scopes })
+        Ok(Self { page, xobjects, streams, pieces, ops, entries, tagged, base, starts, op_entry, entry_ops, scopes })
     }
 
     fn data(&self) -> &[u8] {
@@ -630,8 +663,13 @@ impl Sheet {
                 // Rendering modes 1, 2, 5 and 6 stroke text with the stroke colour and width.
                 b"Tj" | b"TJ" | b"'" | b"\"" => (true, matches!(text_mode, 1 | 2 | 5 | 6), true),
                 // A Form XObject inherits the invoking graphics state; without reading it, treat
-                // every paint state as a dependency of an unselected `Do`.
-                b"Do" => (true, true, false),
+                // every paint state as a dependency of an unselected `Do`. An ordinary image
+                // paints its own samples and uses none of it; an image mask uses the fill colour.
+                b"Do" => match op.operands.first().and_then(|o| o.as_name()).and_then(|name| self.xobjects.get(name)) {
+                    Some(XObjectKind::Image) => (false, false, false),
+                    Some(XObjectKind::ImageMask) => (true, false, false),
+                    _ => (true, true, false),
+                },
                 b"sh" | b"BI" => (false, false, false),
                 _ => continue,
             };
