@@ -135,6 +135,13 @@ impl PickedLine {
         let len = self.length();
         (len.is_finite() && len > f64::EPSILON).then(|| [(self.end[0] - self.start[0]) / len, (self.end[1] - self.start[1]) / len])
     }
+    /// Unit direction along this line from `apex`, a point on it, toward its farther end;
+    /// start→end when the ends are equally far.
+    fn longer_side(&self, apex: Point) -> Option<Point> {
+        let d = self.direction()?;
+        let (start, end) = (distance(self.start, apex), distance(self.end, apex));
+        Some(if start - end > self.length() * 1e-9 { [-d[0], -d[1]] } else { d })
+    }
 }
 
 /// When two lines count as parallel.
@@ -315,11 +322,11 @@ pub fn centre_line(a: &PickedLine, b: &PickedLine, policy: ParallelPolicy, overs
 }
 
 /// Unit bisector of the wedge from `apex` toward each line's pick. A pick on the apex falls
-/// back to that line's own direction, turned if need be so the wedge is the smaller angle, as
+/// back to that line's longer side, turned if need be so the wedge is the smaller angle, as
 /// [`classify`] reports it; a pick off the apex is kept as picked.
 fn bisector(apex: Point, a: &PickedLine, b: &PickedLine) -> Option<Point> {
     let (pa, pb) = (pick_side(a, apex), pick_side(b, apex));
-    let (mut p, mut q) = (pa.or_else(|| a.direction())?, pb.or_else(|| b.direction())?);
+    let (mut p, mut q) = (pa.or_else(|| a.longer_side(apex))?, pb.or_else(|| b.longer_side(apex))?);
     if dot(p, q) < 0.0 {
         if pb.is_none() {
             q = [-q[0], -q[1]];

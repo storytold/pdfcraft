@@ -297,6 +297,23 @@ fn apex_picks_bisect_the_smaller_angle_whichever_way_a_line_runs() {
 }
 
 #[test]
+fn a_v_picked_at_its_apex_is_bisected_whichever_way_each_side_was_drawn() {
+    let apex = Some([0.0, 0.0]);
+    let side = |x: f64, y: f64, reversed: bool| {
+        let (s, e) = if reversed { ([x, y], [0.0, 0.0]) } else { ([0.0, 0.0], [x, y]) };
+        PickedLine::new(s, e, apex)
+    };
+    for (ra, rb) in [(false, false), (true, false), (false, true), (true, true)] {
+        let fit = centre_line(&side(100.0, 0.0, ra), &side(80.0, 60.0, rb), ParallelPolicy::default(), 0.0).unwrap();
+        let heading = unit(sub(fit.to, fit.from)).unwrap();
+        assert!(close(heading, unit([180.0, 60.0]).unwrap()), "{ra} {rb}: {heading:?}");
+    }
+    // A side running a little past the apex still counts by its longer part.
+    let past = PickedLine::new([100.0, 0.0], [-10.0, 0.0], apex);
+    assert!(centre_line(&past, &side(80.0, 60.0, true), ParallelPolicy::default(), 0.0).is_ok());
+}
+
+#[test]
 fn a_dash_fitted_under_the_minimum_cycle_is_drawn_solid() {
     // A 1-point nominal cycle passes the check, but on a 1.2-point line it would shrink to 0.72.
     let new = NewCentre { line_type_scale: 1.0 / 81.0, ..NewCentre::new(0, Geometry::Line { from: [10.0, 10.0], to: [11.2, 10.0] }) };
