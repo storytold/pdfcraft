@@ -1000,6 +1000,7 @@ impl PdfCraftApp {
                 && let Some(view) = self.views.get_mut(i)
             {
                 (view.view.display, view.view.continuous) = (layout, continuous);
+                view.display_chosen = true;
                 self.launch_display_target = Some(view.id);
             }
             if let Some(destination) = after_open {

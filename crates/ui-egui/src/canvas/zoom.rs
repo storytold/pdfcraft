@@ -97,6 +97,16 @@ impl DocView {
         self.presentation.as_mut()
     }
 
+    /// Records the display just set on this view as the reader's own choice, for the
+    /// remembered view. A change made while presenting lands on full screen's transient
+    /// display, which [`Self::leave_presentation`] discards in favour of the saved one, so
+    /// it is no choice about the display that will be remembered and is not recorded.
+    pub fn note_display_chosen(&mut self) {
+        if !self.presenting() {
+            self.display_chosen = true;
+        }
+    }
+
     /// Whether the view is in full screen's one-page-at-a-time display.
     pub fn presenting(&self) -> bool {
         self.presentation.is_some()

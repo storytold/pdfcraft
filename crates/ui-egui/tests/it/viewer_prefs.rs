@@ -356,6 +356,54 @@ fn only_a_display_the_reader_set_is_remembered_as_his_choice() {
     assert_eq!(app.last_views[0].display, "single");
 }
 
+/// #5985: a display change made in full screen lands on the transient display that
+/// leaving full screen discards, so it is not remembered as the reader's choice; the
+/// display remembered is the one full screen was entered from.
+#[test]
+fn a_display_change_in_full_screen_is_not_remembered_as_a_choice() {
+    let path =
+        std::env::temp_dir().join(format!("pdfcraft-viewer-prefs-full-screen-choice-{}.pdf", std::process::id())).to_string_lossy().into_owned();
+    let mut app = crate::control::new_app();
+    app.open_bytes(&egui::Context::default(), "x.pdf", Some(path), fixture("")).unwrap();
+    app.views[0].enter_presentation();
+    assert!(app.views[0].presenting());
+    app.set_option(&egui::Context::default(), "continuous", "on").unwrap();
+    assert!(!app.views[0].display_chosen, "a full screen change is not a choice about the normal display");
+    app.close_tab(0);
+    assert_eq!(app.last_views.len(), 1);
+    assert!(!app.last_views[0].display_chosen);
+    assert_eq!(app.last_views[0].display, "continuous");
+}
+
+/// #5985: showing the cover page is part of the display the reader chose, on a document
+/// whose two-page layout came from the document itself.
+#[test]
+fn a_cover_set_on_a_documents_two_page_view_is_remembered_as_a_choice() {
+    let path = std::env::temp_dir().join(format!("pdfcraft-viewer-prefs-cover-choice-{}.pdf", std::process::id())).to_string_lossy().into_owned();
+    let mut app = crate::control::new_app();
+    app.open_bytes(&egui::Context::default(), "x.pdf", Some(path), fixture("/PageLayout /TwoColumnLeft")).unwrap();
+    assert!(!app.views[0].display_chosen, "the document's layout is not the reader's choice");
+    app.set_option(&egui::Context::default(), "cover", "on").unwrap();
+    app.close_tab(0);
+    assert_eq!(app.last_views.len(), 1);
+    assert!(app.last_views[0].cover);
+    assert!(app.last_views[0].display_chosen, "the cover the reader asked for is his choice");
+}
+
+/// #5985: a display override asked for a file that is open already is the reader's
+/// choice for that file, as it is when the file is first opened.
+#[test]
+fn a_display_override_on_an_open_tab_is_remembered_as_a_choice() {
+    let path = std::env::temp_dir().join(format!("pdfcraft-viewer-prefs-override-choice-{}.pdf", std::process::id())).to_string_lossy().into_owned();
+    let mut app = crate::control::new_app();
+    app.open_bytes(&egui::Context::default(), "x.pdf", Some(path.clone()), fixture("")).unwrap();
+    assert!(!app.views[0].display_chosen);
+    app.open_path_with_display(&path, craft::pages::PageDisplay::TwoUp, false);
+    let v = &app.views[0];
+    assert_eq!((v.view.display, v.view.continuous), (craft::pages::PageDisplay::TwoUp, false));
+    assert!(v.display_chosen, "an override on the open tab is the reader's choice");
+}
+
 /// The last `InnerSize` and `OuterPosition` asked for over `frames` frames.
 fn window_commands(h: &mut Harness<'static, PdfCraftApp>, frames: usize) -> (Option<egui::Vec2>, Option<egui::Pos2>) {
     let (mut size, mut at) = (None, None);

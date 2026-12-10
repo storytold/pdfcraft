@@ -332,6 +332,13 @@ impl PdfCraftApp {
         }
         if output.closed.is_none() {
             self.preferences = Some(session);
+        } else {
+            // Closing Preferences affirms the Default page display as shown, changed or
+            // not (#5985). In Live mode the rows applied as they changed and Escape
+            // keeps them, so a reader whose saved default matches the factory one has
+            // still chosen it by leaving it standing; without this, that reader's
+            // choice would never register, because nothing changed to apply.
+            self.view_defaults_explicit = true;
         }
     }
 }
@@ -847,12 +854,14 @@ impl PreferencesDraft for Prefs<'_> {
             fit: old_defaults.fit != defaults.fit,
             zoom: old_defaults.zoom != defaults.zoom,
         };
-        // Changing the Default page display in Preferences is a deliberate choice: it
-        // stands over documents' own layouts and unchosen remembered displays from here
-        // on, until the reader changes it again (#5985).
-        if changes.layout || changes.continuous {
-            self.app.view_defaults_explicit = true;
-        }
+        // Saving Preferences affirms the Default page display as shown, changed or not:
+        // a reader whose saved default already matches the factory one (continuous
+        // scrolling) has still chosen it, and the choice stands over documents' own
+        // layouts and unchosen remembered displays until he changes it (#5985). An
+        // install that never saves Preferences keeps the document's layout. Closing
+        // the window with nothing changed affirms it too (`show_preferences`), since
+        // Live mode applies rows as they change and an unchanged save applies nothing.
+        self.app.view_defaults_explicit = true;
         if self.app.always_default_view && changes.any() {
             for view in &mut self.app.views {
                 apply_view_pref_changes(view, &defaults, changes);
@@ -1081,10 +1090,6 @@ fn apply_view_pref_changes(view: &mut crate::DocView, defaults: &ViewDefaults, c
         if changes.always_reset || changes.continuous {
             shown.continuous = defaults.continuous;
         }
-        if changes.layout || changes.continuous {
-            // The display now showing is the reader's deliberate Preferences choice.
-            view.display_chosen = true;
-        }
         if changes.always_reset || changes.fit {
             shown.fit = defaults.fit;
             if defaults.fit == Fit::None {
@@ -1095,5 +1100,10 @@ fn apply_view_pref_changes(view: &mut crate::DocView, defaults: &ViewDefaults, c
             shown.fit = Fit::None;
             shown.zoom = defaults.zoom;
         }
+    }
+    if changes.layout || changes.continuous {
+        // The display now in place, or the one saved for when full screen ends, is the
+        // reader's deliberate Preferences choice, on either path above.
+        view.display_chosen = true;
     }
 }

@@ -191,7 +191,7 @@ impl PdfCraftApp {
             ("layout", Some(v)) => {
                 let (display, continuous) = canvas::parse_display_token(value).ok_or("layout must be single, continuous, two-up or two-page")?;
                 (v.view.display, v.view.continuous) = (display, continuous);
-                v.display_chosen = true;
+                v.note_display_chosen();
             }
             ("continuous", Some(v)) => {
                 match value {
@@ -199,7 +199,7 @@ impl PdfCraftApp {
                     "off" => v.view.continuous = false,
                     _ => return Err("continuous must be on or off".into()),
                 }
-                v.display_chosen = true;
+                v.note_display_chosen();
             }
             ("page-gaps", Some(_)) => {
                 let show = match value {
@@ -246,6 +246,7 @@ impl PdfCraftApp {
                     return Err("switch to two-page view first to show the cover page".into());
                 }
                 v.view.cover = on;
+                v.note_display_chosen();
             }
             ("default-layout", _) => {
                 let (display, continuous) =
