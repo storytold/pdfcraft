@@ -1583,7 +1583,7 @@ fn combine_lists_size_and_warns_before_combining() {
     });
     h.run_steps(3);
     h.get_by_role_and_label(Role::ColumnHeader, "File name");
-    h.get_by_label("Warnings");
+    h.get_by_role_and_label(Role::ColumnHeader, "Warnings");
     h.get_by_label("Its security settings don't allow copying pages");
     h.get_by_label("Password-protected");
     h.get_by_label("2 files need attention");
