@@ -720,7 +720,7 @@ impl<'a, 'b> Runner<'a, 'b> {
     fn set_value(&mut self, som: &str, value: &str) -> bool {
         use pdfcraft_forms::FieldKind as K;
         let path = pdfcraft_xfa::data_path(self.tpl, som);
-        // Barcodes and floating fields draw from the data node, including shared bindings.
+        // Some page content draws directly from the data node, including shared bindings.
         let drawn = pdfcraft_xfa::path_affects_page_content(self.tpl, &path);
         let names = self.widgets_at(&path);
         // The data text: the widget at `som` says how its kind writes the value; without one,

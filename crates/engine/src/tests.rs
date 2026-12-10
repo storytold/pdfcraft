@@ -13442,6 +13442,35 @@ fn a_pdf417_barcode_with_zero_automatic_dimensions_can_be_scanned() {
     assert_eq!(scan_pdf417(&session, id).getText(), "DEMO INVENTORY 12345");
 }
 
+/// A synthetic barcode's default includes spaces that a reset must restore to the payload.
+#[test]
+fn a_pdf417_barcode_reset_restores_the_complete_default() {
+    let xdp = r#"
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="demo" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="code" w="4in" h="1in"><value><text>  SAMPLE DEFAULT  </text></value>
+  <ui><barcode type="pdf417" moduleWidth="1pt" moduleHeight="3pt"/></ui></field>
+ <field name="update" w="1in" h="0.3in"><ui><button/></ui>
+  <event activity="click"><script contentType="application/x-javascript">code.rawValue = "SAMPLE UPDATE";</script></event></field>
+ <field name="reset" w="1in" h="0.3in"><ui><button/></ui>
+  <event activity="click"><script contentType="application/x-javascript">xfa.host.resetData("demo.code");</script></event></field>
+</subform>
+</template>
+</xdp:xdp>"#;
+    let mut session = Session::new();
+    let id = session.open("synthetic-barcode-reset.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).unwrap();
+    let default = scan_pdf417(&session, id).getText().to_string();
+    assert_eq!(default, "  SAMPLE DEFAULT  ");
+    session.apply(id, Edit::XfaEvent { som: "demo[0].update[0]".into(), activity: "click".into() }).unwrap();
+    assert_eq!(scan_pdf417(&session, id).getText(), "SAMPLE UPDATE");
+    session.apply(id, Edit::XfaEvent { som: "demo[0].reset[0]".into(), activity: "click".into() }).unwrap();
+    assert_eq!(scan_pdf417(&session, id).getText(), default);
+    session.apply(id, Edit::Flatten { comments: false, fields: true }).unwrap();
+    assert_eq!(scan_pdf417(&session, id).getText(), default);
+}
+
 /// This invented XFA form exercises a barcode that a button updates after the initial layout.
 #[test]
 fn a_pdf417_barcode_is_regenerated_when_an_xfa_script_changes_its_value() {

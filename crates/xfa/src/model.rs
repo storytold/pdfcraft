@@ -693,6 +693,11 @@ impl Field {
         self.ui == Ui::TextEdit && self.multiline && self.common.h.is_none()
     }
 
+    /// Whether layout draws the bound text that determines the field's height.
+    pub(crate) fn draws_growing_text(&self) -> bool {
+        self.access == Access::NonInteractive && self.grows_with_text()
+    }
+
     /// Whether a page break may split the field (XFA 3.3 pp. 291–292): text splits between its
     /// lines, and a field's `keep intact` is `none` unless it says otherwise. Only a multi-line
     /// text field that grows with its text is split.
@@ -903,8 +908,8 @@ pub struct Template {
     /// The data paths of those fields, by name alone (any instance of a repeating subform), as
     /// a script writes them: a write there changes text shown elsewhere.
     pub embedded_paths: std::collections::BTreeSet<Vec<String>>,
-    /// The data paths of barcode fields. Their values are drawn directly on the page.
-    pub barcode_paths: std::collections::BTreeSet<Vec<String>>,
+    /// The data paths of fields whose bound values are drawn directly on the page.
+    pub drawn_field_paths: std::collections::BTreeSet<Vec<String>>,
     /// What a user of the template keeps for as long as it lives (see [`TemplateCache`]).
     pub cache: TemplateCache,
 }

@@ -1424,18 +1424,19 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     let mut tpl = Template { root: root_sf, page_roles, embedded, ..Default::default() };
     let is_embedded = |field: &Field| field.common.id.as_deref().is_some_and(|id| tpl.embedded.contains(id));
     let mut embedded_paths = std::collections::BTreeSet::new();
-    let mut barcode_paths = std::collections::BTreeSet::new();
-    for (som, field) in crate::data::fields_matching(&tpl, |field| field.ui == Ui::Barcode || is_embedded(field)) {
+    let draws_bound_value = |field: &Field| field.ui == Ui::Barcode || field.draws_growing_text();
+    let mut drawn_field_paths = std::collections::BTreeSet::new();
+    for (som, field) in crate::data::fields_matching(&tpl, |field| draws_bound_value(field) || is_embedded(field)) {
         let path = crate::data::data_path(&tpl, &som).into_iter().map(|(name, _)| name).collect::<Vec<_>>();
-        if field.ui == Ui::Barcode {
-            barcode_paths.insert(path.clone());
+        if draws_bound_value(field) {
+            drawn_field_paths.insert(path.clone());
         }
         if is_embedded(field) {
             embedded_paths.insert(path);
         }
     }
     tpl.embedded_paths = embedded_paths;
-    tpl.barcode_paths = barcode_paths;
+    tpl.drawn_field_paths = drawn_field_paths;
     Ok((tpl, warnings))
 }
 

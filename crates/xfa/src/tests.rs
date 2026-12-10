@@ -181,6 +181,32 @@ fn a_non_interactive_field_is_measured_at_the_scale_its_text_is_drawn() {
     assert!((narrow_gap - full_gap).abs() < 0.01, "the field shrinks with its text: gap {narrow_gap} vs {full_gap}");
 }
 
+/// A synthetic growing field uses its bound text for both layout and drawing.
+#[test]
+fn a_non_interactive_field_draws_the_value_it_measures() {
+    let template = one_area_form(
+        r#"layout="tb""#,
+        r#"<field name="note" w="100pt" access="nonInteractive"><ui><textEdit multiLine="1"/></ui>
+<value><text>DEFAULT TEXT wraps onto several lines so that it needs space before the next draw.</text></value></field>
+<draw w="100pt" h="20pt"><value><text>AFTER</text></value></draw>"#,
+    );
+    let layout = |data: &str| {
+        let xdp = template.replace(
+            "</xdp:xdp>",
+            &format!(r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form>{data}</form></xfa:data></xfa:datasets></xdp:xdp>"#),
+        );
+        layout_xml(&xdp).unwrap()
+    };
+    let empty = layout("<note/>");
+    assert_eq!(texts(&empty.pages[0]), ["AFTER"]);
+    let bound = layout("<note>BOUND</note>");
+    assert_eq!(texts(&bound.pages[0]), ["BOUND", "AFTER"]);
+    let missing = layout("");
+    let missing_text = texts(&missing.pages[0]);
+    assert!(missing_text.join(" ").contains("DEFAULT TEXT"), "{missing_text:?}");
+    assert_eq!(missing_text.last().map(String::as_str), Some("AFTER"));
+}
+
 /// Condensed text is written with `Tz` inside a `q`/`Q` pair of its own, and full-width text
 /// sets no scale, so none carries over from the text before it.
 #[test]
@@ -1839,6 +1865,25 @@ fn scripts_read_a_date_as_iso_whatever_its_data_picture_writes() {
     let later = parse_datasets(&bound_date_template("<form><page><due>20261019</due><when>2026-10-18</when></page></form>")).unwrap();
     assert_eq!(crate::script::refresh_value(&mut live, &tpl, Some(&later), "form[0].page[0].due[0]"), Some(true));
     assert_eq!(value(&live, "form[0].page[0].due[0]").as_deref(), Some("2026-10-19"));
+}
+
+/// Synthetic datasets distinguish a cleared field from a missing value in both script snapshots.
+#[test]
+fn scripts_read_an_explicitly_empty_dataset_field_as_empty() {
+    let xml = one_area_form("", r#"<field name="note"><ui><textEdit/></ui><value><text>DEFAULT</text></value></field>"#);
+    let (tpl, _) = parse(&xml).unwrap();
+    let cleared = parse_datasets(r#"<datasets><data><form><note/></form></data></datasets>"#).unwrap();
+    let missing = parse_datasets(r#"<datasets><data><form/></data></datasets>"#).unwrap();
+    let som = "form[0].note[0]";
+    let value = |live: &crate::script::FormNode| node_at(live, som).unwrap().value.clone();
+    let build = |data: &crate::data::DataNode| form_tree(&tpl, Some(data), &Overrides::default()).root;
+    let mut live = build(&missing);
+    assert_eq!(value(&live), "DEFAULT");
+    assert!(value(&build(&cleared)).is_empty(), "scripts initially see the cleared field");
+    assert_eq!(crate::script::refresh_value(&mut live, &tpl, Some(&cleared), som), Some(true));
+    assert!(value(&live).is_empty(), "an in-place refresh keeps the field cleared");
+    assert_eq!(crate::script::refresh_value(&mut live, &tpl, Some(&missing), som), Some(true));
+    assert_eq!(value(&live), "DEFAULT");
 }
 
 /// The node of `live` at `som`.

@@ -149,8 +149,9 @@ impl Layouter<'_> {
             _ => {}
         }
         if f.access == Access::NonInteractive && f.ui != Ui::Button {
-            // Shown as text, not as a field.
-            return self.draw_value_text(&f.value, ui.inset(&f.ui_margin), &fctx.font, &fctx.para, &fctx.som);
+            // A growing field draws the bound value its height was measured from.
+            let bound = if f.draws_growing_text() { self.bound_field_text(f, &som_path()).map(Value::Text) } else { None };
+            return self.draw_value_text(bound.as_ref().unwrap_or(&f.value), ui.inset(&f.ui_margin), &fctx.font, &fctx.para, &fctx.som);
         }
         // A text field that grew past what a content area holds can't be one widget: its text
         // is drawn as lines the page breaks fall between, and stays what the data holds.
