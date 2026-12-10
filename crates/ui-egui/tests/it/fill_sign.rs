@@ -110,7 +110,9 @@ fn fill_slot<'h>(h: &'h Harness<'static, PdfCraftApp>, command: &'h str) -> egui
 fn fill_flyout_row<'h>(h: &'h Harness<'static, PdfCraftApp>, command: &str) -> egui_kittest::Node<'h> {
     let command = command.to_owned();
     h.get_by(move |n| {
-        matches!(n.role(), egui::accesskit::Role::MenuItem | egui::accesskit::Role::MenuItemRadio) && n.label().as_deref() == Some(command.as_str())
+        // The rows check the tool in use, so they may be check-box items.
+        matches!(n.role(), egui::accesskit::Role::MenuItem | egui::accesskit::Role::MenuItemRadio | egui::accesskit::Role::MenuItemCheckBox)
+            && n.label().as_deref() == Some(command.as_str())
     })
 }
 

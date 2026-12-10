@@ -65,9 +65,9 @@ fn quick_toolbar_restored_from_pixel_width_fits_its_controls() {
     }
     let mut painted = Vec::new();
     h.output().shapes.iter().for_each(|clipped| rects(&clipped.shape, clipped.clip_rect, &mut painted));
-    let plate = painted.iter().find(|(shape, _)| {
-        shape.fill.a() == 255 && (shape.rect.min - select.min).length() < 1.0 && (shape.rect.max - select.max).length() < 1.0
-    });
+    let plate = painted
+        .iter()
+        .find(|(shape, _)| shape.fill.a() == 255 && (shape.rect.min - select.min).length() < 1.0 && (shape.rect.max - select.max).length() < 1.0);
     let (_, clip) = plate.expect("the selected tool is painted");
     assert!(clip.expand(0.75).contains_rect(select), "the restored toolbar clips {select:?} to {clip:?}");
 }
