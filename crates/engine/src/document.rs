@@ -1,9 +1,10 @@
 //! An open document: its working file, view data and edit state.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
 use pdfcraft_cos::{SaveOptions, write_incremental};
-use pdfcraft_render::{DocInfo, RenderConfig, RenderPool};
+use pdfcraft_render::{Attachment, AttachmentSource, DocInfo, RenderConfig, RenderPool};
 
 use crate::history::Editor;
 use crate::{
@@ -38,21 +39,21 @@ pub(crate) struct AttachmentIdentities {
 
 struct AttachmentBase {
     bytes: Weak<Vec<u8>>,
-    entries: Vec<(AttachmentKey, Arc<()>)>,
+    entries: HashMap<AttachmentKey, Arc<()>>,
 }
 
 impl AttachmentIdentities {
-    fn entries(&mut self, bytes: &Arc<Vec<u8>>) -> &mut Vec<(AttachmentKey, Arc<()>)> {
+    fn entries(&mut self, bytes: &Arc<Vec<u8>>) -> &mut HashMap<AttachmentKey, Arc<()>> {
         let index = self.bases.iter().position(|base| base.bytes.upgrade().is_some_and(|base| Arc::ptr_eq(&base, bytes)));
         let index = index.unwrap_or_else(|| {
-            self.bases.push(AttachmentBase { bytes: Arc::downgrade(bytes), entries: Vec::new() });
+            self.bases.push(AttachmentBase { bytes: Arc::downgrade(bytes), entries: HashMap::new() });
             self.bases.len() - 1
         });
         &mut self.bases[index].entries
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum AttachmentKey {
     Document {
         key: String,
@@ -73,17 +74,16 @@ impl AttachmentIdentity {
     }
 }
 
-type PromotedAttachment = (pdfcraft_render::AttachmentSource, (u32, u16));
+pub(crate) type DirectAttachmentReferences = HashMap<AttachmentSource, (u32, u16)>;
 
 /// Reserve one object per direct attachment annotation before an edit can move/delete it.
 /// Identity lookups run the same allocation on a clone; only successful edits retain it.
 /// Existing indirect annotations and their object identities are left alone.
 pub(crate) fn promote_direct_attachments(
     cos: &mut pdfcraft_cos::Document,
-    attachments: &[pdfcraft_render::Attachment],
-) -> Result<Vec<PromotedAttachment>, EditError> {
+    attachments: &[Attachment],
+) -> Result<DirectAttachmentReferences, EditError> {
     use pdfcraft_cos::Object;
-    use pdfcraft_render::AttachmentSource;
 
     let mut by_page = std::collections::BTreeMap::<usize, Vec<usize>>::new();
     for attachment in attachments {
@@ -93,11 +93,11 @@ pub(crate) fn promote_direct_attachments(
             by_page.entry(page).or_default().push(index);
         }
     }
+    let mut promoted = DirectAttachmentReferences::new();
     if by_page.is_empty() {
-        return Ok(Vec::new());
+        return Ok(promoted);
     }
     let pages = pdfcraft_annot::page_refs(cos).map_err(|e| EditError::Invalid(e.to_string()))?;
-    let mut promoted = Vec::new();
     for (page, indices) in by_page {
         let reference = *pages.get(page).ok_or_else(|| EditError::Invalid("attachment page is missing".into()))?;
         let object = cos.get(reference);
@@ -118,7 +118,7 @@ pub(crate) fn promote_direct_attachments(
                 Object::Ref(reference) => *reference,
                 _ => return Err(EditError::Invalid("attachment annotation is not a dictionary".into())),
             };
-            promoted.push((AttachmentSource::Annotation { page, index }, (reference.num, reference.generation)));
+            promoted.insert(AttachmentSource::Annotation { page, index }, (reference.num, reference.generation));
         }
         pdfcraft_annot::set_annots(cos, reference, annots).map_err(|e| EditError::Write(e.to_string()))?;
     }
@@ -145,11 +145,12 @@ pub(crate) fn sync_attachment_objects(cos: &pdfcraft_cos::Document, attachments:
         None
     }
 
-    let specs = if attachments.iter().any(|a| matches!(a.source, AttachmentSource::Document { .. })) {
-        pdfcraft_organize::attachment_specs(cos)
-    } else {
-        Vec::new()
-    };
+    let mut specs = HashMap::new();
+    if attachments.iter().any(|a| matches!(a.source, AttachmentSource::Document { .. })) {
+        for (key, object) in pdfcraft_organize::attachment_specs(cos) {
+            specs.entry(key).or_insert(object);
+        }
+    }
     let mut annots = std::collections::BTreeMap::new();
     if attachments.iter().any(|a| matches!(a.source, AttachmentSource::Annotation { .. })) {
         let pages = pdfcraft_annot::page_refs(cos).unwrap_or_default();
@@ -163,11 +164,17 @@ pub(crate) fn sync_attachment_objects(cos: &pdfcraft_cos::Document, attachments:
     }
     for attachment in attachments {
         let object = match &attachment.source {
-            AttachmentSource::Document { key } => specs.iter().find(|(candidate, _)| candidate == key).map(|(_, object)| object),
+            AttachmentSource::Document { key } => specs.get(key),
             AttachmentSource::Annotation { page, index } => annots.get(page).and_then(Option::as_ref).and_then(|a| a.as_array()?.get(*index)),
         };
         attachment.object = object.and_then(|object| reference(cos, object));
     }
+}
+
+#[derive(Clone)]
+pub(crate) struct AttachmentRebase {
+    pub(crate) identities: HashMap<AttachmentSource, AttachmentIdentity>,
+    pub(crate) renumbered: bool,
 }
 
 pub struct Document {
@@ -177,6 +184,8 @@ pub struct Document {
     pub(crate) attachment_ids: Mutex<AttachmentIdentities>,
     /// COS base whose attachment sources and object numbers `info.attachments` names.
     pub(crate) attachment_basis: Weak<Vec<u8>>,
+    /// Sources captured before the last save, until its new graph has been inspected.
+    pub(crate) attachment_rebase: Option<AttachmentRebase>,
     pub name: String,
     pub path: Option<String>,
     /// The working file: what Save writes.
@@ -593,19 +602,53 @@ impl Document {
 
     /// Identifies an attachment across parent edits, without aliasing a shifted annotation
     /// index or an object number reused by a reloaded PDF.
-    pub fn attachment_identity(&self, attachment: &pdfcraft_render::Attachment) -> AttachmentIdentity {
-        let key = self.attachment_key(attachment);
-        let base = self.editor.as_ref().map_or(&self.bytes, |editor| editor.cos.bytes());
-        let mut identities = self.attachment_registry();
-        let entries = identities.entries(base);
-        let token = if let Some((_, token)) = entries.iter().find(|(candidate, _)| *candidate == key) {
-            token.clone()
+    pub fn attachment_identity(&self, attachment: &Attachment) -> AttachmentIdentity {
+        let direct = if attachment.object.is_none() && matches!(attachment.source, AttachmentSource::Annotation { .. }) {
+            self.direct_attachment_references()
         } else {
-            let token = Arc::new(());
-            entries.push((key, token.clone()));
-            token
+            HashMap::new()
         };
+        let key = self.attachment_key(attachment, &direct);
+        let mut registry = self.attachment_registry();
+        self.attachment_token(registry.entries(self.attachment_base()), key)
+    }
+
+    /// Find a routed attachment in the current list, predicting direct references only once.
+    pub fn attachment_index(&self, identity: &AttachmentIdentity) -> Option<usize> {
+        if identity.document != self.source_id {
+            return None;
+        }
+        self.attachment_identities().position(|(_, candidate)| candidate.matches(identity))
+    }
+
+    pub(crate) fn attachment_identities(&self) -> impl Iterator<Item = (&AttachmentSource, AttachmentIdentity)> {
+        let direct = self.direct_attachment_references();
+        let base = self.attachment_base();
+        let mut registry = self.attachment_registry();
+        self.info.attachments.iter().map(move |attachment| {
+            let key = self.attachment_key(attachment, &direct);
+            (&attachment.source, self.attachment_token(registry.entries(base), key))
+        })
+    }
+
+    fn attachment_base(&self) -> &Arc<Vec<u8>> {
+        self.editor.as_ref().map_or(&self.bytes, |editor| editor.cos.bytes())
+    }
+
+    fn attachment_token(&self, entries: &mut HashMap<AttachmentKey, Arc<()>>, key: AttachmentKey) -> AttachmentIdentity {
+        let token = entries.entry(key).or_insert_with(|| Arc::new(())).clone();
         AttachmentIdentity { document: self.source_id, token }
+    }
+
+    /// Predict the references reserved before the next edit, without changing the open
+    /// document. Only reuse the map within a batch on this exact graph.
+    fn direct_attachment_references(&self) -> DirectAttachmentReferences {
+        let Some(editor) = &self.editor else { return HashMap::new() };
+        if !self.info.attachments.iter().any(|a| a.object.is_none() && matches!(a.source, AttachmentSource::Annotation { .. })) {
+            return HashMap::new();
+        }
+        let mut next = editor.cos.clone();
+        promote_direct_attachments(&mut next, &self.info.attachments).unwrap_or_default()
     }
 
     /// Keep only namespaces that current, saved or undo/redo states can still restore.
@@ -629,39 +672,27 @@ impl Document {
 
     /// A save preserves attachment sources, even when it rewrites every object number.
     /// Seed the new base without overwriting the old namespace needed by undo/redo.
-    pub(crate) fn rebase_attachment_identities(&self, previous: &[(pdfcraft_render::AttachmentSource, AttachmentIdentity)]) {
-        let base = self.editor.as_ref().map_or(&self.bytes, |editor| editor.cos.bytes());
+    pub(crate) fn rebase_attachment_identities(&self, previous: &HashMap<AttachmentSource, AttachmentIdentity>) {
+        let direct = self.direct_attachment_references();
         let mut identities = self.attachment_registry();
-        let entries = identities.entries(base);
+        let entries = identities.entries(self.attachment_base());
         for attachment in &self.info.attachments {
-            if let Some((_, identity)) = previous.iter().find(|(source, _)| *source == attachment.source) {
-                let key = self.attachment_key(attachment);
-                if let Some((_, token)) = entries.iter_mut().find(|(candidate, _)| *candidate == key) {
-                    *token = identity.token.clone();
-                } else {
-                    entries.push((key, identity.token.clone()));
-                }
+            if let Some(identity) = previous.get(&attachment.source) {
+                let key = self.attachment_key(attachment, &direct);
+                entries.insert(key, identity.token.clone());
             }
         }
     }
 
-    fn attachment_key(&self, attachment: &pdfcraft_render::Attachment) -> AttachmentKey {
+    fn attachment_key(&self, attachment: &Attachment, direct: &DirectAttachmentReferences) -> AttachmentKey {
         match (&attachment.source, attachment.object) {
             // The name-tree key also identifies a direct file specification across edits.
-            (pdfcraft_render::AttachmentSource::Document { key }, object) => AttachmentKey::Document { key: key.clone(), object },
-            (pdfcraft_render::AttachmentSource::Annotation { .. }, Some(object)) => AttachmentKey::Annotation(object),
-            (source, None) => {
-                // Predict the references reserved before the next edit, without changing the
-                // open document. A shared stream does not identify its owning annotations.
-                let object = self.editor.as_ref().and_then(|editor| {
-                    let mut next = editor.cos.clone();
-                    promote_direct_attachments(&mut next, &self.info.attachments)
-                        .ok()?
-                        .into_iter()
-                        .find_map(|(candidate, object)| (candidate == *source).then_some(object))
-                });
-                object.map_or_else(|| AttachmentKey::Indexed { source: source.clone(), generation: self.generation }, AttachmentKey::Annotation)
-            }
+            (AttachmentSource::Document { key }, object) => AttachmentKey::Document { key: key.clone(), object },
+            (AttachmentSource::Annotation { .. }, Some(object)) => AttachmentKey::Annotation(object),
+            (source, None) => direct
+                .get(source)
+                .copied()
+                .map_or_else(|| AttachmentKey::Indexed { source: source.clone(), generation: self.generation }, AttachmentKey::Annotation),
         }
     }
 

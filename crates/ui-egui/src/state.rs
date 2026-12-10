@@ -249,6 +249,8 @@ pub struct PasswordPrompt {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) stamp: Option<craft::platform::watch::FileStamp>,
     pub error: Option<String>,
+    /// The attachment that will own the view if the document opens.
+    pub(crate) from_attachment: Option<(DocId, pdfcraft_engine::AttachmentIdentity)>,
     /// A late startup file must stay in the background even after it is unlocked.
     pub(crate) activate: bool,
     /// The bytes are a recovery snapshot: once the document is open it takes the snapshot's

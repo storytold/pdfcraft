@@ -1,4 +1,4 @@
-# Moving a PDF tab to a window on Linux
+# Moving a PDF tab to a window on Windows and Linux
 
 Drag a document tab out of the window and release it to move the document into a native
 PdfCraft window. Horizontal drags still reorder tabs; Escape cancels a drag. A small vertical
@@ -7,8 +7,8 @@ retain their existing behavior.
 
 The tab context menu and File menu also offer **Move Tab to New Window**. The tab menu is
 reachable with Shift+F10 on the focused tab. These paths and the UI control channel's
-`ui.command {"id":"file.detach_tab"}` run the same registered command. Without the native
-window host, the command is disabled and automation refuses it.
+`ui.command {"id":"file.detach_tab"}` run the same registered command. The command is not
+registered outside Windows. On Windows, it is disabled without the native window host.
 
 The live document moves without saving, temporary files or reparsing. Page, zoom, unsaved
 edits, Undo/Redo, uncommitted view state, pinned state and recovery safeguards stay with it.
@@ -25,7 +25,7 @@ destination, display settings and tool stay with the owning window.
 Each window asks about its own unsaved work before closing. On Linux, **Quit** asks each
 window in turn and exits the application only after all save guards finish; Cancel stops
 the remaining quit. The OS close button still closes only its own document window. Closing the original window
-leaves the other documents running. On X11 the original event loop stays hidden
+leaves the other documents running. On Windows and X11 the original event loop stays hidden
 until the last window closes; a subsequent file-open request can reveal it again. Wayland
 cannot hide that window, so a remaining document window moves into it instead, retaining
 its live document, view, dialogs and work in progress. Preferences
@@ -51,7 +51,7 @@ the restored state; their native windows may be recreated during this transition
 their documents and edits remain in memory. An integration without native viewport support
 also refuses the move instead of reporting an embedded layer as a new document window.
 
-Windows, macOS and the browser keep their current lifecycle. Moving tabs between existing windows is
+macOS and the browser keep their current lifecycle. Moving tabs between existing windows is
 not part of this change.
 
 ## Implementation and accessibility

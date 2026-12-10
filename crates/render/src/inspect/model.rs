@@ -838,7 +838,7 @@ pub struct Attachment {
 }
 
 /// Where an attachment lives (so its bytes can be fetched on demand).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum AttachmentSource {
     /// Document-level: `/Names /EmbeddedFiles` entry with this key.
     Document { key: String },

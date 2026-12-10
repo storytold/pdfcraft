@@ -785,6 +785,46 @@ fn a_command_joining_a_background_open_edits_its_pdf_and_plain_restores_stay_bac
 }
 
 #[test]
+fn an_encrypted_attachment_keeps_its_origin_through_password_retries() {
+    let mut rig = Rig::new();
+    let ctx = rig.h.ctx.clone();
+    let app = rig.h.state_mut();
+    let parent = app.active_ids().unwrap().1;
+    let bytes = encrypted_fixture();
+    app.session
+        .apply(parent, pdfcraft_engine::Edit::AddAttachment { name: "secret.pdf".into(), bytes: bytes.clone(), description: None, mime: None })
+        .unwrap();
+
+    app.attachment_action(&ctx, parent, 0, true);
+    assert!(app.password_prompt.is_some());
+    app.submit_password(&ctx, None);
+    assert!(app.password_prompt.is_none());
+    assert!(app.views.iter().all(|view| view.from_attachment.is_none()));
+
+    // Opening the same bytes independently after a cancelled attachment open has no parent.
+    app.open_bytes(&ctx, "independent.pdf", None, bytes).unwrap();
+    app.submit_password(&ctx, Some("tool-password".into()));
+    rig.release();
+    let app = rig.h.state_mut();
+    assert!(app.views.iter().all(|view| view.from_attachment.is_none()));
+    let before = app.views.len();
+
+    app.attachment_action(&ctx, parent, 0, true);
+    app.submit_password(&ctx, Some("wrong-test-password".into()));
+    rig.release();
+    assert!(rig.password_dialog());
+    assert_eq!(rig.tabs(), before);
+    rig.enter_password("tool-password");
+    rig.release();
+    let app = rig.h.state_mut();
+    let child = app.active_ids().unwrap().1;
+    assert_eq!(app.views.len(), before + 1);
+    app.attachment_action(&ctx, parent, 0, true);
+    assert_eq!(app.active_ids().unwrap().1, child, "reopening the attachment focuses its existing tab");
+    assert!(app.password_prompt.is_none(), "the attachment need not be unlocked again");
+}
+
+#[test]
 fn commands_joining_an_open_keep_their_order_through_password_retries() {
     for (encrypted, join_prompt) in [(false, false), (true, false), (true, true)] {
         let mut rig = Rig::new();
