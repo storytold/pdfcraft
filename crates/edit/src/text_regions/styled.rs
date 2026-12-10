@@ -664,9 +664,9 @@ fn validated_ranges<'a>(draft: &str, style: &'a BlockStyle) -> Result<Vec<&'a Ra
 fn replacement_text<'a>(block: &'a TextBlock, text: Option<&'a str>, style: &BlockStyle) -> Result<&'a str, EditError> {
     let draft = match text {
         Some(text) if text != block.text => text,
-        // A width change handed the paragraph's own text reflows it, whose rows join with spaces;
-        // the editor text's row breaks would become hard breaks and distort it.
-        Some(_) if style.width.is_some() => &block.text,
+        // A width change handed the paragraph's own text reflows it: soft wraps rejoin, while a
+        // typed break stays a hard one (the editor text carries both).
+        Some(_) if style.width.is_some() => &block.reflow_text,
         // With no text at all the paragraph keeps what was typed: its wrapped rows rejoin with
         // spaces, a typed break stays a hard one.
         None if style.width.is_some() => &block.reflow_text,
@@ -1878,8 +1878,54 @@ fn splice_with_marker(
 
 /// The source run each part of the draft is styled from: the ones given, which must cover the draft
 /// in order, on character boundaries, from the block's runs, or else the edit's own.
+/// Source runs for a reflow with no text edit: join soft wraps without treating the changed
+/// separators as insertions (the diff limit in [`TextBlock::edited_spans`] otherwise falls back to
+/// one run for a paragraph of many wrapped rows and loses interior styles).
+fn reflow_sources(block: &TextBlock, draft: &str) -> Option<Vec<(std::ops::Range<usize>, usize)>> {
+    let mut at = vec![usize::MAX; block.editor_text.len()];
+    for (range, source) in &block.spans {
+        for b in range.clone() {
+            if let Some(slot) = at.get_mut(b) {
+                *slot = *source;
+            }
+        }
+    }
+    let editor: Vec<(usize, char)> = block.editor_text.char_indices().collect();
+    let mut e = 0usize;
+    let mut out: Vec<(std::ops::Range<usize>, usize)> = Vec::new();
+    for (db, ch) in draft.char_indices() {
+        while e < editor.len() && editor[e].1 != ch {
+            // Only the wrap's own separators may disappear: a typed break or hyphen, or whitespace.
+            if !(editor[e].1.is_whitespace() || editor[e].1 == '-') {
+                return None;
+            }
+            e += 1;
+        }
+        let (eb, _) = *editor.get(e)?;
+        let source = *at.get(eb)?;
+        if source == usize::MAX {
+            return None;
+        }
+        let end = db + ch.len_utf8();
+        match out.last_mut() {
+            Some((range, last)) if *last == source && range.end == db => range.end = end,
+            _ => out.push((db..end, source)),
+        }
+        e += 1;
+    }
+    Some(out)
+}
+
 fn draft_sources(block: &TextBlock, draft: &str, style: &BlockStyle) -> Result<Vec<(std::ops::Range<usize>, usize)>, EditError> {
     if style.sources.is_empty() {
+        // A width change with no text edit is a wrap normalization, not an edit: carry the source
+        // runs character by character instead of diffing every joined boundary.
+        if style.width.is_some()
+            && (draft == block.reflow_text || draft == block.text)
+            && let Some(sources) = reflow_sources(block, draft)
+        {
+            return Ok(sources);
+        }
         return Ok(block.edited_spans(draft));
     }
     let mut at = 0;
