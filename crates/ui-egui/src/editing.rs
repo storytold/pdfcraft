@@ -732,8 +732,9 @@ impl PdfCraftApp {
     }
 
     /// Ask before deleting `pages` (0-based) of the document in view `index` via a page's
-    /// right-click menu: the confirmation dialog queues the edit when confirmed. A deletion
-    /// that would leave the document without a page is refused silently.
+    /// right-click menu: the confirmation dialog queues the edit when confirmed. After "Don't show
+    /// again", the deletion runs without the dialog until the app closes. A deletion that would leave
+    /// the document without a page is refused silently.
     pub fn request_delete_pages(&mut self, index: usize, pages: Vec<usize>) {
         let Some(id) = self.views.get(index).map(|v| v.id) else { return };
         let Some(doc) = self.session.get(id) else { return };
@@ -744,7 +745,10 @@ impl PdfCraftApp {
             return;
         }
         self.delete_pages_draft = Some(crate::DeletePagesDraft { doc: id, generation: doc.edit_generation(), pages: pages.clone() });
-        self.ask_delete_pages(&pages);
+        // After "Don't show again", the next prompts pass deletes without asking.
+        if !self.delete_pages_unasked {
+            self.ask_delete_pages(&pages);
+        }
     }
 
     /// The confirmation's Delete: queue the deletion the draft holds. A document changed since

@@ -497,6 +497,7 @@ impl PdfCraftApp {
             clipboard,
             page_props_draft: None,
             delete_pages_draft: None,
+            delete_pages_unasked: false,
             form_preview: false,
             #[cfg(not(target_arch = "wasm32"))]
             recovery: store,

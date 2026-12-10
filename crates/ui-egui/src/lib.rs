@@ -707,6 +707,9 @@ pub struct PdfCraftApp {
     pub page_props_draft: Option<PagePropsDraft>,
     /// Delete pages: the document and pages the confirmation dialog would delete.
     pub delete_pages_draft: Option<DeletePagesDraft>,
+    /// "Don't show again" was ticked on the delete question: pages are deleted without asking until the app
+    /// closes. It is not saved, so the next start asks again.
+    pub delete_pages_unasked: bool,
     /// Prepare a form ▸ Preview: fill the form instead of editing its fields.
     pub form_preview: bool,
     /// Where autosaves go (`None`: autosave off, e.g. on the web and in tests).

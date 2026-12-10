@@ -8475,6 +8475,63 @@ fn dismissing_the_pages_delete_ask_deletes_nothing() {
     assert_eq!(page_texts(h.state()).len(), 5);
 }
 
+/// "Don't show again" on the pages delete ask: Delete with the box ticked deletes the page, and
+/// the next delete goes without the dialog. The choice is not saved, so a new start asks again.
+#[test]
+fn dont_show_again_on_the_pages_delete_ask_deletes_without_asking_after() {
+    let mut h = pages_panel(5);
+    h.state_mut().views[0].select_pages(&[0]);
+    h.run_steps(2);
+    assert!(h.execute("page.delete"));
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Don't show again").click();
+    h.run_steps(2);
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    assert!(!crate::support::dialog_open(&h), "the ask is closed");
+    assert_eq!(page_texts(h.state()).len(), 4, "the first page goes");
+    assert!(h.state().delete_pages_unasked, "the box is remembered");
+
+    h.state_mut().views[0].select_pages(&[0]);
+    h.run_steps(2);
+    assert!(h.execute("page.delete"));
+    h.run_steps(3);
+    assert!(!crate::support::dialog_open(&h), "no ask the second time");
+    assert_eq!(page_texts(h.state()).len(), 3, "the second page goes without the ask");
+
+    // Nothing is saved: a new app asks again.
+    let mut h = pages_panel(5);
+    h.state_mut().views[0].select_pages(&[0]);
+    h.run_steps(2);
+    assert!(h.execute("page.delete"));
+    h.run_steps(3);
+    assert!(crate::support::dialog_open(&h), "a new start asks again");
+    assert_eq!(page_texts(h.state()).len(), 5);
+}
+
+/// "Don't show again" with Cancel turns nothing off: the next delete asks again.
+#[test]
+fn dont_show_again_with_cancel_on_the_pages_delete_ask_still_asks_next_time() {
+    let mut h = pages_panel(5);
+    h.state_mut().views[0].select_pages(&[0]);
+    h.run_steps(2);
+    assert!(h.execute("page.delete"));
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Don't show again").click();
+    h.run_steps(2);
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert_eq!(page_texts(h.state()).len(), 5, "cancel deletes nothing");
+    assert!(!h.state().delete_pages_unasked, "a cancelled ask is asked again");
+
+    h.state_mut().views[0].select_pages(&[0]);
+    h.run_steps(2);
+    assert!(h.execute("page.delete"));
+    h.run_steps(3);
+    assert!(crate::support::dialog_open(&h), "the ask opens again");
+    assert_eq!(page_texts(h.state()).len(), 5);
+}
+
 /// A document that changed while the pages delete ask was open deletes nothing: those indices
 /// would name the newer document's pages.
 #[test]

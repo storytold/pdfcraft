@@ -145,6 +145,7 @@ impl PdfCraftApp {
             .button(PromptChoice::Proceed, tl!("Delete"))
             .button(PromptChoice::Cancel, tl!("Cancel"))
             .default_choice(PromptChoice::Proceed)
+            .dont_show_again()
             .instance("delete-pages");
         self.prompts.delete_pages = Some(self.dialogs.open(prompt));
     }
@@ -216,18 +217,25 @@ impl PdfCraftApp {
             }
         }
         if let Some(dialog) = self.prompts.delete_pages {
-            if let Some(go) = proceeded(self.dialogs.take_by_id::<StandardPrompt>(dialog)) {
+            if let Some(result) = self.dialogs.take_by_id::<StandardPrompt>(dialog) {
                 self.prompts.delete_pages = None;
-                if go {
-                    self.confirm_delete_pages(ctx);
-                } else {
-                    self.delete_pages_draft = None;
+                match result {
+                    DialogResult::Ok(answer) if answer.choice == PromptChoice::Proceed => {
+                        // "Don't show again" lasts until the app closes; it is not saved.
+                        self.delete_pages_unasked |= answer.skip;
+                        self.confirm_delete_pages(ctx);
+                    }
+                    _ => self.delete_pages_draft = None,
                 }
             } else if self.delete_pages_draft.as_ref().is_none_or(|d| self.session.get(d.doc).is_none()) {
                 self.dialogs.cancel_by_id(ctx, dialog);
                 self.prompts.delete_pages = None;
                 self.delete_pages_draft = None;
             }
+        }
+        // With "Don't show again" ticked, a delete waits for no answer: it runs here, where the context is.
+        if self.delete_pages_unasked && self.delete_pages_draft.is_some() && self.prompts.delete_pages.is_none() {
+            self.confirm_delete_pages(ctx);
         }
         if self.pending_link.is_some() && self.prompts.link.is_none() {
             self.ask_link();
