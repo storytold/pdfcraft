@@ -323,19 +323,25 @@ mod js_string_tests {
 }
 
 #[cfg(test)]
-mod edge_tests {
+pub(crate) mod edge_tests {
     use super::{Rect, Rounded, rounded, tone_clips};
     use crate::layout::{Dash, Tones};
 
     /// Whether `p` is inside convex polygon `poly` (either winding).
-    fn inside(poly: &[(f64, f64); 4], p: (f64, f64)) -> bool {
-        let sides: Vec<f64> = (0..4)
+    pub(crate) fn inside(poly: &[(f64, f64)], p: (f64, f64)) -> bool {
+        let sides: Vec<f64> = (0..poly.len())
             .map(|i| {
-                let (a, b) = (poly[i], poly[(i + 1) % 4]);
+                let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
                 (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0)
             })
             .collect();
         sides.iter().all(|s| *s >= 0.0) || sides.iter().all(|s| *s <= 0.0)
+    }
+
+    /// The points the `m` and `l` operators of `ops` go to.
+    pub(crate) fn path_points(ops: &str) -> Vec<(f64, f64)> {
+        let words: Vec<&str> = ops.split_whitespace().collect();
+        words.windows(3).filter(|w| matches!(w[2], "m" | "l")).map(|w| (w[0].parse().unwrap(), w[1].parse().unwrap())).collect()
     }
 
     /// A box wider than tall splits its tones on its own diagonal, and the two parts cover
@@ -357,6 +363,19 @@ mod edge_tests {
     /// A rounded edge cut by a page break runs to the cut in every pass, so its end is square.
     #[test]
     fn a_cut_rounded_edge_runs_to_the_cut() {
+        // Each stroke's path starts and ends at the cut, at y 742 on a 792pt page, once on each side.
+        let runs_to_the_cut = |part: &Rounded, strokes: usize| {
+            let ops = rounded(part, 792.0);
+            let lines: Vec<&str> = ops.lines().collect();
+            assert_eq!(lines.len(), strokes, "{ops}");
+            for line in lines {
+                let points = path_points(line.rsplit("W n").next().unwrap());
+                let (first, last) = (points[0], points[points.len() - 1]);
+                assert!((first.1 - 742.0).abs() < 1e-6 && (last.1 - 742.0).abs() < 1e-6, "{line}");
+                let (left, right) = (first.0.min(last.0), first.0.max(last.0));
+                assert!((0.0..10.0).contains(&left) && right > 90.0 && right <= 100.0, "{line}");
+            }
+        };
         let rect = Rect::new(0.0, 0.0, 100.0, 50.0);
         let mut part = Rounded {
             rect,
@@ -368,16 +387,13 @@ mod edge_tests {
             open_top: false,
             open_bottom: true,
         };
-        // On a 792pt page the cut at y 50 is at 742; the passes are 0.5pt and 1.5pt in.
-        let ops = rounded(&part, 792.0);
-        assert!(ops.contains("0.5 742 m") && ops.contains("1.5 742 m"), "{ops}");
+        // Two passes, each in two tones.
+        runs_to_the_cut(&part, 4);
         part.tones = None;
-        let ops = rounded(&part, 792.0);
-        assert!(ops.contains("1 742 m"), "{ops}");
+        runs_to_the_cut(&part, 1);
         part.open_bottom = false;
         part.open_top = true;
         part.rect = Rect::new(0.0, 50.0, 100.0, 50.0);
-        let ops = rounded(&part, 792.0);
-        assert!(ops.contains("99 742 m"), "{ops}");
+        runs_to_the_cut(&part, 1);
     }
 }

@@ -156,6 +156,7 @@ mod tests {
     fn the_parts_of_a_cut_rounded_box_keep_its_diagonal() {
         use super::super::common::moved;
         use super::super::items::{Rounded, Tones};
+        use crate::pdf::edge_tests::{inside, path_points};
         let rect = Rect::new(0.0, 0.0, 100.0, 100.0);
         let whole = Rounded {
             rect,
@@ -169,9 +170,16 @@ mod tests {
         };
         let (Some(upper), Some(_)) = divide(Item::Rounded(Box::new(whole)), 50.0) else { panic!("cut in two") };
         let Item::Rounded(part) = moved(upper, 10.0, 20.0) else { panic!("a rounded part") };
-        // The clips lie on the whole box's diagonal, moved by (10, 20) and run 2pt past each
-        // corner: from x 112 to 8 and, on a 792pt page, y 774 down to 670.
+        // The whole box's diagonal, moved by (10, 20), runs from (110, 20) to (10, 120), and the
+        // part's own from (110, 20) to (10, 70). Between the two, (60, 60) is above the first and
+        // below the second; (80, 60) is below both.
         let ops = crate::pdf::rounded(&part, 792.0);
-        assert!(ops.contains("112 774 m 8 670 l -94 772 l 10 876 l h"), "{ops}");
+        let clips: Vec<Vec<(f64, f64)>> = ops.lines().filter_map(|l| l.split_once("W n")).map(|(clip, _)| path_points(clip)).collect();
+        assert_eq!(clips.len(), 4, "two passes, each in two tones: {ops}");
+        for tones in clips.chunks(2) {
+            let sides = |x: f64, y: f64| [inside(&tones[0], (x, 792.0 - y)), inside(&tones[1], (x, 792.0 - y))];
+            assert_eq!(sides(60.0, 60.0), [true, false], "{ops}");
+            assert_eq!(sides(80.0, 60.0), [false, true], "{ops}");
+        }
     }
 }

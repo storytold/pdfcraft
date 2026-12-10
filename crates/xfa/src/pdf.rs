@@ -16,6 +16,8 @@ mod common;
 mod strip;
 mod widgets;
 
+#[cfg(test)]
+pub(crate) use common::edge_tests;
 pub use common::jpeg_size;
 use common::{
     all_faces, content_hash, empty_form, hex32, jpeg_info, js_action, js_string, n, parse_hex32, rgb, rgb_array, standard_font, state_name,
