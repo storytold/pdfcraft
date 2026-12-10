@@ -39,6 +39,11 @@ impl PageStreams {
         Some(Self { entries, data })
     }
 
+    /// The object of each stream, in drawing order.
+    pub(crate) fn refs(&self) -> Vec<ObjRef> {
+        self.entries.iter().map(|(r, _)| *r).collect()
+    }
+
     /// Put `new` in place of the streams that changed (`None` keeps a stream as it is). Each
     /// replacement is a new object with the old dictionary (minus its encoding), so a stream
     /// another page shares is not touched. Returns whether anything changed.
