@@ -1310,6 +1310,9 @@ fn cell_text(
                 size: fin(rl.size.unwrap_or(18.0), 18.0).clamp(1.0, 400.0),
                 color: own.color.or(color).or(rl.color).unwrap_or([0.0; 3]),
                 underline: rl.underline.unwrap_or(false),
+                strike: rl.strike.unwrap_or(false),
+                vert: rl.baseline.unwrap_or(0),
+                caps: rl.caps.unwrap_or(false),
                 ..RunStyle::default()
             };
             base.get_or_insert_with(|| rs.clone());

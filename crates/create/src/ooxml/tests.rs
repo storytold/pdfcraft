@@ -958,6 +958,67 @@ fn table_cells_keep_line_breaks_and_slide_numbers() {
     assert!(text.contains("(1)"), "the slide number field: {text}");
 }
 
+/// Table-cell runs keep their capitals, strikethrough and sub/superscript, as the runs of an
+/// ordinary shape do (a footnote marker in a table is raised, a crossed-out price is struck).
+#[test]
+fn table_cell_runs_keep_caps_strikethrough_and_baseline() {
+    let table = |rpr: &str| {
+        format!(
+            r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="10" name="Table"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="6000000" cy="370840"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblGrid><a:gridCol w="6000000"/></a:tblGrid><a:tr h="370840"><a:tc><a:txBody><a:bodyPr/><a:p><a:r><a:rPr{rpr}/><a:t>total</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc></a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>"#
+        )
+    };
+    let render = |rpr: &str| {
+        let (doc, _) = from_office("c.pptx", &pptx(&[&table(rpr)], &[])).unwrap();
+        let doc = reopen(&doc);
+        content(&doc, &pages(&doc)[0])
+    };
+    let plain = render("");
+    assert!(plain.contains("(total)"), "{plain}");
+    assert!(render(r#" cap="all""#).contains("(TOTAL)"), "capitals");
+    // A struck run adds a thin bar over the text; a raised one is drawn smaller and higher.
+    assert!(render(r#" strike="sngStrike""#).matches(" re").count() > plain.matches(" re").count(), "strikethrough");
+    assert_ne!(render(r#" baseline="30000""#), plain, "superscript");
+}
+
+/// Wrapped text in a merged cell breaks at the width of the whole range, as Excel does, and
+/// doesn't make its row taller: a title merged across four columns stays on one line.
+#[test]
+fn wrapped_text_in_a_merged_cell_wraps_at_the_merged_width() {
+    let title = "Quarterly sales report";
+    let sheet = |merge: &str| {
+        format!(
+            r#"<sheetData><row r="1"><c r="A1" s="5" t="inlineStr"><is><t>{title}</t></is></c></row><row r="2"><c r="A2"><v>7</v></c><c r="D2"><v>8</v></c></row></sheetData>{merge}"#
+        )
+    };
+    let render = |merge: &str| {
+        let (doc, _) = from_office("m.xlsx", &xlsx(&sheet(merge), &[])).unwrap();
+        let doc = reopen(&doc);
+        content(&doc, &pages(&doc)[0])
+    };
+    let unmerged = render("");
+    assert!(!unmerged.contains(&format!("({title})")), "in one column the title wraps: {unmerged}");
+    let merged = render(r#"<mergeCells count="1"><mergeCell ref="A1:D1"/></mergeCells>"#);
+    assert!(merged.contains(&format!("({title})")), "across four columns it fits one line: {merged}");
+}
+
+/// A table row that continues on the next page draws its bottom border once, where it ends: a
+/// cell that finishes early gets no rule across the page break.
+#[test]
+fn a_split_table_row_draws_its_bottom_border_only_where_every_cell_has_ended() {
+    let tall: String = (1..=150).map(|i| format!("<w:p><w:r><w:t>linha {i}</w:t></w:r></w:p>")).collect();
+    let body = format!(
+        r#"<w:tbl><w:tblPr><w:tblBorders><w:bottom w:val="single" w:sz="8" w:color="000000"/></w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>curta</w:t></w:r></w:p></w:tc><w:tc>{tall}</w:tc></w:tr></w:tbl>"#
+    );
+    let (doc, _) = from_office("split.docx", &docx(&body, &[], &[])).unwrap();
+    let doc = reopen(&doc);
+    let pg = pages(&doc);
+    assert!(pg.len() >= 2, "the tall cell runs onto another page");
+    let rules = |p: &Dict| content(&doc, p).matches(" l S").count();
+    assert_eq!(rules(&pg[0]), 0, "no bottom rule at the page break: {}", content(&doc, &pg[0]));
+    let last = pg.last().unwrap();
+    assert_eq!(rules(last), 2, "both cells' bottom rules where the row ends: {}", content(&doc, last));
+}
+
 /// `horizontal="general"` (LibreOffice writes it on every style) is the default alignment.
 #[test]
 fn general_horizontal_alignment_is_the_default() {

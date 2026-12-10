@@ -391,6 +391,23 @@ struct Section {
     tokens: Vec<String>,
     red: bool,
     lcid: u32,
+    /// A fraction format (`# ?/?`, `# ??/??`, `?/8`): how it is drawn instead of a decimal.
+    fraction: Option<Fraction>,
+}
+
+/// A fraction number format: a whole part when the format has placeholders before the numerator,
+/// and a denominator of at most `digits` digits, or a fixed one (`# ?/8`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Fraction {
+    whole: bool,
+    denominator: Denominator,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Denominator {
+    /// As many digits as the format has placeholders (`?/?` is up to 9, `??/??` up to 99).
+    Digits(u32),
+    Fixed(u32),
 }
 
 /// Whether a format section is a date/time format: date or time letters outside quotes, escapes
@@ -537,6 +554,36 @@ fn parse_section(sec: &str) -> Section {
                 seen_digit = true;
             }
             _ if s.date => s.date_token(c, (&chars, &lower), &mut i),
+            '/' if seen_digit
+                && !in_dec
+                && s.sci.is_none()
+                && s.fraction.is_none()
+                && chars.get(i).is_some_and(|n| n.is_ascii_digit() || matches!(n, '?' | '#')) =>
+            {
+                // The placeholders just before the slash are the numerator; those before the
+                // space ahead of them, the whole part.
+                let numerator = chars.get(..i - 1).unwrap_or_default().iter().rev().take_while(|n| matches!(n, '0' | '#' | '?')).count();
+                let before = i - 1 - numerator;
+                let whole = chars.get(..before).unwrap_or_default().iter().any(|n| matches!(n, '0' | '#' | '?'));
+                if !whole {
+                    // `?/?` alone: the placeholders were taken for a whole part.
+                    s.int_any = false;
+                    s.int_zeros = 0;
+                }
+                // The space between the parts is not text after the number.
+                lit.clear();
+                let rest = chars.get(i..).unwrap_or_default();
+                let denominator = if rest.first().is_some_and(char::is_ascii_digit) {
+                    let digits: String = rest.iter().take_while(|d| d.is_ascii_digit()).collect();
+                    i += digits.len();
+                    Denominator::Fixed(digits.parse::<u32>().unwrap_or(1).clamp(1, 9_999))
+                } else {
+                    let placeholders = rest.iter().take_while(|d| matches!(d, '?' | '#' | '0')).count();
+                    i += placeholders;
+                    Denominator::Digits(u32::try_from(placeholders).unwrap_or(1).clamp(1, 3))
+                };
+                s.fraction = Some(Fraction { whole, denominator });
+            }
             '0' | '#' | '?' => {
                 if !seen_digit {
                     flush(&mut s, &mut lit, false);
@@ -722,6 +769,77 @@ fn date(serial: f64, sec: &Section, date1904: bool) -> Option<String> {
 }
 
 /// Format a number with a format code. Returns the text and whether it is red.
+/// The fraction `n/d` closest to `x` (0 to 1) with `d <= max` (at least 1), by continued
+/// fractions: a handful of steps whatever the value, where trying every denominator would cost
+/// `max` per cell.
+fn closest_fraction(x: f64, max: u64) -> (u64, u64) {
+    // Convergents h/k, starting from 0/1 and 1/0.
+    let (mut h0, mut k0, mut h1, mut k1) = (0u64, 1u64, 1u64, 0u64);
+    let mut r = x.clamp(0.0, 1.0);
+    for _ in 0..40 {
+        let a = r.floor();
+        let a_int = a as u64;
+        let (Some(h2), Some(k2)) = (a_int.checked_mul(h1).and_then(|v| v.checked_add(h0)), a_int.checked_mul(k1).and_then(|v| v.checked_add(k0)))
+        else {
+            break;
+        };
+        if k2 > max {
+            // The next convergent is too large: the best semiconvergent, or the last convergent.
+            if k1 == 0 {
+                break;
+            }
+            let t = (max - k0) / k1;
+            let (hs, ks) = (h0 + t * h1, k0 + t * k1);
+            let error = |h: u64, k: u64| (x - h as f64 / k as f64).abs();
+            return if ks > 0 && error(hs, ks) < error(h1, k1) { (hs, ks) } else { (h1, k1) };
+        }
+        (h0, k0, h1, k1) = (h1, k1, h2, k2);
+        let rest = r - a;
+        if rest < 1e-12 {
+            break;
+        }
+        r = 1.0 / rest;
+    }
+    if k1 == 0 { (0, 1) } else { (h1, k1) }
+}
+
+/// `x` as the fraction format `fraction` draws it: `1 1/2` with a whole part, `3/2` without, the
+/// closest fraction whose denominator the format allows (the smallest, among equals). A value
+/// that needs no fraction is drawn as the whole number.
+fn fraction_text(x: f64, fraction: Fraction) -> String {
+    if !x.is_finite() {
+        return general(x);
+    }
+    let sign = if x < 0.0 { "-" } else { "" };
+    let x = x.abs();
+    let (whole, rest) = if fraction.whole { (x.trunc(), x.fract()) } else { (0.0, x) };
+    let (mut num, den) = match fraction.denominator {
+        Denominator::Fixed(d) => ((rest * f64::from(d)).round(), f64::from(d)),
+        Denominator::Digits(n) => {
+            // The closest fraction with at most `n` digits in the denominator, for the part
+            // below one; an improper fraction (no whole part) adds the integer back.
+            let max = 10u64.pow(n.min(3)) - 1;
+            let (ip, fp) = (rest.trunc(), rest.fract());
+            let (frac_num, d) = closest_fraction(fp, max);
+            (ip * d as f64 + frac_num as f64, d as f64)
+        }
+    };
+    let mut whole = whole;
+    if fraction.whole && num >= den {
+        whole += 1.0;
+        num = 0.0;
+    }
+    let reduced = num == 0.0;
+    let whole_text = format!("{whole:.0}");
+    match (fraction.whole, reduced) {
+        (true, true) => format!("{sign}{whole_text}"),
+        (true, false) if whole == 0.0 => format!("{sign}{num:.0}/{den:.0}"),
+        (true, false) => format!("{sign}{whole_text} {num:.0}/{den:.0}"),
+        (false, true) => format!("{sign}0"),
+        (false, false) => format!("{sign}{num:.0}/{den:.0}"),
+    }
+}
+
 fn format_number(v: f64, code: &str, date1904: bool) -> (String, bool) {
     if code.eq_ignore_ascii_case("general") || code.is_empty() {
         return (general(v), false);
@@ -749,6 +867,10 @@ fn format_number(v: f64, code: &str, date1904: bool) -> (String, bool) {
     }
     for _ in 0..sec.scale.clamp(0, 5) {
         x /= 1000.0;
+    }
+    if let Some(fraction) = sec.fraction {
+        let body = fraction_text(x, fraction);
+        return (format!("{}{body}{}", sec.prefix, sec.suffix), sec.red);
     }
     let decimals = (sec.dec_zeros + sec.dec_hash).min(15);
     // Excel rounds halves away from zero; Rust's formatting rounds them to even.
@@ -1045,6 +1167,23 @@ fn run_on(
     clip_w
 }
 
+/// The widths of columns 1 to `n` as running totals (`[0, 0, w1, w1 + w2, …]`), so a range's width
+/// is two lookups: a range can span thousands of columns, and so can many ranges.
+fn running_widths(n: u32, width: &dyn Fn(u32) -> f64) -> Vec<f64> {
+    let mut at = vec![0.0; 2];
+    for i in 1..=n {
+        let last = at.last().copied().unwrap_or(0.0);
+        at.push(last + width(i));
+    }
+    at
+}
+
+/// The width of columns `from` to `to` (inclusive) in `running` ([`running_widths`]).
+fn range_width(running: &[f64], from: u32, to: u32) -> f64 {
+    let at = |i: u32| running.get(i as usize).or(running.last()).copied().unwrap_or(0.0);
+    at(to.saturating_add(1)) - at(from)
+}
+
 fn draw_sheet(canvas: &mut Canvas, sh: &Sheet, styles: &Styles, notes: &mut Notes) -> Result<(), String> {
     if sh.cells.is_empty() {
         return Ok(());
@@ -1088,20 +1227,27 @@ fn draw_sheet(canvas: &mut Canvas, sh: &Sheet, styles: &Styles, notes: &mut Note
             *slot = h;
         }
     }
+    // A merged cell wraps at the width of the whole range, not of its first column.
+    let merge_end: HashMap<(u32, u32), (u32, u32)> = sh.merges.iter().map(|&(r1, c1, r2, c2)| ((r1, c1), (r2, c2))).collect();
+    let col_prefix = running_widths(max_col, &width);
     for ((r, c), cell) in &sh.cells {
         let Some(xf) = styles.xfs.get(cell.xf) else { continue };
         if !xf.wrap || cell.text.is_empty() {
             continue;
         }
         let style = style_of(cell);
-        let w = (width(*c) - 4.0).max(4.0);
+        let merged = merge_end.get(&(*r, *c)).copied().filter(|&(r2, c2)| r2 > *r || c2 > *c);
+        let full_width = merged.map_or_else(|| width(*c), |(_, c2)| range_width(&col_prefix, *c, c2.min(max_col)));
+        let w = (full_width - 4.0).max(4.0);
         let text = texts.get(&(*r, *c)).cloned().unwrap_or_default();
         let lines: Vec<String> = text
             .split('\n')
             .flat_map(|p| pdfcraft_fonts::wrap_with(p, style.size, w, |s, size| RunStyle { size, ..style.clone() }.width(s)))
             .collect();
         let need = lines.len() as f64 * style.size * 1.2 + 3.0;
-        if !sh.heights.get(r).is_some_and(|(_, custom)| *custom)
+        // Excel doesn't fit a row to a merged cell's text, so a merged cell never grows its row.
+        if merged.is_none()
+            && !sh.heights.get(r).is_some_and(|(_, custom)| *custom)
             && let Some(slot) = heights.get_mut(*r as usize)
             && *slot > 0.0
         {
@@ -1141,16 +1287,8 @@ fn draw_sheet(canvas: &mut Canvas, sh: &Sheet, styles: &Styles, notes: &mut Note
     // over the band before it (a band of hidden columns or rows can be thousands long):
     // `col_at[c]` is the width of the columns before `c`, `row_at[r]` the height of the rows
     // before `r`; both go one past the last, for the far edge.
-    let running = |n: u32, size: &dyn Fn(u32) -> f64| -> Vec<f64> {
-        let mut at = vec![0.0; 2];
-        for i in 1..=n {
-            let last = at.last().copied().unwrap_or(0.0);
-            at.push(last + size(i));
-        }
-        at
-    };
-    let col_at = running(max_col, &width);
-    let row_at = running(max_row, &row_h);
+    let col_at = &col_prefix;
+    let row_at = running_widths(max_row, &row_h);
     let at = |v: &[f64], i: u32| v.get(i as usize).or(v.last()).copied().unwrap_or(0.0);
     // Only the pages a cell is on, found from the cells: a sparse sheet (one value at XFD1048576,
     // wide columns, tall rows) has billions of empty ones. Ordered down, then over.
@@ -1189,7 +1327,7 @@ fn draw_sheet(canvas: &mut Canvas, sh: &Sheet, styles: &Styles, notes: &mut Note
                 super::canvas::n((ph - mt) * (1.0 - k))
             ));
         }
-        let x_of = |c: u32| ml + at(&col_at, c) - at(&col_at, *c0);
+        let x_of = |c: u32| ml + at(col_at, c) - at(col_at, *c0);
         let y_of = |r: u32| ph - mt - (at(&row_at, r) - at(&row_at, *r0));
         if sh.gridlines {
             draw_gridlines(page, (&x_of, &y_of), (*c0, *c1), (*r0, *r1));
@@ -1408,6 +1546,36 @@ mod tests {
         assert_eq!(f(45000.5, "\"Hoje é\" h AM/PM"), "Hoje é 12 PM");
         assert_eq!(f(1e20, "General"), "1E+20");
         assert_eq!(f(f64::MAX, "yyyy"), general(f64::MAX));
+    }
+
+    /// Fraction formats (`# ?/?`, builtin formats 12 and 13) draw the closest fraction, with a
+    /// whole part where the format has one, instead of a rounded integer and a literal `?/?`.
+    #[test]
+    fn fraction_formats() {
+        let f = |v: f64, code: &str| format_number(v, code, false).0;
+        assert_eq!(f(1.5, builtin_format(12)), "1 1/2");
+        assert_eq!(f(1.5, builtin_format(13)), "1 1/2");
+        assert_eq!(f(2.25, "# ??/??"), "2 1/4");
+        assert_eq!(f(1.0 / 3.0, "# ?/?"), "1/3");
+        assert_eq!(f(3.0, "# ?/?"), "3", "a whole number needs no fraction");
+        assert_eq!(f(0.0, "# ?/?"), "0");
+        assert_eq!(f(-1.5, "# ?/?"), "-1 1/2");
+        // One digit allows ninths at most; two digits tell 3/16 from 1/5.
+        assert_eq!(f(0.1875, "# ?/?"), "1/5");
+        assert_eq!(f(0.1875, "# ??/??"), "3/16");
+        // A fixed denominator, and no whole part (an improper fraction).
+        assert_eq!(f(0.3, "# ?/8"), "2/8");
+        assert_eq!(f(1.5, "?/?"), "3/2");
+        // 0.97 rounds up to the next whole number rather than 10/10.
+        assert_eq!(f(1.97, "# ?/?"), "2");
+        // Text around it stays, and a decimal format is untouched.
+        assert_eq!(f(1.5, "\"about \"# ?/?"), "about 1 1/2");
+        assert_eq!(f(1.5, "0.0"), "1.5");
+        // Hostile input stays a number or text, never a panic.
+        for v in [f64::NAN, f64::INFINITY, -f64::INFINITY, 1e300, f64::MIN_POSITIVE] {
+            let _ = f(v, "# ??/??");
+        }
+        assert_eq!(f(1.5, "# ?/"), f(1.5, "# ?/"));
     }
 
     #[test]

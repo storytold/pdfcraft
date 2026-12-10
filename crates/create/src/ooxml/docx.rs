@@ -1346,6 +1346,7 @@ impl Flow<'_> {
                     ng.binary_search(&g).ok().and_then(|i| nr.cells.get(i)).is_some_and(|c| c.vmerge == Some(false))
                 };
                 let mut done = true;
+                let mut edges_of = Vec::with_capacity(row.cells.len());
                 for (ci, cell) in row.cells.iter().enumerate() {
                     let g = grid.get(ri).and_then(|r| r.get(ci)).copied().unwrap_or(0);
                     let x1 = x_table + edges.get(g).copied().unwrap_or(0.0);
@@ -1380,24 +1381,15 @@ impl Flow<'_> {
                     if *cursor < items.len() {
                         done = false;
                     }
-                    // Borders: the cell's own, else the table's outer or inside ones.
-                    let first_col = g == 0;
-                    let last_col = g.saturating_add(cell.span) >= ncols;
-                    let first_row = ri == 0;
-                    let last_row = ri + 1 == t.rows.len();
-                    let pick = |own: Option<Option<Border>>, outer: Option<Option<Border>>, inside: Option<Option<Border>>, is_outer: bool| {
-                        own.unwrap_or(if is_outer { outer.flatten() } else { inside.flatten() })
-                    };
-                    let continues_below = next_vmerge(g);
-                    let top = if cell.vmerge == Some(false) || !first_part {
-                        None
-                    } else {
-                        pick(cell.borders.top, t.borders.top, t.borders.inside_h, first_row)
-                    };
-                    let bottom =
-                        if continues_below || !done { None } else { pick(cell.borders.bottom, t.borders.bottom, t.borders.inside_h, last_row) };
-                    let left = pick(cell.borders.left, t.borders.left, t.borders.inside_v, first_col);
-                    let right = pick(cell.borders.right, t.borders.right, t.borders.inside_v, last_col);
+                    edges_of.push((ci, g, x1, x2));
+                }
+                // Borders once every cell has placed this part, so a cell that finishes before
+                // the row does gets no bottom border at a page break the row continues past.
+                let Some(page) = self.canvas.page(self.page) else { break };
+                for &(ci, g, x1, x2) in &edges_of {
+                    let Some(cell) = row.cells.get(ci) else { continue };
+                    let [top, bottom, left, right] =
+                        cell_borders(t, cell, &BorderAt { row: ri, col: g, ncols, first_part, done, continues_below: next_vmerge(g) });
                     let yb = y_top - part_h;
                     if let Some(b) = top {
                         page.line(x1, y_top, x2, y_top, b.width, b.color);
@@ -1424,6 +1416,35 @@ impl Flow<'_> {
         // Word leaves no gap after a table; the next paragraph's spacing applies.
         Ok(())
     }
+}
+
+/// Where a cell is, for choosing its borders.
+struct BorderAt {
+    row: usize,
+    /// The grid column the cell starts in, and how many columns the table has.
+    col: usize,
+    ncols: usize,
+    /// The part of a row that continues on later pages: only the first part has a top border.
+    first_part: bool,
+    /// Every cell of the row has ended, so this is where its bottom border goes.
+    done: bool,
+    /// A vertical merge continues into the row below.
+    continues_below: bool,
+}
+
+/// A cell's top, bottom, left and right borders: its own, else the table's outer ones on the
+/// table's edge or its inside ones between cells.
+fn cell_borders(t: &Table, cell: &Cell, at: &BorderAt) -> [Option<Border>; 4] {
+    let pick = |own: Option<Option<Border>>, outer: Option<Option<Border>>, inside: Option<Option<Border>>, is_outer: bool| {
+        own.unwrap_or(if is_outer { outer.flatten() } else { inside.flatten() })
+    };
+    let first_row = at.row == 0;
+    let last_row = at.row + 1 == t.rows.len();
+    let top = if cell.vmerge == Some(false) || !at.first_part { None } else { pick(cell.borders.top, t.borders.top, t.borders.inside_h, first_row) };
+    let bottom = if at.continues_below || !at.done { None } else { pick(cell.borders.bottom, t.borders.bottom, t.borders.inside_h, last_row) };
+    let left = pick(cell.borders.left, t.borders.left, t.borders.inside_v, at.col == 0);
+    let right = pick(cell.borders.right, t.borders.right, t.borders.inside_v, at.col.saturating_add(cell.span) >= at.ncols);
+    [top, bottom, left, right]
 }
 
 pub(crate) fn convert(zip: &Zip<'_>, main: &str, doc: &mut Document, notes: &mut Notes) -> Result<usize, String> {
