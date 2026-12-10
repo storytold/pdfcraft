@@ -449,6 +449,8 @@ pub(super) struct Shown {
     pub(super) extra_ops: Vec<usize>,
     /// Encoded glyphs, not bytes or Unicode characters (a ligature can represent several).
     pub(super) glyph_count: usize,
+    /// A glyph has an outline, or its font could not establish that it is empty.
+    pub(super) may_draw_outline: bool,
     /// Advance in text space, including spacing and TJ adjustments.
     pub(super) advance: f64,
     pub(super) tracking: f64,
@@ -484,6 +486,7 @@ pub(super) struct Shown {
     /// The paragraph element of the logical structure it is in (see [`Carry::paragraphs`]).
     pub(super) structure: Option<u32>,
     pub(super) paint: Paint,
+    pub(super) containers: Vec<usize>,
     pub(super) logical_order: bool,
     pub(super) actual_text: bool,
     /// Set when a `/PCSoft` or `/PCHard` marker was seen since the previous text line.
@@ -742,6 +745,9 @@ pub(super) struct Carry {
     pub(super) layers: Vec<Option<Vec<u8>>>,
     /// Bytes of glyph text the rest of the page may still produce (see [`MAX_PAGE_TEXT`]).
     pub(super) text_left: usize,
+    pub(super) containers: Rc<super::containers::Containers>,
+    /// The operator indices of the `Do`s, from the page down, that draw these operators.
+    pub(super) at: Vec<usize>,
     /// Whether the last run ended in a space read from a gap, with the next operator a `Tj` or
     /// `TJ` that may start with the space glyph that gap widened.
     pub(super) gap_space: bool,
@@ -786,9 +792,11 @@ impl Carry {
             marked: Vec::new(),
             layers: Vec::new(),
             text_left: MAX_PAGE_TEXT,
-            gap_space: false,
             paragraphs: std::rc::Rc::default(),
             structure: Vec::new(),
+            containers: Rc::default(),
+            at: Vec::new(),
+            gap_space: false,
         }
     }
 }
@@ -906,6 +914,15 @@ struct TextRunState<'a> {
     soft_gap: usize,
 }
 
+/// Whether a glyph shown in a clipping render mode (4 to 7) may add its outline to the clip: any
+/// glyph whose outline isn't known to be empty, or every glyph of a font read only in part.
+fn glyph_may_draw_outline(ts: &Ts, m: &Metrics, code: u32) -> bool {
+    (4..=7).contains(&ts.render_mode)
+        && ts.size != 0.0
+        && ts.scale != 0.0
+        && (m.past_allowance || m.codespaces_dropped || m.has_outline(code) != Some(false))
+}
+
 fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), EditError> {
     let ts = &mut *state.ts;
     let tm = &mut *state.tm;
@@ -958,11 +975,13 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
     let mut last_letter: Option<f64> = None;
     // A gap in a `TJ` wide enough to read as a space, from where the pen was (see `settle_gap`).
     let mut gap: Option<f64> = None;
+    let mut may_draw_outline = false;
     for p in &pieces {
         match p {
             Object::String(s) => {
                 for (code, len) in m.codes(&s.bytes) {
                     glyph_count = glyph_count.saturating_add(1);
+                    may_draw_outline |= glyph_may_draw_outline(ts, &m, code);
                     let shown = m.text_of(code);
                     let blank = m.is_space(code, len) || shown.as_deref().is_some_and(|t| !t.is_empty() && t.chars().all(char::is_whitespace));
                     // A space glyph right after a gap that read as a space is that space:
@@ -1094,6 +1113,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
         op: i,
         extra_ops: Vec::new(),
         glyph_count,
+        may_draw_outline,
         // Vertical text: the TJ adjustment that undoes the run is n = -1000 y / size; the
         // preview divides by size × `Tz`, so `Tz` is put back here.
         advance: if vertical.is_some() { y_text * ts.scale } else { x_text },
@@ -1131,6 +1151,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
         scope: marked.regions.last().copied().flatten(),
         structure: marked.structure.last().copied().flatten(),
         paint: Paint { layers: marked.layers.iter().flatten().cloned().collect(), gs: ts.gs.clone() },
+        containers: Vec::new(),
         logical_order: false,
         actual_text: false,
         soft_break: state.soft_break,
@@ -1406,5 +1427,52 @@ pub(super) fn interpret(
     carry.structure = marked.structure;
     out.retain(|s| s.glyph_count > 0 || s.actual_text);
     positioned_tracking(&mut out);
+    assign_containers(&mut out, carry);
     Ok(out)
+}
+
+/// The filled panels each piece of text sits in: its `membership`, less a box a highlight's
+/// height that only part of the text or of its line is in.
+fn assign_containers(out: &mut [Shown], carry: &Carry) {
+    for shown in out.iter_mut() {
+        shown.containers = carry.containers.membership(shown.rect, &[carry.at.as_slice(), &[shown.op]].concat());
+    }
+    // A box a highlight's height that does not reach across the text is a highlight behind part
+    // of it, as when one `Tj` draws the whole line.
+    for shown in out.iter_mut() {
+        let rect = shown.rect;
+        shown.containers.retain(|panel| carry.containers.spans(*panel, rect) || !carry.containers.hugs(*panel, rect));
+    }
+    // Text that runs on along its line keeps a box only part of it is in when the box is a
+    // panel's height: a highlight padded around one word of the line is not a panel.
+    let mut start = 0;
+    while start < out.len() {
+        let mut end = start + 1;
+        while out.get(end).is_some_and(|next| runs_on(&out[end - 1].rect, &next.rect)) {
+            end += 1;
+        }
+        if end - start > 1 {
+            // How many of the run's pieces each box holds (`membership` lists a box once per piece),
+            // counted in one pass: a hostile page can chain thousands of runs into one line.
+            let mut held: HashMap<usize, usize> = HashMap::new();
+            for shown in &out[start..end] {
+                for panel in &shown.containers {
+                    *held.entry(*panel).or_default() += 1;
+                }
+            }
+            for shown in &mut out[start..end] {
+                let rect = shown.rect;
+                shown.containers.retain(|panel| held.get(panel) == Some(&(end - start)) || !carry.containers.hugs(*panel, rect));
+            }
+        }
+        start = end;
+    }
+}
+
+/// Whether text in `next` continues `previous` along its line: about the same height across it,
+/// and starting at or after it with less than a line's height between them.
+fn runs_on(previous: &[f64; 4], next: &[f64; 4]) -> bool {
+    let height = (previous[3] - previous[1]).max(next[3] - next[1]);
+    let centre = |r: &[f64; 4]| (r[1] + r[3]) / 2.0;
+    (centre(previous) - centre(next)).abs() < height / 2.0 && next[0] >= previous[0] && next[0] - previous[2] < height
 }

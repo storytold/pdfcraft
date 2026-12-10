@@ -204,11 +204,11 @@ pub(super) fn is_hebrew(c: char) -> bool {
 }
 
 /// A character drawn with a bundled face of another script than Arabic, Hebrew and Thai:
-/// Devanagari (the craft-fonts `Deva` face), Cyrillic, Greek and Latin letters outside
-/// WinAnsiEncoding (the bundled Inter), Han and kana (the Japanese face, or the Simplified Chinese
+/// Devanagari (the craft-fonts `Deva` face), Han and kana (the Japanese face, or the Simplified Chinese
 /// one for Chinese text: `han`, [`pdfcraft_fonts::han_script`] of the item's whole text, worked out
 /// once per item) and Hangul (the `Kore` face). Characters WinAnsiEncoding has stay in the item's
-/// own font.
+/// own font; Greek, Cyrillic and Latin letters outside it stay a `Piece::Latin`, which the drawing
+/// shows with the bundled Inter face, embedded (as for text with no other script).
 pub(super) fn other_script(c: char, han: ShapedScript) -> Option<ShapedScript> {
     if pdfcraft_fonts::win_ansi_encodable(c) {
         return None;
@@ -218,7 +218,6 @@ pub(super) fn other_script(c: char, han: ShapedScript) -> Option<ShapedScript> {
         0x1100..=0x11FF | 0x3130..=0x318F | 0xA960..=0xA97F | 0xAC00..=0xD7AF => ShapedScript::Korean,
         0x3040..=0x30FF | 0x31F0..=0x31FF | 0xFF66..=0xFF9F => ShapedScript::Japanese,
         0x3000..=0x303F | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0xFF00..=0xFF65 => han,
-        0x0100..=0x024F | 0x0370..=0x03FF | 0x0400..=0x052F | 0x1E00..=0x1FFF => ShapedScript::Latin,
         _ => return None,
     })
 }
@@ -235,11 +234,25 @@ pub(super) fn script_error(kind: ShapedScript, e: GlyphError, text: &str) -> Edi
     })
 }
 
+/// Whether `c` is drawn by neither the standard font (WinAnsi) nor the bundled Inter face:
+/// the character the Add-text path can't show. `\n` splits lines; other control characters
+/// (a lone `\r`, `\t`'s non-tab siblings) are drawn as `?` and don't count as face coverage.
+fn undrawable_char(c: char) -> bool {
+    if !pdfcraft_fonts::win_ansi_encodable(c) && (0..=0x1f).contains(&u32::from(c)) && c != '\n' {
+        return true;
+    }
+    !pdfcraft_fonts::win_ansi_encodable(c)
+        && !pdfcraft_fonts::document_latin_fonts(false).into_iter().next().is_some_and(|f| pdfcraft_fonts::embedding::covers(f.bytes, &c.to_string()))
+}
+
 /// The first character of `t` that would be drawn as `?`: outside WinAnsiEncoding and not drawn
-/// with the craft-fonts Arabic (#125) or Hebrew (#128) face, or Arabic or Hebrew that the face can't
-/// draw (or that has no face to draw it). Page-content tools refuse such text; the Add-text editor
-/// keeps it open.
+/// with the bundled Inter face (Greek, Cyrillic), or not drawn with the craft-fonts Arabic (#125)
+/// or Hebrew (#128) face, or Arabic or Hebrew that the face can't draw (or that has no face to
+/// draw it). Page-content tools refuse such text; the Add-text editor keeps it open.
 pub fn first_undrawable(t: &AddedText) -> Option<char> {
+    if t.font_resource.is_some() {
+        return None;
+    }
     let han = pdfcraft_fonts::han_script(&t.text);
     if t.text.chars().any(is_thai) {
         if let Some(c) = t.text.chars().find(|c| is_thai(*c) && !pdfcraft_fonts::thai_has(*c)) {
@@ -258,15 +271,17 @@ pub fn first_undrawable(t: &AddedText) -> Option<char> {
         return Some(c);
     }
     if !shaped_by_a_face(t) {
-        // Drawn line by line in the item's standard font (`\n` splits lines). Without the face
-        // that is also how `draw` redraws an existing item, so it's checked that way.
-        return t.text.split('\n').find_map(pdfcraft_fonts::first_non_win_ansi);
+        // Drawn line by line in the item's standard font or the bundled Inter face (`\n` splits
+        // lines). Without the face that is also how `draw` redraws an existing item, so it's
+        // checked that way.
+        return t.text.split('\n').find_map(|line| line.chars().find(|c| undrawable_char(*c)));
     }
-    // What `shaped_layout` leaves to the standard font, exactly as `draw_shaped` splits it.
+    // What `shaped_layout` leaves to the standard font or the bundled Inter face, exactly as
+    // `draw_shaped` splits it.
     wrapped(t).into_iter().find_map(|(line, rtl, _)| {
         let (pieces, _) = shaped_layout(t, &line, rtl).ok()?;
         pieces.iter().find_map(|p| match p {
-            Piece::Latin(s) => pdfcraft_fonts::first_non_win_ansi(s),
+            Piece::Latin(s) => s.chars().find(|c| undrawable_char(*c)),
             Piece::Shaped(_) => None,
         })
     })
@@ -383,6 +398,10 @@ pub(super) fn shaped_layout_bidi(t: &AddedText, line: &str, info: &ParagraphBidi
                     ShapedScript::ArabicBold => pdfcraft_fonts::shape_arabic_bold(&s, run_rtl).map_err(|e| arabic_error(e, &s))?,
                     ShapedScript::Hebrew => shape_hebrew(&s, run_rtl).map_err(|e| hebrew_error(e, &s))?,
                     ShapedScript::Thai => shape_thai(&s).map_err(|e| thai_error(e, &s))?,
+                    // Not a script this layout splits out; shaped as such all the same.
+                    ShapedScript::Latin => {
+                        pdfcraft_fonts::shape_latin(&s).map_err(|e| EditError::Invalid(pdfcraft_fonts::shaped_text::latin_message(e, &s)))?
+                    }
                     other => pdfcraft_fonts::shape(&s, run_rtl, other).map_err(|e| script_error(other, e, &s))?,
                 };
                 Piece::Shaped(shaped)

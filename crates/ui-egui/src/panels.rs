@@ -1,20 +1,19 @@
 //! Left tool panel (All tools + tool sub-panels, generated from the engine catalogue) and the
 //! right-hand panels (Comments, Bookmarks, Pages, Fields, Layers, Attachments).
 
-use egui::{Align, Align2, Color32, CornerRadius, Layout, Rect, Sense, Stroke, pos2, vec2};
 use pdfcraft_engine::catalog::{self, Availability, TOOL_GROUPS, ToolGroup, ToolItem};
-use pdfcraft_render::{DocInfo, FieldKind, OutlineItem};
 
-use crate::theme::{self, Tokens};
-use crate::{LeftPanel, PdfCraftApp, RightPanel, icons, widgets};
+use crate::{LeftPanel, PdfCraftApp, RightPanel};
 
 pub(super) mod all_tools_ui;
-mod bookmarks;
+mod attachments;
+pub(crate) mod bookmarks;
 pub(super) mod comments_panel;
 mod edit;
+mod fields;
 pub(super) mod format_text_ui;
+mod layers;
 pub(super) mod organize_panel;
-pub(super) mod page_selection_ui;
 mod pages;
 mod right;
 pub(super) mod search_ui;
@@ -22,10 +21,7 @@ pub mod side_panels;
 mod tools;
 
 pub use bookmarks::BmAction;
-pub(crate) use bookmarks::ellipsized_prefix;
-pub use right::right_panel;
 pub use tools::left_panel;
-pub(crate) use tools::panel_header;
 
 // ───────────────────────────────────────────────────────────────────────────── right panels
 
@@ -36,6 +32,16 @@ pub(crate) enum Nav {
     /// A bookmark's action that goes nowhere in this document, run as a link's is.
     Action(pdfcraft_render::LinkTarget),
     Flash(usize, [f32; 4]),
+}
+
+/// A panel's empty state: a centred notice with the panel's icon and `text`. Every empty-panel message
+/// goes through here.
+pub(crate) fn empty_state(ui: &mut egui::Ui, icon: &'static str, text: &str) {
+    use craft::ui::contract::Show as _;
+    craft::ui::notices::Notice::new(craft::theme::variant::Tone::Neutral, text.to_string())
+        .layout(craft::ui::notices::NoticeLayout::Centred)
+        .icon(craft::ui::notices::NoticeIcon::Custom(craft::ui::primitives::IconSpec::svg(craft::behavior::IconId::new(icon))))
+        .show(ui);
 }
 
 pub fn human_size(n: usize) -> String {
@@ -62,36 +68,5 @@ mod human_size_tests {
         assert_eq!(human_size(1_048_525), "1.0 MB");
         assert_eq!(human_size(1_048_575), "1.0 MB");
         assert_eq!(human_size(1_048_576), "1.0 MB");
-    }
-}
-
-#[cfg(test)]
-mod tool_items {
-    use super::edit::{EDIT_CARET_INSET, edit_label_width};
-    use super::tools::{CARET_GAP, LABEL_INSET, item_label_width};
-    use egui::{Rect, pos2};
-
-    /// A right-to-left label ends where its width does: for an item that opens a menu (Header
-    /// and footer, Watermark) that edge must clear the caret before the chip, which covered the
-    /// first letter of the Arabic label. Items without a menu keep the width they had.
-    #[test]
-    fn a_label_at_its_full_width_clears_the_menu_caret() {
-        let body = Rect::from_min_max(pos2(15.0, 0.0), pos2(257.0, 34.0));
-        let chip = Rect::from_min_max(pos2(215.0, 9.0), pos2(247.0, 25.0));
-        let label_end = |menu| body.left() + LABEL_INSET + item_label_width(body, chip, menu);
-        let caret_left = chip.left() - CARET_GAP - 3.5;
-        assert!(label_end(true) < caret_left, "the label reaches {} and the caret starts at {caret_left}", label_end(true));
-        assert_eq!(item_label_width(body, chip, false), chip.left() - body.left() - 42.0);
-    }
-
-    /// The Edit panel's rows (Header and footer, Watermark, Background) put the caret near the
-    /// row's end instead of before a chip; their label must clear it too.
-    #[test]
-    fn an_edit_panel_label_at_its_full_width_clears_the_menu_caret() {
-        let row = egui::Rect::from_min_max(pos2(15.0, 0.0), pos2(257.0, 34.0));
-        let label_end = |menu| row.left() + LABEL_INSET + edit_label_width(row.width(), menu);
-        let caret_left = row.right() - EDIT_CARET_INSET - 3.5;
-        assert!(label_end(true) < caret_left, "the label reaches {} and the caret starts at {caret_left}", label_end(true));
-        assert_eq!(edit_label_width(row.width(), false), row.width() - 42.0);
     }
 }

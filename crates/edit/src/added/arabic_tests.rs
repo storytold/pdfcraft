@@ -352,8 +352,8 @@ fn existing_contextual_text_with_join_controls_redraws_without_its_optional_face
         let content = Content::Text(t);
         let view = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
         let redrawn = draw(&mut doc, &content, view, &Dict::new(), true);
-        assert!(redrawn.is_ok(), "an existing item with {text:?} remains movable: {redrawn:?}");
-        let (out, _) = redrawn.unwrap();
+        assert!(redrawn.is_ok(), "an existing item with {text:?} remains movable: {:?}", redrawn.as_ref().err());
+        let out = redrawn.unwrap().stream;
         assert!(pdfcraft_content::parse(&out).ops.iter().any(|op| op.is("Tj")), "the legacy fallback still draws");
         assert!(draw(&mut doc, &content, view, &Dict::new(), false).is_err(), "new text still needs its script face");
     }
@@ -423,7 +423,7 @@ fn a_separator_after_an_exactly_fitting_word_does_not_add_a_blank_soft_line() {
     assert!(laid.iter().all(|(text, _, _, _, width)| !text.trim().is_empty() && *width <= t.rect[2] + 1e-6));
     let t = AddedText { align: Align::Right, ..t };
     let mut doc = Document::new_empty();
-    let (content, _) = draw(&mut doc, &Content::Text(t), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], &Dict::new(), false).unwrap();
+    let content = draw(&mut doc, &Content::Text(t), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], &Dict::new(), false).unwrap().stream;
     let ops = pdfcraft_content::parse(&content).ops;
     assert_eq!(ops.iter().filter(|op| op.is("Tj")).count(), 3);
     assert!(
@@ -542,4 +542,20 @@ fn a_thai_items_box_is_as_tall_as_the_rows_it_draws() {
     let r = text_rect(&t);
     assert!(drawn > 2.0 * 1.2 * t.size, "the fixture's stacked marks need more than the fixed row height: {drawn}");
     assert!((r[3] - r[1] - drawn).abs() < 1e-6, "box {} for rows {drawn}", r[3] - r[1]);
+}
+
+#[test]
+fn latin_in_a_shaped_item_uses_the_collision_free_font_name() {
+    let mut doc = Document::new_empty();
+    let mut taken = Dict::new();
+    taken.set(b"PCFHelvetica".to_vec(), Object::Null);
+    let t = item();
+    let resources = draw::draw(&mut doc, &Content::Text(t.clone()), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], &taken, false).unwrap().resources;
+    let mut fonts = resources.get(b"Font").unwrap().as_dict().unwrap().clone();
+    let laid = vec![("Hi ب".into(), false, 0, vec![Piece::Latin("Hi ".into()), Piece::Shaped(vec![cluster(1, 0.5)])], 20.0)];
+    let mut out = Vec::new();
+    draw_laid_shaped(&mut doc, &t, &laid, &taken, &mut fonts, &mut out, |_, _| Ok(boxed(0.5))).unwrap();
+    let latin = glyphs_shown(&out).into_iter().find(|(_, code)| *code == b'H').unwrap().0;
+    assert_eq!(latin, b"PCFHelvetica1");
+    assert_eq!(fonts.get(&latin).unwrap().as_dict().unwrap().name(b"BaseFont"), Some(b"Helvetica".as_slice()));
 }

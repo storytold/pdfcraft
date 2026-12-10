@@ -5,6 +5,7 @@ fn same_plane(a: &TextLine, b: &TextLine) -> bool {
     let bt = Matrix(b.origin.tm).then(&Matrix(b.origin.ctm));
     a.scope == b.scope
         && a.paint == b.paint
+        && a.containers == b.containers
         && [0, 2].iter().all(|axis| {
             let ax = at.0.get(*axis).copied().unwrap_or(0.0);
             let ay = at.0.get(axis + 1).copied().unwrap_or(0.0);
@@ -454,6 +455,10 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             // at most; rows of different sizes (a card's title lines) step unevenly, so they keep
             // the wider margin.
             let uniform = block.lines.iter().filter_map(|i| lines.get(*i)).all(|l| (l.size - first.size).abs() < 0.01);
+            // A row a rewrite set after a break it kept or added (`/PCHard`) or wrapped (`/PCSoft`)
+            // is that rewrite's own row: the default spacing a rewrite puts before a paragraph it
+            // added is half the size, which the tighter margin would read as a new paragraph.
+            let rewritten = first.hard_break || first.soft_break;
             // A lone row with none of those: the step to the row after it is the leading of the
             // paragraph it opens, and the gap above it is a heading's or a blank line's when it
             // is much wider (#3577).
@@ -464,12 +469,16 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             });
             let max_gap = own_leading
                 .filter(|lead| *lead > tol * 0.4)
-                .map(|lead| lead * if uniform { 1.4 } else { 1.5 })
+                .map(|lead| lead * if uniform && !rewritten { 1.4 } else { 1.5 })
                 .or(stated.map(|lead| lead * 1.5))
                 .or(repeated.map(|lead| lead * 1.5))
                 .or(below.filter(|_| prev.size > first.size).map(|lead| lead * 1.5))
                 .or(following.map(|lead| (lead * 1.35).min(tol * 2.05)))
-                .unwrap_or(tol * 2.05);
+                // A row after a break the rewrite kept (`/PCHard`) sits a line step plus that
+                // half-size paragraph gap below: with a face whose line step is tall (an Arabic
+                // face's is about 1.55 times the size) that passes 2.05 sizes, still short of a blank
+                // line (two steps and the gap).
+                .unwrap_or(tol * if first.hard_break { 2.55 } else { 2.05 });
             // OCR lines stay apart: the scan fixes where each one is, so they never rewrap together.
             (!mixed || !(invisible(prev) || invisible(first)))
                 && (mixed || same_style(prev, first))
@@ -477,7 +486,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 // The rewrite sets every row in the first one's horizontal scale.
                 && (prev.origin.state.scale - first.origin.state.scale).abs() < 1e-6
                 && aligned
-                && first.size.min(prev.size) >= first.size.max(prev.size) * 0.4
+                && super::super::row_style::compatible(prev_row, row, lines)
                 && gap > first.size.min(prev.size) * 0.8
                 && gap < max_gap
                 && !in_other_structure_paragraphs(prev_row, row, lines)

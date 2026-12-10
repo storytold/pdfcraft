@@ -44,7 +44,7 @@ pub enum ShapedScript {
 }
 
 impl ShapedScript {
-    pub fn font(self) -> Option<&'static crate::CraftFont> {
+    pub fn font(self) -> Option<&'static crate::EmbeddedFace> {
         match self {
             Self::Arabic => crate::document_arabic_font(),
             Self::ArabicBold => crate::document_arabic_font().filter(|_| bold_instance().is_some()),
@@ -55,10 +55,10 @@ impl ShapedScript {
             Self::Japanese => crate::document_japanese_font_for_style(false, false),
             // The sans face (Noto Sans CJK SC) before a calligraphic one (LXGW WenKai).
             Self::Chinese => {
-                let hans = || crate::CRAFT_FONTS.iter().filter(|f| f.covers("Hans"));
+                let hans = || crate::CRAFT_FONTS.iter().filter(|f| f.has_script("Hans"));
                 hans().find(|f| f.family.contains("Sans")).or_else(|| hans().find(|f| f.style == "Regular")).or_else(|| hans().next())
             }
-            Self::Korean => crate::CRAFT_FONTS.iter().find(|f| f.covers("Kore")),
+            Self::Korean => crate::CRAFT_FONTS.iter().find(|f| f.has_script("Kore")),
         }
     }
 
@@ -196,6 +196,38 @@ pub fn shape_thai(text: &str) -> Result<Vec<ShapedCluster>, GlyphError> {
     shape_script(text, false, ShapedScript::Thai)
 }
 
+/// Whether the bundled Inter face has a glyph for `c`.
+pub fn latin_has(c: char) -> bool {
+    face(ShapedScript::Latin).is_some_and(|(font, _)| font.charmap().map(c).is_some_and(|g| g.to_u32() != 0))
+}
+
+/// Shape a left-to-right run of Latin, Greek or Cyrillic `text` with the bundled Inter face,
+/// accents and other marks kept with their letter. [`GlyphError::Missing`] when the face lacks a
+/// character.
+pub fn shape_latin(text: &str) -> Result<Vec<ShapedCluster>, GlyphError> {
+    shape_script(text, false, ShapedScript::Latin)
+}
+
+/// The scripts the bundled face's runs are shaped as.
+#[derive(Clone, Copy, PartialEq)]
+enum LatinRun {
+    Latin,
+    Greek,
+    Cyrillic,
+}
+
+/// The script of a run for the bundled face: that of its first Greek or Cyrillic letter, else
+/// Latin.
+fn latin_run(text: &str) -> LatinRun {
+    text.chars()
+        .find_map(|c| match u32::from(c) {
+            0x0370..=0x03FF | 0x1F00..=0x1FFF => Some(LatinRun::Greek),
+            0x0400..=0x052F | 0x1C80..=0x1C8F | 0x2DE0..=0x2DFF | 0xA640..=0xA69F => Some(LatinRun::Cyrillic),
+            _ => None,
+        })
+        .unwrap_or(LatinRun::Latin)
+}
+
 fn shape_script(text: &str, rtl: bool, kind: ShapedScript) -> Result<Vec<ShapedCluster>, GlyphError> {
     let (font, data) = face(kind).ok_or(GlyphError::NoFont)?;
     let instance = match kind {
@@ -214,8 +246,11 @@ fn shape_script(text: &str, rtl: bool, kind: ShapedScript) -> Result<Vec<ShapedC
         ShapedScript::Devanagari => buffer.set_script(script::DEVANAGARI),
         ShapedScript::Korean => buffer.set_script(script::HANGUL),
         ShapedScript::Japanese | ShapedScript::Chinese => buffer.set_script(script::HAN),
-        // Cyrillic, Greek or Latin: the shaper reads it from the text.
-        ShapedScript::Latin => buffer.guess_segment_properties(),
+        ShapedScript::Latin => buffer.set_script(match latin_run(text) {
+            LatinRun::Greek => script::GREEK,
+            LatinRun::Cyrillic => script::CYRILLIC,
+            LatinRun::Latin => script::LATIN,
+        }),
     }
     // Preserve the historical Arabic per-character mapping; other scripts' marks stay with their base.
     buffer.set_cluster_level(match kind {
