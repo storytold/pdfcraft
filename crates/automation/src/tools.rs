@@ -617,7 +617,7 @@ pub fn tools() -> Vec<ToolDef> {
             }),
             &["doc", "page", "rect", "rows"],
         )),
-        t("stamp_custom", "Add a custom stamp", "Stamp a picture: a PDF page (file_page, default 1, kept as vector content in a form XObject) or an image file. Either centred at at [x, y] (points from the top-left of the displayed page) at its natural size, at most 200 pt, or fitted inside rect [x0, y0, x1, y1] (the same coordinates; each side 1–14400 pt), scaled to keep its shape and centred in the box. Like at, rect is not clipped to the page. Pass at or rect, not both. name labels it (default: the file name). line adds a text line under the picture with {name} (the author), {date} and {time} filled in now, as a dynamic stamp. Undoable.")
+        t("stamp_custom", "Add a custom stamp", "Stamp a picture: a PDF page (file_page, default 1, kept as vector content in a form XObject) or an image file. Either centred at at [x, y] (points from the top-left of the displayed page) at its natural size, at most 200 pt, or fitted inside rect [x0, y0, x1, y1] (the same coordinates; each side 1–14400 pt), scaled to keep its shape and centred in the box. Like at, rect is not clipped to the page. Pass at or rect, not both. name labels it (default: the file name). line adds a text line under the picture with {name} (the author), {date} and {time} filled in now, as a dynamic stamp. overlay draws a dynamic text on top of the picture instead (no band under it): overlay is the template with {name}, {date} and {time} filled in now — {date} and {time} take an optional format between { and }, as {date:YYYY-MM-DD} or {date:YYYY年MM月DD日} (tokens: YYYY, YY, MMMM, MMM, MM, M, DD, D, HH, H, hh, h, mm, ss, A, a); overlay_at [x, y] is its centre, each 0–1 of the picture ([0,0] bottom-left, [1,1] top-right); overlay_size its font height as a share of the picture height (default 0.08); overlay_color [r, g, b], each 0–1 (default black); overlay_font helvetica, times or courier (default helvetica). transparent (default true) drops a PDF page's own opaque white backdrop when it is imported, so a stamped seal sits on the page instead of in a white box; false keeps it. crop_to_content (default false) cuts an imported PDF page down to the box its artwork covers, so a seal drawn on a letter page is stamped at the seal's own size and centre rather than the page's. Undoable.")
             .cmd("comment.stamp")
             .with(schema(
                 json!({
@@ -630,6 +630,13 @@ pub fn tools() -> Vec<ToolDef> {
                     "name": { "type": "string" },
                     "author": { "type": "string" },
                     "line": { "type": "string", "maxLength": 200 },
+                    "overlay": { "type": "string", "maxLength": 200 },
+                    "overlay_at": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+                    "overlay_size": { "type": "number" },
+                    "overlay_color": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+                    "overlay_font": { "type": "string", "enum": ["helvetica", "times", "courier"] },
+                    "transparent": { "type": "boolean" },
+                    "crop_to_content": { "type": "boolean" },
                 }),
                 &["doc", "page", "path"],
             )),

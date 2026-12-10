@@ -1786,8 +1786,19 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
             .map(|line| app.session.stamp_line(line, &app.comment_prefs.author)),
         _ => None,
     };
+    // A custom stamp's overlaid dynamic text (a date), filled in for now.
+    let custom_overlay = match tool {
+        QuickTool::CustomStamp(i) => app.custom_stamps.get(i).and_then(|stamp| stamp.overlay.as_ref()).map(|o| pdfcraft_engine::StampOverlay {
+            text: app.session.stamp_line(&o.template, &app.comment_prefs.author),
+            at: [f64::from(o.at[0]), f64::from(o.at[1])],
+            size: f64::from(o.size),
+            color: [f64::from(o.color[0]), f64::from(o.color[1]), f64::from(o.color[2])],
+            font: crate::stamps_ui::overlay_font(&o.font),
+        }),
+        _ => None,
+    };
     let custom_stamp = match tool {
-        QuickTool::CustomStamp(i) => app.custom_stamps.get(i).map(|stamp| (stamp, custom_line.as_deref())),
+        QuickTool::CustomStamp(i) => app.custom_stamps.get(i).map(|stamp| (stamp, custom_line.as_deref(), custom_overlay.as_ref())),
         _ => None,
     };
     let view_key = view.view_key();

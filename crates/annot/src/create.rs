@@ -2,7 +2,8 @@ use super::draw::draw_appearance;
 use super::lookup::{annot_dict, annot_ref, annots, change_annots, fill_sign_shape, page_ref};
 use super::modify::{free_text_da, n, refuse_undrawable_thai, rich_text, set_part_keys, shape_text_box};
 use super::types::{
-    FLAG_NO_ROTATE, FLAG_NO_ZOOM, FLAG_PRINT, LineEnding, Markup, Meta, NOTE_SIZE, NewAnnotation, OverlayLook, Rgb, Shape, StampGroup, Style,
+    FLAG_NO_ROTATE, FLAG_NO_ZOOM, FLAG_PRINT, LineEnding, Markup, Meta, NOTE_SIZE, NewAnnotation, OverlayLook, Rgb, Shape, StampGroup, StampOverlay,
+    Style,
 };
 use super::{AnnotError, Dict, Document, ObjRef, Object, PdfString, appearance};
 
@@ -311,6 +312,35 @@ pub(crate) fn on_side(rect: [f64; 4], side: Side, end: [f64; 2]) -> bool {
     }
 }
 
+/// The dictionary entries of a custom stamp ([`Shape::CustomStamp`]): its picture, an optional text
+/// line under it, an optional dynamic text overlaid on it, and the counter-rotation for a turned page.
+fn custom_stamp_dict(d: &mut Dict, name: &str, picture: (ObjRef, bool, (f64, f64)), line: Option<&str>, overlay: Option<&StampOverlay>, turn: i64) {
+    let (picture, image, size) = picture;
+    let clean: String = name.chars().filter(char::is_ascii_alphanumeric).collect();
+    d.set(b"Name".to_vec(), Object::name(&format!("PCCustom{clean}")));
+    d.set(b"PCPicture".to_vec(), Object::Ref(picture));
+    d.set(b"PCPictureImage".to_vec(), Object::Bool(image));
+    d.set(b"PCPictureSize".to_vec(), num_array(&[size.0, size.1]));
+    let lined = line.map(str::trim).filter(|l| !l.is_empty());
+    if let Some(l) = lined {
+        d.set(b"PCByLine".to_vec(), PdfString::text(l));
+    }
+    // A dynamic text overlaid on the picture (a date, filled in at placement).
+    if let Some(o) = overlay {
+        d.set(b"PCOverlay".to_vec(), PdfString::text(o.text.trim()));
+        d.set(b"PCOverlayAt".to_vec(), num_array(&o.at));
+        d.set(b"PCOverlaySize".to_vec(), Object::Real(o.size));
+        d.set(b"PCOverlayColor".to_vec(), num_array(&o.color));
+        d.set(b"PCOverlayFont".to_vec(), Object::name(o.font.resource()));
+    }
+    // An image signature's rectangle is in user space; on a turned page its appearance is turned
+    // back (see `appearance::build`), so it reads upright as displayed. A stamp with a line or an
+    // overlaid text is laid out in the displayed box, so it needs the turn too.
+    if (lined.is_some() || overlay.is_some() || (image && matches!(clean.as_str(), "Signature" | "Initials"))) && turn != 0 {
+        d.set(b"PCPictureRotate".to_vec(), Object::Int(turn));
+    }
+}
+
 /// Add a comment; returns its index in the page's `/Annots`.
 pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> Result<usize, AnnotError> {
     let page = page_ref(doc, new.page)?;
@@ -392,25 +422,9 @@ pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> R
             let list = contours.iter().filter(|c| c.len() > 2).map(|c| num_array(&c.iter().flat_map(|p| [p[0], p[1]]).collect::<Vec<_>>())).collect();
             d.set(b"PCOutline".to_vec(), Object::Array(list));
         }
-        Shape::CustomStamp { name, picture, image, size, line, .. } => {
-            let clean: String = name.chars().filter(char::is_ascii_alphanumeric).collect();
-            d.set(b"Name".to_vec(), Object::name(&format!("PCCustom{clean}")));
-            d.set(b"PCPicture".to_vec(), Object::Ref(*picture));
-            d.set(b"PCPictureImage".to_vec(), Object::Bool(*image));
-            d.set(b"PCPictureSize".to_vec(), num_array(&[size.0, size.1]));
-            let lined = line.as_deref().map(str::trim).filter(|l| !l.is_empty());
-            if let Some(l) = lined {
-                d.set(b"PCByLine".to_vec(), PdfString::text(l));
-            }
-            // An image signature's rectangle is in user space; on a turned page its appearance is
-            // turned back (see `appearance::build`), so it reads upright as displayed. A stamp
-            // with a line is laid out in the displayed box, so it needs the turn too.
-            if lined.is_some() || (*image && matches!(clean.as_str(), "Signature" | "Initials")) {
-                let turn = pdfcraft_model::pages(doc).get(new.page).map_or(0, |p| p.rotation(doc));
-                if turn != 0 {
-                    d.set(b"PCPictureRotate".to_vec(), Object::Int(turn));
-                }
-            }
+        Shape::CustomStamp { name, picture, image, size, line, overlay, .. } => {
+            let turn = pdfcraft_model::pages(doc).get(new.page).map_or(0, |p| p.rotation(doc));
+            custom_stamp_dict(&mut d, name, (*picture, *image, *size), line.as_deref(), overlay.as_ref(), turn);
         }
         Shape::Ink { strokes } | Shape::FreehandHighlight { strokes } | Shape::Signature { strokes } => {
             d.set(b"C".to_vec(), rgb(style.color));

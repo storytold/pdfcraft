@@ -655,9 +655,19 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             }
             note_skipped(doc, &report);
         }
-        Edit::AddCustomStamp { page, rect, name, file, author, line } => {
-            let src = mark_source(doc, file)?;
+        Edit::AddCustomStamp { page, rect, name, file, author, line, overlay, transparent, crop_to_content } => {
+            let src = mark_source(doc, file, *transparent, *crop_to_content)?;
             let line = line.as_deref().map(str::trim).filter(|l| !l.is_empty()).map(|l| l.chars().take(crate::MAX_STAMP_LINE).collect::<String>());
+            let overlay = overlay.as_ref().and_then(|o| {
+                let text: String = o.text.trim().chars().take(crate::MAX_STAMP_LINE).collect();
+                if text.is_empty() {
+                    return None;
+                }
+                let at = [o.at[0].clamp(0.0, 1.0), o.at[1].clamp(0.0, 1.0)];
+                let size = o.size.clamp(0.01, 1.0);
+                let color = o.color.map(|c| c.clamp(0.0, 1.0));
+                Some(pdfcraft_annot::StampOverlay { text, at, size, color, font: o.font })
+            });
             let picture = (src.size.0.max(1.0), src.size.1.max(1.0));
             // A text line adds its band under the picture, and widens the stamp to fit (#1741).
             let (sw, sh) = pdfcraft_annot::custom_stamp_size(picture, line.as_deref());
@@ -672,7 +682,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             } else {
                 fit_picture(*rect, dw, dh)
             };
-            let shape = Shape::CustomStamp { rect, name: name.clone(), picture: src.xobject, image: src.image, size: picture, line };
+            let shape = Shape::CustomStamp { rect, name: name.clone(), picture: src.xobject, image: src.image, size: picture, line, overlay };
             let style = pdfcraft_annot::Style::default_for(&shape);
             let new = NewAnnotation { page: *page, shape, style, contents: name.clone(), author: author.clone() };
             let index = pdfcraft_annot::add_annotation(doc, &new, &cx.meta())?;
@@ -983,14 +993,14 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         Edit::AddWatermark { pages, settings, replace, file } => {
             let mut s = settings.clone();
             if let Some(f) = file {
-                s.source = Some(mark_source(doc, f)?);
+                s.source = Some(mark_source(doc, f, false, false)?);
             }
             pdfcraft_edit::add_watermark(doc, pages, &s, *replace)?
         }
         Edit::AddBackground { pages, settings, replace, file } => {
             let mut s = settings.clone();
             if let Some(f) = file {
-                s.source = Some(mark_source(doc, f)?);
+                s.source = Some(mark_source(doc, f, false, false)?);
             }
             pdfcraft_edit::add_background(doc, pages, &s, *replace)?
         }

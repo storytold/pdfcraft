@@ -903,6 +903,21 @@ impl Automation {
         let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let name = a.opt_str("name")?.map(str::to_owned).unwrap_or_else(|| file.rsplit_once('.').map_or(file.clone(), |(s, _)| s.to_owned()));
         let author = a.opt_str("author")?.unwrap_or(DEFAULT_AUTHOR).to_string();
+        // A dynamic text overlaid on the picture (a date): `{name}`, `{date}` and `{time}` filled in now.
+        let overlay = match a.opt_str("overlay")? {
+            Some(t) if !t.trim().is_empty() => {
+                let at = a.need::<2>("overlay_at", "the overlay's centre [x, y], each 0–1 of the picture")?;
+                let size = a.opt_num("overlay_size")?.unwrap_or(0.08);
+                let color = a.nums::<3>("overlay_color")?.unwrap_or([0.0, 0.0, 0.0]);
+                let font = match a.opt_str("overlay_font")?.map(str::to_ascii_lowercase).as_deref() {
+                    Some("times") | Some("times-roman") | Some("tiro") => pdfcraft_engine::OverlayFont::Times,
+                    Some("courier") | Some("cour") => pdfcraft_engine::OverlayFont::Courier,
+                    _ => pdfcraft_engine::OverlayFont::Helvetica,
+                };
+                Some(pdfcraft_engine::StampOverlay { text: self.session().stamp_line(t, &author), at, size, color, font })
+            }
+            _ => None,
+        };
         let edit = Edit::AddCustomStamp {
             page,
             rect,
@@ -913,13 +928,18 @@ impl Automation {
                 page: a.opt_int("file_page")?.unwrap_or(1).max(1) as usize - 1,
             },
             line: None,
+            overlay,
+            // A stamp sits on the page by default: a PDF page's own white backdrop is dropped.
+            transparent: a.opt_bool("transparent")?.unwrap_or(true),
+            // A seal drawn on a letter page can be stamped at the seal's size and centre.
+            crop_to_content: a.opt_bool("crop_to_content")?.unwrap_or(false),
             author: author.clone(),
         };
         // A dynamic line (#1741): `{name}`, `{date}` and `{time}` filled in now.
         let edit = match (edit, a.opt_str("line")?) {
-            (Edit::AddCustomStamp { page, rect, name, file, author, .. }, Some(t)) if !t.trim().is_empty() => {
+            (Edit::AddCustomStamp { page, rect, name, file, author, overlay, transparent, crop_to_content, .. }, Some(t)) if !t.trim().is_empty() => {
                 let line = Some(self.session().stamp_line(t, &author));
-                Edit::AddCustomStamp { page, rect, name, file, author, line }
+                Edit::AddCustomStamp { page, rect, name, file, author, line, overlay, transparent, crop_to_content }
             }
             (edit, _) => edit,
         };

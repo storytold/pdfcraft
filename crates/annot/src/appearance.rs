@@ -572,14 +572,29 @@ pub(crate) fn helvetica_resource() -> Object {
 /// `/Font` resources naming one standard face with WinAnsiEncoding, under the resource name
 /// [`crate::text_style::resource_name`] gives it (`/Helv` for Helvetica).
 fn font_resources(face: pdfcraft_fonts::Std14) -> Dict {
+    let mut fonts = Dict::new();
+    put_font(&mut fonts, face);
+    fonts
+}
+
+/// Add `face` (a standard font with WinAnsiEncoding) to a `/Font` resource dictionary, under the
+/// resource name [`crate::text_style::resource_name`] gives it (`/Helv` for Helvetica).
+fn put_font(fonts: &mut Dict, face: pdfcraft_fonts::Std14) {
     let mut font = Dict::new();
     font.set(b"Type".to_vec(), Object::name("Font"));
     font.set(b"Subtype".to_vec(), Object::name("Type1"));
     font.set(b"BaseFont".to_vec(), Object::name(face.base_font()));
     font.set(b"Encoding".to_vec(), Object::name("WinAnsiEncoding"));
-    let mut fonts = Dict::new();
     fonts.set(crate::text_style::resource_name(face).as_bytes().to_vec(), Object::Dict(font));
-    fonts
+}
+
+/// The standard-14 face a stamp overlay's font draws in.
+fn overlay_face(font: crate::OverlayFont) -> pdfcraft_fonts::Std14 {
+    match font {
+        crate::OverlayFont::Helvetica => pdfcraft_fonts::Std14::Helvetica,
+        crate::OverlayFont::Times => pdfcraft_fonts::Std14::TimesRoman,
+        crate::OverlayFont::Courier => pdfcraft_fonts::Std14::Courier,
+    }
 }
 
 /// Where a caret and its paragraph symbol go within `rect`: the box the caret is drawn in, and for
@@ -1264,10 +1279,10 @@ fn draw_stamp(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawing) -
         return Some(form(rect, c.as_bytes(), res));
     }
     // A custom stamp: its picture (an image, or a form mapped to /PCPictureSize) fills
-    // the rectangle. An image signature or a stamp with a line added to a turned page
-    // (`/PCPictureRotate`) gets
-    // the standard counter-rotation as its form `/Matrix`: viewers fit the turned
-    // bounding box to `/Rect` (ISO 32000-2 §12.5.5), so it reads upright as displayed.
+    // the rectangle. An image signature or a stamp with text (a line under the picture, or a
+    // dynamic date overlaid on it) added to a turned page (`/PCPictureRotate`) gets the
+    // standard counter-rotation as its form `/Matrix`: viewers fit the turned bounding box to
+    // `/Rect` (ISO 32000-2 §12.5.5), so it reads upright as displayed.
     if let Some(pic) = d.get(b"PCPicture").and_then(Object::as_ref) {
         let image = matches!(d.get(b"PCPictureImage"), Some(Object::Bool(true)));
         let size = nums(d, b"PCPictureSize").and_then(|s| match s.as_slice() {
@@ -1275,14 +1290,29 @@ fn draw_stamp(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawing) -
             _ => None,
         });
         // A text line (#1741) takes the bottom of the rectangle, and the picture keeps its
-        // shape, centred above it. Without one the picture fills the rectangle.
+        // shape, centred above it. A dynamic text overlaid on the picture (a date, /PCOverlay)
+        // is drawn on top of it. Without either the picture fills the rectangle.
         let line = d.get(b"PCByLine").and_then(Object::as_string).map(PdfString::to_text).filter(|l| !l.trim().is_empty());
+        let overlay = d.get(b"PCOverlay").and_then(Object::as_string).map(PdfString::to_text).filter(|t| !t.trim().is_empty()).and_then(|text| {
+            let at = nums(d, b"PCOverlayAt").and_then(|a| match a.as_slice() {
+                [x, y] if x.is_finite() && y.is_finite() => Some([*x, *y]),
+                _ => None,
+            })?;
+            let size = d.get(b"PCOverlaySize").and_then(Object::as_f64).filter(|s| s.is_finite() && *s > 0.0)?;
+            let color = nums(d, b"PCOverlayColor").and_then(|c| match c.as_slice() {
+                [r, g, b] if r.is_finite() && g.is_finite() && b.is_finite() => Some([*r, *g, *b]),
+                _ => None,
+            })?;
+            let font = d.name(b"PCOverlayFont").and_then(|n| std::str::from_utf8(n).ok()).map(crate::OverlayFont::from_resource).unwrap_or_default();
+            Some((text, at, size, color, font))
+        });
         let turn = picture_turn(d);
-        // A lined stamp on a quarter-turned page is laid out in its displayed box (the
+        // A stamp with text on a quarter-turned page is laid out in its displayed box (the
         // rectangle with its sides swapped) and turned into `/Rect` by the `/Matrix` below.
         // Laid out in user space, the viewer's fit of the turned box to `/Rect` would scale
-        // the two displayed axes differently and squash the picture and its line.
-        let bbox = if line.is_some() && matches!(turn, 90 | 270) { [0.0, 0.0, rect[3] - rect[1], rect[2] - rect[0]] } else { rect };
+        // the two displayed axes differently and squash the picture and its text.
+        let has_text = line.is_some() || overlay.is_some();
+        let bbox = if has_text && matches!(turn, 90 | 270) { [0.0, 0.0, rect[3] - rect[1], rect[2] - rect[0]] } else { rect };
         let [x0, y0, x1, y1] = bbox;
         let band = if line.is_some() { (y1 - y0) * crate::CUSTOM_LINE_BAND } else { 0.0 };
         let (w, h) = (x1 - x0, y1 - y0 - band);
@@ -1301,8 +1331,24 @@ fn draw_stamp(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawing) -
             _ => picture_place([x0, y0 + band, x1, y1], image, size)?,
         };
         c.push_str(&format!("q {place} /Pic Do Q\n"));
-        // Bytes from here: the line is WinAnsi, not UTF-8.
+        // Bytes from here: the text is WinAnsi, not UTF-8.
         let mut content = std::mem::take(c).into_bytes();
+        if let Some((text, at, size_share, color, font)) = &overlay {
+            // The picture fills [x0, y0 + band, x1, y1] here, so the overlay's centre maps into it.
+            // The date is drawn at its relative size unless that would run past the picture's width.
+            let face = overlay_face(*font);
+            let mut fs = *size_share * h;
+            let tw = text_width_in(face, text, fs);
+            if tw > w - 4.0 && tw > 0.0 {
+                fs *= ((w - 4.0) / tw).max(0.0);
+            }
+            let (cx, cy) = (x0 + at[0] * w, y0 + band + at[1] * h);
+            let tw = text_width_in(face, text, fs);
+            let (tx, ty) = (cx - tw / 2.0, cy - fs * 0.35);
+            content.extend(format!("BT\n{}/{} {} Tf\n1 0 0 1 {} {} Tm ", rg(*color), font.resource(), n(fs), n(tx), n(ty)).bytes());
+            content.extend(literal(&win_ansi(text)));
+            content.extend_from_slice(b" Tj\nET\n");
+        }
         if let Some(l) = &line {
             // Centred in the band, at its usual size unless the stamp was made narrower.
             let mut size = band * crate::CUSTOM_LINE_TEXT;
@@ -1315,20 +1361,24 @@ fn draw_stamp(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawing) -
             content.extend(format!("BT\n0.2 0.2 0.2 rg\n/Helv {} Tf\n1 0 0 1 {} {} Tm ", n(size), n(x0 + (w - tw) / 2.0), n(ty)).bytes());
             content.extend(literal(&win_ansi(l)));
             content.extend_from_slice(b" Tj\nET\n");
-            let mut f = Dict::new();
-            f.set(b"Type".to_vec(), Object::name("Font"));
-            f.set(b"Subtype".to_vec(), Object::name("Type1"));
-            f.set(b"BaseFont".to_vec(), Object::name("Helvetica"));
-            f.set(b"Encoding".to_vec(), Object::name("WinAnsiEncoding"));
+        }
+        if has_text {
+            // The text line under the picture draws in Helvetica; an overlay draws in its own face.
+            // Both resources are registered when both are drawn, so neither references a missing font.
             let mut fonts = Dict::new();
-            fonts.set(b"Helv".to_vec(), Object::Dict(f));
+            if line.is_some() {
+                put_font(&mut fonts, pdfcraft_fonts::Std14::Helvetica);
+            }
+            if let Some((_, _, _, _, face)) = &overlay {
+                put_font(&mut fonts, overlay_face(*face));
+            }
             res.set(b"Font".to_vec(), Object::Dict(fonts));
         }
         let mut xo = Dict::new();
         xo.set(b"Pic".to_vec(), Object::Ref(pic));
         res.set(b"XObject".to_vec(), Object::Dict(xo));
         let mut stream = form(bbox, &content, res);
-        if (image || line.is_some()) && turn != 0 {
+        if (image || has_text) && turn != 0 {
             // The page's view matrix without its offset: display axes in user space.
             let m = pdfcraft_model::view_matrix_for(turn, [0.0; 4]);
             let matrix = [m[0], m[1], m[2], m[3], 0.0, 0.0];
