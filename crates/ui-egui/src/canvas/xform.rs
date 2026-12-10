@@ -137,7 +137,8 @@ impl PageXform {
     pub(crate) fn upright_to_screen(&self, p: &pdfcraft_render::PageInfo, rect: [f64; 4], turn: i64, at: [f64; 2]) -> Pos2 {
         let [a, b, c, d, e, f] = pdfcraft_model::view_matrix_for(turn, rect);
         let (x, y) = (a * at[0] + c * at[1] + e, b * at[0] + d * at[1] + f);
-        let q = p.user_to_view(x as f32, y as f32);
+        // In f64 until view space: absolute user coordinates far from the origin round in f32.
+        let q = p.user_to_view_f64(x, y).map(|v| v as f32);
         self.norm_to_screen(q[0] / self.pw, q[1] / self.ph)
     }
     pub fn norm_to_screen(&self, u: f32, v: f32) -> Pos2 {
