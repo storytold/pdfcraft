@@ -8509,6 +8509,33 @@ fn dont_show_again_on_the_pages_delete_ask_deletes_without_asking_after() {
     assert_eq!(page_texts(h.state()).len(), 5);
 }
 
+/// "Don't show again" on a delete that is refused, because the document changed behind the
+/// open ask, turns nothing off: nothing was deleted, so the next delete asks again.
+#[test]
+fn dont_show_again_on_a_refused_delete_still_asks_next_time() {
+    let mut h = pages_panel(5);
+    let ctx = h.ctx.clone();
+    h.state_mut().views[0].select_pages(&[0]);
+    h.run_steps(2);
+    assert!(h.execute("page.delete"));
+    h.run_steps(3);
+    h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![1], degrees: 90 });
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Don't show again").click();
+    h.run_steps(2);
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    assert_eq!(page_texts(h.state()).len(), 5, "the changed document deletes nothing");
+    assert!(!h.state().delete_pages_unasked, "a refused delete leaves the question on");
+
+    h.state_mut().views[0].select_pages(&[0]);
+    h.run_steps(2);
+    assert!(h.execute("page.delete"));
+    h.run_steps(3);
+    assert!(crate::support::dialog_open(&h), "the ask opens again");
+    assert_eq!(page_texts(h.state()).len(), 5);
+}
+
 /// "Don't show again" with Cancel turns nothing off: the next delete asks again.
 #[test]
 fn dont_show_again_with_cancel_on_the_pages_delete_ask_still_asks_next_time() {

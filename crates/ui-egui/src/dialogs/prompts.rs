@@ -221,9 +221,10 @@ impl PdfCraftApp {
                 self.prompts.delete_pages = None;
                 match result {
                     DialogResult::Ok(answer) if answer.choice == PromptChoice::Proceed => {
-                        // "Don't show again" lasts until the app closes; it is not saved.
-                        self.delete_pages_unasked |= answer.skip;
-                        self.confirm_delete_pages(ctx);
+                        // "Don't show again" lasts until the app closes; it is not saved. A delete that was
+                        // refused (the document changed behind the dialog) leaves the question on.
+                        let deleted = self.confirm_delete_pages(ctx);
+                        self.delete_pages_unasked |= answer.skip && deleted;
                     }
                     _ => self.delete_pages_draft = None,
                 }
