@@ -58,8 +58,9 @@ let layer = visible_text_layer(&placed, &plan);          // visible text: the ed
   label was boxed as a word, or with the label a millimetre away, and read as letters (`[`,
   `[]`, `I`, `O`, `X`, `ITerrasse`, `[XExploitation`). Once the detector has found the words, a
   closed outline of four straight strokes 0.85 to 2 median word heights on a side, square to
-  within a fifth, no thicker than a quarter of a word height, with paper beyond each stroke and
-  mostly paper inside (`squares`) takes the paper grey inside it, together with the cross or
+  within a fifth, no thicker than a quarter of a word height, with paper beyond each stroke, a
+  quarter of a word height of paper on each side (a bold capital shaped like a box has its
+  neighbours at letter spacing) and mostly paper inside (`squares`) takes the paper grey inside it, together with the cross or
   tick drawn to its frame, and the words are read again from that copy in the boxes found, each
   box that held a square shrunk to the ink left in it. Ink in the square that does not touch
   the frame stays and is read on its own, since a letter boxed as a drawing's datum symbol is

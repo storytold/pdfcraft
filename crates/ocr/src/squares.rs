@@ -19,8 +19,11 @@
 //! is seven tenths of a word height at most; a capital O or D bulges past any row that could
 //! be its top stroke, where a square's stroke is its edge, with paper beyond it; a filled
 //! square (a bullet, a black cell) is not hollow; a table's cells are bounded by rules many
-//! word heights long. A ragged edge, or a tick's tail a few pixels out of the square, goes with
-//! the square; a letter against the square, with no paper between, leaves both as they are.
+//! word heights long; a bold slab-serif capital that is a closed square (a D with a flat bowl,
+//! an E whose serifs close it) has its neighbours at letter spacing, a fifth of a word height,
+//! where a checkbox has [`CLEAR_BESIDE`] word heights of paper on each side. A ragged edge, or
+//! a tick's tail a few pixels out of the square, goes with the square; a letter against the
+//! square, with no paper between, leaves both as they are.
 //! Only the models' copy changes: the page, the word boxes and the editing cover see the
 //! squares as they are.
 
@@ -46,6 +49,12 @@ const INSIDE_INK_MAX: usize = 50;
 /// margin) for the side to be the shape's edge: a letter's bowl bulges past the row where it
 /// is widest, a square's stroke is its edge.
 const OUTSIDE_INK_MAX: usize = 10;
+/// The paper beside a checkbox, on both sides, in word heights: a letter sits at letter
+/// spacing from its neighbours, a fifth of a word height or less, where a form's checkbox has a
+/// millimetre of paper beside it (a third of a word height beside 10 pt lettering, more beside
+/// smaller print). A bold slab-serif capital — a D with a flat bowl, an E whose serifs close
+/// it — is a closed square with thin strokes and paper inside, and only its neighbours tell.
+const CLEAR_BESIDE: f32 = 0.25;
 /// How many pixels a scan's edges stray, which the sides and the corners are allowed.
 const RAGGED: usize = 2;
 /// Ink is darker than this percentage of the paper's grey (the page's median).
@@ -123,11 +132,13 @@ pub(crate) fn ink_bounds(pixels: &[u8], width: u32, channels: usize, threshold: 
     Some([left.saturating_sub(RAGGED).max(x0), top.saturating_sub(RAGGED).max(y0), (right + RAGGED).min(x1), (bottom + RAGGED).min(y1)])
 }
 
-/// The side and the stroke that make a checkbox, in pixels.
+/// The side, the stroke and the paper beside it that make a checkbox, in pixels.
 struct Limits {
     min_side: usize,
     max_side: usize,
     max_thick: usize,
+    /// The columns of paper wanted on each side of the square, from its edge.
+    clear: usize,
 }
 
 impl Limits {
@@ -136,6 +147,7 @@ impl Limits {
             min_side: ((MIN_SIDE * word_height).round() as usize).max(4),
             max_side: ((MAX_SIDE * word_height).round() as usize).max(4),
             max_thick: ((MAX_THICK * word_height).round() as usize).max(1),
+            clear: ((CLEAR_BESIDE * word_height).round() as usize).max(RAGGED + 1),
         }
     }
 }
@@ -233,7 +245,8 @@ impl Page<'_> {
     /// The checkbox whose top stroke is the run `x0..x1` on row `y`, if that is what the run
     /// is: a top stroke no thicker than a checkbox's, two sides running down from its ends as
     /// far as it is long (to within [`SQUARE`]), both as thin, a bottom stroke joining them,
-    /// paper beyond each of the four, and paper, or a cross or a tick, inside.
+    /// paper beyond each of the four and for a while beside it, and paper, or a cross or a
+    /// tick, inside.
     fn square_under(&self, x0: usize, x1: usize, y: usize, limits: &Limits) -> Option<Square> {
         let len = x1 - x0;
         let cap = limits.max_thick + RAGGED + 1;
@@ -273,12 +286,14 @@ impl Page<'_> {
         // nearly all the way across.
         let y1 = y + side;
         let bottom = (y1.saturating_sub(RAGGED + 1)..y1).rev().find(|&row| self.ink_along_row(x0, x1, row) * 100 >= len * EDGE_COVER)?;
-        // Paper below the bottom stroke and beside the sides, past the ragged margin: the
-        // strokes are the shape's edges, and nothing touches the square.
-        let clear_column = |x: usize| (y..=bottom).filter(|&row| self.ink(x, row)).count() * 100 <= side * OUTSIDE_INK_MAX;
+        // Paper below the bottom stroke, past the ragged margin, and beside the sides for
+        // `clear` columns: the strokes are the shape's edges, and no letter sits at letter
+        // spacing from the square, as the letters of a word sit from a bold capital shaped like
+        // one. A column off the page is paper.
+        let clear_column = |x: usize| x >= self.w || (y..=bottom).filter(|&row| self.ink(x, row)).count() * 100 <= side * OUTSIDE_INK_MAX;
         if (bottom + RAGGED + 1 < self.h && !clear_row(bottom + RAGGED + 1))
-            || (x0 > RAGGED && !clear_column(x0 - RAGGED - 1))
-            || !clear_column(x1 + RAGGED)
+            || !(x0.saturating_sub(limits.clear)..x0).all(clear_column)
+            || !(x1..x1 + limits.clear).all(clear_column)
         {
             return None;
         }
@@ -521,6 +536,29 @@ mod tests {
         hollow(&mut rgb, 20, 20, 30, 3);
         assert!(erase_squares(&rgb.0, 120, 120, 3, WORD).is_none(), "the wrong channel count describes no image");
         assert!(erase_squares(&rgb.0, 120, 120, 1, f32::NAN).is_none());
+    }
+
+    #[test]
+    fn a_square_with_a_neighbour_at_letter_spacing_is_a_letter() {
+        // A bold slab-serif capital that closes into a 30 px box, with the next letter's stem
+        // 4 px away (letter spacing); the same box with the stem 12 px away is a checkbox
+        // beside its label.
+        let mut img = page(200, 100, 255);
+        hollow(&mut img, 20, 30, 30, 3);
+        fill(&mut img, 54, 32, 4, 26, 0);
+        assert!(erased(&img, WORD).is_none(), "a letter of a word");
+        let mut img = page(200, 100, 255);
+        hollow(&mut img, 20, 30, 30, 3);
+        fill(&mut img, 62, 32, 4, 26, 0);
+        let out = erased(&img, WORD).expect("a checkbox before its label");
+        assert_eq!(ink_in(&out, 10, 20, 60, 70), 0);
+        assert_eq!(ink_in(&out, 60, 20, 70, 70), ink_in(&img, 60, 20, 70, 70));
+        // A checkbox at the page's edge has paper there.
+        let mut img = page(200, 100, 255);
+        hollow(&mut img, 0, 30, 30, 3);
+        hollow(&mut img, 170, 30, 30, 3);
+        let out = erased(&img, WORD).expect("checkboxes at both edges");
+        assert_eq!(ink_in(&out, 0, 20, 200, 70), 0);
     }
 
     #[test]

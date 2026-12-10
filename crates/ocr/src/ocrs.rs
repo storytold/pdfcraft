@@ -414,9 +414,9 @@ mod tests {
                 }
             }
         };
-        // A ticked checkbox the letters' height (28 px), 3 px stroke, 8 px before the H: a
-        // millimetre at 200 dpi.
-        let (bx, by, side, t) = (x0 - 8 - 28, y0, 28u32, 3u32);
+        // A ticked checkbox the letters' height (28 px), 3 px stroke, 10 px before the H: a
+        // millimetre and a quarter at 200 dpi.
+        let (bx, by, side, t) = (x0 - 10 - 28, y0, 28u32, 3u32);
         fill(bx, by, side, t);
         fill(bx, by + side - t, side, t);
         fill(bx, by, t, side);
