@@ -22,7 +22,15 @@ struct Active {
     page: usize,
     bounds: Rect,
     start: Pos2,
+    /// The free corner where the pointer is, before clamping: scrolling the page past a still
+    /// pointer must not lose it, so every read clamps against the current page bounds.
     end: Pos2,
+}
+
+impl Active {
+    fn corner(&self) -> Pos2 {
+        pos2(self.end.x.clamp(self.bounds.left(), self.bounds.right()), self.end.y.clamp(self.bounds.top(), self.bounds.bottom()))
+    }
 }
 
 impl PageBoxDrag {
@@ -48,13 +56,12 @@ impl PageBoxDrag {
         let scale = now.size() / a.bounds.size();
         a.start = now.min + (a.start - a.bounds.min) * scale;
         a.bounds = now;
-        a.end = pos2(a.end.x.clamp(now.left(), now.right()), a.end.y.clamp(now.top(), now.bottom()));
     }
 
-    /// Moves the free corner to `at`, clamped to the page.
+    /// Moves the free corner to `at`; the page bounds clamp it whenever it is read.
     pub(crate) fn drag(&mut self, at: Pos2) {
         if let Some(a) = &mut self.active {
-            a.end = pos2(at.x.clamp(a.bounds.left(), a.bounds.right()), at.y.clamp(a.bounds.top(), a.bounds.bottom()));
+            a.end = at;
         }
     }
 
@@ -62,7 +69,7 @@ impl PageBoxDrag {
     /// drag gives nothing), in the unit of the press.
     pub(crate) fn release(&mut self, min: f32) -> Option<(usize, Rect)> {
         let a = self.active.take()?;
-        let rect = Rect::from_two_pos(a.start, a.end);
+        let rect = Rect::from_two_pos(a.start, a.corner());
         (rect.width() >= min && rect.height() >= min).then_some((a.page, rect))
     }
 
@@ -78,7 +85,7 @@ impl PageBoxDrag {
 
     /// The page's rectangle and the dragged rectangle, while dragging.
     pub(crate) fn current(&self) -> Option<(Rect, Rect)> {
-        self.active.as_ref().map(|a| (a.bounds, Rect::from_two_pos(a.start, a.end)))
+        self.active.as_ref().map(|a| (a.bounds, Rect::from_two_pos(a.start, a.corner())))
     }
 
     /// Outlines the dragged rectangle with marching ants, in a paint call.
