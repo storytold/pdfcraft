@@ -15,7 +15,7 @@ use craft::ui::layout_components::{Grid, Row, Stack};
 use craft::ui::pickers::Select;
 use craft::ui::runtime::commands::focus_within;
 use craft::ui::sections::Panel;
-use craft::ui::text::NumberField;
+use craft::ui::text::{NumberField, TextField};
 use egui::{Id, Ui};
 use pdfcraft_engine::ocr::{EngineChoice, MergeStrategy, OutputMode};
 
@@ -235,9 +235,20 @@ fn options_bar(app: &mut PdfCraftApp, ui: &mut Ui, n: &mut Intents) {
             (&mut d.deskew, tl!("Deskew"), tl!("Straightens skewed text lines before reading")),
             (&mut d.denoise, tl!("Denoise"), tl!("A 3×3 median filter against scan speckle")),
             (&mut d.binarize, tl!("Binarize"), tl!("Sauvola binarization: ink to black, paper to white")),
+            (
+                &mut d.sparse_text,
+                tl!("Sparse text"),
+                tl!("Tesseract reads text wherever it lies (drawings, forms, labels); the built-in engine is unaffected"),
+            ),
         ] {
             Checkbox::new(Bind::bound(flag)).label(label).tooltip(format!("{label} \u{2014} {why}")).show(ui);
         }
+        // Tesseract's whitelist; empty reads every character. The built-in engine is unaffected.
+        TextField::new(tl!("Only these characters"), Bind::bound(&mut d.allowed_chars))
+            .placeholder(crate::i18n::fmt(tl!("All (for dimensions try {chars})"), &[("chars", pdfcraft_ocr::DIMENSION_CHARS)]))
+            .limit(pdfcraft_ocr::MAX_WHITELIST_CHARS)
+            .width_chars(28)
+            .show(ui);
     };
     let mut scope = |ui: &mut Ui| {
         RadioGroup::new(tl!("Pages to read"), Bind::bound(&mut d.pages)).show(ui, |ui, _| {
