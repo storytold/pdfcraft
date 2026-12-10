@@ -110,6 +110,16 @@ fn for_each_content_entry(doc: &Document, page: &pdfcraft_model::Page, mut visit
     });
 }
 
+/// The unit an item's `/PCAdded` coordinates were written in: the `/UserUnit` it records, or 1 for
+/// items written before display space followed `/UserUnit`.
+pub(crate) fn recorded_unit(doc: &Document, params: &Dict) -> f64 {
+    params
+        .get(b"UserUnit")
+        .and_then(|u| doc.resolve(u).as_f64())
+        .filter(|u| u.is_finite() && *u >= 1.0)
+        .map_or(1.0, |u| u.min(pdfcraft_model::MAX_USER_UNIT))
+}
+
 /// Finds page marks and editable added content in one pass over the page content entries.
 pub fn scan_markers(doc: &Document) -> MarkerScan {
     let mut scan = MarkerScan::default();
