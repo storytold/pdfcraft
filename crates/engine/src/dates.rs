@@ -604,13 +604,17 @@ pub fn use_form_date_language(code: &str) {
 }
 
 /// The characters of `text` that Fill & Sign can't write into a PDF yet, each once. Its text is
-/// drawn in Helvetica with WinAnsi encoding (Western European letters), so anything else (`ř`,
-/// Japanese, Chinese) would become `?` in the file.
+/// drawn in Helvetica with WinAnsi encoding (Western European letters), with Thai and the Latin,
+/// Greek and Cyrillic letters WinAnsi lacks (`ř`, `Γ`) from the faces text boxes draw them with,
+/// so anything else (Japanese, Chinese) would become `?` in the file.
 pub fn unwritable(text: &str) -> String {
+    use pdfcraft_fonts::shaped_text::{fallback_pieces, is_thai, latin_fallback};
+    let fallback = |c: char| is_thai(c) || latin_fallback(c);
+    let shaped = text.chars().any(fallback) && fallback_pieces(text, true, true).is_ok();
     let mut out = String::new();
     for c in text.chars() {
         let mut buf = [0u8; 4];
-        if c != '?' && pdfcraft_fonts::win_ansi(c.encode_utf8(&mut buf)) == b"?" && !out.contains(c) {
+        if c != '?' && !(shaped && fallback(c)) && pdfcraft_fonts::win_ansi(c.encode_utf8(&mut buf)) == b"?" && !out.contains(c) {
             out.push(c);
         }
     }
@@ -772,7 +776,7 @@ impl Session {
         match unwritable(&text) {
             bad if bad.is_empty() => Ok(text),
             bad => Err(format!(
-                "\"{text}\" can't be written into the PDF yet: Fill & Sign text is Western European only ({bad}); pick a numeric format such as dd.mm.yyyy"
+                "\"{text}\" can't be written into the PDF yet: Fill & Sign's fonts can't draw {bad}; pick a numeric format such as dd.mm.yyyy"
             )),
         }
     }
@@ -996,10 +1000,10 @@ mod tests {
         assert_eq!(s.today_text(None, None).as_deref(), Ok("noiembrie 2023"));
         s.set_date_format("ddd, d mmm").unwrap();
         assert_eq!(s.today_text(None, None).as_deref(), Ok("mar., 14 nov."));
-        // `14 noiembrie 2023` is WinAnsi; the weekday `marți` (ț, comma below) is not, so Fill & Sign refuses that format.
+        // `14 noiembrie 2023` is WinAnsi; the weekday `marți` (ț, comma below) is not, and Fill &
+        // Sign draws it from the bundled Inter face (#9538), so that format is written as spelled.
         assert_eq!(s.today_text_for_pdf(Some("d mmmm yyyy"), Some("ro")).as_deref(), Ok("14 noiembrie 2023"));
-        let e = s.today_text_for_pdf(Some("dddd d mmmm yyyy"), Some("ro")).unwrap_err();
-        assert!(e.contains("can't be written into the PDF yet"), "{e}");
+        assert_eq!(s.today_text_for_pdf(Some("dddd d mmmm yyyy"), Some("ro")), s.today_text(Some("dddd d mmmm yyyy"), Some("ro")));
     }
 
     #[test]
@@ -1013,17 +1017,17 @@ mod tests {
         assert_eq!(s.today_text(None, None).as_deref(), Ok("Tháng 11 2023"));
         s.set_date_format("ddd, d mmm").unwrap();
         assert_eq!(s.today_text(None, None).as_deref(), Ok("T3, 14 Thg 11"));
-        // Encoding follows the spelled text: `14 tháng 11 2023` is WinAnsi-representable;
-        // a weekday name such as `Thứ Ba` is not, so Fill & Sign refuses that format.
+        // Encoding follows the spelled text: `14 tháng 11 2023` is WinAnsi-representable; a
+        // weekday name such as `Thứ Ba` is not, and Fill & Sign draws it from the bundled Inter
+        // face (#9538), so that format is written as spelled.
         assert_eq!(s.today_text_for_pdf(Some("d mmmm yyyy"), Some("vi")).as_deref(), Ok("14 tháng 11 2023"));
-        let e = s.today_text_for_pdf(Some("dddd d mmmm yyyy"), Some("vi")).unwrap_err();
-        assert!(e.contains("can't be written into the PDF yet") && e.contains("dd.mm.yyyy"), "{e}");
+        assert_eq!(s.today_text_for_pdf(Some("dddd d mmmm yyyy"), Some("vi")), s.today_text(Some("dddd d mmmm yyyy"), Some("vi")));
         assert!(s.today_text_for_pdf(Some("dd.mm.yyyy"), Some("vi")).is_ok());
     }
 
     #[test]
     fn dates_the_pdf_cannot_hold_are_refused_not_damaged() {
-        assert_eq!(unwritable("8. října 2026"), "ř");
+        assert_eq!(unwritable("8. října 2026"), "", "ř is drawn from the bundled Inter face (#9538)");
         assert_eq!(unwritable("2026年10月8日"), "年月日");
         assert_eq!(unwritable("sábado, 7 de março – 2026?"), "", "Western European, dashes and ? are fine");
         assert_eq!(unwritable("lørdag 7. mars, søn. 8. mai (æøå ÆØÅ)"), "", "Norwegian letters are Western European");

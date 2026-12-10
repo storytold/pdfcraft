@@ -466,9 +466,7 @@ impl Texts {
             String::new()
         } else {
             i18n::fmt(
-                tl!(
-                    "{chars} can't be written into the PDF yet: Fill & Sign text is Western European only. Pick a numeric format such as dd.mm.yyyy."
-                ),
+                tl!("{chars} can't be written into the PDF yet: Fill & Sign's fonts can't draw them. Pick a numeric format such as dd.mm.yyyy."),
                 &[("chars", &bad)],
             )
         };
