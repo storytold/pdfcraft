@@ -857,6 +857,7 @@ mod tests {
         SignatureInfo {
             field: field.into(),
             signed: true,
+            read_only: false,
             page: Some(0),
             rect: Some([200.0, 600.0, 400.0, 720.0]),
             visible: true,
@@ -1529,7 +1530,7 @@ mod tests {
             let has_face = match script {
                 "Jpan" => !pdfcraft_fonts::document_japanese_fonts_for_style(false, false).is_empty(),
                 "Hani" => false,
-                script => pdfcraft_fonts::CRAFT_FONTS.iter().any(|f| f.covers(script)),
+                script => pdfcraft_fonts::CRAFT_FONTS.iter().any(|f| f.has_script(script)),
             };
             if has_face {
                 assert!(shown.is_empty() && font.is_none(), "{script}: outlines, not text");

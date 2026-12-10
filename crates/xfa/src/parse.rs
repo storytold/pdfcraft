@@ -1,14 +1,14 @@
 //! Template XML → [`model`](crate::model). Only what the layout engine uses is read; everything
 //! else in the template is ignored, never rejected.
 
+use crate::xml::Node as XmlNode;
 use base64::Engine;
-use roxmltree::Node as XmlNode;
 
 use crate::XfaError;
 use crate::model::{
-    Access, Anchor, Area, Border, Caption, ChoiceList, Color, Common, Corner, Draw, Edge, ExclGroup, Field, FontSpec, HAlign, Layout, Margin, Node,
-    Occur, PageArea, PageRole, PageSet, ParaSpec, Paragraph, Placement, Presence, Prop, Props, Rect, RichText, Run, Script, Stroke, Subform,
-    Template, Traversal, Ui, VAlign, Value,
+    Access, Anchor, Area, Border, BreakMode, Caption, ChoiceList, Color, Common, Corner, Draw, Edge, ExclGroup, Field, FontSpec, HAlign, Layout,
+    Margin, Node, Occur, PageArea, PageRole, PageSet, ParaSpec, Paragraph, Placement, Presence, Prop, Props, Rect, RichText, Run, Script, Stroke,
+    Subform, Template, Traversal, Ui, VAlign, Value,
 };
 
 /// Deepest element nesting followed (templates are shallow; hostile ones are not).
@@ -26,9 +26,9 @@ const MAX_TEXT: usize = 1 << 20;
 /// which `next_area` walks before starting a new page, costs time quadratic in the paragraphs.
 const MAX_CONTENT_AREAS: usize = 128;
 
-/// Parse a measurement such as `12.7mm`, `72pt`, `1in`, `2.54cm` into points. Bare numbers are
-/// points. `None` for anything else (including `em`).
-pub fn measure(s: &str) -> Option<f64> {
+/// Parse a measurement `s` such as `12.7mm`, `72pt`, `1in`, `2.54cm` into points, scaling a
+/// bare number (no unit) by `bare_scale`. `None` for anything else (including `em` and `%`).
+fn parse_measure(s: &str, bare_scale: f64) -> Option<f64> {
     let s = s.trim();
     let split = s.find(|c: char| c.is_ascii_alphabetic() || c == '%').unwrap_or(s.len());
     let (num, unit) = s.split_at(split);
@@ -37,7 +37,8 @@ pub fn measure(s: &str) -> Option<f64> {
         return None;
     }
     let k = match unit.trim() {
-        "" | "pt" => 1.0,
+        "" => bare_scale,
+        "pt" => 1.0,
         "mm" => 72.0 / 25.4,
         "cm" => 72.0 / 2.54,
         "in" => 72.0,
@@ -46,6 +47,20 @@ pub fn measure(s: &str) -> Option<f64> {
         _ => return None,
     };
     Some((v * k).clamp(-100_000.0, 100_000.0))
+}
+
+/// Parse an XFA template measurement such as `12.7mm`, `72pt`, `1in`, `2.54cm` into points.
+/// Per XFA 3.3 §Measurements (p. 36–38), a bare number with no unit means inches (`72pt`).
+/// `None` for anything else (including `em` and `%`).
+pub fn measure(s: &str) -> Option<f64> {
+    parse_measure(s, 72.0)
+}
+
+/// Parse a rich-text XHTML/CSS measurement (such as `font-size`) into points. Unlike XFA
+/// template attributes, a bare number with no unit is treated as points (`1pt`). `None` for
+/// anything else (including `em` and `%`).
+pub(crate) fn measure_css(s: &str) -> Option<f64> {
+    parse_measure(s, 1.0)
 }
 
 /// The attribute `name` of `n` read as a measurement in points (see [`measure`]); `None`
@@ -62,11 +77,11 @@ fn scale(v: &str) -> Option<f64> {
 }
 
 /// The first child element of `n` named `name` (by local name, in any namespace).
-fn child<'a, 'd>(n: XmlNode<'a, 'd>, name: &str) -> Option<XmlNode<'a, 'd>> {
+fn child<'a>(n: XmlNode<'a>, name: &str) -> Option<XmlNode<'a>> {
     n.children().find(|c| c.is_element() && c.tag_name().name() == name)
 }
 
-fn children<'a, 'd>(n: XmlNode<'a, 'd>, name: &'a str) -> impl Iterator<Item = XmlNode<'a, 'd>> + 'a {
+fn children<'a>(n: XmlNode<'a>, name: &'a str) -> impl Iterator<Item = XmlNode<'a>> + 'a {
     n.children().filter(move |c| c.is_element() && c.tag_name().name() == name)
 }
 
@@ -415,7 +430,7 @@ fn parse_props(n: XmlNode, warnings: &mut Vec<String>) -> Props {
     /// The property elements under `n`, whose tag is `within` (empty for the object itself):
     /// `extras` in the object and inside one (forms keep named values there), `script` in a
     /// `validate` or a `calculate` (XFA 3.3 p. 880, p. 641, p. 827).
-    fn elements<'a, 'd>(n: XmlNode<'a, 'd>, within: &str) -> impl Iterator<Item = XmlNode<'a, 'd>> + use<'a, 'd> {
+    fn elements<'a>(n: XmlNode<'a>, within: &str) -> impl Iterator<Item = XmlNode<'a>> + use<'a> {
         let (extras, script) = (within.is_empty() || within == "extras", matches!(within, "validate" | "calculate"));
         let ns = n.tag_name().namespace();
         n.children().filter(move |c| {
@@ -553,7 +568,7 @@ fn parse_rich(body: XmlNode) -> RichText {
                 "font-weight" => s.bold = Some(v == "bold" || v.parse::<u32>().is_ok_and(|w| w >= 600)),
                 "font-style" => s.italic = Some(v == "italic" || v == "oblique"),
                 "text-decoration" => s.underline = Some(v.contains("underline")),
-                "font-size" => s.size = measure(v).filter(|x| *x > 0.0),
+                "font-size" => s.size = measure_css(v).filter(|x| *x > 0.0),
                 "xfa-font-horizontal-scale" => s.h_scale = scale(v),
                 _ => {}
             }
@@ -809,6 +824,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
     let scripts = parse_events(n);
     let numeric = matches!(kind, Ui::NumericEdit)
         || value_el.is_some_and(|v| v.children().any(|c| c.is_element() && matches!(c.tag_name().name(), "decimal" | "integer" | "float")));
+    let time = value_el.is_some_and(|v| v.children().any(|c| c.is_element() && c.tag_name().name() == "time"));
     let (items, item_values) = parse_items(n, warnings);
     let choice = match (kind == Ui::ChoiceList, ui_el) {
         (true, Some(e)) => {
@@ -861,6 +877,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         validate_message,
         required: must_be_filled(validate_el),
         numeric,
+        time,
         display_picture: child(n, "format").and_then(|f| child(f, "picture")).map(text_of).map(|p| p.trim().to_string()).filter(|p| !p.is_empty()),
         keep_intact: child(n, "keep").and_then(|k| k.attribute("intact")).is_some_and(|v| v == "contentArea" || v == "pageArea"),
     }
@@ -923,6 +940,10 @@ fn parse_page_set(n: XmlNode, warnings: &mut Vec<String>, depth: usize) -> PageS
             })
             .take(MAX_CONTENT_AREAS + 1)
             .collect();
+        let content_names: Vec<(Option<String>, Option<String>)> = children(pa, "contentArea")
+            .take(MAX_CONTENT_AREAS)
+            .map(|c| (c.attribute("name").map(str::to_string), c.attribute("id").map(str::to_string)))
+            .collect();
         if content.len() > MAX_CONTENT_AREAS {
             content.truncate(MAX_CONTENT_AREAS);
             // Said once however many warnings came before: other warnings fill the shared cap of
@@ -942,7 +963,17 @@ fn parse_page_set(n: XmlNode, warnings: &mut Vec<String>, depth: usize) -> PageS
         // would exhaust it, and demand a page for every master).
         let occur = child(pa, "occur").map(|o| parse_occur(Some(o)));
         let (occur_min, occur_max) = occur.map_or((0, None), |o| (o.min, o.max));
-        areas.push(PageArea { name: pa.attribute("name").map(str::to_string), width, height, content, items, occur_max, occur_min });
+        areas.push(PageArea {
+            name: pa.attribute("name").map(str::to_string),
+            id: pa.attribute("id").map(str::to_string),
+            width,
+            height,
+            content,
+            content_names,
+            items,
+            occur_max,
+            occur_min,
+        });
     }
     // Nested page sets: take their areas too.
     for ps in children(n, "pageSet") {
@@ -973,9 +1004,39 @@ fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layou
     }
     let column_widths: Vec<f64> =
         n.attribute("columnWidths").map(|s| s.split_whitespace().filter_map(measure).map(|w| w.max(0.0)).take(256).collect()).unwrap_or_default();
+    let is_page_target = |t: Option<&str>| t.is_none_or(|v| v == "pageArea" || v == "contentArea");
     // A break to a page or content area. With no targetType, the default is `auto`: "layout
     // continues using the current layout container" (XFA 3.3 p. 638), so no break.
     let break_to_page = |name: &str| children(n, name).any(|b| b.attribute("targetType").is_some_and(|t| t == "pageArea" || t == "contentArea"));
+    let non_empty = |s: Option<&str>| s.map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+    // The break element of kind `name` that applies: the first to a page or content area. Its
+    // target and its mode are read from it together, so neither comes from another element.
+    let break_el = |name: &'static str| {
+        children(n, name).find(|b| match b.attribute("targetType") {
+            Some(t) => t == "pageArea" || t == "contentArea",
+            None => non_empty(b.attribute("target")).is_some(),
+        })
+    };
+    let break_target = |name: &'static str, break_attr: &str, target_attr: &str| -> Option<String> {
+        match break_el(name) {
+            Some(b) => non_empty(b.attribute("target")),
+            None => child(n, "break").filter(|b| is_page_target(b.attribute(break_attr))).and_then(|b| non_empty(b.attribute(target_attr))),
+        }
+    };
+    // How the break element the flags above read moves on.
+    let break_mode = |name: &'static str, legacy: &str| -> BreakMode {
+        let start_new = |b: XmlNode| b.attribute("startNew").map(str::trim) == Some("1");
+        match break_el(name) {
+            Some(b) => BreakMode { content_area: b.attribute("targetType") == Some("contentArea"), start_new: start_new(b) },
+            None => child(n, "break")
+                .map_or_else(BreakMode::default, |b| BreakMode { content_area: b.attribute(legacy) == Some("contentArea"), start_new: start_new(b) }),
+        }
+    };
+    let break_before_target = break_target("breakBefore", "before", "beforeTarget");
+    let break_after_target = break_target("breakAfter", "after", "afterTarget");
+    let overflow_target = child(n, "overflow")
+        .and_then(|o| non_empty(o.attribute("target")))
+        .or_else(|| child(n, "break").and_then(|b| non_empty(b.attribute("overflowTarget"))));
     Subform {
         common,
         layout,
@@ -984,11 +1045,19 @@ fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layou
         page_set,
         occur: parse_occur(child(n, "occur")),
         break_before_page: break_to_page("breakBefore")
+            || break_before_target.is_some()
             || child(n, "break").is_some_and(|b| b.attribute("before").is_some_and(|v| v == "pageArea" || v == "contentArea")),
-        break_after_page: break_to_page("breakAfter"),
+        break_after_page: break_to_page("breakAfter")
+            || break_after_target.is_some()
+            || child(n, "break").is_some_and(|b| b.attribute("after").is_some_and(|v| v == "pageArea" || v == "contentArea")),
+        break_before_target,
+        break_after_target,
+        overflow_target,
         set: false,
         column_widths,
         overflow_leader: child(n, "overflow").and_then(|o| o.attribute("leader")).map(str::to_string).filter(|s| !s.is_empty()),
+        break_before_mode: break_mode("breakBefore", "before"),
+        break_after_mode: break_mode("breakAfter", "after"),
     }
 }
 
@@ -1266,8 +1335,8 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
             crate::MAX_XML_DEPTH
         )));
     }
-    let opts = || roxmltree::ParsingOptions { allow_dtd: false, nodes_limit: MAX_NODES, ..Default::default() };
-    let doc = roxmltree::Document::parse_with_options(xml, opts()).map_err(|e| XfaError::Malformed(format!("template XML: {e}")))?;
+    let opts = || crate::xml::ParsingOptions { allow_dtd: false, nodes_limit: MAX_NODES };
+    let doc = crate::xml::Document::parse_with_options(xml, opts()).map_err(|e| XfaError::Malformed(format!("template XML: {e}")))?;
     let root = doc.root_element();
     // The XDP's config packet has a <template> element too: the one we want is in the
     // xfa-template namespace, or at least has a subform in it.
@@ -1287,7 +1356,7 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     // written again with them merged in. The saved state below still comes from `doc`.
     let (expanded, mut warnings) = crate::proto::expand(template);
     let expanded_doc;
-    let template = match expanded.as_deref().map(|x| roxmltree::Document::parse_with_options(x, opts())) {
+    let template = match expanded.as_deref().map(|x| crate::xml::Document::parse_with_options(x, opts())) {
         Some(Ok(d)) => {
             expanded_doc = d;
             expanded_doc.root_element()

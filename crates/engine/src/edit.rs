@@ -45,6 +45,20 @@ pub enum Edit {
         pages: Vec<usize>,
         at: Option<usize>,
     },
+    /// A copy of page template `name` inserted at `at` (clamped to the end), as JavaScript's
+    /// `Template.spawn` adds it (#1429). `rename` puts the copy's fields under `P<at>.<name>`;
+    /// without it they are more widgets of the template's fields.
+    SpawnTemplate {
+        name: String,
+        at: usize,
+        rename: bool,
+    },
+    /// Show page template `name` at the end of the document, or take its page out of the
+    /// document again (JavaScript's `Template.hidden`).
+    SetTemplateHidden {
+        name: String,
+        hidden: bool,
+    },
     /// Replace Pages: the content of `pages` is replaced by `src_pages` of another PDF; the
     /// pages' links, comments and bookmarks stay.
     ReplacePages {
@@ -253,6 +267,13 @@ pub enum Edit {
         rect: Option<[f64; 4]>,
         open: Option<bool>,
     },
+    /// Change the text a highlight, underline, strikethrough or squiggly underline marks: its new
+    /// text area, a `/QuadPoints` quadrilateral per line (user space).
+    SetMarkupRange {
+        page: usize,
+        index: usize,
+        quads: Vec<[f64; 8]>,
+    },
     /// Resize a rectangle, oval or text box.
     ResizeAnnotation {
         page: usize,
@@ -348,6 +369,22 @@ pub enum Edit {
     DuplicateField {
         name: String,
         pages: Vec<usize>,
+    },
+    /// Copy and paste a field: a new, independent field made of copies of its widgets
+    /// `widgets` (all when empty), on `page`, moved by `offset` (user space).
+    PasteField {
+        name: String,
+        widgets: Vec<usize>,
+        page: usize,
+        offset: [f64; 2],
+    },
+    /// Copy one widget into a separately named field on a page.
+    CopyField {
+        source: String,
+        widget: usize,
+        page: usize,
+        rect: [f64; 4],
+        name: String,
     },
     DeleteField {
         name: String,
@@ -541,6 +578,13 @@ pub enum Edit {
         pages: Vec<usize>,
         settings: HeaderFooter,
         replace: bool,
+    },
+    /// Update one header and footer: `old` (settings from `Document::header_footers`) goes from
+    /// every page it is on and `settings` is added to `pages`. Others stay.
+    UpdateHeaderFooter {
+        old: HeaderFooter,
+        pages: Vec<usize>,
+        settings: HeaderFooter,
     },
     /// `file`: a picture from a file (an image, or a page of a PDF) instead of text.
     AddWatermark {
