@@ -120,8 +120,8 @@ fn text_item(text: &str, rect: [f64; 4]) -> crate::Content {
 }
 
 /// Two pages drawing `body` and sharing one `/Resources`, whose `/Pattern /P1` is the tiling
-/// pattern object 7 (matrix identity).
-fn pattern_page() -> Document {
+/// pattern object 7 with `matrix`.
+fn pattern_page_with(matrix: &str) -> Document {
     let body = "0 0 200 300 re f";
     document(vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
@@ -130,8 +130,16 @@ fn pattern_page() -> Document {
         b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources 6 0 R >>".to_vec(),
         format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()).into_bytes(),
         b"<< /Pattern << /P1 7 0 R >> >>".to_vec(),
-        b"<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 8 8] /XStep 8 /YStep 8 /Matrix [1 0 0 1 0 0] /Resources << >> /Length 11 >>\nstream\n0 0 8 8 re\nendstream".to_vec(),
+        format!(
+            "<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 8 8] /XStep 8 /YStep 8 /Matrix {matrix} /Resources << >> /Length 11 >>\nstream\n0 0 8 8 re\nendstream"
+        )
+        .into_bytes(),
     ])
+}
+
+/// [`pattern_page_with`] and the identity matrix.
+fn pattern_page() -> Document {
+    pattern_page_with("[1 0 0 1 0 0]")
 }
 
 #[test]
@@ -259,6 +267,18 @@ fn a_translation_moves_the_page_pattern_and_leaves_the_original_pattern_alone() 
     assert_eq!(pattern_matrix(&doc, &pages[0], b"P1"), [1.0, 0.0, 0.0, 1.0, 36.0, -36.0]);
     let original = Object::Ref(ObjRef::new(7, 0));
     assert_eq!(matrix_of(&doc, &original), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], "the pattern object the file had is untouched");
+}
+
+#[test]
+fn a_pattern_matrix_is_composed_before_the_page_matrix() {
+    let mut doc = pattern_page_with("[50 0 0 50 50 50]");
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 36.0, -36.0]).unwrap();
+    let doc = reopen(&doc);
+    let pages = pdfcraft_model::pages(&doc);
+    // A pattern-space point is placed by the pattern's matrix and then by the page's `cm`: the
+    // pattern origin (0,0) goes to (50,50), and the page's translation moves it to (86,14), so a
+    // matrix composed the other way round, or with the translation unrotated, is caught here.
+    assert_eq!(pattern_matrix(&doc, &pages[0], b"P1"), [50.0, 0.0, 0.0, 50.0, 86.0, 14.0]);
 }
 
 #[test]

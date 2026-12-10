@@ -159,7 +159,10 @@ fn transform_patterns(doc: &mut Document, page: &pdfcraft_model::Page, m: [f64; 
                 }
             },
         };
-        dict.set(b"Matrix".to_vec(), Object::Array(followed(m, old).iter().map(|v| Object::Real(*v)).collect()));
+        // The pattern's own matrix places pattern space in the page's default space, and `m` is
+        // the `cm` that then places everything drawn afterwards, so the pattern space is placed
+        // by its own matrix first and by the page's second.
+        dict.set(b"Matrix".to_vec(), Object::Array(followed(old, m).iter().map(|v| Object::Real(*v)).collect()));
         let copy = match &*resolved {
             Object::Stream(s) => Object::Stream(Stream { dict, raw: s.raw.clone() }),
             _ => Object::Dict(dict),
