@@ -850,6 +850,59 @@ fn turning_a_page_leaves_the_comment_date_alone() {
 }
 
 #[test]
+fn a_turn_that_is_not_a_quarter_maps_a_rect_by_all_four_corners() {
+    let mut doc = annotations_page(&["<< /Type /Annot /Subtype /Square /Rect [10 10 60 60] /C [1 0 0] >>"]);
+    let (sin, cos) = 45f64.to_radians().sin_cos();
+    transform_annotations(&mut doc, 0, [cos, sin, -sin, cos, 0.0, 0.0]).unwrap();
+    let doc = reopen(&doc);
+    let r = rect(&list(&doc, 0)[0]);
+    // All four corners turned: the two diagonal ones alone would give a box of no width.
+    let expected = [-35.355_339, 14.142_136, 35.355_339, 84.852_814];
+    for (got, want) in r.iter().zip(expected) {
+        assert!((got - want).abs() < 1e-5, "{r:?} is not the box around the turned corners {expected:?}");
+    }
+}
+
+#[test]
+fn a_rect_held_by_a_reference_is_moved_and_stored_as_a_direct_array() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+        b"<< /Type /Annot /Subtype /Square /Rect 5 0 R /C [1 0 0] >>",
+        b"[10 10 60 60]",
+    ]);
+    transform_annotations(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap();
+    let doc = reopen(&doc);
+    // `rect` reads the annotation's own `/Rect` as a direct array: a reference left in place would
+    // have kept the annotation where it was while the page moved.
+    assert_eq!(rect(&list(&doc, 0)[0]), [20.0, 30.0, 70.0, 80.0]);
+}
+
+#[test]
+fn a_popup_listed_and_named_moves_once_and_one_only_named_still_moves() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R 6 0 R] >>",
+        // Listed among the annotations and named in `/Popup`: a second sighting must not move it
+        // by twice the matrix.
+        b"<< /Type /Annot /Subtype /Text /Rect [100 100 118 118] /Popup 5 0 R >>",
+        b"<< /Type /Annot /Subtype /Popup /Rect [126 96 306 196] /Parent 4 0 R >>",
+        // Only named in `/Popup`, never listed: still moved.
+        b"<< /Type /Annot /Subtype /Text /Rect [300 300 318 318] /Popup 7 0 R >>",
+        b"<< /Type /Annot /Subtype /Popup /Rect [326 296 506 396] /Parent 6 0 R >>",
+    ]);
+    transform_annotations(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap();
+    let doc = reopen(&doc);
+    let all = list(&doc, 0);
+    assert_eq!(rect(&all[0]), [110.0, 120.0, 128.0, 138.0]);
+    assert_eq!(rect(&all[1]), [136.0, 116.0, 316.0, 216.0], "the listed pop-up moved once");
+    let unlisted = doc.get(ObjRef::new(7, 0)).as_dict().cloned().expect("the unlisted pop-up");
+    assert_eq!(rect(&unlisted), [336.0, 316.0, 516.0, 416.0]);
+}
+
+#[test]
 fn restyle_and_resize_redraw_the_appearance() {
     let mut doc = fixture();
     let r = add_annotation(&mut doc, &new(0, Shape::Rectangle { rect: [10.0, 10.0, 110.0, 60.0] }), &meta("r")).unwrap();

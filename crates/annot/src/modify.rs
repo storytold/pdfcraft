@@ -665,11 +665,19 @@ pub fn transform_annotations(doc: &mut Document, page: usize, m: [f64; 6]) -> Re
     let p = page_ref(doc, page)?;
     let mut list = annots(doc, p);
     let mut inline = false;
+    // A note PdfCraft makes lists its pop-up among the page's annotations and also names it in
+    // `/Popup` (`create::add_popup`); mapping each sighting would move the pop-up by the matrix
+    // twice. A pop-up that is only named in `/Popup` still moves once, when it is first seen.
+    let mut moved: HashSet<ObjRef> = HashSet::new();
     for entry in &mut list {
+        let listed = Object::as_ref(entry);
+        if listed.is_some_and(|r| moved.contains(&r)) {
+            continue;
+        }
         let popup = match entry {
             Object::Ref(r) => {
                 let Some(mut d) = doc.get(*r).as_dict().cloned() else { continue };
-                if !map_geometry(&mut d, m) {
+                if !map_geometry(doc, &mut d, m) {
                     continue;
                 }
                 let popup = d.reference(b"Popup");
@@ -677,7 +685,7 @@ pub fn transform_annotations(doc: &mut Document, page: usize, m: [f64; 6]) -> Re
                 popup
             }
             Object::Dict(d) => {
-                if !map_geometry(d, m) {
+                if !map_geometry(doc, d, m) {
                     continue;
                 }
                 inline = true;
@@ -685,9 +693,13 @@ pub fn transform_annotations(doc: &mut Document, page: usize, m: [f64; 6]) -> Re
             }
             _ => continue,
         };
+        if let Some(r) = listed {
+            moved.insert(r);
+        }
         if let Some(r) = popup
+            && moved.insert(r)
             && let Some(mut d) = doc.get(r).as_dict().cloned()
-            && let Some(rect) = d.get(b"Rect").and_then(|o| mapped_rect(o, m))
+            && let Some(rect) = d.get(b"Rect").and_then(|o| mapped_rect(doc, o, m))
         {
             d.set(b"Rect".to_vec(), rect);
             doc.set(r, Object::Dict(d));
@@ -705,23 +717,39 @@ fn placed(m: [f64; 6], x: f64, y: f64) -> (f64, f64) {
     (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])
 }
 
-/// `o`'s two corners through `m`, as the axis-aligned box around them.
-fn mapped_rect(o: &Object, m: [f64; 6]) -> Option<Object> {
-    let a = o.as_array()?;
-    let [x0, y0, x1, y1] = [a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2)?.as_f64()?, a.get(3)?.as_f64()?];
-    let (p0, p1) = (placed(m, x0, y0), placed(m, x1, y1));
-    let r = [p0.0.min(p1.0), p0.1.min(p1.1), p0.0.max(p1.0), p0.1.max(p1.1)];
+/// The numbers of `o`, an array whose numbers may be references, as the readers take them
+/// (`render::inspect::annotations`): the array object itself is resolved, and so is each entry.
+fn numbers_of(doc: &Document, o: &Object) -> Option<Vec<f64>> {
+    let a = doc.resolve(o);
+    a.as_array()?.iter().map(|v| doc.resolve(v).as_f64()).collect()
+}
+
+/// `o`'s four corners through `m`, as the axis-aligned box around them. A rotation or a shear
+/// turns the rectangle into a parallelogram, so the box around all four corners is the smallest
+/// one a reader can put it in: mapping only the two diagonal corners can make it vanish.
+fn mapped_rect(doc: &Document, o: &Object, m: [f64; 6]) -> Option<Object> {
+    let [x0, y0, x1, y1] = <[f64; 4]>::try_from(numbers_of(doc, o)?).ok()?;
+    let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].map(|(x, y)| placed(m, x, y));
+    let xs = corners.map(|p| p.0);
+    let ys = corners.map(|p| p.1);
+    let r = [
+        xs.iter().copied().fold(f64::INFINITY, f64::min),
+        ys.iter().copied().fold(f64::INFINITY, f64::min),
+        xs.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        ys.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+    ];
     finite(&r).then(|| num_array(&r))
 }
 
 /// `o`, an array of point coordinates, with every pair through `m`. A trailing unpaired number is
 /// kept as it is, and so is the whole array when a mapped point is not finite.
-fn mapped_points(o: &Object, m: [f64; 6]) -> Option<Object> {
-    let a = o.as_array()?;
+fn mapped_points(doc: &Document, o: &Object, m: [f64; 6]) -> Option<Object> {
+    let a = doc.resolve(o);
+    let a = a.as_array()?;
     let mut out = Vec::with_capacity(a.len());
     for pair in a.chunks(2) {
         let [x, y] = match pair {
-            [x, y] => [x.as_f64()?, y.as_f64()?],
+            [x, y] => [doc.resolve(x).as_f64()?, doc.resolve(y).as_f64()?],
             _ => {
                 out.extend(pair.iter().cloned());
                 continue;
@@ -738,24 +766,25 @@ fn mapped_points(o: &Object, m: [f64; 6]) -> Option<Object> {
 }
 
 /// Map the geometry keys [`move_annotation`] moves; returns whether anything was written.
-fn map_geometry(d: &mut Dict, m: [f64; 6]) -> bool {
+fn map_geometry(doc: &Document, d: &mut Dict, m: [f64; 6]) -> bool {
     let mut changed = false;
-    if let Some(rect) = d.get(b"Rect").and_then(|o| mapped_rect(o, m)) {
+    if let Some(rect) = d.get(b"Rect").and_then(|o| mapped_rect(doc, o, m)) {
         d.set(b"Rect".to_vec(), rect);
         changed = true;
     }
     for k in [&b"QuadPoints"[..], b"L", b"CL", b"Vertices"] {
-        if let Some(points) = d.get(k).and_then(|o| mapped_points(o, m)) {
+        if let Some(points) = d.get(k).and_then(|o| mapped_points(doc, o, m)) {
             d.set(k.to_vec(), points);
             changed = true;
         }
     }
-    if let Some(Object::Array(strokes)) = d.get(b"InkList").cloned() {
+    let ink = d.get(b"InkList").map(|o| doc.resolve(o));
+    if let Some(strokes) = ink.as_ref().and_then(|o| o.as_array()) {
         let mut any = false;
         let mapped: Vec<Object> = strokes
             .iter()
             .map(|s| {
-                let points = mapped_points(s, m);
+                let points = mapped_points(doc, s, m);
                 any |= points.is_some();
                 points.unwrap_or_else(|| s.clone())
             })
