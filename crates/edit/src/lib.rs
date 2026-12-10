@@ -56,7 +56,7 @@ mod flatten;
 pub use flatten::{flatten, flatten_fill_sign};
 pub mod graphics;
 mod image_opacity;
-pub use graphics::{MAX_PAGE_GRAPHICS, PageGraphic, delete_graphic, page_graphics, resize_graphic};
+pub use graphics::{MAX_PAGE_GRAPHICS, PageGraphic, delete_graphic, delete_graphics, page_graphics, resize_graphic};
 pub mod images;
 pub use image_opacity::image_opacities;
 mod ungroup;

@@ -171,8 +171,14 @@ pub(crate) fn delete(
     // paths, which would move the graphic index the selection still names.
     targets.sort_by_key(|t| (t.kind != ObjectKind::Graphic, t.kind == ObjectKind::Added, std::cmp::Reverse(t.index)));
     targets.dedup();
+    // All graphics together in one rewrite, resolved against the original content before any
+    // removal: deleting them one at a time lets regrouping move the next index.
+    let graphics: Vec<usize> = targets.iter().filter(|t| t.kind == ObjectKind::Graphic).map(|t| t.index).collect();
+    if !graphics.is_empty() {
+        run(doc, &Edit::DeletePageGraphics { page, indexes: graphics })?;
+    }
     let blocks = pdfcraft_edit::text_blocks(doc, page)?;
-    for t in targets {
+    for t in targets.into_iter().filter(|t| t.kind != ObjectKind::Graphic) {
         let edit = match t.kind {
             ObjectKind::Text => {
                 let key = blocks.get(t.index).map(crate::BlockKey::of).ok_or_else(|| {
