@@ -21,6 +21,11 @@ impl Automation {
         }
         if let Some(l) = a.opt_str("language")? {
             let langs = pdfcraft_engine::ocr::languages_for_engine(settings.engine, settings.tesseract_path.as_deref());
+            if langs.is_empty()
+                && let Some(reason) = pdfcraft_engine::ocr::engine_unavailable_reason(settings.engine)
+            {
+                return Err(failed(reason));
+            }
             if !langs.iter().any(|(c, _)| c == l) {
                 let supported = if langs.is_empty() {
                     "none".to_string()

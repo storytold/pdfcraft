@@ -1,22 +1,22 @@
 //! pdfcraft-ocr — Scan & OCR ▸ Recognize text (L4).
 //!
-//! The caller renders a page to pixels ([`OcrImage`]) and hands it to a [`Recognizer`]. Two
-//! engines exist: the pure-Rust `OcrsRecognizer` (ocrs, MIT/Apache-2.0, with its pre-trained
-//! models, CC-BY-SA-4.0, fetched by `cargo xtask models`; see ATTRIBUTION.toml) and — off the
-//! web — `tesseract::TesseractCli`, which drives an installed `tesseract` binary as an external
-//! process. `merge` combines two engines' readings (ROVER), `preprocess` cleans the raster up
-//! between rendering and recognition, and [`text_layer`] turns words placed in user space into
-//! page content: invisible text (rendering mode 3) over each word, so the page becomes a
-//! searchable image (Acrobat's "Searchable Image (Exact)": the image is left untouched).
+//! The caller renders a page to pixels ([`OcrImage`]) and hands it to a [`Recognizer`].
+//! Generic OCR engines and raster processing live in `craft-ocr` (re-exported here):
+//! - `OcrsRecognizer` (pure-Rust ocrs, MIT/Apache-2.0, with CC-BY-SA-4.0 models fetched by `cargo xtask models`; see `ATTRIBUTION.toml`)
+//! - `TesseractCli` (off the web, driving an installed `tesseract` binary as an external process)
+//! - `os_recognizer()` (native OS OCR such as `Windows.Media.Ocr` on Windows)
+//! `merge` combines two engines' readings (ROVER), `preprocess` cleans the raster between rendering
+//! and recognition, and [`text_layer`] turns words placed in PDF user space into page content:
+//! invisible text (rendering mode 3) over each word, so the page becomes a searchable image
+//! (Acrobat's "Searchable Image (Exact)": the image is left untouched).
 //!
 //! Visible editable output uses [`pdfcraft_fonts::TextPlan`] and optional craft-fonts glyph
 //! outlines; unsupported visible characters become `?` and are counted. The engine's invisible
 //! searchable layer uses empty Type3 programs and ToUnicode maps, preserving Unicode without
 //! display fonts. WinAnsi-only invisible text keeps the standard Helvetica layout here.
 //!
-//! The ocrs models read the Latin alphabet (English and other languages written without
-//! accents); Tesseract (the `tesseract` module, off the web build) reads whatever its installed
-//! language packs cover.
+//! The ocrs models read English (unaccented Latin); `TesseractCli` and the OS recognizer (off the
+//! web build) read whatever their installed language packs cover.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -30,7 +30,7 @@ pub use pdfcraft_fonts::TextPlan;
 pub use pdfcraft_fonts::helvetica_width;
 
 /// PdfCraft's own source-tree model directory (`assets/models/`), passed to
-/// `craft_ocr::Models::find_with_extra` so `cargo xtask models` works alongside `craft-ocr`.
+/// `craft_ocr::Models::search_dirs_with_extra` so `cargo xtask models` works alongside `craft-ocr`.
 pub fn model_search_dirs() -> Vec<std::path::PathBuf> {
     let extra = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/models");
     Models::search_dirs_with_extra(&[extra])

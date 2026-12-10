@@ -381,15 +381,10 @@ fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> 
         });
     }
 
+    let lang_ui = crate::i18n::current();
     let mut languages: Vec<(String, Label)> = all_langs
         .iter()
-        .map(|(code, name)| {
-            let label = match code.as_str() {
-                "en" => tl!("English").into(),
-                _ => name.clone().into(),
-            };
-            (code.clone(), label)
-        })
+        .map(|(code, name)| (code.clone(), crate::i18n::tr(lang_ui, name).to_owned().into()))
         .collect();
     let selected_missing = !selected_lang.is_empty() && !all_langs.iter().any(|(c, _)| c == &selected_lang);
     if selected_missing {

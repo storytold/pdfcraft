@@ -35,8 +35,8 @@ pub fn validate_ocr_words<'a>(words: impl IntoIterator<Item = &'a PlacedWord>) -
 }
 
 /// Which recognition engine to use. The default is ocrs, the pure-Rust engine; "Automatic" is
-/// an ensemble — ocrs reading first, Tesseract as a second opinion, merged per the strategy —
-/// when both are available.
+/// an ensemble — ocrs reading first with Tesseract as a second opinion for English, or Tesseract /
+/// OS-native OCR for non-English — when available.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum EngineChoice {
     /// The pure-Rust ocrs engine (the default).
@@ -703,10 +703,13 @@ pub fn recognizers(settings: &OcrSettings) -> Result<Recognizers, String> {
             }
             let tess_ok = tesseract.as_ref().filter(|r| supports_lang(r)).cloned();
             let os_ok = os_rec.as_ref().filter(|r| supports_lang(r)).cloned();
-            match (ocrs, tess_ok.or(os_ok)) {
+            match (ocrs, tess_ok) {
                 (Some(p), s) => Ok(Recognizers { primary: p, secondary: s }),
                 (None, Some(p)) => Ok(Recognizers { primary: p, secondary: None }),
-                (None, None) => Err(models_missing()),
+                (None, None) => match os_ok {
+                    Some(p) => Ok(Recognizers { primary: p, secondary: None }),
+                    None => Err(models_missing()),
+                },
             }
         }
     }
@@ -730,10 +733,10 @@ fn models_missing() -> String {
     pdfcraft_ocr::OcrError::NoModels.to_string()
 }
 
-/// Whether recognition can run at all: the ocrs models are installed, or (off the web) a
-/// Tesseract program is found. This may run the Tesseract probe (a process, cached) and so
-/// waits for it: tools and tests call it; the UI asks [`engine_unavailable_reason`], which
-/// never waits.
+/// Whether recognition can run at all: the ocrs models are installed, (off the web) a Tesseract
+/// program is found, or OS-native OCR is available. This may run the Tesseract probe (a process,
+/// cached) and so waits for it: tools and tests call it; the UI asks [`engine_unavailable_reason`],
+/// which never waits.
 pub fn available() -> bool {
     let configured = std::env::var_os("PDFCRAFT_TESSERACT").map(|v| v.to_string_lossy().into_owned());
     ocrs_loaded()
@@ -1664,8 +1667,8 @@ mod tests {
     /// yields the same words, in the same places (needs the models).
     #[test]
     fn preprocessing_flags_flow_through_the_job() {
-        if !available() {
-            eprintln!("skipped: no OCR engine available");
+        if !ocrs_loaded() && find_models().is_none() {
+            eprintln!("skipped: OCR models not installed");
             return;
         }
         let mut s = Session::new().with_clock(|| 1_700_000_000);
@@ -1794,8 +1797,8 @@ mod tests {
     /// edited document applies.
     #[test]
     fn stale_results_are_refused_end_to_end_through_the_recognition_flow() {
-        if !available() {
-            eprintln!("skipped: no OCR engine available");
+        if !ocrs_loaded() && find_models().is_none() {
+            eprintln!("skipped: OCR models not installed");
             return;
         }
         let mut s = Session::new().with_clock(|| 1_700_000_000);
@@ -2029,7 +2032,7 @@ mod tests {
     /// and from then on is the engine every job reads with.
     #[test]
     fn an_installed_recognizer_is_available_and_handed_out() {
-        let Some(models) = Models::find().filter(|m| m.detection.ends_with(DETECTION_MODEL)) else {
+        let Some(models) = find_models().filter(|m| m.detection.ends_with(DETECTION_MODEL)) else {
             eprintln!("skipped: ONNX OCR models not installed");
             return;
         };
@@ -2515,7 +2518,7 @@ mod tests {
     #[test]
     fn the_first_and_last_letters_of_a_line_are_read() {
         // The default engine is ocrs: Tesseract alone makes `available()` true but cannot run it.
-        if Models::find().is_none() {
+        if find_models().is_none() {
             eprintln!("skipped: OCR models not installed");
             return;
         }

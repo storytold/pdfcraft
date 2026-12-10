@@ -147,9 +147,10 @@ fn centre(app: &mut PdfCraftApp, ui: &mut Ui, n: &mut Intents) {
         });
 }
 
-/// The language dropdown's text: its name and its code ("English (en)").
+/// The language dropdown's text: its translated name and its code ("English (en)").
 fn language_name(code: &str, name: &str) -> String {
-    format!("{name} ({code})")
+    let translated = crate::i18n::tr(crate::i18n::current(), name);
+    format!("{translated} ({code})")
 }
 
 /// The Engine dropdown's entries. An engine that cannot run is disabled and says why; the others
@@ -200,8 +201,12 @@ fn options_bar(app: &mut PdfCraftApp, ui: &mut Ui, n: &mut Intents) {
     let (running, rereading, can_reject) = (v.phase == Phase::Running, v.reread.is_some(), v.can_reject());
     let page_done = review && v.review.verified_pages.contains(&v.current);
 
-    let languages: Vec<Entry<String>> =
-        pdfcraft_engine::ocr::LANGUAGES.iter().map(|(code, name)| Entry::new((*code).to_string(), language_name(code, name))).collect();
+    let all_langs = pdfcraft_engine::ocr::available_languages_cached();
+    let mut languages: Vec<Entry<String>> =
+        all_langs.iter().map(|(code, name)| Entry::new(code.clone(), language_name(code, name))).collect();
+    if !d.language.is_empty() && !all_langs.iter().any(|(c, _)| c == &d.language) {
+        languages.push(Entry::new(d.language.clone(), language_name(&d.language, &d.language)));
+    }
     let engines = engine_entries();
     let strategies = [
         (MergeStrategy::PrimaryOnly, tl!("Use the chosen engine's reading alone")),
