@@ -533,7 +533,14 @@ pub(crate) fn added_press(session: &mut PageSession, doc: &Document, pages: &[Pl
     }
     match press.phase {
         PressPhase::DragStart { start, pos, .. } | PressPhase::Drag { start, pos, .. } => {
-            let frame = frame?;
+            let Some(frame) = frame else {
+                // Its page scrolled out of the pass: the item follows the pointer from its box at the
+                // press, so it is still drawn over the page it is carried to.
+                if let (Some((.., origin, r)), Some(p)) = (cv.held.filter(|h| (h.0, h.1) == (page, index)), cv.preview.as_mut()) {
+                    p.shown = Some(r.translate(pos - origin));
+                }
+                return None;
+            };
             cv.selected = Some((page, index));
             let rect = frame.moved(text.rect, start.origin, pos);
             cv.preview = Some(Preview { page, index, rect, resizing: false, shown: Some(frame.screen_rect(rect)) });

@@ -1917,9 +1917,20 @@ fn an_item_let_go_after_scrolling_far_from_its_page_still_moves() {
     h.get_by_label("Done adding text").click();
     h.run_steps(3);
     let rect = added(&h)[0].content.rect();
-    let from = item_on_screen_on(&h, 0, rect).center();
+    let start = item_on_screen_on(&h, 0, rect);
+    let from = start.center();
     let shown = |h: &Harness<'static, PdfCraftApp>| -> Vec<usize> { h.state().views[0].visible_page_rects().iter().map(|(i, _)| *i).collect() };
     assert_eq!(shown(&h)[0], 0, "the item's page shows");
+    let mut base = 0;
+    for _ in 0..100 {
+        h.run_steps(2);
+        base = ink(&h.render().unwrap(), probe(start));
+        if base > 8 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(base > 8, "the text is on the page ({base} dark pixels)");
     h.hover_at(from);
     h.run_steps(1);
     h.drag_at(from);
@@ -1942,6 +1953,18 @@ fn an_item_let_go_after_scrolling_far_from_its_page_still_moves() {
     let to = on_page_at(&h, target, 150.0, 200.0);
     h.hover_at(to);
     h.run_steps(2);
+    // While still held, the item is drawn under the pointer over the page it is carried to.
+    let there = start.translate(to - from);
+    let mut seen = 0;
+    for _ in 0..100 {
+        h.run_steps(2);
+        seen = ink(&h.render().unwrap(), probe(there));
+        if seen > base / 2 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(seen > base / 2, "the held item is drawn at the pointer ({seen} dark pixels, {base} at the start)");
     h.drop_at(to);
     h.run_steps(4);
     let a = added(&h);
