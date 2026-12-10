@@ -166,6 +166,10 @@ const ALREADY_ON_PAGE: f32 = 0.5;
 /// is a resolution on paper this size or smaller.
 const SHEET: f32 = 842.0;
 
+/// The most pixels per point a page's image may have and still be taken for a page box given in
+/// pixels (#1848), with room for rounding the page box to whole points.
+const PIXEL_BOX: f32 = 1.01;
+
 /// The text of `page`'s own: its glyphs, without the words drawn as outlines or pictures that only
 /// `/ActualText` names.
 pub(crate) fn own_text(r: &mut PageRenderer, page: usize) -> Result<pdfcraft_render::PageText, String> {
@@ -703,6 +707,12 @@ impl OcrJob {
     pub fn render_scale(&self, page: usize) -> f32 {
         let wanted = self.settings.dpi.clamp(72.0, 600.0) / 72.0;
         let Some(native) = self.native.get(page).copied().flatten() else { return wanted };
+        // A scan finer than one pixel per point has a real paper size: a drawing on A1 or A0 is
+        // read at its own resolution like an A4 page. Measured as if shrunk to a sheet, an A0
+        // scanned at 200 dpi was read at 50 dpi and its lettering was lost (#9498).
+        if native > PIXEL_BOX {
+            return native.min(wanted);
+        }
         // A scan whose page is larger than a sheet (often a box given in pixels, one point per
         // pixel, #1848) is measured as if shrunk to one: otherwise 1 px/pt is already its full
         // image, and no "Downsample to" choice could ask for less.
@@ -2350,6 +2360,33 @@ mod tests {
                 assert!(near(shot.width, want[0]) && near(shot.height, want[1]), "{dpi} dpi, page {page}: {}x{}", shot.width, shot.height);
             }
         }
+    }
+
+    /// #9498: a sheet larger than A4 scanned at a real resolution (here A3 at 150 dpi) is read at
+    /// that resolution when the chosen one is at least as fine, like an A4 page, not shrunk to an
+    /// A4 page's pixels; a lower chosen one still shrinks it. A page box given in pixels, as large
+    /// in points, is still measured as a sheet (#1848).
+    #[test]
+    fn a_large_sheet_scanned_at_a_real_resolution_is_read_at_it() {
+        let mut s = Session::new();
+        let (w, h) = (2480u32, 1754u32);
+        let png = export::encode_png(w, h, &vec![255; (w * h * 4) as usize]).unwrap();
+        let sheet = s.create_from_images_with_resolution(&[("a3.png".into(), png.clone())], crate::ImageResolution::Dpi(150.0)).unwrap();
+        let sheet = s.open("a3.pdf", None, sheet, None).unwrap();
+        let pixels = s.create_from_images(&[("pixels.png".into(), png)]).unwrap();
+        let pixels = s.open("pixels.pdf", None, pixels, None).unwrap();
+        let mut r = PageRenderer::new(s.get(sheet).unwrap().bytes.clone(), RenderConfig::default());
+        let rendered = |r: &mut PageRenderer, scale: f32| r.render(RenderRequest { page: 0, scale, ..Default::default() }).width;
+        for dpi in [150.0, 200.0, 300.0] {
+            let job = s.ocr_job(sheet, &[], OcrSettings { dpi, ..Default::default() }).unwrap();
+            let width = rendered(&mut r, job.render_scale(0));
+            assert!(width.abs_diff(w) <= 1, "{dpi} dpi: the A3 scan is read {width} pixels wide, its image is {w}");
+        }
+        let job = s.ocr_job(sheet, &[], OcrSettings { dpi: 100.0, ..Default::default() }).unwrap();
+        let width = rendered(&mut r, job.render_scale(0));
+        assert!(width < w * 3 / 4, "a lower chosen resolution still shrinks the scan: {width}");
+        let job = s.ocr_job(pixels, &[], OcrSettings { dpi: 150.0, ..Default::default() }).unwrap();
+        assert!(job.render_scale(0) < 1.0, "a page box in pixels is still measured as a sheet: {}", job.render_scale(0));
     }
 
     /// The first and last letters of a line are read: ocrs' own 3-pixel margin clipped them at
