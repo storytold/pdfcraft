@@ -203,6 +203,26 @@ fn body_end_id(layer: egui::LayerId) -> egui::Id {
     layer.id.with("page.boxes.body_end")
 }
 
+/// Where the preview's row starts, as the last pass that drew it found it. The rows measure in a sizing pass laid out
+/// away from the dialog, where the cursor is not the row's place, so that pass reads the drawn top instead.
+fn preview_top_id(layer: egui::LayerId) -> egui::Id {
+    layer.id.with("page.boxes.preview_top")
+}
+
+/// The room under the fields for the preview's row: from the row's drawn top to the body's end, unbounded while
+/// either is not known yet.
+fn preview_room(ui: &egui::Ui) -> f32 {
+    let (end_id, top_id) = (body_end_id(ui.layer_id()), preview_top_id(ui.layer_id()));
+    let top = if ui.is_sizing_pass() {
+        ui.ctx().data(|d| d.get_temp::<f32>(top_id)).unwrap_or(ui.cursor().top())
+    } else {
+        let top = ui.cursor().top();
+        ui.ctx().data_mut(|d| d.insert_temp(top_id, top));
+        top
+    };
+    ui.ctx().data(|d| d.get_temp::<f32>(end_id)).map_or(f32::INFINITY, |end| end - top)
+}
+
 /// The footer step of the dialog: records where its body ends for the preview's next pass, and asks for that pass
 /// when the end moved, so the preview takes the room on first open and after a resize without waiting for input.
 fn note_body_end(ui: &egui::Ui, footer_top: f32) {
@@ -274,9 +294,7 @@ fn params(count: usize, current: usize, media: Option<[f64; 4]>, page_unit: f64)
                     .show(ui, move |ui, _| {
                         // A row is laid out at the size it measured, so the room left is read from where the footer
                         // of the last pass found the body's end.
-                        let end = ui.ctx().data(|d| d.get_temp::<f32>(body_end_id(ui.layer_id())));
-                        let left = end.map_or(f32::INFINITY, |end| end - ui.cursor().top());
-                        let aspect = preview_slot(ui.available_width(), left);
+                        let aspect = preview_slot(ui.available_width(), preview_room(ui));
                         Picture::painter(label.clone(), aspect, move |cx, rect| paint_preview(cx, rect, media, margins, page_unit))
                             .extent(PictureSize::Fill)
                             .show(ui);
