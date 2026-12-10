@@ -511,6 +511,138 @@ fn collect_owned(o: &Object, role: Held, key: &[u8], depth: usize, found: &mut d
     }
 }
 
+/// The form-field dictionaries under `/AcroForm /Fields` (through `/Kids`), each once. A field's
+/// own `/A` acts when its widgets are used, so action removal must reach it as well as the
+/// widgets the pages list. A field object, and an indirect `/Kids` array, is entered once
+/// however many parents name it, so a field written in place inside a shared array is listed
+/// once and a cyclic or shared graph ends. The walk stops descending past [`MAX_DIRECT_DEPTH`]
+/// (removal refuses such a nest).
+fn field_dicts(doc: &Document) -> Vec<(Option<ObjRef>, Dict)> {
+    let Some((_, cat)) = catalog(doc) else { return Vec::new() };
+    let mut seen = std::collections::HashSet::new();
+    let mut entries = |o: Option<&Object>, depth: usize| -> Vec<(Option<ObjRef>, Dict, usize)> {
+        let Some(o) = o else { return Vec::new() };
+        if o.as_ref().is_some_and(|r| !seen.insert(r)) {
+            return Vec::new();
+        }
+        doc.resolve(o)
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|e| Some((e.as_ref(), doc.resolve(&e).as_dict().cloned()?, depth)))
+            .collect()
+    };
+    let mut todo = entries(sub(doc, &cat, b"AcroForm").as_ref().and_then(|af| af.get(b"Fields")), 0);
+    let mut listed = std::collections::HashSet::new();
+    let mut fields = Vec::new();
+    while let Some((r, d, depth)) = todo.pop() {
+        if r.is_some_and(|r| !listed.insert(r)) {
+            continue;
+        }
+        if depth < MAX_DIRECT_DEPTH {
+            todo.extend(entries(d.get(b"Kids"), depth + 1));
+        }
+        fields.push((r, d));
+    }
+    fields
+}
+
+/// Removes `/A` from every field dictionary, direct ones included: the spec lets a field be
+/// written in place in `/Fields` or `/Kids`, and such a field has no object to update, so the
+/// array that holds it is rewritten instead. Only what changed is written, and an object keeps
+/// its kind (a stream stays a stream). Bounded like the rest of the walk for a malformed nest.
+fn strip_field_actions(doc: &mut Document, cat: &mut Dict) -> Result<(), RedactError> {
+    let acro_ref = cat.get(b"AcroForm").and_then(Object::as_ref);
+    let Some(mut acro) = cat.get(b"AcroForm").map(|o| (*doc.resolve(o)).clone()).filter(|o| o.as_dict().is_some()) else { return Ok(()) };
+    let Some(fields_obj) = acro.as_dict().and_then(|d| d.get(b"Fields")).cloned() else { return Ok(()) };
+    let fields_ref = fields_obj.as_ref();
+    let mut seen = std::collections::HashSet::new();
+    seen.extend(fields_ref);
+    let mut fields = (*doc.resolve(&fields_obj)).clone();
+    if !strip_field_array(doc, &mut fields, 0, &mut seen)? {
+        return Ok(());
+    }
+    match fields_ref {
+        Some(r) => doc.set_existing(r, fields)?,
+        None => {
+            if let Some(d) = acro.as_dict_mut() {
+                d.set(b"Fields".to_vec(), fields);
+            }
+            match acro_ref {
+                Some(r) => doc.set_existing(r, acro)?,
+                None => {
+                    cat.set(b"AcroForm".to_vec(), acro);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Strips `/A` from the fields listed in `array`, and from their `/Kids` below. Returns whether
+/// `array` itself changed (a field written in place was rewritten); indirect fields and
+/// `/Kids` arrays are written where they are, and only when something in them changed.
+fn strip_field_array(
+    doc: &mut Document,
+    array: &mut Object,
+    depth: usize,
+    seen: &mut std::collections::HashSet<ObjRef>,
+) -> Result<bool, RedactError> {
+    // Past the limit a deeper `/A` would stay in the file while the removal reported success.
+    if depth > MAX_DIRECT_DEPTH {
+        return Err(RedactError::FieldDepth);
+    }
+    let Object::Array(items) = array else { return Ok(false) };
+    let mut changed = false;
+    for item in items.iter_mut() {
+        // A field, or a `/Kids` array, named more than once is stripped once: revisiting its
+        // subtree for every occurrence is exponential in a small, crafted field graph.
+        if let Some(r) = item.as_ref()
+            && !seen.insert(r)
+        {
+            continue;
+        }
+        let mut field = (*doc.resolve(item)).clone();
+        let Some(dict) = field.as_dict_mut() else { continue };
+        let mut edited = dict.remove(b"A").is_some();
+        if let Some(kids) = dict.get(b"Kids").cloned() {
+            // A child list may be an indirect array: it is edited in place, or the actions in it
+            // would stay in the file while the walk reported them removed.
+            let kids_ref = kids.as_ref();
+            if kids_ref.is_none_or(|r| seen.insert(r)) {
+                let mut list = (*doc.resolve(&kids)).clone();
+                if strip_field_array(doc, &mut list, depth + 1, seen)? {
+                    match kids_ref {
+                        Some(r) => doc.set_existing(r, list)?,
+                        None => {
+                            dict.set(b"Kids".to_vec(), list);
+                            edited = true;
+                        }
+                    }
+                }
+            }
+        }
+        if !edited {
+            continue;
+        }
+        match item.as_ref() {
+            Some(r) => doc.set_existing(r, field)?,
+            None => {
+                *item = field;
+                changed = true;
+            }
+        }
+    }
+    Ok(changed)
+}
+
+/// Whether an annotation holds a primary action (`/A`) that only action removal takes out:
+/// links go whole, and one with `/AA` is counted through it.
+fn primary_action_only(d: &Dict) -> bool {
+    d.contains(b"A") && !d.contains(b"AA") && d.name(b"Subtype") != Some(b"Link")
+}
+
 /// A comment as the comments list sees it, less file attachments (removed with Attachments) and
 /// redaction marks.
 fn is_comment(subtype: &[u8]) -> bool {
@@ -863,10 +995,16 @@ pub fn scan_only(doc: &Document, which: &[Hidden]) -> Vec<(Hidden, usize)> {
                 }
                 Hidden::Bookmarks => sub(doc, &cat, b"Outlines").map_or(0, |o| outline_len(doc, o.get(b"First"), 0)),
                 Hidden::LinksActionsScripts => {
+                    let listed = listed_annotations(doc);
                     count_sub(b"Link")
                         + usize::from(cat.get(b"OpenAction").is_some_and(|a| doc.resolve(a).as_dict().is_some()))
                         + owned(Hidden::LinksActionsScripts)
-                        + annots().iter().filter(|a| !a.contains(b"AA") && a.name(b"Subtype") == Some(b"Widget") && a.contains(b"A")).count()
+                        + annots().iter().filter(|a| primary_action_only(a)).count()
+                        // fields no page lists (a listed widget is counted with the annotations above)
+                        + field_dicts(doc)
+                            .into_iter()
+                            .filter(|(r, d)| r.is_none_or(|r| !listed.contains(&r)) && d.contains(b"A") && !d.contains(b"AA"))
+                            .count()
                         + sub(doc, names(), b"JavaScript").map_or(0, |t| name_tree_len(doc, &t))
                         + outline_action_count(doc, &cat)
                 }
@@ -959,9 +1097,18 @@ fn drop_page_annotations(doc: &mut Document, which: &[Hidden], fields: bool) -> 
         let mut kept = Vec::new();
         for a in list {
             let Some(r) = a.as_ref() else {
-                if !doc.resolve(&a).as_dict().is_some_and(drop_annot) {
-                    kept.push(a);
+                let mut a = a;
+                if doc.resolve(&a).as_dict().is_some_and(drop_annot) {
+                    continue;
                 }
+                // a direct annotation holds its own actions: removed from the entry kept in the array
+                if which.contains(&Hidden::LinksActionsScripts)
+                    && let Object::Dict(d) = &mut a
+                {
+                    d.remove(b"AA");
+                    d.remove(b"A");
+                }
+                kept.push(a);
                 continue;
             };
             let d = doc.get(r).as_dict().cloned().unwrap_or_default();
@@ -969,7 +1116,8 @@ fn drop_page_annotations(doc: &mut Document, which: &[Hidden], fields: bool) -> 
             if removed.contains(&r) || (d.name(b"Subtype") == Some(b"Popup") && parent_gone) {
                 continue;
             }
-            if which.contains(&Hidden::LinksActionsScripts) && (d.contains(b"AA") || (d.name(b"Subtype") == Some(b"Widget") && d.contains(b"A"))) {
+            // Any annotation's `/A` is an action (a Screen's as much as a widget's).
+            if which.contains(&Hidden::LinksActionsScripts) && (d.contains(b"AA") || d.contains(b"A")) {
                 doc.update_dict(r, |d| {
                     d.remove(b"AA");
                     d.remove(b"A");
@@ -1059,6 +1207,7 @@ pub(crate) fn remove_counted(
                 if cat.get(b"OpenAction").is_some_and(|a| doc.resolve(a).as_dict().is_some()) {
                     cat.remove(b"OpenAction");
                 }
+                strip_field_actions(doc, &mut cat)?;
                 if let Some(n) = names.as_mut() {
                     n.remove(b"JavaScript");
                 }

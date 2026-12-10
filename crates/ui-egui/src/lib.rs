@@ -88,9 +88,15 @@ pub use recovery::AUTOSAVE_SECS;
 pub use workflows::js_dialogs::JsDialog;
 pub use workflows::ocr_verify::{OcrVerify, Phase};
 
+pub mod agent_scope;
+#[cfg(not(target_arch = "wasm32"))]
+mod agent_settings;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod agents;
 mod app;
 pub(crate) mod brand;
 pub(crate) mod colour_picker;
+pub mod confined_files;
 pub(crate) mod credits_data;
 pub mod fonts;
 mod frame_guard;
@@ -259,6 +265,8 @@ pub struct PdfCraftApp {
     pub(crate) dock_shown: craft::ui::contract::Tracked<std::collections::BTreeSet<craft::ui::docking::PanelKey>>,
     /// The side the rail of panel buttons sits on.
     pub rail_side: craft::behavior::DockSide,
+    /// Whether the rail's view controls sit in a bar above the document instead of in the rail (#5240).
+    pub rail_controls_top: bool,
     pub session: Session,
     /// The interface language signature status captions were last drawn in.
     pub(crate) status_captions_lang: Option<i18n::Lang>,
@@ -711,6 +719,10 @@ pub struct PdfCraftApp {
     /// Recovered documents whose path came from a recovery sidecar and no save has confirmed
     /// yet: their first Save asks where, starting at that path, instead of writing it (#3923).
     recovered_paths: std::collections::HashSet<DocId>,
+    /// The Mark-of-the-Web (#3990) of documents that have no file to read it from: a PDF
+    /// attachment opened in a tab records its parent's zone, or the Internet zone, and the files
+    /// Save, Split and Extract write from it carry that zone (#7888). Empty off Windows.
+    pub(crate) attachment_zones: std::collections::HashMap<DocId, Vec<u8>>,
     /// The native menu bar (macOS), while it is installed; the in-window bar shows otherwise.
     pub(crate) native_menu: Option<craft::menu::NativeMenu>,
     /// The in-window menu bar's model, kept across passes so its revision moves only when a menu changed.
@@ -727,6 +739,17 @@ pub struct PdfCraftApp {
     /// Changes whenever what injected input aims at changes, so the control channel withdraws
     /// input aimed at what was there before.
     pub(crate) control_epoch: u64,
+    /// Agents in the open window, while the ArtCraft Launcher's switch may let them in.
+    #[cfg(not(target_arch = "wasm32"))]
+    agents: Option<Box<agents::Agents>>,
+    /// The agent folders the agents link's requests run with (`None`: the control channel is the
+    /// launch options' and runs unconfined, as before).
+    agent_guard: Option<agent_scope::Guard>,
+    /// The agent folders `agent_guard` holds requests to (`agents.call` checks them).
+    #[cfg(not(target_arch = "wasm32"))]
+    agent_folders: Option<craft::control::agents::AgentFolders>,
+    /// The agent folders an agent's request leaves in force while the input it queued is handled.
+    agent_input: Option<app::AgentInput>,
     /// Bookmarks copied or cut in the Bookmarks panel, with their subtrees, ready to paste into
     /// any document. Destinations are page indices.
     pub bookmark_clipboard: Option<Vec<pdfcraft_engine::OutlineNode>>,
@@ -797,6 +820,17 @@ pub struct PdfCraftApp {
     pub community_card_closed: bool,
     /// Embedded mode (web iframe with `?embedded`): hides external community links (#2490).
     pub embedded: bool,
+    /// What draws the window, for the About window's Copy button (`GPU, name (backend, type)`); the host
+    /// sets it once the graphics are up, and a headless run leaves it unknown.
+    pub renderer: Option<String>,
+    /// The commit and the UTC build date (`YYYY-MM-DD`) this build records, for the same button; the host sets
+    /// them (the engine can't read them without being rebuilt on every commit), and a build that records none
+    /// leaves them out.
+    pub build_commit: Option<String>,
+    pub build_date: Option<String>,
+    /// The version the running app gives for itself (a nightly's own version string), for the same button;
+    /// the host sets it, and a host that gives none reads as the release version.
+    pub build_version: Option<String>,
     /// A document asked to open this address; the user hasn't answered yet (#90, #91).
     pub pending_link: Option<PendingLink>,
     /// A document just opened asks for its window to fit its first page or to be centred
