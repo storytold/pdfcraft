@@ -2406,7 +2406,34 @@ fn inter_followup_applies_bidi_overrides_to_fallback_glyph_order() {
     update_content(&mut doc, 0, index, &Content::Text(AddedText { text: original.into(), ..item })).unwrap();
     let doc = reopen(&doc);
     assert!(text::text_lines(&doc, 0).unwrap().iter().any(|line| line.text == original));
-    assert_eq!(added_inter_glyph_text(&doc), "АВБ ?");
+    // The Arabic letter and overridden Cyrillic enclose an RTL space (UAX #9 N1).
+    assert_eq!(added_inter_glyph_text(&doc), "А? ВБ");
+}
+
+#[test]
+fn inter_bidi_uses_arabic_direction_before_substituting_a_glyph() {
+    if pdfcraft_fonts::document_arabic_font().is_some() {
+        return;
+    }
+    let original = "ب 12 Ж";
+    let mut doc = fixture();
+    let item = AddedText { text: "Привет".into(), rect: [72.0, 550.0, 250.0, 700.0], ..Default::default() };
+    let index = add_content(&mut doc, 0, &Content::Text(item.clone())).unwrap();
+    update_content(&mut doc, 0, index, &Content::Text(AddedText { text: original.into(), ..item })).unwrap();
+    let doc = reopen(&doc);
+    assert!(text::text_lines(&doc, 0).unwrap().iter().any(|line| line.text == original));
+    assert_eq!(added_inter_glyph_text(&doc), "Ж 12 ?");
+}
+
+#[test]
+fn inter_bidi_keeps_a_paragraph_override_across_a_soft_wrap() {
+    let item = AddedText { text: "А\u{202E}БВ ГД\u{202C}".into(), rect: [72.0, 550.0, 108.0, 700.0], ..Default::default() };
+    let mut doc = fixture();
+    add_content(&mut doc, 0, &Content::Text(item)).unwrap();
+    let doc = reopen(&doc);
+    let lines: Vec<_> = text::text_lines(&doc, 0).unwrap().into_iter().filter(|line| line.text != "Hi").map(|line| line.text).collect();
+    assert_eq!(lines, ["А\u{202E}БВ ", "ГД\u{202C}"]);
+    assert_eq!(added_inter_glyph_text(&doc).replace(['\u{202E}', '\u{202C}'], ""), "АВБДГ");
 }
 
 #[test]

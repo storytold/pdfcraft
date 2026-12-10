@@ -9,8 +9,9 @@ use super::{
 };
 use pdfcraft_fonts::{
     shaped_text::{self, ShapedFonts},
-    source_shaping::{ShapedRun, shape},
+    source_shaping::{ShapedRun, shape_directional, shape_paragraph_row},
 };
+use unicode_bidi::ParagraphBidiInfo;
 
 fn standard_font(t: &AddedText) -> Dict {
     let mut font = Dict::new();
@@ -214,28 +215,39 @@ struct MeasuredLine<'a> {
     painted: &'a str,
     logical: &'a str,
     paragraph: usize,
+    start: usize,
 }
 
 /// Wrap each paragraph using advances from the face that will actually draw it.
 fn wrap_measured(t: &AddedText, measure: impl Fn(&str) -> Result<f64, EditError>) -> Result<Vec<MeasuredLine<'_>>, EditError> {
+    wrap_measured_spans(t, || measure(" "), |_, _, word| measure(word))
+}
+
+/// Word measurement can use the word's position in its original paragraph.
+fn wrap_measured_spans(
+    t: &AddedText,
+    measure_space: impl FnOnce() -> Result<f64, EditError>,
+    measure_word: impl Fn(usize, usize, &str) -> Result<f64, EditError>,
+) -> Result<Vec<MeasuredLine<'_>>, EditError> {
     let width = (t.rect[2] - t.rect[0]).abs().max(t.size);
-    let space = if t.text.contains(' ') { measure(" ")? } else { 0.0 };
+    let space = if t.text.contains(' ') { measure_space()? } else { 0.0 };
     let mut out = Vec::new();
     for (paragraph, text) in t.text.split('\n').enumerate() {
         let mut words = text.split(' ');
         let first = words.next().unwrap_or_default();
         let (mut start, mut end) = (0usize, first.len());
-        let mut line_width = measure(first)?;
+        let mut line_width = measure_word(paragraph, 0, first)?;
         for word in words {
-            let word_width = measure(word)?;
-            let candidate_width = line_width + space + word_width;
             // `split(' ')` guarantees that these offsets are UTF-8 boundaries.
             let next = end.saturating_add(1);
+            let word_width = measure_word(paragraph, next, word)?;
+            let candidate_width = line_width + space + word_width;
             if end > start && candidate_width > width {
                 out.push(MeasuredLine {
                     painted: text.get(start..end).unwrap_or_default(),
                     logical: text.get(start..next).unwrap_or_default(),
                     paragraph,
+                    start,
                 });
                 start = next;
                 line_width = word_width;
@@ -245,7 +257,7 @@ fn wrap_measured(t: &AddedText, measure: impl Fn(&str) -> Result<f64, EditError>
             end = next.saturating_add(word.len());
         }
         let last = text.get(start..).unwrap_or_default();
-        out.push(MeasuredLine { painted: last, logical: last, paragraph });
+        out.push(MeasuredLine { painted: last, logical: last, paragraph, start });
     }
     Ok(out)
 }
@@ -261,21 +273,25 @@ fn draw_mapped_shaped(
     missing_arabic: bool,
     mut out: Vec<u8>,
 ) -> Result<DrawnItem, EditError> {
-    let measure = |s: &str| {
-        if !missing_arabic {
-            return shape(bytes, s).map_err(EditError::Invalid);
+    let bidi: Vec<_> = t.text.split('\n').map(|text| ParagraphBidiInfo::new(text, None)).collect();
+    let paint = |c| {
+        if missing_arabic && is_bidi_control(c) {
+            None
+        } else if missing_arabic && shaped_arabic(c) {
+            Some('?')
+        } else {
+            Some(c)
         }
-        let painted: String = s.chars().map(|c| if shaped_arabic(c) { '?' } else { c }).collect();
-        let mut run = shape(bytes, &painted).map_err(EditError::Invalid)?;
-        // Let bidi controls steer shaping, then leave them out of the painted glyph map.
-        run.glyphs.retain(|g| g.text.is_empty() || !g.text.chars().all(is_bidi_control));
-        for glyph in &mut run.glyphs {
-            glyph.text.retain(|c| !is_bidi_control(c));
-        }
-        Ok(run)
     };
-    let lines = wrap_measured(t, |word| measure(word).map(|run| inter_run_width(t, &run)))?;
-    let runs = lines.iter().map(|line| measure(line.painted)).collect::<Result<Vec<_>, _>>()?;
+    let shape_span = |paragraph: usize, start: usize, s: &str| {
+        shape_paragraph_row(bytes, &bidi[paragraph], start..start + s.len(), paint).map_err(EditError::Invalid)
+    };
+    let lines = wrap_measured_spans(
+        t,
+        || shape_directional(bytes, " ", false).map(|run| inter_run_width(t, &run)).map_err(EditError::Invalid),
+        |paragraph, start, word| shape_span(paragraph, start, word).map(|run| inter_run_width(t, &run)),
+    )?;
+    let runs = lines.iter().map(|line| shape_span(line.paragraph, line.start, line.painted)).collect::<Result<Vec<_>, _>>()?;
     let mappings: Vec<_> = runs.iter().flat_map(|run| run.glyphs.iter().map(|g| (g.text.clone(), g.id))).collect();
     let mut fonts = Dict::new();
     let embedded = pdfcraft_fonts::embedding::embed_mapping(doc, &mut fonts, bytes, family, &mappings).map_err(EditError::Invalid)?;
@@ -292,7 +308,7 @@ fn draw_mapped_shaped(
     let paragraphs: Vec<_> = lines.iter().map(|line| line.paragraph).collect();
     let mut cid = 0usize;
     for (i, (line, run)) in lines.iter().zip(&runs).enumerate() {
-        let rtl = unicode_bidi::get_base_direction(line.painted) == unicode_bidi::Direction::Rtl;
+        let rtl = bidi[line.paragraph].paragraph_level.is_rtl();
         let (x, word_spacing) = placed(t, rect, &paragraphs, i, inter_run_width(t, run), line.painted.matches(' ').count(), rtl);
         let y = rect[3] - (i as f64 * 1.2 + 0.95) * t.size;
         begin_actual_text(&mut out, line.logical);
