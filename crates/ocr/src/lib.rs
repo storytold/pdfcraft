@@ -201,28 +201,13 @@ pub struct RecognizeOptions {
     /// before reading (Tesseract, `--psm 11`) is told to find text wherever it lies instead; the
     /// ocrs engine detects word by word anyway and ignores the flag.
     pub sparse_text: bool,
-    /// Only these characters may be read (a whitelist; `None`: no restriction). For
-    /// dimension-critical pages a digit-and-symbol set such as [`DIMENSION_CHARS`] removes the
-    /// look-alike substitutions (0/O, 1/I, 5/S, 8/B) wholesale. Only Tesseract honours it today
-    /// (`tessedit_char_whitelist`, cleaned to at most [`MAX_WHITELIST_CHARS`] distinct printable
-    /// characters before anything reaches a process); ocrs reads its whole alphabet.
-    pub allowed_chars: Option<String>,
 }
 
 impl Default for RecognizeOptions {
     fn default() -> Self {
-        RecognizeOptions { language: "en".into(), sparse_text: false, allowed_chars: None }
+        RecognizeOptions { language: "en".into(), sparse_text: false }
     }
 }
-
-/// A whitelist for dimension callouts on drawings: digits, the decimal and fraction marks,
-/// signs, the degree and diameter symbols, and the letters of "R", "x" (as in 4x) and
-/// thread/typical callouts. Symbols the engine's alphabet lacks are ignored by it.
-pub const DIMENSION_CHARS: &str = "0123456789.,/-+±°Ø()xXR";
-
-/// The most distinct characters a whitelist may hold ([`RecognizeOptions::allowed_chars`]): a
-/// page's worth of symbols is a few dozen; anything longer is not a whitelist.
-pub const MAX_WHITELIST_CHARS: usize = 256;
 
 /// One text-recognition engine. Implementations are shared across threads
 /// (`Arc<dyn Recognizer>`); `available` and `recognize` may spawn processes only off the web

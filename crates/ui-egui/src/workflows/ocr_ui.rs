@@ -29,9 +29,9 @@ pub enum OcrPages {
 
 /// The dialog's choices (kept between runs, as in Acrobat). The Recognize Text dialog, the OCR
 /// Verify screen and the batch options all read and write this one draft, and it is what the
-/// preferences persist: language, output mode, the four preprocessing flags, the sparse-text flag
-/// and the allowed characters, engine, strategy and the three skip flags — never review edits,
-/// verified flags or the selection.
+/// preferences persist: language, output mode, the four preprocessing flags, the sparse-text flag,
+/// engine, strategy and the three skip flags — never review edits, verified flags or the
+/// selection.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OcrDraft {
     pub pages: OcrPages,
@@ -53,8 +53,6 @@ pub struct OcrDraft {
     pub binarize: bool,
     /// The pages are sparse text (drawings, forms, labels): Tesseract reads text wherever it lies.
     pub sparse_text: bool,
-    /// Only these characters may be read (Tesseract's whitelist); empty: all.
-    pub allowed_chars: String,
     /// What Accept produces.
     pub output_mode: OutputMode,
     /// Batch: leave files that already contain text alone.
@@ -84,7 +82,6 @@ impl Default for OcrDraft {
             denoise: false,
             binarize: false,
             sparse_text: false,
-            allowed_chars: String::new(),
             output_mode: OutputMode::default(),
             skip_text_files: false,
             skip_text_pages: true,
@@ -107,7 +104,6 @@ impl OcrDraft {
             denoise: self.denoise,
             binarize: self.binarize,
             sparse_text: self.sparse_text,
-            allowed_chars: (!self.allowed_chars.trim().is_empty()).then(|| self.allowed_chars.clone()),
             output_mode: self.output_mode,
             skip_text_files: self.skip_text_files,
             skip_text_pages: self.skip_text_pages && !self.text_pages,
@@ -146,9 +142,6 @@ impl OcrDraft {
                 *flag = on;
             }
         }
-        if let Some(chars) = v["allowed_chars"].as_str() {
-            self.allowed_chars = chars.chars().take(pdfcraft_ocr::MAX_WHITELIST_CHARS).collect();
-        }
         for (key, flag) in
             [("skip_text_files", &mut self.skip_text_files), ("skip_text_pages", &mut self.skip_text_pages), ("force_ocr", &mut self.force_ocr)]
         {
@@ -173,7 +166,6 @@ impl OcrDraft {
             "denoise": self.denoise,
             "binarize": self.binarize,
             "sparse_text": self.sparse_text,
-            "allowed_chars": self.allowed_chars,
             "skip_text_files": self.skip_text_files,
             "skip_text_pages": self.skip_text_pages,
             "force_ocr": self.force_ocr,
@@ -308,7 +300,6 @@ fn fields_from(d: &OcrDraft, count: usize) -> DialogFields {
     f.set("denoise", d.denoise);
     f.set("binarize", d.binarize);
     f.set("sparse_text", d.sparse_text);
-    f.set("allowed_chars", d.allowed_chars.clone());
     f.set("skip_text_pages", d.skip_text_pages);
     f.set("skip_text_files", d.skip_text_files);
     f.set("force_ocr", d.force_ocr);
@@ -361,9 +352,6 @@ fn draft_from(d: &mut OcrDraft, fields: &DialogFields, count: usize) {
         if let Some(on) = fields.bool(key) {
             *flag = on;
         }
-    }
-    if let Some(chars) = fields.text("allowed_chars") {
-        d.allowed_chars = chars.chars().take(pdfcraft_ocr::MAX_WHITELIST_CHARS).collect();
     }
     if let Some(folder) = fields.text("output_folder") {
         d.output_folder = (!folder.is_empty()).then(|| folder.to_string());
@@ -449,10 +437,6 @@ fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> 
             tl!("Sparse text (drawings, forms, labels)"),
             Some(tl!("Tesseract reads text wherever it lies instead of assuming columns and paragraphs; the built-in engine is unaffected")),
         ),
-        Param::new("allowed_chars", tl!("Only these characters"), ParamKind::text("")).tooltip(crate::i18n::fmt(
-            tl!("Tesseract reads no other character (its whitelist); empty reads them all. For dimensions try {chars}; the built-in engine is unaffected"),
-            &[("chars", pdfcraft_ocr::DIMENSION_CHARS)],
-        )),
         Param::section(tl!("Skip")),
         flag(
             "skip_text_pages",

@@ -57,10 +57,6 @@ impl Automation {
                 *flag = on;
             }
         }
-        if let Some(chars) = a.opt_str("allowed_chars")? {
-            // Blank means unrestricted; the engine cleans and bounds the rest.
-            settings.allowed_chars = (!chars.trim().is_empty()).then(|| chars.to_string());
-        }
         for (key, flag) in [
             ("skip_text_pages", &mut settings.skip_text_pages),
             ("skip_text_files", &mut settings.skip_text_files),
