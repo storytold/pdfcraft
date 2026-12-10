@@ -701,7 +701,9 @@ pub fn recognizers(settings: &OcrSettings) -> Result<Recognizers, String> {
                     }
                 }
             }
-            match (ocrs, tesseract.or(os_rec)) {
+            let tess_ok = tesseract.as_ref().filter(|r| supports_lang(r)).cloned();
+            let os_ok = os_rec.as_ref().filter(|r| supports_lang(r)).cloned();
+            match (ocrs, tess_ok.or(os_ok)) {
                 (Some(p), s) => Ok(Recognizers { primary: p, secondary: s }),
                 (None, Some(p)) => Ok(Recognizers { primary: p, secondary: None }),
                 (None, None) => Err(models_missing()),
