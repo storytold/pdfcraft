@@ -563,23 +563,60 @@ impl Sheet {
         })
     }
 
-    /// Whether unselected text would inherit a font set inside `ranges`: `BT` resets the text
-    /// matrices, not `/F1`, so removing the setting would change the next text object.
-    fn text_state_leak(&self, ranges: &[Range<usize>]) -> bool {
+    /// Whether unselected paint would inherit a state set inside `ranges`. `BT`/`ET` reset the
+    /// text matrices but not `/F1`, the colour, the named graphics state or the line parameters,
+    /// so removing a range that sets them changes what is painted after it.
+    fn state_leak(&self, ranges: &[Range<usize>]) -> bool {
         let selected = |i: usize| ranges.iter().any(|r| r.contains(&i));
-        let mut font_setter: Option<usize> = None;
-        let mut saved: Vec<Option<usize>> = Vec::new();
+        // The last setter of each kind that is still in force: fill colour, stroke colour, named
+        // graphics state, line parameters and text font. `q`/`Q` save and restore them.
+        const FILL: usize = 0;
+        const STROKE: usize = 1;
+        const GS: usize = 2;
+        const LINE: usize = 3;
+        const FONT: usize = 4;
+        let mut setters = [None; 5];
+        let mut saved: Vec<[Option<usize>; 5]> = Vec::new();
         for (i, op) in self.ops.iter().enumerate() {
-            match op.op.as_slice() {
-                b"q" => saved.push(font_setter),
-                b"Q" => font_setter = saved.pop().flatten(),
-                b"Tf" => font_setter = Some(i),
-                b"Tj" | b"TJ" | b"'" | b"\"" if !selected(i) => {
-                    if font_setter.is_some_and(selected) {
-                        return true;
-                    }
+            let slot = match op.op.as_slice() {
+                b"cs" | b"sc" | b"scn" | b"g" | b"rg" | b"k" => Some(FILL),
+                b"CS" | b"SC" | b"SCN" | b"G" | b"RG" | b"K" => Some(STROKE),
+                b"gs" => Some(GS),
+                b"w" | b"J" | b"j" | b"M" | b"d" | b"ri" | b"i" => Some(LINE),
+                b"Tf" => Some(FONT),
+                b"q" => {
+                    saved.push(setters);
+                    continue;
                 }
-                _ => {}
+                b"Q" => {
+                    if let Some(previous) = saved.pop() {
+                        setters = previous;
+                    }
+                    continue;
+                }
+                _ => None,
+            };
+            if let Some(slot) = slot {
+                setters[slot] = Some(i);
+                continue;
+            }
+            if selected(i) {
+                continue;
+            }
+            let (fills, strokes, text) = match op.op.as_slice() {
+                b"f" | b"F" | b"f*" => (true, false, false),
+                b"S" | b"s" => (false, true, false),
+                b"B" | b"B*" | b"b" | b"b*" => (true, true, false),
+                b"Tj" | b"TJ" | b"'" | b"\"" => (true, false, true),
+                b"Do" | b"sh" | b"BI" => (false, false, false),
+                _ => continue,
+            };
+            let leaks = setters[GS].is_some_and(selected)
+                || (fills && setters[FILL].is_some_and(selected))
+                || (strokes && (setters[STROKE].is_some_and(selected) || setters[LINE].is_some_and(selected)))
+                || (text && setters[FONT].is_some_and(selected));
+            if leaks {
+                return true;
             }
         }
         false
@@ -1163,9 +1200,9 @@ pub fn restack_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget]
     }
     // A following text object can inherit a font this move would take away; the check is after the
     // no-op branch so a request that changes nothing is still reported as unchanged.
-    if sheet.text_state_leak(&moved_ranges) {
+    if sheet.state_leak(&moved_ranges) {
         return Err(EditError::Invalid(
-            "moving this text would take away a font that later text inherits; it can't be restacked alone".into(),
+            "moving this object would take away a font, colour or graphics state that later paint inherits; it can't be restacked alone".into(),
         ));
     }
     let mut keep = BTreeSet::new();

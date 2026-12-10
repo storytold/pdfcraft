@@ -114,3 +114,14 @@ fn restacking_an_image_uses_its_listed_index_after_an_added_item() {
     assert!(images[0].target.index > 0, "the added image takes an index of its own: {images:?}");
     assert!(restack_object(&mut doc, 0, images[0].target, Restack::Front).unwrap());
 }
+
+/// A text object can set the fill colour that later paths inherit: moving it away would leave
+/// them in the initial colour, so the move is refused.
+#[test]
+fn moving_text_that_sets_colour_for_later_paint_is_refused() {
+    let mut doc = text_page("BT 0 0 1 rg /F1 12 Tf 72 700 Td (Blue label) Tj ET 100 100 20 20 re f");
+    let before = page_content_bytes(&doc, 0);
+    let error = restack_object(&mut doc, 0, ObjectTarget { kind: ObjectKind::Text, index: 0 }, Restack::Front).unwrap_err();
+    assert!(error.to_string().contains("colour or graphics state"), "{error}");
+    assert_eq!(page_content_bytes(&doc, 0), before, "a refused move leaves the page unchanged");
+}
