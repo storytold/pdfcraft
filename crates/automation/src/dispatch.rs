@@ -972,10 +972,6 @@ impl Automation {
         let mut out = self.apply(a, Edit::EditTextLine { page, line: line as usize - 1, text })?;
         let doc = self.doc(a)?;
         let after = doc.text_lines(page);
-        // An empty replacement has no line result only when the edit removed the line.
-        if wanted.is_empty() && after.len() < n {
-            return Ok(out);
-        }
         // The edited line is looked for in this order, and only a line that shows the requested
         // text is echoed (a neighbour that took its number is never echoed, whatever the
         // permissions): first the line at the edited line's old box (an overlay removed ahead of
@@ -999,9 +995,14 @@ impl Automation {
                     .find(|(_, l)| l.text.split_whitespace().collect::<String>() == wanted)
             });
         let shown = exact.is_some();
-        let found = exact
-            .or_else(|| after.iter().enumerate().find(|(_, l)| edited == Some((l.rect[0], l.rect[1]))))
-            .or_else(|| after.get(line as usize - 1).map(|l| (line as usize - 1, l)));
+        // Empty edits report only a surviving blank line; never label a neighbour as the removed line.
+        let found = if wanted.is_empty() {
+            exact
+        } else {
+            exact
+                .or_else(|| after.iter().enumerate().find(|(_, l)| edited == Some((l.rect[0], l.rect[1]))))
+                .or_else(|| after.get(line as usize - 1).map(|l| (line as usize - 1, l)))
+        };
         if let Some((i, l)) = found {
             // `index`: the edited line's 1-based number on the page as it is now.
             out["line"] = json!({ "font": l.base_font, "index": i + 1 });
