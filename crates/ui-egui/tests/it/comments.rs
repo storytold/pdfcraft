@@ -2129,9 +2129,14 @@ fn undo_and_redo_close_a_reply_editor_left_open() {
     h.get_by_label("Delete").click();
     h.run_steps(3);
     assert_eq!(texts(&h), ["The comment", "Reply B", "Reply C"]);
-    assert_eq!(note(&h).as_deref(), Some("B's draft"), "the editor follows B up");
-    assert_eq!(h.state().views[0].session.comments.panel.editing.as_ref().map(|e| e.1), Some(1), "to the reply that took B's place");
+    // The framework ends an edit of the deleted message or of one after it, before the delete reaches the app: its
+    // index would name another message once the message goes.
+    assert_eq!(note(&h), None, "deleting an earlier reply ends B's edit");
+    assert!(h.state().views[0].session.comments.panel.editing.is_none());
 
+    // Open B's editor again, at its new place, for the undo to close.
+    draft_reply(&mut h, "Reply B", "B's draft");
+    assert_eq!(h.state().views[0].session.comments.panel.editing.as_ref().map(|e| e.1), Some(1), "B's editor at its new place");
     undo(&mut h);
     h.run_steps(3);
     assert_eq!(texts(&h), all, "undo puts A back where B's editor now points");
