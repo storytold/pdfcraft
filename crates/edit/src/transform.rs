@@ -1,5 +1,7 @@
 //! Placing what a page draws with a matrix, without re-encoding it.
 
+use std::collections::BTreeMap;
+
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, Stream};
 
 use crate::EditError;
@@ -40,8 +42,7 @@ pub fn transform_page_content(doc: &mut Document, page: usize, m: [f64; 6]) -> R
     // The wrapper gets two streams of its own. An added-content item's stream can be the page's
     // first or last (`added::store::write`), and deleting that item deletes its whole stream
     // (`added::store::delete_content`), which would take the matrix with it and leave the rest of
-    // the page where it was. Existing streams, their dictionaries and their `/PCAdded` entries are
-    // left as they are.
+    // the page where it was.
     let open = format!(
         "q\n{} {} {} {} {} {} cm\n",
         matrix_number(a),
@@ -56,13 +57,30 @@ pub fn transform_page_content(doc: &mut Document, page: usize, m: [f64; 6]) -> R
     // last token.
     let closer = doc.add(Object::Stream(Stream::flate(Dict::new(), b"\nQ\n")));
     let existing = streams.refs();
+    // A marked stream may be shared with another page (import keeps the reference shared), so
+    // writing `/PCAdded` or `/PCPlacement` on it would move that page's item too. Each one the
+    // page lists becomes a page-local copy first: the same dictionary and bytes, reached only
+    // from this page's `/Contents`.
+    let mut local: BTreeMap<ObjRef, ObjRef> = BTreeMap::new();
+    for &stream in &existing {
+        if local.contains_key(&stream) || !is_added(doc, stream) {
+            continue;
+        }
+        let Some((dict, data)) = streams.entry(stream) else { continue };
+        let mut dict = dict.clone();
+        for k in [&b"Length"[..], b"Filter", b"DecodeParms", b"DL"] {
+            dict.remove(k);
+        }
+        local.insert(stream, doc.add(Object::Stream(Stream::flate(dict, data))));
+    }
     let mut contents: Vec<Object> = Vec::with_capacity(existing.len() + 2);
     contents.push(Object::Ref(opener));
-    contents.extend(existing.iter().copied().map(Object::Ref));
+    contents.extend(existing.iter().map(|stream| Object::Ref(local.get(stream).copied().unwrap_or(*stream))));
     contents.push(Object::Ref(closer));
     doc.update_dict(p.obj, |d| d.set(b"Contents".to_vec(), Object::Array(contents)))?;
     transform_patterns(doc, &p, m)?;
-    transform_added_items(doc, &existing, p.view_matrix(doc), m)?;
+    let copies: Vec<ObjRef> = local.values().copied().collect();
+    transform_added_items(doc, &copies, p.view_matrix(doc), m)?;
     Ok(true)
 }
 
@@ -91,6 +109,12 @@ pub(crate) fn inverted(m: [f64; 6]) -> Option<[f64; 6]> {
 fn numbers_of(doc: &Document, o: &Object) -> Option<Vec<f64>> {
     let a = doc.resolve(o);
     a.as_array()?.iter().map(|v| doc.resolve(v).as_f64()).collect()
+}
+
+/// Whether `stream` is an added item's stream: the only kind whose metadata a transform changes.
+fn is_added(doc: &Document, stream: ObjRef) -> bool {
+    let obj = doc.get(stream);
+    obj.as_dict().is_some_and(|d| d.name(b"PCMark") == Some(&b"Added"[..]) && d.get(b"PCAdded").is_some())
 }
 
 /// The matrix under `key` in `d`, or `None` when it is not six finite numbers.
