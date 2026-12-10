@@ -365,7 +365,8 @@ fn last_name(bytes: &[u8], span: Range<usize>) -> Option<(Range<usize>, Vec<u8>)
         match lx.object() {
             Ok(Object::Name(name)) if at < span.end => last = Some((at..lx.pos, name)),
             Ok(_) => {}
-            Err(_) => lx.pos = at.saturating_add(1),
+            // On past what was read, as reading each end of a bad token again is slow.
+            Err(_) => lx.pos = lx.pos.max(at.saturating_add(1)),
         }
     }
     last
@@ -475,13 +476,16 @@ fn written_name(bytes: &[u8]) -> String {
 /// `d`'s default appearance naming the renamed fonts by their new names, the rest of it as it was.
 fn rename_da_font(d: &mut Dict, renames: &HashMap<Vec<u8>, Vec<u8>>) {
     let Some(da) = d.get(b"DA").and_then(Object::as_string) else { return };
-    let mut out = da.clone();
-    // From the end, so the places of the names before stay where they are.
-    for (at, name) in da_font_names(da).into_iter().rev() {
+    let mut out = PdfString { bytes: Vec::with_capacity(da.bytes.len()), ..da.clone() };
+    let mut from = 0;
+    for (at, name) in da_font_names(da) {
         if let Some(to) = renames.get(&name) {
-            out.bytes.splice(at, format!("/{}", written_name(to)).into_bytes());
+            out.bytes.extend_from_slice(da.bytes.get(from..at.start).unwrap_or_default());
+            out.bytes.extend_from_slice(format!("/{}", written_name(to)).as_bytes());
+            from = at.end;
         }
     }
+    out.bytes.extend_from_slice(da.bytes.get(from..).unwrap_or_default());
     d.set(b"DA".to_vec(), Object::String(out));
 }
 

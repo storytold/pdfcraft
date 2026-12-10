@@ -225,6 +225,21 @@ fn renaming_a_font_keeps_the_rest_of_the_default_appearance() {
     }
 }
 
+/// Both are far slower if each font, or each byte of a bad number, costs the length of the string.
+#[test]
+fn a_long_default_appearance_is_read_and_renamed_in_one_pass() {
+    let mut d = Dict::new();
+    let many = b"/F1 10 Tf ".repeat(150_000);
+    d.set(b"DA".to_vec(), PdfString::literal(many));
+    rename_da_font(&mut d, &HashMap::from([(b"F1".to_vec(), b"F1_1".to_vec())]));
+    let got = d.get(b"DA").and_then(Object::as_string).unwrap();
+    assert!(got.bytes == b"/F1_1 10 Tf ".repeat(150_000));
+
+    let bad = [b"/F1 ".as_slice(), &b"9".repeat(300_000), b"\xff 10 Tf"].concat();
+    d.set(b"DA".to_vec(), PdfString::literal(bad));
+    assert_eq!(da_font(&d), Some(b"F1".to_vec()));
+}
+
 #[test]
 fn the_font_a_default_appearance_sets_is_not_one_in_a_comment() {
     let mut d = Dict::new();
