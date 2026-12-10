@@ -246,3 +246,12 @@ fn the_font_a_default_appearance_sets_is_not_one_in_a_comment() {
     d.set(b"DA".to_vec(), PdfString::literal(b"/F1 10 Tf[]0 d % /F2 9 Tf".to_vec()));
     assert_eq!(da_font(&d), Some(b"F1".to_vec()));
 }
+
+#[test]
+fn a_bad_token_before_the_font_does_not_hide_it() {
+    let mut d = Dict::new();
+    for da in [&b"/F0 [ /F1 12 Tf"[..], b"/F0 <41 /F1 12 Tf", b"/F0 << /F1 12 Tf"] {
+        d.set(b"DA".to_vec(), PdfString::literal(da.to_vec()));
+        assert_eq!(da_font(&d), Some(b"F1".to_vec()), "{}", da.escape_ascii());
+    }
+}

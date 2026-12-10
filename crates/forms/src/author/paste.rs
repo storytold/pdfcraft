@@ -365,11 +365,20 @@ fn last_name(bytes: &[u8], span: Range<usize>) -> Option<(Range<usize>, Vec<u8>)
         match lx.object() {
             Ok(Object::Name(name)) if at < span.end => last = Some((at..lx.pos, name)),
             Ok(_) => {}
-            // On past what was read, as reading each end of a bad token again is slow.
-            Err(_) => lx.pos = lx.pos.max(at.saturating_add(1)),
+            Err(_) if skipped_whole(bytes, at, &lx) => {}
+            Err(_) => lx.pos = at.saturating_add(1),
         }
     }
     last
+}
+
+/// Whether a content stream's reader goes on after all of the bad token `lx` read from `at`, as
+/// `pdfcraft_content::ops` does for a long number or a deep nest, rather than inside it: reading
+/// each end of one again is slow.
+fn skipped_whole(bytes: &[u8], at: usize, lx: &Lexer) -> bool {
+    let read = lx.pos.saturating_sub(at);
+    let number = bytes.get(at).is_some_and(|b| b"+-.0123456789".contains(b));
+    (number && read > 64) || (lx.too_deep() && read > 0)
 }
 
 /// The font resource name `d`'s default appearance sets last, if it sets one.
