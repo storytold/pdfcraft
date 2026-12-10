@@ -1052,7 +1052,9 @@ impl Sheet {
                     // The cut can fall inside a removed range: then it is before the next retained
                     // segment, not at the end of the page.
                     Some((Place::Offset(at), parts)) if *at <= seg.end => {
-                        let at = *at;
+                        // The cut may lie inside a removed range before this retained segment:
+                        // clamp it here so removed bytes are not copied back before the group.
+                        let at = (*at).max(seg.start);
                         if seg.start < at {
                             append(&mut buf, &data[seg.start..at]);
                         }
