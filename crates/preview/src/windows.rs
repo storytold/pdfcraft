@@ -1,7 +1,8 @@
 //! The File Explorer preview handler: an in-process COM server exporting `DllGetClassObject`
 //! and `DllCanUnloadNow`, whose one class implements `IInitializeWithStream` (Explorer hands it
-//! the file as a stream), `IObjectWithSite`, `IOleWindow` (the host asks it for the preview's
-//! window), and `IPreviewHandler` (it draws the first page into
+//! the file as a stream), `IObjectWithSite` (the host's frame, which gets the keystrokes the
+//! preview doesn't use), `IOleWindow` (the host asks it for the preview's window), and
+//! `IPreviewHandler` (it draws the first page into
 //! the preview pane).
 //!
 //! The page is shown in a child window of the host's preview pane that this handler owns: it
@@ -27,25 +28,25 @@ use std::time::{Duration, Instant};
 use crate::{PreviewBitmap, render_page_fit};
 use windows::Win32::Foundation::{
     CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, COLORREF, E_FAIL, E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, E_POINTER, ERROR_ALREADY_INITIALIZED,
-    HWND, LPARAM, LRESULT, RECT, S_FALSE, WPARAM,
+    HWND, LPARAM, LRESULT, RECT, S_FALSE, S_OK, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CreateSolidBrush, DIB_RGB_COLORS, DeleteObject, EndPaint, FillRect, HDC, InvalidateRect,
-    PAINTSTRUCT, SRCCOPY, StretchDIBits,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CreateSolidBrush, DIB_RGB_COLORS, DeleteObject, DrawFocusRect, EndPaint, FillRect, HDC,
+    InvalidateRect, PAINTSTRUCT, SRCCOPY, StretchDIBits,
 };
-use windows::Win32::System::Com::{IClassFactory, IClassFactory_Impl, IStream, STATFLAG_NONAME, STATSTG};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, IClassFactory, IClassFactory_Impl, IStream, STATFLAG_NONAME, STATSTG};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{IObjectWithSite, IObjectWithSite_Impl, IOleWindow, IOleWindow_Impl};
 use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows::Win32::UI::Shell::PropertiesSystem::{IInitializeWithStream, IInitializeWithStream_Impl};
-use windows::Win32::UI::Shell::{IPreviewHandler, IPreviewHandler_Impl};
+use windows::Win32::UI::Shell::{IPreviewHandler, IPreviewHandler_Impl, IPreviewHandlerFrame};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW, IDC_ARROW, KillTimer, LoadCursorW, MSG, MoveWindow,
-    PM_NOREMOVE, PeekMessageW, PostThreadMessageW, RegisterClassW, SetParent, SetTimer, TranslateMessage, WM_APP, WM_ERASEBKGND, WM_NCDESTROY,
-    WM_PAINT, WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_NOPARENTNOTIFY, WS_VISIBLE,
+    PM_NOREMOVE, PeekMessageW, PostThreadMessageW, RegisterClassW, SetParent, SetTimer, TranslateMessage, WM_APP, WM_ERASEBKGND, WM_KEYFIRST,
+    WM_KEYLAST, WM_KILLFOCUS, WM_NCDESTROY, WM_PAINT, WM_SETFOCUS, WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_NOPARENTNOTIFY, WS_VISIBLE,
 };
-use windows_core::{BOOL, GUID, HRESULT, IUnknown, Interface, PCWSTR, Ref, implement, w};
+use windows_core::{AgileReference, BOOL, GUID, HRESULT, IUnknown, Interface, PCWSTR, Ref, implement, w};
 
 /// The preview handler's class id, registered under `PdfCraft.Document\ShellEx` and PreviewHandlers.
 pub const CLSID: GUID = GUID::from_u128(0xc31a5f44_7e02_4d9a_a1b3_8f2e6d4c0a91);
@@ -73,6 +74,8 @@ struct Handler {
     /// The handler's own window, once the preview thread has created it.
     pane: Arc<Mutex<Option<isize>>>,
     shown: Mutex<bool>,
+    /// The host's frame, offered the keystrokes the preview gets (Tab moves focus back out).
+    frame: Mutex<Option<AgileReference<IPreviewHandlerFrame>>>,
 }
 
 impl Default for Handler {
@@ -85,6 +88,7 @@ impl Default for Handler {
             rect: Mutex::default(),
             pane: Arc::default(),
             shown: Mutex::default(),
+            frame: Mutex::default(),
         }
     }
 }
@@ -105,6 +109,7 @@ enum Command {
         rect: RECT,
         bytes: Arc<Vec<u8>>,
         pane: Arc<Mutex<Option<isize>>>,
+        frame: Option<AgileReference<IPreviewHandlerFrame>>,
     },
     Resize {
         id: u64,
@@ -161,8 +166,10 @@ fn send(command: Command) -> windows_core::Result<()> {
 
 fn run_preview_thread(inbox: &Receiver<Command>, ready: &Sender<u32>) {
     let mut msg = MSG::default();
-    // SAFETY: PeekMessage creates this thread's message queue; GetCurrentThreadId has no inputs.
+    // SAFETY: PeekMessage creates this thread's message queue; GetCurrentThreadId has no inputs;
+    // COM is initialised on this thread, which calls the host's frame through a proxy.
     let thread_id = unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
         GetCurrentThreadId()
     };
@@ -180,12 +187,26 @@ fn run_preview_thread(inbox: &Receiver<Command>, ready: &Sender<u32>) {
             let _ = catch_unwind(AssertUnwindSafe(|| run_commands(inbox, &mut panes)));
             continue;
         }
+        if (WM_KEYFIRST..=WM_KEYLAST).contains(&msg.message) && catch_unwind(AssertUnwindSafe(|| host_took_key(&msg))).unwrap_or(false) {
+            continue;
+        }
         // SAFETY: dispatching a message this thread's queue returned.
         unsafe {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
     }
+}
+
+/// Offers a key message for one of this thread's windows to the host's frame before anything
+/// else sees it, as a low-integrity handler must ("Building Preview Handlers"): that is how Tab
+/// moves the focus back out of the preview. True when the host took the key.
+fn host_took_key(msg: &MSG) -> bool {
+    let Some(frame) = PANES.with(|p| p.borrow().get(&pane_key(msg.hwnd)).and_then(|s| s.frame.clone())) else { return false };
+    let Ok(frame) = frame.resolve() else { return false };
+    // SAFETY: a live proxy to the host's frame and a valid MSG. The call goes through the vtable
+    // because the generated wrapper folds S_FALSE (not taken) into Ok.
+    unsafe { (frame.vtable().TranslateAccelerator)(frame.as_raw(), msg) == S_OK }
 }
 
 /// Runs the queued commands; of several resizes of one preview only the last is rendered.
@@ -198,12 +219,12 @@ fn run_commands(inbox: &Receiver<Command>, panes: &mut HashMap<u64, HWND>) {
             continue;
         }
         match command {
-            Command::Show { id, host, rect, bytes, pane } => {
+            Command::Show { id, host, rect, bytes, pane, frame } => {
                 if let Some(old) = panes.remove(id) {
                     destroy_pane(old);
                 }
                 // On failure the pane stays blank; the host has already returned from DoPreview.
-                if let Ok(created) = create_pane(HWND(*host as *mut c_void), *rect, bytes.clone(), pane) {
+                if let Ok(created) = create_pane(HWND(*host as *mut c_void), *rect, bytes.clone(), pane, frame.clone()) {
                     panes.insert(*id, created);
                 }
             }
@@ -240,6 +261,7 @@ struct PaneState {
     host: isize,
     bytes: Arc<Vec<u8>>,
     page: Option<Arc<PreviewBitmap>>,
+    frame: Option<AgileReference<IPreviewHandlerFrame>>,
 }
 
 thread_local! {
@@ -275,7 +297,13 @@ fn register_pane_class() -> windows_core::Result<()> {
 /// Creates a preview window in `host` (on the preview thread) and renders the page if it has a size.
 /// `slot` receives the window as soon as it exists, before the page is rendered, so QueryFocus
 /// reports it while rendering is under way.
-fn create_pane(host: HWND, mut rect: RECT, bytes: Arc<Vec<u8>>, slot: &Mutex<Option<isize>>) -> windows_core::Result<HWND> {
+fn create_pane(
+    host: HWND,
+    mut rect: RECT,
+    bytes: Arc<Vec<u8>>,
+    slot: &Mutex<Option<isize>>,
+    frame: Option<AgileReference<IPreviewHandlerFrame>>,
+) -> windows_core::Result<HWND> {
     if rect_size(&rect).is_err() {
         // File Explorer hands over an empty rectangle and sizes its pane only after DoPreview;
         // take the host's size if it already has one.
@@ -306,7 +334,7 @@ fn create_pane(host: HWND, mut rect: RECT, bytes: Arc<Vec<u8>>, slot: &Mutex<Opt
             None,
         )?
     };
-    PANES.with(|p| p.borrow_mut().insert(pane_key(pane), PaneState { host: host.0 as isize, bytes: bytes.clone(), page: None }));
+    PANES.with(|p| p.borrow_mut().insert(pane_key(pane), PaneState { host: host.0 as isize, bytes: bytes.clone(), page: None, frame }));
     *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(pane_key(pane));
     match rect_size(&rect) {
         Ok((w, h)) => show_page(pane, bytes, w, h),
@@ -380,6 +408,14 @@ extern "system" fn pane_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
             let _ = catch_unwind(AssertUnwindSafe(|| follow_host_size(hwnd)));
             LRESULT(0)
         }
+        // The focus rectangle comes and goes with the keyboard focus (Tab lands here).
+        WM_SETFOCUS | WM_KILLFOCUS => {
+            // SAFETY: `hwnd` is a window this thread created.
+            unsafe {
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
+            LRESULT(0)
+        }
         WM_NCDESTROY => {
             PANES.with(|p| p.borrow_mut().remove(&pane_key(hwnd)));
             // SAFETY: forwarding the message the system sent to this window.
@@ -427,6 +463,9 @@ fn paint_pane(hwnd: HWND) {
         let hdc = BeginPaint(hwnd, &mut ps);
         if !hdc.is_invalid() && GetClientRect(hwnd, &mut client).is_ok() {
             let _ = draw(hdc, &client, page.as_deref());
+            if GetFocus() == hwnd {
+                let _ = DrawFocusRect(hdc, &client);
+            }
         }
         let _ = EndPaint(hwnd, &ps);
     }
@@ -458,7 +497,10 @@ impl IInitializeWithStream_Impl for Handler_Impl {
 }
 
 impl IObjectWithSite_Impl for Handler_Impl {
-    fn SetSite(&self, _punksite: Ref<IUnknown>) -> windows_core::Result<()> {
+    fn SetSite(&self, punksite: Ref<IUnknown>) -> windows_core::Result<()> {
+        // The site is the host's frame; kept agile, since the preview thread offers it the keys.
+        let frame = punksite.as_ref().and_then(|site| site.cast::<IPreviewHandlerFrame>().ok()).and_then(|f| AgileReference::new(&f).ok());
+        *self.frame.lock().unwrap_or_else(|p| p.into_inner()) = frame;
         Ok(())
     }
 
@@ -557,7 +599,8 @@ impl IPreviewHandler_Impl for Handler_Impl {
             }
             let host = self.host.lock().unwrap_or_else(|p| p.into_inner()).ok_or(windows_core::Error::from(E_FAIL))?;
             let rect = *self.rect.lock().unwrap_or_else(|p| p.into_inner());
-            send(Command::Show { id: self.id, host, rect, bytes, pane: self.pane.clone() })?;
+            let frame = self.frame.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            send(Command::Show { id: self.id, host, rect, bytes, pane: self.pane.clone(), frame })?;
             *self.shown.lock().unwrap_or_else(|p| p.into_inner()) = true;
             Ok(())
         })
@@ -733,8 +776,11 @@ pub extern "system" fn DllCanUnloadNow() -> HRESULT {
 mod tests {
     use super::*;
     use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
-    use windows::Win32::UI::Shell::SHCreateMemStream;
-    use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE, WS_CHILD};
+    use windows::Win32::UI::Input::KeyboardAndMouse::VK_TAB;
+    use windows::Win32::UI::Shell::{IPreviewHandlerFrame_Impl, PREVIEWHANDLERFRAMEINFO, SHCreateMemStream};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, HWND_MESSAGE, PostMessageW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_KEYDOWN, WS_CHILD,
+    };
 
     /// A child window under the message-only root: valid without an interactive desktop (CI).
     fn preview_host_window(width: i32, height: i32) -> windows_core::Result<HWND> {
@@ -872,6 +918,49 @@ mod tests {
             let pane = child_of(host).unwrap();
             assert_ne!(GetWindowThreadProcessId(pane, None), GetCurrentThreadId(), "the window belongs to the preview thread");
             assert_eq!(preview.QueryFocus().unwrap(), pane);
+            preview.Unload().unwrap();
+            assert!(wait_until(|| child_of(host).is_none()), "the preview's window is gone after Unload");
+            DestroyWindow(host).unwrap();
+        }
+    }
+
+    /// A host frame that records the keys the preview offers it and takes Tab, as Explorer does.
+    #[implement(IPreviewHandlerFrame)]
+    struct Frame {
+        keys: Arc<Mutex<Vec<usize>>>,
+    }
+
+    impl IPreviewHandlerFrame_Impl for Frame_Impl {
+        fn GetWindowContext(&self) -> windows_core::Result<PREVIEWHANDLERFRAMEINFO> {
+            Err(E_NOTIMPL.into())
+        }
+
+        fn TranslateAccelerator(&self, pmsg: *const MSG) -> windows_core::Result<()> {
+            // SAFETY: the preview passes a valid MSG.
+            let msg = unsafe { *pmsg };
+            self.keys.lock().unwrap().push(msg.wParam.0);
+            if msg.wParam.0 == usize::from(VK_TAB.0) { Ok(()) } else { Err(S_FALSE.into()) }
+        }
+    }
+
+    /// Keys that reach the preview's window are offered to the host's frame first, from the
+    /// preview thread: Tab is the host's to move the focus back out of the pane.
+    #[test]
+    fn keys_in_the_preview_are_offered_to_the_host_frame_first() {
+        let (_init, preview) = loaded_preview("0 0 1 rg 0 0 50 50 re f");
+        let keys = Arc::new(Mutex::new(Vec::new()));
+        let frame: IPreviewHandlerFrame = Frame { keys: keys.clone() }.into();
+        // SAFETY: COM calls on interfaces this test owns; the host window lives until the end.
+        unsafe {
+            let site: IObjectWithSite = preview.cast().expect("the handler implements IObjectWithSite");
+            site.SetSite(&frame.cast::<IUnknown>().unwrap()).unwrap();
+            let host = preview_host_window(320, 240).expect("a message-only host window for the preview pane");
+            preview.SetWindow(host, &RECT { left: 0, top: 0, right: 320, bottom: 240 }).unwrap();
+            preview.DoPreview().unwrap();
+            assert!(wait_until(|| child_of(host).is_some()), "the preview's own window appears inside the host");
+            let pane = child_of(host).unwrap();
+            PostMessageW(Some(pane), WM_KEYDOWN, WPARAM(usize::from(VK_TAB.0)), LPARAM(0)).unwrap();
+            assert!(wait_until(|| keys.lock().unwrap().contains(&usize::from(VK_TAB.0))), "the frame saw the Tab key");
             preview.Unload().unwrap();
             assert!(wait_until(|| child_of(host).is_none()), "the preview's window is gone after Unload");
             DestroyWindow(host).unwrap();
