@@ -571,9 +571,10 @@ impl<'a> Walk<'a> {
         }
         let mask = gs.key(doc, b"SMask");
         if let Some(group) = mask.as_ref().and_then(|m| m.get().as_dict()?.get(b"G")?.as_ref()) {
-            self.paint(state, true, true, at);
+            let (fill, stroke) = (hand_on(&state.fill, at), hand_on(&state.stroke, at));
             let (resources, holder) = self.reading(group, resources, holder);
-            self.drawing(group, &resources, holder, Painting { render: state.render, ..Painting::with_font(font.clone()) });
+            let entered = Painting { fill, stroke, render: state.render, ..Painting::with_font(font.clone()) };
+            self.drawing(group, &resources, holder, entered);
         }
         let set = gs.key(doc, b"Font")?;
         let selected = set.get().as_array().and_then(|a| a.first()).map(Object::as_ref).zip(set.at(doc, 0));

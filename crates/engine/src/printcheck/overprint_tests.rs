@@ -161,6 +161,30 @@ fn requests_in_patterns_glyphs_masks_and_appearances_are_found() {
     }
 }
 
+/// A page that selects a tiling pattern whose tile asks for overprint, to fill and to stroke, and
+/// sets a soft mask whose group is `content`.
+fn pattern_then_mask(content: &str) -> Document {
+    let mut doc = Document::new_empty();
+    let tile = stream(&mut doc, dict(&[("PatternType", Object::Int(1)), ("Resources", Object::Dict(dict(&[("ExtGState", over())])))]), "/Over gs");
+    let group = form(&mut doc, Dict::new(), content);
+    let mask = Object::Dict(dict(&[("S", Object::name("Luminosity")), ("G", Object::Ref(group))]));
+    let masked = Object::Dict(dict(&[("SMask", mask)]));
+    let resources = dict(&[("Pattern", Object::Dict(dict(&[("T", Object::Ref(tile))]))), ("ExtGState", Object::Dict(dict(&[("M", masked)])))]);
+    add_page(&mut doc, resources, "/Pattern cs /T scn /Pattern CS /T SCN /M gs");
+    doc
+}
+
+#[test]
+fn a_pattern_in_force_counts_only_when_the_soft_mask_group_paints_with_it() {
+    for content in ["", "0 g 0 0 1 1 re f", "0 g 0 0 1 1 re f 0 G 0 0 1 1 re S"] {
+        let found = walk(&pattern_then_mask(content));
+        assert!(!found.asks() && found.proven(), "{content:?}: {found:?}");
+    }
+    for content in ["0 0 1 1 re f", "0 g 0 0 1 1 re S"] {
+        assert!(walk(&pattern_then_mask(content)).asks(), "{content:?}");
+    }
+}
+
 fn xobjects(entries: &[(&str, ObjRef)]) -> Object {
     Object::Dict(dict(&entries.iter().map(|(k, r)| (*k, Object::Ref(*r))).collect::<Vec<_>>()))
 }
