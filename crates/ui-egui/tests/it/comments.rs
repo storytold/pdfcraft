@@ -1704,12 +1704,14 @@ fn comment_properties_updates_a_text_box_alignment() {
     h.run_steps(2);
     h.get_by_label("Text alignment");
     set_prop(&mut h, "text_alignment", FieldValue::Text("right".into()));
+    set_prop(&mut h, "make_default", FieldValue::Bool(true));
     accept_props(&mut h);
 
     let app = h.state();
     let doc = app.session.get(app.views[0].id).unwrap();
     assert_eq!(doc.comment_props(0, 0).unwrap().text_alignment, Some(2));
     assert_eq!(doc.info.annotations[0].contents.as_deref(), Some("Keep this text"));
+    assert_eq!(app.comment_prefs.style(pdfcraft_ui_egui::comments::CommentTool::TextBox).text_alignment, Some(2));
 }
 
 #[test]

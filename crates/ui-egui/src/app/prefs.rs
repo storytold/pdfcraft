@@ -219,6 +219,7 @@ impl PdfCraftApp {
                     "opacity": s.opacity,
                     "fill_opacity": s.fill_opacity,
                     "text_opacity": s.text_opacity,
+                    "text_alignment": s.text_alignment,
                     "width": s.width,
                     "fill": s.fill,
                     "border_color": s.border_color,
@@ -588,6 +589,7 @@ impl PdfCraftApp {
                 }
                 // The fill's and text's own opacities, where saved (older settings have none).
                 self.comment_prefs.set_part_opacity(tool, e["fill_opacity"].as_f64(), e["text_opacity"].as_f64());
+                self.comment_prefs.set_text_alignment(tool, e["text_alignment"].as_u64().and_then(|n| u8::try_from(n).ok()));
                 if let Some(w) = e["width"].as_f64() {
                     self.comment_prefs.set_width(tool, w);
                 }

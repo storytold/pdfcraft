@@ -441,6 +441,7 @@ impl PdfCraftApp {
         // Keep invisible defaults out of tools where a zero stroke would make them disappear.
         self.comment_prefs.set_opacity(tool, p.text_opacity.filter(|_| !text).unwrap_or(p.opacity));
         self.comment_prefs.set_part_opacity(tool, p.fill_opacity.filter(|_| fill), p.text_opacity.filter(|_| text));
+        self.comment_prefs.set_text_alignment(tool, p.text_alignment);
         if let Some(w) = p.width {
             self.comment_prefs.set_width(tool, w);
         }

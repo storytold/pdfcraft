@@ -2,7 +2,7 @@ use super::draw::draw_appearance;
 use super::lookup::{annot_dict, annot_ref, annots, change_annots, fill_sign_shape, page_ref};
 use super::modify::{free_text_da, n, refuse_undrawable_thai, rich_text, set_part_keys, shape_text_box};
 use super::types::{
-    FLAG_NO_ROTATE, FLAG_NO_ZOOM, FLAG_PRINT, LineEnding, Markup, Meta, NOTE_SIZE, NewAnnotation, OverlayLook, Rgb, Shape, StampGroup, Style,
+    BorderShape, FLAG_NO_ROTATE, FLAG_NO_ZOOM, FLAG_PRINT, LineEnding, Markup, Meta, NOTE_SIZE, NewAnnotation, OverlayLook, Rgb, Shape, StampGroup, Style,
 };
 use super::{AnnotError, Dict, Document, ObjRef, Object, PdfString, appearance};
 
@@ -500,7 +500,12 @@ pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> R
             }
             let size = if font_size.is_finite() && *font_size > 0.0 { font_size.clamp(1.0, 400.0) } else { 12.0 };
             d.set(b"DA".to_vec(), free_text_da(style.color, style.border_color, size));
-            d.set(b"Q".to_vec(), Object::Int(0));
+            let alignment = if matches!(new.shape, Shape::TextBox { .. }) && style.border_shape == BorderShape::Rectangle {
+                style.text_alignment.filter(|alignment| *alignment <= 2).unwrap_or(0)
+            } else {
+                0
+            };
+            d.set(b"Q".to_vec(), Object::Int(i64::from(alignment)));
             if let Some(f) = style.fill {
                 d.set(b"C".to_vec(), rgb(f));
             }
