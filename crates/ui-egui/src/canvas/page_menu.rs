@@ -134,6 +134,9 @@ pub(crate) fn default_rows(perms: &PageMenuPerms, page: usize, at: [f64; 2], pic
         rows.push(PageMenuRow::Separator);
     }
     rows.push(PageMenuRow::Icons(vec![
+        // The pages themselves: the selection, or the current page when none is selected.
+        (IconId::new("rotate_ccw"), tl!("Rotate pages counterclockwise").to_string(), perms.can_assemble, A::RotatePageCCW),
+        (IconId::new("rotate_cw"), tl!("Rotate pages clockwise").to_string(), perms.can_assemble, A::RotatePageCW),
         (IconId::new("rotate_ccw"), tl!("Rotate view counterclockwise").to_string(), true, A::RotateCCW),
         (IconId::new("printer"), tl!("Print").to_string(), perms.can_print, A::Print),
         (IconId::new("pointer"), tl!("Select Tool").to_string(), true, A::SelectTool),
@@ -173,10 +176,6 @@ pub(crate) fn default_rows(perms: &PageMenuPerms, page: usize, at: [f64; 2], pic
     rows.push(PageMenuRow::Separator);
     rows.push(item(tl!("Find text or tools").to_string(), true, A::Find));
     rows.push(item(tl!("Rotate view clockwise").to_string(), true, A::RotateCW));
-    rows.push(PageMenuRow::Separator);
-    // The pages themselves: the selected ones, or the current page when none is selected.
-    rows.push(item(tl!("Rotate pages clockwise").to_string(), perms.can_assemble, A::RotatePageCW));
-    rows.push(item(tl!("Rotate pages counterclockwise").to_string(), perms.can_assemble, A::RotatePageCCW));
     rows.push(item(tl!("Document properties…").to_string(), true, A::DocProperties));
     rows
 }
