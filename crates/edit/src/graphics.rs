@@ -44,6 +44,9 @@ pub struct PageGraphic {
     /// The painted paths it groups, as operator ranges (zero-based, end exclusive) and the
     /// transform that maps their local coordinates to page user space.
     runs: Vec<(usize, usize, Matrix)>,
+    /// Each run's path box and stroke-expanded painted box, in the same order as `runs`: a
+    /// resize fits every run's own reach, so the run that determines an outer edge can change.
+    run_boxes: Vec<([f64; 4], [f64; 4])>,
     /// The transform in effect just before `start`, so a whole scope can be wrapped by a `cm`
     /// that acts in page user space (as an image's own scope is transformed).
     matrix: Matrix,
@@ -494,6 +497,7 @@ fn collect_graphics(runs: &[Run], scopes: &[Scope], crop: [f64; 4]) -> Vec<PageG
                         clip: runs[i].clip,
                         whole_scope: false,
                         runs: vec![(runs[i].start, runs[i].end, runs[i].matrix)],
+                        run_boxes: vec![(runs[i].path_rect, runs[i].painted_rect)],
                         matrix: runs[i].matrix,
                     });
                 }
@@ -501,6 +505,7 @@ fn collect_graphics(runs: &[Run], scopes: &[Scope], crop: [f64; 4]) -> Vec<PageG
         } else {
             let s = &scopes[scope];
             let paths = members.iter().map(|i| (runs[*i].start, runs[*i].end, runs[*i].matrix)).collect();
+            let run_boxes = members.iter().map(|i| (runs[*i].path_rect, runs[*i].painted_rect)).collect();
             let path_rect = members.iter().fold(runs[members[0]].path_rect, |u, i| union(u, runs[*i].path_rect));
             let painted_rect = members.iter().fold(runs[members[0]].painted_rect, |u, i| union(u, runs[*i].painted_rect));
             out.push(PageGraphic {
@@ -512,6 +517,7 @@ fn collect_graphics(runs: &[Run], scopes: &[Scope], crop: [f64; 4]) -> Vec<PageG
                 clip: runs[members[0]].clip,
                 whole_scope: true,
                 runs: paths,
+                run_boxes,
                 matrix: s.matrix,
             });
         }
@@ -527,11 +533,64 @@ fn collect_graphics(runs: &[Run], scopes: &[Scope], crop: [f64; 4]) -> Vec<PageG
                 clip: runs[i].clip,
                 whole_scope: false,
                 runs: vec![(runs[i].start, runs[i].end, runs[i].matrix)],
+                run_boxes: vec![(runs[i].path_rect, runs[i].painted_rect)],
                 matrix: runs[i].matrix,
             });
         }
     }
     out
+}
+
+/// Fit one scale and the transformed path origin so that the union of the runs' painted boxes,
+/// grown by each run's own unchanged stroke reach, spans exactly `start..start + span` on the
+/// axis `lo..hi`. Fitting each run separately lets a different run determine an outer edge after
+/// the coordinates change; the aggregate reach would keep the old edge.
+fn fit_stroke_extent(
+    boxes: &[([f64; 4], [f64; 4])],
+    lo_axis: usize,
+    hi_axis: usize,
+    origin: f64,
+    start: f64,
+    span: f64,
+) -> Result<(f64, f64), EditError> {
+    let span_at = |s: f64| {
+        let mut min = f64::INFINITY;
+        let mut max = f64::NEG_INFINITY;
+        for (path, painted) in boxes {
+            let (p0, p1) = (path[lo_axis], path[hi_axis]);
+            let (q0, q1) = (painted[lo_axis], painted[hi_axis]);
+            min = min.min(s * (p0 - origin) - (p0 - q0));
+            max = max.max(s * (p1 - origin) + (q1 - p1));
+        }
+        max - min
+    };
+    if span_at(0.0) > span + 0.05 || !span.is_finite() || span <= 0.0 {
+        return Err(EditError::Invalid("the graphic is too small for its stroke width".into()));
+    }
+    // The painted extent grows monotonically with the scale: double until it covers the span, then
+    // bisect. A scale above the coordinate bound is refused by the caller's range check.
+    let mut hi = 1.0;
+    while span_at(hi) < span {
+        hi *= 2.0;
+        if !hi.is_finite() || hi > MAX_COORDINATE {
+            return Err(EditError::Invalid("the graphic resize is out of range".into()));
+        }
+    }
+    let mut lo = 0.0;
+    for _ in 0..80 {
+        let mid = (lo + hi) / 2.0;
+        if span_at(mid) < span {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let scale = (lo + hi) / 2.0;
+    let mut min = f64::INFINITY;
+    for (path, painted) in boxes {
+        min = min.min(scale * (path[lo_axis] - origin) - (path[lo_axis] - painted[lo_axis]));
+    }
+    Ok((scale, start - min))
 }
 
 fn background(rect: [f64; 4], crop: [f64; 4]) -> bool {
@@ -969,36 +1028,25 @@ pub fn resize_graphic(doc: &mut Document, page: usize, index: usize, rect: [f64;
     let crop = page_of(doc, page)?.crop(doc);
     let is_stroked = stroked(doc, page, graphic)?;
     // Scaling the stroke-expanded box would shrink the path by the line's reach; a stroke keeps
-    // its width, so its coordinates scale from the path's own box. The requested box is the outer
-    // one the UI shows, so inset it by the same reach before mapping the path into it.
-    let [x0, y0, x1, y1] = if is_stroked { graphic.path_rect } else { graphic.rect };
-    // A stroke need not reach equally on both sides of a path (a thick line at one edge of a
-    // group, say), so each edge is inset by its own reach.
-    let reach = if is_stroked {
-        // `rect` is crop-clipped while the path box is not: take the reach from the unclipped
-        // painted bounds so a graphic partly outside the page still resizes correctly.
-        [
-            graphic.path_rect[0] - graphic.painted_rect[0],
-            graphic.path_rect[1] - graphic.painted_rect[1],
-            graphic.painted_rect[2] - graphic.path_rect[2],
-            graphic.painted_rect[3] - graphic.path_rect[3],
-        ]
+    // its width, so its coordinates scale from the path's own box. A stroke need not reach equally
+    // on either side, and after the rewrite a different run can determine an outer edge, so each
+    // run's own reach is fitted instead of one aggregate value.
+    let (sx, sy, change) = if is_stroked {
+        let (x0, y0) = (graphic.path_rect[0], graphic.path_rect[1]);
+        let (sx, left) = fit_stroke_extent(&graphic.run_boxes, 0, 2, x0, rect[0], rect[2] - rect[0])?;
+        let (sy, bottom) = fit_stroke_extent(&graphic.run_boxes, 1, 3, y0, rect[1], rect[3] - rect[1])?;
+        (sx, sy, Matrix([sx, 0.0, 0.0, sy, left - sx * x0, bottom - sy * y0]))
     } else {
-        [0.0; 4]
+        let [x0, y0, x1, y1] = graphic.rect;
+        let (sx, sy) = ((rect[2] - rect[0]) / (x1 - x0), (rect[3] - rect[1]) / (y1 - y0));
+        (sx, sy, Matrix([sx, 0.0, 0.0, sy, rect[0] - sx * x0, rect[1] - sy * y0]))
     };
-    let dest = [rect[0] + reach[0], rect[1] + reach[1], rect[2] - reach[2], rect[3] - reach[3]];
-    if dest[2] <= dest[0] || dest[3] <= dest[1] {
-        return Err(EditError::Invalid("the graphic is too small for its stroke width".into()));
-    }
-    let (sx, sy) = ((dest[2] - dest[0]) / (x1 - x0), (dest[3] - dest[1]) / (y1 - y0));
     if !sx.is_finite() || !sy.is_finite() || sx <= 0.0 || sy <= 0.0 || sx.abs() > MAX_COORDINATE || sy.abs() > MAX_COORDINATE {
         return Err(EditError::Invalid("the graphic resize is out of range".into()));
     }
-    if sx == 1.0 && sy == 1.0 && dest[0] == x0 && dest[1] == y0 {
+    if sx == 1.0 && sy == 1.0 && change.0[4] == 0.0 && change.0[5] == 0.0 {
         return Err(EditError::Invalid("the graphic already has this size and place".into()));
     }
-    // A point at the path box's top-left corner must land on the inset one.
-    let change = Matrix([sx, 0.0, 0.0, sy, dest[0] - sx * x0, dest[1] - sy * y0]);
     let mut work = doc.clone();
     let mut targets = Targets::default();
     if is_stroked {
