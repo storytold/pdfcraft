@@ -10955,9 +10955,9 @@ fn pdfa_through_tools() {
     assert!(matches!(a.call("standards_remove_id", &json!({ "doc": doc, "standard": "pdfa" })), Err(ToolError::Failed(_))), "nothing left");
 }
 
-/// Issue #6845: a file that already declared the requested PDF/A level keeps that identification
-/// when conversion leaves problems, so the warning says it was kept rather than saying the file
-/// isn't identified.
+/// Issue #6845: a file that already declared a PDF/A level keeps that identification when
+/// conversion leaves problems (including cross-level conversion), so the warning names what it
+/// kept rather than saying the file isn't identified.
 #[test]
 fn pdfa_convert_reports_an_earlier_identification_it_keeps() {
     let dir = workdir("pdfa-earlier-identification");
@@ -10992,6 +10992,16 @@ fn pdfa_convert_reports_an_earlier_identification_it_keeps() {
     assert!(saved.windows(7).any(|w| w == b"pdfaid:"), "the saved file keeps the identification it had");
     let reopened = ok(&mut a, "doc_open", json!({ "path": "declared-saved.pdf" }))["doc"].as_u64().unwrap();
     assert_eq!(ok(&mut a, "pdfa_verify", json!({ "doc": reopened, "level": "2b" }))["declared"]["pdfa"], "PDF/A-2b");
+    // Cross-level conversion with unfixable problems also keeps the earlier identification and
+    // names it in the warning.
+    let r = ok(&mut a, "pdfa_convert", json!({ "doc": reopened, "level": "3b" }));
+    assert_eq!(r["compliant"], false, "{r}");
+    assert_eq!(r["level"], "PDF/A-3b", "{r}");
+    assert_eq!(r["declared"]["pdfa"], "PDF/A-2b", "{r}");
+    assert!(r["issues"].as_array().unwrap().iter().any(|i| i["clause"] == "6.2.11.4"), "{r}");
+    let warnings: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(warnings.iter().any(|w| w.starts_with("kept its earlier PDF/A-2b identification")), "{r}");
+    assert!(!warnings.iter().any(|w| w.starts_with("not identified as")), "{r}");
 }
 
 #[test]
