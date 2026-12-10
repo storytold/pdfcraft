@@ -71,7 +71,8 @@ pub fn system_two_sided() -> TwoSidedSource {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-type PaperInfo = (Vec<spool::Paper>, Option<spool::Paper>);
+/// A printer's papers, its default paper and its hardware margins.
+type PaperInfo = (Vec<spool::Paper>, Option<spool::Paper>, Option<(f64, f64)>);
 
 /// A print job being spooled: the ticket its queue entry has, where it goes, and the sheets the
 /// spooler has so far.
@@ -331,9 +332,12 @@ impl PdfCraftApp {
     /// A read already under way for the same printer is left to finish.
     #[cfg(not(target_arch = "wasm32"))]
     fn read_papers_in_background(&mut self, printer: String) {
-        if let Some((papers, default_paper)) = self.print_tasks.papers_cache.get(&printer).cloned() {
+        // Another printer's margins never apply to this one.
+        self.print_draft.printer_margins = None;
+        if let Some((papers, default_paper, margins)) = self.print_tasks.papers_cache.get(&printer).cloned() {
             let d = &mut self.print_draft;
             if d.printer.as_deref() == Some(printer.as_str()) {
+                d.printer_margins = margins;
                 d.apply_printer_papers(papers);
                 if !d.paper_overridden {
                     d.apply_default_paper(default_paper);
@@ -349,7 +353,14 @@ impl PdfCraftApp {
         let name = printer.clone();
         self.print_tasks.papers.submit(printer, Priority::VISIBLE, move |_| {
             pdfcraft_engine::guard(|| match (&papers_source, &default_source) {
-                (None, None) => spool::printer_paper_info(&name),
+                (None, None) => {
+                    let (papers, def) = spool::printer_paper_info(&name);
+                    // Printers keep the same hardware margins on every paper they feed, so the
+                    // default paper's (else Letter's) stand for all of them.
+                    let measured = def.as_ref().map_or(print::PAPERS[0].1, |(_, size)| *size);
+                    let margins = spool::printer_margins(&name, measured);
+                    (papers, def, margins)
+                }
                 (papers_s, def_s) => {
                     let papers = match papers_s {
                         Some(s) => s(&name),
@@ -359,7 +370,7 @@ impl PdfCraftApp {
                         Some(s) => s(&name),
                         None => spool::printer_default_paper(&name),
                     };
-                    (papers, def)
+                    (papers, def, None)
                 }
             })
             // A read that died leaves the paper list as it is.
@@ -369,15 +380,16 @@ impl PdfCraftApp {
 
     /// The papers and default paper read for `printer` arrived.
     #[cfg(not(target_arch = "wasm32"))]
-    fn receive_papers(&mut self, printer: String, papers: Vec<spool::Paper>, default_paper: Option<spool::Paper>) {
+    fn receive_papers(&mut self, printer: String, (papers, default_paper, margins): PaperInfo) {
         if !papers.is_empty() || default_paper.is_some() {
-            self.print_tasks.papers_cache.insert(printer.clone(), (papers.clone(), default_paper.clone()));
+            self.print_tasks.papers_cache.insert(printer.clone(), (papers.clone(), default_paper.clone(), margins));
         }
         let d = &mut self.print_draft;
         if d.papers_loading.as_deref() == Some(printer.as_str()) {
             d.papers_loading = None;
         }
         if d.printer.as_deref() == Some(printer.as_str()) {
+            d.printer_margins = margins;
             if !papers.is_empty() {
                 d.apply_printer_papers(papers);
             }
@@ -420,8 +432,7 @@ impl PdfCraftApp {
         #[cfg(not(target_arch = "wasm32"))]
         {
             while let Some(done) = self.print_tasks.papers.try_recv() {
-                let (papers, default_paper) = done.result;
-                self.receive_papers(done.key, papers, default_paper);
+                self.receive_papers(done.key, done.result);
             }
             while let Some(done) = self.print_tasks.options.try_recv() {
                 self.receive_options(done.key, done.result);

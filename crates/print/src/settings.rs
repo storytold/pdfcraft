@@ -183,6 +183,11 @@ pub struct Settings {
     /// page in `pages`, in that page's display space (points, origin at the bottom-left of the
     /// page as shown, y up), sized like a page of its own by a [`Layout::Size`] choice.
     pub area: Option<[f64; 4]>,
+    /// The printer's hardware margins on this paper, in points, as its driver measures them:
+    /// the larger of the left and right margins and the larger of the top and bottom ones, on
+    /// portrait paper. Fit and Shrink keep pages inside them, the way a browser fits to the
+    /// printable area. `None` keeps [`crate::sheets::MARGIN`] on every side.
+    pub margins: Option<(f64, f64)>,
 }
 
 /// How pages are rendered when printing as image.
@@ -228,6 +233,7 @@ impl Default for Settings {
             raster: None,
             crops: Vec::new(),
             area: None,
+            margins: None,
         }
     }
 }
