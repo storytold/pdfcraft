@@ -430,6 +430,42 @@ mod tests {
         assert_eq!(words.first().map(String::as_str), Some("HELLO"), "{words:?}");
     }
 
+    /// A drawing's datum feature symbol — a letter in a square frame the size of a checkbox —
+    /// keeps its letter when the frame is erased, and the letter is read on its own.
+    #[test]
+    fn a_letter_boxed_like_a_checkbox_is_read_as_the_letter() {
+        let Some(models) = Models::find() else {
+            eprintln!("skipped: OCR models not installed");
+            return;
+        };
+        let ocr = Ocr::load(&models).unwrap();
+        let (w, h, dot) = (400u32, 160u32, 4u32);
+        let mut px = crate::tests::test_image::hello_on(w, h, dot, &[(90, 66)]);
+        let mut fill = |x: u32, y: u32, fw: u32, fh: u32| {
+            for yy in y..y + fh {
+                for xx in x..x + fw {
+                    px[((yy * w + xx) * 4) as usize..((yy * w + xx) * 4 + 3) as usize].fill(0);
+                }
+            }
+        };
+        // A blocky H (20 × 28, the letters' size) centred in a 44 px square with a 3 px stroke,
+        // standing alone above the words, as a datum symbol stands on a drawing.
+        let (bx, by, side, t) = (90u32, 8u32, 44u32, 3u32);
+        fill(bx, by, side, t);
+        fill(bx, by + side - t, side, t);
+        fill(bx, by, t, side);
+        fill(bx + side - t, by, t, side);
+        let (hx, hy) = (bx + 12, by + 8);
+        fill(hx, hy, dot, 7 * dot);
+        fill(hx + 4 * dot, hy, dot, 7 * dot);
+        fill(hx, hy + 3 * dot, 5 * dot, dot);
+        let words: Vec<String> = ocr.recognize(&px, w, h).unwrap().iter().flat_map(|l| l.words.iter().map(|w| w.text.clone())).collect();
+        // The blocky WORLD is read as WORLO with or without the square, so it is not asserted.
+        assert_eq!(words.len(), 3, "{words:?}");
+        assert_eq!(words.first().map(String::as_str), Some("H"), "{words:?}");
+        assert_eq!(words.get(1).map(String::as_str), Some("HELLO"), "{words:?}");
+    }
+
     /// The current ONNX pair wins when an installation also retains both legacy models.
     #[test]
     fn model_discovery_prefers_the_complete_onnx_pair() {

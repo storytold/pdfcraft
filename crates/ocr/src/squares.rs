@@ -9,17 +9,20 @@
 //! measured against the median height of the words the detector found, a closed outline of
 //! four straight strokes, [`MIN_SIDE`] to [`MAX_SIDE`] word heights on a side, square to within
 //! [`SQUARE`], no thicker than [`MAX_THICK`] of a word height, and mostly paper inside, is a
-//! checkbox; it and whatever is drawn in it take the paper grey inside it, and the words are
-//! read again from the cleaned image, in the boxes already found — each box that held a square
-//! shrunk to the ink left in it ([`ink_bounds`]), since the recogniser reads a blank third of
-//! a box as a stray `?` — so a label boxed with its checkbox reads as the label alone. Letters
-//! are not squares: the bowl of a small letter is seven tenths of a word height at most; a
-//! capital O or D bulges past any row that could be its top stroke,
-//! where a square's stroke is its edge, with paper beyond it; a filled square (a bullet, a
-//! black cell) is not hollow; a table's cells are bounded by rules many word heights long. A
-//! ragged edge, or a tick's tail a few pixels out of the square, goes with the square; a
-//! letter against the square, with no paper between, leaves both as they are. Only the models'
-//! copy changes: the page, the word boxes and the editing cover see the squares as they are.
+//! checkbox; its outline, and the cross or tick drawn to it, take the paper grey inside it, and
+//! the words are read again from the cleaned image, in the boxes already found — each box that
+//! held a square shrunk to the ink left in it ([`ink_bounds`]), since the recogniser reads a
+//! blank third of a box as a stray `?` — so a label boxed with its checkbox reads as the label
+//! alone. Ink in the square that does not touch its outline stays: a letter boxed as a
+//! drawing's datum symbol, or a form's keyed option, is the same shape as a checkbox and is
+//! read on its own once the frame is gone. Letters are not squares: the bowl of a small letter
+//! is seven tenths of a word height at most; a capital O or D bulges past any row that could
+//! be its top stroke, where a square's stroke is its edge, with paper beyond it; a filled
+//! square (a bullet, a black cell) is not hollow; a table's cells are bounded by rules many
+//! word heights long. A ragged edge, or a tick's tail a few pixels out of the square, goes with
+//! the square; a letter against the square, with no paper between, leaves both as they are.
+//! Only the models' copy changes: the page, the word boxes and the editing cover see the
+//! squares as they are.
 
 /// The shortest side that is a checkbox, in word heights: a 3 mm box beside 10 pt lettering is
 /// one and a tenth (the detector's word boxes hug the letters); the bowl of a small letter
@@ -150,6 +153,13 @@ pub(crate) struct Square {
 impl Square {
     fn contains(&self, x: usize, y: usize) -> bool {
         (self.x0..self.x1).contains(&x) && (self.y0..self.y1).contains(&y)
+    }
+
+    /// Whether (`x`, `y`) is on the square's outline: in the square, within its stroke and the
+    /// ragged margin of one of the four sides.
+    fn on_outline(&self, x: usize, y: usize) -> bool {
+        let band = self.thick + RAGGED;
+        self.contains(x, y) && (x < self.x0 + band || x + band >= self.x1 || y < self.y0 + band || y + band >= self.y1)
     }
 
     /// Whether (`x`, `y`) is in the square or within its ragged margin: the run on the next
@@ -285,11 +295,14 @@ impl Page<'_> {
         Some(Square { x0, y0: y, x1, y1: bottom + 1, thick })
     }
 
-    /// The pixels a checkbox's erasure paints, with the grey each takes: the square and
-    /// what is in it, the paper in a margin around it (a scan's halo, lighter than ink), and
-    /// the ink in that margin that hangs from the square (a ragged edge, the end of a tick) —
-    /// unless that ink leads out of the margin, to a tick drawn well out of the square, which
-    /// keeps every pixel of its own.
+    /// The pixels a checkbox's erasure paints, with the grey each takes: the square's outline
+    /// and the ink joined to it (a cross or a tick drawn to the frame, a ragged edge), the
+    /// paper in a margin around it (a scan's halo, lighter than ink), and the ink in that
+    /// margin that hangs from the outline (the end of a tick) — unless that ink leads out of
+    /// the margin, to a tick drawn well out of the square, which keeps every pixel of its own.
+    /// Ink inside the square that does not touch the outline is kept: a letter boxed as a
+    /// drawing's datum symbol, or a form's keyed option, is read on its own once its frame is
+    /// gone.
     fn erasure(&self, square: &Square) -> Vec<(usize, u8)> {
         let paper = self.paper_inside(square);
         let margin = square.thick + RAGGED;
@@ -298,7 +311,7 @@ impl Page<'_> {
         let mut out = Vec::new();
         for y in by0..by1 {
             for x in bx0..bx1 {
-                if square.contains(x, y) || !self.ink(x, y) {
+                if !self.ink(x, y) {
                     out.push((y * self.w + x, paper));
                 }
             }
@@ -307,27 +320,34 @@ impl Page<'_> {
         let mut stack: Vec<(usize, usize)> = Vec::new();
         for y in square.y0..square.y1 {
             for x in square.x0..square.x1 {
-                if self.ink(x, y) && seen.insert((x, y)) {
+                if square.on_outline(x, y) && self.ink(x, y) && seen.insert((x, y)) {
                     stack.push((x, y));
                 }
             }
         }
         let mut hanging = Vec::new();
+        let mut escaped = false;
         while let Some((x, y)) = stack.pop() {
-            if x < bx0 || y < by0 || x >= bx1 || y >= by1 {
-                // Out of the margin: a stroke drawn well out of the square. It keeps its ink.
-                return out;
-            }
-            if !square.contains(x, y) {
+            if square.contains(x, y) {
+                out.push((y * self.w + x, paper));
+            } else {
                 hanging.push((y * self.w + x, paper));
             }
             for (nx, ny) in [(x.wrapping_sub(1), y), (x + 1, y), (x, y.wrapping_sub(1)), (x, y + 1)] {
-                if self.ink(nx, ny) && seen.insert((nx, ny)) {
+                if !self.ink(nx, ny) || !seen.insert((nx, ny)) {
+                    continue;
+                }
+                if nx < bx0 || ny < by0 || nx >= bx1 || ny >= by1 {
+                    // Out of the margin: a stroke drawn well out of the square. It keeps its ink.
+                    escaped = true;
+                } else {
                     stack.push((nx, ny));
                 }
             }
         }
-        out.extend(hanging);
+        if !escaped {
+            out.extend(hanging);
+        }
         out
     }
 
@@ -501,6 +521,23 @@ mod tests {
         hollow(&mut rgb, 20, 20, 30, 3);
         assert!(erase_squares(&rgb.0, 120, 120, 3, WORD).is_none(), "the wrong channel count describes no image");
         assert!(erase_squares(&rgb.0, 120, 120, 1, f32::NAN).is_none());
+    }
+
+    #[test]
+    fn a_letter_boxed_in_a_square_is_kept_and_read_on_its_own() {
+        // A drawing's datum symbol: a letter's stem (4 × 18) centred in a 30 px square with a
+        // 3 px stroke, paper between the two; and a checkbox whose cross is drawn to its frame.
+        let mut img = page(200, 100, 255);
+        hollow(&mut img, 20, 30, 30, 3);
+        fill(&mut img, 33, 36, 4, 18, 0);
+        hollow(&mut img, 120, 30, 30, 3);
+        cross(&mut img, 123, 33, 24, 3);
+        let e = erase_squares(&img.0, 200, 100, 1, WORD).expect("both squares are found");
+        assert_eq!(e.squares.len(), 2);
+        let out = (e.pixels.clone(), 200, 100);
+        assert_eq!(ink_in(&out, 10, 20, 60, 70), 72, "the letter alone is left of the boxed letter");
+        assert_eq!(ink_in(&out, 110, 20, 160, 70), 0, "the crossed checkbox, cross and all");
+        assert_eq!(ink_bounds(&e.pixels, 200, 1, e.threshold, [10, 20, 60, 70]), Some([31, 34, 39, 56]), "the word box shrinks to the letter");
     }
 
     #[test]
