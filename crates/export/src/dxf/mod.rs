@@ -1,8 +1,8 @@
 //! Export a page's vector drawing as an ASCII DXF file for CAD.
 //!
 //! The page's painted paths ([`walk`]) are written in display space (the page as shown, origin
-//! at its bottom-left, after `/Rotate` and `/UserUnit`) at the chosen units and scale. Curves
-//! are kept as curves ([`fit`]): a PDF circle, four cubics, is one CIRCLE, a circular cubic an
+//! at its bottom-left, after `/Rotate` and `/UserUnit`) at the chosen units, scale and origin.
+//! Curves are kept as curves ([`fit`]): a PDF circle, four cubics, is one CIRCLE, a circular cubic an
 //! ARC, another cubic an exact SPLINE. Text and images are not written; [`DxfOutcome`] counts
 //! what was left out, so a caller can say so. Stroke widths, colours, dashes and clipping are
 //! not carried either: every entity is on layer `0`, ByLayer.
@@ -14,6 +14,8 @@ use craft_dxf::model::write::Drawing;
 use craft_dxf::model::{Color, Common, Entity, EntityKind, Lineweight, Transparency};
 use pdfcraft_content::Matrix;
 use pdfcraft_cos::{DecodeBudget, Dict, Document};
+
+use fit::{Placement, Pt};
 
 pub use craft_dxf::model::write::Format as DxfVersion;
 
@@ -47,6 +49,7 @@ impl Default for DxfLimits {
 pub enum DxfUnits {
     #[default]
     Millimetres,
+    Metres,
     Inches,
 }
 
@@ -55,6 +58,7 @@ impl DxfUnits {
     fn per_point(self) -> f64 {
         match self {
             DxfUnits::Millimetres => 25.4 / 72.0,
+            DxfUnits::Metres => 0.0254 / 72.0,
             DxfUnits::Inches => 1.0 / 72.0,
         }
     }
@@ -62,6 +66,7 @@ impl DxfUnits {
     fn insunits(self) -> i64 {
         match self {
             DxfUnits::Millimetres => 4,
+            DxfUnits::Metres => 6,
             DxfUnits::Inches => 1,
         }
     }
@@ -73,18 +78,28 @@ pub struct DxfOptions {
     pub units: DxfUnits,
     /// Multiplies every coordinate: 2.0 writes a drawing printed at 1:2 at full size.
     pub scale: f64,
+    /// Where the page's bottom-left corner lands, in drawing units: added to every coordinate
+    /// after `scale`. Both numbers must be finite.
+    pub origin: [f64; 2],
     /// Recognise circular cubics as CIRCLE and ARC entities.
     pub fit_arcs: bool,
     /// How far (PDF points, before scaling) a curve may stray from the arc or chords written
-    /// for it. Must be above zero.
+    /// for it, and how far from its start an open subpath may end and still be written closed.
+    /// Must be above zero.
     pub tolerance: f64,
     /// R12 has no SPLINE: a cubic that is not an arc is written as chords.
     pub version: DxfVersion,
 }
 
+impl DxfOptions {
+    fn placement(&self) -> Placement {
+        Placement { scale: self.units.per_point() * self.scale, origin: self.origin }
+    }
+}
+
 impl Default for DxfOptions {
     fn default() -> Self {
-        Self { units: DxfUnits::Millimetres, scale: 1.0, fit_arcs: true, tolerance: 0.05, version: DxfVersion::R2000 }
+        Self { units: DxfUnits::Millimetres, scale: 1.0, origin: [0.0, 0.0], fit_arcs: true, tolerance: 0.05, version: DxfVersion::R2000 }
     }
 }
 
@@ -112,8 +127,8 @@ pub struct DxfOutcome {
 pub enum DxfError {
     /// The document has no page at that index.
     NoPage,
-    /// The scale or the tolerance is not a finite number above zero, or the page
-    /// or the drawing on it is too large at that scale for finite coordinates.
+    /// The scale or the tolerance is not a finite number above zero, the origin is not finite,
+    /// or the page or the drawing on it is too large at that scale for finite coordinates.
     BadOptions,
 }
 
@@ -122,7 +137,7 @@ impl std::fmt::Display for DxfError {
         f.write_str(match self {
             DxfError::NoPage => "the page does not exist",
             DxfError::BadOptions => {
-                "the DXF scale must be a finite number above zero that keeps the page and its drawing finite, and the tolerance a finite number above zero"
+                "the DXF scale must be a finite number above zero that keeps the page and its drawing finite, and the tolerance a finite number above zero, and the origin finite"
             }
         })
     }
@@ -143,8 +158,8 @@ pub fn dxf_within(doc: &Document, index: usize, opts: &DxfOptions, limits: DxfLi
     }
     let page = pdfcraft_model::page_at(doc, index).ok_or(DxfError::NoPage)?;
     let (w, h) = page.display_size(doc);
-    let s = opts.units.per_point() * opts.scale;
-    if !(s.is_finite() && (w * s).is_finite() && (h * s).is_finite()) {
+    let placed = opts.placement();
+    if !(placed.scale.is_finite() && [Pt { x: 0.0, y: 0.0 }, Pt { x: w, y: h }].into_iter().all(|p| placed.finite(p))) {
         return Err(DxfError::BadOptions);
     }
     // User space to display space; a page's view matrix is invertible (a turn and a scale of at
@@ -170,12 +185,12 @@ fn write(walked: &walk::Walked, size: [f64; 2], opts: &DxfOptions, max_points: u
         truncated: walked.truncated,
         ..DxfOutcome::default()
     };
-    let s = opts.units.per_point() * opts.scale;
-    let drawn = extents(&walked.subpaths, s);
+    let placed = opts.placement();
+    let drawn = extents(&walked.subpaths, &placed);
     if drawn.is_none() && !walked.subpaths.is_empty() {
         return Err(DxfError::BadOptions);
     }
-    let fit = fit::Fit { scale: s, fit_arcs: opts.fit_arcs, tolerance: opts.tolerance, splines: opts.version > DxfVersion::R12 };
+    let fit = fit::Fit { placed, fit_arcs: opts.fit_arcs, tolerance: opts.tolerance, splines: opts.version > DxfVersion::R12 };
     let mut out = fit::Out::new(outcome, max_points);
     for sp in &walked.subpaths {
         if out.full {
@@ -183,11 +198,13 @@ fn write(walked: &walk::Walked, size: [f64; 2], opts: &DxfOptions, max_points: u
         }
         fit::subpath(sp, &fit, &mut out);
     }
-    let limits = [0.0, 0.0, size[0] * s, size[1] * s];
+    let [x0, y0] = placed.at(Pt { x: 0.0, y: 0.0 });
+    let [x1, y1] = placed.at(Pt { x: size[0], y: size[1] });
+    let limits = [x0, y0, x1, y1];
     let drawing = Drawing {
         format: opts.version,
         insunits: opts.units.insunits(),
-        metric: opts.units == DxfUnits::Millimetres,
+        metric: opts.units != DxfUnits::Inches,
         extents: drawn.unwrap_or(limits),
         limits,
         entities: out.kinds.into_iter().map(entity).collect(),
@@ -216,11 +233,11 @@ fn entity(kind: EntityKind) -> Entity {
     Entity { common, kind }
 }
 
-/// The box of every point of the subpaths, control points included, scaled; `None` when
-/// there are none or the scaled box is not finite.
-fn extents(subpaths: &[fit::Subpath], s: f64) -> Option<[f64; 4]> {
+/// The box of every point of the subpaths, control points included, in drawing units;
+/// `None` when there are none or the placed box is not finite.
+fn extents(subpaths: &[fit::Subpath], placed: &Placement) -> Option<[f64; 4]> {
     let mut b: Option<[f64; 4]> = None;
-    let mut grow = |p: fit::Pt| {
+    let mut grow = |p: Pt| {
         let e = b.get_or_insert([p.x, p.y, p.x, p.y]);
         *e = [e[0].min(p.x), e[1].min(p.y), e[2].max(p.x), e[3].max(p.y)];
     };
@@ -233,7 +250,11 @@ fn extents(subpaths: &[fit::Subpath], s: f64) -> Option<[f64; 4]> {
             }
         }
     }
-    b.map(|e| e.map(|v| v * s)).filter(|e| e.iter().all(|v| v.is_finite()))
+    b.map(|[x0, y0, x1, y1]| {
+        let ([x0, y0], [x1, y1]) = (placed.at(Pt { x: x0, y: y0 }), placed.at(Pt { x: x1, y: y1 }));
+        [x0, y0, x1, y1]
+    })
+    .filter(|e| e.iter().all(|v| v.is_finite()))
 }
 
 #[cfg(test)]

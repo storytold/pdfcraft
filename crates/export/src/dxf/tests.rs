@@ -61,7 +61,8 @@ fn circle(cx: f64, cy: f64, r: f64) -> String {
     )
 }
 
-const R2000: DxfOptions = DxfOptions { units: DxfUnits::Millimetres, scale: 1.0, fit_arcs: true, tolerance: 0.05, version: DxfVersion::R2000 };
+const R2000: DxfOptions =
+    DxfOptions { units: DxfUnits::Millimetres, scale: 1.0, origin: [0.0, 0.0], fit_arcs: true, tolerance: 0.05, version: DxfVersion::R2000 };
 
 #[test]
 fn a_pdf_circle_becomes_one_circle_entity() {
@@ -172,7 +173,7 @@ fn an_open_stroke_stays_open_and_n_draws_nothing() {
 
 #[test]
 fn units_are_declared_and_the_coordinates_agree() {
-    for (units, code, inch) in [(DxfUnits::Millimetres, 4, 25.4), (DxfUnits::Inches, 1, 1.0)] {
+    for (units, code, inch) in [(DxfUnits::Millimetres, 4, 25.4), (DxfUnits::Metres, 6, 0.0254), (DxfUnits::Inches, 1, 1.0)] {
         let (file, _) = export("0 0 m 72 0 l S", &DxfOptions { units, ..R2000 });
         let tags = craft_dxf::parse(&file).unwrap();
         assert_eq!(Dxf::read(&tags).header.insunits(), code);
@@ -667,4 +668,67 @@ fn a_decode_budget_spent_partway_keeps_what_came_before_and_says_so() {
     // Both fit to the byte.
     let w = walk_parts(&[first, second], first.len() + second.len());
     assert_eq!((w.subpaths.len(), w.truncated, w.unreadable), (4, false, 0));
+}
+
+/// A path that ends on its start without `h` is drawn closed: a circle is one CIRCLE, a
+/// polyline closes by its flag without the first vertex again.
+#[test]
+fn a_path_ending_on_its_start_is_written_closed() {
+    let open_circle = circle(100.0, 200.0, 36.0).replace(" h S", " S");
+    let (file, outcome) = export(&open_circle, &POINTS);
+    assert!(matches!(entities(&file).as_slice(), [EntityKind::Circle { .. }]), "{:?}", entities(&file));
+    assert_eq!(outcome.circles, 1);
+    for (end, paint) in [("10 10", "S"), ("10.03 10", "S"), ("10 10", "f"), ("10 10", "s")] {
+        let (file, _) = export(&format!("10 10 m 110 10 l 110 60 l {end} l {paint}"), &POINTS);
+        assert_eq!(edges(&file).len(), 3, "{end} {paint}");
+        let found = entities(&file);
+        let [EntityKind::LwPolyline(p)] = found.as_slice() else { panic!("{found:?}") };
+        assert!(p.closed && p.vertices.len() == 3, "{end} {paint}: {p:?}");
+    }
+}
+
+/// A path that ends farther than the tolerance from its start, or that only goes out and back
+/// along a line, stays open.
+#[test]
+fn a_path_with_a_gap_or_out_and_back_stays_open() {
+    for (path, vertices) in
+        [("10 10 m 110 10 l 110 60 l 10.1 10 l S", 4), ("10 10 m 110 10 l 10 10 l S", 3), ("10 10 m 60 10 l 110 10 l 60 10 l 10 10 l S", 5)]
+    {
+        let (file, _) = export(path, &POINTS);
+        let found = entities(&file);
+        let [EntityKind::LwPolyline(p)] = found.as_slice() else { panic!("{path}: {found:?}") };
+        assert!(!p.closed && p.vertices.len() == vertices, "{path}: {p:?}");
+    }
+}
+
+/// The origin moves every kind of entity, in drawing units, after the scale.
+#[test]
+fn the_origin_moves_the_whole_drawing() {
+    let content =
+        format!("0 0 m 72 144 l S {} 150 100 m 150 127.6 127.6 150 100 150 c S 0 0 m 50 200 150 -200 200 0 c S", circle(100.0, 200.0, 36.0));
+    let at = |origin: [f64; 2]| {
+        let opts = DxfOptions { units: DxfUnits::Metres, scale: 500.0, origin, ..R2000 };
+        export(&content, &opts).0
+    };
+    let place = |file: &[u8]| -> Vec<[f64; 2]> {
+        entities(file)
+            .iter()
+            .flat_map(|k| match k {
+                EntityKind::LwPolyline(p) => p.vertices.iter().map(|v| [v.x, v.y]).collect(),
+                EntityKind::Circle { center, .. } | EntityKind::Arc { center, .. } => vec![[center[0], center[1]]],
+                EntityKind::Spline(sp) => sp.control.iter().map(|c| [c[0], c[1]]).collect(),
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    };
+    let (plain, moved) = (place(&at([0.0, 0.0])), place(&at([350_000.5, 6_789_000.25])));
+    assert_eq!((plain.len(), moved.len()), (8, 8), "{plain:?}");
+    for (a, b) in plain.iter().zip(&moved) {
+        assert!((b[0] - a[0] - 350_000.5).abs() < 1e-6 && (b[1] - a[1] - 6_789_000.25).abs() < 1e-6, "{a:?} to {b:?}");
+    }
+    // One inch by two on paper at 1:500, in metres.
+    assert!((plain[1][0] - 12.7).abs() < 1e-6 && (plain[1][1] - 25.4).abs() < 1e-6, "{plain:?}");
+    for bad in [[f64::NAN, 0.0], [0.0, f64::INFINITY]] {
+        assert_eq!(dxf(&page("", "", &[]), 0, &DxfOptions { origin: bad, ..R2000 }), Err(DxfError::BadOptions));
+    }
 }

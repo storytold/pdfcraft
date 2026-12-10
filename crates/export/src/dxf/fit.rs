@@ -28,13 +28,43 @@ pub(crate) struct Subpath {
     pub(crate) closed: bool,
 }
 
+/// Where display space lands in the drawing.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Placement {
+    /// Scale from PDF points to drawing units.
+    pub(crate) scale: f64,
+    /// Where display space's origin lands, in drawing units.
+    pub(crate) origin: [f64; 2],
+}
+
+impl Placement {
+    pub(crate) fn at(&self, p: Pt) -> [f64; 2] {
+        let [x, y] = self.origin;
+        [p.x * self.scale + x, p.y * self.scale + y]
+    }
+
+    pub(crate) fn finite(&self, p: Pt) -> bool {
+        self.at(p).iter().all(|v| v.is_finite())
+    }
+
+    fn at3(&self, p: Pt) -> [f64; 3] {
+        let [x, y] = self.at(p);
+        [x, y, 0.0]
+    }
+
+    /// Whether a circle or arc about `c` of radius `r` is finite in the drawing.
+    fn finite_arc(&self, c: Pt, r: f64) -> bool {
+        self.finite(c) && (r * self.scale).is_finite()
+    }
+}
+
 /// How a subpath is turned into entities.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Fit {
-    /// Scale from PDF points to drawing units.
-    pub(crate) scale: f64,
+    pub(crate) placed: Placement,
     pub(crate) fit_arcs: bool,
-    /// Largest distance (PDF points) a curve may stray from the arc or chords that replace it.
+    /// Largest distance (PDF points) a curve may stray from the arc or chords that replace it,
+    /// and an open subpath end from its start and still be written closed.
     pub(crate) tolerance: f64,
     /// The version writes SPLINE; without it a cubic that is not an arc becomes chords.
     pub(crate) splines: bool,
@@ -89,10 +119,9 @@ pub(crate) fn subpath(sp: &Subpath, fit: &Fit, out: &mut Out) {
         return;
     }
     if fit.fit_arcs
-        && sp.closed
-        && let Some((c, r)) = circle_fit(sp, fit.tolerance).filter(|(c, r)| scales_finite(*c, *r, fit.scale))
+        && let Some((c, r)) = circle_fit(sp, fit.tolerance).filter(|(c, r)| fit.placed.finite_arc(*c, *r))
     {
-        if out.push(EntityKind::Circle { center: scaled(c, fit.scale), radius: r * fit.scale }, 1) {
+        if out.push(EntityKind::Circle { center: fit.placed.at3(c), radius: r * fit.placed.scale }, 1) {
             out.outcome.circles = out.outcome.circles.saturating_add(1);
         }
         return;
@@ -116,10 +145,34 @@ pub(crate) fn subpath(sp: &Subpath, fit: &Fit, out: &mut Out) {
         if run.last() != Some(&sp.start) {
             run.push(sp.start);
         }
-        flush(&mut run, false, fit.scale, out);
+        flush(&mut run, false, &fit.placed, out);
     } else {
-        flush(&mut run, sp.closed, fit.scale, out);
+        let closed = close_run(&mut run, sp.closed, fit.tolerance);
+        flush(&mut run, closed, &fit.placed, out);
     }
+}
+
+/// Whether the straight run of a whole subpath, `closed` or not by the path itself, is written
+/// closed. An open run that ends within `tol` of its start is, if it encloses something: a line
+/// drawn out and back stays open. A last point that repeats the first is dropped, as the close
+/// flag draws the edge to it.
+fn close_run(run: &mut Vec<Pt>, closed: bool, tol: f64) -> bool {
+    let (Some(&first), Some(&last)) = (run.first(), run.last()) else { return closed };
+    let ends = if closed { first == last } else { dist(first, last) <= tol && encloses(run, first, tol) };
+    // Three points left are the fewest a closed polyline needs.
+    if !ends || run.len() < 4 {
+        return closed;
+    }
+    run.pop();
+    true
+}
+
+/// Whether some point of `run` is more than `tol` off the line from `first` to the point
+/// farthest from it.
+fn encloses(run: &[Pt], first: Pt, tol: f64) -> bool {
+    let far = run.iter().copied().max_by(|a, b| dist(*a, first).total_cmp(&dist(*b, first))).unwrap_or(first);
+    let (along, length) = (sub(far, first), dist(far, first));
+    run.iter().any(|p| cross(along, sub(*p, first)).abs() > tol * length)
 }
 
 fn end_of(seg: Seg) -> Pt {
@@ -134,17 +187,17 @@ fn curve(q: [Pt; 4], fit: &Fit, run: &mut Vec<Pt>, out: &mut Out) -> bool {
     let arc = if fit.fit_arcs { arc_fit(q, fit.tolerance) } else { None };
     // A shallow arc's centre can lie far outside its points: an arc that does not scale to
     // finite numbers is written as a spline or chords instead.
-    let arc = arc.filter(|(c, r, ..)| scales_finite(*c, *r, fit.scale));
+    let arc = arc.filter(|(c, r, ..)| fit.placed.finite_arc(*c, *r));
     if let Some((c, r, a0, a1)) = arc {
-        flush(run, false, fit.scale, out);
-        let arc = EntityKind::Arc { center: scaled(c, fit.scale), radius: r * fit.scale, start_angle: a0, end_angle: a1 };
+        flush(run, false, &fit.placed, out);
+        let arc = EntityKind::Arc { center: fit.placed.at3(c), radius: r * fit.placed.scale, start_angle: a0, end_angle: a1 };
         if !out.push(arc, 1) {
             return true;
         }
         out.outcome.arcs = out.outcome.arcs.saturating_add(1);
     } else if fit.splines {
-        flush(run, false, fit.scale, out);
-        if !out.push(EntityKind::Spline(spline(q, fit.scale)), 4) {
+        flush(run, false, &fit.placed, out);
+        if !out.push(EntityKind::Spline(spline(q, &fit.placed)), 4) {
             return true;
         }
         out.outcome.splines = out.outcome.splines.saturating_add(1);
@@ -158,7 +211,7 @@ fn curve(q: [Pt; 4], fit: &Fit, run: &mut Vec<Pt>, out: &mut Out) -> bool {
         // the tolerance is never loosened to fit.
         let room = out.max_points.saturating_sub(out.points).saturating_sub(run.len()).saturating_sub(1);
         let Some(chords) = flatten(q, fit.tolerance, room) else {
-            flush(run, false, fit.scale, out);
+            flush(run, false, &fit.placed, out);
             out.full = true;
             out.outcome.truncated = true;
             return false;
@@ -173,9 +226,15 @@ fn curve(q: [Pt; 4], fit: &Fit, run: &mut Vec<Pt>, out: &mut Out) -> bool {
 
 /// A straight run of at least two points as one LWPOLYLINE, closed by its flag (the first
 /// point is not repeated). The run is emptied either way.
-fn flush(run: &mut Vec<Pt>, closed: bool, s: f64, out: &mut Out) {
+fn flush(run: &mut Vec<Pt>, closed: bool, placed: &Placement, out: &mut Out) {
     if run.len() >= 2 && out.room(run.len()) {
-        let vertices = run.iter().map(|p| LwVertex { x: p.x * s, y: p.y * s, ..LwVertex::default() }).collect();
+        let vertices = run
+            .iter()
+            .map(|p| {
+                let [x, y] = placed.at(*p);
+                LwVertex { x, y, ..LwVertex::default() }
+            })
+            .collect();
         out.kinds.push(EntityKind::LwPolyline(LwPolyline { vertices, closed, plinegen: false, const_width: 0.0, elevation: 0.0 }));
         out.outcome.polylines = out.outcome.polylines.saturating_add(1);
     }
@@ -184,12 +243,12 @@ fn flush(run: &mut Vec<Pt>, closed: bool, s: f64, out: &mut Out) {
 
 /// A cubic Bézier as the degree-3 NURBS it is: its four control points on a clamped knot
 /// vector, so nothing is lost.
-fn spline(q: [Pt; 4], s: f64) -> Spline {
+fn spline(q: [Pt; 4], placed: &Placement) -> Spline {
     Spline {
         degree: 3,
         flags: 8,
         knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
-        control: q.iter().map(|p| scaled(*p, s)).collect(),
+        control: q.iter().map(|p| placed.at3(*p)).collect(),
         weights: Vec::new(),
         fit: Vec::new(),
         start_tangent: None,
@@ -248,8 +307,8 @@ fn turns_ccw(q: [Pt; 4], centre: Pt) -> bool {
     cross(sub(q[0], centre), sub(cubic_at(q, 0.5), centre)) > 0.0
 }
 
-/// A closed subpath of circular cubics that share one centre and radius and close on their
-/// start, as `(centre, radius)`.
+/// A subpath of circular cubics that share one centre and radius and end on their start (a
+/// circle is whole then, closed by the path or not), as `(centre, radius)`.
 fn circle_fit(sp: &Subpath, tol: f64) -> Option<(Pt, f64)> {
     let mut at = sp.start;
     let mut circle: Option<(Pt, f64)> = None;
@@ -272,15 +331,6 @@ fn circle_fit(sp: &Subpath, tol: f64) -> Option<(Pt, f64)> {
     // The arcs go once round, either way, ending where they began.
     let round = (sweep.abs() - 360.0).abs() <= 1.0;
     circle.filter(|_| round && dist(at, sp.start) <= tol)
-}
-
-/// Whether a circle or arc about `c` of radius `r` is still finite at scale `s`.
-fn scales_finite(c: Pt, r: f64, s: f64) -> bool {
-    scaled(c, s).iter().all(|v| v.is_finite()) && (r * s).is_finite()
-}
-
-fn scaled(p: Pt, s: f64) -> [f64; 3] {
-    [p.x * s, p.y * s, 0.0]
 }
 
 fn sub(a: Pt, b: Pt) -> Pt {
