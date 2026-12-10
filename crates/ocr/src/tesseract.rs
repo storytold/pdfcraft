@@ -1,6 +1,6 @@
 //! The Tesseract engine: an installed `tesseract` binary driven as an optional external
-//! process (`tesseract <png> stdout -l <lang> tsv`), never linked, never bundled, never
-//! downloaded. The whole module is compiled out for wasm32, where nothing may spawn.
+//! process (`tesseract <png> stdout -l <lang> [--psm 11] [-c tessedit_char_whitelist=…] tsv`),
+//! never linked, never bundled, never downloaded. The whole module is compiled out for wasm32, where nothing may spawn.
 //!
 //! Security posture (hard rules): the program path comes from the PATH or a user-configured
 //! location, never from document data; the language code is allow-listed before it reaches a
@@ -14,7 +14,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
-use super::{Line, OcrError, OcrImage, RecognizeOptions, Recognizer, Word};
+use super::{Line, MAX_WHITELIST_CHARS, OcrError, OcrImage, RecognizeOptions, Recognizer, Word};
 
 /// How long one recognition may run before the process is killed.
 const TIMEOUT: Duration = Duration::from_secs(120);
@@ -484,14 +484,54 @@ impl Recognizer for TesseractCli {
             set_private(&mut f);
             f.write_all(&png).map_err(|e| OcrError::Process(format!("writing the image failed: {e}")))?;
         }
-        // Fixed argv, no shell: tesseract <png> stdout -l <lang> tsv.
-        let tsv = self.run(&[&png_path.to_string_lossy(), "stdout", "-l", lang, "tsv"], self.timeout, self.max_output)?;
+        // Fixed argv, no shell: tesseract <png> stdout -l <lang> [--psm 11] [-c tessedit_char_whitelist=…]
+        // tsv. The options come from the settings, never from document data, and each is its own
+        // argument ([`option_args`]).
+        let png_arg = png_path.to_string_lossy();
+        let extra = option_args(options);
+        let mut args: Vec<&str> = vec![png_arg.as_ref(), "stdout", "-l", lang];
+        args.extend(extra.iter().map(String::as_str));
+        args.push("tsv");
+        let tsv = self.run(&args, self.timeout, self.max_output)?;
         let (lines, truncated) = parse_tsv_bounded(&tsv);
         if truncated {
             return Err(OcrError::Recognize(format!("the {MAX_WORDS}-word limit was exceeded; the incomplete reading was rejected")));
         }
         Ok(lines)
     }
+}
+
+/// The whitelist `allowed` becomes on the command line: each distinct character once, in order
+/// of first appearance, control characters and whitespace left out (a whitelist of spaces would
+/// read nothing), cut at [`MAX_WHITELIST_CHARS`]. `None` when nothing is left: no restriction is
+/// passed rather than an empty one, which Tesseract would take as "nothing allowed".
+pub fn whitelist(allowed: &str) -> Option<String> {
+    let mut kept: Vec<char> = Vec::new();
+    for c in allowed.chars().filter(|c| !c.is_control() && !c.is_whitespace()) {
+        if kept.len() >= MAX_WHITELIST_CHARS {
+            break;
+        }
+        if !kept.contains(&c) {
+            kept.push(c);
+        }
+    }
+    (!kept.is_empty()).then(|| kept.into_iter().collect())
+}
+
+/// What `options` add to the fixed command line, before the `tsv` config: `--psm 11` for sparse
+/// text (find text wherever it lies; no column or paragraph layout assumed, which suits drawings,
+/// forms and labels) and `-c tessedit_char_whitelist=<chars>` for a whitelist (see
+/// [`whitelist`]). Each is its own argv element; no shell ever sees them. Whitelists have worked
+/// with the LSTM engine since Tesseract 4.1.0.
+pub fn option_args(options: &RecognizeOptions) -> Vec<String> {
+    let mut args = Vec::new();
+    if options.sparse_text {
+        args.extend(["--psm".to_string(), "11".to_string()]);
+    }
+    if let Some(chars) = options.allowed_chars.as_deref().and_then(whitelist) {
+        args.extend(["-c".to_string(), format!("tessedit_char_whitelist={chars}")]);
+    }
+    args
 }
 
 /// Encode an RGBA raster as PNG (the interchange format Tesseract reads best).
@@ -742,6 +782,33 @@ mod tests {
         }
     }
 
+    /// The options add arguments only when set, each as its own argv element, and the whitelist
+    /// reaches the process cleaned.
+    #[test]
+    fn option_args_follow_the_options() {
+        assert!(option_args(&RecognizeOptions::default()).is_empty(), "the defaults add nothing");
+        let sparse = RecognizeOptions { sparse_text: true, ..Default::default() };
+        assert_eq!(option_args(&sparse), ["--psm", "11"]);
+        let digits = RecognizeOptions { allowed_chars: Some("01 2\n3".into()), ..Default::default() };
+        assert_eq!(option_args(&digits), ["-c", "tessedit_char_whitelist=0123"]);
+        let both = RecognizeOptions { sparse_text: true, allowed_chars: Some(crate::DIMENSION_CHARS.into()), ..Default::default() };
+        let want = format!("tessedit_char_whitelist={}", crate::DIMENSION_CHARS);
+        assert_eq!(option_args(&both), ["--psm", "11", "-c", want.as_str()]);
+        let blank = RecognizeOptions { allowed_chars: Some(" \t\n".into()), ..Default::default() };
+        assert!(option_args(&blank).is_empty(), "a whitelist of nothing is no whitelist, not an empty one");
+    }
+
+    #[test]
+    fn whitelist_is_cleaned_and_bounded() {
+        assert_eq!(whitelist("0123456789"), Some("0123456789".into()));
+        assert_eq!(whitelist("a a\u{7}b\tb"), Some("ab".into()), "duplicates, control characters and whitespace go");
+        assert_eq!(whitelist(""), None);
+        assert_eq!(whitelist(" \u{1b}"), None);
+        assert_eq!(whitelist("±°Ø"), Some("±°Ø".into()), "symbols outside ASCII stay");
+        let long: String = (0x21..0x2000u32).filter_map(char::from_u32).filter(|c| !c.is_control() && !c.is_whitespace()).collect();
+        assert_eq!(whitelist(&long).map(|w| w.chars().count()), Some(MAX_WHITELIST_CHARS), "cut at the cap");
+    }
+
     #[test]
     fn the_version_comes_from_stdout_or_stderr() {
         assert_eq!(version_line("tesseract 5.4.0\n leptonica-1.84\n", ""), Some("tesseract 5.4.0".into()));
@@ -776,6 +843,25 @@ mod tests {
         let words: Vec<&Word> = lines.iter().flat_map(|l| &l.words).collect();
         assert!(words.iter().all(|w| w.source == "tesseract"));
         assert!(words.iter().all(|w| matches!(w.confidence, Some(c) if (0.0..=100.0).contains(&c))), "{words:?}");
+    }
+
+    /// Sparse-text mode and a whitelist reach the installed binary and the page still reads
+    /// (skipped where `tesseract` is missing): with the word's letters allowed the word comes
+    /// back; with digits alone, no letter can.
+    #[test]
+    fn sparse_text_and_whitelist_reach_the_installed_binary() {
+        let Some(t) = TesseractCli::find() else {
+            eprintln!("skipped: the tesseract program is not installed");
+            return;
+        };
+        let (w, h, rgba) = hello_world_image();
+        let image = OcrImage::new(w, h, rgba).unwrap();
+        let letters = RecognizeOptions { sparse_text: true, allowed_chars: Some("HELO".into()), ..Default::default() };
+        let text: Vec<String> = t.recognize(&image, &letters).unwrap().iter().map(Line::text).collect();
+        assert!(text.iter().any(|t| t.contains("HELL")), "{text:?}");
+        let digits = RecognizeOptions { allowed_chars: Some("0123456789".into()), ..Default::default() };
+        let text: Vec<String> = t.recognize(&image, &digits).unwrap().iter().map(Line::text).collect();
+        assert!(text.iter().all(|t| !t.chars().any(|c| c.is_ascii_alphabetic())), "a whitelist of digits reads no letters: {text:?}");
     }
 
     /// `available`/`languages` come from `--list-langs` (skipped without the binary).

@@ -141,6 +141,14 @@ pub struct OcrSettings {
     pub denoise: bool,
     /// Preprocessing: Sauvola binarization.
     pub binarize: bool,
+    /// The pages are sparse text (drawings, forms, labels): the Tesseract engine reads text
+    /// wherever it lies (`--psm 11`) instead of assuming columns and paragraphs; the built-in
+    /// engine is unaffected (see [`pdfcraft_ocr::RecognizeOptions::sparse_text`]).
+    pub sparse_text: bool,
+    /// Only these characters may be read (the Tesseract engine's whitelist; `None`: all). A
+    /// digit-and-symbol set like [`pdfcraft_ocr::DIMENSION_CHARS`] suits dimension callouts; the
+    /// built-in engine is unaffected (see [`pdfcraft_ocr::RecognizeOptions::allowed_chars`]).
+    pub allowed_chars: Option<String>,
     /// What to produce (searchable text layer, or a new editable document).
     pub output_mode: OutputMode,
     /// Restrict recognition to this rectangle of the rendered page image, in pixels
@@ -208,6 +216,8 @@ impl Default for OcrSettings {
             deskew: false,
             denoise: false,
             binarize: false,
+            sparse_text: false,
+            allowed_chars: None,
             output_mode: OutputMode::default(),
             region: None,
             low_confidence_threshold: 60.0,
@@ -843,7 +853,11 @@ impl OcrSteps {
             info,
             existing,
             strategy: settings.strategy,
-            options: pdfcraft_ocr::RecognizeOptions { language: settings.language.clone() },
+            options: pdfcraft_ocr::RecognizeOptions {
+                language: settings.language.clone(),
+                sparse_text: settings.sparse_text,
+                allowed_chars: settings.allowed_chars.clone(),
+            },
             output_mode: settings.output_mode,
         })
     }
@@ -1428,6 +1442,7 @@ mod tests {
         assert_eq!(s.strategy, MergeStrategy::PrimaryOnly);
         assert_eq!(s.output_mode, OutputMode::Searchable);
         assert!(!s.auto_rotate && !s.deskew && !s.denoise && !s.binarize);
+        assert!(!s.sparse_text && s.allowed_chars.is_none(), "Tesseract runs with its own layout analysis and alphabet by default");
         assert_eq!(s.region, None);
         assert_eq!(s.low_confidence_threshold, 60.0);
         assert_eq!(s.tesseract_path, None, "no configured tesseract path by default: the PATH decides");
@@ -1761,6 +1776,45 @@ mod tests {
     fn fake_recognizers() -> (Recognizers, Arc<Fake>) {
         let fake = Arc::new(Fake::new());
         (Recognizers { primary: fake.clone(), secondary: None }, fake)
+    }
+
+    /// The sparse-text flag and the allowed characters reach the engine with every page it reads,
+    /// beside the language.
+    #[test]
+    fn sparse_text_and_allowed_chars_reach_the_engine() {
+        struct Recording(std::sync::Mutex<Vec<pdfcraft_ocr::RecognizeOptions>>);
+        impl Recognizer for Recording {
+            fn id(&self) -> &'static str {
+                "recording"
+            }
+            fn available(&self) -> bool {
+                true
+            }
+            fn languages(&self) -> Vec<(String, String)> {
+                vec![("en".into(), "English".into())]
+            }
+            fn recognize(
+                &self,
+                _image: &pdfcraft_ocr::OcrImage,
+                options: &pdfcraft_ocr::RecognizeOptions,
+            ) -> Result<Vec<pdfcraft_ocr::Line>, OcrError> {
+                self.0.lock().unwrap().push(options.clone());
+                Ok(vec![pdfcraft_ocr::Line { words: vec![pdfcraft_ocr::Word::new("7", [1.0, 1.0, 9.0, 9.0], "recording").with_confidence(95.0)] }])
+            }
+        }
+        let s = Session::new();
+        let bytes = s.create_from_text("t", "Already typed here").unwrap();
+        let recording = Arc::new(Recording(std::sync::Mutex::new(Vec::new())));
+        let r = Recognizers { primary: recording.clone(), secondary: None };
+        let settings = OcrSettings { force_ocr: true, sparse_text: true, allowed_chars: Some("0123456789.".into()), ..Default::default() };
+        recognize_file("t.pdf", bytes, None, settings, &r, true, |_, _| true).unwrap();
+        let seen = recording.0.lock().unwrap();
+        assert!(!seen.is_empty(), "the engine read the page");
+        for options in seen.iter() {
+            assert!(options.sparse_text);
+            assert_eq!(options.allowed_chars.as_deref(), Some("0123456789."));
+            assert_eq!(options.language, "en");
+        }
     }
 
     /// Skip-files: a file that already has text is passed over entirely — the engine never

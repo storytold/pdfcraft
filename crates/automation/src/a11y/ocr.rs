@@ -51,10 +51,15 @@ impl Automation {
             ("deskew", &mut settings.deskew),
             ("denoise", &mut settings.denoise),
             ("binarize", &mut settings.binarize),
+            ("sparse_text", &mut settings.sparse_text),
         ] {
             if let Some(on) = a.opt_bool(key)? {
                 *flag = on;
             }
+        }
+        if let Some(chars) = a.opt_str("allowed_chars")? {
+            // Blank means unrestricted; the engine cleans and bounds the rest.
+            settings.allowed_chars = (!chars.trim().is_empty()).then(|| chars.to_string());
         }
         for (key, flag) in [
             ("skip_text_pages", &mut settings.skip_text_pages),
