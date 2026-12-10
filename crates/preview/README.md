@@ -33,8 +33,9 @@ macOS Quick Look and Linux file managers use their own preview mechanisms; there
 linked for shared tests of the rendering helper.
 
 Outlook lists only preview handlers registered per machine (the `PreviewHandlers` value under
-`HKLM\Software\Microsoft\Windows\CurrentVersion`): with a per-user install the handler works in
-File Explorer, but Outlook's attachment preview does not offer it.
+`HKLM\Software\Microsoft\Windows\CurrentVersion`): Outlook's attachment preview does not offer
+a handler installed per user. In File Explorer a per-user install worked on one test machine and
+did not activate on another, so per machine is the tested registration.
 
 The page is shown in a window of the handler's own (class `PdfCraftPreviewPane`), a child of the
 host's window, owned by one preview thread per process with its own message loop. The COM calls
