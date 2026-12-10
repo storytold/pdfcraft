@@ -1181,6 +1181,15 @@ fn image_signature_preview_follows_pointer_at_page_size_with_zoom_and_rotation()
     std::fs::remove_file(path).unwrap();
 }
 
+/// `fixture` with its first page's `/UserUnit` set to `unit`: one user-space unit shows as `unit` points.
+fn with_user_unit(fixture: &[u8], unit: i64) -> Vec<u8> {
+    use pdfcraft_cos::{Document, Object};
+    let mut doc = Document::open(Arc::new(fixture.to_vec())).unwrap();
+    let page = pdfcraft_model::pages(&doc)[0].obj;
+    doc.update_dict(page, |d| d.set(b"UserUnit".to_vec(), Object::Int(unit))).unwrap();
+    pdfcraft_cos::write_incremental(&doc, &Default::default()).unwrap()
+}
+
 /// #9611: the check, cross, dot and line follow the pointer as what a click places there, so they line up with a
 /// printed box before the click. Compares the preview with the placed mark inside the mark's box.
 #[test]
@@ -1191,8 +1200,10 @@ fn mark_preview_under_the_pointer_matches_the_placed_mark() {
     for (command, across, up) in
         [("sign.fill.check", 12.0, 12.0), ("sign.fill.cross", 12.0, 12.0), ("sign.fill.dot", 12.0, 12.0), ("sign.fill.line", 36.0, 4.0)]
     {
-        for (document_rotation, view_rotation, zoom) in [(0, 0, "200"), (90, 0, "150"), (0, 90, "150"), (270, 180, "100")] {
-            let mut h = harness();
+        for (document_rotation, view_rotation, zoom, unit) in
+            [(0, 0, "200", 1), (90, 0, "150", 1), (0, 90, "150", 1), (270, 180, "100", 1), (0, 0, "100", 2)]
+        {
+            let mut h = if unit == 1 { harness() } else { harness_bytes(&with_user_unit(FIXTURE, unit)) };
             if document_rotation != 0 {
                 let ctx_h = h.ctx.clone();
                 assert!(h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: document_rotation }));
@@ -1206,12 +1217,14 @@ fn mark_preview_under_the_pointer_matches_the_placed_mark() {
             let pointer = at(&h, x, y);
             h.hover_at(pointer);
             h.run_steps(2);
-            let case = format!("{command} on a page turned {document_rotation} in a view turned {view_rotation}");
+            let case = format!("{command} on a page turned {document_rotation} in a view turned {view_rotation}, user unit {unit}");
             assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::None, "{case}: the mark replaces the crosshair");
             // Probe a grid inside the box, away from the mouse cursor egui_kittest paints down and right of the pointer.
+            // The box is in user-space units, which show `unit` points each.
+            let shown_size = unit as f32;
             let probes: Vec<Pos2> = (0..9)
                 .flat_map(|i| (0..9).map(move |j| (-0.3 + 0.075 * i as f32, -0.3 + 0.075 * j as f32)))
-                .map(|(u, v)| shown(&h, x, y, u * across, v * up))
+                .map(|(u, v)| shown(&h, x, y, u * across * shown_size, v * up * shown_size))
                 .filter(|p| !(p.x > pointer.x - 1.0 && p.x < pointer.x + 20.0 && p.y > pointer.y - 1.0 && p.y < pointer.y + 24.0))
                 .collect();
             let dark_at = |pixels: &image::RgbaImage, x: i64, y: i64| pixels.get_pixel(x as u32, y as u32).0[..3].iter().all(|v| *v < 128);
@@ -1223,6 +1236,7 @@ fn mark_preview_under_the_pointer_matches_the_placed_mark() {
             let shot = h.render().unwrap();
             if document_rotation == 0
                 && view_rotation == 0
+                && unit == 1
                 && let Ok(dir) = std::env::var("PDFCRAFT_SHOTS")
             {
                 shot.save(format!("{dir}/{}-pointer.png", command.replace('.', "-"))).unwrap();

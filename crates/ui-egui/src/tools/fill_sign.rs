@@ -562,24 +562,32 @@ impl CanvasTool for FillSignTool<'_> {
 }
 
 /// `mark` as its appearance draws it in the user-space `rect` on page `p`: upright as displayed, with the pen and the
-/// colour a placed mark gets, scaled by the view's zoom.
+/// colour a placed mark gets, at the scale the page is shown.
 fn paint_mark(draw: &Draw<'_>, mark: FillMark, xf: &PageXform, p: &PageInfo, rect: [f64; 4]) {
     let turn = i64::from(p.rotation);
     let upright = crate::canvas::upright_box(rect, turn);
     let color = DataColor::new(crate::comments::color32(Style::default_for(&Shape::Mark { rect, mark }).color));
     let on_screen = |at: [f64; 2]| xf.upright_to_screen(p, rect, turn, at);
+    // Screen points per user-space unit, as the page shows it: the view's zoom and any `/UserUnit` alike.
+    let scale = on_screen([0.0, 0.0]).distance(on_screen([1.0, 0.0]));
     if mark == FillMark::Dot {
-        let radius = FillMark::dot_radius(upright) as f32 * xf.zoom();
+        let radius = FillMark::dot_radius(upright) as f32 * scale;
         draw.data_fill(&PaintShape::Circle(on_screen([upright[2] / 2.0, upright[3] / 2.0]), radius), color);
         return;
     }
-    let pen = mark.pen_width(upright) as f32 * xf.zoom();
+    let pen = mark.pen_width(upright) as f32 * scale;
     for stroke in mark.strokes(upright) {
         let points: Vec<Pos2> = stroke.into_iter().map(on_screen).collect();
-        draw.stroke(&PaintShape::Path(points.clone()), DataWidth::points(pen), color);
-        // The appearance strokes with round caps and joins.
-        for point in points {
-            draw.data_fill(&PaintShape::Circle(point, pen / 2.0), color);
+        // Each segment on its own, so a bend has no mitre: with the circles below, a round join like the appearance's.
+        for segment in points.windows(2) {
+            draw.stroke(&PaintShape::Path(segment.to_vec()), DataWidth::points(pen), color);
+        }
+        // The appearance strokes with round caps and joins. The line's ends lie on its box's edges, which clip its
+        // caps, so it ends square there.
+        if mark != FillMark::Line {
+            for point in points {
+                draw.data_fill(&PaintShape::Circle(point, pen / 2.0), color);
+            }
         }
     }
 }
