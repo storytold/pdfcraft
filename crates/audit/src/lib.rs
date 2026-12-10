@@ -100,7 +100,7 @@ pub enum AuditError {
     TooDeep,
     #[error("content walk entered more form XObjects than the audit follows")]
     TooManyForms,
-    #[error("page {0}: form XObjects nest deeper or are drawn more often than the audit reads their text")]
+    #[error("page {0}: the audit could not read all the text the page's form XObjects draw (nested too deep, drawn too often, or undecodable)")]
     FormTextUnread(usize),
     #[error("page has a malformed /Annots entry")]
     BadAnnots,

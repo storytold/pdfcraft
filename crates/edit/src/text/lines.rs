@@ -783,12 +783,15 @@ pub(crate) struct FormBudget {
     /// A form was left unread because it nests deeper than [`MAX_FORM_DEPTH`], comes past
     /// [`MAX_FORM_VISITS`] or past the decode budget: what it draws is missing from the walk.
     pub(crate) truncated: bool,
+    /// A form's content could not be decoded, or only up to damage partway: it reads as what
+    /// decoded (nothing, or the part before the damage), so what it draws may be missing.
+    pub(crate) undecoded: bool,
 }
 
 impl FormBudget {
     /// The walk of a page's forms, spending what `decode` has left after the page's content.
     pub(crate) fn new(decode: DecodeBudget) -> Self {
-        Self { visits: 0, decode, truncated: false }
+        Self { visits: 0, decode, truncated: false, undecoded: false }
     }
 }
 
@@ -882,14 +885,20 @@ pub(crate) fn form_call(
         <[f64; 4]>::try_from(values).ok()
     });
     // As the page's own streams are read: `/DecodeParms` given by reference are read in `doc`, and
-    // a stream damaged partway gives what decoded before the damage.
+    // a stream damaged partway gives what decoded before the damage. Either loss is recorded.
     let data = match budget.decode.decode_with_damage(doc, s, usize::MAX) {
-        Ok((data, _)) => data,
+        Ok((data, damaged)) => {
+            budget.undecoded |= damaged;
+            data
+        }
         Err(_) if budget.decode.remaining() == 0 => {
             budget.truncated = true;
             return None;
         }
-        Err(_) => Vec::new(),
+        Err(_) => {
+            budget.undecoded = true;
+            Vec::new()
+        }
     };
     budget.visits = budget.visits.saturating_add(1);
     let ctm = m.map_or(ctm, |m| Matrix(m).then(&ctm));
@@ -901,22 +910,26 @@ pub(crate) fn form_call(
 /// form carry a stream number past the page's streams, one per form drawn. The flag is `true`
 /// when forms past [`MAX_FORM_DEPTH`] or [`MAX_FORM_VISITS`] were left unread.
 pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine>, bool), EditError> {
-    reading_lines_in(doc, &page_dict(doc, page)?, true)
+    // A form that doesn't decode reads as empty here: what the page shows is still read.
+    let (lines, budget) = reading_lines_in(doc, &page_dict(doc, page)?, true)?;
+    Ok((lines, budget.truncated))
 }
 
 /// The glyph lines ([`glyph_text_lines`]: no `/ActualText` replacements) that the form XObjects
 /// `page` draws show, at any depth, in content order, each with the `Do`s that draw it
 /// ([`TextLine::paint_order`]). The page's own lines are left out: [`glyph_text_lines`] reads
 /// those. The flag is `true` when forms past [`MAX_FORM_DEPTH`], [`MAX_FORM_VISITS`] or the page's
-/// decode budget were left unread, so the lines are not all the text the forms draw.
+/// decode budget were left unread, or a form's content could not be decoded whole, so the lines
+/// may not be all the text the forms draw.
 pub fn glyph_form_text_lines(doc: &Document, page: &pdfcraft_model::Page) -> Result<(Vec<TextLine>, bool), EditError> {
-    let (mut lines, truncated) = reading_lines_in(doc, page, false)?;
+    let (mut lines, budget) = reading_lines_in(doc, page, false)?;
     lines.retain(TextLine::in_form);
-    Ok((lines, truncated))
+    Ok((lines, budget.truncated || budget.undecoded))
 }
 
-/// [`reading_lines`] of `p`; with `actual_text`, `/ActualText` replaces the glyphs it spans.
-fn reading_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool) -> Result<(Vec<TextLine>, bool), EditError> {
+/// [`reading_lines`] of `p`, with the form budget the walk left, which records forms it could
+/// not read; with `actual_text`, `/ActualText` replaces the glyphs it spans.
+fn reading_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool) -> Result<(Vec<TextLine>, FormBudget), EditError> {
     struct Walk<'a> {
         doc: &'a Document,
         lines: Vec<TextLine>,
@@ -1036,5 +1049,5 @@ fn reading_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool)
         }
     }
     lines.retain(|l| !l.text.trim().is_empty());
-    Ok((lines, w.budget.truncated))
+    Ok((lines, w.budget))
 }

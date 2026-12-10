@@ -1198,7 +1198,8 @@ pub(super) fn interpret(
                 }
             }
             b"Do" => {
-                if let (Some(list), Some(name)) = (invoked.as_deref_mut(), op.name(0)) {
+                // `Do` takes one name: with stray operands before it, the last is the one drawn.
+                if let (Some(list), Some(name)) = (invoked.as_deref_mut(), op.last_name()) {
                     list.push((i, name.to_vec(), ts.clone()));
                 }
             }

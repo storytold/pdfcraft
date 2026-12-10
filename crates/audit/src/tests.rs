@@ -1775,3 +1775,55 @@ fn text_clipping_fill_inside_a_form_still_covers_text_drawn_elsewhere() {
     let findings = audit_redactions(&open(clip_form_page(b"/FmT Do /Fm Do", clip_fill))).expect("audit must run");
     assert_eq!(findings.iter().map(|f| f.covered_text.as_str()).collect::<Vec<_>>(), ["OTHER TEXT 456"], "{findings:?}");
 }
+
+#[test]
+fn a_form_drawn_by_the_last_do_operand_is_read() {
+    // `Do` takes one name; with stray operands before it, the cover walk draws the last one, and
+    // so must the text walk.
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /XObject << /Fm 5 0 R >> >> >>");
+    b.add_stream(b"/Unused /Fm Do 0 g 70 600 120 30 re f");
+    b.add_stream_with(
+        b"BT /F1 14 Tf 72 610 Td (SECRET 123) Tj ET",
+        "/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << /Font << /F1 6 0 R >> >>",
+    );
+    b.add(FONT);
+    let findings = audit_redactions(&open(b.build())).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].covered_text, "SECRET 123");
+}
+
+/// A page drawing `/Outer`, a form with no `/Resources` of its own, which draws `/Inner` from
+/// the page's resources (content `inner`, `inner_extra` in its dictionary), then a black box over
+/// where `/Inner`'s text lies.
+fn inherited_inner_form(inner_extra: &str, inner: &[u8]) -> Vec<u8> {
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /XObject << /Outer 5 0 R /Inner 6 0 R >> /Font << /F1 7 0 R >> >> >>");
+    b.add_stream(b"/Outer Do 0 g 70 600 120 30 re f");
+    b.add_stream_with(b"/Inner Do", "/Type /XObject /Subtype /Form /BBox [0 0 612 792]");
+    b.add_stream_with(inner, &format!("/Type /XObject /Subtype /Form /BBox [0 0 612 792] {inner_extra}"));
+    b.add(FONT);
+    b.build()
+}
+
+#[test]
+fn text_in_a_form_drawn_through_inherited_resources_is_found() {
+    // Paired control for the next test: the nested form is read, so its text under the box is found.
+    let doc = open(inherited_inner_form("", b"BT /F1 14 Tf 72 610 Td (SECRET 123) Tj ET"));
+    let findings = audit_redactions(&doc).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].covered_text, "SECRET 123");
+}
+
+#[test]
+fn an_undecodable_form_the_text_walk_enters_fails_the_audit() {
+    // The cover walk doesn't find `/Inner` (it gives a form without `/Resources` none), so it
+    // never decodes it; the text walk does, can't, and must not report the page clean.
+    let doc = open(inherited_inner_form("/Filter /FlateDecode", b"this is not zlib data"));
+    let result = audit_redactions(&doc);
+    assert!(matches!(result, Err(crate::AuditError::FormTextUnread(_))), "{result:?}");
+}
