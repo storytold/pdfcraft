@@ -14,12 +14,6 @@ pub(super) const OUTLINE_WINDOW: usize = 10_000;
 /// Deepest level `DocInfo::outline` nests (the top level is 0); deeper bookmarks are left out.
 pub(super) const OUTLINE_DEPTH: usize = 32;
 
-pub(super) struct EmbeddedFileEntry<'a> {
-    pub(super) name: String,
-    pub(super) string_key: Option<(usize, &'a [u8])>,
-    pub(super) spec: &'a Object,
-}
-
 impl<'a> Inspector<'a> {
     /// The destination `/OpenAction` opens at (ISO 32000-2 §7.7.2 Table 29): an explicit
     /// destination array, a `/GoTo` action's `/D`, or (leniently, since Table 29 asks for an array
@@ -129,74 +123,41 @@ impl<'a> Inspector<'a> {
         }
     }
 
-    /// The entries of an embedded-files name tree, with their positions among string keys
-    /// before the display budget filters out any rows.
-    pub(super) fn name_tree(&self, node: &'a Dictionary, text_budget: &mut usize) -> Vec<EmbeddedFileEntry<'a>> {
-        let mut out = Vec::new();
-        let mut index = 0;
-        self.visit_embedded_files(node, &mut HashSet::new(), 0, &mut |key, spec| {
-            if let Some(key) = key {
-                let position = index;
-                index += 1;
-                if let Some(name) = spend(key, text_budget, text_string) {
-                    out.push(EmbeddedFileEntry { name, string_key: Some((position, key)), spec });
-                }
-            } else {
-                out.push(EmbeddedFileEntry { name: String::new(), string_key: None, spec });
-            }
-            None::<()>
-        });
-        out
-    }
-
-    /// The specification for a listed string key, even when another key decodes to the same name.
-    pub(super) fn name_tree_at(&self, node: &'a Dictionary, index: usize, key: &str) -> Option<&'a Object> {
-        let mut remaining = index;
-        self.visit_embedded_files(node, &mut HashSet::new(), 0, &mut |raw, spec| {
-            let raw = raw?;
-            if remaining == 0 {
-                // Stop even on a mismatch: never return a different entry under the same name.
-                return Some((text_string(raw) == key).then_some(spec));
-            }
-            remaining -= 1;
-            None
-        })
-        .flatten()
-    }
-
-    fn visit_embedded_files<T>(
+    /// The entries of an embedded-files name tree. Each string key is spent from `text_budget`
+    /// (see [`MAX_LINK_ATTACHMENT_TEXT_BYTES`]), and an entry whose key does not fit is left out.
+    pub(super) fn name_tree(
         &self,
         node: &'a Dictionary,
         seen: &mut HashSet<*const Dictionary>,
         depth: u32,
-        visit: &mut impl FnMut(Option<&'a [u8]>, &'a Object) -> Option<T>,
-    ) -> Option<T> {
+        text_budget: &mut usize,
+    ) -> Vec<(String, &'a Object)> {
+        let mut out = Vec::new();
         if depth > 32 || !seen.insert(node as *const _) {
-            return None;
+            return out;
         }
         if let Ok(Object::Array(pairs)) = node.get(b"Names").map(|o| self.resolve(o)) {
             for pair in pairs.chunks(2) {
                 if let [k, v] = pair {
                     let key = match self.resolve(k) {
-                        Object::String(bytes, _) => Some(bytes.as_slice()),
-                        _ => None,
+                        Object::String(bytes, _) => match spend(bytes, text_budget, text_string) {
+                            Some(key) => key,
+                            None => continue,
+                        },
+                        _ => String::new(),
                     };
-                    if let Some(found) = visit(key, v) {
-                        return Some(found);
-                    }
+                    out.push((key, v));
                 }
             }
         }
         if let Ok(Object::Array(kids)) = node.get(b"Kids").map(|o| self.resolve(o)) {
             for k in kids {
-                if let Some(d) = self.dict(k)
-                    && let Some(found) = self.visit_embedded_files(d, seen, depth + 1, visit)
-                {
-                    return Some(found);
+                if let Some(d) = self.dict(k) {
+                    out.extend(self.name_tree(d, seen, depth + 1, text_budget));
                 }
             }
         }
-        None
+        out
     }
 
     /// The first entry of an embedded-files name tree whose key is `key`, in the order

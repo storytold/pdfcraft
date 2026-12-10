@@ -7,8 +7,8 @@ retain their existing behavior.
 
 The tab context menu and File menu also offer **Move Tab to New Window**. The tab menu is
 reachable with Shift+F10 on the focused tab. These paths and the UI control channel's
-`ui.command {"id":"file.detach_tab"}` run the same registered command. Without the native
-window host, the command is disabled and automation refuses it.
+`ui.command {"id":"file.detach_tab"}` run the same registered command. The command is not
+registered outside Windows. On Windows, it is disabled without the native window host.
 
 The live document moves without saving, temporary files or reparsing. Page, zoom, unsaved
 edits, Undo/Redo, uncommitted view state, pinned state and recovery safeguards stay with it.
@@ -33,8 +33,8 @@ and automation receives a refusal explaining the window limit.
 Close detached windows before checking for or installing an application update, so a restart
 cannot bypass another window's save guard.
 
-Only the [macOS desktop app](macos-tab-windows.md) enables the host, with native-menu and
-application-quit routing. Windows, Linux and the browser keep their current window lifecycle.
+The Windows and [macOS desktop apps](macos-tab-windows.md) enable the host. macOS adds
+native-menu and application-quit routing. Linux and the browser keep their current window lifecycle.
 Moving tabs between existing windows is not part of this change.
 
 ## Implementation and accessibility
@@ -49,7 +49,7 @@ The menu alternative provides the action without dragging. Standard menu items e
 names, roles and enabled state through AccessKit. Each native window exposes its document
 title. Automated tests cover the keyboard menu, drag cancellation, reordering, document
 ownership, split views and close guards. Native pointer capture, multi-monitor DPI placement
-and screen-reader output still require testing on macOS.
+and screen-reader output still require testing on Windows and macOS.
 
 ## Sources and scope
 

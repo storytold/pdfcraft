@@ -998,9 +998,8 @@ fn comment_edits_keep_attachment_slots_current_through_undo_and_redo_without_ful
 
     session.apply(id, Edit::SetAnnotationContents { page: 0, index: 0, text: "Some text".into() }).unwrap();
     let doc = session.get(id).unwrap();
-    // The displayed comment list sorts by position, not by the editable /Annots slot.
-    let note = doc.info.annotations.iter().find(|annotation| annotation.page == 0 && annotation.index == 0).unwrap();
-    assert_eq!(note.contents.as_deref(), Some("Some text"));
+    let edited = doc.info.annotations.iter().find(|annotation| annotation.page == 0 && annotation.index == 0).unwrap();
+    assert_eq!(edited.contents.as_deref(), Some("Some text"));
     assert_eq!(doc.info.attachments[0].source, original_source);
 
     session.apply(id, Edit::DeleteAnnotation { page: 0, index: 0 }).unwrap();
@@ -1046,64 +1045,23 @@ fn editing_an_attachment_annotation_alias_updates_its_fallback_name() {
 }
 
 #[test]
-fn document_attachments_with_equal_decoded_names_keep_separate_identities() {
-    use pdfcraft_cos::{Dict, Object, PdfString, Stream};
+fn failed_post_save_refresh_preserves_attachment_identity_on_saved_base() {
+    let (mut session, id) = session_with(1);
+    session.apply(id, Edit::AddAttachment { name: "report.pdf".into(), bytes: fixture(1), description: None, mime: None }).unwrap();
+    let doc = session.get(id).unwrap();
+    let identity = doc.attachment_identity(&doc.info.attachments[0]);
+    let saved = session.save_full_bytes(id).unwrap();
+    panic_on_refresh(1);
+    assert!(session.mark_saved(id, saved.clone(), None).is_err());
+    let doc = session.get(id).unwrap();
+    assert!(!doc.dirty, "the failed inspection does not undo the written file");
+    assert!(Arc::ptr_eq(&session.save_bytes(id).unwrap(), &saved));
+    assert_eq!(doc.attachment_index(&identity), None, "the previous base's attachment list is not used");
 
-    for indirect in [false, true] {
-        let mut pdf = pdfcraft_cos::Document::open(Arc::new(fixture(1))).unwrap();
-        // Leave unreachable objects before the two specifications so a full save changes their IDs.
-        for _ in 0..32 {
-            pdf.add(Object::Null);
-        }
-        let raw = PdfString::literal(b"report.txt");
-        let utf16 = PdfString::literal([vec![0xfe, 0xff], "report.txt".encode_utf16().flat_map(u16::to_be_bytes).collect()].concat());
-        let mut pairs = Vec::new();
-        for (key, data) in [(raw, b"first".as_slice()), (utf16, b"second".as_slice())] {
-            let stream = pdf.add(Object::Stream(Stream::from_raw(Dict::new(), data.to_vec())));
-            let mut embedded = Dict::new();
-            embedded.set(b"F".to_vec(), Object::Ref(stream));
-            let mut spec = Dict::new();
-            spec.set(b"EF".to_vec(), Object::Dict(embedded));
-            let spec = if indirect { Object::Ref(pdf.add(Object::Dict(spec))) } else { Object::Dict(spec) };
-            pairs.extend([Object::String(key), spec]);
-        }
-        let mut tree = Dict::new();
-        tree.set(b"Names".to_vec(), Object::Array(pairs));
-        let mut names = Dict::new();
-        names.set(b"EmbeddedFiles".to_vec(), Object::Dict(tree));
-        pdf.update_dict(pdf.root().unwrap(), |catalog| catalog.set(b"Names".to_vec(), Object::Dict(names))).unwrap();
-
-        let mut session = Session::new();
-        let bytes = Arc::new(pdfcraft_cos::write_incremental(&pdf, &Default::default()).unwrap());
-        let id = session.open("duplicates.pdf", None, bytes, None).unwrap();
-        let attachments = |doc: &Document| {
-            assert_eq!(doc.info.attachments.len(), 2);
-            doc.info
-                .attachments
-                .iter()
-                .zip([b"first".as_slice(), b"second".as_slice()])
-                .map(|(row, expected)| {
-                    assert_eq!(row.name, "report.txt");
-                    assert_eq!(pdfcraft_render::attachment_data(&doc.bytes, None, row).unwrap(), expected);
-                    (row.object, doc.attachment_identity(row))
-                })
-                .collect::<Vec<_>>()
-        };
-        let before = attachments(session.get(id).unwrap());
-        if indirect {
-            assert!(before.iter().all(|(reference, _)| reference.is_some()));
-            assert_ne!(before[0].0, before[1].0);
-        }
-        assert_ne!(before[0].1, before[1].1);
-        let bytes = session.save_full_bytes(id).unwrap();
-        session.mark_saved(id, bytes, None).unwrap();
-        for ((old_ref, old_identity), (new_ref, new_identity)) in before.into_iter().zip(attachments(session.get(id).unwrap())) {
-            if indirect {
-                assert_ne!(new_ref, old_ref, "the full save renumbers both specifications");
-            }
-            assert_eq!(new_identity, old_identity, "each row retains its own identity");
-        }
-    }
+    session.apply(id, Edit::SetInfo { key: "Title".into(), value: "Edited after save".into() }).unwrap();
+    assert_eq!(session.get(id).unwrap().attachment_index(&identity), Some(0), "refreshing the saved file restores the old token");
+    session.undo(id).unwrap();
+    assert!(!session.get(id).unwrap().dirty, "undoing only the new edit returns to the saved base");
 }
 
 #[test]
@@ -15500,6 +15458,44 @@ fn image_transform_engine_refuses_singular_matrices_without_mutation() {
         let before = s.get(id).unwrap().bytes.clone();
         assert!(s.apply(id, Edit::EditPageImage { page: 0, index: 0, change: ImageEdit::Transform(matrix) }).is_err());
         assert_eq!(s.get(id).unwrap().bytes, before);
+    }
+}
+
+/// A PDF used as a watermark or background has a page copied into the document: one whose
+/// security settings withhold copying (Table 22, bit 5) or assembly (bit 11) is refused, as a
+/// Combine source is. The same source is refused as a background and as a custom stamp's picture;
+/// one that only withholds modifying, or withholds nothing, is accepted.
+#[test]
+fn restricted_pdf_mark_sources_are_refused() {
+    let file = |bytes: Arc<Vec<u8>>| MarkFile { name: "src.pdf".into(), bytes, page: 0 };
+    let mark = |kind: &str, bytes: Arc<Vec<u8>>| match kind {
+        "watermark" => Edit::AddWatermark { pages: vec![0], settings: Watermark::default(), replace: false, file: Some(file(bytes)) },
+        "background" => Edit::AddBackground { pages: vec![0], settings: Background::default(), replace: false, file: Some(file(bytes)) },
+        _ => Edit::AddCustomStamp {
+            page: 0,
+            rect: [100.0, 100.0, 200.0, 200.0],
+            name: "Stamp".into(),
+            file: file(bytes),
+            author: "Test".into(),
+            line: None,
+        },
+    };
+    for kind in ["watermark", "background", "stamp"] {
+        let (mut s, id) = session_with(1);
+        // Copying pages needs copying (bit 5) and assembly (bit 11); at this revision (6, AES-256)
+        // the check reads no other bit, so each is withheld on its own.
+        for withheld in [0b1_0000, 0b100_0000_0000] {
+            let before = s.get(id).unwrap().bytes.clone();
+            let err = s.apply(id, mark(kind, protected("", "owner", -1 ^ withheld))).unwrap_err();
+            assert_eq!(err, EditError::Source("src.pdf: its security settings don't allow copying pages".into()), "{kind}");
+            let doc = s.get(id).unwrap();
+            assert_eq!(doc.bytes, before, "{kind}: the document's bytes are unchanged");
+            assert!(!doc.dirty, "{kind}: the document is not dirty");
+            assert!(doc.info.outline.is_empty() && doc.can_undo().is_none(), "{kind}: nothing changed");
+        }
+        // A source that only withholds modifying (bit 4) is still accepted, as is an unrestricted one.
+        s.apply(id, mark(kind, protected("", "owner", -1 ^ 0b1000))).unwrap();
+        s.apply(id, mark(kind, protected("", "owner", -1))).unwrap();
     }
 }
 

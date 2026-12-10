@@ -198,6 +198,7 @@ impl Session {
         let xfa_time_scale = self.xfa_time_scale.unwrap_or(1);
         let xfa_answers = self.xfa_answers.take().unwrap_or_default();
         let doc = self.doc_mut(id)?;
+        Self::refresh_pending_save(doc)?;
         // A script of an XFA click run on a worker ran away: the form's scripts go off, whether
         // or not the click was kept.
         if doc.xfa_ran_away.swap(false, std::sync::atomic::Ordering::Relaxed) {
@@ -495,6 +496,7 @@ impl Session {
     /// Undo the last edit of document `id`, keeping it for [`Session::redo`]. Returns its label.
     pub fn undo(&mut self, id: DocId) -> Result<Label, EditError> {
         let doc = self.doc_mut(id)?;
+        Self::refresh_pending_save(doc)?;
         let editor = doc.editor.as_mut().ok_or(EditError::NothingToUndo)?;
         let (label, prev, keys, scope) = editor.undo.pop().ok_or(EditError::NothingToUndo)?;
         let current = std::mem::replace(&mut editor.cos, prev);
@@ -532,6 +534,7 @@ impl Session {
     /// Redo the last edit of document `id` that [`Session::undo`] took back. Returns its label.
     pub fn redo(&mut self, id: DocId) -> Result<Label, EditError> {
         let doc = self.doc_mut(id)?;
+        Self::refresh_pending_save(doc)?;
         let editor = doc.editor.as_mut().ok_or(EditError::NothingToRedo)?;
         let (label, next, keys, scope) = editor.redo.pop().ok_or(EditError::NothingToRedo)?;
         let current = std::mem::replace(&mut editor.cos, next);
@@ -831,7 +834,8 @@ impl Session {
         let info = inspect(bytes.clone(), doc.password.as_deref()).map_err(|e| EditError::Reopen(e.to_string()))?;
         // Keep the user's layer choices where the layers still exist.
         let mut info = info;
-        if renumbered {
+        let finishing_save = doc.attachment_rebase.is_some() && Arc::ptr_eq(editor.cos.bytes(), &editor.saved);
+        if renumbered || (finishing_save && doc.attachment_rebase.as_ref().is_some_and(|rebase| rebase.renumbered)) {
             carry_renumbered_layer_choices(&doc.info.layers, &mut info.layers);
             // The renderer's overrides name the layers by their numbers too.
             if !doc.config.layers.is_empty() || info.layers.iter().any(|l| l.visible != l.initial) {
@@ -871,6 +875,9 @@ impl Session {
         doc.signatures = Arc::new(signatures);
         doc.renderer = RenderPool::new(doc.display.clone(), render_threads(), display_config(&doc.config));
         doc.bytes = bytes;
+        if finishing_save && let Some(rebase) = doc.attachment_rebase.take() {
+            doc.rebase_attachment_identities(&rebase.identities);
+        }
         Ok(())
     }
 }

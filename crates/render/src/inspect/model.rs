@@ -832,10 +832,6 @@ pub struct Attachment {
     /// unfiltered stream is counted without decoding it, so a filtered one is never flagged.
     pub declared_size: Option<usize>,
     pub source: AttachmentSource,
-    /// Position among string keys in the embedded-files name tree, before budget filtering.
-    pub name_tree_index: Option<usize>,
-    /// The raw key of a direct file specification, which has no object reference to identify it.
-    pub direct_name_tree_key: Option<Vec<u8>>,
     /// The annotation's object, or the document attachment's file specification object.
     /// `None` for direct dictionaries, which have no object reference.
     pub object: Option<(u32, u16)>,

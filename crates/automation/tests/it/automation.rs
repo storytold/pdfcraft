@@ -1899,6 +1899,10 @@ fn command_list_reports_enablement_and_tools() {
     assert_eq!(find("page.rotate")["tool"], "page_rotate");
     assert_eq!(find("page.rotate")["enabled"], true);
     assert_eq!(find("edit.undo")["enabled"], false);
+    #[cfg(target_os = "windows")]
+    assert_eq!(find("file.detach_tab")["enabled"], false, "an open document does not give the headless session a native window host");
+    #[cfg(not(target_os = "windows"))]
+    assert!(!list["commands"].as_array().unwrap().iter().any(|c| c["id"] == "file.detach_tab"));
     ok(&mut a, "page_rotate", json!({ "doc": doc, "pages": [1], "degrees": 90 }));
     let list = ok(&mut a, "command_list", json!({ "doc": doc }));
     let undo = list["commands"].as_array().unwrap().iter().find(|c| c["id"] == "edit.undo").unwrap().clone();
@@ -3449,6 +3453,12 @@ fn protecting_through_tools() {
     assert_eq!(ok(&mut b, "doc_info", json!({ "doc": re }))["security"]["extract_pages"], false);
     assert!(matches!(b.call("page_delete", &json!({ "doc": re, "pages": [1] })), Err(ToolError::Failed(_))));
     assert!(matches!(b.call("doc_unprotect", &json!({ "doc": re })), Err(ToolError::Failed(_))));
+    // Discarding while optimizing removes hidden information: a change the document forbids.
+    match b.call("doc_optimize", &json!({ "doc": re, "path": "small.pdf", "discard": ["metadata"] })) {
+        Err(ToolError::Failed(m)) => assert!(m.contains("don't allow changes"), "{m}"),
+        other => panic!("doc_optimize with discard is refused: {other:?}"),
+    }
+    assert!(!dir.join("small.pdf").exists());
     ok(&mut b, "comment_add", json!({ "doc": re, "page": 1, "type": "note", "at": [10, 10], "contents": "allowed" }));
     // Copying wasn't allowed either (#568): no text or images come out, though search works.
     for (tool, args) in [
@@ -3537,6 +3547,15 @@ fn copy_restricted_text_stays_in_the_document() {
     }
     let restyled = ok(&mut a, "text_edit", json!({ "doc": re, "page": 1, "paragraph": 1, "size": 30 }));
     assert!(!restyled.to_string().contains("Page"), "{restyled}");
+    // The inventories list the objects without their words, and emptying a line doesn't echo
+    // the neighbour that takes its number.
+    let objects = ok(&mut a, "object_list", json!({ "doc": re, "page": 1 }));
+    assert!(objects["count"].as_u64().unwrap() >= 1 && !objects.to_string().contains("Page"), "{objects}");
+    ok(&mut a, "page_add_text", json!({ "doc": re, "page": 1, "at": [20, 20], "text": "Page note" }));
+    let added = ok(&mut a, "content_list", json!({ "doc": re }));
+    assert!(added["count"] == 1 && added["items"][0].get("text").is_none(), "{added}");
+    let emptied = ok(&mut a, "text_edit", json!({ "doc": re, "page": 1, "line": 1, "text": "" }));
+    assert!(!emptied.to_string().contains("Page"), "{emptied}");
     // A header's text is listed only where copying is allowed: its index and pages still are.
     ok(&mut a, "doc_header_footer", json!({ "doc": re, "pages": [1], "header_left": "HEADERTEXT" }));
     let listed = ok(&mut a, "doc_header_footers", json!({ "doc": re }));
@@ -5320,6 +5339,7 @@ fn a_line_split_across_content_streams_is_listed_and_edited() {
     assert_eq!(texts, ["Target", "Afterwards"], "{lines}");
     let r = ok(&mut a, "text_edit", json!({ "doc": doc, "page": 1, "line": 2, "text": "Later" }));
     assert_eq!(r["line"]["text"], "Later");
+    assert_eq!(r["line"]["index"], 2);
     assert_eq!(page_text(&mut a, doc)[0].split_whitespace().collect::<Vec<_>>(), ["Target", "Later"]);
 }
 
@@ -6129,6 +6149,28 @@ fn creating_from_multiple_files_through_tools() {
     let reopened = ok(&mut a, "doc_open", json!({ "path": "out/notes (2).pdf" }))["doc"].as_u64().unwrap();
     assert_eq!(page_text(&mut a, reopened), ["hello"]);
     assert!(!dir.join("out/a.pdf").exists());
+}
+
+/// A separate conversion whose every output name is taken reports that one input as an error and
+/// leaves the existing file alone; the other inputs are still converted.
+#[test]
+fn separate_conversion_with_every_name_taken_fails_only_that_file() {
+    let dir = workdir("create-separate-taken");
+    std::fs::write(dir.join("taken.txt"), "one").unwrap();
+    std::fs::write(dir.join("free.txt"), "two").unwrap();
+    let out = dir.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(out.join("taken.pdf"), b"mine").unwrap();
+    for n in 2..10_000 {
+        std::fs::write(out.join(format!("taken ({n}).pdf")), b"").unwrap();
+    }
+    let mut a = auto(&dir);
+    let made = ok(&mut a, "doc_create_multiple", json!({ "paths": ["taken.txt", "free.txt"], "mode": "separate", "out_dir": "out" }));
+    let files = made["files"].as_array().unwrap();
+    assert!(files[0]["error"].is_string() && files[0].get("output").is_none(), "{files:?}");
+    assert!(files[1]["output"].as_str().unwrap().ends_with("free.pdf"), "{files:?}");
+    assert!(out.join("free.pdf").is_file());
+    assert_eq!(std::fs::read(out.join("taken.pdf")).unwrap(), b"mine");
 }
 
 #[test]
@@ -15665,6 +15707,68 @@ APPLE=1
         }
         assert_eq!(std::fs::read(dir.join(name)).unwrap(), env, "{name} is untouched");
     }
+}
+
+/// A synthetic add-on folder: a verified model, a tampered one named by its file, a duplicate
+/// name reported as shadowed, a broken manifest named in notes; a folder outside the automation
+/// root is refused and the default roots, which lie outside it, are counted, not searched or named.
+#[test]
+fn ocr_models_lists_verifies_and_reports_shadowed_addons() {
+    let dir = workdir("ocr-models");
+    let mut a = auto(&dir);
+    let addons = dir.join("addons");
+    // SHA-256("abc").
+    let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    let manifest = "pdfcraft-ocr-model.txt";
+    for (folder, text, data) in [
+        (
+            "a-good",
+            format!("name = good\nengine = ocrs\nlabel = Good\nlanguages = en, de\nversion = 1\nlicence = MIT\nsha256 = m/f.bin {abc}\n"),
+            b"abc",
+        ),
+        ("b-tampered", format!("name = tampered\nengine = tesseract\nsha256 = m/f.bin {abc}\n"), b"abd"),
+        ("c-again", "name = good\nengine = ocrs\n".to_string(), b"abc"),
+        ("d-broken", "name = broken\n".to_string(), b"abc"),
+    ] {
+        std::fs::create_dir_all(addons.join(folder).join("m")).unwrap();
+        std::fs::write(addons.join(folder).join(manifest), text).unwrap();
+        std::fs::write(addons.join(folder).join("m").join("f.bin"), data).unwrap();
+    }
+    let out = ok(&mut a, "ocr_models", json!({ "folder": "addons" }));
+    let models = out["models"].as_array().unwrap();
+    let names: Vec<&str> = models.iter().filter_map(|m| m["name"].as_str()).collect();
+    assert_eq!(names, ["good", "tampered"], "{out}");
+    assert_eq!(models[0]["verified"], true, "{out}");
+    assert_eq!(models[0]["languages"], json!(["en", "de"]));
+    assert_eq!(models[0]["licence"], "MIT");
+    assert_eq!(models[1]["verified"], false);
+    let why = models[1]["unverified"].as_str().unwrap();
+    assert!(why.contains("f.bin") && why.contains(abc), "{why}");
+    let shadowed = out["shadowed"].as_array().unwrap();
+    assert_eq!(shadowed.len(), 1, "{out}");
+    assert!(shadowed[0]["folder"].as_str().unwrap().contains("c-again"), "{out}");
+    assert!(shadowed[0]["shadowed_by"].as_str().unwrap().contains("a-good"), "{out}");
+    assert!(out["notes"].as_array().unwrap().iter().any(|n| n.as_str().is_some_and(|n| n.contains("d-broken"))), "{out}");
+
+    let unhashed = ok(&mut a, "ocr_models", json!({ "folder": "addons", "verify": false }));
+    assert_eq!(unhashed["models"][0]["verified"], false);
+    assert!(a.call("ocr_models", &json!({ "folder": "../outside" })).is_err());
+    let defaults = ok(&mut a, "ocr_models", json!({}));
+    assert!(defaults["models"].as_array().unwrap().is_empty() && defaults["outside"].as_u64().unwrap() > 0, "{defaults}");
+    assert!(defaults["roots"].as_array().unwrap().is_empty(), "{defaults}");
+}
+
+/// An add-on folder outside the automation root, named by its full path, is refused and its
+/// add-on is not listed.
+#[test]
+fn ocr_models_refuses_an_addon_folder_outside_the_root() {
+    let dir = workdir("ocr-models-root");
+    let away = workdir("ocr-models-away");
+    let mut a = auto(&dir);
+    std::fs::create_dir_all(away.join("far")).unwrap();
+    std::fs::write(away.join("far").join("pdfcraft-ocr-model.txt"), "name = far\nengine = ocrs\n").unwrap();
+    let refused = a.call("ocr_models", &json!({ "folder": away.to_string_lossy() }));
+    assert!(refused.is_err(), "{refused:?}");
 }
 
 #[test]

@@ -528,7 +528,13 @@ mod native {
         fn recheck_closes(&mut self, ctx: &egui::Context) {
             fn recheck(app: &mut PdfCraftApp, ctx: &egui::Context) {
                 // The UI can commit work after logic approved the close in this frame.
-                if app.window_close_ready && (app.work_at_risk() || !app.pending_opens.is_empty() || app.password_prompt.is_some()) {
+                if app.window_close_ready
+                    && (app.work_at_risk()
+                        || !app.pending_opens.is_empty()
+                        || !app.window_open_requests.is_empty()
+                        || !app.open_commands.is_empty()
+                        || app.password_prompt.is_some())
+                {
                     app.window_close_ready = false;
                     app.window_close_requested = true;
                     ctx.request_repaint();
@@ -663,6 +669,9 @@ mod native {
             if self.placed_signatures.remove(&id) {
                 child.placed_signatures.insert(id);
             }
+            if let Some(zone) = self.attachment_zones.remove(&id) {
+                child.attachment_zones.insert(id, zone);
+            }
             Some(child)
         }
     }
@@ -711,7 +720,7 @@ mod native {
                 }
                 self.command_window = self.focus_window;
                 self.command_window = self.command_owner();
-                if let Some(index) = self.command_window.and_then(|key| self.windows.iter().position(|window| window.key == key)) {
+                if let Some(index) = self.command_owner().and_then(|key| self.windows.iter().position(|window| window.key == key)) {
                     self.root.control_before_input(ctx);
                     with_shared(&mut self.root, &mut self.windows[index].app, |app| app.raw_input_hook(ctx, input));
                 } else {
@@ -1038,6 +1047,62 @@ mod native {
         }
 
         #[test]
+        fn closing_a_child_waits_for_a_routed_open_held_by_a_dialog() {
+            let ctx = egui::Context::default();
+            let mut host = NativeWindows::new(app());
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("child.pdf").to_string_lossy().into_owned();
+            let bytes = host.root.session.create_blank(300.0, 400.0, 1).unwrap();
+            std::fs::write(&path, bytes.as_slice()).unwrap();
+            host.root.open_bytes(&ctx, "child.pdf", Some(path.clone()), bytes.as_ref().clone()).unwrap();
+            let view = host.root.views.last().unwrap();
+            let (id, key) = (view.id, view.view_key());
+            assert!(host.root.request_detach_tab(key, None));
+            host.collect(&ctx);
+            assert!(with_shared(&mut host.root, &mut host.windows[0].app, |child| {
+                assert!(child.execute(&ctx, "export.text"));
+                assert!(child.modal_open());
+            }));
+            assert_eq!(host.root.open_path_then(&ctx, &path, Some("page.insert_blank")), crate::OpenOutcome::Focused);
+            host.route_opens(&ctx);
+            assert!(!host.windows[0].app.window_open_requests.is_empty());
+
+            host.windows[0].app.window_close_ready = true;
+            host.recheck_closes(&ctx);
+            assert!(!host.windows[0].app.window_close_ready, "the held open must not be dropped on close");
+            let pages = host.root.session.get(id).unwrap().info.pages.len();
+            host.windows[0].app.set_option(&ctx, "dialog", "none").unwrap();
+            host.route_opens(&ctx);
+            assert!(host.windows[0].app.window_open_requests.is_empty());
+            assert!(host.root.session.get(id).unwrap().info.pages.len() > pages, "the held command reaches the child document");
+        }
+
+        #[test]
+        fn closing_a_child_waits_for_a_command_queued_behind_a_dialog() {
+            let ctx = egui::Context::default();
+            let mut host = NativeWindows::new(app());
+            let view = &host.root.views[0];
+            let (id, key) = (view.id, view.view_key());
+            assert!(host.root.request_detach_tab(key, None));
+            host.collect(&ctx);
+            let pages = host.root.session.get(id).unwrap().info.pages.len();
+            assert!(with_shared(&mut host.root, &mut host.windows[0].app, |child| {
+                assert!(child.execute(&ctx, "export.text"));
+                assert!(child.modal_open());
+                child.open_commands.push_back((id, crate::state::OpenCommand::new("page.insert_blank")));
+            }));
+
+            let child = &mut host.windows[0].app;
+            child.window_close_ready = true;
+            child.set_option(&ctx, "dialog", "none").unwrap();
+            host.recheck_closes(&ctx);
+            assert!(!host.windows[0].app.window_close_ready, "the queued command still needs its window");
+            assert!(with_shared(&mut host.root, &mut host.windows[0].app, |child| child.resume_open_commands(&ctx)));
+            assert!(host.windows[0].app.open_commands.is_empty());
+            assert!(host.root.session.get(id).unwrap().info.pages.len() > pages, "the queued command runs after the dialog closes");
+        }
+
+        #[test]
         fn equally_named_attachment_comments_keep_their_own_documents() {
             let ctx = egui::Context::default();
             let mut host = NativeWindows::new(app());
@@ -1099,6 +1164,19 @@ mod native {
             assert!(host.windows[0].focus_requested, "the shifted attachment must return to its own window, not the deleted annotation's live view");
             assert_eq!(host.root.session.docs().len(), count);
             assert!(host.root.session.get(first).unwrap().dirty, "the removed attachment's open document keeps its edits");
+            host.root.session.apply(parent, pdfcraft_engine::Edit::DeleteAnnotation { page: 0, index: 0 }).unwrap();
+            assert!(host.root.session.get(parent).unwrap().info.attachments.is_empty());
+            host.root.session.undo(parent).unwrap();
+            let document = host.root.session.get(parent).unwrap();
+            assert!(!document.info.attachments.is_empty(), "undo restores the last deleted attachment to the inspection");
+            assert_eq!(document.attachment_identity(&document.info.attachments[0]), origin.1);
+            host.root.session.redo(parent).unwrap();
+            assert!(host.root.session.get(parent).unwrap().info.attachments.is_empty(), "redo removes the restored attachment again");
+            host.root.session.undo(parent).unwrap();
+            host.windows[0].focus_requested = false;
+            host.root.attachment_action(&ctx, parent, 0, true);
+            host.route_opens(&ctx);
+            assert!(host.windows[0].focus_requested, "undo returns the restored attachment to its live window");
             host.root.session.apply(id, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
             let bytes = host.root.session.get(parent).unwrap().bytes.clone();
             host.root.session.reload(parent, bytes).unwrap();
@@ -1753,6 +1831,8 @@ mod native {
             let before = (host.root.views[0].current(), host.root.views[0].view.zoom, host.root.views[0].view.fit);
             host.root.recovered_paths.insert(id);
             host.root.placed_signatures.insert(id);
+            let zone = b"[ZoneTransfer]\r\nZoneId=3\r\n".to_vec();
+            host.root.attachment_zones.insert(id, zone.clone());
             let bytes = host.root.session.get(id).unwrap().bytes.clone();
             assert!(host.root.request_detach_tab(key, None));
             host.collect(&ctx);
@@ -1768,12 +1848,14 @@ mod native {
                 assert!(child.views[0].pinned);
                 assert!(child.recovered_paths.contains(&id));
                 assert!(child.placed_signatures.contains(&id));
+                assert_eq!(child.attachment_zone(id), Some(zone.as_slice()));
                 child.session.undo(id).unwrap();
                 assert!(!child.session.get(id).unwrap().dirty);
                 child.session.redo(id).unwrap();
                 assert!(child.session.get(id).unwrap().dirty);
             }));
             assert!(host.root.session.get(id).is_some());
+            assert!(host.root.attachment_zone(id).is_none());
         }
 
         #[test]
@@ -2116,7 +2198,12 @@ mod native {
             // Full screen may start after the gesture queued its request.
             host = host.require_native_windows();
             assert!(!host.native_windows_ready(&ctx), "a headless host cannot supply a native window");
-            assert!(host.root.command(&ctx, "file.detach_tab").unwrap_err().contains("cannot open another native document window"));
+            let refusal = host.root.command(&ctx, "file.detach_tab").unwrap_err();
+            if pdfcraft_engine::commands::command("file.detach_tab").is_some() {
+                assert!(refusal.contains("cannot open another native document window"));
+            } else {
+                assert!(refusal.contains("unknown command"), "unsupported platforms do not register the command");
+            }
             host.collect(&ctx);
             assert!(host.windows.is_empty());
             assert!(host.root.tab_with_key(key).is_some());
@@ -2240,11 +2327,16 @@ mod native {
             let count = host.windows.len();
             host.root.active = Some(0);
             assert!(!host.root.request_detach_tab(key, None));
-            assert!(host.root.command(&ctx, "file.detach_tab").unwrap_err().contains("Close a window"));
-            assert!(!host.root.execute(&ctx, "file.detach_tab"));
-            assert!(
-                host.root.posted_notices.contains(&craft::ui::notices::PostedNotice::new("Close a window before opening another document window"))
-            );
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            {
+                assert!(host.root.command(&ctx, "file.detach_tab").unwrap_err().contains("Close a window"));
+                assert!(!host.root.execute(&ctx, "file.detach_tab"));
+                assert!(
+                    host.root
+                        .posted_notices
+                        .contains(&craft::ui::notices::PostedNotice::new("Close a window before opening another document window"))
+                );
+            }
             // A request queued before capacity changed must also leave room for reopening
             // the original window, even while that window is hidden.
             host.root_hidden = true;
@@ -2629,17 +2721,15 @@ mod native {
             }));
 
             let viewport = ViewportId::from_hash_of("detached-agent-command");
-            let mut input = egui::RawInput::default();
-            input.viewports.entry(viewport).or_default().focused = Some(true);
             host.windows[0].viewport = Some(viewport);
-            host.windows[0].app.recent.push(crate::RecentFile {
-                name: "recent.pdf".into(),
-                path: path.to_string_lossy().into_owned(),
-                pages: 1,
-                size: bytes.len(),
-            });
+            let recent = host.root.recent.remove(0);
+            host.windows[0].app.recent = vec![recent];
             host.root.active = Some(0);
+            let mut input = egui::RawInput::default();
+            input.viewports.entry(ViewportId::ROOT).or_default().focused = Some(false);
+            input.viewports.entry(viewport).or_default().focused = Some(true);
             host.raw_input_hook(&ctx, &mut input);
+            assert_eq!(host.command_window, Some(host.windows[0].key));
             let command = craft::keymap::CommandRef::with_params("file.open_recent", serde_json::json!({"index": 0}));
             assert!(craft::ui::runtime::commands::fire(&ctx, command, craft::ui::runtime::commands::FireSource::Automation));
             host.raw_input_hook(&ctx, &mut input);

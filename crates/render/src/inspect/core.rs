@@ -366,18 +366,11 @@ impl<'a> Inspector<'a> {
     fn document_attachments(&self, catalog: &'a Dictionary, info: &mut DocInfo, text_budget: &mut usize) {
         if let Some(names) = catalog.get(b"Names").ok().and_then(|o| self.dict(o)) {
             if let Some(ef) = names.get(b"EmbeddedFiles").ok().and_then(|o| self.dict(o)) {
-                for entry in self.name_tree(ef, text_budget) {
-                    let name = entry.name;
+                let mut seen = HashSet::new();
+                for (name, spec) in self.name_tree(ef, &mut seen, 0, text_budget) {
                     // The key is kept a second time when it is also the name.
                     let fallback = |budget: &mut usize| spend(name.as_bytes(), budget, |_| name.clone());
-                    let mut attachment = self.attachment(entry.spec, AttachmentSource::Document { key: name.clone() }, text_budget, fallback);
-                    if let Some((index, raw_key)) = entry.string_key {
-                        attachment.name_tree_index = Some(index);
-                        if attachment.object.is_none() {
-                            attachment.direct_name_tree_key = Some(raw_key.to_vec());
-                        }
-                    }
-                    info.attachments.push(attachment);
+                    info.attachments.push(self.attachment(spec, AttachmentSource::Document { key: name.clone() }, text_budget, fallback));
                 }
             }
             info.has_javascript |= names.get(b"JavaScript").is_ok();

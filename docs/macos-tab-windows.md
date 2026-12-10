@@ -24,12 +24,12 @@ windows again. Their views and unsaved work remain in memory during the transiti
 windows may be recreated. The app does not replace them with embedded document layers.
 
 This reuses the shared document-window design proposed for Windows in
-[#8747](https://github.com/storytold/pdfcraft/pull/8747), but enables it only in the macOS desktop app.
+[#8747](https://github.com/storytold/pdfcraft/pull/8747) and extends it to the macOS desktop app.
 It covers the macOS part of [#8889](https://github.com/storytold/pdfcraft/issues/8889).
 [#5357](https://github.com/storytold/pdfcraft/pull/5357) separately proposes general
 multi-viewport support. This change specifically moves live views between window-owned app
 states while retaining one engine and its existing unsaved-work guards. Cross-window tab
-transfers, saved window arrangements and support for other platforms are outside this change.
+transfers, saved window arrangements and support for Linux and the browser are outside this change.
 
 The existing keyboard menu and standard command controls expose their names, roles and
 enabled state through AccessKit. The regression tests cover focused-menu ownership with a

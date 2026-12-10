@@ -379,8 +379,6 @@ impl<'a> Inspector<'a> {
             size,
             declared_size,
             source,
-            name_tree_index: None,
-            direct_name_tree_key: None,
             object: self.resolved_id(spec),
         }
     }
@@ -434,11 +432,7 @@ pub fn attachment_data(bytes: &[u8], password: Option<&str>, att: &Attachment) -
             AttachmentSource::Document { key } => {
                 let names = doc.catalog().ok().and_then(|c| c.get(b"Names").ok()).and_then(|o| insp.dict(o)).ok_or("no /Names")?;
                 let ef = names.get(b"EmbeddedFiles").ok().and_then(|o| insp.dict(o)).ok_or("no /EmbeddedFiles")?;
-                match att.name_tree_index {
-                    Some(index) => insp.name_tree_at(ef, index, key),
-                    None => insp.name_tree_find(ef, key, &mut NameTreeSeen::default(), 0),
-                }
-                .ok_or("attachment not found")?
+                insp.name_tree_find(ef, key, &mut NameTreeSeen::default(), 0).ok_or("attachment not found")?
             }
             AttachmentSource::Annotation { page, index } => {
                 let (&pid, _) = insp.page_index.iter().find(|(_, i)| **i == *page).ok_or("page not found")?;
