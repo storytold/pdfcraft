@@ -98,6 +98,8 @@ fn predicted(dict: &Dict, samples: &[u8], l: Layout) -> Option<Stream> {
         parms.set(k.to_vec(), Object::Int(v));
     }
     let mut d = dict.clone();
+    // Predicted rows are each a byte longer than the length it gives.
+    d.remove(b"DL");
     d.set(b"Filter".to_vec(), Object::name("FlateDecode"));
     d.set(b"DecodeParms".to_vec(), Object::Dict(parms));
     Some(Stream::from_raw(d, raw))

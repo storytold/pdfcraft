@@ -872,10 +872,10 @@ fn process(
     if smaller(doc, s, &first)? {
         return Some(first);
     }
-    // Predicted output that isn't smaller may still lose to plain Flate, as `Auto` would find.
+    // Predicted output that isn't smaller may still be with the image, its mask or both plain.
     let predicted = predict::is_predicted(&first.0) || first.1.as_ref().is_some_and(|(_, m)| predict::is_predicted(m));
-    let plain = (predictor == FlatePredictor::Png && predicted).then(|| build(FlatePredictor::Off)).flatten()?;
-    smaller(doc, s, &plain)?.then_some(plain)
+    let best = (predictor == FlatePredictor::Png && predicted).then(|| build(FlatePredictor::Auto)).flatten()?;
+    smaller(doc, s, &best)?.then_some(best)
 }
 
 /// A soft mask must keep the image's dimensions: resampled to `(nw, nh)` with the image

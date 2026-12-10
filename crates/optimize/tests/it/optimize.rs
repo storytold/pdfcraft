@@ -6053,6 +6053,51 @@ fn a_prediction_that_isnt_smaller_gives_way_to_plain_flate_that_is() {
     }
 }
 
+/// An image that only prediction makes small, over a mask its `/DecodeParms` makes larger: `Png`
+/// stores the pair again wherever `Auto` does, the mask plain where that alone is smaller.
+#[test]
+fn png_stores_an_image_predicted_and_its_mask_plain_where_neither_alone_is_smaller() {
+    // Rows that each differ from the one above by one, which resampling makes uneven.
+    let (w, h) = (256, 250);
+    let px: Vec<u8> = (0..h).flat_map(|y| std::iter::repeat_n(y as u8, w)).collect();
+    let params = Params { predictor: 15, colors: 1, bits_per_component: 8, columns: w as i64, early_change: 1 };
+    let raw = pdfcraft_filters::encode(&Filter::Flate, &params, &px).unwrap();
+    let run = |predictor, pad: usize| {
+        let mut doc = Document::new_empty();
+        let mask = doc.add(Object::Stream(Stream::flate(grey_image(w, h), &vec![128; w * h])));
+        let mut d = grey_image(w, h);
+        d.set(b"Filter".to_vec(), Object::name("FlateDecode"));
+        let parms = Dict::from_iter([(b"Predictor".to_vec(), Object::Int(15)), (b"Columns".to_vec(), Object::Int(w as i64))]);
+        d.set(b"DecodeParms".to_vec(), Object::Dict(parms));
+        d.set(b"SMask".to_vec(), Object::Ref(mask));
+        // Dropped when the image is stored again, so its length sets what that has to beat.
+        d.set(b"DL".to_vec(), Object::String(pdfcraft_cos::PdfString::literal(vec![b' '; pad])));
+        let img = doc.add(Object::Stream(Stream::from_raw(d, raw.clone())));
+        page(&mut doc, &[("Im", img)], "q 80 0 0 78.125 36 36 cm /Im Do Q");
+        let report = optimize(&mut doc, &zip_settings(predictor)).unwrap();
+        (report.images_resampled, predicted(&stream(&doc, img)), predicted(&stream(&doc, mask)))
+    };
+    let mut mixed = false;
+    for pad in (0..400).step_by(20) {
+        let (png, auto) = (run(FlatePredictor::Png, pad), run(FlatePredictor::Auto, pad));
+        assert_eq!(png.0, auto.0, "{pad} bytes: {png:?}, auto {auto:?}");
+        mixed |= png == (1, true, false);
+    }
+    assert!(mixed, "some length is beaten only by the mix");
+}
+
+#[test]
+fn clean_up_drops_the_decoded_length_of_an_image_it_predicts() {
+    let mut doc = Document::new_empty();
+    let (img, px) = ramp_image(&mut doc, (40, 40), (4, 8), false);
+    doc.update_dict(img, |d| d.set(b"DL".to_vec(), Object::Int(px.len() as i64))).unwrap();
+    page(&mut doc, &[("Im", img)], "q 288 0 0 288 36 36 cm /Im Do Q");
+    optimize(&mut doc, &Settings { flate_predictor: FlatePredictor::Png, ..Settings::default() }).unwrap();
+    let after = stream(&doc, img);
+    assert!(predicted(&after));
+    assert_eq!(after.dict.get(b"DL"), None);
+}
+
 #[test]
 fn clean_up_keeps_unfiltered_what_flate_saves_less_than_its_filter_entry_on() {
     let (w, h) = (128, 16);
