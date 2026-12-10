@@ -299,15 +299,18 @@ impl Automation {
             });
             out.push(match converted {
                 Ok((pdfcraft_engine::SourceKind::Pdf, ..)) => json!({ "path": p, "skipped": "already a PDF" }),
-                Ok((_, stem, pdf, report)) => {
-                    let target = unused(&dir, &stem);
-                    write_atomic(&target, &pdf)?;
-                    let mut file = json!({ "path": p, "output": target.to_string_lossy(), "bytes": pdf.len() });
-                    if let Some(report) = report {
-                        file["conversion"] = office_report(&report);
+                // every numbered name taken is this file's failure, not the whole call's
+                Ok((_, stem, pdf, report)) => match unused(&dir, &stem) {
+                    Ok(target) => {
+                        write_atomic(&target, &pdf)?;
+                        let mut file = json!({ "path": p, "output": target.to_string_lossy(), "bytes": pdf.len() });
+                        if let Some(report) = report {
+                            file["conversion"] = office_report(&report);
+                        }
+                        file
                     }
-                    file
-                }
+                    Err(e) => json!({ "path": p, "error": e.to_string() }),
+                },
                 Err(e) => json!({ "path": p, "error": e }),
             });
         }
