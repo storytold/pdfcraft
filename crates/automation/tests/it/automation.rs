@@ -2043,12 +2043,7 @@ fn the_advertised_redact_mark_schema_offers_every_pattern_review_regression_1() 
     let description = def.description;
     assert!(description.contains("ipv4"), "the description must name ipv4: {description}");
     assert!(description.contains("ipv6"), "the description must name ipv6: {description}");
-    let advertised: Vec<&str> = def.input_schema["properties"]["pattern"]["enum"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap())
-        .collect();
+    let advertised: Vec<&str> = def.input_schema["properties"]["pattern"]["enum"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
     assert!(advertised.contains(&"ipv4"), "the advertised pattern enum must offer ipv4: {advertised:?}");
     assert!(advertised.contains(&"ipv6"), "the advertised pattern enum must offer ipv6: {advertised:?}");
 
