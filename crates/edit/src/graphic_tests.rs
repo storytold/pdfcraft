@@ -108,14 +108,14 @@ fn an_icon_after_an_inline_image_is_listed() {
 #[test]
 fn resizing_a_stroked_graphic_keeps_its_line_width() {
     let mut doc = text_page("q 4 w [3] 0 d 0 0 1 RG 100 100 50 20 re S Q");
-    resize_graphic(&mut doc, 0, 0, [100.0, 100.0, 200.0, 120.0]).unwrap();
+    resize_graphic(&mut doc, 0, 0, [98.0, 98.0, 202.0, 122.0]).unwrap();
     let doc = reopen(&doc);
     let ops = page_ops(&doc);
     assert!(!ops.iter().any(|op| op.is("cm")), "a cm would scale the line: {ops:?}");
     assert!(ops.iter().any(|op| op.is("w") && op.operands.first().and_then(Object::as_f64) == Some(4.0)));
     let xs: Vec<f64> = ops.iter().filter(|op| op.is("m") || op.is("l")).filter_map(|op| op.operands.first().and_then(Object::as_f64)).collect();
     assert!(xs.iter().any(|x| (x - 200.0).abs() < 1e-6) && xs.iter().all(|x| (100.0..=200.0).contains(x)), "{xs:?}");
-    // The listed box includes the stroke's reach (half of `4 w`) on every side.
+    // The requested box is the outer one: the path is inset by the stroke's reach (half of `4 w`).
     assert!(close(page_graphics(&doc, 0).unwrap()[0].rect, [98.0, 98.0, 202.0, 122.0]));
 
     // A clip of its own can't follow a rewritten path: refused.

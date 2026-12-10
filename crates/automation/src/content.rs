@@ -501,6 +501,12 @@ impl Automation {
                 return Err(failed("the document changed; call object_list again before resizing"));
             }
         }
+        // Validate against the inventory that issued the reference: when `object_list` omits the
+        // graphics, it issues no graphic indexes and a resize must not guess.
+        let inventory = doc.object_inventory(page).map_err(failed)?;
+        if inventory.graphics_omitted {
+            return Err(failed(format!("page {} omits graphics from object_list; call object_list again before resizing by index", page + 1)));
+        }
         let info = doc.info.pages.get(page).ok_or_else(|| bad("the page no longer exists"))?;
         let user = crate::comments::rect_to_user(info, rect);
         let mut out = self.apply(a, Edit::ResizePageGraphic { page, index, rect: user })?;
