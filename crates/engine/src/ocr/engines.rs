@@ -250,9 +250,10 @@ pub fn start(entries: &[EngineEntry], name: Option<&str>, engine: Option<&str>) 
         .map_or(Start::Nothing, Start::Chosen)
 }
 
-/// A loaded add-on recogniser, by name and folder.
+/// A loaded add-on recogniser and the add-on (its manifest's digests and languages included) it
+/// was loaded from.
 #[cfg(not(target_arch = "wasm32"))]
-type Loaded = (String, PathBuf, Arc<dyn Recognizer>);
+type Loaded = (addons::OcrModel, Arc<dyn Recognizer>);
 
 /// Add-on recognisers loaded so far; the oldest goes past [`MAX_LOADED`].
 #[cfg(not(target_arch = "wasm32"))]
@@ -302,17 +303,30 @@ fn addon_recognizer_in(
         return Err(format!("the OCR add-on `{name}` cannot run: {why}"));
     }
     check_language_set(settings, Some(m.languages()))?;
-    let cached = LOADED.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(n, f, _)| n == name && *f == m.folder).map(|(_, _, r)| r.clone());
+    let cached = cached(&LOADED.lock().unwrap_or_else(|e| e.into_inner()), m);
     if let Some(r) = cached {
         return Ok(r);
     }
     let loaded = load_addon(m)?;
-    let mut slot = LOADED.lock().unwrap_or_else(|e| e.into_inner());
-    if slot.len() >= MAX_LOADED {
-        slot.remove(0);
-    }
-    slot.push((m.name.clone(), m.folder.clone(), loaded.clone()));
+    remember(&mut LOADED.lock().unwrap_or_else(|e| e.into_inner()), m, &loaded);
     Ok(loaded)
+}
+
+/// The recogniser already loaded from `m` as it is now: one loaded before its manifest changed
+/// does not count.
+#[cfg(not(target_arch = "wasm32"))]
+fn cached(loaded: &[Loaded], m: &addons::OcrModel) -> Option<Arc<dyn Recognizer>> {
+    loaded.iter().find(|(from, _)| from == m).map(|(_, r)| r.clone())
+}
+
+/// Keep `r` as loaded from `m`, in place of one loaded from an earlier version of it.
+#[cfg(not(target_arch = "wasm32"))]
+fn remember(loaded: &mut Vec<Loaded>, m: &addons::OcrModel, r: &Arc<dyn Recognizer>) {
+    loaded.retain(|(from, _)| from.name != m.name || from.folder != m.folder);
+    if loaded.len() >= MAX_LOADED {
+        loaded.remove(0);
+    }
+    loaded.push((m.clone(), r.clone()));
 }
 
 /// Check `m`'s listed files, then read and load its ocrs model pair.
@@ -479,6 +493,25 @@ mod addon_tests {
         assert!(refusal(&set, "latin").contains("does not read fr"), "a set the add-on does not state is refused before loading");
         let outside = addon_recognizer_in(&roots, &settings, "latin", &|_| false).err().unwrap();
         assert!(outside.contains("not installed"), "a folder the caller refuses is not read: {outside}");
+    }
+
+    #[test]
+    fn an_updated_addon_is_not_served_from_the_cache() {
+        let r = Scratch::new("updated");
+        let found = |languages: &str| {
+            addon(r.path(), "a", &format!("name = latin\nengine = ocrs\nlanguages = {languages}\n"), &[]);
+            model(r.path(), "latin")
+        };
+        let recognizer = || -> Arc<dyn Recognizer> { Arc::new(pdfcraft_ocr::tesseract::TesseractCli::new(PathBuf::new())) };
+        let mut loaded = Vec::new();
+        let old = found("en");
+        remember(&mut loaded, &old, &recognizer());
+        assert!(cached(&loaded, &found("en")).is_some(), "unchanged");
+        let new = found("en, fr");
+        assert!(cached(&loaded, &new).is_none(), "updated in the same folder");
+        remember(&mut loaded, &new, &recognizer());
+        assert!(cached(&loaded, &new).is_some());
+        assert!(cached(&loaded, &old).is_none(), "the old one is dropped");
     }
 
     #[test]
