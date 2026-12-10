@@ -3,6 +3,9 @@
 //! name, carried into this document.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+
+use pdfcraft_cos::Lexer;
 
 use super::copy::{Place, attach, copy_base, direct_style, field_half, own_streams, pick_widgets, put, widget_dict};
 use super::look::redraw_field;
@@ -20,8 +23,9 @@ const MAX_ACTION_DEPTH: usize = 32;
 const MAX_ACTIONS: usize = 256;
 
 /// Actions that act on an object of their own document by reference (a thread, a 3D view, an
-/// annotation, a layer). In another document they would act on nothing, or on something else.
-const BOUND_ACTIONS: [&[u8]; 6] = [b"Thread", b"GoTo3DView", b"Rendition", b"Movie", b"RichMediaExecute", b"SetOCGState"];
+/// annotation, a layer, a document part). In another document they would act on nothing, or on
+/// something else.
+const BOUND_ACTIONS: [&[u8]; 7] = [b"Thread", b"GoTo3DView", b"Rendition", b"Movie", b"RichMediaExecute", b"SetOCGState", b"GoToDp"];
 
 /// Paste field `name` of `src` (its widgets `widgets`, indices in [`Field::widgets`]; every widget
 /// when empty) into `doc` on `page` (0-based), moved by `offset` in user space: a field of its own,
@@ -240,8 +244,9 @@ impl<'a> Detach<'a> {
     /// Action `a` and those after it, as they can go into another document. One that goes to a
     /// page of `src` or acts on its objects by reference is left out, with the actions after it
     /// (as when pages are copied without the page a link goes to). A submit, reset or hide
-    /// action naming fields by object names them by name, the copied field by the name it gets; one left naming none of the fields it
-    /// named is left out too, as an empty list would mean every field.
+    /// action naming fields by object names them by name, the copied field by the name it gets;
+    /// one left naming none of the fields it named is left out too, as an empty list would mean
+    /// every field.
     fn detached(&mut self, a: &Object, depth: usize) -> Option<Object> {
         if depth > MAX_ACTION_DEPTH || self.budget == 0 {
             self.dropped += 1;
@@ -266,14 +271,14 @@ impl<'a> Detach<'a> {
             out.remove(b"SD");
         }
         let listed = match s {
-            Some(b"SubmitForm" | b"ResetForm") => Some((&b"Fields"[..], action.int(b"Flags").is_some_and(|f| f & 1 != 0))),
-            Some(b"Hide") => Some((&b"T"[..], false)),
+            Some(b"SubmitForm" | b"ResetForm") => Some(&b"Fields"[..]),
+            Some(b"Hide") => Some(&b"T"[..]),
             _ => None,
         };
-        if let Some((key, excludes)) = listed
+        if let Some(key) = listed
             && let Some(list) = action.get(key)
         {
-            let Some(named) = self.by_name(list, excludes) else {
+            let Some(named) = self.by_name(list) else {
                 self.dropped += 1;
                 return None;
             };
@@ -287,26 +292,39 @@ impl<'a> Detach<'a> {
     }
 
     /// The fields `list` names (one or an array of objects and names), each by its full name.
-    /// Fields of `src` not found are left out; `None` when that leaves none of a list that only
-    /// includes.
-    fn by_name(&self, list: &Object, excludes: bool) -> Option<Object> {
+    /// Those not found are left out; `None` when that leaves none, as the action would then mean
+    /// every field, whether its list includes or excludes.
+    fn by_name(&self, list: &Object) -> Option<Object> {
         let held = self.src.resolve(list);
         let entries = held.as_array().cloned().unwrap_or_else(|| vec![list.clone()]);
-        let named: Vec<Object> = entries.iter().filter_map(|e| self.field_name(e)).map(Object::String).collect();
-        if named.is_empty() && !entries.is_empty() && !excludes {
-            return None;
+        let mut named = Vec::new();
+        for name in entries.iter().filter_map(|e| self.field_name(e)) {
+            named.extend(self.pasted_names(name).into_iter().map(Object::String));
         }
-        Some(Object::Array(named))
+        (!named.is_empty() || entries.is_empty()).then_some(Object::Array(named))
     }
 
-    /// The name, where the field is pasted, of the field `e` (an object or a name) means.
+    /// The full name of the field of `src` that `e` (an object or a name) means.
     fn field_name(&self, e: &Object) -> Option<PdfString> {
+        let held = self.src.resolve(e);
+        let by_object = e.as_ref().and_then(|r| {
+            // A field that only holds other fields isn't in `names`. An annotation that isn't a
+            // widget is no field: its /T is an author.
+            let is_field = held.as_dict().is_some_and(|d| d.name(b"Subtype").is_none_or(|s| s == b"Widget"));
+            self.names.get(&r).cloned().or_else(|| is_field.then(|| crate::read::qualified_name(self.src, r)).flatten())
+        });
+        by_object.map(|name| PdfString::text(&name)).or_else(|| held.as_string().cloned())
+    }
+
+    /// The names, where the field is pasted, for `name` in `src`: the copied field by the name it
+    /// gets, and a field above it, which means the copied field too, by its own name and that.
+    fn pasted_names(&self, name: PdfString) -> Vec<PdfString> {
         let (old, new) = self.renamed;
-        let name = match e.as_ref().and_then(|r| self.names.get(&r)) {
-            Some(name) => PdfString::text(name),
-            None => self.src.resolve(e).as_string()?.clone(),
-        };
-        Some(if name.to_text() == old { PdfString::text(new) } else { name })
+        match old.strip_prefix(name.to_text().as_str()) {
+            Some("") => vec![PdfString::text(new)],
+            Some(rest) if rest.starts_with('.') => vec![name, PdfString::text(new)],
+            _ => vec![name],
+        }
     }
 }
 
@@ -330,18 +348,32 @@ fn goes_to_page(src: &Document, action: &Dict) -> bool {
     action.get(b"D").map(|d| src.resolve(d)).is_some_and(|d| d.as_array().and_then(|a| a.first()).and_then(Object::as_ref).is_some())
 }
 
-/// The tokens of a default appearance string, as bytes: a font name in it is bytes, not text.
-fn da_tokens(da: &PdfString) -> Vec<&[u8]> {
-    da.bytes.split(|b| b.is_ascii_whitespace() || *b == 0).filter(|t| !t.is_empty()).collect()
+/// Each font name a default appearance string sets with `Tf`: where it is written (its `/`
+/// included), and the name with its `#xx` escapes read.
+fn da_font_names(da: &PdfString) -> Vec<(Range<usize>, Vec<u8>)> {
+    let ops = pdfcraft_content::ops(&da.bytes);
+    ops.filter(|op| op.is("Tf") && op.name_back(1).is_some()).filter_map(|op| last_name(&da.bytes, op.span)).collect()
 }
 
-/// The font resource name a default appearance string sets with `Tf`, if it sets one, its `#xx`
-/// escapes read.
+/// The last name written in `span` of `bytes`, outside arrays and dictionaries.
+fn last_name(bytes: &[u8], span: Range<usize>) -> Option<(Range<usize>, Vec<u8>)> {
+    let mut lx = Lexer::new(bytes, span.start);
+    let mut last = None;
+    while lx.pos < span.end {
+        lx.skip_ws();
+        let at = lx.pos;
+        match lx.object() {
+            Ok(Object::Name(name)) if at < span.end => last = Some((at..lx.pos, name)),
+            Ok(_) => {}
+            Err(_) => lx.pos = at.saturating_add(1),
+        }
+    }
+    last
+}
+
+/// The font resource name `d`'s default appearance sets last, if it sets one.
 fn da_font(d: &Dict) -> Option<Vec<u8>> {
-    let toks = da_tokens(d.get(b"DA").and_then(Object::as_string)?);
-    let tf = toks.iter().rposition(|t| *t == b"Tf")?;
-    let name = toks.get(tf.checked_sub(2)?)?;
-    Some(crate::unescape_name(name.strip_prefix(b"/").unwrap_or(name)))
+    da_font_names(d.get(b"DA").and_then(Object::as_string)?).pop().map(|(_, name)| name)
 }
 
 /// The `/DR /Font` entries of `src` that the default appearances of `dicts` name.
@@ -440,28 +472,17 @@ fn written_name(bytes: &[u8]) -> String {
     bytes.iter().map(|&b| if regular(b) { char::from(b).to_string() } else { format!("#{b:02X}") }).collect()
 }
 
-/// `d`'s default appearance naming the renamed fonts by their new names.
+/// `d`'s default appearance naming the renamed fonts by their new names, the rest of it as it was.
 fn rename_da_font(d: &mut Dict, renames: &HashMap<Vec<u8>, Vec<u8>>) {
     let Some(da) = d.get(b"DA").and_then(Object::as_string) else { return };
-    let toks = da_tokens(da);
-    let mut changed = false;
-    let out: Vec<Vec<u8>> = toks
-        .iter()
-        .enumerate()
-        .map(|(i, t)| {
-            let sets_font = toks.get(i + 2).is_some_and(|t| *t == b"Tf");
-            match t.strip_prefix(b"/").and_then(|n| renames.get(&crate::unescape_name(n))).filter(|_| sets_font) {
-                Some(to) => {
-                    changed = true;
-                    format!("/{}", written_name(to)).into_bytes()
-                }
-                None => t.to_vec(),
-            }
-        })
-        .collect();
-    if changed {
-        d.set(b"DA".to_vec(), PdfString::literal(out.join(&b" "[..])));
+    let mut out = da.clone();
+    // From the end, so the places of the names before stay where they are.
+    for (at, name) in da_font_names(da).into_iter().rev() {
+        if let Some(to) = renames.get(&name) {
+            out.bytes.splice(at, format!("/{}", written_name(to)).into_bytes());
+        }
     }
+    d.set(b"DA".to_vec(), Object::String(out));
 }
 
 /// The pasted field's name: the source's last name part when `doc` has no field by it, else the

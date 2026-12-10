@@ -49,6 +49,7 @@ fn actions_bound_to_the_source_are_left_out_with_those_after_them() {
         (action(&[("S", s("GoTo")), ("D", Object::Array(vec![Object::Ref(page), s("Fit")]))]), false),
         (action(&[("S", s("GoTo")), ("D", text("chapter"))]), true),
         (action(&[("S", s("SetOCGState")), ("State", Object::Array(vec![s("ON")]))]), false),
+        (action(&[("S", s("GoToDp")), ("Dp", Object::Ref(page))]), false),
         (action(&[("S", s("Hide")), ("T", Object::Ref(field))]), true),
     ] {
         assert_eq!(cx.detached(&d, 0).is_some(), kept, "{d:?}");
@@ -56,16 +57,17 @@ fn actions_bound_to_the_source_are_left_out_with_those_after_them() {
     let hide = cx.detached(&action(&[("S", s("Hide")), ("T", Object::Ref(field))]), 0).unwrap();
     assert_eq!(hide.as_dict().and_then(|d| d.get(b"T")), Some(&Object::Array(vec![text("total")])));
 
-    // A reset of only fields not in the source would reset every field: left out. One that
-    // excludes them resets every field anyway, and is kept.
+    // A reset that names only fields not in the source would reset every field: left out, whether
+    // it includes or excludes them.
     let gone = Object::Ref(ObjRef { num: 99, generation: 0 });
-    let include = action(&[("S", s("ResetForm")), ("Fields", Object::Array(vec![gone.clone()]))]);
-    let exclude = action(&[("S", s("ResetForm")), ("Fields", Object::Array(vec![gone])), ("Flags", Object::Int(1))]);
-    let before = cx.dropped;
-    assert!(cx.detached(&include, 0).is_none());
-    assert_eq!(cx.dropped, before + 1);
-    let kept = cx.detached(&exclude, 0).unwrap();
-    assert_eq!(kept.as_dict().and_then(|d| d.get(b"Fields")), Some(&Object::Array(Vec::new())));
+    for flags in [0, 1] {
+        let reset = action(&[("S", s("ResetForm")), ("Fields", Object::Array(vec![gone.clone()])), ("Flags", Object::Int(flags))]);
+        let before = cx.dropped;
+        assert!(cx.detached(&reset, 0).is_none(), "flags {flags}");
+        assert_eq!(cx.dropped, before + 1);
+    }
+    let all = action(&[("S", s("ResetForm")), ("Fields", Object::Array(Vec::new()))]);
+    assert!(cx.detached(&all, 0).is_some(), "a reset of every field stays one");
 }
 
 #[test]
@@ -165,4 +167,67 @@ fn an_action_naming_the_copied_field_names_it_as_pasted() {
     let out = cx.detached(&reset, 0).unwrap();
     let fields = out.as_dict().and_then(|d| d.get(b"Fields"));
     assert_eq!(fields, Some(&Object::Array(vec![text("total1"), text("total1"), text("other")])));
+}
+
+/// The `/Fields` of a reset of `targets`, where field `renamed.0` is pasted as `renamed.1`.
+fn reset_fields(doc: &Document, renamed: (&str, &str), targets: Vec<Object>) -> Option<Object> {
+    let mut cx = Detach::new(doc, &fields(doc), renamed);
+    let reset = action(&[("S", s("ResetForm")), ("Fields", Object::Array(targets)), ("Flags", Object::Int(1))]);
+    cx.detached(&reset, 0).and_then(|a| a.as_dict().and_then(|d| d.get(b"Fields").cloned()))
+}
+
+#[test]
+fn an_action_naming_a_field_that_only_holds_others_names_it() {
+    let mut doc = Document::new_empty();
+    let parent = doc.add(action(&[("T", text("group"))]));
+    let nested = doc.add(action(&[("T", text("inner")), ("Parent", Object::Ref(parent))]));
+    let out = reset_fields(&doc, ("total", "total"), vec![Object::Ref(nested), Object::Ref(parent)]);
+    assert_eq!(out, Some(Object::Array(vec![text("group.inner"), text("group")])));
+    // Parents that name each other end.
+    doc.set(parent, action(&[("T", text("group")), ("Parent", Object::Ref(nested))]));
+    assert!(reset_fields(&doc, ("total", "total"), vec![Object::Ref(nested)]).is_some());
+}
+
+/// A note's /T is who wrote it, not a field name.
+#[test]
+fn an_action_naming_an_annotation_that_is_no_widget_does_not_name_its_author() {
+    let mut doc = Document::new_empty();
+    let note = doc.add(action(&[("Subtype", s("Text")), ("T", text("total"))]));
+    assert_eq!(reset_fields(&doc, ("total", "total"), vec![Object::Ref(note)]), None);
+}
+
+/// The copied field is pasted outside the fields above it, so naming one of those names it too.
+#[test]
+fn an_action_naming_a_field_above_the_copied_one_names_both() {
+    let doc = Document::new_empty();
+    let targets = ["group", "group.total.kid", "grou", "other"].map(text).to_vec();
+    let out = reset_fields(&doc, ("group.total", "total"), targets);
+    assert_eq!(out, Some(Object::Array(["group", "total", "group.total.kid", "grou", "other"].map(text).to_vec())));
+}
+
+#[test]
+fn renaming_a_font_keeps_the_rest_of_the_default_appearance() {
+    for (da, want) in [
+        (&b"/F1  10 Tf % a (note\n1 0 0 rg"[..], &b"/F1_1  10 Tf % a (note\n1 0 0 rg"[..]),
+        (b"/F1 % 9 Tf\r10 Tf 0 g", b"/F1_1 % 9 Tf\r10 Tf 0 g"),
+        (b"0 g/F1 10 Tf[/F1 2]0 d", b"0 g/F1_1 10 Tf[/F1 2]0 d"),
+        (b"(/F1 10 Tf) Tj /F1 10 Tf", b"(/F1 10 Tf) Tj /F1_1 10 Tf"),
+        (b"(/F1 10 Tf)/F1 10 Tf(x)'", b"(/F1 10 Tf)/F1_1 10 Tf(x)'"),
+        (b"/F1 10 Tf/F2 9 Tf", b"/F1_1 10 Tf/F2 9 Tf"),
+        (b"% /F1 10 Tf\n/F2 9 Tf", b"% /F1 10 Tf\n/F2 9 Tf"),
+    ] {
+        let mut d = Dict::new();
+        d.set(b"DA".to_vec(), PdfString { bytes: da.to_vec(), hex: true });
+        rename_da_font(&mut d, &HashMap::from([(b"F1".to_vec(), b"F1_1".to_vec())]));
+        let got = d.get(b"DA").and_then(Object::as_string).unwrap();
+        assert_eq!(got.bytes.escape_ascii().to_string(), want.escape_ascii().to_string());
+        assert!(got.hex, "written as it was");
+    }
+}
+
+#[test]
+fn the_font_a_default_appearance_sets_is_not_one_in_a_comment() {
+    let mut d = Dict::new();
+    d.set(b"DA".to_vec(), PdfString::literal(b"/F1 10 Tf[]0 d % /F2 9 Tf".to_vec()));
+    assert_eq!(da_font(&d), Some(b"F1".to_vec()));
 }
