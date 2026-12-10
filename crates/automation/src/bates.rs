@@ -198,7 +198,7 @@ impl Automation {
     }
 }
 
-fn check_unique_outputs(targets: &[(String, PathBuf)], dry_run: bool) -> Result<()> {
+pub(super) fn check_unique_outputs(targets: &[(String, PathBuf)], dry_run: bool) -> Result<()> {
     if targets.len() < 2 {
         return Ok(());
     }

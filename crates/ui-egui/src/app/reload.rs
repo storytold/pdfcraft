@@ -124,6 +124,18 @@ impl PdfCraftApp {
         }
     }
 
+    /// Reload an open document from freshly written bytes (e.g. after a multi-file batch
+    /// overwrites its file on disk), clearing undo/redo history and updating the file watch so it
+    /// does not trigger a second reload.
+    pub(crate) fn reload_doc_bytes(&mut self, ctx: &egui::Context, id: DocId, path: &Path, bytes: Arc<Vec<u8>>) {
+        self.watch.known_as(id, path, FileStamp::at(path));
+        if let Some(i) = self.views.iter().position(|v| v.id == id) {
+            self.reload_view(ctx, i, bytes);
+        } else {
+            let _ = self.session.reload(id, bytes);
+        }
+    }
+
     /// Open `bytes` in place of tab `i`'s document, keeping the tab and the reader's place. A
     /// version that can't be opened leaves the document as it was, and says so. The one place a
     /// reload resets what the view holds about the old version.

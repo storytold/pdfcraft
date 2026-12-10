@@ -429,6 +429,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("a11y.tags", "Tags panel", None, None, Document, "tag"),
     c("export.all_images", "Export all images…", FILE, None, Copying, "image"),
     c("edit.header_footer", "Add header & footer…", None, None, Modification, "heading"),
+    c("edit.header_footer_files", "Add header & footer to files…", None, None, Nothing, "files"),
     c("edit.header_footer.update", "Update header & footer…", None, None, Marks(crate::MarkKind::HeaderFooter), "heading"),
     c("edit.header_footer.remove", "Remove header & footer", None, None, Marks(crate::MarkKind::HeaderFooter), "heading"),
     c("edit.watermark", "Add watermark…", None, None, Modification, "stamp"),

@@ -758,6 +758,25 @@ fn the_preview_steps_through_the_pages_and_starts_at_the_current_one() {
     assert_eq!(pager(&h), (2, 3));
 }
 
+#[test]
+fn apply_to_multiple_files_hands_off_draft_and_standalone_opens_full_dialog() {
+    let mut h = harness();
+    assert!(h.execute("edit.header_footer"));
+    h.steps(3);
+    type_into(&mut h, BOX_LABELS[4], "Contact: 555-0100");
+    h.get_by_label("Apply to Multiple Files…").click();
+    h.steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Apply Header & Footer to Multiple Files");
+    assert!(h.query_by_label_contains("Contact: 555-0100").is_some(), "focused dialog summarizes carried footer");
+    h.get_by_label("Cancel").click();
+    h.steps(2);
+
+    assert!(h.execute("edit.header_footer_files"));
+    h.steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Add Header & Footer to Files");
+    assert!(h.query_by_label("Insert Page Number").is_some(), "standalone dialog exposes header/footer controls");
+}
+
 /// The pixel of `image` at (u, v), from 0 to 1 across and down.
 fn at(image: &egui::ColorImage, u: f32, v: f32) -> egui::Color32 {
     let [w, h] = image.size;

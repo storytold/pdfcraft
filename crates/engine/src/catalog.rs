@@ -142,7 +142,11 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
                 items: &[
                     item("Text", "type", "edit.text", Ready),
                     item("Image", "image-plus", "edit.image", Ready),
-                    menu_item("Header and footer", "heading", &["edit.header_footer", "edit.header_footer.update", "edit.header_footer.remove"]),
+                    menu_item(
+                        "Header and footer",
+                        "heading",
+                        &["edit.header_footer", "edit.header_footer_files", "edit.header_footer.update", "edit.header_footer.remove"],
+                    ),
                     menu_item("Watermark", "stamp", &["edit.watermark", "edit.watermark.update", "edit.watermark.remove"]),
                     item("Link", "link", "edit.link", Ready),
                     menu_item("Bates numbering", "hash", &["edit.bates", "edit.bates_files"]),

@@ -135,6 +135,25 @@ pub fn tools() -> Vec<ToolDef> {
     let save_out = json!({ "type": "string", "description": "File to write. Omit to open the result as a new unsaved document instead." });
     let open = json!({ "type": "boolean", "description": "Also open the result as a new document (default: only when out is omitted)." });
     vec![
+        t("doc_header_footer_multi", "Add header & footer to files", "Apply the same header and/or footer to a list of PDFs. Each file entry has input and output paths and an optional open or permissions password. Existing output files are refused unless overwrite is true. dry_run checks inputs, page counts and output paths without writing. Files that cannot be opened, edited or saved are reported individually and remaining files continue.")
+            .cmd("edit.header_footer_files")
+            .destructive()
+            .with(schema(json!({
+                "files": {"type":"array","minItems":1,"maxItems":1000,"description":"PDFs to add the header and/or footer to.","items":{"type":"object","properties":{"input":{"type":"string","minLength":1,"description":"Input PDF path."},"output":{"type":"string","minLength":1,"description":"Output PDF path; must not exist unless overwrite is true."},"password":{"type":"string","description":"Open or permissions password, if needed."}},"required":["input","output"],"additionalProperties":false}},
+                "pages": pages("to mark in each file (default: all)"),
+                "header_left": { "type": "string" }, "header_center": { "type": "string" }, "header_right": { "type": "string" },
+                "footer_left": { "type": "string" }, "footer_center": { "type": "string" }, "footer_right": { "type": "string" },
+                "font": { "type": "string", "enum": ["Helvetica", "Times", "Courier"] },
+                "font_size": { "type": "number", "exclusiveMinimum": 0 },
+                "color": { "type": "string", "description": "#RRGGBB or a colour name." },
+                "margins": { "type": "array", "items": { "type": "number", "minimum": 0 }, "minItems": 4, "maxItems": 4, "description": "Top, bottom, left, right in points (default 36, 36, 72, 72)." },
+                "start_number": { "type": "integer", "minimum": 1 },
+                "underline": { "type": "boolean" },
+                "shrink": { "type": "boolean", "description": "Shrink the page content so the header and footer don't cover it (default false)." },
+                "replace": { "type": "boolean", "description": "Replace existing headers and footers on the marked pages (default false)." },
+                "overwrite": { "type": "boolean", "description": "Allow replacing existing output files, including in-place edits where output equals input (default false)." },
+                "dry_run": { "type": "boolean", "description": "Validate inputs and report per-file page counts without writing (default false)." }
+            }), &["files"])),
         t("doc_bates_multi", "Add Bates numbering across files", "Apply one consecutive Bates sequence to an ordered list of PDFs. Each file entry has input and output paths and an optional open or permissions password. The operation first validates every input/output and computes inclusive numeric intervals; dry_run returns that allocation without writing. Existing output files are never replaced. On application, files that cannot be edited or saved are reported individually and later files continue.")
             .destructive()
             .with(schema(json!({
