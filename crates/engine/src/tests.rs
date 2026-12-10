@@ -2804,6 +2804,50 @@ fn comments_are_added_drawn_threaded_and_undone() {
     assert!(px[0] > 200 && px[1] < 40, "back where it was: {px:?}");
 }
 
+/// #9117 review: a batch of page moves finds each comment by identity before the first move takes
+/// its thread out of the page. An imported file can list B's reply before A, so moving B also
+/// removes an entry below A's index; A must still move, and C, which took A's old place, must stay.
+#[test]
+fn a_batch_of_page_moves_finds_each_comment_after_one_moved_its_thread() {
+    let (mut s, id) = session_with(2);
+    let rect = [10.0, 10.0, 40.0, 40.0];
+    for text in ["A", "B", "C"] {
+        let shape = Shape::Rectangle { rect };
+        s.apply(
+            id,
+            Edit::AddAnnotation(NewAnnotation { page: 0, style: Style::default_for(&shape), shape, contents: text.into(), author: "Ada".into() }),
+        )
+        .unwrap();
+    }
+    s.apply(id, Edit::ReplyToAnnotation { page: 0, index: 1, text: "to B".into(), author: "Bob".into() }).unwrap();
+    // Put the reply to B first, as an imported thread can list it.
+    let doc = s.doc_mut(id).unwrap();
+    let cos = &mut doc.editor.as_mut().expect("editable").cos;
+    let page = pdfcraft_annot::page_refs(cos).unwrap()[0];
+    let mut entries: Vec<pdfcraft_cos::Object> =
+        cos.get(page).as_dict().and_then(|d| d.get(b"Annots")).map(|a| cos.resolve(a)).and_then(|a| a.as_array().cloned()).expect("annots");
+    let reply = entries.pop().expect("the reply");
+    entries.insert(0, reply);
+    cos.update_dict(page, |d| d.set(b"Annots".to_vec(), pdfcraft_cos::Object::Array(entries))).unwrap();
+    // B (2) and A (1), in the order the comments view drops them.
+    let batch = Edit::Batch {
+        label: "Move comments".into(),
+        edits: vec![
+            Edit::MoveAnnotationToPage { page: 0, index: 2, to_page: 1, dx: 5.0, dy: 5.0 },
+            Edit::MoveAnnotationToPage { page: 0, index: 1, to_page: 1, dx: 5.0, dy: 5.0 },
+        ],
+    };
+    s.apply(id, batch).unwrap();
+    let on = |page: usize| {
+        let all = &s.get(id).unwrap().info.annotations;
+        let mut texts: Vec<&str> = all.iter().filter(|a| a.page == page && a.is_comment()).map(|a| a.contents.as_deref().unwrap_or("")).collect();
+        texts.sort_unstable();
+        texts.concat()
+    };
+    assert_eq!(on(1), "AB", "both selected comments moved");
+    assert_eq!(on(0), "C", "C took A's old index but stays put");
+}
+
 #[test]
 fn highlight_multiplies_over_text() {
     let (mut s, id) = session_with(1);

@@ -562,9 +562,9 @@ fn moved(ids: &[AnnotationId], delta: Vec2, map: &PageMap<'_>, info: &DocInfo, d
         .filter(|(page, index)| engine(info, *page, *index).is_some_and(|a| !a.is_reply() && !on_text(a) && !a.locked))
         .filter(|(page, _)| info.pages.get(*page).is_some())
         .collect();
-    // A move to another page takes the comment's thread out of the page it leaves, so a later move in the same
-    // batch would read its old index as another comment. Move the later positions first, as a batch of deletions
-    // does (`delete_edit`).
+    // A move to another page takes the comment's thread out of the page it leaves. The engine finds each move's
+    // comment by identity when the batch runs (`run_batch`), so the order is no longer what keeps them apart; the
+    // later positions still go first, as a batch of deletions does (`delete_edit`).
     if drop.is_some_and(|to| keys.iter().any(|(page, _)| *page != to)) {
         keys.sort_unstable_by(|a, b| b.cmp(a));
     }

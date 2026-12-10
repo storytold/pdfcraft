@@ -220,7 +220,7 @@ pub fn release_members(doc: &mut Document, kept: Vec<Object>, going: &HashSet<Ob
 /// Replace Text proposal also takes the caret it is grouped under, so the two go together
 /// whichever is deleted.
 fn seed(doc: &Document, target: &Object) -> Vec<ObjRef> {
-    let own = target.as_ref().or_else(|| target.as_dict().and_then(|d| d.reference(b"Popup")));
+    let own = target.as_ref().or_else(|| target.as_dict().and_then(|d| own_popup(doc, None, d)));
     own.into_iter().chain(replaced_by(doc, target)).collect()
 }
 
@@ -265,19 +265,20 @@ fn own_deletion(doc: &Document, d: &Dict) -> bool {
 
 /// `doomed` and what goes with it, as Acrobat deletes a comment: the entries of `list` (one or
 /// more pages' `/Annots`) that reply to (`/IRT`) or pop up for (`/Parent`) anything going, their
-/// own replies, and the pop-ups going annotations name (`/Popup`). A group subordinate stays
-/// ([`own_deletion`]). An inline reply has no
-/// reference to collect, but the pop-up it names is. Each annotation is visited once, so a long or
-/// cyclic chain costs no more than its length. Filter a list with [`goes_with`], which also
-/// matches inline entries.
+/// own replies, and the pop-ups going annotations own (`/Popup`, when it names their pop-up:
+/// [`own_popup`]). A group subordinate stays ([`own_deletion`]). An inline reply has no
+/// reference to collect, but the pop-up it owns is. A `/Popup` naming another annotation, or one
+/// on another page (`/Parent` names someone else), is not taken: it is not this comment's to
+/// move or delete. Each annotation is visited once, so a long or cyclic chain costs no more than
+/// its length. Filter a list with [`goes_with`], which also matches inline entries.
 pub fn with_replies_and_popups(doc: &Document, list: &[Object], doomed: impl IntoIterator<Item = ObjRef>) -> HashSet<ObjRef> {
     let mut hanging: HashMap<ObjRef, Vec<ObjRef>> = HashMap::new();
     for e in list {
         let obj = doc.resolve(e);
         let Some(d) = obj.as_dict() else { continue };
         // What goes with the annotation this entry hangs off: the entry, or for an inline one the
-        // pop-up it names.
-        let Some(goes) = e.as_ref().or_else(|| d.reference(b"Popup")) else { continue };
+        // pop-up it owns.
+        let Some(goes) = e.as_ref().or_else(|| own_popup(doc, None, d)) else { continue };
         for on in hangs_off(doc, d).into_iter().flatten() {
             hanging.entry(on).or_default().push(goes);
         }
@@ -289,7 +290,7 @@ pub fn with_replies_and_popups(doc: &Document, list: &[Object], doomed: impl Int
             continue;
         }
         todo.extend(hanging.get(&r).into_iter().flatten());
-        todo.extend(doc.get(r).as_dict().and_then(|d| d.reference(b"Popup")));
+        todo.extend(doc.get(r).as_dict().and_then(|d| own_popup(doc, Some(r), d)));
     }
     going
 }
@@ -720,9 +721,10 @@ pub fn move_annotation_to_page(
             return Err(AnnotError::Invalid("a reply to it is locked".into()));
         }
     }
-    // A comment's `/Popup` can name an annotation that is no pop-up, and one on another page (a file
-    // can get this wrong): it is in `going`, but not among the entries above, so a locked one would
-    // otherwise change in place and stay on its page while `/P` named the one it joins.
+    // A reference in `going` that the page doesn't list (Replace Text's caret, say) is not one of
+    // the entries above: a locked one would otherwise change in place while `/P` named the page it
+    // joins. A `/Popup` naming an annotation that isn't this comment's own is left out of `going`
+    // now, so it is neither written nor asked to unlock (`with_replies_and_popups`).
     for r in &going {
         if let Some(d) = doc.resolve(&Object::Ref(*r)).as_dict()
             && d.name(b"Subtype") != Some(b"Popup".as_slice())

@@ -37,10 +37,11 @@ pub use draw::{AppearanceCache, set_appearance, with_missing_appearances, with_m
 pub use info::{PopupInfo, Props, Summary, is_comment_subtype, is_group_subordinate, props, set_info, summaries};
 #[cfg(test)]
 use lookup::{ANNOTS_ENTRIES_COPIED, PageWalk, annot_dict, annot_ref};
-use lookup::{annots, page_ref};
 pub use lookup::{
-    has_visible_fill_sign, is_fill_sign, isolate_annotation, isolate_annotations, page_refs, picture_rotation, set_annots, signature_image,
+    annotation_index, annotation_ref, has_visible_fill_sign, is_fill_sign, isolate_annotation, isolate_annotations, page_refs, picture_rotation,
+    set_annots, signature_image,
 };
+use lookup::{annots, page_ref};
 pub use model3d::{Model3d, Model3dKind, model_3d, model_3d_annotations};
 pub(crate) use modify::n;
 pub use modify::{

@@ -185,6 +185,21 @@ pub(crate) fn annot_dict(doc: &Document, r: ObjRef) -> Dict {
     doc.get(r).as_dict().cloned().unwrap_or_default()
 }
 
+/// The reference of the comment at `(page, index)`, promoting an inline dictionary as every edit
+/// does. A caller that changes several pages' `/Annots` can take each comment's reference first,
+/// so it can still find the comment once an earlier change renumbers the list.
+pub fn annotation_ref(doc: &mut Document, page: usize, index: usize) -> Result<ObjRef, AnnotError> {
+    annot_ref(doc, page, index).map(|(_, r)| r)
+}
+
+/// Where the comment `r` sits in page `page`'s `/Annots` now, or `None` when the page does not
+/// list it. The pair for [`annotation_ref`]: the comment's place after an earlier edit changed the
+/// page, whatever its index was when the edit was made.
+pub fn annotation_index(doc: &Document, page: usize, r: ObjRef) -> Option<usize> {
+    let p = page_ref(doc, page).ok()?;
+    annots(doc, p).iter().position(|e| e.as_ref() == Some(r))
+}
+
 /// A Fill & Sign item: typed text, a check/cross/dot/line, or a typed, drawn or image signature.
 ///
 /// New items carry `/PCFillSign`. Older files are recognised from the dictionaries PdfCraft

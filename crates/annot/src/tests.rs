@@ -840,21 +840,25 @@ fn an_inline_reply_moves_with_its_comment_unless_it_is_locked() {
     assert_eq!(format!("{:?}", list(&doc, 0)), before, "nothing moved");
 }
 
-/// Review on #9117: a `/Popup` that names something that is no pop-up, and is listed on another page,
-/// puts that annotation in the thread the move rewrites; a locked one holds the move, as a locked reply
-/// does, so nothing changes.
+/// Review on #9117: a `/Popup` that names an annotation which is not the comment's own pop-up (a file
+/// can get this wrong) is not the comment's to move. Moving the note onto that page leaves the other
+/// annotation where it is, whatever its lock: a locked one doesn't hold the move either.
 #[test]
-fn a_locked_annotation_a_popup_names_holds_the_move() {
-    let mut doc = fixture();
-    let n = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 100.0], icon: NoteIcon::Note }), &meta("n")).unwrap();
-    let stamp = annots(&doc, page_refs(&doc).unwrap()[1]).iter().find_map(Object::as_ref).expect("the stamp on page 2");
-    let (_, note) = annot_ref(&mut doc, 0, n).unwrap();
-    doc.update_dict(note, |d| d.set(b"Popup".to_vec(), Object::Ref(stamp))).unwrap();
-    set_locked(&mut doc, 1, 0, true).unwrap();
-    let before = (format!("{:?}", list(&doc, 0)), format!("{:?}", list(&doc, 1)));
-    let moved = move_annotation_to_page(&mut doc, 0, n, 1, 10.0, -5.0, &meta("m"));
-    assert_eq!(moved, Err(AnnotError::Invalid("a reply to it is locked".into())));
-    assert_eq!((format!("{:?}", list(&doc, 0)), format!("{:?}", list(&doc, 1))), before, "nothing changed");
+fn a_popup_naming_another_annotation_does_not_move_it() {
+    for locked in [false, true] {
+        let mut doc = fixture();
+        let n = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 100.0], icon: NoteIcon::Note }), &meta("n")).unwrap();
+        let stamp = annots(&doc, page_refs(&doc).unwrap()[1]).iter().find_map(Object::as_ref).expect("the stamp on page 2");
+        let (_, note) = annot_ref(&mut doc, 0, n).unwrap();
+        doc.update_dict(note, |d| d.set(b"Popup".to_vec(), Object::Ref(stamp))).unwrap();
+        set_locked(&mut doc, 1, 0, locked).unwrap();
+        move_annotation_to_page(&mut doc, 0, n, 1, 10.0, -5.0, &meta("m")).unwrap_or_else(|e| panic!("locked: {locked}: the move goes ahead: {e}"));
+        let doc = reopen(&doc);
+        let after = list(&doc, 1).into_iter().find(|d| d.name(b"Subtype") == Some(b"Stamp".as_slice())).expect("the stamp stays");
+        assert_eq!(rect(&after), [100.0, 100.0, 200.0, 150.0], "locked: {locked}: neither shifted nor given the note's page");
+        assert_eq!(after.get(b"P"), None, "locked: {locked}: still no /P");
+        assert!(list(&doc, 0).iter().all(|d| d.name(b"Subtype") != Some(b"Text".as_slice())), "the note left its page");
+    }
 }
 
 /// A geometry array the file gives by reference (ISO 32000-2 §7.3.10) moves with the comment, as
