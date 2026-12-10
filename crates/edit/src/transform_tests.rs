@@ -55,7 +55,7 @@ fn content_entries(doc: &Document, page: usize) -> Vec<(ObjRef, Dict)> {
     let refs: Vec<Object> = match p.dict.get(b"Contents") {
         Some(c) => match &*doc.resolve(c) {
             Object::Array(a) => a.clone(),
-            other => vec![other.clone()],
+            _ => vec![c.clone()],
         },
         None => Vec::new(),
     };
@@ -71,7 +71,7 @@ fn content_entries(doc: &Document, page: usize) -> Vec<(ObjRef, Dict)> {
 /// The `/PCAdded` dictionary of the first added item of `page`.
 fn added_parameters(doc: &Document, page: usize) -> Dict {
     let (_, dict) =
-        content_entries(doc, page).into_iter().find(|(_, d)| d.name(b"PCMark") == Some(&b"Added"[..])).expect("an added item");
+        content_entries(doc, page).into_iter().find(|(_, d)| d.name(b"PCMark") == Some(&b"Added"[..])).expect("an added item on the page");
     dict.get(b"PCAdded").map(|p| doc.resolve(p)).and_then(|p| p.as_dict().cloned()).expect("parameters")
 }
 
@@ -79,6 +79,14 @@ fn added_parameters(doc: &Document, page: usize) -> Dict {
 fn numbers_in(doc: &Document, dict: &Dict, key: &[u8]) -> Vec<f64> {
     let array = dict.get(key).map(|o| doc.resolve(o)).and_then(|o| o.as_array().cloned()).expect("an array");
     array.iter().map(|v| doc.resolve(v).as_f64().expect("a number")).collect()
+}
+
+/// The decoded content of `stream`.
+fn content_bytes(doc: &Document, stream: ObjRef) -> Vec<u8> {
+    match &*doc.get(stream) {
+        Object::Stream(s) => s.decoded().expect("decodes"),
+        _ => unreachable!("a content stream"),
+    }
 }
 
 /// The decoded content stream of the first added item of `page`.
@@ -139,6 +147,23 @@ fn added_page() -> Document {
 /// A text item to add, at `rect` in display space.
 fn text_item(text: &str, rect: [f64; 4]) -> crate::Content {
     crate::Content::Text(crate::AddedText { rect, text: text.into(), ..Default::default() })
+}
+
+/// Two pages listing the same added-content stream: a file can share the reference between pages,
+/// as import keeps it.
+fn shared_added_pages() -> Document {
+    let body = "q 1 0 0 1 0 0 cm 10 10 30 20 re f Q";
+    document(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>".to_vec(),
+        format!(
+            "<< /PCMark /Added /PCAdded << /Kind /Text /Text (Shared) /Size 12 /Rect [10 10 40 30] >> /Length {} >>\nstream\n{body}\nendstream",
+            body.len()
+        )
+        .into_bytes(),
+    ])
 }
 
 /// Two pages drawing `body` and sharing one `/Resources`, whose `/Pattern /P1` is the tiling
@@ -296,6 +321,31 @@ fn a_turn_keeps_an_items_recorded_box_and_records_its_placement() {
     }
     assert_eq!(numbers_in(&doc, &added_parameters(&doc, 0), b"PCPlacement"), m, "the wrapper's matrix is recorded for regeneration");
     assert_eq!(streams(&doc, 0).len(), 4, "the item's stream is still drawn exactly once");
+}
+
+#[test]
+fn a_stream_shared_with_another_page_is_copied_before_it_is_changed() {
+    let mut doc = shared_added_pages();
+    let shared = ObjRef::new(5, 0);
+    let drawing = content_bytes(&doc, shared);
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap();
+    let doc = reopen(&doc);
+    // The page that was not transformed keeps the object, its parameters and its drawing.
+    let pages = pdfcraft_model::pages(&doc);
+    assert_eq!(pages[1].dict.get(b"Contents").and_then(Object::as_ref), Some(shared));
+    let params = added_parameters(&doc, 1);
+    assert_eq!(numbers_in(&doc, &params, b"Rect"), [10.0, 10.0, 40.0, 30.0]);
+    assert!(!params.contains(b"PCPlacement"), "the other page's item is not marked as moved");
+    assert_eq!(content_bytes(&doc, shared), drawing);
+    // The transformed page draws the same bytes from a stream of its own.
+    let entries = content_entries(&doc, 0);
+    assert_eq!(entries.len(), 3);
+    let copy = entries[1].0;
+    assert_ne!(copy, shared, "the page has its own stream object");
+    assert_eq!(content_bytes(&doc, copy), drawing);
+    let params = added_parameters(&doc, 0);
+    assert_eq!(numbers_in(&doc, &params, b"Rect"), [20.0, 30.0, 50.0, 50.0]);
+    assert_eq!(numbers_in(&doc, &params, b"PCPlacement"), [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]);
 }
 
 #[test]
