@@ -29,14 +29,44 @@ impl TextLine {
     /// the page's joined stream)`. A line joins runs painted at different times, so anything
     /// painted after this position may lie on top of part of it.
     /// (Lines from `text_lines` never come from form XObjects, so `stream` is always a
-    /// page content-stream index and `ops` are indices into the joined operator list.)
+    /// page content-stream index and `ops` are indices into the joined operator list.) A line
+    /// a form draws has the position of the page's `Do` that draws it.
     pub fn first_paint_pos(&self) -> (usize, usize) {
-        (self.stream, self.ops.iter().min().copied().unwrap_or(0))
+        match &self.drawn_by {
+            Some((page, _)) => *page,
+            None => (self.stream, self.first_op()),
+        }
+    }
+
+    /// Where the line starts in paint order, for comparing with what else the page paints: the
+    /// page position of its first operator, or of the page's `Do` that draws it, then for a line
+    /// a form draws the index of the `Do` in each nested form and of its first operator in its
+    /// own form. Something painted after the line has a greater key than its (comparing
+    /// lexicographically), and a form draws all of its content between the operators before and
+    /// after its `Do`.
+    pub fn paint_order(&self) -> ((usize, usize), Vec<usize>) {
+        match &self.drawn_by {
+            Some((page, nested)) => (*page, nested.iter().copied().chain([self.first_op()]).collect()),
+            None => ((self.stream, self.first_op()), Vec::new()),
+        }
+    }
+
+    /// Whether a form XObject draws the line.
+    pub fn in_form(&self) -> bool {
+        self.drawn_by.is_some()
+    }
+
+    fn first_op(&self) -> usize {
+        self.ops.iter().min().copied().unwrap_or(0)
     }
 
     /// Whether all the line's drawing operators are inside one text object in the joined
-    /// page stream. A line can join runs from several text objects.
+    /// page stream. A line can join runs from several text objects. Never for a line a form
+    /// draws: its operators index the form's content, not the page's.
     pub fn drawn_within(&self, operators: &std::ops::Range<usize>) -> bool {
+        if self.drawn_by.is_some() {
+            return false;
+        }
         if self.actual_text {
             return !self.ops.is_empty() && self.ops.iter().all(|op| operators.contains(op));
         }
@@ -579,6 +609,7 @@ fn text_lines_in(
                 face: s.face.clone(),
                 stream: si,
                 scope: s.scope,
+                drawn_by: None,
                 paint: s.paint.clone(),
                 containers: s.containers.clone(),
                 logical_order: s.logical_order,
@@ -699,6 +730,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
             face: s.face.clone(),
             stream,
             scope: s.scope,
+            drawn_by: None,
             paint: s.paint.clone(),
             containers: s.containers.clone(),
             logical_order: s.logical_order,
@@ -862,12 +894,29 @@ pub(crate) fn form_call(
 /// form carry a stream number past the page's streams, one per form drawn. The flag is `true`
 /// when forms past [`MAX_FORM_DEPTH`] or [`MAX_FORM_VISITS`] were left unread.
 pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine>, bool), EditError> {
+    reading_lines_in(doc, &page_dict(doc, page)?, true)
+}
+
+/// The glyph lines ([`glyph_text_lines`]: no `/ActualText` replacements) that the form XObjects
+/// `page` draws show, at any depth, in content order, each with the `Do`s that draw it
+/// ([`TextLine::paint_order`]). The page's own lines are left out: [`glyph_text_lines`] reads
+/// those. The flag is `true` when forms past [`MAX_FORM_DEPTH`], [`MAX_FORM_VISITS`] or the page's
+/// decode budget were left unread, so the lines are not all the text the forms draw.
+pub fn glyph_form_text_lines(doc: &Document, page: &pdfcraft_model::Page) -> Result<(Vec<TextLine>, bool), EditError> {
+    let (mut lines, truncated) = reading_lines_in(doc, page, false)?;
+    lines.retain(TextLine::in_form);
+    Ok((lines, truncated))
+}
+
+/// [`reading_lines`] of `p`; with `actual_text`, `/ActualText` replaces the glyphs it spans.
+fn reading_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool) -> Result<(Vec<TextLine>, bool), EditError> {
     struct Walk<'a> {
         doc: &'a Document,
         lines: Vec<TextLine>,
         next_stream: usize,
         path: Vec<pdfcraft_cos::ObjRef>,
         budget: FormBudget,
+        actual_text: bool,
     }
     /// `stream` gives the stream number of the operator at an index of `ops`.
     fn walk(w: &mut Walk, ops: &[Op], resources: &Dict, carry: &mut Carry, stream: &dyn Fn(usize) -> usize) -> Result<(), EditError> {
@@ -875,7 +924,7 @@ pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine
         let mut invoked = Vec::new();
         let (mut held, none) = (None, Dict::new());
         let properties = resource_dict(w.doc, resources, b"Properties", &mut held).unwrap_or(&none);
-        let shown = interpret(w.doc, ops, resources, &mut cache, carry, Some(&mut invoked), Some(properties))?;
+        let shown = interpret(w.doc, ops, resources, &mut cache, carry, Some(&mut invoked), w.actual_text.then_some(properties))?;
         let mut last = None;
         let mut last_stream = None;
         let mut forms = invoked.into_iter().peekable();
@@ -896,7 +945,16 @@ pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine
             if last_stream.replace(si).is_some_and(|prev| prev != si) {
                 last = None;
             }
+            let before = w.lines.len();
             add_shown(&mut w.lines, &mut last, s, si);
+            // A line a form draws records the `Do`s that draw it; the page's `Do` gets its
+            // stream piece once the walk is done.
+            if w.lines.len() > before
+                && let Some((&page_do, nested)) = carry.at.split_first()
+                && let Some(line) = w.lines.last_mut()
+            {
+                line.drawn_by = Some(((0, page_do), nested.to_vec()));
+            }
         }
         for (i, name, ts) in forms {
             enter(w, resources, &name, ts, &mut carry.text_left, carry.containers.clone(), [carry.at.as_slice(), &[i]].concat())?;
@@ -944,11 +1002,10 @@ pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine
         }
         Ok(())
     }
-    let p = page_dict(doc, page)?;
     let res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut decode = DecodeBudget::page();
     let streams = content_streams_within(doc, &p.dict, &mut decode)?;
-    let mut w = Walk { doc, lines: Vec::new(), next_stream: streams.len(), path: Vec::new(), budget: FormBudget::new(decode) };
+    let mut w = Walk { doc, lines: Vec::new(), next_stream: streams.len(), path: Vec::new(), budget: FormBudget::new(decode), actual_text };
     let mut carry = Carry::new();
     // Read the page's streams as the one stream they are, in one pass, as rendering and editing
     // do: a comment, an operator's operands or a marked-content sequence (its /ActualText too)
@@ -960,6 +1017,9 @@ pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine
     carry.containers = std::rc::Rc::new(super::containers::Containers::collect(doc, &ops, &res));
     walk(&mut w, &ops, &res, &mut carry, &stream_of)?;
     let mut lines = w.lines;
+    for (page_do, _) in lines.iter_mut().filter_map(|l| l.drawn_by.as_mut()) {
+        page_do.0 = stream_of(page_do.1);
+    }
     // A visual-order Indic font draws pre-base vowel signs before their consonant.
     for l in lines.iter_mut().filter(|l| l.visual_order && !l.actual_text) {
         let shown = l.text.clone();

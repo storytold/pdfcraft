@@ -1481,6 +1481,7 @@ fn white_cover_distinguishes_painted_and_clip_only_glyph_sources() {
         rect: line.rect,
         rgb: [1.0; 3],
         pos: (0, 10),
+        nested: Vec::new(),
         glyph_source: Some(crate::cover::GlyphSource { operators: 0..5, painted: false }),
     };
 
@@ -1561,4 +1562,127 @@ fn nested_marked_content_inside_hidden_oc_is_not_reported() {
     b.add("<< /Type /OCG /Name (Hidden) >>");
     let findings = audit_redactions(&open(b.build())).expect("audit must run");
     assert!(findings.is_empty(), "box inside nested marked content on hidden OC layer must not be reported: {findings:?}");
+}
+
+// Text drawn inside form XObjects (#3218): the audit reads it under covers painted on the page
+// or inside any form, in paint order.
+
+const FORM_TEXT: &[u8] = b"BT /F1 14 Tf 0 10 Td (SECRET 123) Tj ET";
+const FORM_BOX: &[u8] = b"0 0 0 rg -2 5 120 25 re f";
+
+/// One page drawing `content` (moved to `72 600` by its caller's `cm`) with these forms in its
+/// resources: `/FmT` draws the text, `/FmTB` the text then a black box over it, `/FmBT` the box
+/// then the text, `/FmB` the box alone and `/FmO` draws `/FmT`. With `mark`, an unapplied
+/// `/Redact` annotation lies over where the text is drawn.
+fn form_page(content: &[u8], mark: bool) -> Vec<u8> {
+    let form = "/Type /XObject /Subtype /Form /BBox [-10 0 300 60]";
+    let with_font = format!("{form} /Resources << /Font << /F1 5 0 R >> >>");
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    let annots = if mark { "/Annots [11 0 R]" } else { "" };
+    b.add(&format!(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R {annots} /Resources << /Font << /F1 5 0 R >> \
+         /XObject << /FmT 6 0 R /FmTB 7 0 R /FmBT 8 0 R /FmB 9 0 R /FmO 10 0 R >> >> >>"
+    ));
+    b.add_stream(content);
+    b.add(FONT);
+    b.add_stream_with(FORM_TEXT, &with_font);
+    b.add_stream_with(&[FORM_TEXT, b" ", FORM_BOX].concat(), &with_font);
+    b.add_stream_with(&[FORM_BOX, b" ", FORM_TEXT].concat(), &with_font);
+    b.add_stream_with(FORM_BOX, form);
+    b.add_stream_with(b"/FmT Do", &format!("{form} /Resources << /XObject << /FmT 6 0 R >> >>"));
+    b.add("<< /Type /Annot /Subtype /Redact /Rect [70 605 160 630] /QuadPoints [70 630 160 630 70 605 160 605] >>");
+    b.build()
+}
+
+/// The kinds and covered text of what the audit finds on `form_page(content, mark)`.
+fn form_findings(content: &[u8], mark: bool) -> Vec<(FindingKind, String)> {
+    let findings = audit_redactions(&open(form_page(content, mark))).expect("audit must run");
+    findings.into_iter().map(|f| (f.kind, f.covered_text)).collect()
+}
+
+fn covered() -> Vec<(FindingKind, String)> {
+    vec![(FindingKind::CoveredText, "SECRET 123".to_string())]
+}
+
+#[test]
+fn text_in_a_form_under_a_box_on_the_page_is_found() {
+    assert_eq!(form_findings(b"q 1 0 0 1 72 600 cm /FmT Do 0 0 0 rg -2 5 120 25 re f Q", false), covered());
+}
+
+#[test]
+fn text_in_a_form_under_a_box_in_the_same_form_is_found() {
+    assert_eq!(form_findings(b"q 1 0 0 1 72 600 cm /FmTB Do Q", false), covered());
+}
+
+#[test]
+fn text_two_forms_deep_under_a_box_on_the_page_is_found() {
+    assert_eq!(form_findings(b"q 1 0 0 1 72 600 cm /FmO Do 0 0 0 rg -2 5 120 25 re f Q", false), covered());
+}
+
+#[test]
+fn text_in_a_form_under_a_box_a_later_form_paints_is_found() {
+    assert_eq!(form_findings(b"q 1 0 0 1 72 600 cm /FmT Do /FmB Do Q", false), covered());
+}
+
+#[test]
+fn a_box_painted_before_the_form_text_is_not_a_cover() {
+    // On the page before the `Do`, in an earlier form, and earlier in the same form: the text is
+    // drawn over the box and stays readable.
+    for content in [
+        b"q 1 0 0 1 72 600 cm 0 0 0 rg -2 5 120 25 re f 1 g /FmT Do Q".as_slice(),
+        b"q 1 0 0 1 72 600 cm /FmB Do 1 g /FmT Do Q",
+        b"q 1 0 0 1 72 600 cm /FmBT Do Q",
+    ] {
+        let found = form_findings(content, false);
+        assert!(found.is_empty(), "{}: {found:?}", String::from_utf8_lossy(content));
+    }
+}
+
+#[test]
+fn an_unapplied_mark_over_form_text_is_found() {
+    assert_eq!(form_findings(b"q 1 0 0 1 72 600 cm /FmT Do Q", true), vec![(FindingKind::UnappliedMark, "SECRET 123".to_string())]);
+}
+
+#[test]
+fn page_text_is_still_found_beside_forms() {
+    // The page's own text under its own box, on a page that also draws forms elsewhere.
+    let content = b"q 1 0 0 1 72 600 cm BT /F1 14 Tf 0 10 Td (SECRET 123) Tj ET 0 0 0 rg -2 5 120 25 re f Q q 1 0 0 1 72 300 cm /FmT Do Q";
+    assert_eq!(form_findings(content, false), covered());
+}
+
+/// A page painting a black box over text drawn `depth` forms deep.
+fn text_forms_deep(depth: usize) -> Vec<u8> {
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /XObject << /Fm 5 0 R >> >> >>");
+    b.add_stream(b"/Fm Do 0 g 70 600 120 30 re f");
+    for i in 0..depth - 1 {
+        b.add_stream_with(b"/Fm Do", &format!("/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << /XObject << /Fm {} 0 R >> >>", 6 + i));
+    }
+    b.add_stream_with(
+        b"BT /F1 14 Tf 72 610 Td (SECRET 123) Tj ET",
+        &format!("/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << /Font << /F1 {} 0 R >> >>", 5 + depth),
+    );
+    b.add(FONT);
+    b.build()
+}
+
+#[test]
+fn text_as_deep_as_the_audit_follows_forms_is_found() {
+    // 12 and 13 levels straddle a reader limit an earlier attempt stopped at silently; 32 is the
+    // deepest nesting the cover walk follows.
+    for depth in [1, 12, 13, 32] {
+        let findings = audit_redactions(&open(text_forms_deep(depth))).expect("audit must run");
+        assert_eq!(findings.len(), 1, "depth {depth}: {findings:?}");
+        assert_eq!(findings[0].covered_text, "SECRET 123", "depth {depth}");
+    }
+}
+
+#[test]
+fn text_deeper_than_the_audit_follows_fails_closed() {
+    let result = audit_redactions(&open(text_forms_deep(33)));
+    assert!(result.is_err(), "{result:?}");
 }

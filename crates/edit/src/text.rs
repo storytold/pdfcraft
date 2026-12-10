@@ -69,7 +69,7 @@ pub(crate) use lines::{
     ContentStream, FormBudget, Read, content_streams, content_streams_within, dict_in_place, drawn_before_damage, dropped_advances,
     dropped_side_effects, first_op_after_damage, form_call, joined, reopen_text_object, resource_dict, rewritten_contents, splice,
 };
-pub use lines::{MAX_FORM_DEPTH, MAX_FORM_VISITS, glyph_text_lines, glyph_text_lines_with_blank_clips, text_lines};
+pub use lines::{MAX_FORM_DEPTH, MAX_FORM_VISITS, glyph_form_text_lines, glyph_text_lines, glyph_text_lines_with_blank_clips, text_lines};
 use lines::{page_dict, word_lines};
 pub use rewrite::{LineEdit, replace_line, rewrite_block};
 use rewrite::{coincident_ops, rewrite_block_from};
@@ -146,6 +146,11 @@ pub struct TextLine {
     /// The `/PCEdLine` marked-content sequence a replacement mixing fonts wrote the line in
     /// (see [`fallback::continues_font`]).
     edited: Option<usize>,
+    /// For a line a form XObject draws, the `Do` that draws it at each level, outermost first:
+    /// the page's `Do` as `(content-stream piece, index in the page's joined operators)`, then
+    /// the index of each nested form's `Do` in its own content. `None` for the page's own text;
+    /// then `stream` and `ops` index the page's streams, otherwise the form's content.
+    drawn_by: Option<((usize, usize), Vec<usize>)>,
 }
 
 impl TextLine {

@@ -20,12 +20,14 @@
 //! an opaque filled `/Square` likewise, or white (#2854). A `/Redact` mark is reported whatever its
 //! flags: Hidden or NoView hides the mark, not the text.
 //!
+//! Text is checked wherever the page draws it: in its own content and inside the form XObjects
+//! it draws, at any depth, against covers painted on the page or inside any form, in paint order
+//! (#3218). Text past the depth, visit or decode bounds of reading forms fails the audit.
+//!
 //! Detection limits (documented, not hidden): other filled paths, slanted or bent strokes,
 //! shadings and patterns are not considered; a cover drawn with a translucent ExtGState
 //! (`/ca`, `/CA < 1`) or a highlight or square with `/CA < 1` is not flagged; annotation rectangles are
-//! compared in unrotated user space, so pages with `/Rotate` may misalign; covers inside form
-//! XObjects are found, but only text drawn directly in the page content is checked under them,
-//! so text inside a form XObject is not audited; a `/Highlight` is judged by its own
+//! compared in unrotated user space, so pages with `/Rotate` may misalign; a `/Highlight` is judged by its own
 //! `/QuadPoints`, `/C` and `/CA`, never by its appearance stream (`/AP`), so a finding can differ
 //! from what a viewer paints.
 //!
@@ -35,7 +37,7 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
-use pdfcraft_cos::{Dict, Document};
+use pdfcraft_cos::{Dict, Document, Object};
 use pdfcraft_edit::TextLine;
 
 mod cover;
@@ -98,6 +100,8 @@ pub enum AuditError {
     TooDeep,
     #[error("content walk entered more form XObjects than the audit follows")]
     TooManyForms,
+    #[error("page {0}: form XObjects nest deeper or are drawn more often than the audit reads their text")]
+    FormTextUnread(usize),
     #[error("page has a malformed /Annots entry")]
     BadAnnots,
     #[error("page has more covers and text lines than the audit compares")]
@@ -239,7 +243,17 @@ fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError
         // The glyphs themselves: `/ActualText` is the file's own claim about them, and an empty
         // or substitute one must not hide text a cover sits on.
         let mut blank_clips = std::collections::HashSet::new();
-        let lines = pdfcraft_edit::glyph_text_lines_with_blank_clips(doc, page, &mut blank_clips).map_err(|e| AuditError::Text(n, e.to_string()))?;
+        let mut lines =
+            pdfcraft_edit::glyph_text_lines_with_blank_clips(doc, page, &mut blank_clips).map_err(|e| AuditError::Text(n, e.to_string()))?;
+        // Text a form XObject draws (n-up pages, stamps, headers, content a producer wraps in a
+        // form) is on the page as much as the page's own, and a cover can hide it (#3218).
+        if draws_forms(doc, &page.dict) {
+            let (in_forms, unread) = pdfcraft_edit::glyph_form_text_lines(doc, page).map_err(|e| AuditError::Text(n, e.to_string()))?;
+            if unread {
+                return Err(AuditError::FormTextUnread(n));
+            }
+            lines.extend(in_forms);
+        }
         budget.start_page(&lines);
         // 1. Opaque rectangles (filled, or painted by a thick stroke) over extractable text.
         for r in cover::filled_rects(doc, &page.dict, &blank_clips)? {
@@ -275,7 +289,21 @@ fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError
 /// cover; the later ones are drawn on it in the same low-contrast color, so they are unreadable
 /// too.
 fn is_cover(rect: &cover::FilledRect, line: &TextLine) -> bool {
-    rect.pos > line.first_paint_pos() && covers(&rect.rect, line) && contrast(line.color, rect.rgb) < COVER_CONTRAST
+    painted_after(rect, line) && covers(&rect.rect, line) && contrast(line.color, rect.rgb) < COVER_CONTRAST
+}
+
+/// Was `rect` painted after the start of `line`: on the page, or inside the forms either is
+/// drawn in ([`cover::FilledRect::nested`], [`TextLine::paint_order`]).
+fn painted_after(rect: &cover::FilledRect, line: &TextLine) -> bool {
+    let (pos, nested) = line.paint_order();
+    (rect.pos, rect.nested.as_slice()) > (pos, nested.as_slice())
+}
+
+/// Whether the page's resources name any XObject, so its content can draw a form.
+fn draws_forms(doc: &Document, page: &Dict) -> bool {
+    let resources = page.get(b"Resources").map(|r| doc.resolve(r));
+    let xobjects = resources.as_deref().and_then(Object::as_dict).and_then(|r| r.get(b"XObject")).map(|x| doc.resolve(x));
+    xobjects.as_deref().and_then(Object::as_dict).is_some_and(|x| !x.is_empty())
 }
 
 /// What a painted rectangle does to the text under it: white or nearly so, it whites the text out
@@ -289,7 +317,7 @@ fn rect_kind(rect: &cover::FilledRect) -> FindingKind {
 fn hides(rect: &cover::FilledRect, line: &TextLine) -> bool {
     let kind = rect_kind(rect);
     let hides = match kind {
-        FindingKind::HiddenUnderWhite => rect.pos > line.first_paint_pos() && covers(&rect.rect, line),
+        FindingKind::HiddenUnderWhite => painted_after(rect, line) && covers(&rect.rect, line),
         _ => is_cover(rect, line),
     };
     hides
