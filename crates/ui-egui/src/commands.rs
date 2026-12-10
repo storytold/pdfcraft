@@ -905,7 +905,9 @@ impl PdfCraftApp {
                         Ok((pdfcraft_engine::deskew::Deskewed::Unmeasured, why)) => format!(
                             "Page {}: left alone — {}.",
                             page + 1,
-                            why.unwrap_or_else(|| "no skew could be measured (a photograph or a drawing); straighten it by its corners instead".into())
+                            why.unwrap_or_else(
+                                || "no skew could be measured (a photograph or a drawing); straighten it by its corners instead".into()
+                            )
                         ),
                         Err(e) => format!("Page {}: could not be straightened: {e}", page + 1),
                     };

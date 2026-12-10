@@ -11793,7 +11793,12 @@ fn deskew_page_straightens_a_skewed_scan_and_keeps_the_page() {
     assert_eq!(doc.can_undo(), Some("Deskew page"));
     // The page keeps its size: the picture is rotated, not rebuilt.
     let after = &doc.info.pages[0];
-    assert!((after.width - before.width).abs() < 0.01 && (after.height - before.height).abs() < 0.01, "{:?} → {:?}", (before.width, before.height), (after.width, after.height));
+    assert!(
+        (after.width - before.width).abs() < 0.01 && (after.height - before.height).abs() < 0.01,
+        "{:?} → {:?}",
+        (before.width, before.height),
+        (after.width, after.height)
+    );
 
     // Straightening it again finds nothing left to do.
     assert_eq!(s.deskew_page(id, 0, 0.15).unwrap(), crate::deskew::Deskewed::AlreadyStraight);
@@ -11877,18 +11882,9 @@ fn a_page_with_recognised_text_is_straightened_and_keeps_it() {
     let id = open_ruled(&mut s, 2.0);
     // A searchable scan: the invisible words are part of what the page draws, so turning the
     // page turns them too. Straightening it used to be refused for exactly this reason.
-    let word = PlacedWord {
-        text: "HELLO".into(),
-        origin: [40.0, 40.0],
-        across: [60.0, 0.0],
-        up: [0.0, 20.0],
-        confidence: None,
-        source: "ocrs".into(),
-    };
-    assert_eq!(
-        s.apply_ocr(id, &[OcrPage { page: 0, words: vec![word], already_on_page: 0, skipped: None, notes: Vec::new() }]).unwrap(),
-        1
-    );
+    let word =
+        PlacedWord { text: "HELLO".into(), origin: [40.0, 40.0], across: [60.0, 0.0], up: [0.0, 20.0], confidence: None, source: "ocrs".into() };
+    assert_eq!(s.apply_ocr(id, &[OcrPage { page: 0, words: vec![word], already_on_page: 0, skipped: None, notes: Vec::new() }]).unwrap(), 1);
     let before = s.get(id).unwrap().info.pages[0].clone();
     let words = page_texts(&s, id);
     assert!(words[0].contains("HELLO"), "{words:?}");
@@ -11957,10 +11953,7 @@ fn transform_page_content_keeps_the_words_after_a_slight_turn() {
     // both, or the scan is straight and its searchable words are not.
     let word =
         PlacedWord { text: "HELLO".into(), origin: [40.0, 40.0], across: [60.0, 0.0], up: [0.0, 20.0], confidence: None, source: "ocrs".into() };
-    assert_eq!(
-        s.apply_ocr(id, &[OcrPage { page: 0, words: vec![word], already_on_page: 0, skipped: None, notes: Vec::new() }]).unwrap(),
-        1
-    );
+    assert_eq!(s.apply_ocr(id, &[OcrPage { page: 0, words: vec![word], already_on_page: 0, skipped: None, notes: Vec::new() }]).unwrap(), 1);
     let before = s.get(id).unwrap().info.pages[0].clone();
     let words = page_texts(&s, id);
     assert!(words[0].contains("HELLO"), "{words:?}");

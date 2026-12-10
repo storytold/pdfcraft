@@ -33,7 +33,6 @@ pub enum Deskewed {
     Unmeasured,
 }
 
-
 /// The best angle within ±0.25° of `coarse`, scoring every offset from `coarse` itself: the
 /// search base never moves, so a step that wins cannot shift the offsets still to be tried.
 fn refine_angle(coarse: f64, coarse_score: f64, score: impl Fn(f64) -> f64) -> (f64, f64) {
@@ -125,7 +124,6 @@ fn estimate_skew_by_edges(rgba: &[u8], w: u32, h: u32) -> Option<(f64, f64)> {
     Some((angle, best_score / flat))
 }
 
-
 /// What the text estimator had to say about a page.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum TextHint {
@@ -206,15 +204,16 @@ impl DeskewInputs {
             }
         } else {
             let next = std::sync::atomic::AtomicUsize::new(0);
-            let slots: Vec<std::sync::Mutex<Option<Prepared>>> =
-                (0..self.pages.len()).map(|_| std::sync::Mutex::new(None)).collect();
+            let slots: Vec<std::sync::Mutex<Option<Prepared>>> = (0..self.pages.len()).map(|_| std::sync::Mutex::new(None)).collect();
             std::thread::scope(|scope| {
                 for _ in 0..threads {
-                    scope.spawn(|| loop {
-                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some(input) = self.pages.get(i) else { return };
-                        let prepared = prepare_page(input, self.min_angle);
-                        *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(prepared);
+                    scope.spawn(|| {
+                        loop {
+                            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let Some(input) = self.pages.get(i) else { return };
+                            let prepared = prepare_page(input, self.min_angle);
+                            *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(prepared);
+                        }
                     });
                 }
             });
@@ -257,7 +256,11 @@ fn prepare_page(input: &PageInputs, min_angle: f64) -> Prepared {
     let image = match pdfcraft_ocr::OcrImage::new(shot.width, shot.height, shot.rgba.to_vec()) {
         Ok(image) => image,
         Err(e) => {
-            return Prepared { page: input.page, outcome: Deskewed::Unmeasured, error: Some(format!("the page could not be read as a picture: {e}")) };
+            return Prepared {
+                page: input.page,
+                outcome: Deskewed::Unmeasured,
+                error: Some(format!("the page could not be read as a picture: {e}")),
+            };
         }
     };
     let angle = match measure(&image) {
@@ -359,7 +362,13 @@ impl Session {
     }
 
     /// Straighten `pages`: measure them all first, then put them back one by one.
-    pub fn deskew_pages(&mut self, id: DocId, pages: &[usize], min_angle: f64, threads: usize) -> Result<Vec<(usize, Deskewed, Option<String>)>, EditError> {
+    pub fn deskew_pages(
+        &mut self,
+        id: DocId,
+        pages: &[usize],
+        min_angle: f64,
+        threads: usize,
+    ) -> Result<Vec<(usize, Deskewed, Option<String>)>, EditError> {
         let prepared = self.prepare_deskew(id, pages, min_angle, threads)?;
         let mut out = Vec::with_capacity(prepared.len());
         for page in prepared {
@@ -416,7 +425,6 @@ mod tests {
         let config = deskew_render_config(&None);
         assert!(config.hide_comments, "a markup's ink must not vote on the skew of the text under it");
     }
-
 
     #[test]
     fn the_two_readings_have_to_agree_when_the_text_is_unsure() {

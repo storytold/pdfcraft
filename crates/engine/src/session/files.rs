@@ -49,7 +49,12 @@ impl Session {
 
     /// Create image pages centred on a page of `size` points, without resampling (used to keep a
     /// straightened sheet on the page it came from).
-    pub fn create_from_images_centred(&self, images: &[(String, Vec<u8>)], resolution: ImageResolution, size: (f64, f64)) -> Result<Arc<Vec<u8>>, EditError> {
+    pub fn create_from_images_centred(
+        &self,
+        images: &[(String, Vec<u8>)],
+        resolution: ImageResolution,
+        size: (f64, f64),
+    ) -> Result<Arc<Vec<u8>>, EditError> {
         self.write_new(&pdfcraft_create::from_images_centred(images, resolution, size)?)
     }
 

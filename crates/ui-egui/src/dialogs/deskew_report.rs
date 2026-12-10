@@ -38,13 +38,11 @@ impl StackDialog for DeskewReport {
 
     fn show(&mut self, ui: &mut Ui, _stack: &DialogStack) -> Option<DialogResult<()>> {
         let text = self.text.lock().map(|t| t.clone()).unwrap_or_default();
-        let shown = Dialog::new(tl!("Straighten pages"))
-            .buttons([FooterButton::new(tl!("Done"), DialogRole::Accept)])
-            .show(ui, |ui, _| {
-                Stack::new().show(ui, |ui, _| {
-                    Text::new(text.clone()).show(ui);
-                });
+        let shown = Dialog::new(tl!("Straighten pages")).buttons([FooterButton::new(tl!("Done"), DialogRole::Accept)]).show(ui, |ui, _| {
+            Stack::new().show(ui, |ui, _| {
+                Text::new(text.clone()).show(ui);
             });
+        });
         shown.output.result(|| ())
     }
 }
