@@ -8,6 +8,8 @@ use super::*;
 mod mark_transactions;
 #[path = "paragraph_grouping_tests.rs"]
 mod paragraph_grouping;
+#[path = "restack_tests.rs"]
+mod restack_tests;
 
 /// Three pages: an upright page with content that leaves the graphics state changed (an
 /// unbalanced `cm`), a page rotated 90° and one with inherited, shared resources.

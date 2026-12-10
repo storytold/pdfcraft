@@ -45,6 +45,14 @@ impl ObjectSelection {
         self.selected.get(index).map(|o| o.target)
     }
 
+    /// Keep the selection across a restack: the edit only moves the drawings in the page's paint
+    /// order, so the same objects are remapped by their unchanged geometry and text.
+    pub(crate) fn keep_after_restack(&mut self) {
+        if !self.selected.is_empty() {
+            self.pending = Some(self.selected.clone());
+        }
+    }
+
     /// The page and references of the objects selected together, if any: what Copy and Cut take.
     pub(crate) fn selection(&self) -> Option<(usize, Vec<ObjectTarget>)> {
         self.page.filter(|_| !self.selected.is_empty()).map(|page| (page, self.selected.iter().map(|o| o.target).collect()))
