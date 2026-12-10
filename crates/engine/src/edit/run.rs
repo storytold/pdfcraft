@@ -171,6 +171,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::RegisterTextFont { .. }
         | Edit::EditPageImage { .. }
         | Edit::DeletePageGraphic { .. }
+        | Edit::DeletePageGraphics { .. }
         | Edit::ResizePageGraphic { .. }
         | Edit::Flatten { .. }
         | Edit::FlattenFillSign => {
@@ -955,6 +956,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         Edit::EnhanceScan { images } => crate::scan_clean::write_back(doc, images)?,
         Edit::EditPageImage { page, index, change } => run_edit_page_image(doc, *page, *index, change)?,
         Edit::DeletePageGraphic { page, index } => pdfcraft_edit::delete_graphic(doc, *page, *index)?,
+        Edit::DeletePageGraphics { page, indexes } => pdfcraft_edit::delete_graphics(doc, *page, indexes)?,
         Edit::ResizePageGraphic { page, index, rect } => pdfcraft_edit::resize_graphic(doc, *page, *index, *rect)?,
         Edit::MoveObjects { page, objects, offset } => pdfcraft_edit::move_objects(doc, *page, objects, *offset)?,
         Edit::DeleteObjects { page, objects } => crate::object_clip::delete(doc, *page, objects, |doc, edit| run_edit(doc, edit, cx))?,

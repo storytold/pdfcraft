@@ -328,7 +328,7 @@ impl Edit {
                 ImageEdit::RemoveCrop => "Remove crop",
                 ImageEdit::Ungroup => "Ungroup artwork",
             }),
-            Edit::DeletePageGraphic { .. } => Label::of("Delete graphic"),
+            Edit::DeletePageGraphic { .. } | Edit::DeletePageGraphics { .. } => Label::of("Delete graphic"),
             Edit::ResizePageGraphic { .. } => Label::of("Resize graphic"),
             Edit::AddHeaderFooter { replace: false, .. } => Label::of("Add header & footer"),
             Edit::AddHeaderFooter { .. } | Edit::UpdateHeaderFooter { .. } => Label::of("Update header & footer"),

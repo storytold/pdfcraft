@@ -537,6 +537,12 @@ pub enum Edit {
         page: usize,
         index: usize,
     },
+    /// Delete several inline vector graphics on `page` in one rewrite: the indexes are all
+    /// resolved against the original content, so regrouping after one removal cannot move another.
+    DeletePageGraphics {
+        page: usize,
+        indexes: Vec<usize>,
+    },
     /// Resize one inline vector graphic on `page` (index from `Document::page_graphics`) so its
     /// box becomes `rect` (user space). Stroke widths and colours keep their size.
     ResizePageGraphic {

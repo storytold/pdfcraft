@@ -456,8 +456,18 @@ impl Automation {
                 return Err(failed("the document changed; call object_list again before deleting"));
             }
         }
+        // Validate against the inventory that issued the reference: when `object_list` omits the
+        // graphics (too many of them), it issues no graphic indexes and a delete must not guess.
+        let inventory = doc.object_inventory(page).map_err(failed)?;
+        if inventory.graphics_omitted {
+            return Err(failed(format!("page {} lists too many graphics to delete by index; call object_list again", page + 1)));
+        }
         let graphics = doc.page_graphics(page);
-        let graphic = graphics.get(index).ok_or_else(|| bad(format!("page {} has no graphic {}; call object_list again", page + 1, index + 1)))?;
+        let count = inventory.objects.iter().filter(|o| o.target.kind == pdfcraft_engine::ObjectKind::Graphic).count();
+        let graphic = graphics
+            .get(index)
+            .filter(|_| index < count)
+            .ok_or_else(|| bad(format!("page {} has no graphic {}; call object_list again", page + 1, index + 1)))?;
         let info = doc.info.pages.get(page).ok_or_else(|| bad("the page no longer exists"))?;
         let rect = crate::comments::rect_to_view(info, graphic.rect.map(|v| v as f32));
         let mut out = self.apply(a, Edit::DeletePageGraphic { page, index })?;
@@ -493,10 +503,16 @@ impl Automation {
         }
         let info = doc.info.pages.get(page).ok_or_else(|| bad("the page no longer exists"))?;
         let user = crate::comments::rect_to_user(info, rect);
-        let view = crate::comments::rect_to_view(info, user.map(|v| v as f32));
         let mut out = self.apply(a, Edit::ResizePageGraphic { page, index, rect: user })?;
+        // Report where the graphic actually is now (clipped to the page), not the requested box.
+        let doc = self.doc(a)?;
+        let info = doc.info.pages.get(page).ok_or_else(|| bad("the page no longer exists"))?;
+        let placed = doc.page_graphics(page).get(index).map(|g| g.rect);
         out["index"] = json!(index + 1);
-        out["rect"] = json!(view.map(|v| (f64::from(v) * 100.0).round() / 100.0));
+        out["rect"] = match placed {
+            Some(rect) => json!(crate::comments::rect_to_view(info, rect.map(|v| v as f32)).map(|v| (f64::from(v) * 100.0).round() / 100.0)),
+            None => json!(null),
+        };
         Ok(out)
     }
 

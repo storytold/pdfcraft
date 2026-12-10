@@ -117,13 +117,19 @@ pub fn object_inventory(doc: &Document, page: usize) -> Result<ObjectInventory, 
     let mut graphics_omitted = false;
     match crate::graphics::page_graphics(doc, page) {
         Ok(graphics) if objects.len().saturating_add(graphics.len()) <= MAX_PAGE_OBJECTS => {
-            for (index, graphic) in graphics.into_iter().enumerate() {
-                objects.push(EditableObject {
-                    target: ObjectTarget { kind: ObjectKind::Graphic, index },
-                    rect: graphic.rect,
-                    content_type: "graphic",
-                    text: None,
-                });
+            // One unlistable graphic must not take the page's text and images with it: leave the
+            // graphics out (and say so) while keeping the rest.
+            if graphics.iter().all(|g| valid_rect(g.rect)) {
+                for (index, graphic) in graphics.into_iter().enumerate() {
+                    objects.push(EditableObject {
+                        target: ObjectTarget { kind: ObjectKind::Graphic, index },
+                        rect: graphic.rect,
+                        content_type: "graphic",
+                        text: None,
+                    });
+                }
+            } else {
+                graphics_omitted = true;
             }
         }
         _ => graphics_omitted = true,

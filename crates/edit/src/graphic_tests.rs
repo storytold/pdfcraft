@@ -42,7 +42,9 @@ fn moving_a_path_and_a_scope_together_leaves_the_caption() {
     assert_eq!(all.len(), 2);
     move_objects(&mut doc, 0, &all, [15.0, 0.0]).unwrap();
     let doc = reopen(&doc);
-    for ((text, rect), (text2, rect2)) in before.iter().zip(lines(&doc)) {
+    let after = lines(&doc);
+    assert_eq!(before.len(), after.len(), "every caption line survives: {before:?} -> {after:?}");
+    for ((text, rect), (text2, rect2)) in before.iter().zip(after) {
         assert_eq!(*text, text2);
         assert!(close(*rect, rect2), "{text} moved: {rect:?} -> {rect2:?}");
     }
@@ -113,7 +115,8 @@ fn resizing_a_stroked_graphic_keeps_its_line_width() {
     assert!(ops.iter().any(|op| op.is("w") && op.operands.first().and_then(Object::as_f64) == Some(4.0)));
     let xs: Vec<f64> = ops.iter().filter(|op| op.is("m") || op.is("l")).filter_map(|op| op.operands.first().and_then(Object::as_f64)).collect();
     assert!(xs.iter().any(|x| (x - 200.0).abs() < 1e-6) && xs.iter().all(|x| (100.0..=200.0).contains(x)), "{xs:?}");
-    assert!(close(page_graphics(&doc, 0).unwrap()[0].rect, [100.0, 100.0, 200.0, 120.0]));
+    // The listed box includes the stroke's reach (half of `4 w`) on every side.
+    assert!(close(page_graphics(&doc, 0).unwrap()[0].rect, [98.0, 98.0, 202.0, 122.0]));
 
     // A clip of its own can't follow a rewritten path: refused.
     let mut doc = text_page("q 10 10 200 200 re W n 5 w 20 20 50 50 re S Q");
@@ -202,15 +205,22 @@ fn deleting_a_shared_path_keeps_the_state_around_it() {
 #[test]
 fn deleting_a_graphic_keeps_marked_content_balanced() {
     let content =
-        "q /Div <</MCID 0>> BDC 0 0 60 60 re f Q q 1 0 0 1 10 10 cm /P <</MCID 1>> BDC 0 0 20 20 re f EMC Q BT /F1 12 Tf 50 600 Td (T) Tj ET";
+        "q /Div <</MCID 0>> BDC 0 0 60 60 re f Q q 1 0 0 1 10 10 cm /P <</MCID 1>> BDC 0 0 20 20 re f EMC EMC Q BT /F1 12 Tf 50 600 Td (T) Tj ET";
     let mut doc = text_page(content);
     let before = page_content_bytes(&doc, 0);
-    let tags = |bytes: &[u8]| String::from_utf8_lossy(bytes).split_whitespace().filter(|t| matches!(*t, "BDC" | "EMC")).count();
-    assert_eq!(tags(&before), 3, "{}", String::from_utf8_lossy(&before));
+    let tags = |bytes: &[u8]| {
+        String::from_utf8_lossy(bytes)
+            .split_whitespace()
+            .filter(|t| matches!(*t, "BDC" | "EMC"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let expected = tags(&before);
+    assert_eq!(expected.iter().filter(|t| *t == "BDC").count(), expected.iter().filter(|t| *t == "EMC").count(), "the fixture is balanced");
     delete_graphic(&mut doc, 0, 1).unwrap();
     let doc = reopen(&doc);
     let after = page_content_bytes(&doc, 0);
-    assert_eq!(tags(&after), tags(&before), "marked content stays balanced: {}", String::from_utf8_lossy(&after));
+    assert_eq!(tags(&after), expected, "marked content keeps its operators: {}", String::from_utf8_lossy(&after));
     let graphics = page_graphics(&doc, 0).unwrap();
     assert_eq!(graphics.len(), 1, "{graphics:?}");
     assert!(close(graphics[0].rect, [0.0, 0.0, 60.0, 60.0]), "{:?}", graphics[0].rect);

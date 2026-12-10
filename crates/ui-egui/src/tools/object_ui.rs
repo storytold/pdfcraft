@@ -148,11 +148,11 @@ impl ObjectSelection {
                 for old in expected {
                     let mut matches = inventory.iter().filter(|o| {
                         let near = |r: [f64; 4]| o.rect.iter().zip(r).all(|(a, b)| (a - b).abs() < 0.01);
-                        if by_index && old.target.kind == ObjectKind::Graphic {
+                        if by_index && old.target.kind == ObjectKind::Graphic && o.target.kind == ObjectKind::Graphic {
                             // The graphic is the same drawing; its listed box is the one it asked for
-                            // cut to the crop box (and any clip), so it lies inside it.
-                            return o.target == old.target
-                                && o.rect[0] >= old.rect[0] - 0.01
+                            // cut to the crop box (and any clip), so it lies inside it. Match by box,
+                            // not by index: a resize may have regrouped the page's graphics.
+                            return o.rect[0] >= old.rect[0] - 0.01
                                 && o.rect[1] >= old.rect[1] - 0.01
                                 && o.rect[2] <= old.rect[2] + 0.01
                                 && o.rect[3] <= old.rect[3] + 0.01;
@@ -654,7 +654,7 @@ pub(crate) fn page_parts(
             out.extend(graphics.into_iter().filter_map(|o| {
                 let r = screen(&xf, info, page, o).expand(2.0).intersect(placed.rect);
                 r.is_positive().then(|| {
-                    PagePart::new(Owner::Graphic { index: o.target.index }, page, HitShape::Rect(r), PageLayer::Graphic).cursor(CursorIcon::Move)
+                    PagePart::new(Owner::Graphic { index: o.target.index }, page, HitShape::Rect(r), PageLayer::Graphic).cursor(CursorIcon::Move).focusable()
                 })
             }));
         }
@@ -677,9 +677,15 @@ pub(crate) fn objects_press(session: &mut PageSession, doc: &Document, _info: &D
         PressPhase::Down { .. } => {
             // A press on an inline vector graphic selects it alone; a drag from there moves it.
             if let Owner::Graphic { index } = press.owner {
+                // A paragraph open for typing is applied before the graphic takes the press; simply
+                // dropping its editor would lose the passage typed so far.
+                let commit = session.line_editor.take_if(|ed| ed.has_changes()).and_then(crate::edit_text_ui::finished_edit);
                 leave_single(session);
                 session.objects.select_graphic(doc, page, index);
                 session.pending_page = Some((page, None));
+                if commit.is_some() {
+                    return commit;
+                }
             }
             if let Owner::Frame { block, .. } = press.owner {
                 let object = session

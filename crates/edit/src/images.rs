@@ -2362,9 +2362,8 @@ fn image_scopes_of(
         }
         match op.op.as_slice() {
             b"q" => {
-                if stack.len() >= 256 {
-                    return Err(EditError::Invalid("the image graphics state is nested too deeply".into()));
-                }
+                // Deep nesting elsewhere on the page must not block a bare image's move: keep
+                // reading, with the operator count as the bound.
                 stack.push(Scope {
                     start: index,
                     matrix,
@@ -2863,7 +2862,9 @@ pub(crate) fn translate_images(doc: &mut Document, page: usize, indexes: &[usize
         let existing = ops.get(at).filter(|op| op.is("cm")).and_then(|op| op.nums::<6>()).map(Matrix);
         match existing {
             Some(cm) => {
-                let folded = local.then(&cm);
+                // An in-scope `cm` is applied before the local translation (as the editor-crop
+                // path folds it); `local.then(&cm)` would scale the translation too.
+                let folded = cm.then(&local);
                 if !folded.0.iter().all(|v| v.is_finite() && v.abs() <= 1e12) {
                     return Err(EditError::Invalid("the image move is too large".into()));
                 }

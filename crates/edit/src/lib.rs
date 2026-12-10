@@ -53,7 +53,7 @@ pub use objects::{
 mod flatten;
 pub use flatten::{flatten, flatten_fill_sign};
 pub mod graphics;
-pub use graphics::{MAX_PAGE_GRAPHICS, PageGraphic, delete_graphic, page_graphics, resize_graphic};
+pub use graphics::{MAX_PAGE_GRAPHICS, PageGraphic, delete_graphic, delete_graphics, page_graphics, resize_graphic};
 pub mod images;
 mod ungroup;
 pub use images::{ArrangeOrder, ImageChange, PageImage, change_image, page_images, reading_images, rect_to_rect, turn_about_centre, turn_by_degrees};

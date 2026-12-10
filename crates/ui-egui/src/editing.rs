@@ -1216,7 +1216,8 @@ fn content_page(edit: &Edit) -> Option<usize> {
         | Edit::ReplaceImage { page, .. }
         | Edit::PasteObjects { page, .. }
         | Edit::ResizePageGraphic { page, .. }
-        | Edit::DeletePageGraphic { page, .. } => Some(*page),
+        | Edit::DeletePageGraphic { page, .. }
+        | Edit::DeletePageGraphics { page, .. } => Some(*page),
         _ => None,
     }
 }
