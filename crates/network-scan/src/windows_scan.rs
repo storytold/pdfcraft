@@ -538,6 +538,8 @@ mod tests {
     }
     #[test]
     fn windows_callback_counts_files_while_an_incomplete_file_reports_bytes() {
+        use std::os::windows::fs::FileTimesExt;
+
         let dir = tempfile::tempdir().unwrap();
         let count = Arc::new(AtomicU32::new(0));
         let callback = file_counter(count.clone());
@@ -545,9 +547,16 @@ mod tests {
         fs::write(&path, vec![0; 2048]).unwrap();
         assert_eq!(spool_measurement(dir.path(), &count, 0), (0, 2048));
         callback.Invoke(None, 1).unwrap();
-        std::thread::sleep(Duration::from_millis(30));
-        fs::write(dir.path().join("second.tmp"), vec![0; 512]).unwrap();
+        let second = dir.path().join("second.tmp");
+        fs::write(&second, vec![0; 512]).unwrap();
         assert_eq!(spool_measurement(dir.path(), &count, 2048), (1, 2560));
+        let created = fs::metadata(&second).unwrap().created().unwrap();
+        let set_first_created = |time| {
+            fs::File::options().write(true).open(&path).unwrap().set_times(fs::FileTimes::new().set_created(time)).unwrap();
+        };
+        set_first_created(created);
+        assert!(completed_paths(dir.path(), count.load(Ordering::Acquire)).unwrap().is_empty());
+        set_first_created(created - Duration::from_secs(60));
         let completed = completed_paths(dir.path(), count.load(Ordering::Acquire)).unwrap();
         assert_eq!(completed.as_slice(), std::slice::from_ref(&path));
         callback.Invoke(None, 0).unwrap();
