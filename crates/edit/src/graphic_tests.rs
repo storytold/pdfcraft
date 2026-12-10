@@ -125,6 +125,19 @@ fn resizing_a_stroked_graphic_keeps_its_line_width() {
     assert_eq!(bytes(&doc), before);
 }
 
+/// A resize fits every path's own stroke reach: after the rewrite the fill becomes the outermost
+/// path on one edge, and its lack of reach must not keep the old stroke's inset.
+#[test]
+fn resizing_a_group_fits_each_paths_own_stroke_reach() {
+    let mut doc = text_page("q 100 100 100 20 re f 40 w 160 100 30 20 re S Q");
+    assert!(close(page_graphics(&doc, 0).unwrap()[0].rect, [100.0, 80.0, 210.0, 140.0]));
+    resize_graphic(&mut doc, 0, 0, [100.0, 80.0, 310.0, 140.0]).unwrap();
+    let doc = reopen(&doc);
+    let after = page_graphics(&doc, 0).unwrap();
+    assert_eq!(after.len(), 1, "{after:?}");
+    assert!(close(after[0].rect, [100.0, 80.0, 310.0, 140.0]), "{:?}", after[0].rect);
+}
+
 /// A clip shared with later content stays where it is when the icon in it moves.
 #[test]
 fn moving_an_icon_keeps_a_clip_shared_with_a_badge() {
