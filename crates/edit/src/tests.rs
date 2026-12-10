@@ -10449,6 +10449,65 @@ fn a_range_weight_with_a_paragraph_font_resource_is_refused() {
     assert!(lines.iter().any(|line| line.text == "Original" && line.font == "F4"), "{lines:?}");
 }
 
+/// #7275 review: a range's face is checked against the paragraph's resource, which draws every
+/// glyph, not against the source run: on a bold source, `bold: true` asked of a regular resource
+/// is refused, and a range font is refused the same way unless the resource is that face.
+#[test]
+fn a_range_face_is_checked_against_the_paragraph_resource_not_the_source() {
+    let range = |family, bold| RangeStyle {
+        range: 0..4,
+        family,
+        bold,
+        italic: None,
+        resource: None,
+        size: None,
+        color: None,
+        underline: None,
+        char_spacing: None,
+        scale: None,
+    };
+    // F1 is Helvetica-Bold here; F4 is regular Helvetica.
+    let with_f4 = |range| BlockStyle { resource: Some("F4".into()), ranges: vec![range], ..Default::default() };
+    for refused in [range(None, Some(true)), range(Some((added::Family::Helvetica, false, true)), None)] {
+        let mut doc = styled_text_page("Helvetica-Bold");
+        let before = page_content_bytes(&doc, 0);
+        let Err(EditError::Invalid(message)) = text::rewrite_block(&mut doc, 0, 0, Some("Original"), &with_f4(refused.clone())) else {
+            panic!("{refused:?} must not be accepted and drawn in the paragraph's regular resource");
+        };
+        assert!(message.contains("F4") && message.contains("font_resource on the range"), "{message}");
+        assert_eq!(page_content_bytes(&doc, 0), before, "a refused range changes nothing");
+    }
+    // A face the resource already is draws as asked.
+    for kept in [range(None, Some(false)), range(Some((added::Family::Helvetica, false, false)), None)] {
+        let mut doc = styled_text_page("Helvetica-Bold");
+        text::rewrite_block(&mut doc, 0, 0, Some("Original"), &with_f4(kept.clone())).unwrap();
+        let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+        assert!(lines.iter().any(|line| line.text == "Original" && line.font == "F4"), "{kept:?}: {lines:?}");
+    }
+}
+
+/// #7275 review: a range that names a font gets that standard face even when the source already
+/// names the same face, as it did before range-only weights; the source's own widths may differ.
+#[test]
+fn a_range_naming_the_source_face_still_gets_the_standard_face() {
+    let mut doc = text_page("BT /F1 10 Tf 100 700 Td (Wide text) Tj ET");
+    let range = RangeStyle {
+        range: 0..4,
+        family: Some((added::Family::Helvetica, false, false)),
+        bold: None,
+        italic: None,
+        resource: None,
+        size: None,
+        color: None,
+        underline: None,
+        char_spacing: None,
+        scale: None,
+    };
+    text::rewrite_block(&mut doc, 0, 0, None, &BlockStyle { ranges: vec![range], ..Default::default() }).unwrap();
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    assert!(lines.iter().any(|line| line.text.starts_with("Wide") && line.font != "F1"), "{lines:?}");
+}
+
 #[test]
 fn image_selection_bounds_respect_clips_and_restore_graphics_state() {
     let mut doc = image_page();
