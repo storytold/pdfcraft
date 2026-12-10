@@ -255,3 +255,34 @@ fn several_objects_delete_last_first() {
     .unwrap();
     assert_eq!(order, [('t', 3), ('t', 1), ('i', 0), ('a', 2), ('a', 0)]);
 }
+
+/// A restack that moves nothing is not an edit: no undo step, the redo steps stay, nothing is
+/// unsaved.
+#[test]
+fn a_restack_that_moves_nothing_leaves_the_history_alone() {
+    let mut s = Session::new();
+    let id = s
+        .open_new(
+            "paragraphs.pdf",
+            pdf(&[("BT /F1 12 Tf 20 300 Td (First) Tj ET BT /F1 12 Tf 20 200 Td (Second) Tj ET BT /F1 12 Tf 20 100 Td (Third) Tj ET", "<< >>")], &[]),
+        )
+        .unwrap();
+    let object = |index| crate::ObjectTarget { kind: ObjectKind::Text, index };
+    // Something to redo: one real restack, undone.
+    s.apply(id, Edit::RestackObject { page: 0, object: object(0), direction: crate::Restack::Front }).unwrap();
+    s.undo(id).unwrap();
+    s.doc_mut(id).unwrap().dirty = false;
+    let (undo, redo) = (s.get(id).unwrap().undo_depth(), s.get(id).unwrap().can_redo().map(str::to_owned));
+    assert!(redo.is_some());
+    // Already at the front, already at the back.
+    s.apply(id, Edit::RestackObject { page: 0, object: object(2), direction: crate::Restack::Front }).unwrap();
+    s.apply(id, Edit::RestackObjects { page: 0, objects: vec![object(0)], direction: crate::Restack::Back }).unwrap();
+    let doc = s.get(id).unwrap();
+    assert_eq!(doc.undo_depth(), undo, "no undo step for a restack that moved nothing");
+    assert_eq!(doc.can_redo().map(str::to_owned), redo, "the redo steps were dropped");
+    assert!(!doc.dirty, "the document was marked unsaved");
+    // A real one is still an edit.
+    s.apply(id, Edit::RestackObject { page: 0, object: object(0), direction: crate::Restack::Front }).unwrap();
+    assert_eq!(s.get(id).unwrap().undo_depth(), undo + 1);
+    assert!(s.get(id).unwrap().dirty);
+}

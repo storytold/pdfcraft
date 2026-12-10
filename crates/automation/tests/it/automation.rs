@@ -16564,3 +16564,69 @@ fn image_pages_go_on_a_chosen_paper_size_through_every_create_tool() {
     assert!(close(image_page, A4) || close(image_page, (A4.1, A4.0)), "the image page did go on the sheet: {image_page:?}");
     assert!(pages.len() > 2, "all three sources contributed pages: {}", pages.len());
 }
+
+#[test]
+fn objects_restack_through_tools_with_generation_undo_and_a_refusal() {
+    use pdfcraft_cos::{Dict, Document, Object, Stream, write_full};
+    let dir = workdir("object-restack");
+    let mut cos = Document::open(std::sync::Arc::new(fixture(1))).unwrap();
+    let page = pdfcraft_model::pages(&cos)[0].clone();
+    // Three paragraphs; restacking changes their paint order.
+    let content = "BT /F1 12 Tf 20 300 Td (First) Tj ET \
+                   BT /F1 12 Tf 20 200 Td (Second) Tj ET \
+                   BT /F1 12 Tf 20 100 Td (Keep me) Tj ET";
+    let contents = cos.add(Object::Stream(Stream::flate(Dict::new(), content.as_bytes())));
+    cos.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Ref(contents))).unwrap();
+    std::fs::write(dir.join("restack.pdf"), write_full(&cos, &Default::default()).unwrap()).unwrap();
+
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"restack.pdf"}))["doc"].as_u64().unwrap();
+    let before = ok(&mut a, "object_list", json!({"doc":doc,"page":1}));
+    assert_eq!(before["count"], 3);
+    let first = before["objects"].as_array().unwrap().iter().find(|o| o["text"] == "First").unwrap().clone();
+    let order = |v: &serde_json::Value| -> Vec<String> {
+        v["objects"].as_array().unwrap().iter().filter_map(|o| o["text"].as_str().map(str::to_owned)).collect()
+    };
+    let texts = order(&before);
+
+    // A bad reference, direction or generation changes nothing.
+    for args in [
+        json!({"doc":doc,"page":1,"kind":"text","index":99,"direction":"front"}),
+        json!({"doc":doc,"page":1,"kind":"path","index":1,"direction":"front"}),
+        json!({"doc":doc,"page":1,"kind":"text","index":first["index"],"direction":"sideways"}),
+        json!({"doc":doc,"page":1,"kind":"text","index":first["index"],"direction":"front","generation":before["generation"].as_u64().unwrap()+1}),
+    ] {
+        assert!(a.call("object_restack", &args).is_err(), "{args}");
+        assert_eq!(ok(&mut a, "object_list", json!({"doc":doc,"page":1})), before, "a refusal changes nothing");
+    }
+
+    let moved = ok(
+        &mut a,
+        "object_restack",
+        json!({"doc":doc,"page":1,"generation":before["generation"],"kind":"text","index":first["index"],"direction":"forward"}),
+    );
+    assert_eq!(moved["direction"], "forward");
+    let after = ok(&mut a, "object_list", json!({"doc":doc,"page":1}));
+    assert_eq!(after["count"], 3, "nothing is lost or duplicated");
+    assert_ne!(order(&after), texts, "the paint order changed");
+    assert!(page_text(&mut a, doc)[0].contains("Keep me"));
+
+    ok(&mut a, "edit_undo", json!({"doc":doc}));
+    assert_eq!(order(&ok(&mut a, "object_list", json!({"doc":doc,"page":1}))), texts, "undo restores the order");
+    ok(&mut a, "edit_redo", json!({"doc":doc}));
+    ok(&mut a, "object_restack", json!({"doc":doc,"page":1,"kind":"text","index":first["index"],"direction":"front"}));
+    // Several references move as one group, keeping their own order; bad groups change nothing.
+    let listed = ok(&mut a, "object_list", json!({"doc":doc,"page":1}));
+    let pair: Vec<_> = listed["objects"].as_array().unwrap().iter().take(2).map(|o| json!({"kind":o["kind"],"index":o["index"]})).collect();
+    for bad in [json!([]), json!([pair[0], json!({"kind":"graphic","index":99})])] {
+        assert!(a.call("object_restack", &json!({"doc":doc,"page":1,"objects":bad,"direction":"back"})).is_err(), "{bad}");
+        assert_eq!(ok(&mut a, "object_list", json!({"doc":doc,"page":1})), listed, "a refused group changes nothing");
+    }
+    let grouped = ok(&mut a, "object_restack", json!({"doc":doc,"page":1,"objects":pair,"direction":"back"}));
+    assert_eq!(grouped["direction"], "back");
+    assert_eq!(ok(&mut a, "object_list", json!({"doc":doc,"page":1}))["count"], 3, "the group is not duplicated");
+    ok(&mut a, "doc_save", json!({"doc":doc,"path":"out/restacked.pdf"}));
+    let reopened = ok(&mut a, "doc_open", json!({"path":"out/restacked.pdf"}))["doc"].as_u64().unwrap();
+    assert_eq!(ok(&mut a, "object_list", json!({"doc":reopened,"page":1}))["count"], 3);
+    assert!(page_text(&mut a, reopened)[0].contains("Keep me"));
+}
