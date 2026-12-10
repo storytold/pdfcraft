@@ -211,7 +211,10 @@ fn same_key(path: &Path) -> String {
     #[cfg(target_arch = "wasm32")]
     let resolved = path.to_path_buf();
 
+    #[cfg(windows)]
     let raw = resolved.to_string_lossy().replace('\\', "/");
+    #[cfg(not(windows))]
+    let raw = resolved.to_string_lossy();
     let raw = raw.strip_prefix("//?/").unwrap_or(&raw);
     let mut parts: Vec<String> = Vec::new();
     for segment in raw.split('/') {
