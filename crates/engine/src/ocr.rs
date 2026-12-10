@@ -170,6 +170,24 @@ const SHEET: f32 = 842.0;
 /// pixels (#1848), with room for rounding the page box to whole points.
 const PIXEL_BOX: f32 = 1.01;
 
+/// The scale the renderer draws a `width` × `height` pt page at when asked for `scale`: its own
+/// caps ([`pdfcraft_render::effective_scale`]), then lowered until the sides, rounded up to whole
+/// pixels as it rounds them ([`pdfcraft_render::device_pixels`]), fit its pixel budget. A page
+/// capped by area can be a row and a column over it once rounded, and the renderer refuses it.
+fn rendered_scale(width: f32, height: f32, scale: f32) -> f32 {
+    use pdfcraft_render::{MAX_PIXELS, MAX_SIDE, device_pixels};
+    let side = |pt: f32, s: f32| u64::from(device_pixels(pt, s).min(MAX_SIDE as u32));
+    let mut s = pdfcraft_render::effective_scale(width, height, scale);
+    // A row and a column are at most 16385 pixels, 0.03 % of the budget: two steps at most.
+    for _ in 0..16 {
+        if side(width, s) * side(height, s) <= MAX_PIXELS as u64 {
+            break;
+        }
+        s *= 0.9999;
+    }
+    s
+}
+
 /// The text of `page`'s own: its glyphs, without the words drawn as outlines or pictures that only
 /// `/ActualText` names.
 pub(crate) fn own_text(r: &mut PageRenderer, page: usize) -> Result<pdfcraft_render::PageText, String> {
@@ -703,8 +721,15 @@ impl OcrJob {
     /// The pixels-per-point this job renders `page` at (the real render dpi is this times 72).
     /// The Verify screen uses it to express a region picked on its own preview in the pixels
     /// the job will actually read. A scan is read at its own resolution (enlarging it only
-    /// blurs the letters), at most the chosen one.
+    /// blurs the letters), at most the chosen one, and within the renderer's limits: this is the
+    /// scale the page is really rendered at, so a region maps onto the pixels read.
     pub fn render_scale(&self, page: usize) -> f32 {
+        let scale = self.chosen_scale(page);
+        self.infos.get(page).map_or(scale, |i| rendered_scale(i.width, i.height, scale))
+    }
+
+    /// The scale `page` is asked at, before the renderer's limits.
+    fn chosen_scale(&self, page: usize) -> f32 {
         let wanted = self.settings.dpi.clamp(72.0, 600.0) / 72.0;
         let Some(native) = self.native.get(page).copied().flatten() else { return wanted };
         // A scan finer than one pixel per point has a real paper size: a drawing on A1 or A0 is
@@ -2387,6 +2412,66 @@ mod tests {
         assert!(width < w * 3 / 4, "a lower chosen resolution still shrinks the scan: {width}");
         let job = s.ocr_job(pixels, &[], OcrSettings { dpi: 150.0, ..Default::default() }).unwrap();
         assert!(job.render_scale(0) < 1.0, "a page box in pixels is still measured as a sheet: {}", job.render_scale(0));
+    }
+
+    /// One `page` pt sheet covered by a blank scan of `image` pixels (1 bit, uncompressed).
+    fn scanned_sheet(page: [u32; 2], image: [u32; 2]) -> Vec<u8> {
+        let ([pw, ph], [iw, ih]) = (page, image);
+        let data = vec![0u8; iw.div_ceil(8) as usize * ih as usize];
+        let content = format!("q {pw} 0 0 {ph} 0 0 cm /Im0 Do Q");
+        let image = format!(
+            "<< /Type /XObject /Subtype /Image /Width {iw} /Height {ih} /ColorSpace /DeviceGray /BitsPerComponent 1 /Decode [1 0] /Length {} >>\nstream\n",
+            data.len()
+        );
+        let objs: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {pw} {ph}] /Contents 4 0 R /Resources << /XObject << /Im0 5 0 R >> >> >>")
+                .into_bytes(),
+            format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+            [image.into_bytes(), data, b"\nendstream".to_vec()].concat(),
+        ];
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            out.extend_from_slice(o);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+        for o in offsets {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+        out
+    }
+
+    /// #9498: a page at the renderer's limits is read at the scale it is really rendered at. A
+    /// sheet capped by area (2916 × 2880 pt scanned 8100 × 7900) is not pushed past the pixel
+    /// budget by rounding its sides up, which skipped the page; an A0 scanned at 200 dpi, drawn
+    /// 8192 pixels across, gets that scale, so a region near its right edge stays on the page.
+    #[test]
+    fn a_page_at_the_renderer_limits_is_read_at_the_scale_it_is_rendered_at() {
+        let mut s = Session::new();
+        let sheets = [
+            ("capped-by-area.pdf", [2916, 2880], [8100, 7900], [2600.0, 2500.0, 2900.0, 2860.0]),
+            ("a0.pdf", [3370, 2384], [9362, 6622], [3000.0, 1000.0, 3300.0, 1100.0]),
+        ];
+        for (name, page, image, region) in sheets {
+            let id = s.open(name, None, Arc::new(scanned_sheet(page, image)), None).unwrap();
+            let job = s.ocr_job(id, &[], OcrSettings { dpi: 200.0, ..Default::default() }).unwrap();
+            let scale = job.render_scale(0);
+            let mut r = PageRenderer::new(s.get(id).unwrap().bytes.clone(), RenderConfig::default());
+            let shot = r.render(RenderRequest { page: 0, scale, ..Default::default() });
+            assert!(shot.error.is_none(), "{name}: {:?}", shot.error);
+            let across = page[0] as f32 * scale;
+            assert!((shot.width as f32 - across).abs() <= 1.0, "{name}: {} pixels wide, {across} at the scale returned", shot.width);
+            let px = region.map(|v| v * scale);
+            let (w, h) = (shot.width, shot.height);
+            assert!(px[2] <= w as f32 && clamp_region(px, w, h).is_some(), "{name}: {px:?} on {w}x{h}");
+        }
     }
 
     /// The first and last letters of a line are read: ocrs' own 3-pixel margin clipped them at
