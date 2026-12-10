@@ -68,14 +68,14 @@ pub fn transform_page_content(doc: &mut Document, page: usize, m: [f64; 6]) -> R
 
 /// `first` composed with `then` (`first × then`, the PDF row-vector convention): a point is
 /// placed by `first` and then by `then`.
-fn followed(first: [f64; 6], then: [f64; 6]) -> [f64; 6] {
+pub(crate) fn followed(first: [f64; 6], then: [f64; 6]) -> [f64; 6] {
     let [a, b, c, d, e, f] = first;
     let [a2, b2, c2, d2, e2, f2] = then;
     [a * a2 + b * c2, a * b2 + b * d2, c * a2 + d * c2, c * b2 + d * d2, e * a2 + f * c2 + e2, e * b2 + f * d2 + f2]
 }
 
 /// The inverse of `m`, or `None` when it has none.
-fn inverted(m: [f64; 6]) -> Option<[f64; 6]> {
+pub(crate) fn inverted(m: [f64; 6]) -> Option<[f64; 6]> {
     let [a, b, c, d, e, f] = m;
     let det = a * d - b * c;
     if !det.is_finite() || det == 0.0 {
