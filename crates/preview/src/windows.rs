@@ -1,6 +1,7 @@
 //! The File Explorer preview handler: an in-process COM server exporting `DllGetClassObject`
 //! and `DllCanUnloadNow`, whose one class implements `IInitializeWithStream` (Explorer hands it
-//! the file as a stream), `IObjectWithSite`, and `IPreviewHandler` (it draws the first page into
+//! the file as a stream), `IObjectWithSite`, `IOleWindow` (the host asks it for the preview's
+//! window), and `IPreviewHandler` (it draws the first page into
 //! the preview pane).
 //!
 //! The page is shown in a child window of the host's preview pane that this handler owns: it
@@ -21,12 +22,12 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::{PreviewBitmap, render_page_fit};
 use windows::Win32::Foundation::{
-    CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, COLORREF, E_FAIL, E_INVALIDARG, E_OUTOFMEMORY, E_POINTER, ERROR_ALREADY_INITIALIZED, HWND,
-    LPARAM, LRESULT, RECT, S_FALSE, WPARAM,
+    CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, COLORREF, E_FAIL, E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, E_POINTER, ERROR_ALREADY_INITIALIZED,
+    HWND, LPARAM, LRESULT, RECT, S_FALSE, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CreateSolidBrush, DIB_RGB_COLORS, DeleteObject, EndPaint, FillRect, HDC, InvalidateRect,
@@ -34,7 +35,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::Com::{IClassFactory, IClassFactory_Impl, IStream, STATFLAG_NONAME, STATSTG};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Ole::{IObjectWithSite, IObjectWithSite_Impl};
+use windows::Win32::System::Ole::{IObjectWithSite, IObjectWithSite_Impl, IOleWindow, IOleWindow_Impl};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::Shell::PropertiesSystem::{IInitializeWithStream, IInitializeWithStream_Impl};
@@ -63,7 +64,7 @@ const SIZE_TIMER: usize = 1;
 
 /// One handler per previewed file. COM calls only record state and queue commands for the preview
 /// thread, so the preview host never waits for a page to render or a window to paint.
-#[implement(IInitializeWithStream, IObjectWithSite, IPreviewHandler)]
+#[implement(IInitializeWithStream, IObjectWithSite, IOleWindow, IPreviewHandler)]
 struct Handler {
     id: u64,
     bytes: Mutex<Option<Arc<Vec<u8>>>>,
@@ -485,6 +486,34 @@ impl Handler_Impl {
     }
 }
 
+/// How long `IOleWindow::GetWindow` waits for the preview thread to create the pane after
+/// `DoPreview` queued it: a host asks for the window right after the call returns.
+const WINDOW_WAIT: Duration = Duration::from_millis(500);
+
+/// Explorer and Outlook ask the handler for its window through `IOleWindow` ("Building Preview
+/// Handlers", learn.microsoft.com); a handler without the interface shows nothing in the pane.
+impl IOleWindow_Impl for Handler_Impl {
+    fn GetWindow(&self) -> windows_core::Result<HWND> {
+        guarded(|| {
+            let deadline = Instant::now() + WINDOW_WAIT;
+            loop {
+                if let Some(pane) = *self.pane.lock().unwrap_or_else(|p| p.into_inner()) {
+                    return Ok(HWND(pane as *mut c_void));
+                }
+                // The pane exists only between DoPreview and Unload: waiting makes sense inside.
+                if !*self.shown.lock().unwrap_or_else(|p| p.into_inner()) || Instant::now() >= deadline {
+                    return Err(E_FAIL.into());
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        })
+    }
+
+    fn ContextSensitiveHelp(&self, _fentermode: BOOL) -> windows_core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+}
+
 impl IPreviewHandler_Impl for Handler_Impl {
     fn SetWindow(&self, hwnd: HWND, prc: *const RECT) -> windows_core::Result<()> {
         if prc.is_null() {
@@ -845,6 +874,29 @@ mod tests {
             assert_eq!(preview.QueryFocus().unwrap(), pane);
             preview.Unload().unwrap();
             assert!(wait_until(|| child_of(host).is_none()), "the preview's window is gone after Unload");
+            DestroyWindow(host).unwrap();
+        }
+    }
+
+    /// The host reaches the preview's window through `IOleWindow` as well, straight after
+    /// DoPreview returns (the pane is created on the preview thread), and not before it is shown.
+    #[test]
+    fn the_host_gets_the_preview_window_through_iolewindow() {
+        let (_init, preview) = loaded_preview("1 0 0 rg 0 0 50 50 re f");
+        // SAFETY: COM calls on interfaces this test owns; the host window lives until the end.
+        unsafe {
+            let window: IOleWindow = preview.cast().expect("the handler implements IOleWindow");
+            let host = preview_host_window(320, 240).expect("a message-only host window for the preview pane");
+            preview.SetWindow(host, &RECT { left: 0, top: 0, right: 320, bottom: 240 }).unwrap();
+            assert!(window.GetWindow().is_err(), "no window before the preview is shown");
+            preview.DoPreview().unwrap();
+            let pane = window.GetWindow().expect("the pane, as soon as the preview thread has created it");
+            assert!(wait_until(|| child_of(host) == Some(pane)), "the window IOleWindow names is the pane inside the host");
+            assert_eq!(preview.QueryFocus().unwrap(), pane);
+            assert_eq!(window.ContextSensitiveHelp(false).unwrap_err().code(), E_NOTIMPL);
+            preview.Unload().unwrap();
+            assert!(wait_until(|| child_of(host).is_none()), "the preview's window is gone after Unload");
+            assert!(window.GetWindow().is_err(), "no window after Unload");
             DestroyWindow(host).unwrap();
         }
     }
