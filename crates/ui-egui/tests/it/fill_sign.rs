@@ -1251,6 +1251,46 @@ fn mark_preview_under_the_pointer_matches_the_placed_mark() {
     }
 }
 
+/// #9611: where a press would pick up or resize a placed mark instead of placing one, the pointer is the mark's: the
+/// system cursor shows and no preview follows it.
+#[test]
+fn mark_preview_gives_way_to_a_placed_marks_handles() {
+    let _gpu = gpu();
+    let mut h = harness();
+    h.set_option("zoom", "200").unwrap();
+    h.run_steps(3);
+    assert!(h.execute("sign.fill.cross"));
+    click(&mut h, 60.0, 250.0);
+    assert_eq!(items(&h).len(), 1, "the click places the cross");
+    assert!(h.state().views[0].session.comments.primary().is_some(), "the placed cross is selected, with its handles");
+    // The selected cross's bottom-right corner handle (its box is 12 pt square, centred on the click).
+    let (x, y) = (66.0, 244.0);
+    let handle = at(&h, x, y);
+    // Probe where a preview centred on the handle would draw, away from the mouse cursor egui_kittest paints down and
+    // right of the pointer.
+    let probes: Vec<Pos2> = (0..9)
+        .flat_map(|i| (0..9).map(move |j| (-6.0 + 1.5 * i as f32, -6.0 + 1.5 * j as f32)))
+        .map(|(dx, dy)| shown(&h, x, y, dx, dy))
+        .filter(|p| !(p.x > handle.x - 1.0 && p.x < handle.x + 20.0 && p.y > handle.y - 1.0 && p.y < handle.y + 24.0))
+        .collect();
+    let dark = |pixels: &image::RgbaImage| -> Vec<bool> {
+        probes.iter().map(|p| pixels.get_pixel(p.x as u32, p.y as u32).0[..3].iter().all(|v| *v < 128)).collect()
+    };
+    h.hover_at(pos2(5.0, 5.0));
+    h.run_steps(2);
+    let away = dark(&h.render().unwrap());
+    h.hover_at(handle);
+    h.run_steps(2);
+    let cursor = h.output().platform_output.cursor_icon;
+    assert!(!matches!(cursor, egui::CursorIcon::None | egui::CursorIcon::Crosshair), "the handle's cursor shows, not the mark ({cursor:?})");
+    let over = h.render().unwrap();
+    if let Ok(dir) = std::env::var("PDFCRAFT_SHOTS") {
+        over.save(format!("{dir}/sign-fill-cross-handle.png")).unwrap();
+    }
+    assert_eq!(dark(&over), away, "no cross follows the pointer over the handle");
+    assert_eq!(items(&h).len(), 1, "hovering adds nothing");
+}
+
 #[test]
 fn image_signature_placement_selects_resize_handles_and_requires_reselecting_to_repeat() {
     let _gpu = gpu();
