@@ -141,8 +141,8 @@ pub(crate) fn subpath(sp: &Subpath, fit: &Fit, out: &mut Out) {
         }
         at = end_of(*seg);
     }
-    if sp.closed && split {
-        if run.last() != Some(&sp.start) {
+    if split {
+        if sp.closed && run.last() != Some(&sp.start) {
             run.push(sp.start);
         }
         flush(&mut run, false, &fit.placed, out);
