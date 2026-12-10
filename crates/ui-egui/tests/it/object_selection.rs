@@ -848,3 +848,23 @@ fn a_picture_over_a_background_shape_stays_selectable_and_a_line_over_it_is_pick
     assert!(h.state().views[0].session.image_selection.is_some(), "the picture is selected");
     assert!(h.query_all_by_label_contains("object selected").next().is_none(), "no shape is selected");
 }
+
+/// A picture clipped to a triangle hides a line drawn before it only inside the triangle: a
+/// Shift-click on the line beside the triangle, though inside the picture's box, takes the line.
+#[test]
+fn a_shift_click_beside_a_clipped_picture_takes_the_line_it_does_not_cover() {
+    let mut h = drawing_harness_with(
+        "2 w 50 280 m 350 280 l S q 100 200 m 200 200 l 100 300 l h W n 1 0 0 1 100 200 cm /Pic Do Q",
+        Some("1 0.2 0.1 rg 0 0 100 100 re f"),
+    );
+    let before = objects(&h);
+    // 180 across and 280 up a 500-point page: outside the triangle, inside the picture's box.
+    let p = at(&h, 180.0, 220.0);
+    click(&mut h, p, Modifiers::SHIFT);
+    h.get_by_label("1 object selected");
+    h.key_press(Key::Delete);
+    h.run_steps(4);
+    let after = objects(&h);
+    let gone: Vec<_> = before.iter().filter(|o| !after.iter().any(|n| n.rect == o.rect)).collect();
+    assert!(gone.len() == 1 && gone[0].target.kind == pdfcraft_engine::ObjectKind::Path, "the line is taken: {gone:?}");
+}

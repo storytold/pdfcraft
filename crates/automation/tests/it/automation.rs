@@ -13156,6 +13156,8 @@ fn drawn_paths_are_resized_turned_and_reshaped_through_tools() {
         json!({"doc":doc,"page":1,"index":before[0]["index"],"rect":[10,10,5,20]}),
         json!({"doc":doc,"page":1,"index":before[0]["index"],"ends":[[0,0],[10,10]]}),
         json!({"doc":doc,"page":1,"index":before[1]["index"],"ends":[[0,0],[10,10]],"rotate":5}),
+        json!({"doc":doc,"page":1,"index":before[1]["index"],"ends":[[10,20,999],[30,40,999]]}),
+        json!({"doc":doc,"page":1,"index":before[1]["index"],"ends":[[10],[30,40]]}),
         json!({"doc":doc,"page":1,"index":9,"rotate":5}),
         json!({"doc":doc,"page":1,"index":before[0]["index"],"rotate":5,"generation":999_999}),
     ] {

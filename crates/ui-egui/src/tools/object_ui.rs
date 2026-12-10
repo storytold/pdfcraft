@@ -275,14 +275,12 @@ fn object_at(doc: &Document, xf: &PageXform, info: &DocInfo, page: usize, object
         if !objects.iter().any(|o| o.target == target) {
             return None;
         }
-        // A picture painted over the path hides it where the picture shows.
+        // A picture painted over the path hides it where the picture shows: inside its placement
+        // and clips, and not see-through there.
         let (vx, vy) = xf.screen_to_view(p);
         let u = info.pages.get(page)?.view_to_user_f64(f64::from(vx), f64::from(vy));
-        let hidden = doc.page_images(page).iter().any(|image| {
-            image.visible_rect.is_some_and(|r| (r[0]..=r[2]).contains(&u[0]) && (r[1]..=r[3]).contains(&u[1]))
-                && !doc.path_painted_over(page, index, image)
-                && doc.image_shows_at(image, u)
-        });
+        let hidden =
+            doc.page_images(page).iter().any(|image| image.contains(u) && !doc.path_painted_over(page, index, image) && doc.image_shows_at(image, u));
         (!hidden).then_some(target)
     };
     in_box(ObjectKind::Added).or_else(|| in_box(ObjectKind::Text)).or_else(on_path).or_else(|| in_box(ObjectKind::Image))

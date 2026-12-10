@@ -438,7 +438,10 @@ impl Automation {
         let ends = match a.get("ends") {
             None => None,
             Some(v) => {
-                let point = |p: &Value| Some([p.get(0)?.as_f64()?, p.get(1)?.as_f64()?]).filter(|p| p.iter().all(|v| v.is_finite()));
+                let point = |p: &Value| {
+                    let p = p.as_array().filter(|p| p.len() == 2)?;
+                    Some([p.first()?.as_f64()?, p.get(1)?.as_f64()?]).filter(|p| p.iter().all(|v| v.is_finite()))
+                };
                 let ends = v.as_array().filter(|e| e.len() == 2).and_then(|e| Some([point(e.first()?)?, point(e.get(1)?)?]));
                 Some(ends.ok_or_else(|| bad("ends must be two points [[x, y], [x, y]] in displayed points"))?)
             }
