@@ -98,6 +98,23 @@ fn added_stream(doc: &Document, page: usize) -> String {
     }
 }
 
+/// The box the mixed inventory reports for the first added item of `page`, in user space.
+fn added_object_box(doc: &Document, page: usize) -> [f64; 4] {
+    crate::editable_objects(doc, page)
+        .expect("the page's objects")
+        .into_iter()
+        .find(|o| o.target.kind == crate::ObjectKind::Added)
+        .expect("an added item")
+        .rect
+}
+
+/// The recorded box of the first added item of `page`, mapped to user space by the page's view
+/// matrix: the box the inventory must report for it.
+fn recorded_box_in_user_space(doc: &Document, page: usize) -> [f64; 4] {
+    let listed = crate::list_added(doc).into_iter().find(|a| a.page == page).expect("an added item").content.rect();
+    pdfcraft_content::Matrix(pdfcraft_model::pages(doc).swap_remove(page).view_matrix(doc)).bbox(listed)
+}
+
 /// The `/Rect` of the first annotation on page 0.
 fn annotation_rect(doc: &Document) -> Vec<f64> {
     let p = pdfcraft_model::pages(doc).swap_remove(0);
@@ -469,4 +486,88 @@ fn a_page_that_shares_its_resources_keeps_its_pattern_where_it_was() {
     let doc = reopen(&doc);
     let pages = pdfcraft_model::pages(&doc);
     assert_eq!(pattern_matrix(&doc, &pages[1], b"P1"), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], "the other page's pattern did not move");
+}
+
+/// The mixed inventory must report where an item draws: on a page a transform has placed, the
+/// wrapper's matrix is already in the recorded box, so multiplying the page's CTM into it would
+/// place the box a second time.
+#[test]
+fn a_transformed_page_reports_the_box_its_item_records() {
+    let mut doc = added_page();
+    crate::add_content(&mut doc, 0, &text_item("One", [20.0, 200.0, 120.0, 260.0])).unwrap();
+    let before = crate::list_added(&doc)[0].content.rect();
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap();
+    let doc = reopen(&doc);
+    let listed = crate::list_added(&doc)[0].content.rect();
+    let moved = [before[0] + 10.0, before[1] + 20.0, before[2] + 10.0, before[3] + 20.0];
+    for (got, want) in listed.iter().zip(moved) {
+        assert!((got - want).abs() < 1e-6, "{listed:?} is not the box moved by (10, 20)");
+    }
+    // No `update_content` has cancelled the placement: this is the case the page transform broke.
+    assert_eq!(added_object_box(&doc, 0), listed, "the inventory reports the recorded box, not one placed twice");
+}
+
+/// A regenerated stream lands at the box the item records, so the inventory still reports that
+/// box: the record is not re-interpreted once the wrapper's placement has been cancelled.
+#[test]
+fn a_regenerated_item_still_reports_the_box_it_records() {
+    let mut doc = added_page();
+    crate::add_content(&mut doc, 0, &text_item("One", [20.0, 200.0, 120.0, 260.0])).unwrap();
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 36.0, -36.0]).unwrap();
+    let mut doc = reopen(&doc);
+    let placed = crate::list_added(&doc)[0].content.rect();
+    let crate::Content::Text(text) = crate::list_added(&doc)[0].content.clone() else { unreachable!("a text item was added") };
+    crate::update_content(&mut doc, 0, 0, &crate::Content::Text(crate::AddedText { text: "Two".into(), ..text })).unwrap();
+    let doc = reopen(&doc);
+    assert_eq!(crate::list_added(&doc)[0].content.rect(), placed, "the fresh stream draws at the recorded box");
+    assert_eq!(added_object_box(&doc, 0), placed, "and the inventory reports it");
+}
+
+/// An item written while the page was in another unit keeps its box: the record is read in its own
+/// unit and only then converted to the user points the inventory reports.
+#[test]
+fn a_box_written_in_an_older_unit_keeps_its_size_in_the_inventory() {
+    let mut doc = user_unit_added_page();
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap();
+    let doc = reopen(&doc);
+    // The record stays in unit 1, where the page shows it at twice those numbers.
+    let listed = crate::list_added(&doc)[0].content.rect();
+    assert_eq!(listed, [40.0, 60.0, 100.0, 100.0], "the record in its own unit");
+    // The inventory reports user points, so the /UserUnit 2 view halves the display box; dropping
+    // the record's unit would halve it twice, giving [10, 15, 25, 25].
+    let box_ = added_object_box(&doc, 0);
+    for (got, want) in box_.iter().zip([20.0, 30.0, 50.0, 50.0]) {
+        assert!((got - want).abs() < 1e-9, "{box_:?} is not the item's user-space box");
+    }
+}
+
+/// On a turned page the inventory's box is the recorded box read in display space and converted
+/// to user space: it stays on the drawing the transform moved, not one transform further on.
+#[test]
+fn a_transformed_turned_page_keeps_its_items_box_on_its_drawing() {
+    let mut doc = added_page();
+    let page = pdfcraft_model::pages(&doc)[0].obj;
+    doc.update_dict(page, |d| d.set(b"Rotate".to_vec(), Object::Int(90))).unwrap();
+    crate::add_content(&mut doc, 0, &text_item("One", [20.0, 200.0, 120.0, 260.0])).unwrap();
+    let glyphs = |doc: &Document| {
+        crate::text::text_lines(doc, 0).expect("the page's text").into_iter().find(|l| l.text.contains("One")).expect("the item's text").rect
+    };
+    let before = glyphs(&doc);
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap();
+    let doc = reopen(&doc);
+    // The page transform is a user-space move, so the glyphs went with it.
+    let after = glyphs(&doc);
+    for (i, got) in after.iter().enumerate() {
+        let by = if i % 2 == 0 { 10.0 } else { 20.0 };
+        assert!((got - before[i] - by).abs() < 1e-6, "{after:?} is not {before:?} moved by (10, 20)");
+    }
+    let expected = recorded_box_in_user_space(&doc, 0);
+    let box_ = added_object_box(&doc, 0);
+    for (got, want) in box_.iter().zip(expected) {
+        assert!((got - want).abs() < 1e-6, "{box_:?} is not the recorded box {expected:?} in user space");
+    }
+    assert!(
+        box_[0] <= after[0] + 0.5 && box_[2] >= after[2] - 0.5 && box_[1] <= after[1] + 0.5 && box_[3] >= after[3] - 0.5,
+        "{box_:?} does not hold the drawing {after:?}"
+    );
 }
