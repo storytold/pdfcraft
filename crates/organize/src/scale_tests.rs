@@ -217,10 +217,10 @@ fn measurements_still_read_true_and_geospatial_ones_are_reported() {
 #[test]
 fn destinations_to_a_scaled_page_move_wherever_they_are() {
     let mut doc = build(&[
-        "<< /Type /Catalog /Pages 2 0 R /Outlines 6 0 R /OpenAction [3 0 R /XYZ 8 0 R 700 0] /Dests << /a [3 0 R /FitH 500] /b [4 0 R /FitH 500] >> \
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 6 0 R /OpenAction [3 0 R /XYZ 8 0 R 700 0] /Dests << /a [3 0 R /FitH 500] /b [4 0 R /FitH 500] /Limits [3 0 R /FitH 500] /c << /D [3 0 R /FitH 500] >> >> \
          /Names << /Dests 9 0 R >> >>",
         "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /PieceInfo << /App << /Private [3 0 R /XYZ 100 200 0] >> >> >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /PieceInfo << /App << /Private [3 0 R /XYZ 100 200 0] /D [3 0 R /XYZ 100 200 0] /Dest [3 0 R /XYZ 100 200 0] /Held 12 0 R >> >> >>",
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Annots [<< /Subtype /Link /Rect [0 0 9 9] /A << /S /GoTo /D [3 0 R /FitR 10 20 30 40] >> >>] >>",
         CONTENT,
         "<< /Type /Outlines /First 7 0 R /Last 7 0 R /Count 1 >>",
@@ -229,14 +229,16 @@ fn destinations_to_a_scaled_page_move_wherever_they_are() {
         "<< /Kids [10 0 R] >>",
         "<< /Names [(c) 11 0 R] /Limits [(c) (c)] >>",
         "[3 0 R /FitH 500]",
+        "<< /D [3 0 R /XYZ 100 200 0] >>",
     ]);
+    let private = |doc: &Document| (page(doc, 0).get(b"PieceInfo").cloned(), doc.get(ObjRef::new(12, 0)));
+    let before = private(&doc);
     let report = scale_pages(&mut doc, &[0], request(306.0, 396.0)).unwrap();
-    assert_eq!(report.destinations, 5);
+    assert_eq!(report.destinations, 7);
     assert_eq!(doc.get(ObjRef::new(8, 0)).as_f64(), Some(100.0), "a referenced coordinate is replaced, not changed");
     let named = doc.get(ObjRef::new(11, 0)).as_array().unwrap().clone();
     assert!(close(named[2].as_f64().unwrap(), mapped(&doc, 0, 0.0, 500.0).1), "a named destination in the name tree moves");
-    let private = page(&doc, 0).get(b"PieceInfo").unwrap().as_dict().unwrap().get(b"App").unwrap().as_dict().unwrap().get(b"Private").cloned();
-    assert_eq!(private.unwrap().as_array().unwrap()[2], Object::Int(100), "an application's private array is left alone");
+    assert!(before.0.is_some() && private(&doc) == before, "an application's private data is left alone");
     let catalog = doc.get(doc.root().unwrap()).as_dict().cloned().unwrap();
     let open = catalog.get(b"OpenAction").unwrap().as_array().unwrap().clone();
     let at = mapped(&doc, 0, 100.0, 700.0);
@@ -247,6 +249,26 @@ fn destinations_to_a_scaled_page_move_wherever_they_are() {
     assert!(close(item[3].as_f64().unwrap(), mapped(&doc, 0, 0.0, 600.0).1));
     let dests = catalog.get(b"Dests").unwrap().as_dict().unwrap();
     assert_eq!(dests.get(b"b").unwrap().as_array().unwrap()[2], Object::Int(500), "a destination on another page is left alone");
+    assert_eq!(dests.get(b"Limits"), dests.get(b"a"), "a destination may be named Limits");
+    assert_eq!(dests.get(b"c").unwrap().as_dict().unwrap().get(b"D"), dests.get(b"a"));
+}
+
+#[test]
+fn what_would_land_past_the_real_range_stays() {
+    let doc = letter("");
+    let p = Placement { scale: 2.0, dx: 0.0, dy: 0.0, size: [1224.0, 1584.0] };
+    let annot = |rect: [f64; 4], flags: i64| {
+        Dict::from_iter([(b"Rect".to_vec(), reals(rect)), (b"F".to_vec(), Object::Int(flags)), (b"LL".to_vec(), Object::Real(3e38))])
+    };
+    let near = move_annotation(&doc, &annot([0.0, 0.0, 10.0, 10.0], 0), &p).unwrap();
+    assert_eq!((rect_at(&doc, &near, b"Rect"), near.get(b"LL")), ([0.0, 0.0, 20.0, 20.0], Some(&Object::Real(3e38))));
+    for flags in [0, 8] {
+        assert_eq!(move_annotation(&doc, &annot([3e38, 0.0, 3.1e38, 10.0], flags), &p), None, "{flags}");
+    }
+    let dest = [Object::Ref(ObjRef::new(3, 0)), Object::name("FitH"), Object::Real(3e38)];
+    assert_eq!(move_destination(&doc, &dest, &p), None);
+    let matrix = reals([1.0, 0.0, 0.0, 1.0, 3e38, 0.0]);
+    assert_eq!(placed_matrix(&doc, Some(&matrix), &p), None);
 }
 
 #[test]

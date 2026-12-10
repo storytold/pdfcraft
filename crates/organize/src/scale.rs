@@ -81,13 +81,18 @@ struct Placement {
 /// Most patterns copied for one page.
 const MAX_PATTERNS: usize = 4096;
 
+/// Whether `v` is in the range of a PDF real (Annex C).
+fn real(v: &f64) -> bool {
+    v.is_finite() && v.abs() <= f64::from(f32::MAX)
+}
+
 impl Placement {
     fn x(&self, x: f64) -> Option<f64> {
-        Some(self.scale * x + self.dx).filter(|v| v.is_finite())
+        Some(self.scale * x + self.dx).filter(real)
     }
 
     fn y(&self, y: f64) -> Option<f64> {
-        Some(self.scale * y + self.dy).filter(|v| v.is_finite())
+        Some(self.scale * y + self.dy).filter(real)
     }
 
     /// Identifies the placement, for copies made per placement.
@@ -124,8 +129,7 @@ fn plan(source: [f64; 4], rotate: i64, width: f64, height: f64, req: &ScaleReque
         ScaleMode::Fill => fx.max(fy),
     };
     let p = Placement { scale, dx: (uw - scale * sw) / 2.0 - scale * source[0], dy: (uh - scale * sh) / 2.0 - scale * source[1], size: [uw, uh] };
-    let real = |v: f64| v.is_finite() && v.abs() <= f64::from(f32::MAX);
-    [p.scale, p.dx, p.dy, p.size[0], p.size[1]].into_iter().all(real).then_some(p).filter(|p| p.scale > 0.0)
+    [p.scale, p.dx, p.dy, p.size[0], p.size[1]].iter().all(real).then_some(p).filter(|p| p.scale > 0.0)
 }
 
 /// A content-stream number, in plain decimal with every digit needed to read back the same value.
@@ -152,7 +156,7 @@ fn placed_matrix(doc: &Document, m: Option<&Object>, p: &Placement) -> Option<Ob
     };
     let s = p.scale;
     let out = [m[0] * s, m[1] * s, m[2] * s, m[3] * s, m[4] * s + p.dx, m[5] * s + p.dy];
-    out.iter().all(|v| v.is_finite()).then(|| reals(out))
+    out.iter().all(real).then(|| reals(out))
 }
 
 /// The page's resources with every pattern replaced by a placed copy, or `None` when it has no
@@ -257,7 +261,7 @@ fn annotation_placement(doc: &Document, annot: &Dict, p: &Placement) -> Option<P
     }
     let r = annot.get(b"Rect").and_then(|o| rect(doc, o))?;
     let (x, y) = (p.x(r[0])?, p.y(r[3])?);
-    Some(Placement { scale: 1.0, dx: x - r[0], dy: y - r[3], size: p.size }).filter(|q| q.dx.is_finite() && q.dy.is_finite())
+    Some(Placement { scale: 1.0, dx: x - r[0], dy: y - r[3], size: p.size }).filter(|q| real(&q.dx) && real(&q.dy))
 }
 
 /// Move one annotation's geometry; `None` when it has none recognised. `/Rect`, the point arrays
@@ -272,7 +276,7 @@ fn move_annotation(doc: &Document, annot: &Dict, p: &Placement) -> Option<Dict> 
     let points = annotation_placement(doc, annot, p)?;
     if let Some(r) = annot.get(b"Rect").and_then(|o| rect(doc, o)) {
         let moved = if fixed { points.rect(r) } else { p.rect(r) };
-        if let Some(m) = moved.filter(|m| m.iter().all(|v| v.is_finite())) {
+        if let Some(m) = moved {
             out.set(b"Rect".to_vec(), reals(m));
             changed = true;
         }
@@ -292,7 +296,7 @@ fn move_annotation(doc: &Document, annot: &Dict, p: &Placement) -> Option<Dict> 
             changed = true;
         }
     }
-    let scaled = |o: &Object| number(doc, o).map(|v| v * p.scale).filter(|v| v.is_finite());
+    let scaled = |o: &Object| number(doc, o).map(|v| v * p.scale).filter(real);
     let rd = annot.get(b"RD").map(|o| doc.resolve(o));
     if let Some(m) = rd.as_deref().and_then(Object::as_array).and_then(|a| a.iter().map(scaled).collect::<Option<Vec<f64>>>()) {
         out.set(b"RD".to_vec(), reals(m));
@@ -337,7 +341,7 @@ fn rescale_measure(doc: &Document, measure: &Dict, p: &Placement) -> Measured {
         let Some(items) = arr.as_array() else { continue };
         let Some(first) = items.first().map(|o| doc.resolve(o)) else { continue };
         let Some(format) = first.as_dict() else { continue };
-        let Some(c) = format.get(b"C").and_then(|o| number(doc, o)).map(|c| c / factor).filter(|c| c.is_finite()) else { continue };
+        let Some(c) = format.get(b"C").and_then(|o| number(doc, o)).map(|c| c / factor).filter(real) else { continue };
         let mut format = format.clone();
         format.set(b"C".to_vec(), Object::Real(c));
         let mut items = items.clone();
@@ -554,16 +558,18 @@ enum Ctx {
     Dests,
 }
 
-/// The context of the value under `key` in a dictionary whose own context is `parent`.
-fn child(parent: Ctx, key: &[u8]) -> Ctx {
-    match key {
-        b"Dest" | b"D" | b"OpenAction" => Ctx::Dest,
+/// The context of the value under `key` in a dictionary whose own context is `parent`, and which
+/// `goto` says is a GoTo action. `None` for an application's private data, which isn't looked in.
+fn child(parent: Ctx, goto: bool, key: &[u8]) -> Option<Ctx> {
+    Some(match key {
+        b"PieceInfo" if parent != Ctx::Dests => return None,
+        b"Dest" | b"OpenAction" => Ctx::Dest,
+        b"D" if goto || parent == Ctx::Dest => Ctx::Dest,
         b"Dests" => Ctx::Dests,
         b"Kids" | b"Names" if parent == Ctx::Dests => Ctx::Dests,
-        b"Limits" => Ctx::Other,
         _ if parent == Ctx::Dests => Ctx::Dest,
         _ => Ctx::Other,
-    }
+    })
 }
 
 /// Finds the explicit destinations naming a scaled page, by context: arrays elsewhere, such as
@@ -606,9 +612,12 @@ impl DestScan<'_> {
                 out.map(Object::Array)
             }
             Object::Dict(d) => {
+                let goto = d.get(b"S").is_some_and(|s| self.doc.resolve(s).as_name() == Some(b"GoTo"));
                 let mut out: Option<Dict> = None;
                 for (key, value) in d.iter() {
-                    if let Some(new) = self.walk(value, child(ctx, key), depth + 1) {
+                    if let Some(c) = child(ctx, goto, key)
+                        && let Some(new) = self.walk(value, c, depth + 1)
+                    {
                         out.get_or_insert_with(|| d.clone()).set(key.clone(), new);
                     }
                 }
