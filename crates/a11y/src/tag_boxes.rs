@@ -205,8 +205,9 @@ fn page_boxes(doc: &Document, page: &Dict, items: &[Item], mut f: impl FnMut([f6
 fn mark_bounds(doc: &Document, page: &Dict, ids: &HashSet<i64>) -> HashMap<i64, [f64; 4]> {
     let mut out = alt::content_bboxes(doc, page, ids);
     crate::glyphs::for_each_glyph(doc, page, |g| {
-        // A vertical font's glyphs are placed as if horizontal here: no box rather than a wrong one.
-        if let Some(id) = g.id.filter(|id| !g.vertical && ids.contains(id)) {
+        // Where a vertical font's glyphs, and those after them, are isn't known here: no box
+        // rather than a wrong one.
+        if let Some(id) = g.id.filter(|id| !g.unplaced && ids.contains(id)) {
             let b = g.bbox();
             let e = out.entry(id).or_insert(b);
             *e = union(Some(*e), b);

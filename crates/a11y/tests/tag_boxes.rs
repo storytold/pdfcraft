@@ -230,15 +230,48 @@ fn a_text_state_operator_reads_its_last_operand() {
     assert!(y0 > 715.0 && y0 < 720.0, "raised by 20, not 1: {y0}");
 }
 
+/// A composite font that writes vertically.
+const VERTICAL: &str = "<< /Type /Font /Subtype /Type0 /BaseFont /V /Encoding /Identity-V /DescendantFonts [<< /Type /Font \
+     /Subtype /CIDFontType2 /BaseFont /V /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /DW 1000 >>] >>";
+
+#[test]
+fn horizontal_text_after_vertical_text_gets_a_box_only_once_it_is_positioned() {
+    let after = |content: &str| {
+        let doc = one_tag(
+            &format!("BT /F2 12 Tf 100 700 Td 14 TL <00410042> Tj /F1 12 Tf {content} ET"),
+            "/Font << /F1 7 0 R /F2 8 0 R >>",
+            "<< /S /P /Pg 3 0 R /K 0 >>",
+            vec![(8, VERTICAL.into())],
+        );
+        boxes(&doc, 10).into_iter().map(|b| b.rect).collect::<Vec<_>>()
+    };
+    let cell = "/P << /MCID 0 >> BDC (Cell) Tj EMC";
+    for unplaced in [cell, "q /P << /MCID 0 >> BDC [-500 (Cell)] TJ EMC Q", "q 1 0 0 1 50 60 Tm Q /P << /MCID 0 >> BDC (Cell) Tj EMC"] {
+        assert_eq!(after(unplaced), Vec::<[f64; 4]>::new(), "{unplaced}");
+    }
+    let next_line = "/P << /MCID 0 >> BDC (Cell) ' EMC";
+    let placed = [
+        (format!("5 -20 Td {cell}"), (105.0, 680.0)),
+        (format!("5 -20 TD {cell}"), (105.0, 680.0)),
+        (format!("1 0 0 1 50 60 Tm {cell}"), (50.0, 60.0)),
+        (format!("T* {cell}"), (100.0, 686.0)),
+        (next_line.to_owned(), (100.0, 686.0)),
+        (format!("ET BT 50 60 Td {cell}"), (50.0, 60.0)),
+    ];
+    for (content, (x, y)) in placed {
+        let found = after(&content);
+        let [[x0, y0, _, y1]] = found[..] else { panic!("{content}: {found:?}") };
+        assert!((x0 - x).abs() < 1e-6 && y0 < y && y1 > y, "{content}: {found:?}");
+    }
+}
+
 #[test]
 fn vertical_text_gets_no_box_rather_than_a_horizontal_one() {
-    let font = "<< /Type /Font /Subtype /Type0 /BaseFont /V /Encoding /Identity-V /DescendantFonts [<< /Type /Font \
-                /Subtype /CIDFontType2 /BaseFont /V /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /DW 1000 >>] >>";
     let doc = one_tag(
         "/P << /MCID 0 >> BDC BT /F2 12 Tf 100 700 Td <00410042> Tj ET EMC",
         "/Font << /F2 8 0 R >>",
         "<< /S /P /Pg 3 0 R /K 0 >>",
-        vec![(8, font.into())],
+        vec![(8, VERTICAL.into())],
     );
     assert_eq!(boxes(&doc, 10), []);
 }

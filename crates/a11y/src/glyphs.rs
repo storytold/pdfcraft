@@ -26,8 +26,9 @@ pub(crate) struct Glyph<'a> {
     pub scale: f64,
     /// Text rise (`Ts`), in unscaled text space.
     pub rise: f64,
-    /// The font writes vertically; its glyphs are still advanced as if horizontal.
-    pub vertical: bool,
+    /// The font writes vertically, or text since the last positioning operator was in one that
+    /// does: its glyphs are still advanced as if horizontal, so where this one is isn't known.
+    pub unplaced: bool,
     /// Where the next glyph starts, in user space.
     pub end: (f64, f64),
 }
@@ -90,13 +91,15 @@ struct Walk<'d> {
     /// The id each open marked-content sequence is in: its own, else the enclosing one's.
     stack: Vec<Option<i64>>,
     gs: TextState,
-    /// With each saved state, the text and text line matrices: inside a text object `q`/`Q`
+    /// With each saved state, the text and text line matrices and `unplaced`: inside a text object `q`/`Q`
     /// save and restore them too (ISO 32000-2 §9.4.1, as corrected by the PDF Association's
     /// errata, issue 368), as the renderer does.
-    saved: Vec<(TextState, Matrix, Matrix)>,
+    saved: Vec<(TextState, Matrix, Matrix, bool)>,
     unsaved: usize,
     tm: Matrix,
     tlm: Matrix,
+    /// A vertical font has shown text since `tm` was last set: it isn't where the next glyph is.
+    unplaced: bool,
 }
 
 /// Calls `f` for each glyph the page's own content shows, in content order.
@@ -115,6 +118,7 @@ pub(crate) fn for_each_glyph(doc: &Document, page: &Dict, mut f: impl FnMut(&Gly
         unsaved: 0,
         tm: Matrix::IDENTITY,
         tlm: Matrix::IDENTITY,
+        unplaced: false,
     };
     for op in pdfcraft_content::parse(&page_content(doc, page)).ops {
         crate::count_mark_reads(1);
@@ -145,12 +149,12 @@ impl Walk<'_> {
             b"EMC" => {
                 self.stack.pop();
             }
-            b"q" if self.saved.len() < MAX_SAVED => self.saved.push((gs.clone(), self.tm, self.tlm)),
+            b"q" if self.saved.len() < MAX_SAVED => self.saved.push((gs.clone(), self.tm, self.tlm, self.unplaced)),
             b"q" => self.unsaved += 1,
             b"Q" if self.unsaved > 0 => self.unsaved -= 1,
             b"Q" => {
                 if let Some(saved) = self.saved.pop() {
-                    (self.gs, self.tm, self.tlm) = saved;
+                    (self.gs, self.tm, self.tlm, self.unplaced) = saved;
                 }
             }
             b"cm" => {
@@ -183,27 +187,31 @@ impl Walk<'_> {
             b"Tz" => gs.scale = op.nums::<1>().map_or(100.0, |[v]| v) / 100.0,
             b"TL" => gs.leading = op.nums::<1>().map_or(0.0, |[v]| v),
             b"Ts" => gs.rise = op.nums::<1>().map_or(0.0, |[v]| v),
-            b"BT" => (self.tm, self.tlm) = (Matrix::IDENTITY, Matrix::IDENTITY),
+            b"BT" => self.place(Matrix::IDENTITY),
             b"Td" | b"TD" => {
                 if let Some([x, y]) = op.nums::<2>() {
                     if op.op == b"TD" {
                         gs.leading = -y;
                     }
-                    self.tlm = Matrix::translate(x, y).then(&self.tlm);
-                    self.tm = self.tlm;
+                    self.place(Matrix::translate(x, y).then(&self.tlm));
                 }
             }
             b"Tm" => {
                 if let Some(m) = op.nums::<6>() {
-                    (self.tm, self.tlm) = (Matrix(m), Matrix(m));
+                    self.place(Matrix(m));
                 }
             }
             b"T*" => {
-                self.tlm = Matrix::translate(0.0, -gs.leading).then(&self.tlm);
-                self.tm = self.tlm;
+                let line = Matrix::translate(0.0, -gs.leading).then(&self.tlm);
+                self.place(line);
             }
             _ => {}
         }
+    }
+
+    /// Starts a line of text at `line`.
+    fn place(&mut self, line: Matrix) {
+        (self.tm, self.tlm, self.unplaced) = (line, line, false);
     }
 
     /// Reads the metrics of font resource `name`, once.
@@ -257,16 +265,19 @@ impl Walk<'_> {
             None => None,
         };
         let Some(font) = font.cloned() else { return };
-        let (m, vertical) = (&font.metrics, font.vertical);
+        let m = &font.metrics;
         let gs = &mut self.gs;
         if op.op != b"Tj" && op.op != b"TJ" {
             if op.op == b"\"" {
                 gs.word_spacing = op.num(0).unwrap_or(gs.word_spacing);
                 gs.char_spacing = op.num(1).unwrap_or(gs.char_spacing);
             }
-            self.tlm = Matrix::translate(0.0, -gs.leading).then(&self.tlm);
-            self.tm = self.tlm;
+            let line = Matrix::translate(0.0, -gs.leading).then(&self.tlm);
+            self.place(line);
         }
+        self.unplaced |= font.vertical;
+        let gs = &self.gs;
+        let unplaced = self.unplaced;
         let id = self.stack.last().copied().flatten();
         let pieces: Vec<&Object> = match op.op.as_slice() {
             // A surplus array (`[(A)] [(B)] TJ`) is malformed, but the operator still takes the
@@ -288,7 +299,7 @@ impl Walk<'_> {
                 let advance = m.width(code) * gs.size + gs.char_spacing + if m.is_space(code, len) { gs.word_spacing } else { 0.0 };
                 let next = Matrix::translate(advance * gs.scale, 0.0).then(&self.tm);
                 let end = next.then(&gs.ctm).apply(0.0, 0.0);
-                f(&Glyph { id, trm: self.tm.then(&gs.ctm), metrics: m, code, size: gs.size, scale: gs.scale, rise: gs.rise, vertical, end });
+                f(&Glyph { id, trm: self.tm.then(&gs.ctm), metrics: m, code, size: gs.size, scale: gs.scale, rise: gs.rise, unplaced, end });
                 self.tm = next;
             }
         }
