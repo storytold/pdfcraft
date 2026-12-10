@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use pdfcraft_cos::{Document, Object, SaveOptions, write_incremental};
+use pdfcraft_cos::{Dict, Document, ObjRef, Object, SaveOptions, write_incremental};
 
 use crate::EditError;
 use crate::transform_page_content;
@@ -49,6 +49,25 @@ fn streams(doc: &Document, page: usize) -> Vec<String> {
         .collect()
 }
 
+/// The page's `/Contents` entries: each stream's object and dictionary.
+fn content_entries(doc: &Document, page: usize) -> Vec<(ObjRef, Dict)> {
+    let p = pdfcraft_model::pages(doc).swap_remove(page);
+    let refs: Vec<Object> = match p.dict.get(b"Contents") {
+        Some(c) => match &*doc.resolve(c) {
+            Object::Array(a) => a.clone(),
+            other => vec![other.clone()],
+        },
+        None => Vec::new(),
+    };
+    refs.iter()
+        .filter_map(|o| {
+            let r = o.as_ref()?;
+            let dict = doc.get(r).as_dict()?.clone();
+            Some((r, dict))
+        })
+        .collect()
+}
+
 /// The `/Rect` of the first annotation on page 0.
 fn annotation_rect(doc: &Document) -> Vec<f64> {
     let p = pdfcraft_model::pages(doc).swap_remove(0);
@@ -69,15 +88,32 @@ fn drawing_page(body: &str, annot: &str) -> Document {
     ])
 }
 
+/// A one-page document with an empty content stream and a font to add content with.
+fn added_page() -> Document {
+    document(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 4 0 R >> >> >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        b"<< /Length 0 >>\nstream\n\nendstream".to_vec(),
+    ])
+}
+
+/// A text item to add, at `rect` in display space.
+fn text_item(text: &str, rect: [f64; 4]) -> crate::Content {
+    crate::Content::Text(crate::AddedText { rect, text: text.into(), ..Default::default() })
+}
+
 #[test]
 fn a_quarter_turn_wraps_the_page_and_its_comment() {
     let mut doc = drawing_page("BT /F1 24 Tf 20 150 Td (Page 1) Tj ET", "<< /Type /Annot /Subtype /Square /Rect [10 10 60 60] /C [1 0 0] >>");
     assert!(transform_page_content(&mut doc, 0, [0.0, 1.0, -1.0, 0.0, 0.0, 0.0]).unwrap());
     let doc = reopen(&doc);
     let s = streams(&doc, 0);
-    assert_eq!(s.len(), 1, "{s:?}");
+    assert_eq!(s.len(), 3, "{s:?}");
     assert!(s[0].starts_with("q\n0 1 -1 0 0 0 cm\n"), "{:?}", s[0]);
-    assert!(s[0].trim_end().ends_with('Q'), "{:?}", s[0]);
+    assert!(s[1].starts_with("BT /F1 24"), "the page's own stream is untouched: {:?}", s[1]);
+    assert_eq!(s[2].trim(), "Q", "{:?}", s[2]);
     // What the page displays changes; what it is does not.
     assert_eq!(pdfcraft_model::pages(&doc)[0].crop(&doc), [0.0, 0.0, 200.0, 300.0]);
     assert_eq!(annotation_rect(&doc), [-60.0, 10.0, -10.0, 60.0]);
@@ -96,7 +132,7 @@ fn a_page_with_nothing_to_wrap_is_left_alone() {
 }
 
 #[test]
-fn the_wrapper_opens_in_the_first_stream_and_closes_in_the_last() {
+fn the_wrapper_gets_two_streams_of_its_own() {
     let body = ["BT /F1 18 Tf 20 220 Td (One) Tj ET", "BT /F1 18 Tf 20 40 Td (Two) Tj ET"];
     let mut doc = document(vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
@@ -106,14 +142,13 @@ fn the_wrapper_opens_in_the_first_stream_and_closes_in_the_last() {
         format!("<< /Length {} >>\nstream\n{}\nendstream", body[0].len(), body[0]).into_bytes(),
         format!("<< /Length {} >>\nstream\n{}\nendstream", body[1].len(), body[1]).into_bytes(),
     ]);
+    let before = content_entries(&doc, 0);
     assert!(transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
-    let doc = reopen(&doc);
-    let s = streams(&doc, 0);
-    assert_eq!(s.len(), 2, "{s:?}");
-    assert!(s[0].starts_with("q\n1 0 0 1 10 20 cm\n"), "{:?}", s[0]);
-    assert!(!s[0].trim_end().ends_with('Q'), "the restore goes in the last stream: {:?}", s[0]);
-    assert!(s[1].trim_end().ends_with('Q'), "{:?}", s[1]);
-    assert!(!s[1].starts_with('q'), "the matrix is opened once: {:?}", s[1]);
+    let after = content_entries(&doc, 0);
+    assert_eq!(after.len(), before.len() + 2, "{after:?}");
+    assert_eq!(&after[1..after.len() - 1], &before[..], "the page's own streams keep their objects and dictionaries");
+    let (open, close) = (after[0].0, after[after.len() - 1].0);
+    assert!(!before.iter().any(|(r, _)| *r == open || *r == close), "the wrapper's streams are new objects");
 }
 
 #[test]
@@ -123,4 +158,64 @@ fn a_matrix_that_places_nothing_is_refused() {
         assert!(matches!(transform_page_content(&mut doc, 0, m), Err(EditError::Invalid(_))), "{m:?}");
     }
     assert!(!doc.is_modified(), "a refused matrix writes nothing");
+}
+
+#[test]
+fn a_matrix_the_annotations_would_refuse_is_refused_before_anything_is_written() {
+    let mut doc = drawing_page("BT /F1 24 Tf 20 150 Td (Page 1) Tj ET", "<< /Type /Annot /Subtype /Square /Rect [10 10 60 60] >>");
+    let before = content_entries(&doc, 0);
+    let streams_before = streams(&doc, 0);
+    // `pdfcraft_annot` refuses a component of 1e7 or more: the content must not be wrapped first.
+    assert!(matches!(transform_page_content(&mut doc, 0, [1.0e7, 0.0, 0.0, 1.0, 0.0, 0.0]), Err(EditError::Invalid(_))));
+    assert!(!doc.is_modified(), "a refused matrix writes nothing");
+    assert_eq!(content_entries(&doc, 0), before);
+    assert_eq!(streams(&doc, 0), streams_before);
+}
+
+#[test]
+fn deleting_an_added_item_leaves_the_others_placed_by_the_matrix() {
+    let mut doc = added_page();
+    crate::add_content(&mut doc, 0, &text_item("One", [20.0, 200.0, 120.0, 260.0])).unwrap();
+    crate::add_content(&mut doc, 0, &text_item("Two", [20.0, 80.0, 120.0, 140.0])).unwrap();
+    let recorded = crate::list_added(&doc).iter().map(|a| a.content.rect()).collect::<Vec<_>>();
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap();
+    // The item's stream used to hold the matrix's `Q`, so deleting it took the restore with it.
+    crate::delete_content(&mut doc, 0, 0).unwrap();
+    let doc = reopen(&doc);
+    let s = streams(&doc, 0);
+    assert!(s[0].starts_with("q\n1 0 0 1 10 20 cm\n"), "the matrix is still opened: {:?}", s[0]);
+    assert_eq!(s.last().map(|s| s.trim()), Some("Q"), "and still closed: {s:?}");
+    let added = crate::list_added(&doc);
+    assert_eq!(added.len(), 1, "the second item is still listed");
+    let rect = added[0].content.rect();
+    let [x0, y0, x1, y1] = recorded[1];
+    for (got, want) in rect.iter().zip([x0 + 10.0, y0 + 20.0, x1 + 10.0, y1 + 20.0]) {
+        assert!((got - want).abs() < 1e-6, "{rect:?} is not the moved box of {recorded:?}");
+    }
+}
+
+#[test]
+fn an_added_items_recorded_box_is_moved_with_the_page() {
+    let mut doc = added_page();
+    crate::add_content(&mut doc, 0, &text_item("One", [20.0, 200.0, 120.0, 260.0])).unwrap();
+    let before = crate::list_added(&doc)[0].content.rect();
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap();
+    let doc = reopen(&doc);
+    let after = crate::list_added(&doc)[0].content.rect();
+    let expected = [before[0] + 10.0, before[1] + 20.0, before[2] + 10.0, before[3] + 20.0];
+    for (got, want) in after.iter().zip(expected) {
+        assert!((got - want).abs() < 1e-6, "{after:?} is not the moved box {expected:?}");
+    }
+    assert_eq!(crate::list_added(&doc)[0].content.rect(), after, "the box survives the save");
+}
+
+#[test]
+fn a_turn_an_items_box_cannot_follow_promotes_it_to_page_content() {
+    let mut doc = added_page();
+    crate::add_content(&mut doc, 0, &text_item("One", [20.0, 200.0, 120.0, 260.0])).unwrap();
+    // A two-degree turn is not a quarter turn: the item's rectangle cannot say where it now is.
+    transform_page_content(&mut doc, 0, [0.999_39, 0.034_90, -0.034_90, 0.999_39, 0.0, 0.0]).unwrap();
+    let doc = reopen(&doc);
+    assert!(crate::list_added(&doc).is_empty(), "no stale box is reported");
+    assert_eq!(streams(&doc, 0).len(), 4, "its stream is still drawn as ordinary page content");
 }
