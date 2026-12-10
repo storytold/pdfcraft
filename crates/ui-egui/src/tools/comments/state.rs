@@ -118,6 +118,9 @@ impl CommentView {
     }
 }
 
+/// Where an edit moved a comment to another page: its `(page, index)` before, and after.
+pub(crate) type CommentMove = ((usize, usize), (usize, usize));
+
 /// Per-document commenting state. The selection lives on [`Self::tool`] (`tool.selected`), the one store.
 #[derive(Default)]
 pub struct CommentView {
@@ -422,17 +425,30 @@ impl CommentView {
     }
 
     /// An edit other than a deletion just ran: `before` are the comments at [`Self::popup_keys`]
-    /// until then, `after` the document's annotations now. When pages moved, came or went, a pop-up's (page, index)
-    /// may now name another comment: what was typed in that pop-up and not saved, and a window
-    /// being dragged or resized, are dropped rather than written to whatever took its place.
-    pub(crate) fn popups_after_edit(&mut self, before: &[Annotation], after: &[Annotation]) {
+    /// until then, `after` the document's annotations now, and `moves` the comments an edit carried to
+    /// another page, each from its key before to the key it has now. When pages moved, came or went, a
+    /// pop-up's (page, index) may now name another comment: what was typed in that pop-up and not saved,
+    /// and a window being dragged or resized, are dropped rather than written to whatever took its place
+    /// — except on a comment this edit moved, whose drafts and window go where it did (a reply never
+    /// posted cannot be recovered from the document).
+    pub(crate) fn popups_after_edit(&mut self, before: &[Annotation], after: &[Annotation], moves: &[CommentMove]) {
         // The same comment: its kind, author and `/NM`, at that place before and after.
         let who = |list: &[Annotation], k: (usize, usize)| {
             list.iter().find(|a| (a.page, a.index) == k).map(|a| (a.subtype.clone(), a.author.clone(), a.name.clone()))
         };
         let kept = |p: usize, i: usize| who(before, (p, i)).is_some_and(|w| who(after, (p, i)) == Some(w));
-        self.popup_drafts.retain(|&(p, i), _| kept(p, i));
-        self.popup_ids.retain(|&(p, i), _| kept(p, i));
+        let moved: HashMap<(usize, usize), (usize, usize)> = moves.iter().copied().collect();
+        let carried = |k: (usize, usize)| (!kept(k.0, k.1)).then(|| moved.get(&k).copied()).flatten();
+        let drafts: HashMap<(usize, usize), NoteDrafts> = std::mem::take(&mut self.popup_drafts)
+            .into_iter()
+            .filter_map(|(key, d)| if kept(key.0, key.1) { Some((key, d)) } else { carried(key).map(|to| (to, d)) })
+            .collect();
+        let ids: HashMap<(usize, usize), u64> = std::mem::take(&mut self.popup_ids)
+            .into_iter()
+            .filter_map(|(key, id)| if kept(key.0, key.1) { Some((key, id)) } else { carried(key).map(|to| (to, id)) })
+            .collect();
+        self.popup_drafts = drafts;
+        self.popup_ids = ids;
     }
 }
 

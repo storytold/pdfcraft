@@ -620,6 +620,84 @@ fn an_annotation_round_trips_through_the_page_map_on_turned_and_zoomed_pages() {
     }
 }
 
+/// Review on #9117: a comment let go of on a page turned another way lands where its drawn centre is, not where the
+/// centre of its raw `/Rect` would be: a comment that stays upright on a turned page (NoRotate) shows about its
+/// corner, so its raw rectangle's centre is not where it appears.
+#[test]
+fn a_no_rotate_comment_lands_where_it_is_drawn_on_another_page() {
+    let pages = [
+        PageInfo { width: 300.0, height: 200.0, label: String::new(), crop: [0.0, 0.0, 300.0, 200.0], rotation: 0 },
+        PageInfo { width: 200.0, height: 300.0, label: String::new(), crop: [0.0, 0.0, 300.0, 200.0], rotation: 90 },
+    ];
+    let placed = [
+        PlacedPage::new(0, Rect::from_min_size(Pos2::ZERO, vec2(300.0, 200.0)), 1.0, (0.0, 200.0)),
+        PlacedPage::new(1, Rect::from_min_size(pos2(0.0, 220.0), vec2(200.0, 300.0)), 1.0, (0.0, 300.0)),
+    ];
+    let centre = |r: [f64; 4]| [(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0];
+    let delta = Vec2::new(5.0, -7.0);
+    for no_rotate in [true, false] {
+        let note = Annotation { rect: [100.0, 100.0, 120.0, 140.0], no_rotate, ..annotation("Text", Some("Note"), false) };
+        let info = DocInfo { pages: pages.to_vec(), annotations: vec![note.clone()], ..Default::default() };
+        let map = page_map(&placed, &info, 0);
+        let mut view = DocView::new(pdfcraft_engine::DocId(1), &info, crate::canvas::ViewDefaults::default(), false);
+        let moved = bridge::edit(
+            AnnotationEdit::Move { ids: vec![bridge::id_of(0, 0)], delta },
+            &map,
+            &mut view.session.comments,
+            &info,
+            &CommentPrefs::default(),
+            Some(1),
+        );
+        let Some(Edit::MoveAnnotationToPage { dx, dy, .. }) = moved else { panic!("no_rotate: {no_rotate}: a cross-page move, got {moved:?}") };
+        // Where the drag puts the centre the comment is drawn about, on the page it joins.
+        let landed = map.to_user(1, map.to_doc(0, centre(note.shown(note.rect.map(f64::from), 0))) + delta);
+        let rect = note.rect.map(f64::from);
+        let after = [rect[0] + dx, rect[1] + dy, rect[2] + dx, rect[3] + dy];
+        let shown = centre(note.shown(after, 90));
+        assert!(
+            (shown[0] - landed[0]).abs() < 1e-6 && (shown[1] - landed[1]).abs() < 1e-6,
+            "no_rotate: {no_rotate}: drawn at {shown:?}, dropped at {landed:?}"
+        );
+    }
+}
+
+/// Review on #9117: a batch of comments dragged onto another page moves the later ones first. Each move takes
+/// its thread out of the page's `/Annots`, so moving the earlier one first would shift the index the next move
+/// names to another comment.
+#[test]
+fn a_page_move_batch_takes_the_later_comments_first() {
+    let page = PageInfo { width: 300.0, height: 200.0, label: String::new(), crop: [0.0, 0.0, 300.0, 200.0], rotation: 0 };
+    let placed = [
+        PlacedPage::new(0, Rect::from_min_size(Pos2::ZERO, vec2(300.0, 200.0)), 1.0, (0.0, 200.0)),
+        PlacedPage::new(1, Rect::from_min_size(pos2(0.0, 220.0), vec2(300.0, 200.0)), 1.0, (0.0, 200.0)),
+    ];
+    let notes = vec![
+        Annotation { rect: [10.0, 10.0, 20.0, 20.0], index: 0, ..annotation("Square", Some("A"), false) },
+        Annotation { rect: [30.0, 30.0, 40.0, 40.0], index: 1, ..annotation("Square", Some("B"), false) },
+        Annotation { rect: [50.0, 50.0, 60.0, 60.0], index: 2, ..annotation("Square", Some("C"), false) },
+    ];
+    let info = DocInfo { pages: vec![page.clone(), page], annotations: notes, ..Default::default() };
+    let map = page_map(&placed, &info, 0);
+    let mut view = DocView::new(pdfcraft_engine::DocId(1), &info, crate::canvas::ViewDefaults::default(), false);
+    let moved = bridge::edit(
+        AnnotationEdit::Move { ids: vec![bridge::id_of(0, 0), bridge::id_of(0, 1)], delta: Vec2::new(10.0, 0.0) },
+        &map,
+        &mut view.session.comments,
+        &info,
+        &CommentPrefs::default(),
+        Some(1),
+    );
+    let Some(Edit::Batch { edits, .. }) = moved else { panic!("a batch of moves, got {moved:?}") };
+    let keys: Vec<(usize, usize)> = edits
+        .iter()
+        .map(|e| match e {
+            Edit::MoveAnnotationToPage { page, index, .. } => (*page, *index),
+            other => panic!("a cross-page move, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(keys, [(0, 1), (0, 0)], "the later comment moves first");
+}
+
 /// A hand-written format boundary: a wrong zone shifts every shown age and date.
 #[test]
 fn a_pdf_date_with_a_zone_reads_as_the_same_instant_in_unix_seconds() {

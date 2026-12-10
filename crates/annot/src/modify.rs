@@ -619,24 +619,30 @@ pub fn move_annotation(doc: &mut Document, page: usize, index: usize, dx: f64, d
     let (_, r) = annot_ref(doc, page, index)?;
     unlocked(doc, r)?;
     let popup = annot_dict(doc, r).reference(b"Popup");
+    let moved = shifted_geometry(doc, &annot_dict(doc, r), dx, dy);
     doc.update_dict(r, |d| {
-        shift_geometry(d, dx, dy);
+        set_geometry(d, moved);
         touch(d, meta);
     })?;
     if let Some(p) = popup
         && doc.get(p).as_dict().is_some()
     {
-        doc.update_dict(p, |d| shift_geometry(d, dx, dy))?;
+        let moved = shifted_geometry(doc, &annot_dict(doc, p), dx, dy);
+        doc.update_dict(p, |d| set_geometry(d, moved))?;
     }
     Ok(())
 }
 
 /// The comment's own geometry moved by `(dx, dy)` points: its rectangle, a markup's quadrilaterals,
 /// a line's ends (`/L`), a callout's line (`/CL`), a polygon's or cloud's corners (`/Vertices`), an
-/// ink drawing's strokes (`/InkList`), and a pop-up's window (`/Rect`).
-fn shift_geometry(d: &mut Dict, dx: f64, dy: f64) {
+/// ink drawing's strokes (`/InkList`), and a pop-up's window (`/Rect`), as the keys to set. A value
+/// the file gives by reference is resolved and written back as the moved array: the standard lets
+/// an array be indirect (ISO 32000-2 §7.3.10), and moving only what is written inline would leave
+/// the comment at its old place on the page it joins.
+fn shifted_geometry(doc: &Document, d: &Dict, dx: f64, dy: f64) -> Vec<(&'static [u8], Object)> {
     let shift = |o: &Object, every: bool| -> Option<Object> {
-        let a = o.as_array()?;
+        let a = doc.resolve(o);
+        let a = a.as_array()?;
         Some(Object::Array(
             a.iter()
                 .enumerate()
@@ -647,14 +653,31 @@ fn shift_geometry(d: &mut Dict, dx: f64, dy: f64) {
                 .collect(),
         ))
     };
-    for (k, every) in [(&b"Rect"[..], false), (b"QuadPoints", true), (b"L", false), (b"CL", true), (b"Vertices", true)] {
+    let mut moved = Vec::new();
+    for (k, every) in [
+        (b"Rect".as_slice(), false),
+        (b"QuadPoints".as_slice(), true),
+        (b"L".as_slice(), false),
+        (b"CL".as_slice(), true),
+        (b"Vertices".as_slice(), true),
+    ] {
         if let Some(v) = d.get(k).and_then(|o| shift(o, every)) {
-            d.set(k.to_vec(), v);
+            moved.push((k, v));
         }
     }
-    if let Some(Object::Array(list)) = d.get(b"InkList").cloned() {
-        let moved = list.iter().map(|s| shift(s, true).unwrap_or_else(|| s.clone())).collect();
-        d.set(b"InkList".to_vec(), Object::Array(moved));
+    if let Some(strokes) = d.get(b"InkList").map(|o| doc.resolve(o))
+        && let Some(list) = strokes.as_array()
+    {
+        let moved_strokes = list.iter().map(|s| shift(s, true).unwrap_or_else(|| s.clone())).collect();
+        moved.push((b"InkList".as_slice(), Object::Array(moved_strokes)));
+    }
+    moved
+}
+
+/// Give `d` the geometry [`shifted_geometry`] moved.
+fn set_geometry(d: &mut Dict, moved: Vec<(&'static [u8], Object)>) {
+    for (k, v) in moved {
+        d.set(k.to_vec(), v);
     }
 }
 
@@ -685,23 +708,31 @@ pub fn move_annotation_to_page(
     // What goes along: the comment, what it answers and pops up for, its replies at any depth and
     // its pop-up (the same thread `delete_annotation` takes).
     let going = with_replies_and_popups(doc, &list, seed(doc, &list[index]));
-    for r in &going {
-        if doc.get(*r).as_dict().is_some() {
-            unlocked(doc, *r)?;
+    let (mut moving, kept): (Vec<Object>, Vec<Object>) = list.into_iter().partition(|e| goes_with(doc, e, &going));
+    // A locked reply stays with the page. `going` names the references, but a reply can be written
+    // inline in `/Annots` (no reference to collect), so check each entry that would go. Pop-ups
+    // follow their comment and don't lock it, as in `deleted_index`.
+    for e in &moving {
+        if let Some(d) = doc.resolve(e).as_dict()
+            && d.name(b"Subtype") != Some(b"Popup".as_slice())
+            && annotation_flags(doc, d) & FLAG_LOCKED != 0
+        {
+            return Err(AnnotError::Invalid("a reply to it is locked".into()));
         }
     }
-    let (mut moving, kept): (Vec<Object>, Vec<Object>) = list.into_iter().partition(|e| goes_with(doc, e, &going));
     // A reply written inline moves in the list; the referenced entries move in the document.
     for e in &mut moving {
         if let Object::Dict(d) = e {
-            shift_geometry(d, dx, dy);
+            let moved = shifted_geometry(doc, d, dx, dy);
+            set_geometry(d, moved);
             d.set(b"P".to_vec(), Object::Ref(to));
         }
     }
     for r in &going {
         if doc.get(*r).as_dict().is_some() {
+            let moved = shifted_geometry(doc, &annot_dict(doc, *r), dx, dy);
             doc.update_dict(*r, |d| {
-                shift_geometry(d, dx, dy);
+                set_geometry(d, moved);
                 d.set(b"P".to_vec(), Object::Ref(to));
                 if *r == primary {
                     touch(d, meta);

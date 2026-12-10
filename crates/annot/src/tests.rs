@@ -805,6 +805,59 @@ fn a_comment_moves_to_another_page_with_its_reply_and_popup() {
     assert!(move_annotation_to_page(&mut doc, 1, 1, 0, 0.0, 0.0, &meta("")).is_err(), "a locked comment stays");
 }
 
+/// Whether moving a comment whose reply is written inline in `/Annots` (no reference to collect)
+/// takes that reply with it, or refuses when it is locked (ISO 32000-2 §12.5.3 Table 167).
+#[test]
+fn an_inline_reply_moves_with_its_comment_unless_it_is_locked() {
+    let inline = |primary: ObjRef, locked: bool| {
+        let mut d = Dict::new();
+        d.set(b"Type".to_vec(), Object::name("Annot"));
+        d.set(b"Subtype".to_vec(), Object::name("Text"));
+        d.set(b"Rect".to_vec(), num_array(&[10.0, 10.0, 20.0, 20.0]));
+        d.set(b"IRT".to_vec(), Object::Ref(primary));
+        d.set(b"F".to_vec(), Object::Int(if locked { 128 } else { 0 }));
+        Object::Dict(d)
+    };
+    let with_reply = |locked: bool| {
+        let mut doc = fixture();
+        let n = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 100.0], icon: NoteIcon::Note }), &meta("n")).unwrap();
+        let p = page_refs(&doc).unwrap()[0];
+        let mut list = annots(&doc, p);
+        let primary = list[n].as_ref().expect("the note is a reference");
+        list.push(inline(primary, locked));
+        set_annots(&mut doc, p, list).unwrap();
+        (doc, n)
+    };
+    let (mut doc, n) = with_reply(false);
+    move_annotation_to_page(&mut doc, 0, n, 1, 1.0, 1.0, &meta("")).unwrap();
+    let doc = reopen(&doc);
+    let inline_on = |page: usize| annots(&doc, page_refs(&doc).unwrap()[page]).into_iter().any(|e| e.as_dict().is_some_and(|d| d.contains(b"IRT")));
+    assert!(!inline_on(0) && inline_on(1), "the unlocked inline reply goes with its comment");
+
+    let (mut doc, n) = with_reply(true);
+    let before = format!("{:?}", list(&doc, 0));
+    assert!(move_annotation_to_page(&mut doc, 0, n, 1, 1.0, 1.0, &meta("")).is_err(), "a locked inline reply holds the comment");
+    assert_eq!(format!("{:?}", list(&doc, 0)), before, "nothing moved");
+}
+
+/// A geometry array the file gives by reference (ISO 32000-2 §7.3.10) moves with the comment, as
+/// an inline one does, on its page and onto another.
+#[test]
+fn a_move_shifts_geometry_the_file_gives_by_reference() {
+    let mut doc = fixture();
+    let (_, square) = annot_ref(&mut doc, 0, 0).unwrap();
+    let r = doc.add(Object::Array(vec![Object::Int(10), Object::Int(10), Object::Int(50), Object::Int(50)]));
+    doc.update_dict(square, |d| d.set(b"Rect".to_vec(), Object::Ref(r))).unwrap();
+    move_annotation(&mut doc, 0, 0, 5.0, 7.0, &meta("")).unwrap();
+    let doc = reopen(&doc);
+    assert_eq!(rect(&list(&doc, 0)[0]), [15.0, 17.0, 55.0, 57.0], "shifted on its page");
+    let mut doc = doc;
+    move_annotation_to_page(&mut doc, 0, 0, 1, 1.0, -2.0, &meta("")).unwrap();
+    let doc = reopen(&doc);
+    assert!(list(&doc, 0).is_empty(), "it left its page");
+    assert_eq!(rect(&list(&doc, 1)[1]), [16.0, 15.0, 56.0, 55.0], "shifted onto the page it joined");
+}
+
 #[test]
 fn restyle_and_resize_redraw_the_appearance() {
     let mut doc = fixture();

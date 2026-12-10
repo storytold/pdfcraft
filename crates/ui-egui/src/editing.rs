@@ -110,15 +110,32 @@ fn select_after_edit(
         // A group moved together stays selected (its positions don't change), so it
         // can be moved or copied again; anything else in a batch clears the selection.
         Edit::Batch { edits, .. } if edits.iter().all(|e| matches!(e, Edit::MoveAnnotation { .. })) => {}
-        // A comment let go of on another page is selected again where it arrived: its /NM names it
-        // there, since its old (page, index) key named the page it left.
-        Edit::MoveAnnotationToPage { page, index, to_page, .. } => {
-            let name = annots_before.iter().find(|a| (a.page, a.index) == (*page, *index)).and_then(|a| a.name.clone());
+        // A comment let go of on another page is selected again where it arrived: the page it joins keeps its
+        // own comments' places and appends the moved one after them, so its place is found there, by `/NM` or
+        // without one.
+        Edit::MoveAnnotationToPage { page, to_page, .. } if page != to_page => {
+            let moved = moved_comments(edit, annots_before, info);
             view.session.comments.clear_selection();
-            if let Some(name) = name
-                && let Some(a) = info.annotations.iter().find(|a| a.page == *to_page && a.name.as_deref() == Some(name.as_str()))
-            {
-                view.session.comments.select_keys(&[(*to_page, a.index)]);
+            if let Some((_, to)) = moved.first() {
+                view.session.comments.select_keys(&[*to]);
+            }
+        }
+        // A group moved together onto another page stays selected where its comments arrived; those already on
+        // that page keep their places.
+        Edit::Batch { edits, .. } if edits.iter().any(|e| matches!(e, Edit::MoveAnnotationToPage { page, to_page, .. } if page != to_page)) => {
+            let moved: std::collections::HashMap<(usize, usize), (usize, usize)> = moved_comments(edit, annots_before, info).into_iter().collect();
+            let keys: Vec<(usize, usize)> = edits
+                .iter()
+                .filter_map(|e| match e {
+                    Edit::MoveAnnotation { page, index, .. } => Some((*page, *index)),
+                    Edit::MoveAnnotationToPage { page, index, to_page, .. } if page == to_page => Some((*page, *index)),
+                    Edit::MoveAnnotationToPage { page, index, .. } => moved.get(&(*page, *index)).copied(),
+                    _ => None,
+                })
+                .collect();
+            view.session.comments.clear_selection();
+            if !keys.is_empty() {
+                view.session.comments.select_keys(&keys);
             }
         }
         // Set Page Boxes over pages with different /UserUnit is a batch too; like one SetPageBox it keeps the selection.
@@ -217,8 +234,13 @@ impl PdfCraftApp {
             (Edit::DeleteAnnotation { page, .. } | Edit::PasteComments { page, .. }, Some(d)) => {
                 d.info.annotations.iter().filter(|a| a.page == *page).cloned().collect()
             }
-            // A comment moved to another page is selected again by the name it had before it left.
+            // A comment moved to another page is selected again, and its pop-up's drafts kept, by where it arrives.
             (Edit::MoveAnnotationToPage { .. }, Some(d)) => d.info.annotations.clone(),
+            (Edit::Batch { edits, .. }, Some(d))
+                if edits.iter().any(|e| matches!(e, Edit::MoveAnnotationToPage { page, to_page, .. } if page != to_page)) =>
+            {
+                d.info.annotations.clone()
+            }
             _ => Vec::new(),
         };
         // The comments the pop-ups hold unsaved text or a drag for, to see afterwards whether
@@ -289,9 +311,11 @@ impl PdfCraftApp {
                 if matches!(edit, Edit::AddAnnotation(_)) || across_pages.is_some() {
                     view.session.comments.comment_added();
                 }
-                // A deletion moves the pop-ups' state with its comments (`annotation_deleted`).
+                // A comment moved to another page keeps what its pop-up holds: its window and drafts go where it
+                // is (a reply never posted cannot be recovered from the document). A deletion moves the pop-ups'
+                // state with its comments (`annotation_deleted`).
                 if !matches!(edit, Edit::DeleteAnnotation { .. }) {
-                    view.session.comments.popups_after_edit(&popups_before, &info.annotations);
+                    view.session.comments.popups_after_edit(&popups_before, &info.annotations, &moved_comments(&edit, &annots_before, info));
                 }
                 // Keep the pages the user acted on selected, where they now are.
                 select_after_edit(view, &edit, info, &annots_before, self.quick_tool, across_pages);
@@ -1298,6 +1322,51 @@ fn comment_moved(edit: &Edit) -> Option<(usize, usize)> {
         Edit::MoveAnnotationToPage { page, to_page, .. } if page != to_page => Some((*page, *to_page)),
         _ => None,
     }
+}
+
+/// The comments a move carries to another page, each from the key it had to the key it has now. The page it
+/// joins keeps its own comments in their places and appends every moved comment, with its replies, after them,
+/// in the order the batch moves them: so each is one of that page's new top-level comments, by index. That finds
+/// a comment a file names with `/NM` and one it does not alike. `before` are the document's comments before the
+/// edit.
+fn moved_comments(edit: &Edit, before: &[pdfcraft_render::Annotation], after: &pdfcraft_render::DocInfo) -> Vec<((usize, usize), (usize, usize))> {
+    let mut moves: Vec<(usize, usize, usize)> = Vec::new();
+    let mut add = |page: usize, index: usize, to_page: usize| {
+        if page != to_page {
+            moves.push((page, index, to_page));
+        }
+    };
+    match edit {
+        Edit::MoveAnnotationToPage { page, index, to_page, .. } => add(*page, *index, *to_page),
+        Edit::Batch { edits, .. } => {
+            for e in edits {
+                if let Edit::MoveAnnotationToPage { page, index, to_page, .. } = e {
+                    add(*page, *index, *to_page);
+                }
+            }
+        }
+        _ => {}
+    }
+    let mut out = Vec::with_capacity(moves.len());
+    let mut to_pages: Vec<usize> = Vec::new();
+    for (_, _, to_page) in &moves {
+        if !to_pages.contains(to_page) {
+            to_pages.push(*to_page);
+        }
+    }
+    for to_page in to_pages {
+        let from: Vec<(usize, usize)> = moves.iter().filter(|(_, _, to)| *to == to_page).map(|(page, index, _)| (*page, *index)).collect();
+        let before_on: std::collections::HashSet<(usize, usize)> = before.iter().filter(|b| b.page == to_page).map(|b| (b.page, b.index)).collect();
+        let mut arrived: Vec<(usize, usize)> = after
+            .annotations
+            .iter()
+            .filter(|a| a.page == to_page && !a.is_reply() && !before_on.contains(&(a.page, a.index)))
+            .map(|a| (a.page, a.index))
+            .collect();
+        arrived.sort_unstable_by_key(|(_, index)| *index);
+        out.extend(from.into_iter().zip(arrived));
+    }
+    out
 }
 
 fn comment_page(edit: &Edit) -> Option<usize> {

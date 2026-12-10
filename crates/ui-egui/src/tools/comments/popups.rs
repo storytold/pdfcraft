@@ -131,8 +131,9 @@ fn messages(
     let kind = tl!(crate::comments_panel::kind_label(a));
     let mut out = vec![Owned {
         key: (holder.page, holder.index),
-        // PLAN: assumed `bridge::id_of(page: usize, index: usize) -> AnnotationId` (pdf-comments-w7)
-        id: super::bridge::id_of(holder.page, holder.index).0,
+        // A message's id is its place in the window: the window id already keeps the drafts through a move, and
+        // this keeps an open reply box pointing at the same message when the comment moves to another page.
+        id: 0,
         title: kind.to_string(),
         author: a.author.clone().unwrap_or_default(),
         text: holder.contents.clone().unwrap_or_default(),
@@ -147,9 +148,10 @@ fn messages(
     }
     for (r, depth) in ordered {
         let who = r.author.clone().unwrap_or_else(|| "?".to_string());
+        let id = out.len() as u64;
         out.push(Owned {
             key: (r.page, r.index),
-            id: super::bridge::id_of(r.page, r.index).0,
+            id,
             title: who.clone(),
             author: who,
             text: r.contents.clone().unwrap_or_default(),
