@@ -663,7 +663,9 @@ fn validated_ranges<'a>(draft: &str, style: &'a BlockStyle) -> Result<Vec<&'a Ra
 
 fn replacement_text<'a>(block: &'a TextBlock, text: Option<&'a str>, style: &BlockStyle) -> Result<&'a str, EditError> {
     let draft = match text {
-        Some(text) if text != block.text => text,
+        // An explicit text is the user's draft, even when it happens to equal the block's joined
+        // text: a width-only call passes that form to reflow the paragraph.
+        Some(text) if text != block.editor_text => text,
         // A width change handed the paragraph's own text reflows it: soft wraps rejoin, while a
         // typed break stays a hard one (the editor text carries both).
         Some(_) if style.width.is_some() => &block.reflow_text,
@@ -1894,6 +1896,17 @@ fn reflow_sources(block: &TextBlock, draft: &str) -> Option<Vec<(std::ops::Range
     let mut e = 0usize;
     let mut out: Vec<(std::ops::Range<usize>, usize)> = Vec::new();
     for (db, ch) in draft.char_indices() {
+        // A soft wrap: the editor's row break is the draft's joining space, styled as the text
+        // before it.
+        if ch == ' '
+            && editor.get(e).is_some_and(|(_, c)| *c == '\n')
+            && let Some((range, _)) = out.last_mut()
+            && range.end == db
+        {
+            range.end = db + 1;
+            e += 1;
+            continue;
+        }
         while e < editor.len() && editor[e].1 != ch {
             // Only the wrap's own separators may disappear: a typed break or hyphen, or whitespace.
             if !(editor[e].1.is_whitespace() || editor[e].1 == '-') {
