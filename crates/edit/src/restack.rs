@@ -464,7 +464,11 @@ impl Sheet {
                         if s.dict.get(b"ImageMask").is_some_and(|m| matches!(*doc.resolve(m), Object::Bool(true))) {
                             XObjectKind::ImageMask
                         } else {
-                            XObjectKind::Image { own_intent: s.dict.get(b"Intent").is_some() }
+                            // A null entry, or a reference to a null, is absent: the image uses
+                            // the rendering intent in force.
+                            XObjectKind::Image {
+                                own_intent: s.dict.get(b"Intent").is_some_and(|i| !matches!(*doc.resolve(i), Object::Null)),
+                            }
                         }
                     }
                     Object::Stream(s) if s.dict.name(b"Subtype") == Some(b"Form") => XObjectKind::Form,

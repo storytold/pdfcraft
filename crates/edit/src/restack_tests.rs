@@ -151,6 +151,18 @@ fn moving_text_that_sets_the_rendering_intent_for_an_image_is_refused() {
     assert!(error.to_string().contains("colour or graphics state"), "{error}");
 }
 
+/// A null `/Intent` entry is absent, as with any other dictionary entry: the image still uses the
+/// rendering intent in force.
+#[test]
+fn moving_text_that_sets_the_rendering_intent_past_an_image_with_null_intent_is_refused() {
+    let mut doc = image_page_with_image(
+        "BT /Saturation ri /F1 12 Tf 72 700 Td (Label) Tj ET q 200 0 0 100 100 100 cm /Im0 Do Q",
+        "<< /Type /XObject /Subtype /Image /Width 4 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Intent null /Length 8 >>\nstream\n\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\nendstream",
+    );
+    let error = restack_object(&mut doc, 0, ObjectTarget { kind: ObjectKind::Text, index: 0 }, Restack::Front).unwrap_err();
+    assert!(error.to_string().contains("colour or graphics state"), "{error}");
+}
+
 /// An image that carries its own `/Intent` does not depend on the rendering intent in force.
 #[test]
 fn moving_text_that_sets_the_rendering_intent_past_an_image_with_its_own_intent_is_allowed() {
