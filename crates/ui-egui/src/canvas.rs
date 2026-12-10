@@ -2266,6 +2266,14 @@ fn apply_frame_requests(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize
             let view = &mut app.views[index].view;
             view.rotation = (view.rotation % 360 + 90) % 360;
         }
+        // The pages themselves: the command turns the selection, or the current page when none is
+        // selected. The view's own rotation is a separate pair of rows above.
+        Some(PageMenuAction::RotatePageCW) => {
+            app.execute(ctx, "page.rotate");
+        }
+        Some(PageMenuAction::RotatePageCCW) => {
+            app.execute(ctx, "page.rotate_ccw");
+        }
         Some(PageMenuAction::Print) => {
             app.open_print();
         }
