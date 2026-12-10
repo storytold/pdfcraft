@@ -10367,10 +10367,12 @@ fn paragraph_font_resource_does_not_satisfy_range_italic_on_non_standard_face() 
     let Err(EditError::Invalid(message)) = text::rewrite_block(&mut doc, 0, 0, Some("Original"), &paragraph_only) else {
         panic!("paragraph font_resource alone must not silently ignore range italic on Georgia");
     };
-    assert!(message.contains("Georgia") && message.contains("font_resource on the range"), "{message}");
+    assert!(message.contains("F4") && message.contains("font_resource on the range"), "{message}");
     assert_eq!(page_content_bytes(&doc, 0), before, "a refused range changes nothing");
 
-    // Setting font_resource on the range itself supplies that range's face without adding PCRange*.
+    // Setting font_resource on the range itself to an italic font supplies that range's face
+    // without adding PCRange*.
+    let mut doc = styled_text_page_with_f4("Georgia", type1_font("Helvetica-Oblique"));
     let range_resource = BlockStyle { ranges: vec![RangeStyle { resource: Some("F4".into()), ..range }], ..Default::default() };
     text::rewrite_block(&mut doc, 0, 0, Some("Original"), &range_resource).unwrap();
     let reopened = reopen(&doc);
@@ -10506,6 +10508,113 @@ fn a_range_naming_the_source_face_still_gets_the_standard_face() {
     text::rewrite_block(&mut doc, 0, 0, None, &BlockStyle { ranges: vec![range], ..Default::default() }).unwrap();
     let lines = text::text_lines(&reopen(&doc), 0).unwrap();
     assert!(lines.iter().any(|line| line.text.starts_with("Wide") && line.font != "F1"), "{lines:?}");
+}
+
+/// A `styled_text_page` whose `/F4` is `font`.
+fn styled_text_page_with_f4(source: &str, font: Dict) -> Document {
+    let mut doc = styled_text_page(source);
+    doc.set(pdfcraft_cos::ObjRef::new(8, 0), Object::Dict(font));
+    doc
+}
+
+fn type1_font(base: &str) -> Dict {
+    let mut font = Dict::new();
+    font.set(b"Type".to_vec(), Object::name("Font"));
+    font.set(b"Subtype".to_vec(), Object::name("Type1"));
+    font.set(b"BaseFont".to_vec(), Object::name(base));
+    font.set(b"Encoding".to_vec(), Object::name("WinAnsiEncoding"));
+    font
+}
+
+fn weight_range(bold: Option<bool>, italic: Option<bool>, resource: Option<&str>) -> RangeStyle {
+    RangeStyle {
+        range: 0..4,
+        family: None,
+        bold,
+        italic,
+        resource: resource.map(str::to_owned),
+        size: None,
+        color: None,
+        underline: None,
+        char_spacing: None,
+        scale: None,
+    }
+}
+
+/// #7275 review: an upright resource whose descriptor sets the Italic flag (`/Flags 96`,
+/// `/ItalicAngle 0`) does not satisfy a range's `italic: true`; an oblique resource does.
+#[test]
+fn a_range_italic_needs_a_slanted_resource_not_the_descriptor_flag() {
+    let mut flagged = type1_font("Helvetica");
+    let mut descriptor = Dict::new();
+    descriptor.set(b"Type".to_vec(), Object::name("FontDescriptor"));
+    descriptor.set(b"Flags".to_vec(), Object::Int(96));
+    descriptor.set(b"ItalicAngle".to_vec(), Object::Int(0));
+    flagged.set(b"FontDescriptor".to_vec(), Object::Dict(descriptor));
+    let italic = BlockStyle { resource: Some("F4".into()), ranges: vec![weight_range(None, Some(true), None)], ..Default::default() };
+    let mut doc = styled_text_page_with_f4("Helvetica", flagged);
+    let before = page_content_bytes(&doc, 0);
+    let Err(EditError::Invalid(message)) = text::rewrite_block(&mut doc, 0, 0, Some("Original"), &italic) else {
+        panic!("an upright resource must not be taken for italic from its descriptor flag");
+    };
+    assert!(message.contains("F4"), "{message}");
+    assert_eq!(page_content_bytes(&doc, 0), before, "a refused range changes nothing");
+
+    let mut doc = styled_text_page_with_f4("Helvetica", type1_font("Helvetica-Oblique"));
+    text::rewrite_block(&mut doc, 0, 0, Some("Original"), &italic).unwrap();
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    assert!(lines.iter().any(|line| line.text == "Original" && line.font == "F4"), "{lines:?}");
+}
+
+/// #7275 review: a range's own `font_resource` draws it, so a weight or slant it lacks is refused
+/// instead of saved as the resource's face; a matching flag, or none, still draws in it.
+#[test]
+fn a_range_weight_is_checked_against_the_range_resource() {
+    let mut doc = styled_text_page("Helvetica");
+    let before = page_content_bytes(&doc, 0);
+    for refused in [weight_range(Some(true), None, Some("F4")), weight_range(None, Some(true), Some("F4"))] {
+        let style = BlockStyle { ranges: vec![refused.clone()], ..Default::default() };
+        let Err(EditError::Invalid(message)) = text::rewrite_block(&mut doc, 0, 0, Some("Original"), &style) else {
+            panic!("{refused:?} must not be drawn in the regular F4");
+        };
+        assert!(message.contains("F4"), "{message}");
+        assert_eq!(page_content_bytes(&doc, 0), before, "a refused range changes nothing");
+    }
+    for kept in [weight_range(Some(false), Some(false), Some("F4")), weight_range(None, None, Some("F4"))] {
+        let mut doc = styled_text_page("Helvetica");
+        let style = BlockStyle { ranges: vec![kept.clone()], ..Default::default() };
+        text::rewrite_block(&mut doc, 0, 0, Some("Original"), &style).unwrap();
+        let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+        assert!(lines.iter().any(|line| line.text.starts_with("Orig") && line.font == "F4"), "{kept:?}: {lines:?}");
+    }
+}
+
+/// #7275 review: when the paragraph's resource already has the weight a range asks for, the
+/// source's non-standard family plays no part; a resource without it is still refused.
+#[test]
+fn a_paragraph_resource_with_the_face_serves_a_range_on_a_non_standard_source() {
+    let bold = BlockStyle { resource: Some("F4".into()), ranges: vec![weight_range(Some(true), None, None)], ..Default::default() };
+    let mut doc = styled_text_page_with_f4("Georgia", type1_font("Helvetica-Bold"));
+    text::rewrite_block(&mut doc, 0, 0, Some("Original"), &bold).unwrap();
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    assert!(lines.iter().any(|line| line.text == "Original" && line.font == "F4"), "{lines:?}");
+
+    let mut doc = styled_text_page("Georgia");
+    assert!(text::rewrite_block(&mut doc, 0, 0, Some("Original"), &bold).is_err(), "a regular F4 cannot be bold");
+}
+
+/// #7275 review: the bundled Thai choice is not a page font, so it is checked as drawing resolves
+/// it: its upright regular face satisfies `italic: false` when the build has it, and nothing does
+/// when it does not.
+#[test]
+fn a_range_flag_is_checked_against_the_bundled_thai_choice() {
+    let mut doc = text_page("BT /F1 12 Tf 72 700 Td (A) Tj ET");
+    let range = |italic| RangeStyle { range: 0..3, ..weight_range(None, Some(italic), Some("builtin:thai")) };
+    let upright = BlockStyle { ranges: vec![range(false)], ..Default::default() };
+    let slanted = BlockStyle { ranges: vec![range(true)], ..Default::default() };
+    assert!(text::rewrite_block(&mut doc, 0, 0, Some("ก"), &slanted).is_err(), "the bundled Thai face is upright");
+    let result = text::rewrite_block(&mut doc, 0, 0, Some("ก"), &upright);
+    assert_eq!(result.is_ok(), pdfcraft_fonts::document_thai_font().is_some(), "{result:?}");
 }
 
 #[test]

@@ -873,7 +873,7 @@ fn apply_range_styles<'a>(
     sources: Vec<(std::ops::Range<usize>, usize)>,
     ranges: &[&'a RangeStyle],
     style: &BlockStyle,
-    paragraph_font: Option<&Metrics>,
+    resource_faces: &HashMap<String, ResourceFace>,
 ) -> Result<StyledLines<'a>, EditError> {
     let mut styled_lines = lines.to_vec();
     let mut styled_spans = Vec::new();
@@ -912,55 +912,60 @@ fn apply_range_styles<'a>(
                 let original = lines.get(source).unwrap_or(first);
                 let mut line = original.clone();
                 let block = style.family.or_else(|| style.bold.map(|b| (source_family(&line.base_font), b, line.italic)));
-                // The paragraph's resource is one concrete font, and it is the font each glyph is
-                // asked of, so a range's face asked of it is kept only when that font already has
-                // it; anything else would be dropped without a word (#7275).
-                let resource_face = |family: Option<crate::added::Family>, bold: Option<bool>, italic: Option<bool>| match &style.resource {
-                    None => Ok(false),
-                    Some(resource) => {
-                        let has = paragraph_font.is_some_and(|m| {
-                            family.is_none_or(|family| named_family(&m.base_font) == Some(family))
-                                && bold.is_none_or(|bold| bold == m.bold)
-                                && italic.is_none_or(|italic| italic == m.italic)
-                        });
-                        if has {
-                            Ok(true)
-                        } else {
-                            Err(EditError::Invalid(format!(
-                                "a range's font, bold or italic cannot change the paragraph's font resource {resource:?}: set font_resource on the range to a font of that face"
-                            )))
-                        }
+                // A font resource, the range's own or else the paragraph's, is one concrete font,
+                // and it is the font each glyph is asked of, so a range's face asked of it is kept
+                // only when that font already has it; anything else would be dropped without a
+                // word (#7275).
+                let resource_face = |family: Option<crate::added::Family>, bold: Option<bool>, italic: Option<bool>| {
+                    let (resource, whose) = match (&range.resource, &style.resource) {
+                        (Some(resource), _) => (resource, "the range's"),
+                        (None, Some(resource)) => (resource, "the paragraph's"),
+                        (None, None) => return Ok(false),
+                    };
+                    let has = resource_faces.get(resource).is_some_and(|face| {
+                        family.is_none_or(|family| face.family == Some(family))
+                            && bold.is_none_or(|bold| bold == face.style.bold)
+                            && italic.is_none_or(|italic| italic == face.style.italic)
+                    });
+                    if has {
+                        Ok(true)
+                    } else {
+                        Err(EditError::Invalid(format!(
+                            "a range's font, bold or italic cannot change {whose} font resource {resource:?}: set font_resource on the range to a font of that face"
+                        )))
                     }
                 };
-                let face = if range.resource.is_some() {
-                    None
-                } else {
-                    match range.family {
-                        Some((family, bold, italic)) if resource_face(Some(family), Some(bold), Some(italic))? => None,
-                        Some(family) => Some(family),
-                        None if range.bold.is_none() && range.italic.is_none() => block,
-                        None => {
-                            let (bold, italic) = match block {
-                                Some((_, b, i)) => (range.bold.unwrap_or(b), range.italic.unwrap_or(i)),
-                                None => (range.bold.unwrap_or(original.bold), range.italic.unwrap_or(original.italic)),
-                            };
-                            let unchanged = block.is_none() && bold == original.bold && italic == original.italic;
+                let face = match range.family {
+                    Some((family, bold, italic)) if resource_face(Some(family), Some(bold), Some(italic))? => None,
+                    Some(family) => Some(family),
+                    None if range.resource.is_some() => {
+                        resource_face(None, range.bold, range.italic)?;
+                        None
+                    }
+                    None if range.bold.is_none() && range.italic.is_none() => block,
+                    None => {
+                        let (bold, italic) = match block {
+                            Some((_, b, i)) => (range.bold.unwrap_or(b), range.italic.unwrap_or(i)),
+                            None => (range.bold.unwrap_or(original.bold), range.italic.unwrap_or(original.italic)),
+                        };
+                        let unchanged = block.is_none() && bold == original.bold && italic == original.italic;
+                        // A resource that draws the range is checked first: when it has the face,
+                        // the source's family plays no part.
+                        if resource_face(None, range.bold, range.italic)? || unchanged {
+                            None
+                        } else {
                             // The range alone asks for a new face. It keeps the source's family,
                             // which only a face the document really names can give it: a guess from
                             // another name would set the range in a different typeface (#7275).
                             let own = source_family(&original.base_font);
-                            if !unchanged && block.is_none() && named_family(&original.base_font) != Some(own) {
+                            if block.is_none() && named_family(&original.base_font) != Some(own) {
                                 return Err(EditError::Invalid(format!(
                                     "a range's bold or italic keeps the family of {:?}, which is not a standard font: name a font (helvetica, times or courier) or set font_resource on the range",
                                     original.base_font
                                 )));
                             }
-                            if resource_face(None, range.bold, range.italic)? || unchanged {
-                                None
-                            } else {
-                                let family = block.map_or(own, |(family, _, _)| family);
-                                Some((family, bold, italic))
-                            }
+                            let family = block.map_or(own, |(family, _, _)| family);
+                            Some((family, bold, italic))
                         }
                     }
                 };
@@ -1345,6 +1350,37 @@ impl FontStyle {
         let name = metrics.base_font.to_ascii_lowercase();
         Self { bold: metrics.bold, italic: name.contains("italic") || name.contains("oblique") || (angle.is_finite() && angle.abs() > 0.1) }
     }
+}
+
+/// The face a font resource draws in, which a range's font, bold or italic is checked against.
+#[derive(Clone, Copy, Debug)]
+struct ResourceFace {
+    family: Option<crate::added::Family>,
+    style: FontStyle,
+}
+
+/// The faces of the paragraph's and the ranges' font resources, read as drawing reads them: the
+/// bundled Thai choice is its upright regular face when this build has it, and a page font is
+/// judged by [`FontStyle`], not by a descriptor flag exporters set on upright faces. A name that
+/// resolves to neither is left out, so asking it for a face is refused.
+fn resource_faces(doc: &Document, page_fonts: &Dict, style: &BlockStyle) -> HashMap<String, ResourceFace> {
+    let thai_choice = builtin_thai_choice(page_fonts);
+    style
+        .resource
+        .iter()
+        .chain(style.ranges.iter().filter_map(|range| range.resource.as_ref()))
+        .filter_map(|name| {
+            let face = if *name == thai_choice {
+                pdfcraft_fonts::document_thai_font()?;
+                ResourceFace { family: None, style: FontStyle { bold: false, italic: false } }
+            } else {
+                let font = page_fonts.get(name.as_bytes()).and_then(|font| doc.resolve(font).as_dict().cloned())?;
+                let metrics = Metrics::from_dict(doc, &font);
+                ResourceFace { family: named_family(&metrics.base_font), style: FontStyle::of(doc, &font, &metrics) }
+            };
+            Some((name.clone(), face))
+        })
+        .collect()
 }
 
 /// `text` shaped by `font`'s embedded program with its own layout, when the program covers it and
@@ -1992,12 +2028,9 @@ pub(crate) fn rewrite_styled_block(
     let sources = draft_sources(block, draft, style)?;
     let p = page_dict(doc, page)?;
     let mut res = p.dict.get(b"Resources").and_then(|resource| doc.resolve(resource).as_dict().cloned()).unwrap_or_default();
-    let paragraph_font = style.resource.as_ref().and_then(|name| {
-        let fonts = res.get(b"Font").and_then(|fonts| doc.resolve(fonts).as_dict().cloned())?;
-        let font = fonts.get(name.as_bytes()).and_then(|font| doc.resolve(font).as_dict().cloned())?;
-        Some(Metrics::from_dict(doc, &font))
-    });
-    let styled = apply_range_styles(first, lines, sources, &ranges, style, paragraph_font.as_ref())?;
+    let page_fonts = res.get(b"Font").and_then(|fonts| doc.resolve(fonts).as_dict().cloned()).unwrap_or_default();
+    let faces = resource_faces(doc, &page_fonts, style);
+    let styled = apply_range_styles(first, lines, sources, &ranges, style, &faces)?;
     let lines = styled.lines.as_slice();
     let styled_spans = styled.spans;
     let underlines = styled.underlines;
