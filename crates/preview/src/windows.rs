@@ -504,15 +504,24 @@ impl IObjectWithSite_Impl for Handler_Impl {
         Ok(())
     }
 
-    fn GetSite(&self, _riid: *const GUID, ppvsite: *mut *mut c_void) -> windows_core::Result<()> {
+    fn GetSite(&self, riid: *const GUID, ppvsite: *mut *mut c_void) -> windows_core::Result<()> {
         if ppvsite.is_null() {
             return Err(E_POINTER.into());
         }
-        // SAFETY: non-null out-parameter; no site is exposed.
+        // SAFETY: non-null out-parameter, cleared before the site is asked.
         unsafe {
             *ppvsite = std::ptr::null_mut();
         }
-        Err(E_FAIL.into())
+        if riid.is_null() {
+            return Err(E_POINTER.into());
+        }
+        // Only a site that is a frame is kept; without one there is no site to give (E_FAIL).
+        let frame = self.frame.lock().unwrap_or_else(|p| p.into_inner()).as_ref().and_then(|f| f.resolve().ok());
+        match frame {
+            // SAFETY: non-null `riid` and `ppvsite` from the caller, as QueryInterface takes them.
+            Some(frame) => unsafe { frame.query(riid, ppvsite) }.ok(),
+            None => Err(E_FAIL.into()),
+        }
     }
 }
 
@@ -532,8 +541,9 @@ impl Handler_Impl {
 /// `DoPreview` queued it: a host asks for the window right after the call returns.
 const WINDOW_WAIT: Duration = Duration::from_millis(500);
 
-/// Explorer and Outlook ask the handler for its window through `IOleWindow` ("Building Preview
-/// Handlers", learn.microsoft.com); a handler without the interface shows nothing in the pane.
+/// A host may ask the handler for its window through `IOleWindow`, which "Building Preview
+/// Handlers" (learn.microsoft.com) lists among a handler's interfaces; File Explorer on Windows 11
+/// was not seen to call it.
 impl IOleWindow_Impl for Handler_Impl {
     fn GetWindow(&self) -> windows_core::Result<HWND> {
         guarded(|| {
@@ -954,6 +964,7 @@ mod tests {
         unsafe {
             let site: IObjectWithSite = preview.cast().expect("the handler implements IObjectWithSite");
             site.SetSite(&frame.cast::<IUnknown>().unwrap()).unwrap();
+            assert!(site.GetSite::<IPreviewHandlerFrame>().is_ok(), "the site set is the one given back");
             let host = preview_host_window(320, 240).expect("a message-only host window for the preview pane");
             preview.SetWindow(host, &RECT { left: 0, top: 0, right: 320, bottom: 240 }).unwrap();
             preview.DoPreview().unwrap();
