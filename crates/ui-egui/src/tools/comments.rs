@@ -438,6 +438,12 @@ impl CommentPrefs {
         }
     }
 
+    pub fn set_text_alignment(&mut self, tool: CommentTool, alignment: Option<u8>) {
+        if tool == CommentTool::TextBox && let Some((_, style)) = self.styles.iter_mut().find(|(t, _)| *t == tool) {
+            style.text_alignment = alignment.filter(|alignment| *alignment <= 2);
+        }
+    }
+
     /// The tool's fill (`None`: no fill).
     pub fn set_fill(&mut self, tool: CommentTool, fill: Option<Rgb>) {
         if let Some((_, s)) = self.styles.iter_mut().find(|(t, _)| *t == tool) {
