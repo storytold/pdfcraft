@@ -6374,9 +6374,10 @@ fn a_paragraph_rewraps_from_the_outer_half_of_its_edge_handles() {
     assert!((block(&h).rect[0] - (before.rect[0] + f64::from(inward))).abs() < 1.5, "{:?} → {:?}", before.rect, block(&h).rect);
 }
 
-/// The Pages panel, in a window tall enough to show every thumbnail of a short fixture.
+/// The Pages panel, in a window tall enough to show every thumbnail of a short fixture (six pages). Only what shows of a
+/// thumbnail is in the accessibility tree, so a thumbnail below the panel's end has no node to click.
 fn pages_panel(pages: usize) -> Harness<'static, PdfCraftApp> {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 1900.0)).build_eframe(move |cc| {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 2300.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
             let mut app = crate::control::new_app();
