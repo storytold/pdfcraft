@@ -568,29 +568,49 @@ impl Sheet {
     /// so removing a range that sets them changes what is painted after it.
     fn state_leak(&self, ranges: &[Range<usize>]) -> bool {
         let selected = |i: usize| ranges.iter().any(|r| r.contains(&i));
-        // The last setter of each kind that is still in force: fill colour, stroke colour, named
-        // graphics state, line parameters and text font. `q`/`Q` save and restore them.
+        // The last setter of each kind that is still in force. Each line parameter and each text
+        // state parameter keeps its own provenance: setting the line cap does not reset the line
+        // width, and setting a font does not reset character spacing. `q`/`Q` save and restore
+        // them, and the rendering mode decides whether text also strokes.
         const FILL: usize = 0;
         const STROKE: usize = 1;
         const GS: usize = 2;
-        const LINE: usize = 3;
-        const FONT: usize = 4;
-        let mut setters = [None; 5];
-        let mut saved: Vec<[Option<usize>; 5]> = Vec::new();
+        const LINE: [usize; 7] = [3, 4, 5, 6, 7, 8, 9];
+        const FONT: usize = 10;
+        const TEXT: [usize; 6] = [11, 12, 13, 14, 15, 16];
+        let mut setters = [None; 17];
+        let mut text_mode = 0u8;
+        let mut saved: Vec<([Option<usize>; 17], u8)> = Vec::new();
         for (i, op) in self.ops.iter().enumerate() {
             let slot = match op.op.as_slice() {
                 b"cs" | b"sc" | b"scn" | b"g" | b"rg" | b"k" => Some(FILL),
                 b"CS" | b"SC" | b"SCN" | b"G" | b"RG" | b"K" => Some(STROKE),
                 b"gs" => Some(GS),
-                b"w" | b"J" | b"j" | b"M" | b"d" | b"ri" | b"i" => Some(LINE),
+                b"w" => Some(LINE[0]),
+                b"J" => Some(LINE[1]),
+                b"j" => Some(LINE[2]),
+                b"M" => Some(LINE[3]),
+                b"d" => Some(LINE[4]),
+                b"ri" => Some(LINE[5]),
+                b"i" => Some(LINE[6]),
                 b"Tf" => Some(FONT),
+                b"Tc" => Some(TEXT[0]),
+                b"Tw" => Some(TEXT[1]),
+                b"Tz" => Some(TEXT[2]),
+                b"TL" => Some(TEXT[3]),
+                b"Ts" => Some(TEXT[4]),
+                b"Tr" => {
+                    text_mode = op.operands.first().and_then(|value| value.as_f64()).unwrap_or(0.0) as u8;
+                    Some(TEXT[5])
+                }
                 b"q" => {
-                    saved.push(setters);
+                    saved.push((setters, text_mode));
                     continue;
                 }
                 b"Q" => {
-                    if let Some(previous) = saved.pop() {
+                    if let Some((previous, mode)) = saved.pop() {
                         setters = previous;
+                        text_mode = mode;
                     }
                     continue;
                 }
@@ -607,14 +627,20 @@ impl Sheet {
                 b"f" | b"F" | b"f*" => (true, false, false),
                 b"S" | b"s" => (false, true, false),
                 b"B" | b"B*" | b"b" | b"b*" => (true, true, false),
-                b"Tj" | b"TJ" | b"'" | b"\"" => (true, false, true),
-                b"Do" | b"sh" | b"BI" => (false, false, false),
+                // Rendering modes 1, 2, 5 and 6 stroke text with the stroke colour and width.
+                b"Tj" | b"TJ" | b"'" | b"\"" => (true, matches!(text_mode, 1 | 2 | 5 | 6), true),
+                // A Form XObject inherits the invoking graphics state; without reading it, treat
+                // every paint state as a dependency of an unselected `Do`.
+                b"Do" => (true, true, false),
+                b"sh" | b"BI" => (false, false, false),
                 _ => continue,
             };
+            let line = LINE.iter().any(|slot| setters[*slot].is_some_and(selected));
+            let text_state = TEXT.iter().any(|slot| setters[*slot].is_some_and(selected));
             let leaks = setters[GS].is_some_and(selected)
                 || (fills && setters[FILL].is_some_and(selected))
-                || (strokes && (setters[STROKE].is_some_and(selected) || setters[LINE].is_some_and(selected)))
-                || (text && setters[FONT].is_some_and(selected));
+                || (strokes && (setters[STROKE].is_some_and(selected) || line))
+                || (text && (setters[FONT].is_some_and(selected) || text_state));
             if leaks {
                 return true;
             }

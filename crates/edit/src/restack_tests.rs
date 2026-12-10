@@ -125,3 +125,19 @@ fn moving_text_that_sets_colour_for_later_paint_is_refused() {
     assert!(error.to_string().contains("colour or graphics state"), "{error}");
     assert_eq!(page_content_bytes(&doc, 0), before, "a refused move leaves the page unchanged");
 }
+
+/// Line parameters keep their own provenance: a later line cap does not reset the width.
+#[test]
+fn moving_text_that_sets_line_width_for_later_strokes_is_refused() {
+    let mut doc = text_page("BT 8 w /F1 12 Tf 72 700 Td (Label) Tj ET 1 J 100 100 m 200 100 l S");
+    let error = restack_object(&mut doc, 0, ObjectTarget { kind: ObjectKind::Text, index: 0 }, Restack::Front).unwrap_err();
+    assert!(error.to_string().contains("colour or graphics state"), "{error}");
+}
+
+/// Text state other than the font is inherited too: character spacing is not reset by `Tf`.
+#[test]
+fn moving_text_that_sets_character_spacing_for_later_text_is_refused() {
+    let mut doc = text_page("BT 20 Tc /F1 12 Tf 72 700 Td (A) Tj ET BT /F1 12 Tf 72 300 Td (BBBB) Tj ET");
+    let error = restack_object(&mut doc, 0, ObjectTarget { kind: ObjectKind::Text, index: 0 }, Restack::Front).unwrap_err();
+    assert!(error.to_string().contains("colour or graphics state"), "{error}");
+}
