@@ -212,13 +212,36 @@ fn validate(c: &Content) -> Result<(), EditError> {
     Ok(())
 }
 
+/// The page transform a stream's content has already been placed by, if any: the matrices of the
+/// page wrappers around it, composed in the order they are applied.
+fn placement(doc: &Document, obj: ObjRef) -> Option<[f64; 6]> {
+    let stream = doc.get(obj);
+    let params = stream.as_dict()?.get(b"PCAdded").map(|p| doc.resolve(p))?;
+    let array = params.as_dict()?.get(b"PCPlacement").map(|p| doc.resolve(p))?;
+    let values: Vec<f64> = array.as_array()?.iter().map(|v| doc.resolve(v).as_f64()).collect::<Option<_>>()?;
+    let m = <[f64; 6]>::try_from(values).ok()?;
+    m.iter().all(|v| v.is_finite()).then_some(m)
+}
+
 /// Write an item's stream (new, or replacing `obj`) and make its resources available to the page.
+///
+/// A stream that replaces one the page transform wrapped stays inside that wrapper, so the
+/// wrapper's matrix would place the fresh content a second time. The item's `/PCPlacement` says
+/// how much the wrapper has already applied, and the stream's own `cm` cancels it; the record
+/// stays on the item, so a second edit and later page transforms keep working from the same rule.
 fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> Result<ObjRef, EditError> {
     validate(c)?;
     let all = page_list(doc);
     check(&[page], all.len())?;
     let p = &all[page];
+    // Content is drawn in display space, and the stream's leading `cm` maps it to user space, so
+    // composing the placement's inverse there cancels the wrapper and leaves one placement.
+    let already = obj.and_then(|r| placement(doc, r));
     let view = p.view_matrix(doc);
+    let view = match already.and_then(crate::transform::inverted) {
+        Some(inverse) => crate::transform::followed(view, inverse),
+        None => view,
+    };
     let user_unit = p.user_unit(doc);
     // The page gets its own copy of its resources with the item's fonts and images added, and
     // without the Arabic fonts of the version it replaces.
@@ -248,6 +271,10 @@ fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> R
     }
     if user_unit != 1.0 {
         added.set(b"UserUnit".to_vec(), Object::Real(user_unit));
+    }
+    // The wrapper is still there, so a later edit has to cancel the same matrix again.
+    if let Some(placement) = already {
+        added.set(b"PCPlacement".to_vec(), Object::Array(placement.iter().map(|v| Object::Real(*v)).collect()));
     }
     sd.set(b"PCAdded".to_vec(), Object::Dict(added));
     let stream = Stream::flate(sd, &drawn.stream);
