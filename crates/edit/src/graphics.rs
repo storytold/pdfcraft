@@ -972,14 +972,21 @@ pub fn resize_graphic(doc: &mut Document, page: usize, index: usize, rect: [f64;
     // its width, so its coordinates scale from the path's own box. The requested box is the outer
     // one the UI shows, so inset it by the same reach before mapping the path into it.
     let [x0, y0, x1, y1] = if is_stroked { graphic.path_rect } else { graphic.rect };
+    // A stroke need not reach equally on both sides of a path (a thick line at one edge of a
+    // group, say), so each edge is inset by its own reach.
     let reach = if is_stroked {
         // `rect` is crop-clipped while the path box is not: take the reach from the unclipped
         // painted bounds so a graphic partly outside the page still resizes correctly.
-        [graphic.path_rect[0] - graphic.painted_rect[0], graphic.path_rect[1] - graphic.painted_rect[1]]
+        [
+            graphic.path_rect[0] - graphic.painted_rect[0],
+            graphic.path_rect[1] - graphic.painted_rect[1],
+            graphic.painted_rect[2] - graphic.path_rect[2],
+            graphic.painted_rect[3] - graphic.path_rect[3],
+        ]
     } else {
-        [0.0, 0.0]
+        [0.0; 4]
     };
-    let dest = [rect[0] + reach[0], rect[1] + reach[1], rect[2] - reach[0], rect[3] - reach[1]];
+    let dest = [rect[0] + reach[0], rect[1] + reach[1], rect[2] - reach[2], rect[3] - reach[3]];
     if dest[2] <= dest[0] || dest[3] <= dest[1] {
         return Err(EditError::Invalid("the graphic is too small for its stroke width".into()));
     }
