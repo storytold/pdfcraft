@@ -970,12 +970,12 @@ impl Automation {
         let text = a.str("text")?.to_owned();
         let wanted: String = text.split_whitespace().collect();
         let mut out = self.apply(a, Edit::EditTextLine { page, line: line as usize - 1, text })?;
-        // An emptied line has no remaining box to identify, so do not look up a line result.
-        if wanted.is_empty() {
-            return Ok(out);
-        }
         let doc = self.doc(a)?;
         let after = doc.text_lines(page);
+        // An empty replacement has no line result only when the edit removed the line.
+        if wanted.is_empty() && after.len() < n {
+            return Ok(out);
+        }
         // The edited line is looked for in this order, and only a line that shows the requested
         // text is echoed (a neighbour that took its number is never echoed, whatever the
         // permissions): first the line at the edited line's old box (an overlay removed ahead of

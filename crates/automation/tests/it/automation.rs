@@ -5160,6 +5160,12 @@ fn emptying_a_text_line_does_not_report_its_neighbour() {
     let whitespace = ok(&mut a, "text_edit", json!({ "doc": whitespace_doc, "page": 1, "line": 1, "text": "   " }));
     assert!(whitespace.get("line").is_none(), "whitespace-only text removes the line: {whitespace}");
     assert_eq!(page_text(&mut a, whitespace_doc), ["Keep this line"]);
+
+    std::fs::write(dir.join("em-space.pdf"), pdfcraft_cos::write_full(&source, &Default::default()).unwrap()).unwrap();
+    let em_space_doc = ok(&mut a, "doc_open", json!({ "path": "em-space.pdf" }))["doc"].as_u64().unwrap();
+    let em_space = ok(&mut a, "text_edit", json!({ "doc": em_space_doc, "page": 1, "line": 1, "text": "\u{2003}" }));
+    assert!(em_space.get("line").is_none(), "Helvetica's em-space edit removes this line, so there is no line result: {em_space}");
+    assert_eq!(page_text(&mut a, em_space_doc), ["Keep this line"], "the em-space edit removes its source line");
 }
 
 #[test]
