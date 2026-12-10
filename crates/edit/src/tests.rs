@@ -1958,6 +1958,34 @@ fn a_moved_text_item_keeps_its_page_local_font() {
     assert_eq!((t.text.as_str(), t.size), ("Kept face", 14.0), "and keeps its text and size");
 }
 
+/// #4655 review: text that already holds Arabic keeps the behavior it had on its page when it moves
+/// to another. A build without the Arabic face moves it and draws `?`, as a same-page move does,
+/// instead of refusing the move because the target page treats the item as new.
+#[test]
+fn a_moved_text_item_with_arabic_keeps_its_existing_behavior() {
+    let mut doc = fixture();
+    let text = AddedText { rect: [72.0, 600.0, 300.0, 700.0], text: "مرحبا".into(), size: 14.0, ..AddedText::default() };
+    let shaped = pdfcraft_fonts::arabic_has('م');
+    let index = if shaped {
+        add_content(&mut doc, 0, &Content::Text(text.clone())).unwrap()
+    } else {
+        // Without the face Arabic can't be added, but an existing item may still hold it (#403).
+        let i = add_content(&mut doc, 0, &Content::Text(AddedText { text: "x".into(), ..text.clone() })).unwrap();
+        update_content(&mut doc, 0, i, &Content::Text(text.clone())).unwrap();
+        i
+    };
+    let moved = Content::Text(AddedText { rect: [40.0, 500.0, 200.0, 520.0], ..text.clone() });
+    move_content(&mut doc, 0, index, 1, &moved).unwrap();
+
+    let all = list_added(&doc);
+    assert!(all.iter().all(|a| a.page != 0), "gone from the page it left");
+    let item = all.iter().find(|a| a.page == 1).expect("drawn on the page it moved to");
+    let Content::Text(t) = &item.content else { panic!("still text") };
+    assert_eq!(t.text, "مرحبا", "the text keeps its content");
+    let drawn = added_stream(&doc, 1).expect("the item draws on the target page");
+    assert_eq!(drawn.contains('?'), !shaped, "shaped with the face, `?` without it: {drawn}");
+}
+
 /// #6440: added text in a print file can be gray or CMYK, painted with `g` / `k`, so its black
 /// stays 100 K. The ink survives save and reopen; another colour drops it for good.
 #[test]

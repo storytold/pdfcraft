@@ -213,7 +213,10 @@ fn validate(c: &Content) -> Result<(), EditError> {
 }
 
 /// Write an item's stream (new, or replacing `obj`) and make its resources available to the page.
-fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> Result<ObjRef, EditError> {
+/// `existing`: the item's text was already written, whether this replaces it or moves it to another
+/// page, so a build without the Arabic or Hebrew face keeps drawing that text as `?` instead of
+/// refusing the edit.
+fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>, existing: bool) -> Result<ObjRef, EditError> {
     validate(c)?;
     let all = page_list(doc);
     check(&[page], all.len())?;
@@ -227,7 +230,7 @@ fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> R
         drop_fonts(doc, &mut pres, &own_fonts(doc, r));
     }
     let taken = pres.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
-    let drawn = draw(doc, c, view, &taken, obj.is_some())?;
+    let drawn = draw(doc, c, view, &taken, existing)?;
     if obj.is_none() {
         crate::check_on_top(doc, p)?;
     }
@@ -275,7 +278,7 @@ pub fn list_added(doc: &Document) -> Vec<Added> {
 
 /// Add an item to a page (0-based). Returns its index among the page's added items.
 pub fn add_content(doc: &mut Document, page: usize, c: &Content) -> Result<usize, EditError> {
-    write(doc, page, c, None)?;
+    write(doc, page, c, None, false)?;
     Ok(list_added(doc).iter().filter(|a| a.page == page).count() - 1)
 }
 
@@ -293,7 +296,7 @@ pub fn update_content(doc: &mut Document, page: usize, index: usize, c: &Content
     if std::mem::discriminant(&a.content) != std::mem::discriminant(c) {
         return Err(EditError::Invalid("an item can't change between text and image".into()));
     }
-    write(doc, page, c, Some(a.obj))?;
+    write(doc, page, c, Some(a.obj), true)?;
     Ok(())
 }
 
@@ -308,7 +311,7 @@ pub fn move_content(doc: &mut Document, from: usize, index: usize, to: usize, c:
     // `c` gives the new box in display space; the item keeps its own text, style and picture.
     let mut moved = a.content.with_rect(c.rect());
     if from == to {
-        write(doc, to, &moved, Some(a.obj))?;
+        write(doc, to, &moved, Some(a.obj), true)?;
         return Ok(());
     }
     // A text item's `/FontResource` names a font on the source page. Carry that font object to
@@ -318,8 +321,10 @@ pub fn move_content(doc: &mut Document, from: usize, index: usize, to: usize, c:
     {
         t.font_resource = Some(carry_font(doc, from, to, &resource)?);
     }
-    // Add first, so a target page that refuses the item leaves the source untouched.
-    write(doc, to, &moved, None)?;
+    // Add first, so a target page that refuses the item leaves the source untouched. The item is
+    // new to this page but its text is not new: with no Arabic or Hebrew face it keeps drawing that
+    // text as `?`, as it did on the page it came from, rather than refusing the move.
+    write(doc, to, &moved, None, true)?;
     delete_content(doc, from, index)
 }
 

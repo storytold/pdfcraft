@@ -334,9 +334,9 @@ fn draw_inter_face(doc: &mut Document, t: &AddedText, taken: &Dict, mut out: Vec
 }
 
 /// Content and resources for an item; `view` maps display space to user space. `taken` holds the
-/// page's font names. `existing`: the item is being replaced, so a build without the Arabic or
-/// Hebrew face keeps drawing that text as `?`, as before it was supported, rather than refusing to
-/// move it.
+/// page's font names. `existing`: the item's text was already written (it is replaced, or moved to
+/// another page), so a build without the Arabic or Hebrew face keeps drawing that text as `?`, as
+/// before it was supported, rather than refusing the edit.
 pub(super) fn draw(doc: &mut Document, c: &Content, view: [f64; 6], taken: &Dict, existing: bool) -> Result<DrawnItem, EditError> {
     let mut res = Dict::new();
     let mut out = format!(
