@@ -564,17 +564,26 @@ fn fit_stroke_extent(
         }
         max - min
     };
-    if span_at(0.0) > span + 0.05 || !span.is_finite() || span <= 0.0 {
+    if !span.is_finite() || span <= 0.0 {
+        return Err(EditError::Invalid("the graphic is too small for its stroke width".into()));
+    }
+    // At scale 0 only the stroke reach is left. A span that does not exceed it cannot carry a
+    // visible path, even though the bisection would otherwise return a near-zero scale.
+    if span <= span_at(0.0) {
         return Err(EditError::Invalid("the graphic is too small for its stroke width".into()));
     }
     // The painted extent grows monotonically with the scale: double until it covers the span, then
-    // bisect. A scale above the coordinate bound is refused by the caller's range check.
+    // bisect. Clamp the bracket to the coordinate bound instead of overshooting it, so a scale
+    // just below the bound (a tiny path grown to normal size) stays reachable.
     let mut hi = 1.0;
-    while span_at(hi) < span {
-        hi *= 2.0;
-        if !hi.is_finite() || hi > MAX_COORDINATE {
+    loop {
+        if span_at(hi) >= span {
+            break;
+        }
+        if hi >= MAX_COORDINATE {
             return Err(EditError::Invalid("the graphic resize is out of range".into()));
         }
+        hi = (hi * 2.0).min(MAX_COORDINATE);
     }
     let mut lo = 0.0;
     for _ in 0..80 {
@@ -586,6 +595,9 @@ fn fit_stroke_extent(
         }
     }
     let scale = (lo + hi) / 2.0;
+    if scale <= 0.0 || (span_at(scale) - span).abs() > 1e-6 * span.max(1.0) {
+        return Err(EditError::Invalid("the graphic resize is out of range".into()));
+    }
     let mut min = f64::INFINITY;
     for (path, painted) in boxes {
         min = min.min(scale * (path[lo_axis] - origin) - (path[lo_axis] - painted[lo_axis]));
