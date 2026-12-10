@@ -568,8 +568,11 @@ fn paint_mark(draw: &Draw<'_>, mark: FillMark, xf: &PageXform, p: &PageInfo, rec
     let upright = crate::canvas::upright_box(rect, turn);
     let color = DataColor::new(crate::comments::color32(Style::default_for(&Shape::Mark { rect, mark }).color));
     let on_screen = |at: [f64; 2]| xf.upright_to_screen(p, rect, turn, at);
-    // Screen points per user-space unit, as the page shows it: the view's zoom and any `/UserUnit` alike.
-    let scale = on_screen([0.0, 0.0]).distance(on_screen([1.0, 0.0]));
+    // Screen points per user-space unit, as the page shows it: the view's zoom and any `/UserUnit` alike. From sizes,
+    // not two mapped points, which round alike far from the origin.
+    let [cx0, cy0, cx1, cy1] = p.crop;
+    let crop_across = if p.rotation.is_multiple_of(180) { cx1 - cx0 } else { cy1 - cy0 };
+    let scale = xf.zoom() * p.width / crop_across.max(1e-3);
     if mark == FillMark::Dot {
         let radius = FillMark::dot_radius(upright) as f32 * scale;
         draw.data_fill(&PaintShape::Circle(on_screen([upright[2] / 2.0, upright[3] / 2.0]), radius), color);
