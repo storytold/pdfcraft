@@ -138,6 +138,30 @@ fn resizing_a_group_fits_each_paths_own_stroke_reach() {
     assert!(close(after[0].rect, [100.0, 80.0, 310.0, 140.0]), "{:?}", after[0].rect);
 }
 
+/// A requested box narrower than the stroke's own reach cannot carry a visible path: it is
+/// refused instead of committing a near-zero scale.
+#[test]
+fn a_resize_below_the_stroke_reach_is_refused() {
+    let mut doc = text_page("q 4 w 0 100 10 10 re S Q");
+    let before = bytes(&doc);
+    assert!(resize_graphic(&mut doc, 0, 0, [-2.0, 98.0, 1.98, 112.0]).is_err());
+    assert_eq!(bytes(&doc), before);
+    resize_graphic(&mut doc, 0, 0, [-2.0, 98.0, 2.1, 112.0]).unwrap();
+    let doc = reopen(&doc);
+    // The listed box is clipped to the page, so the part left of x = 0 is not visible.
+    assert!(close(page_graphics(&doc, 0).unwrap()[0].rect, [0.0, 98.0, 2.1, 112.0]));
+}
+
+/// A very small path can still be grown with a scale below the coordinate bound: the search
+/// bracket is clamped rather than overshooting the bound.
+#[test]
+fn a_tiny_stroked_path_can_grow_up_to_the_coordinate_limit() {
+    let mut doc = text_page("q 0 w 0 0 0.0000000001 0.0000000001 re S Q");
+    resize_graphic(&mut doc, 0, 0, [100.0, 100.0, 180.0, 180.0]).unwrap();
+    let doc = reopen(&doc);
+    assert!(close(page_graphics(&doc, 0).unwrap()[0].rect, [100.0, 100.0, 180.0, 180.0]));
+}
+
 /// A clip shared with later content stays where it is when the icon in it moves.
 #[test]
 fn moving_an_icon_keeps_a_clip_shared_with_a_badge() {
