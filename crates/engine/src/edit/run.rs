@@ -1231,9 +1231,14 @@ fn run_batch(doc: &mut pdfcraft_cos::Document, edits: &[Edit], cx: &mut EditCtx)
         }
     }
     let deferred = cx.defer_reset_callbacks;
+    // A batch of only no-op restacks must leave no undo step either; any other edit, or a restack
+    // that moved, makes it effective.
+    let mut all_restacks_unchanged = true;
     for (index, e) in edits.iter().enumerate() {
         cx.defer_reset_callbacks = script_writeback[index];
+        cx.restack_unchanged = matches!(e, Edit::RestackObject { .. } | Edit::RestackObjects { .. } | Edit::Batch { .. });
         let result = run_edit(doc, e, cx);
+        all_restacks_unchanged &= cx.restack_unchanged;
         cx.defer_reset_callbacks = deferred;
         result?;
         if let Some(js) = cx.js.as_mut() {
@@ -1243,5 +1248,6 @@ fn run_batch(doc: &mut pdfcraft_cos::Document, edits: &[Edit], cx: &mut EditCtx)
             js.refresh_after_batch_edit(doc, e);
         }
     }
+    cx.restack_unchanged = all_restacks_unchanged;
     Ok(())
 }

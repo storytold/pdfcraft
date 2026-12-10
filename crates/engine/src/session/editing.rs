@@ -247,7 +247,7 @@ impl Session {
         }
         // A restack that moved nothing (the object is already at the end it was sent to) leaves no
         // edit behind: no undo step, the redo steps kept, nothing unsaved.
-        if cx.restack_unchanged && matches!(edit, Edit::RestackObject { .. } | Edit::RestackObjects { .. }) {
+        if cx.restack_unchanged && matches!(edit, Edit::RestackObject { .. } | Edit::RestackObjects { .. } | Edit::Batch { .. }) {
             return Ok(None);
         }
         // Redaction removed what its own interpreter places under the marks. The marks were drawn

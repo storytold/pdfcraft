@@ -60,7 +60,7 @@ fn restacking_refuses_an_unknown_object_and_a_shared_text_object() {
 fn restacking_an_image_keeps_its_place_in_scoped_and_shared_content() {
     let rects = |doc: &Document| images::page_images(doc, 0).unwrap().into_iter().map(|i| i.rect).collect::<Vec<_>>();
     for content in
-        ["q 200 0 0 100 100 100 cm /Im0 Do Q q 200 0 0 100 300 100 cm /Im0 Do Q", "200 0 0 100 100 100 cm /Im0 Do 200 0 0 100 300 100 cm /Im0 Do"]
+        ["q 200 0 0 100 100 100 cm /Im0 Do Q q 200 0 0 100 300 100 cm /Im0 Do Q", "200 0 0 100 100 100 cm /Im0 Do 1 0 0 1 1 0 cm /Im0 Do"]
     {
         let mut doc = image_page_with(content);
         let before = rects(&doc);

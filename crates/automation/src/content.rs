@@ -437,6 +437,9 @@ impl Automation {
         let page = self.page(a)?;
         let parse = |row: &Value| -> Result<ObjectTarget> {
             let row = row.as_object().ok_or_else(|| bad("each object must contain kind and index"))?;
+            if row.keys().any(|k| k != "kind" && k != "index") {
+                return Err(bad("an object reference accepts only kind and index"));
+            }
             let kind = match row.get("kind").and_then(Value::as_str) {
                 Some("added") => ObjectKind::Added,
                 Some("text") => ObjectKind::Text,
