@@ -142,7 +142,7 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
     let mut go = None;
     for event in &out.events {
         match event {
-            CollectionEvent::Selection(SelectionChange::Set(keys)) => {
+            CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
                 if let Some(Hit::Match(i)) = keys.last() {
                     go = Some(*i);
                 }

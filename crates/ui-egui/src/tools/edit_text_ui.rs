@@ -16,7 +16,11 @@ use craft::behavior::value::{EditEvent, GestureId, Mixed};
 use craft::behavior::{CanvasView, CursorIcon, PressPhase};
 use craft::draw::ui::transform::TransformBox;
 use craft::pages::ui::{PageBody, PlacedPage};
-use craft::text::ui::editor::{CaretLine, EditKind, EditorEnd, HostLine, HostRun, TextEditor, TextEditorHost, TextSelection};
+use craft::text::ui::editor::{
+    CaretAffinity, CaretLine, EditKind, EditorEnd, HostLine, HostRun, TextEditor, TextEditorHost, TextReplacement, TextSelection,
+};
+
+use super::wrap_side;
 use craft::ui::canvas_controls::SelectionOutline;
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::fonts::FontRef;
@@ -1034,7 +1038,7 @@ fn width_frame(
     let output = TransformBox::text_frame(tl!("Width").to_string(), Bind::given(state), start)
         .id(width_frame_id(ui, page, block))
         .rules(rules)
-        .round_handles(true)
+        .look(craft::draw::ui::transform::BoxLook::Document)
         .show_at(ui, body.rect);
     if output.clicked.is_some_and(|(_, point)| b.contains(body.view.to_screen(point))) {
         *clicked = Some(block);
@@ -1121,15 +1125,13 @@ impl ParagraphHost<'_> {
         self.view.to_screen(p) - self.origin
     }
 
-    /// The cursor at char `offset` on laid-out line `line`: at a soft wrap the offset ends one line
-    /// and starts the next.
-    fn cursor(&mut self, offset: usize, line: Option<usize>) -> egui::text::CCursor {
+    /// The cursor at char `offset` on the side of a soft wrap `affinity` names: at a soft wrap the offset ends one
+    /// line and starts the next. Elsewhere the cursor keeps egui's own side.
+    fn cursor(&mut self, offset: usize, affinity: CaretAffinity) -> egui::text::CCursor {
         let galley = self.galley();
         let mut cursor = cursor_at(offset);
-        if let Some(line) = line
-            && galley.layout_from_cursor(cursor).row != line
-        {
-            cursor.prefer_next_row = true;
+        if wrap_side::at_wrap(&row_ranges(&galley), offset) {
+            cursor.prefer_next_row = affinity == CaretAffinity::Downstream;
         }
         cursor
     }
@@ -1156,7 +1158,7 @@ impl TextEditorHost for ParagraphHost<'_> {
         &self.ed.text
     }
 
-    fn replace(&mut self, range: Range<usize>, text: &str, kind: EditKind) -> Option<usize> {
+    fn replace(&mut self, range: Range<usize>, text: &str, kind: EditKind) -> Option<TextReplacement> {
         let before = self.ed.text.clone();
         let bytes = byte_of(&before, range.start)..byte_of(&before, range.end);
         self.ed.text.replace_range(bytes, text);
@@ -1171,7 +1173,7 @@ impl TextEditorHost for ParagraphHost<'_> {
         let now = self.ed.typed();
         self.ed.history.record(kind, now);
         self.galley = None;
-        Some(text.chars().count())
+        Some(TextReplacement::new(range.start..caret, TextSelection::caret_at(caret)))
     }
 
     fn hit(&mut self, at: Point) -> (usize, usize) {
@@ -1180,8 +1182,8 @@ impl TextEditorHost for ParagraphHost<'_> {
         (cursor.index.0, galley.layout_from_cursor(cursor).row)
     }
 
-    fn caret(&mut self, offset: usize, line: Option<usize>) -> Option<CaretLine> {
-        let cursor = self.cursor(offset, line);
+    fn caret(&mut self, offset: usize, affinity: CaretAffinity) -> Option<CaretLine> {
+        let cursor = self.cursor(offset, affinity);
         let rect = self.galley().pos_from_cursor(cursor);
         Some(CaretLine::new(self.to_doc(rect.left_top().to_vec2()), self.to_doc(rect.left_bottom().to_vec2())))
     }
@@ -1220,21 +1222,25 @@ impl TextEditorHost for ParagraphHost<'_> {
         row_ranges(&galley).get(line).cloned().unwrap_or(0..0)
     }
 
-    fn line_step(&mut self, offset: usize, lines: i32) -> usize {
+    fn line_step(&mut self, offset: usize, affinity: CaretAffinity, lines: i32) -> (usize, CaretAffinity) {
+        let from = self.cursor(offset, affinity);
         let galley = self.galley();
         let ranges = row_ranges(&galley);
-        let row = galley.layout_from_cursor(cursor_at(offset)).row;
+        let row = galley.layout_from_cursor(from).row;
         let target = (row as i64 + i64::from(lines)).clamp(0, ranges.len().saturating_sub(1) as i64) as usize;
-        let (Some(placed), Some(range)) = (galley.rows.get(target), ranges.get(target)) else { return offset };
-        let x = galley.pos_from_cursor(cursor_at(offset)).min.x;
-        let at = galley.cursor_from_pos(vec2(x, placed.pos.y + placed.row.size.y / 2.0)).index.0;
-        at.clamp(range.start, range.end)
+        let (Some(placed), Some(range)) = (galley.rows.get(target), ranges.get(target)) else { return (offset, affinity) };
+        let x = galley.pos_from_cursor(from).min.x;
+        let at = galley.cursor_from_pos(vec2(x, placed.pos.y + placed.row.size.y / 2.0)).index.0.clamp(range.start, range.end);
+        (at, wrap_side::affinity_on(&ranges, at, target))
     }
 
-    fn line_edge(&mut self, offset: usize, end: bool) -> usize {
+    fn line_edge(&mut self, offset: usize, affinity: CaretAffinity, end: bool) -> (usize, CaretAffinity) {
+        let from = self.cursor(offset, affinity);
         let galley = self.galley();
-        let row = galley.layout_from_cursor(cursor_at(offset)).row;
-        row_ranges(&galley).get(row).map_or(offset, |range| if end { range.end } else { range.start })
+        let ranges = row_ranges(&galley);
+        let row = galley.layout_from_cursor(from).row;
+        let at = ranges.get(row).map_or(offset, |range| if end { range.end } else { range.start });
+        (at, wrap_side::affinity_on(&ranges, at, row))
     }
 }
 

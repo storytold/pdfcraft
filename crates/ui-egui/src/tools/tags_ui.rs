@@ -252,7 +252,7 @@ pub(crate) fn panel(
                     state.collapsed.insert(change.key);
                 }
             }
-            CollectionEvent::Selection(SelectionChange::Set(keys)) => {
+            CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
                 if let Some(tag) = keys.last().and_then(|key| tags.iter().find(|tag| tag.object == *key)) {
                     state.selected = Some(tag.object);
                     state.draft = Draft::from_tag(tag);
@@ -307,7 +307,7 @@ pub(crate) fn panel(
         .selection(Bind::bound(&mut chosen))
         .show_items(ui, &Positions(content.len()), &mut |key, _| ListRow::new(content.get(*key).map(content_label).unwrap_or_default()));
     for event in &marked.events {
-        if let CollectionEvent::Selection(SelectionChange::Set(keys)) = event
+        if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
             && let Some(item) = keys.last().and_then(|key| content.get(*key))
         {
             page = item.page.or(page);

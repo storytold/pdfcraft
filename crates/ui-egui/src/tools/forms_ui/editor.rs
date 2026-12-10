@@ -12,7 +12,11 @@ use std::sync::Arc;
 use craft::behavior::CanvasView;
 use craft::behavior::kurbo::Point;
 use craft::pages::ui::view::PageBody;
-use craft::text::ui::editor::{CaretLine, EditKind, EditorEnd, EditorMode, HostLine, HostRun, TextEditor, TextEditorHost};
+use craft::text::ui::editor::{
+    CaretAffinity, CaretLine, EditKind, EditorEnd, EditorMode, HostLine, HostRun, TextEditor, TextEditorHost, TextReplacement, TextSelection,
+};
+
+use crate::tools::wrap_side;
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use egui::text::{CCursor, CharIndex, LayoutJob};
 use egui::{Align, Color32, CornerRadius, FontId, Pos2, Rect, pos2, vec2};
@@ -126,6 +130,16 @@ impl FieldLayout {
         self.rows.iter().rposition(|r| r.chars.start <= offset).unwrap_or(0)
     }
 
+    /// The chars of each line.
+    fn row_chars(&self) -> Vec<Range<usize>> {
+        self.rows.iter().map(|r| r.chars.clone()).collect()
+    }
+
+    /// The line holding `offset` on the side of a soft wrap `affinity` names.
+    fn row_at(&self, offset: usize, affinity: CaretAffinity) -> usize {
+        wrap_side::row_at(&self.row_chars(), offset, affinity, || self.row_of(offset))
+    }
+
     /// The caret at `offset` on `row`, from its top to its bottom, in the upright box.
     fn caret_box(&self, offset: usize, row: usize) -> [Pos2; 2] {
         let row = row.min(self.last_row());
@@ -221,7 +235,7 @@ impl TextEditorHost for FieldHost<'_> {
         self.text
     }
 
-    fn replace(&mut self, range: Range<usize>, text: &str, _kind: EditKind) -> Option<usize> {
+    fn replace(&mut self, range: Range<usize>, text: &str, _kind: EditKind) -> Option<TextReplacement> {
         let len = self.text.chars().count();
         if range.start > range.end || range.end > len {
             return None;
@@ -245,16 +259,17 @@ impl TextEditorHost for FieldHost<'_> {
         let kept = after.chars().count().saturating_sub(len - range.len()).min(text.chars().count());
         *self.text = after;
         self.laid = None;
-        Some(kept)
+        let caret = range.start + kept;
+        Some(TextReplacement::new(range.start..caret, TextSelection::caret_at(caret)))
     }
 
     fn hit(&mut self, at: Point) -> (usize, usize) {
         self.with(|laid, view| laid.hit_box(laid.frame.in_box(view.to_screen(at))))
     }
 
-    fn caret(&mut self, offset: usize, line: Option<usize>) -> Option<CaretLine> {
+    fn caret(&mut self, offset: usize, affinity: CaretAffinity) -> Option<CaretLine> {
         self.with(|laid, view| {
-            let [top, bottom] = laid.caret_box(offset, line.unwrap_or_else(|| laid.row_of(offset)));
+            let [top, bottom] = laid.caret_box(offset, laid.row_at(offset, affinity));
             Some(CaretLine::new(Self::doc(laid, view, top), Self::doc(laid, view, bottom)))
         })
     }
@@ -296,17 +311,22 @@ impl TextEditorHost for FieldHost<'_> {
         self.with(|laid, _| laid.rows.get(line.min(laid.last_row())).map_or(0..0, |row| row.chars.clone()))
     }
 
-    fn line_step(&mut self, offset: usize, lines: i32) -> usize {
+    fn line_step(&mut self, offset: usize, affinity: CaretAffinity, lines: i32) -> (usize, CaretAffinity) {
         self.with(|laid, _| {
-            let row = laid.row_of(offset);
+            let row = laid.row_at(offset, affinity);
             let target = (row as i64 + i64::from(lines)).clamp(0, laid.last_row() as i64) as usize;
-            let Some(line) = laid.rows.get(target) else { return offset };
-            laid.hit_box(pos2(laid.x_of(offset, row), laid.origin.y + line.top + laid.row_height / 2.0)).0
+            let Some(line) = laid.rows.get(target) else { return (offset, affinity) };
+            let at = laid.hit_box(pos2(laid.x_of(offset, row), laid.origin.y + line.top + laid.row_height / 2.0)).0;
+            (at, wrap_side::affinity_on(&laid.row_chars(), at, target))
         })
     }
 
-    fn line_edge(&mut self, offset: usize, end: bool) -> usize {
-        self.with(|laid, _| laid.rows.get(laid.row_of(offset)).map_or(offset, |row| if end { row.chars.end } else { row.chars.start }))
+    fn line_edge(&mut self, offset: usize, affinity: CaretAffinity, end: bool) -> (usize, CaretAffinity) {
+        self.with(|laid, _| {
+            let row = laid.row_at(offset, affinity);
+            let at = laid.rows.get(row).map_or(offset, |r| if end { r.chars.end } else { r.chars.start });
+            (at, wrap_side::affinity_on(&laid.row_chars(), at, row))
+        })
     }
 }
 

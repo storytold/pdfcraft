@@ -203,9 +203,8 @@ mod tests {
         use craft::i18n::WordSet as _;
         let dialog = craft::ui::dialog::DialogWords::english();
         let common = craft::ui::runtime::words::CommonWords::english();
-        // The app words the question as production does on every platform: "Don't save", in lower case.
-        let _ = dialog;
-        ("Don't save".to_string(), common.cancel.as_str().to_string())
+        // The framework words the question's buttons alike in every app.
+        (dialog.unsaved_dont_save.as_str().to_string(), common.cancel.as_str().to_string())
     }
 
     #[test]

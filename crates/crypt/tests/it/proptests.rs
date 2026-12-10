@@ -112,7 +112,7 @@ proptest! {
         // AES-128 and RC4-128, 32 for AES-256. `key_len` is the only place that decides this and
         // nothing in either suite reads it back, so `if d.r == 2 { 5 }` becoming `{ 4 }` today
         // produces a file key of the wrong size that every test still calls fine.
-        let want_len = match alg { Algorithm::Rc4_40 => 5, Algorithm::Aes128 | Algorithm::Rc4_128 => 16, Algorithm::Aes256 => 32 };
+        let want_len = match alg { Algorithm::Rc4_40 => 5, Algorithm::Aes128 | Algorithm::Rc4_128 | Algorithm::Rc4_128CryptFilter => 16, Algorithm::Aes256 => 32 };
         prop_assert_eq!(h.file_key().len(), want_len, "{:?} must use a {} byte file key", alg, want_len);
 
         let h = make(alg, "user", "owner");
@@ -459,9 +459,15 @@ proptest! {
             prop_assert_ne!(&yes.decrypt_string(7, 0, &no.encrypt_string(7, 0, &data))[..], &data[..], "a key built for plain metadata must not decrypt a file whose keys encrypt it");
         }
 
-        // Revisions below 4 always encrypt metadata, whatever the caller asked for.
-        let legacy = create_legacy(&NewEncryption { algorithm: Algorithm::Rc4_128, user_password: "user", owner_password: "owner", permissions: -1, encrypt_metadata: false, seed: [0x5e; 32] }, ID).unwrap();
-        prop_assert!(legacy.dict().encrypt_metadata && legacy.encrypts_metadata(), "V<4 always encrypts metadata, as create() documents");
+        // Below `/V 4` metadata is always encrypted, so 40-bit RC4 encrypts it whatever was asked; 128-bit RC4 asked
+        // to leave it plain is written through a crypt filter (`/V 4`), the only form that can say so.
+        let legacy = |algorithm| {
+            create_legacy(&NewEncryption { algorithm, user_password: "user", owner_password: "owner", permissions: -1, encrypt_metadata: false, seed: [0x5e; 32] }, ID).unwrap()
+        };
+        let r2 = legacy(Algorithm::Rc4_40);
+        prop_assert!(r2.dict().v < 4 && r2.dict().encrypt_metadata && r2.encrypts_metadata(), "V<4 always encrypts metadata, as create() documents");
+        let rc4 = legacy(Algorithm::Rc4_128);
+        prop_assert!(rc4.dict().v == 4 && !rc4.encrypts_metadata(), "128-bit RC4 with plain metadata goes through a crypt filter");
     }
 
 }
