@@ -517,6 +517,28 @@ fn hidden_text_leaves_the_text_after_it_where_it_was() {
 }
 
 #[test]
+fn a_hidden_blocks_clip_stays_whole_in_the_stream_it_is_in() {
+    let font = "/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> >>";
+    // The hidden text has the block removed stream by stream; its path's fill becomes an `n`.
+    let mut doc = Layered {
+        contents: b"[7 0 R 8 0 R]".to_vec(),
+        extra_res: font,
+        extra: vec![
+            stream("", b"BT /F1 12 Tf 10 50 Td (Shown) Tj ET"),
+            stream("", b"/OC /L2 BDC 0 0 90 90 re W f BT /F1 12 Tf 10 10 Td (Hidden) Tj ET EMC 1 0 0 rg 20 20 40 40 re f"),
+        ],
+        ..Default::default()
+    }
+    .build();
+    flatten_layers(&mut doc).unwrap();
+    let ops = page_ops(&doc);
+    assert!(!ops.iter().any(|o| o.contains("Hidden")), "{ops:?}");
+    let clip = ops.iter().position(|o| o == "W").unwrap();
+    assert_eq!(ops.iter().filter(|o| *o == "n").count(), 1, "{ops:?}");
+    assert_eq!(ops[clip + 1], "n", "{ops:?}");
+}
+
+#[test]
 fn a_soft_mask_group_without_resources_reads_its_layers_where_it_is_set() {
     let mut doc = Layered {
         contents: stream("", b"/GS1 gs 0 0 10 10 re f /OC /L2 BDC 1 1 m 9 9 l S EMC"),

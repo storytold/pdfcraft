@@ -84,7 +84,10 @@ impl Residue {
         if matches!(o, b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"n") {
             if self.clips {
                 self.ops.append(&mut self.path);
-                self.ops.push(Op::new("n", Vec::new()));
+                // Where the operator it replaces was, so it is written to the same content stream.
+                let mut end = Op::new("n", Vec::new());
+                end.span = op.span;
+                self.ops.push(end);
             }
             self.path.clear();
             self.clips = false;
