@@ -54,14 +54,18 @@ pub struct FilledRect {
     /// Inside a form XObject: the index of the `Do` in each nested form, outermost first, then
     /// of the operator that painted the rectangle in its own form's content. Empty at page level.
     pub nested: Vec<usize>,
-    /// Page operators of the text object whose own glyphs this paint fills.
+    /// The text object whose own glyphs this paint fills.
     pub glyph_source: Option<GlyphSource>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct GlyphSource {
+    /// The text object's operators: page operators, or the form's own when `form` is set.
     pub operators: Range<usize>,
     pub painted: bool,
+    /// The form drawing the text object, when one does: the page's `Do` (an index into the page's
+    /// joined operators) and the `Do` in each nested form, outermost first.
+    pub form: Option<(usize, Vec<usize>)>,
 }
 
 #[derive(Clone, Copy)]
@@ -642,8 +646,11 @@ impl<'a> Walker<'a> {
                     if std::mem::take(&mut glyph_clip_pending) {
                         // Without glyph outlines, retain the rectangular bound as a conservative
                         // estimate. Paint through the clip can still cover independently drawn text.
-                        gs.glyph_source =
-                            (glyph_only_text && at_do.is_none()).then_some(GlyphSource { operators: text_start..i, painted: glyph_source_painted });
+                        gs.glyph_source = glyph_only_text.then(|| GlyphSource {
+                            operators: text_start..i,
+                            painted: glyph_source_painted,
+                            form: at_do.map(|((_, page_do), outer)| (page_do, outer.to_vec())),
+                        });
                     }
                 }
                 b"BDC" => {

@@ -60,11 +60,14 @@ impl TextLine {
         self.ops.iter().min().copied().unwrap_or(0)
     }
 
-    /// Whether all the line's drawing operators are inside one text object in the joined
-    /// page stream. A line can join runs from several text objects. Never for a line a form
-    /// draws: its operators index the form's content, not the page's.
-    pub fn drawn_within(&self, operators: &std::ops::Range<usize>) -> bool {
-        if self.drawn_by.is_some() {
+    /// Whether all the line's drawing operators are inside one text object: in the joined page
+    /// stream when `form` is `None`, otherwise in the content of the form drawn by that page `Do`
+    /// (an index into the page's joined operators) through those nested `Do`s, which must be the
+    /// form drawing the line, as each form's operators are numbered in its own content. A line
+    /// can join runs from several text objects.
+    pub fn drawn_within(&self, form: Option<(usize, &[usize])>, operators: &std::ops::Range<usize>) -> bool {
+        let drawn_by = self.drawn_by.as_ref().map(|((_, page_do), nested)| (*page_do, nested.as_slice()));
+        if drawn_by != form {
             return false;
         }
         if self.actual_text {
@@ -856,7 +859,9 @@ pub(crate) fn form_call(
     }
     let form = doc.resolve(o);
     let Object::Stream(s) = &*form else { return None };
-    if s.dict.name(b"Subtype") != Some(b"Form") {
+    // A `/Subtype` given by reference names the same type.
+    let subtype = s.dict.get(b"Subtype").map(|t| doc.resolve(t));
+    if subtype.as_deref().and_then(Object::as_name) != Some(b"Form") {
         return None;
     }
     // Only a form left unread loses content; an image at the limit is still read by its caller.
@@ -876,8 +881,10 @@ pub(crate) fn form_call(
         let values: Vec<f64> = b.as_array()?.iter().map(|x| doc.resolve(x).as_f64().filter(|v| v.is_finite())).collect::<Option<_>>()?;
         <[f64; 4]>::try_from(values).ok()
     });
-    let data = match budget.decode.decode(s) {
-        Ok(data) => data,
+    // As the page's own streams are read: `/DecodeParms` given by reference are read in `doc`, and
+    // a stream damaged partway gives what decoded before the damage.
+    let data = match budget.decode.decode_with_damage(doc, s, usize::MAX) {
+        Ok((data, _)) => data,
         Err(_) if budget.decode.remaining() == 0 => {
             budget.truncated = true;
             return None;

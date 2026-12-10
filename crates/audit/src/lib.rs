@@ -293,10 +293,12 @@ fn is_cover(rect: &cover::FilledRect, line: &TextLine) -> bool {
 }
 
 /// Was `rect` painted after the start of `line`: on the page, or inside the forms either is
-/// drawn in ([`cover::FilledRect::nested`], [`TextLine::paint_order`]).
+/// drawn in ([`cover::FilledRect::nested`], [`TextLine::paint_order`]). The page's joined operator
+/// index orders the page alone: both readers number it alike, while their stream pieces can
+/// differ (a null `/Contents` entry is a piece of the text's reading, not of the covers').
 fn painted_after(rect: &cover::FilledRect, line: &TextLine) -> bool {
-    let (pos, nested) = line.paint_order();
-    (rect.pos, rect.nested.as_slice()) > (pos, nested.as_slice())
+    let ((_, op), nested) = line.paint_order();
+    (rect.pos.1, rect.nested.as_slice()) > (op, nested.as_slice())
 }
 
 /// Whether the page's resources name any XObject, so its content can draw a form.
@@ -321,10 +323,10 @@ fn hides(rect: &cover::FilledRect, line: &TextLine) -> bool {
         _ => is_cover(rect, line),
     };
     hides
-        && !rect
-            .glyph_source
-            .as_ref()
-            .is_some_and(|source| line.drawn_within(&source.operators) && !(source.painted && kind == FindingKind::HiddenUnderWhite))
+        && !rect.glyph_source.as_ref().is_some_and(|source| {
+            let form = source.form.as_ref().map(|(page_do, nested)| (*page_do, nested.as_slice()));
+            line.drawn_within(form, &source.operators) && !(source.painted && kind == FindingKind::HiddenUnderWhite)
+        })
 }
 
 /// Does `cover` hide a substantial part of what `line` draws? Three ways, any is enough:
