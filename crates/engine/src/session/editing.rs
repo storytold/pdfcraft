@@ -310,7 +310,15 @@ impl Session {
                 Edit::ApplyScriptChanges { changes } => {
                     written.extend(changes.iter().filter(|c| c.value.is_some()).map(|c| c.name.clone()));
                 }
-                Edit::ResetForm { .. } => *reset = true,
+                // A reset gives its fields their defaults, in batch order: a named one shares the
+                // default it gave; a whole-form one undoes every value the batch gave before it.
+                Edit::ResetForm { names } => {
+                    *reset = true;
+                    match names {
+                        Some(names) => written.extend(names.iter().cloned()),
+                        None => written.clear(),
+                    }
+                }
                 Edit::Batch { edits, .. } => edits.iter().for_each(|e| collect(e, changed, written, reset)),
                 _ => {}
             }
@@ -335,7 +343,8 @@ impl Session {
                 let datasets = &mut cx.xfa_datasets;
                 let notes = guard(|| crate::xfa_form::xfa_share_bound_values(&mut next, &tpl, &written, datasets))
                     .unwrap_or_else(|m| Err(format!("sharing a value among the copies of an XFA field failed unexpectedly ({m})")))
-                    .map_err(EditError::Write)?;
+                    .map_err(EditError::Write)
+                    .inspect_err(|_| discard_edit_callbacks(&cx))?;
                 cx.xfa_out.errors.extend(notes);
             }
         }

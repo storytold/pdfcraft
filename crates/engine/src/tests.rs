@@ -17415,3 +17415,79 @@ fn xfa_global_copies_share_the_last_value_of_a_batch_mixing_typed_and_script_cha
         }
     }
 }
+
+/// A named reset in a batch counts as a value write, in batch order: after a typed value it
+/// puts every copy back to the default; before one, the typed value still reaches every copy.
+#[test]
+fn xfa_global_copies_share_a_reset_in_batch_order() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000).with_xfa_time_scale(100);
+    let id = s.open("reset.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&master_round_trip_review_template())), None).unwrap();
+    let names = shared_master_names(&s, id);
+    let typed = |name: &str| Edit::SetFieldValue { name: name.into(), value: FieldValue::Text("NEW".into()) };
+    let reset = |name: &str| Edit::ResetForm { names: Some(vec![name.to_string()]) };
+    s.apply(id, Edit::Batch { label: "Fill in".into(), edits: vec![typed(&names[0]), reset(&names[1])] }).unwrap();
+    let shown = shared_master_shown(&s, id);
+    assert!(shown.iter().all(|v| *v == shown[0]) && shown[0] != ["NEW"], "the reset after the value wins: {shown:?}");
+    let stored = shared_master_stored(&s.save_bytes(id).unwrap());
+    assert_ne!(stored.as_deref(), Some("NEW"));
+    s.apply(id, Edit::Batch { label: "Fill in".into(), edits: vec![reset(&names[1]), typed(&names[0])] }).unwrap();
+    assert_eq!(shared_master_shown(&s, id), shown_as("NEW"), "the value after the reset wins");
+    assert_eq!(shared_master_stored(&s.save_bytes(id).unwrap()).as_deref(), Some("NEW"));
+}
+
+/// A copy whose input limit is shorter than the value typed into another copy still takes it:
+/// its limit is for typing into it, not for what the shared data holds. The edit is kept.
+#[test]
+fn xfa_global_copies_take_a_value_longer_than_their_own_input_limit() {
+    // Areas are not data scopes: both fields bind to `page1.limited`.
+    let template = master_round_trip_review_template().replace(
+        r#"<subform name="page1" layout="tb">"#,
+        r#"<subform name="page1" layout="tb">
+ <area name="wide"><field name="limited" w="150pt" h="25pt"><ui><textEdit/></ui><value><text maxChars="30"/></value><bind match="global"/></field></area>
+ <area name="narrow"><field name="limited" w="150pt" h="25pt"><ui><textEdit/></ui><value><text maxChars="5"/></value><bind match="global"/></field></area>"#,
+    );
+    let mut s = Session::new().with_clock(|| 1_700_000_000).with_xfa_time_scale(100);
+    let id = s.open("limits.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    let copies = |s: &Session| -> Vec<pdfcraft_forms::Field> {
+        let d = s.get(id).unwrap();
+        let by_som = pdfcraft_xfa::fields_by_som(&d.editor.as_ref().unwrap().cos);
+        d.form.iter().filter(|f| by_som.iter().any(|(som, n)| som.contains("limited") && *n == f.name)).cloned().collect()
+    };
+    let all = copies(&s);
+    assert!(all.iter().any(|f| f.max_len == Some(5)), "{:?}", all.iter().map(|f| (&f.name, f.max_len)).collect::<Vec<_>>());
+    let wide = all.iter().find(|f| f.max_len == Some(30)).unwrap().name.clone();
+    s.apply(id, Edit::SetFieldValue { name: wide, value: FieldValue::Text("TEN_CHARS!".into()) }).unwrap();
+    let shown: Vec<Vec<String>> = copies(&s).into_iter().map(|f| f.value).collect();
+    assert!(shown.len() == 2 && shown.iter().all(|v| *v == ["TEN_CHARS!"]), "{shown:?}");
+    let saved = s.save_bytes(id).unwrap();
+    let cos = pdfcraft_cos::Document::open(saved).unwrap();
+    let som = pdfcraft_xfa::fields_by_som(&cos).into_keys().find(|k| k.contains("limited")).unwrap();
+    let path = pdfcraft_xfa::data_path(&pdfcraft_xfa::template_of(&cos).unwrap(), &som);
+    assert_eq!(pdfcraft_xfa::data_of(&cos).unwrap().text_at(&path), Some("TEN_CHARS!"), "{som}");
+}
+
+/// When one shared node can't take its value (its data is structured) and another can, the one
+/// written still reaches its copies and survives a save and reopen; the other is reported.
+#[test]
+fn xfa_global_copies_keep_the_written_node_when_another_node_is_skipped() {
+    let template = master_round_trip_review_template()
+        .replace(
+            "</pageArea>",
+            r#"<field name="other" x="200pt" y="50pt" w="150pt" h="25pt"><ui><textEdit/></ui><bind match="global"/></field>
+ </pageArea>"#,
+        )
+        .replace("<shared>GLOBAL_VALUE</shared>", "<shared>GLOBAL_VALUE</shared><other><child>OLD</child></other>");
+    let mut s = Session::new().with_clock(|| 1_700_000_000).with_xfa_time_scale(100);
+    let id = s.open("partial.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    let names = shared_master_names(&s, id);
+    let other = pdfcraft_xfa::fields_by_som(&s.get(id).unwrap().editor.as_ref().unwrap().cos).get("master[0].other[0]").unwrap().clone();
+    let fill = |name: &str, text: &str| Edit::SetFieldValue { name: name.into(), value: FieldValue::Text(text.into()) };
+    let _ = s.take_js_output(id);
+    s.apply(id, Edit::Batch { label: "Fill in".into(), edits: vec![fill(&names[0], "NEW"), fill(&other, "NEW_OTHER")] }).unwrap();
+    assert!(!s.take_js_output(id).errors.is_empty(), "the skipped node is reported");
+    assert_eq!(shared_master_shown(&s, id), shown_as("NEW"));
+    let saved = s.save_bytes(id).unwrap();
+    assert_eq!(shared_master_stored(&saved).as_deref(), Some("NEW"));
+    let again = s.open("again.pdf", None, saved, None).unwrap();
+    assert_eq!(shared_master_shown(&s, again), shown_as("NEW"));
+}

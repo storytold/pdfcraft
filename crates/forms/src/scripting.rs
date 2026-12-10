@@ -63,6 +63,10 @@ pub struct FieldChange {
     /// JavaScript actions the script installed with `setAction`, by trigger name (`MouseUp`,
     /// `OnFocus`, `Keystroke`, …), each replacing what the field ran for that trigger.
     pub actions: Vec<(String, String)>,
+    /// The value is one the field's bound data holds (an XFA copy sharing a data node with the
+    /// field typed into): the field's own length limit, which limits typing into it, is not
+    /// applied.
+    pub bound: bool,
 }
 
 /// What a script did.
@@ -256,6 +260,19 @@ pub(crate) fn formatted_in_english(doc: &Document, f: &Field, value: &str, scrip
     scripts.rerun_with_english_dates(FieldEvent::Format, js, f, value, &fields(doc), doc).map(|r| r.value)
 }
 
+/// Write the value change `c` gives field `f` as a script sets it: past the field's own Keystroke
+/// and Validate scripts and NoToggleToOff, and past its length limit too when `c.bound`.
+fn write_changed_value(doc: &mut Document, f: &Field, c: &FieldChange, value: &FieldValue) -> Result<(), FormError> {
+    let mut tmp = f.clone();
+    tmp.flags &= !flags::NO_TOGGLE_TO_OFF;
+    tmp.actions = Default::default();
+    // Only past the limit: within it, a comb field still draws its cells.
+    if c.bound && matches!((value, tmp.max_len), (FieldValue::Text(t), Some(max)) if t.chars().count() > max) {
+        tmp.max_len = None;
+    }
+    crate::write_value(doc, &tmp, value, &mut NoScripts)
+}
+
 /// Apply script changes to other fields (values written without re-running their scripts;
 /// read-only, required and visibility as flags; button captions). `except` is the event's own
 /// field, whose value the event sets.
@@ -314,10 +331,7 @@ pub(crate) fn apply_changes(
                 _ => None,
             };
             if let Some(value) = value {
-                let mut tmp = f.clone();
-                tmp.flags &= !flags::NO_TOGGLE_TO_OFF;
-                tmp.actions = Default::default();
-                crate::write_value(doc, &tmp, &value, &mut NoScripts)?;
+                write_changed_value(doc, f, c, &value)?;
                 if c.formatted {
                     crate::redraw_calculated_value(doc, f, v, scripts)?;
                 }

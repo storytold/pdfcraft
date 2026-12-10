@@ -359,7 +359,9 @@ fn xfa_updates_from_datasets(
 /// Within one edit, the last copy given a value wins. Read-only copies show the value too and
 /// stay read-only; their own scripts don't run (the data changed, not the field).
 ///
-/// Returns what could not be written into the data; the copies are then left as they were.
+/// Copies take the value whatever their own input limit (`maxChars`): it limits typing into
+/// that copy, not the data it shows. Returns what could not be written into the data; the copies
+/// of a node not written keep the value it holds.
 pub(crate) fn xfa_share_bound_values(
     doc: &mut pdfcraft_cos::Document,
     tpl: &pdfcraft_xfa::model::Template,
@@ -418,9 +420,9 @@ pub(crate) fn xfa_share_bound_values(
     if report.stream.is_some() {
         *datasets = report.stream;
     }
-    if !report.warnings.is_empty() {
-        return Ok(report.warnings);
-    }
+    // A node the writer skipped keeps its value, and its copies take that from the data as it
+    // is; the nodes written still reach their copies, or the write of every field's value that
+    // follows would let a stale copy put the old value back.
     let on_states: HashMap<String, String> =
         pdfcraft_forms::fields(doc).into_iter().filter_map(|f| Some((f.name.clone(), f.widgets.iter().find_map(|w| w.on_state.clone())?))).collect();
     let changes: Vec<pdfcraft_forms::FieldChange> = xfa_updates_from_datasets(doc, Some(tpl), &peers)
@@ -435,10 +437,10 @@ pub(crate) fn xfa_share_bound_values(
                 // The datasets give only the values above.
                 FieldValue::Widget(_) | FieldValue::ChoiceIndices(_) => return None,
             };
-            Some(pdfcraft_forms::FieldChange { name, value: Some(value), ..Default::default() })
+            Some(pdfcraft_forms::FieldChange { name, value: Some(value), bound: true, ..Default::default() })
         })
         .collect();
     // As a script's change: a read-only copy takes the value too (a user edit would be refused).
     pdfcraft_forms::apply_script_changes(doc, &changes, &mut pdfcraft_forms::NoScripts).map_err(|e| e.to_string())?;
-    Ok(Vec::new())
+    Ok(report.warnings)
 }
