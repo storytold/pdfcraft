@@ -864,17 +864,28 @@ fn listing_angles_without_a_scale_walks_the_page_tree_once() {
     assert_eq!(scale_at(&d, 0, [100.0, 100.0]).unwrap().unit, "in");
 }
 
+/// A CAD export's factor is in drawing units, which its blank labels leave unnamed: a metric plan
+/// must not be read, or saved, as inches or as whatever unit the viewer displays.
 #[test]
-fn blank_unit_labels_from_cad_exports_are_readable() {
+fn blank_unit_labels_from_cad_exports_are_readable_and_not_named_by_the_page_unit() {
     let measure = "<< /Type /Measure /Subtype /RL /R ( ) /X [<< /C 0.5 /U ( ) >>] /D [<< /C 1 /U ( ) >>] /A [<< /C 1 /U ( ) >>] >>";
     let viewport = format!("<< /Type /Viewport /BBox [0 0 100 100] /Measure {measure} >>");
-    let d = fixture("", "/VP [6 0 R]", &["[]", &viewport]);
-    let scale = scale_at(&d, 0, [50.0, 50.0]).expect("a blank unit label must not make the scale unreadable");
-    close(scale.x, 0.5);
-    assert_eq!(scale.unit, "in");
-    let scale = scale_at_or(&d, 0, [50.0, 50.0], 25.4 / 72.0, "mm").unwrap();
-    assert_eq!((scale.unit.as_str(), scale.area_unit.as_str()), ("mm", "mm^2"));
-    close(scale.x, 0.5);
+    let mut d = fixture("", "/VP [6 0 R]", &["[]", &viewport]);
+    let inches = scale_at(&d, 0, [50.0, 50.0]).expect("a blank unit label must not make the scale unreadable");
+    let millimetres = scale_at_or(&d, 0, [50.0, 50.0], 25.4 / 72.0, "mm").unwrap();
+    close(inches.x, 0.5);
+    for scale in [&inches, &millimetres] {
+        assert!(!["in", "mm"].contains(&scale.unit.as_str()), "{scale:?}");
+        assert_eq!(scale.unit, inches.unit, "the name must not depend on the page's unit");
+        assert_eq!(scale.area_unit, format!("{}^2", scale.unit));
+    }
+    // Saved, the measurement keeps the neutral name.
+    let mut m = new(Kind::Distance, vec![[10.0, 10.0], [90.0, 10.0]]);
+    m.scale = inches.clone();
+    add(&mut d, &m, &Meta::default()).unwrap();
+    let d = Document::open(Arc::new(write_full(&d, &SaveOptions::default()).unwrap())).unwrap();
+    let label = &list(&d).measurements[0].reading.label;
+    assert!(label.ends_with(&inches.unit) && !label.ends_with(" in"), "{label}");
 }
 /// A CAD export may blank only one of the coordinate and distance labels; the other names the
 /// unit when distances are in coordinate units.

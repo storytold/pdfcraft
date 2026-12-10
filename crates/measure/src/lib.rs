@@ -812,7 +812,9 @@ fn scale_on(doc: &Document, p: &pdfcraft_model::Page, at: Point, per_point: f64,
     for o in viewports(doc, p)?.iter().rev() {
         let Some(d) = o.as_dict() else { continue };
         if viewport_box(doc, d).is_some_and(|b| contains(b, at)) {
-            return Scale::read_or(doc, d.get(b"Measure").ok_or_else(|| invalid("viewport has no measurement scale"))?, unit);
+            // A viewport's factor is in drawing units, which a blank label leaves unnamed: it is
+            // read as `units`, never as the page's true-size `unit`, which would be a guess.
+            return Scale::read(doc, d.get(b"Measure").ok_or_else(|| invalid("viewport has no measurement scale"))?);
         }
     }
     Scale::new(p.user_unit(doc) * per_point, unit, 2)
