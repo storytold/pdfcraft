@@ -159,8 +159,8 @@ fn page_controls_full_screen_button_enters_full_screen() {
     let zoom_out = h.get_by_label("Zoom out").rect();
     let full_screen = h.get_by_label("Full screen mode");
     assert!(full_screen.rect().top() >= zoom_out.bottom(), "the full-screen button sits below Zoom out");
-    // The pinned icon toggle omits the AccessKit property in its unpressed state.
-    assert_eq!(full_screen.accesskit_node().toggled(), None);
+    // The icon toggle reports its unpressed state.
+    assert_eq!(full_screen.accesskit_node().toggled(), Some(egui::accesskit::Toggled::False));
     full_screen.click();
     h.run_steps(2);
     assert!(h.state().full_screen());

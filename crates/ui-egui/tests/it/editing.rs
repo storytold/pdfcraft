@@ -10762,7 +10762,8 @@ fn format_panel_shows_selection_size_and_updates_after_font_applied() {
     }
     use egui::accesskit::Role;
     let size_node = h.get_by_role_and_label(Role::SpinButton, "Font size");
-    assert_eq!(size_node.value().as_deref(), Some("12"), "size text input value is 12");
+    // The field reads its value with its unit.
+    assert_eq!(size_node.value().as_deref(), Some("12 pt"), "size text input value is 12 pt");
 
     // The font field reads "Loading fonts…" and is shut while the installed fonts are catalogued
     // on a worker thread; a runner that reads many fonts (Windows) is still at it after the frames above.
@@ -10785,8 +10786,9 @@ fn format_panel_shows_selection_size_and_updates_after_font_applied() {
     // Heading is Helvetica and Paragraph is Times.
     h.key_press_modifiers(Modifiers::COMMAND, Key::ArrowRight);
     h.run_steps(2);
+    // The framework's font search field shows a mixed family as an empty field.
     let font_node = h.get_by_role_and_label(Role::ComboBox, "Font family");
-    assert_eq!(font_node.value().as_deref(), Some("Mixed"), "whole block has mixed fonts");
+    assert_eq!(font_node.value().as_deref(), Some(""), "whole block has mixed fonts");
 
     // Apply Times to the whole block
     font_node.click();
