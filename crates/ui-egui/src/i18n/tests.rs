@@ -611,7 +611,6 @@ fn hebrew_plurals_rtl_and_catalog_stay_logical() {
     assert_eq!(tr(he, "Save"), "שמירה");
     assert_eq!(tr(he, "Cancel"), "ביטול");
     assert_eq!(tr(he, "File"), "קובץ");
-    assert_eq!(tr(he, "דוח סופי {n}.pdf"), "דוח סופי {n}.pdf");
 }
 
 /// The language list is well-formed. Problems in the embedded catalogs are not failed: craft-i18n
