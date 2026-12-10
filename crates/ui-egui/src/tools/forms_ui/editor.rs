@@ -12,7 +12,7 @@ use std::sync::Arc;
 use craft::behavior::CanvasView;
 use craft::behavior::kurbo::Point;
 use craft::pages::ui::view::PageBody;
-use craft::text::ui::editor::{CaretLine, EditKind, EditorEnd, EditorMode, HostLine, HostRun, TextEditor, TextEditorHost};
+use craft::text::ui::editor::{CaretLine, EditKind, EditorEnd, EditorMode, HostLine, HostRun, TextEditor, TextEditorHost, TextSelection};
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use egui::text::{CCursor, CharIndex, LayoutJob};
 use egui::{Align, Color32, CornerRadius, FontId, Pos2, Rect, pos2, vec2};
@@ -21,6 +21,7 @@ use pdfcraft_render::DocInfo;
 
 use super::{FIELD_FILL, FOCUS_BLUE, Focus, TextFrame, commit, editable_combo, field_screen_font, focused_field, list_pick_edit, widget_rect};
 use crate::canvas::{PageGeometry, PageSession};
+use crate::edit_text_ui::{Typed, TypingHistory};
 
 /// Where a field's text is laid out: its frame on the page and the screen points per page point.
 #[derive(Clone, Copy)]
@@ -198,6 +199,8 @@ struct FieldHost<'a> {
     room: Option<form_appearance::TextBox>,
     /// The real draft, which a password field's layout shows as bullets.
     text: &'a mut String,
+    /// Undo/redo history for the draft while the field stays focused.
+    history: &'a mut TypingHistory,
     /// The caret as the editor last had it, which the layout keeps in view.
     caret: usize,
     laid: Option<FieldLayout>,
@@ -221,7 +224,7 @@ impl TextEditorHost for FieldHost<'_> {
         self.text
     }
 
-    fn replace(&mut self, range: Range<usize>, text: &str, _kind: EditKind) -> Option<usize> {
+    fn replace(&mut self, range: Range<usize>, text: &str, kind: EditKind) -> Option<usize> {
         let len = self.text.chars().count();
         if range.start > range.end || range.end > len {
             return None;
@@ -243,7 +246,12 @@ impl TextEditorHost for FieldHost<'_> {
         }
         // The editor puts the caret after the chars kept, not after the whole `text` it gave.
         let kept = after.chars().count().saturating_sub(len - range.len()).min(text.chars().count());
+        let changed = after != before;
         *self.text = after;
+        if changed || kind == EditKind::Committed {
+            let caret = range.start + kept;
+            self.history.record(kind, Typed::of(self.text.clone(), Some(TextSelection::caret_at(caret)), Vec::new()));
+        }
         self.laid = None;
         Some(kept)
     }
@@ -379,8 +387,9 @@ pub(crate) fn show(
     if types {
         let room = (f.kind == FormFieldKind::Text && f.has(field_flags::DO_NOT_SCROLL)).then(|| doc.field_text_box(&focus.name, widget)).flatten();
         let focus = session.forms.focus.as_mut()?;
-        let Focus { text, selection, .. } = focus;
-        let mut host = FieldHost { ctx: ui.ctx().clone(), view: body.view, field: f, widget: w, geo, room, text, caret: selection.caret, laid: None };
+        let Focus { text, selection, history, .. } = focus;
+        let mut host =
+            FieldHost { ctx: ui.ctx().clone(), view: body.view, field: f, widget: w, geo, room, text, history, caret: selection.caret, laid: None };
         // PLAN: paints through an egui `Painter` with black text, as pdf-forms-w7's `paint_page` does; both move to the `Draw` tokens and the field's `/DA` colour together.
         let painter = ui.painter_at(rect.intersect(body.rect));
         painter.rect_filled(rect, CornerRadius::ZERO, FIELD_FILL);

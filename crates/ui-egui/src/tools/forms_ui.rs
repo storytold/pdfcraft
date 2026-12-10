@@ -24,6 +24,7 @@ use pdfcraft_render::DocInfo;
 
 use crate::canvas::page_parts::{Owner, PageLayer, PagePart, PagePress};
 use crate::canvas::{DocView, PageGeometry, PageSession, PageXform};
+use crate::edit_text_ui::{Typed, TypingHistory};
 
 mod calendar;
 mod choice_list;
@@ -40,7 +41,7 @@ const FIELD_FILL: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xF4);
 const FOCUS_BLUE: Color32 = Color32::from_rgb(0x14, 0x73, 0xE6);
 
 /// The field being edited.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Focus {
     pub name: String,
     /// The focused field's object. Same-name twins are one field (ISO 32000-2 §12.7.3.1) but come
@@ -56,10 +57,25 @@ pub struct Focus {
     /// The selection in the text: the caret and anchor as char offsets. A press puts the caret where it landed and a
     /// drag moves it; entering with Tab selects the whole value, so typing replaces it.
     pub selection: TextSelection,
+    /// Undo/redo for typing in this field before it commits.
+    pub(crate) history: TypingHistory,
     /// Drop-downs: whether the option list is open.
     pub list_open: bool,
     /// Date fields: whether the calendar is open.
     pub calendar_open: bool,
+}
+
+impl PartialEq for Focus {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.obj == other.obj
+            && self.widget == other.widget
+            && self.text == other.text
+            && self.picked == other.picked
+            && self.selection == other.selection
+            && self.list_open == other.list_open
+            && self.calendar_open == other.calendar_open
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -270,13 +286,16 @@ fn list_pick_edit(form: &[FormField], f: &FormField, picked: Vec<usize>) -> Edit
 /// Editor state for opening widget `widget` of `f`: it starts from the field's value with the caret at its start, a
 /// drop-down with its list open and a date field with its calendar open.
 pub(crate) fn open_focus(f: &FormField, widget: usize) -> Focus {
+    let text = draft_text(f);
+    let history = TypingHistory::new(Typed::of(text.clone(), None, Vec::new()));
     Focus {
         name: f.name.clone(),
         obj: Some(f.obj),
         widget,
-        text: draft_text(f),
+        text,
         picked: f.value.clone(),
         selection: TextSelection::caret_at(0),
+        history,
         list_open: f.kind == FormFieldKind::Combo,
         calendar_open: matches!(f.actions.format, pdfcraft_engine::form_scripts::Format::Date(_)),
     }
@@ -290,6 +309,7 @@ pub(crate) fn refresh_draft(focus: &mut Focus, before: (&str, &[String]), after:
     if focus.picked.as_slice() == before.1 && focus.text == before.0 {
         focus.text = after.0;
         focus.picked = after.1.to_vec();
+        focus.history.restart(Typed::of(focus.text.clone(), None, Vec::new()));
     }
 }
 
@@ -1003,11 +1023,13 @@ mod tests {
 
     /// A draft as the editor opens it on a field holding `value`.
     fn draft(value: &[&str]) -> Focus {
+        let text = value.first().map(|s| s.to_string()).unwrap_or_default();
         Focus {
             name: "hint".into(),
             obj: None,
             widget: 0,
-            text: value.first().map(|s| s.to_string()).unwrap_or_default(),
+            history: TypingHistory::new(Typed::of(text.clone(), None, Vec::new())),
+            text,
             picked: value.iter().map(|s| s.to_string()).collect(),
             selection: TextSelection::caret_at(0),
             list_open: false,

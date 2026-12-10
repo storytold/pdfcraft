@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use craft::behavior::kurbo::Point;
 use craft::pages::ui::PageBody;
-use craft::text::ui::editor::{CaretLine, EditKind, EditorEnd, HostLine, HostRun, TextEditor, TextEditorHost};
+use craft::text::ui::editor::{CaretLine, EditKind, EditorEnd, HostLine, HostRun, TextEditor, TextEditorHost, TextSelection};
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::runtime::focus::FocusRequest;
 use egui::{Color32, FontId, Pos2, Rect, Stroke, vec2};
@@ -14,6 +14,7 @@ use pdfcraft_render::DocInfo;
 use super::{TypedLook, typed_with};
 
 use crate::canvas::PageSession;
+use crate::edit_text_ui::{Typed, TypingHistory};
 
 /// Line height over font size, as the typewriter annotation lays its text out.
 const LINE: f32 = 1.2;
@@ -24,6 +25,7 @@ const MARGIN_Y: f32 = 2.0;
 /// points of the pass, with the first line's top-left at `origin`.
 struct TypeBoxHost<'a> {
     text: &'a mut String,
+    history: &'a mut TypingHistory,
     ctx: &'a egui::Context,
     origin: Pos2,
     size: f32,
@@ -115,12 +117,18 @@ impl TextEditorHost for TypeBoxHost<'_> {
         self.text
     }
 
-    fn replace(&mut self, range: Range<usize>, text: &str, _kind: EditKind) -> Option<usize> {
+    fn replace(&mut self, range: Range<usize>, text: &str, kind: EditKind) -> Option<usize> {
         let count = self.text.chars().count();
         let (start, end) = (range.start.min(count), range.end.clamp(range.start.min(count), count));
         let (a, b) = (self.byte_of(start), self.byte_of(end));
+        let before = self.text.clone();
         self.text.replace_range(a..b, text);
-        Some(text.chars().count())
+        let kept = text.chars().count();
+        if *self.text != before || kind == EditKind::Committed {
+            let caret = start + kept;
+            self.history.record(kind, Typed::of(self.text.clone(), Some(TextSelection::caret_at(caret)), Vec::new()));
+        }
+        Some(kept)
     }
 
     fn hit(&mut self, at: Point) -> (usize, usize) {
@@ -199,16 +207,22 @@ impl TextEditorHost for TypeBoxHost<'_> {
 /// The type box's editor over its page. Returns the edit once it is committed (Cmd+Enter, Tab,
 /// or a press elsewhere on the canvas); Escape or an empty box drops it.
 pub(crate) fn show(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSession, info: &DocInfo, author: &str) -> Option<Edit> {
-    let PageSession { fill_text, fill_selection, .. } = session;
+    let PageSession { fill_text, fill_selection, fill_history, .. } = session;
     let tb = fill_text.as_mut()?;
     let placed = body.pages.iter().find(|p| p.page == tb.page)?;
     let page = info.pages.get(tb.page)?;
+    // A box still waiting for its focus was started in this pass by the press the editor also sees as a press on the
+    // canvas background: that press is the one that opened it, not a click away from it.
+    let fresh = std::mem::take(&mut tb.focus);
+    if fresh {
+        fill_history.restart(Typed::of(tb.text.clone(), None, Vec::new()));
+    }
     let v = page.user_to_view(tb.at[0] as f32, tb.at[1] as f32);
     let corner = placed.rect.lerp_inside(vec2(v[0] / page.width.max(f32::EPSILON), v[1] / page.height.max(f32::EPSILON)));
     let zoom = placed.scale as f32;
     let size = (tb.size as f32 * zoom).max(8.0);
     let ctx = ui.ctx().clone();
-    let mut host = TypeBoxHost { text: &mut tb.text, ctx: &ctx, origin: corner + vec2(MARGIN_X, MARGIN_Y), size };
+    let mut host = TypeBoxHost { text: &mut tb.text, history: fill_history, ctx: &ctx, origin: corner + vec2(MARGIN_X, MARGIN_Y), size };
     let natural = host.line_ranges().into_iter().map(|r| host.columns(r).last().copied().unwrap_or(0.0)).fold(0.0, f32::max);
     // Include the field padding and a pixel for layout rounding in the measured width.
     let width = (natural + 2.0 * MARGIN_X + 1.0).max(8.0 * tb.size as f32 * 0.6 * zoom).clamp(60.0, 600.0);
@@ -256,19 +270,18 @@ pub(crate) fn show(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSes
         }
     }
     // Escape cancels: the page's Escape belongs to the editor while a box is open.
-    // A box still waiting for its focus was started in this pass by the press the editor also sees as a press on the
-    // canvas background: that press is the one that opened it, not a click away from it.
-    let fresh = std::mem::take(&mut tb.focus);
     let editor = TextEditor::new(tl!("Text to place"), &mut host, Bind::bound(fill_selection)).esc_commits(false);
     let out = if fresh { editor.request_focus(FocusRequest::Take) } else { editor }.show_at(ui, rect);
     ui.set_clip_rect(clip);
     match out.ended.filter(|end| !(fresh && *end == EditorEnd::Commit))? {
         EditorEnd::Cancel => {
             *fill_text = None;
+            fill_history.restart(Typed::of(String::new(), None, Vec::new()));
             None
         }
         EditorEnd::Commit | EditorEnd::Next | EditorEnd::Previous => {
             let tb = fill_text.take()?;
+            fill_history.restart(Typed::of(String::new(), None, Vec::new()));
             (!tb.text.trim().is_empty()).then(|| {
                 let look = TypedLook { color: tb.color, border: tb.border };
                 typed_with(tb.page, tb.at, &tb.text, tb.size, crate::comments::page_rotation(info, tb.page), author, look)

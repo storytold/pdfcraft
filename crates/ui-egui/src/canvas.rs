@@ -407,6 +407,8 @@ pub struct PageSession {
     pub fill_text: Option<crate::fill_sign::TypeBox>,
     /// The caret and selection in the Fill & Sign text being typed.
     pub fill_selection: craft::text::ui::editor::TextSelection,
+    /// Undo/redo history for the Fill & Sign text being typed.
+    pub(crate) fill_history: crate::edit_text_ui::TypingHistory,
     pub(crate) signature_drag: crate::signature_drag::SignatureDrag,
     /// The rectangle being dragged on a page by Snapshot, Crop, Redact or a signature area: the page tools are built
     /// each pass, so the drag lives here from its press to its release.
@@ -481,6 +483,7 @@ impl PageSession {
             area_pick: None,
             fill_text: None,
             fill_selection: Default::default(),
+            fill_history: crate::edit_text_ui::TypingHistory::new(crate::edit_text_ui::Typed::of(String::new(), None, Vec::new())),
             signature_drag: Default::default(),
             box_drag: PageBoxDrag::default(),
             hand: craft::ui::canvas::HandTool::new(Default::default()),

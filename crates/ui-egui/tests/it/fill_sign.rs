@@ -2917,3 +2917,64 @@ fn fill_sign_enter_adds_lines_outside_click_commits_and_escape_cancels() {
     assert_eq!(unchanged(&h), before, "Escape cancels without writing");
     assert_eq!(items(&h), [("FreeText".to_owned(), Some(text.to_owned()))]);
 }
+
+/// #9550: Undo and Redo while typing in a Fill & Sign type box step through the open box's own
+/// typing before reaching previously placed items in the document history.
+#[test]
+fn undo_and_redo_while_typing_in_fill_sign_box_act_on_the_box_first() {
+    let mut h = harness();
+    assert!(h.execute("sign.fill.text"));
+    click(&mut h, 50.0, 300.0);
+    h.event(egui::Event::Text("First".into()));
+    h.run_steps(2);
+    // Clicking elsewhere commits "First" and opens a fresh type box.
+    click(&mut h, 50.0, 200.0);
+    h.run_steps(3);
+    assert_eq!(items(&h), [("FreeText".to_owned(), Some("First".to_owned()))]);
+    assert_eq!(h.state().views[0].session.fill_text.as_ref().map(|t| t.text.as_str()), Some(""));
+
+    h.event(egui::Event::Text("Second".into()));
+    h.run_steps(2);
+    h.key_press(egui::Key::Backspace);
+    h.run_steps(2);
+    assert_eq!(h.state().views[0].session.fill_text.as_ref().map(|t| t.text.as_str()), Some("Secon"));
+
+    // First Undo restores the deleted character in the open box; "First" stays on the page.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].session.fill_text.as_ref().map(|t| t.text.as_str()), Some("Second"));
+    assert_eq!(items(&h), [("FreeText".to_owned(), Some("First".to_owned()))]);
+
+    // Second Undo reverts the typed run to empty; "First" still stays on the page.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].session.fill_text.as_ref().map(|t| t.text.as_str()), Some(""));
+    assert_eq!(items(&h), [("FreeText".to_owned(), Some("First".to_owned()))]);
+
+    // Redo (via menu command with focus off the editor) puts the box's typing back step by step.
+    h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("test-menu")));
+    assert!(h.execute("edit.redo"), "Redo is enabled for the type box's own undone typing");
+    h.run_steps(2);
+    assert_eq!(h.state().views[0].session.fill_text.as_ref().map(|t| t.text.as_str()), Some("Second"));
+    assert!(h.execute("edit.redo"));
+    h.run_steps(2);
+    assert_eq!(h.state().views[0].session.fill_text.as_ref().map(|t| t.text.as_str()), Some("Secon"));
+    assert_eq!(items(&h), [("FreeText".to_owned(), Some("First".to_owned()))]);
+
+    // Undoing past the box's initial empty state steps into document history and removes "First".
+    assert!(h.execute("edit.undo"));
+    h.run_steps(2);
+    assert!(h.execute("edit.undo"));
+    h.run_steps(2);
+    assert_eq!(h.state().views[0].session.fill_text.as_ref().map(|t| t.text.as_str()), Some(""));
+    assert_eq!(items(&h), [("FreeText".to_owned(), Some("First".to_owned()))]);
+
+    assert!(h.execute("edit.undo"));
+    h.run_steps(3);
+    assert!(items(&h).is_empty(), "once the open box has no typing left to undo, Undo removes the earlier item");
+    assert!(h.state().views[0].session.fill_text.is_none(), "document Undo closes the empty type box");
+
+    assert!(h.execute("edit.redo"));
+    h.run_steps(3);
+    assert_eq!(items(&h), [("FreeText".to_owned(), Some("First".to_owned()))], "Redo restores the placed item");
+}

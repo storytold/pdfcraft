@@ -363,6 +363,12 @@ impl PdfCraftApp {
         if let Some(d) = view.session.content.draft.as_mut().filter(|d| d.has_unapplied_typing()) {
             return step_typing(&mut d.history, &mut d.text, &mut d.selection, &mut d.style.aligns, Step::Undo);
         }
+        if let Some(focus) = view.session.forms.focus.as_mut().filter(|f| f.history.can_undo()) {
+            return step_plain_typing(&mut focus.history, &mut focus.text, &mut focus.selection, Step::Undo);
+        }
+        if let Some(tb) = view.session.fill_text.as_mut().filter(|tb| !tb.focus && view.session.fill_history.can_undo()) {
+            return step_plain_typing(&mut view.session.fill_history, &mut tb.text, &mut view.session.fill_selection, Step::Undo);
+        }
         false
     }
 
@@ -391,6 +397,17 @@ impl PdfCraftApp {
         if let Some(d) = view.session.content.draft.as_mut() {
             return step_typing(&mut d.history, &mut d.text, &mut d.selection, &mut d.style.aligns, Step::Redo) || d.has_unapplied_typing();
         }
+        if let Some(focus) = view.session.forms.focus.as_mut()
+            && (step_plain_typing(&mut focus.history, &mut focus.text, &mut focus.selection, Step::Redo) || focus.history.can_undo())
+        {
+            return true;
+        }
+        if let Some(tb) = view.session.fill_text.as_mut().filter(|tb| !tb.focus)
+            && (step_plain_typing(&mut view.session.fill_history, &mut tb.text, &mut view.session.fill_selection, Step::Redo)
+                || view.session.fill_history.can_undo())
+        {
+            return true;
+        }
         false
     }
 
@@ -414,6 +431,9 @@ impl PdfCraftApp {
                 if let Some(doc) = self.session.get(id)
                     && let Some(view) = self.views.get_mut(i)
                 {
+                    view.session.forms.focus = None;
+                    view.session.fill_text = None;
+                    view.session.fill_history.restart(crate::edit_text_ui::Typed::of(String::new(), None, Vec::new()));
                     view.document_changed(ctx, &doc.info);
                     view.session.picked_image = None;
                     if let Some((page, target, ambiguous_before)) = target_image {
@@ -489,19 +509,23 @@ impl PdfCraftApp {
     /// [`Self::redo_in_page_box`] takes for Redo from the menu or toolbar: focus has moved to the
     /// menu by then, so unlike [`Self::page_box_can_redo`] this doesn't ask for it.
     pub(crate) fn open_box_can_redo(&self) -> bool {
-        let Some(view) = self.active.and_then(|i| self.views.get(i)) else { return false };
-        if let Some(ed) = &view.session.line_editor {
-            return ed.history.can_redo();
-        }
-        view.session.content.draft.as_ref().is_some_and(|d| d.history.can_redo())
+        self.active.and_then(|i| self.views.get(i)).is_some_and(|v| {
+            v.session.line_editor.as_ref().is_some_and(|ed| ed.history.can_redo())
+                || v.session.content.draft.as_ref().is_some_and(|d| d.history.can_redo())
+                || v.session.forms.focus.as_ref().is_some_and(|f| f.history.can_redo())
+                || v.session.fill_text.as_ref().is_some_and(|tb| !tb.focus) && v.session.fill_history.can_redo()
+        })
     }
 
-    /// Typing in a box on the page (a paragraph being edited, added text) that the page doesn't
-    /// have yet: Undo and Redo keys take it back in the box first.
+    /// Typing in a box on the page (a paragraph being edited, added text, a form field, or a Fill &
+    /// Sign type box) that the page doesn't have yet: Undo and Redo keys take it back in the box
+    /// first.
     pub(crate) fn page_typing_unapplied(&self) -> bool {
         self.active.and_then(|i| self.views.get(i)).is_some_and(|v| {
             v.session.line_editor.as_ref().is_some_and(|ed| ed.has_unsaved_text())
                 || v.session.content.draft.as_ref().is_some_and(|d| d.has_unapplied_typing())
+                || v.session.forms.focus.as_ref().is_some_and(|f| f.history.can_undo())
+                || v.session.fill_text.as_ref().is_some_and(|tb| !tb.focus) && v.session.fill_history.can_undo()
         })
     }
 
@@ -1004,6 +1028,7 @@ impl PdfCraftApp {
         {
             focus.text = crate::forms_ui::draft_text(field);
             focus.picked = field.value.clone();
+            focus.history.restart(crate::edit_text_ui::Typed::of(focus.text.clone(), None, Vec::new()));
         }
         if let Some(page) = signature_page
             && let Some(view) = self.views.get_mut(i)
@@ -1106,6 +1131,7 @@ impl PdfCraftApp {
         if text.is_empty() {
             if let Some(view) = self.views.get_mut(i) {
                 view.session.fill_text = None;
+                view.session.fill_history.restart(crate::edit_text_ui::Typed::of(String::new(), None, Vec::new()));
             }
             return true;
         }
@@ -1116,6 +1142,7 @@ impl PdfCraftApp {
         if self.apply_edit(ctx, edit) {
             if let Some(view) = self.views.get_mut(i) {
                 view.session.fill_text = None;
+                view.session.fill_history.restart(crate::edit_text_ui::Typed::of(String::new(), None, Vec::new()));
             }
             true
         } else {
@@ -1486,6 +1513,27 @@ fn step_typing(
     stepped
 }
 
+/// Undo or Redo in a plain-text page box (a form field or Fill & Sign type box): steps its
+/// typing history and clamps the restored char-offset selection to the new text.
+fn step_plain_typing(
+    history: &mut crate::edit_text_ui::TypingHistory,
+    text: &mut String,
+    selection: &mut craft::text::ui::editor::TextSelection,
+    step: Step,
+) -> bool {
+    let mut now = crate::edit_text_ui::Typed::of(std::mem::take(text), Some(*selection), Vec::new());
+    let stepped = history.step(&mut now, step);
+    *text = now.text;
+    if stepped {
+        let len = text.chars().count();
+        *selection = now.selection.map_or_else(
+            || craft::text::ui::editor::TextSelection::caret_at(len),
+            |s| craft::text::ui::editor::TextSelection::new(s.anchor.min(len), s.caret.min(len)),
+        );
+    }
+    stepped
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -1505,6 +1553,7 @@ mod revert_draft_tests {
             picked: Vec::new(),
             // PLAN: assumed forms-w7's new fields `selection: TextSelection` (with `Default`), `list_open`, `calendar_open` (pdf-forms-w7 sheet :14)
             selection: Default::default(),
+            history: crate::edit_text_ui::TypingHistory::new(crate::edit_text_ui::Typed::of(text.into(), None, Vec::new())),
             list_open: false,
             calendar_open: false,
         }
