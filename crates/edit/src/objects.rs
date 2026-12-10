@@ -127,6 +127,7 @@ pub fn move_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget], o
         return Err(EditError::Invalid("the move must be finite and non-zero".into()));
     }
     let inventory: BTreeMap<_, _> = editable_objects(doc, page)?.into_iter().map(|o| (o.target, o)).collect();
+    let paths_before = path_count(inventory.values());
     let mut unique = BTreeSet::new();
     for target in targets {
         if !unique.insert(*target) {
@@ -149,9 +150,16 @@ pub fn move_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget], o
     translate_added(&mut work, page, &indexes(ObjectKind::Added), offset)?;
     // Placement operators add to size/depth/work budgets, and moving paragraphs can change
     // their grouping. Keep the resulting inventory usable; refuse before swapping otherwise.
-    editable_objects(&work, page)?;
+    // A path moved to where its stroke no longer reads would drop out and renumber the rest.
+    if path_count(editable_objects(&work, page)?.iter()) != paths_before {
+        return Err(EditError::Invalid("the path move is too large".into()));
+    }
     *doc = work;
     Ok(())
+}
+
+fn path_count<'a>(objects: impl Iterator<Item = &'a EditableObject>) -> usize {
+    objects.filter(|o| o.target.kind == ObjectKind::Path).count()
 }
 
 /// Change the shape of path `index` of `page` by the user-space affine `map` as one atomic
@@ -159,13 +167,16 @@ pub fn move_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget], o
 /// page's objects must still be selectable together afterwards. A refusal changes nothing.
 pub fn transform_path(doc: &mut Document, page: usize, index: usize, map: [f64; 6]) -> Result<(), EditError> {
     let target = ObjectTarget { kind: ObjectKind::Path, index };
-    if !editable_objects(doc, page)?.iter().any(|o| o.target == target) {
+    let before = editable_objects(doc, page)?;
+    if !before.iter().any(|o| o.target == target) {
         return Err(EditError::Invalid("the selected path no longer exists; select it again".into()));
     }
     let mut work = doc.clone();
     crate::paths::transform_path(&mut work, page, index, map)?;
+    // Its index alone doesn't prove it is still there: were it to drop out (its stroke out of
+    // range), the next path would take its number. A change to one path adds none.
     let after = editable_objects(&work, page)?;
-    if !after.iter().any(|o| o.target == target) {
+    if path_count(after.iter()) != path_count(before.iter()) || !after.iter().any(|o| o.target == target) {
         return Err(EditError::Invalid("the changed path would draw nothing".into()));
     }
     *doc = work;

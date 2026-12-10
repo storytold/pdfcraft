@@ -18215,3 +18215,19 @@ fn a_path_change_that_flattens_it_or_names_no_path_is_refused() {
     assert!(transform_path(&mut doc, 0, 0, [1e12, 0.0, 0.0, 1.0, 0.0, 0.0]).is_err());
     assert_eq!(page_content_bytes(&doc, 0), before);
 }
+
+/// A change that would leave a path's points or stroke out of the range paths are read in is refused:
+/// the path would drop out of the page's paths, and the next one take its number.
+#[test]
+fn a_path_change_that_would_drop_it_out_is_refused_though_another_would_take_its_number() {
+    let mut doc = text_page("1 w 10 10 m 20 10 l S 40 40 10 10 re f q 0.01 0 0 0.01 0 0 cm 999999950 100 m 999999950 200 l S Q");
+    let before = page_content_bytes(&doc, 0);
+    // Its points still read, but its stroke's box is past the range.
+    assert!(transform_path(&mut doc, 0, 0, [1.0, 0.0, 0.0, 1.0, 999_999_979.75, 0.0]).is_err());
+    // One point moved under a scaled transform: a written coordinate past the range.
+    let line = ObjectTarget { kind: ObjectKind::Path, index: 2 };
+    assert!(move_objects(&mut doc, 0, &[line], [1.0, 0.0]).is_err());
+    assert_eq!(page_content_bytes(&doc, 0), before);
+    // A move that stays in range still goes through.
+    move_objects(&mut doc, 0, &[line], [-1.0, 0.0]).unwrap();
+}

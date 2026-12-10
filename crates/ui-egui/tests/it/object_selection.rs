@@ -680,13 +680,21 @@ fn line_harness() -> Harness<'static, PdfCraftApp> {
 
 /// A 400 × 500 page that draws `body` (Helvetica as /F1), open in Edit text at 100%.
 fn drawing_harness(body: &'static str) -> Harness<'static, PdfCraftApp> {
-    let objects = [
+    drawing_harness_with(body, None)
+}
+
+/// [`drawing_harness`], with `picture` (a Form's content, 100 × 100) as /Pic.
+fn drawing_harness_with(body: &'static str, picture: Option<&'static str>) -> Harness<'static, PdfCraftApp> {
+    let mut objects = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 500] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 500] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /XObject << /Pic 6 0 R >> >> >>"
+            .into(),
         format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
     ];
+    let picture = picture.unwrap_or("");
+    objects.push(format!("<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Length {} >>\nstream\n{picture}\nendstream", picture.len()));
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, object) in objects.iter().enumerate() {
@@ -812,4 +820,31 @@ fn a_selected_shape_resizes_by_its_corner() {
     let rect = objects(&h)[0].rect;
     assert!((rect[2] - rect[0] - 252.0).abs() < 0.5, "the 2 pt stroke is not scaled: {rect:?}");
     h.get_by_label("1 object selected");
+}
+
+/// A picture painted over a page-sized background shape is picked where it shows, as before shapes
+/// were selectable; a line painted over the picture is picked on its stroke.
+#[test]
+fn a_picture_over_a_background_shape_stays_selectable_and_a_line_over_it_is_picked() {
+    let mut h =
+        drawing_harness_with("0.9 g 0 0 400 500 re f q 1 0 0 1 100 200 cm /Pic Do Q 2 w 50 250 m 350 250 l S", Some("1 0.2 0.1 rg 0 0 100 100 re f"));
+    // On the line where it crosses the picture: the line, which Delete then removes alone.
+    let before = objects(&h);
+    let p = at(&h, 150.0, 250.0);
+    click(&mut h, p, Modifiers::NONE);
+    assert!(h.state().views[0].session.image_selection.is_none(), "the picture is not selected");
+    h.get_by_label("1 object selected");
+    h.key_press(Key::Delete);
+    h.run_steps(4);
+    let after = objects(&h);
+    let gone: Vec<_> = before.iter().filter(|o| !after.iter().any(|n| n.rect == o.rect)).collect();
+    assert!(
+        gone.len() == 1 && gone[0].target.kind == pdfcraft_engine::ObjectKind::Path && gone[0].rect[1] > 240.0,
+        "only the line is deleted: {gone:?}"
+    );
+    // On the picture: the picture, not the background under it.
+    let p = at(&h, 150.0, 220.0);
+    click(&mut h, p, Modifiers::NONE);
+    assert!(h.state().views[0].session.image_selection.is_some(), "the picture is selected");
+    assert!(h.query_all_by_label_contains("object selected").next().is_none(), "no shape is selected");
 }

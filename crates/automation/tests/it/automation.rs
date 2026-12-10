@@ -13105,6 +13105,65 @@ fn a_drawn_path_moves_through_tools_alone_and_undoes() {
     assert_eq!(ok(&mut a, "object_list", json!({"doc":doc,"page":1}))["objects"], before["objects"]);
 }
 
+/// Edit a PDF's handles on drawn paths headlessly: a rectangle resized onto a new box keeps its stroke
+/// width, a line's ends are moved, a turn is one undo step, and wrong arguments change nothing.
+#[test]
+fn drawn_paths_are_resized_turned_and_reshaped_through_tools() {
+    let dir = workdir("path-reshape");
+    let text = "BT /F1 24 Tf 20 150 Td (Page 1) Tj ET";
+    let drawing = format!("{:<width$}", "4 w 20 20 40 20 re S 10 100 m 110 100 l S", width = text.len());
+    let source = String::from_utf8(fixture(1)).unwrap().replacen(text, &drawing, 1);
+    std::fs::write(dir.join("drawing.pdf"), source).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"drawing.pdf"}))["doc"].as_u64().unwrap();
+    let list = |a: &mut pdfcraft_automation::Automation| {
+        let l = ok(a, "object_list", json!({"doc":doc,"page":1}));
+        l["objects"].as_array().unwrap().iter().filter(|o| o["kind"] == "path").cloned().collect::<Vec<_>>()
+    };
+    let rect_of = |o: &Value| -> Vec<f64> { o["rect"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect() };
+    let before = list(&mut a);
+    assert_eq!(before.len(), 2, "{before:?}");
+    let (boxed, line) = (rect_of(&before[0]), rect_of(&before[1]));
+    // The box's geometry is its painted box less half its 4-point stroke.
+    let geometry = [boxed[0] + 2.0, boxed[1] + 2.0, boxed[2] - 2.0, boxed[3] - 2.0];
+    let target = [geometry[0], geometry[1] - 30.0, geometry[2] + 60.0, geometry[3]];
+    let resized = ok(&mut a, "path_reshape", json!({"doc":doc,"page":1,"index":before[0]["index"],"rect":target}));
+    assert_eq!(resized["reshaped"], 1);
+    let after = list(&mut a);
+    for (got, want) in rect_of(&after[0]).iter().zip([target[0] - 2.0, target[1] - 2.0, target[2] + 2.0, target[3] + 2.0]) {
+        assert!((got - want).abs() < 0.05, "{:?} -> {target:?}", after[0]);
+    }
+    assert_eq!(after[1], before[1], "the line stays put");
+    // A straight line's ends, in displayed points. It is stroked 4 points wide too.
+    let y = (line[1] + line[3]) / 2.0;
+    let ends = [[line[0] + 10.0, y - 40.0], [line[2] - 10.0, y]];
+    ok(&mut a, "path_reshape", json!({"doc":doc,"page":1,"index":before[1]["index"],"ends":ends}));
+    let moved = rect_of(&list(&mut a)[1]);
+    for (got, want) in moved.iter().zip([line[0] + 8.0, y - 42.0, line[2] - 8.0, y + 2.0]) {
+        assert!((got - want).abs() < 0.05, "{moved:?}");
+    }
+    // A quarter turn of the resized box: its displayed box swaps width and height about its centre.
+    let r = rect_of(&list(&mut a)[0]);
+    ok(&mut a, "path_reshape", json!({"doc":doc,"page":1,"index":before[0]["index"],"rotate":90}));
+    let turned = rect_of(&list(&mut a)[0]);
+    assert!(((turned[2] - turned[0]) - (r[3] - r[1])).abs() < 0.1 && ((turned[3] - turned[1]) - (r[2] - r[0])).abs() < 0.1, "{r:?} -> {turned:?}");
+    let label = ok(&mut a, "edit_undo", json!({"doc":doc}));
+    assert!(label.to_string().contains("Resize object"), "{label}");
+    // Wrong arguments are refused and change nothing.
+    let now = list(&mut a);
+    for args in [
+        json!({"doc":doc,"page":1,"index":before[0]["index"]}),
+        json!({"doc":doc,"page":1,"index":before[0]["index"],"rect":[10,10,5,20]}),
+        json!({"doc":doc,"page":1,"index":before[0]["index"],"ends":[[0,0],[10,10]]}),
+        json!({"doc":doc,"page":1,"index":before[1]["index"],"ends":[[0,0],[10,10]],"rotate":5}),
+        json!({"doc":doc,"page":1,"index":9,"rotate":5}),
+        json!({"doc":doc,"page":1,"index":before[0]["index"],"rotate":5,"generation":999_999}),
+    ] {
+        assert!(a.call("path_reshape", &args).is_err(), "{args}");
+    }
+    assert_eq!(list(&mut a), now);
+}
+
 /// Edit a PDF's ⌘A, ⌘C / ⌘X and ⌘V headlessly: every object of a page copied, pasted into
 /// another document and onto its own page (stepped down and right), and cut as one undo step.
 #[test]

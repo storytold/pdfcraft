@@ -254,9 +254,13 @@ const PATH_REACH: f32 = 4.0;
 /// Its [`ObjectKind::Path`] index.
 pub(crate) fn path_at(doc: &Document, info: &DocInfo, page: usize, xf: &PageXform, p: Pos2) -> Option<usize> {
     let (vx, vy) = xf.screen_to_view(p);
-    let u = info.pages.get(page)?.view_to_user(vx, vy);
-    let tolerance = f64::from(PATH_REACH / xf.zoom().max(1e-3));
-    doc.path_at(page, [f64::from(u[0]), f64::from(u[1])], tolerance)
+    let (vx, vy) = (f64::from(vx), f64::from(vy));
+    let page_info = info.pages.get(page)?;
+    let u = page_info.view_to_user_f64(vx, vy);
+    // The reach in displayed points, then in user space, which a page's /UserUnit scales.
+    let reach = f64::from(PATH_REACH / xf.zoom().max(1e-3));
+    let r = page_info.view_to_user_f64(vx + reach, vy);
+    doc.path_at(page, u, (r[0] - u[0]).hypot(r[1] - u[1]))
 }
 
 /// The object under `p` among the page's `objects`: added content over text over drawn paths over pictures, so a
@@ -266,8 +270,20 @@ pub(crate) fn path_at(doc: &Document, info: &DocInfo, page: usize, xf: &PageXfor
 fn object_at(doc: &Document, xf: &PageXform, info: &DocInfo, page: usize, objects: &[EditableObject], p: Pos2) -> Option<ObjectTarget> {
     let in_box = |kind| objects.iter().rev().find(|o| o.target.kind == kind && screen(xf, info, page, o).expand(2.0).contains(p)).map(|o| o.target);
     let on_path = || {
-        let target = ObjectTarget { kind: ObjectKind::Path, index: path_at(doc, info, page, xf, p)? };
-        objects.iter().any(|o| o.target == target).then_some(target)
+        let index = path_at(doc, info, page, xf, p)?;
+        let target = ObjectTarget { kind: ObjectKind::Path, index };
+        if !objects.iter().any(|o| o.target == target) {
+            return None;
+        }
+        // A picture painted over the path hides it where the picture shows.
+        let (vx, vy) = xf.screen_to_view(p);
+        let u = info.pages.get(page)?.view_to_user_f64(f64::from(vx), f64::from(vy));
+        let hidden = doc.page_images(page).iter().any(|image| {
+            image.visible_rect.is_some_and(|r| (r[0]..=r[2]).contains(&u[0]) && (r[1]..=r[3]).contains(&u[1]))
+                && !doc.path_painted_over(page, index, image)
+                && doc.image_shows_at(image, u)
+        });
+        (!hidden).then_some(target)
     };
     in_box(ObjectKind::Added).or_else(|| in_box(ObjectKind::Text)).or_else(on_path).or_else(|| in_box(ObjectKind::Image))
 }

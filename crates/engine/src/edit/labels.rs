@@ -126,6 +126,7 @@ pub const EDIT_LABELS: &[&str] = &[
     "Load document font",
     "Move object",
     "Move objects",
+    "Resize object",
     "Move image",
     "Transform image",
     "Rotate image",

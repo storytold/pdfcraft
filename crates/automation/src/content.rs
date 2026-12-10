@@ -369,12 +369,7 @@ impl Automation {
     fn object_targets(&self, a: &Args, page: usize) -> Result<Vec<pdfcraft_engine::ObjectTarget>> {
         use pdfcraft_engine::{MAX_MOVE_OBJECTS, ObjectKind, ObjectTarget};
         let doc = self.doc(a)?;
-        if let Some(g) = a.get("generation") {
-            let g = g.as_u64().ok_or_else(|| bad("generation must be a non-negative integer from object_list"))?;
-            if g != doc.edit_generation() {
-                return Err(failed("the document changed; call object_list again"));
-            }
-        }
+        self.check_generation(a)?;
         if a.opt_bool("all")?.unwrap_or(false) {
             if a.get("objects").is_some() {
                 return Err(bad("give objects or all, not both"));
@@ -412,6 +407,92 @@ impl Automation {
             targets.push(ObjectTarget { kind, index });
         }
         Ok(targets)
+    }
+
+    /// Refused when `generation` (from object_list) is given and is not the document's.
+    fn check_generation(&self, a: &Args) -> Result<()> {
+        if let Some(g) = a.get("generation") {
+            let g = g.as_u64().ok_or_else(|| bad("generation must be a non-negative integer from object_list"))?;
+            if g != self.doc(a)?.edit_generation() {
+                return Err(failed("the document changed; call object_list again"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Edit a PDF's handles on one drawn path (an object_list `path`), in displayed points: its
+    /// geometry box mapped onto `rect`, turned by `rotate` degrees clockwise about that box's centre,
+    /// or for a straight line its two ends moved to `ends`. Only its points change, so its stroke
+    /// keeps its width; one undo step.
+    pub(crate) fn path_reshape(&mut self, a: &Args) -> Result<Value> {
+        let page = self.page(a)?;
+        self.check_generation(a)?;
+        let index = a
+            .get("index")
+            .and_then(Value::as_u64)
+            .and_then(|i| i.checked_sub(1))
+            .and_then(|i| usize::try_from(i).ok())
+            .ok_or_else(|| bad("index must be a positive path index from object_list"))?;
+        let rect = a.nums::<4>("rect")?;
+        let rotate = a.opt_num("rotate")?;
+        let ends = match a.get("ends") {
+            None => None,
+            Some(v) => {
+                let point = |p: &Value| Some([p.get(0)?.as_f64()?, p.get(1)?.as_f64()?]).filter(|p| p.iter().all(|v| v.is_finite()));
+                let ends = v.as_array().filter(|e| e.len() == 2).and_then(|e| Some([point(e.first()?)?, point(e.get(1)?)?]));
+                Some(ends.ok_or_else(|| bad("ends must be two points [[x, y], [x, y]] in displayed points"))?)
+            }
+        };
+        if ends.is_some() == (rect.is_some() || rotate.is_some()) {
+            return Err(bad("give rect and/or rotate, or for a straight line ends"));
+        }
+        if rect.is_some_and(|r| !(r.iter().all(|v| v.abs() <= 1e9) && r[2] > r[0] && r[3] > r[1])) {
+            return Err(bad("rect must be [x0, y0, x1, y1] in displayed points with x1 > x0 and y1 > y0"));
+        }
+        if rotate.is_some_and(|d| d.abs() > 36_000.0) || ends.is_some_and(|e| e.iter().flatten().any(|v| v.abs() > 1e9)) {
+            return Err(bad("the change is too large"));
+        }
+        let doc = self.doc(a)?;
+        let info = doc.info.pages.get(page).ok_or_else(|| bad("the page no longer exists"))?;
+        let ([x0, y0, x1, y1], line) = doc.path_shape(page, index).ok_or_else(|| failed("no such path on this page; call object_list again"))?;
+        let to_view = |p: [f64; 2]| info.user_to_view_f64(p[0], p[1]);
+        let to_user = |p: [f64; 2]| info.view_to_user_f64(p[0], p[1]);
+        // Three user-space points and where the change takes them define the map.
+        let src = [[x0, y0], [x0 + 1.0, y0], [x0, y0 + 1.0]];
+        let dst = if let Some(ends) = ends {
+            let [p0, p1] = line.ok_or_else(|| failed("ends moves a straight line's ends; this path is a shape (use rect or rotate)"))?;
+            let [q0, q1] = ends.map(to_user);
+            // Turn and stretch about the first end so the line runs from q0 to q1.
+            let (dx, dy) = (p1[0] - p0[0], p1[1] - p0[1]);
+            let (ex, ey) = (q1[0] - q0[0], q1[1] - q0[1]);
+            let len = dx * dx + dy * dy;
+            let (kr, ki) = ((ex * dx + ey * dy) / len, (ey * dx - ex * dy) / len);
+            src.map(|[x, y]| {
+                let (u, v) = (x - p0[0], y - p0[1]);
+                [q0[0] + kr * u - ki * v, q0[1] + ki * u + kr * v]
+            })
+        } else {
+            let corners = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(to_view);
+            let lo = |k: usize| corners.iter().map(|c| c[k]).fold(f64::INFINITY, f64::min);
+            let hi = |k: usize| corners.iter().map(|c| c[k]).fold(f64::NEG_INFINITY, f64::max);
+            let from = [lo(0), lo(1), hi(0), hi(1)];
+            let to = rect.unwrap_or(from);
+            // A side with no length (a straight line along an axis) keeps it.
+            let scale = |k: usize| if from[k + 2] - from[k] > 1e-9 { (to[k + 2] - to[k]) / (from[k + 2] - from[k]) } else { 1.0 };
+            let (sx, sy) = (scale(0), scale(1));
+            let (cx, cy) = ((to[0] + to[2]) / 2.0, (to[1] + to[3]) / 2.0);
+            let (sin, cos) = rotate.unwrap_or(0.0).to_radians().sin_cos();
+            src.map(|p| {
+                let [vx, vy] = to_view(p);
+                let (x, y) = (to[0] + (vx - from[0]) * sx - cx, to[1] + (vy - from[1]) * sy - cy);
+                // Displayed y runs down, so this turns clockwise as seen.
+                to_user([cx + x * cos - y * sin, cy + x * sin + y * cos])
+            })
+        };
+        let map = map_through(src, dst).ok_or_else(|| failed("the change would flatten the path"))?;
+        let mut result = self.apply(a, Edit::TransformPath { page, index, map })?;
+        result["reshaped"] = json!(1);
+        Ok(result)
     }
 
     pub(crate) fn object_move(&mut self, a: &Args) -> Result<Value> {
@@ -466,4 +547,23 @@ impl Automation {
         result["pasted"] = json!(count);
         Ok(result)
     }
+}
+
+/// The affine map (`[a b c d e f]`, ISO 32000-2 §8.3.3) taking `src` to `dst`, three points each;
+/// `None` when either three are in a line.
+fn map_through(src: [[f64; 2]; 3], dst: [[f64; 2]; 3]) -> Option<[f64; 6]> {
+    let frame = |p: [[f64; 2]; 3]| [p[1][0] - p[0][0], p[1][1] - p[0][1], p[2][0] - p[0][0], p[2][1] - p[0][1], p[0][0], p[0][1]];
+    let [a, b, c, d, e, f] = frame(src);
+    let det = a * d - b * c;
+    if !det.is_finite() || det.abs() < 1e-12 {
+        return None;
+    }
+    let inv = [d / det, -b / det, -c / det, a / det, (c * f - d * e) / det, (b * e - a * f) / det];
+    let [a2, b2, c2, d2, e2, f2] = frame(dst);
+    if (a2 * d2 - b2 * c2).abs() < 1e-12 {
+        return None;
+    }
+    let [a1, b1, c1, d1, e1, f1] = inv;
+    let m = [a1 * a2 + b1 * c2, a1 * b2 + b1 * d2, c1 * a2 + d1 * c2, c1 * b2 + d1 * d2, e1 * a2 + f1 * c2 + e2, e1 * b2 + f1 * d2 + f2];
+    m.iter().all(|v| v.is_finite()).then_some(m)
 }

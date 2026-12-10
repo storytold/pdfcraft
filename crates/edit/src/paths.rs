@@ -71,6 +71,12 @@ impl PagePath {
         [b.x0, b.y0, b.x1, b.y1]
     }
 
+    /// Where it is painted among the operators of the page's streams joined, as
+    /// [`PageImage::paint_index`](crate::PageImage::paint_index) counts them: the larger is drawn over the other.
+    pub fn paint_index(&self) -> usize {
+        self.paint
+    }
+
     /// Its two ends in user space when it is one straight segment (`m` then `l`), as a drawn line is.
     pub fn line(&self) -> Option<[[f64; 2]; 2]> {
         match self.outline.elements() {
@@ -331,24 +337,43 @@ pub(crate) fn paint_ops(doc: &Document, page: usize, indexes: &[usize]) -> Resul
         .collect()
 }
 
-/// `op` with its points shifted by `d` (in the path's own coordinates).
-fn shifted(op: &Op, d: [f64; 2]) -> Option<Op> {
+/// A coordinate a path is still read with ([`Building::add`]).
+fn fits(v: f64) -> bool {
+    v.is_finite() && v.abs() <= MAX_COORDINATE
+}
+
+/// `op` with its points shifted by `d` (in the path's own coordinates); `None` for an operator with no
+/// points (`h`) or whose operands don't read, which drew nothing either. Refused when a value written
+/// would leave the range a path is read in, so a moved path can't drop out of the page's paths and
+/// renumber those after it.
+fn shifted(op: &Op, d: [f64; 2]) -> Result<Option<Op>, EditError> {
+    let too_large = || EditError::Invalid("the path move is too large".into());
     let point_count = match op.op.as_slice() {
         b"m" | b"l" => 1,
         b"v" | b"y" => 2,
         b"c" => 3,
         b"re" => {
-            let [x, y, w, h] = op.nums::<4>()?;
-            return Some(Op::new("re", [x + d[0], y + d[1], w, h].map(Object::Real).to_vec()));
+            let Some([x, y, w, h]) = op.nums::<4>() else { return Ok(None) };
+            let (x, y) = (x + d[0], y + d[1]);
+            if ![x, y, x + w, y + h].into_iter().all(fits) {
+                return Err(too_large());
+            }
+            return Ok(Some(Op::new("re", [x, y, w, h].map(Object::Real).to_vec())));
         }
-        _ => return None,
+        _ => return Ok(None),
     };
-    let start = op.operands.len().checked_sub(point_count * 2)?;
-    let mut operands = Vec::with_capacity(point_count * 2);
-    for (k, v) in op.operands.get(start..)?.iter().enumerate() {
-        operands.push(Object::Real(v.as_f64()? + d[k % 2]));
+    let values = op
+        .operands
+        .len()
+        .checked_sub(point_count * 2)
+        .and_then(|start| op.operands.get(start..))
+        .and_then(|values| values.iter().map(Object::as_f64).collect::<Option<Vec<_>>>());
+    let Some(values) = values else { return Ok(None) };
+    let moved: Vec<f64> = values.iter().enumerate().map(|(k, v)| v + d[k % 2]).collect();
+    if !moved.iter().copied().all(fits) {
+        return Err(too_large());
     }
-    Some(Op { op: op.op.clone(), operands, inline: None, span: 0..0 })
+    Ok(Some(Op { op: op.op.clone(), operands: moved.into_iter().map(Object::Real).collect(), inline: None, span: 0..0 }))
 }
 
 /// Move paths `indexes` (from [`page_paths`]) by user-space `offset`. Plans every change before
@@ -375,7 +400,7 @@ pub(crate) fn translate_paths(doc: &mut Document, page: usize, indexes: &[usize]
         for i in path.first..path.paint {
             let Some(op) = ops.get(i) else { continue };
             // `h` has no points; an operator whose operands don't read was not drawn either.
-            if let Some(moved) = shifted(op, local) {
+            if let Some(moved) = shifted(op, local)? {
                 plans.insert(i, moved);
             }
         }
@@ -395,14 +420,18 @@ fn mapped(op: &Op, local: &Matrix) -> Option<Vec<Op>> {
     let num = |v: f64| Object::Real(v);
     let at = |x: f64, y: f64| {
         let (x, y) = local.apply(x, y);
-        (x.is_finite() && y.is_finite() && x.abs() <= MAX_COORDINATE && y.abs() <= MAX_COORDINATE).then_some([x, y])
+        (fits(x) && fits(y)).then_some([x, y])
     };
     if op.is("re") {
         let [x, y, w, h] = op.nums::<4>()?;
         let [a, b, c, d, _, _] = local.0;
         if b == 0.0 && c == 0.0 {
-            let [x, y] = at(x, y)?;
-            return Some(vec![Op::new("re", vec![num(x), num(y), num(w * a), num(h * d)])]);
+            // Its far corner, and the size written, must read again as its origin does.
+            let (origin, _, size) = (at(x, y)?, at(x + w, y + h)?, [w * a, h * d]);
+            if !size.into_iter().all(fits) {
+                return None;
+            }
+            return Some(vec![Op::new("re", vec![num(origin[0]), num(origin[1]), num(size[0]), num(size[1])])]);
         }
         let corners = [at(x, y)?, at(x + w, y)?, at(x + w, y + h)?, at(x, y + h)?];
         let mut ops = vec![Op::new("m", corners[0].map(num).to_vec())];
