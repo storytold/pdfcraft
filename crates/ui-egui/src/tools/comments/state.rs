@@ -438,15 +438,17 @@ impl CommentView {
         };
         let kept = |p: usize, i: usize| who(before, (p, i)).is_some_and(|w| who(after, (p, i)) == Some(w));
         let moved: HashMap<(usize, usize), (usize, usize)> = moves.iter().copied().collect();
-        let carried = |k: (usize, usize)| (!kept(k.0, k.1)).then(|| moved.get(&k).copied()).flatten();
-        let drafts: HashMap<(usize, usize), NoteDrafts> = std::mem::take(&mut self.popup_drafts)
-            .into_iter()
-            .filter_map(|(key, d)| if kept(key.0, key.1) { Some((key, d)) } else { carried(key).map(|to| (to, d)) })
-            .collect();
-        let ids: HashMap<(usize, usize), u64> = std::mem::take(&mut self.popup_ids)
-            .into_iter()
-            .filter_map(|(key, id)| if kept(key.0, key.1) { Some((key, id)) } else { carried(key).map(|to| (to, id)) })
-            .collect();
+        // Where a comment at `key` is now: a moved comment goes where the edit says, even when the
+        // place it left now reads as the same comment (a neighbour of its kind, author and `/NM`
+        // shifted into it). One the edit kept stays, and one whose place reads differently is dropped.
+        let place = |key: (usize, usize)| match moved.get(&key) {
+            Some(&to) => Some(to),
+            None => kept(key.0, key.1).then_some(key),
+        };
+        let drafts: HashMap<(usize, usize), NoteDrafts> =
+            std::mem::take(&mut self.popup_drafts).into_iter().filter_map(|(key, d)| place(key).map(|to| (to, d))).collect();
+        let ids: HashMap<(usize, usize), u64> =
+            std::mem::take(&mut self.popup_ids).into_iter().filter_map(|(key, id)| place(key).map(|to| (to, id))).collect();
         self.popup_drafts = drafts;
         self.popup_ids = ids;
     }

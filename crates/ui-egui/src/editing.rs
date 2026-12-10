@@ -278,13 +278,11 @@ impl PdfCraftApp {
                     .filter(|_| doc.info.pages.len() == page_count_before && doc.xfa.is_some() == had_xfa && doc.xfa.is_none() && is_form_edit(&edit))
                     .map(|before| form_edit_pages(&before, &doc.form));
                 let one_page = comment_page(&edit).or_else(|| content_page(&edit));
+                let comment_move = comment_moved(&edit);
                 if signatures_before.is_some_and(|before| crate::canvas::signature_states_changed(&before, &doc.signatures)) {
                     signatures_changed_after_edit(ctx, view, &edit, info, &annots_before, form_edit.map(|(_, u)| u), one_page);
-                } else if let Some((from, to)) = comment_moved(&edit) {
-                    // A comment let go of on another page changes both the page it left and the one it joined.
-                    view.page_changed(from);
-                    view.page_changed(to);
-                    view.session.comments.document_changed(info);
+                } else if let Some(moved) = comment_move {
+                    redraw_comment_move(view, moved, &annots_before, info);
                 } else if let Some(page) = one_page {
                     // Comment and content edits change one page: keep every other raster.
                     one_page_changed(view, &edit, page, &annots_before, info);
@@ -1316,12 +1314,48 @@ fn one_page_changed(
     }
 }
 
-/// The two pages a comment move changes, when it lets the comment go of on another page.
+/// The two pages a comment move names, when it lets the comment go of on another page: the one it
+/// leaves and the one it joins (a move can change other pages too: [`pages_that_lost_comments`]).
 fn comment_moved(edit: &Edit) -> Option<(usize, usize)> {
     match edit {
         Edit::MoveAnnotationToPage { page, to_page, .. } if page != to_page => Some((*page, *to_page)),
         _ => None,
     }
+}
+
+/// Redraw the pages a cross-page comment move changed: the one it left, the one it joined, and any
+/// page a reply of its thread was listed on and left with it.
+fn redraw_comment_move(
+    view: &mut crate::DocView,
+    (from, to): (usize, usize),
+    annots_before: &[pdfcraft_render::Annotation],
+    info: &pdfcraft_render::DocInfo,
+) {
+    view.page_changed(from);
+    view.page_changed(to);
+    // A reply can be listed on a page other than its comment's, and a cross-page move takes it too
+    // (`move_annotation_to_page`): the page it leaves redraws, so the reply leaves no stale raster.
+    for page in pages_that_lost_comments(annots_before, &info.annotations) {
+        if page != from && page != to {
+            view.page_changed(page);
+        }
+    }
+    view.session.comments.document_changed(info);
+}
+
+/// The pages whose list of comments a cross-page move shrank, from the comments before it to those
+/// after: a reply can be listed on a page other than its comment's and moves with it, so that page
+/// loses an entry too. A cross-page move only takes comments from a page, and appends them to the
+/// page it joins, so a page's count falls only when the move took one of its comments.
+fn pages_that_lost_comments(before: &[pdfcraft_render::Annotation], after: &[pdfcraft_render::Annotation]) -> Vec<usize> {
+    let mut pages: Vec<usize> = before.iter().map(|a| a.page).collect();
+    pages.sort_unstable();
+    pages.dedup();
+    pages.retain(|page| {
+        let count = |list: &[pdfcraft_render::Annotation]| list.iter().filter(|a| a.page == *page).count();
+        count(before) > count(after)
+    });
+    pages
 }
 
 /// The comments a move carries to another page, each from the key it had to the key it has now. The page it

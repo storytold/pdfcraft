@@ -283,6 +283,13 @@ fn own_deletion(doc: &Document, d: &Dict) -> bool {
 /// move or delete. Each annotation is visited once, so a long or cyclic chain costs no more than
 /// its length. Filter a list with [`goes_with`], which also matches inline entries.
 pub fn with_replies_and_popups(doc: &Document, list: &[Object], doomed: impl IntoIterator<Item = ObjRef>) -> HashSet<ObjRef> {
+    closure(doc, doomed, &hanging_map(doc, list), &HashMap::new())
+}
+
+/// What hangs off each annotation of `list`: the references of the entries that reply to (`/IRT`)
+/// or pop up for (`/Parent`) it, as [`hangs_off`] reads them, and the pop-up an inline entry owns
+/// (it has no reference of its own to collect).
+fn hanging_map(doc: &Document, list: &[Object]) -> HashMap<ObjRef, Vec<ObjRef>> {
     let mut hanging: HashMap<ObjRef, Vec<ObjRef>> = HashMap::new();
     for e in list {
         let obj = doc.resolve(e);
@@ -297,6 +304,18 @@ pub fn with_replies_and_popups(doc: &Document, list: &[Object], doomed: impl Int
             hanging.entry(on).or_default().push(goes);
         }
     }
+    hanging
+}
+
+/// `doomed` and everything `hanging` and `group` lead to, plus each annotation's own pop-up: a
+/// move's group members (`group`), or what replies to and pops up for a deletion. Each annotation
+/// is visited once, so a long or cyclic chain costs no more than its length.
+fn closure(
+    doc: &Document,
+    doomed: impl IntoIterator<Item = ObjRef>,
+    hanging: &HashMap<ObjRef, Vec<ObjRef>>,
+    group: &HashMap<ObjRef, Vec<ObjRef>>,
+) -> HashSet<ObjRef> {
     let mut going = HashSet::new();
     let mut todo: Vec<ObjRef> = doomed.into_iter().map(|r| final_ref(doc, r)).collect();
     while let Some(r) = todo.pop() {
@@ -304,6 +323,7 @@ pub fn with_replies_and_popups(doc: &Document, list: &[Object], doomed: impl Int
             continue;
         }
         todo.extend(hanging.get(&r).into_iter().flatten());
+        todo.extend(group.get(&r).into_iter().flatten());
         todo.extend(doc.get(r).as_dict().and_then(|d| own_popup(doc, Some(r), d)).map(|p| final_ref(doc, p)));
     }
     going
@@ -314,27 +334,23 @@ pub fn with_replies_and_popups(doc: &Document, list: &[Object], doomed: impl Int
 /// than its comment's, and the readers still show it as a reply), plus the members of its group
 /// (`/RT /Group`) listed on the page it leaves. A group is one page's, as the readers take it
 /// (`pdfcraft_render::link_replies`), so a member on another page is a comment of its own and
-/// stays; deletion keeps every member behind ([`own_deletion`]). Each reference is visited once.
+/// stays; deletion keeps every member behind ([`own_deletion`]). The page's group edges are read
+/// once, so a chain of members costs no more than its length.
 fn moving_thread(doc: &Document, lists: &[Vec<Object>], source: &[Object], doomed: impl IntoIterator<Item = ObjRef>) -> HashSet<ObjRef> {
     let all: Vec<Object> = lists.iter().flatten().cloned().collect();
-    let mut going = with_replies_and_popups(doc, &all, doomed);
-    loop {
-        let members: Vec<ObjRef> = source
-            .iter()
-            .filter_map(|e| {
-                let obj = doc.resolve(e);
-                let d = obj.as_dict()?;
-                let entry = e.as_ref().map(|r| final_ref(doc, r))?;
-                let primary = d.reference(b"IRT").map(|r| final_ref(doc, r))?;
-                (is_group_subordinate(d) && !going.contains(&entry) && going.contains(&primary)).then_some(entry)
-            })
-            .collect();
-        if members.is_empty() {
-            return going;
+    // Each member's primary (`/IRT`) to what moving the group takes with the member: its last
+    // reference (`V → R`), or the pop-up an inline member owns (it has no reference to collect).
+    let mut group: HashMap<ObjRef, Vec<ObjRef>> = HashMap::new();
+    for e in source {
+        let obj = doc.resolve(e);
+        let Some(d) = obj.as_dict().filter(|d| is_group_subordinate(d)) else { continue };
+        let Some(primary) = d.reference(b"IRT").map(|r| final_ref(doc, r)) else { continue };
+        let member = e.as_ref().map(|r| final_ref(doc, r)).or_else(|| own_popup(doc, None, d).map(|p| final_ref(doc, p)));
+        if let Some(member) = member {
+            group.entry(primary).or_default().push(member);
         }
-        going.extend(members);
-        going = with_replies_and_popups(doc, &all, going.iter().copied());
     }
+    closure(doc, doomed, &hanging_map(doc, &all), &group)
 }
 
 /// Change a comment's text. Text boxes are redrawn to show it, and their rectangle follows the

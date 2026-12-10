@@ -993,6 +993,67 @@ fn a_group_moves_to_another_page_with_its_member_and_a_locked_member_holds_it() 
     assert_eq!(format!("{:?}", list(&doc, 0)), before, "nothing moved");
 }
 
+/// Review on #9117: a group's members can form a chain, each `/RT /Group` member answering (`/IRT`)
+/// the one before. Moving the primary takes the whole chain, however long.
+#[test]
+fn a_group_chain_moves_whole_to_another_page() {
+    let mut doc = fixture();
+    let n = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 100.0], icon: NoteIcon::Note }), &meta("n")).unwrap();
+    let mut primary = annot_ref(&mut doc, 0, n).unwrap().1;
+    let chain = 8;
+    for i in 0..chain {
+        let y = 700.0 + i as f64;
+        let quads = vec![[72.0, y, 200.0, y, 72.0, y - 10.0, 200.0, y - 10.0]];
+        let h = add_annotation(&mut doc, &new(0, Shape::TextMarkup { kind: Markup::Highlight, quads }), &meta(&format!("m{i}"))).unwrap();
+        let (_, member) = annot_ref(&mut doc, 0, h).unwrap();
+        doc.update_dict(member, |d| {
+            d.set(b"IRT".to_vec(), Object::Ref(primary));
+            d.set(b"RT".to_vec(), Object::name("Group"));
+        })
+        .unwrap();
+        primary = member;
+    }
+    move_annotation_to_page(&mut doc, 0, n, 1, 5.0, 7.0, &meta("m")).unwrap();
+    let doc = reopen(&doc);
+    let members = |page: usize| list(&doc, page).into_iter().filter(|d| d.name(b"Subtype") == Some(b"Highlight")).count();
+    assert_eq!(members(0), 0, "the page it left keeps no member of the chain");
+    assert_eq!(members(1), chain, "every member of the chain moved with its primary");
+}
+
+/// Review on #9117: an inline group member has no reference to collect, but the pop-up it owns
+/// (`/Popup`, with no `/Parent`) still goes with it: its geometry and `/P` follow too.
+#[test]
+fn an_inline_group_members_popup_moves_with_it() {
+    let mut doc = fixture();
+    let n = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 100.0], icon: NoteIcon::Note }), &meta("n")).unwrap();
+    let (_, note) = annot_ref(&mut doc, 0, n).unwrap();
+    let mut popup = Dict::new();
+    popup.set(b"Type".to_vec(), Object::name("Annot"));
+    popup.set(b"Subtype".to_vec(), Object::name("Popup"));
+    popup.set(b"Rect".to_vec(), num_array(&[240.0, 240.0, 340.0, 340.0]));
+    let popup = doc.add(Object::Dict(popup));
+    let mut member = Dict::new();
+    member.set(b"Type".to_vec(), Object::name("Annot"));
+    member.set(b"Subtype".to_vec(), Object::name("Text"));
+    member.set(b"Rect".to_vec(), num_array(&[200.0, 200.0, 220.0, 220.0]));
+    member.set(b"IRT".to_vec(), Object::Ref(note));
+    member.set(b"RT".to_vec(), Object::name("Group"));
+    member.set(b"Popup".to_vec(), Object::Ref(popup));
+    let p = page_refs(&doc).unwrap()[0];
+    let mut entries = annots(&doc, p);
+    entries.push(Object::Dict(member));
+    entries.push(Object::Ref(popup));
+    set_annots(&mut doc, p, entries).unwrap();
+    move_annotation_to_page(&mut doc, 0, n, 1, 10.0, -5.0, &meta("m")).unwrap();
+    let doc = reopen(&doc);
+    let moved = list(&doc, 1)
+        .into_iter()
+        .filter(|d| d.name(b"Subtype") == Some(b"Popup"))
+        .find(|d| rect(d) == [250.0, 235.0, 350.0, 335.0])
+        .expect("the member's pop-up moved with it, shifted");
+    assert_eq!(moved.reference(b"P"), Some(page_refs(&doc).unwrap()[1]), "/P names the page it joined");
+}
+
 #[test]
 fn restyle_and_resize_redraw_the_appearance() {
     let mut doc = fixture();

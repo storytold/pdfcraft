@@ -4259,6 +4259,19 @@ const NOTE_WITH_A_THREAD: &[u8] = b"%PDF-1.7
 trailer << /Root 1 0 R >>
 %%EOF";
 
+/// Two nameless `/Text` notes by one author on page 1, the first with an open pop-up; page 2 is
+/// empty. Nothing but their place tells the two notes apart.
+const NAMELESS_TWIN_NOTES: &[u8] = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R 7 0 R] /Count 2 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [4 0 R 5 0 R 6 0 R] >> endobj
+4 0 obj << /Type /Annot /Subtype /Text /Rect [20 160 40 180] /C [1 0.85 0.2] /T (Alpha) /Contents (First) /Popup 5 0 R /Open true >> endobj
+5 0 obj << /Type /Annot /Subtype /Popup /Rect [60 -250 280 150] /Parent 4 0 R /Open true >> endobj
+6 0 obj << /Type /Annot /Subtype /Text /Rect [60 160 80 180] /C [1 0.85 0.2] /T (Alpha) /Contents (Second) >> endobj
+7 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] >> endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+
 /// A pop-up window (comment.popup-windows) is laid out as the readers' are: a title bar with the
 /// comment's kind and author; the comment's text; its replies as panels in thread order, an
 /// answer to a reply inside that reply's panel; and a Reply button under each, which opens a box
@@ -4489,6 +4502,30 @@ fn an_unposted_reply_follows_the_comment_to_another_page() {
     assert_eq!(note.page, 1, "the note moved");
     let drafts = &h.state().views[0].session.comments.popup_drafts;
     assert_eq!(drafts.keys().copied().collect::<Vec<_>>(), vec![(1, note.index)], "its drafts went with it");
+    assert!(h.query_all_by(|n| shows_text(n, "Not posted")).next().is_some(), "the unposted reply is still in its box");
+}
+
+/// #9117 review: two nameless notes by one author read the same to a move's key comparison, so the
+/// place the moved one left now reads as its neighbour. Its window and drafts must still follow it,
+/// not stay on the neighbour.
+#[test]
+fn a_moved_nameless_note_keeps_its_reply_box_when_a_twin_takes_its_place() {
+    let mut h = harness_with_bytes(NAMELESS_TWIN_NOTES.to_vec(), |_| {});
+    let mut replies: Vec<egui::Rect> =
+        h.query_all_by(|n| n.role() == Role::Button && n.label().as_deref() == Some("Reply")).map(|n| n.rect()).collect();
+    replies.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    click(&mut h, replies[0].center());
+    field(&h, "Reply").click();
+    h.run_steps(1);
+    field(&h, "Reply").type_text("Not posted");
+    h.run_steps(2);
+    let two = h.state().views[0].page_screen_rect(1).expect("page 2 on screen");
+    let grabbed = at(&h, 30.0, 170.0);
+    drag(&mut h, grabbed, two.center());
+    let first = comments(&h).into_iter().find(|a| a.contents.as_deref() == Some("First")).expect("the first note");
+    assert_eq!(first.page, 1, "the first note moved");
+    let drafts = &h.state().views[0].session.comments.popup_drafts;
+    assert_eq!(drafts.keys().copied().collect::<Vec<_>>(), vec![(1, first.index)], "its window and drafts went with it");
     assert!(h.query_all_by(|n| shows_text(n, "Not posted")).next().is_some(), "the unposted reply is still in its box");
 }
 
