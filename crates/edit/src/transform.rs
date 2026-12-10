@@ -80,7 +80,9 @@ pub fn transform_page_content(doc: &mut Document, page: usize, m: [f64; 6]) -> R
     doc.update_dict(p.obj, |d| d.set(b"Contents".to_vec(), Object::Array(contents)))?;
     transform_patterns(doc, &p, m)?;
     let copies: Vec<ObjRef> = local.values().copied().collect();
-    transform_added_items(doc, &copies, p.view_matrix(doc), m)?;
+    let view = p.view_matrix(doc);
+    let unit = p.user_unit(doc);
+    transform_added_items(doc, &copies, view, m, unit)?;
     Ok(true)
 }
 
@@ -123,11 +125,14 @@ fn stored_matrix(doc: &Document, d: &Dict, key: &[u8]) -> Option<[f64; 6]> {
     m.iter().all(|v| v.is_finite()).then_some(m)
 }
 
-/// `o`'s four corners through `m`, as the axis-aligned box around them.
-fn mapped_box(doc: &Document, o: &Object, m: [f64; 6]) -> Option<Object> {
+/// `o`'s four corners through `m`, as the axis-aligned box around them. The numbers are in the
+/// unit the item was written in; `scale` converts them to display points (and back), so `m` is
+/// read in display space.
+fn mapped_box(doc: &Document, o: &Object, m: [f64; 6], scale: f64) -> Option<Object> {
     let [x0, y0, x1, y1] = <[f64; 4]>::try_from(numbers_of(doc, o)?).ok()?;
     let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].map(|(x, y)| {
-        (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])
+        let (x, y) = (x * scale, y * scale);
+        ((m[0] * x + m[2] * y + m[4]) / scale, (m[1] * x + m[3] * y + m[5]) / scale)
     });
     let xs = corners.map(|p| p.0);
     let ys = corners.map(|p| p.1);
@@ -213,7 +218,11 @@ fn transform_patterns(doc: &mut Document, page: &pdfcraft_model::Page, m: [f64; 
 /// content is placed by the recorded matrix first and by this page's second.
 /// `added::store::write` cancels it when it regenerates the stream, so the fresh content lands
 /// where the recorded box says.
-fn transform_added_items(doc: &mut Document, streams: &[ObjRef], view: [f64; 6], m: [f64; 6]) -> Result<(), EditError> {
+///
+/// Each stream is handled once, even when `/Contents` lists it twice, and its box is moved in the
+/// unit it was recorded in: an item written while the page had a different `/UserUnit` stores its
+/// coordinates in that unit, and the display-space move has to be converted to and from it.
+fn transform_added_items(doc: &mut Document, streams: &[ObjRef], view: [f64; 6], m: [f64; 6], unit: f64) -> Result<(), EditError> {
     let Some(inverse) = inverted(view) else { return Ok(()) };
     let box_matrix = followed(followed(view, m), inverse);
     for &stream in streams {
@@ -224,7 +233,8 @@ fn transform_added_items(doc: &mut Document, streams: &[ObjRef], view: [f64; 6],
         }
         let Some(params) = dict.get(b"PCAdded").map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()) else { continue };
         let mut params = params;
-        if let Some(rect) = params.get(b"Rect").and_then(|o| mapped_box(doc, o, box_matrix)) {
+        let scale = unit / crate::added::recorded_unit(doc, &params);
+        if let Some(rect) = params.get(b"Rect").and_then(|o| mapped_box(doc, o, box_matrix, scale)) {
             params.set(b"Rect".to_vec(), rect);
         }
         let placement = stored_matrix(doc, &params, b"PCPlacement").map_or(m, |already| followed(already, m));
