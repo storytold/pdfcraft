@@ -305,6 +305,12 @@ fn tools_dock(height: f32) -> Harness<'static, PdfCraftApp> {
     h
 }
 
+/// Whether nothing of `r`, a node's bounds, shows in the dock: a node's bounds are what shows of it, so one below the
+/// fold has no height (or lies past the dock's end).
+fn below_the_fold(r: egui::Rect, dock: egui::Rect) -> bool {
+    r.height() <= 0.0 || r.top() >= dock.bottom()
+}
+
 fn tool_row<'a>(h: &'a Harness<'static, PdfCraftApp>, label: &'a str) -> egui_kittest::Node<'a> {
     h.get_by(move |node| {
         node.role() == egui::accesskit::Role::ListItem
@@ -401,7 +407,7 @@ fn short_tools_dock_wheel_reaches_view_more_and_the_last_tool() {
     let header = h.get_by_label("Close All tools").rect();
     let row = tool_row(&h, "Export a PDF").rect();
     let over = row.center();
-    assert!(h.get_by_label("View more").rect().top() >= dock.bottom(), "the collapsed list starts below the fold");
+    assert!(below_the_fold(h.get_by_label("View more").rect(), dock), "the collapsed list starts below the fold");
     wheel_down_tools(&mut h, over, dock.height() * 2.0);
     assert!(dock.contains_rect(h.get_by_label("View more").rect()), "the wheel reaches View more in the short dock");
     let collapsed_row = tool_row(&h, "Use a certificate").rect();
@@ -431,7 +437,7 @@ fn short_tools_dock_reveals_the_row_focused_by_the_keyboard() {
     let dock = tools_dock_rect(&h);
     let first = pdfcraft_engine::catalog::TOOL_GROUPS.first().unwrap().label;
     let target = "Redact a PDF";
-    assert!(tool_row(&h, target).rect().top() >= dock.bottom(), "the target starts below the fold");
+    assert!(below_the_fold(tool_row(&h, target).rect(), dock), "the target starts below the fold");
     tool_row(&h, first).focus();
     h.run_steps(2);
     assert!(tool_row(&h, first).is_focused());
