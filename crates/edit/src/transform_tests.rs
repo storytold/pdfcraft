@@ -76,6 +76,21 @@ fn annotation_rect(doc: &Document) -> Vec<f64> {
     d.as_dict().expect("a dictionary").get(b"Rect").expect("a /Rect").as_array().expect("an array").iter().map(|o| o.as_f64().expect("a number")).collect()
 }
 
+/// The `/Matrix` of a pattern dictionary, each number resolved.
+fn matrix_of(doc: &Document, object: &Object) -> Vec<f64> {
+    let dict = doc.resolve(object).as_dict().cloned().expect("a pattern dictionary");
+    let matrix = dict.get(b"Matrix").map(|m| doc.resolve(m)).and_then(|m| m.as_array().cloned()).expect("a matrix");
+    matrix.iter().map(|v| doc.resolve(v).as_f64().expect("a number")).collect()
+}
+
+/// The `/Matrix` of the page's pattern named `name`, each number resolved.
+fn pattern_matrix(doc: &Document, page: &pdfcraft_model::Page, name: &[u8]) -> Vec<f64> {
+    let resources = page.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).expect("resources");
+    let patterns = resources.get(b"Pattern").map(|p| doc.resolve(p)).and_then(|p| p.as_dict().cloned()).expect("patterns");
+    let pattern = patterns.get(name).cloned().expect("the pattern");
+    matrix_of(doc, &pattern)
+}
+
 /// A one-page document drawing `body` and holding the annotation `annot`.
 fn drawing_page(body: &str, annot: &str) -> Document {
     document(vec![
@@ -102,6 +117,21 @@ fn added_page() -> Document {
 /// A text item to add, at `rect` in display space.
 fn text_item(text: &str, rect: [f64; 4]) -> crate::Content {
     crate::Content::Text(crate::AddedText { rect, text: text.into(), ..Default::default() })
+}
+
+/// Two pages drawing `body` and sharing one `/Resources`, whose `/Pattern /P1` is the tiling
+/// pattern object 7 (matrix identity).
+fn pattern_page() -> Document {
+    let body = "0 0 200 300 re f";
+    document(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources 6 0 R >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources 6 0 R >>".to_vec(),
+        format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()).into_bytes(),
+        b"<< /Pattern << /P1 7 0 R >> >>".to_vec(),
+        b"<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 8 8] /XStep 8 /YStep 8 /Matrix [1 0 0 1 0 0] /Resources << >> /Length 11 >>\nstream\n0 0 8 8 re\nendstream".to_vec(),
+    ])
 }
 
 #[test]
@@ -218,4 +248,24 @@ fn a_turn_an_items_box_cannot_follow_promotes_it_to_page_content() {
     let doc = reopen(&doc);
     assert!(crate::list_added(&doc).is_empty(), "no stale box is reported");
     assert_eq!(streams(&doc, 0).len(), 4, "its stream is still drawn as ordinary page content");
+}
+
+#[test]
+fn a_translation_moves_the_page_pattern_and_leaves_the_original_pattern_alone() {
+    let mut doc = pattern_page();
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 36.0, -36.0]).unwrap();
+    let doc = reopen(&doc);
+    let pages = pdfcraft_model::pages(&doc);
+    assert_eq!(pattern_matrix(&doc, &pages[0], b"P1"), [1.0, 0.0, 0.0, 1.0, 36.0, -36.0]);
+    let original = Object::Ref(ObjRef::new(7, 0));
+    assert_eq!(matrix_of(&doc, &original), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], "the pattern object the file had is untouched");
+}
+
+#[test]
+fn a_page_that_shares_its_resources_keeps_its_pattern_where_it_was() {
+    let mut doc = pattern_page();
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 36.0, -36.0]).unwrap();
+    let doc = reopen(&doc);
+    let pages = pdfcraft_model::pages(&doc);
+    assert_eq!(pattern_matrix(&doc, &pages[1], b"P1"), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], "the other page's pattern did not move");
 }

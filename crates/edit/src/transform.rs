@@ -61,6 +61,7 @@ pub fn transform_page_content(doc: &mut Document, page: usize, m: [f64; 6]) -> R
     contents.extend(existing.iter().copied().map(Object::Ref));
     contents.push(Object::Ref(closer));
     doc.update_dict(p.obj, |d| d.set(b"Contents".to_vec(), Object::Array(contents)))?;
+    transform_patterns(doc, &p, m)?;
     transform_added_items(doc, &existing, p.view_matrix(doc), m)?;
     Ok(true)
 }
@@ -94,8 +95,8 @@ fn keeps_rectangles(m: [f64; 6]) -> bool {
     (b.abs() <= eps && c.abs() <= eps) || (a.abs() <= eps && d.abs() <= eps)
 }
 
-/// The numbers of `o`, resolving the array and each entry: an item's box may hold references, as
-/// a reader reads them.
+/// The numbers of `o`, resolving the array and each entry: a pattern's `/Matrix` and the item
+/// boxes may hold references, as a reader reads them.
 fn numbers_of(doc: &Document, o: &Object) -> Option<Vec<f64>> {
     let a = doc.resolve(o);
     a.as_array()?.iter().map(|v| doc.resolve(v).as_f64()).collect()
@@ -116,6 +117,63 @@ fn mapped_box(doc: &Document, o: &Object, m: [f64; 6]) -> Option<Object> {
         ys.iter().copied().fold(f64::NEG_INFINITY, f64::max),
     ];
     r.iter().all(|v| v.is_finite()).then(|| Object::Array(r.iter().map(|v| Object::Real(*v)).collect()))
+}
+
+/// Rebase the page's pattern fills on `m`. A pattern's `/Matrix` maps pattern space to the page's
+/// default coordinate space (ISO 32000-2 §8.7.2), which a `cm` inside the content stream does not
+/// move, so a page filled with a pattern needs the pattern's matrix moved as well; patterns inside
+/// form XObjects are tied to the form's space and are not touched.
+///
+/// Both the pattern objects and the resource dictionaries may be shared with other pages, so the
+/// page gets its own `/Resources` holding new pattern objects: no other page changes.
+fn transform_patterns(doc: &mut Document, page: &pdfcraft_model::Page, m: [f64; 6]) -> Result<(), EditError> {
+    let Some(resources) = page.dict.get(b"Resources").map(|r| doc.resolve(r)) else { return Ok(()) };
+    let Some(resources) = resources.as_dict().cloned() else { return Ok(()) };
+    let Some(patterns) = resources.get(b"Pattern").map(|p| doc.resolve(p)) else { return Ok(()) };
+    let Some(patterns) = patterns.as_dict().cloned() else { return Ok(()) };
+    if patterns.is_empty() {
+        return Ok(());
+    }
+    let mut moved = Dict::new();
+    let mut changed = false;
+    for (name, object) in patterns.iter() {
+        let resolved = doc.resolve(object);
+        let mut dict = match &*resolved {
+            Object::Dict(d) => d.clone(),
+            // A tiling pattern is a content stream: its dictionary is the pattern dictionary.
+            Object::Stream(s) => s.dict.clone(),
+            _ => {
+                moved.set(name.clone(), object.clone());
+                continue;
+            }
+        };
+        let old = match dict.get(b"Matrix") {
+            // A pattern without `/Matrix` starts from the identity.
+            None => [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            Some(matrix) => match numbers_of(doc, matrix).and_then(|v| <[f64; 6]>::try_from(v).ok()) {
+                Some(old) if old.iter().all(|v| v.is_finite()) => old,
+                // A matrix that cannot be read is left as it is rather than guessed at.
+                _ => {
+                    moved.set(name.clone(), object.clone());
+                    continue;
+                }
+            },
+        };
+        dict.set(b"Matrix".to_vec(), Object::Array(followed(m, old).iter().map(|v| Object::Real(*v)).collect()));
+        let copy = match &*resolved {
+            Object::Stream(s) => Object::Stream(Stream { dict, raw: s.raw.clone() }),
+            _ => Object::Dict(dict),
+        };
+        moved.set(name.clone(), Object::Ref(doc.add(copy)));
+        changed = true;
+    }
+    if !changed {
+        return Ok(());
+    }
+    let mut resources = resources;
+    resources.set(b"Pattern".to_vec(), Object::Dict(moved));
+    doc.update_dict(page.obj, |d| d.set(b"Resources".to_vec(), Object::Dict(resources)))?;
+    Ok(())
 }
 
 /// Move what the page's editable items record of where they are, so that `Document::added()`
