@@ -563,6 +563,23 @@ impl Sheet {
         })
     }
 
+    /// Whether unselected text would inherit a font set inside `ranges`: `BT` resets the text
+    /// matrices, not `/F1`, so removing the setting would change the next text object.
+    fn text_state_leak(&self, ranges: &[Range<usize>]) -> bool {
+        let selected = |i: usize| ranges.iter().any(|r| r.contains(&i));
+        let mut font_setter: Option<usize> = None;
+        for (i, op) in self.ops.iter().enumerate() {
+            if op.is("Tf") {
+                font_setter = Some(i);
+            } else if matches!(op.op.as_slice(), b"Tj" | b"TJ" | b"'" | b"\"") && !selected(i) {
+                if font_setter.is_some_and(selected) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// `ranges` widened to the marked-content sequences around them whose only paint is `owned`,
     /// so the object travels with its tag. An optional-content sequence that can't be taken whole
     /// is refused: moving part of it would change what a viewer shows or hides with its layer.
@@ -582,9 +599,10 @@ impl Sheet {
                     range = m.start..m.end;
                 } else if m.oc {
                     return Err(EditError::Invalid("the object is drawn in an optional-content layer shared with other content".into()));
-                } else {
-                    break;
                 }
+                // A shared non-optional sequence stops the widening, but an optional-content
+                // ancestor above it still has to be checked: its delimiters may lie outside.
+                continue;
             }
             out.push(range);
         }
@@ -765,10 +783,13 @@ impl Sheet {
         for (real, image) in crate::images::selectable_images(doc, index, &excluded)? {
             let op = image.paint_op();
             let owned = BTreeSet::from([op]);
-            let (first, end, unit) = match self.isolate(&owned) {
-                Some(Ok(unit)) => self.isolated(unit, (op, op.saturating_add(1)), &owned)?,
-                Some(Err(())) | None => self.ops_level(std::iter::once(op..op.saturating_add(1)).collect(), &owned)?,
+            let found = match self.isolate(&owned) {
+                Some(Ok(unit)) => self.isolated(unit, (op, op.saturating_add(1)), &owned),
+                Some(Err(())) | None => self.ops_level(std::iter::once(op..op.saturating_add(1)).collect(), &owned),
             };
+            // An image that can't move stays a level of its own: the others around it can still
+            // be restacked, and asking to move it still fails.
+            let (first, end, unit) = found.unwrap_or_else(|e| (op, op.saturating_add(1), Unit::Blocked(e.to_string())));
             levels.push(Level { target: ObjectTarget { kind: ObjectKind::Image, index: real }, first, end, unit });
         }
         levels.sort_by_key(|l| (l.first, l.end));
@@ -908,33 +929,29 @@ impl Sheet {
         Ok(bytes)
     }
 
-    /// The parts that draw the moved objects at their new level, in their original order.
+    /// The parts that draw the moved objects at their new level, in their original stream order:
+    /// a range of a paragraph that lies after an image must stay after it when both move.
     fn moved_parts(&self, levels: &[&Level], insert: Matrix, frames: &BTreeMap<usize, Frame>) -> Result<Vec<Part>, EditError> {
-        let mut parts = Vec::new();
+        let mut order: Vec<(usize, Vec<Part>)> = Vec::new();
         for level in levels {
-            parts.extend(self.moved_parts_of(level, insert, frames)?);
-        }
-        Ok(parts)
-    }
-
-    /// The parts that draw one moved object at its new level.
-    fn moved_parts_of(&self, level: &Level, insert: Matrix, frames: &BTreeMap<usize, Frame>) -> Result<Vec<Part>, EditError> {
-        match &level.unit {
-            Unit::Entry(e) => {
-                let first = self.entry_ops[*e];
-                let frame = frames.get(&first).ok_or_else(|| EditError::Invalid("the page's content has a transform that can't be read".into()))?;
-                Ok(vec![Part::Bytes(self.opening(frame, insert)?), Part::Entry(*e), Part::Bytes(b"\nQ\n".to_vec())])
-            }
-            Unit::Ops(ranges) => {
-                let mut bytes = Vec::new();
-                for range in ranges {
-                    bytes.extend_from_slice(&self.wrap(range, insert, frames)?);
+            match &level.unit {
+                Unit::Entry(e) => {
+                    let first = self.entry_ops[*e];
+                    let frame = frames.get(&first).ok_or_else(|| EditError::Invalid("the page's content has a transform that can't be read".into()))?;
+                    let parts = vec![Part::Bytes(self.opening(frame, insert)?), Part::Entry(*e), Part::Bytes(b"\nQ\n".to_vec())];
+                    order.push((first, parts));
                 }
-                Ok(vec![Part::Bytes(bytes)])
+                Unit::Ops(ranges) => {
+                    for range in ranges {
+                        order.push((range.start, vec![Part::Bytes(self.wrap(range, insert, frames)?)]));
+                    }
+                }
+                Unit::Only => {}
+                Unit::Blocked(why) => return Err(EditError::Invalid(why.clone())),
             }
-            Unit::Only => Ok(Vec::new()),
-            Unit::Blocked(why) => Err(EditError::Invalid(why.clone())),
         }
+        order.sort_by_key(|(start, _)| *start);
+        Ok(order.into_iter().flat_map(|(_, parts)| parts).collect())
     }
 
     /// The operator positions whose frames moving `levels` needs.
@@ -1003,22 +1020,27 @@ impl Sheet {
                 continue;
             }
             let entry = self.entry_range(e);
-            let mut segments = vec![entry.clone()];
+            // Removals are sorted and merged: walk them once against this entry's bounds instead
+            // of rescanning every fragment a previous removal added.
+            let mut segments = Vec::new();
+            let mut at = entry.start;
             for removal in &removals {
-                let mut next = Vec::with_capacity(segments.len());
-                for seg in segments {
-                    if removal.end <= seg.start || removal.start >= seg.end {
-                        next.push(seg);
-                        continue;
-                    }
-                    if seg.start < removal.start {
-                        next.push(seg.start..removal.start);
-                    }
-                    if removal.end < seg.end {
-                        next.push(removal.end..seg.end);
-                    }
+                if removal.end <= at {
+                    continue;
                 }
-                segments = next;
+                if removal.start >= entry.end {
+                    break;
+                }
+                if removal.start > at {
+                    segments.push(at..removal.start.min(entry.end));
+                }
+                at = at.max(removal.end);
+                if at >= entry.end {
+                    break;
+                }
+            }
+            if at < entry.end {
+                segments.push(at..entry.end);
             }
             for seg in segments {
                 match &pending {
@@ -1098,10 +1120,33 @@ pub fn restack_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget]
     if selected.iter().any(|level| matches!(level.unit, Unit::Only)) {
         return Ok(false);
     }
+    let moved_ranges: Vec<Range<usize>> = selected
+        .iter()
+        .flat_map(|level| match &level.unit {
+            Unit::Ops(ranges) => ranges.clone(),
+            Unit::Entry(_) => vec![level.first..level.end],
+            _ => Vec::new(),
+        })
+        .collect();
+    // A following text object can inherit a font this move would take away.
+    if sheet.text_state_leak(&moved_ranges) {
+        return Err(EditError::Invalid(
+            "moving this text would take away a font that later text inherits; it can't be restacked alone".into(),
+        ));
+    }
     let (first, last) = (indexes[0], indexes[indexes.len() - 1]);
+    // A group only counts as already at an end when its members are contiguous there: with
+    // `A, B, C` selected as `A, C`, `B` lies between them and must still be crossed.
+    let contiguous = (first..=last).all(|i| indexes.contains(&i));
+    // Back sits above the backgrounds and watermarks already at the start, as it always has.
+    let behind = [crate::marks::MarkKind::Background.tag(), crate::marks::MarkKind::Watermark.tag()];
+    let back_after = sheet.entries.iter().take_while(|e| crate::place::stream_tag(doc, e).is_some_and(|t| behind.contains(&t.as_str()))).count();
+    let back_floor = sheet.entry_ops.get(back_after).copied().unwrap_or(sheet.ops.len());
+    let paint_after = |end: usize| sheet.ops.iter().enumerate().skip(end).any(|(_, op)| is_paint(op));
+    let paint_before = |start: usize| sheet.ops.iter().enumerate().take(start).skip(back_floor).any(|(_, op)| is_paint(op));
     let nothing_to_do = match direction {
-        Restack::Front => last + 1 >= levels.len(),
-        Restack::Back => first == 0,
+        Restack::Front => contiguous && last + 1 >= levels.len() && !paint_after(selected.iter().map(|l| l.end).max().unwrap_or(0)),
+        Restack::Back => contiguous && first == 0 && !paint_before(selected.iter().map(|l| l.first).min().unwrap_or(0)),
         Restack::Forward => last + 1 >= levels.len(),
         Restack::Backward => first == 0,
     };
@@ -1123,10 +1168,7 @@ pub fn restack_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget]
         Restack::Front => (sheet.ops.len(), sheet.ops.len()),
         Restack::Back => {
             // Above backgrounds and watermarks already at the start, below everything else.
-            let behind = [crate::marks::MarkKind::Background.tag(), crate::marks::MarkKind::Watermark.tag()];
-            let after = sheet.entries.iter().take_while(|e| crate::place::stream_tag(doc, e).is_some_and(|t| behind.contains(&t.as_str()))).count();
-            let op = sheet.entry_ops.get(after).copied().unwrap_or(sheet.ops.len());
-            let op = sheet.place_before(op, &keep)?;
+            let op = sheet.place_before(back_floor, &keep)?;
             (op, op)
         }
         Restack::Forward => {
@@ -1153,10 +1195,39 @@ pub fn restack_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget]
     let mut positions = sheet.frame_positions(&selected);
     positions.insert(insert_op);
     let frames = frames_at(&sheet.ops, &positions)?;
-    let insert =
-        frames.get(&insert_op).map(|f| f.ctm).ok_or_else(|| EditError::Invalid("the page's content has a transform that can't be read".into()))?;
+    let insert_frame = frames
+        .get(&insert_op)
+        .ok_or_else(|| EditError::Invalid("the page's content has a transform that can't be read".into()))?;
+    let insert = insert_frame.ctm;
+    let same_clip = |a: &Clip, b: &Clip| a.even_odd == b.even_odd && a.ctm.0 == b.ctm.0 && a.path == b.path;
+    let names = |frame: &Frame| -> BTreeSet<Vec<u8>> {
+        frame.paint.gs.iter().filter_map(|op| op.operands.first().and_then(Object::as_name).map(<[u8]>::to_vec)).collect()
+    };
+    let destination_gs = names(insert_frame);
+    for level in &selected {
+        let source = frames
+            .get(&level.first)
+            .ok_or_else(|| EditError::Invalid("the page's content has a transform that can't be read".into()))?;
+        // A clip added between where the object was and where it lands would cut it differently.
+        if insert_frame.clips.iter().any(|c| !source.clips.iter().any(|s| same_clip(c, s))) {
+            return Err(EditError::Invalid(
+                "a clip at the new level would cut the moved object; it can't be restacked there".into(),
+            ));
+        }
+        // A graphics state at the destination that the source did not have (opacity, say) can't
+        // be reset to its default by restating the source state: refuse rather than change it.
+        let source_gs = names(source);
+        if destination_gs.iter().any(|name| !source_gs.contains(name)) {
+            return Err(EditError::Invalid(
+                "a graphics state at the new level can't be reset for the moved object; it can't be restacked there".into(),
+            ));
+        }
+    }
     let mut work = doc.clone();
     sheet.rebuild(&mut work, &selected, place, insert, &frames)?;
+    // The moved object adds its wrapper operators: refuse before committing a page the next
+    // restack or the object inventory could no longer read.
+    Sheet::open(&work, page)?;
     *doc = work;
     Ok(true)
 }

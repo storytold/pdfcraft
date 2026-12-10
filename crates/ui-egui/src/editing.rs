@@ -195,11 +195,15 @@ fn restack_selection(session: &crate::canvas::PageSession, doc: &pdfcraft_engine
 /// After an applied edit: a restack only reorders the page's content, so the objects selected together stay
 /// selected (remapped by their unchanged geometry at the next refresh), and the single tool's selection follows its
 /// object to its new index.
-fn after_restack(session: &mut crate::canvas::PageSession, doc: &pdfcraft_engine::Document, edit: &Edit, before: Option<RestackSelection>) {
+fn after_restack(session: &mut crate::canvas::PageSession, doc: &pdfcraft_engine::Document, edit: &Edit, before: Option<RestackSelection>, unchanged: bool) {
     if matches!(edit, Edit::RestackObject { .. } | Edit::RestackObjects { .. }) {
         session.objects.keep_after_restack();
     }
-    if let Some(old) = before {
+    // A no-op restack (the object was already at that end) leaves every index as it was: keep the
+    // selection's index instead of matching it to a look-alike object.
+    if let Some(old) = before
+        && !unchanged
+    {
         re_resolve_restacked_selection(session, doc, old);
     }
 }
@@ -210,12 +214,15 @@ fn re_resolve_restacked_selection(session: &mut crate::canvas::PageSession, doc:
     use pdfcraft_engine::ObjectKind;
     // Restacking keeps an object's text, type and box, so those identify it at its new index.
     let remapped = doc.editable_objects(old.page).ok().and_then(|objects| {
-        objects.into_iter().find(|o| {
+        let mut matches = objects.into_iter().filter(|o| {
             o.target.kind == old.kind
                 && o.content_type == old.content_type
                 && o.text == old.text
                 && o.rect.iter().zip(old.rect).all(|(a, b)| (a - b).abs() < 0.01)
-        })
+        });
+        // Two images can share a box: an ambiguous match must not select the first one.
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first)
     });
     match old.kind {
         ObjectKind::Text => match remapped {
@@ -279,6 +286,7 @@ impl PdfCraftApp {
         };
         // A restack changes indexes by reordering the page's content: note the single tool's
         // selection first, and follow it to its new index below.
+        let generation_before = self.session.get(id).map(|d| d.edit_generation());
         let restacked = self.views.get(i).zip(self.session.get(id)).and_then(|(view, doc)| restack_selection(&view.session, doc, &edit));
         match self.session.apply(id, edit.clone()) {
             Ok(()) => {
@@ -286,7 +294,8 @@ impl PdfCraftApp {
                 let info = &doc.info;
                 let view = &mut self.views[i];
                 view.session.applied_editor = None;
-                after_restack(&mut view.session, doc, &edit, restacked);
+                let unchanged = generation_before.is_some_and(|g| g == doc.edit_generation());
+                after_restack(&mut view.session, doc, &edit, restacked, unchanged);
                 // A picture picked with the Select tool may be the one this edit removed or moved:
                 // drop its highlight now, not on the next frame (which only comes with the next input).
                 view.session.picked_image = None;

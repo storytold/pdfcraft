@@ -85,6 +85,7 @@ pub fn editable_objects(doc: &Document, page: usize) -> Result<Vec<EditableObjec
         });
     }
     for (index, image) in crate::images::selectable_images(doc, page, &excluded)? {
+        // `selectable_images` already leaves out the fully clipped ones.
         let Some(rect) = image.visible_rect else { continue };
         objects.push(EditableObject {
             target: ObjectTarget { kind: ObjectKind::Image, index },
