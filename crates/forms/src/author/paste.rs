@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use super::copy::{Place, attach, copy_base, direct_style, field_half, own_streams, pick_widgets, put, widget_dict};
 use super::look::redraw_field;
 use super::tree::{add_to_fields, ensure_form, form_fonts, free_name, store_form_fonts, top_names};
-use super::{Dict, Document, Field, FormError, ObjRef, Object, PdfString, Widget, appearance, fields, invalid, page_refs};
+use super::{Dict, Document, Field, FormError, ObjRef, Object, PdfString, Widget, fields, invalid, page_refs};
 
 /// Copies a value of the source document into the target: everything it refers to, once, with
 /// its references renumbered for the target.
@@ -33,8 +33,8 @@ const BOUND_ACTIONS: [&[u8]; 6] = [b"Thread", b"GoTo3DView", b"Rendition", b"Mov
 /// default appearances name come along: one `doc` already holds under that name is shared, a
 /// different one under the same name is added as `Name_1` (`_2`…) and the default appearances
 /// name that. Actions that go to a page of `src` or act on its objects by reference are left out
-/// (with the actions after them); ones that name fields by object name them by name. A layer
-/// (`/OC`) is not carried. Returns the new field's name.
+/// (with the actions after them); ones that name fields by object name them by name, and the
+/// copied field by its new one. A layer (`/OC`) is not carried. Returns the new field's name.
 pub fn paste_field_from(
     doc: &mut Document,
     src: &Document,
@@ -51,7 +51,8 @@ pub fn paste_field_from(
         return invalid("the offset must be a finite number");
     }
     let picked = pick_widgets(f, widgets)?;
-    let Prepared { field, kids, actions, signature, .. } = Prepared::new(src, &all, f, &picked);
+    let new_name = pasted_name(doc, &f.name);
+    let Prepared { field, kids, actions, signature, .. } = Prepared::new(src, &all, f, &picked, &new_name);
     let fonts = da_fonts(src, std::iter::once(&field).chain(kids.iter()));
     // Only a stream without resources of its own needs the form's.
     let bare = |r: &ObjRef| matches!(&*src.get(*r), Object::Stream(s) if !s.dict.contains(b"Resources"));
@@ -76,7 +77,6 @@ pub fn paste_field_from(
     for d in std::iter::once(&mut carried.field).chain(carried.kids.iter_mut()) {
         rename_da_font(d, &renames);
     }
-    let new_name = pasted_name(doc, &f.name);
     carried.field.set(b"T".to_vec(), PdfString::text(&new_name));
     let place = Place { page: page_ref, offset };
     for (d, w) in carried.kids.iter_mut().zip(&picked) {
@@ -107,7 +107,8 @@ struct Prepared {
 }
 
 impl Prepared {
-    fn new(src: &Document, all: &[Field], f: &Field, picked: &[&Widget]) -> Prepared {
+    /// Widgets `picked` of `f`, to be pasted as `new_name`.
+    fn new(src: &Document, all: &[Field], f: &Field, picked: &[&Widget], new_name: &str) -> Prepared {
         let own = src.get(f.obj).as_dict().cloned().unwrap_or_default();
         let (mut field, moved) = field_half(src, f, &own, picked);
         let signature = field.name(b"FT") == Some(&b"Sig"[..]);
@@ -115,7 +116,7 @@ impl Prepared {
         // A field and its only widget share one dictionary: the layer is in this half then.
         let mut layer = field.remove(b"OC").is_some();
         direct_da(src, &mut field);
-        let mut cx = Detach::new(src, all);
+        let mut cx = Detach::new(src, all, (&f.name, new_name));
         cx.actions(&mut field);
         let mut kids = Vec::new();
         let mut actions = Vec::new();
@@ -204,6 +205,8 @@ fn field_names(all: &[Field]) -> HashMap<ObjRef, String> {
 struct Detach<'a> {
     src: &'a Document,
     names: HashMap<ObjRef, String>,
+    /// The copied field's name in `src`, and the name it is pasted under.
+    renamed: (&'a str, &'a str),
     /// Actions still to look at; a chain whose `/Next` lists one action many times stops here.
     budget: usize,
     /// Chains cut: an action left out, with those after it.
@@ -211,8 +214,8 @@ struct Detach<'a> {
 }
 
 impl<'a> Detach<'a> {
-    fn new(src: &'a Document, all: &[Field]) -> Self {
-        Detach { src, names: field_names(all), budget: MAX_ACTIONS, dropped: 0 }
+    fn new(src: &'a Document, all: &[Field], renamed: (&'a str, &'a str)) -> Self {
+        Detach { src, names: field_names(all), renamed, budget: MAX_ACTIONS, dropped: 0 }
     }
 
     /// `d`'s `/A` and `/AA` as they can go into another document ([`Self::detached`]).
@@ -237,7 +240,7 @@ impl<'a> Detach<'a> {
     /// Action `a` and those after it, as they can go into another document. One that goes to a
     /// page of `src` or acts on its objects by reference is left out, with the actions after it
     /// (as when pages are copied without the page a link goes to). A submit, reset or hide
-    /// action naming fields by object names them by name; one left naming none of the fields it
+    /// action naming fields by object names them by name, the copied field by the name it gets; one left naming none of the fields it
     /// named is left out too, as an empty list would mean every field.
     fn detached(&mut self, a: &Object, depth: usize) -> Option<Object> {
         if depth > MAX_ACTION_DEPTH || self.budget == 0 {
@@ -270,7 +273,7 @@ impl<'a> Detach<'a> {
         if let Some((key, excludes)) = listed
             && let Some(list) = action.get(key)
         {
-            let Some(named) = by_name(src, list, &self.names, excludes) else {
+            let Some(named) = self.by_name(list, excludes) else {
                 self.dropped += 1;
                 return None;
             };
@@ -281,6 +284,29 @@ impl<'a> Detach<'a> {
             out.set(b"Next".to_vec(), next);
         }
         Some(Object::Dict(out))
+    }
+
+    /// The fields `list` names (one or an array of objects and names), each by its full name.
+    /// Fields of `src` not found are left out; `None` when that leaves none of a list that only
+    /// includes.
+    fn by_name(&self, list: &Object, excludes: bool) -> Option<Object> {
+        let held = self.src.resolve(list);
+        let entries = held.as_array().cloned().unwrap_or_else(|| vec![list.clone()]);
+        let named: Vec<Object> = entries.iter().filter_map(|e| self.field_name(e)).map(Object::String).collect();
+        if named.is_empty() && !entries.is_empty() && !excludes {
+            return None;
+        }
+        Some(Object::Array(named))
+    }
+
+    /// The name, where the field is pasted, of the field `e` (an object or a name) means.
+    fn field_name(&self, e: &Object) -> Option<PdfString> {
+        let (old, new) = self.renamed;
+        let name = match e.as_ref().and_then(|r| self.names.get(&r)) {
+            Some(name) => PdfString::text(name),
+            None => self.src.resolve(e).as_string()?.clone(),
+        };
+        Some(if name.to_text() == old { PdfString::text(new) } else { name })
     }
 }
 
@@ -296,7 +322,7 @@ pub struct LeftOut {
 pub fn left_out(src: &Document, name: &str, widgets: &[usize]) -> Result<LeftOut, FormError> {
     let all = fields(src);
     let f = all.iter().find(|f| f.name == name).ok_or_else(|| FormError::NoSuchField(name.into()))?;
-    Ok(Prepared::new(src, &all, f, &pick_widgets(f, widgets)?).left_out)
+    Ok(Prepared::new(src, &all, f, &pick_widgets(f, widgets)?, &f.name).left_out)
 }
 
 /// Whether a go-to action's destination is a page of its own document, by reference.
@@ -304,30 +330,18 @@ fn goes_to_page(src: &Document, action: &Dict) -> bool {
     action.get(b"D").map(|d| src.resolve(d)).is_some_and(|d| d.as_array().and_then(|a| a.first()).and_then(Object::as_ref).is_some())
 }
 
-/// The fields `list` names (one or an array of objects and names), each by its full name. Fields
-/// of `src` not found are left out; `None` when that leaves none of a list that only includes.
-fn by_name(src: &Document, list: &Object, names: &HashMap<ObjRef, String>, excludes: bool) -> Option<Object> {
-    let held = src.resolve(list);
-    let entries = held.as_array().cloned().unwrap_or_else(|| vec![list.clone()]);
-    let text = |e: &Object| src.resolve(e).as_string().cloned().map(Object::String);
-    let named: Vec<Object> = entries
-        .iter()
-        .filter_map(|e| match e {
-            Object::Ref(r) => names.get(r).map(|n| Object::String(PdfString::text(n))).or_else(|| text(e)),
-            _ => text(e),
-        })
-        .collect();
-    if named.is_empty() && !entries.is_empty() && !excludes {
-        return None;
-    }
-    Some(Object::Array(named))
+/// The tokens of a default appearance string, as bytes: a font name in it is bytes, not text.
+fn da_tokens(da: &PdfString) -> Vec<&[u8]> {
+    da.bytes.split(|b| b.is_ascii_whitespace() || *b == 0).filter(|t| !t.is_empty()).collect()
 }
 
 /// The font resource name a default appearance string sets with `Tf`, if it sets one, its `#xx`
 /// escapes read.
 fn da_font(d: &Dict) -> Option<Vec<u8>> {
-    let da = d.get(b"DA").and_then(Object::as_string)?.to_text();
-    da.split_whitespace().any(|t| t == "Tf").then(|| crate::name_bytes(&appearance::parse_da(&da).font))
+    let toks = da_tokens(d.get(b"DA").and_then(Object::as_string)?);
+    let tf = toks.iter().rposition(|t| *t == b"Tf")?;
+    let name = toks.get(tf.checked_sub(2)?)?;
+    Some(crate::unescape_name(name.strip_prefix(b"/").unwrap_or(name)))
 }
 
 /// The `/DR /Font` entries of `src` that the default appearances of `dicts` name.
@@ -428,25 +442,25 @@ fn written_name(bytes: &[u8]) -> String {
 
 /// `d`'s default appearance naming the renamed fonts by their new names.
 fn rename_da_font(d: &mut Dict, renames: &HashMap<Vec<u8>, Vec<u8>>) {
-    let Some(da) = d.get(b"DA").and_then(Object::as_string).map(PdfString::to_text) else { return };
-    let toks: Vec<&str> = da.split_whitespace().collect();
+    let Some(da) = d.get(b"DA").and_then(Object::as_string) else { return };
+    let toks = da_tokens(da);
     let mut changed = false;
-    let out: Vec<String> = toks
+    let out: Vec<Vec<u8>> = toks
         .iter()
         .enumerate()
         .map(|(i, t)| {
-            let sets_font = toks.get(i + 2) == Some(&"Tf");
-            match t.strip_prefix('/').and_then(|n| renames.get(&crate::name_bytes(n))).filter(|_| sets_font) {
+            let sets_font = toks.get(i + 2).is_some_and(|t| *t == b"Tf");
+            match t.strip_prefix(b"/").and_then(|n| renames.get(&crate::unescape_name(n))).filter(|_| sets_font) {
                 Some(to) => {
                     changed = true;
-                    format!("/{}", written_name(to))
+                    format!("/{}", written_name(to)).into_bytes()
                 }
-                None => (*t).to_string(),
+                None => t.to_vec(),
             }
         })
         .collect();
     if changed {
-        d.set(b"DA".to_vec(), PdfString::literal(out.join(" ").into_bytes()));
+        d.set(b"DA".to_vec(), PdfString::literal(out.join(&b" "[..])));
     }
 }
 

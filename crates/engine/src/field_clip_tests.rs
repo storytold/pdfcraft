@@ -342,3 +342,28 @@ fn only_the_copied_widgets_count_as_left_out() {
     assert_eq!(left_out(0), crate::PasteLeftOut::default());
     assert_eq!(left_out(1), crate::PasteLeftOut { actions: 1, layer: true });
 }
+
+/// A button that hides itself still hides itself where its name was taken, not the field there
+/// that had the name.
+#[test]
+fn a_pasted_button_that_acts_on_itself_acts_on_the_pasted_one() {
+    let source = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (name) /Rect [20 250 180 270] /P 3 0 R /A << /S /Hide /T 4 0 R >> >>",
+    ]);
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let a = s.open("a.pdf", None, source, None).unwrap();
+    let b = s.open("b.pdf", None, target(), None).unwrap();
+    let mut clipboard = FieldClipboard::new(s.get(a).unwrap().copy_fields(vec![("name".into(), Vec::new())]).unwrap());
+    let paste = clipboard.paste(s.get(b).unwrap(), 0).unwrap();
+    s.apply(b, paste).unwrap();
+    let doc = cos(&s, b);
+    let all = pdfcraft_forms::fields(&doc);
+    let pasted = all.iter().find(|f| f.name != "name").unwrap();
+    let hide = dict(&doc, widget(&doc, pasted).get(b"A").unwrap());
+    let targets = doc.resolve(hide.get(b"T").unwrap()).as_array().cloned().unwrap();
+    let targets: Vec<String> = targets.iter().filter_map(|t| t.as_string().map(|t| t.to_text())).collect();
+    assert_eq!(targets, [pasted.name.as_str()]);
+}

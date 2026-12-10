@@ -419,7 +419,11 @@ pub fn name_text(bytes: &[u8]) -> String {
 
 /// The bytes of the name written as `text` by [`name_text`] (`#XX` is the byte XX).
 pub fn name_bytes(text: &str) -> Vec<u8> {
-    let b = text.as_bytes();
+    unescape_name(text.as_bytes())
+}
+
+/// A name as written after the `/`, with its `#XX` escapes read (`#XX` is the byte XX).
+pub(crate) fn unescape_name(b: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while let Some(&c) = b.get(i) {

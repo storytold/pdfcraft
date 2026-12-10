@@ -25,7 +25,7 @@ fn setup() -> (Document, ObjRef, ObjRef) {
 }
 
 fn detach<'a>(doc: &'a Document, field: ObjRef) -> Detach<'a> {
-    Detach { src: doc, names: HashMap::from([(field, "total".to_string())]), budget: MAX_ACTIONS, dropped: 0 }
+    Detach { src: doc, names: HashMap::from([(field, "total".to_string())]), renamed: ("total", "total"), budget: MAX_ACTIONS, dropped: 0 }
 }
 
 #[test]
@@ -145,4 +145,24 @@ fn a_renamed_font_is_found_and_written_as_an_escaped_name() {
     d.set(b"DA".to_vec(), PdfString::literal(b"/My#20Font 9 Tf 0 g".to_vec()));
     rename_da_font(&mut d, &HashMap::from([(b"My Font".to_vec(), b"My Font_1".to_vec())]));
     assert_eq!(d.get(b"DA").and_then(Object::as_string).map(PdfString::to_text).as_deref(), Some("/My#20Font_1 9 Tf 0 g"));
+}
+
+/// A name of bytes that are not UTF-8 is found and renamed by those bytes.
+#[test]
+fn a_font_name_in_other_bytes_is_found_and_renamed() {
+    let mut d = Dict::new();
+    d.set(b"DA".to_vec(), PdfString::literal(b"/F\xE9 10 Tf 0 g".to_vec()));
+    assert_eq!(da_font(&d), Some(b"F\xE9".to_vec()));
+    rename_da_font(&mut d, &HashMap::from([(b"F\xE9".to_vec(), b"F\xE9_1".to_vec())]));
+    assert_eq!(d.get(b"DA").and_then(Object::as_string).map(|s| s.bytes.as_slice()), Some(&b"/F#E9_1 10 Tf 0 g"[..]));
+}
+
+#[test]
+fn an_action_naming_the_copied_field_names_it_as_pasted() {
+    let (doc, field, _) = setup();
+    let mut cx = Detach { renamed: ("total", "total1"), ..detach(&doc, field) };
+    let reset = action(&[("S", s("ResetForm")), ("Fields", Object::Array(vec![Object::Ref(field), text("total"), text("other")]))]);
+    let out = cx.detached(&reset, 0).unwrap();
+    let fields = out.as_dict().and_then(|d| d.get(b"Fields"));
+    assert_eq!(fields, Some(&Object::Array(vec![text("total1"), text("total1"), text("other")])));
 }
