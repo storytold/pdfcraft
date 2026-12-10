@@ -23,6 +23,10 @@ pub enum AltError {
     Untagged,
     #[error("object {0} is not a figure")]
     NotAFigure(u32),
+    #[error("the tag has child structure elements; mark a leaf tag instead")]
+    HasChildren,
+    #[error("this action does not support annotation or object references, or invalid content references")]
+    UnsupportedContent,
     #[error("the page has more content than can be edited")]
     TooLarge,
     #[error("the figure's content may be in a damaged or unreadable content stream, or after the damage, so nothing was changed")]
@@ -42,6 +46,8 @@ pub enum ArtifactError {
     HasChildren,
     #[error("the tag has no direct marked content")]
     NoMarkedContent,
+    #[error("this action does not support annotation or object references, or invalid content references")]
+    UnsupportedContent,
     #[error("the tag has no page")]
     NoPage,
     #[error("the tag's marked content was not found on its page")]
@@ -215,6 +221,101 @@ fn mcids(
         o => push(o),
     }
     out
+}
+
+/// Why the destructive actions refuse a tag's content. Readout keeps its lenient reader, [`mcids`].
+enum MutationContentError {
+    HasChildren,
+    Unsupported,
+}
+
+/// The marked content a tag owns directly, for the destructive actions, which must know all of it
+/// before changing anything: a structure child, an annotation or object reference, or a reference
+/// that is invalid (an `/Stm` that names no stream, a `/Pg` that names no page, a cycle, or too
+/// deep or too much) refuses rather than being skipped.
+fn mutation_mcids(doc: &Document, tag: &Dict, page: Option<ObjRef>, pages: &[pdfcraft_model::Page]) -> Result<Vec<OwnedMark>, MutationContentError> {
+    struct Walk<'a> {
+        doc: &'a Document,
+        pages: &'a [pdfcraft_model::Page],
+        page: Option<ObjRef>,
+        remaining: usize,
+        ancestors: HashSet<ObjRef>,
+        streams: HashMap<ObjRef, HashSet<ObjRef>>,
+        out: Vec<OwnedMark>,
+    }
+    impl Walk<'_> {
+        /// `r`, when it is a reference to a live object of its generation.
+        fn live(&self, r: &Object) -> Option<ObjRef> {
+            r.as_ref().filter(|r| r.generation == self.doc.generation(r.num))
+        }
+
+        fn visit(&mut self, item: &Object, depth: usize) -> Result<(), MutationContentError> {
+            if depth > 64 || self.remaining == 0 {
+                return Err(MutationContentError::Unsupported);
+            }
+            self.remaining -= 1;
+            match item {
+                Object::Int(id) if *id >= 0 => self.out.push((self.page, (None, *id))),
+                Object::Array(items) => {
+                    for item in items {
+                        self.visit(item, depth + 1)?;
+                    }
+                }
+                Object::Ref(reference) => {
+                    if reference.generation != self.doc.generation(reference.num) || !self.ancestors.insert(*reference) {
+                        return Err(MutationContentError::Unsupported);
+                    }
+                    let target = self.doc.get(*reference);
+                    let result = self.visit(&target, depth + 1);
+                    self.ancestors.remove(reference);
+                    result?;
+                }
+                Object::Dict(dict) => {
+                    if dict.contains(b"S") {
+                        // Retiring a parent also removes descendants whose content was not checked.
+                        return Err(MutationContentError::HasChildren);
+                    }
+                    if dict.name(b"Type") != Some(b"MCR") {
+                        return Err(MutationContentError::Unsupported);
+                    }
+                    let pg = match dict.get(b"Pg") {
+                        None => self.page,
+                        Some(p) => Some(self.live(p).filter(|p| self.pages.iter().any(|x| x.obj == *p)).ok_or(MutationContentError::Unsupported)?),
+                    };
+                    // Presence matters: a malformed stream qualifier must not become page content.
+                    let stm = match dict.get(b"Stm") {
+                        None if dict.contains(b"StmOwn") => return Err(MutationContentError::Unsupported),
+                        None => None,
+                        Some(s) => {
+                            let s =
+                                self.live(s).filter(|s| matches!(&*self.doc.get(*s), Object::Stream(_))).ok_or(MutationContentError::Unsupported)?;
+                            match pg {
+                                Some(p) => {
+                                    let (doc, pages) = (self.doc, self.pages);
+                                    let own = self
+                                        .streams
+                                        .entry(p)
+                                        .or_insert_with(|| page_streams(doc, pages.iter().find(|x| x.obj == p).map(|x| &x.dict)));
+                                    content_stream(Some(s), own)
+                                }
+                                None => Some(s),
+                            }
+                        }
+                    };
+                    let id = dict.get(b"MCID").and_then(Object::as_int).filter(|id| *id >= 0).ok_or(MutationContentError::Unsupported)?;
+                    self.out.push((pg, (stm, id)));
+                }
+                _ => return Err(MutationContentError::Unsupported),
+            }
+            Ok(())
+        }
+    }
+
+    let mut walk = Walk { doc, pages, page, remaining: 4096, ancestors: HashSet::new(), streams: HashMap::new(), out: Vec::new() };
+    if let Some(kids) = tag.get(b"K") {
+        walk.visit(kids, 0)?;
+    }
+    Ok(walk.out)
 }
 
 /// The page's named property lists (`/Resources /Properties`), which a `BDC` can name instead of
@@ -917,14 +1018,22 @@ fn write_forms(doc: &mut Document, ready: Vec<(ObjRef, Stream, Option<i64>)>, ob
 
 /// Decorative figure: its marked content becomes an artifact, on the page and in any form XObject
 /// an MCR's `/Stm` names, and the element leaves the structure tree (and the parent tree). Nothing
-/// changes when some of it is in a stream that can't be rewritten whole.
+/// changes when some of it is in a stream that can't be rewritten whole, or when the figure has
+/// structure children, annotation or object references, or invalid content references.
 pub fn mark_decorative(doc: &mut Document, obj: ObjRef) -> Result<(), AltError> {
     let d = check_figure(doc, obj)?;
     let pages = pdfcraft_model::pages(doc);
     let pg = d.get(b"Pg").and_then(Object::as_ref).or_else(|| elements(doc).into_iter().find(|e| e.object == obj).and_then(|e| e.page));
-    let mut streams = HashMap::new();
-    let owned = mcids(doc, &d, pg, &pages, &mut streams);
+    let owned = mutation_mcids(doc, &d, pg, &pages).map_err(|error| match error {
+        MutationContentError::HasChildren => AltError::HasChildren,
+        MutationContentError::Unsupported => AltError::UnsupportedContent,
+    })?;
     let (page_ids, forms) = split_by_stream(&owned);
+    // Page content on no page of the document can't be changed, and retiring the figure would
+    // leave it marked for a tag that no longer exists.
+    if page_ids.iter().any(|(pg, _)| !pg.is_some_and(|r| pages.iter().any(|x| x.obj == r))) {
+        return Err(AltError::UnsupportedContent);
+    }
     let mut spent = 0usize;
     let forms = match plan_forms(doc, &pages, &forms, false, &mut spent) {
         Ok(ready) => ready,
@@ -969,20 +1078,32 @@ pub fn mark_decorative(doc: &mut Document, obj: ObjRef) -> Result<(), AltError> 
 /// Mark a leaf structure tag's directly owned marked content as an artifact.
 ///
 /// This deliberately refuses a tag with child structure elements. Converting a parent would
-/// otherwise silently discard semantic descendants. The visible page content is preserved: each
+/// otherwise silently discard semantic descendants. Annotation or object references and invalid
+/// content references also refuse before the document changes, as does a missing, ambiguous or
+/// mismatched parent. Content a form XObject holds (an MCR's `/Stm`) is changed in that form. The
+/// visible content is preserved: each
 /// matching marked-content sequence changes from `BDC` with an MCID to `/Artifact BMC`.
 pub fn mark_tag_artifact(doc: &mut Document, obj: ObjRef) -> Result<(), ArtifactError> {
     tree_root(doc).ok_or(ArtifactError::Untagged)?;
     let elements = elements(doc);
     let Some(element) = elements.iter().find(|e| e.object == obj) else { return Err(ArtifactError::NotATag(obj.num)) };
-    if has_child_structure(doc, &element.dict) {
-        return Err(ArtifactError::HasChildren);
-    }
     let pages = pdfcraft_model::pages(doc);
-    let mut streams = HashMap::new();
-    let owned = mcids(doc, &element.dict, element.page, &pages, &mut streams);
+    let owned = mutation_mcids(doc, &element.dict, element.page, &pages).map_err(|error| match error {
+        MutationContentError::HasChildren => ArtifactError::HasChildren,
+        MutationContentError::Unsupported => ArtifactError::UnsupportedContent,
+    })?;
     if owned.is_empty() {
         return Err(ArtifactError::NoMarkedContent);
+    }
+    let parent = element.dict.get(b"P").and_then(Object::as_ref).ok_or(ArtifactError::NoParent)?;
+    replacement_kids(doc, parent, obj)?;
+    // The `/P` the tag names must be the parent it was reached from (or the structure root),
+    // checked before any content changes.
+    let reachable_parent = element
+        .parent
+        .or_else(|| doc.root().and_then(|catalog| doc.get(catalog).as_dict().and_then(|dict| dict.get(b"StructTreeRoot").and_then(Object::as_ref))));
+    if reachable_parent != Some(parent) {
+        return Err(ArtifactError::NoParent);
     }
     // Content in a page's own streams needs that page; content in a form only the form.
     let (page_ids, forms) = split_by_stream(&owned);
@@ -997,8 +1118,6 @@ pub fn mark_tag_artifact(doc: &mut Document, obj: ObjRef) -> Result<(), Artifact
             PageArtifact::Damaged => return Err(ArtifactError::Damaged),
         }
     }
-    let parent = element.dict.get(b"P").and_then(Object::as_ref).ok_or(ArtifactError::NoParent)?;
-    replacement_kids(doc, parent, obj)?;
     // Every form is checked before anything is written, so a form missing some of the content, or
     // one that can't be rewritten whole, leaves the document as it was.
     let forms = match plan_forms(doc, &pages, &forms, true, &mut spent) {
@@ -1021,18 +1140,6 @@ pub fn mark_tag_artifact(doc: &mut Document, obj: ObjRef) -> Result<(), Artifact
         d.remove(b"P");
     })?;
     Ok(())
-}
-
-fn has_child_structure(doc: &Document, tag: &Dict) -> bool {
-    fn child(doc: &Document, item: &Object) -> bool {
-        match item {
-            Object::Array(items) => items.iter().any(|item| child(doc, item)),
-            Object::Ref(r) => doc.get(*r).as_dict().is_some_and(|d| d.contains(b"S")),
-            Object::Dict(d) => d.contains(b"S"),
-            _ => false,
-        }
-    }
-    tag.get(b"K").is_some_and(|items| child(doc, items))
 }
 
 fn replacement_kids(doc: &Document, parent: ObjRef, obj: ObjRef) -> Result<Object, ArtifactError> {
