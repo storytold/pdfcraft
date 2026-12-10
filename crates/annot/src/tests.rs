@@ -879,6 +879,120 @@ fn a_move_shifts_geometry_the_file_gives_by_reference() {
     assert_eq!(rect(&list(&doc, 1)[1]), [16.0, 15.0, 56.0, 55.0], "shifted onto the page it joined");
 }
 
+/// Review on #9117: a reply listed in `/Annots` through a reference to a reference (`V → R`, which
+/// ISO 32000-2 §7.3.10 allows) moves with its comment: its geometry and `/P` are updated, so it
+/// does not stay at its old place on the page the comment leaves.
+#[test]
+fn a_reply_listed_through_an_alias_moves_with_its_comment() {
+    let mut doc = fixture();
+    let n = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 100.0], icon: NoteIcon::Note }), &meta("n")).unwrap();
+    let r = add_reply(&mut doc, 0, n, "a reply", "Bob", &meta("r")).unwrap();
+    let p = page_refs(&doc).unwrap()[0];
+    let mut entries = annots(&doc, p);
+    let reply = entries[r].as_ref().expect("the reply is a reference");
+    let alias = doc.add(Object::Ref(reply));
+    entries[r] = Object::Ref(alias);
+    set_annots(&mut doc, p, entries).unwrap();
+    let before = rect(&list(&doc, 0)[r]);
+    move_annotation_to_page(&mut doc, 0, n, 1, 10.0, -5.0, &meta("m")).unwrap();
+    let doc = reopen(&doc);
+    let on = |page: usize, nm: &str| list(&doc, page).into_iter().find(|d| text(d, b"NM") == nm);
+    assert!(on(0, "r").is_none(), "the reply leaves the page with its comment");
+    let reply = on(1, "r").expect("the reply moved");
+    assert_eq!(reply.reference(b"P"), Some(page_refs(&doc).unwrap()[1]), "/P names the page it joined");
+    assert_eq!(rect(&reply), [before[0] + 10.0, before[1] - 5.0, before[2] + 10.0, before[3] - 5.0], "its geometry moved too");
+}
+
+/// Review on #9117: a reply can be listed on another page than its comment, and the readers keep
+/// the link (`summaries`). Moving the comment takes that reply too, and a locked one on another
+/// page holds the move.
+#[test]
+fn a_thread_listed_on_another_page_moves_whole_and_a_locked_reply_holds_it() {
+    let three_pages = || {
+        document_of(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 612 792] >>",
+            b"<< /Type /Page /Parent 2 0 R >>",
+            b"<< /Type /Page /Parent 2 0 R >>",
+            b"<< /Type /Page /Parent 2 0 R >>",
+        ])
+    };
+    let with_thread = |locked: bool| {
+        let mut doc = three_pages();
+        let n = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 100.0], icon: NoteIcon::Note }), &meta("n")).unwrap();
+        let r = add_annotation(&mut doc, &new(1, Shape::Note { at: [200.0, 200.0], icon: NoteIcon::Note }), &meta("r")).unwrap();
+        let (_, note) = annot_ref(&mut doc, 0, n).unwrap();
+        let (_, reply) = annot_ref(&mut doc, 1, r).unwrap();
+        doc.update_dict(reply, |d| d.set(b"IRT".to_vec(), Object::Ref(note))).unwrap();
+        if locked {
+            set_locked(&mut doc, 1, r, true).unwrap();
+        }
+        let before = rect(&list(&doc, 1)[r]);
+        (doc, n, before)
+    };
+
+    let (mut doc, n, before) = with_thread(false);
+    move_annotation_to_page(&mut doc, 0, n, 2, 10.0, -5.0, &meta("m")).unwrap();
+    let doc = reopen(&doc);
+    let on = |page: usize, nm: &str| list(&doc, page).into_iter().find(|d| text(d, b"NM") == nm);
+    assert!(on(0, "n").is_none() && on(1, "r").is_none(), "no page keeps the thread");
+    assert!(on(2, "n").is_some(), "the comment moved");
+    let reply = on(2, "r").expect("the reply on another page moved too");
+    assert_eq!(reply.reference(b"P"), Some(page_refs(&doc).unwrap()[2]), "/P names the page it joined");
+    assert_eq!(rect(&reply), [before[0] + 10.0, before[1] - 5.0, before[2] + 10.0, before[3] - 5.0], "its geometry moved too");
+
+    let (mut doc, n, _) = with_thread(true);
+    let before = format!("{:?}", list(&doc, 1));
+    assert!(move_annotation_to_page(&mut doc, 0, n, 2, 10.0, -5.0, &meta("m")).is_err(), "a locked reply on another page holds the move");
+    assert_eq!(format!("{:?}", list(&doc, 1)), before, "nothing moved");
+}
+
+/// Review on #9117: the comments tool shows a group (`/RT /Group`) as one comment under its
+/// primary's id, so dragging it onto another page takes its ordinary member too, and a locked
+/// member holds the move. Deletion still leaves the members behind (`own_deletion`).
+#[test]
+fn a_group_moves_to_another_page_with_its_member_and_a_locked_member_holds_it() {
+    let pair = |locked: bool| {
+        let mut doc = fixture();
+        let n = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 100.0], icon: NoteIcon::Note }), &meta("n")).unwrap();
+        let q = [72.0, 712.0, 200.0, 712.0, 72.0, 700.0, 200.0, 700.0];
+        let h = add_annotation(&mut doc, &new(0, Shape::TextMarkup { kind: Markup::Highlight, quads: vec![q] }), &meta("h")).unwrap();
+        let (_, primary) = annot_ref(&mut doc, 0, n).unwrap();
+        let (_, member) = annot_ref(&mut doc, 0, h).unwrap();
+        doc.update_dict(member, |d| {
+            d.set(b"IRT".to_vec(), Object::Ref(primary));
+            d.set(b"RT".to_vec(), Object::name("Group"));
+        })
+        .unwrap();
+        if locked {
+            set_locked(&mut doc, 0, h, true).unwrap();
+        }
+        (doc, n)
+    };
+
+    let (mut doc, n) = pair(false);
+    move_annotation_to_page(&mut doc, 0, n, 1, 5.0, 7.0, &meta("m")).unwrap();
+    let doc = reopen(&doc);
+    let note = |page: usize| list(&doc, page).into_iter().find(|d| text(d, b"NM") == "n");
+    let member = |page: usize| list(&doc, page).into_iter().find(|d| d.name(b"Subtype") == Some(b"Highlight"));
+    assert!(note(0).is_none() && member(0).is_none(), "the page it left keeps neither the group nor its member");
+    let primary = note(1).expect("the primary moved");
+    let member = member(1).expect("the group's member moved with its primary");
+    assert_eq!(primary.reference(b"P"), Some(page_refs(&doc).unwrap()[1]));
+    assert_eq!(member.reference(b"P"), Some(page_refs(&doc).unwrap()[1]));
+    assert_eq!(member.name(b"RT"), Some(b"Group".as_slice()));
+    assert_eq!(
+        member.reference(b"IRT").and_then(|r| doc.get(r).as_dict().map(|d| text(d, b"NM"))),
+        Some("n".into()),
+        "still grouped under its primary"
+    );
+
+    let (mut doc, n) = pair(true);
+    let before = format!("{:?}", list(&doc, 0));
+    assert!(move_annotation_to_page(&mut doc, 0, n, 1, 5.0, 7.0, &meta("m")).is_err(), "a locked member holds the move");
+    assert_eq!(format!("{:?}", list(&doc, 0)), before, "nothing moved");
+}
+
 #[test]
 fn restyle_and_resize_redraw_the_appearance() {
     let mut doc = fixture();
