@@ -961,17 +961,27 @@ pub fn resize_graphic(doc: &mut Document, page: usize, index: usize, rect: [f64;
     let crop = page_of(doc, page)?.crop(doc);
     let is_stroked = stroked(doc, page, graphic)?;
     // Scaling the stroke-expanded box would shrink the path by the line's reach; a stroke keeps
-    // its width, so its coordinates scale from the path's own box.
+    // its width, so its coordinates scale from the path's own box. The requested box is the outer
+    // one the UI shows, so inset it by the same reach before mapping the path into it.
     let [x0, y0, x1, y1] = if is_stroked { graphic.path_rect } else { graphic.rect };
-    let (sx, sy) = ((rect[2] - rect[0]) / (x1 - x0), (rect[3] - rect[1]) / (y1 - y0));
+    let reach = if is_stroked {
+        [graphic.path_rect[0] - graphic.rect[0], graphic.path_rect[1] - graphic.rect[1]]
+    } else {
+        [0.0, 0.0]
+    };
+    let dest = [rect[0] + reach[0], rect[1] + reach[1], rect[2] - reach[0], rect[3] - reach[1]];
+    if dest[2] <= dest[0] || dest[3] <= dest[1] {
+        return Err(EditError::Invalid("the graphic is too small for its stroke width".into()));
+    }
+    let (sx, sy) = ((dest[2] - dest[0]) / (x1 - x0), (dest[3] - dest[1]) / (y1 - y0));
     if !sx.is_finite() || !sy.is_finite() || sx <= 0.0 || sy <= 0.0 || sx.abs() > MAX_COORDINATE || sy.abs() > MAX_COORDINATE {
         return Err(EditError::Invalid("the graphic resize is out of range".into()));
     }
-    if sx == 1.0 && sy == 1.0 && rect[0] == x0 && rect[1] == y0 {
+    if sx == 1.0 && sy == 1.0 && dest[0] == x0 && dest[1] == y0 {
         return Err(EditError::Invalid("the graphic already has this size and place".into()));
     }
-    // A point at the box's top-left corner must land on the new one: `(sx·x0 + e, sy·y0 + f)`.
-    let change = Matrix([sx, 0.0, 0.0, sy, rect[0] - sx * x0, rect[1] - sy * y0]);
+    // A point at the path box's top-left corner must land on the inset one.
+    let change = Matrix([sx, 0.0, 0.0, sy, dest[0] - sx * x0, dest[1] - sy * y0]);
     let mut work = doc.clone();
     let mut targets = Targets::default();
     if is_stroked {

@@ -681,11 +681,25 @@ pub(crate) fn objects_press(session: &mut PageSession, doc: &Document, _info: &D
                 // dropping its editor would lose the passage typed so far.
                 let commit = session.line_editor.take_if(|ed| ed.has_changes()).and_then(crate::edit_text_ui::finished_edit);
                 leave_single(session);
-                session.objects.select_graphic(doc, page, index);
-                session.pending_page = Some((page, None));
                 if commit.is_some() {
+                    // The edit changes the generation: select the graphic through the pending
+                    // remap, which resolves it against the inventory after the commit.
+                    let object = session
+                        .objects
+                        .inventory(doc, page)
+                        .ok()
+                        .and_then(|objects| objects.into_iter().find(|o| o.target == ObjectTarget { kind: ObjectKind::Graphic, index }));
+                    session.objects.clear();
+                    if let Some(object) = object {
+                        session.objects.page = Some(page);
+                        session.objects.pending = Some(vec![object]);
+                        session.objects.pending_by_index = true;
+                    }
+                    session.pending_page = Some((page, None));
                     return commit;
                 }
+                session.objects.select_graphic(doc, page, index);
+                session.pending_page = Some((page, None));
             }
             if let Owner::Frame { block, .. } = press.owner {
                 let object = session
