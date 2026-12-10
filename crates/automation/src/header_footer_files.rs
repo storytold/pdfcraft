@@ -1,12 +1,39 @@
+use std::path::{Path, PathBuf};
+
 use pdfcraft_engine::{HEADER_FOOTER_MAX_BYTES, HEADER_FOOTER_MAX_FILES, HeaderFooterBatchError, check_header_footer_batch};
 use serde_json::{Value, json};
 
 use super::bates::{check_unique_outputs, publish_new};
 use super::documents::parse_header_footer_settings;
 use super::error::{Result, ToolError, failed};
+use super::file_access;
 use super::json::Args;
-use super::paths::{read_input, write_atomic};
+use super::paths::{lexical, read_input, write_atomic};
 use super::{Arc, Automation};
+
+fn normalized_identity(path: &Path) -> PathBuf {
+    let resolved = if let Ok(canon) = path.canonicalize() {
+        canon
+    } else if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+        if let Ok(canon_parent) = parent.canonicalize() {
+            canon_parent.join(name)
+        } else {
+            let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+            lexical(&abs).unwrap_or(abs)
+        }
+    } else {
+        let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        lexical(&abs).unwrap_or(abs)
+    };
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        PathBuf::from(resolved.to_string_lossy().to_lowercase())
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        resolved
+    }
+}
 
 impl Automation {
     pub(crate) fn doc_header_footer_multi(&mut self, args: &Args) -> Result<Value> {
@@ -56,15 +83,18 @@ impl Automation {
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| ToolError::InvalidArgs("each file needs a non-empty output path".into()))?;
-            let source = self.resolve(input, false)?;
+            let source = self.resolve_for(input, file_access::Access::Read, true)?;
             let target = self.resolve(output, true)?;
             sources.push((input.to_string(), source));
             targets.push((output.to_string(), target));
             passwords.push(entry.get("password").and_then(Value::as_str).map(str::to_owned));
         }
-        check_unique_outputs(&targets, dry_run)?;
+        let eligible_targets: Vec<(String, PathBuf)> = targets.iter().filter(|(_, p)| p.parent().is_some_and(Path::is_dir)).cloned().collect();
+        check_unique_outputs(&eligible_targets, dry_run)?;
+        let source_ids: Vec<PathBuf> = sources.iter().map(|(_, src)| normalized_identity(src)).collect();
         for (i, (output_name, target)) in targets.iter().enumerate() {
-            if let Some((j, (input_name, _))) = sources.iter().enumerate().find(|(j, (_, src))| *j != i && src == target) {
+            let target_id = normalized_identity(target);
+            if let Some((j, (input_name, _))) = sources.iter().enumerate().find(|(j, _)| *j != i && source_ids[*j] == target_id) {
                 let _ = j;
                 return Err(failed(format!("output {output_name} would overwrite another entry's input ({input_name})")));
             }

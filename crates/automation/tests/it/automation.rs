@@ -4654,6 +4654,51 @@ fn doc_header_footer_multi_guards_roots_duplicates_passwords_signed_and_pages() 
 }
 
 #[test]
+fn doc_header_footer_multi_reports_missing_paths_per_file_and_normalizes_collisions() {
+    let dir = workdir("hf-multi-paths");
+    std::fs::write(dir.join("one.pdf"), fixture(1)).unwrap();
+    std::fs::write(dir.join("two.pdf"), fixture(1)).unwrap();
+    let mut a = auto(&dir);
+
+    // Missing in-root input and missing output directory report per-file errors without aborting valid files.
+    let partial = ok(
+        &mut a,
+        "doc_header_footer_multi",
+        json!({
+            "files": [
+                { "input": "missing.pdf", "output": "missing-out.pdf" },
+                { "input": "one.pdf", "output": "no-such-dir/one-out.pdf" },
+                { "input": "one.pdf", "output": "one-valid.pdf" }
+            ],
+            "footer_center": "Footer"
+        }),
+    );
+    assert_eq!(partial["completed"], 1, "{partial}");
+    assert_eq!(partial["failed"], 2, "{partial}");
+    assert_eq!(partial["files"][0]["status"], "error");
+    assert_eq!(partial["files"][1]["status"], "error");
+    assert_eq!(partial["files"][2]["status"], "ok");
+    assert!(dir.join("one-valid.pdf").exists());
+
+    // Without --root, cross-entry collision still refuses normalized equivalent paths.
+    let mut unrooted = Automation::new();
+    let abs_two = dir.join("two.pdf").canonicalize().unwrap();
+    let unrooted_cross = err(
+        &mut unrooted,
+        "doc_header_footer_multi",
+        json!({
+            "files": [
+                { "input": dir.join("one.pdf").to_string_lossy(), "output": abs_two.to_string_lossy() },
+                { "input": dir.join(".").join("two.pdf").to_string_lossy(), "output": dir.join("two-after.pdf").to_string_lossy() }
+            ],
+            "footer_center": "Footer",
+            "overwrite": true
+        }),
+    );
+    assert!(matches!(unrooted_cross, ToolError::Failed(_)), "{unrooted_cross:?}");
+}
+
+#[test]
 fn a_shrinking_header_and_footer_moves_the_page_content_out_of_their_way_through_tools() {
     let dir = workdir("hf-shrink");
     let mut a = auto(&dir);

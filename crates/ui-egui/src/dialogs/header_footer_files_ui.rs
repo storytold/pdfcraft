@@ -196,11 +196,25 @@ fn targets(files: &[PathBuf], use_affix: bool, prefix: &str, suffix: &str, folde
         .collect()
 }
 
-/// A path as compared for "the same file": lexically normalized (`.`, `..`, slash direction),
-/// and case-folded on Windows and macOS.
+/// A path as compared for "the same file": resolves filesystem aliases (symlinks, relative vs
+/// absolute spellings) when the path or its parent exists on disk, falls back to lexical
+/// normalization for in-memory or non-existent paths, and case-folds on Windows and macOS.
 fn same_key(path: &Path) -> String {
+    #[cfg(not(target_arch = "wasm32"))]
+    let resolved = if let Ok(canon) = std::fs::canonicalize(path) {
+        canon
+    } else if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+        std::fs::canonicalize(parent).map_or_else(|_| path.to_path_buf(), |p| p.join(name))
+    } else {
+        path.to_path_buf()
+    };
+    #[cfg(target_arch = "wasm32")]
+    let resolved = path.to_path_buf();
+
+    let raw = resolved.to_string_lossy().replace('\\', "/");
+    let raw = raw.strip_prefix("//?/").unwrap_or(&raw);
     let mut parts: Vec<String> = Vec::new();
-    for segment in path.to_string_lossy().replace('\\', "/").split('/') {
+    for segment in raw.split('/') {
         match segment {
             "" | "." => {}
             ".." => {
@@ -387,10 +401,13 @@ impl PdfCraftApp {
         BatchOutcome { succeeded, failed }
     }
 
-    /// Finds an open tab matching `target`, returning `(id, dirty)`.
+    /// Finds an open tab matching `target`, returning `(id, has_unsaved_work)`.
     fn open_tab_for(&self, target: &Path) -> Option<(DocId, bool)> {
         let want = same_key(target);
-        self.session.docs().iter().find(|doc| doc.path.as_deref().is_some_and(|p| same_key(Path::new(p)) == want)).map(|doc| (doc.id, doc.dirty))
+        self.session.docs().iter().find(|doc| doc.path.as_deref().is_some_and(|p| same_key(Path::new(p)) == want)).map(|doc| {
+            let unsaved = doc.dirty || self.views.iter().enumerate().any(|(i, v)| v.id == doc.id && self.has_unsaved_work(i));
+            (doc.id, unsaved)
+        })
     }
 
     /// Processes a single `(source, target)` file in a private `Session`.
@@ -429,6 +446,7 @@ impl PdfCraftApp {
         *read = u64::try_from(bytes.len()).ok().and_then(|len| within(*read, len, max_bytes)).ok_or_else(too_big)?;
 
         let mut session = Session::new();
+        session.set_javascript(self.session.javascript());
         let id = session.open(source_name.clone(), None, Arc::new(bytes), None).map_err(|e| match e {
             OpenError::NeedsPassword | OpenError::WrongPassword => crate::i18n::fmt(tl!("{name} is password-protected"), &[("name", &source_name)]),
             other => crate::i18n::fmt(tl!("couldn't open {name}: {e}"), &[("name", &source_name), ("e", &other.to_string())]),
