@@ -226,10 +226,7 @@ fn added_geometry(doc: &Document, page: usize) -> Result<(Pieces, Vec<AddedGeome
                 } else {
                     origin.then(&outside).bbox(local_rect)
                 };
-                geometry.insert(
-                    stream,
-                    AddedGeometry { rect, local_rect, origin, outside, current, stream, op: index, params },
-                );
+                geometry.insert(stream, AddedGeometry { rect, local_rect, origin, outside, current, stream, op: index, params });
             }
         }
         match op.op.as_slice() {

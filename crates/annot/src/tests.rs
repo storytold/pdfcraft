@@ -815,13 +815,10 @@ fn a_quarter_turn_maps_a_square_by_its_corners() {
 
 #[test]
 fn a_turned_highlight_maps_every_quad_point() {
-    let mut doc = annotation_page(
-        "<< /Type /Annot /Subtype /Highlight /Rect [10 10 100 90] /QuadPoints [10 10 100 10 10 90 100 90] /C [1 1 0] >>",
-    );
+    let mut doc = annotation_page("<< /Type /Annot /Subtype /Highlight /Rect [10 10 100 90] /QuadPoints [10 10 100 10 10 90 100 90] /C [1 1 0] >>");
     transform_annotations(&mut doc, 0, [0.0, 1.0, -1.0, 0.0, 0.0, 0.0]).unwrap();
     let doc = reopen(&doc);
-    let points: Vec<f64> =
-        list(&doc, 0)[0].get(b"QuadPoints").unwrap().as_array().unwrap().iter().map(|o| o.as_f64().unwrap()).collect();
+    let points: Vec<f64> = list(&doc, 0)[0].get(b"QuadPoints").unwrap().as_array().unwrap().iter().map(|o| o.as_f64().unwrap()).collect();
     assert_eq!(points, [-10.0, 10.0, -10.0, 100.0, -90.0, 10.0, -90.0, 100.0]);
 }
 
@@ -836,8 +833,7 @@ fn a_turned_line_and_drawing_keep_their_points() {
     let all = list(&doc, 0);
     let line: Vec<f64> = all[0].get(b"L").unwrap().as_array().unwrap().iter().map(|o| o.as_f64().unwrap()).collect();
     assert_eq!(line, [-10.0, 10.0, -60.0, 60.0]);
-    let ink: Vec<f64> =
-        all[1].get(b"InkList").unwrap().as_array().unwrap()[0].as_array().unwrap().iter().map(|o| o.as_f64().unwrap()).collect();
+    let ink: Vec<f64> = all[1].get(b"InkList").unwrap().as_array().unwrap()[0].as_array().unwrap().iter().map(|o| o.as_f64().unwrap()).collect();
     assert_eq!(ink, [-10.0, 10.0, -20.0, 20.0, -10.0, 30.0]);
 }
 

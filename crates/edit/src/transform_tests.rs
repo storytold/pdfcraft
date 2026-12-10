@@ -85,7 +85,7 @@ fn numbers_in(doc: &Document, dict: &Dict, key: &[u8]) -> Vec<f64> {
 fn content_bytes(doc: &Document, stream: ObjRef) -> Vec<u8> {
     match &*doc.get(stream) {
         Object::Stream(s) => s.decoded().expect("decodes"),
-        _ => unreachable!("a content stream"),
+        _ => panic!("a content stream"),
     }
 }
 
@@ -94,7 +94,7 @@ fn added_stream(doc: &Document, page: usize) -> String {
     let (r, _) = content_entries(doc, page).into_iter().find(|(_, d)| d.name(b"PCMark") == Some(&b"Added"[..])).expect("an added item");
     match &*doc.get(r) {
         Object::Stream(s) => String::from_utf8_lossy(&s.decoded().expect("decodes")).into_owned(),
-        _ => unreachable!("an added item is a stream"),
+        _ => panic!("an added item is a stream"),
     }
 }
 
@@ -143,7 +143,15 @@ fn annotation_rect(doc: &Document) -> Vec<f64> {
     let p = pdfcraft_model::pages(doc).swap_remove(0);
     let list = p.dict.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
     let d = doc.resolve(&list[0]);
-    d.as_dict().expect("a dictionary").get(b"Rect").expect("a /Rect").as_array().expect("an array").iter().map(|o| o.as_f64().expect("a number")).collect()
+    d.as_dict()
+        .expect("a dictionary")
+        .get(b"Rect")
+        .expect("a /Rect")
+        .as_array()
+        .expect("an array")
+        .iter()
+        .map(|o| o.as_f64().expect("a number"))
+        .collect()
 }
 
 /// The `/Matrix` of a pattern dictionary, each number resolved.
@@ -428,7 +436,7 @@ fn regenerating_an_item_cancels_its_recorded_placement() {
     transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 36.0, -36.0]).unwrap();
     let mut doc = reopen(&doc);
     let placed = crate::list_added(&doc).into_iter().next().expect("the item").content;
-    let crate::Content::Text(text) = placed.clone() else { unreachable!("a text item was added") };
+    let crate::Content::Text(text) = placed.clone() else { panic!("a text item was added") };
     crate::update_content(&mut doc, 0, 0, &crate::Content::Text(crate::AddedText { text: "Two".into(), ..text })).unwrap();
     let doc = reopen(&doc);
     let added = crate::list_added(&doc);
@@ -457,11 +465,7 @@ fn a_stream_listed_twice_moves_once() {
     assert_eq!(entries.len(), 4, "the opener, both entries and the closer");
     assert_eq!(entries[1].0, entries[2].0, "the duplicate entry stays, pointing at the one copy");
     assert_ne!(entries[1].0, ObjRef::new(4, 0), "the page has its own copy of the stream");
-    assert_eq!(
-        numbers_in(&doc, &added_parameters(&doc, 0), b"Rect"),
-        [20.0, 30.0, 50.0, 50.0],
-        "the box moved by one translation, not two"
-    );
+    assert_eq!(numbers_in(&doc, &added_parameters(&doc, 0), b"Rect"), [20.0, 30.0, 50.0, 50.0], "the box moved by one translation, not two");
 }
 
 #[test]
@@ -539,7 +543,7 @@ fn a_regenerated_item_still_reports_the_box_it_records() {
     transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 36.0, -36.0]).unwrap();
     let mut doc = reopen(&doc);
     let placed = crate::list_added(&doc)[0].content.rect();
-    let crate::Content::Text(text) = crate::list_added(&doc)[0].content.clone() else { unreachable!("a text item was added") };
+    let crate::Content::Text(text) = crate::list_added(&doc)[0].content.clone() else { panic!("a text item was added") };
     crate::update_content(&mut doc, 0, 0, &crate::Content::Text(crate::AddedText { text: "Two".into(), ..text })).unwrap();
     let doc = reopen(&doc);
     assert_eq!(crate::list_added(&doc)[0].content.rect(), placed, "the fresh stream draws at the recorded box");
@@ -635,7 +639,7 @@ fn moving_an_item_of_a_scaled_page_moves_its_record_by_the_display_distance() {
     let line = line_box(&doc, 0, "One");
     assert!((line[0] - drawn[0] - 10.0).abs() < 1e-6, "the redrawn item is 10 right of where it was: {line:?}");
     assert!((rect[2] - rect[0] - 200.0).abs() < 1e-9, "the redrawn box keeps its width: {rect:?}");
-    let crate::Content::Text(text) = crate::list_added(&doc)[0].content.clone() else { unreachable!("a text item was added") };
+    let crate::Content::Text(text) = crate::list_added(&doc)[0].content.clone() else { panic!("a text item was added") };
     assert_eq!(text.text, "One", "the text survives the move and the redraw");
 }
 

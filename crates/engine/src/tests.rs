@@ -11785,10 +11785,7 @@ fn transform_page_content_keeps_the_words_after_a_slight_turn() {
     // both, or the scan is straight and its searchable words are not.
     let word =
         PlacedWord { text: "HELLO".into(), origin: [40.0, 40.0], across: [60.0, 0.0], up: [0.0, 20.0], confidence: None, source: "ocrs".into() };
-    assert_eq!(
-        s.apply_ocr(id, &[OcrPage { page: 0, words: vec![word], already_on_page: 0, skipped: None, notes: Vec::new() }]).unwrap(),
-        1
-    );
+    assert_eq!(s.apply_ocr(id, &[OcrPage { page: 0, words: vec![word], already_on_page: 0, skipped: None, notes: Vec::new() }]).unwrap(), 1);
     let before = s.get(id).unwrap().info.pages[0].clone();
     let words = page_texts(&s, id);
     assert!(words[0].contains("HELLO"), "{words:?}");
