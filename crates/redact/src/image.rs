@@ -128,7 +128,8 @@ fn filters(s: &Stream) -> Option<Codec> {
 /// space its file states (its cleared copy has to name one). `None` for what isn't cleared in
 /// place: an image mask, data in another file (`/F`), another colour space than a device one (Indexed, ICCBased), a JPEG of
 /// another depth than 8 bits or with a `/ColorTransform` of its own, an image the dictionary gives
-/// another depth than 8 or a `/W` or `/H` other than its `/Width` or `/Height`, a JPEG 2000 image with alpha
+/// another depth than 8, a `/W` or `/H` other than its `/Width` or `/Height` or a `/CS` other than
+/// its `/ColorSpace`, a JPEG 2000 image with alpha
 /// or of another component count than its colour space, data that doesn't decode to its
 /// dictionary's size, and a decode past what is left of `budget` (which refuses the run).
 fn coded_samples(
@@ -154,7 +155,13 @@ fn coded_samples(
     let absent_or = |key: &[u8], n: usize| {
         s.dict.get(key).is_none_or(|v| matches!(&*crate::globals::followed(doc, v), Object::Int(x) if usize::try_from(*x) == Ok(n)))
     };
-    let agree = absent_or(b"BPC", 8) && absent_or(b"BitsPerComponent", 8) && absent_or(b"W", w) && absent_or(b"H", h);
+    // And it reads the colour space from `/CS` before `/ColorSpace`, so a `/CS` the samples
+    // weren't cleared by is refused too.
+    let same_space = s
+        .dict
+        .get(b"CS")
+        .is_none_or(|cs| s.dict.get(b"ColorSpace").is_some_and(|c| crate::globals::followed(doc, cs) == crate::globals::followed(doc, c)));
+    let agree = absent_or(b"BPC", 8) && absent_or(b"BitsPerComponent", 8) && absent_or(b"W", w) && absent_or(b"H", h) && same_space;
     if cfg!(panic = "abort") || mask || data_elsewhere(doc, s) || !agree {
         return None;
     }
