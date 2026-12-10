@@ -115,6 +115,29 @@ fn recorded_box_in_user_space(doc: &Document, page: usize) -> [f64; 4] {
     pdfcraft_content::Matrix(pdfcraft_model::pages(doc).swap_remove(page).view_matrix(doc)).bbox(listed)
 }
 
+/// The target of the first added item of `page`, as the mixed inventory lists it.
+fn added_target(doc: &Document, page: usize) -> crate::ObjectTarget {
+    crate::editable_objects(doc, page)
+        .expect("the page's objects")
+        .into_iter()
+        .find(|o| o.target.kind == crate::ObjectKind::Added)
+        .expect("an added item")
+        .target
+}
+
+/// The box of the added item's drawn line, in user space, as text extraction sees it.
+fn line_box(doc: &Document, page: usize, text: &str) -> [f64; 4] {
+    crate::text::text_lines(doc, page).expect("the page's text").into_iter().find(|l| l.text == text).expect("the item's line").rect
+}
+
+/// `box` moved by `offset`, checked against `got` component by component.
+fn assert_moved(got: [f64; 4], box_: [f64; 4], offset: [f64; 2], what: &str) {
+    let want = [box_[0] + offset[0], box_[1] + offset[1], box_[2] + offset[0], box_[3] + offset[1]];
+    for (got, want) in got.iter().zip(want) {
+        assert!((got - want).abs() < 1e-6, "{what}: {got:?} is not {box_:?} moved by {offset:?}");
+    }
+}
+
 /// The `/Rect` of the first annotation on page 0.
 fn annotation_rect(doc: &Document) -> Vec<f64> {
     let p = pdfcraft_model::pages(doc).swap_remove(0);
@@ -570,4 +593,92 @@ fn a_transformed_turned_page_keeps_its_items_box_on_its_drawing() {
         box_[0] <= after[0] + 0.5 && box_[2] >= after[2] - 0.5 && box_[1] <= after[1] + 0.5 && box_[3] >= after[3] - 0.5,
         "{box_:?} does not hold the drawing {after:?}"
     );
+}
+
+/// A transforming page scales the record and the drawing together. A move after it must move both
+/// by the display distance the caller asked for: the record is display points, so adding the
+/// local (inverse-CTM) delta to it left the record at 45 while the drawing went to 50, and the
+/// next `update_content` redrew from the wrong box.
+#[test]
+fn moving_an_item_of_a_scaled_page_moves_its_record_by_the_display_distance() {
+    let mut doc = added_page();
+    crate::add_content(&mut doc, 0, &text_item("One", [20.0, 20.0, 120.0, 60.0])).unwrap();
+    transform_page_content(&mut doc, 0, [2.0, 0.0, 0.0, 2.0, 0.0, 0.0]).unwrap();
+    let mut doc = reopen(&doc);
+    let placed = numbers_in(&doc, &added_parameters(&doc, 0), b"Rect");
+    assert!((placed[0] - 40.0).abs() < 1e-9, "the page transform doubled the record: {placed:?}");
+    let record = crate::list_added(&doc)[0].content.rect();
+    let drawn = line_box(&doc, 0, "One");
+    // The item draws where its record says before the move, so the move starts from one box.
+    assert!(
+        placed[0] <= drawn[0] + 0.01 && placed[2] >= drawn[2] - 0.01 && placed[1] <= drawn[1] + 0.01 && placed[3] >= drawn[3] - 0.01,
+        "the record {placed:?} does not hold the drawing {drawn:?}"
+    );
+    let target = added_target(&doc, 0);
+    crate::move_objects(&mut doc, 0, &[target], [10.0, 0.0]).unwrap();
+    let mut doc = reopen(&doc);
+    // The record is display points, so it takes the 10 the caller asked for, not 10/2.
+    let rect = numbers_in(&doc, &added_parameters(&doc, 0), b"Rect");
+    assert!((rect[0] - 50.0).abs() < 1e-9, "the record must take the display delta, not the inverse-CTM one: {rect:?}");
+    assert_moved(crate::list_added(&doc)[0].content.rect(), record, [10.0, 0.0], "the recorded box");
+    // The drawing moved by the same 10, and the inventory reports the box it is on.
+    assert_moved(line_box(&doc, 0, "One"), drawn, [10.0, 0.0], "the drawing");
+    assert_moved(added_object_box(&doc, 0), record, [10.0, 0.0], "the inventory's box");
+    // A later redraw starts from the record, so the item keeps its place and its text.
+    let content = crate::list_added(&doc)[0].content.clone();
+    crate::update_content(&mut doc, 0, 0, &content).unwrap();
+    let doc = reopen(&doc);
+    let rect = numbers_in(&doc, &added_parameters(&doc, 0), b"Rect");
+    assert!((rect[0] - 50.0).abs() < 1e-9, "the redrawn record is still where the item draws: {rect:?}");
+    // The redraw lays the text out in the box it records, which keeps one line's height, so only
+    // the horizontal position stays comparable: it is the drawing's 50, not the record's old 45.
+    let line = line_box(&doc, 0, "One");
+    assert!((line[0] - drawn[0] - 10.0).abs() < 1e-6, "the redrawn item is 10 right of where it was: {line:?}");
+    assert!((rect[2] - rect[0] - 200.0).abs() < 1e-9, "the redrawn box keeps its width: {rect:?}");
+    let crate::Content::Text(text) = crate::list_added(&doc)[0].content.clone() else { unreachable!("a text item was added") };
+    assert_eq!(text.text, "One", "the text survives the move and the redraw");
+}
+
+/// A page moved without scaling has no inverse-CTM delta to confuse with the display one, so the
+/// old local delta and the display one are the same move: the record and the drawing still agree.
+#[test]
+fn a_translation_only_page_moves_an_item_by_the_same_delta_on_both_paths() {
+    let mut doc = added_page();
+    crate::add_content(&mut doc, 0, &text_item("One", [20.0, 200.0, 120.0, 260.0])).unwrap();
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap();
+    let mut doc = reopen(&doc);
+    let record = crate::list_added(&doc)[0].content.rect();
+    let drawn = line_box(&doc, 0, "One");
+    let target = added_target(&doc, 0);
+    crate::move_objects(&mut doc, 0, &[target], [5.0, -5.0]).unwrap();
+    let doc = reopen(&doc);
+    assert_moved(crate::list_added(&doc)[0].content.rect(), record, [5.0, -5.0], "the recorded box");
+    assert_moved(line_box(&doc, 0, "One"), drawn, [5.0, -5.0], "the drawing");
+    assert_moved(added_object_box(&doc, 0), record, [5.0, -5.0], "the inventory's box");
+}
+
+/// A page in units of two points whose item was recorded in units of one: a move of ten display
+/// points is five user units, and the record moves by five in its own unit while the box the page
+/// shows moves by ten.
+#[test]
+fn moving_an_item_recorded_in_an_older_unit_by_ten_display_points_moves_its_record_by_five() {
+    let mut doc = user_unit_added_page();
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap();
+    let mut doc = reopen(&doc);
+    assert_eq!(numbers_in(&doc, &added_parameters(&doc, 0), b"Rect"), [20.0, 30.0, 50.0, 50.0]);
+    let shown = crate::list_added(&doc)[0].content.rect();
+    // One display point is half a user unit on this page: ten display points are five user units.
+    let target = added_target(&doc, 0);
+    crate::move_objects(&mut doc, 0, &[target], [5.0, 0.0]).unwrap();
+    let doc = reopen(&doc);
+    assert_eq!(
+        numbers_in(&doc, &added_parameters(&doc, 0), b"Rect"),
+        [25.0, 30.0, 55.0, 50.0],
+        "the record keeps its own unit, so ten display points are five there"
+    );
+    assert_moved(crate::list_added(&doc)[0].content.rect(), shown, [10.0, 0.0], "the displayed box");
+    // The drawing moved the same ten display points: the stream's `cm` took five user units.
+    let ops = pdfcraft_content::parse(added_stream(&doc, 0).as_bytes()).ops;
+    let cm = ops.iter().find(|op| op.is("cm")).and_then(|op| op.nums::<6>()).expect("the item's placement");
+    assert!((cm[4] - 5.0).abs() < 1e-9, "the drawing must move by the requested display distance: {cm:?}");
 }
