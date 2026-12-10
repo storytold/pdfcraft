@@ -56,7 +56,7 @@ const OUTSIDE_INK_MAX: usize = 10;
 /// it — is a closed square with thin strokes and paper inside, and only its neighbours tell.
 const CLEAR_BESIDE: f32 = 0.25;
 /// How many pixels a scan's edges stray, which the sides and the corners are allowed.
-const RAGGED: usize = 2;
+pub(crate) const RAGGED: usize = 2;
 /// Ink is darker than this percentage of the paper's grey (the page's median).
 const INK_PERCENT: u32 = 60;
 
@@ -110,26 +110,44 @@ pub(crate) fn erase_squares(pixels: &[u8], width: u32, height: u32, channels: us
     Some(Erased { pixels: out, squares, threshold: page.threshold })
 }
 
-/// The box `x0..x1` × `y0..y1` (pixels, clamped to the image) shrunk to the ink in it on
-/// `pixels` (`width` wide, `channels` 1 or 3 bytes a pixel, ink under `threshold`), keeping
+/// The box `x0..x1` × `y0..y1` (pixels, clamped to the image) shrunk to the ink in it, keeping
 /// [`RAGGED`] pixels around that ink; `None` when the box holds no ink or lies off the image.
+/// The page's word boxes are fitted along their own axes in `ocrs.rs`; this page-axis form is
+/// what the fixtures check.
+#[cfg(test)]
 pub(crate) fn ink_bounds(pixels: &[u8], width: u32, channels: usize, threshold: u32, rect: [usize; 4]) -> Option<[usize; 4]> {
+    let w = width as usize;
+    let h = pixels.len().checked_div(w.checked_mul(channels)?)?;
+    let (x0, y0, x1, y1) = (rect[0], rect[1], rect[2].min(w), rect[3].min(h));
+    let (mut left, mut top, mut right, mut bottom) = (usize::MAX, usize::MAX, 0, 0);
+    for (x, y) in ink_pixels(pixels, width, channels, threshold, rect)? {
+        (left, top, right, bottom) = (left.min(x), top.min(y), right.max(x + 1), bottom.max(y + 1));
+    }
+    (left < right)
+        .then(|| [left.saturating_sub(RAGGED).max(x0), top.saturating_sub(RAGGED).max(y0), (right + RAGGED).min(x1), (bottom + RAGGED).min(y1)])
+}
+
+/// The ink pixels, `(x, y)`, in the box `x0..x1` × `y0..y1` (pixels, clamped to the image) on
+/// `pixels` (`width` wide, `channels` 1 or 3 bytes a pixel, ink under `threshold`); `None` when
+/// the box lies off the image.
+pub(crate) fn ink_pixels(
+    pixels: &[u8],
+    width: u32,
+    channels: usize,
+    threshold: u32,
+    rect: [usize; 4],
+) -> Option<impl Iterator<Item = (usize, usize)> + '_> {
     let w = width as usize;
     let h = pixels.len().checked_div(w.checked_mul(channels)?)?;
     let (x0, y0, x1, y1) = (rect[0], rect[1], rect[2].min(w), rect[3].min(h));
     if x0 >= x1 || y0 >= y1 || !matches!(channels, 1 | 3) {
         return None;
     }
-    let grey = |x: usize, y: usize| {
+    let grey = move |x: usize, y: usize| {
         let p = pixels.get((y * w + x) * channels..(y * w + x + 1) * channels)?;
         Some(if channels == 1 { u32::from(p[0]) } else { (299 * u32::from(p[0]) + 587 * u32::from(p[1]) + 114 * u32::from(p[2])) / 1000 })
     };
-    let ink = |x: usize, y: usize| grey(x, y).is_some_and(|g| g < threshold);
-    let left = (x0..x1).find(|&x| (y0..y1).any(|y| ink(x, y)))?;
-    let right = (x0..x1).rev().find(|&x| (y0..y1).any(|y| ink(x, y)))? + 1;
-    let top = (y0..y1).find(|&y| (left..right).any(|x| ink(x, y)))?;
-    let bottom = (y0..y1).rev().find(|&y| (left..right).any(|x| ink(x, y)))? + 1;
-    Some([left.saturating_sub(RAGGED).max(x0), top.saturating_sub(RAGGED).max(y0), (right + RAGGED).min(x1), (bottom + RAGGED).min(y1)])
+    Some((y0..y1).flat_map(move |y| (x0..x1).map(move |x| (x, y))).filter(move |&(x, y)| grey(x, y).is_some_and(|g| g < threshold)))
 }
 
 /// The side, the stroke and the paper beside it that make a checkbox, in pixels.
@@ -167,11 +185,12 @@ impl Square {
         (self.x0..self.x1).contains(&x) && (self.y0..self.y1).contains(&y)
     }
 
-    /// Whether (`x`, `y`) is on the square's outline: in the square, within its stroke and the
-    /// ragged margin of one of the four sides.
+    /// Whether (`x`, `y`) is on the square's stroke: in the square, within the stroke's width of
+    /// one of the four sides. The ragged edge of a scanned stroke is reached from here, since it
+    /// touches the stroke; ink a column of paper away from it is not on the outline.
     fn on_outline(&self, x: usize, y: usize) -> bool {
-        let band = self.thick + RAGGED;
-        self.contains(x, y) && (x < self.x0 + band || x + band >= self.x1 || y < self.y0 + band || y + band >= self.y1)
+        let t = self.thick;
+        self.contains(x, y) && (x < self.x0 + t || x + t >= self.x1 || y < self.y0 + t || y + t >= self.y1)
     }
 
     /// Whether (`x`, `y`) is in the square or within its ragged margin: the run on the next
@@ -317,7 +336,8 @@ impl Page<'_> {
     /// the margin, to a tick drawn well out of the square, which keeps every pixel of its own.
     /// Ink inside the square that does not touch the outline is kept: a letter boxed as a
     /// drawing's datum symbol, or a form's keyed option, is read on its own once its frame is
-    /// gone.
+    /// gone. Touching counts corner to corner, so a tick one pixel thin drawn to the frame goes
+    /// with it.
     fn erasure(&self, square: &Square) -> Vec<(usize, u8)> {
         let paper = self.paper_inside(square);
         let margin = square.thick + RAGGED;
@@ -348,7 +368,8 @@ impl Page<'_> {
             } else {
                 hanging.push((y * self.w + x, paper));
             }
-            for (nx, ny) in [(x.wrapping_sub(1), y), (x + 1, y), (x, y.wrapping_sub(1)), (x, y + 1)] {
+            let (left, up) = (x.wrapping_sub(1), y.wrapping_sub(1));
+            for (nx, ny) in [(left, up), (x, up), (x + 1, up), (left, y), (x + 1, y), (left, y + 1), (x, y + 1), (x + 1, y + 1)] {
                 if !self.ink(nx, ny) || !seen.insert((nx, ny)) {
                     continue;
                 }
@@ -576,6 +597,35 @@ mod tests {
         assert_eq!(ink_in(&out, 10, 20, 60, 70), 72, "the letter alone is left of the boxed letter");
         assert_eq!(ink_in(&out, 110, 20, 160, 70), 0, "the crossed checkbox, cross and all");
         assert_eq!(ink_bounds(&e.pixels, 200, 1, e.threshold, [10, 20, 60, 70]), Some([31, 34, 39, 56]), "the word box shrinks to the letter");
+    }
+
+    #[test]
+    fn a_letter_a_column_of_paper_from_the_frame_is_kept() {
+        // The stem stands one column of paper from the frame's inner edge: within the ragged
+        // margin of the stroke, but not touching it. A stem drawn to the frame goes with it.
+        let mut img = page(200, 100, 255);
+        hollow(&mut img, 20, 30, 30, 3);
+        fill(&mut img, 24, 36, 4, 18, 0);
+        hollow(&mut img, 120, 30, 30, 3);
+        fill(&mut img, 123, 36, 4, 18, 0);
+        let e = erase_squares(&img.0, 200, 100, 1, WORD).expect("both squares are found");
+        assert_eq!(e.squares.len(), 2);
+        let out = (e.pixels, 200, 100);
+        assert_eq!(ink_in(&out, 10, 20, 60, 70), 72, "the stem a column of paper from the frame is kept");
+        assert_eq!(ink_in(&out, 110, 20, 160, 70), 0, "the stem on the frame goes with it");
+    }
+
+    #[test]
+    fn a_tick_one_pixel_thin_drawn_to_the_frame_is_erased() {
+        // A diagonal one pixel thin touches the frame corner to corner only.
+        let mut img = page(100, 100, 255);
+        hollow(&mut img, 20, 30, 30, 3);
+        for k in 0..24 {
+            fill(&mut img, 23 + k, 33 + k, 1, 1, 0);
+        }
+        let e = erase_squares(&img.0, 100, 100, 1, WORD).expect("the square is found");
+        assert_eq!(e.squares.len(), 1);
+        assert_eq!(ink_in(&(e.pixels, 100, 100), 10, 20, 60, 70), 0, "the frame and the tick");
     }
 
     #[test]

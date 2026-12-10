@@ -62,8 +62,9 @@ let layer = visible_text_layer(&placed, &plan);          // visible text: the ed
   quarter of a word height of paper on each side (a bold capital shaped like a box has its
   neighbours at letter spacing) and mostly paper inside (`squares`) takes the paper grey inside it, together with the cross or
   tick drawn to its frame, and the words are read again from that copy in the boxes found, each
-  box that held a square shrunk to the ink left in it. Ink in the square that does not touch
-  the frame stays and is read on its own, since a letter boxed as a drawing's datum symbol is
+  box that held a square shrunk to the ink left in it along the word's own axes, so a turned
+  word keeps its length. Ink in the square that does not touch the frame, corner to corner
+  included, stays and is read on its own, since a letter boxed as a drawing's datum symbol is
   the same shape; letters, filled squares, frames and cells are kept, a letter against a square
   leaves both as they are, and a page without squares is read as it is. The page itself is
   untouched; the square's state (empty or ticked) is not yet reported.

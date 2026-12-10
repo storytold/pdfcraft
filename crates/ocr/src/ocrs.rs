@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rten_imageproc::{BoundingRect, RectF, RotatedRect};
+use rten_imageproc::{BoundingRect, PointF, RectF, RotatedRect};
 
 use super::{Line, MAX_PIXELS, MAX_SIDE, OcrError, OcrImage, RecognizeOptions, Recognizer, Word};
 
@@ -187,7 +187,7 @@ impl Ocr {
         let source = ocrs::ImageSource::from_bytes(&rgb, (width, height)).map_err(|e| err(&e))?;
         let input = self.engine.prepare_input(source).map_err(|e| err(&e))?;
         let found = self.detect_words(&rgb, width, height, &input)?;
-        let (input, found) = self.without_squares(&rgb, width, height, found)?;
+        let (input, found) = self.without_squares(&rgb, width, height, input, found)?;
         let mut lines = self.engine.find_text_lines(&input, &found);
         let before: Vec<Option<RectF>> = lines.iter_mut().map(|l| pad_line(l)).collect();
         let read = self.engine.recognize_text(&input, &lines).map_err(|e| err(&e))?;
@@ -217,18 +217,20 @@ impl Ocr {
     /// median height of the words found, and the words are read again from this input in the
     /// boxes already found: finding them again would cost a second detection for boxes that
     /// differ little.
-    fn without_squares(&self, rgb: &[u8], width: u32, height: u32, found: Vec<RotatedRect>) -> Result<(ocrs::OcrInput, Vec<RotatedRect>), OcrError> {
-        let page = || {
-            let err = |e: &dyn std::fmt::Display| OcrError::Recognize(e.to_string());
-            let source = ocrs::ImageSource::from_bytes(rgb, (width, height)).map_err(|e| err(&e))?;
-            self.engine.prepare_input(source).map_err(|e| err(&e))
-        };
+    fn without_squares(
+        &self,
+        rgb: &[u8],
+        width: u32,
+        height: u32,
+        page: ocrs::OcrInput,
+        found: Vec<RotatedRect>,
+    ) -> Result<(ocrs::OcrInput, Vec<RotatedRect>), OcrError> {
         let mut heights: Vec<f32> = found.iter().map(RotatedRect::height).filter(|h| h.is_finite() && *h > 0.0).collect();
         heights.sort_by(f32::total_cmp);
-        let Some(&word_height) = heights.get(heights.len() / 2) else { return Ok((page()?, found)) };
+        let Some(&word_height) = heights.get(heights.len() / 2) else { return Ok((page, found)) };
         let area = (width as usize).checked_mul(height as usize).filter(|&a| a > 0);
         let channels = area.and_then(|a| rgb.len().is_multiple_of(a).then(|| rgb.len() / a)).unwrap_or(0);
-        let Some(erased) = crate::squares::erase_squares(rgb, width, height, channels, word_height) else { return Ok((page()?, found)) };
+        let Some(erased) = crate::squares::erase_squares(rgb, width, height, channels, word_height) else { return Ok((page, found)) };
         let pixel = |v: f32| v.max(0.0).round() as usize;
         // A box that held a square shrinks to the ink left in it; a box that held nothing
         // else goes, since the recogniser reads a blank box as a stray `?`.
@@ -240,9 +242,7 @@ impl Ocr {
                 if !erased.touches(rect) {
                     return Some(word);
                 }
-                let [x0, y0, x1, y1] = crate::squares::ink_bounds(&erased.pixels, width, channels, erased.threshold, rect)?;
-                let centre = rten_imageproc::PointF::from_yx((y0 + y1) as f32 / 2.0, (x0 + x1) as f32 / 2.0);
-                Some(RotatedRect::new(centre, word.up_axis(), (x1 - x0) as f32, (y1 - y0) as f32))
+                shrink_to_ink(&word, crate::squares::ink_pixels(&erased.pixels, width, channels, erased.threshold, rect)?)
             })
             .collect();
         let err = |e: &dyn std::fmt::Display| OcrError::Recognize(e.to_string());
@@ -340,11 +340,65 @@ impl Recognizer for OcrsRecognizer {
     }
 }
 
+/// `word` shrunk to the ink pixels (`x`, `y`) of `ink` that lie in it, measured along the
+/// word's own axes so a turned word keeps its length, with [`squares::RAGGED`](crate::squares::RAGGED)
+/// pixels around that ink and no larger than `word`; `None` when none of the ink lies in it.
+fn shrink_to_ink(word: &RotatedRect, ink: impl Iterator<Item = (usize, usize)>) -> Option<RotatedRect> {
+    let (centre, up) = (word.center(), word.up_axis());
+    let across = up.perpendicular();
+    let (mut along, mut over) = ((f32::MAX, f32::MIN), (f32::MAX, f32::MIN));
+    for (x, y) in ink {
+        let p = PointF::from_yx(y as f32 + 0.5, x as f32 + 0.5);
+        if !word.contains(p) {
+            continue;
+        }
+        let d = centre.vec_to(p);
+        let (a, o) = (d.dot(up), d.dot(across));
+        along = (along.0.min(a), along.1.max(a));
+        over = (over.0.min(o), over.1.max(o));
+    }
+    if along.0 > along.1 {
+        return None;
+    }
+    let pad = crate::squares::RAGGED as f32 + 0.5;
+    let (half_h, half_w) = (word.height() / 2.0, word.width() / 2.0);
+    let along = ((along.0 - pad).max(-half_h), (along.1 + pad).min(half_h));
+    let over = ((over.0 - pad).max(-half_w), (over.1 + pad).min(half_w));
+    let mid = centre.to_vec() + up * ((along.0 + along.1) / 2.0) + across * ((over.0 + over.1) / 2.0);
+    Some(RotatedRect::new(PointF::from_yx(mid.y, mid.x), up, over.1 - over.0, along.1 - along.0))
+}
+
 #[cfg(test)]
 mod tests {
-    use rten_imageproc::{PointF, Vec2};
+    use rten_imageproc::Vec2;
 
     use super::*;
+
+    /// A word box shrinks to the ink left in it along its own axes: a word turned 90°, 40 px long
+    /// and 6 px high, keeps its length; the same ink upright gives the same box turned.
+    #[test]
+    fn a_shrunk_word_box_is_fitted_on_the_words_own_axes() {
+        // A page-axis strip 6 wide and 40 tall at x 47..53, y 30..70.
+        let strip = || (47..53).flat_map(|x| (30..70).map(move |y| (x, y)));
+        let centre = PointF::from_yx(50.0, 50.0);
+        // Read upward: up is +x on the page; the word's height lies along x and its width along y.
+        let turned = RotatedRect::new(centre, Vec2::from_xy(1.0, 0.0), 60.0, 20.0);
+        let fit = shrink_to_ink(&turned, strip()).unwrap();
+        assert_eq!(fit.up_axis(), Vec2::from_xy(1.0, 0.0));
+        assert!((fit.width() - 44.0).abs() < 0.01 && (fit.height() - 10.0).abs() < 0.01, "{} × {}", fit.width(), fit.height());
+        assert!((fit.center().x - 50.0).abs() < 0.01 && (fit.center().y - 50.0).abs() < 0.01);
+        // Upright over the same strip: page-axis extents, as `ink_bounds` would give.
+        let upright = RotatedRect::new(centre, Vec2::from_xy(0.0, -1.0), 20.0, 60.0);
+        let fit = shrink_to_ink(&upright, strip()).unwrap();
+        assert!((fit.width() - 10.0).abs() < 0.01 && (fit.height() - 44.0).abs() < 0.01, "{} × {}", fit.width(), fit.height());
+        // Ink off to one side moves the centre; ink outside the word does not count.
+        let fit = shrink_to_ink(&upright, (47..53).flat_map(|x| (30..40).map(move |y| (x, y))).chain([(5usize, 5usize)])).unwrap();
+        assert!((fit.center().y - 35.0).abs() < 0.01 && (fit.height() - 14.0).abs() < 0.01, "{} at y {}", fit.height(), fit.center().y);
+        // A box shrinks no further than its own edge, and holds nothing when the ink is elsewhere.
+        let fit = shrink_to_ink(&upright, (40..60).flat_map(|x| (20..80).map(move |y| (x, y)))).unwrap();
+        assert!((fit.width() - 20.0).abs() < 0.01 && (fit.height() - 60.0).abs() < 0.01);
+        assert!(shrink_to_ink(&upright, [(5usize, 5usize)].into_iter()).is_none());
+    }
 
     /// A found line is widened by fractions of its word height: every word above and below, the
     /// first and the last word along the line; the box returned is the line's before.
