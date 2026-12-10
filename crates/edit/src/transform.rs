@@ -86,20 +86,17 @@ fn inverted(m: [f64; 6]) -> Option<[f64; 6]> {
     inverse.iter().all(|v| v.is_finite()).then_some(inverse)
 }
 
-/// Whether `m` maps axis-aligned rectangles to axis-aligned rectangles (a translation, a scale, or
-/// a quarter turn): the editable items' recorded boxes can follow such a matrix exactly.
-fn keeps_rectangles(m: [f64; 6]) -> bool {
-    let [a, b, c, d, ..] = m;
-    let scale = a.abs().max(b.abs()).max(c.abs()).max(d.abs());
-    let eps = 1e-9 * scale.max(1e-30);
-    (b.abs() <= eps && c.abs() <= eps) || (a.abs() <= eps && d.abs() <= eps)
-}
-
 /// The numbers of `o`, resolving the array and each entry: a pattern's `/Matrix` and the item
 /// boxes may hold references, as a reader reads them.
 fn numbers_of(doc: &Document, o: &Object) -> Option<Vec<f64>> {
     let a = doc.resolve(o);
     a.as_array()?.iter().map(|v| doc.resolve(v).as_f64()).collect()
+}
+
+/// The matrix under `key` in `d`, or `None` when it is not six finite numbers.
+fn stored_matrix(doc: &Document, d: &Dict, key: &[u8]) -> Option<[f64; 6]> {
+    let m = <[f64; 6]>::try_from(numbers_of(doc, d.get(key)?)?).ok()?;
+    m.iter().all(|v| v.is_finite()).then_some(m)
 }
 
 /// `o`'s four corners through `m`, as the axis-aligned box around them.
@@ -185,14 +182,16 @@ fn transform_patterns(doc: &mut Document, page: &pdfcraft_model::Page, m: [f64; 
 /// through the page's view matrix; `/Crop` is a fraction of the image and not a box on the page,
 /// and there are no point arrays in `/PCAdded`.
 ///
-/// An item whose recorded box cannot follow the matrix (a turn that is not a quarter turn, a
-/// shear: the box is then a parallelogram, and the item stores a rectangle) is promoted to
-/// ordinary page content instead: stale metadata is worse than none, since `Document::added()`
-/// would report a rectangle the drawing no longer occupies.
+/// The item's stream stays inside the page's `q … cm … Q` wrapper, so a stream regenerated later
+/// (as `added::store::write` does when the text or image changes) would have the wrapper's matrix
+/// applied to it a second time. `/PCPlacement` therefore records the matrix the wrapper already
+/// applies to the stream's content: a matrix from an earlier transform comes first, because the
+/// content is placed by the recorded matrix first and by this page's second.
+/// `added::store::write` cancels it when it regenerates the stream, so the fresh content lands
+/// where the recorded box says.
 fn transform_added_items(doc: &mut Document, streams: &[ObjRef], view: [f64; 6], m: [f64; 6]) -> Result<(), EditError> {
     let Some(inverse) = inverted(view) else { return Ok(()) };
-    let item = followed(followed(view, m), inverse);
-    let keeps = keeps_rectangles(item);
+    let box_matrix = followed(followed(view, m), inverse);
     for &stream in streams {
         let obj = doc.get(stream);
         let Some(dict) = obj.as_dict() else { continue };
@@ -200,19 +199,12 @@ fn transform_added_items(doc: &mut Document, streams: &[ObjRef], view: [f64; 6],
             continue;
         }
         let Some(params) = dict.get(b"PCAdded").map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()) else { continue };
-        if !keeps {
-            // `added::store` offers nothing to drop the marker, so the keys come off here. Both
-            // go: `/PCAdded` is what names the item, and `/PCMark /Added` alone would still claim
-            // the stream is one.
-            doc.update_dict(stream, |d| {
-                d.remove(b"PCAdded");
-                d.remove(b"PCMark");
-            })?;
-            continue;
-        }
-        let Some(rect) = params.get(b"Rect").and_then(|o| mapped_box(doc, o, item)) else { continue };
         let mut params = params;
-        params.set(b"Rect".to_vec(), rect);
+        if let Some(rect) = params.get(b"Rect").and_then(|o| mapped_box(doc, o, box_matrix)) {
+            params.set(b"Rect".to_vec(), rect);
+        }
+        let placement = stored_matrix(doc, &params, b"PCPlacement").map_or(m, |already| followed(already, m));
+        params.set(b"PCPlacement".to_vec(), Object::Array(placement.iter().map(|v| Object::Real(*v)).collect()));
         doc.update_dict(stream, |d| d.set(b"PCAdded".to_vec(), Object::Dict(params)))?;
     }
     Ok(())

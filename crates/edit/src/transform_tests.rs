@@ -68,6 +68,19 @@ fn content_entries(doc: &Document, page: usize) -> Vec<(ObjRef, Dict)> {
         .collect()
 }
 
+/// The `/PCAdded` dictionary of the first added item of `page`.
+fn added_parameters(doc: &Document, page: usize) -> Dict {
+    let (_, dict) =
+        content_entries(doc, page).into_iter().find(|(_, d)| d.name(b"PCMark") == Some(&b"Added"[..])).expect("an added item");
+    dict.get(b"PCAdded").map(|p| doc.resolve(p)).and_then(|p| p.as_dict().cloned()).expect("parameters")
+}
+
+/// The numbers under `key` in `dict`, each resolved.
+fn numbers_in(doc: &Document, dict: &Dict, key: &[u8]) -> Vec<f64> {
+    let array = dict.get(key).map(|o| doc.resolve(o)).and_then(|o| o.as_array().cloned()).expect("an array");
+    array.iter().map(|v| doc.resolve(v).as_f64().expect("a number")).collect()
+}
+
 /// The `/Rect` of the first annotation on page 0.
 fn annotation_rect(doc: &Document) -> Vec<f64> {
     let p = pdfcraft_model::pages(doc).swap_remove(0);
@@ -248,14 +261,32 @@ fn an_added_items_recorded_box_is_moved_with_the_page() {
 }
 
 #[test]
-fn a_turn_an_items_box_cannot_follow_promotes_it_to_page_content() {
+fn a_turn_keeps_an_items_recorded_box_and_records_its_placement() {
     let mut doc = added_page();
     crate::add_content(&mut doc, 0, &text_item("One", [20.0, 200.0, 120.0, 260.0])).unwrap();
-    // A two-degree turn is not a quarter turn: the item's rectangle cannot say where it now is.
-    transform_page_content(&mut doc, 0, [0.999_39, 0.034_90, -0.034_90, 0.999_39, 0.0, 0.0]).unwrap();
+    let before = crate::list_added(&doc)[0].content.rect();
+    // A two-degree turn is not a quarter turn: the box is the axis-aligned box around the turned
+    // one, which the item can hold.
+    let m = [0.999_39, 0.034_90, -0.034_90, 0.999_39, 0.0, 0.0];
+    transform_page_content(&mut doc, 0, m).unwrap();
     let doc = reopen(&doc);
-    assert!(crate::list_added(&doc).is_empty(), "no stale box is reported");
-    assert_eq!(streams(&doc, 0).len(), 4, "its stream is still drawn as ordinary page content");
+    let added = crate::list_added(&doc);
+    assert_eq!(added.len(), 1, "a turn keeps the item editable");
+    let corners: Vec<(f64, f64)> = [(before[0], before[1]), (before[2], before[1]), (before[0], before[3]), (before[2], before[3])]
+        .iter()
+        .map(|&(x, y)| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]))
+        .collect();
+    let expected = [
+        corners.iter().map(|p| p.0).fold(f64::INFINITY, f64::min),
+        corners.iter().map(|p| p.1).fold(f64::INFINITY, f64::min),
+        corners.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max),
+        corners.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max),
+    ];
+    for (got, want) in added[0].content.rect().iter().zip(expected) {
+        assert!((got - want).abs() < 1e-6, "{:?} is not the mapped box {expected:?}", added[0].content.rect());
+    }
+    assert_eq!(numbers_in(&doc, &added_parameters(&doc, 0), b"PCPlacement"), m, "the wrapper's matrix is recorded for regeneration");
+    assert_eq!(streams(&doc, 0).len(), 4, "the item's stream is still drawn exactly once");
 }
 
 #[test]
