@@ -833,11 +833,13 @@ pub(crate) fn picture_menu(ui: &mut egui::Ui, session: &mut PageSession, menu: &
         }
     });
     let _ = Menu::submenu_row(ui, tl!("Opacity"), |ui, _| {
-        if let Some(alpha) = custom_opacity(ui, (page, hit), opacity) {
+        // The opacity already in effect is not an edit: the engine refuses it.
+        let current = |alpha: f64| (alpha - opacity).abs() < 1e-6;
+        if let Some(alpha) = custom_opacity(ui, (page, hit), opacity).filter(|&a| !current(a)) {
             session.pending_edit = edit(E::Opacity(alpha));
         }
         for (alpha, label) in [(1.0, tl!("100% (opaque)")), (0.75, tl!("75%")), (0.5, tl!("50%")), (0.25, tl!("25%"))] {
-            if item(ui, true, label) {
+            if item(ui, !current(alpha), label) {
                 session.pending_edit = edit(E::Opacity(alpha));
             }
         }
