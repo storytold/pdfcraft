@@ -736,3 +736,49 @@ fn review_followup_compound_fill_rule_reaches_the_writer() {
         assert_eq!(pages[0].shapes[0].paths.len(), 2);
     }
 }
+
+#[test]
+fn mark_differences_marks_each_occurrence() {
+    let build = |second: &str| -> Vec<u8> {
+        let first_text = "Rate 950";
+        let second_text = second;
+        let c1 = format!("BT /F1 12 Tf 100 700 Td ({first_text}) Tj ET");
+        let c2 = format!("BT /F1 12 Tf 100 700 Td ({second_text}) Tj ET");
+        let o1 = "<< /Type /Catalog /Pages 2 0 R >>".to_string();
+        let o2 = "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_string();
+        let o3 = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>".to_string();
+        let o4 = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>".to_string();
+        let o5 = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string();
+        let o6 = format!("<< /Length {} >>\nstream\n{}\nendstream", c1.len(), c1);
+        let o7 = format!("<< /Length {} >>\nstream\n{}\nendstream", c2.len(), c2);
+        let objects = [o1, o2, o3, o4, o5, o6, o7];
+        let mut pdf = String::new();
+        pdf.push_str("%PDF-1.4\n");
+        let mut offsets = Vec::new();
+        for obj in &objects {
+            offsets.push(pdf.len());
+            pdf.push_str(&format!("{} 0 obj\n{}\nendobj\n", offsets.len(), obj));
+        }
+        let xref = pdf.len();
+        pdf.push_str("xref\n0 8\n0000000000 65535 f \n");
+        for off in offsets {
+            pdf.push_str(&format!("{:010} 00000 n \n", off));
+        }
+        pdf.push_str(&format!("trailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n", xref));
+        pdf.into_bytes()
+    };
+
+    let old_bytes = build("Rate 900");
+    let new_bytes = build("Rate 950");
+
+    let mut session = Session::new();
+    let old = session.open("old.pdf", None, Arc::new(old_bytes), None).unwrap();
+    let new = session.open("new.pdf", None, Arc::new(new_bytes), None).unwrap();
+
+    let marked = session.mark_differences_of(old, new, &[]).unwrap();
+    assert_eq!(marked, 1);
+
+    let doc = session.get(new).unwrap();
+    assert!((0..2).any(|i| doc.comment_props(1, i).is_some()));
+    assert!((0..2).all(|i| doc.comment_props(0, i).is_none()));
+}
