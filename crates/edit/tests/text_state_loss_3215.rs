@@ -805,6 +805,66 @@ fn mixed_spacing_underlines_restate_inner_text_paint_after_save() {
     assert_eq!(text_blocks(&saved, 0).unwrap()[0].editor_text, "B tail");
 }
 
+/// Check the painted runs and exact spacing independently after saving and reopening.
+fn check_mixed_spacing_colours(source_fill: &str, style: &pdfcraft_edit::text::BlockStyle, expected_runs: &[(&str, [f64; 3])]) {
+    let mut doc = fixture(&format!("BT /F1 24 Tf 72 700 Td {source_fill} (Lead ) Tj 0.001 Tc 95 Tz (tail end) Tj ET"));
+    let before = character_states(&doc);
+    let width = untouched_word_width(&doc);
+    pdfcraft_edit::text::rewrite_block(&mut doc, 0, 0, None, style).unwrap();
+    let saved = reopen(&doc);
+    assert_no_graphics_stack_inside_text(&saved);
+    assert_eq!(character_states(&saved), before, "the colour edit must not change Tc or Tz");
+    assert!((untouched_word_width(&saved) - width).abs() < 0.001);
+    let lines = text_lines(&saved, 0).unwrap();
+    let runs = lines.iter().map(|line| (line.text.trim(), line.color)).collect::<Vec<_>>();
+    assert_eq!(runs, expected_runs);
+}
+
+#[test]
+fn exact_spacing_block_colour_paints_both_spacing_runs() {
+    use pdfcraft_edit::text::BlockStyle;
+    let red = [1.0, 0.0, 0.0];
+    check_mixed_spacing_colours("0.5 g", &BlockStyle { color: Some(red), ..Default::default() }, &[("Lead tail end", red)]);
+}
+
+fn red_tail_style() -> pdfcraft_edit::text::BlockStyle {
+    use pdfcraft_edit::text::{BlockStyle, RangeStyle};
+    BlockStyle {
+        ranges: vec![RangeStyle {
+            range: 5..9,
+            family: None,
+            resource: None,
+            size: None,
+            color: Some([1.0, 0.0, 0.0]),
+            underline: Some(true),
+            char_spacing: None,
+            scale: None,
+        }],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn exact_spacing_range_colour_does_not_repaint_the_following_text() {
+    let red = [1.0, 0.0, 0.0];
+    let mut style = red_tail_style();
+    for (fill, base) in [("", [0.0; 3]), ("0.5 g", [0.5; 3])] {
+        check_mixed_spacing_colours(fill, &style, &[("Lead", base), ("tail", red), ("end", base)]);
+    }
+    let blue = [0.0, 0.0, 1.0];
+    style.color = Some(blue);
+    check_mixed_spacing_colours("", &style, &[("Lead", blue), ("tail", red), ("end", blue)]);
+}
+
+#[test]
+fn exact_spacing_colour_refuses_an_implicit_colour_space_atomically() {
+    let mut doc = fixture("BT /F1 24 Tf 72 700 Td 0.5 g 0.5 sc (Lead ) Tj 0.001 Tc 95 Tz (tail end) Tj ET");
+    let before = write_full(&doc, &SaveOptions::default()).unwrap();
+    let error = pdfcraft_edit::text::rewrite_block(&mut doc, 0, 0, None, &red_tail_style()).unwrap_err();
+    assert!(error.to_string().contains("implicit text colour space"), "{error}");
+    assert_eq!(write_full(&doc, &SaveOptions::default()).unwrap(), before);
+}
+
 #[test]
 fn sequential_text_objects_keep_exact_spacing_in_paragraph_only() {
     let content = "BT /F1 12 Tf 1 0 0 1 72 700 Tm (for company ) Tj ET \

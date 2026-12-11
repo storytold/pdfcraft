@@ -1588,6 +1588,29 @@ fn aligned_row_x(
     }
 }
 
+fn apply_styled_fill(state: &mut TextState, color: Option<[f64; 3]>, exact_spacing: bool, overridden_fill: &mut bool) -> Result<(), EditError> {
+    let n = pdfcraft_content::num;
+    if let Some([r, g, b]) = color {
+        state.fill = vec![Op::new("rg", vec![n(r), n(g), n(b)])];
+        *overridden_fill = exact_spacing;
+    } else if *overridden_fill {
+        // An exact row shares one text object and one graphics state. The RGB
+        // override survives a run boundary, so explicitly restore implicit black.
+        // A bare sc/scn needs its original colour space, which rg just replaced.
+        match state.fill.first() {
+            None => state.fill.push(Op::new("g", vec![n(0.0)])),
+            Some(op) if matches!(op.op.as_slice(), b"sc" | b"scn") => {
+                return Err(EditError::Invalid(
+                    "cannot restore an implicit text colour space after a colour override; the document was not changed".into(),
+                ));
+            }
+            Some(_) => {}
+        }
+        *overridden_fill = false;
+    }
+    Ok(())
+}
+
 fn styled_state_ops(state: &TextState, exact_spacing: bool) -> Vec<Op> {
     let mut ops = state.ops();
     if exact_spacing {
@@ -1993,6 +2016,7 @@ pub(crate) fn rewrite_styled_block(
             block_ops.extend(paint);
             block_ops.push(Op::new("BT", vec![]));
         }
+        let mut overridden_fill = false;
         let mut pos = 0;
         while pos < row.len() {
             let Some(item) = row.get(pos) else { break };
@@ -2012,9 +2036,8 @@ pub(crate) fn rewrite_styled_block(
             if !shaped_runs.contains_key(&(row_index, pos)) {
                 state.scale *= calibration.get(&item.1).copied().unwrap_or(1.0);
             }
-            if let Some([r, g, b]) = overrides.get(&item.1).and_then(|r| r.color).or(style.color) {
-                state.fill = vec![Op::new("rg", vec![n(r), n(g), n(b)])];
-            }
+            let color = overrides.get(&item.1).and_then(|r| r.color).or(style.color);
+            apply_styled_fill(&mut state, color, exact_spacing, &mut overridden_fill)?;
             let inverse = Matrix(o.ctm).invert().ok_or_else(|| EditError::Invalid("the paragraph has a singular transform".into()))?;
             let mut tm = Matrix(source.origin.tm).then(&Matrix(source.origin.ctm)).then(&inverse).0;
             let (ax, ay) = back.apply(x - source.origin.x, baseline - source.origin.baseline);
