@@ -296,12 +296,80 @@ fn rejoin_split_paths(args: Vec<String>, exists: impl Fn(&str) -> bool) -> Vec<S
     out
 }
 
-/// Whether a launch may hand its files to a running PdfCraft. A pending `--tool` blocks
-/// hand-off: the single-instance request carries only files (and `combine`), so the running
-/// instance would open the files without the requested tool. Tools normalized in `main`
-/// (`images`, `merge`, `open`) are cleared by then and are carried by the launch itself.
+/// Whether a launch may hand its files to a running PdfCraft. A pending `--tool` is queued
+/// for the running instance (`queue_tool_handoff`) and entered by it after the files open, so
+/// a tool launch hands off without losing its selection. Tools normalized in `main`
+/// (`images`, `merge`, `open`) are cleared by then and are carried by the launch itself
+/// (`create_images` blocks hand-off through `may_hand_off`, `merge` through `combine`).
+/// A launch asking for both `--combine` and `--tool` keeps its own window: a hand-off carries
+/// one action, so handing off would drop one of the two.
 fn launch_may_hand_off(startup: &startup::Arguments) -> bool {
-    startup.may_hand_off() && startup.tool.is_none()
+    startup.may_hand_off() && !(startup.combine && startup.tool.is_some())
+}
+
+/// Where a launch that handed its files to the running PdfCraft queues its `--tool`
+/// selection for that instance: a folder in the settings folder both instances share, so
+/// neither needs the other's working folder or socket path.
+fn tool_handoff_dir() -> std::path::PathBuf {
+    settings_dir().unwrap_or_else(|| std::env::temp_dir().join("PdfCraft")).join("tool-handoff")
+}
+
+/// Queue `tool` and its already-absolute `paths` for the running PdfCraft, which enters the
+/// tool after the files open (`spawn_tool_handoff`). Written to a temporary name and renamed,
+/// so the running instance never reads a half-written request.
+fn queue_tool_handoff(paths: &[String], tool: &str) {
+    let dir = tool_handoff_dir();
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let stem = format!("tool-handoff-{}-{nonce}", std::process::id());
+    let temp_path = dir.join(format!("{stem}.tmp"));
+    let final_path = dir.join(format!("{stem}.json"));
+    let value = serde_json::json!({ "paths": paths, "tool": tool });
+    if std::fs::write(&temp_path, value.to_string()).is_ok() {
+        let _ = std::fs::rename(&temp_path, &final_path);
+    }
+}
+
+/// The paths and tool a queued hand-off names, or `None` when it isn't one: anything but one
+/// JSON object whose `paths` is a non-empty list of non-empty strings and whose `tool` is a
+/// non-empty string.
+fn parse_tool_handoff(text: &str) -> Option<(Vec<String>, String)> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let tool = value.get("tool")?.as_str().filter(|t| !t.is_empty())?.to_string();
+    let paths = value.get("paths")?.as_array()?;
+    let paths = paths.iter().map(|p| p.as_str().filter(|s| !s.is_empty()).map(str::to_string)).collect::<Option<Vec<String>>>()?;
+    (!paths.is_empty()).then_some((paths, tool))
+}
+
+/// Forward queued tool selections to this instance through its intake, as the files' action:
+/// the app opens the files and then enters the tool, as a launch of its own window would.
+/// Runs until the process exits, like the single-instance listener.
+fn spawn_tool_handoff(sender: craft::platform::open::IntakeSender) {
+    let _ = std::thread::Builder::new().name("tool-handoff".into()).spawn(move || {
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let dir = tool_handoff_dir();
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                if !name.starts_with("tool-handoff-") || !name.ends_with(".json") {
+                    continue;
+                }
+                let Ok(text) = std::fs::read_to_string(&path) else { continue };
+                let Some((paths, tool)) = parse_tool_handoff(&text) else { continue };
+                // Claiming the file by removing it keeps a second poller (a retried renderer
+                // start) from delivering the same tool twice.
+                if std::fs::remove_file(&path).is_err() {
+                    continue;
+                }
+                let paths: Vec<std::path::PathBuf> = paths.into_iter().map(std::path::PathBuf::from).collect();
+                sender.open_for(paths, tool.as_str());
+            }
+        }
+    });
 }
 
 fn main() -> eframe::Result {
@@ -409,7 +477,15 @@ fn main() -> eframe::Result {
     startup_stage(startup_time, "claiming application instance");
     let files = single_instance::absolute(&files);
     let instance = match single_instance::claim(&files, may_hand_off, combine, launch_profile::current().root()) {
-        single_instance::Claim::HandedOff => return Ok(()),
+        single_instance::Claim::HandedOff => {
+            // The single-instance request carries only files (and `combine`), so queue the
+            // selected tool for the running instance, which enters it after the files open
+            // (see `spawn_tool_handoff`).
+            if let Some(tool) = tool.as_deref().filter(|t| !t.is_empty()) {
+                queue_tool_handoff(&files, tool);
+            }
+            return Ok(());
+        }
         single_instance::Claim::Primary(server) => Some(server),
         single_instance::Claim::Alone => None,
     };
@@ -727,6 +803,9 @@ fn app_creator<'a>(
             Some(server) => server.connect(&cc.egui_ctx),
             None => craft::platform::open::FileIntake::new(wake).0,
         };
+        // A `--tool` launch that handed its files to this instance queues its tool selection
+        // for this thread, which forwards it through the intake as the files' action.
+        spawn_tool_handoff(intake.sender().clone());
         // Finder, Open With and the Dock deliver files as Apple events, not arguments; each frame
         // drains them into the intake.
         #[cfg(target_os = "macos")]
@@ -1202,16 +1281,31 @@ mod nightly_bootstrap_tests {
     }
 
     #[test]
-    fn a_tool_launch_keeps_its_own_window_until_handoff_carries_the_tool() {
+    fn a_tool_launch_hands_off_and_carries_its_tool() {
         // `--tool watermark` parses as a tool, not a generic option, and the arguments alone
-        // would allow hand-off; the launch must not hand off, or the running PdfCraft would
-        // open the file without the requested tool.
+        // allow hand-off; the launch queues the tool for the running PdfCraft, so it opens
+        // the file and enters it instead of this launch opening a new window.
         let parsed = crate::startup::Arguments::parse(["--tool", "watermark", "document.pdf"].map(str::to_owned));
         assert_eq!(parsed.files, ["document.pdf"]);
         assert!(parsed.options.is_empty(), "--tool is stored for Launch, not a generic option: {:?}", parsed.options);
+        assert_eq!(parsed.tool.as_deref(), Some("watermark"));
         assert!(parsed.may_hand_off());
-        assert!(!super::launch_may_hand_off(&parsed));
+        assert!(super::launch_may_hand_off(&parsed));
         let plain = crate::startup::Arguments::parse(["document.pdf"].map(str::to_owned));
         assert!(super::launch_may_hand_off(&plain));
+        // Both `--combine` and `--tool` would need two actions in one hand-off, so that
+        // launch keeps its own window rather than dropping either.
+        let both = crate::startup::Arguments::parse(["--combine", "--tool", "watermark", "document.pdf"].map(str::to_owned));
+        assert!(both.combine && both.tool.is_some());
+        assert!(!super::launch_may_hand_off(&both));
+    }
+
+    #[test]
+    fn a_tool_handoff_names_the_paths_and_tool() {
+        let line = serde_json::json!({ "paths": ["document.pdf"], "tool": "watermark" }).to_string();
+        assert_eq!(super::parse_tool_handoff(&line), Some((vec!["document.pdf".to_string()], "watermark".to_string())));
+        for line in [r#"{"paths":[],"tool":"watermark"}"#, r#"{"paths":["a.pdf"],"tool":""}"#, r#"{"paths":["a.pdf"]}"#, "not json"] {
+            assert_eq!(super::parse_tool_handoff(line), None, "{line:?}");
+        }
     }
 }
