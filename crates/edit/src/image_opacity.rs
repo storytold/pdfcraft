@@ -15,6 +15,10 @@ const MAX_NAME_TRIES: u32 = 64;
 /// The deepest `q` nesting followed when reading opacity: the depth past which [`page_images`]
 /// refuses the page, so every image it lists is read at the opacity it is drawn with.
 const MAX_DEPTH: usize = 4096;
+/// How many forms, nested or side by side, are read when looking for one setting its own opacity.
+const MAX_FORMS_READ: usize = 64;
+/// The most bytes of one form's content read when looking for its own opacity.
+const MAX_FORM_BYTES: usize = 8 * 1024 * 1024;
 /// Opacities closer than this are the same.
 const SAME: f64 = 1e-6;
 
@@ -47,6 +51,11 @@ pub(crate) fn set_image_opacity(doc: &mut Document, page: usize, img: &PageImage
     }
     let mut res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut states = ext_g_states(doc, &p.dict);
+    let drawn = ops.get(img.op).and_then(|op| op.name(0)).and_then(|n| sub_dict(doc, &res, b"XObject").get(n).map(|x| doc.resolve(x)));
+    let mut budget = MAX_FORMS_READ;
+    if drawn.is_some_and(|x| sets_own_opacity(doc, &x, &res, &mut budget)) {
+        return Err(EditError::Invalid("the artwork sets its own opacity, which would replace the one set around it".into()));
+    }
     let ours = own_state(doc, &states, &ops, img.op, hidden);
     let without = alpha_at(doc, &states, &ops, ours)?.get(&img.op).copied().unwrap_or(1.0);
     let now = alpha_at(doc, &states, &ops, None)?.get(&img.op).copied().unwrap_or(1.0);
@@ -95,6 +104,36 @@ fn ext_g_states(doc: &Document, page: &Dict) -> Dict {
         .map(|r| doc.resolve(r))
         .and_then(|r| r.as_dict().and_then(|d| d.get(b"ExtGState").map(|g| doc.resolve(g))).and_then(|g| g.as_dict().cloned()))
         .unwrap_or_default()
+}
+
+/// Entry `key` of resource dictionary `res`, resolved (empty when absent).
+fn sub_dict(doc: &Document, res: &Dict, key: &[u8]) -> Dict {
+    res.get(key).map(|v| doc.resolve(v)).and_then(|v| v.as_dict().cloned()).unwrap_or_default()
+}
+
+/// Whether `xobject` is a form without a transparency group whose content, or a form it draws,
+/// sets `CA` or `ca` with `gs`: that replaces the opacity set around it (ISO 32000-2 §8.4.5),
+/// where a group is painted at it as a whole (§11.6.6). A form past what `budget` allows to be
+/// read, or whose content can't be read, counts as one that does.
+fn sets_own_opacity(doc: &Document, xobject: &Object, inherited: &Dict, budget: &mut usize) -> bool {
+    let Object::Stream(s) = xobject else { return false };
+    if s.dict.name(b"Subtype") != Some(b"Form") || s.dict.get(b"Group").is_some() {
+        return false;
+    }
+    let Some(left) = budget.checked_sub(1) else { return true };
+    *budget = left;
+    let Ok(data) = s.decoded_within(MAX_FORM_BYTES) else { return true };
+    let res = s.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_else(|| inherited.clone());
+    let (states, xobjects) = (sub_dict(doc, &res, b"ExtGState"), sub_dict(doc, &res, b"XObject"));
+    pdfcraft_content::parse(&data).ops.iter().any(|op| match op.op.as_slice() {
+        b"gs" => op
+            .name(0)
+            .and_then(|n| states.get(n))
+            .map(|st| doc.resolve(st))
+            .is_some_and(|st| st.as_dict().is_some_and(|d| d.get(b"CA").is_some() || d.get(b"ca").is_some())),
+        b"Do" => op.name(0).and_then(|n| xobjects.get(n)).is_some_and(|x| sets_own_opacity(doc, &doc.resolve(x), &res, budget)),
+        _ => false,
+    })
 }
 
 /// A name for a state with this opacity: an existing one of ours with the same values, else one
