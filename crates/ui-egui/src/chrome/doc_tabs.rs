@@ -318,6 +318,12 @@ fn paint_group_overlays(app: &PdfCraftApp, ui: &egui::Ui, tab_rects: &[(StripTab
 /// The height of the accent bar along the selected tab's bottom edge, in logical points.
 const ACTIVE_TAB_BAR_HEIGHT: f32 = 2.0;
 
+/// The accent bar along the bottom of `rect`, never taller than the tab itself.
+fn active_tab_bar(rect: egui::Rect) -> egui::Rect {
+    let height = ACTIVE_TAB_BAR_HEIGHT.min(rect.height().max(0.0));
+    egui::Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - height), rect.right_bottom())
+}
+
 /// The theme's selected-indicator accent, the colour of the active tab's bar. This is the same token
 /// `tools/object_ui.rs::accent_ink` converts to `DataColor`; the local `Color32` keeps the paint simple.
 fn accent_color(ui: &egui::Ui) -> egui::Color32 {
@@ -339,8 +345,7 @@ fn paint_active_tab(ui: &egui::Ui, selected: Option<&StripTab>, tab_rects: &[(St
         return;
     }
     let Some((_, rect)) = tab_rects.iter().find(|(key, _)| key == selected) else { return };
-    let height = ACTIVE_TAB_BAR_HEIGHT.min(rect.height().max(0.0));
-    let bar = egui::Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - height), rect.right_bottom());
+    let bar = active_tab_bar(*rect);
     if bar.height() > 0.0 {
         ui.painter().rect_filled(bar, egui::CornerRadius::ZERO, accent_color(ui));
     }
@@ -594,5 +599,24 @@ fn show_tab_context_menu(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place,
     }
     if let Some(action) = chosen {
         app.tab_action(ui.ctx(), action);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_active_bar_lies_inside_the_tab_at_its_bottom() {
+        let tab = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(120.0, 30.0));
+        let bar = active_tab_bar(tab);
+        assert!(tab.contains_rect(bar), "the bar stays in the tab: {bar:?} in {tab:?}");
+        assert_eq!(bar.x_range(), tab.x_range(), "the bar spans the tab's width");
+        assert_eq!(bar.bottom(), tab.bottom(), "the bar sits on the tab's bottom edge");
+        assert!(bar.height() > 0.0 && bar.height() < tab.height() / 2.0, "a thin band, not a fill: {bar:?}");
+
+        let short = egui::Rect::from_min_size(tab.min, egui::vec2(12.0, 1.0));
+        let bar = active_tab_bar(short);
+        assert!(short.contains_rect(bar) && bar.height() <= short.height(), "a short tab clamps the bar: {bar:?}");
     }
 }
