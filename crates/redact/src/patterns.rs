@@ -649,7 +649,11 @@ fn ipv4_tail(s: &[char], start: usize) -> Option<usize> {
 }
 
 fn ipv6(s: &[char], i: usize) -> Option<usize> {
-    if i > 0 && (word(s.get(i - 1)) || s[i - 1] == ':') {
+    if i > 0
+        && (word(s.get(i - 1))
+            || s[i - 1] == ':'
+            || s[i - 1] == '.' && digit(i.checked_sub(2).and_then(|p| s.get(p))))
+    {
         return None;
     }
     let mut j = i;
@@ -1187,5 +1191,14 @@ mod tests {
             // A group that is too long, a non-hex digit or a second "::" is not an IPv6 address.
             assert_eq!(found(ipv6, "not 12345::1, 2001:db8::g1 or 2001:db8::1::2"), Vec::<String>::new());
         }
+    }
+
+    #[test]
+    fn ipv6_does_not_start_inside_dotted_numeric_token() {
+        // A hex group after a digit and a dot is inside a dotted numeric token, not a fresh IPv6 start.
+        assert_eq!(found(Pattern::Ipv6, "192.168.0.1::"), Vec::<String>::new());
+        assert_eq!(found(Pattern::Ipv6, "Host 192.168.0.1::1 today"), Vec::<String>::new());
+        assert_eq!(found(Pattern::Ipv6, "(1::)"), ["1::"]);
+        assert_eq!(found(Pattern::Ipv6, "::ffff:192.168.0.1"), ["::ffff:192.168.0.1"]);
     }
 }
