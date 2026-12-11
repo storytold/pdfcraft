@@ -262,17 +262,26 @@ pub struct Runs<'a> {
     pub lines: &'a [TextLine],
     /// The size and distance of a raised or lowered run.
     pub ratios: ScriptRatios,
+    /// The size the text around the runs is to be drawn at, when one is picked: the runs' own
+    /// sizes are then not what they are raised or lowered from.
+    pub base_size: Option<f64>,
 }
 
 impl<'a> Runs<'a> {
     /// A paragraph's editor text as the page draws it.
     pub fn of(block: &'a TextBlock, lines: &'a [TextLine]) -> Self {
-        Runs { text: &block.editor_text, spans: &block.spans, lines, ratios: ScriptRatios::default() }
+        Runs { text: &block.editor_text, spans: &block.spans, lines, ratios: ScriptRatios::default(), base_size: None }
     }
 
     /// These runs, raised and lowered by `ratios`.
     pub fn with_ratios(self, ratios: ScriptRatios) -> Self {
         Runs { ratios, ..self }
+    }
+
+    /// These runs, raised and lowered from `size` points when one is given, instead of from the
+    /// size they are drawn at (a non-positive or non-finite `size` counts as none).
+    pub fn with_base_size(self, size: Option<f64>) -> Self {
+        Runs { base_size: size.filter(|s| s.is_finite() && *s > 0.0), ..self }
     }
 
     /// The parts of the text in `range` (UTF-8 bytes; all of it when `None`) other than spaces, and
@@ -366,7 +375,7 @@ impl<'a> Runs<'a> {
         self.within(range)
             .filter(|(_, line)| line.size.is_finite() && line.size > 0.0)
             .map(|(part, line)| {
-                let base = self.around(part.start, line);
+                let base = self.base_size.unwrap_or_else(|| self.around(part.start, line));
                 let (size, rise) = if off { (base, 0.0) } else { (base * self.ratios.size, base * self.ratios.rise(script)) };
                 RangeStyle {
                     range: part,
@@ -562,6 +571,11 @@ mod tests {
         assert!(tiny_runs.rise_ranges(Some(&tiny_two), Script::Super).is_empty(), "a rise read as the baseline is not applied");
         assert!(tiny_runs.too_small(Some(&tiny_two), Script::Super), "and the text is said to be too small");
         assert!(!Runs::of(&block, &lines).with_ratios(least).too_small(Some(&two), Script::Super));
+        // A size picked for the text decides, not the size it is drawn at now.
+        assert!(!tiny_runs.with_base_size(Some(12.0)).too_small(Some(&tiny_two), Script::Super));
+        let picked = tiny_runs.with_base_size(Some(12.0)).rise_ranges(Some(&tiny_two), Script::Super);
+        assert!(picked.len() == 1 && (picked[0].size.unwrap() - 7.2).abs() < 1e-9, "{picked:?}");
+        assert!(Runs::of(&block, &lines).with_ratios(least).with_base_size(Some(0.00005)).too_small(Some(&two), Script::Super));
         let big = Runs::of(&block, &lines).with_ratios(least).rise_ranges(Some(&two), Script::Super);
         assert!(big.len() == 1 && Script::of_rise(big[0].rise.unwrap()) == Some(Script::Super), "at a usual size it is: {big:?}");
         for bad in [(0.0, 0.3, 0.2), (1.5, 0.3, 0.2), (0.6, -0.1, 0.2), (0.6, 0.3, f64::NAN), (f64::INFINITY, 0.3, 0.2)] {
