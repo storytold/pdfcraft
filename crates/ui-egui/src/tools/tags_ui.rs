@@ -362,10 +362,10 @@ fn visible_tags<'a>(tags: &'a [TagInfo], query: &str, collapsed: &BTreeSet<ObjRe
     tags.iter().filter(|tag| show.contains(&tag.object)).collect()
 }
 
-/// What the check before "Mark untagged content as artifacts" found.
+/// What the check before "Mark untagged content as artifacts" found, with what it left untouched.
 pub(crate) enum Untagged {
-    Marked(usize),
-    Nothing,
+    Marked(usize, Vec<String>),
+    Nothing(Vec<String>),
     Failed(String),
 }
 
@@ -375,10 +375,10 @@ pub(crate) fn precheck_untagged(doc: &pdfcraft_engine::Document, edit: &mut Opti
         return None;
     }
     match doc.untagged_artifacts(&[]) {
-        Ok(plan) if plan.sequences > 0 => Some(Untagged::Marked(plan.items)),
-        Ok(_) => {
+        Ok(plan) if plan.sequences > 0 => Some(Untagged::Marked(plan.items, left_untouched(&plan))),
+        Ok(plan) => {
             *edit = None;
-            Some(Untagged::Nothing)
+            Some(Untagged::Nothing(left_untouched(&plan)))
         }
         Err(e) => {
             *edit = None;
@@ -387,21 +387,39 @@ pub(crate) fn precheck_untagged(doc: &pdfcraft_engine::Document, edit: &mut Opti
     }
 }
 
+/// The plan's notes, then each tagged page it skipped and why. Engine wordings are not translated.
+fn left_untouched(plan: &pdfcraft_engine::a11y::UntaggedArtifacts) -> Vec<String> {
+    let skipped = plan
+        .skipped
+        .iter()
+        .filter(|s| s.reason != pdfcraft_engine::a11y::NO_TAGS)
+        .map(|s| crate::i18n::fmt(tl!("Page {p} was skipped: {reason}"), &[("p", &s.page.saturating_add(1).to_string()), ("reason", &s.reason)]));
+    plan.notes.iter().cloned().chain(skipped).collect()
+}
+
 /// Posts the notice for [`precheck_untagged`]'s result; `applied` is whether the edit was made.
 pub(crate) fn untagged_notice(app: &mut crate::PdfCraftApp, applied: bool, found: Option<Untagged>) {
     match found {
-        Some(Untagged::Marked(n)) if applied => {
-            app.notify(crate::i18n::trn(
+        Some(Untagged::Marked(n, details)) if applied => {
+            let head = crate::i18n::trn(
                 crate::i18n::current(),
                 u64::try_from(n).unwrap_or(u64::MAX),
                 "Marked {n} piece of untagged content as an artifact",
                 "Marked {n} pieces of untagged content as artifacts",
-            ));
+            );
+            post(app, head, &details);
         }
-        Some(Untagged::Nothing) => {
+        Some(Untagged::Nothing(details)) if details.is_empty() => {
             app.notify_tr("Nothing was marked: no page with tags has leftover untagged content. Pages without tags are not changed.")
         }
+        Some(Untagged::Nothing(details)) => post(app, tl!("Nothing was marked.").to_string(), &details),
         Some(Untagged::Failed(e)) => app.notify_error(e),
         _ => {}
     }
+}
+
+/// A notice titled `head` whose message lists `details`.
+fn post(app: &mut crate::PdfCraftApp, head: String, details: &[String]) {
+    let notice = craft::ui::notices::PostedNotice::new(head);
+    app.posted_notices.push(if details.is_empty() { notice } else { notice.message(details.join("\n")) });
 }

@@ -112,6 +112,7 @@ pub const EDIT_LABELS: &[&str] = &[
     "Change initial view",
     "Set alternate text",
     "Mark figure as decorative",
+    "Mark untagged content as artifacts",
     "Recognize text",
     "Enhance scanned file",
     "Run JavaScript",

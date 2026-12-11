@@ -17189,3 +17189,9 @@ fn planning_untagged_artifacts_on_a_read_only_document_is_refused() {
     assert!(matches!(planned, Err(EditError::NotPermitted(_))), "{planned:?}");
     assert_eq!(planned.err(), s.apply(id, Edit::MarkUntaggedArtifact { pages: Vec::new() }).err(), "the plan is refused as the edit is");
 }
+
+#[test]
+fn the_untagged_artifact_edit_label_is_in_the_translated_wordings() {
+    let label = Edit::MarkUntaggedArtifact { pages: Vec::new() }.label();
+    assert!(crate::EDIT_LABELS.contains(&label.wording), "{}", label.wording);
+}
