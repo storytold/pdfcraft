@@ -153,7 +153,7 @@ fn content_at_the_isolation_byte_limit_is_read() {
     let mut doc = fixture(&[&vec![b' '; limit / 2], &vec![b' '; limit - limit / 2]]);
     let page = page_list(&doc).remove(0);
     let list = contents(&mut doc, &page).unwrap();
-    assert!(!matches!(place::isolation(&doc, &list), place::Isolation::TooLarge));
+    assert!(matches!(place::isolation(&doc, &list), place::Isolation::Clean { .. }), "content at the inclusive byte limit must parse cleanly");
 }
 
 /// Marks refused on top of content nested past the depth budget leave the page as it was: old
