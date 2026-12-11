@@ -649,11 +649,7 @@ fn ipv4_tail(s: &[char], start: usize) -> Option<usize> {
 }
 
 fn ipv6(s: &[char], i: usize) -> Option<usize> {
-    if i > 0
-        && (word(s.get(i - 1))
-            || s[i - 1] == ':'
-            || s[i - 1] == '.' && digit(i.checked_sub(2).and_then(|p| s.get(p))))
-    {
+    if i > 0 && (word(s.get(i - 1)) || s[i - 1] == ':' || s[i - 1] == '.' && digit(i.checked_sub(2).and_then(|p| s.get(p)))) {
         return None;
     }
     let mut j = i;
