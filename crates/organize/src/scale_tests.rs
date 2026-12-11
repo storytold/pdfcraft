@@ -231,6 +231,42 @@ fn measurements_still_read_true_and_geospatial_ones_are_reported() {
     let at = mapped(&doc, 0, 100.0, 200.0);
     assert!(close(origin[0], at.0) && close(origin[1], at.1), "the origin moves with the content");
     assert_eq!(report.geo_measures_unchanged, 1, "a geospatial measure is not rescaled, and said");
+    assert_eq!(m.get(b"R").unwrap().as_string().unwrap().to_text(), "1 in = 2 ft", "the ratio says what an inch now stands for");
+}
+
+#[test]
+fn a_ratio_not_written_as_two_lengths_is_kept() {
+    assert_eq!(rescaled_ratio("1 in = 1 ft", 0.5).as_deref(), Some("1 in = 2 ft"));
+    assert_eq!(rescaled_ratio("1:50 = 1 m", 4.0).as_deref(), Some("1:50 = 0.25 m"));
+    assert_eq!(rescaled_ratio("1 in = 1 ft 6 in", 0.5), None);
+    assert_eq!(rescaled_ratio("half size", 0.5), None);
+}
+
+#[test]
+fn a_circle_measurement_keeps_its_fitted_points_on_its_leader() {
+    let annots = "/Annots [<< /Subtype /Line /Subj (Radius) /Rect [50 50 150 150] /L [100 100 150 100] /PCMeasurePoints [50 100 100 150 150 100] >>]";
+    let mut doc = letter(annots);
+    scale_pages(&mut doc, &[0], request(306.0, 396.0)).unwrap();
+    let list = doc.resolve(page(&doc, 0).get(b"Annots").unwrap()).as_array().unwrap().clone();
+    let points: Vec<f64> =
+        list[0].as_dict().unwrap().get(b"PCMeasurePoints").unwrap().as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    for (pair, (x, y)) in points.chunks(2).zip([(50.0, 100.0), (100.0, 150.0), (150.0, 100.0)]) {
+        let at = mapped(&doc, 0, x, y);
+        assert!(close(pair[0], at.0) && close(pair[1], at.1), "{points:?}");
+    }
+}
+
+#[test]
+fn a_crop_box_a_reader_ignores_is_not_what_scales() {
+    // Too narrow for a reader to show, so the page shows its media box, and that is placed.
+    let mut doc = letter("/CropBox [0 0 0.0001 792]");
+    scale_pages(&mut doc, &[0], ScaleRequest { orientation: ScaleOrientation::Exact, ..request(306.0, 396.0) }).unwrap();
+    let (s, dx, dy) = placement(&doc, 0);
+    assert!(close(s, 0.5) && close(dx, 0.0) && close(dy, 0.0), "{s} {dx} {dy}");
+    let contents = page(&doc, 0).get(b"Contents").cloned().unwrap();
+    let first = doc.resolve(&contents).as_array().unwrap()[0].clone();
+    let Object::Stream(pre) = &*doc.resolve(&first) else { panic!("a stream") };
+    assert!(String::from_utf8(pre.decoded().unwrap()).unwrap().contains("0 0 612 792 re W n"), "the clip is the whole page");
 }
 
 #[test]
@@ -322,6 +358,26 @@ fn a_comment_shared_with_a_page_placed_otherwise_is_refused() {
         assert!(matches!(&refused, Err(OrganizeError::Invalid(m)) if m.contains("share")), "{pages:?}: {refused:?}");
         assert_eq!(doc.get(ObjRef::new(6, 0)), before, "{pages:?}: the other page's comment stays");
     }
+}
+
+#[test]
+fn an_indirect_action_in_private_data_stays_and_one_a_link_holds_moves() {
+    let mut doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /PieceInfo << /App << /Private 6 0 R >> >> >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Annots [<< /Subtype /Link /Rect [0 0 9 9] /A 7 0 R >>] >>",
+        CONTENT,
+        "<< /S /GoTo /D [3 0 R /XYZ 100 200 0] >>",
+        "<< /S /GoTo /D [3 0 R /XYZ 100 200 0] >>",
+    ]);
+    let before = doc.get(ObjRef::new(6, 0));
+    let report = scale_pages(&mut doc, &[0], request(306.0, 396.0)).unwrap();
+    assert_eq!(doc.get(ObjRef::new(6, 0)), before, "an application's private action is left alone");
+    assert_eq!(report.destinations, 1);
+    let d = doc.get(ObjRef::new(7, 0)).as_dict().unwrap().get(b"D").unwrap().as_array().unwrap().clone();
+    let at = mapped(&doc, 0, 100.0, 200.0);
+    assert!(close(d[2].as_f64().unwrap(), at.0) && close(d[3].as_f64().unwrap(), at.1), "a link's GoTo moves: {d:?}");
 }
 
 #[test]
