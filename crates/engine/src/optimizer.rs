@@ -85,7 +85,7 @@ impl Session {
                 ..SaveOptions::default()
             },
             unembed_fonts: false,
-            may_modify: doc.permissions().is_none_or(|p| p.modify()),
+            may_modify: doc.allows_modification(),
         })
     }
 }
