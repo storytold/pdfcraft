@@ -111,6 +111,10 @@ fn controls(app: &mut PdfCraftApp, ui: &mut Ui, top: bool) {
 
     IconButton::command(IconId::new("zoom_in"), "view.zoom.in").show(ui);
     IconButton::command(IconId::new("zoom_out"), "view.zoom.out").show(ui);
+    let reading = ToggleButton::command("view.reading_colors").icon(IconId::new("contrast")).icon_only().show(ui);
+    // A command-backed button exposes its mark when checked. Also expose the off state so a
+    // screen reader identifies this as a toggle before the first press.
+    ui.ctx().accesskit_node_builder(reading.response.id, |node| node.set_toggled(app.reading_colors.params.is_some().into()));
     ToggleButton::command("view.full_screen").icon(IconId::new("monitor")).icon_only().show(ui);
     IconButton::command(IconId::new("maximize_2"), "view.fit_toggle").label(crate::commands::control_label("view.fit_toggle")).show(ui);
     IconButton::command(IconId::new("rotate_cw"), "view.rotate.cw").show(ui);

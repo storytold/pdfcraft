@@ -600,13 +600,15 @@ fn speed_table<'a>() -> Table<'a, ScrollSpeed> {
 }
 
 /// The reading-colour presets by the id `ReadingColors::mode_name` gives them.
-fn reading_presets() -> [(&'static str, &'static str, pdfcraft_render::ReadingColors); 5] {
+fn reading_presets() -> [(&'static str, &'static str, pdfcraft_render::ReadingColors); 7] {
     [
         ("off", tl!("Off"), pdfcraft_render::ReadingColors::default()),
         ("black-on-white", tl!("Black on white"), pdfcraft_render::ReadingColors::BLACK_ON_WHITE),
         ("white-on-black", tl!("White on black"), pdfcraft_render::ReadingColors::WHITE_ON_BLACK),
         ("yellow-on-black", tl!("Yellow on black"), pdfcraft_render::ReadingColors::YELLOW_ON_BLACK),
         ("green-on-black", tl!("Green on black"), pdfcraft_render::ReadingColors::GREEN_ON_BLACK),
+        ("soft-blue", tl!("Soft blue"), pdfcraft_render::ReadingColors::SOFT_BLUE),
+        ("soft-green", tl!("Soft green"), pdfcraft_render::ReadingColors::SOFT_GREEN),
     ]
 }
 

@@ -359,6 +359,8 @@ pub struct PdfCraftApp {
     /// The reading-colours preference (Preferences ▸ Reading colours): applied to every open
     /// document, and documents open with it (Acrobat's Replace Document Colors).
     pub reading_colors: pdfcraft_render::ReadingColors,
+    /// Colours and flags to restore when the viewer turns reading colours back on.
+    pub(crate) last_reading_colors: Option<pdfcraft_render::ReadingParams>,
     /// App-wide page decoration only; never part of a PDF edit or render request.
     pub show_page_edge_shadows: bool,
     /// View ▸ Show/Hide ▸ Rulers: horizontal and vertical rulers around the page area.

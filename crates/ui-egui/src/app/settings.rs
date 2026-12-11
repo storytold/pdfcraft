@@ -118,6 +118,7 @@ impl Behavior {
 #[serde(default)]
 pub struct View {
     pub reading_colors: Option<pdfcraft_render::ReadingColors>,
+    pub last_reading_colors: Option<pdfcraft_render::ReadingParams>,
     /// Absent follows the system: TOML has no null.
     pub ui_scale: Option<f64>,
     pub date_format: Option<String>,
@@ -692,6 +693,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
         let mut r = Reader::new(&root, View::KEY, &mut errors);
         View {
             reading_colors: r.typed("reading_colors"),
+            last_reading_colors: r.typed("last_reading_colors"),
             ui_scale: r.f64("ui_scale"),
             date_format: r.string("date_format"),
             date_language: r.string("date_language"),

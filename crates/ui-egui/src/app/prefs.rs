@@ -113,6 +113,9 @@ impl PdfCraftApp {
     /// not just the active one (Preferences ▸ Reading colours, Acrobat's Replace Document
     /// Colors). A document the change actually touches re-renders.
     pub fn set_reading_colors(&mut self, colors: pdfcraft_render::ReadingColors) {
+        if let Some(params) = colors.params {
+            self.last_reading_colors = Some(params);
+        }
         self.reading_colors = colors;
         for i in 0..self.views.len() {
             // Idempotent per document: the engine says whether anything changed.
@@ -202,6 +205,7 @@ impl PdfCraftApp {
         };
         let view = settings::View {
             reading_colors: Some(self.reading_colors),
+            last_reading_colors: self.last_reading_colors,
             ui_scale: self.ui_scale.map(f64::from),
             date_format: Some(self.session.date_format().to_string()),
             date_language: self.session.date_language().map(str::to_string),
@@ -551,6 +555,7 @@ impl PdfCraftApp {
         if let Some(colors) = v.reading_colors {
             self.reading_colors = colors;
         }
+        self.last_reading_colors = self.reading_colors.params.or(v.last_reading_colors);
         // A size out of range follows the system, and so does none: TOML has no null to save it as.
         self.ui_scale = v.ui_scale.and_then(ui_scale::valid);
         // Settings are untrusted: an unusable pattern keeps the default.

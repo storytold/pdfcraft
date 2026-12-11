@@ -87,6 +87,39 @@ fn png() -> Vec<u8> {
 }
 
 #[test]
+fn viewer_toggle_restores_custom_colours_even_after_restarting_while_off() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::NodeT as _;
+    let mut h = Harness::builder().with_size(egui::vec2(1280.0, 960.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+        app.open_bytes(&cc.egui_ctx, "night.pdf", None, pdf()).unwrap();
+        app
+    });
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Reading colours").click();
+    h.run_steps(3);
+    assert_eq!(h.state().reading_colors, ReadingColors::WHITE_ON_BLACK);
+    assert_eq!(h.get_by_role_and_label(Role::Button, "Reading colours").accesskit_node().toggled(), Some(Toggled::True));
+
+    let custom = ReadingColors::parse("custom", Some("#164032"), Some("#e7f2eb"), Some(true), Some(false)).unwrap();
+    h.state_mut().set_reading_colors(custom);
+    h.get_by_role_and_label(Role::Button, "Reading colours").click();
+    h.run_steps(3);
+    assert_eq!(h.state().reading_colors, ReadingColors::default());
+    assert_eq!(h.get_by_role_and_label(Role::Button, "Reading colours").accesskit_node().toggled(), Some(Toggled::False));
+
+    let saved = h.state().settings_snapshot();
+    let mut restored = crate::control::new_app();
+    restored.apply_settings(&saved);
+    let ctx = egui::Context::default();
+    restored.open_bytes(&ctx, "night.pdf", None, pdf()).unwrap();
+    assert!(restored.execute(&ctx, "view.reading_colors"));
+    assert_eq!(restored.session.reading_colors(restored.views[0].id), Some(custom));
+}
+
+#[test]
 fn reading_colours_preference_round_trips() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
         crate::support::install_runtime(&cc.egui_ctx);
@@ -158,6 +191,8 @@ fn reading_presets_follow_appearance_and_do_not_change_the_interface_theme() {
         ("White on black", ReadingColors::WHITE_ON_BLACK),
         ("Yellow on black", ReadingColors::YELLOW_ON_BLACK),
         ("Green on black", ReadingColors::GREEN_ON_BLACK),
+        ("Soft blue", ReadingColors::SOFT_BLUE),
+        ("Soft green", ReadingColors::SOFT_GREEN),
         ("Black on white", ReadingColors::BLACK_ON_WHITE),
         ("Off", ReadingColors::default()),
     ] {
