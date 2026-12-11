@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use pdfcraft_cos::{Document, ObjRef};
-use pdfcraft_engine::{OptimizeReport, Session, optimize};
+use pdfcraft_engine::{Changes, Edit, EditError, OptimizeReport, Protection, Session, optimize};
 use pdfcraft_testkit::Pdf;
 
 const PROGRAM: &[u8] = b"stand-in font program, never parsed";
@@ -72,4 +72,20 @@ fn asking_to_unembed_with_no_font_that_qualifies_is_not_an_error() {
     let (lean, report) = optimized(fixture(false), true);
     assert_eq!(report.unembedded_fonts, 0);
     assert_eq!(programs(&lean), programs(&plain));
+}
+
+#[test]
+fn unembedding_needs_permission_to_change_the_document() {
+    let mut s = Session::new();
+    let id = s.open("fonts.pdf", None, Arc::new(fixture(true)), None).expect("opens");
+    let protection = Protection { permissions_password: Some("boss".into()), changes: Changes::CommentFillSign, ..Protection::default() };
+    s.apply(id, Edit::Protect(protection)).expect("protects");
+    let saved = s.save_bytes(id).expect("saves");
+    let restricted = s.open("restricted.pdf", None, saved.clone(), None).expect("opens without the password");
+    let job = || s.optimize_job(restricted, &optimize::Settings::default(), &[]).expect("job");
+    assert_eq!(job().unembed_fonts(true).run(|_| true).err(), Some(EditError::NotPermitted("changes to the document")));
+    assert!(job().unembed_fonts(false).run(|_| true).is_ok(), "plain optimizing stays available");
+    let owner = s.open("owner.pdf", None, saved, Some("boss")).expect("opens with the password");
+    let (_, report) = s.optimize_job(owner, &optimize::Settings::default(), &[]).expect("job").unembed_fonts(true).run(|_| true).expect("optimizes");
+    assert!(report.unembedded_fonts > 0, "the owner can unembed");
 }

@@ -62,6 +62,8 @@ pub struct OptimizeJob {
     discard: Vec<Hidden>,
     opts: SaveOptions,
     unembed_fonts: bool,
+    /// The document's permissions allow changes, which unembedding fonts is.
+    may_modify: bool,
 }
 
 impl Session {
@@ -83,6 +85,7 @@ impl Session {
                 ..SaveOptions::default()
             },
             unembed_fonts: false,
+            may_modify: doc.permissions().is_none_or(|p| p.modify()),
         })
     }
 }
@@ -90,7 +93,8 @@ impl Session {
 impl OptimizeJob {
     /// Also take the programs out of fonts a reader can substitute, before optimizing
     /// ([`optimize::unembed`]). A copy with no such font is optimized as it is; the count is
-    /// [`OptimizeReport::unembedded_fonts`].
+    /// [`OptimizeReport::unembedded_fonts`]. Without permission to change the document, running
+    /// fails with [`EditError::NotPermitted`].
     #[must_use]
     pub fn unembed_fonts(mut self, on: bool) -> Self {
         self.unembed_fonts = on;
@@ -105,7 +109,10 @@ impl OptimizeJob {
     }
 
     fn work(self, progress: &mut dyn FnMut(OptimizeStage) -> bool) -> Result<Optimized, EditError> {
-        let OptimizeJob { mut cos, settings, discard, opts, unembed_fonts } = self;
+        let OptimizeJob { mut cos, settings, discard, opts, unembed_fonts, may_modify } = self;
+        if unembed_fonts && !may_modify {
+            return Err(EditError::NotPermitted("changes to the document"));
+        }
         // Like every file written, without the values of Password-flag fields (#3926, #3944).
         pdfcraft_forms::clear_password_values(&mut cos).map_err(|e| EditError::Write(e.to_string()))?;
         pdfcraft_xfa::clear_password_values(&mut cos).map_err(|e| EditError::Write(e.to_string()))?;
