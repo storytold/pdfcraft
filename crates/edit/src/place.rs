@@ -197,7 +197,7 @@ pub(crate) enum Isolation {
     TooLarge,
 }
 
-const ISOLATION_MAX_STREAMS: usize = 100_000;
+pub(crate) const ISOLATION_MAX_STREAMS: usize = 100_000;
 
 pub(crate) const ISOLATION_MAX_BYTES: usize = 128 * 1024 * 1024;
 

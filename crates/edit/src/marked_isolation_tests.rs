@@ -145,6 +145,31 @@ fn a_mark_is_refused_on_top_of_content_too_large_to_read() {
     assert_eq!((*doc.get(page)).clone(), before);
 }
 
+/// A PDF producer can split a page into many small streams. The final placement must honor the
+/// stream-count budget even when it is called without the public command's preflight.
+#[test]
+fn placement_refuses_too_many_streams_without_changing_the_page() {
+    let mut doc = fixture(&[b"q Q"]);
+    let page = page_list(&doc).remove(0);
+    let original = contents(&mut doc, &page).unwrap().remove(0);
+    let streams = vec![original; place::ISOLATION_MAX_STREAMS + 1];
+    doc.update_dict(page.obj, |dict| dict.set(b"Contents".to_vec(), Object::Array(streams))).unwrap();
+    let before = (*doc.get(page.obj)).clone();
+    assert!(
+        matches!(place_tagged(&mut doc, &page, "Probe", b"q Q".to_vec(), false), Err(EditError::Invalid(message)) if message.contains("too large"))
+    );
+    assert_eq!((*doc.get(page.obj)).clone(), before);
+}
+
+#[test]
+fn unsupported_stream_filter_is_not_classified_as_a_size_limit() {
+    let doc = Document::new_empty();
+    let mut dict = Dict::new();
+    dict.set(b"Filter".to_vec(), Object::name("UnsupportedFilter"));
+    let stream = Object::Stream(Stream::from_raw(dict, b"q Q".to_vec()));
+    assert!(matches!(place::isolation(&doc, &[stream]), place::Isolation::Unknown { .. }));
+}
+
 /// The byte limit is inclusive: content of exactly that many decoded bytes, over two streams, is
 /// not too large to read.
 #[test]
