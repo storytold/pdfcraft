@@ -944,7 +944,7 @@ fn apply_range_styles<'a>(
 
 /// The `Ts` operand that raises `line` by `rise` points, drawn at `size` points, the size the run ends up with. An error when the
 /// page can't hold it: numbers are written rounded, so a rise or a text matrix too small is
-/// written as zero, and a size under [`MIN_SIZE`] is drawn larger than asked.
+/// written as zero, a `Tf` size scaled into text space written as zero, and a size under [`MIN_SIZE`] is drawn larger than asked.
 fn text_space_rise(line: &TextLine, size: f64, rise: f64) -> Result<f64, EditError> {
     if rise == 0.0 {
         return Ok(0.0);
@@ -952,7 +952,8 @@ fn text_space_rise(line: &TextLine, size: f64, rise: f64) -> Result<f64, EditErr
     let written = |value: f64| pdfcraft_content::num(value).as_f64().unwrap_or(0.0);
     let operand = rise / line.rise_scale();
     let [_, _, c, d, _, _] = line.origin.tm;
-    let lost = !operand.is_finite() || written(operand) == 0.0 || (written(c) == 0.0 && written(d) == 0.0);
+    let tf = size.max(MIN_SIZE) / line.origin.k.max(1e-6);
+    let lost = !operand.is_finite() || written(operand) == 0.0 || written(tf) == 0.0 || (written(c) == 0.0 && written(d) == 0.0);
     if lost || size < MIN_SIZE {
         return Err(EditError::Invalid("the text is too small to raise or lower".into()));
     }

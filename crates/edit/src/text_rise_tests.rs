@@ -55,6 +55,7 @@ fn a_rise_that_would_be_lost_when_written_is_refused() {
     let cases = [
         ("size", "BT /F1 12 Tf 72 700 Td (Say hello world) Tj ET", 0.012, 4.0),
         ("Ts", "BT /F1 0.0012 Tf 10000 0 0 10000 72 700 Tm (Say hello world) Tj ET", 7.2, 0.12),
+        ("Tf", "BT /F1 0.0012 Tf 10000 0 0 10000 72 700 Tm (Say hello world) Tj ET", 0.12, 4.0),
         ("Tm", "BT /F1 12000000 Tf 0.000001 0 0 0.000001 72 700 Tm (Say hello world) Tj ET", 7.2, 4.0),
     ];
     for (case, content, size, rise) in cases {
