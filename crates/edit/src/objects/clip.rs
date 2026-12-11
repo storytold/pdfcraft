@@ -72,9 +72,16 @@ pub fn copy_objects(doc: &Document, page: usize, targets: &[ObjectTarget]) -> Re
     let ops = pieces.parse().ops;
     let mut keep = crate::text::paragraph_ops(doc, page, &indexes(ObjectKind::Text), false)?;
     keep.extend(crate::images::image_ops(doc, page, &indexes(ObjectKind::Image))?);
-    // A graphic owns the path and paint operators of its range; replay keeps them as drawn.
-    let graphics = crate::graphics::page_graphics(doc, page)?;
-    for index in indexes(ObjectKind::Graphic) {
+    // A graphic owns the path and paint operators of its range; replay keeps them as drawn. A
+    // page the graphics scanner refuses must still copy its text and images, so scan only when a
+    // graphic is actually selected.
+    let graphic_indexes = indexes(ObjectKind::Graphic);
+    let graphics = if graphic_indexes.is_empty() {
+        Vec::new()
+    } else {
+        crate::graphics::page_graphics(doc, page)?
+    };
+    for index in graphic_indexes {
         let graphic = graphics.get(index).ok_or_else(|| EditError::Invalid("a selected graphic no longer exists; select the objects again".into()))?;
         keep.extend(graphic.start..graphic.end);
     }
