@@ -594,7 +594,7 @@ fn ipv4(s: &[char], i: usize) -> Option<usize> {
             value = value * 10 + (s[j] as u32 - '0' as u32);
             j += 1;
         }
-        if j == start || value > 255 || digit(s.get(j)) {
+        if j == start || value > 255 || digit(s.get(j)) || j - start > 1 && s[start] == '0' {
             return None;
         }
         if octet < 3 {
@@ -636,7 +636,7 @@ fn ipv4_tail(s: &[char], start: usize) -> Option<usize> {
             value = value * 10 + (s[j] as u32 - '0' as u32);
             j += 1;
         }
-        if j == octet_start || value > 255 || digit(s.get(j)) {
+        if j == octet_start || value > 255 || digit(s.get(j)) || j - octet_start > 1 && s[octet_start] == '0' {
             return None;
         }
         if octet < 3 {
@@ -1205,5 +1205,22 @@ mod tests {
         assert_eq!(found(Pattern::Ipv6, "::.1"), Vec::<String>::new());
         assert_eq!(found(Pattern::Ipv6, "Host ::.1 today"), Vec::<String>::new());
         assert_eq!(found(Pattern::Ipv6, "::"), ["::"]);
+    }
+
+    #[test]
+    fn ipv4_octets_reject_leading_zeros() {
+        // A multi-digit octet starting with 0 is not a valid IPv4 octet, in any position.
+        for s in ["01.2.3.4", "1.02.3.4", "1.2.03.4", "1.2.3.04", "00.0.0.0", "001.2.3.4", "192.168.001.1"] {
+            assert_eq!(found(Pattern::Ipv4, s), Vec::<String>::new(), "{s}");
+        }
+        // The dotted tail of an IPv6 address rejects them too.
+        for s in ["::ffff:01.2.3.4", "::ffff:1.02.3.4", "::ffff:1.2.03.4", "::ffff:1.2.3.04", "::ffff:192.168.001.1"] {
+            assert_eq!(found(Pattern::Ipv6, s), Vec::<String>::new(), "{s}");
+        }
+        // A single zero octet stays valid, in both parsers.
+        assert_eq!(found(Pattern::Ipv4, "0.0.0.0"), ["0.0.0.0"]);
+        assert_eq!(found(Pattern::Ipv4, "192.168.0.1"), ["192.168.0.1"]);
+        assert_eq!(found(Pattern::Ipv6, "::ffff:0.0.0.0"), ["::ffff:0.0.0.0"]);
+        assert_eq!(found(Pattern::Ipv6, "::ffff:192.168.0.1"), ["::ffff:192.168.0.1"]);
     }
 }
