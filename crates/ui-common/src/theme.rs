@@ -263,9 +263,7 @@ fn from_table(table: &toml::Table) -> Result<ThemeSpec, Problems> {
     }
     match table.get("version") {
         Some(toml::Value::Integer(VERSION)) => {}
-        Some(toml::Value::Integer(n)) if *n > VERSION => {
-            issues.push(Issue::new("version", format!("{n} is newer than this PiDF reads ({VERSION})")))
-        }
+        Some(toml::Value::Integer(n)) if *n > VERSION => issues.push(Issue::new("version", format!("{n} is newer than this PiDF reads ({VERSION})"))),
         Some(v) => issues.push(Issue::new("version", format!("must be {VERSION}, not {}", quote(v)))),
         None => issues.push(Issue::new("version", format!("is missing; write version = {VERSION}"))),
     }

@@ -1132,10 +1132,8 @@ mod tests {
             let built_in = Tokens::for_kind(kind);
             assert_ne!(preference_card_fill(&built_in), built_in.card, "{kind:?} keeps its own shade");
         }
-        let theme = pidf_ui_common::theme::parse("version = 1\nname = \"x\"\nbase = \"light\"\n[colors]\ncard = \"#FFF4DF\"\n")
-            .unwrap()
-            .resolve()
-            .unwrap();
+        let theme =
+            pidf_ui_common::theme::parse("version = 1\nname = \"x\"\nbase = \"light\"\n[colors]\ncard = \"#FFF4DF\"\n").unwrap().resolve().unwrap();
         let t = Tokens::from_theme(&theme);
         assert_eq!(preference_card_fill(&t), Color32::from_rgb(0xFF, 0xF4, 0xDF));
     }

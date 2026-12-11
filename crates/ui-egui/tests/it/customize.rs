@@ -213,8 +213,7 @@ fn a_refused_setting_rolls_the_whole_preset_back() {
     let mut app = PiDFApp::new();
     let before = app.layout_state();
     // Not through a file (which would be refused before applying): a value set_option refuses.
-    let preset =
-        pidf_ui_common::preset::Preset { name: "Half".into(), settings: vec![("tools-side", "right".into()), ("text-size", "95".into())] };
+    let preset = pidf_ui_common::preset::Preset { name: "Half".into(), settings: vec![("tools-side", "right".into()), ("text-size", "95".into())] };
     let e = app.apply_preset(&preset).unwrap_err();
     assert!(e.starts_with("text-size:"), "{e}");
     assert_eq!(app.layout_state(), before);
