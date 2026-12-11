@@ -15,7 +15,11 @@ fn page(content: &str, extra: &str) -> Document {
 /// [`page`] with its content in several streams; the one at `broken`, if any, claims a filter its
 /// data doesn't decode with.
 fn pages_streams(contents: &[&str], broken: Option<usize>, extra: &str) -> Document {
-    let form = "0 g 0 0 100 100 re f";
+    pages_with_form(contents, broken, extra, "0 g 0 0 100 100 re f")
+}
+
+/// [`pages_streams`] with `form` as the content of the placed artwork `/Fm0`.
+fn pages_with_form(contents: &[&str], broken: Option<usize>, extra: &str, form: &str) -> Document {
     let refs: Vec<String> = (0..contents.len()).map(|i| format!("{} 0 R", i + 6)).collect();
     let mut objs = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
@@ -241,4 +245,25 @@ fn the_opacity_is_read_back_under_deeply_nested_saves() {
     let content = format!("{}100 0 0 100 0 0 cm /Im0 Do {}", "q ".repeat(4097), "Q ".repeat(4097));
     let doc = page(&content, "");
     assert!(page_images(&doc, 0).is_err() && image_opacities(&doc, 0).is_err());
+}
+
+#[test]
+fn a_nested_scope_drawing_over_an_outer_one_is_the_one_changed() {
+    let content = "q /PCAlpha500 gs q /PCAlpha250 gs 100 0 0 100 0 0 cm /Im0 Do Q Q q 1 0 0 1 100 0 cm /Fm0 Do Q";
+    let states = "/PCAlpha500 << /Type /ExtGState /CA 0.5 /ca 0.5 >> /PCAlpha250 << /Type /ExtGState /CA 0.25 /ca 0.25 >>";
+    let mut doc = page(content, states);
+    assert!((image_opacities(&doc, 0).unwrap()[0] - 0.25).abs() < 1e-6, "the inner state is the one in effect");
+    opacity(&mut doc, 0, 0.75);
+    let read = image_opacities(&doc, 0).unwrap()[0];
+    assert!((read - 0.75).abs() < 1e-6, "the picture is drawn at the value set, got {read}");
+}
+
+/// A form whose own `gs` sets the opacity replaces the one set around it, so the edit is refused
+/// rather than reported done while the artwork still draws opaque.
+#[test]
+fn artwork_that_sets_its_own_opacity_is_refused() {
+    let opaque = "/Opaque << /Type /ExtGState /CA 1 /ca 1 >>";
+    let mut doc = pages_with_form(&[BOTH], None, opaque, "/Opaque gs 0 g 0 0 100 100 re f");
+    assert!(change_image(&mut doc, 0, 1, &ImageChange::Opacity(0.25)).is_err());
+    assert!(grey(&doc, 150, 50) < 20, "the artwork is drawn as it was");
 }
