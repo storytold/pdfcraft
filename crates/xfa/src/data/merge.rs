@@ -103,6 +103,48 @@ fn xfa_prefix(n: crate::xml::Node) -> Option<String> {
     n.namespaces().find(|ns| ns.uri() == XFA_DATA_NS).and_then(|ns| ns.name()).filter(|p| !p.is_empty()).map(str::to_string)
 }
 
+/// Write an inline picture into a leaf, keeping the element's qualified name, namespace
+/// declarations and ordinary attributes (including href). Nonempty content takes precedence
+/// over a retained reference. The transfer encoding describes the new bytes.
+fn picture_edit(src: &str, n: crate::xml::Node, content_type: &str, base64: &str) -> Option<Edit> {
+    let range = n.range();
+    let start = src.get(range.start..=start_tag_end(src, &range)?)?;
+    let craft_xml::Event::Start { name, attrs } = craft_xml::Options::default().events(start.as_bytes()).next().ok()?? else { return None };
+    let mut xml = craft_xml::Writer::new();
+    let mut tag = xml.tag(&name);
+    let mut has_type = false;
+    for (key, mut value) in attrs {
+        if let Some((prefix, local)) = key.split_once(':')
+            && n.lookup_namespace_uri(Some(prefix)) == Some(XFA_DATA_NS)
+        {
+            match local {
+                "contentType" => {
+                    value = content_type.to_string();
+                    has_type = true;
+                }
+                "transferEncoding" => value = "base64".into(),
+                _ => {}
+            }
+        }
+        tag = tag.attr(&key, value);
+    }
+    if !has_type {
+        let prefix = match n.namespaces().filter(|ns| ns.uri() == XFA_DATA_NS).find_map(|ns| ns.name()) {
+            Some(p) => p.to_string(),
+            None => {
+                let p = (0..=n.namespaces().len())
+                    .map(|i| if i == 0 { "xfa".into() } else { format!("xfa{i}") })
+                    .find(|p| n.lookup_namespace_uri(Some(p)).is_none())?;
+                tag = tag.attr(&format!("xmlns:{p}"), XFA_DATA_NS);
+                p
+            }
+        };
+        tag = tag.attr(&format!("{prefix}:contentType"), content_type);
+    }
+    tag.text(base64);
+    Some(Edit { start: range.start, end: range.end, text: xml.finish() })
+}
+
 fn merge(text: &str, within: Within, op: Op, warnings: &mut Vec<String>) -> Merged {
     let wants: &[Want] = match op {
         Op::Values(w) => w,
@@ -216,13 +258,11 @@ fn merge(text: &str, within: Within, op: Op, warnings: &mut Vec<String>) -> Merg
                     skipped(warnings, STRUCTURED, &path.iter().map(|(n, i)| format!("{n}[{i}]")).collect::<Vec<_>>().join("."));
                     return Merged::Failed;
                 }
-                let name = qname(src, &n.range()).unwrap_or("value").to_string();
-                let (ct, _) = escape(content_type);
-                let attr = match xfa_prefix(n) {
-                    Some(p) => format!("{p}:contentType=\"{ct}\""),
-                    None => format!("xmlns:xfa=\"{XFA_DATA_NS}\" xfa:contentType=\"{ct}\""),
+                let Some(edit) = picture_edit(src, n, content_type, base64) else {
+                    warnings.push("The XFA picture element could not be rewritten".into());
+                    return Merged::Failed;
                 };
-                edits.push(Edit { start: n.range().start, end: n.range().end, text: format!("<{name} {attr}>{base64}</{name}>") });
+                edits.push(edit);
             }
             Op::Remove(path) => {
                 // The element at `path`, with the whitespace before it.

@@ -170,8 +170,8 @@ pub fn render_into(doc: &mut Document) -> Result<Report, XfaError> {
         return Err(XfaError::Malformed("the XFA packets hold no template".into()));
     }
     let (mut tpl, mut parse_warnings) = parse(&packets.xdp)?;
-    parse_warnings.extend(linked_images::resolve(&mut tpl, doc));
-    let data = parse_datasets(&packets.xdp);
+    let mut data = parse_datasets(&packets.xdp);
+    parse_warnings.extend(linked_images::resolve_for(Some(&mut tpl), data.as_mut(), doc));
     let ov = overrides(doc);
     let laid = apply_overrides(&tpl, &ov);
     let mut form = layout::layout_with_overrides(&laid, data.as_ref(), &ov)?;
