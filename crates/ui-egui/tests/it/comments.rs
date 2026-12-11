@@ -4561,6 +4561,42 @@ fn the_panel_editor_follows_a_note_moved_to_another_page() {
     assert_eq!((*message, text.as_str()), (0, "Half typed"), "with what was typed");
 }
 
+/// Two pages: a note on page 1 with its pop-up, and an identical note on page 2. The landing page
+/// already holds a note that reads the same as the one being dragged.
+const TWIN_ON_THE_LANDING_PAGE: &[u8] = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [4 0 R 7 0 R] >> endobj
+4 0 obj << /Type /Annot /Subtype /Text /Rect [20 160 40 180] /C [1 0.85 0.2] /T (Ada) /Contents (Same) /Popup 7 0 R /Open true >> endobj
+5 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [6 0 R] >> endobj
+6 0 obj << /Type /Annot /Subtype /Text /Rect [20 60 40 80] /C [1 0.85 0.2] /T (Ada) /Contents (Same) >> endobj
+7 0 obj << /Type /Annot /Subtype /Popup /Rect [60 -250 280 150] /Parent 4 0 R /Open true >> endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+
+/// #9117 review: when the landing page already holds a note that reads the same, the moved one is
+/// the comment appended last, not the twin; its selection and drafts go there.
+#[test]
+fn a_moved_note_keeps_its_drafts_from_a_twin_on_the_landing_page() {
+    let mut h = harness_with_bytes(TWIN_ON_THE_LANDING_PAGE.to_vec(), |_| {});
+    let twin = comments(&h).into_iter().find(|a| a.page == 1 && a.contents.as_deref() == Some("Same")).expect("the twin");
+    let reply = h.query_all_by(|n| n.role() == Role::Button && n.label().as_deref() == Some("Reply")).next().expect("a reply button").rect();
+    click(&mut h, reply.center());
+    field(&h, "Reply").click();
+    h.run_steps(1);
+    field(&h, "Reply").type_text("Not posted");
+    h.run_steps(2);
+    let two = h.state().views[0].page_screen_rect(1).expect("page 2 on screen");
+    let grabbed = at(&h, 30.0, 170.0);
+    drag(&mut h, grabbed, two.center());
+    let primary = h.state().views[0].session.comments.primary().expect("a comment is selected");
+    assert_eq!(primary.0, 1, "on the page it joined");
+    assert!(primary.1 > twin.index, "the note that arrived, not the twin: {primary:?} against {:?}", (twin.page, twin.index));
+    let drafts = &h.state().views[0].session.comments.popup_drafts;
+    assert_eq!(drafts.keys().copied().collect::<Vec<_>>(), vec![primary], "its drafts went with it, not to the twin");
+    assert!(h.query_all_by(|n| shows_text(n, "Not posted")).next().is_some(), "the unposted reply is still in its box");
+}
+
 /// #9117 review: two nameless notes by one author read the same to a move's key comparison, so the
 /// place the moved one left now reads as its neighbour. Its window and drafts must still follow it,
 /// not stay on the neighbour.

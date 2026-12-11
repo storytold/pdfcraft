@@ -196,6 +196,8 @@ pub fn release_members(doc: &mut Document, kept: Vec<Object>, going: &HashSet<Ob
     for e in kept {
         match e.as_ref() {
             Some(r) => {
+                // An entry listed through an alias (`V -> R`) is the dictionary `R`.
+                let r = final_ref(doc, r);
                 let orphan = doc.get(r).as_dict().is_some_and(|d| orphaned(doc, d));
                 if orphan {
                     doc.update_dict(r, |d| {

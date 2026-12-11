@@ -123,13 +123,14 @@ fn select_after_edit(
         // A group moved together onto another page stays selected where its comments arrived; those already on
         // that page keep their places.
         Edit::Batch { edits, .. } if edits.iter().any(|e| matches!(e, Edit::MoveAnnotationToPage { page, to_page, .. } if page != to_page)) => {
-            let moved: std::collections::HashMap<(usize, usize), (usize, usize)> = moved_comments(edit, annots_before, info).into_iter().collect();
+            let moved = moved_comments(edit, annots_before, info);
+            let places = places_after_edit(annots_before, &info.annotations, &moved);
             let keys: Vec<(usize, usize)> = edits
                 .iter()
                 .filter_map(|e| match e {
-                    Edit::MoveAnnotation { page, index, .. } => Some((*page, *index)),
-                    Edit::MoveAnnotationToPage { page, index, to_page, .. } if page == to_page => Some((*page, *index)),
-                    Edit::MoveAnnotationToPage { page, index, .. } => moved.get(&(*page, *index)).copied(),
+                    Edit::MoveAnnotation { page, index, .. } | Edit::MoveAnnotationToPage { page, index, .. } => {
+                        places.get(&(*page, *index)).copied()
+                    }
                     _ => None,
                 })
                 .collect();
@@ -243,15 +244,9 @@ impl PdfCraftApp {
             }
             _ => Vec::new(),
         };
-        // The comments the pop-ups hold unsaved text or a drag for, to see afterwards whether
-        // their places still name them (pages may move, come or go).
-        let popups_before: Vec<pdfcraft_render::Annotation> = match (self.views.get(i), self.session.get(id)) {
-            (Some(v), Some(d)) => {
-                let keys = v.session.comments.popup_keys();
-                d.info.annotations.iter().filter(|a| keys.contains(&(a.page, a.index))).cloned().collect()
-            }
-            _ => Vec::new(),
-        };
+        // Every comment as it was, for the state keyed by place (drafts, the panel editor): a move
+        // can shift a comment that did not itself move, and that state must follow it too.
+        let annotations_before: Vec<pdfcraft_render::Annotation> = self.session.get(id).map(|d| d.info.annotations.clone()).unwrap_or_default();
         match self.session.apply(id, edit.clone()) {
             Ok(()) => {
                 let Some(doc) = self.session.get(id) else { return Ok(()) };
@@ -316,11 +311,14 @@ impl PdfCraftApp {
                 // is (a reply never posted cannot be recovered from the document). A deletion moves the pop-ups'
                 // state with its comments (`annotation_deleted`).
                 let moved_comments = moved_comments(&edit, &annots_before, info);
+                // Where every comment is now: the moved ones, and the ones a move shifted on their
+                // page. Drafts, windows and the panel editor follow that map.
+                let places = places_after_edit(&annotations_before, &info.annotations, &moved_comments);
                 if !matches!(edit, Edit::DeleteAnnotation { .. }) {
-                    view.session.comments.popups_after_edit(&popups_before, &info.annotations, &moved_comments);
+                    view.session.comments.popups_after_edit(&places);
                 }
                 // The panel's editor holds text the document does not yet: it goes with its comment.
-                view.session.comments.editor_after_move(editor_before, &moved_comments);
+                view.session.comments.editor_after_move(editor_before, &places);
                 // Keep the pages the user acted on selected, where they now are.
                 select_after_edit(view, &edit, info, &annots_before, self.quick_tool, across_pages);
                 if let (Some((target, ambiguous_before)), Edit::EditPageImage { page, .. }) = (target_arrange_image, &edit) {
@@ -1354,13 +1352,17 @@ fn redraw_comment_move(
 /// loses an entry too. A cross-page move only takes comments from a page, and appends them to the
 /// page it joins, so a page's count falls only when the move took one of its comments.
 fn pages_that_lost_comments(before: &[pdfcraft_render::Annotation], after: &[pdfcraft_render::Annotation]) -> Vec<usize> {
-    let mut pages: Vec<usize> = before.iter().map(|a| a.page).collect();
+    // One pass per list: a large commented document must not cost a full scan for every page.
+    let mut was: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+    for a in before {
+        *was.entry(a.page).or_default() += 1;
+    }
+    let mut now: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+    for a in after {
+        *now.entry(a.page).or_default() += 1;
+    }
+    let mut pages: Vec<usize> = was.into_iter().filter(|(page, count)| now.get(page).copied().unwrap_or(0) < *count).map(|(page, _)| page).collect();
     pages.sort_unstable();
-    pages.dedup();
-    pages.retain(|page| {
-        let count = |list: &[pdfcraft_render::Annotation]| list.iter().filter(|a| a.page == *page).count();
-        count(before) > count(after)
-    });
     pages
 }
 
@@ -1369,7 +1371,10 @@ fn pages_that_lost_comments(before: &[pdfcraft_render::Annotation], after: &[pdf
 /// in the order the batch moves them: so each is one of that page's new top-level comments, by index. That finds
 /// a comment a file names with `/NM` and one it does not alike. `before` are the document's comments before the
 /// edit.
-fn moved_comments(edit: &Edit, before: &[pdfcraft_render::Annotation], after: &pdfcraft_render::DocInfo) -> Vec<((usize, usize), (usize, usize))> {
+/// A comment's key before an edit and where it is after: `((page, index), (page, index))`.
+type CommentMove = ((usize, usize), (usize, usize));
+
+fn moved_comments(edit: &Edit, before: &[pdfcraft_render::Annotation], after: &pdfcraft_render::DocInfo) -> Vec<CommentMove> {
     let mut moves: Vec<(usize, usize, usize)> = Vec::new();
     let mut add = |page: usize, index: usize, to_page: usize| {
         if page != to_page {
@@ -1406,8 +1411,8 @@ fn moved_comments(edit: &Edit, before: &[pdfcraft_render::Annotation], after: &p
             let landed = after
                 .annotations
                 .iter()
-                .rev()
-                .find(|a| a.page == to_page && !a.is_reply() && !used.contains(&(a.page, a.index)) && reads_as_the_same_comment(was, a));
+                .filter(|a| a.page == to_page && !a.is_reply() && !used.contains(&(a.page, a.index)) && reads_as_the_same_comment(was, a))
+                .max_by_key(|a| a.index);
             if let Some(a) = landed {
                 used.insert((a.page, a.index));
                 out.push(((page, index), (a.page, a.index)));
@@ -1431,6 +1436,40 @@ fn reads_as_the_same_comment(before: &pdfcraft_render::Annotation, after: &pdfcr
         && before.state == after.state
         && (was.0 - now.0).abs() < 0.5
         && (was.1 - now.1).abs() < 0.5
+}
+
+/// Where each comment at a key before the edit is after it: the cross-page moves, and every
+/// comment whose place shifted on a page that lost an entry (a reply listed before it left).
+/// Entries are matched in `/Annots` order, so a comment that only moved up keeps its identity;
+/// a comment that is gone, or whose place now reads as another, has no entry.
+fn places_after_edit(
+    before: &[pdfcraft_render::Annotation],
+    after: &[pdfcraft_render::Annotation],
+    moves: &[CommentMove],
+) -> crate::comments::CommentPlaces {
+    let mut out: crate::comments::CommentPlaces = moves.iter().copied().collect();
+    let mut pages: Vec<usize> = before.iter().map(|a| a.page).chain(after.iter().map(|a| a.page)).collect();
+    pages.sort_unstable();
+    pages.dedup();
+    for page in pages {
+        let mut olds: Vec<&pdfcraft_render::Annotation> = before.iter().filter(|a| a.page == page).collect();
+        olds.sort_unstable_by_key(|a| a.index);
+        let mut news: Vec<&pdfcraft_render::Annotation> = after.iter().filter(|a| a.page == page).collect();
+        news.sort_unstable_by_key(|a| a.index);
+        let mut next = 0;
+        for old in olds {
+            if out.contains_key(&(page, old.index)) {
+                continue;
+            }
+            while next < news.len() && !reads_as_the_same_comment(old, news[next]) {
+                next += 1;
+            }
+            let Some(new) = news.get(next) else { break };
+            out.insert((page, old.index), (new.page, new.index));
+            next += 1;
+        }
+    }
+    out
 }
 
 fn comment_page(edit: &Edit) -> Option<usize> {

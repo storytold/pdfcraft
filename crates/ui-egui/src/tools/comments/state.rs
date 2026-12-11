@@ -119,7 +119,7 @@ impl CommentView {
 }
 
 /// Where an edit moved a comment to another page: its `(page, index)` before, and after.
-pub(crate) type CommentMove = ((usize, usize), (usize, usize));
+pub(crate) type CommentPlaces = HashMap<(usize, usize), (usize, usize)>;
 
 /// Per-document commenting state. The selection lives on [`Self::tool`] (`tool.selected`), the one store.
 #[derive(Default)]
@@ -361,12 +361,14 @@ impl CommentView {
     }
 
     /// A cross-page move carried the editor open on a comment: its place changed, its text did
-    /// not. `before` is that editor as it was (see [`Self::annotation_deleted`]) and `moves` what
-    /// the edit moved, so the unsaved text follows the comment instead of being dropped.
-    pub(crate) fn editor_after_move(&mut self, before: Option<(craft::review::ThreadId, usize, String)>, moves: &[CommentMove]) {
+    /// not. `before` is that editor as it was (see [`Self::annotation_deleted`]) and `places` says
+    /// where the comment is now, so the unsaved text follows it instead of being dropped.
+    pub(crate) fn editor_after_move(&mut self, before: Option<(craft::review::ThreadId, usize, String)>, places: &CommentPlaces) {
         let Some((thread, message, text)) = before else { return };
         let key = bridge::thread_key(thread);
-        if let Some(&(_, to)) = moves.iter().find(|(from, _)| *from == key) {
+        // Only a key that changed needs restoring: an edit that left the comment where it was keeps
+        // its editor open (or closed) as the rest of the application decided.
+        if let Some(to) = places.get(&key).filter(|to| **to != key) {
             self.panel.editing = Some((bridge::thread_id(to.0, to.1), message, text));
         }
     }
@@ -428,38 +430,18 @@ impl CommentView {
         })
     }
 
-    /// The comments the pop-ups hold unsaved text, a reply or a drag for, in page order.
-    pub(crate) fn popup_keys(&self) -> Vec<(usize, usize)> {
-        let mut keys: Vec<_> = self.popup_drafts.keys().copied().collect();
-        keys.sort_unstable();
-        keys
-    }
-
-    /// An edit other than a deletion just ran: `before` are the comments at [`Self::popup_keys`]
-    /// until then, `after` the document's annotations now, and `moves` the comments an edit carried to
-    /// another page, each from its key before to the key it has now. When pages moved, came or went, a
-    /// pop-up's (page, index) may now name another comment: what was typed in that pop-up and not saved,
-    /// and a window being dragged or resized, are dropped rather than written to whatever took its place
-    /// — except on a comment this edit moved, whose drafts and window go where it did (a reply never
-    /// posted cannot be recovered from the document).
-    pub(crate) fn popups_after_edit(&mut self, before: &[Annotation], after: &[Annotation], moves: &[CommentMove]) {
-        // The same comment: its kind, author and `/NM`, at that place before and after.
-        let who = |list: &[Annotation], k: (usize, usize)| {
-            list.iter().find(|a| (a.page, a.index) == k).map(|a| (a.subtype.clone(), a.author.clone(), a.name.clone()))
-        };
-        let kept = |p: usize, i: usize| who(before, (p, i)).is_some_and(|w| who(after, (p, i)) == Some(w));
-        let moved: HashMap<(usize, usize), (usize, usize)> = moves.iter().copied().collect();
-        // Where a comment at `key` is now: a moved comment goes where the edit says, even when the
-        // place it left now reads as the same comment (a neighbour of its kind, author and `/NM`
-        // shifted into it). One the edit kept stays, and one whose place reads differently is dropped.
-        let place = |key: (usize, usize)| match moved.get(&key) {
-            Some(&to) => Some(to),
-            None => kept(key.0, key.1).then_some(key),
-        };
+    /// An edit other than a deletion just ran. `places` says where each comment is now: a comment
+    /// moved to another page, and one whose place shifted on its page because an entry before it
+    /// left. What was typed in a pop-up and not saved, and a window being dragged or resized, follow
+    /// that map; one whose comment is gone drops them, rather than being written to whatever took
+    /// its place.
+    pub(crate) fn popups_after_edit(&mut self, places: &CommentPlaces) {
+        // Where each comment is now: the cross-page moves, and every comment whose place shifted
+        // because an entry before it left the page. One that is gone drops its drafts.
         let drafts: HashMap<(usize, usize), NoteDrafts> =
-            std::mem::take(&mut self.popup_drafts).into_iter().filter_map(|(key, d)| place(key).map(|to| (to, d))).collect();
+            std::mem::take(&mut self.popup_drafts).into_iter().filter_map(|(key, d)| places.get(&key).map(|to| (*to, d))).collect();
         let ids: HashMap<(usize, usize), u64> =
-            std::mem::take(&mut self.popup_ids).into_iter().filter_map(|(key, id)| place(key).map(|to| (to, id))).collect();
+            std::mem::take(&mut self.popup_ids).into_iter().filter_map(|(key, id)| places.get(&key).map(|to| (*to, id))).collect();
         self.popup_drafts = drafts;
         self.popup_ids = ids;
     }
