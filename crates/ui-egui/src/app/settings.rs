@@ -24,6 +24,7 @@ pub struct Layout {
     pub reload_changed_files: Option<bool>,
     pub update_check_at_start: Option<bool>,
     pub show_secured_notice: Option<bool>,
+    pub image_filename_captions: Option<bool>,
     pub text_links: Option<bool>,
     /// JSON text: the pinned folders.
     pub pinned_folders: Option<String>,
@@ -617,6 +618,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
             reload_changed_files: r.bool("reload_changed_files"),
             update_check_at_start: r.bool("update_check_at_start"),
             show_secured_notice: r.bool("show_secured_notice"),
+            image_filename_captions: r.bool("image_filename_captions"),
             text_links: r.bool("text_links"),
             pinned_folders: r.text("pinned_folders"),
             pinned_folders_collapsed: r.text("pinned_folders_collapsed"),

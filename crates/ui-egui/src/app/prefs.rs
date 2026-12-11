@@ -141,6 +141,7 @@ impl PdfCraftApp {
             reload_changed_files: Some(self.reload_changed_files),
             update_check_at_start: Some(self.update_check_at_start),
             show_secured_notice: Some(self.show_secured_notice),
+            image_filename_captions: Some(self.image_filename_captions),
             text_links: Some(self.text_links),
             pinned_folders: json_text(&self.pinned.folders),
             pinned_folders_collapsed: json_text(&self.pinned.collapsed),
@@ -354,6 +355,9 @@ impl PdfCraftApp {
         }
         if let Some(on) = s.update_check_at_start {
             self.update_check_at_start = on;
+        }
+        if let Some(on) = s.image_filename_captions {
+            self.image_filename_captions = on;
         }
         if let Some(on) = s.show_secured_notice {
             self.show_secured_notice = on;

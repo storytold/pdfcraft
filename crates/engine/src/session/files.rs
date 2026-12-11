@@ -1,5 +1,5 @@
 use super::{
-    Arc, CombineSource, Combined, DataFormat, DocId, EditError, Hairlines, HairlinesFixed, Hidden, ImagePage, ImageResolution,
+    Arc, CombineSource, Combined, DataFormat, DocId, EditError, Hairlines, HairlinesFixed, Hidden, ImageLayout, ImagePage, ImageResolution,
     LOW_RESOLUTION_PRINT_DPI, OptimizeReport, SaveOptions, Session, SourceKind, SplitPart, decode_text, guard, office_to_pdf, open_source,
     open_source_with, optimize, print, print_layer_states, print_raster, set_default_layer_state, source_kind, writable, write_full,
 };
@@ -42,7 +42,7 @@ impl Session {
         &self,
         images: &[(String, Vec<u8>)],
         resolution: ImageResolution,
-        page: ImagePage,
+        page: impl Into<ImageLayout>,
     ) -> Result<Arc<Vec<u8>>, EditError> {
         self.write_new(&pdfcraft_create::from_images_with(images, resolution, page)?)
     }
@@ -68,23 +68,33 @@ impl Session {
     /// An Office document runs LibreOffice ([`office_to_pdf`]), which takes seconds: keep it off
     /// the frame thread ([`Self::convert_to_pdf_inline`] there).
     pub fn convert_to_pdf(&self, name: &str, bytes: &Arc<Vec<u8>>) -> Result<(SourceKind, Arc<Vec<u8>>), EditError> {
-        self.convert(name, bytes, Office::Convert, ImagePage::Image)
+        self.convert(name, bytes, Office::Convert, ImageLayout::default())
     }
 
     /// [`Self::convert_to_pdf`], putting an image source on `page`. A PDF, text or Office source is
     /// unaffected: only an image is laid onto a sheet of a chosen size.
-    pub fn convert_to_pdf_with(&self, name: &str, bytes: &Arc<Vec<u8>>, page: ImagePage) -> Result<(SourceKind, Arc<Vec<u8>>), EditError> {
-        self.convert(name, bytes, Office::Convert, page)
+    pub fn convert_to_pdf_with(
+        &self,
+        name: &str,
+        bytes: &Arc<Vec<u8>>,
+        page: impl Into<ImageLayout>,
+    ) -> Result<(SourceKind, Arc<Vec<u8>>), EditError> {
+        self.convert(name, bytes, Office::Convert, page.into())
     }
 
     /// [`Self::convert_to_pdf`] for a caller on the frame thread, which must not wait seconds for
     /// LibreOffice: an Office document is refused, pointing to File ▸ Open, which converts it in
     /// the background.
     pub fn convert_to_pdf_inline(&self, name: &str, bytes: &Arc<Vec<u8>>) -> Result<(SourceKind, Arc<Vec<u8>>), EditError> {
-        self.convert(name, bytes, Office::Refuse, ImagePage::Image)
+        self.convert_to_pdf_inline_with(name, bytes, ImageLayout::default())
     }
 
-    fn convert(&self, name: &str, bytes: &Arc<Vec<u8>>, office: Office, page: ImagePage) -> Result<(SourceKind, Arc<Vec<u8>>), EditError> {
+    /// Convert a file picked for Create Multiple using the selected image-page options.
+    pub fn convert_to_pdf_inline_with(&self, name: &str, bytes: &Arc<Vec<u8>>, layout: ImageLayout) -> Result<(SourceKind, Arc<Vec<u8>>), EditError> {
+        self.convert(name, bytes, Office::Refuse, layout)
+    }
+
+    fn convert(&self, name: &str, bytes: &Arc<Vec<u8>>, office: Office, page: ImageLayout) -> Result<(SourceKind, Arc<Vec<u8>>), EditError> {
         let Some(kind) = source_kind(name, bytes) else {
             return Err(EditError::Source(format!(
                 "{name}: this file type can't be converted; use a PDF, an image, a .txt file or a Word, Excel or PowerPoint file"
@@ -125,7 +135,7 @@ impl Session {
 
     fn insert_source_with(&self, dest: DocId, name: &str, bytes: &Arc<Vec<u8>>, office: Office) -> Result<(usize, Arc<Vec<u8>>), EditError> {
         if !matches!(source_kind(name, bytes), Some(SourceKind::Pdf)) {
-            let (_, pdf) = self.convert(name, bytes, office, ImagePage::Image)?;
+            let (_, pdf) = self.convert(name, bytes, office, ImageLayout::default())?;
             return Ok((self.page_count_of(name, &pdf)?, pdf));
         }
         let src = crate::sources::open_source_into(name, bytes, self.cos(dest)?)?;
@@ -143,22 +153,32 @@ impl Session {
     /// returned as it is, unchecked (Combine reads it itself, with its password), as is a file
     /// named .pdf without a `%PDF-` header, which the reader may still open.
     pub fn as_pdf(&self, name: &str, bytes: &Arc<Vec<u8>>) -> Result<Arc<Vec<u8>>, EditError> {
-        self.as_pdf_with(name, bytes, Office::Convert)
+        self.as_pdf_with(name, bytes, Office::Convert, ImageLayout::default())
+    }
+
+    /// Prepare a Combine source with the requested layout for image inputs.
+    pub fn as_pdf_with_layout(&self, name: &str, bytes: &Arc<Vec<u8>>, layout: ImageLayout) -> Result<Arc<Vec<u8>>, EditError> {
+        self.as_pdf_with(name, bytes, Office::Convert, layout)
     }
 
     /// [`Self::as_pdf`] on the frame thread: Office documents are refused, as
     /// [`Self::convert_to_pdf_inline`] refuses them.
     pub fn as_pdf_inline(&self, name: &str, bytes: &Arc<Vec<u8>>) -> Result<Arc<Vec<u8>>, EditError> {
-        self.as_pdf_with(name, bytes, Office::Refuse)
+        self.as_pdf_inline_with_layout(name, bytes, ImageLayout::default())
     }
 
-    fn as_pdf_with(&self, name: &str, bytes: &Arc<Vec<u8>>, office: Office) -> Result<Arc<Vec<u8>>, EditError> {
+    /// Prepare a source for the Combine tab, including its preview, with the selected image options.
+    pub fn as_pdf_inline_with_layout(&self, name: &str, bytes: &Arc<Vec<u8>>, layout: ImageLayout) -> Result<Arc<Vec<u8>>, EditError> {
+        self.as_pdf_with(name, bytes, Office::Refuse, layout)
+    }
+
+    fn as_pdf_with(&self, name: &str, bytes: &Arc<Vec<u8>>, office: Office, layout: ImageLayout) -> Result<Arc<Vec<u8>>, EditError> {
         let pdf = match source_kind(name, bytes) {
             Some(SourceKind::Pdf) => true,
             Some(SourceKind::Image | SourceKind::Text | SourceKind::Office) => false,
             None => name.to_ascii_lowercase().ends_with(".pdf"),
         };
-        if pdf { Ok(bytes.clone()) } else { self.convert(name, bytes, office, ImagePage::Image).map(|(_, pdf)| pdf) }
+        if pdf { Ok(bytes.clone()) } else { self.convert(name, bytes, office, layout).map(|(_, pdf)| pdf) }
     }
 
     /// Reduce File Size: Acrobat's defaults (colour and grey images above 225 ppi to 150 ppi,
