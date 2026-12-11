@@ -600,9 +600,13 @@ impl PdfCraftApp {
         let (page, index) = self.views.get(i)?.session.comments.primary()?;
         let doc = self.session.get(id)?;
         let a = doc.info.annotations.iter().find(|a| a.page == page && a.index == index && a.subtype == "Stamp")?;
-        let (w, h) = (f64::from((a.rect[2] - a.rect[0]).abs()), f64::from((a.rect[3] - a.rect[1]).abs()));
-        let turned = doc.info.pages.get(page).is_some_and(|p| p.rotation % 180 == 90);
-        let size = if turned { [h, w] } else { [w, h] };
+        // Measured in view space, as placing lays the box out: points as the page is shown, after its /Rotate and
+        // /UserUnit.
+        let info = doc.info.pages.get(page)?;
+        let [r0, r1, r2, r3] = a.rect.map(f64::from);
+        let [x0, y0] = info.user_to_view_f64(r0, r1);
+        let [x1, y1] = info.user_to_view_f64(r2, r3);
+        let size = [(x1 - x0).abs(), (y1 - y0).abs()];
         size.iter().all(|v| STAMP_SIDES.contains(v)).then_some(size)
     }
 
