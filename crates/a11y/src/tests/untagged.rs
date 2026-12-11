@@ -137,7 +137,7 @@ fn a_form_holding_tagged_and_untagged_content_is_left_and_disclosed() {
     let done = mark_untagged_artifacts(&mut doc, &[]).unwrap();
     // Only the page's own rectangle: the form is not enclosed.
     assert_eq!(done.items, 1, "{done:?}");
-    assert!(done.notes.iter().any(|n| n.contains("tagged and untagged")), "{done:?}");
+    assert!(done.notes.iter().any(|n| n.contains("marked with an MCID beside unmarked content")), "{done:?}");
     let (_, text) = &contents(&doc)[0];
     assert!(text.find("/Artifact BMC") > text.find("/Fm Do"), "{text}");
 }
@@ -265,4 +265,42 @@ fn an_inline_image_split_across_two_streams_is_never_entered() {
     let marks = |t: &str| t.contains("BMC") || t.contains("EMC");
     assert!(first.split_once("BI").is_some_and(|(_, image)| !marks(image)), "{done:?} {after:?}");
     assert!(second.split_once("EI").is_some_and(|(image, _)| !marks(image)), "{done:?} {after:?}");
+}
+
+#[test]
+fn a_path_split_across_streams_inside_tagged_content_is_not_reported_as_left() {
+    let mut doc = tagged(&["/P <</MCID 0>> BDC 0 0 1 1 re", "f EMC 2 2 1 1 re f"], "", &[]);
+    let done = mark_untagged_artifacts(&mut doc, &[]).unwrap();
+    assert_eq!((done.sequences, done.items), (1, 1), "{done:?}");
+    assert!(!done.notes.iter().any(|n| n.contains("ended in the next")), "{done:?}");
+}
+
+#[test]
+fn an_image_with_an_indirect_subtype_and_a_struct_parent_is_never_enclosed() {
+    let image = STRUCT_IMAGE.replace("/Subtype /Image", "/Subtype 10 0 R");
+    let mut doc = tagged(&[&format!("{CLAIMED} /Im Do 0 0 1 1 re f")], "/Im 9 0 R", &[image, "/Image".into()]);
+    let done = mark_untagged_artifacts(&mut doc, &[]).unwrap();
+    assert_eq!((done.sequences, done.items), (1, 1), "{done:?}");
+    let (_, text) = &contents(&doc)[0];
+    assert!(text.find("/Artifact BMC") > text.find("/Im Do"), "{text}");
+}
+
+#[test]
+fn a_null_struct_parents_on_a_page_nothing_claims_is_not_a_tag() {
+    let mut doc = tagged(&["BT /F1 12 Tf 20 100 Td (Loose) Tj ET"], "", &[]);
+    doc.update_dict(ObjRef::new(4, 0), |p| p.set(b"StructParents".to_vec(), Object::Null)).unwrap();
+    doc.update_dict(ObjRef::new(5, 0), |e| e.set(b"K".to_vec(), Object::Array(Vec::new()))).unwrap();
+    let before = contents(&doc);
+    let done = mark_untagged_artifacts(&mut doc, &[0]).unwrap();
+    assert_eq!(done.skipped, [SkippedPage { page: 0, reason: NO_TAGS.into() }], "{done:?}");
+    assert_eq!(contents(&doc), before);
+}
+
+#[test]
+fn a_page_with_a_dangling_content_entry_is_skipped() {
+    let mut doc = tagged(&[&format!("{CLAIMED} 0 0 1 1 re f")], "", &[]);
+    let entries = Object::Array(vec![Object::Ref(ObjRef::new(8, 0)), Object::Ref(ObjRef::new(99, 0))]);
+    doc.update_dict(ObjRef::new(4, 0), |p| p.set(b"Contents".to_vec(), entries)).unwrap();
+    let done = mark_untagged_artifacts(&mut doc, &[]).unwrap();
+    assert!(done.marked.is_empty() && done.skipped.iter().any(|s| s.page == 0), "{done:?}");
 }
