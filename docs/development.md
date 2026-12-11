@@ -46,6 +46,24 @@ pdfcraft-cli ui --control 4242 --control-token-file /path/to/token state
 `ui.state.comment_tool_pinned` reports the boolean. `ui.set` accepts `true` or `false` and refuses
 other values before changing the preference. This changes interface settings only.
 
+## Comment defaults for one window
+
+A review tool can set the colours used for hand markup through the opt-in UI control channel.
+For example, send this request to a review window before marking up the document.
+
+```json
+{"method":"ui.set","params":{"key":"comment-styles","value":{"highlight":{"color":"#FFEF00"},"cloud":{"color":"#E32222","width":1.5}}}}
+```
+
+`ui.state.comment_styles` lists the tool names and their effective properties. Colours use
+`#RRGGBB`. Opacity ranges from 0.1 to 1. Where supported, width is in PDF points and
+`fill` takes a colour or `null` for no fill. Subsequent requests change only the supplied
+properties. An invalid property or tool rejects the entire request.
+
+Overrides and later style changes to those tools stay in this window. Other tools continue to
+use personal preferences. Send `null` as the value of `comment-styles` to restore all personal
+defaults, or close the window.
+
 ## Interface appearance
 
 Display theme saves System, Light or Dark separately from the palette currently drawn. New
