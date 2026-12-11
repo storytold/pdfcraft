@@ -5404,7 +5404,7 @@ fn the_format_panel_takes_any_scale_and_character_spacing() {
     assert_eq!(extras(&h), Some((80.0, 0.0)));
     type_in(&mut h, "Horizontal scale", "250");
     assert_eq!(extras(&h), Some((250.0, 0.0)));
-    type_in(&mut h, "Character spacing", "0.25");
+    type_in(&mut h, "Character spacing", &crate::support::typed_decimal(0.25, 2));
     assert_eq!(extras(&h), Some((250.0, 0.25)));
     type_in(&mut h, "Character spacing", "-2");
     assert_eq!(extras(&h), Some((250.0, -2.0)));
@@ -5441,7 +5441,7 @@ fn typed_small_coloured_text_size_survives_save_and_reopen() {
     h.get_by_role_and_label(Role::SpinButton, "Font size").focus();
     h.run_steps(2);
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
-    h.event(egui::Event::Text("6.5".into()));
+    h.event(egui::Event::Text(crate::support::typed_decimal(6.5, 1)));
     h.run_steps(1);
     h.key_press(Key::Enter);
     h.run_steps(4);
@@ -8855,15 +8855,17 @@ fn dragging_the_rotate_knob_past_the_page_edge_turns_the_picture() {
     assert_eq!(h.state().session.get(id).unwrap().can_undo(), Some("Rotate image"));
 }
 
-/// Organize pages has Acrobat's panel whenever the grid shows, however it was opened, and the
-/// panel's Close ends Organize: the grid closes and All tools comes back.
+/// Organize pages has Acrobat's panel whenever the grid shows, however it was opened. Its header
+/// keeps only the dock close control, and the grid's Close ends Organize and restores All tools.
 #[test]
 fn organize_panel_comes_with_the_grid_and_closes_it() {
     let mut h = organize(3);
     h.get_by_label("Insert");
     h.get_by_label("Bates numbering");
     h.get_by_label("Page properties");
-    h.get_by_label("Close panel").click();
+    assert!(h.query_by_label("Close panel").is_none(), "the panel header has no duplicate close control");
+    h.get_by_label("Close All tools");
+    h.get_all_by_label("Close").last().expect("the grid Close button").click();
     h.run_steps(3);
     assert!(!h.state().views[0].organize, "Close ends Organize");
     assert_eq!(h.state().left, pdfcraft_ui_egui::LeftPanel::AllTools);
