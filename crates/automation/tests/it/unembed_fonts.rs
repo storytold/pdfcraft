@@ -93,6 +93,8 @@ fn unembedding_shrinks_the_saved_file_and_keeps_the_text() {
 
     let missing = a.call("doc_unembed_fonts", &json!({ "doc": doc, "fonts": ["Missing"] }));
     assert!(matches!(missing, Err(ToolError::Failed(_))), "a name no font has must fail: {missing:?}");
+    let none = call(&mut a, "doc_unembed_fonts", json!({ "doc": doc, "dry_run": true, "fonts": ["Missing"] }));
+    assert_eq!(none["loses_conformance"], json!([]), "a plan that unembeds nothing loses no conformance: {none}");
 
     let done = call(&mut a, "doc_unembed_fonts", json!({ "doc": doc, "fonts": ["Bookish"] }));
     assert_eq!(done["unembedded"], 1, "{done}");

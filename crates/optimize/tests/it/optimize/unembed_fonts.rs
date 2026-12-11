@@ -120,7 +120,12 @@ fn fonts_a_substitute_cannot_stand_in_for_keep_their_programs() {
         ("Type0", 32, None, true, Outcome::Refused(Refusal::Composite)),
         ("TrueType", 4, None, true, Outcome::Refused(Refusal::SymbolicEncoding)),
         ("Type1", 32, Some("WinAnsiEncoding"), false, Outcome::Refused(Refusal::NoWidths)),
-        ("TrueType", 4, Some("WinAnsiEncoding"), true, Outcome::Unembed),
+        // A symbolic TrueType font draws through its program's cmap whatever its /Encoding says.
+        ("TrueType", 4, Some("WinAnsiEncoding"), true, Outcome::Refused(Refusal::SymbolicTrueType)),
+        // A Type 1 font without an /Encoding uses its program's built-in encoding.
+        ("Type1", 32, None, true, Outcome::Refused(Refusal::ImplicitBaseEncoding)),
+        ("Type1", 4, Some("WinAnsiEncoding"), true, Outcome::Unembed),
+        ("TrueType", 32, None, true, Outcome::Unembed),
     ];
     let mut fonts = Vec::new();
     for (i, (subtype, flags, encoding, widths, want)) in cases.into_iter().enumerate() {
@@ -170,6 +175,18 @@ fn a_program_another_font_still_uses_is_not_counted_as_freed() {
     assert_eq!(first.outcome, Outcome::Unembed);
     assert!(!first.freed && report.bytes_freed == 0, "a program the symbolic font still draws with was counted as freed");
     assert!(dict(&doc, fd2).contains(b"FontFile2"));
+}
+
+#[test]
+fn a_program_another_entry_of_its_descriptor_still_refers_to_is_not_counted_as_freed() {
+    let mut doc = Document::new_empty();
+    let (f, fd) = simple(&mut doc, "Kept", 5000);
+    let p = dict(&doc, fd).reference(b"FontFile2").unwrap();
+    doc.update_dict(fd, |d| d.set(b"PrivateProgram".to_vec(), Object::Ref(p))).unwrap();
+    text_page(&mut doc, &[("F1", f)]);
+    let report = unembed(&mut doc, &Request::default()).unwrap();
+    assert_eq!(report.unembedded(), 1);
+    assert!(!report.fonts[0].freed && report.bytes_freed == 0, "a program /PrivateProgram still refers to was counted as freed");
 }
 
 #[test]

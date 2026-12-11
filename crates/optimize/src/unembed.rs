@@ -5,8 +5,10 @@
 //! encoding is unembedded. Every other font is listed with the reason it stays:
 //! - Type 3 fonts draw with content streams, and composite fonts reach glyphs by CID, which no
 //!   installed font is guaranteed to share;
-//! - a symbolic font without a standard encoding uses the program's own built-in encoding, which
-//!   leaves with the program;
+//! - a symbolic font without a standard encoding, and a Type 1 font without one, use the
+//!   program's own built-in encoding, which leaves with the program;
+//! - a symbolic TrueType font reaches glyphs through the program's `cmap` whatever its
+//!   `/Encoding` says (§9.6.5.4);
 //! - a font whose `/Differences` names a glyph outside the standard Latin character set
 //!   (Annex D) has codes only its program can resolve;
 //! - a font without `/Widths` would be laid out with the substitute's widths;
@@ -20,7 +22,9 @@
 //! unless asked to keep it, since a tagged name matches no installed font.
 //!
 //! The program itself goes on the next full save, once nothing refers to it; one shared with a
-//! font that stays is kept, and not counted as freed. PDF/A and PDF/X require embedded fonts.
+//! font that stays, or referred to by any other entry, is kept, and not counted as freed. Each
+//! program is decoded once per plan, all of them within [`MAX_DECODED`] together. PDF/A and
+//! PDF/X require embedded fonts.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -53,6 +57,7 @@ pub enum Refusal {
     Type3,
     Composite,
     SymbolicEncoding,
+    SymbolicTrueType,
     ImplicitBaseEncoding,
     NonstandardGlyphNames,
     NoWidths,
@@ -70,6 +75,7 @@ impl Refusal {
             Self::Type3 => "type3",
             Self::Composite => "composite",
             Self::SymbolicEncoding => "symbolic-encoding",
+            Self::SymbolicTrueType => "symbolic-truetype",
             Self::ImplicitBaseEncoding => "implicit-base-encoding",
             Self::NonstandardGlyphNames => "nonstandard-glyph-names",
             Self::NoWidths => "no-widths",
@@ -87,12 +93,13 @@ impl Refusal {
             Self::Type3 => "a Type 3 font draws its glyphs with content in the file",
             Self::Composite => "a composite font reaches its glyphs by CID, which a substitute need not share",
             Self::SymbolicEncoding => "a symbolic font without a standard encoding uses the program's own encoding",
+            Self::SymbolicTrueType => "a symbolic TrueType font draws through its program's own character map, whatever its /Encoding",
             Self::ImplicitBaseEncoding => {
-                "its /Encoding names no standard encoding, directly or as /BaseEncoding, so its codes start from the program's own"
+                "it names no standard encoding, as /Encoding or its /BaseEncoding, so its codes start from the program's own"
             }
             Self::NonstandardGlyphNames => "its /Differences names glyphs outside the standard Latin set, which only its program can resolve",
             Self::NoWidths => "without /Widths the text would take the substitute's widths",
-            Self::ProgramUnreadable => "its font program or descriptor can't be read",
+            Self::ProgramUnreadable => "its font program or descriptor can't be read within the decoding limit",
             Self::UnknownSubtype => "its font type isn't one that can be substituted",
             Self::FontNotIndirect => "the font is written directly in a resource dictionary",
             Self::DescriptorNotIndirect => "its descriptor is written directly in the font",
@@ -192,6 +199,35 @@ struct Candidate {
     bytes: u64,
 }
 
+/// Program checks for one plan: each program is decoded once, and all of them together decode at
+/// most `budget` bytes.
+struct Reader {
+    checked: HashMap<ObjRef, Option<u64>>,
+    budget: usize,
+}
+
+impl Reader {
+    fn new(budget: usize) -> Self {
+        Self { checked: HashMap::new(), budget }
+    }
+
+    /// The stored size of `program`, when it is a stream that decodes within what is left.
+    fn stored_size(&mut self, doc: &Document, program: ObjRef) -> Option<u64> {
+        if let Some(size) = self.checked.get(&program) {
+            return *size;
+        }
+        let size = match &*doc.get(program) {
+            Object::Stream(s) => s.decoded_within(self.budget).ok().map(|d| {
+                self.budget = self.budget.saturating_sub(d.len());
+                s.raw.len() as u64
+            }),
+            _ => None,
+        };
+        self.checked.insert(program, size);
+        size
+    }
+}
+
 /// A change [`unembed`] makes.
 struct Change {
     font: ObjRef,
@@ -199,12 +235,15 @@ struct Change {
     rename: Option<String>,
 }
 
+/// The objects that refer to one object, and how many times each does.
+type Referrers = HashMap<Option<u32>, u32>;
+
 /// The fonts the document uses, and which objects refer to each object.
 #[derive(Default)]
 struct Census {
     /// For each object the trailer reaches, the objects whose values refer to it (`None` for
-    /// the trailer).
-    referrers: HashMap<u32, HashSet<Option<u32>>>,
+    /// the trailer), with how many references each holds.
+    referrers: HashMap<u32, Referrers>,
     fonts: BTreeSet<ObjRef>,
     /// Fonts written directly in a resource dictionary.
     direct: Vec<Dict>,
@@ -231,7 +270,8 @@ fn census(doc: &Document) -> Census {
     while let Some((obj, holder, how)) = stack.pop() {
         match obj {
             Object::Ref(r) => {
-                c.referrers.entry(r.num).or_default().insert(holder);
+                let count = c.referrers.entry(r.num).or_default().entry(holder).or_default();
+                *count = count.saturating_add(1);
                 let target = doc.get(r);
                 let dict = match &*target {
                     Object::Dict(d) => Some(d),
@@ -274,12 +314,12 @@ fn text(d: &Dict, key: &[u8]) -> String {
 }
 
 /// Whether `font` can be unembedded, and where its program is.
-fn classify(doc: &Document, font: &Dict) -> Result<Candidate, (Outcome, u64)> {
+fn classify(doc: &Document, reader: &mut Reader, font: &Dict) -> Result<Candidate, (Outcome, u64)> {
     let refused = |r| Err((Outcome::Refused(r), 0));
     match font.name(b"Subtype") {
         Some(b"Type3") => return refused(Refusal::Type3),
         Some(b"Type0" | b"CIDFontType0" | b"CIDFontType2") => {
-            return Err((Outcome::Refused(Refusal::Composite), composite_program_bytes(doc, font)));
+            return Err((Outcome::Refused(Refusal::Composite), composite_program_bytes(doc, reader, font)));
         }
         Some(b"Type1" | b"MMType1" | b"TrueType") => {}
         _ => return refused(Refusal::UnknownSubtype),
@@ -296,10 +336,7 @@ fn classify(doc: &Document, font: &Dict) -> Result<Candidate, (Outcome, u64)> {
     let Some(value) = PROGRAM_KEYS.iter().find_map(|k| fd.get(k)) else { return Err((Outcome::NotEmbedded, 0)) };
     let Some(program) = value.as_ref() else { return refused(Refusal::ProgramUnreadable) };
     // A program that doesn't decode can't be shown to be one a substitute replaces.
-    let bytes = match &*doc.get(program) {
-        Object::Stream(s) if s.decoded_within(MAX_DECODED).is_ok() => s.raw.len() as u64,
-        _ => return refused(Refusal::ProgramUnreadable),
-    };
+    let Some(bytes) = reader.stored_size(doc, program) else { return refused(Refusal::ProgramUnreadable) };
     // Refusals from here on still report the size of the program the font keeps.
     let refused = |r| Err((Outcome::Refused(r), bytes));
     if doc.resolve(font.get(b"Widths").unwrap_or(&Object::Null)).as_array().is_none() {
@@ -311,21 +348,26 @@ fn classify(doc: &Document, font: &Dict) -> Result<Candidate, (Outcome, u64)> {
     let symbolic = fd.get(b"Flags").map(|f| doc.resolve(f)).and_then(|f| f.as_int()).is_some_and(|f| f & SYMBOLIC != 0);
     // Without a standard base, an /Encoding dictionary's codes start from the program's own
     // encoding while it is embedded and from the standard one once it is gone (§9.6.5.1).
+    // A Type 1 font without one uses its program's built-in encoding (§9.6.5.2).
     let encoding = font.get(b"Encoding");
+    let truetype = font.name(b"Subtype") == Some(&b"TrueType"[..]);
     if !standard_encoding(doc, encoding) {
         if symbolic {
             return refused(Refusal::SymbolicEncoding);
         }
-        if encoding.is_some() {
+        if encoding.is_some() || !truetype {
             return refused(Refusal::ImplicitBaseEncoding);
         }
+    }
+    if symbolic && truetype {
+        return refused(Refusal::SymbolicTrueType);
     }
     Ok(Candidate { descriptor, program, bytes })
 }
 
 /// The stored size of a composite font's program: a `Type0` font keeps it in its descendant
 /// font's descriptor (§9.7.6), a CIDFont in its own. 0 when there is none or it can't be read.
-fn composite_program_bytes(doc: &Document, font: &Dict) -> u64 {
+fn composite_program_bytes(doc: &Document, reader: &mut Reader, font: &Dict) -> u64 {
     let descendant = font.get(b"DescendantFonts").map(|k| doc.resolve(k));
     let first = descendant.as_deref().and_then(Object::as_array).and_then(|a| a.first()).map(|f| doc.resolve(f));
     let cid = match &first {
@@ -335,10 +377,7 @@ fn composite_program_bytes(doc: &Document, font: &Dict) -> u64 {
     };
     let fd = cid.and_then(|c| c.get(b"FontDescriptor")).map(|d| doc.resolve(d));
     let program = fd.as_deref().and_then(Object::as_dict).and_then(|d| PROGRAM_KEYS.iter().find_map(|k| d.get(k)));
-    match program.map(|p| doc.resolve(p)).as_deref() {
-        Some(Object::Stream(s)) if s.decoded_within(MAX_DECODED).is_ok() => s.raw.len() as u64,
-        _ => 0,
-    }
+    program.and_then(Object::as_ref).and_then(|p| reader.stored_size(doc, p)).unwrap_or(0)
 }
 
 /// A standard encoding, by name or as an encoding dictionary's `/BaseEncoding` (§9.6.5).
@@ -372,13 +411,13 @@ fn selected(name: &str, request: &Request) -> bool {
 }
 
 /// Drop targets whose descriptor something other than a target refers to, until none is left.
-fn settle(targets: &mut BTreeMap<ObjRef, Candidate>, referrers: &HashMap<u32, HashSet<Option<u32>>>) -> Vec<ObjRef> {
+fn settle(targets: &mut BTreeMap<ObjRef, Candidate>, referrers: &HashMap<u32, Referrers>) -> Vec<ObjRef> {
     let mut dropped = Vec::new();
     loop {
         let nums: HashSet<u32> = targets.keys().map(|r| r.num).collect();
         let shared: Vec<ObjRef> = targets
             .iter()
-            .filter(|(_, c)| referrers.get(&c.descriptor.num).is_none_or(|from| from.iter().any(|h| !h.is_some_and(|h| nums.contains(&h)))))
+            .filter(|(_, c)| referrers.get(&c.descriptor.num).is_none_or(|from| from.keys().any(|h| !h.is_some_and(|h| nums.contains(&h)))))
             .map(|(f, _)| *f)
             .collect();
         if shared.is_empty() {
@@ -391,8 +430,26 @@ fn settle(targets: &mut BTreeMap<ObjRef, Candidate>, referrers: &HashMap<u32, Ha
     }
 }
 
+/// How many of `descriptor`'s program keys refer to `program`: the references unembedding removes.
+fn program_edges(doc: &Document, descriptor: ObjRef, program: ObjRef) -> u32 {
+    let fd = doc.get(descriptor);
+    let keys = fd.as_dict().map_or(0, |d| PROGRAM_KEYS.iter().filter(|k| d.get(k).and_then(Object::as_ref) == Some(program)).count());
+    u32::try_from(keys).unwrap_or(u32::MAX)
+}
+
+/// Whether unembedding the target descriptors removes every reference to `program`.
+fn freed(doc: &Document, from: Option<&Referrers>, descriptors: &HashMap<u32, ObjRef>, program: ObjRef) -> bool {
+    from.is_some_and(|from| from.iter().all(|(h, n)| h.and_then(|h| descriptors.get(&h)).is_some_and(|d| program_edges(doc, *d, program) == *n)))
+}
+
 fn build(doc: &Document, request: &Request) -> (Plan, Vec<Change>) {
+    build_within(doc, request, MAX_DECODED)
+}
+
+/// [`build`], decoding at most `budget` bytes of font programs in all.
+fn build_within(doc: &Document, request: &Request, budget: usize) -> (Plan, Vec<Change>) {
     let c = census(doc);
+    let mut reader = Reader::new(budget);
     let mut fonts = Vec::new();
     let mut targets = BTreeMap::new();
     for &r in &c.fonts {
@@ -407,7 +464,7 @@ fn build(doc: &Document, request: &Request) -> (Plan, Vec<Change>) {
             program_bytes: bytes,
             freed: false,
         };
-        match classify(doc, d) {
+        match classify(doc, &mut reader, d) {
             Ok(cand) if selected(&text(d, b"BaseFont"), request) => {
                 targets.insert(r, cand);
                 fonts.push(entry(Outcome::Unembed, cand.bytes));
@@ -417,7 +474,7 @@ fn build(doc: &Document, request: &Request) -> (Plan, Vec<Change>) {
         }
     }
     let dropped = settle(&mut targets, &c.referrers);
-    let descriptors: HashSet<u32> = targets.values().map(|t| t.descriptor.num).collect();
+    let descriptors: HashMap<u32, ObjRef> = targets.values().map(|t| (t.descriptor.num, t.descriptor)).collect();
     let mut counted = HashSet::new();
     let mut bytes_freed = 0u64;
     let mut changes = Vec::new();
@@ -428,8 +485,7 @@ fn build(doc: &Document, request: &Request) -> (Plan, Vec<Change>) {
             continue;
         }
         let Some(t) = targets.get(&r) else { continue };
-        let from = c.referrers.get(&t.program.num);
-        f.freed = from.is_some_and(|from| from.iter().all(|h| h.is_some_and(|h| descriptors.contains(&h))));
+        f.freed = freed(doc, c.referrers.get(&t.program.num), &descriptors, t.program);
         if f.freed && counted.insert(t.program.num) {
             bytes_freed = bytes_freed.saturating_add(t.bytes);
         }
@@ -440,7 +496,7 @@ fn build(doc: &Document, request: &Request) -> (Plan, Vec<Change>) {
         changes.push(Change { font: r, descriptor: t.descriptor, rename: f.renamed_to.clone() });
     }
     fonts.extend(c.direct.iter().map(|d| {
-        let (outcome, program_bytes) = match classify(doc, d) {
+        let (outcome, program_bytes) = match classify(doc, &mut reader, d) {
             Ok(cand) => (Outcome::Refused(Refusal::FontNotIndirect), cand.bytes),
             Err(refused) => refused,
         };
@@ -449,4 +505,65 @@ fn build(doc: &Document, request: &Request) -> (Plan, Vec<Change>) {
     let all: Vec<&str> = fonts.iter().map(|f| f.name.as_str()).collect();
     let unmatched = request.fonts.iter().flatten().filter(|n| !all.iter().any(|a| a == n || strip_subset_tag(a) == n.as_str())).cloned().collect();
     (Plan { fonts, unmatched, bytes_freed }, changes)
+}
+
+#[cfg(test)]
+mod tests {
+    use pdfcraft_cos::Stream;
+
+    use super::*;
+
+    /// What each test program decodes to.
+    const DECODED: usize = 1000;
+
+    fn font(doc: &mut Document, name: &str, program: ObjRef) -> ObjRef {
+        let fd = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("FontDescriptor")),
+            (b"FontName".to_vec(), Object::name(name)),
+            (b"Flags".to_vec(), Object::Int(32)),
+            (b"FontFile2".to_vec(), Object::Ref(program)),
+        ])));
+        doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Font")),
+            (b"Subtype".to_vec(), Object::name("TrueType")),
+            (b"BaseFont".to_vec(), Object::name(name)),
+            (b"Widths".to_vec(), Object::Array(vec![500.into()])),
+            (b"Encoding".to_vec(), Object::name("WinAnsiEncoding")),
+            (b"FontDescriptor".to_vec(), Object::Ref(fd)),
+        ])))
+    }
+
+    /// One WinAnsi TrueType font per entry of `programs`, drawing with the program of that index.
+    fn document(programs: &[usize]) -> Document {
+        let mut doc = Document::new_empty();
+        let count = programs.iter().max().map_or(0, |m| m + 1);
+        let streams: Vec<ObjRef> = (0..count).map(|_| doc.add(Object::Stream(Stream::flate(Dict::new(), &[7u8; DECODED])))).collect();
+        let mut fonts = Dict::new();
+        for (i, p) in programs.iter().enumerate() {
+            let f = font(&mut doc, &format!("Font{i}"), streams[*p]);
+            fonts.set(format!("F{i}").into_bytes(), Object::Ref(f));
+        }
+        let resources = Dict::from_iter([(b"Font".to_vec(), Object::Dict(fonts))]);
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |d| d.set(b"Resources".to_vec(), Object::Dict(resources))).unwrap();
+        doc
+    }
+
+    fn outcomes(doc: &Document, budget: usize) -> Vec<Outcome> {
+        build_within(doc, &Request::default(), budget).0.fonts.iter().map(|f| f.outcome).collect()
+    }
+
+    #[test]
+    fn a_program_many_fonts_share_is_decoded_once() {
+        let doc = document(&[0, 0, 0]);
+        assert_eq!(outcomes(&doc, DECODED + DECODED / 2), [Outcome::Unembed; 3]);
+    }
+
+    #[test]
+    fn distinct_programs_decode_within_one_budget() {
+        let doc = document(&[0, 1]);
+        let got = outcomes(&doc, DECODED + DECODED / 2);
+        assert!(got.contains(&Outcome::Unembed), "{got:?}");
+        assert!(got.contains(&Outcome::Refused(Refusal::ProgramUnreadable)), "the second program decoded past the budget: {got:?}");
+    }
 }

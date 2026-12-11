@@ -52,7 +52,8 @@ impl Automation {
         let dry_run = a.opt_bool("dry_run")?.unwrap_or(false);
         let doc = self.doc(a)?;
         let plan = doc.unembed_fonts_plan(&Request { fonts: names.clone(), keep_subset_tag });
-        let loses = declared_conformance(doc);
+        // A plan that unembeds nothing keeps the declared conformance.
+        let loses = if plan.unembedded() == 0 { Vec::new() } else { declared_conformance(doc) };
         let mut out = json!({
             "dry_run": dry_run,
             "unembedded": plan.unembedded(),
