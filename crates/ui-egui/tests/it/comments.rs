@@ -669,6 +669,26 @@ fn selected_text_menu_does_not_spawn_when_using_comment_box() {
 }
 
 #[test]
+fn selection_toolbar_labels_show_on_actions_and_copy_the_selected_text() {
+    let (mut h, clipboard) = harness_copying(|_| {});
+    support::wait_until(&mut h, "page text", |app| app.views[0].has_page_text(0));
+    h.state_mut().views[0].select_text(0, 4, 8);
+    h.run_steps(3);
+    let icons = h.get_by_label("Add comment").rect().width();
+    h.set_option("selection-toolbar-style", "text").unwrap();
+    h.run_steps(3);
+    let text = h.get_by_label("Add comment").rect().width();
+    assert!(text > icons, "the action shows its label");
+    h.set_option("selection-toolbar-style", "icons-and-text").unwrap();
+    h.run_steps(3);
+    assert!(h.get_by_label("Add comment").rect().width() > text, "the icon and label are both visible");
+    let selected = h.state().views[0].selected_text().unwrap();
+    h.get_by_role_and_label(Role::Group, "Selection").get_by_role_and_label(Role::Button, "Copy").click();
+    support::wait_until(&mut h, "copy from the labeled toolbar", |_| clipboard.copied().is_some());
+    assert_eq!(clipboard.copied(), Some(selected));
+}
+
+#[test]
 fn focusing_selection_toolbar_button_does_not_hide_the_toolbar() {
     let mut h = harness(|_| {});
     h.state_mut().views[0].select_text(0, 4, 8);

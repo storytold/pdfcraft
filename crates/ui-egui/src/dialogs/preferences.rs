@@ -23,6 +23,7 @@ use egui::Ui;
 use crate::PdfCraftApp;
 use crate::canvas::{Fit, PageDisplay, ViewDefaults};
 use crate::colour_picker::PickerHost;
+use crate::comments::SelectionBarStyle;
 use crate::i18n::{self, Lang};
 use crate::scroll_speed::ScrollSpeed;
 use crate::state::Mode;
@@ -233,6 +234,7 @@ struct PrefsDraft {
     /// The view controls sit in a bar above the document, not in the rail.
     controls_top: bool,
     animation: MotionChoice,
+    selection_bar_style: SelectionBarStyle,
     reopen_last_session: bool,
     restore_last_view: bool,
     reload_changed_files: bool,
@@ -274,6 +276,7 @@ impl PrefsDraft {
             rail_right: app.rail_side != DockSide::Start,
             controls_top: app.rail_controls_top,
             animation: app.animation_effects,
+            selection_bar_style: app.comment_prefs.selection_bar_style,
             reopen_last_session: app.reopen_last_session,
             restore_last_view: app.restore_last_view,
             reload_changed_files: app.reload_changed_files,
@@ -319,6 +322,7 @@ impl PrefsDraft {
             rail_right: true,
             controls_top: false,
             animation: MotionChoice::System,
+            selection_bar_style: SelectionBarStyle::default(),
             reopen_last_session: false,
             restore_last_view: true,
             reload_changed_files: true,
@@ -394,6 +398,14 @@ impl PdfCraftApp {
         self.rail_controls_top = top;
         if let Some(prefs) = self.preferences.as_mut() {
             prefs.draft.controls_top = top;
+        }
+    }
+
+    /// Keep a live automation change when another preference is applied in the open window.
+    pub(crate) fn set_selection_bar_style(&mut self, style: SelectionBarStyle) {
+        self.comment_prefs.selection_bar_style = style;
+        if let Some(prefs) = &mut self.preferences {
+            prefs.draft.selection_bar_style = style;
         }
     }
 
@@ -556,6 +568,20 @@ fn controls_table<'a>() -> Table<'a, bool> {
     vec![(false, "rail", tl!("In the rail")), (true, "top", tl!("In a bar at the top"))]
 }
 
+fn selection_bar_table<'a>() -> Table<'a, SelectionBarStyle> {
+    SelectionBarStyle::CHOICES
+        .into_iter()
+        .map(|(style, key)| {
+            let label = match style {
+                SelectionBarStyle::Icons => tl!("Icons only"),
+                SelectionBarStyle::Text => tl!("Text labels only"),
+                SelectionBarStyle::IconsAndText => tl!("Icons with text labels"),
+            };
+            (style, key, label)
+        })
+        .collect()
+}
+
 fn animation_table<'a>() -> Table<'a, MotionChoice> {
     vec![
         (MotionChoice::System, "system", tl_ctx!("animation effects", "Use system setting")),
@@ -667,6 +693,9 @@ impl PreferencesModel for Prefs<'_> {
             ("general.rail_side", PrefValue::Choice(id)) => d.rail_right = lookup(&side_table(), &id).unwrap_or(d.rail_right),
             ("general.rail_controls", PrefValue::Choice(id)) => d.controls_top = lookup(&controls_table(), &id).unwrap_or(d.controls_top),
             ("general.animation", PrefValue::Choice(id)) => d.animation = lookup(&animation_table(), &id).unwrap_or(d.animation),
+            ("general.selection_bar", PrefValue::Choice(id)) => {
+                d.selection_bar_style = SelectionBarStyle::from_key(&id).unwrap_or(d.selection_bar_style)
+            }
             ("general.reopen", PrefValue::Bool(v)) => d.reopen_last_session = v,
             ("general.restore_view", PrefValue::Bool(v)) => d.restore_last_view = v,
             ("general.reload", PrefValue::Bool(v)) => d.reload_changed_files = v,
@@ -806,6 +835,7 @@ impl PreferencesModel for Prefs<'_> {
                 d.rail_right = fresh.rail_right;
                 d.controls_top = fresh.controls_top;
                 d.animation = fresh.animation;
+                d.selection_bar_style = fresh.selection_bar_style;
                 d.reopen_last_session = fresh.reopen_last_session;
                 d.restore_last_view = fresh.restore_last_view;
                 d.reload_changed_files = fresh.reload_changed_files;
@@ -908,6 +938,7 @@ impl PreferencesDraft for Prefs<'_> {
         crate::side_panels::set_rail_side(self.app, if d.rail_right { DockSide::End } else { DockSide::Start })?;
         self.app.rail_controls_top = d.controls_top;
         self.app.animation_effects = d.animation;
+        self.app.comment_prefs.selection_bar_style = d.selection_bar_style;
         self.app.reopen_last_session = d.reopen_last_session;
         self.app.restore_last_view = d.restore_last_view;
         self.app.reload_changed_files = d.reload_changed_files;
@@ -992,6 +1023,7 @@ impl Prefs<'_> {
             choice_row("general.tools_side", tl!("Tools panel side"), d.tools_right, &side_table()),
             choice_row("general.rail_side", tl!("Navigation rail side"), d.rail_right, &side_table()),
             choice_row("general.rail_controls", tl!("Page navigation controls"), d.controls_top, &controls_table()),
+            choice_row("general.selection_bar", tl!("Text selection toolbar"), d.selection_bar_style, &selection_bar_table()),
             choice_row("general.animation", tl!("Animation effects"), d.animation, &animation_table()),
         ];
         #[cfg(not(target_arch = "wasm32"))]

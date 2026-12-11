@@ -3,7 +3,8 @@ use crate::QuickTool;
 use craft::behavior::kurbo::{self, Point};
 use craft::behavior::{IconId, Selection};
 use craft::pages::ui::{PageBody, PageTextSource, PageTexts, TextSelection, TextSpan as FwSpan};
-use craft::ui::buttons::IconButton;
+use craft::theme::Variant;
+use craft::ui::buttons::{Button, IconButton};
 use craft::ui::canvas_controls::TaskBar;
 use craft::ui::contract::{Props as _, Show as _};
 use std::collections::{HashMap, HashSet};
@@ -557,15 +558,24 @@ pub(super) fn selection_bar(
             (comments::CommentTool::Underline.icon(), tl!("Underline"), SelectionAction::Markup(comments::CommentTool::Underline)),
             (comments::CommentTool::StrikeOut.icon(), tl!("Strikethrough"), SelectionAction::Markup(comments::CommentTool::StrikeOut)),
             (comments::CommentTool::ReplaceText.icon(), tl!("Replace text"), SelectionAction::Replace),
+            ("copy", tl!("Copy"), SelectionAction::Copy),
         ] {
-            let one_page_only = matches!(action, SelectionAction::Note | SelectionAction::Replace);
-            let enabled = can_comment && !(across_pages && one_page_only);
-            if IconButton::new(IconId::new(icon)).label(label).enabled(enabled).show(ui).clicked() {
+            let enabled = match action {
+                SelectionAction::Copy => can_copy,
+                SelectionAction::Note | SelectionAction::Replace => can_comment && !across_pages,
+                SelectionAction::Markup(_) => can_comment,
+            };
+            let clicked = match prefs.selection_bar_style {
+                comments::SelectionBarStyle::Icons => IconButton::new(IconId::new(icon)).label(label).enabled(enabled).show(ui).clicked(),
+                style => {
+                    let button = Button::new(label).variant(Variant::GHOST).enabled(enabled);
+                    let button = if style == comments::SelectionBarStyle::IconsAndText { button.icon(IconId::new(icon)) } else { button };
+                    button.show(ui).clicked()
+                }
+            };
+            if clicked {
                 chosen = Some(action);
             }
-        }
-        if IconButton::new(IconId::new("copy")).label(tl!("Copy")).enabled(can_copy).show(ui).clicked() {
-            chosen = Some(SelectionAction::Copy);
         }
     });
     let Some(action) = chosen else { return false };

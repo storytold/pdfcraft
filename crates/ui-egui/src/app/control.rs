@@ -446,6 +446,10 @@ impl PdfCraftApp {
                     _ => return Err("comment-tool-pinned must be true or false".into()),
                 };
             }
+            ("selection-toolbar-style", _) => {
+                let style = comments::SelectionBarStyle::from_key(value).ok_or("selection-toolbar-style must be icons, text or icons-and-text")?;
+                self.set_selection_bar_style(style);
+            }
             ("hide-empty-highlight-hover", _) => {
                 self.comment_prefs.hide_empty_highlight_hover = match value {
                     "true" => true,
