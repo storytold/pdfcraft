@@ -84,7 +84,7 @@ fn image_section(ui: &mut egui::Ui, cx: &Context<'_>, sel: &ImageSelection, img:
         out.edit = Some(edit);
     }
     out.action = file_row(ui, sel, img, cx.doc, editable);
-    facts_rows(ui, img, frame);
+    facts_rows(ui, img, bitmap_axes(cx.doc, sel.page, img.matrix));
 }
 
 /// The image's box as the page shows it, in points from the top left: x, y, width, height.
@@ -166,9 +166,11 @@ fn frame_rows(ui: &mut egui::Ui, cx: &Context<'_>, sel: &ImageSelection, img: &P
             if let Some(v) = length_row(ui, label, frame[slot], unit, SIDE, editable) {
                 next[slot] = v;
                 changed = true;
-                if locked && frame[slot] > 1e-9 {
+                if locked {
                     let other = if slot == 2 { 3 } else { 2 };
-                    next[other] = (frame[other] * v / frame[slot]).clamp(*SIDE.start(), *SIDE.end());
+                    if let Some((edited, paired)) = locked_sides(frame[slot], frame[other], v) {
+                        (next[slot], next[other]) = (edited, paired);
+                    }
                 }
             }
         }
@@ -177,6 +179,17 @@ fn frame_rows(ui: &mut egui::Ui, cx: &Context<'_>, sel: &ImageSelection, img: &P
         ui.data_mut(|d| d.insert_temp(lock_id, locked));
     }
     changed.then(|| frame_edit(cx.doc, sel, img, next)).flatten()
+}
+
+/// The edited side and its partner when the aspect is locked: the edit is held where the partner stays within `SIDE`.
+fn locked_sides(edited: f64, partner: f64, v: f64) -> Option<(f64, f64)> {
+    if edited <= 1e-9 || partner <= 1e-9 {
+        return None;
+    }
+    let ratio = partner / edited;
+    let (lo, hi) = ((*SIDE.start()).max(SIDE.start() / ratio), (*SIDE.end()).min(SIDE.end() / ratio));
+    let held = v.max(lo).min(hi);
+    Some((held, held * ratio)).filter(|(a, b)| a.is_finite() && b.is_finite())
 }
 
 /// The opacity row, percent: the edit a committed value makes.
@@ -229,14 +242,30 @@ fn file_row(ui: &mut egui::Ui, sel: &ImageSelection, img: &PageImage, doc: &Docu
     action
 }
 
+/// The lengths in points of the bitmap's own width and height axes, whatever the page's rotation.
+fn bitmap_axes(doc: &Document, page: usize, matrix: [f64; 6]) -> Option<[f64; 2]> {
+    axis_lengths(doc.info.pages.get(page)?, matrix)
+}
+
+fn axis_lengths(info: &pdfcraft_render::PageInfo, matrix: [f64; 6]) -> Option<[f64; 2]> {
+    let origin = info.user_to_view_f64(0.0, 0.0);
+    let length = |dx: f64, dy: f64| {
+        let end = info.user_to_view_f64(dx, dy);
+        (end[0] - origin[0]).hypot(end[1] - origin[1])
+    };
+    let axes = [length(matrix[0], matrix[1]), length(matrix[2], matrix[3])];
+    axes.iter().all(|v| v.is_finite()).then_some(axes)
+}
+
 /// Read-only facts: the pixels and the resolution they print at.
-fn facts_rows(ui: &mut egui::Ui, img: &PageImage, frame: [f64; 4]) {
+fn facts_rows(ui: &mut egui::Ui, img: &PageImage, axes: Option<[f64; 2]>) {
     if img.is_form || img.width == 0 || img.height == 0 {
         return;
     }
     let ppi = |pixels: u32, points: f64| (points > 1e-9).then(|| f64::from(pixels) * 72.0 / points);
     let pixels = format!("{} × {}", img.width, img.height);
-    let resolution = match (ppi(img.width, frame[2]), ppi(img.height, frame[3])) {
+    let [across, down] = axes.unwrap_or([0.0, 0.0]);
+    let resolution = match (ppi(img.width, across), ppi(img.height, down)) {
         (Some(h), Some(v)) => {
             let shown = if (h - v).abs() <= 0.01 * h { format!("{h:.0}") } else { format!("{h:.0} × {v:.0}") };
             crate::i18n::fmt(tl!("{ppi} ppi"), &[("ppi", &shown)])
@@ -245,5 +274,27 @@ fn facts_rows(ui: &mut egui::Ui, img: &PageImage, frame: [f64; 4]) {
     };
     for (label, value) in [(tl!("Pixels"), pixels), (tl!("Resolution"), resolution)] {
         let _ = Field::new(label.to_owned()).show(ui, |ui, _| Text::new(value.clone()).shade(Shade::Muted).show(ui));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_locked_side_held_at_its_limit_keeps_the_aspect() {
+        let (w, h) = locked_sides(200.0, 100.0, 1.0).unwrap();
+        assert!((w / h - 2.0).abs() < 1e-9, "2:1 kept: {w} x {h}");
+        assert!(h >= *SIDE.start() - 1e-9);
+        assert_eq!(locked_sides(200.0, 100.0, 100.0), Some((100.0, 50.0)));
+        let (w, h) = locked_sides(200.0, 100.0, 20_000.0).unwrap();
+        assert!((w / h - 2.0).abs() < 1e-9 && w <= *SIDE.end(), "{w} x {h}");
+    }
+
+    #[test]
+    fn resolution_axes_follow_the_bitmap_on_a_turned_page() {
+        let info = pdfcraft_render::PageInfo { width: 100.0, height: 200.0, label: String::new(), crop: [0.0, 0.0, 200.0, 100.0], rotation: 90 };
+        let [across, down] = axis_lengths(&info, [200.0, 0.0, 0.0, 100.0, 0.0, 0.0]).unwrap();
+        assert!((across - 200.0).abs() < 1e-6 && (down - 100.0).abs() < 1e-6, "{across} x {down}");
     }
 }

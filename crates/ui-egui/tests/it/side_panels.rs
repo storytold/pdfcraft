@@ -196,3 +196,29 @@ fn keyboard_and_accessibility_reopen_the_current_tool_panel() {
         assert_eq!(tab.accesskit_node().is_selected(), Some(true));
     }
 }
+
+/// Removes every `name` from the arrays of a serialized workspace.
+fn without_panel(value: &mut serde_json::Value, name: &str) {
+    match value {
+        serde_json::Value::Array(items) => {
+            items.retain(|v| v.as_str() != Some(name));
+            items.iter_mut().for_each(|v| without_panel(v, name));
+        }
+        serde_json::Value::Object(map) => map.values_mut().for_each(|v| without_panel(v, name)),
+        _ => {}
+    }
+}
+
+#[test]
+fn a_restored_dock_gains_the_properties_panel_and_keeps_its_arrangement() {
+    use pdfcraft_ui_egui::side_panels::PanelId;
+    let mut app = crate::control::new_app();
+    let mut saved = serde_json::to_value(&*app.dock).unwrap();
+    without_panel(&mut saved, "properties");
+    assert!(!saved.to_string().contains("properties"), "the saved layout predates the panel");
+    let mut settings = app.settings_snapshot();
+    settings.dock.dock = Some(saved.to_string());
+    app.apply_settings(&settings);
+    assert!(app.dock.layout().contains(&PanelId::Properties), "added to the restored layout");
+    assert!(app.dock.layout().contains(&PanelId::Comments), "the rest is kept");
+}

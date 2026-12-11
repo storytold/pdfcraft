@@ -98,3 +98,19 @@ fn without_a_selection_the_panel_says_what_to_select() {
     h.run_steps(3);
     let _ = h.get_by_label("Select an image to see its properties.");
 }
+
+#[test]
+fn the_rail_reports_the_properties_panel_when_it_is_open() {
+    let h = with_selected_picture();
+    assert_eq!(crate::support::right(h.state()), Some(RightPanel::Properties));
+}
+
+#[test]
+fn a_picture_selected_with_select_all_shows_its_properties() {
+    let mut h = with_selected_picture();
+    h.state_mut().views[0].session.image_selection = None;
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(4);
+    assert!(h.state().views[0].session.image_selection.is_none(), "not through the picture tool's selection");
+    let _ = h.get_by_role_and_label(Role::SpinButton, "Width");
+}

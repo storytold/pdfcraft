@@ -201,6 +201,11 @@ pub fn default_workspace(rail_side: DockSide) -> Workspace<PanelId> {
     Workspace::new(Layout::new(Some(root), vec![floating]))
 }
 
+/// Adds the panels a restored workspace has never seen, at their default places, and keeps the rest as the user left it.
+pub(crate) fn fit_restored(workspace: &mut Workspace<PanelId>, rail_side: DockSide) {
+    workspace.reconcile(|_| true, permissions, &default_workspace(rail_side));
+}
+
 /// The floating quick toolbar sits in the left margin of the page area, as production's does. The page area starts where
 /// the Tools pane ends, so the toolbar moves by the pane's width when the pane closes and opens, and stays clear of the
 /// page text. A toolbar the user has dragged elsewhere (not in the strip the pane's edge defines) stays where it is.

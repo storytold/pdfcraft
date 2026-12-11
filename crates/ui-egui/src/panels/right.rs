@@ -75,10 +75,12 @@ pub fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>,
             }
             RightPanel::Compare => compare_action = crate::compare_ui::panel(ui, compare, id),
             RightPanel::Properties => {
-                let page_turn = view.session.image_selection.as_ref().and_then(|s| doc.info.pages.get(s.page)).map_or(0, |p| p.rotation % 360);
+                let picked = view.session.objects.single_image().map(|(page, index)| crate::edit_text_ui::ImageSelection::at(page, index));
+                let selection = view.session.image_selection.as_ref().or(picked.as_ref());
+                let page_turn = selection.and_then(|s| doc.info.pages.get(s.page)).map_or(0, |p| p.rotation % 360);
                 let cx = crate::properties_panel::Context {
                     doc,
-                    selection: view.session.image_selection.as_ref(),
+                    selection,
                     objects: view.session.objects.count(),
                     units,
                     rotation: (view.view.rotation % 360 + page_turn) % 360,

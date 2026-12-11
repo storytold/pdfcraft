@@ -289,11 +289,13 @@ impl PdfCraftApp {
     }
 
     fn apply_dock(&mut self, s: &settings::Dock) {
-        if let Some(workspace) = parsed(&s.dock).and_then(|v| serde_json::from_value(v).ok()) {
-            std::sync::Arc::make_mut(&mut self.dock).replace(workspace);
-        }
         if let Some(side) = s.rail_side.as_deref().and_then(from_name) {
             self.rail_side = side;
+        }
+        if let Some(workspace) = parsed(&s.dock).and_then(|v| serde_json::from_value(v).ok()) {
+            let dock = std::sync::Arc::make_mut(&mut self.dock);
+            dock.replace(workspace);
+            crate::side_panels::fit_restored(dock, self.rail_side);
         }
         if let Some(top) = s.rail_controls_top {
             self.rail_controls_top = top;
