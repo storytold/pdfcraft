@@ -820,6 +820,17 @@ pub struct PdfCraftApp {
     pub community_card_closed: bool,
     /// Embedded mode (web iframe with `?embedded`): hides external community links (#2490).
     pub embedded: bool,
+    /// What draws the window, for the About window's Copy button (`GPU, name (backend, type)`); the host
+    /// sets it once the graphics are up, and a headless run leaves it unknown.
+    pub renderer: Option<String>,
+    /// The commit and the UTC build date (`YYYY-MM-DD`) this build records, for the same button; the host sets
+    /// them (the engine can't read them without being rebuilt on every commit), and a build that records none
+    /// leaves them out.
+    pub build_commit: Option<String>,
+    pub build_date: Option<String>,
+    /// The version the running app gives for itself (a nightly's own version string), for the same button;
+    /// the host sets it, and a host that gives none reads as the release version.
+    pub build_version: Option<String>,
     /// A document asked to open this address; the user hasn't answered yet (#90, #91).
     pub pending_link: Option<PendingLink>,
     /// A document just opened asks for its window to fit its first page or to be centred
