@@ -741,12 +741,12 @@ pub(crate) struct PictureMenu<'a> {
 }
 
 /// A percent slider with a typed field, 0 to 100, seeded from the picture's `current` opacity. The
-/// value is held while it is dragged or typed; the opacity to apply is returned once, when the
-/// gesture commits.
-fn custom_opacity(ui: &mut egui::Ui, current: f64) -> Option<f64> {
+/// value is held per picture (`page`, `hit`) while it is dragged or typed; the opacity to apply is
+/// returned once, when the gesture commits.
+fn custom_opacity(ui: &mut egui::Ui, (page, hit): (usize, usize), current: f64) -> Option<f64> {
     use craft::ui::contract::Bind;
     use craft::ui::form::SliderField;
-    let held_id = ui.scope_id().with("custom-opacity");
+    let held_id = ui.scope_id().with(("custom-opacity", page, hit));
     let held: Option<f64> = ui.data(|d| d.get_temp(held_id));
     let shown = held.unwrap_or_else(|| if current.is_finite() { (current.clamp(0.0, 1.0) * 100.0).round() } else { 100.0 });
     let mut percent = shown;
@@ -833,7 +833,7 @@ pub(crate) fn picture_menu(ui: &mut egui::Ui, session: &mut PageSession, menu: &
         }
     });
     let _ = Menu::submenu_row(ui, tl!("Opacity"), |ui, _| {
-        if let Some(alpha) = custom_opacity(ui, opacity) {
+        if let Some(alpha) = custom_opacity(ui, (page, hit), opacity) {
             session.pending_edit = edit(E::Opacity(alpha));
         }
         for (alpha, label) in [(1.0, tl!("100% (opaque)")), (0.75, tl!("75%")), (0.5, tl!("50%")), (0.25, tl!("25%"))] {
