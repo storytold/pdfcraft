@@ -46,7 +46,48 @@ impl PageSession {
     }
 }
 
+/// A reading position in points from the top left of a page as the document defines it.
+#[derive(serde::Serialize)]
+pub(crate) struct ReadingPosition {
+    page: usize,
+    x: f32,
+    y: f32,
+}
+
 impl DocView {
+    /// Top and bottom of the visible page area in the most recently drawn frame. A slot in a
+    /// two-page spread is considered only where it actually meets the viewport.
+    pub(crate) fn visible_region(&self, frame: u64) -> Option<[ReadingPosition; 2]> {
+        let (drawn, rotation) = self.page_frame?;
+        if frame.saturating_sub(drawn) > 1 {
+            return None;
+        }
+        let edge = |bottom| {
+            self.session
+                .placed
+                .iter()
+                .filter_map(|p| {
+                    let mut band = p.rect;
+                    band.min.y += p.band.0;
+                    band.max.y = p.rect.top() + p.band.1;
+                    let visible = self.viewport.intersect(p.rect).intersect(band);
+                    if !visible.is_positive() {
+                        return None;
+                    }
+                    let at = if bottom { visible.center_bottom() } else { visible.center_top() };
+                    let distance = if bottom { self.viewport.bottom() - at.y } else { at.y - self.viewport.top() };
+                    Some((distance, p, at))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.page.cmp(&b.1.page)))
+                .and_then(|(_, p, at)| {
+                    let xf = PageXform::of(p, rotation, *self.page_sizes.get(p.page)?);
+                    let (x, y) = xf.screen_to_view(at);
+                    Some(ReadingPosition { page: p.page + 1, x, y })
+                })
+        };
+        Some([edge(false)?, edge(true)?])
+    }
+
     /// The page sizes, rotation and document area of the last pass, as the page body's functions read them.
     pub(crate) fn geometry(&self) -> PageGeometry<'_> {
         PageGeometry { sizes: &self.page_sizes, rotation: self.view.rotation, viewport: self.viewport }

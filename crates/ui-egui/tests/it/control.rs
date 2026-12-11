@@ -1349,6 +1349,43 @@ fn the_navigation_rail_and_modes_align_with_neighboring_controls() {
 }
 
 #[test]
+fn reading_positions_follow_the_visible_pages_in_document_points() {
+    let (mut h, c) = harness();
+    h.set_option("zoom", "250").unwrap();
+    h.run_steps(3);
+    let st = ok(&mut h, &c, "ui.state", json!({}));
+    let active = &st["active"];
+    for (edge, index) in [("top", 1), ("bottom", 3)] {
+        let pos = &active["visible"][edge];
+        let page = pos["page"].as_u64().unwrap();
+        let rect = &active["pages_on_screen"].as_array().unwrap().iter().find(|r| r["page"] == page).unwrap()["rect"];
+        let (top, bottom) = (rect[1].as_f64().unwrap(), rect[3].as_f64().unwrap());
+        let visible_y = active["viewport"][index].as_f64().unwrap().clamp(top, bottom);
+        // The fixture is 300 PDF points tall. A reading position maps back to the clipped page edge.
+        assert!((top + pos["y"].as_f64().unwrap() / 300.0 * (bottom - top) - visible_y).abs() < 1.0);
+    }
+    ok(&mut h, &c, "ui.set", json!({ "key": "tool", "value": "organize" }));
+    h.run_steps(3);
+    assert!(ok(&mut h, &c, "ui.state", json!({}))["active"]["visible"].is_null());
+}
+
+#[test]
+fn reading_positions_in_a_rotated_spread_use_the_first_pages_document_axes() {
+    let (mut h, c) = harness_pages(2);
+    for (key, value) in [("layout", "two-up"), ("cover", "off"), ("continuous", "off"), ("rotate", "90"), ("zoom", "80")] {
+        h.set_option(key, value).unwrap();
+    }
+    h.run_steps(4);
+    let st = ok(&mut h, &c, "ui.state", json!({}));
+    let active = &st["active"];
+    assert_eq!(active["pages_on_screen"].as_array().unwrap().len(), 2);
+    let (top, bottom) = (&active["visible"]["top"], &active["visible"]["bottom"]);
+    assert_eq!((&top["page"], &bottom["page"]), (&json!(1), &json!(1)));
+    assert_eq!(top["y"], bottom["y"], "the same document height at both ends of a quarter-turned page");
+    assert!(top["x"].as_f64().unwrap() < bottom["x"].as_f64().unwrap(), "vertical scrolling follows the document x axis");
+}
+
+#[test]
 fn organize_overview_is_reachable_through_the_control_channel() {
     let (mut h, c) = harness();
     ok(&mut h, &c, "ui.set", json!({ "key": "tool", "value": "organize" }));
