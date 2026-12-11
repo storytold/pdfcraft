@@ -33,3 +33,4 @@ jobs:
       # One producer run builds every listed platform for one all-or-nothing release.
       platforms: '["windows-x86_64","linux-x86_64","macos-aarch64"]'
       linux-package-formats: '["deb","rpm","appimage","flatpak","oci","arch"]'
+      web-packages: true
