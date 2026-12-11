@@ -4577,6 +4577,19 @@ fn the_pages_on_glass_lose_the_white_backdrop_a_background_replaces() {
     assert_eq!(at(&page, 5, 5), [255, 255, 255, 255], "kept, the white backdrop paints the page");
 }
 
+/// A scaled page draws its background inside the content placed first, where a new background
+/// is refused: the sheet still loses its backdrop and keeps that background.
+#[test]
+fn the_pages_on_glass_replace_backdrops_on_a_page_with_a_scaled_background() {
+    let mut s = Session::new();
+    let id = s.open("a.pdf", None, Arc::new(backdrop_pdf(None)), None).unwrap();
+    let request = ScaleRequest { width: 50.0, height: 50.0, mode: ScaleMode::Fit, orientation: ScaleOrientation::Exact };
+    s.apply(id, Edit::ScalePages { pages: vec![0], request }).unwrap();
+    let page = s.get(id).unwrap().pages_on_glass(None, true).unwrap().render_page(0, 1.0).unwrap();
+    let i = (((page.height - 1 - 5) * page.width + 5) * 4) as usize;
+    assert_eq!(page.rgba[i..i + 4], [255, 0, 0, 255], "the background shows, its backdrop gone");
+}
+
 /// #5785: Update of one header and footer previews the page without that one alone, so a second
 /// header and footer on the same page, which OK keeps, is still drawn in the preview.
 #[test]

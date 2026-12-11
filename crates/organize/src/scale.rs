@@ -15,9 +15,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use pdfcraft_cos::{Dict, Document, ObjRef, Object, Stream};
+use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString, Stream};
 
-use crate::{OrganizeError, boxes::page_boxes, check, resolved_rotation, walk};
+use crate::{OrganizeError, check, resolved_rotation, walk};
 
 /// How content meets a page size whose proportions differ from the page's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -275,7 +275,7 @@ fn annotation_placement(doc: &Document, annot: &Dict, p: &Placement) -> Option<P
 }
 
 /// Move one annotation's geometry; `None` when it has none recognised. `/Rect`, the point arrays
-/// `/QuadPoints`, `/Vertices`, `/L`, `/CL`, the arrays of point arrays `/InkList` and `/Path`, and
+/// `/QuadPoints`, `/Vertices`, `/L`, `/CL`, a circle measurement's fitted `/PCMeasurePoints`, the arrays of point arrays `/InkList` and `/Path`, and
 /// the lengths `/RD`, `/LL`, `/LLE`, `/LLO`. A NoZoom annotation is moved by its upper-left
 /// corner and keeps its size: its points move with that corner and its lengths stay. An
 /// appearance follows its `/Rect` by itself (§12.5.5).
@@ -292,7 +292,7 @@ fn move_annotation(doc: &Document, annot: &Dict, p: &Placement) -> Option<Dict> 
         }
     }
     let p = &points;
-    for key in [&b"QuadPoints"[..], b"Vertices", b"L", b"CL"] {
+    for key in [&b"QuadPoints"[..], b"Vertices", b"L", b"CL", b"PCMeasurePoints"] {
         if let Some(m) = annot.get(key).and_then(|o| pairs(doc, o, p)) {
             out.set(key.to_vec(), m);
             changed = true;
@@ -331,7 +331,7 @@ enum Measured {
 /// Rescale a rectilinear `/Measure` (§12.9): only the first number format of `/X` and `/Y`
 /// converts from user space, so its `/C` is divided by the scale; `/D` and `/A` convert from
 /// `/X`'s units and stay, as do angles and slopes. An explicit origin `/O` is a point in user
-/// space and moves with the content.
+/// space and moves with the content. The ratio `/R` follows `/X` when it reads "a U = b V".
 fn rescale_measure(doc: &Document, measure: &Dict, p: &Placement) -> Measured {
     if measure.get(b"Subtype").is_some_and(|s| doc.resolve(s).as_name() == Some(b"GEO")) {
         return Measured::Geo;
@@ -360,8 +360,30 @@ fn rescale_measure(doc: &Document, measure: &Dict, p: &Placement) -> Measured {
         }
         out.set(key.to_vec(), Object::Array(items));
         changed = true;
+        if key == b"X"
+            && let Some(r) = measure.get(b"R").and_then(|r| doc.resolve(r).as_string().map(|t| t.to_text()))
+            && let Some(r) = rescaled_ratio(&r, factor)
+        {
+            out.set(b"R".to_vec(), PdfString::text(&r));
+        }
     }
     if changed { Measured::Changed(out) } else { Measured::Same }
+}
+
+/// A scale ratio written "a U = b V" with its real side `b` divided by `scale`, so that it says
+/// what a length on the scaled page stands for; `None` when it isn't written that way.
+fn rescaled_ratio(ratio: &str, scale: f64) -> Option<String> {
+    let (page, world) = ratio.split_once('=')?;
+    let mut words = world.split_whitespace();
+    let b = words.next()?.parse::<f64>().ok().map(|b| b / scale).filter(|b| real(b) && *b > 0.0)?;
+    let unit = words.next()?;
+    if words.next().is_some() {
+        return None;
+    }
+    let fixed = format!("{b:.6}");
+    let short = fixed.trim_end_matches('0').trim_end_matches('.');
+    let b = if short == "0" { num(b) } else { short.to_owned() };
+    Some(format!("{} = {b} {unit}", page.trim_end()))
 }
 
 /// How [`Scaling::move_list`] treats an indirect item that other pages may share.
@@ -559,7 +581,7 @@ fn move_destination(doc: &Document, items: &[Object], p: &Placement) -> Option<V
 const MAX_DEST_DEPTH: usize = 32;
 
 /// What a value is, by where it sits (§12.3.2).
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Ctx {
     /// Looked through for the entries below.
     Other,
@@ -592,7 +614,7 @@ struct DestScan<'a> {
     /// Every page in order, for a destination that names its page by index.
     order: &'a [ObjRef],
     count: usize,
-    /// Objects referenced from a destination context, to be read in it.
+    /// Objects referenced from where the scan looks, to be read in the context they were met in.
     pending: Vec<(ObjRef, Ctx)>,
 }
 
@@ -603,7 +625,7 @@ impl DestScan<'_> {
             return None;
         }
         match obj {
-            Object::Ref(r) if ctx != Ctx::Other => {
+            Object::Ref(r) => {
                 self.pending.push((*r, ctx));
                 None
             }
@@ -657,14 +679,15 @@ pub fn scale_pages(doc: &mut Document, pages: &[usize], request: ScaleRequest) -
     }
     let all = walk(doc)?;
     check(pages, all.len())?;
-    let boxes = page_boxes(doc)?;
     let mut targets = pages.to_vec();
     targets.sort_unstable();
     targets.dedup();
     let mut plans = Vec::with_capacity(targets.len());
     for &i in &targets {
-        let ((page, inherited), source) = all.get(i).zip(boxes.get(i).map(|b| b[1])).ok_or(OrganizeError::NoSuchPage(i))?;
-        let reader = pdfcraft_model::Page { obj: *page, dict: doc.get(*page).as_dict().cloned().unwrap_or_default() };
+        let (page, inherited) = all.get(i).ok_or(OrganizeError::NoSuchPage(i))?;
+        let reader = reader_page(doc, *page, inherited);
+        // The region a reader shows, which is what gets placed.
+        let source = reader.crop(doc);
         // The unit a reader applies (§14.11.2): it isn't always the one written.
         let unit = reader.user_unit(doc);
         let placement = plan(source, resolved_rotation(doc, inherited), request.width / unit, request.height / unit, &request)
@@ -684,6 +707,17 @@ pub fn scale_pages(doc: &mut Document, pages: &[usize], request: ScaleRequest) -
     let order: Vec<ObjRef> = all.iter().map(|(r, _)| *r).collect();
     s.report.destinations = rewrite_destinations(doc, &placed, &order)?;
     Ok(s.report)
+}
+
+/// The page as a reader reads it: its own entries, with the boxes it inherits.
+fn reader_page(doc: &Document, page: ObjRef, inherited: &Dict) -> pdfcraft_model::Page {
+    let mut dict = doc.get(page).as_dict().cloned().unwrap_or_default();
+    for key in [&b"MediaBox"[..], b"CropBox"] {
+        if let Some(v) = inherited.get(key) {
+            dict.set(key.to_vec(), v.clone());
+        }
+    }
+    pdfcraft_model::Page { obj: page, dict }
 }
 
 /// Whether a reader takes the page with its boxes set to `p`'s as that size, rather than
@@ -758,28 +792,25 @@ fn scale_page(
     Ok(())
 }
 
-/// Move the destinations naming a scaled page in every object but streams. Returns how many.
-/// An object referenced from a destination context is read again in that context, and that
-/// reading replaces the first.
+/// Move the destinations naming a scaled page, in the objects reached from the trailer outside
+/// streams and an application's private data. Returns how many. An object reached from a
+/// destination context is read in that context, and that reading replaces one made elsewhere.
 fn rewrite_destinations(doc: &mut Document, placed: &HashMap<ObjRef, Placement>, order: &[ObjRef]) -> Result<usize, OrganizeError> {
     let mut changed: HashMap<ObjRef, (Object, usize)> = HashMap::new();
     {
         let view: &Document = doc;
         let mut scan = DestScan { doc: view, pages: placed, order, count: 0, pending: Vec::new() };
-        let mut read = |scan: &mut DestScan, r: ObjRef, o: &Object, ctx: Ctx| {
-            let before = scan.count;
-            if let Some(new) = scan.walk(o, ctx, 0) {
-                changed.insert(r, (new, scan.count.saturating_sub(before)));
-            }
-        };
-        for (r, o) in view.scan_objects().filter(|(_, o)| !matches!(&**o, Object::Stream(_))) {
-            read(&mut scan, r, &o, Ctx::Other);
-        }
+        scan.walk(&Object::Dict(view.trailer().clone()), Ctx::Other, 0);
         let mut done = HashSet::new();
         while let Some((r, ctx)) = scan.pending.pop() {
             let o = view.get(r);
-            if done.insert(r) && !matches!(&*o, Object::Stream(_)) {
-                read(&mut scan, r, &o, ctx);
+            if !done.insert((r, ctx)) || matches!(&*o, Object::Stream(_)) {
+                continue;
+            }
+            let before = scan.count;
+            let Some(new) = scan.walk(&o, ctx, 0) else { continue };
+            if ctx != Ctx::Other || !changed.contains_key(&r) {
+                changed.insert(r, (new, scan.count.saturating_sub(before)));
             }
         }
     }
