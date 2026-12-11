@@ -90,7 +90,10 @@ impl Default for OcrDraft {
 }
 
 fn is_restorable_language(code: &str) -> bool {
-    if available_languages_cached().iter().any(|(c, _)| c == code) {
+    if pdfcraft_engine::ocr::LANGUAGES.iter().any(|(c, _)| *c == code) {
+        return true;
+    }
+    if pdfcraft_ocr::tesseract::LANGUAGE_NAMES.iter().any(|(c, _)| *c == code) {
         return true;
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -123,11 +126,11 @@ impl OcrDraft {
     /// Restore from the preferences JSON (`ocr` object); unknown or malformed values keep the
     /// defaults, like every other restored setting.
     pub fn apply_pref(&mut self, v: &serde_json::Value) {
-        if let Some(l) = v["language"].as_str().filter(|l| is_restorable_language(l)) {
-            self.language = l.to_string();
-        }
         if let Some(e) = v["engine"].as_str() {
             self.engine = EngineChoice::parse(e);
+        }
+        if let Some(l) = v["language"].as_str().filter(|l| is_restorable_language(l)) {
+            self.language = l.to_string();
         }
         if let Some(s) = v["strategy"].as_str() {
             self.strategy = parse_strategy(s);
@@ -309,8 +312,8 @@ fn fields_from(d: &OcrDraft, count: usize) -> DialogFields {
     f
 }
 
-/// Writes what the user confirmed in the dialog into the draft; a value the dialog does not hold
-/// leaves the draft's as it is.
+/// Writes what the user confirmed in the dialog into the draft; a missing field leaves the
+/// draft's value as it is (except language, which falls back to an engine-supported code if needed).
 fn draft_from(d: &mut OcrDraft, fields: &DialogFields, count: usize) {
     if let Some(range) = PageRangeOptions::value(fields, "pages") {
         match range.scope {
@@ -366,7 +369,7 @@ fn draft_from(d: &mut OcrDraft, fields: &DialogFields, count: usize) {
 
 /// The Recognize Text dialog over `fields`, in a document of `count` pages whose current page is
 /// `current` (1-based): the pages, the settings, the skip options and the output folder, with the
-/// engine notice under them and OK off while the chosen engine cannot run.
+/// engine notice under them and OK off while the chosen engine cannot run or support the language.
 fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> ParamDialog<'_> {
     let engine = EngineChoice::parse(fields.text("engine").unwrap_or_default());
     let selected_lang = fields.text("language").unwrap_or_default().to_string();
@@ -619,6 +622,10 @@ impl PdfCraftApp {
         let mut settings = self.ocr_draft.settings();
         if pdfcraft_engine::ocr::engine_unavailable_reason(settings.engine).is_some() {
             self.await_ocr_models(&scan);
+            return;
+        }
+        let supported = languages_for_engine_cached(settings.engine);
+        if !supported.is_empty() && !supported.iter().any(|(c, _)| c == &settings.language) {
             return;
         }
         self.views[scan.view].auto_ocr_tried.insert(scan.page);
