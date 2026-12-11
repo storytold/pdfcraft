@@ -104,7 +104,7 @@ impl Job {
             self.phase = Phase::Applying(VecDeque::new());
             return None;
         }
-        let Some(prepared) = ready.pop_front() else { return None };
+        let prepared = ready.pop_front()?;
         let page = prepared.page;
         let error = prepared.error.clone();
         let mut changed = false;

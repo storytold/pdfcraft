@@ -50,7 +50,7 @@ impl StackDialog for DeskewReport {
 impl PdfCraftApp {
     /// Opens the straighten report with `text` as it stands. The pass keeps it up to date while the run goes.
     pub(crate) fn open_deskew_report(&mut self, text: String) {
-        *self.deskew_text.lock().expect("the report lock is not poisoned") = text;
+        *self.deskew_text.lock().unwrap_or_else(|e| e.into_inner()) = text;
         let text = self.deskew_text.clone();
         crate::dialogs::host::open(self, DeskewReport::new(text));
     }
@@ -67,7 +67,7 @@ impl PdfCraftApp {
         let Some(mut job) = self.deskew_job.take() else { return };
         let changed = job.step(&mut self.session);
         let doc = job.doc();
-        *self.deskew_text.lock().expect("the report lock is not poisoned") = job.text();
+        *self.deskew_text.lock().unwrap_or_else(|e| e.into_inner()) = job.text();
         if job.done() {
             // Dropped: the run is over.
         } else {

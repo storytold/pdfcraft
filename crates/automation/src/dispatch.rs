@@ -1074,7 +1074,7 @@ impl Automation {
             return Err(ToolError::InvalidArgs(format!("min_angle must be between 0 and 10, not {min_angle}")));
         }
         let (id, n) = {
-            let doc = self.doc(&a)?;
+            let doc = self.doc(a)?;
             (doc.id, doc.info.pages.len())
         };
         let pages: Vec<usize> = match a.opt_ints("pages")? {
@@ -1103,7 +1103,7 @@ impl Automation {
                 },
             }
         }
-        let mut out = summary(self.doc(&a)?);
+        let mut out = summary(self.doc(a)?);
         out["straightened"] = json!(fixed);
         out["angles"] = json!(angles);
         out["already_straight"] = json!(straight);
