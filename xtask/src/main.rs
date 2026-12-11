@@ -17,6 +17,7 @@ mod parity;
 mod refs_oracle;
 mod screenshots;
 mod tex_oracle;
+mod ui_check;
 mod version;
 mod web;
 
@@ -73,6 +74,11 @@ const COMMANDS: &[(&str, &str, Command)] = &[
         bib_oracle::run,
     ),
     ("screenshots", "Regenerate the README screenshots in docs/images/ and their ATTRIBUTION entries", screenshots::run),
+    (
+        "ui-check",
+        "Drive the built app over its control channel through scenarios (xtask/ui-check/scenarios): screenshots, inspect trees, layout and baseline checks, with its own settings folder",
+        ui_check::run,
+    ),
     ("models", "Fetch the OCR models (ATTRIBUTION.toml kind = \"model\") into assets/models/, verified by SHA-256", assets::models),
     ("demo-pdf", "Build dist/demo/pidf-showcase.pdf (needs Google Chrome or Chromium)", demo_pdf::run),
     (

@@ -1,0 +1,19 @@
+version = 1
+name = "min-window"
+description = "The smallest window the app allows (MIN_WINDOW_SIZE, 480 x 520), with a document and with Preferences."
+window = [480, 520]
+
+[[step]]
+screenshot = "main"
+
+[[step]]
+layout = {}
+
+[[step]]
+command = "app.preferences"
+
+[[step]]
+screenshot = "preferences"
+
+[[step]]
+layout = {}

@@ -1,0 +1,27 @@
+version = 1
+name = "light"
+description = "The main window in the light theme with a document open, then Preferences."
+
+[[step]]
+set = { key = "theme", value = "light" }
+
+[[step]]
+state = { pointer = "/theme", equals = "Light" }
+
+[[step]]
+screenshot = "main"
+
+[[step]]
+layout = { sizes = [[1280, 800], [1024, 700]] }
+
+[[step]]
+command = "app.preferences"
+
+[[step]]
+expect = { label = "Theme file" }
+
+[[step]]
+expect = { label = "Layout presets" }
+
+[[step]]
+screenshot = "preferences"

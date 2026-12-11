@@ -1,0 +1,21 @@
+version = 1
+name = "rtl"
+description = "Arabic, a right-to-left language: the chrome mirrors. Needs a build with translations (CRAFT_I18N_DIR); without them the scenario is skipped."
+
+[[step]]
+set = { key = "language", value = "ar", or_skip = "this build has no translations (build with CRAFT_I18N_DIR set to a craft-i18n checkout)" }
+
+[[step]]
+skip_if = { label = "Find tools and commands", reason = "this build has no translations (build with CRAFT_I18N_DIR set to a craft-i18n checkout)" }
+
+[[step]]
+screenshot = "main"
+
+[[step]]
+layout = { sizes = [[1280, 800], [1024, 700]] }
+
+[[step]]
+command = "app.preferences"
+
+[[step]]
+screenshot = "preferences"

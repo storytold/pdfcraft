@@ -126,6 +126,11 @@ software on the computer.
 | `doc_inspect` | `doc?`; one document's info or `{documents: [...]}` for the session |
 | `render_preview` | `doc?`, `page?` (1-based, default 1), `max_side?` (1–4096, default 1024) |
 
+Interface themes and layout presets (`ui_theme_get`, `ui_theme_validate`, `ui_theme_set`,
+`ui_preset_save`, `ui_preset_list`, `ui_preset_apply`) are task tools like the rest: they read and
+write theme and preset files inside the roots, and never connect to a running app
+([docs/themes.md](themes.md)).
+
 All existing task tools remain available. Compact mode lists these five tools alongside its
 existing core set and `tool_search` / `tool_call`. There are no legacy-name aliases. The full
 [automation guide](../crates/automation/README.md) describes the tools, resources, coordinate

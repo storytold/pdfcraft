@@ -1,0 +1,64 @@
+version = 1
+name = "text-sizes"
+description = "Interface text sizes 90 to 130 percent: a screenshot and a layout check at each."
+window = [1024, 700]
+
+[[step]]
+set = { key = "text-size", value = "90" }
+
+[[step]]
+state = { pointer = "/layout/text-size", equals = "90" }
+
+[[step]]
+screenshot = "text-90"
+
+[[step]]
+layout = {}
+
+[[step]]
+set = { key = "text-size", value = "100" }
+
+[[step]]
+state = { pointer = "/layout/text-size", equals = "100" }
+
+[[step]]
+screenshot = "text-100"
+
+[[step]]
+layout = {}
+
+[[step]]
+set = { key = "text-size", value = "110" }
+
+[[step]]
+state = { pointer = "/layout/text-size", equals = "110" }
+
+[[step]]
+screenshot = "text-110"
+
+[[step]]
+layout = {}
+
+[[step]]
+set = { key = "text-size", value = "120" }
+
+[[step]]
+state = { pointer = "/layout/text-size", equals = "120" }
+
+[[step]]
+screenshot = "text-120"
+
+[[step]]
+layout = {}
+
+[[step]]
+set = { key = "text-size", value = "130" }
+
+[[step]]
+state = { pointer = "/layout/text-size", equals = "130" }
+
+[[step]]
+screenshot = "text-130"
+
+[[step]]
+layout = {}

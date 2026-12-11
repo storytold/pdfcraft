@@ -78,7 +78,7 @@ impl Host for crate::PiDFApp {
             .collect();
         #[cfg(target_arch = "wasm32")]
         let pending_opens: Vec<Value> = Vec::new();
-        json!({
+        let mut state = json!({
             "side_panels": crate::side_panels::state(self),
             "documents": docs,
             "pending_opens": pending_opens,
@@ -164,7 +164,12 @@ impl Host for crate::PiDFApp {
             "progress": self.progress_notice.as_ref().map(|p| json!({ "label": p.label, "fraction": p.fraction })),
             "password_prompt": self.password_prompt.is_some(),
             "close_prompt": self.close_request.is_some(),
-        })
+        });
+        // Outside json! above, which is near serde_json's macro recursion limit.
+        state["theme_file"] = self.theme_file_state();
+        state["layout"] = self.layout_state();
+        state["preset_undo"] = self.preset_undo.as_ref().map_or(Value::Null, |u| json!({ "name": u.name }));
+        state
     }
 
     fn command(&mut self, id: &str) -> Reply {

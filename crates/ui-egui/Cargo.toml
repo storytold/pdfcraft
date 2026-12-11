@@ -28,6 +28,8 @@ pidf-ocr = { workspace = true }
 pidf-render = { workspace = true }
 pidf-model = { workspace = true }
 pidf-platform = { workspace = true }
+# Theme files and layout presets (GUI-free; shared with the automation tools).
+pidf-ui-common = { workspace = true }
 egui = { workspace = true, features = ["bytemuck", "default_fonts", "monochrome_emoji_fonts"] }
 egui_extras = { workspace = true }
 # `glow` is always on: `eframe::App::on_exit` takes a GL context when that feature is enabled.

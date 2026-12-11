@@ -37,6 +37,7 @@ mod compare;
 mod content;
 mod control;
 mod create;
+mod customize;
 mod date_format;
 mod dialog_chrome;
 mod document_links;

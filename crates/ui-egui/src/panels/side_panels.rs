@@ -127,7 +127,7 @@ impl SidePanels {
         }
     }
 
-    fn set_width(&mut self, pane: Pane, width: f32) {
+    pub(crate) fn set_width(&mut self, pane: Pane, width: f32) {
         let Some(width) = clamp_width(pane, f64::from(width)) else { return };
         match pane {
             Pane::Tools => self.tools_width = width,

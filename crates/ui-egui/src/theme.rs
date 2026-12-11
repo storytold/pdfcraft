@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use egui::epaint::text::{FallbackAlign, FontTweak, HintingTarget, SmoothHinting};
 use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Rect, Response, Stroke, Vec2, Visuals};
+use pidf_ui_common::color::Rgba;
+use pidf_ui_common::palette::{self, Base, Palette};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum ThemeKind {
@@ -40,7 +42,23 @@ impl ThemePreference {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+/// The built-in palette a theme kind draws with.
+pub fn base_of(kind: ThemeKind) -> Base {
+    match kind {
+        ThemeKind::Light => Base::Light,
+        ThemeKind::Dark => Base::Dark,
+    }
+}
+
+/// The theme kind (light or dark styling) a palette base draws as.
+pub fn kind_of(base: Base) -> ThemeKind {
+    match base {
+        Base::Light => ThemeKind::Light,
+        Base::Dark => ThemeKind::Dark,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tokens {
     pub kind: ThemeKind,
     /// Title/tab strip.
@@ -70,57 +88,67 @@ pub struct Tokens {
 }
 
 impl Tokens {
+    /// The built-in palette for `kind` (`pidf_ui_common::palette`, shared with theme files).
     pub fn for_kind(kind: ThemeKind) -> Self {
-        match kind {
-            ThemeKind::Light => Self {
-                kind,
-                titlebar: Color32::from_rgb(0xE9, 0xE9, 0xEB),
-                chrome: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-                panel: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-                pasteboard: Color32::from_rgb(0xF1, 0xF1, 0xF3),
-                card: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-                border: Color32::from_rgb(0xDA, 0xDA, 0xDE),
-                divider: Color32::from_rgb(0xE8, 0xE8, 0xEB),
-                text: Color32::from_rgb(0x22, 0x22, 0x26),
-                text_muted: Color32::from_rgb(0x5E, 0x5E, 0x66),
-                text_faint: Color32::from_rgb(0x6B, 0x6B, 0x73),
-                icon: Color32::from_rgb(0x44, 0x44, 0x4B),
-                hover: Color32::from_rgb(0xF0, 0xF0, 0xF3),
-                pressed: Color32::from_rgb(0xE4, 0xE4, 0xE9),
-                selected: Color32::from_rgb(0xE6, 0xEE, 0xFD),
-                accent: Color32::from_rgb(0x1B, 0x63, 0xE0),
-                accent_text: Color32::from_rgb(0x17, 0x55, 0xC4),
-                accent_soft: Color32::from_rgb(0xE3, 0xEC, 0xFD),
-                field: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-                badge_new: Color32::from_rgb(0x1B, 0x63, 0xE0),
-                page_shadow: Color32::from_black_alpha(34),
-                radius: 6,
-            },
-            ThemeKind::Dark => Self {
-                kind,
-                titlebar: Color32::from_rgb(0x1B, 0x1B, 0x1E),
-                chrome: Color32::from_rgb(0x26, 0x26, 0x2A),
-                panel: Color32::from_rgb(0x26, 0x26, 0x2A),
-                pasteboard: Color32::from_rgb(0x19, 0x19, 0x1C),
-                card: Color32::from_rgb(0x2E, 0x2E, 0x33),
-                border: Color32::from_rgb(0x3C, 0x3C, 0x43),
-                divider: Color32::from_rgb(0x33, 0x33, 0x39),
-                text: Color32::from_rgb(0xEC, 0xEC, 0xEF),
-                text_muted: Color32::from_rgb(0xAE, 0xAE, 0xB6),
-                text_faint: Color32::from_rgb(0x97, 0x97, 0x9E),
-                icon: Color32::from_rgb(0xD4, 0xD4, 0xDA),
-                hover: Color32::from_rgb(0x34, 0x34, 0x3A),
-                pressed: Color32::from_rgb(0x3E, 0x3E, 0x45),
-                selected: Color32::from_rgb(0x23, 0x3A, 0x63),
-                accent: Color32::from_rgb(0x4B, 0x8B, 0xF5),
-                accent_text: Color32::from_rgb(0x8C, 0xB6, 0xFA),
-                accent_soft: Color32::from_rgb(0x24, 0x36, 0x57),
-                field: Color32::from_rgb(0x1E, 0x1E, 0x22),
-                badge_new: Color32::from_rgb(0x3D, 0x7D, 0xEE),
-                page_shadow: Color32::from_black_alpha(120),
-                radius: 6,
-            },
+        Self::from_palette(kind, &Palette::builtin(base_of(kind)), palette::DEFAULT_RADIUS)
+    }
+
+    /// Tokens from a palette. Destructured without `..`, so a colour added on either side is a
+    /// compile error here rather than a token that silently keeps its default.
+    pub fn from_palette(kind: ThemeKind, p: &Palette, radius: u8) -> Self {
+        let Palette {
+            titlebar,
+            chrome,
+            panel,
+            pasteboard,
+            card,
+            border,
+            divider,
+            text,
+            text_muted,
+            text_faint,
+            icon,
+            hover,
+            pressed,
+            selected,
+            accent,
+            accent_text,
+            accent_soft,
+            field,
+            badge_new,
+            page_shadow,
+        } = *p;
+        let c = |x: Rgba| Color32::from_rgb(x.r, x.g, x.b);
+        Self {
+            kind,
+            titlebar: c(titlebar),
+            chrome: c(chrome),
+            panel: c(panel),
+            pasteboard: c(pasteboard),
+            card: c(card),
+            border: c(border),
+            divider: c(divider),
+            text: c(text),
+            text_muted: c(text_muted),
+            text_faint: c(text_faint),
+            icon: c(icon),
+            hover: c(hover),
+            pressed: c(pressed),
+            selected: c(selected),
+            accent: c(accent),
+            accent_text: c(accent_text),
+            accent_soft: c(accent_soft),
+            field: c(field),
+            badge_new: c(badge_new),
+            // The one translucent token.
+            page_shadow: Color32::from_rgba_unmultiplied(page_shadow.r, page_shadow.g, page_shadow.b, page_shadow.a),
+            radius: radius.min(palette::RADIUS_MAX),
         }
+    }
+
+    /// Tokens for a theme file (already validated and corrected by `pidf_ui_common`).
+    pub fn from_theme(theme: &pidf_ui_common::theme::Theme) -> Self {
+        Self::from_palette(kind_of(theme.spec.base), &theme.palette, theme.radius)
     }
 
     /// Return the cached theme tokens, falling back to the light palette before the first apply.
@@ -564,12 +592,17 @@ pub fn semibold(size: f32) -> FontId {
 
 /// Install the palette, widget styling, text sizes and right-to-left flag for the chosen theme.
 pub fn apply(ctx: &egui::Context, kind: ThemeKind) {
+    apply_tokens(ctx, Tokens::for_kind(kind));
+}
+
+/// [`apply`] with given tokens: a built-in theme, or a theme file over one
+/// (`PiDFApp::effective_tokens`).
+pub fn apply_tokens(ctx: &egui::Context, t: Tokens) {
     // Keep the native window inherited. A concrete egui theme pins macOS's
     // NSWindow appearance and prevents winit from delivering ThemeChanged.
     // Our saved choice owns the palette; both egui branches receive it below.
     ctx.set_theme(egui::ThemePreference::System);
     let rtl = crate::i18n::current().rtl();
-    let t = Tokens::for_kind(kind);
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique("pidf-theme"), t));
     let mut v = if t.dark() { Visuals::dark() } else { Visuals::light() };
     v.panel_fill = t.panel;
@@ -659,17 +692,10 @@ pub fn sync_direction(ctx: &egui::Context) {
     }
 }
 
-/// WCAG 2 contrast ratio between two opaque colours.
+/// WCAG 2 contrast ratio between two opaque colours (`pidf_ui_common::color::contrast`,
+/// the same arithmetic theme files are checked with).
 pub fn contrast(a: Color32, b: Color32) -> f32 {
-    let lum = |c: Color32| {
-        let lin = |v: u8| {
-            let s = v as f32 / 255.0;
-            if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
-        };
-        0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
-    };
-    let (x, y) = (lum(a) + 0.05, lum(b) + 0.05);
-    x.max(y) / x.min(y)
+    pidf_ui_common::color::contrast(Rgba::rgb(a.r(), a.g(), a.b()), Rgba::rgb(b.r(), b.g(), b.b()))
 }
 
 /// `color` as text on `background`: itself when it reads (a WCAG 2 contrast of at least 3:1, the

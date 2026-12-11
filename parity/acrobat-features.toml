@@ -1846,6 +1846,43 @@ evidence = [
 ]
 notes = "Interface text sits on one ramp of sizes (caption 12, secondary 13, body 14, subtitle 16, title 18, heading 20) instead of a dozen half-point sizes. Preferences ▸ Appearance ▸ Interface text size scales that text alone from 90% to 130% (Interface size, in General, zooms the whole interface). Appearance ▸ Interface font (and the ui-font view option) draws the interface in a face this build already ships under an allowed licence: Inter (default), Ubuntu Light and Hack (bundled with egui), JetBrains Mono, and BIZ UDPGothic when built with craft-fonts; Inter fills in characters a face lacks, and code keeps JetBrains Mono. Faces with one weight serve bold text too. New faces must be added to craft-fonts under an allowed licence first (AGENTS.md §1.4)."
 
+
+[[feature]]
+id = "view.custom-theme-file"
+title = "Theme files over Light or Dark"
+area = "B"
+tier = "P3"
+milestone = "M3"
+status = "shipped"
+commands = []
+tools = ["ui_theme_get", "ui_theme_validate", "ui_theme_set"]
+evidence = [
+    "crates/ui-common/src/theme/tests.rs::builtins_need_no_correction",
+    "crates/ui-common/src/theme/tests.rs::low_contrast_is_corrected_and_reported",
+    "crates/ui-common/src/theme/tests.rs::size_nesting_and_encoding_are_capped",
+    "crates/ui-egui/tests/it/customize.rs::a_theme_file_is_drawn_a_broken_one_refused_and_a_built_in_choice_clears_it",
+    "crates/ui-egui/tests/it/customize.rs::an_edited_theme_file_shows_while_running_and_a_bad_edit_keeps_the_last_good_one",
+    "crates/automation/tests/it/ui_customization.rs::ui_theme_set_writes_checked_files_and_refuses_low_contrast_and_overwrites",
+]
+notes = "PiDF's own feature, not an Acrobat one. A TOML theme file (docs/themes.md) overrides the interface colours and corner radius over Light or Dark: strict colours, unknown fields refused, 16 KiB cap; text and icons that fall below WCAG 4.5:1 / 3:1 are corrected and reported, and a theme that can't be is refused. Chosen in Preferences, with --theme-file or ui.set theme-file; edits redraw while running and a broken edit keeps the last good theme. About 140 colours drawn outside the tokens don't follow it. Desktop only."
+
+[[feature]]
+id = "view.layout-presets"
+title = "Layout presets"
+area = "B"
+tier = "P3"
+milestone = "M3"
+status = "shipped"
+commands = ["view.layout_preset.undo"]
+tools = ["ui_preset_save", "ui_preset_list", "ui_preset_apply"]
+evidence = [
+    "crates/ui-common/src/preset.rs::values_are_checked_per_key",
+    "crates/ui-egui/tests/it/customize.rs::a_layout_preset_applies_as_one_step_undoes_and_never_touches_the_document",
+    "crates/ui-egui/tests/it/customize.rs::a_refused_setting_rolls_the_whole_preset_back",
+    "crates/ui-egui/tests/it/customize.rs::preferences_save_list_and_apply_presets_and_show_the_theme_file",
+    "crates/automation/tests/it/ui_customization.rs::ui_presets_save_list_and_plan",
+]
+notes = "PiDF's own feature. A named TOML preset of interface layout settings (panel sides and widths, Tools pane, side panel, interface scale and text size, how documents open), saved and applied from Preferences or ui.set preset as one step with a one-level Undo (not Edit > Undo). Never changes an open document. ui_preset_apply plans the ui.set steps; applying to a running app goes through its opt-in control channel."
 [[feature]]
 id = "view.home-view"
 title = "Home view with recommended tools and recent files"

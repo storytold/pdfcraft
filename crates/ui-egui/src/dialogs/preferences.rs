@@ -124,6 +124,16 @@ fn layout_pill_label(ui: &egui::Ui, label: &str, query: &str, font: egui::FontId
     }
 }
 
+/// A Preferences card's fill. The built-in themes keep their own shade. A theme file's `card`
+/// is used as it is: its text colours were checked against that colour
+/// (`pidf_ui_common::theme::RULES`), so a shade of our own could make them unreadable.
+fn preference_card_fill(t: &Tokens) -> Color32 {
+    if *t != Tokens::for_kind(t.kind) {
+        return t.card;
+    }
+    if t.kind == ThemeKind::Light { Color32::from_rgb(0xF7, 0xF8, 0xFA) } else { Color32::from_rgb(0x24, 0x24, 0x28) }
+}
+
 /// A standard card container for a Preferences section.
 /// Groups related settings with clean margins, subtle border and rounded corners.
 pub fn preference_card<R>(
@@ -134,9 +144,8 @@ pub fn preference_card<R>(
     ctx: &mut PrefSearchContext,
     content: impl FnOnce(&mut egui::Ui, &mut PrefSearchContext) -> R,
 ) -> R {
-    let card_fill = if t.kind == ThemeKind::Light { Color32::from_rgb(0xF7, 0xF8, 0xFA) } else { Color32::from_rgb(0x24, 0x24, 0x28) };
     egui::Frame::new()
-        .fill(card_fill)
+        .fill(preference_card_fill(t))
         .stroke(Stroke::new(1.0, t.border))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::symmetric(14, 12))
@@ -686,6 +695,10 @@ fn card_appearance(ui: &mut egui::Ui, app: &mut PiDFApp, t: &Tokens, ctx: &mut P
     ui.add_space(4.0);
     crate::appearance::preferences_section_with_context(ui, app, t, ctx);
     ui.add_space(8.0);
+    super::customize_section::theme_file_section(ui, app, t, ctx);
+    ui.add_space(8.0);
+    super::customize_section::presets_section(ui, app, t, ctx);
+    ui.add_space(8.0);
     reading_colours_section(ui, app, t, ctx);
 }
 
@@ -1111,6 +1124,21 @@ fn reading_colours_section(ui: &mut egui::Ui, app: &mut PiDFApp, t: &Tokens, ctx
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Built-in themes keep their card shade; a theme file's cards are its checked `card`.
+    #[test]
+    fn preference_cards_use_a_theme_files_checked_card_colour() {
+        for kind in [ThemeKind::Light, ThemeKind::Dark] {
+            let built_in = Tokens::for_kind(kind);
+            assert_ne!(preference_card_fill(&built_in), built_in.card, "{kind:?} keeps its own shade");
+        }
+        let theme = pidf_ui_common::theme::parse("version = 1\nname = \"x\"\nbase = \"light\"\n[colors]\ncard = \"#FFF4DF\"\n")
+            .unwrap()
+            .resolve()
+            .unwrap();
+        let t = Tokens::from_theme(&theme);
+        assert_eq!(preference_card_fill(&t), Color32::from_rgb(0xFF, 0xF4, 0xDF));
+    }
 
     #[test]
     fn test_find_match_ranges_case_insensitive() {
