@@ -470,3 +470,50 @@ fn resizing_a_graphic_refuses_a_missing_index_a_degenerate_box_and_a_no_op() {
     assert!(resize_graphic(&mut doc, 0, 0, [0.0, 0.0, 1e13, 1e13]).is_err(), "an out-of-range box is refused");
     assert_eq!(pdfcraft_cos::write_full(&doc, &SaveOptions::default()).unwrap(), original);
 }
+/// A horizontal rule has no area of its own, but its stroke makes it visible: it is listed and
+/// can be deleted like any other graphic.
+#[test]
+fn a_flat_stroked_rule_is_listed_and_deleted() {
+    let mut doc = text_page("q 2 w 10 50 m 90 50 l S Q");
+    let graphics = page_graphics(&doc, 0).unwrap();
+    assert_eq!(graphics.len(), 1, "{graphics:?}");
+    assert!(close(graphics[0].rect, [9.0, 49.0, 91.0, 51.0]), "{:?}", graphics[0].rect);
+    delete_graphics(&mut doc, 0, &[0]).unwrap();
+    let doc = reopen(&doc);
+    assert!(page_graphics(&doc, 0).unwrap().is_empty());
+}
+
+/// A clip operator belongs to the path it clips: deleting that path takes the `W` with it, or the
+/// next path on the page becomes the clip.
+#[test]
+fn deleting_a_graphic_takes_the_clip_operator_of_its_path() {
+    let mut doc = text_page("q 0 0 5 5 re W f BT /F1 12 Tf 50 600 Td (x) Tj ET 20 20 10 10 re f Q");
+    let graphics = page_graphics(&doc, 0).unwrap();
+    let index = graphics.iter().position(|g| close(g.rect, [0.0, 0.0, 5.0, 5.0])).unwrap();
+    delete_graphics(&mut doc, 0, &[index]).unwrap();
+    let doc = reopen(&doc);
+    let ops = page_ops(&doc);
+    assert!(!ops.iter().any(|op| op.is("W")), "{ops:?}");
+    let graphics = page_graphics(&doc, 0).unwrap();
+    assert!(graphics.iter().any(|g| close(g.rect, [20.0, 20.0, 30.0, 30.0])), "{graphics:?}");
+}
+
+/// A clip inside a single-path stroke run is rewritten with the path, so the resize is refused.
+#[test]
+fn resizing_a_stroked_run_with_its_own_clip_is_refused() {
+    let mut doc = text_page("q 5 w 20 20 50 50 re W S Q");
+    let before = bytes(&doc);
+    assert!(resize_graphic(&mut doc, 0, 0, [20.0, 20.0, 120.0, 90.0]).is_err());
+    assert_eq!(bytes(&doc), before);
+}
+
+/// A page the graphics scanner refuses still copies its text: the scan only runs for a selected
+/// graphic.
+#[test]
+fn copying_text_does_not_need_the_graphics_scan() {
+    let content = format!("BT /F1 12 Tf 50 600 Td (Keep) Tj ET {}", "q 0 0 1 1 re f Q ".repeat(12_000));
+    let doc = text_page(&content);
+    let target = editable_objects(&doc, 0).unwrap().into_iter().find(|o| o.text.as_deref() == Some("Keep")).unwrap().target;
+    let copied = copy_objects(&doc, 0, &[target]).unwrap();
+    assert!(copied.text().contains("Keep"), "{}", copied.text());
+}

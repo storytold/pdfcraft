@@ -95,6 +95,12 @@ impl Bounds {
         (self.any && r[2] > r[0] && r[3] > r[1]).then_some(r)
     }
 
+    /// The box as read, even with no area: a horizontal or vertical line has a real extent on
+    /// one axis, which its stroke makes visible.
+    fn any_rect(&self) -> Option<[f64; 4]> {
+        self.any.then_some([self.min[0], self.min[1], self.max[0], self.max[1]])
+    }
+
     /// Like [`Self::rect`], grown by `margin` so a stroked line with no area of its own is still
     /// a selectable object.
     fn stroked_rect(&self, margin: f64) -> Option<[f64; 4]> {
@@ -412,21 +418,24 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
             };
             let path_box = path.rect();
             let bounds = if stroking { path.stroked_rect(reach) } else { path_box };
-            if let (Some(bounds), Some(path_box)) = (bounds, path_box) {
+            if let Some(bounds) = bounds {
                 // A path can paint and set a clip in the same operator (`re W f`): include it in
-                // the inventory when it paints, while still applying its clip.
+                // the inventory when it paints, while still applying its clip. A stroked line has
+                // no area of its own, so its own box (possibly flat) comes from `path`.
                 if painted
                     && let Some(rect) = intersection(bounds, clip)
                 {
                     if runs.len() >= MAX_PAGE_GRAPHICS {
                         return Err(EditError::Invalid(format!("the page paints more than {MAX_PAGE_GRAPHICS} graphics")));
                     }
+                    let path_rect = path_box.or_else(|| path.any_rect()).unwrap_or(bounds);
                     let scope = current(&stack);
                     scopes[scope].painted = true;
-                    runs.push(Run { start: path_start.unwrap_or(index), end: index + 1, rect, painted_rect: bounds, path_rect: path_box, scope, matrix: path_matrix, clip });
+                    runs.push(Run { start: path_start.unwrap_or(index), end: index + 1, rect, painted_rect: bounds, path_rect, scope, matrix: path_matrix, clip });
                 }
+                // A clip is the path, not the area a stroke paints over it.
                 if pending_clip {
-                    clip = intersection(clip, bounds).unwrap_or([0.0; 4]);
+                    clip = path_box.and_then(|path| intersection(clip, path)).unwrap_or([0.0; 4]);
                 }
             } else if pending_clip {
                 clip = [0.0; 4];
@@ -649,7 +658,10 @@ pub fn delete_graphics(doc: &mut Document, page: usize, indexes: &[usize]) -> Re
             return (Vec::new(), true);
         };
         let Some(op) = ops.get(i) else { return (Vec::new(), true) };
-        let removes = !marked_content_operator(op.op.as_slice()) && (*whole || path_operator(op.op.as_slice()) || paint_operator(op.op.as_slice()));
+        // A clip operator belongs to the path it clips: leaving it behind would make the next
+        // path on the page the clip for everything after it in the shared scope.
+        let removes = !marked_content_operator(op.op.as_slice())
+            && (*whole || path_operator(op.op.as_slice()) || paint_operator(op.op.as_slice()) || matches!(op.op.as_slice(), b"W" | b"W*"));
         (Vec::new(), !removes)
     });
     let contents = crate::text::rewritten_contents(doc, &all, data)?;
@@ -1062,7 +1074,7 @@ pub fn resize_graphic(doc: &mut Document, page: usize, index: usize, rect: [f64;
     let mut work = doc.clone();
     let mut targets = Targets::default();
     if is_stroked {
-        if graphic.whole_scope && holds_clip(doc, page, graphic)? {
+        if holds_clip(doc, page, graphic)? {
             return Err(EditError::Invalid("a stroked graphic with a clip of its own can't be resized without changing its line widths".into()));
         }
         // A clip set immediately before the graphic (in the same saved state) cuts the enlarged
