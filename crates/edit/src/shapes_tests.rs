@@ -211,6 +211,24 @@ fn review_followup_shapes_honor_optional_content_and_form_membership() {
 }
 
 #[test]
+fn review_layer_intent_limits_which_off_groups_hide_art() {
+    for (intent, visible) in [("", vec![10.0]), ("/Intent /Design", vec![20.0]), ("/Intent [/View /Design]", vec![]), ("/Intent /All", vec![])] {
+        let doc = build(&[
+            format!("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R 6 0 R 7 0 R] /D << {intent} /OFF [5 0 R 6 0 R 7 0 R] >> >> >>"),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Properties << /D 5 0 R /V 6 0 R /Both 7 0 R >> >> >>".into(),
+            stream("", "/OC /D BDC 10 0 5 5 re S EMC /OC /V BDC 20 0 5 5 re S EMC /OC /Both BDC 30 0 5 5 re S EMC"),
+            "<< /Type /OCG /Intent /Design >>".into(),
+            "<< /Type /OCG >>".into(),
+            "<< /Type /OCG /Intent [/Design /View] >>".into(),
+        ]);
+        let read = reading_shapes(&doc, 0).unwrap();
+        assert!(!read.truncated);
+        assert_eq!(read.shapes.iter().map(|s| s.bounds[0]).collect::<Vec<_>>(), visible, "{intent}");
+    }
+}
+
+#[test]
 fn review_followup_hidden_page_fill_does_not_become_a_word_background() {
     let doc = build(&[
         "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R] /D << /OFF [5 0 R] >> >> >>".into(),

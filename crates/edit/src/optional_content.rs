@@ -134,6 +134,25 @@ impl Configuration {
                             result.off.insert(group);
                         }
                     }
+                    // A group with no intent in common with the active configuration
+                    // cannot hide content (ISO 32000-2 §8.11.2.3). Both default to View.
+                    let mut intents = HashSet::new();
+                    result.visit_intents(doc, config.get(b"Intent"), |name| {
+                        intents.insert(name.to_vec());
+                        false
+                    });
+                    if !intents.contains(b"All".as_slice()) && !intents.is_empty() {
+                        for r in std::mem::take(&mut result.off) {
+                            if !result.charge() {
+                                break;
+                            }
+                            let group = doc.get(r);
+                            let intent = group.as_dict().and_then(|d| d.get(b"Intent"));
+                            if result.visit_intents(doc, intent, |name| intents.contains(name)) {
+                                result.off.insert(r);
+                            }
+                        }
+                    }
                 });
             });
         }
@@ -147,6 +166,35 @@ impl Configuration {
         }
         self.work -= 1;
         true
+    }
+
+    /// Stop at the first matching intent. Charge array entries and the bytes copied
+    /// or hashed, including when many groups reuse an indirect array.
+    fn visit_intents(&mut self, doc: &Document, value: Option<&Object>, mut visit: impl FnMut(&[u8]) -> bool) -> bool {
+        let Some(value) = value else { return visit(b"View") };
+        read(doc, value, |value| {
+            let values = value.as_array().map(Vec::as_slice).unwrap_or(std::slice::from_ref(value));
+            let mut named = false;
+            for item in values {
+                if !self.charge() {
+                    return false;
+                }
+                let matched = read(doc, item, |item| {
+                    let Some(name) = item.as_name() else { return false };
+                    named = true;
+                    if name.len() > self.work {
+                        self.truncated = true;
+                        return false;
+                    }
+                    self.work -= name.len();
+                    visit(name)
+                });
+                if matched || self.truncated {
+                    return matched;
+                }
+            }
+            !named && visit(b"View")
+        })
     }
 
     fn references(&mut self, doc: &Document, value: Option<&Object>) -> Vec<ObjRef> {
