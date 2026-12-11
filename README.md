@@ -28,16 +28,16 @@ PiDF is a fork of [PdfCraft](https://github.com/storytold/pdfcraft). It keeps Pd
 
 Get PiDF from the [latest release](https://github.com/SourishManiyar/pidf/releases/latest). Every release is built from `main`, which carries all of PiDF's features.
 
-| Platform | Download |
-|---|---|
-| macOS 11 or later (Apple silicon and Intel) | `.dmg` |
-| Windows 10 or later (x64, 32-bit x86, ARM64) | `.msi` installer or portable `.zip` |
-| Linux x86_64 and aarch64 | AppImage, `.deb`, `.rpm`, Flatpak or `.tar.gz` |
-| Linux riscv64 | `.tar.gz` |
-| FreeBSD 14 x86_64 | `.tar.gz` |
-| Web browser | a static site (`pidf-web-<version>.zip`) |
+The first release is for **Linux**:
 
-Each desktop release also has `pidf-cli`, the command-line tool, as its own archive. To build from source instead, see [Building](#building).
+| Linux | Download |
+|---|---|
+| x86_64 and aarch64 | AppImage (most distributions), `.deb` (Debian, Ubuntu, Mint), `.rpm` (Fedora, openSUSE), Flatpak or `.tar.gz` |
+| riscv64 | `.tar.gz` |
+
+macOS, Windows, FreeBSD and a web version build from the same code and will follow in later releases. Until then you can [build PiDF yourself](#building) on any of them.
+
+Each release also has `pidf-cli`, the command-line tool, as its own archive.
 
 ---
 
