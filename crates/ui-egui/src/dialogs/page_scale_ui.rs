@@ -14,7 +14,6 @@ use pdfcraft_engine::{Edit, ScaleMode, ScaleOrientation, ScaleRequest};
 
 use crate::PdfCraftApp;
 use crate::pageboxes::{unit_id, unit_kind};
-use crate::print_paper::MAX_SIDE;
 use crate::units::Unit;
 
 /// The dialog's key, and the command that opens it.
@@ -59,7 +58,7 @@ fn params(count: usize, current: usize) -> Vec<Param> {
     ];
     let mut rows = vec![paper_row(), Param::new("unit", tl!("Units"), ParamKind::choice(unit_choices, Some(unit_id(Unit::Inches).to_string())))];
     for (key, label) in [("width", tl!("Width")), ("height", tl!("Height"))] {
-        rows.push(Param::number_in_units(key, label, 0.0, 1.0, 3, "unit", units.clone()).bounds(Some(0.0), Some(MAX_SIDE)));
+        rows.push(Param::number_in_units(key, label, 0.0, 1.0, 3, "unit", units.clone()).bounds(Some(0.0), None));
     }
     rows.push(Param::new("mode", tl!("Scaling"), ParamKind::choice(modes, Some("fit".to_string()))));
     rows.push(Param::new("match", tl!("Match each page's orientation"), ParamKind::bool(true)));
@@ -123,6 +122,7 @@ impl PdfCraftApp {
             }
             dialog
         });
+        self.page_scale_doc = Some(id);
         crate::dialogs::host::open(self, dialog);
     }
 
@@ -130,7 +130,11 @@ impl PdfCraftApp {
     pub(crate) fn page_scale_pass(&mut self, ctx: &egui::Context) {
         let Some(answer) = self.dialogs.take_by_id::<HostedParamDialog>(dialog_id(KEY)) else { return };
         let Some(result) = answer.ok() else { return };
-        let Some((i, id)) = self.active_ids() else { return };
+        let Some(opened) = self.page_scale_doc.take() else { return };
+        let Some((i, id)) = self.active_ids().filter(|(_, id)| *id == opened) else {
+            self.notify_tr("Another document came to the front while Scale pages was open, so nothing was scaled. Open Scale pages again.");
+            return;
+        };
         let (Ok(request), Some(range)) = (request_of(&result.fields), PageRangeOptions::value(&result.fields, "range")) else { return };
         let count = self.session.get(id).map_or(0, |d| d.info.pages.len());
         let pages = range.pages(count, self.views[i].current(), &self.views[i].target_pages());

@@ -128,3 +128,44 @@ fn a_size_the_engine_refuses_stops_ok_and_says_why() {
     h.run_steps(3);
     assert_eq!(size(&h, 0), (300.0, 400.0), "nothing was scaled");
 }
+
+/// Types `width` points into the Width row of the open dialog.
+fn type_width_in_points(h: &mut Harness<'static, PdfCraftApp>, width: &str) {
+    h.get_by_label("Units").click();
+    h.run_steps(2);
+    h.get_by_label("pt").click();
+    h.run_steps(2);
+    h.get_by_label("Width").click();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_label("Width").type_text(width);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+}
+
+#[test]
+fn a_size_larger_than_a_printer_paper_is_taken() {
+    let mut h = harness();
+    open_dialog(&mut h);
+    type_width_in_points(&mut h, "20000");
+    assert!(!h.get_by_label("Scale").accesskit_node().is_disabled(), "the engine takes any size of at least a point");
+    h.get_by_label("Scale").click();
+    h.run_steps(4);
+    let (w, hh) = size(&h, 0);
+    assert!(w.max(hh) > 19_000.0, "{w}x{hh}");
+}
+
+#[test]
+fn the_dialog_scales_only_the_document_it_was_opened_over() {
+    let mut h = harness();
+    open_dialog(&mut h);
+    h.state_mut().open_bytes(&egui::Context::default(), "other.pdf", None, FIXTURE.to_vec()).unwrap();
+    h.run_steps(4);
+    h.state_mut().active = Some(1);
+    h.run_steps(2);
+    h.get_by_label("Scale").click();
+    h.run_steps(4);
+    let s = h.state();
+    let sizes: Vec<(f32, f32)> =
+        s.views.iter().map(|v| (s.session.get(v.id).unwrap().info.pages[0].width, s.session.get(v.id).unwrap().info.pages[0].height)).collect();
+    assert_eq!(sizes, vec![(300.0, 400.0); 2], "neither document was scaled");
+}
