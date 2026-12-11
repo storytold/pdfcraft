@@ -71,7 +71,7 @@ fn publish(dir: &Path, port: u16, token: &str) {
     write_connection(dir, &Connection::new(port, token_file, "PdfCraft test")).unwrap();
 }
 
-fn sessions(dir: &Path, allowed: fn() -> bool, folder: &Path) -> LiveSessions {
+fn sessions(dir: &Path, allowed: fn(bool) -> bool, folder: &Path) -> LiveSessions {
     let mut cfg = LiveConfig::new(dir.to_path_buf());
     cfg.allowed = allowed;
     cfg.default_folder = Some(folder.to_path_buf());
@@ -99,7 +99,7 @@ fn allowed_window_takes_the_window_tools_and_documents_stay_in_the_agent_folders
     let token = generate_token().unwrap();
     let (port, answered) = fake_window(token.clone());
     publish(&dir, port, &token);
-    let mut s = sessions(&dir, || true, &folder);
+    let mut s = sessions(&dir, |_| true, &folder);
 
     let reply = tool(&mut s, "ui_open", json!({"path": "x.pdf"})).unwrap();
     assert_eq!(reply["method"], "ui.open", "ui_open went to the window as its control method");
@@ -124,7 +124,7 @@ fn not_allowed_means_no_window_tools_and_an_unconfined_session() {
     let base = temp("off");
     let (dir, folder) = (base.join("settings"), base.join("agents"));
     std::fs::create_dir_all(&dir).unwrap();
-    let mut s = sessions(&dir, || false, &folder);
+    let mut s = sessions(&dir, |_| false, &folder);
 
     let refused = tool(&mut s, "ui_state", json!({})).unwrap_err();
     assert!(refused.contains("needs the open PdfCraft window"), "{refused}");
@@ -142,7 +142,7 @@ fn a_stale_connection_file_is_no_window() {
     std::fs::create_dir_all(&dir).unwrap();
     let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     publish(&dir, port, &generate_token().unwrap());
-    let mut s = sessions(&dir, || true, &folder);
+    let mut s = sessions(&dir, |_| true, &folder);
 
     assert!(tool(&mut s, "ui_state", json!({})).is_err(), "nothing listens there");
     let folders = tool(&mut s, FOLDERS_TOOL, json!({})).unwrap();
@@ -158,7 +158,7 @@ fn a_window_without_the_token_is_refused() {
     std::fs::create_dir_all(&dir).unwrap();
     let (port, answered) = fake_window(generate_token().unwrap());
     publish(&dir, port, &generate_token().unwrap());
-    let mut s = sessions(&dir, || true, &folder);
+    let mut s = sessions(&dir, |_| true, &folder);
 
     let refused = tool(&mut s, "ui_state", json!({})).unwrap_err();
     assert!(refused.contains("could not prove"), "{refused}");
@@ -169,7 +169,7 @@ fn a_window_without_the_token_is_refused() {
 /// `sessions` for a command given its own `--automation-read-root`/`--automation-write-root`.
 fn sessions_with_roots(dir: &Path, folder: &Path, read: Option<&Path>, write: Option<&Path>) -> LiveSessions {
     let mut cfg = LiveConfig::new(dir.to_path_buf());
-    cfg.allowed = || true;
+    cfg.allowed = |_| true;
     cfg.default_folder = Some(folder.to_path_buf());
     cfg.read_root = read.map(Path::to_path_buf);
     cfg.write_root = write.map(Path::to_path_buf);
@@ -225,7 +225,7 @@ fn documents_stay_when_the_agent_folders_change() {
     let token = generate_token().unwrap();
     let (port, _) = fake_window(token.clone());
     publish(&dir, port, &token);
-    let mut s = sessions(&dir, || true, &folder);
+    let mut s = sessions(&dir, |_| true, &folder);
     s.session().unwrap().call("doc_create", &json!({"from": "blank", "pages": 1, "width": 100, "height": 100})).unwrap();
 
     let other_text = other.to_string_lossy();
