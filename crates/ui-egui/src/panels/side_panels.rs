@@ -373,6 +373,8 @@ fn side_icon(panel: RightPanel) -> &'static str {
 pub(crate) struct DockSpecs {
     /// The side panels' labels, in [`SIDE`]'s order.
     side_labels: Vec<String>,
+    /// The layer entries presented by the document's default configuration.
+    listed_layers: Option<usize>,
     /// The Comments panel's comment count, with a document open.
     comments: Option<usize>,
     /// The Comments panel's reply count caption, when the document has replies.
@@ -408,6 +410,7 @@ impl DockSpecs {
         };
         DockSpecs {
             side_labels: SIDE.into_iter().filter_map(PanelId::side).map(side_label).collect(),
+            listed_layers: info.map(|info| info.layer_order.iter().filter(|row| matches!(row.item, pdfcraft_render::LayerItem::Layer(_))).count()),
             comments: info.map(crate::comments_panel::count),
             replies: replies.map(|replies| crate::i18n::trn(crate::i18n::current(), replies as u64, "{n} reply", "{n} replies")),
             tools_title: tools_title.to_owned(),
@@ -440,6 +443,11 @@ impl PanelSpecs<PanelId> for DockSpecs {
                 let label = SIDE.iter().position(|p| p == side).and_then(|i| self.side_labels.get(i)).cloned().unwrap_or_default();
                 let icon = side.side().map_or("", side_icon);
                 let mut spec = PanelSpec::new(label).icon(IconSpec::svg(IconId::new(icon))).command(command);
+                if *side == PanelId::Layers
+                    && let Some(count) = self.listed_layers
+                {
+                    spec = spec.count(count);
+                }
                 if *side == PanelId::Comments {
                     if let Some(count) = self.comments {
                         spec = spec.count(count);
