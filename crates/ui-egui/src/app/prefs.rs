@@ -140,6 +140,7 @@ impl PdfCraftApp {
             system_title_bar: Some(self.title_bar_choice == TitleBarPref::System),
             reload_changed_files: Some(self.reload_changed_files),
             update_check_at_start: Some(self.update_check_at_start),
+            last_update_prompt_day: self.last_update_prompt_day,
             show_secured_notice: Some(self.show_secured_notice),
             text_links: Some(self.text_links),
             pinned_folders: json_text(&self.pinned.folders),
@@ -352,6 +353,7 @@ impl PdfCraftApp {
         if let Some(on) = s.reload_changed_files {
             self.reload_changed_files = on;
         }
+        self.last_update_prompt_day = s.last_update_prompt_day;
         if let Some(on) = s.update_check_at_start {
             self.update_check_at_start = on;
         }

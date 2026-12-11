@@ -38,7 +38,12 @@ impl PdfCraftApp {
         self.updater.tick(ctx);
         // Settled on the first frame: a preference turned on later waits for the next start.
         if std::mem::take(&mut self.startup_check) && self.update_check_at_start {
-            self.updater.check_at_start();
+            if self.last_update_prompt_day == Some(self.session.today()) {
+                // A previous installation can still have finished or failed since the prompt appeared.
+                self.updater.read_last_update();
+            } else {
+                self.updater.check_at_start();
+            }
         }
         // Answer any closed check-result dialog before `show_update_check`, so dismissing or
         // restarting does not immediately reopen the dialog while `status` is still non-idle.
