@@ -349,13 +349,13 @@ fn choose_rewrite_path(
             "formatting part of right-to-left (Hebrew) text, or choosing a document font for it, isn't supported yet".into(),
         ));
     }
-    // Turned text is rewritten in its own text space by the single-style path. Styled layout uses
-    // page x-coordinates and cannot safely apply those operations to rotated runs.
     let upright = members.iter().all(|line| line.upright());
-    if !upright && (!style.ranges.is_empty() || style.resource.is_some()) {
-        return Err(EditError::Invalid("formatting part of turned text, or choosing a document font for it, isn't supported yet".into()));
-    }
     let visual_indic = members.iter().any(|line| line.visual_order);
+    // A whole-paragraph face can use styled layout in the displayed page's axes.
+    // Individually styled ranges on turned text still need their own layout.
+    if !upright && (!style.ranges.is_empty() || (visual_indic && style.resource.is_some())) {
+        return Err(EditError::Invalid("the requested formatting of turned text is not supported".into()));
+    }
     let has_special_text = text.is_some_and(|draft| {
         draft.contains(row_break)
             || pdfcraft_fonts::source_shaping::required(draft)
@@ -368,7 +368,7 @@ fn choose_rewrite_path(
     let explicit_styled_text = !style.ranges.is_empty() || style.resource.is_some();
     Ok(RewriteDispatch {
         upright,
-        use_styled_path: upright
+        use_styled_path: (upright || style.resource.is_some())
             && !hebrew
             && !visual_indic
             && (explicit_styled_text || (source_requires_styled_path && style.family.is_none() && style.bold.is_none())),
