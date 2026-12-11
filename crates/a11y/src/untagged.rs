@@ -210,6 +210,14 @@ impl Run {
     }
 }
 
+/// Why a page whose content can't be read is skipped.
+const DAMAGED: &str = "a content stream is missing, damaged or can't be read";
+
+/// Whether the page's `/Contents` is absent, null (a blank page), a stream or an array.
+fn contents_readable(doc: &Document, page: &Dict) -> bool {
+    page.get(b"Contents").is_none_or(|c| matches!(&*doc.resolve(c), Object::Null | Object::Stream(_) | Object::Array(_)))
+}
+
 type PageWraps = (Vec<DecodedStream>, pdfcraft_content::Pieces, Wraps);
 
 /// The wraps for one page; `None` when it has nothing to read, the reason when it is skipped.
@@ -218,9 +226,12 @@ fn page_wraps(doc: &Document, page: &pdfcraft_model::Page, claims: &Claims) -> R
     if !keyed && !claims.any_on(page.obj) {
         return Err(NO_TAGS.into());
     }
+    if !contents_readable(doc, &page.dict) {
+        return Err(DAMAGED.into());
+    }
     let streams = decode_page_streams(doc, &page.dict).ok_or("the page has more content than can be edited")?;
     if streams.iter().any(|(_, s)| s.as_ref().is_none_or(|(_, _, read)| *read != Read::Whole)) {
-        return Err("a content stream is missing, damaged or can't be read".into());
+        return Err(DAMAGED.into());
     }
     let decoded: Vec<&[u8]> = streams.iter().filter_map(|(_, s)| s.as_ref().map(|(_, bytes, _)| bytes.as_slice())).collect();
     if decoded.is_empty() {
