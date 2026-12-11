@@ -17,6 +17,8 @@ pub(super) struct Arguments {
     pub combine: bool,
     pub new_window: bool,
     pub two_paged: bool,
+    /// `--tool <catalogue id>`: the tool to enter after the files open.
+    pub tool: Option<String>,
     pub version: bool,
     pub help: bool,
 }
@@ -64,6 +66,7 @@ impl Arguments {
                 "--combine" => parsed.combine = true,
                 "--new-window" => parsed.new_window = true,
                 "--two-paged" => parsed.two_paged = true,
+                "--tool" => parsed.tool = args.next(),
                 flag if flag.starts_with("--two-paged=") => {
                     // It has no value: do not consume the following filename on malformed use.
                     log::warn!("{flag}: use --two-paged without a value");

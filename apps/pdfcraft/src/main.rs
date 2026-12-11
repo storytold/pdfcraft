@@ -343,8 +343,8 @@ fn main() -> eframe::Result {
         return print_and_exit(USAGE);
     }
     startup.files = rejoin_split_paths(startup.files, |p| std::path::Path::new(p).is_file());
-    let may_hand_off = startup.may_hand_off();
-    let startup::Arguments { files, options, control_port, control_token, control_token_file, create_images, combine, two_paged, .. } = startup;
+    let may_hand_off = startup.may_hand_off() && startup.tool.is_none();
+    let startup::Arguments { files, options, control_port, control_token, control_token_file, create_images, combine, two_paged, tool, .. } = startup;
     // A bad control configuration stops the launch before any window opens.
     // Nightly disables the control server so inherited stable env vars cannot open one.
     let control = if is_nightly() {
@@ -421,7 +421,7 @@ fn main() -> eframe::Result {
     let lang = startup_lang(saved_lang.as_deref(), &options);
     let choice = renderer_choice(std::env::var("PDFCRAFT_RENDERER").ok().as_deref());
     let launch =
-        Launch { startup_time, files, options, control, create_images, combine, frame, lang, two_paged, nightly_watch: nightly_watch.clone() };
+        Launch { startup_time, files, options, control, create_images, combine, frame, lang, two_paged, tool, nightly_watch: nightly_watch.clone() };
     // Finder, Open With and the Dock deliver files as Apple events, not arguments; catch the one
     // that launched us as well as later ones. Lives until the event loop returns.
     #[cfg(target_os = "macos")]
@@ -596,6 +596,8 @@ struct Launch {
     /// The language the interface starts in, whose fonts are installed with the runtime.
     lang: pdfcraft_ui_egui::i18n::Lang,
     two_paged: bool,
+    /// `--tool <catalogue id>`: the tool named on the command line, entered after the files open.
+    tool: Option<String>,
     nightly_watch: nightly_session::Shared,
 }
 
@@ -683,7 +685,7 @@ fn app_creator<'a>(
     instance: Option<&'a single_instance::Server>,
     #[cfg(target_os = "macos")] apple_events: &'a apple_events::AppleEvents,
 ) -> eframe::AppCreator<'a> {
-    let Launch { startup_time, files, options, control, create_images, combine, frame, lang, two_paged, nightly_watch } = launch;
+    let Launch { startup_time, files, options, control, create_images, combine, frame, lang, two_paged, tool, nightly_watch } = launch;
     // Whether the app's own bar is the title bar, so the window is undecorated.
     #[cfg(target_os = "windows")]
     let integrated = !matches!(frame.frame, craft::window::policy::Frame::Native);
@@ -819,6 +821,11 @@ fn app_creator<'a>(
             if let Err(e) = result {
                 log::warn!("--{k} {v}: {e}");
             }
+        }
+        if let Some(tool) = &tool
+            && let Err(e) = app.enter_tool(&cc.egui_ctx, tool)
+        {
+            log::warn!("--tool {tool}: {e}");
         }
         startup_stage(startup_time, "entering UI event loop");
         app.startup_time = Some(startup_time);

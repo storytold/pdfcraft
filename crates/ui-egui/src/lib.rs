@@ -843,3 +843,26 @@ pub struct PdfCraftApp {
 /// Host hook invoked immediately after eframe writes its native window settings.
 #[cfg(target_os = "windows")]
 pub type WindowPlacementSaver = dyn Fn(&mut dyn eframe::Storage);
+
+impl PdfCraftApp {
+    /// Enter the tool `--tool` names: a catalogue group id (`edit`, `organize`, …) selects that
+    /// tool's panel; an item's command (`edit.watermark`, or its last segment, `watermark`)
+    /// selects its group and runs the command, as choosing it in the panel does.
+    pub fn enter_tool(&mut self, ctx: &egui::Context, tool: &str) -> Result<(), String> {
+        if let Some(g) = pdfcraft_engine::catalog::group(tool) {
+            self.select_tool(ctx, g.id);
+            return Ok(());
+        }
+        let found = pdfcraft_engine::catalog::TOOL_GROUPS.iter().find_map(|g| {
+            g.sections
+                .iter()
+                .flat_map(|s| s.items.iter())
+                .find(|i| i.command == tool || i.actions.contains(&tool) || i.command.rsplit('.').next() == Some(tool))
+                .map(|i| (g, i.command))
+        });
+        let Some((g, command)) = found else { return Err(format!("unknown tool {tool}")) };
+        self.select_tool(ctx, g.id);
+        self.run_command(ctx, command);
+        Ok(())
+    }
+}
