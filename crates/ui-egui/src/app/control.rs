@@ -144,12 +144,17 @@ impl PdfCraftApp {
             ("default-mode", _) => {
                 self.default_mode = Mode::parse(value).ok_or("default-mode must be all, read, edit, convert or sign")?;
             }
+            ("restore-prompt", _) => self.restore_hidden_prompt(value)?,
             ("form-reminder", _) => {
                 self.show_form_field_reminder = match value {
                     "on" | "true" => true,
                     "off" | "false" => false,
                     _ => return Err("form-reminder must be on or off".to_string()),
                 };
+                for view in &mut self.views {
+                    view.defer_form_reminder = false;
+                }
+                self.sync_open_prompt_preferences();
             }
             ("date-format", _) => {
                 self.session.set_date_format(value)?;
@@ -476,6 +481,10 @@ impl PdfCraftApp {
                     "false" => false,
                     _ => return Err("secured-notice must be true or false".into()),
                 };
+                for view in &mut self.views {
+                    view.defer_secured_notice = false;
+                }
+                self.sync_open_prompt_preferences();
             }
             ("system-title-bar", _) => {
                 self.title_bar_choice = match value {

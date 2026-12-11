@@ -198,6 +198,9 @@ pub struct DocView {
     /// Select the replacement page label once if its editor remains focused.
     pub(crate) page_input_reselect: bool,
     pub notice_dismissed: bool,
+    /// A restored global notice waits for the next applicable document.
+    pub(crate) defer_secured_notice: bool,
+    pub(crate) defer_form_reminder: bool,
     /// The signature state whose notice bar the reader dismissed (#8637): the bar stays
     /// hidden until that state changes. Holds the key from `sign_ui::banner`.
     pub signature_dismissed: Option<String>,
@@ -624,6 +627,8 @@ impl DocView {
             page_input_draft: false,
             page_input_reselect: false,
             notice_dismissed: false,
+            defer_secured_notice: false,
+            defer_form_reminder: false,
             signature_dismissed: None,
             scripts_off_noted: false,
             disk_changed: false,
@@ -706,6 +711,8 @@ impl DocView {
         fresh.organize = self.organize;
         fresh.thumbnail_zoom = self.thumbnail_zoom;
         fresh.notice_dismissed = self.notice_dismissed;
+        fresh.defer_form_reminder = self.defer_form_reminder;
+        fresh.defer_secured_notice = self.defer_secured_notice;
         fresh.cut_notice_dismissed = std::mem::take(&mut self.cut_notice_dismissed);
         fresh.signature_dismissed = self.signature_dismissed.clone();
         fresh.warn_notice_dismissed = std::mem::take(&mut self.warn_notice_dismissed);
@@ -751,6 +758,8 @@ impl DocView {
         v.pinned = self.pinned;
         v.page_input = self.page_input.clone();
         v.notice_dismissed = self.notice_dismissed;
+        v.defer_form_reminder = self.defer_form_reminder;
+        v.defer_secured_notice = self.defer_secured_notice;
         v.scripts_off_noted = self.scripts_off_noted;
         v.full_screen_fill = self.full_screen_fill;
         v
@@ -1698,15 +1707,18 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     // Opened without the owner password and something is restricted. The notice says so unless
     // the user turned it off (#4035): the restrictions themselves, and Document Properties ▸
     // Security, stay as they are.
-    let secured = show_secured_notice && doc.security_summary().is_some_and(|s| !(s.owner || (s.permissions.modify() && s.permissions.assemble())));
+    let secured = show_secured_notice
+        && !view.defer_secured_notice
+        && doc.security_summary().is_some_and(|s| !(s.owner || (s.permissions.modify() && s.permissions.assemble())));
     let repaired = !doc.repair_log().is_empty();
     // PLAN: assumed `notices(view, doc, secured, repaired, lock_offer, banner, ui)`: pdf-canvas-w16 drops the tokens
     // argument and gives no other change.
     let bars_top = ui.available_rect_before_wrap().top();
+    let show_form_field_reminder = app.show_form_field_reminder && !view.defer_form_reminder;
     let notice = notices(
         view,
         doc,
-        bars::NoticeFlags { show_form_field_reminder: app.show_form_field_reminder, secured, repaired, lock_offer },
+        bars::NoticeFlags { show_form_field_reminder, secured, repaired, lock_offer },
         crate::sign_ui::banner(&doc.signatures),
         ui,
     );

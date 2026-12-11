@@ -240,6 +240,19 @@ fn form_and_security_notice_preferences_remain_independent() {
             let id = h.state().views[0].id;
             assert!(h.state().session.get(id).unwrap().security_summary().is_some_and(|s| !s.owner));
             assert!(!h.state().session.get(id).unwrap().dirty);
+            if !show_security {
+                let mut h = h;
+                let ctx = h.ctx.clone();
+                h.state_mut().set_option(&ctx, "restore-prompt", "secured").unwrap();
+                h.run_steps(4);
+                assert!(h.query_by_label_contains("This document is secured").is_none());
+                assert_eq!(h.state().show_form_field_reminder, show_form);
+                h.state_mut().open_bytes(&ctx, "next-secured-form.pdf", None, bytes.clone()).unwrap();
+                h.run_steps(4);
+                h.get_by_label_contains("This document is secured");
+                assert!(h.state().session.get(id).unwrap().security_summary().is_some_and(|s| !s.owner));
+                assert!(!h.state().session.get(id).unwrap().dirty);
+            }
         }
     }
 }
@@ -283,4 +296,38 @@ fn control_form_reminder_is_persistent_and_rejects_invalid_values() {
     let mut app = crate::control::new_app();
     app.set_option(&egui::Context::default(), "form-reminder", "off").unwrap();
     assert!(!app.settings_snapshot().behavior.show_form_field_reminder.unwrap());
+}
+
+/// The restoration controls read the old flags, restore only the selected dismissal, and
+/// wait for a new form before drawing its reminder. Restore all leaves flatten-on-save alone.
+#[test]
+fn hidden_prompts_restore_one_or_all_for_the_next_applicable_document() {
+    use egui::accesskit::Role;
+    let saved = legacy(r#"{"show_form_field_reminder":false,"show_secured_notice":false,"ask_to_lock_signatures":false,"flatten_fill_sign":true}"#);
+    let mut h = harness(Some(saved), form());
+    let ctx = h.ctx.clone();
+    h.state_mut().set_option(&ctx, "dialog", "preferences").unwrap();
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::TextInput, "Search settings").type_text("Hidden prompts");
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::Button, "Restore form field reminder").click();
+    h.run_steps(4);
+    assert!(h.state().show_form_field_reminder);
+    assert!(!h.state().ask_to_lock_signatures && !h.state().show_secured_notice);
+    assert!(h.query_by_label("Restore form field reminder").is_none());
+    h.get_by_role_and_label(Role::Button, "Restore all hidden prompts").click();
+    h.run_steps(4);
+    h.get_by_label("No prompts are hidden.");
+    assert!(h.state().ask_to_lock_signatures && h.state().show_secured_notice);
+    assert!(h.state().flatten_fill_sign_on_save);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(h.query_by_label(REMINDER).is_none());
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "next.pdf", None, form()).unwrap();
+    h.run_steps(6);
+    h.get_by_label(REMINDER);
+    let restarted = harness(Some(snapshot(h.state())), form());
+    restarted.get_by_label(REMINDER);
+    assert!(restarted.state().flatten_fill_sign_on_save);
 }
