@@ -236,6 +236,8 @@ struct PaintState {
     /// `w`/`J`/... restate in the order that decides which one wins.
     line: BTreeMap<&'static str, (u64, Op)>,
     text: BTreeMap<&'static str, Op>,
+    /// The font, ordered against `gs`: an ExtGState can select a font too.
+    font: Option<(u64, Op)>,
     /// The `gs` operators in effect, the last per resource name, in the order they last applied.
     gs: Vec<(u64, Op)>,
     /// More `gs` resources than a moved object restates.
@@ -290,7 +292,12 @@ impl PaintState {
             self.order += 1;
             self.line.insert(name, (self.order, op.clone()));
         } else if let Some(name) = text_name(keyword) {
-            self.text.insert(name, op.clone());
+            if name == "Tf" {
+                self.order += 1;
+                self.font = Some((self.order, op.clone()));
+            } else {
+                self.text.insert(name, op.clone());
+            }
         } else if keyword == b"gs" {
             let key = op.operands.first().and_then(Object::as_name);
             self.order += 1;
@@ -321,7 +328,13 @@ impl PaintState {
         ] {
             ops.push(default);
         }
-        let mut events: Vec<(u64, &Op)> = self.gs.iter().map(|(order, op)| (*order, op)).chain(self.line.values().map(|(order, op)| (*order, op))).collect();
+        let mut events: Vec<(u64, &Op)> = self
+            .gs
+            .iter()
+            .map(|(order, op)| (*order, op))
+            .chain(self.line.values().map(|(order, op)| (*order, op)))
+            .chain(self.font.iter().map(|(order, op)| (*order, op)))
+            .collect();
         events.sort_by_key(|(order, _)| *order);
         ops.extend(events.into_iter().map(|(_, op)| op.clone()));
         for (name, default) in [
@@ -333,9 +346,6 @@ impl PaintState {
             ("Tr", Op::new("Tr", vec![Object::Int(0)])),
         ] {
             ops.push(self.text.get(name).cloned().unwrap_or(default));
-        }
-        if let Some(font) = self.text.get("Tf") {
-            ops.push(font.clone());
         }
         ops
     }
@@ -1143,15 +1153,17 @@ impl Sheet {
         let data = self.data();
 
         for e in 0..self.entries.len() {
-            if removed_entries.contains(&e) {
-                continue;
-            }
+            // A pending insertion goes before this entry even when the entry itself is removed:
+            // skipping it would fall through to the append at the end of the page.
             if let Some((Place::Before(at), parts)) = &pending
                 && *at == e
             {
                 flush(&mut buf, &mut out);
                 out.extend(parts.iter().cloned());
                 pending = None;
+            }
+            if removed_entries.contains(&e) {
+                continue;
             }
             if !self.base[e] {
                 flush(&mut buf, &mut out);
