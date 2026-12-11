@@ -1687,7 +1687,7 @@ fn png_of(w: u32, h: u32, color: TestPngColor, depth: TestPngDepth, data: &[u8],
         (TestPngColor::Grayscale | TestPngColor::Indexed, TestPngDepth::One) => (w as usize).div_ceil(8),
         (TestPngColor::Grayscale | TestPngColor::Indexed, TestPngDepth::Eight) => w as usize,
         (TestPngColor::Rgb, TestPngDepth::Eight) => w as usize * 3,
-        (TestPngColor::Rgb, TestPngDepth::One) => unreachable!(),
+        (TestPngColor::Rgb, TestPngDepth::One) => panic!("one-bit RGB is not a valid PNG test fixture"),
     };
     let mut raw = Vec::with_capacity((1 + row_bytes) * h as usize);
     for row in data.chunks_exact(row_bytes) {
@@ -3072,4 +3072,191 @@ fn office_documents_are_their_own_kind() {
     // A PDF saved with a Word name is still a PDF; a ZIP that isn't named like Office is nothing.
     assert_eq!(source_kind("Report.docx", b"%PDF-1.7\n"), Some(SourceKind::Pdf));
     assert_eq!(source_kind("photos.zip", b"PK\x03\x04\x14\x00"), None);
+}
+
+#[test]
+fn flate_wrapped_jpeg_exports_with_and_without_a_soft_mask() {
+    for masked in [false, true] {
+        let jpeg = real_jpeg();
+        let mut doc = from_images(&[("flat.png".into(), png_bytes(false))]).unwrap();
+        with_image(&mut doc, |doc| {
+            let mut d = image_dict(4, 2, "DeviceGray", 8);
+            d.set(b"Filter".to_vec(), Object::Array(vec![Object::name("FlateDecode"), Object::name("DCTDecode")]));
+            if masked {
+                let mask = Stream::from_raw(image_dict(4, 2, "DeviceGray", 8), vec![0, 255, 0, 255, 255, 0, 255, 0]);
+                d.set(b"SMask".to_vec(), Object::Ref(doc.add(Object::Stream(mask))));
+            }
+            Stream::from_raw(d, pdfcraft_filters::encode_flate(&jpeg))
+        });
+        let doc = reopen(&doc);
+        let out = crate::extract::extract_images(&doc, &[0], 0);
+        assert!(out.skipped.is_empty(), "{:?}", out.skipped);
+        assert_eq!(out.images.len(), 1);
+        if masked {
+            assert_eq!(out.images[0].extension, "png");
+            assert_eq!(alphas(&exported_png_pixels(&out.images[0].data)), vec![0, 255, 0, 255, 255, 0, 255, 0]);
+        } else {
+            assert_eq!(out.images[0].extension, "jpg");
+            assert_eq!(out.images[0].data, jpeg);
+        }
+    }
+}
+
+#[test]
+fn flate_wrapped_jpeg_rejects_corruption_and_spent_budget() {
+    for corrupt in [false, true] {
+        let mut doc = from_images(&[("flat.png".into(), png_bytes(false))]).unwrap();
+        with_image(&mut doc, |_| {
+            let mut d = image_dict(4, 2, "DeviceGray", 8);
+            d.set(b"Filter".to_vec(), Object::Array(vec![Object::name("FlateDecode"), Object::name("DCTDecode")]));
+            let bytes = if corrupt { vec![1, 2, 3] } else { pdfcraft_filters::encode_flate(&real_jpeg()) };
+            Stream::from_raw(d, bytes)
+        });
+        let doc = reopen(&doc);
+        let mut budget = pdfcraft_cos::ImageBudget::with_work(if corrupt { u64::MAX } else { 0 });
+        let out = crate::extract::extract_images_within(&doc, &[0], 0, &mut budget, usize::MAX);
+        assert!(out.images.is_empty());
+        assert_eq!(out.skipped.len(), 1, "{:?}", out.skipped);
+    }
+}
+
+#[test]
+fn shared_pcx_keeps_monochrome_policy_and_resolution() {
+    let mut bytes = pcx_header(2, 1, 1, 2, 2, 1);
+    bytes[16..22].copy_from_slice(&[100, 20, 30, 10, 200, 40]);
+    bytes[12..14].copy_from_slice(&144u16.to_le_bytes());
+    bytes[14..16].copy_from_slice(&288u16.to_le_bytes());
+    bytes.extend_from_slice(&[0x80, 0]);
+    let image = super::pcx("legacy.pcx", &bytes).unwrap();
+    assert_eq!(image.data, [255, 255, 255, 0, 0, 0]);
+    assert_eq!(image.dpi, (144.0, 288.0));
+    bytes[12..14].fill(0);
+    assert_eq!(super::pcx("legacy.pcx", &bytes).unwrap().dpi, (72.0, 72.0));
+}
+
+#[test]
+fn shared_pcx_rejects_zero_length_runs_and_oversized_planes() {
+    let mut zero = pcx_header(5, 8, 3, 1, 1, 1);
+    zero.extend_from_slice(&[0xC0, 9, 1, 2, 3]);
+    assert!(super::pcx("zero.pcx", &zero).is_err());
+    let oversized = pcx_header(5, 8, 3, u16::MAX, 1, u16::MAX);
+    assert!(super::pcx("large.pcx", &oversized).is_err());
+    let rgba = pcx_header(5, 8, 4, 1, 1, 1);
+    assert!(super::pcx("rgba.pcx", &rgba).is_err(), "do not silently expand accepted layouts");
+}
+
+#[test]
+fn shared_pcx_keeps_version_four_rgb_and_palette_pixels() {
+    let mut rgb = pcx_header(4, 8, 3, 1, 1, 1);
+    rgb.extend_from_slice(&[10, 20, 30]);
+    assert!(super::is_image(&rgb));
+    assert_eq!(super::pcx("windows.pcx", &rgb).unwrap().data, [10, 20, 30]);
+    let mut palette = pcx_header(4, 1, 2, 1, 1, 1);
+    palette[25..28].copy_from_slice(&[4, 5, 6]);
+    palette.extend_from_slice(&[0x80, 0x80]);
+    assert_eq!(super::pcx("windows.pcx", &palette).unwrap().data, [4, 5, 6]);
+    assert!(from_images(&[("windows.pcx".into(), rgb)]).is_ok());
+}
+
+/// A4 in points, as `pdfcraft-print`'s paper table has it (the tools resolve the name there).
+const A4: (f64, f64) = (595.28, 841.89);
+
+#[test]
+fn a_fixed_page_scales_the_image_to_fit_and_centres_it() {
+    // 4 x 2 points at 72 dpi: wider than A4's proportions, so the width is the limit.
+    let fit = ImagePage::fixed(A4, false);
+    let ((pw, ph), (dw, dh, x, y)) = fit.place(4.0, 2.0);
+    assert_eq!((pw, ph), A4, "the sheet keeps the size it was given");
+    assert!((dw - A4.0).abs() < 1e-9, "the wide side fills the page: {dw}");
+    assert!((dh - A4.0 / 2.0).abs() < 1e-9, "and the aspect ratio is kept: {dh}");
+    assert!(x.abs() < 1e-9 && (y - (A4.1 - dh) / 2.0).abs() < 1e-9, "centred: {x}, {y}");
+    // Nothing is ever cropped or stretched.
+    assert!(dw <= pw + 1e-9 && dh <= ph + 1e-9);
+    assert!((dw / dh - 2.0).abs() < 1e-9, "aspect ratio kept");
+
+    // A tall image on the same sheet is limited by the height instead.
+    let (_, (dw, dh, x, y)) = fit.place(2.0, 4.0);
+    assert!((dh - A4.1).abs() < 1e-9 && (dw - A4.1 / 2.0).abs() < 1e-9, "{dw} x {dh}");
+    assert!(y.abs() < 1e-9 && (x - (A4.0 - dw) / 2.0).abs() < 1e-9);
+
+    // An image smaller than the sheet is enlarged to fit it, not left in a corner.
+    let (_, (dw, dh, ..)) = fit.place(10.0, 10.0);
+    assert!((dw - A4.0).abs() < 1e-9 && (dh - A4.0).abs() < 1e-9, "a square fills the narrow side");
+}
+
+#[test]
+fn turning_the_sheet_follows_the_image_but_leaves_a_square_alone() {
+    let turn = ImagePage::fixed(A4, true);
+    // A landscape image turns a portrait sheet; a portrait one leaves it.
+    assert_eq!(turn.place(4.0, 2.0).0, (A4.1, A4.0), "landscape photo, landscape sheet");
+    assert_eq!(turn.place(2.0, 4.0).0, A4, "portrait photo, portrait sheet");
+    // A landscape sheet turns the other way for a portrait image.
+    let landscape = ImagePage::fixed((A4.1, A4.0), true);
+    assert_eq!(landscape.place(2.0, 4.0).0, A4);
+    // A square image is neither, so the sheet is left as asked for.
+    assert_eq!(turn.place(5.0, 5.0).0, A4, "a square never turns the sheet");
+    // Without turning, the sheet is whatever it was given.
+    assert_eq!(ImagePage::fixed(A4, false).place(4.0, 2.0).0, A4);
+}
+
+#[test]
+fn image_pages_sized_by_the_image_are_unchanged() {
+    // The default must still put the page exactly on the image, at the origin.
+    assert_eq!(ImagePage::Image.place(4.0, 2.0), ((4.0, 2.0), (4.0, 2.0, 0.0, 0.0)));
+    assert_eq!(ImagePage::default(), ImagePage::Image);
+    let images = [("photo.png".into(), png_bytes(true)), ("scan.jpg".into(), jpeg_bytes())];
+    let by_image = from_images_with(&images, ImageResolution::Embedded, ImagePage::Image).unwrap();
+    assert_eq!(reopen(&by_image).bytes(), reopen(&from_images(&images).unwrap()).bytes(), "the same file as before");
+}
+
+#[test]
+fn a_set_of_differently_shaped_images_lands_on_one_paper_size() {
+    // #3273: a 4 x 2 and a 3 x 2 image gave pages of two different sizes, neither of them paper.
+    let images = [("photo.png".into(), png_bytes(true)), ("scan.jpg".into(), jpeg_bytes())];
+    let doc = reopen(&from_images_with(&images, ImageResolution::Embedded, ImagePage::fixed(A4, false)).unwrap());
+    let p = pages(&doc);
+    assert_eq!(p.len(), 2);
+    for d in &p {
+        let m = media(d);
+        assert!((m[2] - A4.0).abs() < 0.001 && (m[3] - A4.1).abs() < 0.001, "every page is A4: {m:?}");
+    }
+    // The image is drawn scaled and centred, not at the page's origin.
+    let c = doc.resolve(p[0].get(b"Contents").unwrap());
+    let Object::Stream(s) = &*c else { panic!("expected a content stream") };
+    let text = String::from_utf8_lossy(&s.decoded().unwrap()).into_owned();
+    assert!(text.contains("595.280 0 0 297.640 0.000 272.125 cm"), "scaled to the width and centred: {text}");
+
+    // Turning gives the landscape images landscape sheets instead.
+    let doc = reopen(&from_images_with(&images, ImageResolution::Embedded, ImagePage::fixed(A4, true)).unwrap());
+    for d in pages(&doc).iter() {
+        let m = media(d);
+        assert!((m[2] - A4.1).abs() < 0.001 && (m[3] - A4.0).abs() < 0.001, "turned for a wide image: {m:?}");
+    }
+}
+
+#[test]
+fn an_unusable_page_size_is_refused_and_nothing_is_written() {
+    let images = [("photo.png".into(), png_bytes(true))];
+    for size in [(0.0, 100.0), (100.0, 0.0), (2.9, 100.0), (f64::NAN, 100.0), (100.0, f64::INFINITY), (20_000.0, 100.0), (-5.0, 100.0)] {
+        let page = ImagePage::fixed(size, true);
+        assert!(matches!(from_images_with(&images, ImageResolution::Embedded, page), Err(CreateError::Invalid(_))), "{size:?}");
+    }
+    // The largest page PDF allows is fine.
+    assert!(from_images_with(&images, ImageResolution::Embedded, ImagePage::fixed((14_400.0, 14_400.0), true)).is_ok());
+}
+
+/// A fixed page is filled by the image whatever its resolution: a tiny image at a high dpi is
+/// enlarged to the sheet, not left small on it. `MAX_SIDE` bounds a page side, which
+/// `ImagePage::check` has already applied, so it must not also cap the fit scale.
+#[test]
+fn a_tiny_high_dpi_image_still_fills_its_fixed_page() {
+    let images = [("photo.png".into(), png_bytes(true))];
+    // 4 x 2 px at 1200 dpi is 0.24 x 0.12 pt: the fit scale is 60000, far past MAX_SIDE.
+    let page = ImagePage::fixed((MAX_SIDE, MAX_SIDE), false);
+    let doc = reopen(&from_images_with(&images, ImageResolution::Dpi(1200.0), page).unwrap());
+    let p = pages(&doc);
+    let c = doc.resolve(p[0].get(b"Contents").unwrap());
+    let Object::Stream(s) = &*c else { panic!("expected a content stream") };
+    let text = String::from_utf8_lossy(&s.decoded().unwrap()).into_owned();
+    assert!(text.contains("14400.000 0 0 7200.000 0.000 3600.000 cm"), "the image should span the full 14400 pt page: {text}");
 }
