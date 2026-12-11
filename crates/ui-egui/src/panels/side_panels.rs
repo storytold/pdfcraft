@@ -203,7 +203,17 @@ pub fn default_workspace(rail_side: DockSide) -> Workspace<PanelId> {
 
 /// Adds the panels a restored workspace has never seen, at their default places, and keeps the rest as the user left it.
 pub(crate) fn fit_restored(workspace: &mut Workspace<PanelId>, rail_side: DockSide) {
+    let active = active_side_tab(workspace);
     workspace.reconcile(|_| true, permissions, &default_workspace(rail_side));
+    if let Some(panel) = active.filter(|panel| active_side_tab(workspace).as_ref() != Some(panel)) {
+        drop(workspace.apply(Action::activate(panel), false, permissions));
+    }
+}
+
+/// The side panel whose tab is selected in the side group, open or collapsed to icons.
+fn active_side_tab(workspace: &Workspace<PanelId>) -> Option<PanelId> {
+    let layout = workspace.layout();
+    SIDE.into_iter().find_map(|panel| layout.place(&panel).and_then(|place| layout.group(&place)?.active_panel().cloned()))
 }
 
 /// The floating quick toolbar sits in the left margin of the page area, as production's does. The page area starts where

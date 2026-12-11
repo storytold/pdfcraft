@@ -114,3 +114,18 @@ fn a_picture_selected_with_select_all_shows_its_properties() {
     assert!(h.state().views[0].session.image_selection.is_none(), "not through the picture tool's selection");
     let _ = h.get_by_role_and_label(Role::SpinButton, "Width");
 }
+
+#[test]
+fn a_picture_selected_with_select_all_stays_selected_through_edits() {
+    let mut h = with_selected_picture();
+    h.state_mut().views[0].session.image_selection = None;
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(4);
+    let id = h.state().views[0].id;
+    type_in(&mut h, "Opacity", "37");
+    h.run_steps(3);
+    let _ = h.get_by_role_and_label(Role::SpinButton, "Width");
+    type_in(&mut h, "Opacity", "52");
+    let got = h.state().session.get(id).unwrap().page_image_opacities(0);
+    assert!(got.first().is_some_and(|o| (o - 0.52).abs() < 1e-6), "the second edit applied: {got:?}");
+}

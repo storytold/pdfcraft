@@ -222,3 +222,18 @@ fn a_restored_dock_gains_the_properties_panel_and_keeps_its_arrangement() {
     assert!(app.dock.layout().contains(&PanelId::Properties), "added to the restored layout");
     assert!(app.dock.layout().contains(&PanelId::Comments), "the rest is kept");
 }
+
+#[test]
+fn a_restored_dock_keeps_its_active_tab_when_it_gains_the_properties_panel() {
+    use pdfcraft_ui_egui::{RightPanel, side_panels::PanelId};
+    let mut app = crate::control::new_app();
+    app.choose_right_panel(Some(RightPanel::Comments));
+    assert_eq!(crate::support::right(&app), Some(RightPanel::Comments));
+    let mut saved = serde_json::to_value(&*app.dock).unwrap();
+    without_panel(&mut saved, "properties");
+    let mut settings = app.settings_snapshot();
+    settings.dock.dock = Some(saved.to_string());
+    app.apply_settings(&settings);
+    assert!(app.dock.layout().contains(&PanelId::Properties));
+    assert_eq!(crate::support::right(&app), Some(RightPanel::Comments), "the tab the user left open stays active");
+}

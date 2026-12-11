@@ -42,6 +42,7 @@ pub fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>,
     let mut a11y_action: Option<crate::a11y_ui::PanelAction> = None;
     let mut compare_action: Option<crate::compare_ui::PanelAction> = None;
     let mut file_action: Option<crate::properties_panel::FileAction> = None;
+    let mut adopt: Option<crate::edit_text_ui::ImageSelection> = None;
     {
         let Some(doc) = app.session.get(id) else { return };
         let view = &mut app.views[index];
@@ -86,11 +87,18 @@ pub fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>,
                     rotation: (view.view.rotation % 360 + page_turn) % 360,
                 };
                 let out = crate::properties_panel::show(ui, &cx);
+                if out.edit.is_some() && view.session.image_selection.is_none() {
+                    adopt = picked;
+                }
                 result.edit = out.edit;
                 file_action = out.action;
             }
             _ => {}
         }
+    }
+    if let Some(selection) = adopt {
+        // The edit clears an object selection that is not pending; the single picture stays selected as a picture.
+        app.views[index].session.image_selection = Some(selection);
     }
     if let Some(e) = result.edit {
         app.apply_edit(ui.ctx(), e);
