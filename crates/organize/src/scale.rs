@@ -265,8 +265,8 @@ fn annotation_placement(doc: &Document, annot: &Dict, p: &Placement) -> Option<P
 }
 
 /// Move one annotation's geometry; `None` when it has none recognised. `/Rect`, the point arrays
-/// `/QuadPoints`, `/Vertices`, `/L`, `/CL`, a circle measurement's fitted `/PCMeasurePoints`, the arrays of point arrays `/InkList` and `/Path`, and
-/// the lengths `/RD`, `/LL`, `/LLE`, `/LLO`. A NoZoom annotation is moved by its upper-left
+/// `/QuadPoints`, `/Vertices`, `/L`, `/CL`, a circle measurement's fitted `/PCMeasurePoints`,
+/// the arrays of point arrays `/InkList` and `/Path`, and the lengths `/RD`, `/LL`, `/LLE`, `/LLO`. A NoZoom annotation is moved by its upper-left
 /// corner and keeps its size: its points move with that corner and its lengths stay. An
 /// appearance follows its `/Rect` by itself (§12.5.5).
 fn move_annotation(doc: &Document, annot: &Dict, p: &Placement) -> Option<Dict> {

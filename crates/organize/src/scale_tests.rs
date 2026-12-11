@@ -235,9 +235,14 @@ fn measurements_still_read_true_and_geospatial_ones_are_reported() {
 }
 
 #[test]
-fn a_ratio_not_written_as_two_lengths_is_kept() {
+fn a_ratio_written_as_two_lengths_says_what_the_scaled_page_stands_for() {
     assert_eq!(rescaled_ratio("1 in = 1 ft", 0.5).as_deref(), Some("1 in = 2 ft"));
     assert_eq!(rescaled_ratio("1:50 = 1 m", 4.0).as_deref(), Some("1:50 = 0.25 m"));
+}
+
+/// A `/R` that can't be parsed gets `None`, and the measure keeps it unchanged.
+#[test]
+fn a_ratio_not_written_as_two_lengths_is_kept() {
     assert_eq!(rescaled_ratio("1 in = 1 ft 6 in", 0.5), None);
     assert_eq!(rescaled_ratio("half size", 0.5), None);
 }
@@ -306,6 +311,24 @@ fn destinations_to_a_scaled_page_move_wherever_they_are() {
     assert_eq!(dests.get(b"b").unwrap().as_array().unwrap()[2], Object::Int(500), "a destination on another page is left alone");
     assert_eq!(dests.get(b"Limits"), dests.get(b"a"), "a destination may be named Limits");
     assert_eq!(dests.get(b"c").unwrap().as_dict().unwrap().get(b"D"), dests.get(b"a"));
+}
+
+#[test]
+fn a_form_field_trigger_goto_moves_its_destination() {
+    let mut doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>",
+        CONTENT,
+        "<< /FT /Btn /T (go) /AA << /U << /S /GoTo /D [3 0 R /XYZ 100 200 0] >> >> >>",
+    ]);
+    let report = scale_pages(&mut doc, &[0], request(306.0, 396.0)).unwrap();
+    assert_eq!(report.destinations, 1);
+    let field = doc.get(ObjRef::new(5, 0)).as_dict().cloned().unwrap();
+    let up = field.get(b"AA").unwrap().as_dict().unwrap().get(b"U").unwrap().as_dict().unwrap().clone();
+    let dest = up.get(b"D").unwrap().as_array().unwrap().clone();
+    let at = mapped(&doc, 0, 100.0, 200.0);
+    assert!(close(dest[2].as_f64().unwrap(), at.0) && close(dest[3].as_f64().unwrap(), at.1), "{dest:?}");
 }
 
 #[test]
