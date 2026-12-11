@@ -142,8 +142,9 @@ pub fn plan_untagged_artifacts(doc: &Document, pages: &[usize]) -> Result<Untagg
 /// Wrap the untagged content of each tagged page in `pages` (0-based; empty means every page) in
 /// `/Artifact` marked content, rewriting only the content streams that change. A page without
 /// tags, one whose content is damaged or doesn't pair up, marked content with an MCID nothing
-/// claims, forms holding tagged content and annotation appearances are left as they are. Each
-/// page is written before the next is read, so only one page's content is held at a time.
+/// claims, forms holding MCID-marked content beside unmarked content, and annotation appearances
+/// are left as they are. Each page is written before the next is read, so only one page's content
+/// is held at a time.
 ///
 /// # Errors
 ///
