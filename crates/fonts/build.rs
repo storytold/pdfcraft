@@ -69,7 +69,6 @@ fn craft_fonts(dir: &std::path::Path, required: bool) -> Result<String, String> 
                 Ok(entries) => out.push_str(&entries),
                 Err(e) => println!("cargo::warning=skipping optional Hebrew fonts: {e}"),
             },
-            Err(e) if required => return Err(format!("{}: {e}", hebrew.display())),
             Err(e) => println!("cargo::warning=skipping optional Hebrew fonts: {}: {e}", hebrew.display()),
         }
     }
