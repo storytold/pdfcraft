@@ -66,6 +66,12 @@ pub(crate) fn mark_source(
     let head = &f.bytes[..f.bytes.len().min(1024)];
     if head.windows(5).any(|w| w == b"%PDF-") {
         let mut src = pdfcraft_cos::Document::open(f.bytes.clone()).map_err(|e| EditError::Source(format!("{}: {e}", f.name)))?;
+        // The page's content is copied into another document, which its security settings may
+        // withhold, so it is checked as Combine's and Extract's sources are, by
+        // `Permissions::extract_pages`.
+        if src.permissions().is_some_and(|p| !p.extract_pages()) {
+            return Err(EditError::Source(format!("{}: {}", f.name, crate::SourceProblem::NotPermitted)));
+        }
         if transparent {
             pdfcraft_edit::drop_backdrop(&mut src, f.page)?;
         }
