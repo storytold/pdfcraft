@@ -1187,6 +1187,58 @@ fn rich_draw_form(w: &str, body: &str) -> String {
     )
 }
 
+/// The tag hangs outside the item on its first line, and a nested list restarts without
+/// losing the outer counter. Older templates discard the whole list subtree.
+#[test]
+fn rich_lists_keep_their_counters_and_align_wrapped_content() {
+    let xml = rich_draw_form(
+        "2.7in",
+        r#"<ol start="2" style="xfa-list-item-tags:compound"><li>Outer<ol type="a"><li value="27">Nested words that wrap across several lines in this narrow box</li></ol></li><li>Next</li></ol>After"#,
+    );
+    let form = crate::layout_xml(&xml).unwrap();
+    let spans: Vec<_> = form.pages.iter().flat_map(|p| &p.items).filter_map(|i| if let Item::Text(s) = i { Some(s) } else { None }).collect();
+    let at = |text: &str| spans.iter().copied().find(|s| s.text.starts_with(text)).unwrap_or_else(|| panic!("missing {text:?} in {spans:?}"));
+    let (outer, nested, next) = (at("Outer"), at("Nested"), at("Next"));
+    assert!(at("2.").x < outer.x && at("2.aa.").x < nested.x && at("3.").x < next.x);
+    assert!(nested.x > outer.x && nested.baseline > outer.baseline && next.baseline > nested.baseline);
+    let continuation: Vec<_> = spans.iter().filter(|s| s.baseline > nested.baseline && s.baseline < next.baseline).collect();
+    assert!(!continuation.is_empty());
+    assert!(continuation.iter().all(|s| (s.x - nested.x).abs() < 0.01));
+    assert!(at("After").x < outer.x);
+    let old = crate::layout_xml(&xml.replace("xfa-template/3.3/", "xfa-template/3.2/")).unwrap();
+    let text: Vec<_> =
+        old.pages.iter().flat_map(|p| &p.items).filter_map(|i| if let Item::Text(s) = i { Some(s.text.trim()) } else { None }).collect();
+    assert_eq!(text, ["After"]);
+}
+
+/// Nested unordered items use all three bullet shapes even with only standard PDF fonts.
+#[test]
+fn rich_list_bullets_survive_static_output() {
+    let xml =
+        rich_draw_form("4in", "<ul><li>Disc</li><ul><li>Circle<ul><li>Square</li></ul></li></ul></ul><ol type='I' start='4'><li>Fourth</li></ol>");
+    let form = crate::layout_xml(&xml).unwrap();
+    let items = &form.pages[0].items;
+    let text = |value: &str| {
+        items
+            .iter()
+            .find_map(|i| match i {
+                Item::Text(s) if s.text == value => Some(s),
+                _ => None,
+            })
+            .unwrap()
+    };
+    assert!(text("•").x < text("Disc").x && text("IV.").x < text("Fourth").x);
+    let circle = text("Circle");
+    let square = text("Square");
+    assert!(square.x > circle.x && circle.x > text("Disc").x);
+    assert!(items.iter().any(|i| matches!(i, Item::Rounded(r) if r.edge.is_some() && r.fill.is_none() && r.rect.right() < circle.x && r.rect.y < circle.baseline && r.rect.y > text("Disc").baseline)));
+    assert!(
+        items.iter().any(|i| matches!(i, Item::Fill {rect, ..} if rect.right() < square.x && rect.y < square.baseline && rect.y > circle.baseline))
+    );
+    let mut doc = Document::open(Arc::new(shell(&xml))).unwrap();
+    assert!(!render_into(&mut doc).unwrap().warnings.iter().any(|w| w.contains("standard fonts")));
+}
+
 /// The link annotations on the pages of `doc`: each one's URI and rectangle.
 fn text_links(doc: &Document) -> Vec<(String, [f64; 4])> {
     let catalog = doc.get(doc.root().unwrap());
@@ -5490,7 +5542,7 @@ fn embedded_field_values_expand_to_a_bounded_amount_of_text() {
     let face = text::Face::of(&Font { typeface: "Arial".into(), size: 10.0, ..Font::default() });
     let value = "word ".repeat(3_300);
     let run = Run { embed: Some("f".into()), ..Run::default() };
-    let rich = RichText { paragraphs: vec![Paragraph { runs: vec![run; 100], h_align: None }] };
+    let rich = RichText { paragraphs: vec![Paragraph { runs: vec![run; 100], ..Paragraph::default() }] };
     let b = text::layout(&rich, Rect::new(0.0, 0.0, 500.0, 0.0), &Para::default(), &face, &|_, _| value.clone());
     let kept: usize = b.spans.iter().map(|s| s.text.len()).sum();
     assert!(kept > 0);
