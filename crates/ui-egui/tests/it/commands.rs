@@ -755,10 +755,7 @@ fn enter_tool_maps_advertised_names_and_runs_the_matched_action() {
     let ctx = h.ctx.clone();
     assert!(h.state_mut().enter_tool(&ctx, "merge").is_ok(), "merge should resolve to Combine files");
     h.run_steps(2);
-    assert!(
-        h.state().left == pdfcraft_ui_egui::LeftPanel::Tool("combine") || h.state().combine_showing(),
-        "merge should enter Combine files"
-    );
+    assert!(h.state().left == pdfcraft_ui_egui::LeftPanel::Tool("combine") || h.state().combine_showing(), "merge should enter Combine files");
 
     let mut h = harness();
     let ctx = h.ctx.clone();
