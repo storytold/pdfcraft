@@ -421,6 +421,10 @@ pub struct PageSession {
     pub(crate) stamp_press: Option<crate::stamps_ui::StampPress>,
     /// The Loupe tool's active drag page, kept from press to release so drags past a page edge clamp to it.
     pub(crate) loupe_drag_page: Option<usize>,
+    /// Counts the changes that may have moved, removed or inserted pages (`document_changed`): the Loupe
+    /// remembers the count its target was set at and drops the target when it differs, as a page index
+    /// from before the change would magnify another page.
+    pub(crate) layout_epoch: u64,
     /// What the last secondary press on a page went to, and on which page (`None` off the pages): the page's menu
     /// shows its entries when it has a menu and is the one selected, or else the page's own.
     pub(crate) menu_for: Option<(usize, Owner)>,
@@ -490,6 +494,7 @@ impl PageSession {
             mark_gesture: Default::default(),
             stamp_press: None,
             loupe_drag_page: None,
+            layout_epoch: 0,
             menu_for: None,
             context_held: false,
         }
@@ -691,6 +696,7 @@ impl DocView {
         // deleted or moved it would outline, print and save a different page.
         self.session.area_pick = None;
         self.session.loupe_drag_page = None;
+        self.session.layout_epoch = self.session.layout_epoch.wrapping_add(1);
         self.view.go_to = None;
         self.session.flash = None;
         // Thumbnail drags hold page indexes from before the change.

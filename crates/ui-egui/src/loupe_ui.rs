@@ -161,12 +161,15 @@ pub struct LoupeState {
     pub zoom: f32,
     /// Last measured viewport size of the magnified image area in logical points.
     pub viewport_size: [f32; 2],
+    /// The document view's page-layout count when `target` was set; a page delete, move or insert
+    /// changes it and the target goes (`PdfCraftApp::settle_loupe`).
+    pub layout_epoch: u64,
 }
 
 impl LoupeState {
     /// Creates a new Loupe state on `doc_id` with optional initial `target` and `zoom`.
     pub fn new(doc_id: Option<DocId>, target: Option<(usize, [f32; 2])>, zoom: f32) -> Self {
-        Self { doc_id, target, zoom: clamp_zoom(zoom), viewport_size: LOUPE_DEFAULT_VIEWPORT }
+        Self { doc_id, target, zoom: clamp_zoom(zoom), viewport_size: LOUPE_DEFAULT_VIEWPORT, layout_epoch: 0 }
     }
 
     /// Sets the magnification factor, clamped to `1.0..=8.0`.
@@ -444,6 +447,7 @@ impl PdfCraftApp {
             return;
         };
         let page = view.current();
+        let epoch = view.session.layout_epoch;
         let target = self
             .session
             .get(doc_id)
@@ -453,9 +457,12 @@ impl PdfCraftApp {
             if existing.doc_id != Some(doc_id) {
                 existing.doc_id = Some(doc_id);
                 existing.target = target;
+                existing.layout_epoch = epoch;
             }
         } else {
-            self.loupe = Some(LoupeState::new(Some(doc_id), target, self.loupe_zoom));
+            let mut state = LoupeState::new(Some(doc_id), target, self.loupe_zoom);
+            state.layout_epoch = epoch;
+            self.loupe = Some(state);
         }
         self.quick_tool = QuickTool::Loupe;
     }
@@ -471,9 +478,10 @@ impl PdfCraftApp {
     /// Sets the loupe target to `point` (in page view space) on 0-based `page` of the active
     /// document, clamping to the page bounds. Ignores out-of-range pages.
     pub fn set_loupe_target(&mut self, page: usize, point: [f32; 2]) {
-        let Some((_, doc_id)) = self.active_ids() else {
+        let Some((index, doc_id)) = self.active_ids() else {
             return;
         };
+        let epoch = self.views.get(index).map_or(0, |v| v.session.layout_epoch);
         let Some(page_size) = self.session.get(doc_id).and_then(|d| d.info.pages.get(page)).map(|p| [p.width, p.height]) else {
             if let Some(loupe) = self.loupe.as_mut() {
                 loupe.clear_target();
@@ -482,9 +490,11 @@ impl PdfCraftApp {
         };
         if let Some(loupe) = self.loupe.as_mut() {
             loupe.doc_id = Some(doc_id);
+            loupe.layout_epoch = epoch;
             loupe.set_target(page, point, page_size);
         } else {
             let mut state = LoupeState::new(Some(doc_id), None, self.loupe_zoom);
+            state.layout_epoch = epoch;
             state.set_target(page, point, page_size);
             self.loupe = Some(state);
         }
@@ -514,10 +524,11 @@ impl PdfCraftApp {
             self.loupe = None;
             return;
         }
-        let Some((_, doc_id)) = self.active_ids() else {
+        let Some((index, doc_id)) = self.active_ids() else {
             self.close_loupe();
             return;
         };
+        let epoch = self.views.get(index).map_or(0, |v| v.session.layout_epoch);
         let Some(doc) = self.session.get(doc_id) else {
             self.close_loupe();
             return;
@@ -527,6 +538,13 @@ impl PdfCraftApp {
         };
         if loupe.doc_id != Some(doc_id) {
             loupe.doc_id = Some(doc_id);
+            loupe.layout_epoch = epoch;
+            loupe.clear_target();
+            return;
+        }
+        // Pages were deleted, moved or inserted: the target's page index may name another page now.
+        if loupe.layout_epoch != epoch {
+            loupe.layout_epoch = epoch;
             loupe.clear_target();
             return;
         }
