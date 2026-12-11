@@ -1827,6 +1827,30 @@ trailer << /Root 1 0 R >>
 %%EOF";
 
 #[test]
+fn comments_header_keeps_replies_visible_and_searches_from_its_first_action() {
+    let mut h = harness_with_bytes(REVIEW_FIXTURE.to_vec(), |app| {
+        app.set_option(&egui::Context::default(), "panel", "comments").unwrap();
+    });
+    let reply = h.get_by_label("3 replies").rect();
+    assert!(reply.bottom() <= field(&h, "Add a comment").rect().top(), "the composer leaves the reply count visible");
+    let actions = ["Search comments", "Filter comments", "More options", "Close Comments"].map(|name| h.get_by_label(name).rect());
+    assert!(actions.windows(2).all(|pair| pair[0].right() <= pair[1].left()), "the four actions are ordered without overlap: {actions:?}");
+    let role = h.get_by_label("Search comments").accesskit_node().role();
+    h.get_by_label("Search comments").click();
+    h.run_steps(3);
+    field(&h, "Search comments").click();
+    h.run_steps(2);
+    field(&h, "Search comments").type_text("needle");
+    h.run_steps(3);
+    h.get_by_label_contains("First root");
+    assert!(h.query_all_by_label_contains("Duplicate root").next().is_none());
+    h.get_by_role_and_label(role, "Search comments").click();
+    h.run_steps(3);
+    h.get_by_label_contains("Duplicate root");
+    assert!(h.query_all_by_role_and_label(Role::TextInput, "Search comments").next().is_none());
+}
+
+#[test]
 fn the_panel_preserves_threads_source_order_and_unfiltered_page_counts() {
     let mut h = harness_with_bytes(REVIEW_FIXTURE.to_vec(), |app| {
         app.set_option(&egui::Context::default(), "panel", "comments").unwrap();
