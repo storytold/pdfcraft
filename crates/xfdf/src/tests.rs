@@ -2081,6 +2081,43 @@ fn fdf_import_report_of_a_crowded_attachment_stays_bounded() {
     assert_eq!(report.attachments.len() + report.attachments_unlisted, streams, "a file was left out of the report");
 }
 
+/// Only embedded files the import copied are reported: an /EF the copy drops (a dictionary typed
+/// /Page) lists nothing, and the same file specification without that type lists its file.
+#[test]
+fn fdf_import_reports_only_the_embedded_files_it_copied() {
+    let fdf = |ef: &str| {
+        format!(
+            "%FDF-1.2\n1 0 obj\n<< /FDF << /Annots [<< /Subtype /Text /NM (t1) /Page 0 /Rect [10 10 30 30] /FS << /UF (phantom.txt) /EF << {ef} >> >> >>] >> >>\nendobj\n\
+             2 0 obj\n<< /Length 5 >>\nstream\nhello\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n"
+        )
+    };
+    let mut doc = blank();
+    let report = import(&mut doc, fdf("/Type /Page /F 2 0 R").as_bytes()).unwrap();
+    assert_eq!(report.comments, 1);
+    assert!(report.attachments.is_empty() && report.attachments_unlisted == 0, "a file that was not copied was reported: {:?}", report.attachments);
+    let mut doc = blank();
+    let report = import(&mut doc, fdf("/F 2 0 R").as_bytes()).unwrap();
+    let files = report.attachments.iter().map(|a| a.file.as_str()).collect::<Vec<_>>();
+    assert_eq!(files, ["phantom.txt"], "a copied file was not reported");
+}
+
+/// The related files of an embedded file (/RF, each stream named in its array) come in with it, so
+/// they are reported too, each under its own name.
+#[test]
+fn fdf_import_reports_related_files() {
+    let fdf = b"%FDF-1.2\n1 0 obj\n<< /FDF << /Annots [\
+        << /Subtype /FileAttachment /NM (att) /Page 0 /Rect [10 10 30 30] /FS << /UF (main.txt) /EF << /F 2 0 R >> /RF << /F 4 0 R >> >> >>] >> >>\nendobj\n\
+        2 0 obj\n<< /Length 5 >>\nstream\nhello\nendstream\nendobj\n\
+        3 0 obj\n<< /Length 4 >>\nstream\npart\nendstream\nendobj\n\
+        4 0 obj\n[(part2.txt) 3 0 R]\nendobj\n\
+        trailer\n<< /Root 1 0 R >>\n%%EOF\n";
+    let mut doc = blank();
+    let report = import(&mut doc, fdf).unwrap();
+    let mut files = report.attachments.iter().map(|a| a.file.as_str()).collect::<Vec<_>>();
+    files.sort_unstable();
+    assert_eq!(files, ["main.txt", "part2.txt"], "a related file was left out of the report");
+}
+
 #[test]
 fn an_imported_rect_only_or_transparent_redaction_mark_is_drawn_for_review() {
     let xfdf = br#"<xfdf><annots><redact page="0" name="r1" rect="60,600,560,620" opacity="0"/></annots></xfdf>"#;
