@@ -1428,6 +1428,11 @@ impl crate::PdfCraftApp {
         }
     }
 
+    pub(crate) fn editing_page_content(&self) -> bool {
+        crate::side_panels::panel_visible(self, crate::LeftPanel::Tool("edit"))
+            || matches!(self.quick_tool, crate::QuickTool::AddText | crate::QuickTool::EditText)
+    }
+
     /// Whether there is an image on the clipboard (or, on the web, in the in-app copy) ready to
     /// paste. Text on the clipboard wins over an image copied before it.
     // PLAN: reading the clipboard takes `&mut` (`Clipboard::has`, `read_image`), so this takes `&mut self`;
@@ -1509,9 +1514,10 @@ impl crate::PdfCraftApp {
         let Some((i, id)) = self.active_ids() else {
             return false;
         };
-        if let Some(doc) = self.session.get(id)
-            && !doc.allows_modification()
-        {
+        let as_stamp = self.mode != crate::Mode::Edit && !self.editing_page_content();
+        let Some(doc) = self.session.get(id) else { return false };
+        let allowed = if as_stamp { doc.allows_annotation() } else { doc.allows_modification() };
+        if !allowed {
             self.notify_error(tl!("The document's security settings don't allow this change"));
             return false;
         }
@@ -1570,6 +1576,33 @@ impl crate::PdfCraftApp {
             self.notify_tr("No image on clipboard to paste");
             return false;
         };
+
+        if as_stamp {
+            let Some(info) = doc.info.pages.get(page) else { return false };
+            let stamp_rect = if let Some([left, bottom, right, top]) = rect {
+                // AddImage rectangles use bottom-left display coordinates; annotations live in PDF user space.
+                let height = f64::from(info.height);
+                info.view_rect_to_user([left as f32, (height - top) as f32, right as f32, (height - bottom) as f32]).map(f64::from)
+            } else {
+                let [x, y] = at.unwrap_or_else(|| info.view_to_user_f64(f64::from(info.width) / 2.0, f64::from(info.height) / 2.0));
+                // A point asks the custom stamp edit to fit its natural size around the centre.
+                [x, y, x, y]
+            };
+            let edit = Edit::AddCustomStamp {
+                page,
+                rect: stamp_rect,
+                name: tl!("Pasted image").to_string(),
+                file: pdfcraft_engine::MarkFile { name, bytes: Arc::new(bytes), page: 0 },
+                author: self.comment_prefs.author.clone(),
+                line: None,
+            };
+            if !self.apply_edit(ctx, edit) {
+                return false;
+            }
+            self.views[i].go_to_page(page);
+            self.notify_tr("Image pasted as a stamp");
+            return true;
+        }
 
         let target_rect = if let Some(r) = rect {
             Some(r)
@@ -1748,6 +1781,7 @@ mod tests {
     fn review_web_can_paste_an_internal_image_without_a_native_clipboard() {
         let mut app = crate::PdfCraftApp::for_unit_tests();
         app.create_blank();
+        app.mode = crate::Mode::Edit;
         app.last_copied_image = Some((1, 1, vec![255, 0, 0, 255]));
         assert!(app.paste_image_with_system(&egui::Context::default(), 0, None, None, None, false, None));
         let id = app.active_ids().unwrap().1;

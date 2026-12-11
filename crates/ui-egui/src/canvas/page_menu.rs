@@ -383,7 +383,7 @@ fn rows(ui: &mut egui::Ui, view: &mut DocView, cx: &PageMenuCx<'_>, menu_for: Op
         can_print: cx.doc.allows_printing(),
         can_copy: cx.can_copy,
         can_copy_items,
-        can_paste: cx.can_paste_image && can_modify,
+        can_paste: cx.can_paste_image,
         can_paste_comments: cx.rights.allowed && cx.can_paste_comments,
         has_annotations: !cx.info.annotations.is_empty(),
     };
