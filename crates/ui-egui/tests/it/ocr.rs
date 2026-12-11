@@ -70,6 +70,8 @@ fn manage_languages_keeps_search_open_and_returns_to_the_pending_recognition() {
         std::thread::sleep(std::time::Duration::from_millis(30));
         h.run_steps(2);
     }
+    // The dialog settles its size over a few frames; click once it has.
+    h.run();
     h.get_by_role_and_label(Role::ComboBox, "Language").click();
     h.run_steps(3);
     for letter in ["G", "e", "r", "m", "a", "n"] {

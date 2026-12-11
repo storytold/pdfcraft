@@ -255,6 +255,8 @@ pub struct OcrRun {
     /// The dialog promised an editable document: the result goes to the OCR Verify screen
     /// (whose Accept produces the editable document), not to an invisible layer.
     pub editable: bool,
+    /// The language the run reads with, for the OCR Verify screen its result may open.
+    pub language: String,
     /// The web build reads the pages in Web Workers, pumped by [`PdfCraftApp::poll_ocr`].
     #[cfg(target_arch = "wasm32")]
     pub web: Option<crate::ocr_web::Pages>,
@@ -766,7 +768,8 @@ impl PdfCraftApp {
         #[cfg(target_arch = "wasm32")]
         {
             let web = Some(crate::ocr_web::Pages::new(job.steps()));
-            self.ocr_run = Some(OcrRun { doc: id, count, guard, automatic: auto, editable, web, web_result: None });
+            self.ocr_run =
+                Some(OcrRun { doc: id, count, guard, automatic: auto, editable, language: settings.language.clone(), web, web_result: None });
             self.poll_ocr(ctx);
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -792,6 +795,7 @@ impl PdfCraftApp {
         let wake = self.wake.clone();
         // A failure is written on the worker thread: in the UI's language.
         let lang = crate::i18n::current();
+        let language = settings.language.clone();
         self.ocr_runs.submit(id, craft::host::queue::Priority::default(), move |_| {
             crate::i18n::set_current(lang);
             recognize_guarded(|| {
@@ -804,7 +808,7 @@ impl PdfCraftApp {
                 })
             })
         });
-        self.ocr_run = Some(OcrRun { doc: id, count, guard, automatic: auto, editable });
+        self.ocr_run = Some(OcrRun { doc: id, count, guard, automatic: auto, editable, language });
         self.poll_ocr(ctx);
     }
 
@@ -1076,7 +1080,8 @@ impl PdfCraftApp {
     /// has delivered it.
     fn poll_ocr_run(&mut self, ctx: &egui::Context) {
         let Some(run) = self.ocr_run.as_ref() else { return };
-        let (doc, count, auto, guard, editable) = (run.doc, run.count.clone(), run.automatic, run.guard.clone(), run.editable);
+        let (doc, count, auto, guard, editable, language) =
+            (run.doc, run.count.clone(), run.automatic, run.guard.clone(), run.editable, run.language.clone());
         let automatic = auto.is_some();
         // The result of a run Edit started waits while Read mode or a dialog is up: nothing may change
         // the document beneath them, and the run may have been started before they appeared. It stays
@@ -1102,19 +1107,20 @@ impl PdfCraftApp {
             notices::end_progress(self, ProgressKey::Ocr);
         }
         self.ocr_run = None;
-        self.land_ocr(ctx, doc, guard, auto, editable, result);
+        self.land_ocr(ctx, doc, guard, auto, editable.then_some(language.as_str()), result);
     }
 
     /// Applies a finished run's `result` to document `doc`: dropped for an automatic run whose
     /// document changed, handed to the OCR Verify screen for an editable output, else written as
     /// one undoable step (the guard refuses it when the user edited meanwhile).
+    /// `review_in`: an editable output's run, with the language it read in; the review re-reads in it.
     fn land_ocr(
         &mut self,
         ctx: &egui::Context,
         doc: DocId,
         guard: OcrGuard,
         auto: Option<AutoOcr>,
-        editable: bool,
+        review_in: Option<&str>,
         result: Result<Vec<OcrPage>, String>,
     ) {
         let automatic = auto.is_some();
@@ -1139,7 +1145,11 @@ impl PdfCraftApp {
         // The dialog's "Editable text" choice is honored: the recognition is not written as an
         // invisible layer here. It opens in the OCR Verify screen, whose Accept produces the
         // editable document (a NEW file) the choice promises.
-        if editable && !automatic {
+        if let Some(language) = review_in
+            && !automatic
+        {
+            // The language the run read with, not the draft, which may have changed since it started.
+            self.ocr_verify.dictionary_language = language.to_owned();
             self.ocr_verify.load(doc, guard, found);
             self.ocr_verify.open = true;
             self.notify_tr("Review the recognition, then Accept to write the editable document");
@@ -1356,6 +1366,7 @@ mod tests {
             guard: app.session.ocr_guard(doc).unwrap(),
             automatic: automatic.then_some(AutoOcr { page: 0, generation }),
             editable,
+            language: "en".into(),
         }
     }
 
@@ -1719,7 +1730,7 @@ mod tests {
         app.session.apply(id, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).expect("an edit while the worker runs");
         let after_edit = app.session.get(id).and_then(|d| d.can_undo().map(str::to_owned));
         let page = one_word_page(Some(95.0), Vec::new());
-        app.land_ocr(&egui::Context::default(), id, guard, None, false, Ok(vec![page]));
+        app.land_ocr(&egui::Context::default(), id, guard, None, None, Ok(vec![page]));
         let toast = posted(&mut app);
         assert!(toast.contains("changed since recognition started"), "{toast}");
         assert_eq!(
@@ -1739,7 +1750,7 @@ mod tests {
         let note = "3 characters had no font that could show them and appear as ? in the output";
         let page = one_word_page(Some(95.0), vec![note.into()]);
         let guard = app.session.ocr_guard(id).unwrap();
-        app.land_ocr(&egui::Context::default(), id, guard, None, false, Ok(vec![page]));
+        app.land_ocr(&egui::Context::default(), id, guard, None, None, Ok(vec![page]));
         let toast = posted(&mut app);
         assert!(toast.contains(note), "{toast}");
     }
@@ -1755,9 +1766,22 @@ mod tests {
         let page = one_word_page(Some(95.0), Vec::new());
         let guard = app.session.ocr_guard(id).unwrap();
         app.ocr_draft.output_mode = pdfcraft_engine::ocr::OutputMode::EditableText;
-        app.land_ocr(&egui::Context::default(), id, guard, None, true, Ok(vec![page]));
+        app.land_ocr(&egui::Context::default(), id, guard, None, Some("en"), Ok(vec![page]));
         assert_eq!(app.session.get(id).unwrap().can_undo(), None, "no invisible layer was written");
         assert!(app.ocr_verify.open, "the review opens, to accept as an editable document");
         assert_eq!(app.ocr_verify.phase, crate::workflows::ocr_verify::Phase::ReviewReady);
+    }
+
+    /// The review reads again in the language the run used, even after the draft has moved on.
+    #[test]
+    fn the_review_keeps_the_language_the_run_read_with() {
+        let mut app = app_with(scan());
+        let id = app.active_ids().unwrap().1;
+        let page = one_word_page(Some(95.0), Vec::new());
+        let guard = app.session.ocr_guard(id).unwrap();
+        app.ocr_draft.language = "en".into();
+        app.land_ocr(&egui::Context::default(), id, guard, None, Some("zh-Hant+en"), Ok(vec![page]));
+        assert_ne!(app.ocr_verify.dictionary_language, app.ocr_draft.language, "the draft does not decide the review's language");
+        assert_eq!(app.ocr_verify.dictionary_language, "zh-Hant+en");
     }
 }
