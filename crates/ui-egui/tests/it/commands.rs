@@ -487,6 +487,83 @@ fn f11_toggles_full_screen_with_menu_bar_apart_from_full_screen_mode() {
 /// Check that choosing Edit ▸ Pages ▸ Delete pages in the menu bar asks, and the confirmation
 /// deletes the page once.
 #[test]
+fn enter_tool_defers_watermark_to_a_pending_open() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-tool-defer-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("picked.pdf");
+    std::fs::write(&path, fixture(2)).unwrap();
+    let opened = path.to_string_lossy().into_owned();
+    let mut h = harness_picking(None, |_| {});
+    h.state_mut().open_path(&opened);
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().enter_tool(&ctx, "watermark").is_ok());
+    assert!(!support::dialog_open(&h), "no picker or dialog while the open is pending");
+    assert!(support::shown_notice(&h).is_none(), "no notice while pending: {:?}", support::shown_notice(&h));
+    assert!(support::step_until(&mut h, |h| support::dialog_open(h)), "watermark dialog after the open completes");
+    assert!(h.state().active.is_some(), "the queued file opened");
+    assert_eq!(h.state().left, pdfcraft_ui_egui::LeftPanel::Tool("edit"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn enter_tool_defers_watermark_remove_to_a_pending_open() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-tool-defer-remove-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("picked.pdf");
+    std::fs::write(&path, fixture(2)).unwrap();
+    let opened = path.to_string_lossy().into_owned();
+    let mut h = harness_picking(None, |_| {});
+    h.state_mut().open_path(&opened);
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().enter_tool(&ctx, "edit.watermark.remove").is_ok());
+    assert!(!support::dialog_open(&h), "no picker or dialog while the open is pending");
+    assert!(support::shown_notice(&h).is_none(), "no notice while pending: {:?}", support::shown_notice(&h));
+    assert!(support::step_until(&mut h, |h| support::shown_notice(h).is_some()), "the deferred remove runs after the open and says why it cannot");
+    assert_eq!(h.state().left, pdfcraft_ui_egui::LeftPanel::Tool("edit"));
+    assert!(!support::dialog_open(&h), "remove does not open the Add watermark dialog");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn enter_tool_does_not_run_when_the_pending_open_fails() {
+    let mut h = harness_picking(None, |_| {});
+    h.state_mut().open_path("/nonexistent/pdfcraft-missing-tool-open.pdf");
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().enter_tool(&ctx, "watermark").is_ok());
+    h.run_steps(6);
+    assert!(!support::dialog_open(&h), "nothing runs when the queued open fails");
+    assert!(h.state().active.is_none());
+    assert!(h.state().views.is_empty());
+}
+
+#[test]
+fn enter_tool_does_not_run_when_the_picker_is_cancelled() {
+    let mut h = harness_picking(None, |_| {});
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().enter_tool(&ctx, "watermark").is_ok());
+    h.run_steps(4);
+    assert!(!support::dialog_open(&h), "nothing runs when the picker is cancelled");
+    assert!(h.state().active.is_none());
+}
+
+#[test]
+fn left_closed_wins_over_a_deferred_tool_command() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-tool-left-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("picked.pdf");
+    std::fs::write(&path, fixture(2)).unwrap();
+    let opened = path.to_string_lossy().into_owned();
+    let mut h = harness_picking(None, |_| {});
+    h.state_mut().open_path(&opened);
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().enter_tool(&ctx, "watermark").is_ok());
+    h.state_mut().set_option(&ctx, "left", "closed").unwrap();
+    assert!(support::step_until(&mut h, |h| support::dialog_open(h)), "the deferred watermark runs after the open");
+    assert_ne!(h.state().left, pdfcraft_ui_egui::LeftPanel::Tool("edit"), "--left closed leaves the Tools panel closed");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn the_pages_menu_comes_from_the_registry() {
     let mut h = harness();
     support::open_menu(&mut h, "Edit");

@@ -304,31 +304,132 @@ fn rejoin_split_paths(args: Vec<String>, exists: impl Fn(&str) -> bool) -> Vec<S
 /// A launch asking for both `--combine` and `--tool` keeps its own window: a hand-off carries
 /// one action, so handing off would drop one of the two.
 fn launch_may_hand_off(startup: &startup::Arguments) -> bool {
-    startup.may_hand_off() && !(startup.combine && startup.tool.is_some())
+    if !startup.may_hand_off() || (startup.combine && startup.tool.is_some()) {
+        return false;
+    }
+    // The running instance runs a queued tool as a command, so only a tool that resolves to a
+    // canonical command can be handed off; a group id, the `sign` alias or an unknown tool
+    // keeps its own window, where `enter_tool` handles it.
+    match startup.tool.as_deref().filter(|t| !t.is_empty()) {
+        Some(tool) => resolve_tool_command(tool).is_some(),
+        None => true,
+    }
+}
+
+/// The canonical command or action `tool` names for a running instance (see
+/// `pdfcraft_ui_egui::resolve_tool`), or `None` when it is a group, an alias or unknown.
+fn resolve_tool_command(tool: &str) -> Option<&'static str> {
+    pdfcraft_ui_egui::resolve_tool(tool).map(|(_, command)| command)
 }
 
 /// Where a launch that handed its files to the running PdfCraft queues its `--tool`
 /// selection for that instance: a folder in the settings folder both instances share, so
 /// neither needs the other's working folder or socket path.
-fn tool_handoff_dir() -> std::path::PathBuf {
-    settings_dir().unwrap_or_else(|| std::env::temp_dir().join("PdfCraft")).join("tool-handoff")
+fn tool_handoff_dir() -> Option<std::path::PathBuf> {
+    settings_dir().map(|d| d.join("tool-handoff"))
+}
+
+/// The fallback hand-off folder when there is no settings folder: a private folder in the
+/// per-user temporary directory, created with mode 0700 on Unix and refused when an existing
+/// folder has any other mode, so another local user cannot plant hand-offs in it.
+fn tool_handoff_fallback_dir() -> std::path::PathBuf {
+    std::env::temp_dir().join("PdfCraft-tool-handoff")
+}
+
+fn tool_handoff_candidates() -> Vec<std::path::PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(dir) = tool_handoff_dir() {
+        dirs.push(dir);
+    }
+    dirs.push(tool_handoff_fallback_dir());
+    dirs
+}
+
+fn create_private_dir(dir: &std::path::Path) -> bool {
+    if dir.is_dir() {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        match std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir) {
+            Ok(()) => true,
+            Err(e) => {
+                log::warn!("creating tool hand-off folder {}: {e}", dir.display());
+                false
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        match std::fs::create_dir_all(dir) {
+            Ok(()) => true,
+            Err(e) => {
+                log::warn!("creating tool hand-off folder {}: {e}", dir.display());
+                false
+            }
+        }
+    }
+}
+
+fn tool_handoff_dir_is_private(dir: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        match std::fs::metadata(dir) {
+            Ok(m) => m.mode() & 0o777 == 0o700,
+            Err(_) => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        true
+    }
+}
+
+/// The folder a hand-off is queued in: the settings folder's when there is one, else the
+/// private fallback folder. `None` (logged by the caller) when neither can be created privately.
+fn ensure_tool_handoff_dir() -> Option<std::path::PathBuf> {
+    if let Some(dir) = tool_handoff_dir() {
+        return create_private_dir(&dir).then_some(dir);
+    }
+    let dir = tool_handoff_fallback_dir();
+    if !create_private_dir(&dir) {
+        return None;
+    }
+    if !tool_handoff_dir_is_private(&dir) {
+        log::warn!("tool hand-off folder {} is not private; not queueing the tool there", dir.display());
+        return None;
+    }
+    Some(dir)
 }
 
 /// Queue `tool` and its already-absolute `paths` for the running PdfCraft, which enters the
 /// tool after the files open (`spawn_tool_handoff`). Written to a temporary name and renamed,
 /// so the running instance never reads a half-written request.
 fn queue_tool_handoff(paths: &[String], tool: &str) {
-    let dir = tool_handoff_dir();
-    if std::fs::create_dir_all(&dir).is_err() {
+    let Some(command) = resolve_tool_command(tool) else {
+        log::warn!("--tool {tool}: cannot be handed off to the running PdfCraft as a command");
         return;
-    }
+    };
+    let Some(dir) = ensure_tool_handoff_dir() else {
+        log::warn!("--tool {tool}: no private folder to queue the tool for the running PdfCraft in");
+        return;
+    };
     let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let stem = format!("tool-handoff-{}-{nonce}", std::process::id());
     let temp_path = dir.join(format!("{stem}.tmp"));
     let final_path = dir.join(format!("{stem}.json"));
-    let value = serde_json::json!({ "paths": paths, "tool": tool });
-    if std::fs::write(&temp_path, value.to_string()).is_ok() {
-        let _ = std::fs::rename(&temp_path, &final_path);
+    let value = serde_json::json!({ "paths": paths, "tool": command });
+    match std::fs::write(&temp_path, value.to_string()) {
+        Ok(()) => {
+            if let Err(e) = std::fs::rename(&temp_path, &final_path) {
+                log::warn!("queueing --tool {command} for the running PdfCraft: {e}");
+                let _ = std::fs::remove_file(&temp_path);
+            }
+        }
+        Err(e) => log::warn!("queueing --tool {command} for the running PdfCraft: {e}"),
     }
 }
 
@@ -346,27 +447,84 @@ fn parse_tool_handoff(text: &str) -> Option<(Vec<String>, String)> {
 /// Forward queued tool selections to this instance through its intake, as the files' action:
 /// the app opens the files and then enters the tool, as a launch of its own window would.
 /// Runs until the process exits, like the single-instance listener.
+fn take_tool_handoff(path: &std::path::Path) -> Option<(Vec<String>, String)> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) => {
+            log::warn!("reading tool hand-off {}: {e}", path.display());
+            let _ = std::fs::remove_file(path);
+            return None;
+        }
+    };
+    // Claiming the file by removing it keeps a second poller (a retried renderer start) from
+    // delivering the same tool twice. An invalid hand-off is removed too, so it is not
+    // re-read on every poll.
+    if let Err(e) = std::fs::remove_file(path) {
+        log::warn!("claiming tool hand-off {}: {e}", path.display());
+        return None;
+    }
+    match parse_tool_handoff(&text) {
+        Some(handoff) => Some(handoff),
+        None => {
+            log::warn!("ignoring invalid tool hand-off {}", path.display());
+            None
+        }
+    }
+}
+
+fn tool_handoff_age(path: &std::path::Path) -> Option<std::time::Duration> {
+    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+    modified.elapsed().ok()
+}
+
+fn clear_stale_tool_handoffs(dir: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if !name.starts_with("tool-handoff-") || !name.ends_with(".json") {
+            continue;
+        }
+        if tool_handoff_age(&path).is_some_and(|age| age > std::time::Duration::from_secs(60)) {
+            log::warn!("removing stale tool hand-off {}", path.display());
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+fn tool_handoff_dir_usable(dir: &std::path::Path) -> bool {
+    dir != tool_handoff_fallback_dir().as_path() || !dir.exists() || tool_handoff_dir_is_private(dir)
+}
+
 fn spawn_tool_handoff(sender: craft::platform::open::IntakeSender) {
     let _ = std::thread::Builder::new().name("tool-handoff".into()).spawn(move || {
+        for dir in tool_handoff_candidates() {
+            if tool_handoff_dir_usable(&dir) {
+                clear_stale_tool_handoffs(&dir);
+            }
+        }
         loop {
             std::thread::sleep(std::time::Duration::from_millis(100));
-            let dir = tool_handoff_dir();
-            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                if !name.starts_with("tool-handoff-") || !name.ends_with(".json") {
+            for dir in tool_handoff_candidates() {
+                if !tool_handoff_dir_usable(&dir) {
                     continue;
                 }
-                let Ok(text) = std::fs::read_to_string(&path) else { continue };
-                let Some((paths, tool)) = parse_tool_handoff(&text) else { continue };
-                // Claiming the file by removing it keeps a second poller (a retried renderer
-                // start) from delivering the same tool twice.
-                if std::fs::remove_file(&path).is_err() {
-                    continue;
+                let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    if !name.starts_with("tool-handoff-") || !name.ends_with(".json") {
+                        continue;
+                    }
+                    if tool_handoff_age(&path).is_some_and(|age| age > std::time::Duration::from_secs(300)) {
+                        log::warn!("removing stale tool hand-off {}", path.display());
+                        let _ = std::fs::remove_file(&path);
+                        continue;
+                    }
+                    let Some((paths, tool)) = take_tool_handoff(&path) else { continue };
+                    let paths: Vec<std::path::PathBuf> = paths.into_iter().map(std::path::PathBuf::from).collect();
+                    sender.open_for(paths, tool.as_str());
                 }
-                let paths: Vec<std::path::PathBuf> = paths.into_iter().map(std::path::PathBuf::from).collect();
-                sender.open_for(paths, tool.as_str());
             }
         }
     });
@@ -423,20 +581,7 @@ fn main() -> eframe::Result {
     // are staged (images) or combined (merge) instead of opened as documents, and so a merge
     // launch forwards to a running PdfCraft through the combine request. `--tool` alone
     // keeps the hand-off to the running PdfCraft, as a plain file launch does.
-    if !startup.files.is_empty() {
-        match startup.tool.as_deref() {
-            Some("images" | "create.images") => {
-                startup.create_images = true;
-                startup.tool = None;
-            }
-            Some("merge") => {
-                startup.combine = true;
-                startup.tool = None;
-            }
-            Some("open") => startup.tool = None,
-            _ => {}
-        }
-    }
+    startup::normalize_tool(&mut startup);
     let may_hand_off = launch_may_hand_off(&startup);
     let startup::Arguments { files, options, control_port, control_token, control_token_file, create_images, combine, two_paged, tool, .. } = startup;
     // A bad control configuration stops the launch before any window opens.
@@ -910,12 +1055,8 @@ fn app_creator<'a>(
         // `--tool images` with files stages them for the DPI chooser (as `--create-images`
         // does) instead of opening them as documents and then asking for images again;
         // `--tool merge` with files puts them in Combine files, as `--combine` does.
-        let mut tool = tool;
-        let create_images = create_images || (matches!(tool.as_deref(), Some("images" | "create.images")) && !files.is_empty());
-        let combine = combine || (matches!(tool.as_deref(), Some("merge")) && !files.is_empty());
-        if matches!(tool.as_deref(), Some("images" | "create.images" | "merge" | "open")) && !files.is_empty() {
-            tool = None;
-        }
+        // `--tool images|merge|open` with files was normalized in main (`startup::normalize_tool`):
+        // `create_images`/`combine` are already set and `tool` already cleared there.
         let defer_layout = two_paged && !files.is_empty() && !create_images;
         if create_images {
             if let Err(e) = app.begin_image_import_paths(&cc.egui_ctx, &files) {
@@ -1298,6 +1439,36 @@ mod nightly_bootstrap_tests {
         let both = crate::startup::Arguments::parse(["--combine", "--tool", "watermark", "document.pdf"].map(str::to_owned));
         assert!(both.combine && both.tool.is_some());
         assert!(!super::launch_may_hand_off(&both));
+    }
+
+    #[test]
+    fn a_handed_off_tool_resolves_to_a_canonical_command() {
+        assert_eq!(super::resolve_tool_command("watermark"), Some("edit.watermark"));
+        assert_eq!(super::resolve_tool_command("edit.watermark"), Some("edit.watermark"));
+        assert_eq!(super::resolve_tool_command("edit.watermark.remove"), Some("edit.watermark.remove"));
+        assert_eq!(super::resolve_tool_command("sign"), None);
+        assert_eq!(super::resolve_tool_command("edit"), None);
+        assert_eq!(super::resolve_tool_command("no.such.tool"), None);
+        for tool in ["sign", "edit", "no.such.tool"] {
+            let parsed = crate::startup::Arguments::parse(["--tool", tool, "document.pdf"].map(str::to_owned));
+            assert!(!super::launch_may_hand_off(&parsed), "{tool} keeps its own window");
+        }
+    }
+
+    #[test]
+    fn invalid_tool_handoffs_are_removed_and_valid_ones_are_claimed_once() {
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!("pdfcraft-tool-handoff-test-{}-{nonce}", std::process::id()));
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        let invalid = dir.join("tool-handoff-invalid.json");
+        assert!(std::fs::write(&invalid, "not json").is_ok());
+        assert_eq!(super::take_tool_handoff(&invalid), None);
+        assert!(!invalid.exists(), "an invalid hand-off is not re-read on every poll");
+        let valid = dir.join("tool-handoff-valid.json");
+        assert!(std::fs::write(&valid, r#"{"paths":["document.pdf"],"tool":"edit.watermark"}"#).is_ok());
+        assert_eq!(super::take_tool_handoff(&valid), Some((vec!["document.pdf".to_string()], "edit.watermark".to_string())));
+        assert!(!valid.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
