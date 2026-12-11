@@ -207,8 +207,12 @@ update the numbers.
   length, so a text field's `/MaxLen` is only named in its title. The output is written by
   craft-docx from the shared word model; on a 7-page claim form it opens in LibreOffice 24.2
   with its 7 pages, values and all 241 controls in place, and in WordCraft 0.19.1 with the
-  page's art and labels in place but the framed fields in the text flow (8 pages). It has not
-  been opened in Microsoft Word, as the hand-written output it replaces was.
+  page's art and labels in place but the framed fields in the text flow (8 pages).
+  In a follow-up check with WordCraft 0.21.0, a seven-page form kept all seven pages,
+  208 text controls and 33 check boxes. After filling all 207 empty text controls and
+  checking every box, saving and reopening kept the entries and the original value.
+  In WordCraft's PDF export all 240 new marks landed inside their original fields.
+  The craft-docx output still needs testing in Microsoft Word.
   Radio groups keep their displayed selection as locked controls, with lost editability
   reported through `truncated_pages`; each widget of a repeated field is a control of its own
   (not bound to one value), and text typed into an empty field takes Word's own formatting,

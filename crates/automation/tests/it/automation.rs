@@ -11036,7 +11036,49 @@ fn word_export_reports_locked_radio_groups() {
     assert_eq!(result["truncated_pages"], json!([1]), "{result}");
     assert_eq!(result["truncated"], true);
     assert!(result["warnings"][0].as_str().unwrap().contains("locked controls"), "{result}");
-    assert!(std::fs::read(dir.join("radio.docx")).unwrap().starts_with(b"PK"));
+    use craft_wordmodel::{Block, ControlKind, ControlLock, InlineObject};
+    let word = craft_docx::read(&std::fs::read(dir.join("radio.docx")).unwrap()).unwrap();
+    let mut buttons = 0;
+    for block in &word.body {
+        let Block::Para(p) = &**block else { continue };
+        for object in &p.objects {
+            if let InlineObject::ControlStart { control } = object {
+                assert!(matches!(control.kind, ControlKind::CheckBox { .. }));
+                assert_eq!(control.lock, ControlLock::ContentLocked);
+                buttons += 1;
+            }
+        }
+    }
+    assert_eq!(buttons, 2);
+}
+
+#[test]
+fn word_export_preserves_the_fill_rule_of_nested_boxes() {
+    use craft_wordmodel::{Block, InlineObject};
+    let dir = workdir("office-fill");
+    let mut a = auto(&dir);
+    for (op, expected) in [("f*", 100.0 * 100.0 - 40.0 * 40.0), ("f", 100.0 * 100.0)] {
+        // A turned label keeps this page positioned. The inner square winds the same way
+        // as the outer one, so only the even-odd rule leaves a hole.
+        let content = format!("10 10 100 100 re 30 30 40 40 re {op} BT /F1 12 Tf 0 1 -1 0 120 10 Tm (Label) Tj ET");
+        std::fs::write(dir.join("boxes.pdf"), helvetica_page(&content)).unwrap();
+        let doc = ok(&mut a, "doc_open", json!({ "path": "boxes.pdf" }))["doc"].as_u64().unwrap();
+        ok(&mut a, "doc_export_office", json!({ "doc": doc, "path": "boxes.docx" }));
+        let word = craft_docx::read(&std::fs::read(dir.join("boxes.docx")).unwrap()).unwrap();
+        let mut area = 0.0_f32;
+        for block in &word.body {
+            let Block::Para(p) = &**block else { continue };
+            for object in &p.objects {
+                let InlineObject::Shape { freeform: Some(form), fill: Some(_), .. } = object else { continue };
+                for path in &form.paths {
+                    assert!(path.closed);
+                    let edges = path.pts.iter().zip(path.pts.iter().cycle().skip(1));
+                    area += edges.map(|(a, b)| a[0] * b[1] - b[0] * a[1]).sum::<f32>().abs() / 2.0;
+                }
+            }
+        }
+        assert!((area - expected).abs() < 1.0, "{op} painted {area} square points");
+    }
 }
 
 /// #3120: a PDF whose pages draw "Head", then a chain of `depths[page]` nested forms whose
