@@ -276,6 +276,7 @@ impl PdfCraftApp {
         // PLAN: assumed DocPages::new(&Session, DocId) -> DocPages (pdf-canvas-w10)
         let pages = DocPages::new(&self.session, id);
         let input = SheetInput {
+            doc: id,
             d: &self.print_draft,
             sizes: &sizes,
             labels: &labels,

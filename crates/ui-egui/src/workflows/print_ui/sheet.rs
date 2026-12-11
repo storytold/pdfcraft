@@ -8,6 +8,7 @@ use craft_ui::patterns::form_dialogs::{PagerUnit, PanePager};
 use craft_ui::primitives::{Priority, TextureState, ThumbRequest, ThumbSource, Thumbnails};
 use craft_ui::runtime::env::Label;
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
+use pdfcraft_engine::DocId;
 use pdfcraft_engine::print::{self, Sheet};
 
 use super::draft::{Handling, PrintDraft};
@@ -21,6 +22,8 @@ fn lbl(text: impl AsRef<str>) -> Label {
 /// What the layout of this pass says, for [`build`].
 #[derive(Clone, Copy)]
 pub(super) struct SheetInput<'a> {
+    /// The document being printed; its pictures are keyed by it.
+    pub doc: DocId,
     /// The draft; `d.sheet` is already clamped to `sheets`.
     pub d: &'a PrintDraft,
     /// The document's page sizes.
@@ -47,7 +50,7 @@ pub(super) fn build(
     source: &dyn ThumbSource<PrintPage>,
     ctx: &egui::Context,
 ) -> (PrintSheet, Option<PanePager>) {
-    let SheetInput { d, sizes: _, labels: _, settings, sheets, too_much_creep, paper_px: _ } = input;
+    let SheetInput { doc: _, d, sizes: _, labels: _, settings, sheets, too_much_creep, paper_px: _ } = input;
     let count = sheets.len();
     let pager = PanePager { shown: d.sheet + 1, count, shown_label: None, back: d.sheet > 0, next: d.sheet + 1 < count, unit: PagerUnit::Sheet };
     let paper = vec2(d.paper_size().0 as f32, d.paper_size().1 as f32);
@@ -71,7 +74,7 @@ fn shown_sheet(
     source: &dyn ThumbSource<PrintPage>,
     ctx: &egui::Context,
 ) -> PrintSheet {
-    let SheetInput { d, sizes, labels, paper_px, .. } = input;
+    let SheetInput { doc, d, sizes, labels, paper_px, .. } = input;
     let ppp = ctx.pixels_per_point();
     let on_sheet: Vec<usize> = shown.placed.iter().map(|p| p.page).collect();
     // The preview drew its page box in physical pixels; the rasters are sized from it in points.
@@ -82,7 +85,7 @@ fn shown_sheet(
         let Some(&size) = sizes.get(page) else { continue };
         let priority = if on_sheet.contains(&page) { Priority::VISIBLE } else { Priority::NEAR };
         let request = ThumbRequest::for_cell(size.0.max(size.1) as f32 * scale / ppp, ppp);
-        let state = thumbs.state(ctx, source, &PrintPage { page, grayscale: d.grayscale }, &request, priority);
+        let state = thumbs.state(ctx, source, &PrintPage { doc, page, grayscale: d.grayscale }, &request, priority);
         states.entry(page).or_insert(state);
     }
 

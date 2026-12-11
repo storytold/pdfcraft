@@ -17,6 +17,9 @@ use super::cache::{grayscale, texture_image};
 /// A print preview picture: the page, in colour or as the monochrome print will be.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub struct PrintPage {
+    /// The document the page belongs to. The preview's cache outlives one document, so without this a page 1 of
+    /// another open PDF would be served the picture of the last one printed (#9169).
+    pub doc: DocId,
     /// The page, 0-based.
     pub page: usize,
     /// Converted to luminance, as Print ▸ Print in grayscale prints it.
