@@ -422,7 +422,6 @@ impl DockSpecs {
 
 impl PanelSpecs<PanelId> for DockSpecs {
     fn spec(&self, panel: &PanelId) -> PanelSpec {
-        let command = CommandRef::with_params("view.panel", json!({ "panel": panel.name() }));
         match panel {
             PanelId::Toolbar => {
                 let spec = crate::hotbar::panel_spec(&self.toolbar_title, self.toolbar_cells);
@@ -433,13 +432,14 @@ impl PanelSpecs<PanelId> for DockSpecs {
             }
             PanelId::Document => PanelSpec::new(self.document_title.clone()).canvas(),
             PanelId::Tools => {
-                let spec = PanelSpec::new(self.tools_title.clone()).command(command);
+                let spec =
+                    PanelSpec::new(self.tools_title.clone()).command(CommandRef::with_params(crate::menus::PANEL, json!({ "panel": panel.name() })));
                 if self.tools_footer { spec.footer() } else { spec }
             }
             side => {
                 let label = SIDE.iter().position(|p| p == side).and_then(|i| self.side_labels.get(i)).cloned().unwrap_or_default();
                 let icon = side.side().map_or("", side_icon);
-                let mut spec = PanelSpec::new(label).icon(IconSpec::svg(IconId::new(icon))).command(command);
+                let mut spec = PanelSpec::new(label).icon(IconSpec::svg(IconId::new(icon))).command(crate::menus::panel_command(panel.name()));
                 if *side == PanelId::Comments {
                     if let Some(count) = self.comments {
                         spec = spec.count(count);
