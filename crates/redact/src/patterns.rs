@@ -1,5 +1,6 @@
-//! Search & Redact patterns (Acrobat's Find Text ▸ Patterns): phone numbers, email addresses,
-//! credit card numbers, US Social Security numbers, dates, IBANs and IP addresses. Each matcher works on a page's
+//! Search & Redact patterns (Acrobat's Find Text ▸ Patterns, plus PdfCraft's IP address
+//! patterns): phone numbers, email addresses, credit card numbers, US Social Security
+//! numbers, dates and IBANs, and IP addresses. Each matcher works on a page's
 //! text as characters and returns character ranges; callers map them to glyphs and areas.
 
 use std::ops::Range;
