@@ -758,21 +758,15 @@ impl PdfCraftApp {
                 }
                 // A text selection made before picking a markup tool is marked right away, on
                 // every page it covers, in one undo step.
-                if let (Some(kind), Some(i)) = (tool.markup(), active)
+                if tool.markup().is_some()
+                    && let Some(i) = active
                     && let Some(doc) = self.session.get(self.views[i].id)
                 {
                     // Pages still to be read are marked when they are, by the tool now picked.
                     let tool_now = self.quick_tool;
                     if let crate::canvas::ToolMarks::Marks(marks, head) = self.views[i].tool_marks(tool_now, true, None, false, &doc.info) {
-                        let edits: Vec<Edit> = marks
-                            .into_iter()
-                            .map(|(page, quads)| {
-                                let style = self.comment_prefs.style(tool);
-                                let author = self.comment_prefs.author.clone();
-                                let shape = pdfcraft_engine::Shape::TextMarkup { kind, quads };
-                                Edit::AddAnnotation(pdfcraft_engine::NewAnnotation { page, shape, style, contents: String::new(), author })
-                            })
-                            .collect();
+                        let view = &self.views[i];
+                        let edits = view.session.markup_edits(marks, tool, &self.comment_prefs, doc.allows_copying(), &doc.info, view.view.rotation);
                         if let Some(edit) = self.views[i].selection_marks_edit(edits, head) {
                             self.views[i].clear_selection();
                             self.apply_edit(ctx, edit);

@@ -280,6 +280,12 @@ fn selected_text_copy_floating_button_honours_permissions() {
         let did_copy = copied(&clipboard, "The quick brown fox\njumps over the dog");
         assert_eq!(did_copy, password == "owner", "floating Copy with {password} password");
         assert_eq!(h.execute("edit.copy"), password == "owner");
+        h.set_option("copy-marked-text", "true").unwrap();
+        h.state_mut().views[0].select_text(0, 4, 8);
+        assert!(h.execute("comment.highlight"));
+        h.run_steps(3);
+        let doc = h.state().session.get(h.state().views[0].id).unwrap();
+        assert_eq!(doc.info.annotations[0].contents.as_deref().unwrap_or_default(), if password == "owner" { "quick" } else { "" });
     }
 }
 
@@ -726,6 +732,34 @@ fn markup_tools_mark_a_selection_across_pages_on_every_page() {
         h.run_steps(3);
         assert_eq!(marks(&h), both(kind), "{command}: picked after selecting");
     }
+}
+
+#[test]
+fn copied_markup_comments_contain_only_the_words_marked_on_each_page() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = three_pages();
+    h.set_option("copy-marked-text", "true").unwrap();
+    let (from, to) = (glyph_on(&h, 1, 10), glyph_on(&h, 0, 7));
+    drag(&mut h, from, to);
+    h.get_by_label("Underline").click();
+    h.run_steps(3);
+    let doc = h.state().session.get(h.state().views[0].id).unwrap();
+    let contents: Vec<_> = doc.info.annotations.iter().map(|a| (a.page, a.contents.as_deref())).collect();
+    assert_eq!(contents, [(0, Some("ends with this line")), (1, Some("Page 2 ends"))]);
+    let data = h.state().session.export_comments(h.state().views[0].id, &[(0, 0), (1, 0)]).unwrap();
+    assert!(data.contains("ends with this line") && data.contains("Page 2 ends"));
+}
+
+#[test]
+fn replace_text_starts_with_an_editable_copy_of_the_selection_when_enabled() {
+    use egui_kittest::kittest::Queryable;
+    let (mut h, _) = harness(readable_zoom);
+    h.set_option("copy-marked-text", "true").unwrap();
+    h.state_mut().views[0].select_text(0, 4, 8);
+    h.run_steps(3);
+    h.get_by_label("Replace text").click();
+    h.run_steps(2);
+    assert_eq!(h.state().views[0].session.comments.composer.as_ref().unwrap().text, "quick");
 }
 
 /// Review of #5017: an area highlight whose drag ends in the same frame as Escape (which drops

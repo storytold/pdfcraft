@@ -505,7 +505,7 @@ fn settled_points(a: &Marked, map: &PageMap<'_>) -> Vec<[f64; 2]> {
 /// replacement. `finished` is true in the pass the selection's release came (a drag release or a double click); the
 /// call runs on every pass a markup tool is active, since a selection on pages still being read is marked later.
 /// `geo` places the pages of the pass.
-pub(crate) fn page_after_text(cx: &PageCx<'_>, tool: QuickTool, finished: bool, session: &mut PageSession, geo: PageGeometry<'_>) {
+pub(crate) fn page_after_text(cx: &PageCx<'_>, tool: QuickTool, finished: bool, can_copy: bool, session: &mut PageSession, geo: PageGeometry<'_>) {
     let QuickTool::Comment(tool) = tool else { return };
     if tool == CommentTool::ReplaceText && cx.allowed && finished {
         // A replacement sits on one page: a selection across pages stays selected for the bar's
@@ -513,29 +513,24 @@ pub(crate) fn page_after_text(cx: &PageCx<'_>, tool: QuickTool, finished: bool, 
         if let Ok([(page, quads)]) = <[_; 1]>::try_from(session.selection_quads(cx.info, geo.rotation))
             && page == cx.page
         {
+            let text = if cx.prefs.copy_marked_text && can_copy { session.marked_text(page, cx.info, geo.rotation) } else { String::new() };
             session.clear_selection();
             let last = quads.last().copied().unwrap_or_default();
             let at = [last[2].max(last[6]), last[1].max(last[3])];
             session.comments.replace = Some(quads);
-            session.comments.composer = Some(Composer { page, at, kind: ComposerKind::Replace, text: String::new(), focus: true });
+            session.comments.composer = Some(Composer { page, at, kind: ComposerKind::Replace, text, focus: true });
         }
         return;
     }
-    let Some(kind) = tool.markup().filter(|_| cx.allowed) else { return };
+    if !cx.allowed || tool.markup().is_none() {
+        return;
+    }
     // Once, from whichever of the selection's pages is drawn: after an edge scroll its first page
     // may be out of view. Every page it covers gets its own markup, in one undo step, once all
     // of them are read.
     if let crate::canvas::ToolMarks::Marks(marks, head) = session.tool_marks(QuickTool::Comment(tool), finished, Some(cx.page), false, cx.info, geo) {
+        let edits = session.markup_edits(marks, tool, cx.prefs, can_copy, cx.info, geo.rotation);
         session.clear_selection();
-        let edits = marks.into_iter().map(|(page, quads)| {
-            Edit::AddAnnotation(pdfcraft_engine::NewAnnotation {
-                page,
-                shape: super::Shape::TextMarkup { kind, quads },
-                style: cx.prefs.style(tool),
-                contents: String::new(),
-                author: cx.prefs.author.clone(),
-            })
-        });
-        session.pending_edit = session.selection_marks_edit(edits.collect(), head);
+        session.pending_edit = session.selection_marks_edit(edits, head);
     }
 }

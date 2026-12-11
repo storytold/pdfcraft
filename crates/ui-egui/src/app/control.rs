@@ -446,6 +446,9 @@ impl PdfCraftApp {
                     _ => return Err("comment-tool-pinned must be true or false".into()),
                 };
             }
+            ("copy-marked-text", _) => {
+                self.comment_prefs.copy_marked_text = value.parse().map_err(|_| "copy-marked-text must be true or false")?;
+            }
             ("hide-empty-highlight-hover", _) => {
                 self.comment_prefs.hide_empty_highlight_hover = match value {
                     "true" => true,
