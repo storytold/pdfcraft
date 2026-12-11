@@ -135,6 +135,7 @@ impl PdfCraftApp {
         let size = d.paper_size();
         let layout = settings::Layout {
             reopen_last_session: Some(self.reopen_last_session),
+            close_window_on_last_document: Some(self.close_window_on_last_document),
             restore_last_view: Some(self.restore_last_view),
             last_views: json_text(&self.last_views_to_save()),
             system_title_bar: Some(self.title_bar_choice == TitleBarPref::System),
@@ -340,6 +341,9 @@ impl PdfCraftApp {
         }
         if let Some(on) = s.reopen_last_session {
             self.reopen_last_session = on;
+        }
+        if let Some(on) = s.close_window_on_last_document {
+            self.close_window_on_last_document = on;
         }
         if let Some(on) = s.restore_last_view {
             self.restore_last_view = on;

@@ -378,6 +378,7 @@ impl PdfCraftApp {
             recent_view: craft::ui::shell::RecentView::List,
             recent_sort: craft::ui::shell::RecentSort::Opened,
             reopen_last_session: false,
+            close_window_on_last_document: false,
             restore_last_view: true,
             last_views: Vec::new(),
             last_session: Default::default(),
