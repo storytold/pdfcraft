@@ -133,6 +133,25 @@ fn a_user_unit_page_is_sized_in_points() {
 }
 
 #[test]
+fn a_user_unit_a_reader_ignores_or_caps_is_read_as_the_reader_reads_it() {
+    for (unit, read) in [("0.5", 1.0), ("100000", pdfcraft_model::MAX_USER_UNIT)] {
+        let mut doc = letter(&format!("/UserUnit {unit}"));
+        scale_pages(&mut doc, &[0], ScaleRequest { orientation: ScaleOrientation::Exact, ..request(400.0, 600.0) }).unwrap();
+        let (w, h) = size(rect_at(&doc, &page(&doc, 0), b"MediaBox"));
+        assert!(close(w * read, 400.0) && close(h * read, 600.0), "/UserUnit {unit}: {w}x{h}");
+    }
+}
+
+#[test]
+fn a_size_whose_boxes_a_reader_would_replace_with_letter_is_refused() {
+    let mut doc = letter("/UserUnit 75000");
+    let before = page(&doc, 0);
+    let refused = scale_pages(&mut doc, &[0], request(7.5, 7.5));
+    assert!(matches!(refused, Err(OrganizeError::InvalidBox(_))), "{refused:?}");
+    assert_eq!(page(&doc, 0), before);
+}
+
+#[test]
 fn every_box_present_becomes_the_new_page_and_an_offset_crop_is_what_scales() {
     let pages_node = "<< /Type /Pages /Kids [3 0 R] /Count 1 /CropBox [100 100 400 500] >>";
     let page_obj = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /TrimBox [10 10 600 780] /Contents 4 0 R >>";
@@ -288,6 +307,46 @@ fn a_comment_shared_by_two_pages_moves_once() {
 }
 
 #[test]
+fn a_comment_shared_with_a_page_placed_otherwise_is_refused() {
+    let mut doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Annots [6 0 R] >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 792] /Contents 5 0 R /Annots [6 0 R] >>",
+        CONTENT,
+        "<< /Subtype /Square /Rect [100 100 200 200] >>",
+    ]);
+    let before = doc.get(ObjRef::new(6, 0));
+    for pages in [&[0][..], &[0, 1]] {
+        let refused = scale_pages(&mut doc, pages, request(306.0, 396.0));
+        assert!(matches!(&refused, Err(OrganizeError::Invalid(m)) if m.contains("share")), "{pages:?}: {refused:?}");
+        assert_eq!(doc.get(ObjRef::new(6, 0)), before, "{pages:?}: the other page's comment stays");
+    }
+}
+
+#[test]
+fn a_local_destination_naming_its_page_by_index_moves_and_a_remote_one_stays() {
+    let mut doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 6 0 R /OpenAction << /S /GoToR /F (other.pdf) /D [0 /FitH 500] >> >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R >>",
+        CONTENT,
+        "<< /Type /Outlines /First 7 0 R /Last 7 0 R /Count 1 >>",
+        "<< /Title (One) /Parent 6 0 R /Dest [0 /FitH 500] /Next 8 0 R >>",
+        "<< /Title (Two) /Parent 6 0 R /Dest [1 /FitH 500] >>",
+    ]);
+    let report = scale_pages(&mut doc, &[0], request(306.0, 396.0)).unwrap();
+    assert_eq!(report.destinations, 1);
+    let top = |doc: &Document, n: u32| doc.get(ObjRef::new(n, 0)).as_dict().unwrap().get(b"Dest").unwrap().as_array().unwrap()[2].as_f64().unwrap();
+    assert!(close(top(&doc, 7), mapped(&doc, 0, 0.0, 500.0).1), "page index 0 is the scaled page");
+    assert_eq!(top(&doc, 8), 500.0, "page index 1 is not scaled");
+    let catalog = doc.get(doc.root().unwrap()).as_dict().cloned().unwrap();
+    let remote = catalog.get(b"OpenAction").unwrap().as_dict().unwrap().get(b"D").unwrap().as_array().unwrap().clone();
+    assert_eq!(remote[2], Object::Int(500), "a page number in another file stays");
+}
+
+#[test]
 fn shared_viewports_and_measures_read_true_on_every_page() {
     let page_with = |size: u32| format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {size} {}] /Contents 5 0 R /VP 6 0 R >>", size * 2);
     let mut doc = build(&[
@@ -350,6 +409,7 @@ fn bad_requests_change_nothing() {
         assert!(matches!(scale_pages(&mut doc, &[0], request(w, h)), Err(OrganizeError::InvalidBox(_))), "{w}×{h}");
     }
     assert_eq!(scale_pages(&mut doc, &[0, 3], request(100.0, 100.0)), Err(OrganizeError::NoSuchPage(3)));
+    assert!(matches!(scale_pages(&mut doc, &[], request(100.0, 100.0)), Err(OrganizeError::Invalid(_))), "no pages is no edit");
     assert_eq!(page(&doc, 0), before);
 }
 

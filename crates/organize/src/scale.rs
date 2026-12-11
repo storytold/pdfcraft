@@ -520,11 +520,12 @@ fn dest_axes(kind: &[u8]) -> Option<&'static [u8]> {
     }
 }
 
-/// An array shaped as an explicit destination: a page reference, then a destination kind.
+/// An array shaped as an explicit destination: a page (a reference, or a page index as readers
+/// take it in a local destination), then a destination kind.
 fn is_destination(doc: &Document, items: &[Object]) -> bool {
     let kind = items.get(1).map(|k| doc.resolve(k));
     let fits = |k: &[u8]| dest_axes(k).is_some() || matches!(k, b"Fit" | b"FitB");
-    items.first().and_then(Object::as_ref).is_some() && kind.as_deref().and_then(Object::as_name).is_some_and(fits)
+    matches!(items.first(), Some(Object::Ref(_) | Object::Int(_))) && kind.as_deref().and_then(Object::as_name).is_some_and(fits)
 }
 
 /// Move an explicit destination's coordinates, read through references and written in place in
@@ -558,13 +559,14 @@ enum Ctx {
     Dests,
 }
 
-/// The context of the value under `key` in a dictionary whose own context is `parent`, and which
-/// `goto` says is a GoTo action. `None` for an application's private data, which isn't looked in.
-fn child(parent: Ctx, goto: bool, key: &[u8]) -> Option<Ctx> {
+/// The context of the value under `key` in a dictionary whose own context is `parent`, and whose
+/// `/S` is `action`: `Some(true)` for GoTo, `Some(false)` for any other action, such as a remote
+/// GoToR. `None` for an application's private data, which isn't looked in.
+fn child(parent: Ctx, action: Option<bool>, key: &[u8]) -> Option<Ctx> {
     Some(match key {
         b"PieceInfo" if parent != Ctx::Dests => return None,
         b"Dest" | b"OpenAction" => Ctx::Dest,
-        b"D" if goto || parent == Ctx::Dest => Ctx::Dest,
+        b"D" if action == Some(true) || (parent == Ctx::Dest && action.is_none()) => Ctx::Dest,
         b"Dests" => Ctx::Dests,
         b"Kids" | b"Names" if parent == Ctx::Dests => Ctx::Dests,
         _ if parent == Ctx::Dests => Ctx::Dest,
@@ -577,6 +579,8 @@ fn child(parent: Ctx, goto: bool, key: &[u8]) -> Option<Ctx> {
 struct DestScan<'a> {
     doc: &'a Document,
     pages: &'a HashMap<ObjRef, Placement>,
+    /// Every page in order, for a destination that names its page by index.
+    order: &'a [ObjRef],
     count: usize,
     /// Objects referenced from a destination context, to be read in it.
     pending: Vec<(ObjRef, Ctx)>,
@@ -594,7 +598,11 @@ impl DestScan<'_> {
                 None
             }
             Object::Array(items) if ctx != Ctx::Other && is_destination(self.doc, items) => {
-                let p = items.first().and_then(Object::as_ref).and_then(|r| self.pages.get(&r))?;
+                let page = match items.first()? {
+                    Object::Int(i) => usize::try_from(*i).ok().and_then(|i| self.order.get(i)).copied(),
+                    o => o.as_ref(),
+                };
+                let p = page.and_then(|r| self.pages.get(&r))?;
                 let out = move_destination(self.doc, items, p)?;
                 self.count += 1;
                 Some(Object::Array(out))
@@ -612,10 +620,10 @@ impl DestScan<'_> {
                 out.map(Object::Array)
             }
             Object::Dict(d) => {
-                let goto = d.get(b"S").is_some_and(|s| self.doc.resolve(s).as_name() == Some(b"GoTo"));
+                let action = d.get(b"S").map(|s| self.doc.resolve(s).as_name() == Some(b"GoTo"));
                 let mut out: Option<Dict> = None;
                 for (key, value) in d.iter() {
-                    if let Some(c) = child(ctx, goto, key)
+                    if let Some(c) = child(ctx, action, key)
                         && let Some(new) = self.walk(value, c, depth + 1)
                     {
                         out.get_or_insert_with(|| d.clone()).set(key.clone(), new);
@@ -636,6 +644,9 @@ pub fn scale_pages(doc: &mut Document, pages: &[usize], request: ScaleRequest) -
     if ![request.width, request.height].iter().all(|v| v.is_finite() && *v >= 1.0) {
         return Err(OrganizeError::InvalidBox("the new page size must be at least a point each way".into()));
     }
+    if pages.is_empty() {
+        return Err(OrganizeError::Invalid("choose at least one page to scale".into()));
+    }
     let all = walk(doc)?;
     check(pages, all.len())?;
     let boxes = page_boxes(doc)?;
@@ -644,14 +655,16 @@ pub fn scale_pages(doc: &mut Document, pages: &[usize], request: ScaleRequest) -
     targets.dedup();
     let mut plans = Vec::with_capacity(targets.len());
     for &i in &targets {
-        let (page, inherited) = &all[i];
-        let source = boxes[i][1];
-        let own = doc.get(*page);
-        let unit = own.as_dict().and_then(|d| d.get(b"UserUnit")).and_then(|u| number(doc, u)).filter(|u| *u > 0.0).unwrap_or(1.0);
+        let ((page, inherited), source) = all.get(i).zip(boxes.get(i).map(|b| b[1])).ok_or(OrganizeError::NoSuchPage(i))?;
+        let reader = pdfcraft_model::Page { obj: *page, dict: doc.get(*page).as_dict().cloned().unwrap_or_default() };
+        // The unit a reader applies (§14.11.2): it isn't always the one written.
+        let unit = reader.user_unit(doc);
         let placement = plan(source, resolved_rotation(doc, inherited), request.width / unit, request.height / unit, &request)
+            .filter(|p| read_as_planned(doc, reader, p))
             .ok_or_else(|| OrganizeError::InvalidBox(format!("page {} can't be scaled to that size", i + 1)))?;
         plans.push((i, *page, inherited.contains(b"CropBox"), inherited.get(b"Resources").cloned(), source, placement));
     }
+    check_shared(doc, &all, &plans.iter().map(|p| (p.1, p.5)).collect())?;
     let mut s = Scaling { seen: HashSet::new(), copies: HashMap::new(), report: ScaleReport::default() };
     let mut placed = HashMap::new();
     for (i, page, cropped, resources, source, p) in &plans {
@@ -660,8 +673,45 @@ pub fn scale_pages(doc: &mut Document, pages: &[usize], request: ScaleRequest) -
         placed.insert(page, p);
         s.report.pages.push((i, p.scale));
     }
-    s.report.destinations = rewrite_destinations(doc, &placed)?;
+    let order: Vec<ObjRef> = all.iter().map(|(r, _)| *r).collect();
+    s.report.destinations = rewrite_destinations(doc, &placed, &order)?;
     Ok(s.report)
+}
+
+/// Whether a reader takes the page with its boxes set to `p`'s as that size, rather than
+/// replacing a box too small at the page's unit with Letter.
+fn read_as_planned(doc: &Document, mut page: pdfcraft_model::Page, p: &Placement) -> bool {
+    let target = [0.0, 0.0, p.size[0], p.size[1]];
+    page.dict.set(b"MediaBox".to_vec(), reals(target));
+    page.dict.remove(b"CropBox");
+    page.crop(doc) == target
+}
+
+/// The comments and article beads `page` holds.
+fn held(doc: &Document, page: ObjRef) -> Vec<ObjRef> {
+    let d = doc.get(page);
+    let list = |key: &[u8]| d.as_dict().and_then(|d| d.get(key)).map(|o| doc.resolve(o).as_array().cloned().unwrap_or_default()).unwrap_or_default();
+    [list(b"Annots"), list(b"B")].concat().iter().filter_map(Object::as_ref).collect()
+}
+
+/// Refuse when a comment or bead on a page to scale is shared with a page placed otherwise, or
+/// left as it is: moved once, it would be out of place on the other page.
+fn check_shared(doc: &Document, all: &[(ObjRef, Dict)], placed: &HashMap<ObjRef, Placement>) -> Result<(), OrganizeError> {
+    let mut owner: HashMap<ObjRef, (usize, Option<[u64; 3]>)> = HashMap::new();
+    for (i, (page, _)) in all.iter().enumerate() {
+        let key = placed.get(page).map(Placement::key);
+        for r in held(doc, *page) {
+            let first = *owner.entry(r).or_insert((i, key));
+            if first.1 != key {
+                return Err(OrganizeError::Invalid(format!(
+                    "pages {} and {} share a comment that can't be placed for both: scale them to the same size together",
+                    first.0 + 1,
+                    i + 1
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Write one planned page: its boxes, patterns, annotations, viewports and beads, and its contents.
@@ -703,11 +753,11 @@ fn scale_page(
 /// Move the destinations naming a scaled page in every object but streams. Returns how many.
 /// An object referenced from a destination context is read again in that context, and that
 /// reading replaces the first.
-fn rewrite_destinations(doc: &mut Document, placed: &HashMap<ObjRef, Placement>) -> Result<usize, OrganizeError> {
+fn rewrite_destinations(doc: &mut Document, placed: &HashMap<ObjRef, Placement>, order: &[ObjRef]) -> Result<usize, OrganizeError> {
     let mut changed: HashMap<ObjRef, (Object, usize)> = HashMap::new();
     {
         let view: &Document = doc;
-        let mut scan = DestScan { doc: view, pages: placed, count: 0, pending: Vec::new() };
+        let mut scan = DestScan { doc: view, pages: placed, order, count: 0, pending: Vec::new() };
         let mut read = |scan: &mut DestScan, r: ObjRef, o: &Object, ctx: Ctx| {
             let before = scan.count;
             if let Some(new) = scan.walk(o, ctx, 0) {

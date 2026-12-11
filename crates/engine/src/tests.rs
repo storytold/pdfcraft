@@ -15493,6 +15493,41 @@ fn a_batch_that_applies_redactions_and_scales_a_page_is_refused() {
     assert_eq!(s.get(id).unwrap().redaction_marks(), 1);
 }
 
+/// Scaling changes the pages' content, so a document that allows page changes alone refuses it,
+/// while still allowing them; its undo label counts the pages scaled, not the entries asked for.
+#[test]
+fn scaling_pages_needs_the_content_permission_and_is_labelled_by_its_pages() {
+    let request = ScaleRequest { width: 100.0, height: 150.0, mode: ScaleMode::Fit, orientation: ScaleOrientation::Match };
+    let scale = Edit::ScalePages { pages: vec![0, 0], request };
+    let pages_only = pdfcraft_cos::Permissions { bits: 1 << 10, owner: false, revision: 3 };
+    assert_eq!(check_permission(&scale, &pages_only), Err(EditError::NotPermitted("changes to the document")));
+    assert_eq!(check_permission(&Edit::RotatePages { pages: vec![0], degrees: 90 }, &pages_only), Ok(()));
+    assert_eq!(scale.label().as_str(), "Scale page");
+}
+
+/// A scaling that would leave a page's measuring scale with factors no scale can hold is refused
+/// whole; one that keeps them in range goes ahead.
+#[test]
+fn scaling_that_would_leave_a_measuring_scale_unreadable_is_refused() {
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 300] >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /VP [<< /BBox [0 0 612 300] /Measure << /Type /Measure /Subtype /RL          /X [<< /U (mi) /C 1000000000000 >>] /D [<< /U (mi) /C 1 >>] /A [<< /U (sq mi) /C 1 >>] >> >>] >>"
+            .to_string(),
+        "<< /Length 8 >>
+stream
+0 0 m S
+endstream".to_string(),
+    ];
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("measure.pdf", None, Arc::new(pdf_of(&objs)), None).unwrap();
+    let request = |width, height| ScaleRequest { width, height, mode: ScaleMode::Fit, orientation: ScaleOrientation::Exact };
+    let refused = s.apply(id, Edit::ScalePages { pages: vec![0], request: request(306.0, 150.0) });
+    assert!(matches!(&refused, Err(EditError::Invalid(m)) if m.contains("measuring scale")), "{refused:?}");
+    assert_eq!(s.get(id).unwrap().info.pages[0].width, 612.0, "nothing changed");
+    s.apply(id, Edit::ScalePages { pages: vec![0], request: request(1224.0, 600.0) }).unwrap();
+}
+
 /// An added item on a scaled page becomes page content, drawn where the page now puts it, rather
 /// than staying listed at its old place; the repair log says so. Other pages keep theirs.
 #[test]

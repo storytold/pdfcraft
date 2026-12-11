@@ -19,7 +19,6 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::SetTemplateHidden { .. }
         | Edit::ReplacePages { .. }
         | Edit::SetPageBox { .. }
-        | Edit::ScalePages { .. }
         | Edit::SetTransition { .. }
         | Edit::InsertPagesFrom { .. }
         // "Assemble the document: insert, rotate or delete pages and create bookmarks" (Table 22).
@@ -172,7 +171,9 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::RegisterTextFont { .. }
         | Edit::EditPageImage { .. }
         | Edit::Flatten { .. }
-        | Edit::FlattenFillSign => {
+        | Edit::FlattenFillSign
+        // It changes the pages' content, not only which pages there are (Table 22, bit 4).
+        | Edit::ScalePages { .. } => {
             if p.modify() {
                 Ok(())
             } else {
@@ -206,7 +207,13 @@ fn note_skipped(doc: &mut pdfcraft_cos::Document, report: &pdfcraft_xfdf::Report
 /// Scale `pages`, saying in the repair log which geospatial measures and fill patterns were left
 /// as they were: they no longer match the scaled content.
 fn scale_pages(doc: &mut pdfcraft_cos::Document, pages: &[usize], request: crate::ScaleRequest) -> Result<(), EditError> {
+    let before = measures_read(doc, pages);
     let report = pdfcraft_organize::scale_pages(doc, pages, request)?;
+    if before.iter().zip(measures_read(doc, pages)).any(|(was, is)| *was && !is) {
+        return Err(EditError::Invalid(
+            "scaling these pages would put a measuring scale's factors outside the range a scale can hold; the document was not changed".into(),
+        ));
+    }
     // An added item's record keeps its place on the old page, so the item would be listed, and
     // edited, where it no longer is. It stays as page content, drawn where the page now puts it.
     let scaled: std::collections::HashSet<usize> = report.pages.iter().map(|(i, _)| *i).collect();
@@ -240,6 +247,23 @@ fn scale_pages(doc: &mut pdfcraft_cos::Document, pages: &[usize], request: crate
     Ok(())
 }
 
+/// Whether each `/Measure` on the comments and viewports of `pages` reads as a scale, in order.
+fn measures_read(doc: &pdfcraft_cos::Document, pages: &[usize]) -> Vec<bool> {
+    let all = pdfcraft_model::pages(doc);
+    let mut out = Vec::new();
+    for page in pages.iter().filter_map(|i| all.get(*i)) {
+        for key in [&b"Annots"[..], b"VP"] {
+            let Some(list) = page.dict.get(key).map(|o| doc.resolve(o)) else { continue };
+            for item in list.as_array().into_iter().flatten() {
+                if let Some(m) = doc.resolve(item).as_dict().and_then(|d| d.get(b"Measure")) {
+                    out.push(pdfcraft_measure::Scale::read(doc, m).is_ok());
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Strip the added-item markers from the items on the `scaled` pages; how many items that was.
 /// An item stream an unscaled page also draws keeps its markers there: each scaled page drawing it
 /// gets a copy without them.
@@ -248,7 +272,9 @@ fn unmark_scaled_items(doc: &mut pdfcraft_cos::Document, scaled: &std::collectio
     let list = pdfcraft_edit::list_added(doc);
     let kept: std::collections::HashSet<_> = list.iter().filter(|a| !scaled.contains(&a.page)).map(|a| a.obj).collect();
     let mut done = std::collections::HashSet::new();
-    let mut pages = None;
+    // Per scaled page, each shared item stream and the unmarked copy it draws instead.
+    let mut repoint: std::collections::BTreeMap<usize, std::collections::HashMap<pdfcraft_cos::ObjRef, pdfcraft_cos::ObjRef>> =
+        std::collections::BTreeMap::new();
     let mut n = 0usize;
     for a in list.iter().filter(|a| scaled.contains(&a.page)) {
         n = n.saturating_add(1);
@@ -267,23 +293,24 @@ fn unmark_scaled_items(doc: &mut pdfcraft_cos::Document, scaled: &std::collectio
         copy.dict.remove(b"PCAdded");
         copy.dict.remove(b"PCMark");
         let copy = doc.add(pdfcraft_cos::Object::Stream(copy));
-        let pages = match &mut pages {
-            Some(p) => p,
-            None => pages.insert(pdfcraft_organize::pages(doc)?),
-        };
-        let Some(page) = pages.get(a.page).map(|p| p.obj) else { continue };
-        repoint_contents(doc, page, a.obj, copy).map_err(invalid)?;
+        repoint.entry(a.page).or_default().insert(a.obj, copy);
+    }
+    if !repoint.is_empty() {
+        let pages = pdfcraft_organize::pages(doc)?;
+        for (page, map) in &repoint {
+            let Some(page) = pages.get(*page).map(|p| p.obj) else { continue };
+            repoint_contents(doc, page, map).map_err(invalid)?;
+        }
     }
     Ok(n)
 }
 
-/// Make `page` draw stream `to` wherever its `/Contents` draws `from`, leaving any array it shares
-/// with other pages as it is.
+/// Make `page` draw each stream's replacement in `map` wherever its `/Contents` draws the stream,
+/// leaving any array it shares with other pages as it is.
 fn repoint_contents(
     doc: &mut pdfcraft_cos::Document,
     page: pdfcraft_cos::ObjRef,
-    from: pdfcraft_cos::ObjRef,
-    to: pdfcraft_cos::ObjRef,
+    map: &std::collections::HashMap<pdfcraft_cos::ObjRef, pdfcraft_cos::ObjRef>,
 ) -> Result<(), pdfcraft_cos::CosError> {
     use pdfcraft_cos::Object;
     let contents = doc.get(page).as_dict().and_then(|d| d.get(b"Contents").cloned());
@@ -295,7 +322,11 @@ fn repoint_contents(
         },
         _ => return Ok(()),
     };
-    let list = list.into_iter().map(|o| if o.as_ref() == Some(from) { Object::Ref(to) } else { o }).collect();
+    let list = list.into_iter().map(|o| match o.as_ref().and_then(|r| map.get(&r)) {
+        Some(to) => Object::Ref(*to),
+        None => o,
+    });
+    let list = list.collect();
     doc.update_dict(page, |d| d.set(b"Contents".to_vec(), Object::Array(list)))
 }
 
