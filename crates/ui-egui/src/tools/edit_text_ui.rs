@@ -491,7 +491,13 @@ impl LineEditor {
     /// The paragraph's text and the runs it keeps from the page, while it is open.
     fn runs<'a>(&'a self, spans: &'a [(Range<usize>, usize)]) -> Option<pdfcraft_engine::text_script::Runs<'a>> {
         let (_, lines) = self.source.as_ref()?;
-        Some(pdfcraft_engine::text_script::Runs { text: &self.text, spans, lines, ratios: Default::default() })
+        let runs = pdfcraft_engine::text_script::Runs { text: &self.text, spans, lines, ratios: Default::default(), base_size: None };
+        Some(runs.with_base_size(self.picked_size()))
+    }
+
+    /// The size picked for the paragraph or its selection, which the raised runs are drawn from.
+    fn picked_size(&self) -> Option<f64> {
+        (self.size_chosen || self.look.size != self.look0.size).then_some(self.look.size)
     }
 
     /// The script the selection (all of the text without one) is raised or lowered in by text rise.
@@ -1642,6 +1648,20 @@ mod tests {
             let (size, rise) = (r.size.unwrap_or_default(), r.rise.unwrap_or_default());
             assert!((size - 12.0).abs() < 1e-9 && (rise - 6.8).abs() < 1e-9, "{ranges:?}");
         }
+    }
+
+    /// Text drawn too small to raise can be raised once a size it can be raised from is picked.
+    #[test]
+    fn a_picked_size_decides_whether_the_text_is_too_small_to_raise() {
+        let (app, mut ed) = preview_app();
+        let doc = app.session.get(app.views[0].id).unwrap();
+        let mut lines = doc.text_lines(0);
+        lines.iter_mut().for_each(|l| l.size = 0.0000001);
+        ed.source = Some((doc.text_blocks(0).remove(0), lines));
+        ed.selection = Some(TextSelection::new(0, 7));
+        assert!(!ed.toggle_rise(pdfcraft_engine::text_script::Script::Super), "too small as it is drawn");
+        ed.choose_size(12.0);
+        assert!(ed.toggle_rise(pdfcraft_engine::text_script::Script::Super), "not too small at the picked size");
     }
 
     /// A pending Superscript is a change to apply, and once applied it is no longer pending: the
