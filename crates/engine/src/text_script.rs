@@ -317,11 +317,22 @@ impl<'a> Runs<'a> {
     /// bytes; all of it when `None`) in `script` — smaller, on a raised or lowered baseline, its
     /// characters and font unchanged — or, when it is all in `script` already
     /// ([`Runs::script`]), back on the baseline at the size around it. Empty when the range has
-    /// no text. Neighbouring parts of one size and rise, apart by spaces at most, are one range.
+    /// no text, and when putting it in `script` would move it less than [`MIN_SCRIPT_SHIFT`] or
+    /// so little that [`Script::of_rise`] reads it as on the baseline (a second call would then
+    /// shrink it again instead of clearing it). Neighbouring
+    /// parts of one size and rise, apart by spaces at most, are one range.
     pub fn rise_ranges(self, range: Option<&Range<usize>>, script: Script) -> Vec<RangeStyle> {
         let off = self.script(range) == Some(script);
+        let shift = self.ratios.rise(script).abs();
+        if !off && (shift.is_nan() || shift < MIN_SCRIPT_SHIFT) {
+            return Vec::new();
+        }
+        let parts = self.styled_parts(range, script, off);
+        if !off && parts.iter().any(|p| !Self::reads_as(p, script)) {
+            return Vec::new();
+        }
         let mut merged: Vec<RangeStyle> = Vec::new();
-        for next in self.styled_parts(range, script, off) {
+        for next in parts {
             if let Some(last) = merged.last_mut().filter(|last| self.joins(last, &next)) {
                 last.range.end = next.range.end;
             } else {
@@ -329,6 +340,18 @@ impl<'a> Runs<'a> {
             }
         }
         merged
+    }
+
+    /// Whether putting the text in `range` in `script` would give some run a rise that
+    /// [`Script::of_rise`] reads as the baseline, the text being that small: [`Runs::rise_ranges`]
+    /// then returns no ranges. False when the text is in `script` already, as clearing it is
+    /// never too small.
+    pub fn too_small(self, range: Option<&Range<usize>>, script: Script) -> bool {
+        self.script(range) != Some(script) && self.styled_parts(range, script, false).iter().any(|p| !Self::reads_as(p, script))
+    }
+
+    fn reads_as(part: &RangeStyle, script: Script) -> bool {
+        Script::of_rise(part.rise.unwrap_or(0.0)) == Some(script)
     }
 
     /// Whether `next` continues `last`: the same size and rise, and only spaces between them.
@@ -525,6 +548,22 @@ mod tests {
             Runs::of(&block, &lines).with_ratios(ratios).rise_ranges(Some(&range), Script::Super)[0].size.unwrap()
         };
         assert!((alone("BT /F1 6 Tf 4 Ts 72 700 Td (2) Tj ET") - 12.0).abs() < 1e-9, "its own size undone by 0.5");
+        // A distance too small to read back as raised or lowered changes nothing; the other script still works.
+        for (ratios, refused, kept) in [((0.6, 0.0, 0.2), Script::Super, Script::Sub), ((0.6, 0.3, 0.001), Script::Sub, Script::Super)] {
+            let runs = Runs::of(&block, &lines).with_ratios(ScriptRatios::new(ratios.0, ratios.1, ratios.2).unwrap());
+            assert!(runs.rise_ranges(Some(&two), refused).is_empty(), "{ratios:?}");
+            assert_eq!(runs.rise_ranges(Some(&two), kept).len(), 1, "{ratios:?}");
+        }
+        // At a small enough size even the least share moves too little to read back as raised.
+        let (tiny, tiny_lines) = paragraph("BT /F1 0.00005 Tf 72 700 Td (x2) Tj ET");
+        let tiny_two = bytes_of(&tiny.editor_text, "2");
+        let least = ScriptRatios::new(0.6, MIN_SCRIPT_SHIFT, MIN_SCRIPT_SHIFT).unwrap();
+        let tiny_runs = Runs::of(&tiny, &tiny_lines).with_ratios(least);
+        assert!(tiny_runs.rise_ranges(Some(&tiny_two), Script::Super).is_empty(), "a rise read as the baseline is not applied");
+        assert!(tiny_runs.too_small(Some(&tiny_two), Script::Super), "and the text is said to be too small");
+        assert!(!Runs::of(&block, &lines).with_ratios(least).too_small(Some(&two), Script::Super));
+        let big = Runs::of(&block, &lines).with_ratios(least).rise_ranges(Some(&two), Script::Super);
+        assert!(big.len() == 1 && Script::of_rise(big[0].rise.unwrap()) == Some(Script::Super), "at a usual size it is: {big:?}");
         for bad in [(0.0, 0.3, 0.2), (1.5, 0.3, 0.2), (0.6, -0.1, 0.2), (0.6, 0.3, f64::NAN), (f64::INFINITY, 0.3, 0.2)] {
             assert_eq!(ScriptRatios::new(bad.0, bad.1, bad.2), None, "{bad:?}");
         }

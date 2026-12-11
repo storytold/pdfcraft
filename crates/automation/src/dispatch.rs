@@ -1069,21 +1069,30 @@ impl Automation {
                 Some(range)
             }
         };
+        // Hidden text (an OCR layer over a scan) stays as it is: either mode rewrites the paragraph,
+        // which draws it, so its words would land on the page over the scanned ones. A line that
+        // starts visible can continue hidden, so any hidden run refuses, not only a hidden block.
+        if block.invisible || block.lines.iter().any(|&i| lines.get(i).is_some_and(|l| l.hides())) {
+            return Err(ToolError::InvalidArgs(format!(
+                "the paragraph contains hidden text (rendering mode 3, as an OCR layer over a scan is written): {name} would draw it on the page, so it was left unchanged; text_edit rewrites it if drawing it is what you want"
+            )));
+        }
         let args = if characters {
             let (toggled, _) = toggle(text, range.as_ref(), script)
                 .ok_or_else(|| ToolError::InvalidArgs(format!("nothing to change: no character of the text has a {name} form")))?;
             json!({ "doc": a.get("doc"), "page": a.get("page"), "paragraph": k, "text": toggled })
         } else {
             let runs = Runs::of(&block, &lines).with_ratios(ratios);
-            let styles = runs.rise_ranges(range.as_ref(), script);
-            let clearing = runs.script(range.as_ref()) == Some(script);
-            if !clearing && styles.iter().any(|r| r.rise.map(Script::of_rise) != Some(Some(script))) {
+            if runs.too_small(range.as_ref(), script) {
                 return Err(ToolError::InvalidArgs(format!(
                     "the text is too small to draw as {name}: its run would move too little to read as off the baseline"
                 )));
             }
-            let ranges: Vec<Value> =
-                styles.into_iter().map(|r| json!({ "range": [r.range.start, r.range.end], "size": r.size, "rise": r.rise })).collect();
+            let ranges: Vec<Value> = runs
+                .rise_ranges(range.as_ref(), script)
+                .into_iter()
+                .map(|r| json!({ "range": [r.range.start, r.range.end], "size": r.size, "rise": r.rise }))
+                .collect();
             if ranges.is_empty() {
                 return Err(ToolError::InvalidArgs("nothing to change: the range has no text".into()));
             }

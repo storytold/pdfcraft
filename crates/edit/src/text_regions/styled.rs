@@ -349,6 +349,9 @@ impl FallbackBuilder {
     }
 }
 
+/// The smallest size, in points, that rewritten text is drawn at.
+const MIN_SIZE: f64 = 0.1;
+
 struct StyledLines<'a> {
     lines: Vec<TextLine>,
     spans: Vec<(std::ops::Range<usize>, usize)>,
@@ -857,7 +860,7 @@ fn apply_range_styles<'a>(
     sources: Vec<(std::ops::Range<usize>, usize)>,
     ranges: &[&'a RangeStyle],
     style: &BlockStyle,
-) -> StyledLines<'a> {
+) -> Result<StyledLines<'a>, EditError> {
     let mut styled_lines = lines.to_vec();
     let mut styled_spans = Vec::new();
     let mut underlines = HashMap::new();
@@ -919,8 +922,7 @@ fn apply_range_styles<'a>(
                 if let Some(rise) = range.rise {
                     // The baseline read is the raised one; keep the line's own baseline where it was.
                     let unraised = line.origin.baseline - line.rise();
-                    let per_unit = line.rise_scale();
-                    line.origin.state.rise = if per_unit.abs() > 1e-6 { rise / per_unit } else { 0.0 };
+                    line.origin.state.rise = text_space_rise(&line, range.size, rise)?;
                     line.origin.baseline = unraised + line.rise();
                 }
                 index = styled_lines.len();
@@ -935,7 +937,24 @@ fn apply_range_styles<'a>(
             styled_spans.push((start..end, index));
         }
     }
-    StyledLines { lines: styled_lines, spans: styled_spans, underlines, overrides }
+    Ok(StyledLines { lines: styled_lines, spans: styled_spans, underlines, overrides })
+}
+
+/// The `Ts` operand that raises `line` by `rise` points, drawn at `size` points. An error when the
+/// page can't hold it: numbers are written rounded, so a rise or a text matrix too small is
+/// written as zero, and a size under [`MIN_SIZE`] is drawn larger than asked.
+fn text_space_rise(line: &TextLine, size: Option<f64>, rise: f64) -> Result<f64, EditError> {
+    if rise == 0.0 {
+        return Ok(0.0);
+    }
+    let written = |value: f64| pdfcraft_content::num(value).as_f64().unwrap_or(0.0);
+    let operand = rise / line.rise_scale();
+    let [_, _, c, d, _, _] = line.origin.tm;
+    let lost = !operand.is_finite() || written(operand) == 0.0 || (written(c) == 0.0 && written(d) == 0.0);
+    if lost || size.is_some_and(|size| size < MIN_SIZE) {
+        return Err(EditError::Invalid("the text is too small to raise or lower".into()));
+    }
+    Ok(operand)
 }
 
 /// Select one existing subset of the exact source face for a Thai span. Never replace its
@@ -1917,7 +1936,7 @@ pub(crate) fn rewrite_styled_block(
     let ranges = validated_ranges(draft, style)?;
     let source_count = lines.len();
     let sources = draft_sources(block, draft, style)?;
-    let styled = apply_range_styles(first, lines, sources, &ranges, style);
+    let styled = apply_range_styles(first, lines, sources, &ranges, style)?;
     let lines = styled.lines.as_slice();
     let styled_spans = styled.spans;
     let underlines = styled.underlines;
@@ -1944,7 +1963,7 @@ pub(crate) fn rewrite_styled_block(
     let substituted = prepared.substituted;
     let phrase_size = block.phrase_size();
     let size_of = |source: &TextLine, index: usize| {
-        overrides.get(&index).and_then(|r| r.size).or(style.size).or(phrase_size).unwrap_or(source.size).max(0.1) / source.origin.k.max(1e-6)
+        overrides.get(&index).and_then(|r| r.size).or(style.size).or(phrase_size).unwrap_or(source.size).max(MIN_SIZE) / source.origin.k.max(1e-6)
     };
     // A source run may carry TJ kerning/justification that is absent from its text state.
     // Keep its measured advance when rebuilding the run instead of making it wrap on entry.

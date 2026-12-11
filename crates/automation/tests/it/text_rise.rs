@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use pdfcraft_automation::{Automation, Content};
+use pdfcraft_automation::{Automation, Content, ToolError};
 use serde_json::{Value, json};
 
 fn workdir(test: &str) -> PathBuf {
@@ -64,6 +64,20 @@ fn run(a: &Automation, doc: u64, word: &str) -> (f64, f64, String) {
 
 fn script(doc: u64, script: &str, range: [usize; 2]) -> Value {
     json!({ "doc": doc, "page": 1, "paragraph": 1, "script": script, "range": range })
+}
+
+#[test]
+fn text_too_small_to_raise_is_refused_as_too_small() {
+    let dir = workdir("tiny");
+    std::fs::write(dir.join("a.pdf"), page("BT /F1 0.00005 Tf 72 700 Td (Say hello world) Tj ET")).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let mut args = script(doc, "superscript", [4, 9]);
+    args["superscript_rise"] = json!(pdfcraft_engine::text_script::MIN_SCRIPT_SHIFT);
+    match a.call("text_script", &args) {
+        Err(ToolError::InvalidArgs(m)) => assert!(m.contains("too small"), "{m}"),
+        other => panic!("expected a refusal: {other:?}"),
+    }
 }
 
 #[test]
@@ -150,22 +164,59 @@ fn a_superscript_from_another_producer_reads_as_raised_and_goes_back_to_the_size
     assert_eq!(text(&mut a, doc), "E = mc2");
 }
 
-/// Hidden text (`3 Tr`, as OCR layers are written) raised by Superscript is rewritten like any
-/// other edit of it, so it comes out raised and drawn. The character path (`mode: characters`)
-/// leaves `QQ` alone (Q has no superscript character), so it stays hidden and unchanged.
+/// Hidden text (`3 Tr`, as OCR layers are written) is not raised or converted: either rewrite would
+/// draw it over the scan. The refusal leaves it as it was, so after save and reopen it is still found
+/// by text extraction, still hidden and still on its baseline. `2` has a superscript character, so
+/// mode characters would have changed it.
 #[test]
-fn superscript_on_hidden_text_raises_it_and_draws_it() {
+fn superscript_on_hidden_text_leaves_it_hidden_and_searchable_after_save() {
     let dir = workdir("hidden");
-    std::fs::write(dir.join("a.pdf"), page("BT /F1 24 Tf 3 Tr 40 150 Td (Q QQ) Tj ET")).unwrap();
+    std::fs::write(dir.join("a.pdf"), page("BT /F1 24 Tf 3 Tr 40 150 Td (Q Q2) Tj ET")).unwrap();
     let mut a = auto(&dir);
     let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
-    let hidden = |a: &Automation| a.session().get(pdfcraft_engine::DocId(doc)).unwrap().text_blocks(0).iter().any(|b| b.invisible);
-    assert!(hidden(&a), "the fixture's text starts hidden");
-    ok(&mut a, "text_script", script(doc, "superscript", [2, 4]));
-    let (rise, size, _) = run(&a, doc, "QQ");
-    assert!(rise > 0.0 && size < 24.0, "raised and smaller: rise {rise}, size {size}");
-    assert!(!hidden(&a), "the rewritten paragraph is drawn");
-    assert_eq!(text(&mut a, doc), "Q QQ");
+    let hidden = |a: &Automation, doc: u64| {
+        let blocks = a.session().get(pdfcraft_engine::DocId(doc)).unwrap().text_blocks(0);
+        !blocks.is_empty() && blocks.iter().all(|b| b.invisible)
+    };
+    assert!(hidden(&a, doc), "the fixture's text starts hidden");
+    for name in ["superscript", "subscript"] {
+        let error = a.call("text_script", &script(doc, name, [2, 4])).map(|_| ()).unwrap_err().to_string();
+        assert!(error.contains("hidden text"), "{name}: {error}");
+        let mut characters = script(doc, name, [2, 4]);
+        characters["mode"] = json!("characters");
+        let error = a.call("text_script", &characters).map(|_| ()).unwrap_err().to_string();
+        assert!(error.contains("hidden text"), "{name} characters: {error}");
+    }
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "hidden.pdf" }));
+    let reopened = ok(&mut a, "doc_open", json!({ "path": "hidden.pdf" }))["doc"].as_u64().unwrap();
+    assert_eq!(text(&mut a, reopened), "Q Q2", "still searchable");
+    assert!(hidden(&a, reopened), "still hidden after save and reopen");
+    let (rise, size, _) = run(&a, reopened, "Q2");
+    assert!(rise.abs() < 1e-9 && (size - 24.0).abs() < 1e-9, "unchanged: rise {rise}, size {size}");
+}
+
+/// A visible run followed by hidden text on one baseline joins one line that starts visible, so
+/// the paragraph is not hidden as a whole; its hidden run is still not drawn: `text_script` refuses
+/// the paragraph in both modes and the page keeps its `3 Tr` run.
+#[test]
+fn a_paragraph_that_ends_in_hidden_text_is_refused_too() {
+    let dir = workdir("mixed-hidden");
+    std::fs::write(dir.join("a.pdf"), page("BT /F1 24 Tf 40 150 Td 0 Tr (Q ) Tj 3 Tr (Q2) Tj ET")).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let blocks = a.session().get(pdfcraft_engine::DocId(doc)).unwrap().text_blocks(0);
+    assert!(blocks.len() == 1 && !blocks[0].invisible, "the fixture is one paragraph that starts visible: {blocks:?}");
+    for name in ["superscript", "subscript"] {
+        let error = a.call("text_script", &script(doc, name, [2, 4])).map(|_| ()).unwrap_err().to_string();
+        assert!(error.contains("hidden text"), "{name}: {error}");
+        let mut characters = script(doc, name, [2, 4]);
+        characters["mode"] = json!("characters");
+        let error = a.call("text_script", &characters).map(|_| ()).unwrap_err().to_string();
+        assert!(error.contains("hidden text"), "{name} characters: {error}");
+    }
+    assert_eq!(text(&mut a, doc), "Q Q2");
+    let lines = a.session().get(pdfcraft_engine::DocId(doc)).unwrap().text_lines(0);
+    assert!(lines.iter().any(|l| l.hides()), "the hidden run is still hidden: {lines:?}");
 }
 
 #[test]
