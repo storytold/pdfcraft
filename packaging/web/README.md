@@ -179,6 +179,17 @@ await pdfcraft.request("ui.set", { key: "show_page_edge_shadows", value: "false"
 const { data } = await pdfcraft.screenshot();           // the window as PNG (base64)
 ```
 
+Use `pdfcraft.request("form.fields", {})` to read the active document's committed `fields`.
+Each entry gives its full `name`, `type`, `value`, `options` (export `value` and display `label`),
+`read_only` and `multiple`. Empty text and choices can have a null value. Passwords, buttons
+and signatures always report null.
+
+`pdfcraft.request("form.set", {name: "city", value: "Oslo"})` makes one undoable edit without
+typing or moving focus. Use strings for text and choices, a boolean for a checkbox, an export
+string or null for a radio group, and an array of strings for multiple selections. Read the
+fields again to see any calculated values. Unknown or ambiguous names, incompatible values,
+buttons, signatures and overwriting uncommitted typing are rejected.
+
 Opening a PDF, handing a saved or exported file to the page, the file name and the unsaved flag stay with the host messages above.
 
 ## URL query flags

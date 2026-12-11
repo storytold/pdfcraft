@@ -2158,3 +2158,30 @@ fn format_text_size_field_keeps_room_for_its_value() {
     let align = h.get_by_label_contains("Alignment").rect();
     assert!(align.max.x <= 330.0, "the alignment menu stays inside the pane: {align:?}");
 }
+
+#[test]
+fn named_form_edits_preserve_focus_and_undo_only_the_accepted_value() {
+    let (mut h, c) = harness_pages(1);
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "form.pdf", None, include_bytes!("../data/form.pdf").to_vec()).unwrap();
+    h.run_steps(3);
+    ok(&mut h, &c, "ui.focus", json!({"label": "Convert"}));
+    let focused = ctx.memory(|m| m.focused()).expect("the toolbar button has focus");
+    let initial = ok(&mut h, &c, "form.fields", json!({}));
+    let field = |data: &Value, name: &str| data["fields"].as_array().unwrap().iter().find(|f| f["name"] == name).unwrap().clone();
+    assert_eq!(field(&initial, "agree")["value"], false);
+    let country = field(&initial, "country");
+    assert_eq!(country["type"], "combo");
+    let france = country["options"].as_array().unwrap().iter().find(|o| o["label"] == "France").unwrap();
+    ok(&mut h, &c, "form.set", json!({"name":"country", "value":france["value"]}));
+    assert_eq!(ctx.memory(|m| m.focused()), Some(focused));
+    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["documents"][1]["dirty"], true);
+    for (name, value) in [("missing", json!("unknown")), ("agree", json!("true")), ("name", json!(false)), ("country", json!("bogus"))] {
+        assert!(call(&mut h, &c, "form.set", json!({"name":name,"value":value})).is_err());
+    }
+    let after = ok(&mut h, &c, "form.fields", Value::Null);
+    assert_eq!(field(&after, "country")["value"], france["value"]);
+    assert_eq!(field(&after, "agree"), field(&initial, "agree"));
+    ok(&mut h, &c, "ui.command", json!({"id":"edit.undo"}));
+    assert_eq!(ok(&mut h, &c, "form.fields", json!({})), initial);
+}
