@@ -296,6 +296,14 @@ fn rejoin_split_paths(args: Vec<String>, exists: impl Fn(&str) -> bool) -> Vec<S
     out
 }
 
+/// Whether a launch may hand its files to a running PdfCraft. A pending `--tool` blocks
+/// hand-off: the single-instance request carries only files (and `combine`), so the running
+/// instance would open the files without the requested tool. Tools normalized in `main`
+/// (`images`, `merge`, `open`) are cleared by then and are carried by the launch itself.
+fn launch_may_hand_off(startup: &startup::Arguments) -> bool {
+    startup.may_hand_off() && startup.tool.is_none()
+}
+
 fn main() -> eframe::Result {
     // Before anything uses aws-lc: an `OPENSSL_ia32cap` naming a CPU feature this processor lacks
     // would stop it, so PdfCraft runs again without it (#2916, `crypto_env`).
@@ -361,7 +369,7 @@ fn main() -> eframe::Result {
             _ => {}
         }
     }
-    let may_hand_off = startup.may_hand_off();
+    let may_hand_off = launch_may_hand_off(&startup);
     let startup::Arguments { files, options, control_port, control_token, control_token_file, create_images, combine, two_paged, tool, .. } = startup;
     // A bad control configuration stops the launch before any window opens.
     // Nightly disables the control server so inherited stable env vars cannot open one.
@@ -1191,5 +1199,19 @@ mod nightly_bootstrap_tests {
         assert!(!refusal_dialog(BuildFlavor::NightlyV1, true, true));
         assert!(!refusal_dialog(BuildFlavor::NightlyV1, false, false));
         assert!(!refusal_dialog(BuildFlavor::Stable, true, false));
+    }
+
+    #[test]
+    fn a_tool_launch_keeps_its_own_window_until_handoff_carries_the_tool() {
+        // `--tool watermark` parses as a tool, not a generic option, and the arguments alone
+        // would allow hand-off; the launch must not hand off, or the running PdfCraft would
+        // open the file without the requested tool.
+        let parsed = crate::startup::Arguments::parse(["--tool", "watermark", "document.pdf"].map(str::to_owned));
+        assert_eq!(parsed.files, ["document.pdf"]);
+        assert!(parsed.options.is_empty(), "--tool is stored for Launch, not a generic option: {:?}", parsed.options);
+        assert!(parsed.may_hand_off());
+        assert!(!super::launch_may_hand_off(&parsed));
+        let plain = crate::startup::Arguments::parse(["document.pdf"].map(str::to_owned));
+        assert!(super::launch_may_hand_off(&plain));
     }
 }
