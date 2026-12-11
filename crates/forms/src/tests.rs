@@ -6864,6 +6864,64 @@ fn a_radio_button_renamed_to_a_groups_name_joins_the_group() {
     assert_eq!(group.widgets.iter().map(|w| w.state.clone()).collect::<Vec<_>>(), [Some("Off".into()), Some("No".into())]);
 }
 
+fn two_checkboxes() -> Document {
+    let mut doc = one_page();
+    for (x, name) in [(50.0, "Morning"), (80.0, "Afternoon")] {
+        add_field(&mut doc, 0, [x, 600.0, x + 14.0, 614.0], &NewField::CheckBox, Some(name)).unwrap();
+    }
+    doc
+}
+
+#[test]
+fn joining_checkboxes_keeps_distinct_export_values_and_one_selection_across_save() {
+    let mut doc = two_checkboxes();
+    set_props(&mut doc, "Morning", &FieldProps { export_value: Some((0, "AM".into())), ..Default::default() }).unwrap();
+    set_value(&mut doc, "Morning", &FieldValue::Check(true)).unwrap();
+    // Field Properties can commit the new name and export in one edit.
+    set_props(&mut doc, "Afternoon", &FieldProps { name: Some("Morning".into()), export_value: Some((0, "PM".into())), ..Default::default() })
+        .unwrap();
+    let mut doc = reopen(&doc);
+    let all = fields(&doc);
+    assert_eq!(all.len(), 1);
+    let group = field(&all, "Morning");
+    assert_eq!(group.kind, FieldKind::CheckBox);
+    assert_eq!((group.export_of(0), group.export_of(1)), (Some("AM"), Some("PM")));
+    assert!(group.widget_on(0) && !group.widget_on(1));
+    set_value(&mut doc, "Morning", &FieldValue::Text("PM".into())).unwrap();
+    let doc = reopen(&doc);
+    let group = field(&fields(&doc), "Morning").clone();
+    assert!(!group.widget_on(0) && group.widget_on(1));
+    assert_eq!(page_widgets(&doc), group.widgets.iter().map(|w| w.obj).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_checkbox_named_first_can_be_given_its_own_export_after_joining() {
+    let mut doc = two_checkboxes();
+    rename_to(&mut doc, "Afternoon", "Morning").unwrap();
+    set_props(&mut doc, "Morning", &FieldProps { export_value: Some((1, "Late".into())), ..Default::default() }).unwrap();
+    set_value(&mut doc, "Morning", &FieldValue::Widget(1)).unwrap();
+    let group = field(&fields(&reopen(&doc)), "Morning").clone();
+    assert_ne!(group.export_of(0), group.export_of(1));
+    assert_eq!(group.export_of(1), Some("Late"));
+    assert!(!group.widget_on(0) && group.widget_on(1));
+}
+
+#[test]
+fn joined_checkboxes_with_the_same_explicit_export_still_toggle_together() {
+    let mut doc = two_checkboxes();
+    for name in ["Morning", "Afternoon"] {
+        set_props(&mut doc, name, &FieldProps { export_value: Some((0, "Same choice".into())), ..Default::default() }).unwrap();
+    }
+    set_value(&mut doc, "Morning", &FieldValue::Check(true)).unwrap();
+    rename_to(&mut doc, "Afternoon", "Morning").unwrap();
+    let mut doc = reopen(&doc);
+    let group = field(&fields(&doc), "Morning").clone();
+    assert!(group.widget_on(0) && group.widget_on(1));
+    set_value(&mut doc, "Morning", &FieldValue::Check(false)).unwrap();
+    let group = field(&fields(&doc), "Morning").clone();
+    assert!(!group.widget_on(0) && !group.widget_on(1));
+}
+
 /// Joining redraws only the buttons that moved: the group's own keep their appearances, which may
 /// be custom ones a redraw would replace.
 #[test]
