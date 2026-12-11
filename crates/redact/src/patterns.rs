@@ -663,7 +663,7 @@ fn ipv6(s: &[char], i: usize) -> Option<usize> {
         compressed = true;
         j += 2;
         if !s.get(j).is_some_and(|c| c.is_ascii_hexdigit()) {
-            return (!hex_tail(s, j)).then_some(j - i);
+            return (!hex_tail(s, j) && !(s.get(j) == Some(&'.') && digit(s.get(j + 1)))).then_some(j - i);
         }
     }
     loop {
@@ -1197,5 +1197,13 @@ mod tests {
         assert_eq!(found(Pattern::Ipv6, "Host 192.168.0.1::1 today"), Vec::<String>::new());
         assert_eq!(found(Pattern::Ipv6, "(1::)"), ["1::"]);
         assert_eq!(found(Pattern::Ipv6, "::ffff:192.168.0.1"), ["::ffff:192.168.0.1"]);
+    }
+
+    #[test]
+    fn ipv6_leading_double_colon_rejects_dot_digit_suffix() {
+        // "::.1" is a dotted numeric token, not bare "::" followed by punctuation.
+        assert_eq!(found(Pattern::Ipv6, "::.1"), Vec::<String>::new());
+        assert_eq!(found(Pattern::Ipv6, "Host ::.1 today"), Vec::<String>::new());
+        assert_eq!(found(Pattern::Ipv6, "::"), ["::"]);
     }
 }
