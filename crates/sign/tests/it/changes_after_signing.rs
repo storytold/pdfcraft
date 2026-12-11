@@ -11,7 +11,8 @@
 //! - `pdf::later_changes_are_classified_under_the_signature_permissions` (a comment under an approval signature and P=3)
 //! - `pdf::a_document_timestamp_keeps_a_no_changes_certification_valid`, `pdf::sign_then_ltv_then_timestamp_makes_a_b_lta_file`
 //! - `pdf::embedding_ltv_evidence_adds_a_dss_and_keeps_signatures_valid`, `pdf::ltv_writers_may_declare_the_esic_extension_but_not_change_a_signed_one`
-//! - `pdf::refreshing_a_signed_store_keeps_the_signature_valid`, `pdf::the_same_fields_stored_as_an_array_of_their_own_are_no_change`
+//! - `pdf::refreshing_a_signed_store_keeps_the_signature_valid`, `pdf::refreshing_a_store_keeps_a_signatures_vri_timestamp`,
+//!   `pdf::the_same_fields_stored_as_an_array_of_their_own_are_no_change`
 //! - `pdf::validation_data_and_xmp_added_after_signing_are_not_tampering`, `pdf::the_catalogs_own_xmp_stream_may_still_be_rewritten_after_signing`
 //! - `pdf::rewriting_a_certified_forms_xfa_data_is_a_form_fill`
 //! - `pdf::a_cross_reference_stream_without_a_row_for_itself_is_no_unlisted_body` (#6768)
@@ -105,10 +106,38 @@ const PAGE: u32 = 3;
 /// field "Approval" (6), and text field "Total" (7) shown by two widgets (8 and 9). Every widget
 /// has an appearance, and the form's resources hold Helvetica (12).
 fn form() -> Vec<u8> {
-    write_pdf(&[
-        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R 7 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 12 0 R >> >> >> >>",
+    form_with(Dr::Inline)
+}
+
+/// Where [`form_with`] keeps the form's resources.
+#[derive(Clone, Copy)]
+enum Dr {
+    /// In the form dictionary.
+    Inline,
+    /// In an object of their own (13).
+    Own,
+    /// In the form dictionary, with their `/Font` dictionary an object of its own (13).
+    OwnFonts,
+    /// In an object of their own (13) that is also the page's resources.
+    AlsoPageResources,
+}
+
+/// [`form`], with its resources kept as `dr` says.
+fn form_with(dr: Dr) -> Vec<u8> {
+    let (form_dr, page_resources, own) = match dr {
+        Dr::Inline => ("<< /Font << /Helv 12 0 R >> >>", "<< /Font << /F1 12 0 R >> >>", None),
+        Dr::Own => ("13 0 R", "<< /Font << /F1 12 0 R >> >>", Some("<< /Font << /Helv 12 0 R >> >>")),
+        Dr::OwnFonts => ("<< /Font 13 0 R >>", "<< /Font << /F1 12 0 R >> >>", Some("<< /Helv 12 0 R >>")),
+        Dr::AlsoPageResources => ("13 0 R", "13 0 R", Some("<< /Font << /F1 12 0 R /Helv 12 0 R >> >>")),
+    };
+    let catalog = format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R 7 0 R] /DA (/Helv 0 Tf 0 g) /DR {form_dr} >> >>");
+    let page = format!(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources {page_resources} /Annots [5 0 R 6 0 R 8 0 R 9 0 R] >>"
+    );
+    let mut objs = vec![
+        catalog.as_str(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /Font << /F1 12 0 R >> >> /Annots [5 0 R 6 0 R 8 0 R 9 0 R] >>",
+        page.as_str(),
         "<< /Length 44 >>\nstream\nBT /F1 14 Tf 20 250 Td (Contract text) Tj ET\nendstream",
         "<< /Type /Annot /Subtype /Widget /FT /Tx /T (Name) /V (Ann) /Rect [20 200 120 220] /P 3 0 R /F 4 /AP << /N 10 0 R >> >>",
         "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Approval) /Rect [150 20 280 70] /P 3 0 R /F 4 >>",
@@ -118,7 +147,9 @@ fn form() -> Vec<u8> {
         "<< /Type /XObject /Subtype /Form /BBox [0 0 100 20] /Resources << /Font << /Helv 12 0 R >> >> /Length 33 >>\nstream\n/Tx BMC BT /Helv 12 Tf (Ann) Tj ET\nendstream",
         "<< /Type /XObject /Subtype /Form /BBox [0 0 100 20] /Resources << /Font << /Helv 12 0 R >> >> /Length 31 >>\nstream\n/Tx BMC BT /Helv 12 Tf (1) Tj ET\nendstream",
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-    ])
+    ];
+    objs.extend(own);
+    write_pdf(&objs)
 }
 
 fn id() -> pkcs12::DigitalId {
@@ -211,6 +242,52 @@ fn edit_form(doc: &mut Document, f: impl FnOnce(&mut Dict)) {
     .unwrap();
 }
 
+/// A new font dictionary for `base_font`.
+fn new_font(doc: &mut Document, base_font: &str) -> Object {
+    let mut font = Dict::new();
+    font.set(b"Type".to_vec(), Object::name("Font"));
+    font.set(b"Subtype".to_vec(), Object::name("Type1"));
+    font.set(b"BaseFont".to_vec(), Object::name(base_font));
+    Object::Ref(doc.add(Object::Dict(font)))
+}
+
+/// Set `name` in the form's `/DR /Font` to `font`, wherever each dictionary is stored.
+fn set_form_font(doc: &mut Document, name: &str, font: Object) {
+    let set = |fonts: &mut Dict| fonts.set(name.as_bytes().to_vec(), font.clone());
+    let form = doc.get(doc.root().unwrap()).as_dict().and_then(|c| c.get(b"AcroForm").cloned()).unwrap();
+    match form.as_dict().and_then(|f| f.get(b"DR").cloned()).unwrap() {
+        Object::Ref(dr) => doc
+            .update_dict(dr, |dr| {
+                if let Some(Object::Dict(fonts)) = dr.get_mut(b"Font") {
+                    set(fonts);
+                }
+            })
+            .unwrap(),
+        Object::Dict(dr) => match dr.get(b"Font") {
+            Some(Object::Ref(fonts)) => doc.update_dict(*fonts, set).unwrap(),
+            _ => edit_form(doc, |form| {
+                if let Some(Object::Dict(dr)) = form.get_mut(b"DR")
+                    && let Some(Object::Dict(fonts)) = dr.get_mut(b"Font")
+                {
+                    set(fonts);
+                }
+            }),
+        },
+        other => panic!("no /DR: {other:?}"),
+    }
+}
+
+/// Under a P=2 certification of the form with its resources kept as `dr` says, "Name" filled by a
+/// filler that sets `/NeedAppearances` and adds ZapfDingbats to the form's fonts.
+fn fill_adding_a_font(dr: Dr) -> Vec<u8> {
+    edit_after(&sign(&form_with(dr), Some(2), None), |doc| {
+        fill_name(doc, "Bob");
+        let font = new_font(doc, "ZapfDingbats");
+        set_form_font(doc, "ZaDb", font);
+        edit_form(doc, |form| form.set(b"NeedAppearances".to_vec(), Object::Bool(true)));
+    })
+}
+
 /// A document security store with no evidence, carrying `extra` entries beside the standard keys,
 /// and the extension declaration that names them (as PBAD stores do).
 fn add_store(doc: &mut Document, extra: Vec<(&[u8], Object)>) {
@@ -299,24 +376,17 @@ const LEGITIMATE: &[Case] = &[
     },
     Case {
         name: "a P=2 certification, then a fill that sets /NeedAppearances and adds a font to /DR",
-        file: || {
-            edit_after(&sign(&form(), Some(2), None), |doc| {
-                fill_name(doc, "Bob");
-                let mut font = Dict::new();
-                font.set(b"Type".to_vec(), Object::name("Font"));
-                font.set(b"Subtype".to_vec(), Object::name("Type1"));
-                font.set(b"BaseFont".to_vec(), Object::name("ZapfDingbats"));
-                let font = doc.add(Object::Dict(font));
-                edit_form(doc, |form| {
-                    form.set(b"NeedAppearances".to_vec(), Object::Bool(true));
-                    if let Some(Object::Dict(dr)) = form.get_mut(b"DR")
-                        && let Some(Object::Dict(fonts)) = dr.get_mut(b"Font")
-                    {
-                        fonts.set(b"ZaDb".to_vec(), Object::Ref(font));
-                    }
-                });
-            })
-        },
+        file: || fill_adding_a_font(Dr::Inline),
+        rows: &[("Signature1", Valid)],
+    },
+    Case {
+        name: "a P=2 certification, then the same fill adding the font to a /DR of its own",
+        file: || fill_adding_a_font(Dr::Own),
+        rows: &[("Signature1", Valid)],
+    },
+    Case {
+        name: "a P=2 certification, then the same fill adding the font to a /DR /Font of its own",
+        file: || fill_adding_a_font(Dr::OwnFonts),
         rows: &[("Signature1", Valid)],
     },
     Case {
@@ -418,6 +488,22 @@ const ATTACKS: &[Case] = &[
                 .unwrap();
             })
         },
+        rows: &[("Signature1", NotValid)],
+    },
+    Case {
+        name: "a P=2 certification, then a fill that replaces a font in a /DR of its own",
+        file: || {
+            edit_after(&sign(&form_with(Dr::Own), Some(2), None), |doc| {
+                fill_name(doc, "Bob");
+                let font = new_font(doc, "Courier");
+                set_form_font(doc, "Helv", font);
+            })
+        },
+        rows: &[("Signature1", NotValid)],
+    },
+    Case {
+        name: "a P=2 certification, then a fill that adds a font to a /DR that is also the page's resources",
+        file: || fill_adding_a_font(Dr::AlsoPageResources),
         rows: &[("Signature1", NotValid)],
     },
     Case {

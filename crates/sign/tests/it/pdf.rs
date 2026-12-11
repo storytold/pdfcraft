@@ -2489,6 +2489,53 @@ fn refreshing_a_signed_store_keeps_the_signature_valid() {
     }
 }
 
+/// A store whose `/VRI` entry for the first signature carries a `/TU`, covered by a
+/// counter-signature, then refreshed by PdfCraft: the entry keeps its `/TU`, so the update only
+/// adds to what the counter-signature covers (review of #7041).
+#[test]
+fn refreshing_a_store_keeps_a_signatures_vri_timestamp() {
+    use pdfcraft_sign::dss::{self, Evidence};
+    let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
+    let trust = TrustStore { certs: vec![id.certificate.clone()], ..TrustStore::default() };
+    let vri = |bytes: &[u8]| -> Dict {
+        let doc = open(bytes);
+        let dss = doc.get(doc.root().unwrap()).as_dict().and_then(|c| c.get(b"DSS").map(|d| doc.resolve(d))).unwrap();
+        let vri = dss.as_dict().and_then(|d| d.get(b"VRI").map(|v| doc.resolve(v))).unwrap();
+        let entries = vri.as_dict().unwrap().iter().map(|(k, v)| (k.clone(), (*doc.resolve(v)).clone()));
+        Dict::from_iter(entries)
+    };
+    let first = pdfcraft_sign::sign(&open(&fixture()), &id, &SignOptions { field: Some("Approval".into()), ..opts() }).unwrap();
+    let stored = dss::embed(&open(&first), &Evidence { certs: vec![id.certificate.raw.clone()], ..Evidence::default() }).unwrap();
+    let key = vri(&stored).iter().next().map(|(k, _)| k.clone()).unwrap();
+    let when = Object::String(PdfString::text("D:20261003120000Z"));
+    let stamped = edit_after(&stored, |doc| {
+        let root = doc.root().unwrap();
+        let dss = doc.get(root).as_dict().and_then(|c| c.get(b"DSS").and_then(Object::as_ref)).unwrap();
+        doc.update_dict(dss, |d| {
+            if let Some(Object::Dict(vri)) = d.get_mut(b"VRI")
+                && let Some(Object::Dict(entry)) = vri.get_mut(&key)
+            {
+                entry.set(b"TU".to_vec(), when.clone());
+            }
+        })
+        .unwrap();
+    });
+    assert!(vri(&stamped).get(&key).and_then(Object::as_dict).is_some_and(|e| e.contains(b"TU")), "stamped");
+    let counter = pdfcraft_sign::sign(&open(&stamped), &id, &opts()).unwrap();
+    let refreshed = dss::embed(&open(&counter), &Evidence { certs: vec![tsa_id().certificate.raw.clone()], ..Evidence::default() }).unwrap();
+    let entry = vri(&refreshed).get(&key).and_then(Object::as_dict).cloned().unwrap();
+    assert_eq!(entry.get(b"TU"), Some(&when), "{entry:?}");
+    let rows = signatures(&open(&refreshed), &refreshed, &trust);
+    let s = rows.iter().find(|s| s.signed && s.field != "Approval").unwrap();
+    assert!(
+        s.status != Status::Invalid && matches!(&s.modification, Modification::Allowed(k) if k.contains(&kind::SECURITY_STORE)),
+        "{:?} {:?} {:?}",
+        s.status,
+        s.modification,
+        s.details
+    );
+}
+
 /// The form's `/Fields`, the same fields in the same order, moved from the form dictionary to an
 /// array of its own: stored another way, it lists what was signed (review of #7041).
 #[test]

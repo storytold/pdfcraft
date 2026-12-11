@@ -84,30 +84,36 @@ pub fn embed(doc: &Document, evidence: &Evidence) -> Result<Vec<u8>, SignError> 
     }
     // Each list is one indirect array the store and every signature's VRI entry point to, so the
     // output does not grow with signatures times evidence.
-    let cert_list = Object::Ref(doc.add(Object::Array(cert_refs)));
-    let ocsp_list = (!ocsp_refs.is_empty()).then(|| Object::Ref(doc.add(Object::Array(ocsp_refs))));
-    let crl_list = (!crl_refs.is_empty()).then(|| Object::Ref(doc.add(Object::Array(crl_refs))));
-    dss.set(b"Certs".to_vec(), cert_list.clone());
+    let shared = |doc: &mut Document, refs: Vec<Object>| (Object::Ref(doc.add(Object::Array(refs.clone()))), refs);
+    let cert_list = shared(&mut doc, cert_refs);
+    let ocsp_list = (!ocsp_refs.is_empty()).then(|| shared(&mut doc, ocsp_refs));
+    let crl_list = (!crl_refs.is_empty()).then(|| shared(&mut doc, crl_refs));
+    dss.set(b"Certs".to_vec(), cert_list.0.clone());
     if let Some(l) = &ocsp_list {
-        dss.set(b"OCSPs".to_vec(), l.clone());
+        dss.set(b"OCSPs".to_vec(), l.0.clone());
     }
     if let Some(l) = &crl_list {
-        dss.set(b"CRLs".to_vec(), l.clone());
+        dss.set(b"CRLs".to_vec(), l.0.clone());
     }
     // Keep any existing /VRI entries, then cover every signature in the file.
     let mut vri =
         existing.as_ref().and_then(|d| d.get(b"VRI").cloned()).map(|v| doc.resolve(&v)).and_then(|v| v.as_dict().cloned()).unwrap_or_default();
     for contents in crate::pdf::signature_contents(&doc) {
-        let mut e = Dict::new();
-        e.set(b"Type".to_vec(), Object::name("VRI"));
-        e.set(b"Cert".to_vec(), cert_list.clone());
-        if let Some(l) = &ocsp_list {
-            e.set(b"OCSP".to_vec(), l.clone());
+        let key = vri_key(&contents).into_bytes();
+        // An entry the store already holds for this signature keeps everything it says (its
+        // `/TU`, its `/TS`, evidence of its own), so a signature that covers the store still
+        // sees it there; its lists only gain the store's (review of #7041).
+        let mut e = vri.get(&key).map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()).unwrap_or_default();
+        if !e.contains(b"Type") {
+            e.set(b"Type".to_vec(), Object::name("VRI"));
         }
-        if let Some(l) = &crl_list {
-            e.set(b"CRL".to_vec(), l.clone());
+        for (k, list) in [(&b"Cert"[..], Some(&cert_list)), (b"OCSP", ocsp_list.as_ref()), (b"CRL", crl_list.as_ref())] {
+            if let Some((list, refs)) = list {
+                let merged = merge_list(&doc, e.get(k), list, refs);
+                e.set(k.to_vec(), merged);
+            }
         }
-        vri.set(vri_key(&contents).into_bytes(), Object::Dict(e));
+        vri.set(key, Object::Dict(e));
     }
     if !vri.is_empty() {
         dss.set(b"VRI".to_vec(), Object::Dict(vri));
@@ -117,6 +123,21 @@ pub fn embed(doc: &Document, evidence: &Evidence) -> Result<Vec<u8>, SignError> 
     // What the user removed again before this (a cleared redaction mark) stays out of the file,
     // as in a save; the store and everything in it are reachable from the catalog.
     Ok(pdfcraft_cos::write_incremental(&doc, &SaveOptions { drop_unlinked: true, ..SaveOptions::default() })?)
+}
+
+/// A `/VRI` entry's list `held` (if any) joined with the store's shared list `list`, whose
+/// elements are `refs`: the shared list itself when it already holds every element of `held`,
+/// else `held` as it was followed by what the shared list adds. A `held` that is no list is kept
+/// as it is.
+fn merge_list(doc: &Document, held: Option<&Object>, list: &Object, refs: &[Object]) -> Object {
+    let Some(held) = held else { return list.clone() };
+    let Some(items) = doc.resolve(held).as_array().cloned() else { return held.clone() };
+    if items.iter().all(|h| refs.contains(h)) {
+        return list.clone();
+    }
+    let mut merged = items.clone();
+    merged.extend(refs.iter().filter(|r| !items.contains(r)).cloned());
+    Object::Array(merged)
 }
 
 /// Store one DER blob as a `/Type /Embed` stream.

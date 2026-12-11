@@ -5,7 +5,7 @@
 //!
 //! | Operation | Levels | May touch |
 //! |---|---|---|
-//! | Fill an unlocked field | 2, 3, approval | the field's `/V` (and a list box's `/I`); its widgets' `/AS` and appearance, when the value changed; `/NeedAppearances`; `/DR` entries only added |
+//! | Fill an unlocked field | 2, 3, approval | the field's `/V` (and a list box's `/I`); its widgets' `/AS` and appearance, when the value changed; `/NeedAppearances`; `/DR` entries only added, in the form or in a resource dictionary of its own |
 //! | Sign an empty field, or add a signature field | 2, 3, approval | a field or widget gaining a new signature dictionary whose `/ByteRange` signs the revision that writes it (`/V`, and a widget's appearance and `/DA`, nothing else of one that was there), the form's `/Fields` and `/SigFlags` |
 //! | Add or change a comment | 3, approval | a non-widget, non-link annotation added to a page's `/Annots` (with its appearance and pop-up), an existing one changed, removed, moved or restacked |
 //! | Document timestamp | all | an invisible field, or a standalone dictionary, holding a `/DocTimeStamp` that signs the revision that writes it |
@@ -137,6 +137,7 @@ pub(super) fn judge_changes(doc: &Document, old: Option<Document>, p: Option<u8>
     r.sign_and_stamp();
     r.fill();
     r.form();
+    r.form_resources();
     r.pages();
     r.comments();
     r.validation_data();
@@ -262,7 +263,7 @@ impl Recogniser<'_> {
         let (old, snapshot) = (self.old, &self.seen.snapshot);
         let root = old.root().map(|r| r.num);
         for c in &self.seen.changes {
-            if c.label != Some(kind::FORM_FILL) || Some(c.num) == snapshot.old_form || Some(c.num) == root {
+            if c.label != Some(kind::FORM_FILL) || Some(c.num) == snapshot.old_form || Some(c.num) == root || snapshot.form_resource(old, c.num) {
                 continue;
             }
             let fills = match (&*c.now, c.before.as_deref()) {
@@ -370,6 +371,25 @@ impl Recogniser<'_> {
                     self.claim(num, *op);
                 }
             }
+        }
+    }
+
+    /// The signed form's own resource dictionary, or one in it, held in an object of its own: like
+    /// a `/DR` written in the form, a fill may add entries to it, but not replace or remove one
+    /// (review of #7041).
+    fn form_resources(&mut self) {
+        let (doc, old, snapshot) = (self.doc, self.old, &self.seen.snapshot);
+        let grown: Vec<u32> = self
+            .seen
+            .changes
+            .iter()
+            .filter(|c| c.label == Some(kind::FORM_FILL) && snapshot.form_resource(old, c.num))
+            .filter(|c| matches!((c.before.as_deref(), &*c.now), (Some(Object::Dict(_)), Object::Dict(_))))
+            .filter(|c| c.before.as_deref().is_some_and(|b| only_grew(doc, old, b, &c.now, 0)))
+            .map(|c| c.num)
+            .collect();
+        for num in grown {
+            self.claim(num, Op::Fill);
         }
     }
 

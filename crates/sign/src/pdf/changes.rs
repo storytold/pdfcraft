@@ -46,6 +46,12 @@ pub(super) struct Snapshot {
     /// `/Parent` chains of the annotations the signed pages placed. Only these may change as a
     /// field does; field labels anywhere else grant nothing.
     pub(super) fields: HashSet<u32>,
+    /// The signed form's own resource dictionaries, when objects of their own: its `/DR`, and
+    /// the dictionaries `/DR` names (its `/Font`, …). A fill may add to them, as to a `/DR` written
+    /// in the form ([`Self::form_resource`]).
+    pub(super) form_resources: HashSet<u32>,
+    /// Those of [`Self::form_resources`] the signed revision refers to once, read on first use.
+    form_resources_alone: OnceCell<HashSet<u32>>,
     pub(super) annot_budget: Cell<usize>,
 }
 
@@ -112,6 +118,7 @@ impl Snapshot {
         let old_fields = acroform(old).and_then(|form| form.get(b"Fields").and_then(Object::as_ref)).map(|r| r.num);
         let appearances = signed_appearances(old, &placed_annots, &signed_pages);
         let fields = signed_fields(old, &placed_annots);
+        let form_resources = form_resource_dictionaries(old);
         Snapshot {
             old_content,
             old_metadata,
@@ -129,8 +136,22 @@ impl Snapshot {
             old_fields,
             appearances,
             fields,
+            form_resources,
+            form_resources_alone: OnceCell::new(),
             annot_budget,
         }
+    }
+
+    /// Whether object `num` of the signed revision `old` is the signed form's own resource
+    /// dictionary, and only that: one of [`Self::form_resources`] that nothing but the form (or
+    /// its `/DR`) refers to, and that plays no other signed role. A `/DR` the pages also draw
+    /// from, or that the catalog also names as something else, is judged by that role (review of
+    /// #7041).
+    pub(super) fn form_resource(&self, old: &Document, num: u32) -> bool {
+        self.form_resources.contains(&num)
+            && !self.shapes_pages(num)
+            && !self.fields.contains(&num)
+            && self.form_resources_alone.get_or_init(|| referred_once(old, &self.form_resources)).contains(&num)
     }
 
     /// Whether object `num` was drawn by a signed page: its content, the page itself, or what it
@@ -210,6 +231,68 @@ fn signed_fields(old: &Document, placed: &HashSet<u32>) -> HashSet<u32> {
 /// [`signed_fields`], and how many `/Kids` entries the walk read. A `/Kids` array of its own is
 /// read once, however many fields list it: fields sharing one long array would otherwise cost
 /// fields × entries (review of #7041), and every entry of it is on the walk after the first read.
+/// The signed form's resource dictionaries that are objects of their own: its `/DR`, and each
+/// dictionary `/DR` names by reference. One reached both ways (a `/DR` that names itself), or that
+/// is the form or the catalog, is left out.
+fn form_resource_dictionaries(old: &Document) -> HashSet<u32> {
+    let Some(root) = old.root() else { return HashSet::new() };
+    let Some(form) = acroform(old) else { return HashSet::new() };
+    let holder = old.get(root).as_dict().and_then(|c| c.get(b"AcroForm").and_then(Object::as_ref)).map_or(root.num, |r| r.num);
+    let Some(dr) = form.get(b"DR") else { return HashSet::new() };
+    let mut found = Vec::new();
+    found.extend(dr.as_ref().map(|r| r.num));
+    if let Some(d) = old.resolve(dr).as_dict() {
+        found.extend(d.iter().filter_map(|(_, v)| v.as_ref()).filter(|r| matches!(*old.get(*r), Object::Dict(_))).map(|r| r.num));
+    }
+    let mut once = HashSet::new();
+    let mut twice = HashSet::new();
+    for num in found {
+        if !once.insert(num) {
+            twice.insert(num);
+        }
+    }
+    once.into_iter().filter(|num| !twice.contains(num) && *num != holder && *num != root.num).collect()
+}
+
+/// Of `candidates`, the objects `doc` refers to once in all (its objects and trailer). Empty when
+/// an object can't be read, or past a bound on references or nesting.
+fn referred_once(doc: &Document, candidates: &HashSet<u32>) -> HashSet<u32> {
+    const MAX_REFERENCES: usize = 1 << 22;
+    const MAX_DEPTH: u8 = 64;
+    fn walk(o: &Object, depth: u8, candidates: &HashSet<u32>, seen: &mut usize, counts: &mut HashMap<u32, usize>) -> bool {
+        if depth > MAX_DEPTH {
+            return false;
+        }
+        match o {
+            Object::Ref(r) => {
+                *seen += 1;
+                if candidates.contains(&r.num) {
+                    *counts.entry(r.num).or_default() += 1;
+                }
+                *seen <= MAX_REFERENCES
+            }
+            Object::Dict(d) => d.iter().all(|(_, v)| walk(v, depth + 1, candidates, seen, counts)),
+            Object::Stream(s) => s.dict.iter().all(|(_, v)| walk(v, depth + 1, candidates, seen, counts)),
+            Object::Array(a) => a.iter().all(|v| walk(v, depth + 1, candidates, seen, counts)),
+            _ => true,
+        }
+    }
+    if candidates.is_empty() {
+        return HashSet::new();
+    }
+    let (mut seen, mut counts) = (0, HashMap::new());
+    for num in doc.object_numbers() {
+        let Ok(o) = doc.try_get(num) else { return HashSet::new() };
+        if !walk(&o, 0, candidates, &mut seen, &mut counts) {
+            return HashSet::new();
+        }
+    }
+    if !doc.trailer().iter().all(|(_, v)| walk(v, 0, candidates, &mut seen, &mut counts)) {
+        return HashSet::new();
+    }
+    counts.into_iter().filter(|(_, n)| *n == 1).map(|(num, _)| num).collect()
+}
+
 fn field_tree(old: &Document, placed: &HashSet<u32>) -> (HashSet<u32>, usize) {
     const MAX_FIELDS: usize = 100_000;
     let mut fields = HashSet::new();
@@ -556,6 +639,10 @@ impl ChangedObjectClassifier<'_> {
             // /OCProperties or /Names, a page's annotation) is judged by that role, whatever the
             // trailer also calls it.
             Some(kind::METADATA)
+        } else if previous.is_some() && self.snapshot.form_resource(self.old, r.num) {
+            // The signed form's own `/DR` (or a dictionary in it), held in an object of its own:
+            // judged as the form's `/DR` entry, which a fill may only add to (review of #7041).
+            Some(kind::FORM_FILL)
         } else {
             // A new dictionary is not labelled by its shape: an operation claims it or it is refused.
             previous.map(|previous| change_kind(self.doc, self.old, self.ends, self.snapshot, r.num, dict, previous))
@@ -1451,6 +1538,8 @@ mod tests {
             old_fields: None,
             appearances: HashSet::new(),
             fields: HashSet::new(),
+            form_resources: HashSet::new(),
+            form_resources_alone: OnceCell::new(),
             annot_budget: Cell::new(MAX_ANNOT_ENTRIES),
         }
     }
