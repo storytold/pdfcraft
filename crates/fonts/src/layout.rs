@@ -120,10 +120,9 @@ pub fn layout_line(text: &str, size: f64, cfg: LayoutConfig, standard: impl Fn(&
     Ok(Line { advance: pieces_width(&pieces, size, 0.0, standard), undrawable, pieces })
 }
 
-/// [`layout_line`] for text that is being redrawn rather than typed, and for the new marks that
-/// share their painting path: when the runs cannot be shaped, the **whole line** is left to the
-/// standard font, so the rest of the document still draws, and [`Line::undrawable`] says what came
-/// out as `?`. A new annotation refuses instead.
+/// [`layout_line`] for tolerant redraw, measurement and preflight: when the runs cannot be
+/// shaped, the **whole line** is left to the standard font so the rest of the document still
+/// draws, and [`Line::undrawable`] says what came out as `?`. Strict creation uses [`layout_line`].
 pub fn relayout_line(text: &str, size: f64, cfg: LayoutConfig, standard: impl Fn(&str, f64) -> f64) -> Line {
     match layout_line(text, size, cfg, &standard) {
         Ok(line) => line,

@@ -1,11 +1,11 @@
-use pdfcraft_fonts::layout::{LayoutConfig, relayout_line};
-use pdfcraft_fonts::shaped_text::{Piece, ShapedFonts, clusters, is_thai, thai_message};
+use pdfcraft_fonts::GlyphError;
+use pdfcraft_fonts::layout::{LayoutConfig, layout_line, relayout_line};
+use pdfcraft_fonts::shaped_text::{Piece, ShapedFonts, clusters};
 
 use super::{Dict, Document, EditError, Object, Rgb, added};
 
-/// The Thai of a header, footer or text watermark, drawn from the Thai face as Add text draws it:
-/// Type 3 fonts added to the document once and to each page the mark goes on, beside the page
-/// font that draws the rest.
+/// The shaped text of a header, footer or text watermark: Type 3 fonts added to the document
+/// once and to each page the mark goes on, beside the standard font that draws the rest.
 #[derive(Default)]
 pub(crate) struct MarkText {
     shaped: ShapedFonts,
@@ -14,23 +14,21 @@ pub(crate) struct MarkText {
 }
 
 impl MarkText {
-    /// The fonts for the Thai in `lines` (every line the mark draws, on any page), named so that
-    /// none of `pages` (of `all`) has the name already. Thai this build can't draw (it has no Thai
-    /// face, or the face lacks a character) is refused, saying what to do.
+    /// Prepare the fonts for the shaped runs in `lines`, with resource names free on all target
+    /// pages. Refuse any line this appearance cannot draw rather than writing replacement glyphs.
     pub(crate) fn new<'a>(
         doc: &mut Document,
         all: &[pdfcraft_model::Page],
         pages: &[usize],
         lines: impl IntoIterator<Item = &'a str>,
     ) -> Result<Self, EditError> {
-        let laid = |line: &str| relayout_line(line, 1.0, LayoutConfig::TEXT_BOX, |_, _| 0.0);
         let mut pieces: Vec<Vec<Piece>> = Vec::new();
         for text in lines {
-            let line = laid(text);
-            // Thai this build cannot draw is refused here, as before. Any other undrawable
-            // character was already refused by the caller's gate (`first_undrawable`).
-            if let Some(refusal) = line.undrawable.filter(|u| is_thai(u.c)) {
-                return Err(EditError::Invalid(thai_message(refusal.why, text)));
+            // A shaping failure can belong to a different run than the first character the
+            // standard font cannot draw. Do not use that character to classify the failure.
+            let line = layout_line(text, 1.0, LayoutConfig::TEXT_BOX, |_, _| 0.0).map_err(|failure| mark_font_error(failure.why))?;
+            if let Some(undrawable) = line.undrawable {
+                return Err(super::place::undrawable(undrawable.c));
             }
             if line.pieces.iter().any(|piece| matches!(piece, Piece::Shaped(_))) {
                 pieces.push(line.pieces);
@@ -50,11 +48,11 @@ impl MarkText {
             ShapedFonts::new(clusters(pieces.iter().map(Vec::as_slice)), pdfcraft_fonts::shaped_glyph, &taken, &mut fonts, "PCTh", &mut |o| {
                 Object::Ref(doc.add(o))
             })
-            .map_err(|(e, c)| EditError::Invalid(thai_message(e, &c.text)))?;
+            .map_err(|(e, _)| mark_font_error(e))?;
         Ok(Self { shaped, fonts })
     }
 
-    /// Show `line` inside `BT … ET` from `x` on baseline `y` at `size`: its Thai from the fonts,
+    /// Show `line` inside `BT … ET` from `x` on baseline `y` at `size`: shaped runs from these fonts,
     /// the rest in the page font `latin` (selected when `current` is `None`), `width` wide.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn show(
@@ -79,6 +77,39 @@ impl MarkText {
             return Ok(());
         }
         crate::place::add_page_fonts(doc, page, &self.fonts)
+    }
+}
+
+fn mark_font_error(error: GlyphError) -> EditError {
+    let message = match error {
+        GlyphError::NoFont => "this build lacks a fallback font needed to draw the mark text",
+        GlyphError::Missing => "a fallback font lacks a glyph needed to draw the mark text",
+        GlyphError::TooComplex => "a glyph outline is too complex to draw in the mark text",
+    };
+    EditError::Invalid(message.into())
+}
+
+#[cfg(test)]
+mod mark_text_tests {
+    use super::*;
+
+    #[test]
+    fn new_refuses_undrawable_text_instead_of_replacing_it() {
+        let mut doc = Document::new_empty();
+        let mut prepare = |text| MarkText::new(&mut doc, &[], &[], [text]).err();
+        assert_eq!(prepare("Café"), None);
+        let mixed = prepare("中ก");
+        if pdfcraft_fonts::document_thai_font().is_none() {
+            // The failed Thai run follows a character the standard font cannot draw. Both
+            // lines must take the same missing-face error path, regardless of the prefix.
+            assert_eq!(mixed, Some(mark_font_error(GlyphError::NoFont)));
+            assert_eq!(mixed, prepare("ก"));
+        } else {
+            // With the Thai face the shaping succeeds, but the standard-font gap still fails.
+            assert_eq!(mixed, Some(crate::place::undrawable('中')));
+            assert_eq!(prepare("ก"), None);
+        }
+        assert_eq!(prepare("中"), Some(crate::place::undrawable('中')));
     }
 }
 
