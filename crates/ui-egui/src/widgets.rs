@@ -33,6 +33,19 @@ pub fn modal(ctx: &egui::Context, id: impl std::hash::Hash + std::fmt::Debug) ->
     egui::Modal::new(egui::Id::unique(id)).frame(dialog_frame(ctx))
 }
 
+/// Room left between a dialog's card and each side of the window, in points.
+const DIALOG_WINDOW_MARGIN: f32 = 8.0;
+/// The narrowest a dialog's contents are made, even in a window narrower than that allows.
+const DIALOG_MIN_WIDTH: f32 = 160.0;
+
+/// The content width a dialog asks for (`wanted`), made to fit the window side to side. A
+/// modal is centred on its own width, so a 610 pt Preferences in the 480 pt smallest window
+/// (`MIN_WINDOW_SIZE`) ran past both edges and lost its title and settings off the left.
+pub fn dialog_width(ctx: &egui::Context, wanted: f32) -> f32 {
+    let room = ctx.content_rect().width() - 2.0 * (f32::from(DIALOG_PAD_X) + DIALOG_WINDOW_MARGIN);
+    wanted.min(room.max(DIALOG_MIN_WIDTH))
+}
+
 /// Show [`modal`], outline its controls, and remember the card rect for layout checks.
 pub fn show_modal<R>(ctx: &egui::Context, id: &str, content: impl FnOnce(&mut egui::Ui) -> R) -> egui::ModalResponse<R> {
     show_modal_sized(ctx, id, false, content)

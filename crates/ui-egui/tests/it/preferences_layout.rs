@@ -37,6 +37,41 @@ fn ok_is_on_screen_without_scrolling_at_any_window_height() {
     }
 }
 
+/// From the smallest window the app allows (`MIN_WINDOW_SIZE`, 480 pt wide) up, Preferences
+/// fits side to side: the dialog's card, its title, the search field and OK are all inside the
+/// window, never cut off at the left edge. Rows too wide for a narrow window scroll sideways
+/// inside the dialog instead, and stay reachable.
+#[test]
+fn preferences_fit_the_width_of_a_narrow_window() {
+    let [min_w, min_h] = pidf_ui_egui::MIN_WINDOW_SIZE;
+    for (width, height) in [(min_w, min_h), (560.0, min_h), (640.0, 700.0), (1000.0, 700.0)] {
+        let mut h = Harness::builder().with_size(egui::vec2(width, height)).build_eframe(|_cc| {
+            let mut app = PiDFApp::new();
+            app.set_option("language", "en").unwrap();
+            app.set_option("dialog", "preferences").unwrap();
+            app
+        });
+        h.run_steps(6);
+        let inside = |r: Rect| r.min.x >= -0.5 && r.max.x <= width + 0.5 && r.min.y >= -0.5 && r.max.y <= height + 0.5;
+        let card = h.ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique("dialog").with("card"))).expect("the dialog's card is recorded");
+        assert!(inside(card), "{width}x{height}: the dialog card {card:?} runs off the window");
+        let title = h.get_by(|n| n.role() == egui::accesskit::Role::Label && n.value().as_deref() == Some("Preferences")).rect();
+        assert!(inside(title), "{width}x{height}: the title at {title:?} is off the window");
+        let search = h.get_by_label("Search settings…").rect();
+        assert!(inside(search), "{width}x{height}: the search field at {search:?} is off the window");
+        let ok = h.get_by_label("OK").rect();
+        assert!(inside(ok), "{width}x{height}: OK at {ok:?} is off the window");
+        // The widest row (the theme cards) can be brought into view.
+        h.get_by_label("Dark theme").scroll_to_me();
+        h.run_steps(4);
+        let dark = h.get_by_label("Dark theme").rect();
+        assert!(
+            dark.min.x >= card.min.x - 0.5 && dark.max.x <= card.max.x + 0.5,
+            "{width}x{height}: Dark theme at {dark:?} can't be reached inside {card:?}"
+        );
+    }
+}
+
 #[test]
 fn ok_closes_the_dialog_in_a_short_window_and_the_settings_still_scroll() {
     let mut h = harness(480.0);
