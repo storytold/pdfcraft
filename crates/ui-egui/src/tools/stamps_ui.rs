@@ -21,7 +21,6 @@ use egui::Pos2;
 use pdfcraft_engine::{Edit, MarkFile, NewAnnotation, Shape, StampGroup, StampKind, Style};
 use serde::{Deserialize, Serialize};
 
-// PLAN: assumed `PageMap::to_user(&self, page: usize, at: Point) -> [f64; 2]` and `crate::comments::PageMap<'a>` (pdf-comments-w7, A-1)
 use crate::comments::PageMap;
 
 use crate::{PdfCraftApp, QuickTool};
@@ -159,7 +158,7 @@ impl<'a> StampTool<'a> {
 impl CanvasTool for StampTool<'_> {
     fn press(&mut self, pointer: &ToolPointer, _cx: &mut ToolContext<'_>) -> ToolAction {
         let Some(placed) = self.map.pages.iter().find(|p| p.rect.contains(pointer.pos)) else { return ToolAction::Ignored };
-        let at = placed.to_page(pointer.pos);
+        let at = self.map.view.to_doc(pointer.pos);
         let user = self.map.to_user(placed.page, at);
         *self.press = Some(StampPress { page: placed.page, pos: pointer.pos, user });
         ToolAction::Claimed
@@ -373,7 +372,7 @@ impl PdfCraftApp {
         }
 
         let name = file.rsplit_once('.').map_or(file.as_str(), |(s, _)| s).to_string();
-        let category = self.custom_stamps.last().map(|s| s.category.clone()).unwrap_or_else(|| "My stamps".into());
+        let category = self.custom_stamps.last().map(|s| s.category.clone()).unwrap_or_else(|| tl!("My stamps").into());
         let existing = categories(&self.custom_stamps);
         let fields = DialogFields::from_pairs([(CATEGORY, category), (NAME, name), (LINE, DEFAULT_LINE.to_owned())]);
         let shown_file = file.clone();
