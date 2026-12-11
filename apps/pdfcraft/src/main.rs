@@ -193,8 +193,9 @@ fn settings_dir() -> Option<std::path::PathBuf> {
     pdfcraft_ui_egui::settings::resolution().dir.clone()
 }
 
-/// Agents in the open window (`pdfcraft_ui_egui::agents`): while the ArtCraft Launcher's switch
-/// names PdfCraft, the window serves agents on loopback and publishes the connection in its
+/// Agents in the open window (`pdfcraft_ui_egui::agents`): while the person lets agents use
+/// PdfCraft (its own *Let AI agents use this window* setting, or the ArtCraft Launcher's switch with the suite's
+/// `AI-MCP` flag), the window serves agents on loopback and publishes the connection in its
 /// settings folder `dir`, where `pdfcraft-cli mcp` finds it. A connection file a crashed run left
 /// is removed first. With `--control` (`launched`: the port it listens on) that channel serves the
 /// whole run and the link stays off.
@@ -202,7 +203,7 @@ fn agents_link(ctx: &egui::Context, dir: std::path::PathBuf, launched: Option<Op
     use craft::automation::agents::{AgentSwitch, remove_stale_connection};
     use pdfcraft_automation::file_access::{Access, AutomationRoots};
     use pdfcraft_ui_egui::agent_scope::{self, FileUse, Guard};
-    use pdfcraft_ui_egui::agents::{Agents, GuardFn, LAUNCHER_APP_ID, SaveFn, read_settings, write_settings};
+    use pdfcraft_ui_egui::agents::{Agents, GuardFn, LAUNCHER_APP_ID, SaveFn, read_prefs, write_settings};
     remove_stale_connection(&dir);
     let switch = AgentSwitch::watch(LAUNCHER_APP_ID, {
         let ctx = ctx.clone();
@@ -225,7 +226,7 @@ fn agents_link(ctx: &egui::Context, dir: std::path::PathBuf, launched: Option<Op
         Ok(guard)
     });
     let version = format!("PdfCraft {}", env!("CARGO_PKG_VERSION"));
-    let agents = Agents::new(dir.clone(), version, switch, read_settings(&dir), save, guard_for);
+    let agents = Agents::new(dir.clone(), version, switch, read_prefs(&dir), save, guard_for);
     match launched {
         Some(port) => agents.launched_with_control(port),
         None => agents,
@@ -770,6 +771,9 @@ fn app_creator<'a>(
         }
         // The OCR Verify screen stores its per-language dictionary in the data folder.
         app.ocr_verify.dictionary_dir = pdfcraft_ui_egui::settings::dictionary_dir();
+        app.build_commit = option_env!("PDFCRAFT_BUILD_SHA").map(str::to_owned);
+        app.build_date = option_env!("PDFCRAFT_BUILD_DATE").map(str::to_owned);
+        app.build_version = Some(built_version().to_owned());
         if let Some(state) = &cc.wgpu_render_state {
             let adapter = state.adapter.get_info();
             let max_texture_dimension_2d = state.device.limits().max_texture_dimension_2d;
@@ -779,8 +783,16 @@ fn app_creator<'a>(
                 adapter.device_type,
                 adapter.backend
             );
+            let software = adapter.device_type == eframe::wgpu::DeviceType::Cpu;
+            app.renderer = Some(pdfcraft_engine::build_info::renderer_wgpu(
+                &adapter.name,
+                &format!("{:?}", adapter.backend),
+                &format!("{:?}", adapter.device_type),
+                software,
+            ));
             notify_software_renderer(&mut app, adapter.device_type);
         } else {
+            app.renderer = Some("OpenGL (glow)".to_owned());
             log::info!("renderer: OpenGL (glow)");
         }
         // A portable marker whose data folder can't be written (#157): say where settings went.
