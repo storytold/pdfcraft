@@ -233,10 +233,13 @@ impl Automation {
     fn target(&self, out: &Path, relative: &Path) -> Result<PathBuf> {
         let target = out.join(relative).with_extension("pdf");
         let target = self.resolve(target.to_str().ok_or_else(|| failed("output path is not UTF-8"))?, true)?;
-        if !target.starts_with(out) {
+        // A linked folder under `out` is followed before the check, with or without a root. The
+        // name itself stays as it is: publishing numbers around whatever already holds it.
+        let dir = absolute(target.parent().ok_or_else(|| failed("output has no parent"))?)?;
+        if !dir.starts_with(out) {
             return Err(failed("output path leaves out_dir"));
         }
-        Ok(target)
+        Ok(dir.join(target.file_name().ok_or_else(|| failed("output has no name"))?))
     }
 
     pub(crate) fn doc_batch(&self, args: &Args) -> Result<Value> {
@@ -380,7 +383,11 @@ impl Automation {
                 let current = self.resolve_discovered(&path)?;
                 let bytes = crate::read_input(&current)?;
                 let name = path.file_name().and_then(std::ffi::OsStr::to_str).ok_or_else(|| failed("input name is not UTF-8"))?;
+                // Refused before signing: a protected key may ask the person for each signature.
+                self.target(&out, &relative)?;
                 let mut session = Session::new();
+                // A script run on opening could change what gets signed.
+                session.set_javascript(self.session.javascript());
                 let doc = session.open(name, None, Arc::new(bytes), None).map_err(failed)?;
                 let mut opts = template.clone();
                 if let Some(r) = rect {

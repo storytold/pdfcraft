@@ -129,3 +129,31 @@ fn certify_levels_and_input_checks() {
     assert!(call(&mut auto, args(json!({"out_dir": "../outside"}))).is_err());
     assert!(call(&mut auto, args(json!({"id": "missing.p12"}))).is_err());
 }
+
+#[test]
+fn a_step_with_a_failed_file_fails_the_command_batch() {
+    let dir = workspace();
+    std::fs::write(dir.path().join("in/0-broken.pdf"), b"not really a pdf").unwrap();
+    let mut auto = Automation::new().with_root(dir.path()).unwrap();
+    let step = |out: &str| json!({"id": "sign.digital", "params": args(json!({"out_dir": out}))});
+    let Content::Json(report) = auto.call("command_batch", &json!({"steps": [step("out"), step("out2")]})).unwrap().remove(0) else {
+        panic!("expected json")
+    };
+    assert_eq!((report["completed"].clone(), report["failed"].clone()), (json!(0), json!(1)), "{report}");
+    assert!(!dir.path().join("out2").exists(), "the next step does not run");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_folder_under_out_dir_is_not_written_through() {
+    let dir = workspace();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("out")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), dir.path().join("out/sub")).unwrap();
+    // No root: the containment in out_dir is all that holds the output.
+    let mut auto = Automation::new();
+    let path = |p: &str| dir.path().join(p).to_str().unwrap().to_string();
+    let report = call(&mut auto, args(json!({"paths": [path("in")], "out_dir": path("out"), "id": path("id.p12")}))).unwrap();
+    assert_eq!((report["completed"].clone(), report["failed"].clone()), (json!(1), json!(1)), "{report}");
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+}
