@@ -440,12 +440,11 @@ impl PdfCraftApp {
             a11y: a11y_ui::A11yState::default(),
             tags_state: Default::default(),
             a11y_skipped: Default::default(),
-            // The OS key store listing is rolled out per platform; on Linux the PKCS #11
-            // tokens (Rutoken, JaCarta, …) are the desktop signing story.
-            // Off by default: the OS key store listing changes the chooser's contents
-            // wherever a token (or p11-kit's view of one) is present — a user decision,
-            // not something to switch on per platform. Linux users flip it in Preferences.
-            os_key_store_ids: false,
+            // On Linux the PKCS #11 tokens (Rutoken, JaCarta, …) are the desktop signing
+            // story, so the token listing starts enabled; a machine with no configured
+            // module lists nothing and the Sign dialog opens as usual. macOS and Windows
+            // enable the platform store at desktop startup (`apps/pdfcraft/src/main.rs`).
+            os_key_store_ids: cfg!(target_os = "linux"),
             cert_viewer: None,
             space_audit: Default::default(),
             space_audit_of: None,

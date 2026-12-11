@@ -72,6 +72,22 @@ fn field<'a>(h: &'a Harness<'static, PdfCraftApp>, label: &'a str) -> egui_kitte
     h.get_all_by_label(label).last().unwrap_or_else(|| panic!("no {label:?}"))
 }
 
+/// The Linux desktop lists PKCS #11 token identities by default, and a machine with no
+/// configured module still opens Sign with a Digital ID normally.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_desktop_enables_token_discovery_and_a_missing_module_still_opens_sign() {
+    let mut h = harness(dir());
+    assert!(h.state().os_key_store_ids, "the Linux desktop lists PKCS #11 tokens by default");
+    h.start_signing(0, None, None, None);
+    h.run_steps(3);
+    assert!(h.state().sign_draft.is_some());
+    let open = ["Sign with a Digital ID", "Configure a Digital ID for Signing"]
+        .into_iter()
+        .any(|title| h.query_by_label(title).is_some());
+    assert!(open, "the Sign dialog opens with no configured PKCS #11 module");
+}
+
 #[test]
 fn ctrl_alt_q_types_an_email_without_quitting() {
     let mut h = harness(dir());
