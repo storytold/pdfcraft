@@ -31,4 +31,5 @@ mod render_warnings;
 mod split_spreads;
 mod text_copy;
 mod timesheet_compat;
+mod ui_customization;
 mod unreadable_objects;

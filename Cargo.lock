@@ -4439,6 +4439,7 @@ dependencies = [
  "pidf-prc",
  "pidf-prc-render",
  "pidf-render",
+ "pidf-ui-common",
  "pidf-xfa",
  "png 0.18.1",
  "rustix 1.1.6",
@@ -4874,6 +4875,14 @@ name = "pidf-testkit"
 version = "0.21.1"
 
 [[package]]
+name = "pidf-ui-common"
+version = "0.21.1"
+dependencies = [
+ "serde_json",
+ "toml",
+]
+
+[[package]]
 name = "pidf-ui-egui"
 version = "0.21.1"
 dependencies = [
@@ -4909,6 +4918,7 @@ dependencies = [
  "pidf-ocr",
  "pidf-platform",
  "pidf-render",
+ "pidf-ui-common",
  "pidf-xfa",
  "plist",
  "png 0.18.1",

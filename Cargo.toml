@@ -50,6 +50,7 @@ pidf-sign = { path = "crates/sign", version = "0.21.0" }
 pidf-optimize = { path = "crates/optimize", version = "0.21.0" }
 pidf-a11y = { path = "crates/a11y", version = "0.21.0" }
 pidf-oracle = { path = "crates/oracle", version = "0.21.0" }
+pidf-ui-common = { path = "crates/ui-common", version = "0.21.0" }
 pidf-testkit = { path = "crates/testkit", version = "0.21.0" }
 pidf-ocr = { path = "crates/ocr", version = "0.21.0" }
 pidf-js = { path = "crates/js", version = "0.21.0" }

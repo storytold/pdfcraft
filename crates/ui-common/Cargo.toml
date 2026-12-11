@@ -1,0 +1,16 @@
+[package]
+name = "pidf-ui-common"
+description = "GUI-free interface data for PiDF: theme files, layout presets and colour contrast"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+# GUI-free on purpose (`xtask/src/layers.rs` GUI_FREE): the automation tools, the CLI and the web
+# build use this crate, and a UI toolkit here would pull a GUI into all of them.
+[dependencies]
+serde_json = { workspace = true }
+# Theme and preset files are TOML. Already in the tree as a build dependency; data only.
+toml = "1"

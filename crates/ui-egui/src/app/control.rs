@@ -254,6 +254,23 @@ impl PiDFApp {
                     _ => return Err("rail-side must be left or right".into()),
                 }
             }
+            // Widths in points, kept within what each pane allows (as dragging its edge does).
+            ("tools-width" | "side-width", _) => {
+                let pane = if key == "tools-width" { side_panels::Pane::Tools } else { side_panels::Pane::Side };
+                let width = value.trim().parse::<f32>().ok().filter(|w| w.is_finite()).ok_or_else(|| format!("{key} must be a number of points"))?;
+                self.side_panels.set_width(pane, width);
+            }
+            // A theme file over Light or Dark (`app/customize.rs`); an empty value goes back to the
+            // built-in theme. The file is read as data only.
+            ("theme-file", _) => {
+                let path = value.trim();
+                self.set_theme_file((!path.is_empty()).then(|| std::path::Path::new(path)))?;
+            }
+            // A layout preset: a preset file's path, or the name of one saved in Preferences.
+            ("preset", _) => {
+                let preset = self.find_preset(value.trim())?;
+                self.apply_preset(&preset)?;
+            }
             ("organize", Some(v)) => {
                 if value == "off" {
                     v.organize = false;
