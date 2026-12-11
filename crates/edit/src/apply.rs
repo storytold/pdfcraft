@@ -266,7 +266,12 @@ fn add_header_footer_in_place(doc: &mut Document, pages: &[usize], hf: &HeaderFo
     if hf.text.iter().any(|t| t.chars().any(is_thai)) {
         for k in 0..pages.len() {
             let (number, bates) = (number_of(k)?, bates_of(k)?);
-            thai_lines.extend(hf.text.iter().flat_map(|t| expand(t, number, count, bates, cx).lines().map(str::to_owned).collect::<Vec<_>>()));
+            thai_lines.extend(
+                hf.text
+                    .iter()
+                    .filter(|t| !t.trim().is_empty())
+                    .flat_map(|t| expand(t, number, count, bates, cx).lines().map(str::to_owned).collect::<Vec<_>>()),
+            );
         }
     }
     let thai = MarkText::new(doc, &all, pages, thai_lines.iter().map(String::as_str))?;
