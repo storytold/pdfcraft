@@ -521,10 +521,18 @@ impl LineEditor {
         changed
     }
 
-    /// The text changed: a pending Superscript or Subscript (chosen but not applied, or left by a
-    /// refused edit) named bytes of the old text, so it is dropped.
+    /// The text or the selection changed: a pending Superscript or Subscript (chosen but not applied, or left by a
+    /// refused edit) named the old text's bytes or another selection's, so it is dropped.
     pub(crate) fn drop_pending_rise(&mut self) {
         self.rise.clear();
+    }
+
+    /// The editor moved the selection from `before` to `now`: a pending script was chosen for `before`.
+    pub(crate) fn follow_selection(&mut self, before: TextSelection, now: TextSelection) {
+        self.selection = Some(now);
+        if before != now {
+            self.drop_pending_rise();
+        }
     }
 
     /// An explicit size commit also normalizes a mixed selection to the displayed value.
@@ -1371,6 +1379,7 @@ fn editor_session(
     }
     let len = ed.text.chars().count();
     let mut selection = ed.selection.map_or_else(|| TextSelection::caret_at(len), |s| TextSelection::new(s.anchor.min(len), s.caret.min(len)));
+    let selection_before = selection;
     let origin = ed.rect.min;
     // An editor opened in this pass takes the keys at once. The press that opened it may lie in the
     // paragraph's reach outside the editor, where the editor sees a click away: it doesn't apply it.
@@ -1384,7 +1393,7 @@ fn editor_session(
         let output = if fresh { editor.request_focus(FocusRequest::Take) } else { editor }.show_at(ui, editor_rect);
         (output, host.galley())
     };
-    ed.selection = Some(selection);
+    ed.follow_selection(selection_before, selection);
     if ed.has_changes() {
         ParagraphText::new(origin, Arc::clone(&galley), text_color).show_at(ui, page_clip);
     }
@@ -1712,6 +1721,22 @@ mod tests {
         let ed = app.views[0].session.line_editor.as_ref().unwrap();
         assert_eq!(ed.text, "text");
         assert!(ed.rise.is_empty(), "Redo: {:?}", ed.rise);
+    }
+
+    /// A script a refused edit left pending belongs to the selection it was chosen for: moving the
+    /// selection drops it, so a later format change cannot reach the old selection's text.
+    #[test]
+    fn moving_the_selection_drops_a_pending_script() {
+        let (app, mut ed) = preview_app();
+        let doc = app.session.get(app.views[0].id).unwrap();
+        ed.source = Some((doc.text_blocks(0).remove(0), doc.text_lines(0)));
+        let first = TextSelection::new(0, 2);
+        ed.selection = Some(first);
+        assert!(ed.toggle_rise(pdfcraft_engine::text_script::Script::Super));
+        ed.follow_selection(first, first);
+        assert!(!ed.rise.is_empty(), "the same selection keeps it");
+        ed.follow_selection(first, TextSelection::new(3, 5));
+        assert!(ed.rise.is_empty(), "{:?}", ed.rise);
     }
 
     #[test]

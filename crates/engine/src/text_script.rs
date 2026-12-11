@@ -267,6 +267,26 @@ pub struct Runs<'a> {
     pub base_size: Option<f64>,
 }
 
+/// The maximal stretches of `text` (which starts at byte `offset` of the paragraph) without whitespace.
+fn non_space_parts(text: &str, offset: usize) -> Vec<Range<usize>> {
+    let mut parts = Vec::new();
+    let mut start: Option<usize> = None;
+    for (i, c) in text.char_indices() {
+        match (c.is_whitespace(), start) {
+            (true, Some(s)) => {
+                parts.push(offset + s..offset + i);
+                start = None;
+            }
+            (false, None) => start = Some(i),
+            _ => {}
+        }
+    }
+    if let Some(s) = start {
+        parts.push(offset + s..offset + text.len());
+    }
+    parts
+}
+
 impl<'a> Runs<'a> {
     /// A paragraph's editor text as the page draws it.
     pub fn of(block: &'a TextBlock, lines: &'a [TextLine]) -> Self {
@@ -288,11 +308,15 @@ impl<'a> Runs<'a> {
     /// the run each is drawn in.
     fn within(self, range: Option<&Range<usize>>) -> impl Iterator<Item = (Range<usize>, &'a TextLine)> {
         let range = span(self.text, range);
-        self.spans.iter().filter_map(move |(bytes, line)| {
-            let part = bytes.start.max(range.start)..bytes.end.min(range.end);
-            self.text.get(part.clone()).filter(|t| !t.trim().is_empty())?;
-            Some((part, self.lines.get(*line)?))
-        })
+        self.spans
+            .iter()
+            .filter_map(move |(bytes, line)| {
+                let part = bytes.start.max(range.start)..bytes.end.min(range.end);
+                let line = self.lines.get(*line)?;
+                let text = self.text.get(part.clone())?;
+                Some(non_space_parts(text, part.start).into_iter().map(move |piece| (piece, line)))
+            })
+            .flatten()
     }
 
     /// The size of the text around the run `line` drawing the text at byte `at`: its own size when
@@ -329,7 +353,7 @@ impl<'a> Runs<'a> {
     /// no text, and when putting it in `script` would move it less than [`MIN_SCRIPT_SHIFT`] or
     /// so little that [`Script::of_rise`] reads it as on the baseline (a second call would then
     /// shrink it again instead of clearing it). Neighbouring
-    /// parts of one size and rise, apart by spaces at most, are one range.
+    /// parts of one size and rise that touch are one range; spaces are in none.
     pub fn rise_ranges(self, range: Option<&Range<usize>>, script: Script) -> Vec<RangeStyle> {
         let off = self.script(range) == Some(script);
         let shift = self.ratios.rise(script).abs();
@@ -363,11 +387,9 @@ impl<'a> Runs<'a> {
         Script::of_rise(part.rise.unwrap_or(0.0)) == Some(script)
     }
 
-    /// Whether `next` continues `last`: the same size and rise, and only spaces between them.
+    /// Whether `next` continues `last`: the same size and rise, with nothing between them.
     fn joins(self, last: &RangeStyle, next: &RangeStyle) -> bool {
-        last.size == next.size
-            && last.rise == next.rise
-            && self.text.get(last.range.end..next.range.start).is_some_and(|gap| gap.chars().all(|c| c == ' '))
+        last.size == next.size && last.rise == next.rise && last.range.end == next.range.start
     }
 
     /// One range style per part of the text in `range` ([`Runs::within`]).
@@ -524,6 +546,19 @@ mod tests {
         let space = bytes_of(text, " ");
         assert_eq!(runs.script(Some(&space)), None, "a space alone has no script");
         assert!(runs.rise_ranges(Some(&space), Script::Super).is_empty(), "nothing to raise");
+    }
+
+    /// Spaces are in no range: not inside one run, and not between two runs of one size and rise.
+    #[test]
+    fn rise_ranges_leave_spaces_out_of_every_range() {
+        let (block, lines) = paragraph("BT /F1 10 Tf 72 700 Td (ab cd) Tj ET");
+        let ranges = Runs::of(&block, &lines).rise_ranges(None, Script::Super);
+        let covered: Vec<&str> = ranges.iter().map(|r| &block.editor_text[r.range.clone()]).collect();
+        assert_eq!(covered, ["ab", "cd"], "{ranges:?}");
+        let (block, lines) = paragraph("BT /F1 10 Tf 72 700 Td (ab) Tj ( ) Tj (cd) Tj ET");
+        let ranges = Runs::of(&block, &lines).rise_ranges(None, Script::Super);
+        let covered: Vec<&str> = ranges.iter().map(|r| &block.editor_text[r.range.clone()]).collect();
+        assert_eq!(covered, ["ab", "cd"], "{ranges:?}");
     }
 
     /// Plain text is raised to 0.6 of its size by 0.34 of it, and lowered by 0.18 of it.
