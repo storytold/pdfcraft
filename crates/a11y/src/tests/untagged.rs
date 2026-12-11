@@ -297,6 +297,25 @@ fn a_null_struct_parents_on_a_page_nothing_claims_is_not_a_tag() {
 }
 
 #[test]
+fn a_page_whose_contents_is_not_a_stream_is_skipped_and_one_without_contents_is_blank() {
+    let mut doc = tagged(&[CLAIMED], "", &[]);
+    doc.update_dict(ObjRef::new(4, 0), |p| p.set(b"Contents".to_vec(), Object::Int(42))).unwrap();
+    let done = mark_untagged_artifacts(&mut doc, &[]).unwrap();
+    assert!(done.marked.is_empty() && done.skipped.iter().any(|s| s.page == 0 && s.reason.contains("damaged")), "{done:?}");
+    for blank in [Some(Object::Null), None] {
+        doc.update_dict(ObjRef::new(4, 0), |p| match &blank {
+            Some(o) => p.set(b"Contents".to_vec(), o.clone()),
+            None => {
+                p.remove(b"Contents");
+            }
+        })
+        .unwrap();
+        let done = mark_untagged_artifacts(&mut doc, &[]).unwrap();
+        assert!(done.marked.is_empty() && done.skipped.is_empty(), "{blank:?}: {done:?}");
+    }
+}
+
+#[test]
 fn a_page_with_a_dangling_content_entry_is_skipped() {
     let mut doc = tagged(&[&format!("{CLAIMED} 0 0 1 1 re f")], "", &[]);
     let entries = Object::Array(vec![Object::Ref(ObjRef::new(8, 0)), Object::Ref(ObjRef::new(99, 0))]);
