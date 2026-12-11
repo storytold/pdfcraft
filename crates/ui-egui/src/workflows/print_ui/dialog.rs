@@ -286,6 +286,10 @@ impl PdfCraftApp {
             paper_px,
         };
         let (sheet, pager) = sheet::build(input, &thumbs, &pages, ctx);
+        self.print_preview_pictures = match &sheet.content {
+            craft::print::ui::SheetContent::Pages(placed) => placed.iter().map(|p| p.picture).collect(),
+            _ => Vec::new(),
+        };
         // Print waits while the page range or another setting names no job.
         let settings_valid = settings_result.is_ok();
         let d = &self.print_draft;
