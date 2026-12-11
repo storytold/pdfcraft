@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use pdfcraft_engine::{HEADER_FOOTER_MAX_BYTES, HEADER_FOOTER_MAX_FILES, HeaderFooterBatchError, check_header_footer_batch};
@@ -56,13 +57,16 @@ impl Automation {
         let requested_pages = match args.opt_ints("pages")? {
             Some(list) if list.is_empty() => return Err(ToolError::InvalidArgs("pages must not be empty".into())),
             Some(list) => {
+                let mut seen = HashSet::with_capacity(list.len());
                 let mut out = Vec::with_capacity(list.len());
                 for p in list {
                     let p = usize::try_from(p)
                         .ok()
                         .filter(|&v| v >= 1)
                         .ok_or_else(|| ToolError::InvalidArgs("pages must be positive integers".into()))?;
-                    out.push(p - 1);
+                    if seen.insert(p - 1) {
+                        out.push(p - 1);
+                    }
                 }
                 Some(out)
             }
@@ -96,6 +100,7 @@ impl Automation {
             };
             let source = self.resolve_for(input, file_access::Access::Read, true)?;
             let target = self.resolve(output, true)?;
+            let target = if target.is_relative() { std::path::absolute(&target).map_err(failed)? } else { target };
             sources.push((input.to_string(), source));
             targets.push((output.to_string(), target));
             passwords.push(password);

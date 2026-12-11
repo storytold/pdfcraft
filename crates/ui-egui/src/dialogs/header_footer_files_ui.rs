@@ -4,12 +4,8 @@
 //! Per-file failures are skipped and reported at the end while valid files succeed.
 
 use std::collections::HashSet;
-#[cfg(not(target_arch = "wasm32"))]
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-#[cfg(not(target_arch = "wasm32"))]
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use craft::host::{PickRequest, WriteIntent};
 use craft::pages::{PageRange, PageScope, Subset};
@@ -36,8 +32,6 @@ const RESULTS_KEY: &str = "edit.header_footer_files.results";
 const NOT_IN_NAMES: &[char] = &['/', '\\', ':', '*', '?', '"', '<', '>', '|'];
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_SYMLINK_HOPS: usize = 40;
-#[cfg(not(target_arch = "wasm32"))]
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// What the dialog's fields ask for.
 struct Request {
@@ -620,10 +614,10 @@ impl PdfCraftApp {
                 return Err(crate::i18n::fmt(tl!("{name} already exists"), &[("name", &target_name)]));
             }
             #[cfg(not(target_arch = "wasm32"))]
-            if let Some(parent) = target.parent().filter(|p| p.is_dir()) {
+            if target.parent().is_some_and(Path::is_dir) {
                 crate::agent_scope::check(target, crate::agent_scope::FileUse::Write)
                     .map_err(|e| crate::i18n::fmt(tl!("couldn't write {name}: {e}"), &[("name", &target_name), ("e", &e)]))?;
-                return write_noclobber_disk(parent, target, bytes, &target_name);
+                return write_noclobber_disk(target, bytes, &target_name);
             }
             self.host
                 .files()
@@ -720,56 +714,14 @@ struct BatchBudget {
 
 /// Atomically publishes `bytes` to `target` without overwriting an existing file.
 #[cfg(not(target_arch = "wasm32"))]
-fn write_noclobber_disk(parent: &Path, target: &Path, bytes: &[u8], target_name: &str) -> Result<(), String> {
-    let pid = std::process::id();
-    let mut tmp_path = None;
-    let mut tmp_file = None;
-    for _ in 0..64 {
-        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let candidate = parent.join(format!(".pdfcraft-hf-{pid}-{seq}.tmp"));
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&candidate) {
-            Ok(file) => {
-                tmp_path = Some(candidate);
-                tmp_file = Some(file);
-                break;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(crate::i18n::fmt(tl!("couldn't write {name}: {e}"), &[("name", target_name), ("e", &e.to_string())])),
+fn write_noclobber_disk(target: &Path, bytes: &[u8], target_name: &str) -> Result<(), String> {
+    craft::atomic::write_new(target, bytes).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            crate::i18n::fmt(tl!("{name} already exists"), &[("name", target_name)])
+        } else {
+            crate::i18n::fmt(tl!("couldn't write {name}: {e}"), &[("name", target_name), ("e", &e.to_string())])
         }
-    }
-    let (Some(tmp_path), Some(mut tmp_file)) = (tmp_path, tmp_file) else {
-        return Err(crate::i18n::fmt(tl!("couldn't write {name}: couldn't create temporary file"), &[("name", target_name)]));
-    };
-    if let Err(e) = tmp_file.write_all(bytes).and_then(|()| tmp_file.sync_all()) {
-        drop(tmp_file);
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(crate::i18n::fmt(tl!("couldn't write {name}: {e}"), &[("name", target_name), ("e", &e.to_string())]));
-    }
-    drop(tmp_file);
-
-    let link_result = std::fs::hard_link(&tmp_path, target);
-    let _ = std::fs::remove_file(&tmp_path);
-    match link_result {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(crate::i18n::fmt(tl!("{name} already exists"), &[("name", target_name)])),
-        Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {
-            // Filesystems without hard links (e.g. FAT32/exFAT): fall back to create_new directly.
-            let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(target).map_err(|err| {
-                if err.kind() == std::io::ErrorKind::AlreadyExists {
-                    crate::i18n::fmt(tl!("{name} already exists"), &[("name", target_name)])
-                } else {
-                    crate::i18n::fmt(tl!("couldn't write {name}: {e}"), &[("name", target_name), ("e", &err.to_string())])
-                }
-            })?;
-            if let Err(err) = file.write_all(bytes).and_then(|()| file.sync_all()) {
-                drop(file);
-                let _ = std::fs::remove_file(target);
-                return Err(crate::i18n::fmt(tl!("couldn't write {name}: {e}"), &[("name", target_name), ("e", &err.to_string())]));
-            }
-            Ok(())
-        }
-        Err(e) => Err(crate::i18n::fmt(tl!("couldn't write {name}: {e}"), &[("name", target_name), ("e", &e.to_string())])),
-    }
+    })
 }
 
 #[cfg(test)]
@@ -1017,10 +969,10 @@ trailer << /Root 1 0 R >>\n\
         std::fs::create_dir_all(&dir).unwrap();
         let target = dir.join("out.pdf");
 
-        write_noclobber_disk(&dir, &target, b"first", "out.pdf").unwrap();
+        write_noclobber_disk(&target, b"first", "out.pdf").unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"first");
 
-        let err = write_noclobber_disk(&dir, &target, b"second", "out.pdf").unwrap_err();
+        let err = write_noclobber_disk(&target, b"second", "out.pdf").unwrap_err();
         assert!(err.contains("already exists"), "{err}");
         assert_eq!(std::fs::read(&target).unwrap(), b"first", "existing file must not be overwritten");
 

@@ -4755,6 +4755,32 @@ fn doc_header_footer_multi_validates_margins_entry_keys_and_non_regular_inputs()
     assert!(non_regular["files"][0]["error"].as_str().unwrap_or("").contains("regular file"), "{non_regular}");
     assert_eq!(non_regular["files"][1]["status"], "ok");
     assert!(dir.join("one-out.pdf").exists());
+
+    // Duplicate page numbers are deduplicated rather than marking the same page twice.
+    let dedup = ok(
+        &mut a,
+        "doc_header_footer_multi",
+        json!({
+            "files": [{ "input": "one.pdf", "output": "dedup-out.pdf" }],
+            "header_center": "<<1>>",
+            "pages": [1, 1]
+        }),
+    );
+    assert_eq!(dedup["completed"], 1, "{dedup}");
+    assert_eq!(dedup["files"][0]["pages"], 1, "{dedup}");
+
+    // Without --root, a bare relative output filename resolves against cwd rather than having an empty parent.
+    let mut unrooted = Automation::new();
+    let bare = ok(
+        &mut unrooted,
+        "doc_header_footer_multi",
+        json!({
+            "files": [{ "input": dir.join("one.pdf").display().to_string(), "output": "bare-dry-run-hf-out.pdf" }],
+            "header_center": "Header",
+            "dry_run": true
+        }),
+    );
+    assert_eq!(bare["completed"], 1, "{bare}");
 }
 
 #[test]

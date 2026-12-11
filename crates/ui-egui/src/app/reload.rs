@@ -130,13 +130,14 @@ impl PdfCraftApp {
     /// overwrites its file on disk), clearing undo/redo history and updating the file watch only
     /// when the reload succeeds so a failed reload does not suppress future reload prompts.
     pub(crate) fn reload_doc_bytes(&mut self, ctx: &egui::Context, id: DocId, path: &Path, bytes: Arc<Vec<u8>>) {
+        let stamp = FileStamp::at(path);
         let reloaded = if let Some(i) = self.views.iter().position(|v| v.id == id) {
             self.reload_view(ctx, i, bytes)
         } else {
             self.session.reload(id, bytes).is_ok()
         };
         if reloaded {
-            self.watch.known_as(id, path, FileStamp::at(path));
+            self.watch.known_as(id, path, stamp);
         }
     }
 
