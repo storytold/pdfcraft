@@ -17,13 +17,15 @@
 //! windows by its handle, as `window_placement` does.
 
 use std::sync::Weak;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use winit::raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
 use winsafe::{HWND, HwndPlace, POINT, SIZE, co};
 
-/// A guard that keeps `window` borderless; call it once per frame on the UI thread. `None` when
-/// the window's handle is not a Win32 one.
-pub(super) fn guard(window: &std::sync::Arc<winit::window::Window>) -> Option<Box<dyn FnMut()>> {
+/// A guard that keeps `window` borderless while `borderless` is set; call it once per frame on the
+/// UI thread. `None` when the window's handle is not a Win32 one. The flag follows the title-bar
+/// decision, so a runtime switch to the system frame is not stripped and a switch back is (#9619).
+pub(super) fn guard(window: &std::sync::Arc<winit::window::Window>, borderless: std::sync::Arc<AtomicBool>) -> Option<Box<dyn FnMut()>> {
     let RawWindowHandle::Win32(raw) = window.window_handle().ok()?.as_raw() else { return None };
     let target = raw.hwnd.get();
     let root: Weak<winit::window::Window> = std::sync::Arc::downgrade(window);
@@ -39,7 +41,11 @@ pub(super) fn guard(window: &std::sync::Arc<winit::window::Window>) -> Option<Bo
             true
         });
     };
-    guard();
+    // Strip at once only when the app's own bar is the frame at startup; the app gates every later
+    // call through `borderless_frame` so a runtime switch to the system bar leaves its caption on.
+    if borderless.load(Ordering::Relaxed) {
+        guard();
+    }
     Some(Box::new(guard))
 }
 

@@ -736,10 +736,13 @@ fn app_creator<'a>(
                 }
             }));
             // The undecorated window must stay borderless, or the caption and border the toolkit gives it
-            // offset the drawn content from the pointer on some systems (#8845, #8793).
-            if integrated {
-                app.window_frame = window_frame::guard(window);
-            }
+            // offset the drawn content from the pointer on some systems (#8845, #8793). The guard is
+            // installed for both startup frames: the app flips `borderless_frame` when the title-bar
+            // choice changes, so switching to the system bar at runtime stops it and switching back
+            // starts it (#9619).
+            let borderless = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(integrated));
+            app.borderless_frame = Some(borderless.clone());
+            app.window_frame = window_frame::guard(window, borderless);
             set_taskbar_icon(window);
         }
         app.set_startup_update_check(!is_nightly());

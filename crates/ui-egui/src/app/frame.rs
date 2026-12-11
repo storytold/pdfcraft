@@ -12,7 +12,9 @@ impl PdfCraftApp {
         // The toolkit gives the undecorated window its caption back whenever it changes the window's flags (maximize,
         // restore, ...): take it off again before the frame is laid out.
         #[cfg(target_os = "windows")]
-        if let Some(window_frame) = self.window_frame.as_mut() {
+        if let Some(window_frame) = self.window_frame.as_mut()
+            && self.borderless_frame.as_ref().is_none_or(|on| on.load(std::sync::atomic::Ordering::Relaxed))
+        {
             window_frame();
         }
         // Preferences and the control channel only change `title_bar_choice`; the window follows on the
