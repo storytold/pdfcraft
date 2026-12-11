@@ -12,8 +12,9 @@ use crate::text::{content_streams, joined};
 const PREFIX: &str = "PCAlpha";
 /// How many names past the first are tried when one is taken by a different state.
 const MAX_NAME_TRIES: u32 = 64;
-/// The deepest `q` nesting followed when reading opacity.
-const MAX_DEPTH: usize = 256;
+/// The deepest `q` nesting followed when reading opacity: the depth past which [`page_images`]
+/// refuses the page, so every image it lists is read at the opacity it is drawn with.
+const MAX_DEPTH: usize = 4096;
 /// Opacities closer than this are the same.
 const SAME: f64 = 1e-6;
 
@@ -24,7 +25,7 @@ pub fn image_opacities(doc: &Document, page: usize) -> Result<Vec<f64>, EditErro
     let p = crate::images::page_of(doc, page)?;
     let ops = joined(&content_streams(doc, &p.dict)?).parse().ops;
     let states = ext_g_states(doc, &p.dict);
-    let at = alpha_at(doc, &states, &ops, None);
+    let at = alpha_at(doc, &states, &ops, None)?;
     Ok(page_images(doc, page)?.iter().map(|i| at.get(&i.op).copied().unwrap_or(1.0)).collect())
 }
 
@@ -40,14 +41,15 @@ pub(crate) fn set_image_opacity(doc: &mut Document, page: usize, img: &PageImage
     crate::text::drawn_before_damage(&all, img.stream)?;
     let pieces = joined(&all);
     let ops = pieces.parse().ops;
+    let hidden = crate::text::first_op_after_damage(&all, &pieces, &ops);
     if !ops.get(img.op).is_some_and(|op| op.is("Do")) {
         return Err(EditError::Invalid("the image operation is missing".into()));
     }
     let mut res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut states = ext_g_states(doc, &p.dict);
-    let ours = own_state(&ops, img.op);
-    let without = alpha_at(doc, &states, &ops, ours).get(&img.op).copied().unwrap_or(1.0);
-    let now = alpha_at(doc, &states, &ops, None).get(&img.op).copied().unwrap_or(1.0);
+    let ours = own_state(doc, &states, &ops, img.op, hidden);
+    let without = alpha_at(doc, &states, &ops, ours)?.get(&img.op).copied().unwrap_or(1.0);
+    let now = alpha_at(doc, &states, &ops, None)?.get(&img.op).copied().unwrap_or(1.0);
     if (alpha - now).abs() < SAME {
         return Err(EditError::Invalid(format!("the image is already at {}% opacity", (alpha * 100.0).round())));
     }
@@ -69,11 +71,14 @@ pub(crate) fn set_image_opacity(doc: &mut Document, page: usize, img: &PageImage
         _ if bare.is_some_and(|at| at.checked_sub(1) == Some(index) || index == at || target.checked_add(1) == Some(index)) => (Vec::new(), false),
         (Some(at), Some(gs)) if index == at => (vec![gs.clone()], false),
         (Some(at), None) if index == at => (Vec::new(), false),
-        (None, Some(gs)) if index == target => (vec![Op::new("q", vec![]), gs.clone()], true),
-        (None, Some(_)) if index == target.saturating_add(1) => (vec![Op::new("Q", vec![])], true),
+        // A new scope opens and closes around the drawing itself, in its own stream, so it never
+        // needs to write past content that wasn't read.
+        (None, Some(gs)) if index == target => match ops.get(target) {
+            Some(draw) => (vec![Op::new("q", vec![]), gs.clone(), draw.clone(), Op::new("Q", vec![])], false),
+            None => (Vec::new(), true),
+        },
         _ => (Vec::new(), true),
     });
-    let changed = if ours.is_none() && gs.is_some() && target.saturating_add(1) >= ops.len() { close_at_end(changed) } else { changed };
     let contents = crate::text::rewritten_contents(doc, &all, changed)?;
     res.set(b"ExtGState".to_vec(), Object::Dict(states));
     // The page gets its own copy of its resources; a dictionary other pages share stays as it is.
@@ -82,14 +87,6 @@ pub(crate) fn set_image_opacity(doc: &mut Document, page: usize, img: &PageImage
         d.set(b"Resources".to_vec(), Object::Dict(res));
     })?;
     Ok(())
-}
-
-/// The `Q` that closes a new `q` opened before the page's last operator, appended to the last piece.
-fn close_at_end(mut pieces: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
-    if let Some(last) = pieces.last_mut() {
-        last.extend_from_slice(b"\nQ\n");
-    }
-    pieces
 }
 
 /// The page's `ExtGState` resources, resolved into one dictionary (empty when there are none).
@@ -109,11 +106,10 @@ fn state_name(doc: &Document, states: &Dict, alpha: f64) -> Result<String, EditE
         let Some(existing) = states.get(name.as_bytes()) else {
             return Ok(name);
         };
+        // Reused only when it sets nothing but the opacity: it is rewritten with only these keys.
         let same = doc.resolve(existing).as_dict().is_some_and(|d| {
             let value = |key: &[u8]| d.get(key).map(|v| doc.resolve(v)).and_then(|v| v.as_f64());
-            d.get(b"SMask").is_none()
-                && d.get(b"BM").is_none()
-                && [b"CA".as_slice(), b"ca"].iter().all(|k| value(k).is_some_and(|v| (v - alpha).abs() < SAME))
+            opacity_only(d) && [b"CA".as_slice(), b"ca"].iter().all(|k| value(k).is_some_and(|v| (v - alpha).abs() < SAME))
         });
         if same {
             return Ok(name);
@@ -123,8 +119,9 @@ fn state_name(doc: &Document, states: &Dict, alpha: f64) -> Result<String, EditE
 }
 
 /// The `gs` this module wrote for the `Do` at `target`: the operator right after the `q` of a
-/// scope that holds the `Do` and paints nothing else.
-fn own_state(ops: &[Op], target: usize) -> Option<usize> {
+/// scope that holds the `Do`, paints nothing else, sets no other state over it and closes before
+/// `hidden`, the first operator drawn after content that wasn't read.
+fn own_state(doc: &Document, states: &Dict, ops: &[Op], target: usize, hidden: usize) -> Option<usize> {
     let mut depth = 0usize;
     let mut i = target;
     let mut found = None;
@@ -137,7 +134,7 @@ fn own_state(ops: &[Op], target: usize) -> Option<usize> {
             depth = depth.checked_add(1)?;
         } else if op.is("q") {
             if depth == 0 {
-                if is_ours(ops.get(i.checked_add(1)?)?) && closes_alone(ops, i, target) {
+                if is_ours(doc, states, ops.get(i.checked_add(1)?)?) && closes_alone(ops, i, target, hidden) {
                     found = Some(i.checked_add(1)?);
                 }
             } else {
@@ -150,22 +147,32 @@ fn own_state(ops: &[Op], target: usize) -> Option<usize> {
     found
 }
 
-fn is_ours(op: &Op) -> bool {
-    op.is("gs") && op.operands.first().and_then(|o| o.as_name()).is_some_and(|n| n.starts_with(PREFIX.as_bytes()))
+/// A `gs` of a state with our name that sets nothing but the opacity, so replacing or removing
+/// it changes nothing else.
+fn is_ours(doc: &Document, states: &Dict, op: &Op) -> bool {
+    let Some(name) = op.operands.first().and_then(|o| o.as_name()) else { return false };
+    op.is("gs") && name.starts_with(PREFIX.as_bytes()) && states.get(name).is_some_and(|s| doc.resolve(s).as_dict().is_some_and(opacity_only))
 }
 
-/// Whether the scope opened by the `q` at `open` closes with the `Do` at `target` the only paint in it.
-fn closes_alone(ops: &[Op], open: usize, target: usize) -> bool {
+/// Whether a graphics state sets no key but `Type`, `CA` and `ca`.
+fn opacity_only(d: &Dict) -> bool {
+    d.iter().all(|(k, _)| matches!(&k[..], b"Type" | b"CA" | b"ca"))
+}
+
+/// Whether the scope opened by the `q` at `open` closes before `hidden` with the `Do` at `target`
+/// the only paint in it, and no `gs` other than the one after `open` sets state before the `Do`.
+fn closes_alone(ops: &[Op], open: usize, target: usize, hidden: usize) -> bool {
     let mut depth = 0usize;
+    let ours = open.saturating_add(1);
     for (i, op) in ops.iter().enumerate().skip(open) {
         if op.is("q") {
             depth = depth.saturating_add(1);
         } else if op.is("Q") {
             depth = depth.saturating_sub(1);
             if depth == 0 {
-                return i > target;
+                return i > target && i < hidden;
             }
-        } else if i != target && paints(op) {
+        } else if (i != target && paints(op)) || (op.is("gs") && i != ours && i < target) {
             return false;
         }
     }
@@ -177,13 +184,19 @@ fn paints(op: &Op) -> bool {
 }
 
 /// The fill opacity in effect at each `Do`, by operator index, ignoring the `gs` at `skip`.
-fn alpha_at(doc: &Document, states: &Dict, ops: &[Op], skip: Option<usize>) -> std::collections::BTreeMap<usize, f64> {
+/// Saves nested past [`MAX_DEPTH`] are refused rather than dropped, as `page_images` refuses them.
+fn alpha_at(doc: &Document, states: &Dict, ops: &[Op], skip: Option<usize>) -> Result<std::collections::BTreeMap<usize, f64>, EditError> {
     let mut out = std::collections::BTreeMap::new();
     let mut stack: Vec<f64> = Vec::new();
     let mut ca = 1.0;
     for (i, op) in ops.iter().enumerate() {
         match op.op.as_slice() {
-            b"q" if stack.len() < MAX_DEPTH => stack.push(ca),
+            b"q" => {
+                if stack.len() >= MAX_DEPTH {
+                    return Err(EditError::Invalid("the image graphics state is too deeply nested".into()));
+                }
+                stack.push(ca);
+            }
             b"Q" => ca = stack.pop().unwrap_or(ca),
             b"gs" if Some(i) != skip => {
                 let value = op
@@ -203,5 +216,5 @@ fn alpha_at(doc: &Document, states: &Dict, ops: &[Op], skip: Option<usize>) -> s
             _ => {}
         }
     }
-    out
+    Ok(out)
 }

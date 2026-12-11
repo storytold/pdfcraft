@@ -9,18 +9,29 @@ use pdfcraft_edit::{ArrangeOrder, ImageChange, change_image, image_opacities, pa
 /// A 200 × 100 page: a black picture /Im0 on the left half and a black form /Fm0 on the right
 /// half, drawn by `content`; `extra` adds entries to the page's `/ExtGState`.
 fn page(content: &str, extra: &str) -> Document {
+    pages_streams(&[content], None, extra)
+}
+
+/// [`page`] with its content in several streams; the one at `broken`, if any, claims a filter its
+/// data doesn't decode with.
+fn pages_streams(contents: &[&str], broken: Option<usize>, extra: &str) -> Document {
     let form = "0 g 0 0 100 100 re f";
-    let objs = [
+    let refs: Vec<String> = (0..contents.len()).map(|i| format!("{} 0 R", i + 6)).collect();
+    let mut objs = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
         format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R /Resources << /XObject << /Im0 5 0 R /Fm0 6 0 R >> /ExtGState << /Half << /Type /ExtGState /ca 0.5 /CA 0.5 >> {extra} >> >> >>"
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents [{}] /Resources << /XObject << /Im0 4 0 R /Fm0 5 0 R >> /ExtGState << /Half << /Type /ExtGState /ca 0.5 /CA 0.5 >> {extra} >> >> >>",
+            refs.join(" ")
         ),
-        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
         "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\n\u{0}\nendstream"
             .into(),
         format!("<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Length {} >>\nstream\n{form}\nendstream", form.len()),
     ];
+    for (i, content) in contents.iter().enumerate() {
+        let filter = if broken == Some(i) { " /Filter /FlateDecode" } else { "" };
+        objs.push(format!("<< /Length {}{filter} >>\nstream\n{content}\nendstream", content.len()));
+    }
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offs = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -168,4 +179,66 @@ fn opacity_outside_zero_to_one_is_refused() {
         assert!(change_image(&mut doc, 0, 0, &ImageChange::Opacity(bad)).is_err(), "{bad} must be refused");
     }
     assert!(grey(&doc, 50, 50) < 20, "nothing changed");
+}
+
+#[test]
+fn a_state_with_other_parameters_is_not_reused() {
+    let mut doc = page(BOTH, "/PCAlpha500 << /Type /ExtGState /CA 0.5 /ca 0.5 /LW 10 >>");
+    opacity(&mut doc, 0, 0.5);
+    let p = pdfcraft_model::pages(&doc).into_iter().next().unwrap();
+    let res = doc.resolve(p.dict.get(b"Resources").unwrap()).as_dict().cloned().unwrap();
+    let states = doc.resolve(res.get(b"ExtGState").unwrap()).as_dict().cloned().unwrap();
+    let kept = doc.resolve(states.get(b"PCAlpha500").unwrap()).as_dict().cloned().unwrap();
+    assert!(kept.get(b"LW").is_some(), "the state with the same opacity keeps its line width");
+    assert!((image_opacities(&doc, 0).unwrap()[0] - 0.5).abs() < 1e-6);
+}
+
+/// A scope that looks like ours but whose state also sets a blend mode is
+/// the author's: changing the opacity neither replaces nor removes that state.
+#[test]
+fn a_scope_whose_state_sets_more_than_opacity_is_not_taken_for_ours() {
+    let content = "q /PCAlpha500 gs 100 0 0 100 0 0 cm /Im0 Do Q q 1 0 0 1 100 0 cm /Fm0 Do Q";
+    let states = "/PCAlpha500 << /Type /ExtGState /CA 0.5 /ca 0.5 /BM /Multiply >>";
+    for alpha in [0.25, 1.0] {
+        let mut doc = page(content, states);
+        opacity(&mut doc, 0, alpha);
+        assert_eq!(count(&doc, &["/PCAlpha500"]), [1], "at {alpha}, the author's state is still drawn");
+        let read = image_opacities(&doc, 0).unwrap()[0];
+        assert!((read - alpha).abs() < 1e-6, "the picture is drawn at the value set, got {read}");
+    }
+}
+
+#[test]
+fn a_scope_whose_state_is_overridden_before_the_picture_is_not_reused() {
+    let content = "q /PCAlpha500 gs /Half gs 100 0 0 100 0 0 cm /Im0 Do Q q 1 0 0 1 100 0 cm /Fm0 Do Q";
+    let mut doc = page(content, "/PCAlpha500 << /Type /ExtGState /CA 0.9 /ca 0.9 >>");
+    assert!((image_opacities(&doc, 0).unwrap()[0] - 0.5).abs() < 1e-6, "the later state is the one in effect");
+    opacity(&mut doc, 0, 0.25);
+    let read = image_opacities(&doc, 0).unwrap()[0];
+    assert!((read - 0.25).abs() < 1e-6, "the picture is drawn at the value set, got {read}");
+}
+
+#[test]
+fn a_scope_that_closes_after_unread_content_is_not_reused() {
+    let open = "q /PCAlpha500 gs 100 0 0 100 0 0 cm /Im0 Do";
+    let close = "Q q 1 0 0 1 100 0 cm /Fm0 Do Q";
+    let states = "/PCAlpha500 << /Type /ExtGState /CA 0.5 /ca 0.5 >>";
+    let mut doc = pages_streams(&[open, "not flate data", close], Some(1), states);
+    opacity(&mut doc, 0, 0.25);
+    assert_eq!(count(&doc, &["/PCAlpha500"]), [1], "the state the unread content draws under stays");
+    assert!((image_opacities(&doc, 0).unwrap()[0] - 0.25).abs() < 1e-6);
+}
+
+/// Under hundreds of nested saves an empty `q Q` restores the opacity set inside them, so the
+/// picture after it is read at the 50% it is drawn with; nested past the depth the page's
+/// images are listed to, both are refused alike.
+#[test]
+fn the_opacity_is_read_back_under_deeply_nested_saves() {
+    let content = format!("{}/Half gs q Q q 100 0 0 100 0 0 cm /Im0 Do Q {}", "q ".repeat(300), "Q ".repeat(300));
+    let doc = page(&content, "");
+    assert!((image_opacities(&doc, 0).unwrap()[0] - 0.5).abs() < 1e-6, "the page draws it at 50%");
+
+    let content = format!("{}100 0 0 100 0 0 cm /Im0 Do {}", "q ".repeat(4097), "Q ".repeat(4097));
+    let doc = page(&content, "");
+    assert!(page_images(&doc, 0).is_err() && image_opacities(&doc, 0).is_err());
 }
