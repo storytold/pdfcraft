@@ -318,7 +318,7 @@ fn box_controls(
         let text_targets = doc.text_blocks(page).into_iter().map(|l| xf.user_rect(info, page, l.rect.map(|v| v as f32)));
         let targets = other_images.chain(text_targets).chain(std::iter::once(placed.rect));
         let snap = crate::tools::snap_guides::snap_rect(moving, targets, crate::tools::snap_guides::SNAP_THRESHOLD);
-        let snapped = after_quad.map(|p| view.to_doc(view.to_screen(p) + snap.offset));
+        let snapped = if snap.offset == egui::Vec2::ZERO { after_quad } else { after_quad.map(|p| view.to_doc(view.to_screen(p) + snap.offset)) };
         (snapped, snap.guides)
     };
     let mut edit = None;

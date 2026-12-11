@@ -130,6 +130,7 @@ impl ObjectSelection {
             let expected = self.pending.take();
             let remapped = self.page.zip(expected).and_then(|(page, expected)| {
                 let inventory = doc.editable_objects(page).ok()?;
+                self.cache.insert(page, Ok(inventory.clone()));
                 let mut out = Vec::new();
                 for old in expected {
                     let mut matches = inventory.iter().filter(|o| {
@@ -164,6 +165,9 @@ impl ObjectSelection {
             self.page = Some(page);
             self.selected.push(object);
         }
+        if let Some(page) = self.page.filter(|_| !self.selected.is_empty()) {
+            let _ = self.inventory(doc, page);
+        }
     }
 
     /// The move of the whole selection by `offset` (user space). The selection follows it.
@@ -188,6 +192,26 @@ impl ObjectSelection {
 
 fn screen(xf: &PageXform, info: &DocInfo, page: usize, object: &EditableObject) -> Rect {
     xf.user_rect(info, page, object.rect.map(|v| v as f32))
+}
+
+fn snap_selection_move(
+    selected: &[EditableObject],
+    inventory: &[EditableObject],
+    xf: &PageXform,
+    info: &DocInfo,
+    page: usize,
+    offset: Vec2,
+) -> crate::tools::snap_guides::SnapResult {
+    let union = selected.iter().fold(Rect::NOTHING, |u, o| u.union(screen(xf, info, page, o)));
+    if !union.is_positive() {
+        return crate::tools::snap_guides::SnapResult::default();
+    }
+    let targets = inventory
+        .iter()
+        .filter(|o| !selected.iter().any(|sel| sel.target == o.target))
+        .map(|o| screen(xf, info, page, o))
+        .chain(std::iter::once(xf.rect));
+    crate::tools::snap_guides::snap_rect(union.translate(offset), targets, crate::tools::snap_guides::SNAP_THRESHOLD)
 }
 
 fn single(session: &PageSession, page: usize) -> Option<ObjectTarget> {
@@ -440,16 +464,8 @@ pub(crate) fn object_controls(
         if offset != Vec2::ZERO {
             let shift = ui.input(|i| i.modifiers.shift);
             if !shift {
-                let union = rects.iter().fold(Rect::NOTHING, |u, r| u.union(*r));
-                if union.is_positive()
-                    && let Some(Ok(inventory)) = s.cache.get(&page)
-                {
-                    let targets = inventory
-                        .iter()
-                        .filter(|o| !s.selected.iter().any(|sel| sel.target == o.target))
-                        .map(|o| screen(&xf, info, page, o))
-                        .chain(std::iter::once(xf.rect));
-                    let snap = crate::tools::snap_guides::snap_rect(union.translate(offset), targets, crate::tools::snap_guides::SNAP_THRESHOLD);
+                if let Some(Ok(inventory)) = s.cache.get(&page) {
+                    let snap = snap_selection_move(&s.selected, inventory, &xf, info, page, offset);
                     offset += snap.offset;
                     crate::tools::snap_guides::paint_guides(ui.painter(), &snap.guides, Some(xf.rect));
                     session.objects.snap_offset = snap.offset;
@@ -465,6 +481,7 @@ pub(crate) fn object_controls(
             session.objects.snap_offset = Vec2::ZERO;
             if !session.objects.snap_guides.is_empty() {
                 crate::tools::snap_guides::paint_guides(ui.painter(), &session.objects.snap_guides, Some(xf.rect));
+                session.objects.snap_guides.clear();
             }
         }
         let shown: Vec<BezPath> = rects.iter().map(|r| outline_path(body, r.translate(offset))).collect();
@@ -522,7 +539,7 @@ pub(crate) fn page_parts(
 /// A press of a part [`object_controls`] registered: the objects selected together, or the frame of
 /// the paragraph open for typing, which selects its box and moves it. The drag shows the move; the
 /// release past 3 points returns it as one edit, and one within 3 changes nothing.
-pub(crate) fn objects_press(session: &mut PageSession, doc: &Document, _info: &DocInfo, press: &PagePress, geo: PageGeometry<'_>) -> Option<Edit> {
+pub(crate) fn objects_press(session: &mut PageSession, doc: &Document, info: &DocInfo, press: &PagePress, geo: PageGeometry<'_>) -> Option<Edit> {
     let page = press.page;
     match press.phase {
         PressPhase::Down { .. } => {
@@ -540,16 +557,27 @@ pub(crate) fn objects_press(session: &mut PageSession, doc: &Document, _info: &D
                 session.objects.selected.push(object);
                 leave_single(session);
                 session.pending_page = Some((page, None));
+            } else if session.objects.page == Some(page) && !session.objects.selected.is_empty() {
+                let _ = session.objects.inventory(doc, page);
             }
             None
         }
         PressPhase::Release { start, pos, .. } => {
-            let snap_offset = std::mem::take(&mut session.objects.snap_offset);
+            session.objects.snap_offset = Vec2::ZERO;
             session.objects.snap_guides.clear();
             if start.origin.distance(pos) <= 3.0 || session.pending_edit.is_some() {
                 return None;
             }
             let xf = session.page_xform(page, geo)?;
+            let offset = pos - start.origin;
+            let snap_offset = if !press.mods.shift
+                && offset != Vec2::ZERO
+                && let Ok(inventory) = session.objects.inventory(doc, page)
+            {
+                snap_selection_move(&session.objects.selected, &inventory, &xf, info, page, offset).offset
+            } else {
+                Vec2::ZERO
+            };
             let (a, b) = (xf.screen_to_view(start.origin), xf.screen_to_view(pos + snap_offset));
             match doc.object_move_offset(page, [f64::from(b.0 - a.0), f64::from(b.1 - a.1)]) {
                 Ok(offset) => Some(session.objects.move_by(page, offset)),
@@ -561,7 +589,6 @@ pub(crate) fn objects_press(session: &mut PageSession, doc: &Document, _info: &D
         }
         _ => None,
     }
-    // `info` is the page geometry every press handler takes; the move itself needs none.
 }
 
 /// An arrow key moves the selected objects, else the selected picture, a point (`far`: ten points), as

@@ -29,6 +29,13 @@ pub struct SnapResult {
     pub guides: Vec<GuideLine>,
 }
 
+/// Whether a snap delta `delta` along an axis is allowed given an optional `direction`.
+fn axis_allowed(delta: f32, direction: Option<Vec2>, axis: fn(Vec2) -> f32) -> bool {
+    let Some(dir) = direction else { return true };
+    let d = axis(dir);
+    (d > 0.0 && delta >= 0.0) || (d < 0.0 && delta <= 0.0)
+}
+
 /// Calculate snapping offset and alignment guidelines for `moving` against `targets`.
 ///
 /// If `direction` is specified (e.g. from an arrow-key nudge), snapping only considers
@@ -49,16 +56,8 @@ pub fn snap_rect_directional(moving: Rect, targets: impl IntoIterator<Item = Rec
         for &mx in &moving_xs {
             for &tx in &target_xs {
                 let dx = tx - mx;
-                if let Some(dir) = direction {
-                    if dir.x == 0.0 {
-                        continue;
-                    }
-                    if dir.x > 0.0 && dx < -0.5 {
-                        continue;
-                    }
-                    if dir.x < 0.0 && dx > 0.5 {
-                        continue;
-                    }
+                if !axis_allowed(dx, direction, |v| v.x) {
+                    continue;
                 }
                 let abs_dx = dx.abs();
                 if abs_dx <= threshold && abs_dx < min_abs_dx {
@@ -79,16 +78,8 @@ pub fn snap_rect_directional(moving: Rect, targets: impl IntoIterator<Item = Rec
         for &my in &moving_ys {
             for &ty in &target_ys {
                 let dy = ty - my;
-                if let Some(dir) = direction {
-                    if dir.y == 0.0 {
-                        continue;
-                    }
-                    if dir.y > 0.0 && dy < -0.5 {
-                        continue;
-                    }
-                    if dir.y < 0.0 && dy > 0.5 {
-                        continue;
-                    }
+                if !axis_allowed(dy, direction, |v| v.y) {
+                    continue;
                 }
                 let abs_dy = dy.abs();
                 if abs_dy <= threshold && abs_dy < min_abs_dy {
@@ -296,5 +287,16 @@ mod tests {
         let res = snap_rect_directional(moving, vec![target], 5.0, Some(vec2(1.0, 0.0)));
         assert_eq!(res.offset.y, 0.0);
         assert!(!res.guides.iter().any(|g| matches!(g, GuideLine::Horizontal { .. })));
+    }
+
+    #[test]
+    fn directional_nudge_rejects_small_backward_correction() {
+        let target = Rect::from_min_size(pos2(100.0, 50.0), vec2(50.0, 50.0));
+        // Moving right (+1.0, 0.0) by 0.3 screen pts past target at 100.0 (e.g. 1-pt doc nudge at 0.3x zoom):
+        // dx = -0.3 opposes the movement direction and must be rejected so the nudge is not cancelled.
+        let moving = Rect::from_min_size(pos2(100.3, 50.0), vec2(50.0, 40.0));
+        let res = snap_rect_directional(moving, vec![target], 5.0, Some(vec2(1.0, 0.0)));
+        assert_eq!(res.offset.x, 0.0);
+        assert!(!res.guides.iter().any(|g| matches!(g, GuideLine::Vertical { .. })));
     }
 }
