@@ -8,7 +8,7 @@
 //! - a symbolic font without a standard encoding, and a Type 1 font without one, use the
 //!   program's own built-in encoding, which leaves with the program;
 //! - a symbolic TrueType font reaches glyphs through the program's `cmap` whatever its
-//!   `/Encoding` says (§9.6.5.4);
+//!   `/Encoding` says (§9.6.6.4);
 //! - a font whose `/Differences` names a glyph outside the standard Latin character set
 //!   (Annex D) has codes only its program can resolve;
 //! - a font without `/Widths` would be laid out with the substitute's widths;
@@ -347,8 +347,8 @@ fn classify(doc: &Document, reader: &mut Reader, font: &Dict) -> Result<Candidat
     }
     let symbolic = fd.get(b"Flags").map(|f| doc.resolve(f)).and_then(|f| f.as_int()).is_some_and(|f| f & SYMBOLIC != 0);
     // Without a standard base, an /Encoding dictionary's codes start from the program's own
-    // encoding while it is embedded and from the standard one once it is gone (§9.6.5.1).
-    // A Type 1 font without one uses its program's built-in encoding (§9.6.5.2).
+    // encoding while it is embedded and from the standard one once it is gone (§9.6.6.1).
+    // A Type 1 font without one uses its program's built-in encoding (§9.6.6.2).
     let encoding = font.get(b"Encoding");
     let truetype = font.name(b"Subtype") == Some(&b"TrueType"[..]);
     if !standard_encoding(doc, encoding) {
@@ -380,7 +380,7 @@ fn composite_program_bytes(doc: &Document, reader: &mut Reader, font: &Dict) -> 
     program.and_then(Object::as_ref).and_then(|p| reader.stored_size(doc, p)).unwrap_or(0)
 }
 
-/// A standard encoding, by name or as an encoding dictionary's `/BaseEncoding` (§9.6.5).
+/// A standard encoding, by name or as an encoding dictionary's `/BaseEncoding` (§9.6.6).
 fn standard_encoding(doc: &Document, encoding: Option<&Object>) -> bool {
     let Some(e) = encoding.map(|e| doc.resolve(e)) else { return false };
     let base = match &*e {
@@ -392,7 +392,7 @@ fn standard_encoding(doc: &Document, encoding: Option<&Object>) -> bool {
 }
 
 /// Whether every glyph name an encoding dictionary's `/Differences` gives is one a substitute
-/// font knows (§9.6.5.1, Annex D). A name encoding, or a dictionary without `/Differences`, has none.
+/// font knows (§9.6.6.1, Annex D). A name encoding, or a dictionary without `/Differences`, has none.
 fn standard_differences(doc: &Document, encoding: Option<&Object>) -> bool {
     let Some(e) = encoding.map(|e| doc.resolve(e)) else { return true };
     let Some(d) = e.as_dict() else { return true };
