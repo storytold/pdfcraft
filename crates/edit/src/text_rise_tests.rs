@@ -67,6 +67,19 @@ fn a_rise_that_would_be_lost_when_written_is_refused() {
     }
 }
 
+/// The size the run is drawn at decides, whether the range or the block supplies it.
+#[test]
+fn a_rise_on_a_block_sized_too_small_is_refused() {
+    let mut doc = page("BT /F1 12 Tf 72 700 Td (Say hello world) Tj ET");
+    let mut style = raised(4..9, 7.0, 4.0);
+    style.ranges[0].size = None;
+    style.size = Some(0.012);
+    let result = text::rewrite_block(&mut doc, 0, 0, Some("Say hello world"), &style);
+    assert!(result.as_ref().is_err_and(|e| e.to_string().contains("too small")), "{result:?}");
+    style.size = Some(12.0);
+    assert!(text::rewrite_block(&mut doc, 0, 0, Some("Say hello world"), &style).is_ok(), "a usual block size is kept");
+}
+
 /// A rise written to a small text matrix keeps its height.
 #[test]
 fn a_rise_in_a_small_text_matrix_keeps_its_height() {
