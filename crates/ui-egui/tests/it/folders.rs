@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use crate::support::AppHarness as _;
 use craft::host::{ManualJobs, Picked, ScriptedFiles};
 use craft::ui::shell::PINNED_FILES_SHOWN;
 use egui_kittest::Harness;
@@ -106,8 +105,10 @@ fn a_pinned_folder_lists_its_newest_pdfs_on_home() {
     let folder = dir.path();
     let picked = Picked::Paths(vec![PathBuf::from(&folder)]);
     let mut s = session(ScriptedFiles::answering([picked]), |_| {});
-    s.h.get_by_label("Pin Folder…");
-    assert!(s.h.execute("file.pin_folder"));
+    let hint = s.h.get_by_label_contains("such as where your scanner").rect();
+    let heading = s.h.get_by_role_and_label(egui::accesskit::Role::Heading, "Folders").rect();
+    assert!((hint.left() - heading.left()).abs() <= 1.0, "the instructions align with the heading: {hint:?}, {heading:?}");
+    s.h.get_by_role_and_label(egui::accesskit::Role::Button, "Pin a folder…").click();
     s.settle();
     assert_eq!(s.h.state().pinned.folders, std::slice::from_ref(&folder));
     assert_eq!(listed(&s, &folder), ["newer.PDF", "older.pdf"], "newest first; no text files, hidden files or folders");
