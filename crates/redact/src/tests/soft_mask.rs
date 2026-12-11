@@ -73,10 +73,12 @@ enum Unreadable {
 
 /// A stroke far from the mark paints through a luminosity mask (`/BC [0]`) whose readable group
 /// (object 7) draws, as `/Fm0`, an XObject (object 8) the walk can't read, over [0 0 150 150].
+/// The group's white fill, which lets the stroke show, stays clear of the mark: one under it would
+/// refuse the page on its own.
 fn nested_unreadable(kind: Unreadable) -> Document {
     let group = stream(
         "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Group << /S /Transparency /CS /DeviceGray >> /Resources << /XObject << /Fm0 8 0 R >> >>",
-        b"1 g 0 0 300 300 re f /Fm0 Do",
+        b"1 g 150 150 150 150 re f /Fm0 Do",
     );
     let nested = match kind {
         Unreadable::Undecodable => stream("/Type /XObject /Subtype /Form /BBox [0 0 150 150] /Filter /FlateDecode", b"not deflate data"),
@@ -292,11 +294,11 @@ fn a_form_resource_state_does_not_keep_the_original_group() {
 
 #[test]
 fn a_state_inside_a_surviving_soft_mask_group_does_not_keep_the_original_group() {
-    // GS1's group (object 8) holds no text, so it survives as it is; its own resources list an
-    // unused state naming the original group (object 7).
+    // GS1's group (object 8) draws nothing under the mark, so it survives as it is; its own
+    // resources list an unused state naming the original group (object 7).
     let other = stream(
         "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Group << /S /Transparency /CS /DeviceGray >> /Resources << /ExtGState << /GSI << /SMask << /S /Luminosity /G 7 0 R >> >> >> >>",
-        b"1 g 0 0 300 300 re f",
+        b"1 g 150 150 150 150 re f",
     );
     let group = stream(
         "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Group << /S /Transparency /CS /DeviceGray >> /Resources << /Font << /F1 5 0 R >> >>",
@@ -424,4 +426,130 @@ fn a_tiling_pattern_on_another_page_does_not_keep_the_original_group() {
     apply(&mut doc, None).unwrap();
     let bytes = write_full(&doc, &SaveOptions::default()).unwrap();
     assert!(!bytes.windows(11).any(|w| w == b"SMASKSECRET"), "the original group survived through another page's pattern");
+}
+
+#[test]
+fn a_soft_mask_group_named_through_a_chain_of_references_is_walked() {
+    // `/G 8 0 R`, where object 8 is nothing but `7 0 R`, and object 7 is the group: the renderer
+    // follows the chain and draws the group's text.
+    let group = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Group << /S /Transparency /CS /DeviceGray >> /Resources << /Font << /F1 5 0 R >> >>",
+        b"1 g BT /F1 10 Tf 10 100 Td (SMASKSECRET) Tj ET",
+    );
+    let mut doc = one_page(
+        b"q /GS0 gs 0 0 0.6 rg 0 0 300 300 re f Q",
+        "/ExtGState << /GS0 << /SMask << /S /Luminosity /G 8 0 R >> >> >>",
+        vec![group, b"7 0 R".to_vec()],
+    );
+    assert!(under(&mut doc, 0, &[MARK]) > 0, "verification counts the text of a group named through a chain");
+    mark(&mut doc, 0, &[MARK], "");
+    let r = apply(&mut doc, None).unwrap();
+    assert!(r.glyphs > 0, "{r:?}");
+    let bytes = write_full(&doc, &SaveOptions::default()).unwrap();
+    assert!(!bytes.windows(11).any(|w| w == b"SMASKSECRET"), "the group's text survived through the chain");
+}
+
+#[test]
+fn text_state_set_before_the_gs_does_not_move_the_soft_mask_group_text() {
+    // The renderer draws the group from the initial text state, so a rise the page set before the
+    // `gs` leaves the group's text where it is, under the mark.
+    let group = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Group << /S /Transparency /CS /DeviceGray >> /Resources << /Font << /F1 5 0 R >> >>",
+        b"1 g BT /F1 10 Tf 10 100 Td (SMASKSECRET) Tj ET",
+    );
+    let mut doc = one_page(
+        b"BT 200 Ts ET q /GS0 gs 0 0 0.6 rg 0 0 300 300 re f Q",
+        "/ExtGState << /GS0 << /SMask << /S /Luminosity /G 7 0 R >> >> >>",
+        vec![group],
+    );
+    assert!(under(&mut doc, 0, &[MARK]) > 0, "verification counts the group's text under the mark");
+    mark(&mut doc, 0, &[MARK], "");
+    apply(&mut doc, None).unwrap();
+    let bytes = write_full(&doc, &SaveOptions::default()).unwrap();
+    assert!(!bytes.windows(11).any(|w| w == b"SMASKSECRET"), "the group's text was judged where the page's rise put it");
+}
+
+/// A stroke far from the mark paints through a luminosity mask (`/BC [0]`) whose group draws
+/// `paths`: the white ones let the stroke show.
+fn mask_paths(paths: &[u8]) -> Document {
+    let group = stream("/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Group << /S /Transparency /CS /DeviceGray >>", paths);
+    one_page(
+        b"q /GS1 gs 0 0 0 RG 2 w 200 200 m 280 280 l S Q",
+        "/ExtGState << /GS1 << /SMask << /S /Luminosity /BC [0] /G 7 0 R >> >> >>",
+        vec![group],
+    )
+}
+
+#[test]
+fn a_path_in_a_soft_mask_group_reaching_past_a_mark_refuses_the_page() {
+    // Removed whole, the page-sized white fill would leave the black backdrop and hide the stroke.
+    let mut doc = mask_paths(b"1 g 0 0 300 300 re f");
+    mark(&mut doc, 0, &[MARK], "");
+    assert!(apply(&mut doc, None).is_err(), "the fill went, and with it what the mask lets paint outside the mark");
+
+    // A path all under the mark still goes, and the white fill clear of it stays.
+    let mut doc = mask_paths(b"1 g 150 150 150 150 re f 0 g 10 97 20 10 re f");
+    mark(&mut doc, 0, &[MARK], "");
+    let r = apply(&mut doc, None).unwrap();
+    assert!(r.paths_removed > 0, "{r:?}");
+}
+
+#[test]
+fn a_damaged_resourceless_mask_group_does_not_drop_a_state_it_may_select() {
+    // As `a_state_a_resourceless_mask_group_selects_is_kept`, with page 2's group (object 9)
+    // damaged partway, its `/B gs` past the damage: what it selects can't be told from what
+    // decodes before it, so /B and the original group it masks with may not be dropped.
+    let mut body = b"1 g 0 0 300 300 re f\n%".to_vec();
+    let mut seed = 7u32;
+    body.extend((0..4000).map(|_| {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        b'!' + ((seed >> 16) % 94) as u8
+    }));
+    body.extend_from_slice(b"\n/B gs 1 g 0 0 300 300 re f");
+    let mut damaged = pdfcraft_filters::encode_flate(&body);
+    damaged.truncate(damaged.len() / 2);
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 8 0 R] /Count 2 /Resources << /Font << /F1 5 0 R >> /ExtGState << /A << /SMask << /S /Luminosity /G 9 0 R >> >> /B << /SMask << /S /Luminosity /G 7 0 R >> >> >> >> >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+        stream("", b"q /B gs 0 0 0.6 rg 0 0 300 300 re f Q"),
+        FONT.replace("95 0 R", "6 0 R").into_bytes(),
+        widths(),
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Group << /S /Transparency /CS /DeviceGray >> /Resources << /Font << /F1 5 0 R >> >>",
+            b"1 g BT /F1 10 Tf 10 100 Td (SMASKSECRET) Tj ET",
+        ),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 10 0 R >>".to_vec(),
+        stream("/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Group << /S /Transparency /CS /DeviceGray >> /Filter /FlateDecode", &damaged),
+        stream("", b"q /A gs 0 0 0.6 rg 0 0 300 300 re f Q"),
+    ]);
+    mark(&mut doc, 0, &[MARK], "");
+    // Refusing the page is safe; succeeding is only if page 2's mask keeps what it may select.
+    let kept = apply(&mut doc, None).is_err() || write_full(&doc, &SaveOptions::default()).unwrap().windows(11).any(|w| w == b"SMASKSECRET");
+    assert!(kept, "the state page 2's damaged group may select was dropped on what decoded before the damage");
+}
+
+#[test]
+fn an_image_another_selected_mask_group_draws_keeps_its_page_resource() {
+    // Two masks whose groups (objects 7 and 8) have no /Resources of their own, so draw `/Im0`
+    // (object 9) through the page's. Group 7 draws it under the mark, where it goes; group 8 draws
+    // it far from the mark, where it stays, so the page's /Im0 must stay for group 8.
+    const KEPT: &[u8; 16] = b"KEEP-MASK-PIXELS";
+    let first =
+        stream("/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Group << /S /Transparency /CS /DeviceGray >>", b"q 20 0 0 10 10 97 cm /Im0 Do Q");
+    let second = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Group << /S /Transparency /CS /DeviceGray >>",
+        b"q 20 0 0 20 200 200 cm /Im0 Do Q",
+    );
+    let image = stream("/Type /XObject /Subtype /Image /Width 16 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", KEPT);
+    let mut doc = one_page(
+        b"q /GA gs 0 0 0.6 rg 200 200 50 50 re f Q q /GB gs 0 0 0.6 rg 200 200 50 50 re f Q",
+        "/ExtGState << /GA << /SMask << /S /Luminosity /G 7 0 R >> >> /GB << /SMask << /S /Luminosity /G 8 0 R >> >> >> /XObject << /Im0 9 0 R >>",
+        vec![first, second, image],
+    );
+    mark(&mut doc, 0, &[MARK], "");
+    let r = apply(&mut doc, None).unwrap();
+    assert!(r.images_removed > 0, "{r:?}");
+    let bytes = write_full(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
+    assert!(bytes.windows(KEPT.len()).any(|w| w == KEPT), "group 8 lost the image it draws outside the mark");
 }

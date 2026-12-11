@@ -336,11 +336,11 @@ impl<'a> Scope<'a> {
         self.rects.iter().any(|r| contains(*r, b, 0.01))
     }
 
-    /// Whether an image with bounds `b` lies under a mark everywhere removing it would change what
-    /// shows. In a soft mask's group that is only the part of it that can show: outside the page
-    /// or the group's box, the mask is the same with the image or without it. Elsewhere the whole
-    /// image counts.
-    fn image_covered(&self, b: [f64; 4]) -> bool {
+    /// Whether an image, or a path in a soft mask's group, with bounds `b` lies under a mark
+    /// everywhere removing it would change what shows. In a soft mask's group that is only the part
+    /// of it that can show: outside the page or the group's box, the mask is the same with it or
+    /// without it. Elsewhere the whole of it counts.
+    fn paint_covered(&self, b: [f64; 4]) -> bool {
         let Some(s) = self.mask_shows else { return self.covered(b) };
         if !b.iter().all(|v| v.is_finite()) {
             return false;
@@ -440,26 +440,32 @@ fn uses_patterns(out: &mut Output, gs: &Gs, fills: bool, strokes: bool) {
 
 /// Process a scope's content streams (state flows from one stream to the next).
 pub(crate) fn process(doc: &mut Document, scope: &mut Scope<'_>, streams: &[Vec<u8>], resources: &Dict, ctm: Matrix) -> Output {
-    let gs = Gs {
-        ctm,
-        font: Rc::new(Metrics::fallback()),
-        vertical: false,
-        size: 0.0,
-        char_spacing: 0.0,
-        word_spacing: 0.0,
-        render_mode: 0,
-        scale: 1.0,
-        leading: 0.0,
-        rise: 0.0,
-        line_width: 1.0,
-        miter_limit: 10.0,
-        line_join: 0,
-        line_cap: 0,
-        fill_pattern: None,
-        stroke_pattern: None,
-        type3_inherits: false,
-    };
-    process_from(doc, scope, streams, resources, gs)
+    process_from(doc, scope, streams, resources, Gs::initial(ctm))
+}
+
+impl Gs {
+    /// The graphics state a page's content starts with, at `ctm`.
+    fn initial(ctm: Matrix) -> Self {
+        Self {
+            ctm,
+            font: Rc::new(Metrics::fallback()),
+            vertical: false,
+            size: 0.0,
+            char_spacing: 0.0,
+            word_spacing: 0.0,
+            render_mode: 0,
+            scale: 1.0,
+            leading: 0.0,
+            rise: 0.0,
+            line_width: 1.0,
+            miter_limit: 10.0,
+            line_join: 0,
+            line_cap: 0,
+            fill_pattern: None,
+            stroke_pattern: None,
+            type3_inherits: false,
+        }
+    }
 }
 
 /// [`process`] from graphics state `gs`: a form XObject starts with its caller's, text state
@@ -748,6 +754,19 @@ impl Walk {
             return;
         }
         let b = bbox.unwrap_or_default();
+        // In a soft mask's group the path shapes the mask wherever it reaches: removed whole, it
+        // would change what the mask lets paint outside the mark too, so the page is refused
+        // unless all of it that can show is under a mark, as for an image there (#7884).
+        if scope.in_mask && !scope.paint_covered(b) {
+            self.out.error.get_or_insert(CosError::Syntax {
+                offset: 0,
+                detail: "a path in a soft mask's group reaches past a mark, and removing it would change the mask outside the mark".into(),
+            });
+            piece.ops.extend(body);
+            piece.ops.extend(pending);
+            piece.ops.push(op);
+            return;
+        }
         piece.changed = true;
         scope.report.paths_removed += 1;
         if scope.covered(path_box.unwrap_or(b)) && clips {
@@ -946,7 +965,7 @@ impl Walk {
             out.residue += 1;
             return Some(op);
         }
-        if scope.in_mask && !scope.image_covered(b) {
+        if scope.in_mask && !scope.paint_covered(b) {
             out.error = Some(CosError::Syntax {
                 offset: 0,
                 detail:
@@ -999,7 +1018,21 @@ impl Walk {
         let Some(name) = op.last_name().map(<[u8]>::to_vec) else { return op };
         let Some(state) = self.ext_gstates.get(&name).and_then(|s| doc.resolve(s).as_dict().cloned()) else { return op };
         let Some(mut mask) = state.get(b"SMask").and_then(|m| doc.resolve(m).as_dict().cloned()) else { return op };
-        let Some(group) = mask.get(b"G").and_then(Object::as_ref) else { return op };
+        let Some(named) = mask.get(b"G").and_then(Object::as_ref) else { return op };
+        // The group may be named through objects that are nothing but a reference to the next, as
+        // the renderer follows them. One past the hops followed isn't drawn, but its content stays
+        // in the file unread: apply refuses the page, and verifying counts it.
+        let Some(group) = prune::referent(doc, named) else {
+            if scope.mode == Mode::Apply {
+                self.out.error.get_or_insert(CosError::Syntax {
+                    offset: 0,
+                    detail: "a soft mask's group is named through too many references to be read, so what it draws can't be removed".into(),
+                });
+            } else {
+                self.out.residue += 1;
+            }
+            return op;
+        };
         // The group drawn under a name of its own, so the form walk reads it as any `Do` it meets.
         const GROUP: &[u8] = b"PCSoftMaskGroup";
         let mut held = Dict::new();
@@ -1008,7 +1041,10 @@ impl Walk {
         let mut inner = Output::default();
         let shows = mask_shows(doc, group, &self.gs.ctm, scope.mask_shows.or(scope.page_box));
         let outer = (std::mem::replace(&mut scope.in_mask, true), std::mem::replace(&mut scope.mask_shows, shows));
-        let walked = xobject(doc, scope, &draw, &self.gs, resources, &mut held, &mut inner);
+        // Unlike a form drawn with `Do`, the group starts from the initial graphics state, text
+        // state included, at the CTM in force at the `gs`, as the renderer draws it: text rise or
+        // spacing set on the page before the `gs` doesn't move the group's text.
+        let walked = xobject(doc, scope, &draw, &Gs::initial(self.gs.ctm), resources, &mut held, &mut inner);
         (scope.in_mask, scope.mask_shows) = outer;
         // What the walk found, as for a form; the new XObject name is not this scope's.
         self.out.residue += inner.residue;
@@ -1311,7 +1347,7 @@ fn image_xobject(
     if !scope.hits(b) || scope.mode == Mode::Verify {
         return None;
     }
-    if scope.image_covered(b) {
+    if scope.paint_covered(b) {
         scope.report.images_removed += 1;
         out.replaced.push(name);
         out.doomed.push(r);
