@@ -358,7 +358,11 @@ impl PdfCraftApp {
     fn undo_in_page_box(&mut self) -> bool {
         let Some(view) = self.active.and_then(|i| self.views.get_mut(i)) else { return false };
         if let Some(ed) = view.session.line_editor.as_mut().filter(|ed| ed.has_unsaved_text()) {
-            return step_typing(&mut ed.history, &mut ed.text, &mut ed.selection, &mut ed.look.aligns, Step::Undo);
+            let stepped = step_typing(&mut ed.history, &mut ed.text, &mut ed.selection, &mut ed.look.aligns, Step::Undo);
+            if stepped {
+                ed.drop_pending_rise();
+            }
+            return stepped;
         }
         if let Some(d) = view.session.content.draft.as_mut().filter(|d| d.has_unapplied_typing()) {
             return step_typing(&mut d.history, &mut d.text, &mut d.selection, &mut d.style.aligns, Step::Undo);
@@ -386,7 +390,11 @@ impl PdfCraftApp {
     fn redo_in_page_box(&mut self) -> bool {
         let Some(view) = self.active.and_then(|i| self.views.get_mut(i)) else { return false };
         if let Some(ed) = view.session.line_editor.as_mut() {
-            return step_typing(&mut ed.history, &mut ed.text, &mut ed.selection, &mut ed.look.aligns, Step::Redo) || ed.has_unsaved_text();
+            let stepped = step_typing(&mut ed.history, &mut ed.text, &mut ed.selection, &mut ed.look.aligns, Step::Redo);
+            if stepped {
+                ed.drop_pending_rise();
+            }
+            return stepped || ed.has_unsaved_text();
         }
         if let Some(d) = view.session.content.draft.as_mut() {
             return step_typing(&mut d.history, &mut d.text, &mut d.selection, &mut d.style.aligns, Step::Redo) || d.has_unapplied_typing();

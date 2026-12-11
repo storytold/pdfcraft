@@ -515,6 +515,12 @@ impl LineEditor {
         changed
     }
 
+    /// The text changed: a Superscript or Subscript a refused edit left pending named bytes of the
+    /// old text, so it is dropped.
+    pub(crate) fn drop_pending_rise(&mut self) {
+        self.rise.clear();
+    }
+
     /// An explicit size commit also normalizes a mixed selection to the displayed value.
     pub(crate) fn choose_size(&mut self, size: f64) {
         self.look.size = size;
@@ -1227,6 +1233,7 @@ impl TextEditorHost for ParagraphHost<'_> {
         let before = self.ed.text.clone();
         let bytes = byte_of(&before, range.start)..byte_of(&before, range.end);
         self.ed.text.replace_range(bytes, text);
+        self.ed.drop_pending_rise();
         let caret = range.start + text.chars().count();
         // Rows aligned on their own keep their alignment; the caret, at the edit's end, says which of
         // two same rows changed.
@@ -1651,6 +1658,40 @@ mod tests {
         ed.applied();
         assert!(!ed.changes_with(&ed.text.clone()), "applied, nothing is pending");
         assert!(ed.style().ranges.is_empty(), "{:?}", ed.style().ranges);
+    }
+
+    /// A script a refused edit left pending names bytes of the old text: typing, Undo and Redo
+    /// drop it, so the new text can be applied.
+    #[test]
+    fn changing_the_text_drops_a_pending_script() {
+        let (mut app, mut ed) = preview_app();
+        let doc = app.session.get(app.views[0].id).unwrap();
+        ed.source = Some((doc.text_blocks(0).remove(0), doc.text_lines(0)));
+        let raise = |ed: &mut LineEditor| {
+            ed.selection = None;
+            assert!(ed.toggle_rise(pdfcraft_engine::text_script::Script::Super));
+        };
+        raise(&mut ed);
+        let ctx = egui::Context::default();
+        let faces = BTreeMap::new();
+        let view = CanvasView::new(Rect::NOTHING, Point::ORIGIN, 1.0);
+        let mut host = ParagraphHost { ctx: &ctx, ed: &mut ed, faces: &faces, view, scale: 1.0, width: 400.0, origin: Pos2::ZERO, galley: None };
+        host.replace(0..8, "", EditKind::Deleted);
+        assert_eq!(ed.text, "text");
+        assert!(ed.rise.is_empty(), "typing: {:?}", ed.rise);
+
+        raise(&mut ed);
+        app.views[0].session.line_editor = Some(ed);
+        app.undo(&ctx);
+        let ed = app.views[0].session.line_editor.as_mut().unwrap();
+        assert_eq!(ed.text, "Preview text");
+        assert!(ed.rise.is_empty(), "Undo: {:?}", ed.rise);
+
+        raise(ed);
+        app.redo(&ctx);
+        let ed = app.views[0].session.line_editor.as_ref().unwrap();
+        assert_eq!(ed.text, "text");
+        assert!(ed.rise.is_empty(), "Redo: {:?}", ed.rise);
     }
 
     #[test]
