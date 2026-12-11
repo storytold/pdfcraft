@@ -73,21 +73,32 @@ impl Automation {
         let mut targets = Vec::with_capacity(files.len());
         let mut passwords = Vec::with_capacity(files.len());
         for entry in files {
-            let input = entry
+            let obj = entry.as_object().ok_or_else(|| ToolError::InvalidArgs("each file entry must be an object".into()))?;
+            for key in obj.keys() {
+                if !matches!(key.as_str(), "input" | "output" | "password") {
+                    return Err(ToolError::InvalidArgs(format!("unknown file entry argument: {key}")));
+                }
+            }
+            let input = obj
                 .get("input")
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| ToolError::InvalidArgs("each file needs a non-empty input path".into()))?;
-            let output = entry
+            let output = obj
                 .get("output")
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| ToolError::InvalidArgs("each file needs a non-empty output path".into()))?;
+            let password = match obj.get("password") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) => Some(s.clone()),
+                Some(_) => return Err(ToolError::InvalidArgs("file entry password must be a string".into())),
+            };
             let source = self.resolve_for(input, file_access::Access::Read, true)?;
             let target = self.resolve(output, true)?;
             sources.push((input.to_string(), source));
             targets.push((output.to_string(), target));
-            passwords.push(entry.get("password").and_then(Value::as_str).map(str::to_owned));
+            passwords.push(password);
         }
         let eligible_targets: Vec<(String, PathBuf)> = targets.iter().filter(|(_, p)| p.parent().is_some_and(Path::is_dir)).cloned().collect();
         check_unique_outputs(&eligible_targets, dry_run)?;
@@ -117,13 +128,18 @@ impl Automation {
                 results.push(json!({"input": input_name, "output": output_name, "status": "error", "error": format!("output directory does not exist: {}", parent.display())}));
                 continue;
             }
-            let size = match std::fs::metadata(input_path) {
-                Ok(meta) => meta.len(),
+            let meta = match std::fs::metadata(input_path) {
+                Ok(meta) => meta,
                 Err(error) => {
                     results.push(json!({"input": input_name, "output": output_name, "status": "error", "error": error.to_string()}));
                     continue;
                 }
             };
+            if !meta.is_file() {
+                results.push(json!({"input": input_name, "output": output_name, "status": "error", "error": format!("input is not a regular file: {input_name}")}));
+                continue;
+            }
+            let size = meta.len();
             let Some(next_in) = input_bytes.checked_add(size).filter(|total| *total <= HEADER_FOOTER_MAX_BYTES) else {
                 results.push(json!({"input": input_name, "output": output_name, "status": "error", "error": "combined input exceeds the 512 MiB safety limit"}));
                 continue;

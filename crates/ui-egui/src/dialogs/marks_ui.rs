@@ -1319,7 +1319,7 @@ impl PdfCraftApp {
                 .extra_buttons(if kind == MarkKind::HeaderFooter {
                     let mut buttons =
                         vec![("insert.page".to_string(), tl!("Insert Page Number").into()), ("insert.date".to_string(), tl!("Insert Date").into())];
-                    if !replace {
+                    if !replace && !cfg!(target_arch = "wasm32") {
                         buttons.push(("apply.multiple".to_string(), tl!("Apply to Multiple Files…").into()));
                     }
                     buttons

@@ -4699,6 +4699,65 @@ fn doc_header_footer_multi_reports_missing_paths_per_file_and_normalizes_collisi
 }
 
 #[test]
+fn doc_header_footer_multi_validates_margins_entry_keys_and_non_regular_inputs() {
+    let dir = workdir("hf-multi-strict");
+    std::fs::write(dir.join("one.pdf"), fixture(1)).unwrap();
+    std::fs::create_dir(dir.join("subdir")).unwrap();
+    let mut a = auto(&dir);
+
+    for bad_margins in [json!("36"), json!([36, 36]), json!([36, "bad", 36, 36])] {
+        let e = err(
+            &mut a,
+            "doc_header_footer_multi",
+            json!({
+                "files": [{ "input": "one.pdf", "output": "m-out.pdf" }],
+                "header_center": "Header",
+                "margins": bad_margins
+            }),
+        );
+        assert!(matches!(e, ToolError::InvalidArgs(_)), "expected InvalidArgs for margins {bad_margins}: {e:?}");
+    }
+
+    let typo_key = err(
+        &mut a,
+        "doc_header_footer_multi",
+        json!({
+            "files": [{ "input": "one.pdf", "output": "k-out.pdf", "pasword": "secret" }],
+            "header_center": "Header"
+        }),
+    );
+    assert!(matches!(typo_key, ToolError::InvalidArgs(_)), "{typo_key:?}");
+
+    let bad_pw = err(
+        &mut a,
+        "doc_header_footer_multi",
+        json!({
+            "files": [{ "input": "one.pdf", "output": "pw-out.pdf", "password": 123 }],
+            "header_center": "Header"
+        }),
+    );
+    assert!(matches!(bad_pw, ToolError::InvalidArgs(_)), "{bad_pw:?}");
+
+    let non_regular = ok(
+        &mut a,
+        "doc_header_footer_multi",
+        json!({
+            "files": [
+                { "input": "subdir", "output": "sub-out.pdf" },
+                { "input": "one.pdf", "output": "one-out.pdf" }
+            ],
+            "header_center": "Header"
+        }),
+    );
+    assert_eq!(non_regular["completed"], 1, "{non_regular}");
+    assert_eq!(non_regular["failed"], 1, "{non_regular}");
+    assert_eq!(non_regular["files"][0]["status"], "error");
+    assert!(non_regular["files"][0]["error"].as_str().unwrap_or("").contains("regular file"), "{non_regular}");
+    assert_eq!(non_regular["files"][1]["status"], "ok");
+    assert!(dir.join("one-out.pdf").exists());
+}
+
+#[test]
 fn a_shrinking_header_and_footer_moves_the_page_content_out_of_their_way_through_tools() {
     let dir = workdir("hf-shrink");
     let mut a = auto(&dir);

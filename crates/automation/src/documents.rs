@@ -90,9 +90,16 @@ pub(crate) fn parse_header_footer_settings(a: &Args) -> Result<pdfcraft_engine::
         }
     };
     hf.color = a.opt_str("color")?.map(comments::parse_color).transpose()?.unwrap_or(hf.color);
-    if let Some(m) = a.get("margins").and_then(Value::as_array) {
-        let m: Vec<f64> = m.iter().filter_map(Value::as_f64).collect();
-        hf.margins = <[f64; 4]>::try_from(m).map_err(|_| ToolError::InvalidArgs("margins must be 4 numbers".into()))?;
+    if let Some(raw) = a.get("margins") {
+        let arr = raw.as_array().ok_or_else(|| ToolError::InvalidArgs("margins must be an array of 4 numbers".into()))?;
+        if arr.len() != 4 {
+            return Err(ToolError::InvalidArgs("margins must be 4 numbers".into()));
+        }
+        let mut margins = [0.0f64; 4];
+        for (slot, val) in margins.iter_mut().zip(arr) {
+            *slot = val.as_f64().filter(|n| n.is_finite()).ok_or_else(|| ToolError::InvalidArgs("margins must be 4 numbers".into()))?;
+        }
+        hf.margins = margins;
     }
     if let Some(s) = a.opt_int("start_number")? {
         hf.start_number = s.clamp(1, u32::MAX as i64) as u32;
