@@ -30,6 +30,23 @@ fn the_all_tools_heading_aligns_with_its_list_on_home() {
 }
 
 #[test]
+fn the_command_search_and_document_buttons_follow_the_window_edge() {
+    let mut h = harness(egui::vec2(1200.0, 800.0));
+    for width in [1200.0, 1560.0] {
+        h.set_size(egui::vec2(width, 800.0));
+        h.run_steps(4);
+        let search = h.get_by_label("Find tools and commands").rect();
+        let info = h.get_by_role_and_label(Role::Button, "Document properties…").rect();
+        let save = h.get_by_role_and_label(Role::Button, "Save").rect();
+        let print = h.get_by_role_and_label(Role::Button, "Print…").rect();
+        let panel = h.get_by_role_and_label(Role::TabPanel, "All tools").rect();
+        assert!(search.bottom() <= panel.top(), "the dock clips the search: {search:?}, {panel:?}");
+        assert!(search.right() <= info.left() && info.right() <= save.left() && save.right() <= print.left());
+        assert!((0.0..print.width()).contains(&(width - print.right())), "Print stays at the end of the row at {width}: {print:?}");
+    }
+}
+
+#[test]
 fn at_the_minimum_width_the_menus_the_modes_and_search_stay_reachable() {
     let h = harness(egui::vec2(MIN_WINDOW_SIZE[0], MIN_WINDOW_SIZE[1]));
     let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(MIN_WINDOW_SIZE[0], MIN_WINDOW_SIZE[1]));
