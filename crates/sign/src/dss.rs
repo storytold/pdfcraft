@@ -26,7 +26,8 @@ fn vri_key(contents: &[u8]) -> String {
 
 /// Merge `evidence` into the catalog's `/DSS` (deduplicating byte-identical blobs against any
 /// existing store), add `/VRI` entries for every signature in the file, and return the file
-/// written incrementally.
+/// written incrementally. What the store already lists stays listed, by the same objects, so a
+/// signature that covers the store is not broken by the update.
 pub fn embed(doc: &Document, evidence: &Evidence) -> Result<Vec<u8>, SignError> {
     let mut doc = doc.clone();
     let root = doc.root().ok_or_else(|| SignError::Pdf("the document has no catalog".into()))?;
@@ -44,11 +45,18 @@ pub fn embed(doc: &Document, evidence: &Evidence) -> Result<Vec<u8>, SignError> 
         pull(&doc, d, b"OCSPs", &mut ocsps, &mut budget, &mut decoded)?;
         pull(&doc, d, b"CRLs", &mut crls, &mut budget, &mut decoded)?;
     }
+    // What the store lists now, each entry as it is: a signature that covers the store keeps
+    // every one of them, so the update lists them again rather than copies of their bytes.
+    let listed = |key: &[u8]| -> Vec<Object> {
+        existing.as_ref().and_then(|d| d.get(key)).map(|o| doc.resolve(o)).and_then(|o| o.as_array().cloned()).unwrap_or_default()
+    };
+    let (mut cert_refs, mut ocsp_refs, mut crl_refs) = (listed(b"Certs"), listed(b"OCSPs"), listed(b"CRLs"));
     let add = |list: &mut Vec<Vec<u8>>, blob: &[u8]| {
         if !list.iter().any(|b| b.as_slice() == blob) {
             list.push(blob.to_vec());
         }
     };
+    let held = (certs.len(), ocsps.len(), crls.len());
     for c in &evidence.certs {
         add(&mut certs, c);
     }
@@ -61,14 +69,19 @@ pub fn embed(doc: &Document, evidence: &Evidence) -> Result<Vec<u8>, SignError> 
     if certs.is_empty() && ocsps.is_empty() && crls.is_empty() {
         return Err(SignError::Pdf("no evidence to embed".into()));
     }
-    // New objects for everything we are adding; VRI points at the union.
-    let cert_refs: Vec<Object> = certs.iter().map(|c| Object::Ref(embed_stream(&mut doc, c))).collect();
-    let ocsp_refs: Vec<Object> = ocsps.iter().map(|o| Object::Ref(embed_stream(&mut doc, o))).collect();
-    let crl_refs: Vec<Object> = crls.iter().map(|c| Object::Ref(embed_stream(&mut doc, c))).collect();
+    // New objects for what we are adding, after what the store already lists; VRI points at the
+    // union.
+    cert_refs.extend(certs[held.0..].iter().map(|c| Object::Ref(embed_stream(&mut doc, c))));
+    ocsp_refs.extend(ocsps[held.1..].iter().map(|o| Object::Ref(embed_stream(&mut doc, o))));
+    crl_refs.extend(crls[held.2..].iter().map(|c| Object::Ref(embed_stream(&mut doc, c))));
 
-    let mut dss = Dict::new();
-    dss.set(b"Type".to_vec(), Object::name("DSS"));
-    dss.set(b"Filter".to_vec(), Object::name("Adobe.PPKLite"));
+    // The store's other entries are kept as they are; the lists and `/VRI` are written below.
+    let mut dss = existing.clone().unwrap_or_default();
+    for (key, value) in [(&b"Type"[..], "DSS"), (b"Filter", "Adobe.PPKLite")] {
+        if !dss.contains(key) {
+            dss.set(key.to_vec(), Object::name(value));
+        }
+    }
     // Each list is one indirect array the store and every signature's VRI entry point to, so the
     // output does not grow with signatures times evidence.
     let cert_list = Object::Ref(doc.add(Object::Array(cert_refs)));

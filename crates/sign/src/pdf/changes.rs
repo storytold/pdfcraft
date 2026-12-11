@@ -204,17 +204,34 @@ fn signed_appearances(old: &Document, placed: &HashSet<u32>, pages: &HashSet<u32
 /// (a writer may leave a field out of `/Fields`; its widgets still show it). Bounded: past the
 /// bound the rest is left out, and a change to it is refused rather than judged as a field's.
 fn signed_fields(old: &Document, placed: &HashSet<u32>) -> HashSet<u32> {
+    field_tree(old, placed).0
+}
+
+/// [`signed_fields`], and how many `/Kids` entries the walk read. A `/Kids` array of its own is
+/// read once, however many fields list it: fields sharing one long array would otherwise cost
+/// fields × entries (review of #7041), and every entry of it is on the walk after the first read.
+fn field_tree(old: &Document, placed: &HashSet<u32>) -> (HashSet<u32>, usize) {
     const MAX_FIELDS: usize = 100_000;
     let mut fields = HashSet::new();
+    let mut kids_read = HashSet::new();
+    let mut read = 0;
     let mut stack: Vec<ObjRef> = acroform(old).map(|form| refs(old, form.get(b"Fields"))).unwrap_or_default();
     while let Some(r) = stack.pop() {
         if fields.len() >= MAX_FIELDS {
-            return fields;
+            return (fields, read);
         }
         if !fields.insert(r.num) {
             continue;
         }
-        stack.extend(refs(old, old.get(r).as_dict().and_then(|d| d.get(b"Kids"))));
+        let kids = old.get(r).as_dict().and_then(|d| d.get(b"Kids").cloned());
+        if let Some(Object::Ref(k)) = &kids
+            && !kids_read.insert(k.num)
+        {
+            continue;
+        }
+        let more = refs(old, kids.as_ref());
+        read += more.len();
+        stack.extend(more);
     }
     for num in placed {
         let mut cur =
@@ -228,7 +245,7 @@ fn signed_fields(old: &Document, placed: &HashSet<u32>) -> HashSet<u32> {
             cur = old.get(r).as_dict().and_then(|d| d.get(b"Parent").and_then(Object::as_ref));
         }
     }
-    fields
+    (fields, read)
 }
 
 /// One object a later revision changed or added, with what it was when signed (`None` for a new
@@ -1117,7 +1134,7 @@ fn fields_kind(doc: &Document, old: &Document, ends: &RevisionEnds, was: Option<
     if lost_entries(doc, old, was, now) {
         return kind::OTHER;
     }
-    let old_fields = refs(old, was);
+    let old_fields: HashSet<ObjRef> = refs(old, was).into_iter().collect();
     let signs = |r: &ObjRef| doc.get(*r).as_dict().is_some_and(|d| gains_signature(doc, old, ends, r.num, d, None));
     if !refs(doc, now).iter().filter(|r| !old_fields.contains(r)).all(signs) {
         return kind::COMMENTS;
@@ -1589,6 +1606,26 @@ mod tests {
         }
         out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R {trailer_extra} >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
         out
+    }
+
+    /// Fields that all list one `/Kids` array of their own (object 3, which lists them): the walk
+    /// finds every field and reads the array once, not once per field that lists it (review of
+    /// #7041).
+    #[test]
+    fn fields_sharing_one_kids_array_read_it_once() {
+        let n: u32 = 300;
+        let kids: Vec<String> = (4..4 + n).map(|num| format!("{num} 0 R")).collect();
+        let mut objs = vec![
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".to_string(),
+            "<< /Type /Pages /Kids [] /Count 0 >>".to_string(),
+            format!("[{}]", kids.join(" ")),
+        ];
+        objs.extend((0..n).map(|i| format!("<< /T (f{i}) /Kids 3 0 R >>")));
+        let objs: Vec<&str> = objs.iter().map(String::as_str).collect();
+        let old = Document::open(Arc::new(pdf(&objs, ""))).unwrap();
+        let (fields, read) = field_tree(&old, &HashSet::new());
+        assert!((4..4 + n).all(|num| fields.contains(&num)), "every field is found");
+        assert!(read <= kids.len(), "{read} entries read for one array of {}", kids.len());
     }
 
     /// A P=1 signed revision whose catalog `/Perms` and trailer `/Info` are one indirect

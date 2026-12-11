@@ -4,7 +4,8 @@ use super::locks::{LockScope, Locked, lock_scope};
 use super::operations::judge_changes;
 use super::types::{Detail, Fill, Modification, Status, TrustSource, TrustStore, kind};
 use super::{
-    Certificate, Dict, DigestAlg, Document, HashSet, ObjRef, Object, SignError, SignatureInfo, SignedData, Time, build_chain, build_chain_noted,
+    Certificate, Dict, DigestAlg, Document, HashMap, HashSet, ObjRef, Object, SignError, SignatureInfo, SignedData, Time, build_chain,
+    build_chain_noted,
 };
 
 /// Inputs and output target for validating one signature or document timestamp. `field` is the
@@ -126,22 +127,79 @@ fn find_sig_in_revision(rev: &Document, field: Option<&Field>, stamp_ref: Option
     }
 }
 
+/// The ends of the revisions before the last that [`earliest_signed_dict`] looks in, oldest first.
+fn earlier_ends(doc: &Document, bytes: &[u8]) -> Vec<usize> {
+    let ends = doc.revision_ends();
+    let before_last = &ends[..ends.len().saturating_sub(1)];
+    before_last.iter().copied().filter(|&end| end < bytes.len() && !whole_file(bytes, end)).collect()
+}
+
 /// The revision in which this signature or timestamp first appeared (when an earlier revision
 /// already holds it), or the current document.
 fn earliest_signed_dict(context: &SignatureValidation<'_>, v: &Dict) -> (Document, Dict) {
-    let ends = context.doc.revision_ends();
-    if ends.len() > 1 {
-        for &end in &ends[..ends.len() - 1] {
-            if end < context.bytes.len()
-                && !whole_file(context.bytes, end)
-                && let Some(old) = context.cache.revision(context.doc, context.bytes, end)
-                && let Some(old_v) = find_sig_in_revision(&old, context.field, context.stamp_ref)
-            {
-                return (old, old_v);
-            }
+    for end in earlier_ends(context.doc, context.bytes) {
+        if let Some(old) = context.cache.revision(context.doc, context.bytes, end)
+            && let Some(old_v) = find_sig_in_revision(&old, context.field, context.stamp_ref)
+        {
+            return (old, old_v);
         }
     }
     (context.doc.clone(), v.clone())
+}
+
+/// Which fields held a signature in a revision that validating them reads: the earlier ones
+/// [`earliest_signed_dict`] looks in, and the one a value's byte range covers. Validation reads a
+/// field only to find the signature it held there, so the verdict on a field that held none in
+/// any of them is the same for every such field that names one value, and may be shared. Any
+/// other field's verdict is its own: whether it held this signature when signed decides it
+/// (#5175, #7041). Each revision's fields are read once, when first asked about.
+pub(super) struct HeldBefore<'a> {
+    doc: &'a Document,
+    bytes: &'a [u8],
+    cache: &'a DigestCache,
+    earlier: Option<Vec<usize>>,
+    /// By revision end: the fields holding a signature there, by [`same_field`]'s identity (the
+    /// object, or the name of a field with none). Two fields of one identity are both in it,
+    /// though [`same_field`] matches neither: such a field is judged on its own, which is exact.
+    signed: HashMap<usize, HashSet<FieldIdentity>>,
+}
+
+/// A field as [`same_field`] tells fields apart: its object, or the name of a field with none.
+type FieldIdentity = (Option<ObjRef>, Option<String>);
+
+impl<'a> HeldBefore<'a> {
+    pub(super) fn new(doc: &'a Document, bytes: &'a [u8], cache: &'a DigestCache) -> Self {
+        Self { doc, bytes, cache, earlier: None, signed: HashMap::new() }
+    }
+
+    fn identity(f: &Field) -> FieldIdentity {
+        match f.r {
+            Some(r) => (Some(r), None),
+            None => (None, Some(f.name.clone())),
+        }
+    }
+
+    /// Whether field `f`, whose value is the signature dictionary `v`, held a signature in a
+    /// revision that validating it reads.
+    pub(super) fn any(&mut self, f: &Field, v: &Dict) -> bool {
+        let (doc, bytes, cache) = (self.doc, self.bytes, self.cache);
+        let covered = nums(doc, v, b"ByteRange")
+            .filter(|b| b.len() == 4 && b.iter().all(|x| *x >= 0.0))
+            .and_then(|b| (b[2] as usize).checked_add(b[3] as usize))
+            .filter(|&end| end <= bytes.len() && !whole_file(bytes, end));
+        let earlier = self.earlier.get_or_insert_with(|| earlier_ends(doc, bytes));
+        let ends: Vec<usize> = earlier.iter().copied().chain(covered).collect();
+        let id = Self::identity(f);
+        ends.into_iter().any(|end| {
+            self.signed
+                .entry(end)
+                .or_insert_with(|| {
+                    let Some(old) = cache.revision(doc, bytes, end) else { return HashSet::new() };
+                    sig_fields(&old).iter().filter(|of| of.signature(&old).is_some()).map(Self::identity).collect()
+                })
+                .contains(&id)
+        })
+    }
 }
 
 /// Validate a signature field's dictionary `v` and record the verdict in `context.info`.

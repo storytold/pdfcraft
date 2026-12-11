@@ -2464,6 +2464,68 @@ fn a_signed_store_may_grow_but_not_lose_or_swap_entries() {
     }
 }
 
+/// PdfCraft refreshing a store the signature covers: the update lists what the store held, by
+/// the same objects, and adds to it, so it is validation data added, at every level (review of
+/// #7041).
+#[test]
+fn refreshing_a_signed_store_keeps_the_signature_valid() {
+    use pdfcraft_sign::dss::{self, Evidence};
+    let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
+    let trust = TrustStore { certs: vec![id.certificate.clone()], ..TrustStore::default() };
+    let first = Evidence { certs: vec![id.certificate.raw.clone()], ocsps: vec![b"first ocsp".to_vec()], crls: Vec::new() };
+    let more = Evidence { certs: vec![tsa_id().certificate.raw.clone()], ocsps: vec![b"second ocsp".to_vec()], crls: vec![b"a crl".to_vec()] };
+    let stored = dss::embed(&open(&fixture()), &first).unwrap();
+    for certify in LEVELS {
+        let signed = pdfcraft_sign::sign(&open(&stored), &id, &SignOptions { certify, ..opts() }).unwrap();
+        let refreshed = dss::embed(&open(&signed), &more).unwrap();
+        let s = signatures(&open(&refreshed), &refreshed, &trust).into_iter().find(|s| s.signed).unwrap();
+        assert!(
+            s.status != Status::Invalid && matches!(&s.modification, Modification::Allowed(k) if k.contains(&kind::SECURITY_STORE)),
+            "{certify:?}: {:?} {:?} {:?}",
+            s.status,
+            s.modification,
+            s.details
+        );
+    }
+}
+
+/// The form's `/Fields`, the same fields in the same order, moved from the form dictionary to an
+/// array of its own: stored another way, it lists what was signed (review of #7041).
+#[test]
+fn the_same_fields_stored_as_an_array_of_their_own_are_no_change() {
+    let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
+    let trust = TrustStore { certs: vec![id.certificate.clone()], ..TrustStore::default() };
+    for certify in [None, Some(2)] {
+        let signed = pdfcraft_sign::sign(&open(&fixture()), &id, &SignOptions { certify, ..opts() }).unwrap();
+        let fields = form_of(&signed).get(b"Fields").cloned().unwrap();
+        let moved = edit_after(&signed, |doc| {
+            let fields = (*doc.resolve(&fields)).clone();
+            let array = doc.add(fields);
+            let root = doc.root().unwrap();
+            let form = doc.get(root).as_dict().and_then(|c| c.get(b"AcroForm").cloned()).unwrap();
+            match form {
+                Object::Ref(r) => doc.update_dict(r, |f| f.set(b"Fields".to_vec(), Object::Ref(array))).unwrap(),
+                _ => doc
+                    .update_dict(root, |c| {
+                        if let Some(Object::Dict(f)) = c.get_mut(b"AcroForm") {
+                            f.set(b"Fields".to_vec(), Object::Ref(array));
+                        }
+                    })
+                    .unwrap(),
+            }
+        });
+        assert!(matches!(form_of(&moved).get(b"Fields"), Some(Object::Ref(_))), "{certify:?}: moved");
+        let s = signatures(&open(&moved), &moved, &trust).into_iter().find(|s| s.signed).unwrap();
+        assert!(
+            s.status == Status::Valid && matches!(s.modification, Modification::Allowed(_)),
+            "{certify:?}: {:?} {:?} {:?}",
+            s.status,
+            s.modification,
+            s.details
+        );
+    }
+}
+
 #[test]
 fn a_form_xobject_relabelled_metadata_is_not_a_metadata_change() {
     let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
@@ -4224,8 +4286,9 @@ fn certify_level_one_forbids_adding_signature_fields_or_counter_signing() {
     assert_eq!(first_p2.status, Status::Valid, "{:?}", first_p2.modification);
 }
 
-/// Fields that name one signature value are listed each, under their own name, with the verdict
-/// the value earned once.
+/// Fields that name one signature value are listed each, under their own name. Those that held
+/// no signature when it was made, two fields added afterwards, share the verdict the value
+/// earned once; the field that held it is judged on its own (review of #7041).
 #[test]
 fn fields_sharing_a_signature_value_are_listed_with_one_verdict() {
     let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
@@ -4233,27 +4296,69 @@ fn fields_sharing_a_signature_value_are_listed_with_one_verdict() {
     let signed = pdfcraft_sign::sign(&open(&fixture()), &id, &SignOptions { field: Some("Approval".into()), ..opts() }).unwrap();
     let v = open(&signed).get(pdfcraft_cos::ObjRef { num: 6, generation: 0 }).as_dict().and_then(|d| d.get(b"V").cloned()).unwrap();
     let shared = edit_after(&signed, |doc| {
-        let mut w = pdfcraft_cos::Dict::new();
-        w.set(b"Type".to_vec(), Object::name("Annot"));
-        w.set(b"Subtype".to_vec(), Object::name("Widget"));
-        w.set(b"FT".to_vec(), Object::name("Sig"));
-        w.set(b"T".to_vec(), PdfString::text("Twin"));
-        w.set(b"V".to_vec(), v.clone());
-        w.set(b"Rect".to_vec(), Object::Array(vec![Object::Int(0); 4]));
-        let w = doc.add(Object::Dict(w));
         let root = doc.root().unwrap();
         let af = doc.get(root).as_dict().and_then(|c| c.get(b"AcroForm").cloned()).unwrap();
         let af = doc.resolve(&af).as_dict().cloned().unwrap();
         let mut fields = af.get(b"Fields").map(|f| doc.resolve(f)).and_then(|f| f.as_array().cloned()).unwrap();
-        fields.push(Object::Ref(w));
+        for name in ["Twin", "Triplet"] {
+            let mut w = pdfcraft_cos::Dict::new();
+            w.set(b"Type".to_vec(), Object::name("Annot"));
+            w.set(b"Subtype".to_vec(), Object::name("Widget"));
+            w.set(b"FT".to_vec(), Object::name("Sig"));
+            w.set(b"T".to_vec(), PdfString::text(name));
+            w.set(b"V".to_vec(), v.clone());
+            w.set(b"Rect".to_vec(), Object::Array(vec![Object::Int(0); 4]));
+            fields.push(Object::Ref(doc.add(Object::Dict(w))));
+        }
         let mut af = af;
         af.set(b"Fields".to_vec(), Object::Array(fields));
         doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af))).unwrap();
     });
     let list = signatures(&open(&shared), &shared, &trust);
-    let (a, b) = (list.iter().find(|s| s.field == "Approval").unwrap(), list.iter().find(|s| s.field == "Twin").unwrap());
-    assert!(a.signed && b.signed);
-    assert_eq!((a.status, &a.modification, &a.signer, a.signed_len), (b.status, &b.modification, &b.signer, b.signed_len));
+    let row = |name: &str| list.iter().find(|s| s.field == name).unwrap();
+    let (a, b, c) = (row("Approval"), row("Twin"), row("Triplet"));
+    assert!(a.signed && b.signed && c.signed);
+    assert_eq!((b.status, &b.modification, &b.signer, b.signed_len), (c.status, &c.modification, &c.signer, c.signed_len));
+    // The signer's field keeps its own: its bytes are the signed revision, whatever the others show.
+    assert_eq!(a.signed_len, signed.len());
+    assert_ne!((b.status, &b.modification, b.signed_len), (a.status, &a.modification, a.signed_len));
+}
+
+/// A field added after signing that names the signer's own value is judged on its own wherever
+/// the form lists it, before the signer's field or after: neither field's verdict is the other's
+/// (review of #7041).
+#[test]
+fn a_field_naming_the_signers_value_does_not_take_or_give_its_verdict_in_either_order() {
+    let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
+    let trust = TrustStore { certs: vec![id.certificate.clone()], ..TrustStore::default() };
+    let signed = pdfcraft_sign::sign(&open(&fixture()), &id, &opts()).unwrap();
+    let listed = |first: bool| {
+        let forged = edit_after(&signed, |doc| {
+            let original = signature_dict(doc);
+            add_forged_signature_field(doc, Object::Ref(original));
+            if first {
+                let root = doc.root().unwrap();
+                doc.update_dict(root, |c| {
+                    if let Some(Object::Dict(af)) = c.get_mut(b"AcroForm")
+                        && let Some(Object::Array(fields)) = af.get_mut(b"Fields")
+                        && let Some(last) = fields.pop()
+                    {
+                        fields.insert(0, last);
+                    }
+                })
+                .unwrap();
+            }
+        });
+        signatures(&open(&forged), &forged, &trust)
+    };
+    let (after, before) = (listed(false), listed(true));
+    let at = |list: &[pdfcraft_sign::SignatureInfo], name: &str| list.iter().position(|s| s.field == name).unwrap();
+    assert!(at(&before, "Forged") < at(&before, "Signature1") && at(&after, "Forged") > at(&after, "Signature1"), "both orders");
+    for name in ["Signature1", "Forged"] {
+        let (x, y) = (&after[at(&after, name)], &before[at(&before, name)]);
+        assert_eq!((x.status, &x.modification, x.signed_len, &x.details), (y.status, &y.modification, y.signed_len, &y.details), "{name}");
+    }
+    assert_eq!(before[at(&before, "Signature1")].signed_len, signed.len(), "the signer's row is its own");
 }
 
 #[test]

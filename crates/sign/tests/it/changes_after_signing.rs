@@ -11,6 +11,7 @@
 //! - `pdf::later_changes_are_classified_under_the_signature_permissions` (a comment under an approval signature and P=3)
 //! - `pdf::a_document_timestamp_keeps_a_no_changes_certification_valid`, `pdf::sign_then_ltv_then_timestamp_makes_a_b_lta_file`
 //! - `pdf::embedding_ltv_evidence_adds_a_dss_and_keeps_signatures_valid`, `pdf::ltv_writers_may_declare_the_esic_extension_but_not_change_a_signed_one`
+//! - `pdf::refreshing_a_signed_store_keeps_the_signature_valid`, `pdf::the_same_fields_stored_as_an_array_of_their_own_are_no_change`
 //! - `pdf::validation_data_and_xmp_added_after_signing_are_not_tampering`, `pdf::the_catalogs_own_xmp_stream_may_still_be_rewritten_after_signing`
 //! - `pdf::rewriting_a_certified_forms_xfa_data_is_a_form_fill`
 //! - `pdf::a_cross_reference_stream_without_a_row_for_itself_is_no_unlisted_body` (#6768)
@@ -56,6 +57,8 @@
 //!   `revision_classification::intermediate_generation_cover_p1` (and `_p2`, `_p3`), and the unit tests in
 //!   `src/pdf/revision_classification_tests.rs` and `src/pdf/changes.rs`
 //! - who signed: `pdf::changes_after_an_unmatched_signed_revision_are_not_permitted`, `pdf::only_the_signature_the_catalog_names_certifies`
+//! - which field holds a signature (#5175): `pdf::a_field_naming_the_signers_value_does_not_take_or_give_its_verdict_in_either_order`,
+//!   `pdf::fields_sharing_a_signature_value_are_listed_with_one_verdict`
 
 use std::sync::Arc;
 

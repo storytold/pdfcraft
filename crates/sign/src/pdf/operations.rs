@@ -311,8 +311,8 @@ impl Recogniser<'_> {
             n.get(b"Fields").and_then(Object::as_ref).is_some_and(|r| r.num == *num) && self.changed.get(num).is_some_and(|c| c.before.is_some())
         });
         let mut field_ops = Vec::new();
-        if !same_fields || !same_entry(n.get(b"Fields"), b.get(b"Fields")) {
-            let old_fields = refs(old, b.get(b"Fields"));
+        if !same_fields {
+            let old_fields: HashSet<ObjRef> = refs(old, b.get(b"Fields")).into_iter().collect();
             let added: Vec<ObjRef> = refs(doc, n.get(b"Fields")).into_iter().filter(|r| !old_fields.contains(r)).collect();
             // A field dropped, or the same fields only reordered or respelled.
             explained &= !lost_entries(doc, old, b.get(b"Fields"), n.get(b"Fields")) && !added.is_empty();
@@ -323,6 +323,10 @@ impl Recogniser<'_> {
                 }
             }
             ops.extend(&field_ops);
+        } else if !same_entry(n.get(b"Fields"), b.get(b"Fields")) {
+            // The same fields in the same order, only stored another way (inline, or as an array
+            // of its own): a restatement, not a change (review of #7041).
+            ops.push(Op::Restated);
         }
         if !same_entry(n.get(b"SigFlags"), b.get(b"SigFlags")) {
             // Only signing sets the signature flags: a lone change signs nothing (review of #6771).
