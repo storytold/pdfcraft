@@ -374,15 +374,7 @@ impl PdfCraftApp {
     /// Why the command can't run right now, for the user.
     pub(crate) fn disabled_reason(&self, spec: &CommandSpec) -> String {
         if spec.id == "file.detach_tab" {
-            return if !self.managed_windows {
-                tl!("Moving tabs to new windows requires the Windows desktop app").to_string()
-            } else if self.active.is_none() {
-                tl!("Open a document first").to_string()
-            } else if self.document_window_count >= crate::tab_windows::MAX_DOCUMENT_WINDOWS {
-                tl!("Close a window before opening another document window").to_string()
-            } else {
-                tl!("Finish the current operation before moving this tab to a new window").to_string()
-            };
+            return self.detach_disabled_reason(self.active.is_some());
         }
         match spec.needs {
             commands::Needs::Undo => tl!("Nothing to undo").to_string(),
@@ -421,6 +413,30 @@ impl PdfCraftApp {
             commands::Needs::TwoPageView if self.active.is_some() => tl!("Switch to two-page view first to show the cover page").to_string(),
             _ => tl!("Open a document first").to_string(),
         }
+    }
+
+    fn detach_disabled_reason(&self, has_tab: bool) -> String {
+        if !self.managed_windows {
+            tl!("Moving tabs to new windows requires the Windows desktop app").to_string()
+        } else if !has_tab {
+            tl!("Open a document first").to_string()
+        } else if self.document_window_count >= crate::tab_windows::MAX_DOCUMENT_WINDOWS {
+            tl!("Close a window before opening another document window").to_string()
+        } else {
+            tl!("Finish the current operation before moving this tab to a new window").to_string()
+        }
+    }
+
+    /// Run the detach command for a specific tab without changing the source selection.
+    pub(crate) fn execute_detach_tab(&mut self, key: u64) -> bool {
+        if self.request_detach_tab(key, None) {
+            return true;
+        }
+        if self.tab_with_key(key).is_some() {
+            let why = self.detach_disabled_reason(true);
+            self.notify(why);
+        }
+        false
     }
 
     fn execute_unguarded(&mut self, ctx: &egui::Context, id: &str) -> bool {
@@ -484,7 +500,7 @@ impl PdfCraftApp {
             },
             "file.close_all" => self.close_all(ctx),
             "file.detach_tab" => {
-                return Some(active.and_then(|i| self.views.get(i)).map(|v| v.view_key()).is_some_and(|key| self.request_detach_tab(key, None)));
+                return Some(active.and_then(|i| self.views.get(i)).map(|v| v.view_key()).is_some_and(|key| self.execute_detach_tab(key)));
             }
             // PLAN: assumed the dialog openers are `PdfCraftApp` methods named as the sheet gives them (dialogs A-3..A-10), taking no argument unless the sheet names one.
             "file.revert" => self.ask_revert(),

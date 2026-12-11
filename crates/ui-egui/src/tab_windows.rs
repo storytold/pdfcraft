@@ -577,9 +577,6 @@ mod native {
         }
 
         fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-            if self.root_hidden {
-                self.root.window_close_ready = false;
-            }
             self.root.logic(ctx, frame);
             self.route_opens(ctx);
             self.forward_hidden_notices(ctx);
@@ -674,9 +671,12 @@ mod native {
             self.reveal_root(&ctx);
             self.collect(&ctx);
             self.recheck_closes(&ctx);
+            // Consume the approval once. A hidden root still drives the event loop, but
+            // cannot close a second time or cause another quit-time settings save.
+            let root_close_ready = std::mem::take(&mut self.root.window_close_ready) && !self.root_hidden;
             // Save while closed windows still hold their quit-time session snapshots.
-            if self.root.window_close_ready || self.windows.iter().any(|window| window.app.window_close_ready) {
-                if (self.root_hidden || self.root.window_close_ready) && self.windows.iter().all(|window| window.app.window_close_ready) {
+            if root_close_ready || self.windows.iter().any(|window| window.app.window_close_ready) {
+                if (self.root_hidden || root_close_ready) && self.windows.iter().all(|window| window.app.window_close_ready) {
                     self.closing_settings = Some(self.combined_settings());
                 }
                 self.save_all();
@@ -691,14 +691,15 @@ mod native {
             self.windows.retain(|window| !window.app.window_close_ready);
             self.update_window_count();
             self.reveal_root(&ctx);
-            if self.root.window_close_ready {
+            if root_close_ready {
                 if self.windows.is_empty() {
                     self.root.managed_windows = false;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                } else if !self.root_hidden {
+                } else {
                     for index in (0..self.root.views.len()).rev() {
                         self.root.close_tab(index);
                     }
+                    self.root.window_close_requested = false;
                     self.root_hidden = true;
                     self.update_window_count();
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
@@ -2213,6 +2214,28 @@ mod native {
         }
 
         #[test]
+        fn detaching_a_background_tab_preserves_the_active_tab_or_home() {
+            let ctx = egui::Context::default();
+            for selection in [Some(2), None] {
+                let mut host = NativeWindows::new(app());
+                host.root.active = selection;
+                let selected_key = selection.map(|index| host.root.views[index].view_key());
+                let key = host.root.views[0].view_key();
+
+                host.root.document_window_count = super::super::MAX_DOCUMENT_WINDOWS;
+                host.root.tab_action(&ctx, crate::tab_context::Action::Detach(key));
+                assert!(host.root.detach_request.is_none());
+                assert_eq!(host.root.active, selection, "a refused detach does not change the selection");
+
+                host.update_window_count();
+                host.root.tab_action(&ctx, crate::tab_context::Action::Detach(key));
+                host.collect(&ctx);
+                assert_eq!(host.root.active.map(|index| host.root.views[index].view_key()), selected_key);
+                assert_eq!(host.windows[0].app.views[0].view_key(), key);
+            }
+        }
+
+        #[test]
         fn the_host_draws_the_detached_document_and_keeps_it_after_the_original_closes() {
             let mut harness = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
                 PdfCraftApp::install_runtime(&cc.egui_ctx);
@@ -2227,9 +2250,21 @@ mod native {
             harness.run_steps(5);
             assert_eq!(harness.state().windows.len(), 1);
             assert!(harness.query_by_role_and_label(egui::accesskit::Role::Tab, "first.pdf").is_some());
-            harness.state_mut().root.window_close_requested = true;
+            let root = &mut harness.state_mut().root;
+            let options = craft::settings::OpenOptions::new(craft::settings::Location::Memory);
+            root.attach_settings(crate::settings::Store::open_with(options).0);
+            root.set_theme_preference(craft::theme::ModeChoice::Light);
+            root.window_close_requested = true;
             harness.run_steps(4);
             assert!(harness.state().root_hidden);
+            let root = &mut harness.state_mut().root;
+            assert_eq!(root.settings.as_ref().unwrap().get().layout.theme, Some(craft::theme::ModeChoice::Light));
+            root.set_theme_preference(craft::theme::ModeChoice::Dark);
+            // A delayed duplicate close must not persist another snapshot for the hidden root.
+            root.window_close_requested = true;
+            harness.run_steps(4);
+            let root = &harness.state().root;
+            assert_eq!(root.settings.as_ref().unwrap().get().layout.theme, Some(craft::theme::ModeChoice::Light));
             assert!(harness.state().root.session.get(id).is_some());
             assert!(harness.query_by_role_and_label(egui::accesskit::Role::Tab, "first.pdf").is_some());
         }
