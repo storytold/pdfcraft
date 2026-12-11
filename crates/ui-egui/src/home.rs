@@ -11,7 +11,7 @@ use craft::theme::variant::{Tone, Variant};
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::Gap;
 use craft::ui::contract::{ActivateOn, CollectionEvent, Pad, Props as _, RowAlign, Show as _, ShowCollection as _, ShowContainer as _, clicked};
-use craft::ui::display::{PictureSize, Text};
+use craft::ui::display::{PictureSize, Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::list::ThumbSize;
 use craft::ui::notices::Notice;
@@ -148,7 +148,15 @@ pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     // PLAN: assumed fields `recent_view: RecentView` and `recent_sort: RecentSort` on PdfCraftApp (pdf-hub-w1).
     let (mut view, mut sort) = (app.recent_view, app.recent_sort);
     let mut screen = StartScreen::new(craft::ui::contract::Bind::bound(&mut view), craft::ui::contract::Bind::bound(&mut sort), &files)
-        .max_recent(app.recent_limit)
+        .max_recent(app.recent_limit);
+    if files.is_empty() && app.recent_limit > 0 {
+        screen = screen.max_recent(0).section(StartPlace::AfterSections, |ui, _| {
+            Section::fixed(tl!("Recent").to_string()).strength(HeaderStrength::Heading).quiet_header().show(ui, |ui, _| {
+                Text::new(tl!("Files you open in PdfCraft appear here. Drop a PDF anywhere to open it.").to_string()).shade(Shade::Muted).show(ui);
+            });
+        });
+    }
+    screen = screen
         // Production's start screen: heading-strength section titles (Clear recent beside Recent) and the pinned
         // folders above the recent files.
         .heading_sections()
@@ -157,7 +165,6 @@ pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         // Open is in the title bar, as in production.
         .offers_open(false)
         .pinned_title(tl!("Folders").to_string())
-        .drop_hint(tl!("Files you open in PdfCraft appear here. Drop a PDF anywhere to open it.").to_string())
         .section(StartPlace::BeforeRecent, |ui, _| {
             let _ = Text::new(tl!("Welcome to PdfCraft").to_string()).role(TypeRole::Display).show(ui);
             let _ = Text::new(tl!("An open-source PDF workbench — local, private, and scriptable.").to_string()).show(ui);
