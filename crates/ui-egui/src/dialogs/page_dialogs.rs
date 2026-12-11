@@ -259,7 +259,10 @@ fn number_dialog<'b>(fields: &'b mut DialogFields, count: usize) -> ParamDialog<
         Param::new(
             "style",
             tl!("Style"),
-            ParamKind::choice(STYLES.iter().map(|(id, _, label)| (id.to_string(), Label::from(label.to_string()))).collect(), Some("decimal".into())),
+            ParamKind::choice(
+                STYLES.iter().map(|(id, _, label)| (id.to_string(), Label::from(tl!(*label).to_string()))).collect(),
+                Some("decimal".into()),
+            ),
         ),
         Param::new("prefix", tl!("Prefix"), ParamKind::text("")),
         Param::new("start", tl!("Start"), ParamKind::int(Some(1), Some(99_999), 1)),
