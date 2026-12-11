@@ -317,7 +317,7 @@ impl PdfCraftApp {
                             && let Some(view) = self.views.iter_mut().find(|view| view.id == id)
                         {
                             (view.view.display, view.view.continuous) = (layout, continuous);
-                            view.display_chosen = true;
+                            view.note_display_chosen();
                             self.launch_display_target = Some(id);
                         }
                         if let Some(meta) = &pending.recovered {
@@ -1000,7 +1000,7 @@ impl PdfCraftApp {
                 && let Some(view) = self.views.get_mut(i)
             {
                 (view.view.display, view.view.continuous) = (layout, continuous);
-                view.display_chosen = true;
+                view.note_display_chosen();
                 self.launch_display_target = Some(view.id);
             }
             if let Some(destination) = after_open {
@@ -1100,7 +1100,7 @@ impl PdfCraftApp {
             && let Some(view) = self.views.iter_mut().find(|view| view.id == id)
         {
             (view.view.display, view.view.continuous) = (layout, continuous);
-            view.display_chosen = true;
+            view.note_display_chosen();
         }
     }
 

@@ -12,8 +12,8 @@ use craft::ui::contract::{Bind, Entry, SaveKey, Show as _};
 use craft::ui::dialog::DialogHost;
 use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::patterns::preferences::{
-    GroupSpec, PageSpec, PrefValue, PreferencesDraft, PreferencesLayout, PreferencesMode, PreferencesModel, PreferencesState, PreferencesWindow,
-    RowKind, RowSpec,
+    Closed, GroupSpec, PageSpec, PrefValue, PreferencesDraft, PreferencesLayout, PreferencesMode, PreferencesModel, PreferencesState,
+    PreferencesWindow, RowKind, RowSpec,
 };
 use craft::ui::runtime::env::Label;
 use craft::ui::text::TextField;
@@ -332,12 +332,13 @@ impl PdfCraftApp {
         }
         if output.closed.is_none() {
             self.preferences = Some(session);
-        } else {
-            // Closing Preferences affirms the Default page display as shown, changed or
-            // not (#5985). In Live mode the rows applied as they changed and Escape
-            // keeps them, so a reader whose saved default matches the factory one has
-            // still chosen it by leaving it standing; without this, that reader's
-            // choice would never register, because nothing changed to apply.
+        } else if output.closed == Some(Closed::Ok) {
+            // Confirming Preferences with OK affirms the Default page display as shown,
+            // changed or not (#5985). In Live mode the rows applied as they changed, so
+            // a reader whose saved default matches the factory one has still chosen it
+            // by leaving it standing; without this, that reader's choice would never
+            // register, because nothing changed to apply. Backing out with Escape or
+            // the window's close confirms nothing.
             self.view_defaults_explicit = true;
         }
     }
