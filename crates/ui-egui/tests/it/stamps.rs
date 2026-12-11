@@ -257,3 +257,137 @@ fn a_dynamic_custom_stamp_keeps_its_line_and_fills_it_in_when_placed() {
     again.apply_settings(&s.settings_snapshot());
     assert_eq!(again.custom_stamps[0].line, s.custom_stamps[0].line, "kept with the library");
 }
+
+/// A harness on a document with one custom stamp, "logo", a 60 × 20 picture, chosen in the open stamps palette;
+/// tall enough that the palette shows the custom stamps, which it lists last.
+fn with_logo_stamp() -> Harness<'static, pdfcraft_ui_egui::PdfCraftApp> {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 1700.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "form.pdf", None, include_bytes!("../data/form.pdf").to_vec()).unwrap();
+            app.set_option(&egui::Context::default(), "zoom", "150").unwrap();
+            app
+        }
+    });
+    h.run_steps(6);
+    assert!(h.execute("comment.stamp"));
+    h.run_steps(2);
+    let mut png = Vec::new();
+    image::RgbImage::from_pixel(60, 20, image::Rgb([20, 120, 220])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().start_custom_stamp(&ctx, "logo.png".into(), png);
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(2);
+    assert_eq!(h.state().quick_tool, QuickTool::CustomStamp(0));
+    h
+}
+
+/// The middle of the left part of the palette row named `label`.
+fn row(h: &Harness<'static, pdfcraft_ui_egui::PdfCraftApp>, label: &str) -> egui::Pos2 {
+    let rect = h
+        .get_by(|node| {
+            node.role() == egui::accesskit::Role::ListItem && node.label().is_some_and(|text| text.starts_with(label)) && !node.is_hidden()
+        })
+        .rect();
+    egui::pos2(rect.left() + rect.width() * 0.25, rect.center().y)
+}
+
+/// The point at `x`, `y` (fractions of the page) on the first page on screen.
+fn on_page(h: &Harness<'static, pdfcraft_ui_egui::PdfCraftApp>, x: f32, y: f32) -> egui::Pos2 {
+    let r = h.state().views[0].page_screen_rect(0).unwrap();
+    r.min + egui::vec2(r.width() * x, r.height() * y)
+}
+
+fn click(h: &mut Harness<'static, pdfcraft_ui_egui::PdfCraftApp>, p: egui::Pos2) {
+    h.hover_at(p);
+    h.run_steps(1);
+    h.drag_at(p);
+    h.run_steps(1);
+    h.drop_at(p);
+    h.run_steps(4);
+}
+
+/// The placed stamps' rects, in the order they were added.
+fn stamp_rects(h: &Harness<'static, pdfcraft_ui_egui::PdfCraftApp>) -> Vec<[f32; 4]> {
+    let s = h.state();
+    let doc = s.session.get(s.views[0].id).unwrap();
+    doc.info.annotations.iter().filter(|a| a.subtype == "Stamp").map(|a| a.rect).collect()
+}
+
+/// #342: a custom stamp with a saved size is placed at that size, keeping its shape, by a click and by a drag from the
+/// palette onto the page; the size is kept with the library.
+#[test]
+fn a_saved_size_places_custom_stamps_at_it_by_click_and_by_drag() {
+    let mut h = with_logo_stamp();
+    // Natural size first, to compare with.
+    let p = on_page(&h, 0.3, 0.2);
+    click(&mut h, p);
+    // A box wider than the picture's natural size, and square: the 3:1 picture fills its width.
+    h.state_mut().custom_stamps[0].size = Some([150.0, 150.0]);
+    h.state_mut().quick_tool = QuickTool::CustomStamp(0);
+    h.run_steps(2);
+    let p = on_page(&h, 0.5, 0.5);
+    click(&mut h, p);
+    // Dragged from the palette onto the page.
+    let row = row(&h, "logo");
+    let target = on_page(&h, 0.5, 0.8);
+    h.hover_at(row);
+    h.run_steps(1);
+    h.drag_at(row);
+    h.run_steps(2);
+    for step in 1..=8 {
+        h.hover_at(row + (target - row) * (step as f32 / 8.0));
+        h.run_steps(1);
+    }
+    h.drop_at(target);
+    h.run_steps(4);
+
+    let rects = stamp_rects(&h);
+    assert_eq!(rects.len(), 3, "a click at natural size, a click and a drop at the saved size: {rects:?}");
+    let size = |r: &[f32; 4]| ((r[2] - r[0]).abs(), (r[3] - r[1]).abs());
+    let (natural, clicked, dropped) = (size(&rects[0]), size(&rects[1]), size(&rects[2]));
+    assert!(clicked.0 > natural.0 + 1.0, "the saved size is wider than the natural one: {natural:?} {clicked:?}");
+    assert!((clicked.0 - 150.0).abs() < 0.5 && clicked.1 < 150.0, "fits inside the saved size, filling its width: {clicked:?}");
+    assert!(((clicked.0 / clicked.1) - 3.0).abs() < 0.05, "keeps the picture's shape: {clicked:?}");
+    assert!((dropped.0 - clicked.0).abs() < 0.5 && (dropped.1 - clicked.1).abs() < 0.5, "a drop places it as a click does: {dropped:?}");
+    let target_doc_y = rects[2][1].max(rects[2][3]);
+    assert!(target_doc_y < rects[1][1].min(rects[1][3]), "the drop lands where it is dropped, below the click: {rects:?}");
+
+    let saved = h.state().settings_snapshot();
+    let mut again = crate::control::new_app();
+    again.apply_settings(&saved);
+    assert_eq!(again.custom_stamps[0].size, Some([150.0, 150.0]), "kept with the library");
+}
+
+/// #342: a placed and resized stamp gives its size to the library stamp ("Use the selected stamp's size"), and
+/// "Place at natural size" forgets it.
+#[test]
+fn the_selected_stamps_size_becomes_the_saved_size() {
+    let mut h = with_logo_stamp();
+    let p = on_page(&h, 0.5, 0.5);
+    click(&mut h, p);
+    // Select the placed stamp.
+    click(&mut h, p);
+    let placed = stamp_rects(&h)[0];
+    right_click(&mut h, "logo");
+    h.get_by_label("Use the selected stamp's size").click();
+    h.run_steps(2);
+    let size = h.state().custom_stamps[0].size.expect("the selected stamp's size is saved");
+    assert!(((size[0] as f32) - (placed[2] - placed[0]).abs()).abs() < 0.5 && ((size[1] as f32) - (placed[3] - placed[1]).abs()).abs() < 0.5);
+    right_click(&mut h, "logo");
+    h.get_by_label("Place at natural size").click();
+    h.run_steps(2);
+    assert_eq!(h.state().custom_stamps[0].size, None);
+}
+
+fn right_click(h: &mut Harness<'static, pdfcraft_ui_egui::PdfCraftApp>, label: &str) {
+    let at = row(h, label);
+    h.hover_at(at);
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed: true, modifiers: Default::default() });
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed: false, modifiers: Default::default() });
+    h.run_steps(2);
+}
