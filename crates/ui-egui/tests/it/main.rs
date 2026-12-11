@@ -61,6 +61,7 @@ mod legacy_settings;
 mod links;
 mod marks;
 mod min_window;
+mod object_properties;
 mod object_selection;
 mod ocr;
 mod open_action;

@@ -2287,8 +2287,11 @@ evidence = [
   "crates/edit/tests/it/image_opacity.rs::placed_artwork_takes_the_opacity",
   "crates/automation/tests/it/image_opacity.rs::image_edit_sets_opacity_that_renders_undoes_and_saves",
   "crates/ui-egui/tests/it/image_opacity.rs::the_picture_menu_sets_the_image_opacity",
+  "crates/ui-egui/tests/it/object_properties.rs::x_typed_in_the_panel_moves_the_image_and_undo_restores_it",
+  "crates/ui-egui/tests/it/object_properties.rs::opacity_typed_in_the_panel_is_one_undo_step",
+  "crates/ui-egui/tests/it/object_properties.rs::a_locked_aspect_scales_the_height_with_the_width",
 ]
-notes = "Edit mode: right-click an image or placed artwork ▸ Opacity (100, 75, 50 or 25%); image_edit action opacity takes any value from 0 to 1, and page_images reports the opacity each is drawn at. Setting it again replaces the value; Form artwork without a transparency group fades each shape it draws separately. Text colour is in Edit text. Still missing: text opacity, recolouring vector paths (edit.vector-edit), a properties panel showing colour space and font, and Convert colour on a selection."
+notes = "Edit mode: right-click an image or placed artwork ▸ Opacity (100, 75, 50 or 25%); image_edit action opacity takes any value from 0 to 1, and page_images reports the opacity each is drawn at. Setting it again replaces the value; Form artwork without a transparency group fades each shape it draws separately. Text colour is in Edit text. The Properties side panel (rail icon, View > Side panels, the picture menu's Properties item, `ui.panel properties`) shows the selected image's X, Y, Width and Height in the app's units with an aspect lock, its opacity, rotate and flip buttons, Replace and Save image as, its pixel size and resolution; each committed value is one undo step. Images only. Still missing: text opacity, recolouring vector paths (edit.vector-edit), colour space and font in the panel, panel sections for text and drawings, and Convert colour on a selection."
 
 [[feature]]
 id = "edit.link-create"

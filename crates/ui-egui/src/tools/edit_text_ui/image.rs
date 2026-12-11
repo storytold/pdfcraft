@@ -706,6 +706,8 @@ pub enum ImageAction {
     Paste(usize, Option<[f64; 2]>),
     DrawFreehand,
     AddComment(usize, usize),
+    /// Open the Properties panel.
+    Properties,
 }
 
 /// A right-click on `page` that went to its picture `index` (on it or a grip of it) selects it for
@@ -846,10 +848,14 @@ pub(crate) fn picture_menu(ui: &mut egui::Ui, session: &mut PageSession, menu: &
         session.image_selection = None;
         session.pending_edit = edit(E::Delete);
     }
+    let _ = Divider::horizontal().show(ui);
+    if item(ui, true, tl!("Properties…")) {
+        action = Some(ImageAction::Properties);
+    }
     action
 }
 
-fn flip_user_axis(horizontal: bool, rotation: u16) -> bool {
+pub(crate) fn flip_user_axis(horizontal: bool, rotation: u16) -> bool {
     horizontal ^ (rotation % 180 == 90)
 }
 

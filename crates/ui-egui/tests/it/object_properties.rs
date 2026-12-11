@@ -1,0 +1,100 @@
+//! The Properties panel edits the selected image through the commands the canvas runs.
+
+use egui::accesskit::Role;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use pdfcraft_ui_egui::{PdfCraftApp, RightPanel};
+
+use crate::support::AppHarness as _;
+
+/// An 80 x 40 picture opened as a document, the Edit tool on it and the picture selected, the panel open.
+fn with_selected_picture() -> Harness<'static, PdfCraftApp> {
+    let mut png = Vec::new();
+    image::RgbImage::from_pixel(80, 40, image::Rgb([200, 40, 40])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "picture.png", None, png.clone()).expect("opens");
+        app
+    });
+    h.run_steps(4);
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(2);
+    let c = h.state().views[0].page_screen_rect(0).expect("on screen").center();
+    h.hover_at(c);
+    h.run_steps(1);
+    h.drag_at(c);
+    h.run_steps(1);
+    h.drop_at(c);
+    h.run_steps(2);
+    assert!(h.state().views[0].session.image_selection.is_some(), "selected");
+    h.state_mut().choose_right_panel(Some(RightPanel::Properties));
+    h.run_steps(3);
+    h
+}
+
+/// Types `text` into the number field named `label` and commits it with Enter.
+fn type_in(h: &mut Harness<'static, PdfCraftApp>, label: &str, text: &str) {
+    h.get_by_role_and_label(Role::SpinButton, label).focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text(text.into()));
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+}
+
+fn rect(h: &Harness<'static, PdfCraftApp>) -> [f64; 4] {
+    let id = h.state().views[0].id;
+    h.state().session.get(id).unwrap().page_images(0)[0].rect
+}
+
+#[test]
+fn x_typed_in_the_panel_moves_the_image_and_undo_restores_it() {
+    let mut h = with_selected_picture();
+    let before = rect(&h);
+    h.state_mut().units = pdfcraft_ui_egui::units::Unit::Points;
+    h.run_steps(2);
+    type_in(&mut h, "X", "100");
+    let after = rect(&h);
+    assert!((after[0] - 100.0).abs() < 0.01, "left edge at 100 points: {after:?}");
+    assert!(((after[2] - after[0]) - (before[2] - before[0])).abs() < 0.01, "size kept");
+    let id = h.state().views[0].id;
+    assert!(h.state_mut().session.undo(id).is_ok());
+    assert_eq!(rect(&h), before, "one undo step restores it");
+}
+
+#[test]
+fn opacity_typed_in_the_panel_is_one_undo_step() {
+    let mut h = with_selected_picture();
+    let id = h.state().views[0].id;
+    type_in(&mut h, "Opacity", "37");
+    let got = h.state().session.get(id).unwrap().page_image_opacities(0);
+    assert!(got.first().is_some_and(|o| (o - 0.37).abs() < 1e-6), "37 percent: {got:?}");
+    assert_eq!(h.state().session.get(id).unwrap().can_undo(), Some("Set opacity"));
+    assert!(h.state_mut().session.undo(id).is_ok());
+    let got = h.state().session.get(id).unwrap().page_image_opacities(0);
+    assert!(got.first().is_some_and(|o| (o - 1.0).abs() < 1e-6), "undone in one step: {got:?}");
+}
+
+#[test]
+fn a_locked_aspect_scales_the_height_with_the_width() {
+    let mut h = with_selected_picture();
+    h.state_mut().units = pdfcraft_ui_egui::units::Unit::Points;
+    h.run_steps(2);
+    let before = rect(&h);
+    let (w, hh) = (before[2] - before[0], before[3] - before[1]);
+    type_in(&mut h, "Width", &format!("{}", w * 0.5));
+    let after = rect(&h);
+    assert!((after[2] - after[0] - w * 0.5).abs() < 0.05, "half the width: {after:?}");
+    assert!((after[3] - after[1] - hh * 0.5).abs() < 0.05, "half the height too: {after:?}");
+}
+
+#[test]
+fn without_a_selection_the_panel_says_what_to_select() {
+    let mut h = with_selected_picture();
+    h.state_mut().views[0].session.image_selection = None;
+    h.run_steps(3);
+    let _ = h.get_by_label("Select an image to see its properties.");
+}

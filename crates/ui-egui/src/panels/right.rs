@@ -41,6 +41,7 @@ pub fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>,
     let mut sig_action: Option<crate::sign_ui::PanelAction> = None;
     let mut a11y_action: Option<crate::a11y_ui::PanelAction> = None;
     let mut compare_action: Option<crate::compare_ui::PanelAction> = None;
+    let mut file_action: Option<crate::properties_panel::FileAction> = None;
     {
         let Some(doc) = app.session.get(id) else { return };
         let view = &mut app.views[index];
@@ -48,6 +49,7 @@ pub fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>,
         let sig_open = &mut app.sig_open;
         let a11y = &mut app.a11y;
         let tags_state = &mut app.tags_state;
+        let units = app.units;
         let compare = &app.compare;
         let comment_allowed = doc.allows_annotation();
         match panel {
@@ -72,6 +74,19 @@ pub fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>,
                 result.edit = edit;
             }
             RightPanel::Compare => compare_action = crate::compare_ui::panel(ui, compare, id),
+            RightPanel::Properties => {
+                let page_turn = view.session.image_selection.as_ref().and_then(|s| doc.info.pages.get(s.page)).map_or(0, |p| p.rotation % 360);
+                let cx = crate::properties_panel::Context {
+                    doc,
+                    selection: view.session.image_selection.as_ref(),
+                    objects: view.session.objects.count(),
+                    units,
+                    rotation: (view.view.rotation % 360 + page_turn) % 360,
+                };
+                let out = crate::properties_panel::show(ui, &cx);
+                result.edit = out.edit;
+                file_action = out.action;
+            }
             _ => {}
         }
     }
@@ -80,6 +95,11 @@ pub fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>,
     }
     if let Some((name, widget)) = result.field_properties {
         crate::prepare::dialog::open(app, &name, widget, crate::prepare::FieldTab::General);
+    }
+    match file_action {
+        Some(crate::properties_panel::FileAction::Replace(page, i)) => app.replace_page_image_dialog(page, i),
+        Some(crate::properties_panel::FileAction::Save(page, i)) => app.save_page_image(page, i),
+        None => {}
     }
     if let Some(a) = a11y_action {
         app.a11y_action(&ctx, index, a);
