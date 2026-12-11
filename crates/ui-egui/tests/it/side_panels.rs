@@ -186,6 +186,60 @@ fn command_bound_controls_are_in_the_interface_language() {
     in_german(&h, "tools.collapse", "Collapse all tools");
 }
 
+/// The toolbar drawer's Open Recent row is in the interface language while files are listed as recent. The runtime keys
+/// a command's state by its id alone, so the last recent file's row is the one the drawer's row reads. File ▸ Open
+/// Recent still lists the files by name.
+#[test]
+fn the_drawer_s_open_recent_row_is_in_the_interface_language_with_recent_files() {
+    use pdfcraft_ui_egui::i18n::{Lang, menu_label, set_current, tr};
+    if crate::support::skip_without_catalogs("the_drawer_s_open_recent_row_is_in_the_interface_language_with_recent_files") {
+        return;
+    }
+    let de = Lang::from_code("de").unwrap();
+    set_current(de);
+    let open_recent = menu_label("file.open_recent", "Open Recent");
+    set_current(Lang::EN);
+    // A missing translation shows in English and is no failure.
+    if open_recent == "Open Recent" {
+        eprintln!("skipping: German has no row for \"Open Recent\"");
+        return;
+    }
+    let mut h = harness(|app| {
+        app.recent.extend(["first.pdf", "second.pdf"].map(|name| pdfcraft_ui_egui::RecentFile {
+            name: name.into(),
+            path: format!("/nowhere/{name}"),
+            pages: 1,
+            size: 0,
+        }));
+    });
+    h.set_option("language", "de").unwrap();
+    h.run_steps(4);
+    // The drawer's search field, named for the search in either language.
+    fn search<'a>(h: &'a Harness<'static, PdfCraftApp>) -> Option<egui_kittest::Node<'a>> {
+        h.query_all_by(|n| n.role() == Role::TextInput && n.label().is_some_and(|l| ["search", "such"].iter().any(|w| l.to_lowercase().contains(w))))
+            .next()
+    }
+    h.get_by_label(tr(de, "Edit toolbar")).click();
+    h.run_steps(3);
+    // The search finds the row by its English name too, and brings it into view.
+    search(&h).expect("the drawer's search field").click();
+    h.run_steps(2);
+    search(&h).expect("the drawer's search field").type_text("Open Recent");
+    h.run_steps(3);
+    assert!(h.query_all_by_role_and_label(Role::ListItem, &open_recent).next().is_some(), "the drawer's {open_recent:?} row");
+    assert!(h.query_all_by_role_and_label(Role::ListItem, "Open Recent").next().is_none(), "the drawer's Open Recent row is in English");
+    h.get_by_label(tr(de, "Edit toolbar")).click();
+    h.run_steps(3);
+    let file = tr(de, "File");
+    h.get_by(|n| n.role() == Role::MenuItem && n.label().is_some_and(|l| l.starts_with(file))).click();
+    h.run_steps(2);
+    crate::support::menu_row(&h, &open_recent).hover();
+    h.run_steps(3);
+    for name in ["first.pdf", "second.pdf"] {
+        crate::support::menu_row(&h, name);
+    }
+}
+
 /// Clicks the mode bar's tab for a workspace.
 fn click_mode_tab(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
     h.get_all_by_role_and_label(Role::Tab, label).find(|n| n.rect().bottom() < 120.0).expect("a mode tab").click();
