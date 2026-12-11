@@ -129,7 +129,7 @@ fn script_of(words: &[&str]) -> Option<&'static str> {
 
 /// A face that draws all of `words`: Inter when `script` is `None`, else a craft-fonts face that
 /// PdfCraft writes `script` into documents with. A face's scripts alone don't decide it: the
-/// Chinese one is for the interface alone (ATTRIBUTION.toml), whatever scripts it is meant for.
+/// Chinese interface face is not used for these validation status captions (ATTRIBUTION.toml).
 fn face_for(script: Option<&str>, words: &[&str]) -> Option<&'static [u8]> {
     let draws = |bytes: &[u8]| words.iter().all(|w| embedding::covers(bytes, w));
     let faces = match script {
@@ -620,14 +620,22 @@ fn helvetica_caption(words: &str, bbox: &[f64; 4]) -> (Dict, Vec<u8>) {
 /// small to read is blank.
 fn outlined_caption(bytes: &[u8], words: &str, rtl: bool, bbox: &[f64; 4]) -> Option<(Dict, Vec<u8>)> {
     let run = pdfcraft_fonts::source_shaping::shape(bytes, words).ok().filter(|run| !run.glyphs.is_empty())?;
-    let outlines = run.glyphs.iter().map(|g| pdfcraft_fonts::face_glyph(bytes, g.id.to_u32()).ok()).collect::<Option<Vec<_>>>()?;
     let Some(size) = caption_size(bbox, run.advance) else { return Some((Dict::new(), Vec::new())) };
     let x = caption_x(bbox, run.advance * size, rtl);
     let y = caption_baseline(bbox, size);
+    let mut budget = usize::MAX;
+    outlined_line(bytes, words, &run, size, [x, y], &mut budget).map(|ops| (Dict::new(), ops))
+}
+
+/// Draw a shaped line as filled outlines while keeping its logical text in the appearance.
+/// The caller can limit the total number of outline points across the lines it writes.
+pub(crate) fn outlined_line(bytes: &[u8], words: &str, run: &ShapedRun, size: f64, [x, y]: [f64; 2], budget: &mut usize) -> Option<Vec<u8>> {
     let mut actual = Dict::new();
     actual.set(b"ActualText".to_vec(), Object::String(PdfString::text(words)));
     let mut ops = vec![Op::new("BDC", vec![Object::name("Span"), Object::Dict(actual)]), Op::new("q", vec![]), Op::new("g", vec![num(0.0)])];
-    for (glyph, outline) in run.glyphs.iter().zip(&outlines) {
+    for glyph in &run.glyphs {
+        let outline = pdfcraft_fonts::face_glyph(bytes, glyph.id.to_u32()).ok()?;
+        *budget = budget.checked_sub(outline.contours.iter().map(Vec::len).sum())?;
         let (gx, gy) = (x + glyph.position[0] * size, y + glyph.position[1] * size);
         for contour in &outline.contours {
             for (i, [px, py]) in contour.iter().enumerate() {
@@ -637,7 +645,7 @@ fn outlined_caption(bytes: &[u8], words: &str, rtl: bool, bbox: &[f64; 4]) -> Op
         }
     }
     ops.extend([Op::new("f", vec![]), Op::new("Q", vec![]), Op::new("EMC", vec![])]);
-    Some((Dict::new(), serialize_ops(&ops)))
+    Some(serialize_ops(&ops))
 }
 
 /// Where a line `width` wide starts in `bbox`: at its left, or, for right-to-left words, so that

@@ -2931,9 +2931,10 @@ fn visible_appearance_text_helvetica_cannot_draw_is_refused() {
     let id = pkcs12::open(&data("ec-p256.p12"), "test").unwrap();
     let shown = pdfcraft_sign::Appearance { reason: true, location: true, ..pdfcraft_sign::Appearance::default() };
     let chinese = SignOptions { reason: Some("同意此文件".into()), appearance: shown.clone(), ..opts() };
-    let err = pdfcraft_sign::sign(&open(&fixture()), &id, &chinese).unwrap_err().to_string();
-    assert!(err.contains("\"同\" (U+540C)") && err.contains("the reason") && err.contains("sign without a visible appearance"), "{err}");
-    let located = SignOptions { location: Some("北京".into()), appearance: shown, ..opts() };
+    let missing = SignOptions { reason: Some("\u{10ffff}".into()), ..chinese.clone() };
+    let err = pdfcraft_sign::sign(&open(&fixture()), &id, &missing).unwrap_err().to_string();
+    assert!(err.contains("U+10FFFF") && err.contains("the reason") && err.contains("sign without a visible appearance"), "{err}");
+    let located = SignOptions { location: Some("\u{10ffff}".into()), appearance: shown, ..opts() };
     assert!(pdfcraft_sign::sign(&open(&fixture()), &id, &located).unwrap_err().to_string().contains("the location"));
     // Left out of the appearance, or signed invisibly: it signs, and the reason is kept as text.
     let hidden = SignOptions { reason: Some("同意此文件".into()), ..opts() };
@@ -2944,6 +2945,42 @@ fn visible_appearance_text_helvetica_cannot_draw_is_refused() {
     let doc = open(&signed);
     let s = signatures(&doc, &signed, &TrustStore::default()).into_iter().find(|s| s.signed).unwrap();
     assert_eq!(s.reason.as_deref(), Some("同意此文件"));
+}
+
+#[test]
+fn visible_appearance_shows_the_cjk_signer_name_and_validates() {
+    let signer = "测试签名";
+    let name = Name::build(signer, "", "", "", "");
+    let id = pkcs12::open(&data("ec-p256.p12"), "test").unwrap();
+    let cert = Certificate::self_signed(&name, &id.key, Time::from_unix(1_700_000_000), 5, &[1]).unwrap();
+    let id = DigitalId { key: id.key, certificate: cert, chain: Vec::new(), friendly_name: None };
+    let available = pdfcraft_fonts::CRAFT_FONTS.iter().any(|f| pdfcraft_fonts::embedding::covers(f.bytes, signer));
+    let signed = pdfcraft_sign::sign(
+        &open(&fixture()),
+        &id,
+        &SignOptions { appearance: pdfcraft_sign::Appearance { date: false, labels: false, ..Default::default() }, ..opts() },
+    );
+    if !available {
+        let error = signed.unwrap_err().to_string();
+        assert!(error.contains("signer's name") && error.contains("U+"), "{error}");
+        return;
+    }
+    let signed = signed.unwrap();
+    let (content, _) = appearance_of(&signed, "Signature1");
+    let ops = pdfcraft_content::parse(content.as_bytes()).ops;
+    let labels: Vec<_> = ops
+        .iter()
+        .filter(|op| op.is("BDC"))
+        .filter_map(|op| {
+            let Object::String(s) = op.operands.get(1)?.as_dict()?.get(b"ActualText")? else { return None };
+            Some(s.to_text())
+        })
+        .collect();
+    assert_eq!(labels, [signer, signer], "the large name and the details both keep their text");
+    assert!(ops.iter().any(|op| op.is("l")) && ops.iter().any(|op| op.is("f")), "the name has visible ink");
+    let trust = TrustStore { certs: vec![id.certificate.clone()], ..TrustStore::default() };
+    let sig = signatures(&open(&signed), &signed, &trust).into_iter().find(|s| s.signed).unwrap();
+    assert_eq!(sig.status, Status::Valid, "{:?}", sig.details);
 }
 
 /// The labels are the caller's words (a translation), so they are checked as the details are: a
