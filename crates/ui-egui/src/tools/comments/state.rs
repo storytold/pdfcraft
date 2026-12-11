@@ -360,6 +360,17 @@ impl CommentView {
         self.panel.edit(bridge::thread_id(page, index), 0, text);
     }
 
+    /// A cross-page move carried the editor open on a comment: its place changed, its text did
+    /// not. `before` is that editor as it was (see [`Self::annotation_deleted`]) and `moves` what
+    /// the edit moved, so the unsaved text follows the comment instead of being dropped.
+    pub(crate) fn editor_after_move(&mut self, before: Option<(craft::review::ThreadId, usize, String)>, moves: &[CommentMove]) {
+        let Some((thread, message, text)) = before else { return };
+        let key = bridge::thread_key(thread);
+        if let Some(&(_, to)) = moves.iter().find(|(from, _)| *from == key) {
+            self.panel.editing = Some((bridge::thread_id(to.0, to.1), message, text));
+        }
+    }
+
     /// A comment was just added. An empty editor open on another one closes; one holding text
     /// stays open with it.
     pub(crate) fn comment_added(&mut self) {

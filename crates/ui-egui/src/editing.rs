@@ -257,6 +257,9 @@ impl PdfCraftApp {
                 let Some(doc) = self.session.get(id) else { return Ok(()) };
                 let info = &doc.info;
                 let view = &mut self.views[i];
+                // The editor open on a comment that a cross-page move carries: kept, not closed
+                // with the place it left, and put back on where the comment lands below.
+                let editor_before = view.session.comments.panel.editing.clone();
                 view.session.applied_editor = None;
                 // A picture picked with the Select tool may be the one this edit removed or moved:
                 // drop its highlight now, not on the next frame (which only comes with the next input).
@@ -312,9 +315,12 @@ impl PdfCraftApp {
                 // A comment moved to another page keeps what its pop-up holds: its window and drafts go where it
                 // is (a reply never posted cannot be recovered from the document). A deletion moves the pop-ups'
                 // state with its comments (`annotation_deleted`).
+                let moved_comments = moved_comments(&edit, &annots_before, info);
                 if !matches!(edit, Edit::DeleteAnnotation { .. }) {
-                    view.session.comments.popups_after_edit(&popups_before, &info.annotations, &moved_comments(&edit, &annots_before, info));
+                    view.session.comments.popups_after_edit(&popups_before, &info.annotations, &moved_comments);
                 }
+                // The panel's editor holds text the document does not yet: it goes with its comment.
+                view.session.comments.editor_after_move(editor_before, &moved_comments);
                 // Keep the pages the user acted on selected, where they now are.
                 select_after_edit(view, &edit, info, &annots_before, self.quick_tool, across_pages);
                 if let (Some((target, ambiguous_before)), Edit::EditPageImage { page, .. }) = (target_arrange_image, &edit) {
@@ -1390,17 +1396,41 @@ fn moved_comments(edit: &Edit, before: &[pdfcraft_render::Annotation], after: &p
     }
     for to_page in to_pages {
         let from: Vec<(usize, usize)> = moves.iter().filter(|(_, _, to)| *to == to_page).map(|(page, index, _)| (*page, *index)).collect();
-        let before_on: std::collections::HashSet<(usize, usize)> = before.iter().filter(|b| b.page == to_page).map(|b| (b.page, b.index)).collect();
-        let mut arrived: Vec<(usize, usize)> = after
-            .annotations
-            .iter()
-            .filter(|a| a.page == to_page && !a.is_reply() && !before_on.contains(&(a.page, a.index)))
-            .map(|a| (a.page, a.index))
-            .collect();
-        arrived.sort_unstable_by_key(|(_, index)| *index);
-        out.extend(from.into_iter().zip(arrived));
+        let mut used: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
+        for (page, index) in from {
+            let Some(was) = before.iter().find(|a| a.page == page && a.index == index) else { continue };
+            // The page it joins keeps its own comments, in their order, and appends the moved ones
+            // after them. The last one that reads as the same comment is the one that arrived, even
+            // when a twin already sat there and even when the place it left now reads as another
+            // comment (a reply of its thread was listed there and left with it).
+            let landed = after
+                .annotations
+                .iter()
+                .rev()
+                .find(|a| a.page == to_page && !a.is_reply() && !used.contains(&(a.page, a.index)) && reads_as_the_same_comment(was, a));
+            if let Some(a) = landed {
+                used.insert((a.page, a.index));
+                out.push(((page, index), (a.page, a.index)));
+            }
+        }
     }
     out
+}
+
+/// Whether `after` reads as the comment `before` once it moved: its `/NM` when it has one, else its
+/// kind, author, text, state and box size (its place and page changed, its size did not).
+fn reads_as_the_same_comment(before: &pdfcraft_render::Annotation, after: &pdfcraft_render::Annotation) -> bool {
+    if let (Some(a), Some(b)) = (&before.name, &after.name) {
+        return a == b;
+    }
+    let size = |a: &pdfcraft_render::Annotation| (a.rect[2] - a.rect[0], a.rect[3] - a.rect[1]);
+    let (was, now) = (size(before), size(after));
+    before.subtype == after.subtype
+        && before.author == after.author
+        && before.contents == after.contents
+        && before.state == after.state
+        && (was.0 - now.0).abs() < 0.5
+        && (was.1 - now.1).abs() < 0.5
 }
 
 fn comment_page(edit: &Edit) -> Option<usize> {

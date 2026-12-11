@@ -1209,15 +1209,18 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
     Ok(())
 }
 
-/// The comment each page move in a batch names, taken before the batch changes any page's
-/// `/Annots`: a move takes the comment's thread out of the page it leaves, so an index a later
-/// move was captured with can name another comment by the time it runs (review on #9592). `None`
-/// for other edits, and for an index that names no comment, which then fails as it would have.
+/// The comment each move in a batch names, taken before the batch changes any page's `/Annots`: a
+/// move takes the comment's thread out of the page it leaves, so an index a later move was captured
+/// with can name another comment by the time it runs (review on #9592). Covers both a move within
+/// the page (`MoveAnnotation`) and one onto another page. `None` for other edits, and for an index
+/// that names no comment, which then fails as it would have.
 fn page_move_targets(doc: &mut pdfcraft_cos::Document, edits: &[Edit]) -> Vec<Option<(usize, pdfcraft_cos::ObjRef)>> {
     edits
         .iter()
         .map(|e| match e {
-            Edit::MoveAnnotationToPage { page, index, .. } => pdfcraft_annot::annotation_ref(doc, *page, *index).ok().map(|r| (*page, r)),
+            Edit::MoveAnnotationToPage { page, index, .. } | Edit::MoveAnnotation { page, index, .. } => {
+                pdfcraft_annot::annotation_ref(doc, *page, *index).ok().map(|r| (*page, r))
+            }
             _ => None,
         })
         .collect()
@@ -1228,6 +1231,7 @@ fn page_move_targets(doc: &mut pdfcraft_cos::Document, edits: &[Edit]) -> Vec<Op
 fn at_current_index(edit: &Edit, page: usize, index: usize) -> Edit {
     match edit {
         Edit::MoveAnnotationToPage { to_page, dx, dy, .. } => Edit::MoveAnnotationToPage { page, index, to_page: *to_page, dx: *dx, dy: *dy },
+        Edit::MoveAnnotation { dx, dy, .. } => Edit::MoveAnnotation { page, index, dx: *dx, dy: *dy },
         other => other.clone(),
     }
 }

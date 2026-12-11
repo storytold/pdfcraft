@@ -4505,6 +4505,62 @@ fn an_unposted_reply_follows_the_comment_to_another_page() {
     assert!(h.query_all_by(|n| shows_text(n, "Not posted")).next().is_some(), "the unposted reply is still in its box");
 }
 
+/// Two pages: a note on page 1 and its reply listed on page 2. Dropping the note on page 2 is the
+/// case where the place it lands already held an entry (the reply) before the move.
+const NOTE_WITH_ITS_REPLY_ON_PAGE_TWO: &[u8] = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [4 0 R 7 0 R] >> endobj
+4 0 obj << /Type /Annot /Subtype /Text /Rect [20 160 40 180] /C [1 0.85 0.2] /T (Ada) /Contents (First) /Popup 7 0 R /Open true >> endobj
+5 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [6 0 R] >> endobj
+6 0 obj << /Type /Annot /Subtype /Text /Rect [60 160 80 180] /C [1 0.85 0.2] /T (Bob) /Contents (Second) /IRT 4 0 R >> endobj
+7 0 obj << /Type /Annot /Subtype /Popup /Rect [60 -250 280 150] /Parent 4 0 R /Open true >> endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+
+/// #9117 review: dropping the note on the page where its reply was listed leaves a comment at an
+/// index that existed before. Its selection and unposted reply must still follow it, not stay on
+/// the reply's old place.
+#[test]
+fn a_note_dropped_on_the_page_of_its_reply_keeps_its_selection_and_drafts() {
+    let mut h = harness_with_bytes(NOTE_WITH_ITS_REPLY_ON_PAGE_TWO.to_vec(), |_| {});
+    let mut replies: Vec<egui::Rect> =
+        h.query_all_by(|n| n.role() == Role::Button && n.label().as_deref() == Some("Reply")).map(|n| n.rect()).collect();
+    replies.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    click(&mut h, replies[0].center());
+    field(&h, "Reply").click();
+    h.run_steps(1);
+    field(&h, "Reply").type_text("Not posted");
+    h.run_steps(2);
+    let two = h.state().views[0].page_screen_rect(1).expect("page 2 on screen");
+    let grabbed = at(&h, 30.0, 170.0);
+    drag(&mut h, grabbed, two.center());
+    let note = comments(&h).into_iter().find(|a| a.contents.as_deref() == Some("First")).expect("the note");
+    assert_eq!(note.page, 1, "the note moved");
+    assert_eq!(h.state().views[0].session.comments.primary(), Some((1, note.index)), "it stays selected where it landed");
+    let drafts = &h.state().views[0].session.comments.popup_drafts;
+    assert_eq!(drafts.keys().copied().collect::<Vec<_>>(), vec![(1, note.index)], "its drafts went with it");
+    assert!(h.query_all_by(|n| shows_text(n, "Not posted")).next().is_some(), "the unposted reply is still in its box");
+}
+
+/// #9117 review: the panel's editor holds text the document does not have yet. A move to another
+/// page keeps it open on the comment, instead of closing it and losing what was typed.
+#[test]
+fn the_panel_editor_follows_a_note_moved_to_another_page() {
+    let mut h = harness_with_bytes(NOTE_WITH_ITS_REPLY_ON_PAGE_TWO.to_vec(), |_| {});
+    let note = comments(&h).into_iter().find(|a| a.contents.as_deref() == Some("First")).expect("the note");
+    let thread = pdfcraft_ui_egui::comments::thread_id(note.page, note.index);
+    h.state_mut().views[0].session.comments.panel.editing = Some((thread, 0, "Half typed".into()));
+    let two = h.state().views[0].page_screen_rect(1).expect("page 2 on screen");
+    let grabbed = at(&h, 30.0, 170.0);
+    drag(&mut h, grabbed, two.center());
+    let note = comments(&h).into_iter().find(|a| a.contents.as_deref() == Some("First")).expect("the note");
+    assert_eq!(note.page, 1, "the note moved");
+    let (thread, message, text) = h.state().views[0].session.comments.panel.editing.as_ref().expect("the editor stays open");
+    assert_eq!(*thread, pdfcraft_ui_egui::comments::thread_id(1, note.index), "on where the comment landed");
+    assert_eq!((*message, text.as_str()), (0, "Half typed"), "with what was typed");
+}
+
 /// #9117 review: two nameless notes by one author read the same to a move's key comparison, so the
 /// place the moved one left now reads as its neighbour. Its window and drafts must still follow it,
 /// not stay on the neighbour.

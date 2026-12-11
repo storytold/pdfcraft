@@ -677,7 +677,9 @@ pub fn move_annotation(doc: &mut Document, page: usize, index: usize, dx: f64, d
     }
     let (_, r) = annot_ref(doc, page, index)?;
     unlocked(doc, r)?;
-    let popup = annot_dict(doc, r).reference(b"Popup");
+    // A `/Popup` naming another annotation is not this comment's to move (`own_popup`), as the
+    // cross-page move, deletion and the drag preview already take it.
+    let popup = own_popup(doc, Some(r), &annot_dict(doc, r));
     let moved = shifted_geometry(doc, &annot_dict(doc, r), dx, dy);
     doc.update_dict(r, |d| {
         set_geometry(d, moved);
@@ -705,7 +707,7 @@ fn shifted_geometry(doc: &Document, d: &Dict, dx: f64, dy: f64) -> Vec<(&'static
         Some(Object::Array(
             a.iter()
                 .enumerate()
-                .map(|(i, v)| match v.as_f64() {
+                .map(|(i, v)| match doc.resolve(v).as_f64() {
                     Some(x) if every || i < 4 => Object::Real(x + if i % 2 == 0 { dx } else { dy }),
                     _ => v.clone(),
                 })

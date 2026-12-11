@@ -903,6 +903,77 @@ fn a_reply_listed_through_an_alias_moves_with_its_comment() {
     assert_eq!(rect(&reply), [before[0] + 10.0, before[1] - 5.0, before[2] + 10.0, before[3] - 5.0], "its geometry moved too");
 }
 
+/// Review on #9117: a comment listed through an alias (`V -> R`) moves too, and the pop-up it owns
+/// through another alias moves with it.
+#[test]
+fn a_comment_listed_through_an_alias_moves_with_its_popup() {
+    let mut doc = fixture();
+    let n = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 100.0], icon: NoteIcon::Note }), &meta("n")).unwrap();
+    let p = page_refs(&doc).unwrap()[0];
+    let mut entries = annots(&doc, p);
+    let note = entries[n].as_ref().expect("the note is a reference");
+    let (_, note_dict) = annot_ref(&mut doc, 0, n).unwrap();
+    let popup = annot_dict(&doc, note_dict).reference(b"Popup").expect("the note's own pop-up");
+    let popup_alias = doc.add(Object::Ref(popup));
+    doc.update_dict(note_dict, |d| d.set(b"Popup".to_vec(), Object::Ref(popup_alias))).unwrap();
+    let slot = entries.iter().position(|e| e.as_ref() == Some(popup)).expect("the pop-up is listed");
+    entries[slot] = Object::Ref(popup_alias);
+    let note_alias = doc.add(Object::Ref(note));
+    entries[n] = Object::Ref(note_alias);
+    set_annots(&mut doc, p, entries).unwrap();
+    let before = rect(&list(&doc, 0)[n]);
+    let popup_before = rect(&list(&doc, 0)[slot]);
+
+    move_annotation_to_page(&mut doc, 0, n, 1, 10.0, -5.0, &meta("m")).unwrap();
+    let doc = reopen(&doc);
+    let on = |page: usize, nm: &str| list(&doc, page).into_iter().find(|d| text(d, b"NM") == nm);
+    let note = on(1, "n").expect("the note listed through an alias moved");
+    assert_eq!(rect(&note), [before[0] + 10.0, before[1] - 5.0, before[2] + 10.0, before[3] - 5.0], "its geometry moved");
+    assert_eq!(note.reference(b"P"), Some(page_refs(&doc).unwrap()[1]), "/P names the page it joined");
+    let popup = list(&doc, 1).into_iter().find(|d| d.name(b"Subtype") == Some(b"Popup".as_slice())).expect("its pop-up moved");
+    assert_eq!(
+        rect(&popup),
+        [popup_before[0] + 10.0, popup_before[1] - 5.0, popup_before[2] + 10.0, popup_before[3] - 5.0],
+        "the pop-up listed through an alias moved too"
+    );
+    assert_eq!(popup.reference(b"P"), Some(page_refs(&doc).unwrap()[1]), "and took the page it joined");
+}
+
+/// Review on #9117: a same-page move leaves a `/Popup` that names another annotation where it is,
+/// as the cross-page move and deletion do.
+#[test]
+fn a_same_page_move_leaves_a_foreign_popup_where_it_is() {
+    let mut doc = fixture();
+    let n = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 100.0], icon: NoteIcon::Note }), &meta("n")).unwrap();
+    let stamp = annots(&doc, page_refs(&doc).unwrap()[1]).iter().find_map(Object::as_ref).expect("the stamp on page 2");
+    let (_, note) = annot_ref(&mut doc, 0, n).unwrap();
+    doc.update_dict(note, |d| d.set(b"Popup".to_vec(), Object::Ref(stamp))).unwrap();
+    move_annotation(&mut doc, 0, n, 10.0, -5.0, &meta("m")).unwrap();
+    let doc = reopen(&doc);
+    let after = list(&doc, 1).into_iter().find(|d| d.name(b"Subtype") == Some(b"Stamp".as_slice())).expect("the stamp stays");
+    assert_eq!(rect(&after), [100.0, 100.0, 200.0, 150.0], "neither shifted nor given the note's page");
+    assert_eq!(after.get(b"P"), None, "still no /P");
+}
+
+/// Review on #9117: a coordinate the file gives as an indirect number inside the geometry array
+/// moves too (ISO 32000-2 §7.3.10 lets any object be indirect).
+#[test]
+fn a_move_shifts_an_indirect_number_inside_the_geometry() {
+    let mut doc = fixture();
+    let (_, square) = annot_ref(&mut doc, 0, 0).unwrap();
+    let x = doc.add(Object::Real(10.0));
+    let array = doc.add(Object::Array(vec![Object::Ref(x), Object::Int(10), Object::Int(50), Object::Int(50)]));
+    doc.update_dict(square, |d| d.set(b"Rect".to_vec(), Object::Ref(array))).unwrap();
+    move_annotation(&mut doc, 0, 0, 5.0, 7.0, &meta("")).unwrap();
+    let doc = reopen(&doc);
+    let d = &list(&doc, 0)[0];
+    let rect = d.get(b"Rect").expect("a rect");
+    let resolved = doc.resolve(rect);
+    let arr = resolved.as_array().expect("the rect moved");
+    let values: Vec<f64> = arr.iter().map(|v| doc.resolve(v).as_f64().expect("a number")).collect();
+    assert_eq!(values, [15.0, 17.0, 55.0, 57.0], "every coordinate moved, the indirect one included");
+}
+
 /// Review on #9117: a reply can be listed on another page than its comment, and the readers keep
 /// the link (`summaries`). Moving the comment takes that reply too, and a locked one on another
 /// page holds the move.
