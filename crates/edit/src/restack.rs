@@ -211,11 +211,18 @@ struct Colour {
 }
 
 impl Colour {
-    fn ops(&self, default: Op) -> Vec<Op> {
+    fn ops(&self, default_space: Op, default: Op) -> Vec<Op> {
         if self.space.is_none() && self.color.is_none() {
             return vec![default];
         }
-        self.space.iter().chain(self.color.iter()).cloned().collect()
+        // A colour set with `sc`/`SC` and no `cs`/`CS` was in the initial DeviceGray space; at the
+        // new level the same operands would be read in whatever space is current there.
+        let space = self.space.clone().unwrap_or(default_space);
+        let mut ops = vec![space];
+        if let Some(color) = &self.color {
+            ops.push(color.clone());
+        }
+        ops
     }
 }
 
@@ -225,12 +232,16 @@ impl Colour {
 struct PaintState {
     fill: Colour,
     stroke: Colour,
-    line: BTreeMap<&'static str, Op>,
+    /// Each line parameter with the sequence number of its last setter, so a `gs` and an explicit
+    /// `w`/`J`/... restate in the order that decides which one wins.
+    line: BTreeMap<&'static str, (u64, Op)>,
     text: BTreeMap<&'static str, Op>,
     /// The `gs` operators in effect, the last per resource name, in the order they last applied.
-    gs: Vec<Op>,
+    gs: Vec<(u64, Op)>,
     /// More `gs` resources than a moved object restates.
     too_many: bool,
+    /// Advances with every line setter and `gs`, ordering them against each other.
+    order: u64,
 }
 
 /// A clip path an object was drawn under: its operators and the transform they were written in.
@@ -276,13 +287,15 @@ impl PaintState {
             let colour = if stroke { &mut self.stroke } else { &mut self.fill };
             colour.color = Some(op.clone());
         } else if let Some(name) = line_name(keyword) {
-            self.line.insert(name, op.clone());
+            self.order += 1;
+            self.line.insert(name, (self.order, op.clone()));
         } else if let Some(name) = text_name(keyword) {
             self.text.insert(name, op.clone());
         } else if keyword == b"gs" {
             let key = op.operands.first().and_then(Object::as_name);
-            self.gs.retain(|g| g.operands.first().and_then(Object::as_name) != key);
-            self.gs.push(op.clone());
+            self.order += 1;
+            self.gs.retain(|(_, g)| g.operands.first().and_then(Object::as_name) != key);
+            self.gs.push((self.order, op.clone()));
             self.too_many = self.gs.len() > MAX_RESTATED;
         }
     }
@@ -290,19 +303,27 @@ impl PaintState {
     /// The operators that restate it, defaults included so nothing leaks in from the level it
     /// moves to.
     fn ops(&self) -> Vec<Op> {
-        let mut ops = self.gs.clone();
-        ops.extend(self.fill.ops(Op::new("g", vec![Object::Int(0)])));
-        ops.extend(self.stroke.ops(Op::new("G", vec![Object::Int(0)])));
-        for (name, default) in [
-            ("w", Op::new("w", vec![Object::Int(1)])),
-            ("J", Op::new("J", vec![Object::Int(0)])),
-            ("j", Op::new("j", vec![Object::Int(0)])),
-            ("M", Op::new("M", vec![Object::Int(10)])),
-            ("d", Op::new("d", vec![Object::Array(Vec::new()), Object::Int(0)])),
-            ("ri", Op::new("ri", vec![Object::name("RelativeColorimetric")])),
+        let device = |stroke| Op::new(if stroke { "CS" } else { "cs" }, vec![Object::name("DeviceGray")]);
+        let mut ops = self.fill.ops(device(false), Op::new("g", vec![Object::Int(0)]));
+        ops.extend(self.stroke.ops(device(true), Op::new("G", vec![Object::Int(0)])));
+        // Defaults for every line parameter first, then the setters and `gs` operators in the order
+        // they took effect: a `gs` that sets a line parameter is not overwritten by the default,
+        // and an explicit operator after it still wins. An explicit operator before a `gs` loses
+        // to it, as it did where the object was drawn.
+        for default in [
+            Op::new("w", vec![Object::Int(1)]),
+            Op::new("J", vec![Object::Int(0)]),
+            Op::new("j", vec![Object::Int(0)]),
+            Op::new("M", vec![Object::Int(10)]),
+            Op::new("d", vec![Object::Array(Vec::new()), Object::Int(0)]),
+            Op::new("ri", vec![Object::name("RelativeColorimetric")]),
+            Op::new("i", vec![Object::Int(0)]),
         ] {
-            ops.push(self.line.get(name).cloned().unwrap_or(default));
+            ops.push(default);
         }
+        let mut events: Vec<(u64, &Op)> = self.gs.iter().map(|(order, op)| (*order, op)).chain(self.line.values().map(|(order, op)| (*order, op))).collect();
+        events.sort_by_key(|(order, _)| *order);
+        ops.extend(events.into_iter().map(|(_, op)| op.clone()));
         for (name, default) in [
             ("Tc", Op::new("Tc", vec![Object::Int(0)])),
             ("Tw", Op::new("Tw", vec![Object::Int(0)])),
@@ -332,7 +353,6 @@ fn frames_at(ops: &[Op], positions: &BTreeSet<usize>) -> Result<BTreeMap<usize, 
     let mut bad_matrix = false;
     let mut path: Vec<Op> = Vec::new();
     let mut path_overflow = false;
-    let mut pending: Option<bool> = None;
     let mut in_text = false;
     for i in 0..=last.min(ops.len()) {
         if positions.contains(&i) {
@@ -365,16 +385,17 @@ fn frames_at(ops: &[Op], positions: &BTreeSet<usize>) -> Result<BTreeMap<usize, 
                     path_overflow = true;
                 }
             }
-            b"W" | b"W*" => pending = Some(op.is("W*")),
-            b"n" | b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" => {
-                if let Some(even_odd) = pending.take() {
-                    let total: usize = now.clips.iter().map(|c| c.path.len()).sum::<usize>() + path.len();
-                    if path_overflow || now.clips.len() >= MAX_CLIPS || total > MAX_CLIP_OPS {
-                        now.unsupported = Some("the object is drawn under too many clip paths to restack");
-                    } else {
-                        now.clips.push(Rc::new(Clip { ctm: now.ctm, path: std::mem::take(&mut path), even_odd }));
-                    }
+            b"W" | b"W*" => {
+                // The clip is the path as it stands at this operator: later path construction does
+                // not widen it, and a second `W` intersects with what was already there.
+                let total: usize = now.clips.iter().map(|c| c.path.len()).sum::<usize>() + path.len();
+                if path_overflow || now.clips.len() >= MAX_CLIPS || total > MAX_CLIP_OPS {
+                    now.unsupported = Some("the object is drawn under too many clip paths to restack");
+                } else {
+                    now.clips.push(Rc::new(Clip { ctm: now.ctm, path: path.clone(), even_odd: op.is("W*") }));
                 }
+            }
+            b"n" | b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" => {
                 path.clear();
                 path_overflow = false;
             }
@@ -400,6 +421,7 @@ fn line_name(keyword: &[u8]) -> Option<&'static str> {
         b"M" => Some("M"),
         b"d" => Some("d"),
         b"ri" => Some("ri"),
+        b"i" => Some("i"),
         _ => None,
     }
 }
@@ -1245,7 +1267,7 @@ pub fn restack_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget]
         .iter()
         .flat_map(|level| match &level.unit {
             Unit::Ops(ranges) => ranges.clone(),
-            Unit::Entry(_) => vec![level.first..level.end],
+            Unit::Entry(_) => std::iter::once(level.first..level.end).collect(),
             _ => Vec::new(),
         })
         .collect();
@@ -1267,8 +1289,10 @@ pub fn restack_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget]
     let nothing_to_do = match direction {
         Restack::Front => contiguous && last + 1 >= levels.len() && !paint_between && !paint_after(max_end),
         Restack::Back => contiguous && first == 0 && !paint_between && !paint_before(min_start),
-        Restack::Forward => last + 1 >= levels.len(),
-        Restack::Backward => first == 0,
+        // A group with an unselected level between its members is not at an end: the member on the
+        // edge still has to cross that level.
+        Restack::Forward => contiguous && last + 1 >= levels.len(),
+        Restack::Backward => contiguous && first == 0,
     };
     if nothing_to_do {
         return Ok(false);
@@ -1284,13 +1308,6 @@ pub fn restack_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget]
     for level in &selected {
         keep.extend(sheet.active(level.first));
     }
-    let neighbour = |anchor: Option<&Level>, message: &str| -> Result<(), EditError> {
-        match anchor.map(|a| &a.unit) {
-            Some(Unit::Blocked(why)) => Err(EditError::Invalid(why.clone())),
-            Some(_) => Ok(()),
-            None => Err(EditError::Invalid(message.into())),
-        }
-    };
     let (pos, insert_op) = match direction {
         Restack::Front => (sheet.ops.len(), sheet.ops.len()),
         Restack::Back => {
@@ -1299,15 +1316,27 @@ pub fn restack_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget]
             (op, op)
         }
         Restack::Forward => {
-            let anchor = levels.get(last + 1);
-            neighbour(anchor, "there is no other object to move above")?;
-            let op = sheet.place_after(anchor.map_or(0, |a| a.end), &keep)?;
+            // A blocked level (a paragraph sharing its text object, say) can be crossed, as Front
+            // already does; a group whose top member is already last goes to the front.
+            let mut at = last + 1;
+            while matches!(levels.get(at).map(|a| &a.unit), Some(Unit::Blocked(_))) {
+                at += 1;
+            }
+            let op = match levels.get(at) {
+                Some(anchor) => sheet.place_after(anchor.end, &keep)?,
+                None => sheet.ops.len(),
+            };
             (op, op)
         }
         Restack::Backward => {
-            let anchor = levels.get(first.saturating_sub(1));
-            neighbour(anchor, "there is no other object to move below")?;
-            let op = sheet.place_before(anchor.map_or(0, |a| a.first), &keep)?;
+            let mut at = first;
+            while at > 0 && matches!(levels.get(at - 1).map(|a| &a.unit), Some(Unit::Blocked(_))) {
+                at -= 1;
+            }
+            let op = match at.checked_sub(1).and_then(|i| levels.get(i)) {
+                Some(anchor) => sheet.place_before(anchor.first, &keep)?,
+                None => sheet.place_before(back_floor, &keep)?,
+            };
             (op, op)
         }
     };
@@ -1328,7 +1357,7 @@ pub fn restack_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget]
     let insert = insert_frame.ctm;
     let same_clip = |a: &Clip, b: &Clip| a.even_odd == b.even_odd && a.ctm.0 == b.ctm.0 && a.path == b.path;
     let names = |frame: &Frame| -> BTreeSet<Vec<u8>> {
-        frame.paint.gs.iter().filter_map(|op| op.operands.first().and_then(Object::as_name).map(<[u8]>::to_vec)).collect()
+        frame.paint.gs.iter().filter_map(|(_, op)| op.operands.first().and_then(Object::as_name).map(<[u8]>::to_vec)).collect()
     };
     let destination_gs = names(insert_frame);
     let starts: Vec<usize> = selected
