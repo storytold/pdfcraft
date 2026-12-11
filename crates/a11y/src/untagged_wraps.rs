@@ -30,13 +30,14 @@ pub(crate) struct Wraps {
     pub items: usize,
     /// Sequences with an `/MCID` the structure tree doesn't claim, left as they are.
     pub orphans: usize,
-    /// Forms holding tagged content beside untagged content.
+    /// Forms holding marked content with an `/MCID` beside unmarked content.
     pub mixed_forms: Vec<ObjRef>,
     /// Forms that could not be read in full, left as they are.
     pub unread_forms: Vec<ObjRef>,
     /// Untagged items whose operands and operator are in different content streams.
     pub split_items: usize,
-    /// Paths begun in one content stream and painted or ended in a later one.
+    /// Paths begun in one content stream and painted or ended in a later one, outside tagged
+    /// content and artifacts.
     pub split_paths: usize,
 }
 
@@ -114,6 +115,12 @@ const ITEMS: &[&[u8]] = &[b"Tj", b"TJ", b"'", b"\"", b"f", b"F", b"f*", b"B", b"
 const PATH: &[&[u8]] = &[b"m", b"l", b"c", b"v", b"y", b"h", b"re", b"W", b"W*"];
 /// Operators that end a path (§8.5.3).
 const PATH_ENDS: &[&[u8]] = &[b"S", b"s", b"f", b"F", b"f*", b"B", b"B*", b"b", b"b*", b"n"];
+
+/// An XObject's `/Subtype` when it is `/Image` or `/Form`, direct or indirect.
+fn subtype(doc: &Document, x: &Dict) -> Option<&'static [u8]> {
+    let value = doc.resolve(x.get(b"Subtype")?);
+    [b"Image".as_slice(), b"Form".as_slice()].into_iter().find(|k| value.as_name() == Some(*k))
+}
 
 fn sub(doc: &Document, res: &Dict, key: &[u8]) -> Dict {
     res.get(key).map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()).unwrap_or_default()
@@ -215,7 +222,8 @@ impl<'a> Planner<'a> {
                 }
             }
             let leaf = self.leaf(op);
-            let class = self.path(op, pieces, leaf);
+            let covered = PATH_ENDS.contains(&op.op.as_slice()) && open.iter().any(|f| !f.descends());
+            let class = self.path(op, pieces, leaf, covered);
             let top = open.last_mut().ok_or("its content has no root")?;
             top.items = top.items.saturating_add(usize::from(class == Leaf::Item));
             top.barrier |= class == Leaf::Barrier;
@@ -229,8 +237,9 @@ impl<'a> Planner<'a> {
     }
 
     /// `class` for `op`, or a barrier when `op` ends a path begun in an earlier content stream:
-    /// no marked-content operator may come inside a path object (§8.2, Figure 9).
-    fn path(&mut self, op: &Op, pieces: &Pieces, class: Leaf) -> Leaf {
+    /// no marked-content operator may come inside a path object (§8.2, Figure 9). Inside
+    /// `covered` content no wrap goes anyway, so such a path is not counted as left.
+    fn path(&mut self, op: &Op, pieces: &Pieces, class: Leaf, covered: bool) -> Leaf {
         let name = op.op.as_slice();
         if PATH.contains(&name) {
             self.path.get_or_insert(pieces.piece_of(op.span.start));
@@ -241,7 +250,7 @@ impl<'a> Planner<'a> {
         }
         match self.path.take() {
             Some(first) if first != pieces.piece_of(op.span.end.saturating_sub(1)) => {
-                self.wraps.split_paths = self.wraps.split_paths.saturating_add(1);
+                self.wraps.split_paths = self.wraps.split_paths.saturating_add(usize::from(!covered));
                 Leaf::Barrier
             }
             _ => class,
@@ -282,7 +291,7 @@ impl<'a> Planner<'a> {
     fn xobject(&mut self, r: ObjRef) -> Leaf {
         let obj = self.doc.get(r);
         let Object::Stream(x) = &*obj else { return Leaf::Neutral };
-        match x.dict.name(b"Subtype") {
+        match subtype(self.doc, &x.dict) {
             Some(b"Image" | b"Form") if x.dict.contains(b"StructParent") => Leaf::Barrier,
             Some(b"Image") => Leaf::Item,
             Some(b"Form") => {
@@ -352,7 +361,7 @@ impl<'a> Planner<'a> {
         let Some(r) = op.name(0).and_then(|n| xobjects.get(n)).and_then(Object::as_ref) else { return };
         let obj = self.doc.get(r);
         let Object::Stream(x) = &*obj else { return };
-        match x.dict.name(b"Subtype") {
+        match subtype(self.doc, &x.dict) {
             Some(b"Image" | b"Form") if x.dict.contains(b"StructParent") => out.tagged = true,
             Some(b"Image") => out.untagged = out.untagged.saturating_add(usize::from(!inside)),
             Some(b"Form") => self.census(r, res, inside, depth.saturating_add(1), out),

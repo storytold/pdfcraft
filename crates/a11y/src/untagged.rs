@@ -15,6 +15,9 @@ use crate::untagged_wraps::{Planner, Wraps};
 /// Structure-tree nodes read before giving up.
 const MAX_NODES: usize = 1_000_000;
 
+/// The reason a page without tags is skipped, so a caller can tell it from a damaged page.
+pub const NO_TAGS: &str = "the page has no tags";
+
 /// Why nothing was marked.
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum UntaggedError {
@@ -62,6 +65,7 @@ pub struct UntaggedArtifacts {
 #[derive(Debug, Default)]
 pub(crate) struct Claims {
     on_page: HashSet<(ObjRef, i64)>,
+    pages: HashSet<ObjRef>,
     anywhere: HashSet<i64>,
 }
 
@@ -71,12 +75,12 @@ impl Claims {
     }
 
     fn any_on(&self, page: ObjRef) -> bool {
-        self.on_page.iter().any(|(p, _)| *p == page)
+        self.pages.contains(&page)
     }
 
     fn add(&mut self, page: Option<ObjRef>, mcid: i64) {
         match page {
-            Some(p) => self.on_page.insert((p, mcid)),
+            Some(p) => self.pages.insert(p) | self.on_page.insert((p, mcid)),
             None => self.anywhere.insert(mcid),
         };
     }
@@ -128,70 +132,94 @@ impl Claims {
 ///
 /// The document has no tags, a page is out of range, or the structure tree is too large.
 pub fn plan_untagged_artifacts(doc: &Document, pages: &[usize]) -> Result<UntaggedArtifacts, UntaggedError> {
-    plan(doc, pages).map(|(out, _)| out)
+    let mut run = Run::new(doc, pages)?;
+    for index in run.chosen.clone() {
+        run.step(doc, index);
+    }
+    Ok(run.finish())
 }
 
 /// Wrap the untagged content of each tagged page in `pages` (0-based; empty means every page) in
 /// `/Artifact` marked content, rewriting only the content streams that change. A page without
 /// tags, one whose content is damaged or doesn't pair up, marked content with an MCID nothing
-/// claims, forms holding tagged content and annotation appearances are left as they are.
+/// claims, forms holding tagged content and annotation appearances are left as they are. Each
+/// page is written before the next is read, so only one page's content is held at a time.
 ///
 /// # Errors
 ///
 /// The document has no tags, a page is out of range, or the structure tree is too large.
 pub fn mark_untagged_artifacts(doc: &mut Document, pages: &[usize]) -> Result<UntaggedArtifacts, UntaggedError> {
-    let (out, writes) = plan(doc, pages)?;
-    for (page, streams, pieces, wraps) in writes {
-        write_streams(doc, page, streams, pieces.splice(wraps.edits))?;
+    let mut run = Run::new(doc, pages)?;
+    for index in run.chosen.clone() {
+        if let Some((page, (streams, pieces, wraps))) = run.step(doc, index) {
+            write_streams(doc, page, streams, pieces.splice(wraps.edits))?;
+        }
     }
-    Ok(out)
+    Ok(run.finish())
 }
 
-type Write = (ObjRef, Vec<DecodedStream>, pdfcraft_content::Pieces, Wraps);
+/// One pass over the chosen pages. A rewritten page gets new content streams, so the pages
+/// after it read the document as it was.
+struct Run {
+    claims: Claims,
+    all: Vec<pdfcraft_model::Page>,
+    chosen: Vec<usize>,
+    done: HashSet<usize>,
+    out: UntaggedArtifacts,
+    left: Left,
+}
 
-fn plan(doc: &Document, pages: &[usize]) -> Result<(UntaggedArtifacts, Vec<Write>), UntaggedError> {
-    let root = tree_root(doc).ok_or(UntaggedError::Untagged)?;
-    let claims = Claims::read(doc, &root)?;
-    let all = pdfcraft_model::pages(doc);
-    if let Some(bad) = pages.iter().find(|&&p| p >= all.len()) {
-        return Err(UntaggedError::PageOutOfRange(*bad));
+impl Run {
+    fn new(doc: &Document, pages: &[usize]) -> Result<Self, UntaggedError> {
+        let root = tree_root(doc).ok_or(UntaggedError::Untagged)?;
+        let claims = Claims::read(doc, &root)?;
+        let all = pdfcraft_model::pages(doc);
+        if let Some(bad) = pages.iter().find(|&&p| p >= all.len()) {
+            return Err(UntaggedError::PageOutOfRange(*bad));
+        }
+        let chosen: Vec<usize> = if pages.is_empty() { (0..all.len()).collect() } else { pages.to_vec() };
+        Ok(Run { claims, all, chosen, done: HashSet::new(), out: UntaggedArtifacts::default(), left: Left::default() })
     }
-    let chosen: Vec<usize> = if pages.is_empty() { (0..all.len()).collect() } else { pages.to_vec() };
-    let mut out = UntaggedArtifacts::default();
-    let mut writes = Vec::new();
-    let mut done = HashSet::new();
-    let mut left = Left::default();
-    for index in chosen {
-        let Some(page) = all.get(index).filter(|_| done.insert(index)) else { continue };
-        match page_wraps(doc, page, &claims) {
-            Err(reason) => out.skipped.push(SkippedPage { page: index, reason }),
-            Ok(None) => {}
+
+    /// Plan page `index` and count it; its wraps when it has any.
+    fn step(&mut self, doc: &Document, index: usize) -> Option<(ObjRef, PageWraps)> {
+        let page = self.all.get(index).filter(|_| self.done.insert(index))?;
+        match page_wraps(doc, page, &self.claims) {
+            Err(reason) => {
+                self.out.skipped.push(SkippedPage { page: index, reason });
+                None
+            }
+            Ok(None) => None,
             Ok(Some((streams, pieces, wraps))) => {
-                left.add(&wraps);
+                self.left.add(&wraps);
                 if wraps.sequences == 0 {
-                    continue;
+                    return None;
                 }
-                out.sequences = out.sequences.saturating_add(wraps.sequences);
-                out.items = out.items.saturating_add(wraps.items);
-                out.marked.push(MarkedPage { page: index, sequences: wraps.sequences, items: wraps.items });
-                writes.push((page.obj, streams, pieces, wraps));
+                self.out.sequences = self.out.sequences.saturating_add(wraps.sequences);
+                self.out.items = self.out.items.saturating_add(wraps.items);
+                self.out.marked.push(MarkedPage { page: index, sequences: wraps.sequences, items: wraps.items });
+                Some((page.obj, (streams, pieces, wraps)))
             }
         }
     }
-    out.notes = left.notes(&out);
-    Ok((out, writes))
+
+    fn finish(mut self) -> UntaggedArtifacts {
+        self.out.notes = self.left.notes(&self.out);
+        self.out
+    }
 }
 
 type PageWraps = (Vec<DecodedStream>, pdfcraft_content::Pieces, Wraps);
 
 /// The wraps for one page; `None` when it has nothing to read, the reason when it is skipped.
 fn page_wraps(doc: &Document, page: &pdfcraft_model::Page, claims: &Claims) -> Result<Option<PageWraps>, String> {
-    if !page.dict.contains(b"StructParents") && !claims.any_on(page.obj) {
-        return Err("the page has no tags".into());
+    let keyed = page.dict.get(b"StructParents").is_some_and(|k| doc.resolve(k).as_int().is_some());
+    if !keyed && !claims.any_on(page.obj) {
+        return Err(NO_TAGS.into());
     }
     let streams = decode_page_streams(doc, &page.dict).ok_or("the page has more content than can be edited")?;
-    if streams.iter().any(|(_, s)| s.as_ref().is_some_and(|(_, _, read)| *read != Read::Whole)) {
-        return Err("a content stream is damaged or can't be read".into());
+    if streams.iter().any(|(_, s)| s.as_ref().is_none_or(|(_, _, read)| *read != Read::Whole)) {
+        return Err("a content stream is missing, damaged or can't be read".into());
     }
     let decoded: Vec<&[u8]> = streams.iter().filter_map(|(_, s)| s.as_ref().map(|(_, bytes, _)| bytes.as_slice())).collect();
     if decoded.is_empty() {
@@ -241,7 +269,7 @@ impl Left {
         }
         if !self.mixed.is_empty() {
             notes.push(format!(
-                "Left {} form(s) that hold tagged and untagged content together; their untagged content is still untagged.",
+                "Left {} form(s) that hold content marked with an MCID beside unmarked content; their unmarked content is still untagged.",
                 self.mixed.len()
             ));
         }
