@@ -515,8 +515,8 @@ impl LineEditor {
         changed
     }
 
-    /// The text changed: a Superscript or Subscript a refused edit left pending named bytes of the
-    /// old text, so it is dropped.
+    /// The text changed: a pending Superscript or Subscript (chosen but not applied, or left by a
+    /// refused edit) named bytes of the old text, so it is dropped.
     pub(crate) fn drop_pending_rise(&mut self) {
         self.rise.clear();
     }
