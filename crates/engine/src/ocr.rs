@@ -639,9 +639,6 @@ fn collect_languages(ocrs_ok: bool, tess: Option<Arc<dyn Recognizer>>) -> Vec<(S
         let en = langs.remove(en_pos);
         langs.insert(0, en);
     }
-    if langs.is_empty() {
-        langs = LANGUAGES.iter().map(|(c, n)| ((*c).to_string(), (*n).to_string())).collect();
-    }
     langs
 }
 
@@ -683,7 +680,13 @@ pub fn recognizers(settings: &OcrSettings) -> Result<Recognizers, String> {
         None
     };
     match settings.engine {
-        EngineChoice::Ocrs => Ok(Recognizers { primary: ocrs.ok_or_else(models_missing)?, secondary: None }),
+        EngineChoice::Ocrs => {
+            let lang = settings.language.trim().to_ascii_lowercase();
+            if !lang.is_empty() && lang != "en" {
+                return Err(format!("the built-in engine supports only English (en), not '{lang}'"));
+            }
+            Ok(Recognizers { primary: ocrs.ok_or_else(models_missing)?, secondary: None })
+        }
         EngineChoice::Tesseract => Ok(Recognizers { primary: tesseract.ok_or_else(tesseract_unavailable)?, secondary: None }),
         EngineChoice::Auto => {
             let lang = settings.language.trim().to_ascii_lowercase();
@@ -2555,7 +2558,9 @@ mod tests {
     #[test]
     fn non_english_auto_routing_and_available_languages() {
         let langs = available_languages();
-        assert!(!langs.is_empty(), "{langs:?}");
+        if available() {
+            assert!(!langs.is_empty(), "{langs:?}");
+        }
         if ocrs_loaded() || find_models().is_some() {
             assert!(langs.iter().any(|(c, _)| c == "en"), "{langs:?}");
         }

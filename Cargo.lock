@@ -10875,6 +10875,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "craft-image-codecs 0.1.0 (git+https://github.com/storytold/craft-libs?rev=9888a585552d872ec94734daf064f96a0a25c41e)",
+ "craft-ocr",
  "lopdf",
  "pdfcraft-cos",
  "pdfcraft-oracle",

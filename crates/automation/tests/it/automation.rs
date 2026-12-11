@@ -10193,7 +10193,7 @@ fn ocr_tools_make_a_scan_searchable() {
     let dir = workdir("ocr");
     let mut a = auto(&dir);
     let status = ok(&mut a, "ocr_status", json!({}));
-    if status["engines"][0]["available"] == true {
+    if status["languages"].as_array().is_some_and(|a| a.iter().any(|l| l["code"] == "en")) {
         assert_eq!(status["languages"][0]["code"], "en");
     }
     assert_eq!(status["engines"][0]["id"], "ocrs", "{status}");
