@@ -573,12 +573,21 @@ fn fit_stroke_extent(
         }
         max - min
     };
+    let min_at = |s: f64| {
+        boxes.iter().map(|(path, painted)| s * (path[lo_axis] - origin) - (path[lo_axis] - painted[lo_axis])).fold(f64::INFINITY, f64::min)
+    };
     if !span.is_finite() || span <= 0.0 {
         return Err(EditError::Invalid("the graphic is too small for its stroke width".into()));
     }
     // At scale 0 only the stroke reach is left. A span that does not exceed it cannot carry a
-    // visible path, even though the bisection would otherwise return a near-zero scale.
+    // visible path, even though the bisection would otherwise return a near-zero scale. A flat
+    // path is the exception: its extent on this axis is constant (the stroke reach), so asking
+    // for exactly that extent keeps the path with an identity scale.
     if span <= span_at(0.0) {
+        let flat = (span_at(1.0) - span_at(0.0)).abs() <= 1e-9 * span.max(1.0);
+        if flat && (span - span_at(0.0)).abs() <= 1e-6 * span.max(1.0) {
+            return Ok((1.0, start - min_at(1.0)));
+        }
         return Err(EditError::Invalid("the graphic is too small for its stroke width".into()));
     }
     // The painted extent grows monotonically with the scale: double until it covers the span, then
@@ -607,11 +616,7 @@ fn fit_stroke_extent(
     if scale <= 0.0 || (span_at(scale) - span).abs() > 1e-6 * span.max(1.0) {
         return Err(EditError::Invalid("the graphic resize is out of range".into()));
     }
-    let mut min = f64::INFINITY;
-    for (path, painted) in boxes {
-        min = min.min(scale * (path[lo_axis] - origin) - (path[lo_axis] - painted[lo_axis]));
-    }
-    Ok((scale, start - min))
+    Ok((scale, start - min_at(scale)))
 }
 
 fn background(rect: [f64; 4], crop: [f64; 4]) -> bool {

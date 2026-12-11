@@ -517,3 +517,14 @@ fn copying_text_does_not_need_the_graphics_scan() {
     let copied = copy_objects(&doc, 0, &[target]).unwrap();
     assert!(copied.text().contains("Keep"), "{}", copied.text());
 }
+
+/// A flat rule keeps its stroke width: asking for the same height is an identity scale, while its
+/// length still changes.
+#[test]
+fn a_flat_stroked_rule_can_change_length() {
+    let mut doc = text_page("q 2 w 10 50 m 90 50 l S Q");
+    resize_graphic(&mut doc, 0, 0, [9.0, 49.0, 181.0, 51.0]).unwrap();
+    let doc = reopen(&doc);
+    let graphic = &page_graphics(&doc, 0).unwrap()[0];
+    assert!(close(graphic.rect, [9.0, 49.0, 181.0, 51.0]), "{:?}", graphic.rect);
+}
