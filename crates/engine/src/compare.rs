@@ -491,8 +491,12 @@ fn export_field(
         // A line is as much wider on the page as the appearance is: its `/BBox`, through its
         // `/Matrix`, is fitted to the widget's rectangle (ISO 32000-2 §12.5.5), wherever in it
         // the border is drawn. An appearance without a usable box is measured by its border.
-        let (frame, matrix) = look.frame.unwrap_or(([bounds[2] - bounds[0], bounds[3] - bounds[1]], 1.0));
-        let scale = matrix * ((w.rect[2] - w.rect[0]) / frame[0]).min((w.rect[3] - w.rect[1]) / frame[1]);
+        let (frame, [a, b, c, d]) = look.frame.unwrap_or(([bounds[2] - bounds[0], bounds[3] - bounds[1]], [1.0, 0.0, 0.0, 1.0]));
+        let sx = (w.rect[2] - w.rect[0]) / frame[0];
+        let sy = (w.rect[3] - w.rect[1]) / frame[1];
+        // Compose the fit with the appearance matrix before choosing one width for both
+        // axes. The fit can undo a stretch in only one direction, even after a quarter turn.
+        let scale = (sx * a).hypot(sy * b).min((sx * c).hypot(sy * d));
         let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
         look.border.map(|b| pdfcraft_export::Stroke { color: b.color, width: (b.width * scale).max(0.25), dashed: b.dashed })
     });
@@ -807,21 +811,21 @@ struct AppearanceLook {
     background: Option<[f64; 3]>,
     bounds: Option<[f64; 4]>,
     /// The size of the box a viewer fits to the widget's rectangle (the stream's `/BBox` through
-    /// its `/Matrix`), and how much that matrix alone scales a line.
-    frame: Option<([f64; 2], f64)>,
+    /// its `/Matrix`), and the linear part of that matrix, before the fit.
+    frame: Option<([f64; 2], [f64; 4])>,
 }
 
 /// [`AppearanceLook::frame`] of an appearance with this `/BBox` and `/Matrix`; `None` for a box
 /// or matrix of no size, or of numbers that aren't finite.
-fn appearance_frame(bbox: [f64; 4], m: [f64; 6]) -> Option<([f64; 2], f64)> {
+fn appearance_frame(bbox: [f64; 4], m: [f64; 6]) -> Option<([f64; 2], [f64; 4])> {
     let corners = [[bbox[0], bbox[1]], [bbox[2], bbox[1]], [bbox[2], bbox[3]], [bbox[0], bbox[3]]]
         .map(|[x, y]| [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]);
     let size = |axis: usize| {
         let (low, high) = corners.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), p| (low.min(p[axis]), high.max(p[axis])));
         high - low
     };
-    let (width, height, scale) = (size(0), size(1), (m[0] * m[3] - m[1] * m[2]).abs().sqrt());
-    [width, height, scale].iter().all(|n| n.is_finite() && *n > 0.0).then_some(([width, height], scale))
+    let (width, height, area) = (size(0), size(1), (m[0] * m[3] - m[1] * m[2]).abs());
+    [width, height, area].iter().all(|n| n.is_finite() && *n > 0.0).then_some(([width, height], [m[0], m[1], m[2], m[3]]))
 }
 
 /// Whether `points` trace the sides of the axis-aligned box `b` once, corner to corner: four
@@ -1167,6 +1171,7 @@ impl crate::Document {
                     let space_around = [b.editor_text.starts_with(char::is_whitespace), b.editor_text.ends_with(char::is_whitespace)];
                     pdfcraft_export::Block {
                         space_around,
+                        invisible: b.invisible,
                         font: pdfcraft_edit::strip_subset_tag(&b.base_font).chars().take(MAX_FONT_NAME_CHARS).collect(),
                         text: b.text,
                         rect: visible_rect(b.rect),

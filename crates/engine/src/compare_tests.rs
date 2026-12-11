@@ -542,6 +542,12 @@ fn review_an_appearance_border_scales_with_its_box_not_with_its_own_path() {
     let around = width("/BBox [0 0 100 20]", "1 w 0 0 100 20 re S");
     let inset = width("/BBox [0 0 100 20]", "1 w 20 5 60 10 re S");
     assert!((inset - around).abs() < 1e-9, "an inset border is no wider: {inset} and {around}");
+    // Fitting the transformed box to the widget undoes an unequal stretch along either axis.
+    for matrix in ["4 0 0 1 0 0", "1 0 0 3 10 5", "0 4 -1 0 0 0"] {
+        let bbox = if matrix.starts_with("0 ") { "20 100" } else { "100 20" };
+        let scaled = width(&format!("/BBox [0 0 {bbox}] /Matrix [{matrix}]"), &format!("1 w 0 0 {bbox} re S"));
+        assert!((scaled - around).abs() < 1e-9, "{matrix}: {scaled} and {around}");
+    }
     // A box half the widget's size is drawn twice as large, by the fit or by its matrix.
     for form in ["/BBox [0 0 50 10]", "/BBox [0 0 50 10] /Matrix [2 0 0 2 0 0]"] {
         let doubled = width(form, "1 w 10 2 30 5 re S");
@@ -647,6 +653,31 @@ fn review_followup_oversized_direct_and_indirect_widget_colors_are_rejected() {
         assert_eq!(widget_look(&doc, w), (None, None));
     }
     assert_eq!(mk_colour(&doc, Some(&Object::Array(vec![Object::Int(0), Object::Int(1), Object::Int(0)]))), Some([0.0, 1.0, 0.0]));
+}
+
+#[test]
+fn review_positioned_ocr_is_searchable_without_painting_over_the_scan() {
+    let data = "q 200 0 0 200 0 0 cm /Scan Do Q BT /F1 12 Tf 10 160 Td 3 Tr (Recognised) Tj 0 Tr 0 -30 Td (Visible) Tj ET";
+    let doc = document(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [7 0 R] >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 5 0 R >> /XObject << /Scan 6 0 R >> >> /Contents 4 0 R /Annots [7 0 R] >>".into(),
+        format!("<< /Length {} >>\nstream\n{data}\nendstream", data.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\nX\nendstream".into(),
+        "<< /Type /Annot /Subtype /Widget /T (Name) /FT /Tx /Rect [20 20 100 40] /P 3 0 R >>".into(),
+    ]);
+    let mut session = Session::new();
+    let id = session.open("scan.pdf", None, doc.bytes().clone(), None).unwrap();
+    let xml = office_part(&session.get(id).unwrap().export_office(OfficeFormat::Docx), "word/document.xml");
+    assert!(xml.contains("<pic:pic"));
+    for (text, hidden) in [("Recognised", true), ("Visible", false)] {
+        let runs: Vec<_> = xml.split("</w:r>").filter(|r| r.contains(text)).collect();
+        assert!(!runs.is_empty(), "missing {text}");
+        for run in runs {
+            assert_eq!(run.contains("<w:vanish"), hidden, "{text}");
+        }
+    }
 }
 
 #[test]

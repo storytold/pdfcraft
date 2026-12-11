@@ -240,16 +240,27 @@ pub fn pptx(pages: &[Page], title: &str) -> Vec<u8> {
                     let k = (content_w / w).min(1.0);
                     let cx = height_pt(w * k).min(content_w);
                     let cy = height_pt(h * k);
-                    let x = mx + (content_w - cx) / 2.0;
-                    let y = current_y;
-                    // Slides place pictures upright: a picture the PDF mirrors or turns half round
-                    // is flipped to match (a bottom-up bitmap vertically, a left-right mirror
-                    // horizontally).
-                    let (flip_h, flip_v) = im.upright_flips();
+                    // DrawingML turns the unrotated frame about its centre. A quarter turn
+                    // swaps the extents, but the next item still follows the displayed height.
+                    let turn = (-im.rotation).rem_euclid(360.0);
+                    let xfrm = if (turn - 90.0).abs() < 0.01 || (turn - 270.0).abs() < 0.01 {
+                        Xfrm {
+                            x: mx + (content_w - cy) / 2.0,
+                            y: current_y + (cy - cx) / 2.0,
+                            w: cy,
+                            h: cx,
+                            rot: turn,
+                            flip_v: im.flip,
+                            ..Default::default()
+                        }
+                    } else {
+                        let (flip_h, flip_v) = im.upright_flips();
+                        Xfrm { x: mx + (content_w - cx) / 2.0, y: current_y, w: cx, h: cy, flip_h, flip_v, ..Default::default() }
+                    };
                     shapes.push(Shape {
                         id: ShapeId(shape_id),
                         name: format!("Picture {shape_id}"),
-                        xfrm: Some(Xfrm { x, y, w: cx, h: cy, flip_h, flip_v, ..Default::default() }),
+                        xfrm: Some(xfrm),
                         kind: ShapeKind::Picture { fill: PictureFill { media: MediaId(global_img_idx as u32), ..Default::default() } },
                         geom: Geom::Preset { name: "rect".into(), adj: Vec::new() },
                         ..Default::default()

@@ -524,7 +524,8 @@ fn rows(lines: &[layout::Block]) -> Vec<Vec<&layout::Block>> {
         let joins = out.last().and_then(|row| row.first().zip(row.last())).is_some_and(|(first, prev)| {
             let size = prev.size.max(b.size).max(1.0);
             let gap = b.rect[0] - prev.rect[2];
-            prev.rotation.abs() <= 0.1
+            prev.invisible == b.invisible
+                && prev.rotation.abs() <= 0.1
                 && b.rotation.abs() <= 0.1
                 && (first.rect[1] - b.rect[1]).abs() < 0.2 * first.size.min(b.size).max(1.0)
                 && gap <= ROW_GAP * size
@@ -627,7 +628,11 @@ fn positioned_page<'a>(b: &mut Builder<'a>, page: &'a Page) -> bool {
                     .get(i - 1)
                     .is_some_and(|prev| prev.space_around[1] || g.space_around[0] || g.rect[0] - prev.rect[2] > 0.12 * g.size.max(1.0));
             let text = if spaced { format!(" {}", g.text) } else { g.text.clone() };
-            push_text(&mut p, &text, b.chr(g));
+            // The scan supplies the visible ink. Keep its OCR text in the document for
+            // search, without printing a second copy over the picture.
+            let mut props = b.chr(g);
+            props.hidden = g.invisible.then_some(true);
+            push_text(&mut p, &text, props);
         }
         // Each layer keeps to its range, however many blocks a hostile page has.
         let order = boxes.min(Z_ART - Z_WATERMARK - 1);

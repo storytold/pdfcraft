@@ -4,6 +4,8 @@ use std::collections::HashMap;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Block {
     pub text: String,
+    /// Rendering mode 3, typically the searchable text layer of a scan.
+    pub invisible: bool,
     /// [x0, y0, x1, y1] on the displayed page in points (y up).
     pub rect: [f64; 4],
     /// Font size in points.
@@ -46,7 +48,7 @@ impl Image {
     /// that is not rotated, for the writers that place pictures upright (flowing Word pages,
     /// PowerPoint, HTML). A mirrored picture turned half round is a left-right mirror (`-w 0 0 h`):
     /// a horizontal flip, not a vertical one; an upright picture turned half round flips both
-    /// ways. Those writers don't draw other turns.
+    /// ways. Rotations that need a turned frame are handled separately.
     pub fn upright_flips(&self) -> (bool, bool) {
         let turn = if self.rotation.is_finite() { self.rotation.rem_euclid(360.0) } else { 0.0 };
         match ((turn - 180.0).abs() < 1.0, self.flip) {
