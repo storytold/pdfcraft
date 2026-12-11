@@ -138,8 +138,16 @@ impl AuditDevice<'_> {
         if text.chars().all(char::is_control) {
             return;
         }
-        let Some(rect) = drawn.rect else { return };
-        (self.sink)(GlyphAudit { text, rect, unpainted: drawn.unpainted, off_page: drawn.off_page, fill: drawn.fill, actual_text: true });
+        // A span that painted no glyph still replaces what an extractor reads: text converted
+        // to outlines or an image, or a marked-content span around paint. Extraction places
+        // it by that paint; the audit keeps no paint geometry, so the replacement is recorded
+        // without a box and off-page (as a hostile transform's glyph is) instead of dropped —
+        // dropping it would let such text audit clean.
+        let (rect, off_page) = match drawn.rect {
+            Some(rect) => (rect, drawn.off_page),
+            None => ([0.0; 4], true),
+        };
+        (self.sink)(GlyphAudit { text, rect, unpainted: drawn.unpainted, off_page, fill: drawn.fill, actual_text: true });
     }
 
     /// Flush a `/ActualText` span still open at page end (a missing `EMC`), as
@@ -313,6 +321,20 @@ mod tests {
     fn empty_actual_text_records_nothing() {
         let audit = audit("BT /F1 20 Tf 1 0 0 1 100 150 Tm /Span <</ActualText ()>> BDC (find) Tj EMC ET");
         assert!(audit.glyphs.is_empty(), "{:?}", audit.glyphs);
+    }
+
+    /// `/ActualText` over a span that paints no glyph — text converted to outlines, or a
+    /// marked-content span around a path — still replaces what an extractor reads (extraction
+    /// places it by that paint). The audit keeps no paint geometry, so it records the
+    /// replacement off-page instead of dropping it.
+    #[test]
+    fn actual_text_over_paint_without_glyphs_is_reported() {
+        let audit = audit("/Span <</ActualText (HIDDEN)>> BDC 0 0 100 100 re f EMC");
+        let replaced: Vec<&GlyphAudit> = audit.glyphs.iter().filter(|g| g.actual_text).collect();
+        assert_eq!(replaced.len(), 1, "{:?}", audit.glyphs);
+        assert_eq!(replaced[0].text, "HIDDEN");
+        assert!(replaced[0].off_page, "no glyph places the span: {:?}", replaced[0]);
+        assert!(replaced[0].unpainted, "nothing drew a glyph: {:?}", replaced[0]);
     }
 
     /// A span left open (a missing `EMC`) still replaces what extraction reads, so the audit
