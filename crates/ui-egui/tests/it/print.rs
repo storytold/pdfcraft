@@ -1495,6 +1495,27 @@ fn a_custom_paper_prints_at_its_size_and_its_printer_keeps_it() {
     assert_eq!(d.paper, 3);
 }
 
+#[test]
+fn booklet_gutter_in_the_print_dialog_controls_the_sheet_layout() {
+    use pdfcraft_engine::print::Layout;
+    let mut h = harness();
+    h.open();
+    h.state_mut().print_draft.set_handling(pdfcraft_ui_egui::PrintHandling::Booklet);
+    h.run_steps(2);
+    let setting = |rig: &Rig| match rig.state().print_draft.settings(4, &[]).unwrap().layout {
+        Layout::Booklet { gutter, .. } => gutter,
+        _ => panic!("expected booklet layout"),
+    };
+    assert_eq!(setting(&h), None);
+    h.get_by_label("Set page gutter").click();
+    h.run_steps(3);
+    assert_eq!(setting(&h), Some(0.0), "pages meet at the fold");
+    h.set("gutter", json!(12.5));
+    assert_eq!(setting(&h), Some(12.5));
+    h.set("custom_gutter", json!(false));
+    assert_eq!(setting(&h), None, "return to automatic centring");
+}
+
 /// #2707: a booklet decides two-sided itself, as Acrobat does (its Print dialog hides Two-sided
 /// while Booklet is chosen): the job flips on the short edge for both sides and prints
 /// one-sided for the front or back only, and the Two-sided choice is kept for other layouts.

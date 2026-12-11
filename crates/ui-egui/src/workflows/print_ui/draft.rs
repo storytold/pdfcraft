@@ -65,6 +65,9 @@ pub struct PrintDraft {
     pub binding: Binding,
     /// Booklet creep compensation, points per sheet.
     pub creep: f64,
+    pub custom_gutter: bool,
+    /// Total gap between the inside edges of facing pages, in points, when enabled.
+    pub gutter: f64,
     pub poster_scale: f64,
     pub overlap: f64,
     pub cut_marks: bool,
@@ -144,6 +147,8 @@ impl Default for PrintDraft {
             booklet_subset: BookletSubset::BothSides,
             binding: Binding::Left,
             creep: 0.0,
+            custom_gutter: false,
+            gutter: 0.0,
             poster_scale: 200.0,
             overlap: 18.0,
             cut_marks: true,
@@ -501,7 +506,13 @@ impl PrintDraft {
                     other => other,
                 }
             }
-            Handling::Booklet => Layout::Booklet { subset: self.booklet_subset, binding: self.binding, creep: self.creep },
+            Handling::Booklet => {
+                let gutter = self.custom_gutter.then_some(self.gutter);
+                if gutter.is_some_and(|gap| !print::booklet_gutters(paper).contains(&gap)) {
+                    return Err(tl!("The booklet gutter must fit between the printable page areas.").to_string());
+                }
+                Layout::Booklet { subset: self.booklet_subset, binding: self.binding, creep: self.creep, gutter }
+            }
             Handling::Poster => Layout::Poster { scale: self.poster_scale, overlap: self.overlap, cut_marks: self.cut_marks },
             Handling::Label => Layout::Label { flip: self.label_flip },
         };

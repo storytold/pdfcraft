@@ -405,6 +405,13 @@ fn sizing_section(d: &PrintDraft) -> PrintSection {
     params.push(booklet(choice("booklet_subset", row_label(tl!("Booklet subset:")), subset, id_of(&BOOKLET, d.booklet_subset))));
     let binding = options(&BINDING, vec![(Binding::Left, lbl(tl!("Left"))), (Binding::Right, lbl(tl!("Right")))]);
     params.push(booklet(choice("binding", row_label(tl!("Binding:")), binding, id_of(&BINDING, d.binding))));
+    params.push(booklet(check("custom_gutter", lbl(tl!("Set page gutter")), d.custom_gutter)));
+    let gutters = print::booklet_gutters(d.paper_size());
+    params.push(booklet(
+        number("gutter", row_label(tl!("Page gutter:")), (*gutters.start(), *gutters.end()), d.gutter, 0.5, 1, UnitKind::Points)
+            .enabled_when("custom_gutter", true)
+            .tooltip(lbl(tl!("Space between facing pages before creep. Set to zero to meet at the fold."))),
+    ));
     params.push(booklet(
         number("creep", row_label(tl!("Creep:")), (0.0, print::MAX_CREEP), d.creep, 0.05, 2, UnitKind::Points).tooltip(lbl(tl!(
             "Moves each sheet's pages toward the fold by this much more than the sheet outside it, so the margins match once the booklet is folded and trimmed."
@@ -457,6 +464,8 @@ pub(super) fn fields_from_draft(d: &PrintDraft) -> DialogFields {
     f.set("auto_rotate", d.auto_rotate);
     f.set("booklet_subset", id_of(&BOOKLET, d.booklet_subset));
     f.set("binding", id_of(&BINDING, d.binding));
+    f.set("custom_gutter", d.custom_gutter);
+    f.set("gutter", d.gutter);
     f.set("creep", d.creep);
     f.set("poster_scale", d.poster_scale);
     f.set("overlap", d.overlap);
@@ -591,6 +600,16 @@ pub(super) fn draft_from_fields(d: &mut PrintDraft, f: &DialogFields, edited: &[
         && let Some(v) = text("binding").and_then(|t| value_of(&BINDING, t))
     {
         d.binding = v;
+    }
+    if on("custom_gutter")
+        && let Some(v) = f.bool("custom_gutter")
+    {
+        d.custom_gutter = v;
+    }
+    if on("gutter")
+        && let Some(v) = num("gutter")
+    {
+        d.gutter = v;
     }
     if on("creep")
         && let Some(v) = num("creep")

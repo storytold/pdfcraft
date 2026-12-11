@@ -168,6 +168,11 @@ fn place_in(page: usize, (dw, dh): (f64, f64), cell: [f64; 4], s: f64, rotate: b
     Placement { page, matrix, clip: [0.0, 0.0, dw, dh] }
 }
 
+/// Gutter widths that leave at least one printable point on each side of the fold.
+pub fn booklet_gutters(paper: (f64, f64)) -> std::ops::RangeInclusive<f64> {
+    0.0..=(paper.0.max(paper.1) - 2.0 * MARGIN - 2.0).max(0.0)
+}
+
 /// The most creep per sheet, in points. Paper adds a fraction of a point per sheet; more is a mistake.
 pub const MAX_CREEP: f64 = 10.0;
 
@@ -179,10 +184,11 @@ fn creep_toward_fold(mut placed: Placement, shift: f64, fold: f64, s: f64) -> Pl
     }
     placed.matrix.0[4] += shift;
     let at_fold = (fold - placed.matrix.0[4]) / s;
+    let clipped = at_fold.clamp(placed.clip[0], placed.clip[2]);
     if shift > 0.0 {
-        placed.clip[2] = placed.clip[2].min(at_fold);
+        placed.clip[2] = clipped;
     } else {
-        placed.clip[0] = placed.clip[0].max(at_fold);
+        placed.clip[0] = clipped;
     }
     placed
 }
@@ -340,13 +346,18 @@ pub fn layout(sizes: &[(f64, f64)], settings: &Settings) -> Result<Vec<Sheet>, P
                 sheets.push(sheet);
             }
         }
-        Layout::Booklet { subset, binding, creep } => {
+        Layout::Booklet { subset, binding, creep, gutter } => {
             // Pad to a multiple of 4 with blank pages (None).
             let n4 = pages.len().div_ceil(4) * 4;
             let at = |i: usize| pages.get(i).copied();
             let size = oriented(paper, Orientation::Landscape, true);
             let half = (size.0 - 2.0 * MARGIN) / 2.0;
-            let cells = [[MARGIN, MARGIN, MARGIN + half, size.1 - MARGIN], [MARGIN + half, MARGIN, size.0 - MARGIN, size.1 - MARGIN]];
+            if gutter.is_some_and(|gap| !booklet_gutters(paper).contains(&gap)) {
+                return Err(PrintError::Invalid("The booklet gutter must fit between the printable page areas.".into()));
+            }
+            let fold = size.0 / 2.0;
+            let inset = gutter.unwrap_or(0.0) / 2.0;
+            let cells = [[MARGIN, MARGIN, fold - inset, size.1 - MARGIN], [fold + inset, MARGIN, size.0 - MARGIN, size.1 - MARGIN]];
             // The innermost sheet moves furthest; it must stay within half its cell. `pages` is not
             // empty (checked above), so there is at least one sheet.
             let innermost = creep * (n4 / 4 - 1) as f64;
@@ -369,9 +380,19 @@ pub fn layout(sizes: &[(f64, f64)], settings: &Settings) -> Result<Vec<Sheet>, P
                     for (p, cell, toward) in [(l, cells[0], 1.0), (r, cells[1], -1.0)] {
                         if let Some(p) = p {
                             let d = sizes[p];
+                            if !(d.0.is_finite() && d.1.is_finite() && d.0 > 0.0 && d.1 > 0.0) {
+                                return Err(PrintError::Invalid("invalid page size".into()));
+                            }
                             let s = fit_scale(d, (cell[2] - cell[0], cell[3] - cell[1]));
-                            let placed = place_in(p, d, cell, s, false);
-                            sheet.placed.push(creep_toward_fold(placed, toward * creep * k as f64, MARGIN + half, s));
+                            if !s.is_finite() || s <= 0.0 {
+                                return Err(PrintError::Invalid("page size cannot be scaled to the booklet".into()));
+                            }
+                            let mut placed = place_in(p, d, cell, s, false);
+                            if gutter.is_some() {
+                                // Align the inside edge even if the page is narrower than its cell.
+                                placed.matrix.0[4] = if toward > 0.0 { cell[2] - d.0 * s } else { cell[0] };
+                            }
+                            sheet.placed.push(creep_toward_fold(placed, toward * creep * k as f64, fold, s));
                         }
                     }
                     sheets.push(sheet);
