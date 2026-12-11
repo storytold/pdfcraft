@@ -6153,6 +6153,12 @@ fn highlight_round_corners_appearance_and_persistence() {
     let ccw_ap = ap_content(&doc3, &list(&doc3, 0)[ccw_idx]);
     assert_eq!(ccw_ap, round_ap, "CCW QuadPoints must normalize to identical appearance stream as Z-order");
 
+    let mut ccw_square_item = new(0, Shape::TextMarkup { kind: Markup::Highlight, quads: vec![ccw_q] });
+    ccw_square_item.style.round_corners = false;
+    let ccw_square_idx = add_annotation(&mut doc3, &ccw_square_item, &meta("ccw_sq")).unwrap();
+    let ccw_square_ap = ap_content(&doc3, &list(&doc3, 0)[ccw_square_idx]);
+    assert_eq!(ccw_square_ap, square_ap, "CCW QuadPoints on square highlight must normalize to identical appearance stream as Z-order");
+
     // Degenerate / zero-height quad falls back to straight quadrilateral (no Bézier 'c' operator)
     let degen_q = [72.0, 700.0, 200.0, 700.0, 72.0, 700.0, 200.0, 700.0];
     let mut degen_item = new(0, Shape::TextMarkup { kind: Markup::Highlight, quads: vec![degen_q] });

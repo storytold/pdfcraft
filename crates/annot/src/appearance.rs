@@ -1073,6 +1073,7 @@ fn draw_markup(context: &AppearanceContext<'_>, drawing: &mut AppearanceDrawing)
         match subtype {
             b"Highlight" => {
                 c.push_str(&rg(col));
+                let (p1, p2, p3, p4) = normalize_quad(p1, p2, p3, p4);
                 let rounded = matches!(context.dict.get(b"PCRoundCorners"), Some(Object::Bool(true)));
                 if !rounded || !draw_rounded_quad(c, p1, p2, p3, p4) {
                     c.push_str(&format!(
