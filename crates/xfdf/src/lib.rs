@@ -99,9 +99,9 @@ pub struct Report {
     /// What the import left out of a comment it did import, each as "name: why" (an appearance
     /// it could not read: the comment is drawn from its other entries instead).
     pub skipped: Vec<String>,
-    /// Files an imported comment brought into the document (a file-attachment comment of an FDF
-    /// carries its file along). Imported, not skipped: listed so the user knows the document
-    /// now holds them.
+    /// Files an imported comment brought into the document (the embedded files of any file
+    /// specification an FDF comment carries, such as a file-attachment comment's file). Imported,
+    /// not skipped: listed so the user knows the document now holds them.
     pub attachments: Vec<Attachment>,
     /// Files beyond the few `attachments` lists per comment (a comment crowding its file
     /// specification with streams): imported too, counted here so they are not silent.

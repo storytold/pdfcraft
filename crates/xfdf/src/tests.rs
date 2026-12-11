@@ -1978,6 +1978,28 @@ fn fdf_import_reports_the_files_its_comments_bring_in() {
     assert!(report.skipped.is_empty(), "an imported file was reported as skipped: {:?}", report.skipped);
 }
 
+/// A file specification with embedded files brings them in on any kind of comment and under any
+/// key: a Text comment's /FS and a Square's /AF are reported as a file attachment's /FS is. A
+/// comment without /Subtype is not imported, so its file stays out.
+#[test]
+fn fdf_import_reports_embedded_files_on_any_comment() {
+    let fdf = b"%FDF-1.2\n1 0 obj\n<< /FDF << /Annots [\
+        << /Subtype /Text /NM (t1) /Page 0 /Rect [10 10 30 30] /FS << /UF (note.txt) /EF << /F 2 0 R >> >> >> \
+        << /Subtype /Square /NM (sq1) /Page 0 /Rect [10 40 30 60] /AF [<< /Type /Filespec /UF (af.txt) /EF << /F 3 0 R >> >>] >> \
+        << /NM (bare) /Page 0 /Rect [40 10 60 30] /FS << /UF (bare.txt) /EF << /F 4 0 R >> >> >>] >> >>\nendobj\n\
+        2 0 obj\n<< /Length 11 >>\nstream\nhello world\nendstream\nendobj\n\
+        3 0 obj\n<< /Length 5 >>\nstream\nhello\nendstream\nendobj\n\
+        4 0 obj\n<< /Length 4 >>\nstream\nbare\nendstream\nendobj\n\
+        trailer\n<< /Root 1 0 R >>\n%%EOF\n";
+    let mut doc = blank();
+    let report = import(&mut doc, fdf).unwrap();
+    assert_eq!(report.comments, 2, "{report:?}");
+    let of = |c: &str| report.attachments.iter().filter(|a| a.comment == c).map(|a| a.file.as_str()).collect::<Vec<_>>();
+    assert_eq!(of("t1"), ["note.txt"], "a Text comment's file was not reported: {:?}", report.attachments);
+    assert_eq!(of("sq1"), ["af.txt"], "an associated file was not reported: {:?}", report.attachments);
+    assert!(of("bare").is_empty(), "a comment that was not imported reported a file: {:?}", report.attachments);
+}
+
 /// A compressed embedded file without a declared size is reported at its decoded length, larger
 /// than the stored one; data that is not valid Flate falls back to the stored length, as stored.
 #[test]
