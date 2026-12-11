@@ -223,10 +223,18 @@ impl Automation {
         };
         // Column select (#740): only the text inside the rectangle, row by row.
         let rect = a.nums::<4>("rect")?.map(|r| r.map(|v| v as f32));
+        let layout = a
+            .opt_str("layout")?
+            .map(str::parse::<pdfcraft_render::text::TextLayout>)
+            .transpose()
+            .map_err(|why| ToolError::InvalidArgs(why.into()))?;
+        if rect.is_some() && layout == Some(pdfcraft_render::text::TextLayout::Reading) {
+            return Err(ToolError::InvalidArgs("a text rectangle uses the lines layout".into()));
+        }
         let texts = self.page_texts(id, &pages)?;
         let text = |t: &PageText| match rect {
             Some(r) => t.column_text(&t.glyphs_in(r)),
-            None => t.plain_text(),
+            None => t.text_in_layout(layout.unwrap_or_default()),
         };
         let doc = self.doc(a)?;
         let mut out = Vec::with_capacity(pages.len());

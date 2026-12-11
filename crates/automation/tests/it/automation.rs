@@ -13241,6 +13241,10 @@ fn text_extract_with_a_rect_takes_one_column() {
     // The whole table, row by row with tab-separated cells (upright page).
     let all = ok(&mut a, "text_extract", json!({ "doc": doc, "pages": [1], "rect": [0, 0, 300, 300] }));
     assert_eq!(all["pages"][0]["text"], "Name\tQty\nApple\t12\nPear\t7");
+    let lines = ok(&mut a, "text_extract", json!({ "doc": doc, "pages": [1], "layout": "lines" }));
+    assert_eq!(lines["pages"], all["pages"], "a form can be read across without knowing the page dimensions");
+    let bad = a.call("text_extract", &json!({ "doc": doc, "layout": "rows-and-columns" })).unwrap_err();
+    assert!(matches!(bad, ToolError::InvalidArgs(_)));
     // Nothing inside: empty text, not an error.
     let none = ok(&mut a, "text_extract", json!({ "doc": doc, "pages": [1], "rect": [0, 0, 5, 5] }));
     assert_eq!(none["pages"][0]["text"], "");
