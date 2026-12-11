@@ -522,6 +522,8 @@ struct Runner<'a, 'b> {
     pending: Vec<pdfcraft_xfa::DataOp>,
     /// Field values to write, by name (the last wins).
     field_changes: std::collections::BTreeMap<String, Vec<String>>,
+    /// Objects whose own or enclosing container validations are due after this change.
+    changed_soms: HashSet<String>,
     by_som: Option<HashMap<String, String>>,
     objects_by_som: HashMap<String, pdfcraft_cos::ObjRef>,
     focus_requests: Vec<(usize, Option<String>)>,
@@ -572,6 +574,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             ov_dirty: false,
             pending: Vec::new(),
             field_changes: Default::default(),
+            changed_soms: HashSet::new(),
             by_som: None,
             objects_by_som: HashMap::new(),
             focus_requests: Vec::new(),
@@ -771,6 +774,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             changed = true;
         }
         if changed {
+            self.changed_soms.insert(som.to_owned());
             self.changes.values += 1;
             self.embedded_changed |= embedded;
         }
@@ -1118,8 +1122,42 @@ impl<'a, 'b> Runner<'a, 'b> {
             if o.error.is_some() || o.effects.iter().any(|e| matches!(e, XfaEffect::SetValue { som, .. } if *som == ev.som)) {
                 continue;
             }
-            if let Some(result) = o.result {
+            if ev.kind != NodeKind::Subform
+                && let Some(result) = o.result
+            {
                 self.set_value(&ev.som, &result);
+            }
+        }
+        Ok(())
+    }
+
+    /// Validate each changed group and enclosing subform once, after calculations, using the
+    /// form's final values even when several children changed together.
+    fn validate_containers(&mut self) -> Result<(), String> {
+        if self.changed_soms.is_empty() {
+            return Ok(());
+        }
+        let changed = std::mem::take(&mut self.changed_soms);
+        let mut validations = self.live().events.iter().filter(|e| e.activity == "validate" && e.kind != NodeKind::Field).peekable();
+        if validations.peek().is_none() {
+            return Ok(());
+        }
+        let mut affected = HashSet::new();
+        for som in &changed {
+            let mut path = som.as_str();
+            while affected.insert(path) && !path.is_empty() {
+                path = path.rsplit_once('.').map_or("", |(parent, _)| parent);
+            }
+        }
+        let events = validations.filter(|e| affected.contains(e.som.as_str())).cloned().collect();
+        for ev in children_first(events) {
+            let name = self.by_som().get(&ev.som).cloned();
+            let value = name.as_ref().and_then(|n| self.fields().get(n)).map(|f| f.value.join("\n")).unwrap_or_default();
+            if let Some(o) = self.run(&ev, &value)?
+                && (o.result_bool == Some(false) || o.error.is_some())
+            {
+                let name = name.as_deref().unwrap_or(&ev.som);
+                self.alert(crate::js::Message::plain(ev.message.as_deref().map_or_else(|| format!("{name}: the value is not valid"), str::to_owned)));
             }
         }
         Ok(())
@@ -1196,6 +1234,7 @@ impl<'a, 'b> Runner<'a, 'b> {
     /// again if the form was laid out again (once: what they lay out doesn't run them a third
     /// time), write what is left, and report what the limits cut.
     fn finish(mut self) -> Result<Changes, String> {
+        self.validate_containers()?;
         #[cfg(test)]
         self.check_live();
         self.owed_relayout()?;
@@ -1516,10 +1555,11 @@ pub(crate) fn on_changes(
         if ran_exit {
             exited.push(som.clone());
         }
-        for ev in r.events_of(&som, "validate") {
+        r.changed_soms.insert(som.clone());
+        for ev in r.events_of(&som, "validate").into_iter().filter(|e| e.kind == NodeKind::Field) {
             let Some(o) = r.run(&ev, &value)? else { continue };
             if (o.result_bool == Some(false) || o.error.is_some()) && !value.trim().is_empty() {
-                r.alert(crate::js::Message::plain(ev.message.clone().unwrap_or_else(|| format!("{name}: the value is not valid"))));
+                r.alert(crate::js::Message::plain(ev.message.as_deref().map_or_else(|| format!("{name}: the value is not valid"), str::to_owned)));
             }
         }
         if let Some(f) = r.fields().get(name) {
