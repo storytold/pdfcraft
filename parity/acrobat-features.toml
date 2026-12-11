@@ -2287,7 +2287,7 @@ evidence = [
   "crates/edit/tests/it/image_opacity.rs::placed_artwork_takes_the_opacity",
   "crates/automation/tests/it/image_opacity.rs::image_edit_sets_opacity_that_renders_undoes_and_saves",
 ]
-notes = "The image_edit action opacity sets an image or placed artwork to any value from 0 to 1, and page_images reports the opacity each is drawn at. Setting it again replaces the value; Form artwork without a transparency group fades each shape it draws separately. Text colour is in Edit text. Still missing: text opacity, recolouring vector paths (edit.vector-edit), a properties panel showing colour space and font, and Convert colour on a selection."
+notes = "The image_edit action opacity sets an image or placed artwork to any value from 0 to 1, and page_images reports the fill opacity (ca) each is drawn at by the page's own graphics states: a soft mask, a transparency group around it or a form's own opacity is not counted, so it is not the full rendered opacity. Setting it again replaces the value; Form artwork without a transparency group fades each shape it draws separately, and artwork that sets its own opacity is refused. Text colour is in Edit text. Still missing: text opacity, recolouring vector paths (edit.vector-edit), a properties panel showing colour space and font, and Convert colour on a selection."
 
 [[feature]]
 id = "edit.link-create"
