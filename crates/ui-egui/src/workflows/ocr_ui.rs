@@ -93,11 +93,10 @@ fn is_restorable_language(code: &str) -> bool {
     if pdfcraft_engine::ocr::LANGUAGES.iter().any(|(c, _)| *c == code) {
         return true;
     }
-    if pdfcraft_ocr::tesseract::LANGUAGE_NAMES.iter().any(|(c, _)| *c == code) {
-        return true;
-    }
     #[cfg(not(target_arch = "wasm32"))]
-    if pdfcraft_engine::ocr::tesseract::LANGUAGE_CODES.iter().any(|(c, _)| *c == code) {
+    if pdfcraft_ocr::tesseract::LANGUAGE_NAMES.iter().any(|(c, _)| *c == code)
+        || pdfcraft_engine::ocr::tesseract::LANGUAGE_CODES.iter().any(|(c, _)| *c == code)
+    {
         return true;
     }
     false
@@ -385,10 +384,8 @@ fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> 
     }
 
     let lang_ui = crate::i18n::current();
-    let mut languages: Vec<(String, Label)> = all_langs
-        .iter()
-        .map(|(code, name)| (code.clone(), crate::i18n::tr(lang_ui, name).to_owned().into()))
-        .collect();
+    let mut languages: Vec<(String, Label)> =
+        all_langs.iter().map(|(code, name)| (code.clone(), crate::i18n::tr(lang_ui, name).to_owned().into())).collect();
     let selected_missing = !selected_lang.is_empty() && !all_langs.iter().any(|(c, _)| c == &selected_lang);
     if selected_missing {
         languages.push((selected_lang.clone(), format!("{selected_lang} ({})", tl!("unavailable")).into()));
@@ -626,6 +623,7 @@ impl PdfCraftApp {
         }
         let supported = languages_for_engine_cached(settings.engine);
         if !supported.is_empty() && !supported.iter().any(|(c, _)| c == &settings.language) {
+            self.views[scan.view].auto_ocr_tried.insert(scan.page);
             return;
         }
         self.views[scan.view].auto_ocr_tried.insert(scan.page);

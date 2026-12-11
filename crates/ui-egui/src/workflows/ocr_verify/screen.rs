@@ -202,21 +202,19 @@ fn options_bar(app: &mut PdfCraftApp, ui: &mut Ui, n: &mut Intents) {
     let page_done = review && v.review.verified_pages.contains(&v.current);
 
     let engine_langs = pdfcraft_engine::ocr::languages_for_engine_cached(d.engine);
-    let mut languages: Vec<Entry<String>> = if engine_langs.is_empty() {
-        pdfcraft_engine::ocr::available_languages_cached()
-    } else {
-        engine_langs
-    }
-    .into_iter()
-    .map(|(code, name)| Entry::new(code.clone(), language_name(&code, &name)))
-    .collect();
+    let mut languages: Vec<Entry<String>> = if engine_langs.is_empty() { pdfcraft_engine::ocr::available_languages_cached() } else { engine_langs }
+        .into_iter()
+        .map(|(code, name)| Entry::new(code.clone(), language_name(&code, &name)))
+        .collect();
     if languages.is_empty() {
         languages.push(Entry::new("en".to_string(), language_name("en", "English")));
     }
-    if !languages.iter().any(|e| e.value() == Some(&d.language))
-        && let Some(first_lang) = languages.first().and_then(|e| e.value()).cloned()
-    {
-        d.language = first_lang;
+    if !languages.iter().any(|e| e.value() == Some(&d.language)) {
+        let label = pdfcraft_engine::ocr::available_languages_cached()
+            .into_iter()
+            .find(|(c, _)| c == &d.language)
+            .map_or_else(|| language_name(&d.language, &d.language), |(c, n)| language_name(&c, &n));
+        languages.push(Entry::new(d.language.clone(), label));
     }
     let engines = engine_entries();
     let strategies = [

@@ -17,12 +17,12 @@ use pdfcraft_render::{PageInfo, PageRenderer, RenderConfig, RenderRequest, Reque
 pub use pdfcraft_ocr::addon_manifest;
 #[cfg(not(target_arch = "wasm32"))]
 pub use pdfcraft_ocr::addons;
+#[cfg(not(target_arch = "wasm32"))]
+pub use pdfcraft_ocr::tesseract;
 pub use pdfcraft_ocr::{
     ConfidenceBand, DETECTION_MODEL, LANGUAGES, Line, MergeStrategy, Models, Ocr, OcrError, OcrImage, PlacedWord, RECOGNITION_MODEL, Recognizer,
     StrategyOutcome, Word, band_for, find_models, is_suspect, lines_from_json, low_confidence, model_search_dirs,
 };
-#[cfg(not(target_arch = "wasm32"))]
-pub use pdfcraft_ocr::tesseract;
 
 use crate::{DocId, Edit, EditError, Session};
 
@@ -566,9 +566,8 @@ fn available_languages_with_tesseract(configured_tesseract: Option<&str>) -> Vec
     let ocrs_ok = ocrs_loaded() || find_models().is_some();
     #[cfg(not(target_arch = "wasm32"))]
     let tess = {
-        let configured = configured_tesseract
-            .map(str::to_string)
-            .or_else(|| std::env::var_os("PDFCRAFT_TESSERACT").map(|v| v.to_string_lossy().into_owned()));
+        let configured =
+            configured_tesseract.map(str::to_string).or_else(|| std::env::var_os("PDFCRAFT_TESSERACT").map(|v| v.to_string_lossy().into_owned()));
         tesseract_engine(configured.as_deref())
     };
     #[cfg(target_arch = "wasm32")]
@@ -696,11 +695,8 @@ pub fn recognizers(settings: &OcrSettings) -> Result<Recognizers, String> {
         cache.ocrs = find_models().and_then(|m| pdfcraft_ocr::OcrsRecognizer::load(&m).ok()).map(|r| Arc::new(r) as Arc<dyn Recognizer>);
     }
     let ocrs = cache.ocrs.clone();
-    let os_rec: Option<Arc<dyn Recognizer>> = if matches!(settings.engine, EngineChoice::Auto) {
-        pdfcraft_ocr::os_recognizer().filter(|r| r.available()).map(Arc::from)
-    } else {
-        None
-    };
+    let os_rec: Option<Arc<dyn Recognizer>> =
+        if matches!(settings.engine, EngineChoice::Auto) { pdfcraft_ocr::os_recognizer().filter(|r| r.available()).map(Arc::from) } else { None };
     match settings.engine {
         EngineChoice::Ocrs => {
             let lang = settings.language.trim().to_ascii_lowercase();
@@ -2600,11 +2596,7 @@ mod tests {
                 && os.available()
                 && let Some((code, _)) = os.languages().into_iter().find(|(c, _)| c != "en")
             {
-                let settings = OcrSettings {
-                    engine: EngineChoice::Auto,
-                    language: code,
-                    ..Default::default()
-                };
+                let settings = OcrSettings { engine: EngineChoice::Auto, language: code, ..Default::default() };
                 let recs = recognizers(&settings).unwrap();
                 assert_ne!(recs.primary.id(), "ocrs", "non-English Auto should prefer tesseract or OS-native OCR");
             }
@@ -2615,28 +2607,28 @@ mod tests {
     fn tesseract_raw_codes_map_to_iso_and_ocrs_rejects_non_english() {
         struct FakeTess;
         impl Recognizer for FakeTess {
-            fn id(&self) -> &'static str { "tesseract" }
-            fn available(&self) -> bool { true }
-            fn languages(&self) -> Vec<(String, String)> {
-                vec![
-                    ("eng".into(), "eng".into()),
-                    ("fra".into(), "fra".into()),
-                    ("osd".into(), "osd".into()),
-                ]
+            fn id(&self) -> &'static str {
+                "tesseract"
             }
-            fn recognize(&self, _: &pdfcraft_ocr::OcrImage, _: &pdfcraft_ocr::RecognizeOptions) -> Result<Vec<pdfcraft_ocr::Line>, pdfcraft_ocr::OcrError> {
+            fn available(&self) -> bool {
+                true
+            }
+            fn languages(&self) -> Vec<(String, String)> {
+                vec![("eng".into(), "eng".into()), ("fra".into(), "fra".into()), ("osd".into(), "osd".into())]
+            }
+            fn recognize(
+                &self,
+                _: &pdfcraft_ocr::OcrImage,
+                _: &pdfcraft_ocr::RecognizeOptions,
+            ) -> Result<Vec<pdfcraft_ocr::Line>, pdfcraft_ocr::OcrError> {
                 Ok(Vec::new())
             }
         }
         let iso = tesseract_iso_languages(&FakeTess);
         assert_eq!(iso, vec![("en".to_string(), "English".to_string()), ("fr".to_string(), "French".to_string())]);
-        let err = recognizers(&OcrSettings {
-            engine: EngineChoice::Ocrs,
-            language: "fr".into(),
-            ..Default::default()
-        })
-        .err()
-        .expect("Ocrs must refuse non-English language");
+        let err = recognizers(&OcrSettings { engine: EngineChoice::Ocrs, language: "fr".into(), ..Default::default() })
+            .err()
+            .expect("Ocrs must refuse non-English language");
         assert!(err.contains("English"), "{err}");
     }
 }
