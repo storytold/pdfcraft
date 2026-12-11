@@ -853,15 +853,45 @@ impl PdfCraftApp {
             self.select_tool(ctx, g.id);
             return Ok(());
         }
+        match tool {
+            "open" => {
+                self.run_command(ctx, "file.open");
+                return Ok(());
+            }
+            "merge" => {
+                self.select_tool(ctx, "combine");
+                return Ok(());
+            }
+            "sign" => {
+                self.select_tool(ctx, "fill_sign");
+                return Ok(());
+            }
+            _ => {}
+        }
         let found = pdfcraft_engine::catalog::TOOL_GROUPS.iter().find_map(|g| {
-            g.sections
-                .iter()
-                .flat_map(|s| s.items.iter())
-                .find(|i| i.command == tool || i.actions.contains(&tool) || i.command.rsplit('.').next() == Some(tool))
-                .map(|i| (g, i.command))
+            g.sections.iter().flat_map(|s| s.items.iter()).find_map(|i| {
+                if i.command == tool {
+                    Some((g, i.command))
+                } else if let Some(action) = i.actions.iter().find(|a| **a == tool) {
+                    Some((g, *action))
+                } else if i.command.rsplit('.').next() == Some(tool) {
+                    Some((g, i.command))
+                } else {
+                    None
+                }
+            })
         });
         let Some((g, command)) = found else { return Err(format!("unknown tool {tool}")) };
         self.select_tool(ctx, g.id);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if self.pending_opens.iter().any(|p| p.then.is_none()) {
+                if let Some(pending) = self.pending_opens.iter_mut().rev().find(|p| p.then.is_none()) {
+                    pending.then = Some(command);
+                }
+                return Ok(());
+            }
+        }
         self.run_command(ctx, command);
         Ok(())
     }

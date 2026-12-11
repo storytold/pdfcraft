@@ -745,3 +745,40 @@ fn command_w_closes_empty_macos_window_but_not_an_empty_windows_window() {
         assert_eq!(close_requested(&h), should_close, "{os:?}: only an empty macOS window should close");
     }
 }
+
+/// `enter_tool` resolves the advertised startup names `open`, `merge` and `sign` (not catalogue
+/// ids), and a matched action runs itself rather than the item's default command: removing a
+/// watermark from a document with none is disabled and says why, where adding one opens the dialog.
+#[test]
+fn enter_tool_maps_advertised_names_and_runs_the_matched_action() {
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().enter_tool(&ctx, "merge").is_ok(), "merge should resolve to Combine files");
+    h.run_steps(2);
+    assert!(
+        h.state().left == pdfcraft_ui_egui::LeftPanel::Tool("combine") || h.state().combine_showing(),
+        "merge should enter Combine files"
+    );
+
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().enter_tool(&ctx, "sign").is_ok(), "sign should resolve to Fill & Sign");
+    h.run_steps(2);
+    assert!(
+        h.state().left == pdfcraft_ui_egui::LeftPanel::Tool("fill_sign") || h.state().left == pdfcraft_ui_egui::LeftPanel::Tool("certificate"),
+        "sign should enter Fill & Sign"
+    );
+
+    let mut h = harness_picking(None, |_| {});
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().enter_tool(&ctx, "open").is_ok(), "open should resolve instead of unknown tool");
+    h.run_steps(2);
+
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().enter_tool(&ctx, "edit.watermark.remove").is_ok(), "edit.watermark.remove should resolve");
+    h.run_steps(3);
+    assert_eq!(h.state().left, pdfcraft_ui_egui::LeftPanel::Tool("edit"), "the matched action's group is selected");
+    assert!(!support::dialog_open(&h), "remove should not open the Add watermark dialog");
+    assert!(support::shown_notice(&h).is_some(), "a disabled remove should say why");
+}

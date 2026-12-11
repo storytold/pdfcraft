@@ -343,7 +343,25 @@ fn main() -> eframe::Result {
         return print_and_exit(USAGE);
     }
     startup.files = rejoin_split_paths(startup.files, |p| std::path::Path::new(p).is_file());
-    let may_hand_off = startup.may_hand_off() && startup.tool.is_none();
+    // Normalize startup tools that the file-opening branches already handle, so their files
+    // are staged (images) or combined (merge) instead of opened as documents, and so a merge
+    // launch forwards to a running PdfCraft through the combine request. `--tool` alone
+    // keeps the hand-off to the running PdfCraft, as a plain file launch does.
+    if !startup.files.is_empty() {
+        match startup.tool.as_deref() {
+            Some("images" | "create.images") => {
+                startup.create_images = true;
+                startup.tool = None;
+            }
+            Some("merge") => {
+                startup.combine = true;
+                startup.tool = None;
+            }
+            Some("open") => startup.tool = None,
+            _ => {}
+        }
+    }
+    let may_hand_off = startup.may_hand_off();
     let startup::Arguments { files, options, control_port, control_token, control_token_file, create_images, combine, two_paged, tool, .. } = startup;
     // A bad control configuration stops the launch before any window opens.
     // Nightly disables the control server so inherited stable env vars cannot open one.
@@ -802,6 +820,15 @@ fn app_creator<'a>(
             app.notify(warning.clone());
         }
         startup_stage(startup_time, "restoring session and opening requested documents");
+        // `--tool images` with files stages them for the DPI chooser (as `--create-images`
+        // does) instead of opening them as documents and then asking for images again;
+        // `--tool merge` with files puts them in Combine files, as `--combine` does.
+        let mut tool = tool;
+        let create_images = create_images || (matches!(tool.as_deref(), Some("images" | "create.images")) && !files.is_empty());
+        let combine = combine || (matches!(tool.as_deref(), Some("merge")) && !files.is_empty());
+        if matches!(tool.as_deref(), Some("images" | "create.images" | "merge" | "open")) && !files.is_empty() {
+            tool = None;
+        }
         let defer_layout = two_paged && !files.is_empty() && !create_images;
         if create_images {
             if let Err(e) = app.begin_image_import_paths(&cc.egui_ctx, &files) {
@@ -816,16 +843,25 @@ fn app_creator<'a>(
             app.reopen_last_files(&files);
             startup::open_files(&mut app, &files, two_paged);
         }
+        let explicit_left = options.iter().rev().find(|(k, _)| k == "left").map(|(_, v)| v.clone());
         for (k, v) in options {
             let result = if defer_layout && k == "layout" { app.set_launch_layout(&v) } else { app.set_option(&cc.egui_ctx, &k, &v) };
             if let Err(e) = result {
                 log::warn!("--{k} {v}: {e}");
             }
         }
+        // `enter_tool` defers a document command until a file queued above has opened, so it
+        // does not ask for a document through a picker while that open is still in flight.
         if let Some(tool) = &tool
             && let Err(e) = app.enter_tool(&cc.egui_ctx, tool)
         {
             log::warn!("--tool {tool}: {e}");
+        }
+        // An explicit `--left` wins over the panel `enter_tool` reveals.
+        if let Some(left) = &explicit_left
+            && let Err(e) = app.set_option(&cc.egui_ctx, "left", left)
+        {
+            log::warn!("--left {left}: {e}");
         }
         startup_stage(startup_time, "entering UI event loop");
         app.startup_time = Some(startup_time);
