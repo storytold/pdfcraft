@@ -29,6 +29,9 @@ pub(crate) const CATALOG_ONLY: &[(&str, &str, &str)] = &[
     // The rail's button names the side it moves the rail to.
     ("view.rail.left", "Dock navigation rail on Left", "panel-left"),
     ("view.rail.right", "Dock navigation rail on Right", "panel-right"),
+    // The view controls (page number, page stepping, zoom, page display) in a bar above the document, or back in the rail.
+    ("view.rail.top", "Show navigation controls at the Top", "rows-3"),
+    ("view.rail.in_rail", "Show navigation controls in the Rail", "panel-right"),
     ("view.fit_toggle", "Toggle fit", "scan"),
     ("bookmark.paste", "Paste bookmarks", "clipboard-paste"),
     ("bookmark.expand_all", "Expand all bookmarks", "chevrons-down"),
@@ -52,8 +55,16 @@ fn kind_of(id: &str) -> CommandKind {
         "view.layout.single" | "view.layout.two_up" => CommandKind::Radio { group: Some("layout".into()) },
         "view.theme.system" | "view.theme.light" | "view.theme.dark" => CommandKind::Radio { group: Some("theme".into()) },
         PANEL => CommandKind::Radio { group: Some("panel".into()) },
-        "view.continuous" | "view.page_gaps" | "view.layout.cover" | "view.full_screen" | "view.read_mode" | "view.side_panel"
-        | "view.tools_pane" | "view.split" | "view.rulers" => CommandKind::Toggle,
+        "view.continuous"
+        | "view.page_gaps"
+        | "view.layout.cover"
+        | "view.full_screen"
+        | "view.full_screen_with_menu_bar"
+        | "view.read_mode"
+        | "view.side_panel"
+        | "view.tools_pane"
+        | "view.split"
+        | "view.rulers" => CommandKind::Toggle,
         _ => CommandKind::Command,
     }
 }
@@ -204,6 +215,8 @@ fn enabled(app: &PdfCraftApp, ctx: &egui::Context, command: &CommandRef) -> bool
         "file.close" if !has_doc && super::mac_shortcuts(ctx) && !cfg!(target_arch = "wasm32") => true,
         "edit.copy" if organize => enabled_id("page.copy"),
         "edit.copy" if view.is_some_and(|v| v.session.picked_image.is_some()) => doc.is_some_and(|d| d.allows_copying()),
+        // Copy takes the fields selected while preparing a form.
+        "edit.copy" if app.is_preparing() && view.is_some_and(|v| v.session.prepare.selected.is_some()) => true,
         "edit.copy"
             if app.is_preparing()
                 && view.is_some_and(|v| v.session.comments.primary().is_some() && v.selected_text().is_none_or(|t| t.is_empty())) =>
@@ -239,6 +252,7 @@ fn checked(app: &PdfCraftApp, command: &CommandRef) -> Option<bool> {
         "view.page_gaps" => view.is_some_and(|v| v.page_gaps),
         "view.layout.cover" => view.is_some_and(|v| v.cover),
         "view.full_screen" => app.full_screen(),
+        "view.full_screen_with_menu_bar" => app.screen_mode == craft::ui::shell::ScreenMode::FullScreenWithMenuBar,
         "view.read_mode" => app.mode == Mode::Read,
         "view.rulers" => app.show_rulers,
         "view.side_panel" => app.right().is_some(),

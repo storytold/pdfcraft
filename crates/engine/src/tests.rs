@@ -9096,6 +9096,96 @@ fn xfa_dates_are_written_and_read_back_in_their_data_picture() {
     assert_eq!(value("when"), vec!["10/18/2026".to_string()]);
 }
 
+/// #8411: an XFA time field is a time, not a date. Its data's canonical `HH:MM:SS` shows in the
+/// field's time picture, a time typed there goes back to the data canonically, and text that
+/// is no time is kept as typed.
+#[test]
+fn xfa_time_fields_show_their_picture_and_keep_canonical_times_in_the_data() {
+    let bytes = Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::time_template(
+        "<form><page><start>14:30:00</start><at>08:15:00</at></page></form>",
+    )));
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("form.pdf", None, bytes, None).expect("opens");
+    let value =
+        |s: &Session, id, n: &str| s.get(id).unwrap().form.iter().find(|f| f.name == n).unwrap_or_else(|| panic!("no field {n}")).value.clone();
+    assert_eq!(value(&s, id, "start"), vec!["2:30 PM".to_string()], "shown in its time picture");
+    assert_eq!(value(&s, id, "at"), vec!["08:15:00".to_string()], "canonical without a picture");
+    let actions = |s: &Session, id, n: &str| s.get(id).unwrap().form.iter().find(|f| f.name == n).unwrap().actions.clone();
+    for name in ["start", "at"] {
+        let a = actions(&s, id, name);
+        assert!(matches!(a.format, pdfcraft_forms::af::Format::Time(_)), "{name} formats a time: {:?}", a.format);
+        assert!(a.xfa_date, "{name} keeps text its pattern doesn't read");
+    }
+    s.apply(id, Edit::SetFieldValue { name: "start".into(), value: FieldValue::Text("9:05 PM".into()) }).unwrap();
+    s.apply(id, Edit::SetFieldValue { name: "at".into(), value: FieldValue::Text("after lunch".into()) }).unwrap();
+    let saved = s.save_bytes(id).unwrap();
+    let cos = pdfcraft_cos::Document::open(saved.clone()).unwrap();
+    let data = pdfcraft_xfa::parse_datasets(&pdfcraft_xfa::read_packets(&cos).unwrap().unwrap().xdp).unwrap();
+    let at = |som: &str| data.text_at(&pdfcraft_xfa::som_to_path(som)).map(str::to_string);
+    assert_eq!(at("form[0].page[0].start[0]").as_deref(), Some("21:05:00"), "canonical in the data");
+    assert_eq!(at("form[0].page[0].at[0]").as_deref(), Some("after lunch"), "no time: kept as typed");
+    let id2 = s.open("again.pdf", None, saved, None).unwrap();
+    assert_eq!(value(&s, id2, "start"), vec!["9:05 PM".to_string()]);
+    assert_eq!(value(&s, id2, "at"), vec!["after lunch".to_string()]);
+}
+
+/// A time widget's appearance and saved XFA data retain text its time picture cannot read.
+#[test]
+fn an_xfa_time_field_draws_unrecognized_text_without_turning_it_into_midnight() {
+    let bytes = Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::time_template("<form><page><start>14:30:00</start></page></form>")));
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("form.pdf", None, bytes, None).expect("opens");
+    for text in ["after lunch", "after 2 hours", "13:30 PM", "2:30"] {
+        s.apply(id, Edit::SetFieldValue { name: "start".into(), value: FieldValue::Text(text.into()) }).unwrap();
+        let saved = s.save_bytes(id).unwrap();
+        let widget = s.get(id).unwrap().form.iter().find(|f| f.name == "start").expect("start").widgets[0].obj;
+        let cos = pdfcraft_cos::Document::open(saved.clone()).unwrap();
+        let drawn = normal_appearance(&cos, widget.num);
+        assert!(drawn.contains(text), "the appearance retains {text:?}: {drawn}");
+        let data = pdfcraft_xfa::parse_datasets(&pdfcraft_xfa::read_packets(&cos).unwrap().unwrap().xdp).unwrap();
+        assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path("form[0].page[0].start[0]")), Some(text));
+    }
+}
+
+/// The page draws an XFA time field's meridiem as its picture's `A` writes it, `PM`, not as
+/// Acrobat's `tt` does (`pm`), so the drawn text matches the field's value (#8607 review).
+#[test]
+fn an_xfa_time_field_draws_its_meridiem_in_upper_case() {
+    let bytes = Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::time_template("<form><page><start>14:30:00</start></page></form>")));
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("form.pdf", None, bytes, None).expect("opens");
+    s.apply(id, Edit::SetFieldValue { name: "start".into(), value: FieldValue::Text("9:05 PM".into()) }).unwrap();
+    let saved = s.save_bytes(id).unwrap();
+    let widget = s.get(id).unwrap().form.iter().find(|f| f.name == "start").expect("start").widgets[0].obj;
+    let cos = pdfcraft_cos::Document::open(saved).unwrap();
+    let drawn = normal_appearance(&cos, widget.num);
+    assert!(drawn.contains("PM"), "the meridiem is drawn as the value shows it: {drawn}");
+    assert!(!drawn.contains("pm"), "not in Acrobat's lower case: {drawn}");
+}
+
+/// A time field nobody changed keeps its data as it is, with the seconds, fraction or zone its
+/// picture doesn't show (#8607 review: `14:30:00Z` was saved as `14:30:00`).
+#[test]
+fn an_xfa_time_nobody_changed_keeps_its_data_as_it_is() {
+    let bytes = Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::time_template(
+        "<form><page><start>14:30:45Z</start><at>08:15:00.250</at></page></form>",
+    )));
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("form.pdf", None, bytes, None).expect("opens");
+    let value =
+        |s: &Session, id, n: &str| s.get(id).unwrap().form.iter().find(|f| f.name == n).unwrap_or_else(|| panic!("no field {n}")).value.clone();
+    assert_eq!(value(&s, id, "start"), vec!["2:30 PM".to_string()]);
+    assert_eq!(value(&s, id, "at"), vec!["08:15:00".to_string()]);
+    s.apply(id, Edit::SetFieldValue { name: "note".into(), value: FieldValue::Text("Tremblay".into()) }).unwrap();
+    let saved = s.save_bytes(id).unwrap();
+    let cos = pdfcraft_cos::Document::open(saved).unwrap();
+    let data = pdfcraft_xfa::parse_datasets(&pdfcraft_xfa::read_packets(&cos).unwrap().unwrap().xdp).unwrap();
+    let at = |som: &str| data.text_at(&pdfcraft_xfa::som_to_path(som)).map(str::to_string);
+    assert_eq!(at("form[0].page[0].note[0]").as_deref(), Some("Tremblay"), "the edit is saved");
+    assert_eq!(at("form[0].page[0].start[0]").as_deref(), Some("14:30:45Z"), "seconds and zone kept");
+    assert_eq!(at("form[0].page[0].at[0]").as_deref(), Some("08:15:00.250"), "fraction kept");
+}
+
 /// Same-named date fields are each written in their own data picture, and a data picture
 /// without a day keeps the ISO date.
 #[test]
@@ -15347,6 +15437,44 @@ fn image_transform_engine_refuses_singular_matrices_without_mutation() {
         let before = s.get(id).unwrap().bytes.clone();
         assert!(s.apply(id, Edit::EditPageImage { page: 0, index: 0, change: ImageEdit::Transform(matrix) }).is_err());
         assert_eq!(s.get(id).unwrap().bytes, before);
+    }
+}
+
+/// A PDF used as a watermark or background has a page copied into the document: one whose
+/// security settings withhold copying (Table 22, bit 5) or assembly (bit 11) is refused, as a
+/// Combine source is. The same source is refused as a background and as a custom stamp's picture;
+/// one that only withholds modifying, or withholds nothing, is accepted.
+#[test]
+fn restricted_pdf_mark_sources_are_refused() {
+    let file = |bytes: Arc<Vec<u8>>| MarkFile { name: "src.pdf".into(), bytes, page: 0 };
+    let mark = |kind: &str, bytes: Arc<Vec<u8>>| match kind {
+        "watermark" => Edit::AddWatermark { pages: vec![0], settings: Watermark::default(), replace: false, file: Some(file(bytes)) },
+        "background" => Edit::AddBackground { pages: vec![0], settings: Background::default(), replace: false, file: Some(file(bytes)) },
+        _ => Edit::AddCustomStamp {
+            page: 0,
+            rect: [100.0, 100.0, 200.0, 200.0],
+            name: "Stamp".into(),
+            file: file(bytes),
+            author: "Test".into(),
+            line: None,
+        },
+    };
+    for kind in ["watermark", "background", "stamp"] {
+        let (mut s, id) = session_with(1);
+        // Copying pages needs copying (bit 5) and assembly (bit 11); at this revision (6, AES-256)
+        // the check reads no other bit, so each is withheld on its own.
+        for withheld in [0b1_0000, 0b100_0000_0000] {
+            let before = s.get(id).unwrap().bytes.clone();
+            let err = s.apply(id, mark(kind, protected("", "owner", -1 ^ withheld))).unwrap_err();
+            assert_eq!(err, EditError::Source("src.pdf: its security settings don't allow copying pages".into()), "{kind}");
+            let doc = s.get(id).unwrap();
+            assert_eq!(doc.bytes, before, "{kind}: the document's bytes are unchanged");
+            assert!(!doc.dirty, "{kind}: the document is not dirty");
+            assert!(doc.info.outline.is_empty() && doc.can_undo().is_none(), "{kind}: nothing changed");
+        }
+        // A source that only withholds modifying (bit 4) is still accepted, as is an unrestricted one.
+        s.apply(id, mark(kind, protected("", "owner", -1 ^ 0b1000))).unwrap();
+        s.apply(id, mark(kind, protected("", "owner", -1))).unwrap();
     }
 }
 
