@@ -849,8 +849,11 @@ impl Automation {
             Some(_) => Some(self.pages(a, "pages")?),
             None => None,
         };
-        // A deletion takes whole threads, so the comments of their own drop by those deleted.
-        let count = |doc: &pdfcraft_engine::Document| doc.info.annotations.iter().filter(|c| c.is_comment()).count();
+        // A deletion takes whole threads, so the comments of their own drop by those deleted. Redaction
+        // marks and Fill & Sign items never go, but one that replied to a deleted comment becomes a
+        // comment of its own, so neither count holds them.
+        let count =
+            |doc: &pdfcraft_engine::Document| doc.info.annotations.iter().filter(|c| c.is_comment() && c.subtype != "Redact" && !c.fill_sign).count();
         let before = count(self.doc(a)?);
         let mut out = self.apply(a, Edit::DeleteAnnotations { pages })?;
         out["deleted"] = json!(before.saturating_sub(count(self.doc(a)?)));

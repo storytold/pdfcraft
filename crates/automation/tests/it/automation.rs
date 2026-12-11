@@ -8715,6 +8715,29 @@ fn deleting_all_comments_through_tools() {
     assert_eq!(contents(&mut a), ["Second", "Locked"]);
 }
 
+/// comments_delete counts the deleted note, though its redaction mark and Fill & Sign check reply
+/// to it, stay and lose that link.
+#[test]
+fn deleting_a_comment_with_kept_redaction_and_fill_and_sign_replies_counts_it() {
+    let dir = workdir("comments-delete-kept");
+    let pdf = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R 6 0 R] >>",
+        "<< /Type /Annot /Subtype /Text /Rect [10 10 30 30] /NM (note) /Contents (Note) >>",
+        "<< /Type /Annot /Subtype /Redact /Rect [40 40 90 60] /NM (mark) /IRT 4 0 R >>",
+        "<< /Type /Annot /Subtype /Stamp /Rect [100 100 110 110] /NM (check) /Name /PCCheck /IRT 4 0 R >>",
+    ]);
+    std::fs::write(dir.join("kept.pdf"), pdf).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "kept.pdf" }))["doc"].as_u64().unwrap();
+    let r = ok(&mut a, "comments_delete", json!({ "doc": doc }));
+    assert_eq!(r["deleted"], 1, "{r}");
+    let list = ok(&mut a, "comment_list", json!({ "doc": doc }));
+    let ids: Vec<&str> = list["comments"].as_array().unwrap().iter().filter_map(|c| c["id"].as_str()).collect();
+    assert!(!ids.contains(&"note"), "the note went: {list}");
+}
+
 #[test]
 fn comment_checkmarks_locks_hiding_and_summaries_through_tools() {
     let dir = workdir("comment-polish");
