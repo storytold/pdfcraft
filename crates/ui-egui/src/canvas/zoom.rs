@@ -69,7 +69,7 @@ impl DocView {
     /// Takes the next pass to where the reader is, as of the last pass: the page at the top of the
     /// page view and the fraction of it scrolled past, or the top of the current page when no page
     /// is there.
-    fn go_to_reading_position(&mut self) {
+    pub(super) fn go_to_reading_position(&mut self) {
         let top = self.viewport.top();
         let at = self.session.placed.iter().find(|p| p.rect.top() <= top && top < p.rect.bottom() && p.rect.height() > 0.0);
         match at {
@@ -140,9 +140,7 @@ impl DocView {
             ..LayoutOptions::ACROBAT
         };
         let row = shown_row(info.pages.len(), self.view.current, &options);
-        let turned = self.view.rotation % 180 == 90;
-        let sizes: Vec<(f32, f32)> =
-            info.pages.get(row).unwrap_or_default().iter().map(|p| if turned { (p.height, p.width) } else { (p.width, p.height) }).collect();
+        let sizes: Vec<_> = row.filter_map(|index| info.pages.get(index).map(|p| self.layout_size(index, p))).collect();
         let w: f32 = sizes.iter().map(|s| s.0).sum();
         let h = sizes.iter().map(|s| s.1).fold(0.0, f32::max);
         let gap = if self.view.page_gaps { spacing.gap as f32 } else { 0.0 };

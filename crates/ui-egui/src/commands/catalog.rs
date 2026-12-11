@@ -56,6 +56,7 @@ fn kind_of(id: &str) -> CommandKind {
         "view.theme.system" | "view.theme.light" | "view.theme.dark" => CommandKind::Radio { group: Some("theme".into()) },
         PANEL => CommandKind::Radio { group: Some("panel".into()) },
         "view.continuous"
+        | "view.equal_page_widths"
         | "view.page_gaps"
         | "view.layout.cover"
         | "view.full_screen"
@@ -249,6 +250,7 @@ fn checked(app: &PdfCraftApp, command: &CommandRef) -> Option<bool> {
         "view.layout.single" => view.is_some_and(|v| v.display == PageDisplay::Single),
         "view.layout.two_up" => view.is_some_and(|v| v.display == PageDisplay::TwoUp),
         "view.continuous" => view.is_some_and(|v| v.continuous),
+        "view.equal_page_widths" => app.active.and_then(|i| app.views.get(i)).is_some_and(|v| v.equal_page_widths),
         "view.page_gaps" => view.is_some_and(|v| v.page_gaps),
         "view.layout.cover" => view.is_some_and(|v| v.cover),
         "view.full_screen" => app.full_screen(),

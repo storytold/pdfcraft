@@ -22,6 +22,12 @@ fn displayed(p: &pdfcraft_render::PageInfo, rotation: u16) -> (f32, f32) {
 }
 
 impl DocView {
+    pub(super) fn layout_size(&self, page: usize, info: &pdfcraft_render::PageInfo) -> (f32, f32) {
+        let (w, h) = displayed(info, self.view.rotation);
+        let scale = self.page_layout_scale(page);
+        ((f64::from(w) * scale) as f32, (f64::from(h) * scale) as f32)
+    }
+
     /// Where a bookmark made now should go: the page and the `/XYZ` position `[left, top]` in user
     /// space. With text selected it is the corner of the selection that shows at its top-left
     /// (its page, both coordinates); otherwise the top of the window (the page showing there, and
@@ -129,7 +135,7 @@ impl DocView {
         let x = rect[0] * 0.5 + rect[2] * 0.5;
         let y = rect[1] * 0.5 + rect[3] * 0.5;
         let rotation = self.view.rotation;
-        let at = point_of(p.dest_fraction(Some(x), Some(y), rotation), displayed(p, rotation));
+        let at = point_of(p.dest_fraction(Some(x), Some(y), rotation), self.layout_size(page, p));
         self.view.go_to_point(page, at, (0.5, 0.5));
     }
 
@@ -154,7 +160,7 @@ impl DocView {
         self.go_to_page(page);
         let Some(p) = info.pages.get(page) else { return };
         let rotation = self.view.rotation;
-        let size = displayed(p, rotation);
+        let size = self.layout_size(page, p);
         let fractions = |x: Option<f32>, y: Option<f32>| p.dest_fraction(x, y, rotation);
         let at = match dest {
             DestView::Top => return,

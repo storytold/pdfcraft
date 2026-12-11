@@ -40,6 +40,7 @@ mod navigation;
 pub(crate) mod organize;
 // PLAN: no sheet assigns the `mod` lines of the four new page-body files (pdf-canvas-w9 `page_parts.rs`,
 // `page_tools.rs`; pdf-canvas-w10 `pictures.rs`; pdf-canvas-w15 `page_overlays.rs`); the host writes them here.
+mod equal_width;
 pub(crate) mod page_overlays;
 pub(crate) mod page_parts;
 pub(crate) mod page_tools;
@@ -230,6 +231,8 @@ pub struct DocView {
     warn_notice_dismissed: std::collections::BTreeSet<usize>,
     pub find: Option<Find>,
     page_count: usize,
+    pub(crate) equal_page_widths: bool,
+    widest_axes: [f64; 2],
     /// Page sizes (width, height) in points (view space, unrotated by the view), for the page transforms.
     page_sizes: Vec<(f32, f32)>,
     /// Pages that Edit already tried to turn into editable text (once each, so Undo sticks).
@@ -638,6 +641,8 @@ impl DocView {
             warn_notice_dismissed: Default::default(),
             find: None,
             page_count: info.pages.len(),
+            equal_page_widths: false,
+            widest_axes: equal_width::widest_axes(info),
             page_sizes: info.pages.iter().map(|p| (p.width, p.height)).collect(),
             auto_ocr_tried: Default::default(),
             auto_ocr_skipped: Default::default(),
@@ -669,6 +674,7 @@ impl DocView {
     pub fn document_changed(&mut self, ctx: &egui::Context, info: &DocInfo) {
         self.invalidate_content();
         self.page_count = info.pages.len();
+        self.widest_axes = equal_width::widest_axes(info);
         self.page_sizes = info.pages.iter().map(|p| (p.width, p.height)).collect();
         let last = self.page_count.saturating_sub(1);
         self.view.current = self.view.current.min(last);
@@ -703,6 +709,7 @@ impl DocView {
         let mut fresh = Self::new(self.id, info, ViewDefaults::default(), self.session.highlight_fields);
         // Display, page and scroll offset: the reader's place.
         fresh.view = self.view.clone();
+        fresh.equal_page_widths = self.equal_page_widths;
         fresh.organize = self.organize;
         fresh.thumbnail_zoom = self.thumbnail_zoom;
         fresh.notice_dismissed = self.notice_dismissed;
@@ -1812,6 +1819,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     };
     let view_key = view.view_key();
     let shown_boxes = if app.show_page_boxes { view.shown_boxes.get(doc) } else { Default::default() };
+    let reference_width = view.reference_width();
     let DocView { view: state, session, momentary, revisions, reports, page_sizes, .. } = &mut *view;
     let tools = page_tools::PageToolCx {
         doc,
@@ -1884,11 +1892,11 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         find_marks: &find_marks,
         table_preview: table_preview.as_ref(),
     };
-    let source = DocPages::new(&app.session, doc_id).rotated(state.rotation).revisions(revisions).reports(reports);
+    let source = DocPages::new(&app.session, doc_id).rotated(state.rotation).reference_width(reference_width).revisions(revisions).reports(reports);
     // A modal over the pages blocks the canvas's keys and presses in the framework, so the view needs no gate here.
     // Scope each tab's PageView by its view key so per-canvas gestures (like middle-button autoscroll) stay tab-local.
     let mut callbacks = PageCallbacks { session, momentary, cx: &cx, out: &mut body_out, parts: None, field_arrived: false };
-    let out = ui
+    let mut out = ui
         .push_id(view_key, |ui| {
             PageView::new(tl!("Pages"), &source, state, DataColor::new(paper))
                 .navigation(navigation)
@@ -1900,9 +1908,24 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
                 // Production's Go To: the page gap above the page's top.
                 .go_to_place(GoToPlace::GapAbove)
                 .fill_screen(fill_screen)
-                .show_at_with(ui, rect, &mut callbacks, page_before, page_body)
+                .show_at_with(
+                    ui,
+                    rect,
+                    &mut callbacks,
+                    |ui, body, callbacks| {
+                        equal_width::with_physical_scales(body, cx.sizes, cx.rotation, reference_width, |physical| {
+                            page_before(ui, physical, callbacks)
+                        })
+                    },
+                    |ui, body, callbacks| {
+                        equal_width::with_physical_scales(body, cx.sizes, cx.rotation, reference_width, |physical| page_body(ui, physical, callbacks))
+                    },
+                )
         })
         .inner;
+    if let Some(width) = reference_width {
+        equal_width::physical_scales(&mut out.pages, cx.sizes, cx.rotation, width);
+    }
     // A primary click on the unclaimed pasteboard gives the reader its keyboard back. In
     // particular, a focused zoom editor must not keep the arrow keys after the reader clicks
     // beside a page. Canvas controls and page parts handle their own focus and are excluded.

@@ -197,6 +197,11 @@ impl PdfCraftApp {
                 "off" => v.view.continuous = false,
                 _ => return Err("continuous must be on or off".into()),
             },
+            ("equal-page-widths", Some(v)) => match value {
+                "on" => v.set_equal_page_widths(true),
+                "off" => v.set_equal_page_widths(false),
+                _ => return Err("equal-page-widths must be on or off".into()),
+            },
             ("page-gaps", Some(_)) => {
                 let show = match value {
                     "on" => true,
@@ -519,6 +524,7 @@ impl PdfCraftApp {
                     "zoom",
                     "layout",
                     "continuous",
+                    "equal-page-widths",
                     "page-gaps",
                     "cover",
                     "organize",
