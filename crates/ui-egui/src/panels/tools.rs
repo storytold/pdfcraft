@@ -154,7 +154,11 @@ fn all_tools_body(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         }
     }
     let more = if app.all_tools_expanded { "View less" } else { "View more" };
-    if clicked(craft::ui::buttons::Link::new(tl!(more).to_owned()).show(ui).response()) {
+    // This changes the list in place. A Link would always underline the label.
+    let [r, g, b, a] = craft::ui::runtime::env::Env::of(ui).tokens.color.accent.text.0;
+    let accent = DataColor::new(Color32::from_rgba_unmultiplied(r, g, b, a));
+    let disclosure = ListRow::new(tl!(more).to_owned()).id_salt("all-tools-disclosure").hue(accent, HueTarget::Label);
+    if clicked(disclosure.show(ui).response()) {
         app.all_tools_expanded = !app.all_tools_expanded;
     }
 }
