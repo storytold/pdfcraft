@@ -217,10 +217,17 @@ impl Reader {
             return *size;
         }
         let size = match &*doc.get(program) {
-            Object::Stream(s) => s.decoded_within(self.budget).ok().map(|d| {
-                self.budget = self.budget.saturating_sub(d.len());
-                s.raw.len() as u64
-            }),
+            Object::Stream(s) => match s.decoded_within(self.budget) {
+                Ok(d) => {
+                    self.budget = self.budget.saturating_sub(d.len());
+                    Some(s.raw.len() as u64)
+                }
+                // A failed decode may have inflated up to the whole remainder before stopping.
+                Err(_) => {
+                    self.budget = 0;
+                    None
+                }
+            },
             _ => None,
         };
         self.checked.insert(program, size);
@@ -557,6 +564,15 @@ mod tests {
     fn a_program_many_fonts_share_is_decoded_once() {
         let doc = document(&[0, 0, 0]);
         assert_eq!(outcomes(&doc, DECODED + DECODED / 2), [Outcome::Unembed; 3]);
+    }
+
+    #[test]
+    fn a_failed_decode_uses_up_the_budget() {
+        let mut doc = Document::new_empty();
+        let big = doc.add(Object::Stream(Stream::flate(Dict::new(), &[7u8; DECODED])));
+        let mut reader = Reader::new(DECODED / 2);
+        assert_eq!(reader.stored_size(&doc, big), None);
+        assert_eq!(reader.budget, 0, "a later program could decode as much again");
     }
 
     #[test]
