@@ -307,3 +307,48 @@ fn choosing_a_radio_button_whose_value_is_on_its_parent_is_a_form_fill() {
     let restyled = edit_after(&signed, |doc| doc.update_dict(r(6), |w| w.set(b"AS".to_vec(), Object::name("A"))).unwrap());
     assert_refused("a radio widget's state changed without the group's value", &restyled, kind::COMMENTS);
 }
+
+/// A list box merged with its widget: its value, selected indices and appearance in one object.
+fn list_box_form() -> Vec<u8> {
+    write_pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Annots [5 0 R] >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Ch /T (Pick) /Opt [(a) (b)] /V (a) /I [0] /Rect [20 200 120 240] /P 3 0 R /AP << /N 6 0 R >> >>",
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 100 40] /Length 0 >>\nstream\n\nendstream",
+    ])
+}
+
+/// From review: choosing another option in a list box merged with its widget changes the value
+/// and the selected indices `/I` together, with a new appearance. That is a form fill, as for a
+/// radio group; the appearance or the indices changed without a new value are not.
+#[test]
+fn choosing_a_list_box_option_changes_its_indices_and_is_a_form_fill() {
+    let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
+    let opts = SignOptions {
+        page: 1,
+        rect: Some([20.0, 100.0, 220.0, 150.0]),
+        date: "D:20261002120000+01'00'".into(),
+        certify: Some(2),
+        ..SignOptions::default()
+    };
+    let signed = pdfcraft_sign::sign(&open(&list_box_form()), &id, &opts).unwrap();
+    let chosen = edit_after(&signed, |doc| {
+        let ap = appearance(doc, "/Tx BMC BT /Helv 12 Tf 2 24 Td (b) Tj ET EMC");
+        doc.update_dict(r(5), |w| {
+            w.set(b"V".to_vec(), PdfString::text("b"));
+            w.set(b"I".to_vec(), Object::Array(vec![Object::Int(1)]));
+            w.set(b"AP".to_vec(), ap);
+        })
+        .unwrap();
+    });
+    assert_eq!(verdict(&chosen), (Status::Valid, Modification::Allowed(vec![kind::FORM_FILL])));
+    let restyled = edit_after(&signed, |doc| {
+        let ap = appearance(doc, "1 1 1 rg 0 0 300 300 re f");
+        doc.update_dict(r(5), |w| w.set(b"AP".to_vec(), ap)).unwrap();
+    });
+    assert_refused("a list box's appearance replaced, value unchanged", &restyled, kind::COMMENTS);
+    let indices = edit_after(&signed, |doc| doc.update_dict(r(5), |w| w.set(b"I".to_vec(), Object::Array(vec![Object::Int(1)]))).unwrap());
+    assert_refused("a list box's indices changed without its value", &indices, kind::COMMENTS);
+}
