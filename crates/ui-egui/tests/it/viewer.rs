@@ -2408,6 +2408,41 @@ fn the_invert_middle_drag_preference_is_off_by_default_and_kept_in_the_settings(
     assert!(!off.invert_middle_drag, "turned off, that is saved too");
 }
 
+#[test]
+fn the_middle_button_preference_defaults_to_autoscroll_and_is_kept_in_the_settings() {
+    use pdfcraft_ui_egui::canvas::MiddleButton;
+    use pdfcraft_ui_egui::settings::{PdfCraftSettings, import_json};
+    // Through the stored form, as the settings file keeps it, so a field the file drops cannot pass.
+    let saved = |app: &PdfCraftApp| -> PdfCraftSettings {
+        let text = serde_json::to_string(&app.settings_snapshot()).unwrap();
+        serde_json::from_str(&text).unwrap()
+    };
+    let ctx = egui::Context::default();
+    let mut app = crate::control::new_app();
+    assert_eq!(app.middle_button, MiddleButton::Autoscroll, "auto-scroll on every platform unless asked (#915)");
+    app.set_option(&ctx, "middle_button", "pan").unwrap();
+    assert_eq!(app.middle_button, MiddleButton::Pan);
+    assert!(app.set_option(&ctx, "middle_button", "hand").unwrap_err().contains("autoscroll or pan"));
+    assert_eq!(app.middle_button, MiddleButton::Pan, "a refused value changes nothing");
+    assert_eq!(serde_json::to_value(app.settings_snapshot()).unwrap()["layout"]["middle_button"], "pan", "saved by its name");
+    let mut again = crate::control::new_app();
+    again.apply_settings(&saved(&app));
+    assert_eq!(again.middle_button, MiddleButton::Pan, "Pan survives a restart");
+    again.set_option(&ctx, "middle_button", "Autoscroll").unwrap();
+    let mut back = crate::control::new_app();
+    back.middle_button = MiddleButton::Pan;
+    back.apply_settings(&saved(&again));
+    assert_eq!(back.middle_button, MiddleButton::Autoscroll, "switching back is saved too");
+    // The last release's settings file is read too.
+    let mut imported = crate::control::new_app();
+    imported.apply_settings(&import_json(r#"{ "middle_button": "pan" }"#).0);
+    assert_eq!(imported.middle_button, MiddleButton::Pan, "a Pan saved by the last release is kept");
+    // Settings from before this preference, or with a value this version does not know, keep the default.
+    let mut old = crate::control::new_app();
+    old.apply_settings(&import_json(r#"{ "middle_button": "sideways" }"#).0);
+    assert_eq!(old.middle_button, MiddleButton::Autoscroll);
+}
+
 /// A 40 × 30 picture (one red corner) and a harness showing a PDF of it.
 fn picture_harness() -> (image::RgbaImage, Harness<'static, PdfCraftApp>) {
     picture_harness_sized(egui::vec2(1400.0, 900.0))

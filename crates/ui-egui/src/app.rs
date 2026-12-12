@@ -340,6 +340,7 @@ impl PdfCraftApp {
             show_rulers: false,
             scroll_speed: scroll_speed::ScrollSpeed::default(),
             invert_middle_drag: false,
+            middle_button: canvas::MiddleButton::default(),
             animation_effects: craft::theme::MotionChoice::System,
             full_screen_escape_exits: true,
             full_screen_fill: true,

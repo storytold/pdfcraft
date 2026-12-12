@@ -50,10 +50,8 @@ impl PdfCraftApp {
         options.invert_middle = self.invert_middle_drag;
         // PdfCraft's Hand stops at release; it does not coast after a drag.
         options.flick_panning = false;
-        // Linux latches a middle-click auto-scroll; the other platforms drag the view.
-        if cfg!(target_os = "linux") {
-            options.middle_button = craft::behavior::MiddleButton::AutoScroll;
-        }
+        // Preferences ▸ Middle button: auto-scroll (the default) or a 1:1 pan, on every platform (#915, #3895).
+        options.middle_button = self.middle_button.gesture();
         // Production's autoscroll: the speed grows with the pointer's whole distance from the mark, a release inside a
         // short hold keeps it running, and it ends when the page view loses the keys.
         options.middle_autoscroll = craft::ui::canvas::MiddleAutoscrollFeel::Reader;
@@ -148,6 +146,7 @@ impl PdfCraftApp {
             theme: Some(self.theme_preference),
             scroll_speed: Some(self.scroll_speed),
             invert_middle_drag: Some(self.invert_middle_drag),
+            middle_button: Some(self.middle_button),
             animation_effects: Some(self.animation_effects),
             default_mode: Some(self.default_mode),
             default_layout: Some(canvas::display_token(self.view_defaults.display, self.view_defaults.continuous).to_string()),
@@ -380,6 +379,9 @@ impl PdfCraftApp {
         }
         if let Some(invert) = s.invert_middle_drag {
             self.invert_middle_drag = invert;
+        }
+        if let Some(mode) = s.middle_button {
+            self.middle_button = mode;
         }
         if let Some(effects) = s.animation_effects {
             self.animation_effects = effects;

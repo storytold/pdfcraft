@@ -14,12 +14,14 @@ use craft::ui::tile_grid::ThumbnailSlider;
 
 /// What `organize_grid` is shown with: the `Ui` it fills and the app's own settings it reads and writes.
 // PLAN: assumed this struct is the `cx` of the call `organize_grid(view, doc, cx)` (pdf-canvas-w8); it carries `app.organize_zoom` and
-// `app.invert_middle_drag` because `view` is borrowed out of `app.views`.
+// `app.invert_middle_drag` and `app.middle_button` because `view` is borrowed out of `app.views`.
 pub(super) struct GridCx<'a> {
     pub ui: &'a mut egui::Ui,
     pub session: &'a pdfcraft_engine::Session,
     pub zoom: &'a mut f64,
     pub invert_middle: bool,
+    /// Preferences ▸ Middle button, as the document canvas uses it.
+    pub middle: MiddleButton,
 }
 
 /// The tile actions in the order `ThumbnailEvent::Action::action` indexes them.
@@ -211,7 +213,6 @@ pub(super) fn organize_grid(view: &mut DocView, doc: &pdfcraft_engine::Document,
         }
         .into()
     };
-    let middle = if cfg!(target_os = "linux") { MiddleButton::AutoScroll } else { MiddleButton::Pan };
     let current = view.view.current;
     let reveal = view.grid_reveal;
     if reveal.is_some() {
@@ -231,7 +232,7 @@ pub(super) fn organize_grid(view: &mut DocView, doc: &pdfcraft_engine::Document,
         .actions(&actions)
         .action_label(&action_label)
         .insert_label(&insert_label)
-        .middle_button(middle)
+        .middle_button(cx.middle)
         .invert_middle(cx.invert_middle)
         .reveal(reveal)
         .show(cx.ui);
