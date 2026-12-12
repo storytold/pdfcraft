@@ -106,6 +106,9 @@ pub struct Report {
     /// Files beyond the few `attachments` lists per comment (a comment crowding its file
     /// specification with streams): imported too, counted here so they are not silent.
     pub attachments_unlisted: usize,
+    /// Comments whose action (/A or /AA) was not imported: an action can run code or open a file,
+    /// so none is carried in. The comment itself is imported; each entry is its name.
+    pub actions_dropped: Vec<String>,
 }
 
 /// An embedded file a comment import brought into the document.

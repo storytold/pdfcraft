@@ -1940,7 +1940,8 @@ fn fdf_comment_actions_are_not_imported() {
     let mut doc = blank();
     let report = import(&mut doc, fdf).unwrap();
     assert_eq!(report.comments, 1);
-    assert_eq!(report.skipped.len(), 2, "{:?}", report.skipped);
+    assert_eq!(report.actions_dropped, vec!["t1".to_string()], "one comment, named once for both its /A and /AA");
+    assert!(report.skipped.is_empty(), "a dropped action is not a missing appearance: {:?}", report.skipped);
     let page = pdfcraft_model::pages(&doc)[0].clone();
     let note = doc
         .resolve(page.dict.get(b"Annots").unwrap())
@@ -1976,6 +1977,24 @@ fn fdf_import_reports_the_files_its_comments_bring_in() {
     assert!(att2.iter().any(|a| a.size == 40 && !a.stored), "a declared size is reported as declared: {att2:?}");
     assert!(of("t1").is_empty(), "a comment without a file was listed: {:?}", report.attachments);
     assert!(report.skipped.is_empty(), "an imported file was reported as skipped: {:?}", report.skipped);
+}
+
+/// One file-attachment comment with both /A and /AA: its file is reported once, the comment is
+/// named once among those whose actions were dropped, and neither counts as a missing appearance.
+#[test]
+fn fdf_attachment_comment_with_actions_reports_its_file_and_its_dropped_actions() {
+    let fdf = b"%FDF-1.2\n1 0 obj\n<< /FDF << /Annots [\
+        << /Subtype /FileAttachment /NM (att1) /Page 0 /Rect [10 10 30 30] /FS << /Type /Filespec /UF (report.txt) /EF << /F 2 0 R >> >> \
+        /A << /S /Launch /F (calc.exe) >> /AA << /PO << /S /JavaScript /JS (app.alert) >> >> >>] >> >>\nendobj\n\
+        2 0 obj\n<< /Length 11 >>\nstream\nhello world\nendstream\nendobj\n\
+        trailer\n<< /Root 1 0 R >>\n%%EOF\n";
+    let mut doc = blank();
+    let report = import(&mut doc, fdf).unwrap();
+    assert_eq!(report.comments, 1, "{report:?}");
+    assert_eq!(report.attachments.len() + report.attachments_unlisted, 1, "{:?}", report.attachments);
+    assert_eq!(report.attachments[0].file, "report.txt");
+    assert_eq!(report.actions_dropped, vec!["att1".to_string()], "one comment, named once for both its /A and /AA");
+    assert!(report.skipped.is_empty(), "a dropped action or an imported file was counted as a missing appearance: {:?}", report.skipped);
 }
 
 /// A file specification with embedded files brings them in on any kind of comment and under any
