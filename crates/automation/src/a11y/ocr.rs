@@ -27,6 +27,8 @@ impl Automation {
                 "auto" | "automatic" | "ensemble" => EngineChoice::Auto,
                 other => return Err(ToolError::InvalidArgs(format!("unsupported engine {other:?} (ocrs, tesseract or auto)"))),
             };
+        } else if pdfcraft_engine::ocr::requires_tesseract(&settings.language) {
+            settings.engine = EngineChoice::Tesseract;
         }
         settings.strategy = match a.opt_str("strategy")? {
             Some(s) => match s.trim().to_ascii_lowercase().as_str() {
@@ -498,9 +500,9 @@ impl Automation {
         // Updating sorts, lower-cases and rewrites the file, so this tool names dictionary files only:
         // pointed at `.env` or a README it would corrupt it.
         let file = std::path::Path::new(a.str("path")?).file_name().and_then(|n| n.to_str()).unwrap_or("");
-        let plain = file.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+        let plain = file.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '+'));
         if file.len() > 64 || !plain || !file.starts_with("ocr-dictionary") || !file.ends_with(".txt") {
-            return Err(failed("path must name a dictionary file: ocr-dictionary-<language>.txt (letters, digits, '-', '_' and '.' only)"));
+            return Err(failed("path must name a dictionary file: ocr-dictionary-<language>.txt (letters, digits, '-', '_', '+' and '.' only)"));
         }
         let path = self.resolve(a.str("path")?, writing)?;
         let mut input = String::new();
@@ -522,7 +524,16 @@ impl Automation {
     pub(crate) fn ocr_status(&self) -> Result<Value> {
         use pdfcraft_engine::ocr;
         let dirs: Vec<String> = ocr::Models::search_dirs().iter().map(|d| d.to_string_lossy().into_owned()).collect();
-        let langs: Vec<Value> = ocr::LANGUAGES.iter().map(|(c, n)| json!({ "code": c, "name": n })).collect();
+        let langs: Vec<Value> = ocr::LANGUAGES
+            .iter()
+            .map(|(c, n)| {
+                let mut language = json!({ "code": c, "name": n });
+                if ocr::requires_tesseract(c) {
+                    language["requires_engine"] = json!("tesseract");
+                }
+                language
+            })
+            .collect();
         let engines: Vec<Value> = ocr::engines_status()
             .iter()
             .map(|e| {
