@@ -634,6 +634,19 @@ fn a_3d_model_needs_the_comments_permission_and_changes_the_comments() {
     assert_eq!(crate::history::scope_of(&edit), crate::history::Scope::Comments);
 }
 
+/// Converting spots changes the appearances of comments and form fields, so it needs the
+/// comments permission as well as the content one.
+#[test]
+fn converting_spots_needs_the_comments_permission() {
+    let edit = Edit::ConvertSpotsToProcess { inks: Vec::new() };
+    let modify_only = pdfcraft_cos::Permissions { bits: 8, owner: false, revision: 3 };
+    assert_eq!(check_permission(&edit, &modify_only), Err(EditError::NotPermitted("comments")));
+    let both = pdfcraft_cos::Permissions { bits: 8 | 32, owner: false, revision: 3 };
+    assert_eq!(check_permission(&edit, &both), Ok(()));
+    let neither = pdfcraft_cos::Permissions { bits: 0, owner: false, revision: 3 };
+    assert_eq!(check_permission(&edit, &neither), Err(EditError::NotPermitted("changes to the document")));
+}
+
 pub(crate) fn page_texts(s: &Session, id: DocId) -> Vec<String> {
     let doc = s.get(id).unwrap();
     let config = pdfcraft_render::RenderConfig { password: doc.password.as_deref().map(Arc::from), ..Default::default() };
