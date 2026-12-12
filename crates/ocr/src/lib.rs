@@ -228,11 +228,10 @@ pub struct RecognizeOptions {
     /// scattered over it and no columns or paragraphs. An engine that infers a page layout
     /// before reading (Tesseract, `--psm 11`) is told to find text wherever it lies instead; the
     /// ocrs engine detects word by word anyway and ignores the flag. Two measured consequences:
-    /// a dense block (a drawing's title block) can lose words that the layout pass found, and a
-    /// row of separated words (a table header) can come back as one [`Line`] per word. Tesseract
-    /// documents the mode as finding text "in no particular order", and its lines come back in
-    /// that order, not in reading order: a caller that needs the order of a sparse page keeps the
-    /// default layout, or sorts the lines by their boxes.
+    /// a dense block (a drawing's title block) can lose words that the layout pass found, and
+    /// Tesseract returns a row of separated words (a table header) one block per word, in what it
+    /// documents as "no particular order", so the Tesseract engine regroups its words into rows by
+    /// their boxes, left to right and top to bottom, instead of keeping Tesseract's block order.
     pub sparse_text: bool,
 }
 
