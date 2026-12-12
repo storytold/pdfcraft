@@ -768,6 +768,8 @@ pub struct PdfCraftApp {
     pub(crate) marks_preview: Option<marks_ui::MarksPreview>,
     /// An attachment's Edit description dialog, and what it was opened for.
     pub(crate) attachment_description: Option<(craft::ui::dialog::DialogId, dialogs::attachment_description::AttachmentOpen)>,
+    /// The document the Scale pages dialog was opened over.
+    pub(crate) page_scale_doc: Option<DocId>,
     /// Export dialog settings.
     pub export_draft: export_ui::ExportDraft,
     /// A running export's progress.

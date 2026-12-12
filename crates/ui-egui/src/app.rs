@@ -528,6 +528,7 @@ impl PdfCraftApp {
             marks_draft: Default::default(),
             marks_preview: None,
             attachment_description: None,
+            page_scale_doc: None,
             export_draft: Default::default(),
             export_status: None,
             signature: None,

@@ -46,7 +46,7 @@ pub(crate) fn unit_kind(unit: Unit) -> UnitKind {
 }
 
 /// The unit's id in the unit choice row.
-fn unit_id(unit: Unit) -> &'static str {
+pub(crate) fn unit_id(unit: Unit) -> &'static str {
     match unit {
         Unit::Inches => "in",
         Unit::Millimetres => "mm",

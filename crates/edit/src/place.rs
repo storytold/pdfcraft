@@ -360,6 +360,14 @@ pub(crate) fn place_tagged(doc: &mut Document, page: &pdfcraft_model::Page, tag:
     // The behind-marks at the start: backgrounds in the order added, then watermarks.
     let behind_kinds = [MarkKind::Background.tag(), MarkKind::Watermark.tag()];
     let behind_marks = list.iter().take_while(|o| stream_tag(doc, o).is_some_and(|t| behind_kinds.contains(&t.as_str()))).count();
+    // A background past them, inside content that went first (a scaled page's), can't be painted
+    // over from here: a new one would go under it.
+    if behind && tag == MarkKind::Background.tag() && list.iter().skip(behind_marks).any(|o| stream_tag(doc, o).as_deref() == Some(tag)) {
+        return Err(EditError::Invalid(
+            "this page's background is drawn inside content placed before it, so a new background would go under it: replace the background instead"
+                .into(),
+        ));
+    }
     let wrap = if behind {
         None
     } else {
