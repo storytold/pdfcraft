@@ -15,6 +15,7 @@ use pdfcraft_render::DocInfo;
 
 use crate::canvas::{DocView, PageBoxDrag, PageSession, PageXform};
 
+mod arrangement;
 mod clip;
 pub(crate) mod dialog;
 mod draft;

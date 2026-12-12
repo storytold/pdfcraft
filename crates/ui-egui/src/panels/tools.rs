@@ -3,16 +3,17 @@ use craft::theme::{
     Variant,
     variant::{Emphasis, Tone},
 };
-use craft::ui::buttons::Button;
+use craft::ui::buttons::{Button, IconButton};
 use craft::ui::choice::{Checkbox, Segmented};
 use craft::ui::contract::{
     ActivateOn, Bind, CollectionEvent, Entry, Outcome as _, Props as _, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
     Sizing, clicked,
 };
-use craft::ui::display::Badge;
+use craft::ui::display::{Badge, Text};
 use craft::ui::layout_components::Stack;
 use craft::ui::list::{HueTarget, List, ListRow, RowEvent, RowInk, TrailingFace, TrailingPart};
 use craft::ui::primitives::IconSpec;
+use craft::ui::sections::Section;
 use craft::ui::style::DataColor;
 use egui::Color32;
 
@@ -183,6 +184,26 @@ fn item_row(g: &'static ToolGroup, item: &'static ToolItem) -> ListRow<'static> 
     }
 }
 
+/// Keep the commands grouped in the same order as their entries in the command catalog.
+fn arrange_field_buttons(ui: &mut egui::Ui) {
+    Section::fixed(tl!("Arrange selected fields").to_owned()).show(ui, |ui, _| {
+        for (prefix, title) in [
+            ("form.arrange.align_", tl!("Align")),
+            ("form.arrange.center_", tl!("Center on page")),
+            ("form.arrange.match_", tl!("Match size")),
+            ("form.arrange.distribute_", tl!("Distribute")),
+        ] {
+            Text::new(title).show(ui);
+            ui.horizontal_wrapped(|ui| {
+                for spec in pdfcraft_engine::commands::COMMANDS.iter().filter(|spec| spec.id.starts_with(prefix)) {
+                    let label = crate::commands::control_label(spec.id);
+                    IconButton::command(IconId::new(spec.icon), spec.id).label(label.clone()).tooltip(label).show(ui);
+                }
+            });
+        }
+    });
+}
+
 /// The detail view for one tool group, dispatching its commands and tool-specific panels. Its Back and Close belong
 /// to the dock's group header.
 fn tool_detail(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static ToolGroup) {
@@ -204,6 +225,9 @@ fn tool_detail(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static ToolGroup) 
     }
     // Prepare a form: Preview fills the form as a reader would; Edit goes back.
     if g.id == "form" {
+        if app.selected_field_count() >= 2 {
+            arrange_field_buttons(ui);
+        }
         if let Some(view) = app.active.and_then(|i| app.views.get_mut(i)) {
             Checkbox::new(Bind::bound(&mut view.session.prepare.show_tab_numbers)).label(tl!("Show tab numbers").to_owned()).show(ui);
         }

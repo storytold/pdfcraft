@@ -340,6 +340,8 @@ impl PdfCraftApp {
                 }))
             && (spec.needs != commands::Needs::TwoPageView || self.active.and_then(|i| self.views.get(i)).is_some_and(crate::DocView::cover_applies))
             && match spec.id {
+                id if id.starts_with("form.arrange.distribute_") => self.selected_field_count() >= 3,
+                id if id.starts_with("form.arrange.") => self.selected_field_count() >= 2,
                 "comment.copy" => self.active.and_then(|i| self.views.get(i)).is_some_and(|v| v.session.comments.primary().is_some()),
                 "comment.paste" => self.comment_clipboard.is_some(),
                 "view.previous_view" => self.active.and_then(|i| self.views.get(i)).is_some_and(|v| !v.back.is_empty()),
@@ -370,6 +372,16 @@ impl PdfCraftApp {
 
     /// Why the command can't run right now, for the user.
     fn disabled_reason(&self, spec: &CommandSpec) -> String {
+        if spec.id.starts_with("form.arrange.")
+            && self.active_ids().and_then(|(_, id)| self.session.get(id)).is_some_and(|doc| doc.allows_modification())
+        {
+            return if spec.id.starts_with("form.arrange.distribute_") {
+                tl!("Select at least three fields in Prepare a form")
+            } else {
+                tl!("Select at least two fields in Prepare a form")
+            }
+            .to_string();
+        }
         match spec.needs {
             commands::Needs::Undo => tl!("Nothing to undo").to_string(),
             commands::Needs::Redo => tl!("Nothing to redo").to_string(),
@@ -909,6 +921,9 @@ impl PdfCraftApp {
     }
 
     fn run_form_command(&mut self, ctx: &egui::Context, id: &str, active: Option<usize>) -> Option<bool> {
+        if let Some(operation) = id.strip_prefix("form.arrange.") {
+            return Some(self.arrange_selected_fields(ctx, operation));
+        }
         match id {
             "form.fields" => self.choose_right_panel(Some(RightPanel::Fields)),
             "form.calculation_order" => {
