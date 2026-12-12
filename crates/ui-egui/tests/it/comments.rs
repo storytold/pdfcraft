@@ -5246,6 +5246,145 @@ fn edit_copy_and_paste_take_a_selected_comment() {
     assert!(copy_disabled(&mut h), "with nothing selected, Copy is greyed out again");
 }
 
+/// Edit ▸ Cut and ⌘X cut the selected comments: copied as Copy copies them, with their replies,
+/// and deleted as one undo step; with nothing selected Cut is greyed out (#8153).
+#[test]
+fn edit_cut_and_ctrl_x_cut_the_selected_comments_as_one_step() {
+    let cut_disabled = |h: &mut Harness<'static, PdfCraftApp>| {
+        crate::support::open_menu(h, "Edit");
+        let disabled = crate::support::menu_row(h, "Cut").accesskit_node().is_disabled();
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        disabled
+    };
+    let mut h = harness(|_| {});
+    let id = h.state().views[0].id;
+    add_two_boxes_and_a_reply(&mut h);
+    let count = |h: &Harness<'static, PdfCraftApp>| h.state().session.get(id).unwrap().info.annotations.len();
+    h.state_mut().views[0].session.comments.clear_selection();
+    h.run_steps(2);
+    assert!(cut_disabled(&mut h), "nothing selected: Edit ▸ Cut is greyed out");
+    {
+        let cv = &mut h.state_mut().views[0].session.comments;
+        cv.select_only((0, 0));
+        cv.toggle((0, 1));
+    }
+    h.run_steps(2);
+    assert!(!cut_disabled(&mut h), "Edit ▸ Cut is enabled with comments selected");
+    crate::support::open_menu(&mut h, "Edit");
+    crate::support::menu_row(&h, "Cut").click();
+    h.run_steps(4);
+    assert_eq!(count(&h), 0, "both boxes went, and the reply with them");
+    assert_eq!(h.state().comment_clipboard.as_ref().map(|c| c.count), Some(2), "Edit ▸ Cut copied them");
+    assert!(h.state().comment_clipboard.as_ref().is_some_and(|c| c.xfdf.contains("inreplyto=")), "with the reply");
+    assert!(h.state().views[0].session.comments.selection().is_empty(), "nothing is left selected");
+    undo(&mut h);
+    assert_eq!(count(&h), 3, "one Undo brings back all of them");
+
+    // ⌘X / Ctrl+X does the same with the keyboard.
+    h.state_mut().comment_clipboard = None;
+    h.state_mut().views[0].session.comments.select_only((0, 1));
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::X);
+    h.run_steps(4);
+    assert_eq!(count(&h), 2, "Ctrl+X removed the selected box: {:?}", h.state().session.get(id).unwrap().info.annotations);
+    assert_eq!(h.state().comment_clipboard.as_ref().map(|c| c.count), Some(1), "Ctrl+X copied it");
+}
+
+/// A document that forbids copying but allows comments to change: Edit ▸ Cut is greyed out for a
+/// selected comment, as Copy is, and Ctrl+X neither copies nor deletes it (eliets2's review on #8162).
+#[test]
+fn cut_is_off_for_comments_when_the_document_forbids_copying() {
+    let bytes = crate::editing::encrypted(attachment_comment_fixture(), pdfcraft_cos::Algorithm::Aes256, "", "owner", -1 ^ 16);
+    let mut h = harness_with_bytes(bytes, |_| {});
+    let id = h.state().views[0].id;
+    {
+        let doc = h.state().session.get(id).unwrap();
+        assert!(doc.allows_annotation() && !doc.allows_copying(), "comments may change, copying is forbidden");
+    }
+    h.state_mut().views[0].session.comments.select_only((0, 0));
+    h.run_steps(2);
+    crate::support::open_menu(&mut h, "Edit");
+    assert!(crate::support::menu_row(&h, "Cut").accesskit_node().is_disabled(), "Edit ▸ Cut is greyed out, as Edit ▸ Copy is");
+    assert!(crate::support::menu_row(&h, "Copy").accesskit_node().is_disabled());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::X);
+    h.run_steps(4);
+    assert_eq!(h.state().session.get(id).unwrap().info.annotations.len(), 1, "Ctrl+X left the comment");
+    assert!(h.state().comment_clipboard.is_none(), "and copied nothing");
+}
+
+/// A file-attachment comment is copied by Cut and stays on the page, as a locked comment does: its
+/// file would go with it and a paste can't bring it back (CodeRabbit's review on #8162).
+#[test]
+fn cut_copies_a_file_attachment_comment_and_leaves_it_on_the_page() {
+    let mut h = attachment_harness(|_| {});
+    let id = h.state().views[0].id;
+    h.state_mut().views[0].session.comments.select_only((0, 0));
+    h.run_steps(2);
+    crate::support::open_menu(&mut h, "Edit");
+    assert!(!crate::support::menu_row(&h, "Cut").accesskit_node().is_disabled(), "Edit ▸ Cut is on for the attachment comment");
+    crate::support::menu_row(&h, "Cut").click();
+    h.run_steps(4);
+    let doc = h.state().session.get(id).unwrap();
+    assert_eq!(doc.info.annotations.iter().filter(|a| a.subtype == "FileAttachment").count(), 1, "the attachment comment stays");
+    assert!(!doc.dirty, "nothing was deleted, so no step was made");
+    assert_eq!(h.state().comment_clipboard.as_ref().map(|c| c.count), Some(1), "it was copied");
+}
+
+/// A note with a file attachment that replies to it, and a plain second note: a Cut of the first
+/// would delete the attached file along with it (CodeRabbit's review on #8162).
+fn note_with_attachment_reply_fixture() -> Vec<u8> {
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [4 0 R 5 0 R 8 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Text /Rect [20 150 40 170] /Contents (Note) /NM (note) /T (Ada) >>".into(),
+        "<< /Type /Annot /Subtype /FileAttachment /Rect [100 100 120 124] /Name /Paperclip /IRT 4 0 R /RT /R /NM (file) /T (Bob) /FS 6 0 R >>".into(),
+        "<< /Type /Filespec /F (inner.txt) /UF (inner.txt) /EF << /F 7 0 R >> >>".into(),
+        "<< /Type /EmbeddedFile /Length 8 >>\nstream\nremember\nendstream".into(),
+        "<< /Type /Annot /Subtype /Text /Rect [200 150 220 170] /Contents (Plain) /NM (plain) /T (Cy) >>".into(),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offs = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offs.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let x = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offs {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
+    out
+}
+
+/// Cut leaves a comment that a file attachment replies to on the page, with the attachment, as it
+/// does an attachment comment itself; the other selected comment is cut, and all are copied.
+#[test]
+fn cut_leaves_a_comment_with_a_file_attachment_reply_on_the_page() {
+    let mut h = harness_with_bytes(note_with_attachment_reply_fixture(), |_| {});
+    let id = h.state().views[0].id;
+    let names = |h: &Harness<'static, PdfCraftApp>| -> Vec<String> {
+        h.state().session.get(id).unwrap().info.annotations.iter().filter_map(|a| a.contents.clone()).collect()
+    };
+    assert_eq!(h.state().session.get(id).unwrap().info.annotations.len(), 3);
+    {
+        let cv = &mut h.state_mut().views[0].session.comments;
+        cv.select_only((0, 0));
+        cv.toggle((0, 2));
+    }
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::X);
+    h.run_steps(4);
+    assert_eq!(h.state().session.get(id).unwrap().info.annotations.len(), 2, "only the plain note went: {:?}", names(&h));
+    assert!(names(&h).iter().any(|c| c == "Note"), "the note with the attachment reply stays");
+    assert!(!names(&h).iter().any(|c| c == "Plain"), "the plain note was cut");
+    assert_eq!(h.state().comment_clipboard.as_ref().map(|c| c.count), Some(2), "both were copied");
+}
+
 /// Prepare Form keeps ⌘C off the selected comments, so Edit ▸ Copy, which sends the same Copy, is
 /// greyed out there too rather than enabled and doing nothing (#7123).
 #[test]

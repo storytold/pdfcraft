@@ -130,6 +130,35 @@ pub fn deletable(doc: &Document, page: usize, index: usize) -> Result<(), AnnotE
     deleted_index(doc, page, index).map(|_| ())
 }
 
+/// The `/Annots` positions [`delete_annotation`] takes out for the annotation at `(page, index)`:
+/// it (or the caret its Replace Text strikeout is grouped under), its pop-ups and its replies,
+/// wherever they sit in the array. Refused as [`delete_annotation`] refuses. Changes nothing.
+pub fn deleted_entries(doc: &Document, page: usize, index: usize) -> Result<Vec<usize>, AnnotError> {
+    let index = deleted_index(doc, page, index)?;
+    let list = annots(doc, page_ref(doc, page)?);
+    let target = list.get(index).ok_or(AnnotError::NoSuchAnnotation { page, index })?;
+    let doomed = with_replies_and_popups(doc, &list, seed(doc, target));
+    Ok(list.iter().enumerate().filter(|(i, e)| *i == index || goes_with(doc, e, &doomed)).map(|(i, _)| i).collect())
+}
+
+/// The caret a Replace Text strikeout (`target`, an entry of `list`) is grouped under, with its
+/// position in `list`: what [`delete_annotation`] deletes in its place. `None` for anything else.
+fn caret_entry<'a>(doc: &Document, list: &'a [Object], target: &Object) -> Option<(usize, &'a Object)> {
+    doc.resolve(target)
+        .as_dict()
+        .filter(|d| is_group_subordinate(d) && !own_deletion(doc, d))
+        .and_then(|d| d.reference(b"IRT"))
+        .and_then(|irt| list.iter().enumerate().find(|(_, e)| e.as_ref() == Some(irt)))
+}
+
+/// The position of the caret the Replace Text strikeout at `(page, index)` is grouped under, which
+/// holds the replacement text and which [`delete_annotation`] deletes with it; `None` when that
+/// annotation is anything else. Changes nothing.
+pub fn replace_text_caret(doc: &Document, page: usize, index: usize) -> Option<usize> {
+    let list = annots(doc, page_ref(doc, page).ok()?);
+    caret_entry(doc, &list, list.get(index)?).map(|(i, _)| i)
+}
+
 /// [`deletable`], returning the index [`delete_annotation`] deletes from: the caret for Replace
 /// Text's strikeout, else `index`.
 fn deleted_index(doc: &Document, page: usize, index: usize) -> Result<usize, AnnotError> {
@@ -145,12 +174,7 @@ fn deleted_index(doc: &Document, page: usize, index: usize) -> Result<usize, Ann
     }
     // Replace Text is one comment: its strikeout goes with its caret, the group's primary, and
     // the caret with it, as Acrobat deletes the pair from either.
-    let caret = doc
-        .resolve(target)
-        .as_dict()
-        .filter(|d| is_group_subordinate(d) && !own_deletion(doc, d))
-        .and_then(|d| d.reference(b"IRT"))
-        .and_then(|irt| list.iter().enumerate().find(|(_, e)| e.as_ref() == Some(irt)));
+    let caret = caret_entry(doc, &list, target);
     if let Some((i, e)) = caret {
         (target, index) = (e, i);
     }

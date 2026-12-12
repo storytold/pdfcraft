@@ -175,13 +175,20 @@ impl PdfCraftApp {
         crate::prepare::copy_selected(&mut view.session.prepare, &form)
     }
 
-    /// Cut on the canvas: objects selected in Edit a PDF, else the selected image.
+    /// Cut on the canvas: objects selected in Edit a PDF; with no text selected, the selected
+    /// comments with their replies (#8153); else the selected image.
     pub(crate) fn cut_from_canvas(&mut self, ctx: &egui::Context, i: usize) -> bool {
         if self.views.get(i).is_some_and(|v| v.session.forms.focus.is_some() || v.organize) {
             return false;
         }
         if self.quick_tool == QuickTool::EditText && self.views.get(i).is_some_and(|v| v.session.objects.count() > 0) {
             return self.copy_objects(ctx, i, true);
+        }
+        // As Copy: a selection across pages still being read is selected text all the same.
+        let text_selected =
+            self.views.get(i).is_some_and(|v| v.selection_waits_for_text().is_some() || v.selected_text().is_some_and(|t| !t.is_empty()));
+        if !text_selected && !self.is_preparing() && self.views.get(i).is_some_and(|v| v.session.comments.primary().is_some()) {
+            return self.cut_selected_comments(ctx, i);
         }
         if let Some(sel) = self.views.get(i).and_then(|v| v.session.image_selection.clone())
             && let Some(id) = self.views.get(i).map(|v| v.id)
@@ -388,24 +395,62 @@ impl PdfCraftApp {
     /// clipboard (for Paste in any tab or window) and onto the system clipboard as text. False
     /// when nothing is selected.
     pub fn copy_selected_comments(&mut self, i: usize) -> bool {
-        let Some(view) = self.views.get(i) else { return false };
+        self.copy_comments(i).is_some()
+    }
+
+    /// [`Self::copy_selected_comments`], saying whether the system clipboard took the text: `None`
+    /// when nothing was copied, `Some(false)` when only the app's clipboard holds the comments.
+    fn copy_comments(&mut self, i: usize) -> Option<bool> {
+        let view = self.views.get(i)?;
         let keys = view.session.comments.selection();
         if keys.is_empty() {
-            return false;
+            return None;
         }
         let id = view.id;
         match self.session.export_comments(id, &keys) {
             Ok(xfdf) => {
                 self.cancel_text_copies();
-                self.put_text(&xfdf);
+                let written = self.put_text(&xfdf);
                 self.comment_clipboard = Some(CommentClip { xfdf, count: keys.len() });
-                true
+                Some(written)
             }
             Err(e) => {
                 self.notify_error(e);
-                false
+                None
             }
         }
+    }
+
+    /// Cut the selected comments of tab `i`: copy them as [`Self::copy_selected_comments`] does,
+    /// then delete what Delete would, as one undo step. A document that doesn't allow comments to
+    /// change, or doesn't allow copying, refuses, and then nothing is copied. Locked comments are
+    /// copied and stay, as Delete leaves them, and so do file attachments and the comments they
+    /// are replies to: the attached file goes with the comment and a paste can't bring it back.
+    /// Nothing is deleted when the system clipboard doesn't take the copy.
+    pub(crate) fn cut_selected_comments(&mut self, ctx: &egui::Context, i: usize) -> bool {
+        let Some(id) = self.views.get(i).map(|v| v.id) else { return false };
+        if self.session.get(id).is_some_and(|d| !d.allows_annotation()) {
+            self.notify_error(tl!("The document's security settings don't allow this change"));
+            return false;
+        }
+        // The system clipboard not taking the copy (put_text says why) leaves the comments where
+        // they are; the app's clipboard still holds them for Paste.
+        if !self.may_copy(id) || self.copy_comments(i) != Some(true) {
+            return false;
+        }
+        let (Some(view), Some(doc)) = (self.views.get_mut(i), self.session.get(id)) else { return false };
+        let mut keys = comments::unlocked(comments::take_selection(&mut view.session.comments), &doc.info);
+        // A file attachment, or a comment one is a reply to, stays with its group.
+        keys.retain(|&key| doc.attachment_taken_by(key).is_none());
+        // Each deletion still names its comment after the ones before it took their pop-ups and
+        // replies, wherever those sit on the page.
+        let mut edits = doc.annotation_deletions(&keys);
+        let edit = match edits.len() {
+            0 => return true,
+            1 => edits.remove(0),
+            _ => pdfcraft_engine::Edit::Batch { label: tl!("Delete comments").to_owned(), edits },
+        };
+        self.apply_edit(ctx, edit)
     }
 
     /// Paste copied comments (`text`, XFDF from the system clipboard, or else the app's
@@ -518,7 +563,7 @@ mod review_tests {
 
     use craft::host::queue::{JobQueue, QueueOptions};
     use craft::host::{ManualJobs, Wake};
-    use craft::platform::clipboard::{Clipboard, EventClipboard};
+    use craft::platform::clipboard::{Clipboard, ClipboardError, EventClipboard};
 
     use super::*;
 
@@ -600,6 +645,26 @@ mod review_tests {
         assert_eq!(paste(&mut app, vec![green()]), 2);
     }
 
+    /// Cut deletes the comments only once the system clipboard has taken them: when it refuses the
+    /// write they stay, and the app's own clipboard still holds the copy for Paste (CodeRabbit's
+    /// review on #8162).
+    #[test]
+    fn a_system_clipboard_that_refuses_the_write_keeps_cut_from_deleting_the_comments() {
+        let ctx = &egui::Context::default();
+        let (mut app, _) = app_with_clipboard();
+        app.clipboard = Clipboard::new(EventClipboard::new(|| 0, |_| Err(ClipboardError::NoFormat)));
+        let shape = pdfcraft_engine::Shape::Rectangle { rect: [10.0, 10.0, 50.0, 50.0] };
+        let style = pdfcraft_engine::Style::default_for(&shape);
+        let note = pdfcraft_engine::NewAnnotation { page: 0, shape, style, contents: String::new(), author: String::new() };
+        assert!(app.apply_edit(ctx, pdfcraft_engine::Edit::AddAnnotation(note)));
+        app.views[0].session.comments.select_only((0, 0));
+        app.execute(ctx, "edit.cut");
+        let id = app.views[0].id;
+        assert_eq!(app.session.get(id).unwrap().info.annotations.len(), 1, "the comment stays");
+        assert!(app.comment_clipboard.is_some(), "the app's clipboard holds the copy for Paste");
+        assert!(!app.views[0].session.comments.selection().is_empty(), "and it is still selected");
+    }
+
     #[test]
     fn review_failed_keyboard_cut_keeps_the_image_selection() {
         let (mut app, _) = app_with_clipboard();
@@ -656,5 +721,26 @@ mod review_tests {
         assert!(app.copy_from_canvas(ctx, 0));
         assert!(!app.text_copies.contains(&id), "the older text copy was dropped");
         assert_eq!(writes.lock().unwrap().len(), 1, "the field names reached the clipboard");
+    }
+
+    /// Cut, as Copy, leaves the selected comments alone while a text selection waits for its
+    /// pages' text: it neither copies nor deletes them (#8153).
+    #[test]
+    fn a_selection_waiting_for_its_text_keeps_cut_off_a_selected_comment() {
+        let ctx = &egui::Context::default();
+        let (mut app, writes) = app_with_clipboard();
+        let shape = pdfcraft_engine::Shape::Rectangle { rect: [10.0, 10.0, 50.0, 50.0] };
+        let style = pdfcraft_engine::Style::default_for(&shape);
+        let note = pdfcraft_engine::NewAnnotation { page: 0, shape, style, contents: String::new(), author: String::new() };
+        assert!(app.apply_edit(ctx, pdfcraft_engine::Edit::AddAnnotation(note)));
+        app.views[0].session.comments.select_only((0, 0));
+        app.views[0].session.texts.clear();
+        app.views[0].select_text(0, 0, 0);
+        assert!(app.views[0].selection_waits_for_text().is_some());
+        app.execute(ctx, "edit.cut");
+        let id = app.views[0].id;
+        assert_eq!(app.session.get(id).unwrap().info.annotations.len(), 1, "the comment stays");
+        assert!(app.comment_clipboard.is_none(), "the comment was not copied");
+        assert!(writes.lock().unwrap().is_empty(), "nothing reached the clipboard");
     }
 }

@@ -1934,6 +1934,35 @@ fn cloud_ys(path: &str) -> Vec<f64> {
         .collect()
 }
 
+/// `replace_text_caret` names the caret a Replace Text strikeout is grouped under, the entry
+/// `delete_annotation` deletes in its place, and nothing for the caret or any other annotation.
+#[test]
+fn a_replace_text_strikeout_names_its_caret() {
+    let mut doc = fixture();
+    let quads = [[100.0, 720.0, 200.0, 720.0, 100.0, 706.0, 200.0, 706.0]];
+    let red = Style { color: [0.89, 0.13, 0.13], opacity: 1.0, width: 1.0, fill: None, ..Style::default() };
+    let caret = add_text_replacement(
+        &mut doc,
+        TextReplacement {
+            page: 0,
+            quads: &quads,
+            replacement: "new words",
+            author: "Ada",
+            strike: &red,
+            caret: &red,
+            strike_meta: &meta("r"),
+            caret_meta: &meta("r-caret"),
+        },
+    )
+    .unwrap();
+    let doc = reopen(&doc);
+    let strike = list(&doc, 0).iter().position(|d| d.name(b"Subtype") == Some(&b"StrikeOut"[..])).unwrap();
+    assert_eq!(replace_text_caret(&doc, 0, strike), Some(caret), "the strikeout's caret");
+    assert_eq!(replace_text_caret(&doc, 0, caret), None, "the caret is the primary: nothing above it");
+    assert_eq!(replace_text_caret(&doc, 0, 99), None, "no such annotation");
+    assert_eq!(replace_text_caret(&doc, 5, 0), None, "no such page");
+}
+
 #[test]
 fn replace_text_groups_a_strikeout_and_a_caret() {
     let mut doc = fixture();

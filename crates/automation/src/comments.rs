@@ -849,7 +849,46 @@ impl Automation {
 
     /// The XFDF of the listed comments and their replies (`comments`: 1-based [page, index] pairs).
     pub(crate) fn comments_copy(&self, a: &Args) -> Result<Value> {
-        let id = self.doc(a)?.id;
+        let which = self.listed_comments(a)?;
+        let xfdf = self.session.export_comments(self.doc(a)?.id, &which).map_err(failed)?;
+        Ok(json!({ "xfdf": xfdf, "comments": which.len() }))
+    }
+
+    /// Cut: the XFDF of the listed comments, as `comments_copy` returns it (a Replace Text
+    /// strikeout also carries the caret that holds its replacement, which goes with it), and the
+    /// comments deleted with their pop-ups and replies, as one undo step (#8153). A refused
+    /// deletion (a locked comment, a document that doesn't allow changes) deletes none of them,
+    /// and neither does a file attachment, listed or a reply to a listed comment: its embedded
+    /// file would go with it and a paste can't bring it back. A document that doesn't allow
+    /// copying refuses too.
+    pub(crate) fn comments_cut(&mut self, a: &Args) -> Result<Value> {
+        // Cut copies, so the document must allow copying, before anything is exported or edited.
+        self.doc_to_copy(a)?;
+        let which = self.listed_comments(a)?;
+        // A file attachment among them, or one that is a reply to one of them, would take its
+        // file with it.
+        if let Some((page, index)) = which.iter().find_map(|&t| self.doc(a).ok()?.attachment_taken_by(t)) {
+            return Err(failed(format!(
+                "comment {} on page {} is a file attachment: cutting it would delete the attached file, which a paste can't bring back (comments_copy copies it, comment_delete deletes it)",
+                index + 1,
+                page + 1
+            )));
+        }
+        // A comment listed twice is cut once, and counted once.
+        let count = which.iter().collect::<std::collections::BTreeSet<_>>().len();
+        let copied = self.doc(a)?.with_replace_text_carets(&which);
+        let xfdf = self.session.export_comments(self.doc(a)?.id, &copied).map_err(failed)?;
+        // Each deletion still names its comment after the ones before it took their pop-ups and replies.
+        let edits = self.doc(a)?.annotation_deletions(&which);
+        let mut out = self.apply(a, Edit::Batch { label: "Cut comments".into(), edits })?;
+        out["xfdf"] = json!(xfdf);
+        out["comments"] = json!(count);
+        Ok(out)
+    }
+
+    /// The listed comments (`comments`: 1-based [page, index] pairs, as `comment_list` reports
+    /// them), 0-based.
+    fn listed_comments(&self, a: &Args) -> Result<Vec<(usize, usize)>> {
         let all = self.comments(a)?;
         let shape = || ToolError::InvalidArgs("comments: [[page, index], …] (1-based, as comment_list reports)".into());
         let list = a.get("comments").and_then(Value::as_array).ok_or_else(shape)?;
@@ -863,8 +902,7 @@ impl Automation {
             }
             which.push((page, index));
         }
-        let xfdf = self.session.export_comments(id, &which).map_err(failed)?;
-        Ok(json!({ "xfdf": xfdf, "comments": which.len() }))
+        Ok(which)
     }
 
     /// Add the comments of `xfdf` (from `comments_copy`) to `page` as new comments.
