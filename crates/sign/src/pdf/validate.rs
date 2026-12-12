@@ -268,6 +268,16 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
         }
         None => cache.digest(s.digest, bytes, l0, o1, covered),
     };
+    // A signature value that could have been made for another message is invalid whatever else
+    // holds, but the rest is still checked and said, so a change after signing that the signature
+    // does not permit is still named. Every way out below that is not already invalid makes it so.
+    let refused = match ambiguous_signed_message(&sd) {
+        Some(why) => {
+            invalid(info, why);
+            true
+        }
+        None => false,
+    };
     // With signed attributes the signature is made over them, not over the document: their
     // message digest is what ties it to the signed bytes, and their content type says what those
     // bytes are (data, for a document). RFC 5652 §5.3 requires both.
@@ -318,7 +328,11 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
         }
         Err(SignError::Unsupported(e)) => {
             info.certificate = Some(cert);
-            return unsupported(info, &e);
+            unsupported(info, &e);
+            if refused {
+                info.status = Status::Invalid;
+            }
+            return;
         }
         Err(e) => {
             info.certificate = Some(cert);
@@ -326,9 +340,112 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
         }
     }
     finish_validation(
-        SignatureValidation { doc, bytes, trust, field, stamp_ref, info, cache },
+        SignatureValidation { doc, bytes, trust, field, stamp_ref, info: &mut *info, cache },
         VerifiedSignature { covered, certificate: cert, embedded: &sd.certificates, cms_time: s.signing_time, unverified_time },
     );
+    if refused {
+        info.status = Status::Invalid;
+    }
+}
+
+/// Whether `bytes` hold an indirect object header, `N G obj` (ISO 32000-2 §7.3.10), in any form
+/// PdfCraft's reader takes for one when it starts reading at any offset, as a cross-reference
+/// entry lets it: a number (a run of regular characters from that offset, `+`? and digits), a
+/// separator, a number, a separator, and the `obj` keyword ending at a non-regular character or
+/// the end. A separator is any mix of whitespace and comments (`%` to the end of the line), as the
+/// reader skips them. Matching any such header is at least as wide as the reader's own header
+/// parse and its cross-reference rebuild, which look for the same shape.
+///
+/// Every PDF holds one, whatever else it lacks: its trailer's `/Root` is an indirect reference
+/// (§7.5.5), and cross-reference and object streams are indirect objects themselves. A header,
+/// `startxref` and `%%EOF` are not needed: readers, this one included, open a body without them
+/// and rebuild its cross-reference table from the object headers. Text such as `my obj/file` is
+/// no header; in binary attribute values (revocation data) the whole shape is unlikely by chance.
+///
+/// One forward pass with a fixed set of states, no backtracking: once the reader has taken a
+/// number, what it reads next follows from the bytes alone, so every start that ends a number at
+/// the same place reads on alike, and the readings in progress are a few flags.
+fn holds_object_header(bytes: &[u8]) -> bool {
+    let whitespace = |b: u8| matches!(b, b'\0' | b'\t' | b'\n' | b'\x0c' | b'\r' | b' ');
+    let delimiter = |b: u8| matches!(b, b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%');
+    let regular = |b: u8| !whitespace(b) && !delimiter(b);
+    let line_end = |b: u8| b == b'\n' || b == b'\r';
+    /// Where readings in progress are, after the object number: in the separator (or a comment
+    /// in it), in the generation number (after its `+`, or in its digits), in the separator after
+    /// it (or a comment there), or part way through `obj`.
+    #[derive(Clone, Copy, Default)]
+    struct Reading {
+        sep: bool,
+        sep_comment: bool,
+        plus: bool,
+        generation: bool,
+        gap: bool,
+        gap_comment: bool,
+        o: bool,
+        ob: bool,
+        obj: bool,
+    }
+    let mut r = Reading::default();
+    for (i, &b) in bytes.iter().enumerate() {
+        if r.obj && !regular(b) {
+            return true;
+        }
+        // The generation number ends at this byte, which is the separator's first.
+        let gap = r.gap || (r.generation && !regular(b));
+        r = Reading {
+            sep: (r.sep && whitespace(b)) || (r.sep_comment && line_end(b)),
+            sep_comment: (r.sep && b == b'%') || (r.sep_comment && !line_end(b)),
+            plus: r.sep && b == b'+',
+            generation: (r.sep || r.plus || r.generation) && b.is_ascii_digit(),
+            gap: (gap && whitespace(b)) || (r.gap_comment && line_end(b)),
+            gap_comment: (gap && b == b'%') || (r.gap_comment && !line_end(b)),
+            o: gap && b == b'o',
+            ob: r.o && b == b'b',
+            obj: r.ob && b == b'j',
+        };
+        // A run of regular characters that ends in a digit: a reader starting at that digit
+        // takes it for an object number, and its separator starts at the next byte.
+        if b.is_ascii_digit() && bytes.get(i + 1).is_none_or(|&c| !regular(c)) {
+            r.sep = true;
+        }
+    }
+    r.obj
+}
+
+/// Why the message a signature value was made over is ambiguous, when it is (#9110).
+///
+/// A CMS signature value is made over the DER signed attributes when the optional `signedAttrs`
+/// field is there, and over the content itself when it is not (RFC 5652 §5.4); nothing in the
+/// value says which. For a PDF signature over the document's own bytes that lets one value serve
+/// two messages: a signer that signs a document without attributes has signed bytes another file
+/// can present as its signed attributes (with a message digest of that file among them), and a
+/// signature over attributes can be presented, without them, as one over a file whose signed bytes
+/// are those attributes. So, failing closed:
+///
+/// - A detached signature (`adbe.pkcs7.detached`, `ETSI.CAdES.detached`: no encapsulated content,
+///   the signature covers the byte ranges) must have signed attributes. CAdES and PAdES require
+///   them (ETSI EN 319 122-1, EN 319 142-1), mainstream PDF signers write them, and this crate's
+///   own signer always does.
+/// - Signed attributes must not hold a PDF body: an attribute-less signature of another document,
+///   presented as signed attributes, holds that document's signed bytes, and so its object
+///   headers ([`holds_object_header`]). Strict DER would not stop it, since an attribute value of a
+///   type nobody checks can carry any bytes, and no attribute type is exempt, since the attacker
+///   lays out the source document. Genuine attributes are unlikely to hold an object header.
+///
+/// An `adbe.pkcs7.sha1` signature without attributes is kept: its signed message is the
+/// encapsulated 20-byte document digest, which is checked against this file and can't be read as
+/// a set of signed attributes, nor any document's signed bytes. A document timestamp is checked
+/// apart (`validate_doc_timestamp`), and an RFC 3161 token always has signed attributes.
+fn ambiguous_signed_message(sd: &SignedData) -> Option<Detail> {
+    match (&sd.signer.signed_attrs, &sd.content) {
+        (None, None) => Some(Detail::plain(
+            "The signature has no signed attributes, which a detached PDF signature needs: without them its signature value could equally have been made for another document.",
+        )),
+        (Some(attrs), _) if holds_object_header(attrs) => Some(Detail::plain(
+            "The signature's signed attributes hold the bytes of a PDF file, so its signature value may have been made for another document.",
+        )),
+        _ => None,
+    }
 }
 
 /// The verdict once the signature value has been checked: chain and trust, the signing time
