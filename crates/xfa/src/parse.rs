@@ -6,7 +6,7 @@ use base64::Engine;
 
 use crate::XfaError;
 use crate::model::{
-    Access, Anchor, Area, Border, BreakMode, Caption, ChoiceList, Color, Common, Corner, Draw, Edge, ExclGroup, Field, FontSpec, HAlign, Layout,
+    Access, Anchor, Area, Border, BreakMode, Cap, Caption, ChoiceList, Color, Common, Corner, Draw, Edge, ExclGroup, Field, FontSpec, HAlign, Layout,
     Margin, Node, Occur, PageArea, PageRole, PageSet, ParaSpec, Paragraph, Placement, Presence, Prop, Props, Rect, RichText, Run, Script, Stroke,
     Subform, Template, Traversal, Ui, VAlign, Value,
 };
@@ -138,10 +138,20 @@ fn parse_edge(n: XmlNode) -> Edge {
         thickness: attr_measure(n, "thickness").unwrap_or(0.5).max(0.0),
         color: parse_color(child(n, "color")).unwrap_or(Color::BLACK),
         stroke: match n.attribute("stroke") {
-            Some("dashed" | "dashDot" | "dashDotDot") => Stroke::Dashed,
+            Some("dashed") => Stroke::Dashed,
             Some("dotted") => Stroke::Dotted,
-            Some("raised" | "lowered" | "etched" | "embossed") => Stroke::Relief,
+            Some("dashDot") => Stroke::DashDot,
+            Some("dashDotDot") => Stroke::DashDotDot,
+            Some("lowered") => Stroke::Lowered,
+            Some("raised") => Stroke::Raised,
+            Some("etched") => Stroke::Etched,
+            Some("embossed") => Stroke::Embossed,
             _ => Stroke::Solid,
+        },
+        cap: match n.attribute("cap") {
+            Some("butt") => Cap::Butt,
+            Some("round") => Cap::Round,
+            _ => Cap::Square,
         },
     }
 }

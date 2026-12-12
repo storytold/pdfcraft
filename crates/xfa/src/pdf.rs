@@ -16,11 +16,13 @@ mod common;
 mod strip;
 mod widgets;
 
+#[cfg(test)]
+pub(crate) use common::edge_tests;
 pub use common::jpeg_size;
-pub(crate) use common::rounded;
 use common::{
     all_faces, content_hash, empty_form, hex32, jpeg_info, js_action, js_string, n, parse_hex32, rgb, rgb_array, standard_font, state_name,
 };
+pub(crate) use common::{polygon, rounded, stroke_style};
 pub(crate) use strip::USAGE_RIGHTS_REMOVED;
 use strip::drop_usage_rights;
 use strip::earlier_groups;
@@ -795,14 +797,15 @@ impl Emitter<'_> {
                 Item::Fill { rect, color } => {
                     content.extend(format!("{} rg {} {} {} {} re f\n", rgb(*color), n(rect.x), n(h - rect.bottom()), n(rect.w), n(rect.h)).bytes());
                 }
+                Item::Polygon { points, color } => content.extend(polygon(points, *color, h).bytes()),
                 Item::Rounded(r) => content.extend(rounded(r, h).bytes()),
-                Item::Line { from, to, width, color, dashed } => {
+                Item::Line { from, to, width, color, dash, cap } => {
                     content.extend(
                         format!(
                             "q {} RG {} w {}{} {} m {} {} l S Q\n",
                             rgb(*color),
                             n(*width),
-                            if *dashed { "[2 2] 0 d " } else { "" },
+                            stroke_style(*dash, *cap, *width),
                             n(from.0),
                             n(h - from.1),
                             n(to.0),

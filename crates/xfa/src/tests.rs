@@ -3336,7 +3336,7 @@ fn rounded_corners_make_a_border_one_rounded_shape() {
     let at = |y: f64| shapes.iter().copied().find(|r| (r.rect.y - 36.0 - y * 72.0).abs() < 0.01);
     let round = at(0.0).expect("the rounded border is one shape");
     assert_eq!((round.rect.w, round.rect.h, round.radii), (144.0, 72.0, [18.0; 4]));
-    assert_eq!((round.fill, round.edge), (Some([230.0 / 255.0; 3]), Some((1.0, [1.0, 0.0, 0.0], false))));
+    assert_eq!((round.fill, round.edge), (Some([230.0 / 255.0; 3]), Some((1.0, [1.0, 0.0, 0.0], crate::layout::Dash::Solid))));
     // Two corners alternate: the first is drawn top-left and bottom-right.
     let mixed = at(1.2).expect("the box with two corners given");
     assert_eq!((mixed.radii, mixed.inverted), ([7.2, 14.4, 7.2, 14.4], [false, true, false, true]));
@@ -3412,7 +3412,8 @@ fn rounded_boxes_are_written_as_curved_paths() {
         radii: [18.0; 4],
         inverted,
         fill: Some([0.9, 0.9, 0.9]),
-        edge: edge.then_some((2.0, [1.0, 0.0, 0.0], false)),
+        edge: edge.then_some((2.0, [1.0, 0.0, 0.0], crate::layout::Dash::Solid)),
+        tones: None,
         open_top: open.0,
         open_bottom: open.1,
     };
@@ -3427,10 +3428,11 @@ fn rounded_boxes_are_written_as_curved_paths() {
     // Inverted: the curve bends towards the box's inside.
     let inv = content(shape([true; 4], false, (false, false)));
     assert!(inv.contains("36 738 m 45.941 738 54 746.059 54 756 c "), "{inv}");
-    // Cut at the bottom: the edge runs from the bottom left round the top and back down, open.
+    // Cut at the bottom: the edge runs from the cut at the bottom left round the top and back
+    // down to the cut, open.
     let cut = content(Rounded { radii: [18.0, 18.0, 0.0, 0.0], ..shape([false; 4], true, (false, true)) });
     let edge = cut.lines().find(|l| l.contains(" RG ")).unwrap_or_default();
-    assert!(edge.starts_with("q 1 0 0 RG 2 w 37 685 m 37 738 l ") && edge.ends_with(" 179 685 l S Q") && !edge.contains(" h "), "{edge}");
+    assert!(edge.starts_with("q 1 0 0 RG 2 w 37 684 m 37 738 l ") && edge.ends_with(" 179 684 l S Q") && !edge.contains(" h "), "{edge}");
 }
 
 /// A flowed subform without a fixed height gets its border and fill round all it takes, margins
