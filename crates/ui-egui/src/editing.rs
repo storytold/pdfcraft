@@ -17,6 +17,17 @@ pub use save::SaveTarget;
 #[cfg(test)]
 use save::unredacted_file_name;
 
+/// The edit queued on `v` sets the check box, radio group or list box the focus is on (a click,
+/// Space or an arrow on it), or picks from the choice field the click just focused, rather than
+/// committing what was typed into a field.
+fn sets_the_focused_toggle(v: &crate::DocView) -> bool {
+    use pdfcraft_engine::{Edit, FieldValue};
+    matches!(
+        (&v.session.pending_edit, &v.session.forms.focus),
+        (Some(Edit::SetFieldValue { name, value: FieldValue::Check(_) | FieldValue::Radio(_) | FieldValue::Choice(_) | FieldValue::ChoiceIndices(_) }), Some(f)) if *name == f.name
+    )
+}
+
 /// Text typed into a new text box that isn't added to the page yet.
 fn new_text_typed(v: &crate::DocView) -> bool {
     v.session.content.draft.as_ref().is_some_and(|d| d.index.is_none() && !d.text.trim().is_empty())
@@ -515,6 +526,14 @@ impl PdfCraftApp {
         let modal = self.modal_open();
         let generation = |app: &Self| app.views.get(i).and_then(|v| app.session.get(v.id)).map(|d| d.edit_generation());
         let before = generation(self);
+        // A click (or Space, or an arrow) on a check box, radio button or list box moves the focus to it
+        // before it changes it: the field left runs its exit and this one its enter, then its
+        // change and click scripts, as another viewer orders them. A value typed into the field
+        // the focus left is taken before the focus scripts run instead (its change runs that
+        // field's exit).
+        if self.views.get(i).is_some_and(sets_the_focused_toggle) {
+            self.run_focus_scripts(ctx, i);
+        }
         let queued = self.views.get(i).is_some_and(|v| v.session.pending_edit.is_some());
         let applied = self.apply_queued_edit(ctx, i) && other_applied;
         // A click's Mouse Up waits on the edit it queued (a check box's toggle, a list's pick):
@@ -894,13 +913,16 @@ impl PdfCraftApp {
         let id = view.id;
         let edited = view.session.forms.focus.clone();
         use pdfcraft_engine::js::FieldFocus;
+        // From one radio button of a group to another, the focus stays in the group: its own enter
+        // and exit scripts don't run.
+        let crossing = crosses_group(left.as_ref(), now.as_ref());
         for ((name, obj, widget), focus) in [left.map(|l| (l, FieldFocus::Exit)), now.map(|n| (n, FieldFocus::Enter))].into_iter().flatten() {
             // The edited field's value before this script, to tell its untouched draft from typing:
             // the exit of the field left may have changed it already, and the draft with it.
             let before: Option<(String, Vec<String>)> = edited.as_ref().and_then(|e| {
                 crate::forms_ui::focused_field(e, &self.session.get(id)?.form).map(|f| (crate::forms_ui::draft_text(f), f.value.clone()))
             });
-            match self.session.field_focus_target(id, &name, obj.map(pdfcraft_engine::js::field_object_id), widget, focus) {
+            match self.session.field_focus_crossing_target(id, &name, obj.map(pdfcraft_engine::js::field_object_id), widget, focus, crossing) {
                 Ok(changed) => {
                     if changed
                         && let Some(info) = self.session.get(id).map(|d| d.info.clone())
@@ -1467,6 +1489,13 @@ impl PdfCraftApp {
     }
 }
 
+/// Does a focus move from `left` to `now` (name, field object, widget) cross a radio group?
+/// Only a move between two buttons of one group, the same name *and* the same field object,
+/// stays inside it: groups sharing a name but not an object are different groups.
+fn crosses_group(left: Option<&(String, Option<pdfcraft_cos::ObjRef>, usize)>, now: Option<&(String, Option<pdfcraft_cos::ObjRef>, usize)>) -> bool {
+    !matches!((left, now), (Some((a, ao, _)), Some((b, bo, _))) if a == b && ao == bo)
+}
+
 /// The open box's own Undo or Redo, as its keys do it: the box's text, selection and line
 /// alignments one step back (or forward) in its typing history. False when the history has no
 /// such step, and then nothing changes.
@@ -1508,6 +1537,127 @@ mod revert_draft_tests {
             list_open: false,
             calendar_open: false,
         }
+    }
+
+    /// The focus moving into a radio group, between its buttons and out of it runs the group's own
+    /// enter and exit scripts only when it crosses the group: moving between two buttons of it
+    /// runs theirs alone.
+    #[test]
+    fn the_focus_crossing_a_radio_group_runs_its_own_scripts() {
+        let mut app = PdfCraftApp::for_unit_tests();
+        let ctx = egui::Context::default();
+        app.open_bytes(&ctx, "group.pdf", None, pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::group_focus_template())).unwrap();
+        let i = app.active.unwrap();
+        let id = app.views[i].id;
+        let group =
+            app.session.get(id).unwrap().form.iter().find(|f| f.kind == pdfcraft_engine::FormFieldKind::Radio).map(|f| f.name.clone()).unwrap();
+        let log = |app: &PdfCraftApp| {
+            app.session.get(id).unwrap().form.iter().find(|f| f.name == "log").and_then(|f| f.value.first().cloned()).unwrap_or_default()
+        };
+        let focus_on = |app: &mut PdfCraftApp, widget: Option<usize>| {
+            app.views[i].session.forms.focus = widget.map(|widget| Focus { name: group.clone(), widget, ..focus("") });
+            app.process_pending_edits(&ctx);
+        };
+        focus_on(&mut app, Some(0));
+        assert_eq!(log(&app), "grp enter|r1 enter");
+        focus_on(&mut app, Some(1));
+        assert_eq!(log(&app), "grp enter|r1 enter|r1 exit|r2 enter", "between its buttons the group's scripts don't run");
+        focus_on(&mut app, None);
+        assert_eq!(log(&app), "grp enter|r1 enter|r1 exit|r2 enter|r2 exit|grp exit");
+    }
+
+    /// A click into a list box that doesn't have the focus sets the focus and queues the pick in
+    /// one frame: the list's enter runs before the pick, and the list keeps the focus, so it
+    /// validates and exits once, as the focus leaves it, not with the pick.
+    #[test]
+    fn the_first_click_into_a_list_box_enters_it_before_the_pick() {
+        let log = |what: &str| {
+            format!(
+                r#"<script contentType="application/x-javascript">var l = xfa.form.form.log; l.rawValue = (l.rawValue == null || l.rawValue == "" ? "" : l.rawValue + "|") + "{what}";</script>"#
+            )
+        };
+        let events = |activities: &[&str]| {
+            activities.iter().map(|a| format!(r#"<event activity="{a}">{}</event>"#, log(&format!("list {a}")))).collect::<String>()
+        };
+        let validate = r#"<validate scriptTest="error"><script contentType="application/x-javascript">xfa.form.form.log.rawValue += "|list validate"; true;</script></validate>"#;
+        let xdp = format!(
+            r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="list" w="2in" h="0.9in"><ui><choiceList open="always"/></ui><items><text>Apple</text><text>Banana</text></items>{}{validate}</field>
+ <field name="log" w="7in" h="0.3in"><ui><textEdit/></ui></field>
+</subform>
+</template>
+</xdp:xdp>
+"##,
+            events(&["enter", "change", "exit"]),
+        );
+        let mut app = PdfCraftApp::for_unit_tests();
+        let ctx = egui::Context::default();
+        app.open_bytes(&ctx, "list.pdf", None, pdfcraft_xfa::fixtures::shell(&xdp)).unwrap();
+        let i = app.active.unwrap();
+        let id = app.views[i].id;
+        let text = |app: &PdfCraftApp| {
+            app.session.get(id).unwrap().form.iter().find(|f| f.name == "log").and_then(|f| f.value.first().cloned()).unwrap_or_default()
+        };
+        // The frame of the click: the focus is on the list and its pick is queued, and the focus
+        // scripts haven't run yet.
+        app.views[i].session.forms.focus = Some(Focus { name: "list".into(), ..focus("") });
+        app.views[i].session.pending_edit = Some(Edit::SetFieldValue { name: "list".into(), value: FieldValue::ChoiceIndices(vec![1]) });
+        app.process_pending_edits(&ctx);
+        let picked = text(&app);
+        assert!(picked.ends_with("list enter|list change"), "the list enters before its pick: {picked}");
+        assert!(!picked.contains("list validate") && !picked.contains("list exit"), "and keeps the focus: {picked}");
+        app.views[i].session.forms.focus = None;
+        app.process_pending_edits(&ctx);
+        let left = text(&app);
+        assert!(left.ends_with("list change|list validate|list exit"), "validate, then exit, as the focus leaves: {left}");
+    }
+
+    /// Two radio groups of one form, both called `grp` in the template (the form's fields are
+    /// `grp` and `grp_2`): moving the focus from a button of one to a button of the other leaves the
+    /// first group and enters the second, so both groups' scripts run (and neither runs when
+    /// moving between two buttons of one group). The same-name, different-object case itself is
+    /// `a_move_between_same_named_groups_crosses_them`: the engine finds a field by name and
+    /// object, and a generated form never gives two fields one name.
+    #[test]
+    fn moving_between_two_radio_groups_runs_both_groups_scripts() {
+        let mut app = PdfCraftApp::for_unit_tests();
+        let ctx = egui::Context::default();
+        app.open_bytes(&ctx, "groups.pdf", None, pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::two_groups_focus_template())).unwrap();
+        let i = app.active.unwrap();
+        let id = app.views[i].id;
+        let radios: Vec<_> = app.session.get(id).unwrap().form.iter().filter(|f| f.kind == pdfcraft_engine::FormFieldKind::Radio).cloned().collect();
+        assert_eq!(radios.len(), 2, "two radio groups");
+        assert_ne!(radios[0].obj, radios[1].obj, "different objects");
+        let log = |app: &PdfCraftApp| {
+            app.session.get(id).unwrap().form.iter().find(|f| f.name == "log").and_then(|f| f.value.first().cloned()).unwrap_or_default()
+        };
+        let focus_on = |app: &mut PdfCraftApp, group: usize, widget: usize| {
+            app.views[i].session.forms.focus = Some(Focus { name: radios[group].name.clone(), obj: Some(radios[group].obj), widget, ..focus("") });
+            app.process_pending_edits(&ctx);
+        };
+        focus_on(&mut app, 0, 0);
+        assert_eq!(log(&app), "g0 enter|g0r1 enter");
+        focus_on(&mut app, 0, 1);
+        assert_eq!(log(&app), "g0 enter|g0r1 enter|g0r1 exit|g0r2 enter", "inside one group");
+        focus_on(&mut app, 1, 0);
+        assert_eq!(log(&app), "g0 enter|g0r1 enter|g0r1 exit|g0r2 enter|g0r2 exit|g0 exit|g1 enter|g1r1 enter", "between the groups both run");
+    }
+
+    /// Two radio groups sharing a name but not a field object are two groups: a move from one to
+    /// the other crosses both (the first's exit and the second's enter run), while a move between
+    /// two buttons of one group does not.
+    #[test]
+    fn a_move_between_same_named_groups_crosses_them() {
+        let one = Some(("grp".to_string(), Some(pdfcraft_cos::ObjRef::new(10, 0)), 0));
+        let other = Some(("grp".to_string(), Some(pdfcraft_cos::ObjRef::new(11, 0)), 0));
+        let one_second = Some(("grp".to_string(), Some(pdfcraft_cos::ObjRef::new(10, 0)), 1));
+        assert!(super::crosses_group(one.as_ref(), other.as_ref()), "two groups, one name");
+        assert!(!super::crosses_group(one.as_ref(), one_second.as_ref()), "two buttons of one group");
+        assert!(super::crosses_group(one.as_ref(), None) && super::crosses_group(None, one.as_ref()));
     }
 
     fn app() -> PdfCraftApp {

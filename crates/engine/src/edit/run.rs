@@ -805,7 +805,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                 answers: std::mem::take(&mut cx.xfa_answers),
                 relaid: false,
             };
-            let ran = if matches!(activity.as_str(), "enter" | "exit") {
+            let ran = if matches!(activity.as_str(), "enter" | "exit" | "validate") {
                 xfa::on_focus(doc, &tpl, som, activity, &mut run).map(|changes| changes.is_empty())
             } else {
                 xfa::on_event(doc, &tpl, som, activity, &mut run).map(|()| false)
