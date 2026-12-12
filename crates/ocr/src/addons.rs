@@ -1,0 +1,978 @@
+//! OCR model add-ons: discovery and verification. No network, no settings file.
+//!
+//! An add-on is a folder holding one engine's model files plus a [`MANIFEST_FILE`]. Installing is
+//! dropping the folder under a search root; uninstalling is deleting it. The caller supplies the
+//! roots in priority order and may limit which folders and files are read. Discovery reads folder
+//! listings and manifests only; model bytes are read only by [`OcrModel::verify_within`].
+//!
+//! Links are not followed below a root: a linked folder, manifest or model file (a symbolic link,
+//! or a junction on Windows) is skipped with a note or refused, so an add-on cannot reach outside
+//! the folder it was found in. A manifest or model file is looked at first, then opened, and the
+//! open handle is checked against the look:
+//! - On Unix the open is a plain open, so a link swapped in at the file's own name is followed;
+//!   the handle must then be the very file that was looked at (same device and inode), which
+//!   refuses the swapped link and also a folder on the way swapped for one. A FIFO swapped in
+//!   between the look and the open makes the open wait for a writer before any check runs.
+//! - On Windows a link or junction at the file's own name is opened itself, not followed, and
+//!   refused. A plain file swapped for another plain file is not detected (std has no stable file
+//!   index to compare), and a folder on the way swapped for a junction is still followed.
+//!
+//! The folders are ones the user installed; these checks stop an add-on reaching outside its
+//! folder through a link, not a local process racing the reader.
+//!
+//! A folder named after an in-process engine ([`BARE_ENGINE_FOLDERS`]) directly under a root,
+//! with no manifest, is a *bare* model of that engine, named after it.
+
+use std::collections::HashSet;
+use std::fs::Metadata;
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+
+use sha2::Digest as _;
+
+pub use crate::addon_manifest::MANIFEST_FILE;
+use crate::addon_manifest::{MAX_MANIFEST_BYTES, ManifestError, OcrModelManifest, parse_manifest_bytes, to_hex};
+
+/// Folder names that are a bare model of the engine of the same name.
+pub const BARE_ENGINE_FOLDERS: [&str; 1] = ["ocrs"];
+
+/// The folder, under each of [`Models::search_dirs`](crate::Models::search_dirs), that
+/// [`default_roots`] names.
+pub const ADDONS_FOLDER: &str = "ocr-addons";
+
+/// Folder levels below a root searched for add-ons.
+pub const MAX_ADDON_DEPTH: usize = 3;
+
+/// Ceiling on folders visited across all roots.
+pub const MAX_FOLDERS_VISITED: usize = 2_000;
+
+/// Ceiling on entries read from one folder listing.
+pub const MAX_ENTRIES_PER_FOLDER: usize = 4_096;
+
+/// Ceiling on folder entries read across all roots.
+pub const MAX_ENTRIES_READ: usize = 20_000;
+
+/// Ceiling on models registered across all roots.
+pub const MAX_MODELS: usize = 256;
+
+/// Largest single file [`OcrModel::verify_within`] hashes, in bytes (1 GiB).
+pub const MAX_VERIFY_FILE_BYTES: u64 = 1 << 30;
+
+/// Bytes a [`VerifyBudget::default`] lets one caller hash across models (4 GiB).
+pub const MAX_VERIFY_BYTES: u64 = 4 << 30;
+
+/// The default search roots: [`ADDONS_FOLDER`] under each model search directory, in its order.
+#[must_use]
+pub fn default_roots() -> Vec<PathBuf> {
+    crate::Models::search_dirs().into_iter().map(|d| d.join(ADDONS_FOLDER)).collect()
+}
+
+/// One discovered model folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OcrModel {
+    /// Unique id: the manifest's `name`, or the engine for a bare folder.
+    pub name: String,
+    /// The engine token.
+    pub engine: String,
+    /// The model folder.
+    pub folder: PathBuf,
+    /// The search root it was found under.
+    pub root: PathBuf,
+    /// The manifest; `None` for a bare engine folder.
+    pub manifest: Option<OcrModelManifest>,
+}
+
+impl OcrModel {
+    /// The manifest's label, if any.
+    #[must_use]
+    pub fn label(&self) -> Option<&str> {
+        self.manifest.as_ref().and_then(|m| m.label.as_deref())
+    }
+
+    /// The manifest's language tags; empty when unstated.
+    #[must_use]
+    pub fn languages(&self) -> &[String] {
+        self.manifest.as_ref().map_or(&[], |m| &m.languages)
+    }
+
+    /// The manifest's version, if stated.
+    #[must_use]
+    pub fn version(&self) -> Option<&str> {
+        self.manifest.as_ref().and_then(|m| m.version.as_deref())
+    }
+
+    /// The manifest's licence, if stated.
+    #[must_use]
+    pub fn licence(&self) -> Option<&str> {
+        self.manifest.as_ref().and_then(|m| m.licence.as_deref())
+    }
+
+    /// The manifest paths [`verify_within`](Self::verify_within) checks, in manifest order.
+    pub fn listed_files(&self) -> impl Iterator<Item = &str> {
+        self.manifest.iter().flat_map(|m| m.files.iter().map(|f| f.file.as_str()))
+    }
+
+    /// `rel` (a manifest path, `/`-separated) under the model folder.
+    #[must_use]
+    pub fn file_path(&self, rel: &str) -> PathBuf {
+        rel.split('/').fold(self.folder.clone(), |p, c| p.join(c))
+    }
+
+    /// Whether every file in `required` (relative to the folder) is a plain file reached without
+    /// a link.
+    #[must_use]
+    pub fn has_files(&self, required: &[&str]) -> bool {
+        required.iter().all(|f| plain_file(&self.folder, f).is_ok())
+    }
+
+    /// [`verify_within`](Self::verify_within) with the default budget and every path allowed.
+    ///
+    /// # Errors
+    ///
+    /// As [`verify_within`](Self::verify_within).
+    pub fn verify(&self) -> Result<usize, VerifyError> {
+        self.verify_within(&mut VerifyBudget::default(), |_| true)
+    }
+
+    /// Check every `sha256` line of the manifest against the file on disk. Returns how many files
+    /// were checked: 0 for a bare folder or a manifest without digests.
+    ///
+    /// Each file must be one `allowed` accepts, a plain file reached without a link, at most
+    /// [`MAX_VERIFY_FILE_BYTES`] and within what is left of `budget`. It is opened once, and the
+    /// open handle must still be the plain file of the size seen before opening (see the module
+    /// docs for what is checked on each system).
+    ///
+    /// # Errors
+    ///
+    /// [`VerifyError`] for the first file that is refused, missing, unreadable or does not match.
+    pub fn verify_within(&self, budget: &mut VerifyBudget, mut allowed: impl FnMut(&Path) -> bool) -> Result<usize, VerifyError> {
+        let Some(manifest) = &self.manifest else {
+            return Ok(0);
+        };
+        for digest in &manifest.files {
+            let path = self.file_path(&digest.file);
+            if !allowed(&path) {
+                return Err(VerifyError::Outside { path });
+            }
+            let (path, seen) = plain_file(&self.folder, &digest.file)?;
+            let len = seen.len();
+            if len > MAX_VERIFY_FILE_BYTES {
+                return Err(VerifyError::TooLarge { path, len, limit: MAX_VERIFY_FILE_BYTES });
+            }
+            if len > budget.remaining {
+                return Err(VerifyError::TooLarge { path, len, limit: budget.remaining });
+            }
+            budget.remaining = budget.remaining.saturating_sub(len);
+            let file = open_unfollowed(&path).map_err(|e| unreadable(&path, &e))?;
+            let opened = file.metadata().map_err(|e| unreadable(&path, &e))?;
+            if !same_plain_file(&seen, &opened) || opened.len() != len {
+                return Err(VerifyError::Changed { path });
+            }
+            let (actual, read) = hash_capped(&path, &mut file.take(len.saturating_add(1)))?;
+            if read != len {
+                return Err(VerifyError::Changed { path });
+            }
+            compare(&path, actual, &digest.sha256)?;
+        }
+        Ok(manifest.files.len())
+    }
+}
+
+/// How many bytes [`OcrModel::verify_within`] may still hash; share one across a call's models.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VerifyBudget {
+    remaining: u64,
+}
+
+impl VerifyBudget {
+    /// A budget of `bytes`.
+    #[must_use]
+    pub fn new(bytes: u64) -> Self {
+        Self { remaining: bytes }
+    }
+
+    /// Bytes left.
+    #[must_use]
+    pub fn remaining(&self) -> u64 {
+        self.remaining
+    }
+}
+
+impl Default for VerifyBudget {
+    /// [`MAX_VERIFY_BYTES`].
+    fn default() -> Self {
+        Self::new(MAX_VERIFY_BYTES)
+    }
+}
+
+/// Why [`OcrModel::verify_within`] refused a model.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum VerifyError {
+    /// A listed file could not be read.
+    #[error("{}: {reason}", path.display())]
+    Unreadable {
+        /// The file.
+        path: PathBuf,
+        /// The I/O error, as text.
+        reason: String,
+    },
+    /// A listed file's SHA-256 differs from the manifest's.
+    #[error("{}: SHA-256 is {actual}, the manifest says {expected}", path.display())]
+    Mismatch {
+        /// The file.
+        path: PathBuf,
+        /// Manifest value, lower-case hex.
+        expected: String,
+        /// Computed value, lower-case hex.
+        actual: String,
+    },
+    /// A listed path, or a folder on the way to it, is a link or not a plain file.
+    #[error("{}: not a plain file in the add-on folder (links are not followed)", path.display())]
+    NotAFile {
+        /// The path.
+        path: PathBuf,
+    },
+    /// A listed file is larger than the per-file limit or what is left of the budget.
+    #[error("{}: {len} bytes, over the {limit}-byte limit left for checking", path.display())]
+    TooLarge {
+        /// The file.
+        path: PathBuf,
+        /// Its size.
+        len: u64,
+        /// The limit it exceeded.
+        limit: u64,
+    },
+    /// The caller does not allow reading this file.
+    #[error("{}: outside the folders that may be read", path.display())]
+    Outside {
+        /// The path.
+        path: PathBuf,
+    },
+    /// The file changed between being looked at and being read.
+    #[error("{}: changed while it was being checked", path.display())]
+    Changed {
+        /// The file.
+        path: PathBuf,
+    },
+}
+
+fn unreadable(path: &Path, e: &std::io::Error) -> VerifyError {
+    VerifyError::Unreadable { path: path.to_path_buf(), reason: e.to_string() }
+}
+
+/// `rel` under `folder`, looked at one component at a time without following links: every
+/// folder on the way must be a real folder and the last component a plain file.
+fn plain_file(folder: &Path, rel: &str) -> Result<(PathBuf, Metadata), VerifyError> {
+    let mut path = folder.to_path_buf();
+    let mut parts = rel.split('/').peekable();
+    while let Some(part) = parts.next() {
+        path.push(part);
+        let meta = std::fs::symlink_metadata(&path).map_err(|e| unreadable(&path, &e))?;
+        let last = parts.peek().is_none();
+        let ok = !meta.file_type().is_symlink() && if last { meta.is_file() } else { meta.is_dir() };
+        if !ok {
+            return Err(VerifyError::NotAFile { path });
+        }
+        if last {
+            return Ok((path, meta));
+        }
+    }
+    Err(VerifyError::NotAFile { path })
+}
+
+/// `FILE_FLAG_OPEN_REPARSE_POINT`: open a link or junction itself rather than what it names.
+#[cfg(windows)]
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
+/// Open `path` for reading. On Windows a link or junction at its last name is opened itself, not
+/// followed, so [`same_plain_file`] sees it; on Unix this is a plain open that follows it, and
+/// [`same_plain_file`] refuses the result by device and inode.
+fn open_unfollowed(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, FILE_FLAG_OPEN_REPARSE_POINT);
+    options.open(path)
+}
+
+/// Whether the open handle's metadata `opened` is still the plain file `seen` described: not a
+/// link (on Windows, any name-surrogate reparse point: symbolic link or junction), and on Unix the
+/// same device and inode. Other reparse points, such as cloud placeholders and deduplicated or
+/// compressed files, are plain files here.
+fn same_plain_file(seen: &Metadata, opened: &Metadata) -> bool {
+    if !opened.is_file() || opened.file_type().is_symlink() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        (seen.dev(), seen.ino()) == (opened.dev(), opened.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = seen;
+        true
+    }
+}
+
+/// Hash everything `reader` yields; returns the digest and the byte count.
+fn hash_capped(path: &Path, reader: &mut impl std::io::Read) -> Result<([u8; 32], u64), VerifyError> {
+    let mut hasher = sha2::Sha256::new();
+    let mut buf = vec![0u8; 1 << 16];
+    let mut total = 0u64;
+    loop {
+        let n = reader.read(&mut buf).map_err(|e| unreadable(path, &e))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(buf.get(..n).unwrap_or_default());
+        total = total.saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
+    }
+    Ok((hasher.finalize().into(), total))
+}
+
+fn compare(path: &Path, actual: [u8; 32], expected: &[u8; 32]) -> Result<(), VerifyError> {
+    if actual == *expected {
+        return Ok(());
+    }
+    Err(VerifyError::Mismatch { path: path.to_path_buf(), expected: to_hex(expected), actual: to_hex(&actual) })
+}
+
+/// Hash everything `reader` yields and compare it with `expected`; `path` only names the file in
+/// the error. A caller that keeps the file open while it is used opens it itself and passes it.
+///
+/// # Errors
+///
+/// [`VerifyError::Unreadable`] on a read error, [`VerifyError::Mismatch`] when the digest differs.
+pub fn check_digest(path: &Path, reader: &mut impl std::io::Read, expected: &[u8; 32]) -> Result<(), VerifyError> {
+    let (actual, _) = hash_capped(path, reader)?;
+    compare(path, actual, expected)
+}
+
+/// Something discovery skipped or chose; each is a line a caller should show.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum DiscoveryNote {
+    /// A search root does not exist or is not a folder.
+    #[error("OCR model folder {} does not exist", .0.display())]
+    RootMissing(PathBuf),
+    /// A folder's manifest did not parse; the folder was skipped.
+    #[error("skipped {}: {MANIFEST_FILE}: {error}", folder.display())]
+    BadManifest {
+        /// The add-on folder.
+        folder: PathBuf,
+        /// Why.
+        error: ManifestError,
+    },
+    /// A folder or manifest could not be read; it was skipped.
+    #[error("skipped {}: {reason}", path.display())]
+    Unreadable {
+        /// The path.
+        path: PathBuf,
+        /// The I/O error, as text.
+        reason: String,
+    },
+    /// A linked folder or manifest below a root; links are not followed.
+    #[error("skipped {}: links are not followed", .0.display())]
+    Link(PathBuf),
+    /// A second model with an already-seen name; the first one wins.
+    #[error("OCR model `{name}` in {} is shadowed by the one in {}", ignored.display(), kept.display())]
+    Shadowed {
+        /// The shared name.
+        name: String,
+        /// The folder in use.
+        kept: PathBuf,
+        /// The folder ignored.
+        ignored: PathBuf,
+    },
+    /// A manifest carries keys this build does not know; they were ignored.
+    #[error("{}: ignored unknown manifest key(s): {}", folder.display(), keys.join(", "))]
+    UnknownKeys {
+        /// The add-on folder.
+        folder: PathBuf,
+        /// The keys.
+        keys: Vec<String>,
+    },
+    /// A ceiling stopped the walk or a listing; what lay beyond it was not searched.
+    #[error("stopped searching for OCR models at {}: {limit}", at.display())]
+    Ceiling {
+        /// Where it stopped.
+        at: PathBuf,
+        /// Which ceiling.
+        limit: String,
+    },
+}
+
+/// What [`discover_ocr_models`] found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OcrModelDiscovery {
+    /// Models in priority order: root order, then sorted folder order.
+    pub models: Vec<OcrModel>,
+    /// Everything skipped or shadowed, in walk order.
+    pub notes: Vec<DiscoveryNote>,
+    /// Roots and folders the caller's filter refused: counted, never read or named.
+    pub outside: usize,
+}
+
+/// The result of [`OcrModelDiscovery::for_engine`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EngineMatch<'a> {
+    /// The first model of the engine holding every required file.
+    pub chosen: Option<&'a OcrModel>,
+    /// Earlier models of the engine passed over for lacking a required file.
+    pub incomplete: Vec<&'a OcrModel>,
+}
+
+impl OcrModelDiscovery {
+    /// The model named `name`.
+    #[must_use]
+    pub fn by_name(&self, name: &str) -> Option<&OcrModel> {
+        self.models.iter().find(|m| m.name == name)
+    }
+
+    /// The first model for `engine` that holds every file in `required`, plus the ones passed
+    /// over on the way (a caller discloses those).
+    #[must_use]
+    pub fn for_engine(&self, engine: &str, required: &[&str]) -> EngineMatch<'_> {
+        let mut out = EngineMatch::default();
+        for m in self.models.iter().filter(|m| m.engine == engine) {
+            if m.has_files(required) {
+                out.chosen = Some(m);
+                break;
+            }
+            out.incomplete.push(m);
+        }
+        out
+    }
+}
+
+/// [`discover_ocr_models_within`] with every folder allowed.
+#[must_use]
+pub fn discover_ocr_models(roots: &[PathBuf]) -> OcrModelDiscovery {
+    discover_ocr_models_within(roots, |_| true)
+}
+
+/// Find every OCR model under `roots`, earlier roots first, reading only folders and manifests
+/// `allowed` accepts. A refused root, folder, manifest or link is counted in
+/// [`OcrModelDiscovery::outside`] before anything in it is looked at, and is never named in a note.
+///
+/// Each root is either itself an add-on folder (it holds a manifest) or a folder whose
+/// subfolders, up to [`MAX_ADDON_DEPTH`] levels down, are searched. A folder with a manifest is a
+/// model and is not descended into; a bare engine folder directly under a root is a model;
+/// anything else is descended into. Linked folders and manifests below a root are skipped with a
+/// [`DiscoveryNote::Link`]. A folder reached twice (a root listed twice) is walked once, by
+/// canonical path. On a duplicate name the first model found wins and a
+/// [`DiscoveryNote::Shadowed`] is recorded. The ceilings stop the walk with a
+/// [`DiscoveryNote::Ceiling`].
+#[must_use]
+pub fn discover_ocr_models_within(roots: &[PathBuf], allowed: impl FnMut(&Path) -> bool) -> OcrModelDiscovery {
+    let mut walk = Walk { out: OcrModelDiscovery::default(), seen_dirs: HashSet::new(), visited: 0, entries: 0, stopped: false, allowed };
+    for root in roots {
+        if walk.stopped {
+            break;
+        }
+        if !(walk.allowed)(root) {
+            walk.out.outside = walk.out.outside.saturating_add(1);
+            continue;
+        }
+        if !root.is_dir() {
+            walk.out.notes.push(DiscoveryNote::RootMissing(root.clone()));
+            continue;
+        }
+        if walk.enter(root) {
+            walk.folder(root, root, 0);
+        }
+    }
+    walk.out
+}
+
+struct Walk<F> {
+    out: OcrModelDiscovery,
+    seen_dirs: HashSet<PathBuf>,
+    visited: usize,
+    entries: usize,
+    stopped: bool,
+    allowed: F,
+}
+
+/// What a manifest path holds, looked at without following a link.
+enum ManifestEntry {
+    Absent,
+    File(Metadata),
+    Link,
+}
+
+fn manifest_entry(folder: &Path) -> ManifestEntry {
+    match std::fs::symlink_metadata(folder.join(MANIFEST_FILE)) {
+        Ok(m) if m.file_type().is_symlink() => ManifestEntry::Link,
+        Ok(m) if m.is_file() => ManifestEntry::File(m),
+        _ => ManifestEntry::Absent,
+    }
+}
+
+impl<F: FnMut(&Path) -> bool> Walk<F> {
+    /// Record `dir` as visited; false on a revisit or a ceiling.
+    fn enter(&mut self, dir: &Path) -> bool {
+        if self.stopped {
+            return false;
+        }
+        if self.visited >= MAX_FOLDERS_VISITED {
+            self.stop(dir, format!("{MAX_FOLDERS_VISITED} folders visited"));
+            return false;
+        }
+        self.visited = self.visited.saturating_add(1);
+        let key = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        self.seen_dirs.insert(key)
+    }
+
+    fn stop(&mut self, at: &Path, limit: String) {
+        self.stopped = true;
+        self.out.notes.push(DiscoveryNote::Ceiling { at: at.to_path_buf(), limit });
+    }
+
+    /// Note a skipped link, or only count it when `allowed` refuses its path.
+    fn link(&mut self, path: PathBuf) {
+        if (self.allowed)(&path) {
+            self.out.notes.push(DiscoveryNote::Link(path));
+        } else {
+            self.out.outside = self.out.outside.saturating_add(1);
+        }
+    }
+
+    /// `dir`, at `depth` below `root` (0 is the root): a model, or searched further.
+    fn folder(&mut self, root: &Path, dir: &Path, depth: usize) {
+        match manifest_entry(dir) {
+            ManifestEntry::File(seen) => self.manifest_folder(root, dir, &seen),
+            ManifestEntry::Link => self.link(dir.join(MANIFEST_FILE)),
+            ManifestEntry::Absent => {
+                if let Some(engine) = bare_engine(dir).filter(|_| depth == 1) {
+                    self.register(root, dir, engine.to_owned(), engine.to_owned(), None);
+                } else if depth < MAX_ADDON_DEPTH {
+                    self.children(root, dir, depth.saturating_add(1));
+                }
+            }
+        }
+    }
+
+    /// The subfolders of `dir`, sorted, links left out with a note; listings are capped.
+    fn subfolders(&mut self, dir: &Path) -> Vec<PathBuf> {
+        let entries = match std::fs::read_dir(dir) {
+            Ok(rd) => rd,
+            Err(e) => {
+                self.out.notes.push(DiscoveryNote::Unreadable { path: dir.to_path_buf(), reason: e.to_string() });
+                return Vec::new();
+            }
+        };
+        let mut read = 0usize;
+        let mut subdirs = Vec::new();
+        for entry in entries {
+            if self.entries >= MAX_ENTRIES_READ {
+                self.stop(dir, format!("{MAX_ENTRIES_READ} folder entries read"));
+                break;
+            }
+            if read >= MAX_ENTRIES_PER_FOLDER {
+                self.out
+                    .notes
+                    .push(DiscoveryNote::Ceiling { at: dir.to_path_buf(), limit: format!("{MAX_ENTRIES_PER_FOLDER} entries in one folder") });
+                break;
+            }
+            read = read.saturating_add(1);
+            self.entries = self.entries.saturating_add(1);
+            let Ok(entry) = entry else { continue };
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_symlink() {
+                self.link(entry.path());
+            } else if kind.is_dir() {
+                subdirs.push(entry.path());
+            }
+        }
+        subdirs.sort();
+        subdirs
+    }
+
+    fn children(&mut self, root: &Path, dir: &Path, depth: usize) {
+        for sub in self.subfolders(dir) {
+            if !(self.allowed)(&sub) {
+                self.out.outside = self.out.outside.saturating_add(1);
+                continue;
+            }
+            if self.enter(&sub) {
+                self.folder(root, &sub, depth);
+            }
+        }
+    }
+
+    /// Read and register the manifest `seen` described; a manifest that is no longer that plain
+    /// file once open is noted as a link and never read.
+    fn manifest_folder(&mut self, root: &Path, folder: &Path, seen: &Metadata) {
+        let path = folder.join(MANIFEST_FILE);
+        if !(self.allowed)(&path) {
+            self.out.outside = self.out.outside.saturating_add(1);
+            return;
+        }
+        let file = match open_unfollowed(&path).and_then(|f| f.metadata().map(|m| (f, m))) {
+            Ok((f, opened)) if same_plain_file(seen, &opened) => f,
+            Ok(_) => {
+                self.link(path);
+                return;
+            }
+            Err(e) => {
+                self.out.notes.push(DiscoveryNote::Unreadable { path, reason: e.to_string() });
+                return;
+            }
+        };
+        let mut bytes = Vec::new();
+        let cap = u64::try_from(MAX_MANIFEST_BYTES).unwrap_or(u64::MAX).saturating_add(1);
+        if let Err(e) = file.take(cap).read_to_end(&mut bytes) {
+            self.out.notes.push(DiscoveryNote::Unreadable { path, reason: e.to_string() });
+            return;
+        }
+        match parse_manifest_bytes(&bytes) {
+            Ok(m) => {
+                if !m.unknown_keys.is_empty() {
+                    self.out.notes.push(DiscoveryNote::UnknownKeys { folder: folder.to_path_buf(), keys: m.unknown_keys.clone() });
+                }
+                self.register(root, folder, m.name.clone(), m.engine.clone(), Some(m));
+            }
+            Err(error) => self.out.notes.push(DiscoveryNote::BadManifest { folder: folder.to_path_buf(), error }),
+        }
+    }
+
+    fn register(&mut self, root: &Path, folder: &Path, name: String, engine: String, manifest: Option<OcrModelManifest>) {
+        if let Some(kept) = self.out.by_name(&name) {
+            let note = DiscoveryNote::Shadowed { kept: kept.folder.clone(), ignored: folder.to_path_buf(), name };
+            self.out.notes.push(note);
+            return;
+        }
+        if self.out.models.len() >= MAX_MODELS {
+            self.stop(folder, format!("{MAX_MODELS} models found"));
+            return;
+        }
+        self.out.models.push(OcrModel { name, engine, folder: folder.to_path_buf(), root: root.to_path_buf(), manifest });
+    }
+}
+
+fn bare_engine(dir: &Path) -> Option<&'static str> {
+    let name = dir.file_name()?.to_str()?;
+    BARE_ENGINE_FOLDERS.into_iter().find(|e| *e == name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch() -> tempfile::TempDir {
+        tempfile::tempdir().unwrap()
+    }
+
+    fn addon(dir: &Path, manifest: &str) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join(MANIFEST_FILE), manifest).unwrap();
+    }
+
+    fn names(found: &OcrModelDiscovery) -> Vec<&str> {
+        found.models.iter().map(|m| m.name.as_str()).collect()
+    }
+
+    #[test]
+    fn bare_engine_folders_and_manifest_addons_are_found_in_root_order() {
+        let (a, b) = (scratch(), scratch());
+        let (a, b) = (a.path().to_path_buf(), b.path().to_path_buf());
+        std::fs::create_dir_all(a.join("ocrs")).unwrap();
+        std::fs::create_dir_all(a.join("notes")).unwrap();
+        addon(&a.join("vendor").join("ja"), "name = tess-ja\nengine = tesseract\n");
+        addon(&b.join("x"), "name = big\nengine = ocrs\nlicence = MIT\n");
+        let found = discover_ocr_models(&[a.clone(), b]);
+        assert_eq!(names(&found), ["ocrs", "tess-ja", "big"]);
+        assert!(found.models[0].manifest.is_none());
+        assert_eq!(found.models[1].root, a);
+        assert_eq!(found.models[2].licence(), Some("MIT"));
+        assert!(found.notes.is_empty(), "{:?}", found.notes);
+    }
+
+    #[test]
+    fn a_bare_engine_name_counts_only_directly_under_a_root() {
+        let r = scratch();
+        std::fs::create_dir_all(r.path().join("group").join("ocrs")).unwrap();
+        assert!(discover_ocr_models(&[r.path().to_path_buf()]).models.is_empty());
+    }
+
+    #[test]
+    fn a_manifest_wins_over_a_bare_engine_folder_name() {
+        let r = scratch();
+        let r = r.path().to_path_buf();
+        addon(
+            &r.join("ocrs"),
+            "name = custom
+engine = ocrs
+",
+        );
+        let found = discover_ocr_models(std::slice::from_ref(&r));
+        assert_eq!(names(&found), ["custom"]);
+        assert!(found.models[0].manifest.is_some());
+        assert_eq!(found.models[0].file_path("a/b"), r.join("ocrs").join("a").join("b"));
+    }
+
+    #[test]
+    fn a_root_that_is_itself_an_addon_is_one_model() {
+        let r = scratch();
+        let r = r.path().to_path_buf();
+        addon(&r, "name = solo\nengine = tesseract\n");
+        addon(&r.join("inner"), "name = inner\nengine = ocrs\n");
+        let found = discover_ocr_models(std::slice::from_ref(&r));
+        assert_eq!(names(&found), ["solo"]);
+        assert_eq!(found.models[0].folder, r);
+    }
+
+    #[test]
+    fn the_first_name_wins_and_the_shadow_is_reported() {
+        let (a, b) = (scratch(), scratch());
+        let (a, b) = (a.path().to_path_buf(), b.path().to_path_buf());
+        std::fs::create_dir_all(a.join("ocrs")).unwrap();
+        addon(&b.join("mine"), "name = ocrs\nengine = ocrs\n");
+        let found = discover_ocr_models(&[a.clone(), b.clone()]);
+        assert_eq!(found.models.len(), 1);
+        assert_eq!(found.models[0].folder, a.join("ocrs"));
+        assert_eq!(found.notes, [DiscoveryNote::Shadowed { name: "ocrs".into(), kept: a.join("ocrs"), ignored: b.join("mine") }]);
+    }
+
+    #[test]
+    fn a_bad_manifest_skips_only_its_folder_and_names_it() {
+        let r = scratch();
+        let r = r.path().to_path_buf();
+        addon(&r.join("broken"), "name = x\n");
+        addon(&r.join("good"), "name = g\nengine = ocrs\nfuture = 1\n");
+        let missing = r.join("nope");
+        let found = discover_ocr_models(&[r.clone(), missing.clone()]);
+        assert_eq!(names(&found), ["g"]);
+        let text: Vec<String> = found.notes.iter().map(ToString::to_string).collect();
+        assert!(text[0].contains("broken") && text[0].contains("no `engine` line"), "{text:?}");
+        assert!(text[1].contains("future"), "{text:?}");
+        assert_eq!(found.notes[2], DiscoveryNote::RootMissing(missing));
+    }
+
+    #[test]
+    fn depth_is_bounded() {
+        let r = scratch();
+        let r = r.path().to_path_buf();
+        addon(&r.join("a").join("b").join("c"), "name = ok\nengine = ocrs\n");
+        addon(&r.join("a").join("b").join("c2").join("d"), "name = deep\nengine = ocrs\n");
+        assert_eq!(names(&discover_ocr_models(&[r])), ["ok"]);
+    }
+
+    #[test]
+    fn a_root_listed_twice_is_walked_once() {
+        let r = scratch();
+        let r = r.path().to_path_buf();
+        addon(&r.join("m"), "name = m\nengine = ocrs\n");
+        let found = discover_ocr_models(&[r.clone(), r.join(".").join("")]);
+        assert_eq!(found.models.len(), 1);
+        assert!(found.notes.is_empty(), "{:?}", found.notes);
+    }
+
+    #[test]
+    fn the_model_ceiling_stops_the_walk_and_says_so() {
+        let r = scratch();
+        let r = r.path().to_path_buf();
+        for i in 0..=MAX_MODELS {
+            addon(&r.join(format!("m{i:04}")), &format!("name = m{i}\nengine = ocrs\n"));
+        }
+        let found = discover_ocr_models(&[r]);
+        assert_eq!(found.models.len(), MAX_MODELS);
+        assert!(matches!(found.notes.last(), Some(DiscoveryNote::Ceiling { .. })), "{:?}", found.notes.last());
+    }
+
+    #[test]
+    fn for_engine_skips_and_reports_incomplete_folders() {
+        let (a, b) = (scratch(), scratch());
+        let (a, b) = (a.path().to_path_buf(), b.path().to_path_buf());
+        std::fs::create_dir_all(a.join("ocrs")).unwrap();
+        addon(&b.join("full"), "name = full\nengine = ocrs\n");
+        std::fs::write(b.join("full").join("det.onnx"), b"x").unwrap();
+        let found = discover_ocr_models(&[a.clone(), b]);
+        let m = found.for_engine("ocrs", &["det.onnx"]);
+        assert_eq!(m.chosen.map(|m| m.name.as_str()), Some("full"));
+        assert_eq!(m.incomplete.len(), 1);
+        assert_eq!(m.incomplete[0].folder, a.join("ocrs"));
+        assert!(found.for_engine("tesseract", &[]).chosen.is_none());
+    }
+
+    #[test]
+    fn verify_checks_every_listed_file() {
+        let r = scratch();
+        let dir = r.path().join("m");
+        // SHA-256("abc").
+        let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        addon(&dir, &format!("name = m\nengine = ocrs\nsha256 = sub/f.bin {abc}\n"));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub").join("f.bin"), b"abc").unwrap();
+        let found = discover_ocr_models(&[r.path().to_path_buf()]);
+        assert_eq!(found.models[0].verify().unwrap(), 1);
+
+        std::fs::write(dir.join("sub").join("f.bin"), b"abd").unwrap();
+        let err = found.models[0].verify().unwrap_err().to_string();
+        assert!(err.contains("the manifest says") && err.contains(abc) && err.contains("f.bin"), "{err}");
+
+        std::fs::remove_file(dir.join("sub").join("f.bin")).unwrap();
+        assert!(matches!(found.models[0].verify(), Err(VerifyError::Unreadable { .. })));
+    }
+
+    #[test]
+    fn refused_roots_and_folders_are_counted_but_never_read_or_named() {
+        let (r, away) = (scratch(), scratch());
+        let (r, away) = (r.path().to_path_buf(), away.path().to_path_buf());
+        addon(
+            &r.join("in"),
+            "name = in
+engine = ocrs
+",
+        );
+        addon(
+            &r.join("out"),
+            "name = broken
+",
+        );
+        addon(
+            &r.join("out2").join("deep"),
+            "name = deep
+engine = ocrs
+",
+        );
+        addon(
+            &away,
+            "name = x
+",
+        );
+        let found = discover_ocr_models_within(&[away.clone(), r.clone()], |p| p.starts_with(&r) && !p.ends_with("out") && !p.ends_with("out2"));
+        assert_eq!(names(&found), ["in"]);
+        assert!(found.notes.is_empty(), "{:?}", found.notes);
+        assert_eq!(found.outside, 3);
+
+        let unread = discover_ocr_models_within(std::slice::from_ref(&r), |p| p.starts_with(&r) && !p.ends_with(MANIFEST_FILE));
+        assert!(unread.models.is_empty(), "{:?}", unread.models);
+        assert!(unread.notes.is_empty(), "a refused manifest is not read or named: {:?}", unread.notes);
+        assert!(unread.outside >= 3);
+    }
+
+    #[test]
+    fn verify_refuses_folders_refused_paths_and_spent_budgets() {
+        let r = scratch();
+        let dir = r.path().join("m");
+        let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        addon(
+            &dir,
+            &format!(
+                "name = m
+engine = ocrs
+sha256 = f.bin {abc}
+sha256 = sub {abc}
+"
+            ),
+        );
+        std::fs::write(dir.join("f.bin"), b"abc").unwrap();
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let found = discover_ocr_models(&[r.path().to_path_buf()]);
+        let model = &found.models[0];
+        assert!(matches!(model.verify(), Err(VerifyError::NotAFile { path }) if path.ends_with("sub")));
+        assert!(!model.has_files(&["sub"]) && model.has_files(&["f.bin"]));
+        let outside = model.verify_within(&mut VerifyBudget::default(), |p| !p.ends_with("f.bin"));
+        assert!(matches!(outside, Err(VerifyError::Outside { .. })), "{outside:?}");
+        let mut small = VerifyBudget::new(2);
+        assert!(matches!(model.verify_within(&mut small, |_| true), Err(VerifyError::TooLarge { len: 3, .. })));
+        let mut budget = VerifyBudget::new(5);
+        let _ = model.verify_within(&mut budget, |_| true);
+        assert!(budget.remaining() < 5, "the hashed bytes are charged");
+    }
+
+    /// Links are made where the system allows it (Unix; Windows with symbolic-link rights) and
+    /// the test returns early elsewhere.
+    #[test]
+    fn links_below_a_root_are_skipped_and_never_verified_through() {
+        let (r, away) = (scratch(), scratch());
+        let (r, away) = (r.path().to_path_buf(), away.path().to_path_buf());
+        let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        addon(
+            &away.join("x"),
+            "name = far
+engine = ocrs
+",
+        );
+        std::fs::write(away.join("f.bin"), b"abc").unwrap();
+        addon(
+            &r.join("near"),
+            &format!(
+                "name = near
+engine = ocrs
+sha256 = sub/f.bin {abc}
+"
+            ),
+        );
+        std::fs::create_dir_all(r.join("lm")).unwrap();
+        if !link_dir(&away.join("x"), &r.join("linked"))
+            || !link_dir(&away, &r.join("near").join("sub"))
+            || !link_file(&away.join("x").join(MANIFEST_FILE), &r.join("lm").join(MANIFEST_FILE))
+        {
+            eprintln!("symbolic links are not allowed here; skipped");
+            return;
+        }
+        let found = discover_ocr_models(std::slice::from_ref(&r));
+        assert_eq!(names(&found), ["near"]);
+        assert!(found.notes.iter().any(|n| matches!(n, DiscoveryNote::Link(p) if p.ends_with("linked"))), "{:?}", found.notes);
+        assert!(found.notes.iter().any(|n| matches!(n, DiscoveryNote::Link(p) if p.ends_with(MANIFEST_FILE))), "{:?}", found.notes);
+        let refused = discover_ocr_models_within(std::slice::from_ref(&r), |p| !p.ends_with("linked") && !p.ends_with(MANIFEST_FILE));
+        assert!(!refused.notes.iter().any(|n| matches!(n, DiscoveryNote::Link(_))), "{:?}", refused.notes);
+        assert!(refused.outside >= found.outside.saturating_add(2));
+        assert!(matches!(found.models[0].verify(), Err(VerifyError::NotAFile { .. })));
+    }
+
+    /// A path that was a plain file when looked at and is a link to another file when opened is
+    /// refused, both for a model file and for a manifest.
+    #[test]
+    fn a_file_swapped_for_a_link_after_the_look_is_refused_once_open() {
+        let (r, away) = (scratch(), scratch());
+        let (r, away) = (r.path().to_path_buf(), away.path().to_path_buf());
+        let file = r.join("f.bin");
+        std::fs::write(&file, b"abc").unwrap();
+        std::fs::write(away.join("g.bin"), b"abc").unwrap();
+        let seen = std::fs::symlink_metadata(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        if !link_file(&away.join("g.bin"), &file) {
+            eprintln!("symbolic links are not allowed here; skipped");
+            return;
+        }
+        let opened = open_unfollowed(&file).and_then(|f| f.metadata());
+        assert!(opened.is_err() || !same_plain_file(&seen, &opened.unwrap()));
+
+        let folder = r.join("m");
+        addon(&folder, "name = m\nengine = ocrs\n");
+        let manifest = folder.join(MANIFEST_FILE);
+        let seen = std::fs::symlink_metadata(&manifest).unwrap();
+        addon(&away.join("far"), "name = far\nengine = ocrs\n");
+        std::fs::remove_file(&manifest).unwrap();
+        assert!(link_file(&away.join("far").join(MANIFEST_FILE), &manifest));
+        let mut walk =
+            Walk { out: OcrModelDiscovery::default(), seen_dirs: HashSet::new(), visited: 0, entries: 0, stopped: false, allowed: |_: &Path| true };
+        walk.manifest_folder(&r, &folder, &seen);
+        assert!(walk.out.models.is_empty(), "{:?}", walk.out.models);
+        assert!(!walk.out.notes.iter().any(|n| matches!(n, DiscoveryNote::BadManifest { .. })), "{:?}", walk.out.notes);
+    }
+
+    fn link_file(target: &Path, link: &Path) -> bool {
+        #[cfg(unix)]
+        return std::os::unix::fs::symlink(target, link).is_ok();
+        #[cfg(windows)]
+        return std::os::windows::fs::symlink_file(target, link).is_ok();
+        #[cfg(not(any(unix, windows)))]
+        return false;
+    }
+
+    fn link_dir(target: &Path, link: &Path) -> bool {
+        #[cfg(unix)]
+        return std::os::unix::fs::symlink(target, link).is_ok();
+        #[cfg(windows)]
+        return std::os::windows::fs::symlink_dir(target, link).is_ok();
+        #[cfg(not(any(unix, windows)))]
+        return false;
+    }
+}
