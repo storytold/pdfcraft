@@ -2819,6 +2819,26 @@ mod af_simple_calculate {
     }
 
     #[test]
+    fn an_unknown_operation_is_not_a_calculated_zero() {
+        // Both calls return "0", but only the product of the empty field has a result to assign.
+        for (op, value, assigned) in [("PRD", "0", true), ("", "old", false)] {
+            let mut fields = fields();
+            fields.push(FieldState::new("operation", FieldType::Text, vec![op.into()]));
+            let outcome = run(
+                "AFSimple_Calculate(getField('operation').value, ['double']);",
+                &Event::field("Calculate", "total", "old"),
+                &DocInfo::default(),
+                &fields,
+                &[],
+                Limits::default(),
+            );
+            assert_eq!(outcome.error, None);
+            assert_eq!(outcome.result.as_deref(), Some("0"));
+            assert_eq!((outcome.value.as_str(), outcome.value_set), (value, assigned), "operation {op:?}");
+        }
+    }
+
+    #[test]
     fn simple_calculation_updates_dependants_and_restores_the_outer_event() {
         let outcome = run_shared_calculations(
             "calculateNow(); event.value;",

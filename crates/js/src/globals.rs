@@ -438,7 +438,9 @@ fn af_simple_calculate(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
         }
         "MIN" => values.reduce(f64::min).unwrap_or(0.0),
         "MAX" => values.reduce(f64::max).unwrap_or(0.0),
-        _ => 0.0,
+        // An unknown operation has no result to assign. Keep the fallback for callers that
+        // use the return value, without replacing the field's value with it.
+        _ => return Ok(s("0")),
     };
     let result = if result.is_finite() { result } else { 0.0 };
     // AFSimple_Calculate is a complete Calculate script (public Forms API, SetJavaScriptAction),
