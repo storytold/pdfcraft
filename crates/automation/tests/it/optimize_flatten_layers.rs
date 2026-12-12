@@ -7,6 +7,11 @@ use serde_json::{Value, json};
 /// A page with text in no layer, in the visible layer "Notes" (5) and in the hidden layer
 /// "Draft" (6), with `extra` objects from 7 on and `extra_props` in its `/Properties`.
 fn fixture(extra_props: &str, extra: &[&str]) -> Vec<u8> {
+    fixture_with(&[], extra_props, extra)
+}
+
+/// [`fixture`], with each `(from, to)` of `swaps` replaced in its objects.
+fn fixture_with(swaps: &[(&str, &str)], extra_props: &str, extra: &[&str]) -> Vec<u8> {
     let content = "BT /F1 12 Tf 10 150 Td (PLAIN) Tj ET /OC /L1 BDC BT /F1 12 Tf 10 100 Td (VISIBLEONE) Tj ET EMC \
                    /OC /L2 BDC BT /F1 12 Tf 10 50 Td (HIDDENONE) Tj ET EMC";
     let page = format!(
@@ -22,6 +27,11 @@ fn fixture(extra_props: &str, extra: &[&str]) -> Vec<u8> {
         "<< /Type /OCG /Name (Draft) >>".to_string(),
     ];
     objs.extend(extra.iter().map(|o| o.to_string()));
+    for o in &mut objs {
+        for (from, to) in swaps {
+            *o = o.replace(from, to);
+        }
+    }
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -79,12 +89,36 @@ fn optimizing_flattens_visible_layers_and_drops_hidden_ones() {
 }
 
 #[test]
-fn optimizing_refuses_to_flatten_layers_combined_by_a_membership() {
+fn optimizing_refuses_to_flatten_layers_combined_by_a_visibility_expression() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("member.pdf"), fixture("/M 7 0 R", &["<< /Type /OCMD /OCGs [5 0 R] >>"])).unwrap();
+    std::fs::write(dir.path().join("member.pdf"), fixture("/M 7 0 R", &["<< /Type /OCMD /OCGs [5 0 R] /VE [/Not 6 0 R] >>"])).unwrap();
     let mut a = Automation::new().with_root(dir.path()).unwrap();
     let doc = call(&mut a, "doc_open", json!({ "path": "member.pdf" }))["doc"].clone();
     let refused = a.call("doc_optimize", &json!({ "doc": doc, "path": "flat.pdf", "flatten_layers": true }));
-    assert!(refused.is_err(), "a membership dictionary must refuse the run");
+    assert!(refused.is_err(), "a visibility expression must refuse the run");
     assert!(!dir.path().join("flat.pdf").exists(), "nothing is written");
+}
+
+#[test]
+fn optimizing_names_a_kept_layer_set_not_to_print_or_drops_it_as_printed() {
+    let swaps = [
+        ("/D << /OFF [6 0 R] >>", "/D << /AS [<< /Event /Print /Category [/Print] /OCGs [6 0 R] >>] >>"),
+        ("(Draft) >>", "(Draft) /Usage << /Print << /PrintState /OFF >> >> >>"),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("print.pdf"), fixture_with(&swaps, "", &[])).unwrap();
+    let mut a = Automation::new().with_root(dir.path()).unwrap();
+    let doc = call(&mut a, "doc_open", json!({ "path": "print.pdf" }))["doc"].clone();
+
+    let viewed = call(&mut a, "doc_optimize", json!({ "doc": doc, "path": "viewed.pdf", "flatten_layers": true }));
+    assert_eq!(viewed["kept_not_printing"], json!(["Draft"]), "{viewed}");
+    let reopened = call(&mut a, "doc_open", json!({ "path": "viewed.pdf" }))["doc"].clone();
+    assert!(words(&mut a, &reopened).contains(&"HIDDENONE".to_string()), "shown on screen, so kept");
+
+    let args = json!({ "doc": doc, "path": "printed.pdf", "flatten_layers": true, "flatten_layers_as_printed": true });
+    let printed = call(&mut a, "doc_optimize", args);
+    assert_eq!(printed["kept_not_printing"], json!([]), "{printed}");
+    let reopened = call(&mut a, "doc_open", json!({ "path": "printed.pdf" }))["doc"].clone();
+    let text = words(&mut a, &reopened);
+    assert!(text.contains(&"VISIBLEONE".to_string()) && !text.contains(&"HIDDENONE".to_string()), "{text:?}");
 }

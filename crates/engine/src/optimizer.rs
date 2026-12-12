@@ -122,7 +122,8 @@ impl OptimizeJob {
         // so the merged content is what gets optimized.
         let flattened = if settings.flatten_layers {
             step(OptimizeStage::Discarding)?;
-            pdfcraft_redact::flatten_layers::flatten_layers(&mut cos)?
+            use pdfcraft_redact::flatten_layers::{FlattenAs, flatten_layers_as};
+            flatten_layers_as(&mut cos, if settings.flatten_layers_as_printed { FlattenAs::Printed } else { FlattenAs::Viewed })?
         } else {
             Default::default()
         };

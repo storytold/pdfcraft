@@ -688,14 +688,33 @@ pub(crate) fn listed_states(doc: &Document) -> Option<ListedStates> {
 fn hidden_layers(doc: &Document) -> Vec<ObjRef> {
     let Some(ListedStates { all, mut hidden, d }) = listed_states(doc) else { return Vec::new() };
     let listed_off: std::collections::HashSet<ObjRef> = hidden.iter().copied().collect();
-    hidden.extend(view_states(doc, &d, &all, |g| !listed_off.contains(&g)).into_iter().filter(|(_, on)| !on).map(|(g, _)| g));
+    hidden.extend(usage_states(doc, &d, &all, Usage::View, |g| !listed_off.contains(&g)).into_iter().filter(|(_, on)| !on).map(|(g, _)| g));
     hidden
 }
 
-/// The `/Usage /View /ViewState` (ON = `true`) of each group in `all` that `wanted` accepts and a
-/// usage rule of `d` (`/AS`) for the View event in the View category names, each group once.
-/// Groups without a ViewState of ON or OFF are left out.
-pub(crate) fn view_states(doc: &Document, d: &Dict, all: &[ObjRef], wanted: impl Fn(ObjRef) -> bool) -> Vec<(ObjRef, bool)> {
+/// The event a usage rule (`/AS`) applies at, which is also the category it reads and the usage
+/// dictionary that holds the state (ISO 32000-2 §8.11.4.4).
+#[derive(Clone, Copy)]
+pub(crate) enum Usage {
+    View,
+    Print,
+}
+
+impl Usage {
+    /// The event, category and usage dictionary's name, and the key holding the state.
+    fn keys(self) -> (&'static [u8], &'static [u8]) {
+        match self {
+            Usage::View => (b"View", b"ViewState"),
+            Usage::Print => (b"Print", b"PrintState"),
+        }
+    }
+}
+
+/// The `/Usage /View /ViewState` (or `/Print /PrintState`, as `usage` says; ON = `true`) of each
+/// group in `all` that `wanted` accepts and a usage rule of `d` (`/AS`) for that event in that
+/// category names, each group once. Groups without a state of ON or OFF are left out.
+pub(crate) fn usage_states(doc: &Document, d: &Dict, all: &[ObjRef], usage: Usage, wanted: impl Fn(ObjRef) -> bool) -> Vec<(ObjRef, bool)> {
+    let (event, state) = usage.keys();
     // Each rule, layer list and layer is read once, however often the rules name them: many rules
     // can share one long list.
     let known: std::collections::HashSet<ObjRef> = all.iter().copied().collect();
@@ -711,7 +730,7 @@ pub(crate) fn view_states(doc: &Document, d: &Dict, all: &[ObjRef], wanted: impl
         }
         let Some(rule) = doc.resolve(rule).as_dict().cloned() else { continue };
         let categories = rule.get(b"Category").and_then(|c| doc.resolve(c).as_array().cloned()).unwrap_or_default();
-        if rule.name(b"Event") != Some(b"View") || !categories.iter().any(|c| c.as_name() == Some(b"View")) {
+        if rule.name(b"Event") != Some(event) || !categories.iter().any(|c| c.as_name() == Some(event)) {
             continue;
         }
         if let Some(r) = rule.get(b"OCGs").and_then(Object::as_ref)
@@ -724,7 +743,7 @@ pub(crate) fn view_states(doc: &Document, d: &Dict, all: &[ObjRef], wanted: impl
                 continue;
             }
             let usage = doc.get(g).as_dict().and_then(|layer| sub(doc, layer, b"Usage"));
-            match usage.and_then(|u| sub(doc, &u, b"View")).as_ref().and_then(|v| v.name(b"ViewState")) {
+            match usage.and_then(|u| sub(doc, &u, event)).as_ref().and_then(|v| v.name(state)) {
                 Some(b"ON") => out.push((g, true)),
                 Some(b"OFF") => out.push((g, false)),
                 _ => {}

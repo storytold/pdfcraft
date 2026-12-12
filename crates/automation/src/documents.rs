@@ -532,6 +532,7 @@ impl Automation {
             ("remove_unreferenced_dests", &mut settings.remove_unreferenced_dests),
             ("discard_external_refs", &mut settings.discard_external_refs),
             ("flatten_layers", &mut settings.flatten_layers),
+            ("flatten_layers_as_printed", &mut settings.flatten_layers_as_printed),
         ] {
             if let Some(b) = a.opt_bool(key)? {
                 *flag = b;
@@ -658,6 +659,7 @@ impl Automation {
             "discarded": r.discarded.iter().map(|(h, n)| json!({ "category": h.id(), "count": n })).collect::<Vec<_>>(),
             "layers_flattened": r.flattened.visible,
             "hidden_layers_removed": r.flattened.hidden,
+            "kept_not_printing": r.flattened.not_printing,
         });
         if let (Some(o), Some(e)) = (out.as_object_mut(), extra.as_object()) {
             o.extend(e.iter().map(|(k, v)| (k.clone(), v.clone())));

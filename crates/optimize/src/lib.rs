@@ -242,6 +242,9 @@ pub struct Settings {
     /// does it through `pdfcraft-redact`'s `flatten_layers` before optimizing, as it discards
     /// hidden information; [`optimize`] alone leaves layers as they are.
     pub flatten_layers: bool,
+    /// With [`Settings::flatten_layers`], keep the layers shown when printing instead of on
+    /// screen (their print usage applied), so a layer set not to print is removed.
+    pub flatten_layers_as_printed: bool,
 }
 
 impl Settings {
@@ -275,6 +278,7 @@ impl Default for Settings {
             remove_unreferenced_dests: true,
             discard_external_refs: false,
             flatten_layers: false,
+            flatten_layers_as_printed: false,
         }
     }
 }

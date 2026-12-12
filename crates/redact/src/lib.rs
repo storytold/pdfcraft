@@ -149,11 +149,11 @@ pub enum RedactError {
     /// doesn't list.
     #[error("the document can't be redacted safely: {0}; the operation was refused")]
     Refused(String),
-    /// Flatten Layers found an optional-content membership dictionary (`/Type /OCMD`, which may
-    /// hold a `/VE` visibility expression). Its visibility depends on several layers at once, so
-    /// merging one of them into the page could change what it shows.
+    /// Flatten Layers found an optional-content membership dictionary (`/Type /OCMD`) it can't
+    /// evaluate: one with a `/VE` visibility expression, an unknown `/P` policy, or `/OCGs`
+    /// entries that aren't layers the document lists.
     #[error(
-        "the document combines layers through a membership dictionary (or a visibility expression), which flattening layers does not resolve; the layers were not flattened"
+        "the document combines layers through a visibility expression, or a membership dictionary whose policy or layers can't be read, which flattening layers does not resolve; the layers were not flattened"
     )]
     LayerMembership,
     /// Flatten Layers can't read a content stream whole, can't tell which layers the names in it

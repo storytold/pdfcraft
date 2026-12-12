@@ -5,8 +5,11 @@
 //! shows it: the default configuration's `/BaseState`, `/ON` and `/OFF`, then its `/AS` usage
 //! rules for the View event in the View category, which give each layer they name its
 //! `/Usage /View /ViewState`, ON or OFF, whatever the lists say (ISO 32000-1 §8.11.4.4). Zoom,
-//! User and Language usage give no state at open, and Print and Export usage is not read, so a
-//! visible layer set not to print prints once merged. Then:
+//! User and Language usage give no state at open. [`flatten_layers_as`] with [`FlattenAs::Printed`]
+//! then applies the rules for the Print event in the Print category, with their `/PrintState`
+//! (§8.11.4.5); otherwise print usage is not read, and a kept layer set not to print
+//! (`/PrintState /OFF`) prints once merged: [`Flattened::not_printing`] names those. Export usage
+//! is not read. A membership dictionary is evaluated by its policy ([`membership`]). Then:
 //!
 //! - hidden layers' content is removed by Remove Hidden Information's page pass
 //!   ([`crate::sanitize`]), and their marked blocks in every other content stream (forms,
@@ -30,9 +33,9 @@
 //!
 //! Refusals leave the document as it was (the work runs on a copy that replaces it on success):
 //!
-//! - a membership dictionary (`/Type /OCMD`, and with it any `/VE` visibility expression), held
-//!   by reference or inline in a property list or an annotation's `/OC`, makes visibility depend
-//!   on several layers at once: [`RedactError::LayerMembership`];
+//! - a membership dictionary it can't evaluate (one with a `/VE` visibility expression, among
+//!   others: [`membership`]), held by reference or inline in a property list or an annotation's
+//!   `/OC`: [`RedactError::LayerMembership`];
 //! - a page whose content can't be read whole: [`RedactError::Unreadable`] (its page number);
 //! - a form or tiling pattern that can't be read whole while its resources can name a layer (its
 //!   `/Properties` holds one, or it has no `/Resources` and may use its page's):
@@ -58,18 +61,32 @@ use pdfcraft_content::{Op, Pieces, serialize_ops};
 use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object, Stream};
 
 use left::refuse_layer_blocks_left;
+use membership::{States, not_printing};
 
 use crate::hidden_block::{Residue, is_show};
-use crate::sanitize::{LayerPass, ListedStates, catalog, content_pass_with, listed_states, sub, view_states};
+use crate::sanitize::{LayerPass, ListedStates, Usage, catalog, content_pass_with, listed_states, sub, usage_states};
 use crate::{RedactError, annots_of};
 
 /// What [`flatten_layers`] did.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Flattened {
     /// Layers listed in `/OCGs` that were visible and are now plain content.
     pub visible: usize,
     /// Layers that were hidden, whose content was removed.
     pub hidden: usize,
+    /// The names of the visible layers kept that were set not to print (`/Usage /Print
+    /// /PrintState /OFF`): their content now prints.
+    pub not_printing: Vec<String>,
+}
+
+/// Which layers [`flatten_layers_as`] keeps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FlattenAs {
+    /// Those shown as the document opens on screen.
+    #[default]
+    Viewed,
+    /// Those shown when it is printed from there.
+    Printed,
 }
 
 /// The annotation flag that hides a widget kept from a hidden layer (ISO 32000-2 §12.5.3).
@@ -83,36 +100,47 @@ const HIDDEN_FLAG: i64 = 2;
 /// On any error `doc` is left as it was: the work runs on a copy (cheap: unchanged objects are
 /// shared) that replaces `doc` only on success.
 pub fn flatten_layers(doc: &mut Document) -> Result<Flattened, RedactError> {
+    flatten_layers_as(doc, FlattenAs::Viewed)
+}
+
+/// [`flatten_layers`], keeping the layers `how` shows.
+///
+/// # Errors
+///
+/// As [`flatten_layers`].
+pub fn flatten_layers_as(doc: &mut Document, how: FlattenAs) -> Result<Flattened, RedactError> {
     let mut work = doc.clone();
-    let done = flatten(&mut work)?;
+    let done = flatten(&mut work, how)?;
     *doc = work;
     Ok(done)
 }
 
-fn flatten(doc: &mut Document) -> Result<Flattened, RedactError> {
+fn flatten(doc: &mut Document, how: FlattenAs) -> Result<Flattened, RedactError> {
     let Some((root, cat)) = catalog(doc) else { return Ok(Flattened::default()) };
     let Some(oc) = sub(doc, &cat, b"OCProperties") else { return Ok(Flattened::default()) };
-    refuse_memberships(doc)?;
-    let hidden = hidden_at_open(doc);
     let listed: HashSet<ObjRef> =
         oc.get(b"OCGs").and_then(|g| doc.resolve(g).as_array().map(|a| a.iter().filter_map(Object::as_ref).collect())).unwrap_or_default();
-    let done = Flattened { visible: listed.difference(&hidden).count(), hidden: listed.intersection(&hidden).count() };
+    let mut states = States { hidden: hidden_at_open(doc, how), listed, hidden_memberships: HashSet::new() };
+    states.read_memberships(doc)?;
+    let hidden = &states;
+    let listed = &states.listed;
+    let done = Flattened {
+        visible: listed.difference(&states.hidden).count(),
+        hidden: listed.intersection(&states.hidden).count(),
+        not_printing: not_printing(doc, listed.difference(&states.hidden).copied()),
+    };
     // Read before the page pass, which drops the resources a page's own content no longer names.
     let drawers = Drawers::read(doc);
-    if !hidden.is_empty() {
+    let off: Vec<ObjRef> = states.hidden.iter().chain(&states.hidden_memberships).copied().collect();
+    if !off.is_empty() {
         // The forms it can't read stay drawn: `unwrap_forms` refuses those that could name a layer.
-        content_pass_with(
-            doc,
-            false,
-            Some(LayerPass { off: hidden.iter().copied().collect(), keep_unreadable_forms: true, keep_hidden_state: true }),
-            true,
-        )?;
+        content_pass_with(doc, false, Some(LayerPass { off, keep_unreadable_forms: true, keep_hidden_state: true }), true)?;
     }
-    clear_xobjects(doc, &hidden)?;
-    unwrap_pages(doc, &hidden)?;
-    unwrap_forms(doc, drawers, &hidden, &listed)?;
-    clear_annotations(doc, &hidden)?;
-    drop_layer_properties(doc, &listed)?;
+    clear_xobjects(doc, hidden)?;
+    unwrap_pages(doc, hidden)?;
+    unwrap_forms(doc, drawers, hidden, listed)?;
+    clear_annotations(doc, hidden)?;
+    drop_layer_properties(doc, listed)?;
     doc.update_dict(root, |d| {
         d.remove(b"OCProperties");
     })?;
@@ -122,11 +150,16 @@ fn flatten(doc: &mut Document) -> Result<Flattened, RedactError> {
 }
 
 /// The layers hidden as the document opens (module docs): those the lists leave off, then each
-/// one a View usage rule names takes its ViewState.
-fn hidden_at_open(doc: &Document) -> HashSet<ObjRef> {
+/// one a View usage rule names takes its ViewState, then, printed, each one a Print usage rule
+/// names its PrintState.
+fn hidden_at_open(doc: &Document, how: FlattenAs) -> HashSet<ObjRef> {
     let Some(ListedStates { all, hidden, d }) = listed_states(doc) else { return HashSet::new() };
     let mut hidden: HashSet<ObjRef> = hidden.into_iter().collect();
-    for (g, on) in view_states(doc, &d, &all, |_| true) {
+    let mut rules = usage_states(doc, &d, &all, Usage::View, |_| true);
+    if how == FlattenAs::Printed {
+        rules.extend(usage_states(doc, &d, &all, Usage::Print, |_| true));
+    }
+    for (g, on) in rules {
         if on {
             hidden.remove(&g);
         } else {
@@ -151,29 +184,14 @@ fn has_name(doc: &Document, d: &Dict, key: &[u8], name: &[u8]) -> bool {
     d.get(key).is_some_and(|t| crate::resolve_chain(doc, t).as_name() == Some(name))
 }
 
-/// Is `o` a layer: a dictionary of `/Type /OCG`, or one `/OCGs` lists?
+/// Is `o` a layer or a membership: a dictionary of `/Type /OCG` or `/OCMD`, or one `/OCGs` lists?
 fn is_layer(doc: &Document, o: &Object, listed: &HashSet<ObjRef>) -> bool {
-    o.as_ref().is_some_and(|r| listed.contains(&r)) || is_type(doc, o, b"OCG")
+    o.as_ref().is_some_and(|r| listed.contains(&r)) || is_type(doc, o, b"OCG") || is_type(doc, o, b"OCMD")
 }
 
-/// Refuses a document holding a membership dictionary as an object of its own, early (direct
-/// ones are refused where they are met).
-fn refuse_memberships(doc: &Document) -> Result<(), RedactError> {
-    for n in doc.object_numbers() {
-        let o = doc.get(ObjRef::new(n, doc.generation(n)));
-        if matches!(&*o, Object::Dict(_)) && is_type(doc, &o, b"OCMD") {
-            return Err(RedactError::LayerMembership);
-        }
-    }
-    Ok(())
-}
-
-/// Whether an `/OC` value names a hidden layer; a membership dictionary is refused.
-fn layer_state(doc: &Document, o: &Object, hidden: &HashSet<ObjRef>) -> Result<bool, RedactError> {
-    if is_type(doc, o, b"OCMD") {
-        return Err(RedactError::LayerMembership);
-    }
-    Ok(o.as_ref().is_some_and(|r| hidden.contains(&r)))
+/// Whether an `/OC` value hides what it marks ([`States::hides`]).
+fn layer_state(doc: &Document, o: &Object, hidden: &States) -> Result<bool, RedactError> {
+    hidden.hides(doc, o)
 }
 
 /// Is `op` a layer's marked-content block: `/OC` with a name or property list, then `BDC`?
@@ -194,7 +212,7 @@ enum Block {
     Span(Dict),
 }
 
-fn block(doc: &Document, op: &Op, props: &Dict, hidden: &HashSet<ObjRef>) -> Result<Block, RedactError> {
+fn block(doc: &Document, op: &Op, props: &Dict, hidden: &States) -> Result<Block, RedactError> {
     // The tag and property list are the last two operands, as the renderer reads them.
     if !op.is("BDC") || op.name_back(1) != Some(b"OC") {
         return Ok(Block::Other);
@@ -279,7 +297,7 @@ impl TextRun {
 
 /// `ops` without their layers' marked blocks: shown ones unwrapped, hidden ones reduced to what
 /// outlives them ([`crate::hidden_block`]).
-fn unwrap_ops(doc: &Document, ops: Vec<Op>, props: &Dict, hidden: &HashSet<ObjRef>) -> Result<Unwrapped, RedactError> {
+fn unwrap_ops(doc: &Document, ops: Vec<Op>, props: &Dict, hidden: &States) -> Result<Unwrapped, RedactError> {
     let mut out = Vec::with_capacity(ops.len());
     // For each open block: is it a shown layer's, whose EMC goes with it?
     let mut open: Vec<bool> = Vec::new();
@@ -342,7 +360,7 @@ fn properties(doc: &Document, resources: Option<&Object>) -> Dict {
 }
 
 /// Each page's content with its layers' blocks unwrapped or removed, stored as one new stream.
-fn unwrap_pages(doc: &mut Document, hidden: &HashSet<ObjRef>) -> Result<(), RedactError> {
+fn unwrap_pages(doc: &mut Document, hidden: &States) -> Result<(), RedactError> {
     for (pi, page) in pdfcraft_model::pages(doc).into_iter().enumerate() {
         let (_, data) = crate::page_streams(doc, &page.dict, pi)?;
         // The pieces are one content stream, which may be split between any two tokens.
@@ -377,7 +395,7 @@ fn may_name_layers(doc: &Document, d: &Dict, listed: &HashSet<ObjRef>) -> bool {
 }
 
 /// Every form, tiling pattern and Type 3 glyph with its layers' blocks unwrapped or removed.
-fn unwrap_forms(doc: &mut Document, mut drawers: Drawers, hidden: &HashSet<ObjRef>, listed: &HashSet<ObjRef>) -> Result<(), RedactError> {
+fn unwrap_forms(doc: &mut Document, mut drawers: Drawers, hidden: &States, listed: &HashSet<ObjRef>) -> Result<(), RedactError> {
     for n in doc.object_numbers() {
         let r = ObjRef::new(n, doc.generation(n));
         let Object::Stream(s) = &*doc.get(r) else { continue };
@@ -542,7 +560,7 @@ impl Drawers {
     /// The `/Properties` the layer names in `ops`, the content of `r` (which has no `/Resources`),
     /// mean where it is drawn ([`Drawers::hidden_target`]). A stream drawn as an annotation's
     /// appearance, where no resources are given, is refused.
-    fn properties(&mut self, doc: &Document, r: ObjRef, ops: &[Op], hidden: &HashSet<ObjRef>) -> Result<Dict, RedactError> {
+    fn properties(&mut self, doc: &Document, r: ObjRef, ops: &[Op], hidden: &States) -> Result<Dict, RedactError> {
         let names: HashSet<&[u8]> =
             ops.iter().filter(|op| op.is("BDC") && op.name_back(1) == Some(b"OC")).filter_map(|op| op.back(0).and_then(Object::as_name)).collect();
         if names.is_empty() {
@@ -564,7 +582,7 @@ impl Drawers {
     /// name it holds means what it names, and one it lacks shows, except in a resource dictionary
     /// a glyph may only inherit, where a lack says nothing. Callers that disagree are refused, and
     /// so is a name none holds, unless every caller is the glyph's own font resources.
-    fn hidden_target(&mut self, doc: &Document, r: ObjRef, name: &[u8], hidden: &HashSet<ObjRef>) -> Result<Option<Object>, RedactError> {
+    fn hidden_target(&mut self, doc: &Document, r: ObjRef, name: &[u8], hidden: &States) -> Result<Option<Object>, RedactError> {
         let refused = RedactError::LayerContentUnreadable(r.num);
         let callers = self.by.get(&r).map_or(&[][..], Vec::as_slice);
         let anywhere = if self.inherits.contains(&r) { self.anywhere.as_slice() } else { &[][..] };
@@ -614,7 +632,7 @@ fn appearances(doc: &Document) -> HashSet<ObjRef> {
 }
 
 /// XObjects in a hidden layer become empty forms, wherever they are drawn; the others lose `/OC`.
-fn clear_xobjects(doc: &mut Document, hidden: &HashSet<ObjRef>) -> Result<(), RedactError> {
+fn clear_xobjects(doc: &mut Document, hidden: &States) -> Result<(), RedactError> {
     for n in doc.object_numbers() {
         let r = ObjRef::new(n, doc.generation(n));
         let Object::Stream(s) = &*doc.get(r) else { continue };
@@ -643,7 +661,7 @@ fn hangs_from(d: &Dict) -> impl Iterator<Item = ObjRef> + '_ {
 
 /// The annotations, by reference, that leave their pages: those in a hidden layer (widgets
 /// excepted), and the pop-ups and replies hanging from one that leaves, however deep.
-fn leaving(doc: &Document, pages: &[pdfcraft_model::Page], hidden: &HashSet<ObjRef>) -> Result<HashSet<ObjRef>, RedactError> {
+fn leaving(doc: &Document, pages: &[pdfcraft_model::Page], hidden: &States) -> Result<HashSet<ObjRef>, RedactError> {
     let mut gone = HashSet::new();
     let mut hanging: HashMap<ObjRef, Vec<ObjRef>> = HashMap::new();
     for p in pages {
@@ -677,7 +695,7 @@ fn leaving(doc: &Document, pages: &[pdfcraft_model::Page], hidden: &HashSet<ObjR
 /// Annotations in a hidden layer leave their page (a widget stays, flagged Hidden), with the
 /// pop-ups and replies of those that leave; the others lose `/OC`, and any `/Popup` or `/IRT`
 /// naming one that left.
-fn clear_annotations(doc: &mut Document, hidden: &HashSet<ObjRef>) -> Result<(), RedactError> {
+fn clear_annotations(doc: &mut Document, hidden: &States) -> Result<(), RedactError> {
     let pages = pdfcraft_model::pages(doc);
     let gone = leaving(doc, &pages, hidden)?;
     for p in pages {
@@ -798,6 +816,7 @@ fn drop_layer_properties(doc: &mut Document, listed: &HashSet<ObjRef>) -> Result
 }
 
 mod left;
+mod membership;
 
 #[cfg(test)]
 mod tests;

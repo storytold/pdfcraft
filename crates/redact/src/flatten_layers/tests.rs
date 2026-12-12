@@ -119,7 +119,7 @@ fn merged_as_expected(doc: &Document) {
 #[test]
 fn only_the_visible_layers_count_as_flattened() {
     let mut doc = layered("", Vec::new());
-    assert_eq!(flatten_layers(&mut doc).unwrap(), Flattened { visible: 1, hidden: 1 });
+    assert_eq!(flatten_layers(&mut doc).unwrap(), Flattened { visible: 1, hidden: 1, ..Default::default() });
 }
 
 #[test]
@@ -170,9 +170,9 @@ fn xobjects_and_annotations_leave_their_layers() {
 }
 
 #[test]
-fn a_membership_dictionary_refuses_and_changes_nothing() {
+fn a_visibility_expression_refuses_and_changes_nothing() {
     // The page's properties also name a membership dictionary of the visible layer (7).
-    let mut doc = layered("", vec![b"<< /Type /OCMD /OCGs [5 0 R] >>".to_vec()]);
+    let mut doc = layered("", vec![b"<< /Type /OCMD /OCGs [5 0 R] /VE [/Not 6 0 R] >>".to_vec()]);
     doc.update_dict(ObjRef::new(3, 0), |p| {
         let mut res = p.get(b"Resources").and_then(Object::as_dict).cloned().unwrap();
         let mut props = res.get(b"Properties").and_then(Object::as_dict).cloned().unwrap();
@@ -205,14 +205,14 @@ fn a_document_without_layers_is_left_as_it_is() {
 }
 
 #[test]
-fn an_inline_membership_refuses_and_changes_nothing() {
-    // In the page's content, as a property list of its own.
-    let inline = Layered { contents: stream("", b"/OC << /Type /OCMD >> BDC 2 2 m 3 3 l S EMC"), ..Default::default() };
+fn an_inline_visibility_expression_refuses_and_changes_nothing() {
+    // In the page's content, as a property list of its own, showing its content.
+    let inline = Layered { contents: stream("", b"/OC << /Type /OCMD /VE [/Not 6 0 R] >> BDC 2 2 m 3 3 l S EMC"), ..Default::default() };
     refused_unchanged(inline.build(), |e| matches!(e, RedactError::LayerMembership));
     // As an annotation's /OC: met only after the page's hidden layer was already removed.
     let annot = Layered {
         page_extra: "/Annots [7 0 R]",
-        extra: vec![b"<< /Type /Annot /Subtype /Square /Rect [0 0 10 10] /OC << /Type /OCMD /OCGs [6 0 R] >> >>".to_vec()],
+        extra: vec![b"<< /Type /Annot /Subtype /Square /Rect [0 0 10 10] /OC << /Type /OCMD /OCGs [6 0 R] /VE 6 0 R >> >>".to_vec()],
         ..Default::default()
     };
     refused_unchanged(annot.build(), |e| matches!(e, RedactError::LayerMembership));
@@ -307,7 +307,7 @@ fn replies_to_a_hidden_comment_leave_and_dangling_popups_are_dropped() {
 #[test]
 fn base_state_off_hides_the_layers_not_turned_on() {
     let mut doc = Layered { d: "<< /BaseState /OFF /ON [5 0 R] >>", ..Default::default() }.build();
-    assert_eq!(flatten_layers(&mut doc).unwrap(), Flattened { visible: 1, hidden: 1 });
+    assert_eq!(flatten_layers(&mut doc).unwrap(), Flattened { visible: 1, hidden: 1, ..Default::default() });
     merged_as_expected(&doc);
 }
 
@@ -319,7 +319,7 @@ fn a_view_usage_rule_hides_a_layer_set_off_on_screen() {
         ..Default::default()
     }
     .build();
-    assert_eq!(flatten_layers(&mut doc).unwrap(), Flattened { visible: 1, hidden: 1 });
+    assert_eq!(flatten_layers(&mut doc).unwrap(), Flattened { visible: 1, hidden: 1, ..Default::default() });
     merged_as_expected(&doc);
 }
 
@@ -366,7 +366,7 @@ fn an_unreadable_form_refuses_only_when_it_can_name_a_layer() {
         matches!(e, RedactError::LayerContentUnreadable(7))
     });
     let mut plain_form = Layered { d: "<< >>", extra: vec![form("<< >>")], ..Default::default() }.build();
-    assert_eq!(flatten_layers(&mut plain_form).unwrap(), Flattened { visible: 2, hidden: 0 });
+    assert_eq!(flatten_layers(&mut plain_form).unwrap(), Flattened { visible: 2, hidden: 0, ..Default::default() });
 }
 
 #[test]
@@ -379,7 +379,7 @@ fn a_view_usage_rule_shows_a_layer_the_lists_leave_off() {
     ] {
         let draft = "<< /Type /OCG /Name (DraftLayer) /Usage << /View << /ViewState /ON >> >> >>";
         let mut doc = Layered { d, draft, ..Default::default() }.build();
-        assert_eq!(flatten_layers(&mut doc).unwrap(), Flattened { visible: 2, hidden: 0 }, "{d}");
+        assert_eq!(flatten_layers(&mut doc).unwrap(), Flattened { visible: 2, hidden: 0, ..Default::default() }, "{d}");
         let ops = page_ops(&doc);
         assert!(ops.iter().any(|o| o == "10 10 l") && ops.iter().any(|o| o == "9 9 l"), "{d}: {ops:?}");
     }
@@ -390,7 +390,7 @@ fn an_unreadable_form_in_no_layer_stays_drawn_while_a_hidden_layer_goes() {
     let form = stream("/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Filter /FlateDecode /Resources << >>", b"not flate");
     let contents = stream("", b"5 5 m 6 6 l S /OC /L1 BDC 0 0 m 10 10 l S EMC /OC /L2 BDC 1 1 m 9 9 l S EMC /Fm Do");
     let mut doc = Layered { extra_res: "/XObject << /Fm 7 0 R >>", contents, extra: vec![form], ..Default::default() }.build();
-    assert_eq!(flatten_layers(&mut doc).unwrap(), Flattened { visible: 1, hidden: 1 });
+    assert_eq!(flatten_layers(&mut doc).unwrap(), Flattened { visible: 1, hidden: 1, ..Default::default() });
     merged_as_expected(&doc);
     let (_, saved) = saved(&doc);
     assert!(page_ops(&saved).iter().any(|o| o == "/Fm Do"), "the form in no layer is still drawn: {:?}", page_ops(&saved));
@@ -936,4 +936,87 @@ fn an_undecodable_form_that_can_name_no_layer_stays() {
     let fm = sub(&saved, &res, b"XObject").and_then(|x| x.get(b"Fm").cloned());
     let kept = fm.map(|f| saved.resolve(&f));
     assert!(matches!(kept.as_deref(), Some(Object::Stream(s)) if has_name(&saved, &s.dict, b"Filter", b"NoSuchDecode")), "{kept:?}");
+}
+
+/// A page drawing, besides the default layers, `7 7 l` in membership `member` (object 7) and
+/// `8 8 l` in the same membership written inline, with Notes (5) on and Draft (6) off.
+fn membership(member: &str) -> Document {
+    membership_in(Layered::default(), member)
+}
+
+/// [`membership`] over `base`'s layers and configuration.
+fn membership_in(base: Layered, member: &str) -> Document {
+    let inline = format!("/OC {member} BDC 0 0 m 8 8 l S EMC");
+    let content = format!("/OC /L1 BDC 0 0 m 10 10 l S EMC /OC /L2 BDC 1 1 m 9 9 l S EMC /OC /M BDC 0 0 m 7 7 l S EMC {inline}");
+    let contents = stream("", content.as_bytes());
+    Layered { props: "<< /L1 5 0 R /L2 6 0 R /M 7 0 R >>", contents, extra: vec![member.as_bytes().to_vec()], ..base }.build()
+}
+
+#[test]
+fn a_membership_shows_its_content_as_its_policy_says() {
+    for (p, shown) in [("", true), ("/P /AnyOn", true), ("/P /AnyOff", true), ("/P /AllOn", false), ("/P /AllOff", false)] {
+        let mut doc = membership(&format!("<< /Type /OCMD /OCGs [5 0 R 6 0 R] {p} >>"));
+        flatten_layers(&mut doc).unwrap();
+        let (bytes, doc) = saved(&doc);
+        let ops = page_ops(&doc);
+        for line in ["7 7 l", "8 8 l"] {
+            assert_eq!(ops.iter().any(|o| o == line), shown, "{p}: {line} in {ops:?}");
+        }
+        merged_as_expected(&doc);
+        assert!(!has(&bytes, b"/OCMD"), "{p}: no membership is left");
+    }
+}
+
+#[test]
+fn null_members_are_ignored_and_a_membership_without_layers_shows() {
+    for ocgs in ["/OCGs null", "/OCGs []", "/OCGs [null]", "/OCGs [6 0 R null]"] {
+        let mut doc = membership(&format!("<< /Type /OCMD {ocgs} /P /AnyOff >>"));
+        flatten_layers(&mut doc).unwrap();
+        assert!(page_ops(&doc).iter().any(|o| o == "7 7 l"), "{ocgs}");
+    }
+}
+
+#[test]
+fn a_membership_that_cant_be_evaluated_refuses() {
+    // An unknown policy, a member no layer list holds, and a deleted member the page pass would
+    // count as on, which here would turn its verdict.
+    for m in ["/OCGs [5 0 R] /P /Most", "/OCGs [8 0 R]", "/OCGs [6 0 R 99 0 R] /P /AllOff"] {
+        let mut doc = membership(&format!("<< /Type /OCMD {m} >>"));
+        if m.contains("8 0 R") {
+            doc = Layered {
+                props: "<< /M 7 0 R >>",
+                contents: stream("", b"/OC /M BDC 0 0 m 7 7 l S EMC"),
+                extra: vec![format!("<< /Type /OCMD {m} >>").into_bytes(), b"<< /Type /OCG /Name (Unlisted) >>".to_vec()],
+                ..Default::default()
+            }
+            .build();
+        }
+        refused_unchanged(doc, |e| matches!(e, RedactError::LayerMembership));
+    }
+}
+
+/// Notes (5) on and Draft (6) on, Draft set not to print, by a Print rule too when `rule`.
+fn draft_not_printing(rule: bool) -> Layered {
+    let d = if rule { "<< /AS [<< /Event /Print /Category [/Print] /OCGs [6 0 R] >>] >>" } else { "<< >>" };
+    Layered { d, draft: "<< /Type /OCG /Name (DraftLayer) /Usage << /Print << /PrintState /OFF >> >> >>", ..Default::default() }
+}
+
+#[test]
+fn all_on_over_two_visible_layers_flattens_and_names_the_layer_not_printing() {
+    let mut doc = membership_in(draft_not_printing(false), "<< /Type /OCMD /OCGs [5 0 R 6 0 R] /P /AllOn >>");
+    let done = flatten_layers(&mut doc).unwrap();
+    assert_eq!(done.not_printing, ["DraftLayer"], "the kept layer set not to print is named");
+    let ops = page_ops(&doc);
+    assert!(["7 7 l", "8 8 l", "9 9 l", "10 10 l"].iter().all(|l| ops.iter().any(|o| o == l)), "{ops:?}");
+}
+
+#[test]
+fn flattened_as_printed_drops_a_layer_set_not_to_print() {
+    let mut viewed = draft_not_printing(true).build();
+    assert_eq!(flatten_layers(&mut viewed).unwrap().not_printing, ["DraftLayer"]);
+    assert!(page_ops(&viewed).iter().any(|o| o == "9 9 l"));
+    let mut printed = draft_not_printing(true).build();
+    let done = flatten_layers_as(&mut printed, FlattenAs::Printed).unwrap();
+    assert_eq!((done.hidden, done.not_printing.len()), (1, 0), "{done:?}");
+    merged_as_expected(&printed);
 }
