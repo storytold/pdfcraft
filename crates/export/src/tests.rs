@@ -43,7 +43,7 @@ fn many_distinct_colours_are_exported_with_bounded_page_mapping() {
     assert!(out.contains("\\cf3000 ") || out.contains("\\cf3000\\"), "the last colour has the last slot");
 }
 
-fn page() -> Page {
+pub(crate) fn page() -> Page {
     let b = |t: &str, y: f64, size: f64, bold: bool| Block {
         text: t.into(),
         rect: [72.0, y, 500.0, y + size],
@@ -537,7 +537,7 @@ fn rtf_keeps_pages_without_text() {
 }
 
 /// A 3-column table with a spanning header row and a hole in the last row.
-fn table_page() -> Page {
+pub(crate) fn table_page() -> Page {
     let cell = |t: &str, x: f64, y: f64, w: f64| Block {
         text: t.into(),
         rect: [x, y, x + w, y + 12.0],
@@ -1740,4 +1740,86 @@ fn checked_rtf_reports_omitted_pictures_once_per_page_without_dropping_text() {
     assert_eq!(omitted, [0, 2]);
     assert!(output.contains("Surviving last-page text"));
     assert_eq!(output, crate::rtf_with_title(&pages, "Partial"));
+}
+
+/// A GitHub README printed to PDF from a browser, as its text blocks come out of the page: summary
+/// paragraphs set 1.5 lines apart that wrap onto a second line, and a table whose headings are
+/// centred over their columns and whose cells wrap, one of them onto a line in two fonts.
+pub(crate) fn readme_page() -> Page {
+    let b = |x0: f64, y0: f64, x1: f64, y1: f64, size: f64, bold: bool, text: &str| Block {
+        text: text.into(),
+        rect: [x0, y0, x1, y1],
+        size,
+        bold,
+        italic: false,
+        color: [0.0; 3],
+        rotation: 0.0,
+        space_around: [false; 2],
+    };
+    Page {
+        width: 612.0,
+        height: 792.0,
+        blocks: vec![
+            b(27.7, 713.7, 299.6, 734.7, 21.0, true, "Intrusion Detection System"),
+            b(27.7, 525.6, 82.0, 536.1, 10.5, true, "Summary:"),
+            b(
+                81.8,
+                525.6,
+                576.6,
+                536.1,
+                10.5,
+                false,
+                "The dashboard shows live alerts grouped by severity, the top talkers on the network over the last hour, and",
+            ),
+            b(27.7, 509.8, 359.8, 520.3, 10.5, false, "the rule hits per sensor, refreshed every five seconds from the collector."),
+            b(27.7, 273.9, 67.1, 289.6, 15.7, true, "Code"),
+            b(47.0, 222.6, 83.7, 248.8, 10.5, true, "Module (file)"),
+            b(128.2, 222.6, 215.1, 248.8, 10.5, true, "What it does and where it runs"),
+            b(390.7, 238.3, 433.9, 248.8, 10.5, true, "Example"),
+            b(38.2, 197.4, 92.4, 207.9, 9.0, false, "capture.py"),
+            b(112.7, 165.6, 223.6, 207.6, 10.5, false, "Reads packets from the interface on every sensor"),
+            b(250.9, 181.6, 527.3, 207.9, 9.0, false, "sniff(iface=\"eth0\", prn=handle_packet, store=False)"),
+            b(38.2, 140.4, 87.0, 150.9, 9.0, false, "engine.py"),
+            b(112.7, 124.3, 229.4, 150.6, 10.5, false, "Scores each flow against the rules"),
+            b(250.9, 124.6, 489.3, 150.9, 9.0, false, "score = sum(rule.weight for rule in rules if rule.matches(flow))"),
+            b(38.2, 99.1, 87.0, 109.6, 9.0, false, "notify.py"),
+            b(112.7, 98.8, 230.0, 109.3, 10.5, false, "Sends an e-mail per alert"),
+            b(112.7, 83.4, 134.4, 93.9, 9.0, false, "<br>"),
+            b(134.4, 83.1, 163.0, 93.6, 10.5, false, "batch"),
+            b(250.9, 83.4, 516.4, 109.6, 9.0, false, "send(to=admins, body=render(alert))"),
+        ],
+        images: Vec::new(),
+        background: None,
+        rules: Vec::new(),
+    }
+}
+
+/// A paragraph that wraps at 1.5 lines apart (a space between its lines of exactly half the font
+/// size, which rounding makes a little more) is one paragraph, not one per line.
+#[test]
+fn a_paragraph_set_one_and_a_half_lines_apart_stays_one_paragraph() {
+    let md = markdown(&[readme_page()]);
+    assert!(
+        md.contains(
+            "the top talkers on the network over the last hour, and the rule hits per sensor, refreshed every five seconds from the collector."
+        ),
+        "{md}"
+    );
+}
+
+/// A table's headings centred over their columns are its first row, and a cell whose text wraps
+/// (onto a line beside a taller cell, and in two fonts there) keeps all of it, in order.
+#[test]
+fn centred_headings_and_wrapped_cells_stay_in_their_table() {
+    let md = markdown(&[readme_page()]);
+    let table = [
+        "| **Module (file)** | **What it does and where it runs** | **Example** |",
+        "| --- | --- | --- |",
+        "| capture.py | Reads packets from the interface on every sensor | sniff(iface=\"eth0\", prn=handle\\_packet, store=False) |",
+        "| engine.py | Scores each flow against the rules | score = sum(rule.weight for rule in rules if rule.matches(flow)) |",
+        "| notify.py | Sends an e-mail per alert \\<br\\> batch | send(to=admins, body=render(alert)) |",
+    ]
+    .join("\n");
+    assert!(md.contains(&table), "{md}");
+    assert!(md.trim_end().ends_with("render(alert)) |"), "nothing of the table is left after it: {md}");
 }

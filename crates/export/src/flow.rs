@@ -30,6 +30,16 @@ const ONE_LINE: f64 = 1.6;
 /// they still follow each other within a paragraph: more is paragraph spacing.
 const LINE_GAP: f64 = 0.5;
 
+/// Lines this far apart, top to top (as a multiple of the font size, plus [`PITCH_ROUNDING`]
+/// points), are a paragraph's however tall their boxes: a web page printed to PDF (a GitHub
+/// README) sets its text 1.5 lines apart, a space of exactly [`LINE_GAP`] between boxes as tall
+/// as the font size, which their rounded coordinates make a little more. A contents page's
+/// entries two-thirds of a line apart stay apart.
+const LINE_PITCH: f64 = 1.5;
+
+/// What the coordinates' rounding may add to [`LINE_PITCH`] (points).
+const PITCH_ROUNDING: f64 = 0.25;
+
 /// How close to the right edge of the page's text a full line ends: within this many times the
 /// font size, or this fraction of the text's width, whichever is more (a ragged line ends short
 /// of the edge by up to a long word).
@@ -227,5 +237,6 @@ fn wraps_into(prev: &[Run], next: &[Run], [left, right]: [f64; 2]) -> bool {
     let same_left = (b.rect[0] - line_left).abs() <= SAME_LEFT;
     // Just below: no paragraph space between the two lines.
     let gap = a.rect[1] - b.rect[3];
-    full && same_left && (-LINE_GAP * size..=LINE_GAP * size).contains(&gap)
+    let pitch = a.rect[3] - b.rect[3];
+    full && same_left && ((-LINE_GAP * size..=LINE_GAP * size).contains(&gap) || (gap >= 0.0 && pitch <= LINE_PITCH * size + PITCH_ROUNDING))
 }
