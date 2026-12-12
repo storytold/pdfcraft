@@ -128,6 +128,100 @@ fn clip(rect: [f32; 4], to: Option<RectF>) -> [f32; 4] {
     if clipped[0] < clipped[2] && clipped[1] < clipped[3] { clipped } else { rect }
 }
 
+/// Widen each detected word box over ink right beside it on the same row, within about half a
+/// word height of its left or right edge and in the middle of its height, that no other word
+/// box covers. A narrow leading `1.` or `-` set a little apart is a small connected region the
+/// detector drops (under `TextDetectorParams::min_area`), so the neighbour's box starts past it
+/// and the recogniser never sees it; widening the box over the ink lets it be read. Nothing
+/// changes where there is no such ink.
+fn widen_over_ink(words: &mut [RotatedRect], rgb: &[u8], width: u32, height: u32) {
+    if words.is_empty() {
+        return;
+    }
+    let area = (width as usize).saturating_mul(height as usize);
+    let channels = if rgb.len() == area { 1 } else { 3 };
+    let is_ink = |x: f32, y: f32| -> bool {
+        let xi = x.round() as i64;
+        let yi = y.round() as i64;
+        if xi < 0 || yi < 0 || xi >= width as i64 || yi >= height as i64 {
+            return false;
+        }
+        let i = (yi as usize) * width as usize + xi as usize;
+        if channels == 3 {
+            let lum = rgb[i * 3] as u32 * 77 + rgb[i * 3 + 1] as u32 * 150 + rgb[i * 3 + 2] as u32 * 29;
+            lum < 128 * 256
+        } else {
+            rgb[i] < 128
+        }
+    };
+    // First pass (immutable): for each box, the (left, right) extension over ink beside it,
+    // judged against the original boxes. Computed before any box is widened so the coverage
+    // check is stable.
+    let exts: Vec<(f32, f32)> = words
+        .iter()
+        .enumerate()
+        .map(|(i, w)| {
+            let up = w.up_axis();
+            // The reading direction is perpendicular to the up axis; its sign only flips which
+            // physical side is "left" vs "right", and both are searched.
+            let across = up.perpendicular();
+            let center = w.center();
+            let h = w.height();
+            let wdt = w.width();
+            let half = 0.5 * h;
+            let band = (0.15 * h).max(2.0);
+            // The point `u` along the up axis and `a` along the reading direction.
+            let pt = |u: f32, a: f32| -> (f32, f32) { (center.x + up.x * u + across.x * a, center.y + up.y * u + across.y * a) };
+            // Ink on the middle band at reading-offset `a`, not covered by any other word box.
+            let ink_at = |a: f32| -> bool {
+                let mut u = -band;
+                while u <= band {
+                    let (x, y) = pt(u, a);
+                    if is_ink(x, y) && !words.iter().enumerate().any(|(j, b)| j != i && b.contains(rten_imageproc::PointF::from_yx(y, x))) {
+                        return true;
+                    }
+                    u += 2.0;
+                }
+                false
+            };
+            // The leftmost (most negative) reading offset with ink, within `half` of the left edge.
+            let mut left_a = -wdt / 2.0;
+            let mut a = -wdt / 2.0 - half;
+            while a <= -wdt / 2.0 {
+                if ink_at(a) {
+                    left_a = a.min(left_a);
+                }
+                a += 1.0;
+            }
+            // The rightmost (most positive) reading offset with ink, within `half` of the right edge.
+            let mut right_a = wdt / 2.0;
+            let mut a = wdt / 2.0;
+            while a <= wdt / 2.0 + half {
+                if ink_at(a) {
+                    right_a = a.max(right_a);
+                }
+                a += 1.0;
+            }
+            (-wdt / 2.0 - left_a, right_a - wdt / 2.0)
+        })
+        .collect();
+    // Second pass (mutable): apply the extensions.
+    for (i, w) in words.iter_mut().enumerate() {
+        let (left_ext, right_ext) = exts[i];
+        if left_ext > 0.0 || right_ext > 0.0 {
+            let up = w.up_axis();
+            let across = up.perpendicular();
+            let center = w.center();
+            let wdt = w.width();
+            let h = w.height();
+            let new_w = wdt + left_ext + right_ext;
+            let shift = (right_ext - left_ext) / 2.0;
+            let new_center = rten_imageproc::PointF::from_yx(center.y + across.y * shift, center.x + across.x * shift);
+            *w = RotatedRect::new(new_center, up, new_w, h);
+        }
+    }
+}
+
 /// A loaded recogniser. Loading takes a moment; keep one and reuse it.
 pub struct Ocr {
     engine: ocrs::OcrEngine,
@@ -186,7 +280,8 @@ impl Ocr {
         let err = |e: &dyn std::fmt::Display| OcrError::Recognize(e.to_string());
         let source = ocrs::ImageSource::from_bytes(&rgb, (width, height)).map_err(|e| err(&e))?;
         let input = self.engine.prepare_input(source).map_err(|e| err(&e))?;
-        let found = self.detect_words(&rgb, width, height, &input)?;
+        let mut found = self.detect_words(&rgb, width, height, &input)?;
+        widen_over_ink(&mut found, &rgb, width, height);
         let mut lines = self.engine.find_text_lines(&input, &found);
         let before: Vec<Option<RectF>> = lines.iter_mut().map(|l| pad_line(l)).collect();
         let read = self.engine.recognize_text(&input, &lines).map_err(|e| err(&e))?;
@@ -304,6 +399,40 @@ mod tests {
     use rten_imageproc::{PointF, Vec2};
 
     use super::*;
+
+    /// A narrow leading `1` (or minus) set a little apart is a small connected region the
+    /// detector drops; widening the neighbour's box over it lets the recogniser read it. Here
+    /// the `1` is ink right beside the word (in the middle of its height, within half a word
+    /// height of its left edge, not covered by another box), so the box widens over it; ink
+    /// far beyond that band is not widened over.
+    #[test]
+    fn widen_over_ink_pulls_in_a_narrow_leading_stroke() {
+        let (w, h) = (200u32, 100u32);
+        let word = || RotatedRect::new(PointF::from_yx(50.0, 120.0), Vec2::from_yx(1.0, 0.0), 80.0, 40.0);
+        let ink = |rgb: &mut Vec<u8>, x0: u32, x1: u32, y0: u32, y1: u32| {
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let i = ((y as usize) * w as usize + x as usize) * 3;
+                    rgb[i..i + 3].copy_from_slice(&[0, 0, 0]);
+                }
+            }
+        };
+        // 1. Ink right beside the left edge (a narrow `1`), in the middle of the height:
+        //    the box widens over it and keeps its centre.
+        let mut rgb = vec![255u8; (w * h * 3) as usize];
+        ink(&mut rgb, 65, 71, 45, 56);
+        let mut words = vec![word()];
+        widen_over_ink(&mut words, &rgb, w, h);
+        assert!(words[0].contains(PointF::from_yx(50.0, 67.0)), "widens over the 1");
+        assert!(words[0].contains(PointF::from_yx(50.0, 120.0)), "keeps its centre");
+        // 2. Ink far beyond the band (more than half a word height from the edge): unchanged.
+        let mut rgb2 = vec![255u8; (w * h * 3) as usize];
+        ink(&mut rgb2, 10, 16, 45, 56);
+        let mut words2 = vec![word()];
+        widen_over_ink(&mut words2, &rgb2, w, h);
+        assert!(!words2[0].contains(PointF::from_yx(50.0, 13.0)), "does not widen over far ink");
+        assert!((words2[0].width() - 80.0).abs() < 1e-3, "width unchanged");
+    }
 
     /// A found line is widened by fractions of its word height: every word above and below, the
     /// first and the last word along the line; the box returned is the line's before.
