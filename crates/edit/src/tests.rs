@@ -17478,6 +17478,377 @@ fn unicode_row_breaks_break_the_row_instead_of_needing_a_glyph() {
     }
 }
 
+/// A page of Chrome-style runs, and its twin without the marks. Each run is where it starts (when
+/// it starts a row), its `/ActualText` (none for a run read from its glyphs) and the string it
+/// shows. The twin's `/ActualText` is the same without U+202D, U+202C and U+200B, so both draw the
+/// same glyphs and only the marks differ.
+type ChromeRuns<'a> = &'a [(Option<(f64, f64)>, Option<&'a str>, &'a str)];
+
+fn chrome_page(marked: bool, runs: ChromeRuns) -> Document {
+    let mut content = String::from("BT /F1 12 Tf ");
+    for (at, said, shown) in runs {
+        if let Some((x, y)) = at {
+            content.push_str(&format!("1 0 0 1 {x} {y} Tm "));
+        }
+        match said {
+            Some(said) => {
+                let said: String =
+                    if marked { (*said).to_owned() } else { said.chars().filter(|c| !matches!(c, '\u{202D}' | '\u{202C}' | '\u{200B}')).collect() };
+                let hex: String = said.encode_utf16().map(|u| format!("{u:04X}")).collect();
+                content.push_str(&format!("/Span <</ActualText <FEFF{hex}>>> BDC {shown} Tj EMC "));
+            }
+            None => content.push_str(&format!("{shown} Tj ")),
+        }
+    }
+    content.push_str("ET");
+    text_page(&content)
+}
+
+/// What editing reads from a page: each line's text and box, and each paragraph's texts, spans,
+/// rows and lines.
+type Read = (Vec<(String, [i64; 4])>, Vec<(String, String, String, text::RunSources, Vec<Vec<usize>>, Vec<usize>)>);
+
+fn chrome_read(doc: &Document) -> Read {
+    let lines = text::text_lines(doc, 0).unwrap().into_iter().map(|l| (l.text, l.rect.map(|v| (v * 10.0).round() as i64))).collect();
+    let blocks = text::text_blocks(doc, 0).unwrap().into_iter().map(|b| (b.text, b.editor_text, b.reflow_text, b.spans, b.rows, b.lines)).collect();
+    (lines, blocks)
+}
+
+/// Chrome's PDFs (Google Docs exports among them) wrap every run's `/ActualText` in U+202D
+/// LEFT-TO-RIGHT OVERRIDE ... U+202C POP DIRECTIONAL FORMATTING. The text read for editing leaves
+/// them (and zero-width characters) out, so every text editing reads is as it is on the same page
+/// without them: lines, paragraphs, their spans, rows and the text a width change reflows. That
+/// holds where a mark used to shield a row's trailing space from the trim, sat after a hyphen at a
+/// row's end, made up a run of its own over a space glyph (as Chrome writes it), or filled a row.
+#[test]
+fn chrome_marks_are_read_as_if_they_were_not_there() {
+    let fixtures: [(&str, ChromeRuns); 6] = [
+        (
+            "runs",
+            &[
+                (Some((72.0, 700.0)), Some("\u{202D}Hello \u{202C}"), "(Hello )"),
+                (None, Some("\u{202D}world\u{202C}"), "(world)"),
+                (Some((72.0, 686.0)), Some("\u{202D}again\u{202C}"), "(again)"),
+            ],
+        ),
+        (
+            "marks on space glyphs",
+            &[(Some((72.0, 700.0)), Some("\u{202D}"), "( )"), (Some((72.0, 700.0)), None, "(Hello world)"), (None, Some("\u{202C}"), "( )")],
+        ),
+        (
+            "space before the closing mark",
+            &[
+                (Some((72.0, 700.0)), Some("\u{202D}Hello world \u{202C}"), "(Hello world )"),
+                (Some((72.0, 686.0)), Some("\u{202D}again\u{202C}"), "(again)"),
+            ],
+        ),
+        (
+            "hyphen before the closing mark",
+            &[(Some((72.0, 700.0)), Some("\u{202D}exam-\u{202C}"), "(exam-)"), (Some((72.0, 686.0)), Some("\u{202D}ple\u{202C}"), "(ple)")],
+        ),
+        ("zero-width space", &[(Some((72.0, 700.0)), Some("Hello\u{200B} world"), "(Hello world)")]),
+        (
+            "a row of marks",
+            &[
+                (Some((72.0, 700.0)), Some("\u{202D}Hello\u{202C}"), "(Hello)"),
+                (Some((72.0, 686.0)), Some("\u{202D}\u{202C}"), "( )"),
+                (Some((72.0, 672.0)), Some("\u{202D}again\u{202C}"), "(again)"),
+            ],
+        ),
+    ];
+    let marked = |text: &str| text.contains(['\u{202D}', '\u{202C}', '\u{200B}']);
+    for (name, runs) in fixtures {
+        let read = chrome_read(&chrome_page(true, runs));
+        for (text, _) in &read.0 {
+            assert!(!marked(text), "{name}: line {text:?}");
+        }
+        for (text, editor, reflow, ..) in &read.1 {
+            assert!(!marked(text) && !marked(editor) && !marked(reflow), "{name}: paragraph {text:?} / {editor:?} / {reflow:?}");
+        }
+        assert_eq!(read, chrome_read(&chrome_page(false, runs)), "{name}: read with the marks, then without");
+    }
+}
+
+/// Right-to-left `/ActualText` keeps its bidi controls (shaping it in the paragraph's own font
+/// orders it with them); a Latin run beside it still loses its own.
+#[test]
+fn right_to_left_actual_text_keeps_its_bidi_controls() {
+    let doc = chrome_page(
+        true,
+        &[(Some((72.0, 700.0)), Some("\u{202D}Hello\u{202C}"), "(Hello)"), (Some((72.0, 650.0)), Some("\u{202B}שלום\u{202C}"), "(abcd)")],
+    );
+    let lines: Vec<String> = text::text_lines(&doc, 0).unwrap().into_iter().map(|l| l.text).collect();
+    assert!(lines.iter().any(|l| l == "Hello"), "{lines:?}");
+    assert!(lines.iter().any(|l| l.contains('\u{202B}') && l.contains("שלום")), "{lines:?}");
+}
+
+/// A Unicode chart draws a box for each format character it lists, with that character as the
+/// box's `/ActualText` (PDFBOX-2294's TaroUTR50SortedList112.pdf, U+2060 to U+2069), right after
+/// the label. A glyph that draws something keeps its text, so the box is never a run with no text
+/// that joins the label's line and goes with an edit of it: the edit keeps the box, or is refused
+/// as before for the character no font draws. A mark over a blank glyph (Google Docs puts U+200B
+/// on a space) is still left out.
+#[test]
+fn a_glyph_drawn_for_a_format_character_keeps_its_text() {
+    let chart = "BT /F1 12 Tf 1 0 0 1 72 700 Tm (R 2060) Tj /F2 12 Tf /Span <</ActualText <FEFF2060>>> BDC (a) Tj EMC \
+                 /F1 12 Tf ( .. 2064) Tj /F2 12 Tf /Span <</ActualText <FEFF2064>>> BDC (a) Tj EMC ET \
+                 BT /F1 12 Tf 1 0 0 1 72 650 Tm /Span <</ActualText <FEFF200B>>> BDC ( ) Tj EMC (Item) Tj ET";
+    let doc = text_page(chart);
+    let boxes = |doc: &Document| page_content(doc).matches("(a) Tj").count();
+    assert_eq!(boxes(&doc), 2);
+    let (index, label) =
+        text::text_blocks(&doc, 0).unwrap().into_iter().enumerate().find(|(_, b)| b.editor_text.contains("2060")).expect("the label paragraph");
+    let mut edited = doc.clone();
+    match text::rewrite_block(&mut edited, 0, index, Some(&label.editor_text.replacen("2060", "2061", 1)), &text::BlockStyle::default()) {
+        Ok(_) => {
+            let edited = reopen(&edited);
+            assert_eq!(boxes(&edited), 2, "an edit of the label keeps both boxes: {:?} -> {}", label.editor_text, page_content(&edited));
+        }
+        Err(e) => assert!(e.to_string().contains("U+2060"), "refused only for the box's character: {e}"),
+    }
+    let lines: Vec<String> = text::text_lines(&doc, 0).unwrap().into_iter().map(|l| l.text).collect();
+    for (mark, name) in [('\u{2060}', "U+2060"), ('\u{2064}', "U+2064")] {
+        assert!(lines.iter().any(|l| l.contains(mark)), "the {name} box keeps its text: {lines:?}");
+    }
+    assert!(lines.iter().any(|l| l.trim() == "Item"), "the zero-width space over a space glyph is left out: {lines:?}");
+}
+
+/// One `/ActualText` span can hold letters and a box drawn for a format character ("Rx" and a
+/// box for U+2060). The span draws more glyphs than its letters account for, so it keeps the
+/// mark, and an edit of its line keeps the box or is refused as before; it never drops the box.
+/// Inside Chrome's pair the span keeps the box's mark but not the pair, unless the text is
+/// right-to-left, which keeps its bidi controls. A span with no glyph to
+/// spare still loses its marks, and so does Chrome's pair around a run whose accent is a glyph of
+/// its own.
+#[test]
+fn a_span_that_draws_a_box_beside_its_letters_keeps_the_boxs_text() {
+    let page = "BT /F1 12 Tf 1 0 0 1 72 700 Tm (Label ) Tj /Span <</ActualText <FEFF005200782060>>> BDC (Rx) Tj /F2 12 Tf (a) Tj EMC ET \
+                BT /F1 12 Tf 1 0 0 1 72 650 Tm /Span <</ActualText <FEFF00520078200B>>> BDC (Rx) Tj EMC ( more) Tj ET \
+                BT /F1 12 Tf 1 0 0 1 72 600 Tm /Span <</ActualText <FEFF202D0052007800E9202C>>> BDC (Rxe\\264) Tj EMC ( again) Tj ET \
+                BT /F1 12 Tf 1 0 0 1 72 550 Tm (Wrapped ) Tj /Span <</ActualText <FEFF202D005200782060202C>>> BDC (Rx) Tj /F2 12 Tf (a) Tj EMC ET \
+                BT /F1 12 Tf 1 0 0 1 72 500 Tm /Span <</ActualText <FEFF202D05D005D1200B202C>>> BDC (abcde) Tj EMC ET";
+    let doc = text_page(page);
+    let boxes = |doc: &Document| page_content(doc).matches("(a) Tj").count();
+    assert_eq!(boxes(&doc), 2);
+    let lines: Vec<String> = text::text_lines(&doc, 0).unwrap().into_iter().map(|l| l.text).collect();
+    assert!(lines.iter().any(|l| l.trim() == "Label Rx\u{2060}"), "the box keeps its text: {lines:?}");
+    assert!(lines.iter().any(|l| l.trim() == "Wrapped Rx\u{2060}"), "the box keeps its text, Chrome's pair goes: {lines:?}");
+    assert!(
+        lines.iter().any(|l| l.contains('\u{202D}') && l.contains("\u{5D0}\u{5D1}") && l.contains('\u{200B}')),
+        "right-to-left text keeping its marks keeps Chrome's pair too: {lines:?}"
+    );
+    assert!(lines.iter().any(|l| l.trim() == "Rx more"), "no glyph to spare, so the zero-width space goes: {lines:?}");
+    assert!(lines.iter().any(|l| l.trim() == "Rx\u{e9} again"), "Chrome's pair goes, whatever the glyphs: {lines:?}");
+    for label in ["Label", "Wrapped"] {
+        let (index, block) =
+            text::text_blocks(&doc, 0).unwrap().into_iter().enumerate().find(|(_, b)| b.editor_text.contains(label)).expect("the label paragraph");
+        let mut edited = doc.clone();
+        match text::rewrite_block(&mut edited, 0, index, Some(&block.editor_text.replacen(label, "Lab", 1)), &text::BlockStyle::default()) {
+            Ok(_) => {
+                let edited = reopen(&edited);
+                assert_eq!(boxes(&edited), 2, "{label}: an edit keeps the box: {:?} -> {}", block.editor_text, page_content(&edited));
+            }
+            Err(e) => assert!(e.to_string().contains("U+2060"), "{label}: refused only for the box's character: {e}"),
+        }
+        // The line as read, edited: on a reading without the box's text this drops the box.
+        let lines = text::text_lines(&doc, 0).unwrap();
+        let line = lines.iter().position(|l| l.text.contains(label)).expect("the label line");
+        let mut edited = doc.clone();
+        match text::replace_line(&mut edited, 0, line, &lines[line].text.replacen(label, "Lab", 1)) {
+            Ok(_) => assert_eq!(boxes(&reopen(&edited)), 2, "{label}: a line edit keeps the box: {}", page_content(&edited)),
+            Err(e) => assert!(e.to_string().contains("U+2060"), "{label}: refused only for the box's character: {e}"),
+        }
+    }
+}
+
+/// A zero-width glyph a font draws nothing for (an empty outline, here the subset's space glyph,
+/// with no text of its own) is no box: the span's U+200B goes, as it does over a blank glyph, and
+/// an edit of the line works, where keeping the mark would ask the subset for a glyph it lacks.
+#[test]
+fn a_glyph_with_an_empty_outline_does_not_keep_a_span_s_mark() {
+    // Inter's glyph ids: P 375, o 790, l 736, a 507, n 773, d 597, space 1777 (no outline).
+    // The mark beside the letters in one span, then in a span of its own (the Google Docs shape).
+    let mut doc = text_page(
+        "BT /F3 12 Tf 72 700 Td /Span <</ActualText <FEFF0050006F006C0061006E0064200B>>> BDC <0177031602E001FB0305025506F1> Tj EMC ET \
+         BT /F3 12 Tf 72 650 Td <0177031602E001FB03050255> Tj /Span <</ActualText <FEFF200B>>> BDC <06F1> Tj EMC ET",
+    );
+    let program = doc.add(Object::Stream(Stream::flate(Dict::new(), include_bytes!("../../../assets/fonts/Inter-Regular.ttf"))));
+    let unicode = doc.add(Object::Stream(Stream::flate(
+        Dict::new(),
+        b"1 begincodespacerange <0000> <FFFF> endcodespacerange 6 beginbfchar <0177> <0050> <0316> <006F> <02E0> <006C> \
+          <01FB> <0061> <0305> <006E> <0255> <0064> endbfchar",
+    )));
+    let widths: Vec<Object> = [(0x177, 639), (0x1FB, 551), (0x255, 612), (0x2E0, 242), (0x305, 591), (0x316, 600), (0x6F1, 0)]
+        .into_iter()
+        .flat_map(|(cid, width)| [Object::Int(cid), Object::Array(vec![Object::Int(width)])])
+        .collect();
+    let descriptor = Dict::from_iter([
+        (b"Type".to_vec(), Object::name("FontDescriptor")),
+        (b"FontName".to_vec(), Object::name("BAAAAA+SampleSans")),
+        (b"Flags".to_vec(), Object::Int(32)),
+        (b"FontFile2".to_vec(), Object::Ref(program)),
+    ]);
+    let cid_font = Dict::from_iter([
+        (b"Type".to_vec(), Object::name("Font")),
+        (b"Subtype".to_vec(), Object::name("CIDFontType2")),
+        (b"BaseFont".to_vec(), Object::name("BAAAAA+SampleSans")),
+        (b"CIDToGIDMap".to_vec(), Object::name("Identity")),
+        (b"DW".to_vec(), Object::Int(562)),
+        (b"W".to_vec(), Object::Array(widths)),
+        (b"FontDescriptor".to_vec(), Object::Dict(descriptor)),
+    ]);
+    let font = Dict::from_iter([
+        (b"Type".to_vec(), Object::name("Font")),
+        (b"Subtype".to_vec(), Object::name("Type0")),
+        (b"BaseFont".to_vec(), Object::name("BAAAAA+SampleSans")),
+        (b"Encoding".to_vec(), Object::name("Identity-H")),
+        (b"DescendantFonts".to_vec(), Object::Array(vec![Object::Dict(cid_font)])),
+        (b"ToUnicode".to_vec(), Object::Ref(unicode)),
+    ]);
+    let p = pdfcraft_model::pages(&doc)[0].obj;
+    let fonts = Dict::from_iter([(b"F3".to_vec(), Object::Dict(font))]);
+    doc.update_dict(p, |d| d.set(b"Resources".to_vec(), Object::Dict(Dict::from_iter([(b"Font".to_vec(), Object::Dict(fonts))])))).unwrap();
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(lines.iter().map(|l| l.text.trim()).collect::<Vec<_>>(), ["Poland", "Poland"], "the empty glyph's U+200B goes");
+    for (line, read) in lines.iter().enumerate() {
+        let mut edited = doc.clone();
+        text::replace_line(&mut edited, 0, line, &read.text.replacen("Poland", "Pond", 1))
+            .unwrap_or_else(|e| panic!("line {line} edits as it did before: {e}"));
+        let after: Vec<String> = text::text_lines(&reopen(&edited), 0).unwrap().into_iter().map(|l| l.text.trim().to_owned()).collect();
+        assert!(after.iter().filter(|t| *t == "Pond").count() == 1, "line {line}: {after:?}");
+    }
+}
+
+/// Right-to-left text keeps its bidi controls, Chrome's pair among them, but they draw no glyph:
+/// a span of two letters and a box for U+2060 inside that pair draws one more glyph than its
+/// letters, so it keeps the box's mark, as the same span in left-to-right text does.
+#[test]
+fn a_right_to_left_span_that_draws_a_box_keeps_the_boxs_text() {
+    let doc = text_page("BT /F1 12 Tf 1 0 0 1 72 700 Tm /Span <</ActualText <FEFF202D05D005D12060202C>>> BDC (ab) Tj /F2 12 Tf (a) Tj EMC ET");
+    let lines: Vec<String> = text::text_lines(&doc, 0).unwrap().into_iter().map(|l| l.text).collect();
+    assert!(lines.iter().any(|l| l.contains("\u{5D0}\u{5D1}") && l.contains('\u{2060}')), "the box keeps its text: {lines:?}");
+}
+
+/// A joiner or a variation selector takes no glyph of its own either: a letter, a zero-width
+/// joiner and a box for U+2060 draw two glyphs for one letter, so the span keeps the box's mark.
+#[test]
+fn a_joiner_beside_a_box_does_not_hide_the_box() {
+    for (actual, name) in [("<FEFF0061200D2060>", "a joiner"), ("<FEFF0061FE0F2060>", "a variation selector")] {
+        let doc = text_page(&format!("BT /F1 12 Tf 1 0 0 1 72 700 Tm /Span <</ActualText {actual}>> BDC (a) Tj /F2 12 Tf (a) Tj EMC ET"));
+        let lines: Vec<String> = text::text_lines(&doc, 0).unwrap().into_iter().map(|l| l.text).collect();
+        assert!(lines.iter().any(|l| l.contains('\u{2060}')), "{name}: the box keeps its text: {lines:?}");
+    }
+}
+
+/// Filling in a blank of a Chrome paragraph failed with "the Shippori Mincho fallback font has no
+/// glyph for U+202D": the marks, written as `/ActualText`
+/// over a space glyph at each end of the run, were in the paragraph's text and in every draft
+/// made from it. The edit now succeeds, with the subset's missing letter substituted as before; a
+/// change of formatting alone (no draft) works too, and so does the unchanged text.
+#[test]
+fn chrome_override_marks_around_a_run_do_not_stop_an_edit() {
+    let chrome = |font: &str, shown: &str| {
+        text_page(&format!(
+            "BT /{font} 12 Tf 72 700 Td /Span <</ActualText <FEFF202D>>> BDC ( ) Tj EMC {shown} Tj /Span <</ActualText <FEFF202C>>> BDC ( ) Tj EMC ET"
+        ))
+    };
+    let lines = |doc: &Document| -> Vec<String> { text::text_lines(&reopen(doc), 0).unwrap().into_iter().map(|l| l.text).collect() };
+    for (font, shown, own, edited) in [("F1", "(Hello world)", "Hello world", "Hello there"), ("F2", "(ab)", "ab", "abc")] {
+        let doc = chrome(font, shown);
+        let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+        assert!(!block.editor_text.contains(['\u{202D}', '\u{202C}']), "{font}: {:?}", block.editor_text);
+        assert_eq!(block.editor_text.trim(), own, "{font}");
+        let draft = block.editor_text.replace(own, edited);
+        for style in [text::BlockStyle::default(), text::BlockStyle { bold: Some(true), ..Default::default() }] {
+            let mut doc = doc.clone();
+            text::rewrite_block(&mut doc, 0, 0, Some(&draft), &style).unwrap_or_else(|e| panic!("{font} {style:?}: {e}"));
+            assert_eq!(lines(&doc).concat().trim(), edited, "{font} {style:?}");
+        }
+        let mut bold = doc.clone();
+        text::rewrite_block(&mut bold, 0, 0, None, &text::BlockStyle { bold: Some(true), ..Default::default() })
+            .unwrap_or_else(|e| panic!("{font} bold, no draft: {e}"));
+        assert_eq!(lines(&bold).concat().trim(), own, "{font} bold, no draft");
+        let mut same = doc.clone();
+        text::rewrite_block(&mut same, 0, 0, Some(&block.editor_text), &text::BlockStyle::default())
+            .unwrap_or_else(|e| panic!("{font} unchanged: {e}"));
+        assert_eq!(lines(&same).concat().trim(), own, "{font} unchanged");
+    }
+}
+
+/// An edit of a Chrome paragraph comes out as the same edit of the same paragraph without the
+/// marks, read back as it is. Each run keeps its own style where the text around it is kept, a
+/// lone title realigned in place stays where it is, a formatting change with the paragraph's own
+/// text keeps its rows, the paragraph's own text changes nothing, and a row whose trailing space
+/// sat before the closing mark is laid out as without it.
+#[test]
+fn an_edit_of_a_chrome_paragraph_matches_the_same_edit_without_its_marks() {
+    let seen = |doc: &Document| -> Vec<(String, [i64; 4], [i64; 3])> {
+        text::text_lines(&reopen(doc), 0)
+            .unwrap()
+            .into_iter()
+            .map(|l| (l.text, l.rect.map(|v| (v * 10.0).round() as i64), l.color.map(|v| (v * 100.0).round() as i64)))
+            .filter(|(text, ..)| !text.trim().is_empty())
+            .collect()
+    };
+    fn blue(range: std::ops::Range<usize>) -> text::RangeStyle {
+        text::RangeStyle {
+            range,
+            family: None,
+            resource: None,
+            size: None,
+            color: Some([0.0, 0.0, 1.0]),
+            underline: None,
+            char_spacing: None,
+            scale: None,
+        }
+    }
+    // "Hello " and a red "world" on one row, "again" on the next; and a lone title.
+    let paragraph: ChromeRuns = &[
+        (Some((72.0, 700.0)), Some("\u{202D}Hello \u{202C}"), "0 0 0 rg (Hello )"),
+        (None, Some("\u{202D}world\u{202C}"), "1 0 0 rg (world)"),
+        (Some((72.0, 686.0)), Some("\u{202D}again\u{202C}"), "0 0 0 rg (again)"),
+    ];
+    let spaced_rows: ChromeRuns = &[
+        (Some((72.0, 700.0)), Some("\u{202D}Hello \u{202C}"), "0 0 0 rg (Hello )"),
+        (None, Some("\u{202D}world \u{202C}"), "1 0 0 rg (world )"),
+        (Some((72.0, 686.0)), Some("\u{202D}again\u{202C}"), "0 0 0 rg (again)"),
+    ];
+    let title: ChromeRuns = &[(Some((250.0, 700.0)), Some("\u{202D}Title\u{202C}"), "(Title)")];
+    let spaced: ChromeRuns = &[(Some((250.0, 700.0)), Some("\u{202D}Title \u{202C}"), "(Title )")];
+    type Edit = fn(&text::TextBlock) -> (Option<String>, text::BlockStyle);
+    let edits: [(&str, ChromeRuns, Edit); 10] = [
+        ("retyped word", paragraph, |b| (Some(b.editor_text.replace("Hello", "Howdy")), text::BlockStyle::default())),
+        ("size, no draft", paragraph, |_| (None, text::BlockStyle { size: Some(14.0), ..Default::default() })),
+        ("colour with own text", paragraph, |b| (Some(b.text.clone()), text::BlockStyle { color: Some([0.0, 0.5, 0.0]), ..Default::default() })),
+        ("range on one word", paragraph, |b| {
+            let at = b.editor_text.find("again").unwrap();
+            (Some(b.editor_text.clone()), text::BlockStyle { ranges: vec![blue(at..at + 5)], ..Default::default() })
+        }),
+        ("own text unchanged", paragraph, |b| (Some(b.editor_text.clone()), text::BlockStyle::default())),
+        ("spaced row end, colour with own text", spaced_rows, |b| {
+            (Some(b.text.clone()), text::BlockStyle { color: Some([0.0, 0.5, 0.0]), ..Default::default() })
+        }),
+        ("title centred", title, |b| (Some(b.text.clone()), text::BlockStyle { align: Some(crate::added::Align::Center), ..Default::default() })),
+        ("spaced title bold with own text", spaced, |b| (Some(b.text.clone()), text::BlockStyle { bold: Some(true), ..Default::default() })),
+        ("spaced title bold, no draft", spaced, |_| (None, text::BlockStyle { bold: Some(true), ..Default::default() })),
+        ("spaced title size, no draft", spaced, |_| (None, text::BlockStyle { size: Some(14.0), ..Default::default() })),
+    ];
+    for (name, runs, edit) in edits {
+        let mut results = Vec::new();
+        for marked in [true, false] {
+            let mut doc = chrome_page(marked, runs);
+            let blocks = text::text_blocks(&doc, 0).unwrap();
+            assert_eq!(blocks.len(), 1, "{name}, marked {marked}: one paragraph, {blocks:?}");
+            let block = &blocks[0];
+            assert_eq!(block.rows.len(), runs.iter().filter(|r| r.0.is_some()).count(), "{name}: {:?}", block.rows);
+            let (draft, style) = edit(block);
+            text::rewrite_block(&mut doc, 0, 0, draft.as_deref(), &style).unwrap_or_else(|e| panic!("{name}, marked {marked}: {e}"));
+            results.push(seen(&doc));
+        }
+        assert_eq!(results[0], results[1], "{name}: with the marks, then without");
+    }
+}
+
 /// Thai text on the styled path has its own coverage checks and row splits. A Unicode row break
 /// in a Thai draft breaks the row there too, whether the paragraph keeps its legacy subset, takes
 /// the bundled Thai face by choice or is completed by the matching one, instead of being refused
